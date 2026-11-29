@@ -7,8 +7,8 @@
 | **Author** | John Travers |
 | **Drafting agent** | Opus 5.5 (2026-11-29) |
 | **Status** | Draft |
-| **Review status** | Not reviewed |
-| **Reviewers** | — |
+| **Review status** | Reviewed |
+| **Reviewers** | John Travers (human); GPT-6 (AI) |
 | **Type** | Feature |
 | **Created** | 2026-11-29 |
 | **Resolution** | — |
@@ -541,3 +541,97 @@ One branch and one pull request, with phases as commits:
 
 - 2026-11-29: Drafted, from issue [#938](https://github.com/LupoLab/solprop/issues/938),
   which tracks it. The storage of the weight was decided by the A40 measurement in §6.
+- 2026-11-29: John Travers completed the human review and is happy with the proposal.
+  GPT-6 reviewed Part I against the implementation on PR #939.
+
+### AI review — 2026-11-29
+
+Reviewed commit `586c7a2a`. The two new Python test modules passed on CPU (26 tests).
+The probes below exercise cases outside those tests. The A40 measurements are the
+implementer's. Please respond to R1–R8 in Part III.
+
+1. **R1 (high, §§1, 4.2–4.3, 7–8) — State which integral is exact.**
+   The disc weights integrate the grid's trigonometric interpolant. For the physical
+   energy, the lag coefficients in (5) come from the inverse transform of
+   $\eta|N|^2$. Multiplication by $\eta$ convolves its lag kernel with the
+   autocorrelation of the field. Even a field occupying one sample can therefore give
+   an error well above rounding. On a $32\times32$ grid with unit wavevector spacing,
+   put a unit sample at the box centre, take $\omega/c=10$ in vacuum and use a centred
+   disc of radius $0.5$. Then $|N|^2=1$ and the code gives $0.78529265$. Direct
+   integration of $2\pi k\sqrt{1-(k/10)^2}$ from 0 to 0.5 gives $0.78490708$,
+   a relative difference of $4.91\times10^{-4}$. The disc is wholly propagating.
+   The on-axis statistic also has a second amplitude with $\overline y N$ under the
+   integral. Please give the support or resolution condition for each weighted
+   integrand, correct the definition of $A$ in (5), and qualify the claims in the
+   guide, accuracy page and public docstring. Selecting the nonlinear residual alone
+   establishes no support bound.
+
+2. **R2 (high, §§4.2, 4.4, 5) — Prevent collection from a periodic copy.**
+   The paraxial reach check allows a disc inside the vacuum light cone but outside the
+   sampled transverse wavevector rectangle. In (2), shifting its centre by
+   $2\pi/\delta x$ gives the same phase on every grid lag. On the grid of R1,
+   shifting the centre from 0 to 32 gave a maximum absolute weight difference below
+   $10^{-15}$. Both discs pass the cone check if $\omega/c=100$.
+   **Maintainer decision (John Travers).** Reject an exact disc that crosses either
+   transverse Nyquist limit on a live bin. Name the aperture row and frequency in the
+   error. Test a partial crossing and a wholly translated disc on a rectangular grid,
+   including a crossing confined to an inactive bin that should be accepted.
+
+3. **R3 (high, §§3, 4.1, 7) — Enforce the stated gain-overflow refusal.**
+   A zero launch on an $8\times8$ Cartesian grid with a constant medium index
+   $1.5-0.95i$, an 800 nm envelope and ten $10\,\mu\mathrm m$ steps left 51 NaNs
+   in the final three-row `aperture_spectrum` on each CPU backend. Native returned
+   them silently. NumPy emitted overflow and invalid-multiply warnings and returned
+   them. The accumulated launch-to-plane exponential can overflow even with a finite
+   state at every step. Please refuse this case on both paths before publishing the
+   statistic and add a regression using a zero launch. In §3 use the operator's
+   signed $\operatorname{Im}k_z$ on propagating bins and its capped absolute value
+   on evanescent bins so the expression for $D$ also describes gain.
+
+4. **R4 (high, §§2, 5–6) — Size and capture from the actual observation request.**
+   With `StatsSpec(names=("beam_spectrum",), apertures=holes)` and a nonlinear exact
+   set, the short Kerr run returns the beam on NumPy and fails on native with
+   `this workspace holds no launch field`. Native sets the plan flag from the set
+   while its allocator checks the requested statistic names. Conversely, preparing
+   either backend for `energy` and starting it with
+   `request.for_run(stats=nonlinear_aperture_spec)` fails on both. Supporting this
+   change of observation is part of `RunRequest.for_run`'s contract. Please use the
+   session's plane and periodic requests to size the exact rows and capture the launch,
+   and exercise both cases. A beam-only observation should incur neither allocation.
+
+5. **R5 (medium, §§4.3, 5–7) — Cover the smallest supported even axis.**
+   For a two-sample FFT axis, entry 1 is the negative Nyquist frequency. Both weight
+   builders use that entry as the signed grid spacing. At unit spacing on a
+   $2\times8$ grid, the NumPy weights of a radius-0.5 disc sum to $-\pi/4$.
+   Native rejects the same grid with `exact apertures need increasing FFT-order axes`.
+   Use the positive spacing on each axis and test the area identity and backend
+   agreement on $2\times8$, $8\times2$ and $2\times2$.
+
+6. **R6 (medium, §§2, 7 and Phase 1) — Verify the observable at the promised scale.**
+   The padding test uses a synthetic compact field, constant admittance and a
+   $10^{-2}$ threshold at 16-fold padding. I measured $4.28\times10^{-4}$ in that
+   fixture, so it already meets the proposed $10^{-3}$ bound. Please enforce the
+   stated bound and add the proposed short propagated-field comparison. Compare
+   both published statistics, including the magnetic closure, against an independent
+   integral with admittance evaluated on the finer grid. Include a weak signal where
+   $E$ and $UE_0$ nearly cancel and report the discrepancy as a fraction of trace
+   peak, the scale of the $3\times10^{-5}$ application target. The flipped-sign
+   parity test answers a different question.
+
+7. **R7 (resolved by maintainer, §§5, 9 and Phase 1) — Accept the resume-key change.**
+   I wrote a default total-field aperture file on the PR base. The identical request
+   passed `check_cache` there and was refused here on
+   `configuration.statistics.apertures.field`. **John Travers accepts this change.**
+   Please update the two promises that default hashes stay identical and state the
+   cross-version consequence. Follow ADR-066 for future fields as well. Recording a
+   new default field may change a key, and preserving resume across versions imposes
+   no implementation or migration requirement. [ADR-066](../decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash)
+
+8. **R8 (maintainer decision, §§7–8, 12) — Defer Q1 and Q2 and give a check users
+   can run now.** John Travers defers both a built-in wrap diagnostic and bin
+   subsets. Please document a comparison of the two aperture statistics at fixed
+   physical apertures and frequencies. Enlarge the transverse box at fixed real-space
+   spacing, then refine the spacing at fixed box size. Report changes relative to
+   trace peak so a dark window has a meaningful error scale. An edge-energy fraction
+   alone would miss the weighted-integrand error in R1. The outstanding H200 timing
+   already has an owner in [#938](https://github.com/LupoLab/solprop/issues/938).
