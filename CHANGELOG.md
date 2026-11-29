@@ -7,6 +7,27 @@ All notable changes to solprop are recorded here. The format follows
 
 ## Unreleased
 
+## [0.4.0] - 2026-11-29
+
+### Changed (breaking)
+
+- A run or scan started on 0.3.0 that records a far-field aperture or a gas has another configuration hash under 0.4.0, so it is not resumed (ADR-066): finish it with solprop 0.3.x. A recorded `ApertureSet` now carries its `field` (SEP 53), and the CoolProp 8.1 floor changes every gas equation-of-state and transport record, whose digest names CoolProp's version. Files written by 0.3.0 still read: the output schema is unchanged at 3.
+
+### Added
+
+- Far-field aperture statistics can reduce the nonlinear part of the field and integrate their holes exactly (SEP 53, #938). `ApertureSet(field="nonlinear")` makes `aperture_spectrum` and `aperture_on_axis_spectrum` reduce the state less the launch field carried by the run's linear flow. `profile="exact"` integrates a circular hole over the grid's interpolant of each integrand to rounding, through the new `solprop.spatial.exact_disc_weights`, on `numpy_ref` and the native backend, CPU and device. That is the physical integral where the grid resolves the integrand, which the manual says how to check. An exact hole that reaches a transverse Nyquist limit on an active bin is refused.
+
+### Changed
+
+- solprop now requires CoolProp 8.1 or later, through which optmat evaluates the gases (#943). It changes nitrogen: its viscosity follows Huber, Perkins and Lemmon (2024) and its thermal conductivity Sotiriadou et al. (2025), replacing Lemmon and Jacobsen (2004), so the dilute-gas viscosity near room temperature is 0.24 % lower (the new correlation's stated uncertainty there is 0.2 %); and its reducing density is the published constant, which moves densities by about 1e-8. A steady-flow fill of nitrogen, its Reynolds number and its throughput change by the same fraction.
+
+### Fixed
+
+- Fixed a runtime type-check failure when comparing step-index fibre modes with NumPy
+  scalar refractive indices. `StepIndexMode.same_guide()` now returns a Python boolean
+  for these inputs (#945).
+- Fixed the Windows x64 native wheel build, which the CI image's MSVC STL refused for a Clang older than 22: the job now installs a pinned, checksummed LLVM 22.1.8 (#940).
+
 ## [0.3.0] - 2026-11-18
 
 solprop 0.3.0 runs every native simulation in a compiled session of its own and fits the
