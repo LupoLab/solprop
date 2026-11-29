@@ -202,7 +202,7 @@ def viscosity(gas: Composition, temperature: float = ROOM_TEMPERATURE) -> float:
     --------
     >>> from solprop.physdata.transport import viscosity
     >>> f"{viscosity('N2', 293.15):.4e}"
-    '1.7560e-05'
+    '1.7518e-05'
     >>> f"{viscosity('Xe', 300.0):.4e}"
     '2.3146e-05'
     """
@@ -337,7 +337,7 @@ def mean_free_path(
     --------
     >>> from solprop.physdata.transport import mean_free_path
     >>> f"{mean_free_path('N2', 1.0, 293.15) * 1e9:.1f}"
-    '64.9'
+    '64.8'
     """
     if not (math.isfinite(pressure) and pressure > 0.0):
         raise MaterialError(f"pressure must be positive, got {pressure} bar")

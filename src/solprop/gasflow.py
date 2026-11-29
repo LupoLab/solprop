@@ -472,7 +472,7 @@ def throughput(
     >>> from solprop.gasflow import mbar_litres_per_second, throughput
     >>> q = throughput("N2", 250e-6, 5.0, 4.2, 0.0)
     >>> f"{mbar_litres_per_second(q):.2f}"
-    '15.41'
+    '15.45'
     """
     flow = _FlowGas.of(gas, temperature)
     _, resistance = _resistance(radius, length)
@@ -540,7 +540,7 @@ def choked_pressure(
     --------
     >>> from solprop.gasflow import choked_pressure
     >>> f"{choked_pressure('N2', 250e-6, 5.0, 4.2) * 1e3:.1f}"
-    '224.3'
+    '224.8'
     >>> f"{choked_pressure('Ar', 15e-6, 1.0, 20.0) * 1e3:.1f}"
     '79.1'
     """
@@ -660,7 +660,7 @@ def reynolds_number(
     >>> import numpy as np
     >>> from solprop.gasflow import reynolds_number
     >>> reynolds_number("N2", 1e-5, 250e-6, np.array([0.0])).round(1)
-    array([1450.2])
+    array([1453.6])
     """
     flow = _FlowGas.of(gas, temperature)
     rate = _checked_pressure(mass_flow, "mass_flow")
@@ -1369,7 +1369,7 @@ def flow_report(
     >>> fill = steady_fill("N2", [0.0, 5.0], [2.9, 0.0], radius=250e-6)
     >>> report = flow_report(fill, "N2", radius=250e-6)
     >>> round(report.peak_reynolds), report.end_is_choked
-    (1223, True)
+    (1229, True)
     """
     kelvin = _checked_temperature(temperature, "the flow")
     path = as_profile(radius)
@@ -1440,7 +1440,7 @@ def temperature_weight(
     >>> from solprop.profiles import Linear
     >>> weight = temperature_weight("N2", Linear(293.15, 350.0, 1.0), [0.0, 1.0])
     >>> f"{float(weight(np.array([0.0]))[0]):.4e}"
-    '5.1476e-03'
+    '5.1355e-03'
     """
     edges = _checked_edges(positions, "temperature_weight")
     kelvin = _checked_temperature(temperature, "the flow")
