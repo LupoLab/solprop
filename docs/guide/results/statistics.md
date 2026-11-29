@@ -635,12 +635,31 @@ Both the collected energy and the on-axis amplitude are then fixed linear functi
 the stored samples: a weight $M(\mathbf k)$ per row and bin, the disc's indicator
 interpolated by the grid's own Dirichlet kernel
 ({py:func}`~solprop.spatial.exact_disc_weights`). It replaces the sampled indicator one
-for one, and gives the hard hole's integral to rounding at any sampling, as long as
-the field is compact: the on-axis amplitude needs $N$ inside the box, and the energy
-needs it inside half the box on each axis, so that its autocorrelation does not wrap.
-On $E$, whose input arms reach the box edge, the weight means nothing, so `exact`
-requires `field="nonlinear"`. It is defined for circles under amplitude weighting with no
-edge, on a Cartesian grid of even sample counts, and is refused on a line.
+for one.
+
+**What it integrates exactly.** The weight integrates over the disc, to rounding at any
+sampling, the grid's trigonometric interpolant of each integrand's samples: $N$ for the
+on-axis amplitude, $\overline yN$ for its magnetic closure and $\eta|N|^2$ for the
+collected energy, with $y$ the admittance and $\eta$ its real part. That is the hard
+hole's physical integral only as far as the grid resolves each integrand:
+
+- the amplitude needs $N$ inside the box;
+- the energy needs $N$ inside half the box on each axis, so that its autocorrelation does
+  not wrap;
+- the energy and the closure also multiply by the admittance, which is no trigonometric
+  polynomial of the grid. They are resolved only as far as it varies slowly on the
+  grid's scale. On a coarse grid near cutoff the difference reaches $10^{-3}$; on a grid
+  that resolves the beam it is near $10^{-7}$ of the trace peak.
+
+On $E$, whose input arms reach the box edge, the first condition fails, so `exact` requires
+`field="nonlinear"`; choosing $N$ does not by itself bound its support. The weight is
+defined for circles under amplitude weighting with no edge, on a Cartesian grid of even
+sample counts (two included), and is refused on a line.
+
+**The Nyquist limit.** A disc moved by $2\pi/\delta x$ has the same weight, so a hole whose
+image reaches $|k|=\pi/\delta x$ on either axis would collect a periodic copy of the
+spectrum. Such a row is refused when the run is built, naming the row and the frequency.
+A crossing confined to bins outside the active band, where the field is zero, is allowed.
 
 ```{code-block} python
 from solprop.stats import ApertureSet, StatsSpec
@@ -663,9 +682,26 @@ a plane asks for them, and keeps them for the run: $8\,n_\text{exact}\,n_\text{l
 n_xn_y$ bytes, with $n_\text{live}$ the active bins at positive frequency, about one
 field volume for six holes over a third of the bins. Its far-field pass forms $N$ per
 element, never storing it, and reads the weights as a table. Both appear in the memory
-ledger (`far_field_launch`, `far_field_exact_weights`). The design and its measured cost
-are in
+ledger (`far_field_launch`, `far_field_exact_weights`). They are taken for the run's own
+request: a run asking only for other statistics beside such a set takes neither. The
+design and its measured cost are in
 [SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0053-exact-disc-far-field.md).
+
+**Checking a run's sampling.** No statistic reports whether $N$ stays compact or whether the
+admittance is resolved. Check both together on a short run:
+
+1. Keep the physical apertures and frequencies fixed.
+2. Enlarge the transverse box at the same real-space spacing, and compare the two aperture
+   statistics. A change shows $N$ reaching the box edge.
+3. At the original box, refine the spacing, and compare again. A change shows an
+   unresolved integrand.
+4. Report each change relative to the hole's trace peak, not bin by bin, so that a dark
+   window has a meaningful error scale.
+
+An edge-energy fraction alone would miss the second kind of error.
+
+A recorded `ApertureSet` carries `field`, the default included, so a run with apertures
+saved by a version before this one has another configuration hash and is not resumed.
 
 ### The line, end bins and what is refused
 

@@ -552,9 +552,15 @@ def _lower_spatial(
         spatial.far_field_slots = slots
         # solprop SEP 53: the exact rows size their weights, and a nonlinear set holds
         # the launch field, both at construction.
+        # Sized only when an aperture statistic will read them: a beam-only request
+        # beside an exact set allocates neither.
         held = stats.apertures
+        reads = bool(
+            (set(stats.names) | set(stats.periodic))
+            & {"aperture_spectrum", "aperture_on_axis_spectrum"}
+        )
         spatial.far_field_exact = (
-            0 if held is None else held.row_profiles.count("exact")
+            held.row_profiles.count("exact") if held is not None and reads else 0
         )
         spatial.far_field_launch = holds_launch(stats)
         return coarse

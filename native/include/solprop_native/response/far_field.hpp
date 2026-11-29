@@ -528,8 +528,11 @@ private:
   using ExactPlan = KokkosFFT::Plan<ExecutionSpace, ComplexView3, ComplexView3, 2>;
   using BinView = Kokkos::View<std::size_t*, Layout, MemorySpace>;
 
-  // Allocate the exact weights, their build and the live bins at construction.
-  void size_exact(const Problem& problem);
+  // The live bins and the grid's spacings, at construction.
+  void prepare_exact(const Problem& problem);
+  // Allocate the weights of `rows` exact rows and their build: at construction for the
+  // problem's own request, and again for a run that asks for more.
+  void size_exact(std::size_t rows);
 
   ExecutionSpace execution_;
   std::size_t n_x_{}, n_y_{}, n_omega_{}, n_pol_{}, n_t_{};
@@ -542,6 +545,9 @@ private:
   // off them), the weights, the build's batch and plan, and the aperture rows the
   // weights were built from, so a request with other rows rebuilds them.
   std::size_t n_exact_{}, n_live_{}, exact_batch_{};
+  std::vector<std::size_t> live_, live_slot_;
+  // Set by the pass when the launch's linear flow overflows on a live element.
+  Kokkos::View<int, Layout, MemorySpace> overflow_;
   double step_x_{}, step_y_{};
   BinView live_bins_, live_index_;
   RealView exact_;

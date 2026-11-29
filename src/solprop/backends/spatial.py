@@ -510,6 +510,8 @@ class FarFieldTables:
         """The exact weights' size in bytes once formed, for the memory ledger."""
         if self._held is None or self._held.profiles is None:
             return 0
+        if not (set(self._spec.names) | set(self._spec.periodic)) & _THROUGH_APERTURES:
+            return 0
         rows = self._held.profiles.count("exact")
         return 8 * rows * int(self._held.scale.shape[1]) * self._held.n_columns
 

@@ -2395,9 +2395,9 @@ def exact_disc_weights(
 ) -> Float[np.ndarray, "n_omega n_columns"]:
     r"""Return a hard hole's exact weight on the stored columns at every frequency.
 
-    SEP 53 section 4. On a compactly supported field, the grid's continuous spectrum
-    :math:`N(\mathbf k)=\sum_ln_le^{-i\mathbf k\cdot\mathbf x_l}` integrates over a
-    disc as a finite sum against the disc's transform
+    SEP 53 section 4. The grid's trigonometric interpolant of any samples
+    :math:`f_j`, :math:`f(\mathbf k)=\sum_lc_le^{-i\mathbf k\cdot\mathbf x_l}`,
+    integrates over a disc as a finite sum against the disc's transform
     :math:`W(\mathbf r)=e^{-i\mathbf k_c\cdot\mathbf r}\,2\pi R
     J_1(R|\mathbf r|)/|\mathbf r|`. The weight is
 
@@ -2408,12 +2408,15 @@ def exact_disc_weights(
 
     over the grid's own centred positions :math:`\mathbf x_l`, which on an even grid
     are also the centred lags. It replaces the sampled hard indicator one for one, in
-    grid-sum units: :math:`\sum_jM_jf_j` is :math:`\int_\text{disc}f\,d^2k` divided
-    by the pixel area for :math:`f=\eta|N|^2`, and the on-axis amplitude is
-    :math:`\sum_j\alpha_jM_jN_j` with the geometry's on-axis weights. Both are exact to
-    rounding while the field's real-space support (its autocorrelation, for the energy)
-    does not wrap the box. The disc is the image of the hole under SEP 23's paraxial map
-    in the **stored** axes: radius :math:`R=r/s` about :math:`\mathbf k_c=-\mathbf X/s`.
+    grid-sum units: :math:`\sum_jM_jf_j` is the disc integral of that interpolant over
+    the pixel area, to rounding, for any samples. It is the physical integral of the
+    hard hole only where the grid resolves the integrand. For the on-axis amplitude
+    :math:`\sum_j\alpha_jM_jN_j`, the field must lie inside the box. For the energy
+    :math:`f=\eta|N|^2`, and the closure with :math:`\overline yN`, the field must lie
+    inside half the box, and the admittance, no trigonometric polynomial, must vary
+    slowly on the grid's scale. The disc is the image of the hole under SEP 23's
+    paraxial map in the **stored** axes: radius :math:`R=r/s` about
+    :math:`\mathbf k_c=-\mathbf X/s`.
 
     Parameters
     ----------
@@ -2463,7 +2466,9 @@ def exact_disc_weights(
     if not math.isfinite(half_width) or half_width <= 0:
         msg = f"an exact aperture needs a positive radius, got {half_width}"
         raise OutputError(msg)
-    step_x, step_y = float(k_x[1]), float(k_y[1])
+    # The positive spacing: entry 1 of a two-sample axis is the negative Nyquist
+    # frequency.
+    step_x, step_y = abs(float(k_x[1])), abs(float(k_y[1]))
     x = (np.arange(n_x) - n_x // 2) * (2 * math.pi / (n_x * step_x))
     y = (np.arange(n_y) - n_y // 2) * (2 * math.pi / (n_y * step_y))
     distance = np.hypot(x[None, :], y[:, None])

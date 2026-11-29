@@ -1226,7 +1226,11 @@ def lower(
             plan["apertures"], plan["regions"], plan["exponent"] = apertures
             # solprop SEP 53: the apertures reduce the state less the carried launch.
             held = spec.apertures
-            plan["far_field_nonlinear"] = held is not None and held.field == "nonlinear"
+            plan["far_field_nonlinear"] = (
+                held is not None
+                and held.field == "nonlinear"
+                and bool(asked & {"aperture_spectrum", "aperture_on_axis_spectrum"})
+            )
     if route == "general":
         plan["root"] = _root_table(problem)
         if "spectral_flux" in asked:

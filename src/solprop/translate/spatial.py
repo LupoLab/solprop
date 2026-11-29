@@ -30,7 +30,7 @@ from jaxtyping import Bool, Complex, Float
 from solprop._ownership import frozen_copy, hold
 from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import C
-from solprop.exceptions import OutputError, TranslationError
+from solprop.exceptions import OutputError, ProcessingError, TranslationError
 from solprop.grid import FreeGrid, RadialGrid, TimeGrid
 from solprop.spatial import (
     ABSORBED_CHANNELS,
@@ -981,11 +981,61 @@ def aperture_tables(
     ProcessingError
         On a line, for an aperture whose centre is off ``y = 0``, a half-plane bounded
         in y or an ellipse, which have no meaning uniform in y, or a region whose
-        ``kappa_y`` interval excludes zero, which would select nothing.
+        ``kappa_y`` interval excludes zero, which would select nothing; or for an exact
+        row whose disc reaches a transverse Nyquist limit on an active bin, where it
+        would collect a periodic copy of the spectrum (SEP 53).
     """
     if not set(spec.names) & set(FAR_FIELD_STATISTICS):
         return None
     k_x, k_y, weights, on_axis = _far_field_columns(geometry)
-    return far_field_tables(
+    tables = far_field_tables(
         spec, grids.omega, k_x=k_x, k_y=k_y, weights=weights, on_axis=on_axis
     )
+    _refuse_exact_aliasing(spec, tables, grids.omega, grids.active_mask)
+    return tables
+
+
+def _refuse_exact_aliasing(
+    spec: StatsSpec,
+    tables: ApertureTables,
+    omega: Float[np.ndarray, " n_omega"],
+    active: np.ndarray,
+) -> None:
+    """Refuse an exact disc that reaches a transverse Nyquist limit on an active bin.
+
+    The disc's transform takes the same value on every grid lag when its centre moves
+    by ``2 pi / dx``, so a disc beyond ``|k| = pi / dx`` integrates a periodic copy of
+    the spectrum; one that crosses the limit integrates part of one. A crossing on an
+    inactive bin, where the state is zero, is harmless.
+    """
+    if tables.profiles is None or "exact" not in tables.profiles:
+        return
+    labels = spec.apertures.labels if spec.apertures is not None else None
+    # pi / dx = n dk / 2, with dk the positive spacing (entry 1 of a two-sample axis is
+    # the negative Nyquist frequency).
+    limits = (
+        0.5 * tables.k_x.size * abs(float(tables.k_x[1])),
+        0.5 * tables.k_y.size * abs(float(tables.k_y[1])),
+    )
+    live = np.asarray(active, dtype=bool)
+    for row, kind in enumerate(tables.profiles):
+        if kind != "exact":
+            continue
+        scale = tables.scale[row]
+        bins = np.flatnonzero(live & (scale > 0))
+        radius = tables.half_widths[row] / scale[bins]
+        for axis in (0, 1):
+            reach = np.abs(tables.centres[row, axis]) / scale[bins] + radius
+            crossing = bins[reach >= limits[axis]]
+            if crossing.size:
+                first = int(crossing[0])
+                label = row if labels is None else repr(labels[row])
+                msg = (
+                    f"exact aperture {label} reaches the {'xy'[axis]} Nyquist limit "
+                    f"pi/dx = {limits[axis]:.6g} rad/m at omega = {omega[first]:.6g} "
+                    f"rad/s (wavelength {2 * np.pi * C / omega[first]:.6g} m) and on "
+                    f"{crossing.size} active bins: its disc would integrate a periodic "
+                    "copy of the spectrum; refine the transverse grid or move the hole "
+                    "towards the axis"
+                )
+                raise ProcessingError(msg)

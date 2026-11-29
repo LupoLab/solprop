@@ -30,6 +30,7 @@ from solprop.spatial import (
 )
 from solprop.stats import ApertureSet, StatsSpec, check_aperture_choices, collect
 from solprop.stats.spec import far_field_tables
+from solprop.translate.spatial import aperture_tables
 
 N = 64
 """Transverse samples on each axis: even, so the positions are the centred lags."""
@@ -160,7 +161,8 @@ def test_finer_padded_renderings_converge_onto_the_exact_value():
         rendered = np.sum(np.abs(fine[inside]) ** 2) / pad**2
         errors.append(abs(rendered - exact) / exact)
     assert errors[0] > errors[1] > errors[2]
-    assert errors[2] < 1e-2
+    # SEP 53 section 7's bound at 16-fold padding (4.3e-4 measured).
+    assert errors[2] < 1e-3
 
 
 def test_concentric_discs_are_each_their_own_disc():
@@ -288,3 +290,126 @@ def test_the_exact_weight_follows_the_scale_table():
     # The disc's radius r omega / (z c) grows with frequency, and its area with it.
     areas = [math.pi * (0.5e-3 / factor) ** 2 / STEP**2 for factor in scale]
     assert np.sum(weights, axis=1) == pytest.approx(areas, rel=1e-12)
+
+
+def interpolant_disc_integral(samples, k_axis, radius):
+    """The integral over a centred disc of the grid's interpolant of `samples`.
+
+    The interpolant is ``f(k) = sum_l c_l e^{-i k.x_l}`` over the grid's centred
+    positions, with ``c`` the real-space transform of the samples: the function the
+    exact weight integrates. It is smooth, so a polar rule of 64 Gauss-Legendre radii
+    and 128 periodic-trapezoid angles integrates it to rounding, independently of the
+    weight's own closed form.
+    """
+    n = k_axis.size
+    step = abs(float(k_axis[1]))
+    positions = (np.arange(n) - n // 2) * (2 * np.pi / (n * step))
+    sign = np.where((np.arange(n)[:, None] + np.arange(n)[None, :]) % 2, -1.0, 1.0)
+    coefficients = np.fft.ifft2(samples * sign)
+    nodes, node_weights = np.polynomial.legendre.leggauss(64)
+    rho = 0.5 * radius * (nodes + 1)
+    angles = 2 * np.pi * np.arange(128) / 128
+    kx = (rho[:, None] * np.cos(angles)[None, :]).ravel()
+    ky = (rho[:, None] * np.sin(angles)[None, :]).ravel()
+    phase_x = np.exp(-1j * kx[:, None] * positions[None, :])
+    phase_y = np.exp(-1j * ky[:, None] * positions[None, :])
+    values = np.real(np.einsum("pi,ij,pj->p", phase_y, coefficients, phase_x))
+    polar = values.reshape(rho.size, angles.size).mean(axis=1) * 2 * np.pi
+    return float(np.sum(0.5 * radius * node_weights * rho * polar))
+
+
+def test_the_weight_integrates_the_interpolant_of_the_sampled_integrand():
+    # R1 of the review: a unit sample at the box centre has |N|^2 = 1 everywhere, so
+    # the energy integrand is the admittance alone, which is no trigonometric
+    # polynomial of the grid. The weight integrates its interpolant exactly, and that
+    # differs from the admittance's own integral at a sub-pixel disc.
+    n = 16
+    k_axis = np.fft.fftfreq(n, d=1 / n)  # unit spacing
+    k_x, k_y = np.meshgrid(k_axis, k_axis)
+    cutoff, radius = 6.0, 0.5
+    eta = np.sqrt(np.clip(1 - (k_x**2 + k_y**2) / cutoff**2, 0.0, None))
+    weights = exact_disc_weights(k_axis, k_axis, (0.0, 0.0), radius, np.ones(1))[0]
+    energy = float(np.sum(weights * eta.ravel()))
+    # A constant integrand is a trigonometric polynomial: the disc's area exactly.
+    assert np.sum(weights) == pytest.approx(math.pi * radius**2, rel=1e-13)
+    expected = interpolant_disc_integral(eta, k_axis, radius)
+    # Two sums of a few thousand terms, each rounded: well inside 1e-12.
+    assert energy == pytest.approx(expected, rel=1e-12)
+    continuous, _ = integrate.quad(
+        lambda k: 2 * math.pi * k * math.sqrt(1 - (k / cutoff) ** 2), 0.0, radius
+    )
+    # Not the admittance's own integral: the difference is the interpolation's, far
+    # above rounding (about 1e-3 here).
+    assert abs(energy - continuous) / continuous > 1e-4
+
+
+def nyquist_case(centre, diameter):
+    """An exact hole on a rectangular grid, and the tables call that judges it."""
+    grid = EnvelopeGrid.from_limits(1e-4, 800e-9, (700e-9, 900e-9), 100e-15, thg=False)
+    space = FreeGrid(3e-4, 16, 2e-4, 12)
+    holes = ApertureSet(
+        centres=[centre],
+        diameters=[diameter],
+        distances=[0.25],
+        profile="exact",
+        field="nonlinear",
+        labels=("signal",),
+    )
+    spec = StatsSpec(names=("aperture_spectrum",), apertures=holes)
+    return grid, space, spec
+
+
+def nyquist_hole(grid, space, reach_omega, *, along_y=False, radius=1e-4):
+    """A hole whose disc reaches the Nyquist limit exactly at `reach_omega`."""
+    limit = (
+        0.5
+        * (space.n_y if along_y else space.n_x)
+        * abs(float((space.k_y if along_y else space.k_x)[1]))
+    )
+    # reach = (|X| + r) omega / (z c), so the edge meets the limit at reach_omega.
+    offset = limit * 0.25 * C / reach_omega - radius
+    return [0.0, offset] if along_y else [offset, 0.0], 2 * radius
+
+
+def test_an_exact_disc_that_crosses_a_nyquist_limit_is_refused():
+    grid = EnvelopeGrid.from_limits(1e-4, 800e-9, (700e-9, 900e-9), 100e-15, thg=False)
+    space = FreeGrid(3e-4, 16, 2e-4, 12)
+    live = grid.omega[grid.active_mask]
+    middle = float(np.median(live))
+    for along_y in (False, True):
+        centre, diameter = nyquist_hole(grid, space, middle, along_y=along_y)
+        _, _, spec = nyquist_case(centre, diameter)
+        with pytest.raises(
+            ProcessingError, match=f"'signal' reaches the {'xy'[along_y]}"
+        ):
+            aperture_tables(spec, grid, space)
+    # A disc translated wholly beyond the limit, by more than its own width.
+    centre, diameter = nyquist_hole(grid, space, 0.5 * float(live.min()))
+    _, _, spec = nyquist_case(centre, diameter)
+    with pytest.raises(ProcessingError, match="Nyquist"):
+        aperture_tables(spec, grid, space)
+
+
+def test_a_crossing_confined_to_inactive_bins_is_accepted():
+    grid = EnvelopeGrid.from_limits(1e-4, 800e-9, (700e-9, 900e-9), 100e-15, thg=False)
+    space = FreeGrid(3e-4, 16, 2e-4, 12)
+    top = float(grid.omega[grid.active_mask].max())
+    beyond = grid.omega[grid.omega > top]
+    assert beyond.size  # the collar's inactive bins above the band
+    # Reaches the limit between the band's top and the grid's top: inactive bins only.
+    centre, diameter = nyquist_hole(grid, space, 0.5 * (top + float(beyond.max())))
+    _, _, spec = nyquist_case(centre, diameter)
+    tables = aperture_tables(spec, grid, space)
+    assert tables is not None and tables.profiles == ("exact",)
+
+
+@pytest.mark.parametrize(("n_x", "n_y"), [(2, 8), (8, 2), (2, 2)])
+def test_the_smallest_even_axes_keep_the_area_identity(n_x, n_y):
+    # R5 of the review: entry 1 of a two-sample FFT axis is the negative Nyquist
+    # frequency, so the spacing is its magnitude.
+    k_x = np.fft.fftfreq(n_x, d=1 / n_x)
+    k_y = np.fft.fftfreq(n_y, d=1 / n_y)
+    assert k_x[1] < 0 or n_x > 2
+    weights = exact_disc_weights(k_x, k_y, (0.0, 0.0), 0.5, np.ones(1))
+    # The disc's area over the unit pixel, a sum of at most 16 terms.
+    assert np.sum(weights) == pytest.approx(math.pi / 4, rel=1e-14)

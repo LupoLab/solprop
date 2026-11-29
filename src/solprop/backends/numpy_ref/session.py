@@ -99,6 +99,7 @@ from solprop.backends.session import (
     Start,
     check_preparation,
 )
+from solprop.backends.spatial import holds_launch
 from solprop.exceptions import BackendError, BoundaryError, StopRequested
 from solprop.log import NOT_ESTIMATED, StopFlag
 from solprop.monitor import BoundaryEnergies, BoundaryMonitor
@@ -1607,6 +1608,9 @@ class HostSession:
         position, cursor = start_position(self._problem, self._stepper, float(start.z))
         workspace = self._workspace
         workspace.load(values, start.noise, z=position, resume=start.resume)
+        if holds_launch(self._request.observation.stats):
+            # SEP 53: this run's apertures subtract the launch carried to each plane.
+            workspace.hold_launch(position, resume=start.resume)
         self._march.load(position, self._stepper.dz_init, cursor)
         self._bind_monitor(None)
         workspace.collar_quiet = False

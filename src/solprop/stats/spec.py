@@ -180,10 +180,12 @@ class ApertureSet:
     profile : {'hard', 'tanh', 'rcos', 'supergauss', 'exact'}
         The edge profile the set shares (:func:`solprop.spatial.aperture_profile`).
         The default is ``hard``. ``exact`` is a hard hole integrated exactly over the
-        grid's continuous spectrum (:func:`solprop.spatial.exact_disc_weights`): a
-        circle under amplitude weighting with no edge, on a Cartesian grid of even
-        sample counts, valid only on a compact field and so only with
-        ``field="nonlinear"``.
+        grid's interpolant of each integrand
+        (:func:`solprop.spatial.exact_disc_weights`): a circle under amplitude weighting
+        with no edge, on a Cartesian grid of even sample counts, inside the transverse
+        Nyquist limits on the active bins. It is the physical integral only where the
+        grid resolves the integrand, which a field reaching the box edge does not, and
+        so only with ``field="nonlinear"``.
     weighting : {'amplitude', 'quadrature'}
         ``amplitude`` (the default) models a mask of amplitude transmission ``W``
         and weights the collected spectrum by ``W**2``; ``quadrature`` uses a smooth

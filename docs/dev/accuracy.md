@@ -466,17 +466,25 @@ card it runs on. On an AMD Instinct MI300X it fails 31 of its 120 cases with the
 field's contraction pragma removed
 ([#504](https://github.com/LupoLab/solprop/issues/504)).
 
-**An exact aperture** ([SEP 53](seps/sep-0053-exact-disc-far-field.md)) integrates a hard
-hole over the grid's continuous spectrum to rounding, a stronger statement than the
-staircase of a sampled edge, but only for a field of compact transverse support: the
-on-axis amplitude needs the field inside the box, and the collected energy needs it inside
-half the box on each axis, so that its autocorrelation does not wrap. The nonlinear part of
-the field behind compact input holes meets it; the total field, whose input arms reach the
-box edge, does not, and an exact row is refused on it. No statistic reports how much of a
-field sits near the box edge yet, so the condition is the user's to check. The weight's
-own error is that of two transforms of the grid's size and of the Bessel function $J_1$,
-which `numpy_ref` takes from SciPy and `native` evaluates from standard formulas to an
-absolute $2\times10^{-16}$ (`far_field_bessel_j1`); `tests/backends/test_native_exact_disc.py`
+**An exact aperture** ([SEP 53](seps/sep-0053-exact-disc-far-field.md)) integrates over
+the hole's disc, to rounding, the grid's trigonometric interpolant of each integrand's
+samples: $N$ for the on-axis amplitude, $\overline yN$ for its closure and $\eta|N|^2$ for
+the collected energy. That equals the physical integral only as far as the grid resolves
+the integrand. The amplitude needs the field inside the box, and the energy needs it inside
+half the box on each axis, so that its autocorrelation does not wrap. The admittance is no
+trigonometric polynomial of the grid, so the energy and the closure are resolved only as
+far as it varies slowly on the grid's scale. A one-sample field on a coarse grid near
+cutoff differs by $2\times10^{-3}$ (`tests/test_exact_disc_statistics.py`). A short
+propagated weak signal at a beam-resolving grid agrees with an independent integral using
+the true admittance to $3\times10^{-7}$ of the trace peak
+(`tests/backends/test_native_exact_disc.py`). The total field, whose input arms reach the
+box edge, fails the first condition, and an exact row is refused on it. So is a disc that
+reaches a transverse Nyquist limit on an active bin, which would integrate a periodic copy
+of the spectrum. No statistic reports these conditions; the manual gives a convergence
+check (enlarge the box, then refine the spacing, at fixed apertures). The weight's own
+error is that of two transforms of the grid's size and of the Bessel function $J_1$, which
+`numpy_ref` takes from SciPy and `native` evaluates from standard formulas to an absolute
+$2\times10^{-16}$ (`far_field_bessel_j1`); `tests/backends/test_native_exact_disc.py`
 holds the two backends' statistics to a bound formed from both.
 
 

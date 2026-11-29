@@ -23,6 +23,8 @@ from backends.test_native_far_field import problem_of, require_device
 from bounds import assert_within, gamma
 from builders import grid_at
 from sessions.runs import launched, load_native
+from sessions.runs import run as session_run
+from solprop import fourier
 from solprop.backends import select
 from solprop.backends import spatial as backend_spatial
 from solprop.backends.session import Start
@@ -113,8 +115,11 @@ def exact_bound(names, grid, problem, field, tables):
 
     base = magnitudes({index: np.abs(weights) for index, weights in exact.items()})
     grown = magnitudes({index: np.abs(exact[index]) + delta[index] for index in exact})
+    # The difference of two sums of magnitudes, which can round to a negative value
+    # where delta is far below the sums' own rounding: its magnitude, beside the larger
+    # sums' bound.
     return {
-        name: bound_for(base, problem, name) + (grown[name] - base[name])
+        name: bound_for(grown, problem, name) + np.abs(grown[name] - base[name])
         for name in names
     }
 
@@ -326,3 +331,296 @@ def test_a_resume_is_refused_by_name(backend):
             pass
     finally:
         owner.close()
+
+
+# ------------------------------------------------- review R3: gain and a zero launch
+
+
+def small_holes():
+    """One exact hole at the centre, inside the Nyquist limits of an 8 x 8 grid."""
+    return ApertureSet(
+        centres=[[0.0, 0.0]],
+        diameters=[0.6e-3],
+        distances=[DISTANCE],
+        profile="exact",
+        field="nonlinear",
+    )
+
+
+@pytest.mark.parametrize("backend", ["native", "numpy_ref"])
+def test_an_overflowing_flow_from_a_zero_launch_is_refused(backend):
+    # A zero launch in a gain medium: every step's state is finite, but the flow
+    # carried from the launch overflows binary64 near cutoff; exp(inf) times zero is
+    # NaN. Both backends refuse before publishing anything (R3 of the review).
+    grid = time_grid("envelope")
+    plane = FreeGrid(3e-4, 8, 3e-4, 8)
+    statistics = StatsSpec(names=THROUGH, apertures=small_holes())
+    zeros = np.zeros((plane.n_columns, 1, grid.n_omega), complex)
+    simulation = Simulation.from_free(
+        grid_at(grid, 1e-4),
+        plane,
+        SpatialMedium(1.5 - 0.95j),
+        [],
+        zeros,
+        settings=SimulationSettings(
+            controller=PIController(rtol=1e-6, atol=1e-14),
+            save_planes=[1e-4],
+            dz_max=1e-5,
+            dz_init=1e-5,
+            backend=backend,
+            integrator=RungeKutta(),
+            stats=statistics,
+            spatial_absorber=False,
+            boundary_check=None,
+        ),
+        noise=None,
+    )
+    with pytest.raises(BackendError, match="overflows binary64"):
+        simulation.run(MemoryOutput())
+
+
+# --------------------------------------- review R4: the run's request decides
+
+
+def kerr_problem(statistics, energy=2e-6):
+    grid = time_grid("envelope")
+    launch = SpatialPulse(
+        GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=energy), 6e-5
+    )
+    simulation = Simulation.from_free(
+        grid_at(grid, 1e-4),
+        FreeGrid(3e-4, 16, 3e-4, 16),
+        SpatialMedium(),
+        [KerrResponse(3e-23, thg=False)],
+        launch,
+        settings=SimulationSettings(
+            controller=PIController(rtol=1e-6, atol=1e-14),
+            save_planes=[5e-5, 1e-4],
+            dz_max=2.5e-5,
+            dz_init=2.5e-5,
+            integrator=RungeKutta(),
+            stats=statistics,
+            spatial_absorber=False,
+            boundary_check=None,
+        ),
+        noise=None,
+    )
+    return grid, simulation.translate(), simulation.run_request()
+
+
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.BoundaryWarning")
+def test_a_beam_only_request_beside_nonlinear_holes_allocates_nothing():
+    statistics = StatsSpec(names=("beam_spectrum",), apertures=holes())
+    grid, problem, request = kerr_problem(statistics)
+    beams = {}
+    for backend in ("native", "numpy_ref"):
+        owner = select(backend, problem, request, grid=grid)
+        try:
+            ledger = owner.memory_ledger()
+            result = session_run(owner, problem, request, export=None)
+        finally:
+            owner.close()
+        assert ledger["far_field_launch"] == 0
+        assert ledger["far_field_exact_weights"] == 0
+        beams[backend] = np.array(result.observations[-1].stats["beam_spectrum"])
+    scale = float(np.max(beams["numpy_ref"]))
+    # Two runs of four matched steps: an accuracy envelope, as SEP 23's run test.
+    np.testing.assert_allclose(beams["native"], beams["numpy_ref"], atol=1e-9 * scale)
+
+
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.BoundaryWarning")
+def test_a_run_may_ask_for_nonlinear_holes_its_backend_was_not_built_for():
+    # A backend prepared for `energy` serves a run of nonlinear exact apertures
+    # (RunRequest.for_run): the launch and the weights are taken at the run's start.
+    grid, problem, request = kerr_problem(StatsSpec(names=("energy",)))
+    run_request = request.for_run(stats=spec((*THROUGH, "beam_spectrum")))
+    spectra = {}
+    for backend in ("native", "numpy_ref"):
+        owner = select(backend, problem, request, grid=grid)
+        try:
+            result = session_run(owner, problem, run_request, export=None)
+            ledger = owner.memory_ledger()
+        finally:
+            owner.close()
+        assert ledger["far_field_launch"] == 16 * math.prod(problem.shape)
+        first, last = result.observations[0].stats, result.observations[-1].stats
+        assert np.all(np.asarray(first["aperture_spectrum"]) == 0.0)
+        spectra[backend] = np.asarray(last["aperture_spectrum"])
+    scale = float(np.max(np.abs(spectra["numpy_ref"])))
+    assert scale > 0
+    np.testing.assert_allclose(
+        spectra["native"], spectra["numpy_ref"], atol=1e-9 * scale
+    )
+
+
+# ------------------------------------------- review R5: the smallest even axes
+
+
+def tiny_holes():
+    """One exact hole small enough for a two-sample axis's Nyquist limit."""
+    return ApertureSet(
+        centres=[[0.0, 0.0]],
+        diameters=[0.4e-3],
+        distances=[DISTANCE],
+        profile="exact",
+        field="nonlinear",
+    )
+
+
+@pytest.mark.parametrize(("n_x", "n_y"), [(2, 8), (8, 2), (2, 2)])
+def test_the_smallest_even_axes_agree_between_the_backends(n_x, n_y):
+    grid = time_grid("envelope")
+    plane = FreeGrid(3e-4, n_x, 3e-4, n_y)
+    statistics = StatsSpec(names=THROUGH, apertures=tiny_holes())
+    field = random_field(plane, 1, grid)
+    problem, run_request = problem_of(grid, plane, field, statistics)
+    tables = aperture_tables(statistics, problem.grids, problem.transform.geometry)
+    assert tables is not None
+    held = field * problem.grids.active_mask
+    owner = NativeBackend(problem, run_request, grid=grid)
+    try:
+        values = native_pass(load_native(owner, field), problem, tables)
+    finally:
+        owner.close()
+    exact = backend_spatial.exact_weights(tables, problem.grids)
+    # The area identity on every live bin: the weights sum to the disc over the pixel.
+    step_x, step_y = abs(float(tables.k_x[1])), abs(float(tables.k_y[1]))
+    live = np.flatnonzero(problem.grids.active_mask & (tables.scale[0] > 0))
+    radius = tables.half_widths[0] / tables.scale[0, live]
+    np.testing.assert_allclose(
+        exact[0][live].sum(axis=1), np.pi * radius**2 / (step_x * step_y), rtol=1e-13
+    )
+    expected = reference(THROUGH, grid, problem, held, tables, exact=exact)
+    bounds = exact_bound(THROUGH, grid, problem, held, tables)
+    for name in THROUGH:
+        assert_within(
+            values[name], expected[name], bounds[name], elementwise=True, what=name
+        )
+
+
+# ------------------------------- review R6: a propagated weak signal, independently
+
+
+def disc_quadrature(part, geometry, centre, radius, omega):
+    """Integrate a field's continuous spectrum over one disc, true admittance included.
+
+    The spectrum is ``N(k) = sum_l n_l e^{-i k.x_l}`` over the real-space samples at the
+    grid's centred positions; a polar rule of 64 Gauss-Legendre radii and 128 periodic
+    trapezoid angles integrates ``eta |N|^2``, ``N`` and ``eta N`` with the vacuum
+    admittance ``eta = sqrt(1 - (c k / omega)^2)`` evaluated at each node: no weight
+    table and no admittance interpolated on the grid.
+
+    - ``part``: one bin of the field, shape ``(n_x n_y, n_pol)``.
+    - Returns: the energy integral (summed over polarisations), and the amplitude and
+      closure integrals per polarisation.
+    """
+    n_x, n_y = geometry.shape
+    k_x, k_y = geometry.spectral_axes
+    step_x, step_y = abs(float(k_x[1])), abs(float(k_y[1]))
+    x = (np.arange(n_x) - n_x // 2) * (2 * np.pi / (n_x * step_x))
+    y = (np.arange(n_y) - n_y // 2) * (2 * np.pi / (n_y * step_y))
+    samples = np.fft.ifft2(part.reshape(n_y, n_x, -1), axes=(0, 1))
+    nodes, node_weights = np.polynomial.legendre.leggauss(64)
+    rho = 0.5 * radius * (nodes + 1)
+    angles = 2 * np.pi * np.arange(128) / 128
+    kx = (centre[0] + rho[:, None] * np.cos(angles)[None, :]).ravel()
+    ky = (centre[1] + rho[:, None] * np.sin(angles)[None, :]).ravel()
+    spectrum = np.einsum(
+        "pi,ijq,pj->pq",
+        np.exp(-1j * np.outer(ky, y)),
+        samples,
+        np.exp(-1j * np.outer(kx, x)),
+    )
+    square = 1 - (kx**2 + ky**2) * (C / omega) ** 2
+    eta = np.where(square > 0, np.sqrt(np.where(square > 0, square, 1.0)), 0.0)
+    rule = np.repeat(0.5 * radius * node_weights * rho, angles.size) * (
+        2 * np.pi / angles.size
+    )
+    energy = float(np.sum(rule[:, None] * eta[:, None] * np.abs(spectrum) ** 2))
+    amplitude = np.sum(rule[:, None] * spectrum, axis=0)
+    closure = np.sum(rule[:, None] * eta[:, None] * spectrum, axis=0)
+    return energy, amplitude, closure
+
+
+@pytest.mark.medium
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.BoundaryWarning")
+def test_a_weak_propagated_signal_matches_its_disc_integrals():
+    # R6 of the review. A weak Kerr signal, so that E and the carried launch nearly
+    # cancel; N formed here from the exported fields, independently of the backend.
+    # Each exact hole's two published statistics, the closure included, against the
+    # disc integrals of N's continuous spectrum with the true admittance at every node,
+    # as a fraction of that hole's trace peak.
+    apertures = holes()
+    statistics = StatsSpec(names=THROUGH, apertures=apertures)
+    grid, problem, request = kerr_problem(statistics, energy=2e-8)
+    owner = select("numpy_ref", problem, request, grid=grid)
+    try:
+        result = session_run(owner, problem, request)
+    finally:
+        owner.close()
+    launch, plane = result.fields[0], result.fields[-1]
+    observation = result.observations[-1]
+    distance = observation.z - result.observations[0].z
+    linear, _ = separable_values(problem.linear.separable)
+    part = plane - np.exp(distance * linear) * launch
+    # The signal is weak: N is under 1 % of the field it is taken from.
+    assert np.max(np.abs(part)) < 1e-2 * np.max(np.abs(plane))
+    geometry = problem.transform.geometry
+    tables = aperture_tables(statistics, problem.grids, geometry)
+    assert tables is not None
+    n_x, n_y = geometry.shape
+    # Compact: the samples' share of energy a quarter of the box or more from the
+    # origin on either axis, where an autocorrelation would begin to wrap; measured
+    # near 7e-6.
+    samples = np.fft.ifft2(part.reshape(n_y, n_x, -1), axes=(0, 1))
+    outer = (np.abs(np.arange(n_y) - n_y // 2) >= n_y // 4)[:, None] | (
+        np.abs(np.arange(n_x) - n_x // 2) >= n_x // 4
+    )[None, :]
+    total = np.sum(np.abs(samples) ** 2)
+    assert np.sum(np.abs(samples[outer]) ** 2) < 1e-4 * total
+    step = abs(float(tables.k_x[1])) * abs(float(tables.k_y[1]))
+    columns = n_x * n_y
+    conversion = 0.5 * EPS0 * C
+    density = np.real(
+        fourier.spectral_density(
+            np.ones(grid.n_omega, complex), grid.dt, kind=grid.kind
+        )
+    )
+    per_frequency = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind) / (
+        grid.d_omega
+    )
+    weight = float(geometry.spectral_weights[0])
+    live = np.flatnonzero(problem.grids.active_mask & (tables.scale[0] > 0))
+    for row, kind in enumerate(apertures.row_profiles):
+        if kind != "exact":
+            continue
+        collected = np.zeros(grid.n_omega)
+        on_axis = np.zeros(grid.n_omega)
+        for bin_index in live:
+            scale = tables.scale[row, bin_index]
+            energy, amplitude, closure = disc_quadrature(
+                part[:, :, bin_index],
+                geometry,
+                (-tables.centres[row, 0] / scale, -tables.centres[row, 1] / scale),
+                tables.half_widths[row] / scale,
+                grid.omega[bin_index],
+            )
+            collected[bin_index] = (
+                conversion * weight * density[bin_index] * (energy / step)
+            )
+            on_axis[bin_index] = (
+                conversion
+                * per_frequency[bin_index]
+                * np.sum(np.real(amplitude * np.conj(closure)))
+                / (columns * step) ** 2
+            )
+        for name, expected in (
+            ("aperture_spectrum", collected),
+            ("aperture_on_axis_spectrum", on_axis),
+        ):
+            published = np.asarray(observation.stats[name])[row]
+            peak = float(np.max(np.abs(published)))
+            assert peak > 0
+            # A third of the 3e-5 application target, fixed for this test; measured
+            # near 3e-7 of the peak (SEP 53 Part III).
+            assert np.max(np.abs(published - expected)) < 1e-5 * peak, (name, row)

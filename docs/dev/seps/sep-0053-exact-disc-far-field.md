@@ -26,10 +26,14 @@ Give the far-field aperture statistics of SEP 23 two options that belong togethe
 an `ApertureSet` may reduce the **nonlinear part** of the field,
 $N(z)=E(z)-e^{\Phi(z)-\Phi(z_0)}E(z_0)$: the state minus the launch field carried to the
 plane by the exact linear flow. Second, a circular row may use an **exact** profile. Its
-weight is the hard hole's indicator interpolated by the grid's own Dirichlet kernel, which
-integrates the grid's continuous spectrum over the disc to rounding. That holds only for a
-field of compact support in the transverse box, such as $N$ behind compact input holes, and
-never for $E$ with its input arms, so `exact` requires `field="nonlinear"`.
+weight is the hard hole's indicator interpolated by the grid's own Dirichlet kernel. It
+integrates over the disc, to rounding, the grid's trigonometric interpolant of each
+integrand's samples ($\eta|N|^2$ for the energy, $N$ and $\overline yN$ for the on-axis
+spectrum). That interpolant is the physical integrand only when the grid resolves it: in
+practice, when $N$ is compact in the transverse box (inside half the box for the energy)
+and the admittance varies slowly on the grid's scale. $N$ behind compact input holes can
+meet that condition; $E$ with its input arms never does, so `exact` requires
+`field="nonlinear"`.
 
 Both run inside the existing far-field pass on both backends. Success is judged by five
 checks:
@@ -94,8 +98,11 @@ records the measurements:
     it.
   - The separable operator of the free-space routes gives
     $e^{\Phi(z)-\Phi(z_0)}=e^{(z-z_0)D}$ elementwise, with
-    $D=-|\operatorname{Im}k_z|-\tfrac12\gamma_\perp-i(\operatorname{Re}k_z-k_\text{frame})$
-    on the active bins, less half the spectral absorber's rate.
+    $D=-a-\tfrac12\gamma_\perp-i(\operatorname{Re}k_z-k_\text{frame})$ on the active bins,
+    less half the spectral absorber's rate. Here $a=\operatorname{Im}k_z$, signed, on a
+    propagating bin, negative where the medium has gain, and
+    $\min(|\operatorname{Im}k_z|,\alpha_\text{ev})$, the clamped evanescent rate, on an
+    evanescent one.
 - **Related issues.** #505 (what still forces a far-field reduction onto the host), #186
   and #446 (closed; aperture profiles and shapes) and #5 (translated problems).
 
@@ -119,9 +126,12 @@ What $N$ contains follows from what $D$ leaves out:
   appears in $N$. Behind compact input holes no linear light reaches a signal window, so
   $N$ there is the whole signal.
 - **At the launch plane** $N(z_0)=E_0-E_0=0$, exactly, since $U(z_0)=1$ exactly.
-- **On a gain bin** $U$ can grow over long distances. The step-budget check bounds only one
-  step's exponent. A run whose $|U|$ overflows is refused rather than reduced, as a non-finite
-  statistic is today.
+- **On a gain bin** $U$ can grow over long distances: near cutoff $\operatorname{Im}k_z$
+  is large, and the step-budget check bounds only one step's exponent, so a state finite
+  at every step can still have a launch-to-plane flow that overflows binary64, and
+  $\infty\cdot0$ is NaN for a zero launch. Both backends detect a non-finite $U$ on an
+  active element while forming $N$ and refuse the plane's statistics by name, before
+  anything is published.
 
 #### 4.2 The grid's continuous spectrum
 
@@ -134,7 +144,9 @@ $N_j=\sum_l n_l e^{-i\mathbf k_j\cdot\mathbf x_l}$ (the internal forward DFT, co
   sampled field taken as zero outside one period. It interpolates the stored samples.
 - **The compact-support condition.** When the field is compact, inside the box with no
   wrap, this is also the spectrum of the physical, non-periodic field the far field sees.
-  For $E$, whose input arms reach the box edge and wrap, it is not.
+  For $E$, whose input arms reach the box edge and wrap, it is not. Compactness of $N$
+  says nothing about a product of $N$ with a function of $\mathbf k$ that is not a
+  trigonometric polynomial of the grid, such as the admittance (§4.3).
 
 #### 4.3 Integrals over a disc are finite sums
 
@@ -187,12 +199,29 @@ $$
 \tag{5}
 $$
 
-where $A$ is the autocorrelation of the real-space transform of $\eta|N|^2$. (5) is exact
-when $A$ does not wrap, that is when $N$ fills less than half the box on each axis.
-$\eta$ is smooth on the scale of the grid, and it widens $A$ only slightly.
+where $A(\boldsymbol\Delta)=n^{-2}\sum_j\eta_j|N_j|^2e^{i\mathbf k_j\cdot\boldsymbol\Delta}$
+is the inverse DFT of the integrand's **samples** over the box's lags. The right-hand
+equality holds to rounding for any samples: $\sum_jM_j\eta_j|N_j|^2$ is the disc integral
+of the grid's trigonometric interpolant of $\eta_j|N_j|^2$. The left-hand one, the physical
+integral, holds only when that interpolant is the physical integrand. Two conditions are
+needed:
 
-The closure $\sum_j\sigma_jM_j\overline{y_j}N_j$ of the on-axis spectrum follows (3)
-with $\overline yN$ in place of $N$.
+- $|N|^2$ is a trigonometric polynomial of the box's lags only when $N$ fills less than
+  half the box on each axis, so that its autocorrelation does not wrap;
+- $\eta$ is not a trigonometric polynomial at all. Multiplying by it convolves the
+  autocorrelation with $\eta$'s lag kernel, and the product is resolved only as far as
+  $\eta$ varies slowly on the grid's scale. A field of one sample shows the limit: on a
+  $16\times16$ grid of unit spacing with $\omega/c=6$ and a centred disc of radius
+  $\tfrac12$, the weights give the interpolant's integral to $10^{-12}$ and differ from
+  $\int\eta\,d^2k$ by $2\times10^{-3}$ (`tests/test_exact_disc_statistics.py`).
+
+At the motivating instrument, where the disc is hundreds of pixels across and $\eta$ varies
+by about $10^{-3}$ over the grid, a short propagated signal agrees with an independent
+integral using the true $\eta$ to $3\times10^{-7}$ of its trace peak (§7, Part III).
+
+The closure $\sum_j\sigma_jM_j\overline{y_j}N_j$ of the on-axis spectrum follows (3) with
+$\overline yN$ in place of $N$, under the same two conditions for the product
+$\overline yN$; the amplitude $\sum_j\sigma_jM_jN_j$ needs only $N$ inside the box.
 
 **The two results.** For an exact row:
 
@@ -201,8 +230,9 @@ with $\overline yN$ in place of $N$.
 - `aperture_on_axis_spectrum` is SEP 23 (7) with $W$ replaced by $M$.
 
 $M$ depends only on the grid, the row and the frequency. It is the disc's interpolant in
-the grid's own basis, so it is not tied to the pixel and needs no edge model. It is exact
-at any sampling, provided the field is compact.
+the grid's own basis, so it is not tied to the pixel and needs no edge model. It integrates
+the interpolants exactly at any sampling; the statistics equal the physical integrals as
+far as the conditions above hold.
 
 #### 4.4 The map from hole to disc
 
@@ -217,7 +247,12 @@ $$
 in stored coordinates. Bins with $\omega\le0$, or outside the active band, have $s=0$
 and collect nothing, as today. SEP 23's zeroing of images beyond $|\mathbf x|\ge z_m$ is
 not applied to $M$, which is defined on the whole grid. The existing paraxial reach check
-($|\mathbf X|+D/2<z_m$) keeps the disc inside the propagating cone.
+($|\mathbf X|+D/2<z_m$) keeps the disc inside the propagating cone, but not inside the
+sampled rectangle of transverse wavevector. Moving the disc's centre by $2\pi/\delta x$
+leaves $W$ unchanged on every lag, so a disc beyond a Nyquist limit $\pi/\delta x$
+integrates a periodic copy of the spectrum, and one crossing it part of one. An exact disc
+that reaches either limit, $|k_{c}|+R\ge\pi/\delta x$ on an axis, on an active bin is
+refused; on an inactive bin, where the state is zero, it is harmless.
 
 ### 5. Proposed interface
 
@@ -236,8 +271,12 @@ spec = StatsSpec(
 ```
 
 **`ApertureSet.field`**: `"total"` (default) or `"nonlinear"`. It is the field the set's
-two statistics reduce, $E$ or $N$ of (1). Any profile may use `"nonlinear"`. A set left at
-the default records and hashes as before.
+two statistics reduce, $E$ or $N$ of (1). Any profile may use `"nonlinear"`. Every
+`ApertureSet` now records `field`, the default included, so the configuration hash of a run
+with apertures changes, and such a run saved by an earlier version is not resumed by this
+one ([ADR-066](../decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash)).
+Future fields follow ADR-066 the same way: recording a new default may change a key, and
+resume across versions carries no migration requirement.
 
 **`profile="exact"`** (also allowed in `profiles`). It is refused with a
 `ProcessingError` naming the rule:
@@ -245,7 +284,13 @@ the default records and hashes as before.
 - under quadrature weighting;
 - with a non-zero edge;
 - without `field="nonlinear"`;
-- on a line route, where the route is checked.
+- on a line route, where the route is checked;
+- for a disc that reaches a transverse Nyquist limit on an active bin (§4.4), naming the
+  row and the frequency.
+
+Exact rows need even sample counts on both axes, two included; the grid spacing is the
+magnitude of an axis's entry 1, which on a two-sample axis is the negative Nyquist
+frequency.
 
 **Refused at the run or the evaluation:**
 - `field="nonlinear"` on a resumed run, which has no $E_0$;
@@ -253,9 +298,15 @@ the default records and hashes as before.
 - radial and planar routes, already refused for every far-field statistic.
 
 **Memory.** The memory ledger gains two entries:
-- the held launch field, one field volume, when any set asks for `"nonlinear"`;
+- the held launch field, one field volume, when a request asks for an aperture statistic
+  of a `"nonlinear"` set;
 - the exact weights, $8\,n_\text{exact}\,n_\text{live}\,n_x n_y$ bytes, where
-  $n_\text{live}$ counts the active bins with $\omega>0$.
+  $n_\text{live}$ counts the active bins with $\omega>0$, when a request asks for an
+  aperture statistic of a set with exact rows.
+
+Both are sized from the problem's own request at construction. A run whose request
+(`RunRequest.for_run`) asks for more takes them at its start, outside any step; a request
+that names only other statistics beside such a set takes neither.
 
 ### 6. Implementation strategies
 
@@ -341,10 +392,18 @@ runs:
 - **Concentric discs.** Each row is its own disc, alone or together, to rounding. A
   larger disc collects more.
 - **Zero cases.** A zero field, off-band bins and $\omega\le0$ collect exactly zero.
-- **Convergence of padded references.** Zero-pad the real-space transform of $N$ by
-  4, 8 and 16 and render a hard disc on the finer grid. The relative error to the exact
-  value falls strictly, and is below $10^{-3}$ at 16. This uses $N$ from a short slab run
-  of about ten steps.
+- **Convergence of padded references.** Zero-pad the real-space transform of a compact
+  field by 4, 8 and 16 and render a hard disc on the finer grid. The relative error to the
+  exact value falls strictly, and is below $10^{-3}$ at 16.
+- **The interpolant, not the integrand.** A field of one sample whose energy integrand is
+  the admittance alone: the weights give the disc integral of the samples' interpolant to
+  $10^{-12}$, and differ from the admittance's own integral by far more (§4.3).
+- **A propagated weak signal.** A short Kerr run on `numpy_ref`, weak enough that $E$ and
+  $UE_0$ cancel to under 1 %. $N$ is formed in the test from the exported fields. Both
+  published statistics of each exact hole, the closure included, are compared with the
+  disc integrals of $N$'s continuous spectrum by a 64 × 128 polar rule, with the true
+  admittance at every node, to $10^{-5}$ of that hole's trace peak, a third of the
+  application target.
 - **The launch plane.** Every nonlinear aperture statistic is exactly zero at $z_0$, on
   both backends.
 - **Backend parity.** `numpy_ref` against native for both nonlinear statistics and for
@@ -358,7 +417,12 @@ runs:
 - **The $J_1$ helper** against 40-digit values at 19 arguments from 0 to 250, across the
   three methods and at their crossings, to an absolute $5\times10^{-16}$. That is twice the
   prototype's measured error, fixed as a budget.
-- **Refusals and the memory ledger**, to the byte.
+- **Refusals and the memory ledger**, to the byte: a disc crossing a Nyquist limit,
+  partly or wholly, on a rectangular grid, and one crossing only on inactive bins, which is
+  accepted; a zero launch in a gain medium on both backends; a beam-only request beside a
+  nonlinear exact set, which allocates nothing; a run whose request asks for nonlinear
+  exact holes its backend was not built for; and $2\times8$, $8\times2$ and $2\times2$
+  grids, with the area identity and backend agreement.
 - **Device.** The `gpu` lane on a CUDA build. The cost per save plane of the fused
   reduction, and the one-off table build, at the production shape on an NVIDIA A40, with
   the hardware recorded.
@@ -366,15 +430,21 @@ runs:
 ### 8. Documentation
 
 - **Manual.** In `docs/guide/results/statistics.md`, a section on exact discs for the
-  nonlinear field: what $N$ is, the compact-support condition, the cost and an example.
-  Rows in the catalogue and definitions pages.
+  nonlinear field: what $N$ is, what the weight integrates and when that is the physical
+  integral, the Nyquist refusal, the cost, an example, and a convergence check a user can
+  run: the two aperture statistics at fixed physical apertures and frequencies, first with
+  the transverse box enlarged at fixed real-space spacing, then with the spacing refined at
+  fixed box, each change reported relative to the hole's trace peak. Rows in the catalogue
+  and definitions pages.
 - **Design.** `backends.md` §3.13, `accuracy.md` (the exactness contract and its
   condition) and `kernel-contract.md` (the stats leaf).
 - No gallery example. The guide's snippet runs in `tests/test_guide_snippets.py`.
 
 ### 9. Compatibility and impact
 
-- **Additive.** Existing sets record and hash as before, and no default changes.
+- **Additive in behaviour.** No default changes. Every recorded `ApertureSet` gains the
+  `field` entry, so a run with apertures has a new configuration hash, and its resume
+  across this version is refused (§5, ADR-066).
 - **Kernel schema.** It bumps if the stats leaf is frozen (§6).
 - **The output schema** is unchanged: the statistics' shapes and units are those of SEP 23.
 - **Luna.jl** has no counterpart.
@@ -403,9 +473,11 @@ One branch and one pull request, with phases as commits:
 ### 12. Open questions
 
 - **Q1.** Should a wrap diagnostic (the share of $N$'s real-space energy near the box edge)
-  become a statistic? Deferred to an issue.
-- **Q2.** Should exact rows accept a bin subset, to bound the table? Deferred: the table
-  is about one field volume at the motivating shape.
+  become a statistic? **Deferred** by the maintainer (review R8): an edge-energy fraction
+  would miss the weighted-integrand error of §4.3, so the manual gives the convergence
+  check of §8 instead.
+- **Q2.** Should exact rows accept a bin subset, to bound the table? **Deferred** by the
+  maintainer (review R8): the table is about one field volume at the motivating shape.
 
 ### 13. References
 

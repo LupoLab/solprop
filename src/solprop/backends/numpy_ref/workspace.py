@@ -290,12 +290,6 @@ class NumpyWorkspace:
         resume : bool
             Whether `field` came back from a saved plane, and so never takes the
             ``input`` draw.
-
-        Raises
-        ------
-        BackendError
-            If the run's apertures reduce the nonlinear part of the field and the
-            state is a resume, which carries no launch field (SEP 53).
         """
         values = field
         drawn = self._noise_field(noise)
@@ -316,16 +310,35 @@ class NumpyWorkspace:
         self._noise = drawn if model == "modified" else None
         self._input_floor = drawn if model == "input" else None
         self.stage_source.reset_alarm()
-        if self._wants_launch:
-            if resume:
-                msg = (
-                    "apertures with field='nonlinear' subtract the launch field "
-                    "carried to each plane, and a resumed run does not carry it; "
-                    "start the run from its launch"
-                )
-                raise BackendError(msg)
-            self._launch = self._state.copy()
-            self._launch_z = z
+        self._launch = None
+
+    def hold_launch(self, z: float, *, resume: bool) -> None:
+        """Keep the loaded state as the launch field nonlinear apertures subtract.
+
+        SEP 53: a session whose run asks for apertures with ``field="nonlinear"`` calls
+        this after loading its start, whatever request the workspace was built for.
+
+        Parameters
+        ----------
+        z : float
+            The launch position, m.
+        resume : bool
+            Whether the loaded state is a resumed plane.
+
+        Raises
+        ------
+        BackendError
+            On a resume, which carries no launch field.
+        """
+        if resume:
+            msg = (
+                "apertures with field='nonlinear' subtract the launch field carried to "
+                "each plane, and a resumed run does not carry it; start the run from "
+                "its launch"
+            )
+            raise BackendError(msg)
+        self._launch = self.committed().copy()
+        self._launch_z = z
 
     def install(self, state: _State) -> None:
         """Make an array the committed state, as it is.
@@ -1197,7 +1210,19 @@ class NumpyWorkspace:
         if self._launch is not None and holds_launch(spec):
             # N = E - U(z, z0) E0: at the launch U is exp(0) = 1 and the state is the
             # loaded launch, so N is exactly zero there (SEP 53 section 4.1).
-            nonlinear = state - self.propagator(self._launch_z, z) * self._launch
+            with np.errstate(over="ignore", invalid="ignore"):
+                flow = self.propagator(self._launch_z, z)
+            if not np.all(np.isfinite(flow)):
+                # SEP 53 (R3): a gain bin's flow from the launch overflows binary64,
+                # so N cannot be formed; refused before anything is published.
+                msg = (
+                    "the launch field carried by the linear flow over "
+                    f"{z - self._launch_z:g} m overflows binary64 on an active bin (a "
+                    "gain medium): apertures with field='nonlinear' cannot form the "
+                    "nonlinear part there"
+                )
+                raise BackendError(msg)
+            nonlinear = state - flow * self._launch
         return self.statistics.collect(
             spec, state, z, alarm=self.stage_source.alarm, nonlinear=nonlinear
         )
@@ -1316,7 +1341,9 @@ class NumpyWorkspace:
             # All of them are on the active bins alone.
             # The held launch field and the exact apertures' weights (SEP 53).
             "far_field_launch": (
-                16 * math.prod(problem.shape) if self._wants_launch else 0
+                16 * math.prod(problem.shape)
+                if self._wants_launch or self._launch is not None
+                else 0
             ),
             "far_field_exact_weights": self.statistics.exact_weight_bytes,
             "coupled_flow_factors": 0

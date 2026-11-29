@@ -13,6 +13,7 @@
 #include "solprop_native/response/far_field.hpp"
 
 #include "solprop_native/runtime/launch.hpp"
+#include "solprop_native/runtime/refuse.hpp"
 
 #include <Kokkos_Core.hpp>
 
@@ -114,57 +115,75 @@ FarFieldPass::FarFieldPass(const Problem& problem, ExecutionSpace execution)
     const auto bands = far_field_band_count(n_x_, n_y_, slots, n_omega_);
     partials_ = RealView("solprop_native.far_field.partials", bands * slots * n_omega_);
   }
-  n_exact_ = problem.spatial.far_field_exact;
-  if (n_exact_ != 0)
-    size_exact(problem);
+  overflow_ =
+      Kokkos::View<int, Layout, MemorySpace>("solprop_native.far_field.overflow");
+  prepare_exact(problem);
+  if (problem.spatial.far_field_exact != 0)
+    size_exact(problem.spatial.far_field_exact);
   execution_.fence("solprop_native far-field axes");
 }
 
-void FarFieldPass::size_exact(const Problem& problem) {
-  if (n_exact_ > max_rows)
+void FarFieldPass::prepare_exact(const Problem& problem) {
+  // The positive grid spacing on each axis: entry 1 of an FFT-order axis, whose sign
+  // is that of the negative Nyquist frequency on a two-sample axis (SEP 53, R5).
+  step_x_ = n_x_ > 1 ? std::abs(problem.spatial.k_x[1]) : 0.0;
+  step_y_ = n_y_ > 1 ? std::abs(problem.spatial.k_y[1]) : 0.0;
+  if (problem.grid.active_mask.size() != n_omega_ ||
+      problem.grid.omega.size() != n_omega_)
+    return;
+  // The live bins: active, at positive frequency, where the scale is positive and the
+  // state is not masked to zero.
+  live_.clear();
+  live_slot_.assign(n_omega_, n_omega_);
+  for (std::size_t bin = 0; bin < n_omega_; ++bin)
+    if (problem.grid.active_mask[bin] != 0U && problem.grid.omega[bin] > 0.0) {
+      live_slot_[bin] = live_.size();
+      live_.push_back(bin);
+    }
+  n_live_ = live_.size();
+}
+
+void FarFieldPass::size_exact(const std::size_t rows) {
+  if (rows > max_rows)
     throw std::invalid_argument("at most 16 exact apertures");
   if (n_x_ < 2 || n_y_ < 2 || n_x_ % 2 != 0 || n_y_ % 2 != 0)
     throw std::invalid_argument(
         "exact apertures need a plane of even transverse sample counts");
-  step_x_ = problem.spatial.k_x[1];
-  step_y_ = problem.spatial.k_y[1];
-  if (!(step_x_ > 0.0) || !(step_y_ > 0.0))
-    throw std::invalid_argument("exact apertures need increasing FFT-order axes");
-  if (problem.grid.active_mask.size() != n_omega_ ||
-      problem.grid.omega.size() != n_omega_)
-    throw std::invalid_argument("exact apertures need the active mask and frequencies");
-  // The live bins: active, at positive frequency, where the scale is positive and the
-  // state is not masked to zero.
-  std::vector<std::size_t> live;
-  std::vector<std::size_t> index(n_omega_, n_omega_);
-  for (std::size_t bin = 0; bin < n_omega_; ++bin)
-    if (problem.grid.active_mask[bin] != 0U && problem.grid.omega[bin] > 0.0) {
-      index[bin] = live.size();
-      live.push_back(bin);
-    }
-  n_live_ = live.size();
-  live_index_ = BinView("solprop_native.far_field.live_index", n_omega_);
-  const auto host_index = Kokkos::create_mirror_view(live_index_);
-  for (std::size_t bin = 0; bin < n_omega_; ++bin)
-    host_index(bin) = index[bin];
-  Kokkos::deep_copy(execution_, live_index_, host_index);
+  if (!(step_x_ > 0.0) || !(step_y_ > 0.0) || live_slot_.size() != n_omega_)
+    throw std::invalid_argument(
+        "exact apertures need the grid's axes, active mask and frequencies");
+  n_exact_ = rows;
+  exact_key_.clear();
+  if (live_index_.size() != n_omega_) {
+    live_index_ = BinView("solprop_native.far_field.live_index", n_omega_);
+    const auto host_index = Kokkos::create_mirror_view(live_index_);
+    for (std::size_t bin = 0; bin < n_omega_; ++bin)
+      host_index(bin) = live_slot_[bin];
+    Kokkos::deep_copy(execution_, live_index_, host_index);
+  }
   if (n_live_ == 0)
     return;
-  live_bins_ = BinView("solprop_native.far_field.live_bins", n_live_);
-  const auto host_bins = Kokkos::create_mirror_view(live_bins_);
-  for (std::size_t entry = 0; entry < n_live_; ++entry)
-    host_bins(entry) = live[entry];
-  Kokkos::deep_copy(execution_, live_bins_, host_bins);
+  if (live_bins_.size() != n_live_) {
+    live_bins_ = BinView("solprop_native.far_field.live_bins", n_live_);
+    const auto host_bins = Kokkos::create_mirror_view(live_bins_);
+    for (std::size_t entry = 0; entry < n_live_; ++entry)
+      host_bins(entry) = live_[entry];
+    Kokkos::deep_copy(execution_, live_bins_, host_bins);
+  }
   const std::size_t columns = n_x_ * n_y_;
   exact_ = RealView("solprop_native.far_field.exact", columns * n_exact_ * n_live_);
   // The build's batch of 2-D transforms, bounded at 64 MiB.
-  exact_batch_ = std::clamp<std::size_t>(
+  const std::size_t batch = std::clamp<std::size_t>(
       exact_build_budget / (sizeof(Complex) * columns), 1, n_live_ * n_exact_);
-  exact_buffer_ =
-      ComplexView3("solprop_native.far_field.exact_buffer", exact_batch_, n_y_, n_x_);
-  exact_plan_ = std::make_unique<ExactPlan>(execution_, exact_buffer_, exact_buffer_,
-                                            KokkosFFT::Direction::backward,
-                                            KokkosFFT::axis_type<2>{-2, -1});
+  if (batch != exact_batch_ || !exact_plan_) {
+    exact_batch_ = batch;
+    exact_plan_.reset();
+    exact_buffer_ =
+        ComplexView3("solprop_native.far_field.exact_buffer", exact_batch_, n_y_, n_x_);
+    exact_plan_ = std::make_unique<ExactPlan>(execution_, exact_buffer_, exact_buffer_,
+                                              KokkosFFT::Direction::backward,
+                                              KokkosFFT::axis_type<2>{-2, -1});
+  }
 }
 
 std::size_t FarFieldPass::partial_bytes() const noexcept {
@@ -236,9 +255,12 @@ std::vector<double> FarFieldPass::run(const std::uint64_t flags,
       throw std::invalid_argument("region edges must not be NaN");
   const bool apertures_asked =
       (flags & (far_field_collected | far_field_amplitude)) != 0;
-  if (apertures_asked && n_exact > n_exact_)
-    throw std::invalid_argument("the request has more exact apertures than the pass "
-                                "was sized for");
+  if (apertures_asked && n_exact > n_exact_) {
+    // A run's request with more exact rows than the problem's own (RunRequest.for_run):
+    // the table grows here, outside any trial step, as the band partials do.
+    execution_.fence("solprop_native far-field exact resize");
+    size_exact(n_exact);
+  }
   if (!inputs.launch.empty() &&
       (inputs.launch.extent(0) != field.extent(0) ||
        inputs.launch.extent(1) != field.extent(1) ||
@@ -326,12 +348,26 @@ std::vector<double> FarFieldPass::run(const std::uint64_t flags,
       exact_key_ = std::move(key);
     }
   }
+  const bool subtracting = !inputs.launch.empty() && apertures_asked;
+  if (subtracting)
+    Kokkos::deep_copy(execution_, overflow_, 0);
   accumulate(layout, n_bands, n_apertures, n_regions, exponent,
              Sharing{.centre = shared, .distance = one_distance, .circles = circles},
              field, inputs);
   finish(layout, n_bands, n_apertures, n_regions, intensity_factor, packed_size);
   Kokkos::deep_copy(execution_, host_packed_, packed_);
+  int overflowed = 0;
+  if (subtracting)
+    Kokkos::deep_copy(execution_, overflowed, overflow_);
   execution_.fence("solprop_native far-field statistics boundary");
+  if (overflowed != 0)
+    // solprop SEP 53 (R3): a gain bin's flow over the distance from the launch is not
+    // representable, so N is not; refused before anything is published.
+    throw BackendRefusal(
+        "the launch field carried by the linear flow over " +
+        std::to_string(inputs.distance) +
+        " m overflows binary64 on an active bin (a gain medium): apertures with "
+        "field='nonlinear' cannot form the nonlinear part there");
   return {host_packed_.data(), host_packed_.data() + packed_size};
 }
 
@@ -469,6 +505,7 @@ void FarFieldPass::accumulate(const FarFieldLayout& layout, const std::size_t n_
   const auto launch = inputs.launch;
   const double distance = inputs.distance;
   const auto exact = exact_;
+  const auto overflow = overflow_;
   const auto live_index = live_index_;
   const auto n_exact = n_exact_;
   const auto n_live = n_live_;
@@ -550,6 +587,9 @@ void FarFieldPass::accumulate(const FarFieldLayout& layout, const std::size_t n_
                   const double magnitude = Kokkos::exp(argument.real());
                   const Complex flow(magnitude * Kokkos::cos(argument.imag()),
                                      magnitude * Kokkos::sin(argument.imag()));
+                  if (live &&
+                      !(Kokkos::isfinite(flow.real()) && Kokkos::isfinite(flow.imag())))
+                    Kokkos::atomic_store(&overflow(), 1);
                   double through_power = 0.0;
                   for (std::size_t pol = 0; pol < n_pol; ++pol) {
                     const Complex value = field(column * n_pol + pol, bin) -

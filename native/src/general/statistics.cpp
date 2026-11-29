@@ -1485,8 +1485,14 @@ std::vector<double> GeneralWorkspace::aperture_statistics(
 }
 
 void GeneralWorkspace::hold_launch(const double z) {
-  if (!initialized_ || launch_.empty())
-    throw std::logic_error("this workspace holds no launch field");
+  if (!initialized_ || !far_field_)
+    throw std::logic_error("a launch field needs a loaded state on a Cartesian grid");
+  // Allocated at construction for the problem's own request; a run whose request asks
+  // for nonlinear apertures when that one did not allocates it here, at its start
+  // (RunRequest.for_run), never in a trial step.
+  if (launch_.empty())
+    launch_ = ComplexView2("solprop_native.far_field.launch", problem_.n_columns(),
+                           problem_.dims.n_omega);
   graph::deep_copy(execution_space_, launch_, current_);
   execution_space_.fence("solprop_native launch field");
   launch_z_ = z;
