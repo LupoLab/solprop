@@ -336,6 +336,22 @@ def test_closing_the_reference_releases_its_exact_weights():
     assert tables.held_exact_bytes == 0
 
 
+def test_a_run_requests_tables_and_weights_are_formed_once():
+    # A backend built for `energy` serving a run of exact holes forms that run's tables
+    # and weights once, not at every plane (RunRequest.for_run).
+    grid, problem, _ = kerr_problem(StatsSpec(names=("energy",)))
+    tables = backend_spatial.FarFieldTables(problem, StatsSpec(names=("energy",)))
+    statistics = spec()
+    first, again = tables.for_spec(statistics), tables.for_spec(statistics)
+    assert first is not None and first is again
+    weights = tables.exact_for(first)
+    assert weights and tables.exact_for(again) is weights
+    assert tables.held_exact_bytes == sum(one.nbytes for one in weights.values())
+    tables.close()
+    assert tables.held_exact_bytes == 0
+    del grid
+
+
 @pytest.mark.parametrize("backend", ["native", "numpy_ref"])
 def test_a_resume_is_refused_by_name(backend):
     grid, problem, run_request, field, _ = built("envelope", 1)

@@ -504,21 +504,38 @@ class FarFieldTables:
         # Formed at the first call that reads them: a compiled backend holds the
         # tables for their constants and forms its own weights on the device.
         self._exact: dict[int, np.ndarray] | None = None
+        # The tables and weights of the last other spec a call handed it: a run's own
+        # request (RunRequest.for_run) keeps one spec for all its planes and rows.
+        self._other: tuple[StatsSpec, ApertureTables | None] | None = None
+        self._other_exact: dict[int, np.ndarray] | None = None
 
     @property
     def exact_bytes(self) -> int:  # numpydoc ignore=RT01
-        """The exact weights' size in bytes once formed, for the memory ledger."""
+        """The exact weights' size in bytes, for the memory ledger.
+
+        The problem's own request's, once formed or not, and those formed for a run's
+        other request.
+        """
+        other = (
+            0
+            if self._other_exact is None
+            else sum(weights.nbytes for weights in self._other_exact.values())
+        )
         if self._held is None or self._held.profiles is None:
-            return 0
+            return other
         if not (set(self._spec.names) | set(self._spec.periodic)) & _THROUGH_APERTURES:
-            return 0
+            return other
         rows = self._held.profiles.count("exact")
-        return 8 * rows * int(self._held.scale.shape[1]) * self._held.n_columns
+        return other + 8 * rows * int(self._held.scale.shape[1]) * self._held.n_columns
 
     @property
     def held_exact_bytes(self) -> int:  # numpydoc ignore=RT01
         """The exact weights formed and still held, in bytes; zero before or after."""
-        return 0 if self._exact is None else sum(w.nbytes for w in self._exact.values())
+        return sum(
+            sum(weights.nbytes for weights in held.values())
+            for held in (self._exact, self._other_exact)
+            if held is not None
+        )
 
     def close(self) -> None:
         """Release the exact weights formed for the held tables. Idempotent.
@@ -526,6 +543,8 @@ class FarFieldTables:
         A later call that reads them forms them again.
         """
         self._exact = None
+        self._other = None
+        self._other_exact = None
 
     def exact_for(self, tables: ApertureTables | None) -> dict[int, np.ndarray]:
         """Return the exact rows' weights for tables :meth:`for_spec` returned.
@@ -547,6 +566,10 @@ class FarFieldTables:
             if self._exact is None:
                 self._exact = exact_weights(tables, self._problem.grids)
             return self._exact
+        if self._other is not None and tables is self._other[1]:
+            if self._other_exact is None:
+                self._other_exact = exact_weights(tables, self._problem.grids)
+            return self._other_exact
         return exact_weights(tables, self._problem.grids)
 
     def for_spec(self, spec: StatsSpec) -> ApertureTables | None:
@@ -561,8 +584,9 @@ class FarFieldTables:
         -------
         solprop.spatial.ApertureTables or None
             The held tables when the spec carries the problem's own apertures and
-            regions and they were formed, tables formed for this spec otherwise, and
-            ``None`` when it names no far-field statistic.
+            regions and they were formed; the last other spec's tables when it carries
+            its apertures and regions; tables formed and kept for this spec otherwise;
+            and ``None`` when it names no far-field statistic.
         """
         if not set(spec.names) & set(FAR_FIELD_STATISTICS):
             return None
@@ -572,9 +596,17 @@ class FarFieldTables:
             and np.array_equal(spec.spectral_regions, self._held.regions)
         ):
             return self._held
-        return aperture_tables(
+        if (
+            self._other is not None
+            and spec.apertures is self._other[0].apertures
+            and np.array_equal(spec.spectral_regions, self._other[0].spectral_regions)
+        ):
+            return self._other[1]
+        tables = aperture_tables(
             spec, self._problem.grids, self._problem.transform.geometry
         )
+        self._other, self._other_exact = (spec, tables), None
+        return tables
 
 
 def collect_spatial(
