@@ -515,6 +515,18 @@ class FarFieldTables:
         rows = self._held.profiles.count("exact")
         return 8 * rows * int(self._held.scale.shape[1]) * self._held.n_columns
 
+    @property
+    def held_exact_bytes(self) -> int:  # numpydoc ignore=RT01
+        """The exact weights formed and still held, in bytes; zero before or after."""
+        return 0 if self._exact is None else sum(w.nbytes for w in self._exact.values())
+
+    def close(self) -> None:
+        """Release the exact weights formed for the held tables. Idempotent.
+
+        A later call that reads them forms them again.
+        """
+        self._exact = None
+
     def exact_for(self, tables: ApertureTables | None) -> dict[int, np.ndarray]:
         """Return the exact rows' weights for tables :meth:`for_spec` returned.
 

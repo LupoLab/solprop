@@ -14,6 +14,7 @@ CUDA or HIP build (``poe test-gpu``).
 
 import dataclasses
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -318,6 +319,23 @@ def test_the_reference_ledger_names_the_launch_and_the_weights():
     assert ledger["far_field_exact_weights"] == 8 * 2 * grid.n_omega * plane.n_columns
 
 
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.BoundaryWarning")
+def test_closing_the_reference_releases_its_exact_weights():
+    # The reference forms the weights on the first plane that reads them; closing the
+    # backend releases them, so a closed preparation held alive keeps no table.
+    grid, problem, request = kerr_problem(spec())
+    owner = select("numpy_ref", problem, request, grid=grid)
+    # The held cache, reached through the reference's own workspace.
+    reference_backend: Any = owner
+    tables = reference_backend._workspace.statistics._far_field
+    try:
+        session_run(owner, problem, request, export=None)
+        assert tables.held_exact_bytes > 0
+    finally:
+        owner.close()
+    assert tables.held_exact_bytes == 0
+
+
 @pytest.mark.parametrize("backend", ["native", "numpy_ref"])
 def test_a_resume_is_refused_by_name(backend):
     grid, problem, run_request, field, _ = built("envelope", 1)
@@ -561,11 +579,13 @@ def test_a_weak_propagated_signal_matches_its_disc_integrals():
     launch, plane = result.fields[0], result.fields[-1]
     observation = result.observations[-1]
     distance = observation.z - result.observations[0].z
-    linear, _ = separable_values(problem.linear.separable)
+    operator = problem.linear.separable
+    geometry = problem.transform.geometry
+    assert operator is not None and geometry is not None
+    linear, _ = separable_values(operator)
     part = plane - np.exp(distance * linear) * launch
     # The signal is weak: N is under 1 % of the field it is taken from.
     assert np.max(np.abs(part)) < 1e-2 * np.max(np.abs(plane))
-    geometry = problem.transform.geometry
     tables = aperture_tables(statistics, problem.grids, geometry)
     assert tables is not None
     n_x, n_y = geometry.shape

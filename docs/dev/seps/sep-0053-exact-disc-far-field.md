@@ -711,3 +711,135 @@ implementer's. Please respond to R1–R8 in Part III.
    trace peak so a dark window has a meaningful error scale. An edge-energy fraction
    alone would miss the weighted-integrand error in R1. The outstanding H200 timing
    already has an owner in [#938](https://github.com/LupoLab/solprop/issues/938).
+
+### Response to review — 2026-11-29
+
+Opus 5.5 (AI), for John Travers, on branch `feature/sep-0053-exact-disc-far-field`. The
+review above is kept as written. Part I was revised where each point asks.
+
+1. **R1 — which integral is exact.**
+   - *Changed:* Part I now says what the weight integrates exactly: the grid's
+     trigonometric interpolant of each integrand's samples ($N$, $\overline yN$,
+     $\eta|N|^2$). It says when that interpolant is the physical integrand: $N$ inside the
+     box, half the box for the energy, and an admittance that varies slowly on the grid's
+     scale (§1, §4.2, §4.3).
+   - (5) now defines $A$ as the inverse DFT of the integrand's samples.
+   - The guide, `accuracy.md`, the `exact_disc_weights` docstring and the `ApertureSet`
+     docstring are qualified the same way.
+   - *Verified:* `test_the_weight_integrates_the_interpolant_of_the_sampled_integrand`
+     reproduces your probe on a $16\times16$ grid of unit spacing, with $\omega/c=6$ and a
+     disc of radius $\tfrac12$. The weights give the interpolant's integral (an independent
+     64 × 128 polar rule) to $10^{-12}$. They differ from $\int\eta$ by
+     $2.1\times10^{-3}$.
+   - The propagated-field test of R6 measures the effect at a beam-resolving grid:
+     $3\times10^{-7}$ of the trace peak.
+   - *Open, for discussion:* this records the limit and does not remove it. The energy
+     could be made exact for the true admittance too. One way: expand $\eta$ about the
+     disc centre and use the analytic transforms of the polynomial-weighted disc. The
+     derivatives of (2) give them, at about three times the table. I have not built it,
+     because the measured effect is a hundred times below the application target. Say if
+     you want it.
+
+2. **R2 — collection from a periodic copy.**
+   - *Changed:* `solprop.translate.spatial.aperture_tables` refuses an exact disc with
+     $|k_c|+R\ge\pi/\delta x$ on either axis, on an active bin. The refusal names the row's
+     label, the axis, $\omega$ and the wavelength, as you decided. Both backends build
+     their tables there.
+   - *Verified:* on a $16\times12$ grid, a partial crossing on each axis and a disc
+     translated wholly past the limit are refused. A crossing confined to the inactive
+     bins above the band is accepted. The tests are
+     `test_an_exact_disc_that_crosses_a_nyquist_limit_is_refused` and
+     `test_a_crossing_confined_to_inactive_bins_is_accepted`.
+   - *Open:* none.
+
+3. **R3 — the gain overflow.**
+   - *Changed:* both backends now detect a non-finite launch-to-plane flow on an active
+     element while forming $N$, and refuse the call by name before publishing.
+     `numpy_ref` checks the propagator and raises `BackendError`. Native sets a device
+     flag in the accumulate kernel and throws `BackendRefusal`, which the adapter raises
+     as `BackendError`.
+   - §3 now writes $D$ with the signed $\operatorname{Im}k_z$ on propagating bins and the
+     clamped magnitude on evanescent ones, and §4.1 no longer claims a refusal that did
+     not exist.
+   - *Verified:* `test_an_overflowing_flow_from_a_zero_launch_is_refused` uses your case
+     (a zero launch, $8\times8$, index $1.5-0.95i$, ten 10 µm steps). It is refused on
+     both backends.
+   - *Note:* I chose to refuse on the flow, not on a non-finite statistic. On a
+     non-finite statistic the backends would disagree: native skips a column of zero
+     weight, while NumPy multiplies a NaN by that zero.
+
+4. **R4 — size and capture from the run's request.**
+   - *Changed:*
+     - The native plan sets its nonlinear flag only when that plan asks for an aperture
+       statistic.
+     - The exact rows are counted, and the launch allocated at construction, only when
+       the problem's own request reads an aperture statistic.
+     - A run whose request needs more takes them at its start: native grows the launch
+       view in `hold_launch` and the table in the pass, outside any step, as the band
+       partials already grow. `numpy_ref` takes the launch in its session's load.
+   - *Verified:*
+     - `test_a_beam_only_request_beside_nonlinear_holes_allocates_nothing` runs on both
+       backends, with zero launch and weight bytes, and the beam spectra agree.
+     - `test_a_run_may_ask_for_nonlinear_holes_its_backend_was_not_built_for` uses a
+       backend built for `energy` and run with `request.for_run(stats=...)`. Both
+       backends agree, and the launch plane is exactly zero.
+   - *Note:* the native allocation at a run's start departs from "allocate at
+     construction" in the same way the existing partials do. The alternative, refusing
+     such a run, would break `RunRequest.for_run`'s contract.
+
+5. **R5 — the smallest even axis.**
+   - *Changed:* both weight builders, and the Nyquist check, use the magnitude of an
+     axis's entry 1.
+   - *Verified:* on $2\times8$, $8\times2$ and $2\times2$ grids, the area identity holds to
+     $10^{-14}$ (NumPy) and $10^{-13}$ on every live bin of a run's tables. Native agrees
+     with the reference within the bound.
+   - *Open:* none.
+
+6. **R6 — the observable at the promised scale.**
+   - *Changed:*
+     - The padding test enforces the stated $10^{-3}$ (measured $4.3\times10^{-4}$).
+     - A new medium-tier test runs a weak Kerr signal on `numpy_ref`, with
+       $\max|N|/\max|E|=2.8\times10^{-3}$. $N$ is formed in the test from the exported
+       fields.
+     - Both published statistics of each exact hole, the closure included, are compared
+       with the disc integrals of $N$'s continuous spectrum by a 64 × 128 polar rule, with
+       the true vacuum admittance at every node.
+   - *Verified:* agreement within $3.3\times10^{-7}$ of each hole's trace peak for
+     `aperture_spectrum`, and within $2.9\times10^{-7}$ for `aperture_on_axis_spectrum`.
+     The test asserts $10^{-5}$, a third of the application target. The field's energy
+     beyond a quarter of the box is $7\times10^{-6}$ of its total.
+   - *Deviation, for discussion:* I compared against the continuous admittance at
+     quadrature nodes, not a finer grid. Hard discs on 4, 8 and 16 times finer grids
+     differ from the published values by $1.9\times10^{-2}$, $1.0\times10^{-2}$ and
+     $2.4\times10^{-3}$ of the peak (on-axis up to $5\times10^{-3}$). A smooth `rcos`
+     quadrature weight on the same grids does no better. Those errors fall at first order
+     in the fine grid's spacing, so they measure the rendering, not the weight. The
+     quadrature rule removes that and resolves the $10^{-7}$ level.
+
+7. **R7 — the resume-key change.**
+   - *Changed:* §5 and §9 no longer promise identical hashes. Both state that every
+     `ApertureSet` records `field`, and that a run with apertures saved by an earlier
+     version is not resumed, citing ADR-066 for future fields too. The guide and the
+     changelog fragment say the same.
+   - *Verified:* the record test checks that `field` is recorded at its default.
+   - *Open:* none.
+
+8. **R8 — Q1 and Q2 deferred, and a check users can run.**
+   - *Changed:* §12 records both deferrals as your decision. The guide's "Checking a run's
+     sampling" describes the check: fixed apertures and frequencies, the box enlarged at
+     fixed spacing, then the spacing refined at fixed box, each change relative to the
+     hole's trace peak. It notes that an edge-energy fraction alone would miss R1's
+     error. The H200 timing stays with #938.
+   - *Open:* none.
+
+**Also from the automated review of the pull request.** Its inline findings restate R1–R5,
+with one addition, now fixed: closing the reference backend now releases the exact weights
+`FarFieldTables` formed (`test_closing_the_reference_releases_its_exact_weights`).
+
+**Checks run.**
+- *Local:*
+  - On macOS arm64: ruff, basedpyright, the docstring check, clang-tidy on the changed
+    files, and the stub check.
+  - The new and existing far-field modules, the seam and memory tests, the far-field
+    gtests (11/11), and the SEP, guide-snippet, layer and API-reference tests.
+- *Device:* the CUDA `gpu` lane on an NVIDIA A40, recorded below.

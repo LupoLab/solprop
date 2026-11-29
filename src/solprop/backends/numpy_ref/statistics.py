@@ -148,8 +148,9 @@ class ReferenceStatistics:
         return self._far_field.exact_bytes
 
     def close(self) -> None:
-        """Release the weight buffer. Idempotent."""
+        """Release the weight buffer and the exact apertures' weights. Idempotent."""
         self._power_weight = np.empty(0)
+        self._far_field.close()
 
     def collect(
         self,
