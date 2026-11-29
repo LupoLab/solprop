@@ -13,6 +13,9 @@ All notable changes to solprop are recorded here. The format follows
 
 ### Fixed
 
+- Fixed a runtime type-check failure when comparing step-index fibre modes with NumPy
+  scalar refractive indices. `StepIndexMode.same_guide()` now returns a Python boolean
+  for these inputs (#945).
 - Fixed the Windows x64 native wheel build, which the CI image's MSVC STL refused for a Clang older than 22: the job now installs a pinned, checksummed LLVM 22.1.8 (#940).
 
 ## [0.3.0] - 2026-11-18

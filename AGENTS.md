@@ -91,6 +91,10 @@ validity range is cited to its primary source; say what you verified and what yo
   re-derived, chosen deliberately, tested against an independent reference and documented;
   deliberate differences from Luna.jl go in `docs/guide/workflows/luna.md`.
 - **Refactor what the task touches;** unrelated cleanup goes in its own commit or pull request.
+- **Scope resume support to restarting the same run.** Record new configuration fields
+  even at their defaults, and allow the hash to change across versions. Reading older
+  files of the current output schema is a separate guarantee under
+  [ADR-066](docs/dev/decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash).
 - **Open an issue for what you find and do not fix** — a bug, a wrong statement, a missing
   test, a slow path — straight away, searching first ([`CONTRIBUTING.md`](CONTRIBUTING.md)).
   A fix says `Closes #N` in a pull request based on `main`, or comments on the issue.
