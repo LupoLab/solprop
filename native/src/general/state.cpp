@@ -315,9 +315,13 @@ GeneralState::axis_populations(const std::vector<double>& matrix,
 }
 std::vector<double> GeneralState::aperture_statistics(
     const std::uint64_t flags, const std::vector<double>& apertures, const int exponent,
-    const std::vector<double>& regions, const double intensity_factor) {
+    const std::vector<double>& regions, const double intensity_factor,
+    const bool nonlinear, const double z) {
   return with_team(&GeneralWorkspace::aperture_statistics, flags, apertures, exponent,
-                   regions, intensity_factor);
+                   regions, intensity_factor, nonlinear, z);
+}
+void GeneralState::hold_launch(const double z) {
+  with_team(&GeneralWorkspace::hold_launch, z);
 }
 void GeneralState::finish(const double dz) { with_team(&GeneralWorkspace::finish, dz); }
 void GeneralState::bind_monitor(const std::vector<double>& weights,

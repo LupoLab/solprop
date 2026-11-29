@@ -413,6 +413,18 @@ def _far_field_statistics(
     - Returns: the requested statistics of :data:`_SAVED_FAR_FIELD`, keyed by name.
     """
     names = [name for name in spec.names if name in _SAVED_FAR_FIELD]
+    apertures = spec.apertures
+    if (
+        apertures is not None
+        and apertures.field == "nonlinear"
+        and {"aperture_spectrum", "aperture_on_axis_spectrum"} & set(names)
+    ):
+        msg = (
+            "apertures with field='nonlinear' reduce the state less the launch field "
+            "carried by the run's linear flow, which a saved plane does not carry; a "
+            "backend forms them during the run (SEP 53)"
+        )
+        raise OutputError(msg)
     space = flux.space
     if isinstance(space, PlanarGrid):
         msg = "the far-field statistics read a Cartesian or line grid, not a planar one"

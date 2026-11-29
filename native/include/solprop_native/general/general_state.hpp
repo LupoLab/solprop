@@ -308,7 +308,10 @@ public:
   [[nodiscard]] std::vector<double>
   aperture_statistics(std::uint64_t flags, const std::vector<double>& apertures,
                       int exponent, const std::vector<double>& regions,
-                      double intensity_factor);
+                      double intensity_factor, bool nonlinear = false, double z = 0.0);
+  /** Keep the committed state as the launch field the nonlinear apertures of solprop
+      SEP 53 subtract, at `z`, m. */
+  void hold_launch(double z);
   [[nodiscard]] std::vector<double>
   statistics(std::uint64_t flags, const std::vector<double>& windows,
              const std::vector<double>& on_axis, double density, double taper,

@@ -75,6 +75,10 @@ from solprop.translate.run_request import RunRequest
 __all__ = ["ReferenceStatistics"]
 
 
+_APERTURE_STATISTICS = frozenset({"aperture_spectrum", "aperture_on_axis_spectrum"})
+"""The statistics that read the exact apertures' weights."""
+
+
 class ReferenceStatistics:
     """The reference's statistics of a state, and the tables they read.
 
@@ -142,9 +146,15 @@ class ReferenceStatistics:
         """The Poynting weight buffer's size, which the memory ledger names."""
         return self._power_weight.nbytes
 
+    @property
+    def exact_weight_bytes(self) -> int:  # numpydoc ignore=RT01
+        """The exact apertures' weights' size, which the memory ledger names."""
+        return self._far_field.exact_bytes
+
     def close(self) -> None:
-        """Release the weight buffer. Idempotent."""
+        """Release the weight buffer and the exact apertures' weights. Idempotent."""
         self._power_weight = np.empty(0)
+        self._far_field.close()
 
     def collect(
         self,
@@ -153,6 +163,7 @@ class ReferenceStatistics:
         z: float,
         *,
         alarm: float,
+        nonlinear: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None,
     ) -> dict[str, np.ndarray]:
         """Collect the requested statistics of a state at a position.
 
@@ -174,6 +185,9 @@ class ReferenceStatistics:
         alarm : float
             The quadrature alarm the last accepted step scored, which the
             ``quadrature_error`` statistic reports.
+        nonlinear : numpy.ndarray or None, optional
+            The state less the launch field carried by the linear flow, which the
+            apertures of a set with ``field="nonlinear"`` reduce (SEP 53).
 
         Returns
         -------
@@ -208,6 +222,12 @@ class ReferenceStatistics:
                 tables=tables,
                 operator=self._problem.linear.separable,
                 node_chunk=self._node_chunk,
+                nonlinear=nonlinear,
+                # Formed only for a request that reads an aperture statistic: a beam
+                # beside an exact set needs no weights (SEP 53).
+                exact=self._far_field.exact_for(tables)
+                if set(spatial_spec.names) & _APERTURE_STATISTICS
+                else None,
             )
             return {
                 name: np.array(spatial[name]) for name in spatial_spec.names

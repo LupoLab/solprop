@@ -250,6 +250,8 @@ std::vector<double> GeneralResident::statistics(const session::StatisticsRecipe&
   return statistics::evaluate(state_, *recipe.plan, z);
 }
 
+void GeneralResident::hold_launch(const double z) { state_.hold_launch(z); }
+
 std::vector<double> GeneralResident::boundary_reading() {
   return state_.monitor_reading();
 }

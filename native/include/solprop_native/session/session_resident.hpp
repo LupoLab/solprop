@@ -55,6 +55,11 @@ public:
   virtual void count_to_host(std::size_t bytes) = 0;
   /** Evaluate `recipe` on the committed state at `z`. */
   virtual std::vector<double> statistics(const StatisticsRecipe& recipe, double z) = 0;
+  /** Keep the committed state as the launch field the nonlinear apertures subtract
+      (solprop SEP 53), at `z`. */
+  virtual void hold_launch(double /*z*/) {
+    throw std::logic_error("this state holds no launch field");
+  }
   /** The committed state's boundary reading (`monitor_reading`, `watch::reading_head`
       doubles and the occupancy buckets), for the monitor's launch and plane checks. */
   virtual std::vector<double> boundary_reading() {

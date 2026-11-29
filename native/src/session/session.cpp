@@ -230,6 +230,14 @@ Session::Session(std::unique_ptr<Resident> resident, Method method, Plan plan,
     throw std::invalid_argument("a replayed schedule lands on its planes");
   next_plane_ = plan_.next_plane;
   launch_pending_ = plan_.launch_pending;
+  // solprop SEP 53: nonlinear apertures subtract the launch field carried to each
+  // plane; the session starts from it (the adapter refuses a resume), so it is held
+  // now.
+  const auto nonlinear = [](const StatisticsRecipe& recipe) {
+    return !recipe.empty() && recipe.plan->far_field_nonlinear;
+  };
+  if (nonlinear(plan_.plane_statistics) || nonlinear(plan_.row_statistics))
+    resident_->hold_launch(z);
   history_.reserve(attempt_columns * plan_.attempt_capacity);
   if (plan_.period > 0) {
     row_z_.reserve(plan_.row_capacity);

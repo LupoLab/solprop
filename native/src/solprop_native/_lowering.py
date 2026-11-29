@@ -27,7 +27,11 @@ from solprop.backends.memory import (
     z_table_slots,
 )
 from solprop.backends.node_chunk import general_planned_chunk, plan_node_chunk
-from solprop.backends.spatial import far_field_partials, radial_absorber_matrix
+from solprop.backends.spatial import (
+    far_field_partials,
+    holds_launch,
+    radial_absorber_matrix,
+)
 from solprop.constants import EPS0
 from solprop.exceptions import BackendError
 from solprop.grid import RadialGrid
@@ -541,10 +545,24 @@ def _lower_spatial(
         # solprop SEP 23: the stored axes and the slots of the problem's own
         # far-field request, which size the native band partials.
         k_x, k_y = geometry.spectral_axes
-        slots, _ = far_field_partials(problem, request.observation.stats)
+        stats = request.observation.stats
+        slots, _ = far_field_partials(problem, stats)
         spatial.k_x = np.ascontiguousarray(k_x, dtype=np.float64)
         spatial.k_y = np.ascontiguousarray(k_y, dtype=np.float64)
         spatial.far_field_slots = slots
+        # solprop SEP 53: the exact rows size their weights, and a nonlinear set holds
+        # the launch field, both at construction.
+        # Sized only when an aperture statistic will read them: a beam-only request
+        # beside an exact set allocates neither.
+        held = stats.apertures
+        reads = bool(
+            (set(stats.names) | set(stats.periodic))
+            & {"aperture_spectrum", "aperture_on_axis_spectrum"}
+        )
+        spatial.far_field_exact = (
+            held.row_profiles.count("exact") if held is not None and reads else 0
+        )
+        spatial.far_field_launch = holds_launch(stats)
         return coarse
     # Schema 15's `SeparableOperator.kappa_sq` is (n_channels, n_omega), column `c`
     # belonging to channel `c % n_channels`; the geometry's collar rate depends on y
