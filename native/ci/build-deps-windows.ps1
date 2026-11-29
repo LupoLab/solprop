@@ -19,9 +19,9 @@
 # kernels, or whenever a kernel family was forced; the fixed Haswell build (SEP 29
 # phase 0's) passes. Newer Clang also does not compile some AVX-512 kernels at all.
 #
-# Needs LLVM (clang, clang++, libomp; preinstalled on GitHub's Windows images), the
-# Visual Studio build tools in the environment (vcvars64, or the MSVC developer
-# shell), CMake and Ninja.
+# Needs LLVM (clang, clang++, libomp: on x64 the release install-llvm-windows.ps1 pins, on
+# Arm the image's own), the Visual Studio build tools in the environment (vcvars64, or the
+# MSVC developer shell), CMake and Ninja.
 #
 # x64 also builds Prefix\openblas-v2, for Nehalem, the same way: the wheel's x86-64-v2 build
 # of the extension links it. It has no AVX kernels at all, and so none of the failures above.
