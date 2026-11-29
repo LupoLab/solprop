@@ -1,0 +1,418 @@
+# SEP 53 — Exact hard-disc far-field spectra of the nonlinear field
+
+| | |
+|---|---|
+| **SEP** | 53 |
+| **Title** | Exact hard-disc far-field spectra of the nonlinear field |
+| **Author** | John Travers |
+| **Drafting agent** | Opus 5.5 (2026-11-29) |
+| **Status** | Draft |
+| **Review status** | Not reviewed |
+| **Reviewers** | — |
+| **Type** | Feature |
+| **Created** | 2026-11-29 |
+| **Resolution** | — |
+| **Requires** | [SEP 23](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0023-far-field-aperture-spectra.md) (far-field aperture spectra) |
+| **Supersedes** | — |
+| **Superseded-by** | — |
+| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0053-exact-disc-far-field` |
+| **Manual pages** | — |
+
+## Part I — Proposal
+
+### 1. Abstract
+
+Give the far-field aperture statistics of SEP 23 two options that belong together. First,
+an `ApertureSet` may reduce the **nonlinear part** of the field,
+$N(z)=E(z)-e^{\Phi(z)-\Phi(z_0)}E(z_0)$: the state minus the launch field carried to the
+plane by the exact linear flow. Second, a circular row may use an **exact** profile. Its
+weight is the hard hole's indicator interpolated by the grid's own Dirichlet kernel, which
+integrates the grid's continuous spectrum over the disc to rounding. That holds only for a
+field of compact support in the transverse box, such as $N$ behind compact input holes, and
+never for $E$ with its input arms, so `exact` requires `field="nonlinear"`.
+
+Both run inside the existing far-field pass on both backends. Success is judged by five
+checks:
+
+- a compact Gaussian reproduces the analytic disc integral to $10^{-13}$;
+- padded reference renderings converge onto the exact value;
+- the statistics of $N$ vanish exactly at the launch plane;
+- `numpy_ref` and native agree within a derived summation bound;
+- the cost per save plane is recorded on a data-centre GPU at a production shape.
+
+### 2. Motivation and scope
+
+A transient-grating FROG forward model built on solprop needs the spectrum the signal
+holes collect. Their weighting must be accurate to $3\times10^{-5}$ of the trace peak,
+across a delay scan. The issue that asked for this, [#938](https://github.com/LupoLab/solprop/issues/938),
+records the measurements:
+
+- **The rendered profiles miss the target.** The best rendered profile of SEP 23 (`rcos`,
+  amplitude weighting) is $0.8\times10^{-4}$ to $5.8\times10^{-3}$ of the peak from the
+  exact disc, depending on the window. After one gain per frequency is fitted out, the
+  delay-dependent residual is still $3\times10^{-5}$ to $4.7\times10^{-4}$.
+- **The host route is too slow.** The exact disc can be integrated on the host today, by
+  copying every save plane and subtracting the linear part there. That is about 4.5 s of
+  host work per plane at $768^2\times600$, against 15–37 ms for the device far-field call.
+
+**In scope.**
+- `ApertureSet.field` (`"total"`, the default, or `"nonlinear"`) for `aperture_spectrum`
+  and `aperture_on_axis_spectrum`.
+- The `exact` profile, on circles, under amplitude weighting, on Cartesian free-space
+  routes.
+- Both backends. The native backend on CPU and device builds.
+
+**Not in scope** (each an issue when this SEP lands):
+- Nonlinear beam, region or energy statistics. These stay on $E$, which is what the
+  motivating user needs beside the windows.
+- An exact weight for ellipses, rectangles, half-planes or line routes.
+- A wrap diagnostic statistic, which would measure how much of $N$ sits near the box edge.
+- Carrying $E(z_0)$ through a resumed run.
+- A subset of bins for exact rows.
+
+### 3. Context
+
+- **SEP 23** defines the aperture tables, the paraxial map $\mathbf x=s\boldsymbol\kappa$
+  with $s=z_mc/\omega$, the edge profiles, amplitude and quadrature weighting, and the
+  on-axis spectrum through a Fourier-plane mask.
+- **SEP 34** weights every far-field statistic by the real axial admittance
+  $\operatorname{Re}y$, with $y=ck_z/\omega$.
+- **Where the code lives.**
+  - The reference pass: `solprop.spatial.aperture_statistics`, with its tables from
+    `solprop.stats.spec.far_field_tables`.
+  - The native pass: `FarFieldPass` in `native/src/response/far_field.cpp`, which
+    evaluates each weight per element and stores nothing per column.
+  - Design notes: `docs/dev/backends.md` §3.13 and `docs/dev/accuracy.md` (hard-edge
+    exactness).
+  - Manual: `docs/guide/results/statistics.md`, "Far-field apertures and angular regions".
+- **The launch field.** On spatial routes the march commits the lab-frame field $E(z)$ at
+  every accepted step and save plane, in both backends. The interaction picture is
+  re-anchored each step. So a save plane holds $E(z)$ itself, and $N$ needs only the
+  launch field and the exact linear flow.
+  - The launch field is in `PropagationProblem.initial`. The backends load it, add the
+    `"input"` noise draw at a fresh launch and mask the band. After that, neither keeps
+    it.
+  - The separable operator of the free-space routes gives
+    $e^{\Phi(z)-\Phi(z_0)}=e^{(z-z_0)D}$ elementwise, with
+    $D=-|\operatorname{Im}k_z|-\tfrac12\gamma_\perp-i(\operatorname{Re}k_z-k_\text{frame})$
+    on the active bins, less half the spectral absorber's rate.
+- **Related issues.** #505 (what still forces a far-field reduction onto the host), #186
+  and #446 (closed; aperture profiles and shapes) and #5 (translated problems).
+
+### 4. Theory
+
+#### 4.1 The nonlinear part
+
+Let $E_0$ be the field the march starts from at $z_0$: the launch field with its
+`"input"` noise, masked to the active band. The linear flow of the separable operator is
+$U(z)=e^{(z-z_0)D}$, elementwise in $(\boldsymbol\kappa,\omega)$. Define
+
+$$
+N(z)=E(z)-U(z)\,E_0 .
+\tag{1}
+$$
+
+What $N$ contains follows from what $D$ leaves out:
+
+- **The real-space collar, the temporal absorber and the hard band mask** act in the
+  stages and the step finish, outside $D$. Their action on the linear field therefore
+  appears in $N$. Behind compact input holes no linear light reaches a signal window, so
+  $N$ there is the whole signal.
+- **At the launch plane** $N(z_0)=E_0-E_0=0$, exactly, since $U(z_0)=1$ exactly.
+- **On a gain bin** $U$ can grow over long distances. The step-budget check bounds only one
+  step's exponent. A run whose $|U|$ overflows is refused rather than reduced, as a non-finite
+  statistic is today.
+
+#### 4.2 The grid's continuous spectrum
+
+On the periodic box of side $L=n\,\delta x$, the stored spectrum of a column field is
+$N_j=\sum_l n_l e^{-i\mathbf k_j\cdot\mathbf x_l}$ (the internal forward DFT, conventions.md
+§2), with real-space samples $n_l$.
+
+- **The continuous spectrum.** For any $\mathbf k$, the same trigonometric sum
+  $N(\mathbf k)=\sum_l n_l e^{-i\mathbf k\cdot\mathbf x_l}$ is the spectrum of the
+  sampled field taken as zero outside one period. It interpolates the stored samples.
+- **The compact-support condition.** When the field is compact, inside the box with no
+  wrap, this is also the spectrum of the physical, non-periodic field the far field sees.
+  For $E$, whose input arms reach the box edge and wrap, it is not.
+
+#### 4.3 Integrals over a disc are finite sums
+
+Take a disc of radius $R$ about $\mathbf k_c$. Its transform is
+
+$$
+W(\mathbf r)=\int_\text{disc}e^{-i\mathbf k\cdot\mathbf r}\,d^2k
+ =e^{-i\mathbf k_c\cdot\mathbf r}\,\frac{2\pi R\,J_1(R|\mathbf r|)}{|\mathbf r|},
+ \qquad W(\mathbf 0)=\pi R^2,
+\tag{2}
+$$
+
+the transform of a circle function [1, ch. 12]. Here $J_1$ is the Bessel function of the
+first kind and order one.
+
+**The amplitude.** The amplitude through the hole, with the lag origin at the box centre
+$\mathbf x_c$ (index $n/2$ on each axis), is linear in $N$:
+
+$$
+\int_\text{disc}N(\mathbf k)\,e^{i\mathbf k\cdot\mathbf x_c}d^2k
+ =\sum_l n_l\,W(\mathbf x_l-\mathbf x_c)
+ =\delta k^2\sum_j\sigma_j\,M(\mathbf k_j)\,N_j,
+\tag{3}
+$$
+
+- $\sigma_j=e^{i\mathbf k_j\cdot\mathbf x_c}=(-1)^{j_x+j_y}$ for even $n$. This is the
+  sign the existing on-axis weights $\alpha_j=\sigma_j/n^2$ already carry (SEP 23 §4.6).
+- The weight is
+
+$$
+M(\mathbf k_j)=\frac{1}{n^2\,\delta k^2}\operatorname{Re}\sum_{\boldsymbol\lambda}
+ W(\boldsymbol\lambda\,\delta x)\,e^{i\mathbf k_j\cdot\boldsymbol\lambda\delta x},
+ \qquad \lambda_x,\lambda_y\in\{-n/2,\dots,n/2-1\}.
+\tag{4}
+$$
+
+- (4) is an inverse DFT over the centred lags, with lag 0 moved to index 0, divided by
+  $\delta k^2$. $M$ is therefore in grid-sum units: it replaces the sampled hard indicator
+  $H$ of SEP 23 (5) one for one.
+- **Why the real part.** $W(-\mathbf r)=\overline{W(\mathbf r)}$, so the sum is real except
+  for the unpaired lag $-n/2$. Taking the real part replaces $W$ on that lag by its
+  hermitian average. That lag meets only a field at the box edge, which the compact-support
+  condition excludes.
+
+**The energy.** The collected energy is quadratic in $N$. With $\eta=\operatorname{Re}y$,
+
+$$
+\int_\text{disc}\eta|N|^2d^2k=\sum_{\boldsymbol\Delta}A(\boldsymbol\Delta)\,W(\boldsymbol\Delta)
+ =\delta k^2\sum_j M(\mathbf k_j)\,\eta_j|N_j|^2,
+\tag{5}
+$$
+
+where $A$ is the autocorrelation of the real-space transform of $\eta|N|^2$. (5) is exact
+when $A$ does not wrap, that is when $N$ fills less than half the box on each axis.
+$\eta$ is smooth on the scale of the grid, and it widens $A$ only slightly.
+
+The closure $\sum_j\sigma_jM_j\overline{y_j}N_j$ of the on-axis spectrum follows (3)
+with $\overline yN$ in place of $N$.
+
+**The two results.** For an exact row:
+
+- `aperture_spectrum` is SEP 23 (5) with $H^p$ replaced by $M$: under amplitude
+  weighting, for a hard hole, $H^2=H$.
+- `aperture_on_axis_spectrum` is SEP 23 (7) with $W$ replaced by $M$.
+
+$M$ depends only on the grid, the row and the frequency. It is the disc's interpolant in
+the grid's own basis, so it is not tied to the pixel and needs no edge model. It is exact
+at any sampling, provided the field is compact.
+
+#### 4.4 The map from hole to disc
+
+The stored transverse axes are the negated physical wavevector (SEP 23 §4.1). The hard
+row $|s\mathbf k^{(s)}+\mathbf X|\le D/2$ is therefore the disc
+
+$$
+R=\frac{D}{2s},\qquad \mathbf k_c=-\frac{\mathbf X}{s},\qquad s=\frac{z_mc}{\omega},
+\tag{6}
+$$
+
+in stored coordinates. Bins with $\omega\le0$, or outside the active band, have $s=0$
+and collect nothing, as today. SEP 23's zeroing of images beyond $|\mathbf x|\ge z_m$ is
+not applied to $M$, which is defined on the whole grid. The existing paraxial reach check
+($|\mathbf X|+D/2<z_m$) keeps the disc inside the propagating cone.
+
+### 5. Proposed interface
+
+```text
+holes = ApertureSet(
+    centres=[[-1.0e-3, -1.0e-3], [-1.0e-3, -1.0e-3]],
+    diameters=[1.0e-3, 2.0e-3],
+    distances=[0.1, 0.1],
+    profile="exact",
+    field="nonlinear",
+)
+spec = StatsSpec(
+    names=("aperture_spectrum", "aperture_on_axis_spectrum", "beam_spectrum"),
+    apertures=holes,
+)
+```
+
+**`ApertureSet.field`**: `"total"` (default) or `"nonlinear"`. It is the field the set's
+two statistics reduce, $E$ or $N$ of (1). Any profile may use `"nonlinear"`. A set left at
+the default records and hashes as before.
+
+**`profile="exact"`** (also allowed in `profiles`). It is refused with a
+`ProcessingError` naming the rule:
+- on any non-circle row;
+- under quadrature weighting;
+- with a non-zero edge;
+- without `field="nonlinear"`;
+- on a line route, where the route is checked.
+
+**Refused at the run or the evaluation:**
+- `field="nonlinear"` on a resumed run, which has no $E_0$;
+- in `solprop.stats` evaluation of saved planes, as `absorbed_power` is today;
+- radial and planar routes, already refused for every far-field statistic.
+
+**Memory.** The memory ledger gains two entries:
+- the held launch field, one field volume, when any set asks for `"nonlinear"`;
+- the exact weights, $8\,n_\text{exact}\,n_\text{live}\,n_x n_y$ bytes, where
+  $n_\text{live}$ counts the active bins with $\omega>0$.
+
+### 6. Implementation strategies
+
+**Layers.**
+- **Physics (`solprop.spatial`):** $W$, (4) and (6) as pure functions, with NumPy and
+  `scipy.special.j1`.
+- **Tables (`solprop.stats.spec`):** validation and the row codes. `exact` is appended as
+  profile code 4, so codes 0–3 keep their values.
+- **Backends:** the held launch field and the reduction.
+
+**The kernel contract.** `ApertureSet.field` and the new profile code reach the native plan
+through the existing aperture payload: profile code 4, plus one nonlinear flag per set. If
+the stats leaf counts as part of the frozen seam, the tables in
+`tests/backends/test_driver.py` change in the same commit, with a release note.
+
+**`numpy_ref`.**
+- `FarFieldTables` builds $M$ once for the exact rows. Its `for_spec` already reuses tables
+  across planes and inputs.
+- The workspace keeps $E_0$ at load when the spec needs it.
+- At each plane it forms $N$ with the existing `propagator(z0, z)` and hands $N$ to the
+  aperture sums and $E$ to the rest.
+
+**native.**
+- **The launch field.** `GeneralWorkspace::set_initial` copies the masked state into a held
+  launch view when the plan needs it.
+- **The reduction.** The far-field pass takes the launch field and the carry weight
+  $z-z_0$, and forms $N$ per element inside its existing accumulate kernel. It reuses the
+  separable coefficients it already evaluates for $y$, so $N$ is never written.
+- **Exact rows** read $M$ from a table built once per workspace, laid out with the bin
+  fastest so that threads over bins read it coalesced. The table is built on the device by
+  a jinc kernel and a batched 2-D Kokkos-FFT inverse, chunked to a fixed budget.
+- **$J_1$** is a strict host-and-device helper built from standard formulas, with no
+  transcribed coefficients. The CUDA library's `j1` has an absolute error near
+  $5\times10^{-12}$ at large arguments, too loose for the target, and libc++ has no
+  `std::cyl_bessel_j`. The helper uses three methods by range:
+  - $x<2$: the power series [2, 10.2.2];
+  - $2\le x<18$: Miller's backward recurrence [2, §3.6(vi)], started at the even order
+    above $x+6\sqrt x+12$ and normalised by $J_0+2\sum_kJ_{2k}=1$ [2, 10.12.4];
+  - $x\ge18$: the Hankel expansion [2, 10.17.3], with $\cos(x-3\pi/4)$ formed from an
+    exactly reduced $\sin x$ and $\cos x$.
+
+  A prototype of this scheme agreed with 40-digit values to an absolute $2.2\times10^{-16}$
+  over $0.05\le x\le260$, the same as SciPy's `j1`. A production grid needs
+  $0\le R|\mathbf r|\lesssim250$.
+
+**Storage of $M$: a measured choice.** Two formulations were prototyped as standalone
+CUDA kernels and timed on one NVIDIA A40. The shape was $768\times768$, 216 live bins
+(190–400 nm) and six holes of 0.5–2.5 mm. The two forms are:
+
+- **Table:** build $M$ once, then reduce per plane against the stored table.
+- **Lag space:** per plane, transform $N$, $\overline yN$ and $\eta|N|^2$ to real space,
+  then sum against $W$, evaluated on the fly.
+
+Both agreed with each other to $3$–$5\times10^{-15}$. At $n=64$ both agreed with an
+independent NumPy build of (4) to $10^{-15}$. The timings, each the best of three in two
+runs:
+
+| Step | A40 |
+|---|---|
+| table: build once (jinc + 1,296 batched $768^2$ FFTs) | 1.13 s |
+| table: reduction per plane (table 5.70 GiB) | 32.7 ms |
+| lag space: per plane (FFTs 146 ms, lag sums 133 ms) | 298 ms |
+| subtraction (1) as a separate pass, live bins | 37.5 ms |
+
+- **Decision: table.** It is 9× faster per plane on the A40. That card's FP64 rate limits
+  both forms; on an H200 the table reduction should be bandwidth-bound. The table costs
+  one field volume of device memory at this shape.
+- **Fuse the subtraction.** As a separate pass it costs as much as the reduction, because
+  it needs a square root, a sine–cosine pair and an exponential per element. So it is
+  fused into the accumulate kernel.
+
+**Expected cost.** About 250 lines of Python code, 600 of C++ (pass, table builder, $J_1$),
+400 of tests and 150 of manual and design text.
+
+**Dependencies.** None new. `scipy.special` and Kokkos-FFT are already used.
+
+### 7. Verification and validation
+
+- **The disc integral.** A Gaussian of width $4\delta k$ off the disc centre, at 190, 260
+  and 400 nm, against `scipy.integrate.dblquad` of (3) and (5), to `rtol=1e-13`. The
+  tolerance is set by rounding in the grid sums and the quadrature's own $10^{-12}$
+  relative target, measured below $10^{-14}$.
+- **Concentric discs.** Each row is its own disc, alone or together, to rounding. A
+  larger disc collects more.
+- **Zero cases.** A zero field, off-band bins and $\omega\le0$ collect exactly zero.
+- **Convergence of padded references.** Zero-pad the real-space transform of $N$ by
+  4, 8 and 16 and render a hard disc on the finer grid. The relative error to the exact
+  value falls strictly, and is below $10^{-3}$ at 16. This uses $N$ from a short slab run
+  of about ten steps.
+- **The launch plane.** Every nonlinear aperture statistic is exactly zero at $z_0$, on
+  both backends.
+- **Backend parity.** `numpy_ref` against native for $M$ itself, through a test-only
+  binding. Also for both nonlinear statistics, within the summation bound of
+  `tests/backends/far_field_cases.py` plus an FFT term $O(\varepsilon\log_2n^2)$ for
+  $M$. The bound is asserted positive, and the test fails on a deliberate defect (a flipped
+  sign on the launch field).
+- **The $J_1$ helper** against `scipy.special.j1` over $0\le x\le300$, to an absolute
+  $5\times10^{-16}$. That is twice the prototype's measured error, as a fixed budget.
+- **Refusals and the memory ledger**, to the byte.
+- **Device.** The `gpu` lane on a CUDA build. The cost per save plane of the fused
+  reduction, and the one-off table build, at the production shape on an NVIDIA A40, with
+  the hardware recorded.
+
+### 8. Documentation
+
+- **Manual.** In `docs/guide/results/statistics.md`, a section on exact discs for the
+  nonlinear field: what $N$ is, the compact-support condition, the cost and an example.
+  Rows in the catalogue and definitions pages.
+- **Design.** `backends.md` §3.13, `accuracy.md` (the exactness contract and its
+  condition) and `kernel-contract.md` (the stats leaf).
+- No gallery example. The guide's snippet runs in `tests/test_guide_snippets.py`.
+
+### 9. Compatibility and impact
+
+- **Additive.** Existing sets record and hash as before, and no default changes.
+- **Kernel schema.** It bumps if the stats leaf is frozen (§6).
+- **The output schema** is unchanged: the statistics' shapes and units are those of SEP 23.
+- **Luna.jl** has no counterpart.
+
+### 10. Alternatives considered
+
+- **A generic weighted spectrum**, where the caller uploads its own weight volume. It is
+  simpler for solprop, but it pushes 6 GiB uploads and the paraxial map onto every caller.
+- **Lag space on the fly.** It needs no table, but measured 9× slower per plane on an A40
+  (§6).
+- **Rebuilding $M$ every plane.** That costs 1.1 s per plane on an A40.
+- **A `StatsSpec` flag** switching every far-field spectrum to $N$. The motivating user
+  needs the beam spectrum of $E$ beside the windows of $N$ in one run.
+
+### 11. Phases
+
+One branch and one pull request, with phases as commits:
+
+1. **numpy_ref.** The interface, validation, the weight, the held launch field and the
+   reference reduction, with the reference tests of §7 and the manual section.
+2. **native CPU.** The launch view, the fused subtraction, the table build and the
+   exact-row reduction, $J_1$, the parity tests and the ledger.
+3. **Device qualification and timing** on a CUDA build. The design pages, the changelog
+   and Final.
+
+### 12. Open questions
+
+- **Q1.** Should a wrap diagnostic (the share of $N$'s real-space energy near the box edge)
+  become a statistic? Deferred to an issue.
+- **Q2.** Should exact rows accept a bin subset, to bound the table? Deferred: the table
+  is about one field volume at the motivating shape.
+
+### 13. References
+
+1. R. N. Bracewell, *The Fourier Transform and Its Applications*, 3rd ed. (McGraw-Hill,
+   2000), ch. 12 (two-dimensional transforms; the transform of the circle function).
+2. F. W. J. Olver *et al.* (eds.), *NIST Digital Library of Mathematical Functions*,
+   https://dlmf.nist.gov/: eqs. 10.2.2, 10.12.4, 10.17.1, 10.17.3 and §3.6(vi).
+
+## Part II — Implementation record
+
+## Part III — History
+
+- 2026-11-29: Drafted, from issue [#938](https://github.com/LupoLab/solprop/issues/938),
+  which tracks it. The storage of the weight was decided by the A40 measurement in §6.
