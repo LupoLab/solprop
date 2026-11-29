@@ -436,6 +436,11 @@ def test_a_beam_only_request_beside_nonlinear_holes_allocates_nothing():
         try:
             ledger = owner.memory_ledger()
             result = session_run(owner, problem, request, export=None)
+            if backend == "numpy_ref":
+                # Nor does the reference form the weights it would not read.
+                reference_backend: Any = owner
+                held = reference_backend._workspace.statistics._far_field
+                assert held.held_exact_bytes == 0
         finally:
             owner.close()
         assert ledger["far_field_launch"] == 0

@@ -833,8 +833,10 @@ review above is kept as written. Part I was revised where each point asks.
    - *Open:* none.
 
 **Also from the automated review of the pull request.** Its inline findings restate R1–R5,
-with one addition, now fixed: closing the reference backend now releases the exact weights
-`FarFieldTables` formed (`test_closing_the_reference_releases_its_exact_weights`).
+with two additions, now fixed: closing the reference backend releases the exact weights
+`FarFieldTables` formed (`test_closing_the_reference_releases_its_exact_weights`), and the
+reference forms them only for a request that reads an aperture statistic (checked in
+`test_a_beam_only_request_beside_nonlinear_holes_allocates_nothing`).
 
 **Checks run.**
 - *Local:*
