@@ -31,7 +31,7 @@ from solprop.backends import spatial as backend_spatial
 from solprop.backends.session import Start
 from solprop.constants import EPS0, C
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import BackendError
+from solprop.exceptions import BackendError, OutputError
 from solprop.grid import FreeGrid
 from solprop.nonlinear.responses import KerrResponse
 from solprop.output import MemoryOutput
@@ -39,6 +39,7 @@ from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import ApertureSet, StatsSpec
 from solprop.stepper import PIController, RungeKutta
+from solprop.translate.routes import flux_of
 from solprop.translate.spatial import aperture_tables, separable_values
 
 _testing = pytest.importorskip("solprop_native._core")._testing
@@ -350,6 +351,50 @@ def test_a_run_requests_tables_and_weights_are_formed_once():
     tables.close()
     assert tables.held_exact_bytes == 0
     del grid
+
+
+def test_tables_no_longer_held_get_fresh_weights_and_no_tables_get_none():
+    # A later spec replaces the cached one; tables formed for the earlier spec still get
+    # their weights, formed afresh and equal, and a call without tables gets none.
+    grid, problem, _ = kerr_problem(StatsSpec(names=("energy",)))
+    tables = backend_spatial.FarFieldTables(problem, StatsSpec(names=("energy",)))
+    first = tables.for_spec(spec())
+    kept = tables.exact_for(first)
+    assert kept and tables.for_spec(spec()) is not first
+    fresh = tables.exact_for(first)
+    assert fresh is not kept and fresh.keys() == kept.keys()
+    for index, weights in kept.items():
+        np.testing.assert_array_equal(fresh[index], weights)
+    assert tables.exact_for(None) == {}
+    del grid
+
+
+def test_nonlinear_holes_without_the_nonlinear_field_are_refused():
+    # The backend forms N from the launch it holds; a call that passes none for holes
+    # that reduce N is a backend fault, refused by name rather than reducing E.
+    grid, problem, _, field, tables = built("envelope", 1)
+    with pytest.raises(BackendError, match="launch field"):
+        backend_spatial.collect_spatial(
+            spec(),
+            grid,
+            problem.transform,
+            field,
+            z=1e-4,
+            flux=flux_of(problem.route),
+            tables=tables,
+            operator=problem.linear.separable,
+            exact=backend_spatial.exact_weights(tables, problem.grids),
+        )
+
+
+def test_exact_rows_without_their_weights_are_refused():
+    grid, problem, _, field, tables = built("envelope", 1)
+    weights = backend_spatial.exact_weights(tables, problem.grids)
+    with pytest.raises(OutputError, match="aperture 0 is exact"):
+        reference(THROUGH, grid, problem, field, tables)
+    short = {index: one[:, :-1] for index, one in weights.items()}
+    with pytest.raises(OutputError, match="aperture 0 is exact"):
+        reference(THROUGH, grid, problem, field, tables, exact=short)
 
 
 @pytest.mark.parametrize("backend", ["native", "numpy_ref"])
