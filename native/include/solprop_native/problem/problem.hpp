@@ -136,6 +136,11 @@ struct Problem {
     // partials at construction (zero for none). Empty and zero elsewhere.
     std::vector<double> k_x, k_y;
     std::size_t far_field_slots{};
+    // solprop SEP 53 (free space only): the exact rows of the problem's own request,
+    // which size the exact weights at construction, and whether its apertures reduce
+    // the nonlinear part of the field, which holds the launch field. Zero elsewhere.
+    std::size_t far_field_exact{};
+    bool far_field_launch{};
     // solprop's hybrid planar kind (kernel schema 15): n_p slab channels in x on the
     // real (n_x, n_p) synthesis and (n_p, n_x) projection, times a raw DFT in y.
     // Columns are (p, k_y) with the channel fastest, n_modes = n_p * n_y, and nodes
@@ -446,6 +451,8 @@ struct Problem {
       fields::value("evanescent_rate", &G::evanescent_rate),
       fields::array("k_x", &G::k_x), fields::array("k_y", &G::k_y),
       fields::value("far_field_slots", &G::far_field_slots),
+      fields::value("far_field_exact", &G::far_field_exact),
+      fields::value("far_field_launch", &G::far_field_launch),
       fields::value("n_p", &G::n_p), fields::array("kappa_sq", &G::kappa_sq),
       fields::array("absorber_matrix", &G::absorber_matrix),
       fields::array("spectral_weights", &G::spectral_weights),

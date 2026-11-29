@@ -1445,8 +1445,10 @@ def test_an_unset_shape_is_recorded_as_unset_and_a_circle_says_nothing_new():
         "shapes",
         "profiles",
         "extents",
+        "field",
     }
     assert record["shapes"] is None
+    assert record["field"] == "total"
     # One request, one record: rows that add nothing are stored as unset.
     named = hole(1e-3, shapes=("circle",), profiles=("hard",))
     assert named.shapes is None and named.profiles is None

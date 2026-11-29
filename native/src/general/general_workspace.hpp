@@ -119,11 +119,12 @@ public:
   std::vector<double>
   axis_populations(const std::vector<double>& matrix,
                    const std::vector<double>& channel_preionisation);
-  std::vector<double> aperture_statistics(std::uint64_t flags,
-                                          const std::vector<double>& apertures,
-                                          int exponent,
-                                          const std::vector<double>& regions,
-                                          double intensity_factor);
+  std::vector<double>
+  aperture_statistics(std::uint64_t flags, const std::vector<double>& apertures,
+                      int exponent, const std::vector<double>& regions,
+                      double intensity_factor, bool nonlinear, double z);
+  // Keep the committed state as the launch field of solprop SEP 53, at `z`.
+  void hold_launch(double z);
   std::vector<double> statistics(std::uint64_t flags,
                                  const std::vector<double>& windows,
                                  const std::vector<double>& on_axis, double density,
@@ -1090,6 +1091,11 @@ public:
   std::unique_ptr<DispersiveResponse> dispersive_;
   // solprop SEP 23's far-field pass, on free space with spatial statistics.
   std::unique_ptr<FarFieldPass> far_field_;
+  // solprop SEP 53: the launch field the nonlinear apertures subtract, carried to each
+  // plane, allocated when the problem asks for it, and its position, m.
+  ComplexView2 launch_;
+  double launch_z_{};
+  bool launch_held_{};
   std::unique_ptr<SeparableDispersive> separable_dispersive_;
   // The response's layout and stage weights on whichever route runs it, or null.
   DispersiveWeights* dispersive_weights() const noexcept {

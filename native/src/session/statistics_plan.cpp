@@ -524,8 +524,9 @@ void spatial(GeneralState& state, const Plan& plan, const double z,
     far |= far_axis;
   if (far == 0U)
     return;
-  const auto packed = state.aperture_statistics(far, plan.apertures, plan.exponent,
-                                                plan.regions, plan.intensity_factor);
+  const auto packed =
+      state.aperture_statistics(far, plan.apertures, plan.exponent, plan.regions,
+                                plan.intensity_factor, plan.far_field_nonlinear, z);
   Cursor cursor(packed);
   const std::size_t n = plan.n_omega;
   if ((far & far_beam) != 0U)

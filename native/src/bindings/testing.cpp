@@ -1506,7 +1506,8 @@ void bind_testing(nb::module_& testing) {
   testing.def(
       "aperture_statistics",
       [](BoundWorkspace& owner, const std::uint64_t flags, const RealInput apertures,
-         const int exponent, const RealInput regions, const double intensity_factor) {
+         const int exponent, const RealInput regions, const double intensity_factor,
+         const bool nonlinear, const double z) {
         if (apertures.ndim() != 2 || regions.ndim() != 2 || regions.shape(1) != 4)
           throw std::invalid_argument(
               "aperture tables must be (n_apertures, 11 + n_omega) and regions "
@@ -1517,13 +1518,25 @@ void bind_testing(nb::module_& testing) {
         std::vector<double> values;
         {
           const nb::gil_scoped_release release;
-          values = state.aperture_statistics(flags, held_apertures, exponent,
-                                             held_regions, intensity_factor);
+          values =
+              state.aperture_statistics(flags, held_apertures, exponent, held_regions,
+                                        intensity_factor, nonlinear, z);
         }
         return real_output(std::move(values), 1);
       },
       "workspace"_a, "flags"_a, "apertures"_a.noconvert(), "exponent"_a,
-      "regions"_a.noconvert(), "intensity_factor"_a);
+      "regions"_a.noconvert(), "intensity_factor"_a, "nonlinear"_a = false,
+      "z"_a = 0.0);
+  // Keep the loaded state as the launch field of solprop SEP 53, at `z`, as a session
+  // does at its start.
+  testing.def(
+      "hold_launch",
+      [](BoundWorkspace& owner, const double z) {
+        auto& state = owner.workspace().state();
+        const nb::gil_scoped_release release;
+        state.hold_launch(z);
+      },
+      "workspace"_a, "z"_a);
   // March the low-storage replay's engine over consecutive positions, each step
   // finished as the state's finish alone, and return each step's squared norm over the
   // norm mask from the passes' own reduction (the forced-thread folds' reading). The

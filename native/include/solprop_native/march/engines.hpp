@@ -137,6 +137,7 @@ public:
   void count_to_host(std::size_t bytes) override;
   std::vector<double> statistics(const session::StatisticsRecipe& recipe,
                                  double z) override;
+  void hold_launch(double z) override;
   std::vector<double> boundary_reading() override;
   void set_collar_quiet(bool quiet) override;
   double quadrature_peak() override;

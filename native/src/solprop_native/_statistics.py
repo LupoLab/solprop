@@ -1110,6 +1110,7 @@ def lower(
         "node_weights": np.empty(0),
         "aeff": None,
         "far_field_axis": False,
+        "far_field_nonlinear": False,
         "apertures": np.empty((0, 0)),
         "exponent": 2,
         "regions": np.empty((0, 4)),
@@ -1223,6 +1224,13 @@ def lower(
                 msg = "the far-field statistics need the tables formed at construction"
                 raise BackendError(msg)
             plan["apertures"], plan["regions"], plan["exponent"] = apertures
+            # solprop SEP 53: the apertures reduce the state less the carried launch.
+            held = spec.apertures
+            plan["far_field_nonlinear"] = (
+                held is not None
+                and held.field == "nonlinear"
+                and bool(asked & {"aperture_spectrum", "aperture_on_axis_spectrum"})
+            )
     if route == "general":
         plan["root"] = _root_table(problem)
         if "spectral_flux" in asked:

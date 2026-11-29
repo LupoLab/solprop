@@ -466,6 +466,7 @@ BoundStatisticsPlan::BoundStatisticsPlan(const nb::dict values) {
     for (std::size_t index = 0; index < plan->profiles.size(); ++index)
       plan->profiles[index] = table_from<double>(profiles[index]);
     plan->far_field_axis = nb::cast<bool>(values["far_field_axis"]);
+    plan->far_field_nonlinear = nb::cast<bool>(values["far_field_nonlinear"]);
     const auto apertures = exact_array<RealInput>(values["apertures"]);
     if (apertures.ndim() != 2)
       throw std::invalid_argument("a statistics plan's apertures are two-dimensional");

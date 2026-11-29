@@ -48,4 +48,5 @@ sep-0048-julia-backend
 sep-0049-tdse-on-native
 sep-0051-save-planes
 sep-0052-backend-shape
+sep-0053-exact-disc-far-field
 ```
