@@ -231,6 +231,8 @@ def aperture_statistics(
     exponent: int,
     regions: npt.NDArray[np.float64],
     intensity_factor: float,
+    nonlinear: bool = False,
+    z: float = 0.0,
 ) -> npt.NDArray[np.float64]: ...
 def basis_rows(
     points: npt.NDArray[np.float64],
@@ -284,6 +286,7 @@ def half_width(
     t: npt.NDArray[np.float64], power: npt.NDArray[np.float64], outer: bool
 ) -> float: ...
 def has_stage_tables(workspace: Workspace) -> bool: ...
+def hold_launch(workspace: Workspace, z: float) -> None: ...
 def import_fftw_wisdom(text: str) -> bool: ...
 def inject_fault(
     workspace: Workspace, stage: str, after: int, category: str

@@ -216,7 +216,8 @@ void require_spatial(const Problem& problem) {
   }
   if (!problem.free_geometry() &&
       (!problem.spatial.k_x.empty() || !problem.spatial.k_y.empty() ||
-       problem.spatial.far_field_slots != 0))
+       problem.spatial.far_field_slots != 0 || problem.spatial.far_field_exact != 0 ||
+       problem.spatial.far_field_launch))
     throw std::invalid_argument("the far-field statistics belong to free space");
 }
 

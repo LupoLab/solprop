@@ -163,11 +163,12 @@ def random_field(space, n_pol, grid, *, seed=7):
     return field
 
 
-def reference(names, grid, problem, field, tables):
+def reference(names, grid, problem, field, tables, *, exact=None):
     """``numpy_ref``'s pass, with the on-axis spectrum of the contraction.
 
     The on-axis spectrum pairs the coherent axis amplitude with its magnetic
-    closure, the same contraction of ``conj(eta) E`` (SEP 34).
+    closure, the same contraction of ``conj(eta) E`` (SEP 34). `exact` holds the
+    weights of any exact rows (SEP 53).
     """
     names = tuple({name for name in names if name in FAR_FIELD_STATISTICS})
     operator = problem.linear.separable
@@ -177,6 +178,7 @@ def reference(names, grid, problem, field, tables):
         field,
         tables,
         axial=functools.partial(axial_factors, operator, grid.omega),
+        exact=exact,
     )
     closing = np.conj(axial_admittance(operator, grid.omega, slice(None)))
     axis = np.einsum("r,rpw->pw", tables.on_axis, field)

@@ -1467,12 +1467,30 @@ GeneralWorkspace::axis_populations(const std::vector<double>& matrix,
 
 std::vector<double> GeneralWorkspace::aperture_statistics(
     const std::uint64_t flags, const std::vector<double>& apertures, const int exponent,
-    const std::vector<double>& regions, const double intensity_factor) {
+    const std::vector<double>& regions, const double intensity_factor,
+    const bool nonlinear, const double z) {
   if (!initialized_ || !far_field_)
     throw std::logic_error(
         "far-field statistics need an initial field on a Cartesian or line grid");
+  auto inputs = far_field_inputs();
+  if (nonlinear && (flags & (far_field_collected | far_field_amplitude)) != 0) {
+    if (!launch_held_)
+      throw std::logic_error(
+          "nonlinear apertures need the launch field the session holds at its start");
+    inputs.launch = launch_;
+    inputs.distance = z - launch_z_;
+  }
   return far_field_->run(flags, apertures, exponent, regions, intensity_factor,
-                         current_, far_field_inputs());
+                         current_, inputs);
+}
+
+void GeneralWorkspace::hold_launch(const double z) {
+  if (!initialized_ || launch_.size() == 0)
+    throw std::logic_error("this workspace holds no launch field");
+  graph::deep_copy(execution_space_, launch_, current_);
+  execution_space_.fence("solprop_native launch field");
+  launch_z_ = z;
+  launch_held_ = true;
 }
 
 FarFieldPass::Inputs GeneralWorkspace::far_field_inputs() const {
@@ -1486,6 +1504,7 @@ FarFieldPass::Inputs GeneralWorkspace::far_field_inputs() const {
                               .user_rate = spatial_.user_rate,
                               .transverse_rate = spatial_.transverse_rate,
                               .omega = omega_,
+                              .frame = spatial_.frame,
                               .active = active_mask_,
                               .evanescent = spatial_.evanescent};
 }

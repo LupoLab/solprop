@@ -134,6 +134,10 @@ class Problem:
 
         far_field_slots: int
 
+        far_field_exact: int
+
+        far_field_launch: bool
+
         n_p: int
 
         kappa_sq: npt.NDArray[np.complex128]

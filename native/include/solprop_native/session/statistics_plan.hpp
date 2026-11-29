@@ -195,6 +195,9 @@ struct Plan {
   // and `(n_regions, 4)`, with their exponent; `n_absorbed` channels of absorbed
   // power.
   bool far_field_axis = false;
+  // solprop SEP 53: the apertures reduce the nonlinear part of the field, which needs
+  // the launch field the session holds from its start.
+  bool far_field_nonlinear = false;
   std::vector<double> apertures;
   std::size_t n_apertures = 0;
   int exponent = 2;

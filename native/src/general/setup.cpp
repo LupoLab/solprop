@@ -1021,6 +1021,9 @@ void GeneralWorkspace::allocate_parts() {
   }
   if (problem_.free_geometry() && !problem_.spatial.spectral_weights.empty())
     far_field_ = std::make_unique<FarFieldPass>(problem_, execution_space_);
+  if (problem_.spatial.far_field_launch)
+    launch_ = ComplexView2("solprop_native.far_field.launch", problem_.n_columns(),
+                           problem_.dims.n_omega);
   if (problem_.dispersive.enabled && problem_.separable_geometry()) {
     // The planar kind's slab rule in x; free space has none.
     const bool slab = problem_.slab_geometry();
@@ -1867,6 +1870,9 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       {"spatial_statistics_partials", bytes(spatial_statistics_partials_)},
       {"far_field_partials", far_field_ ? far_field_->partial_bytes() : 0},
       {"far_field_tables", far_field_ ? far_field_->table_bytes() : 0},
+      {"far_field_exact_weights", far_field_ ? far_field_->exact_bytes() : 0},
+      {"far_field_exact_build", far_field_ ? far_field_->exact_build_bytes() : 0},
+      {"far_field_launch", bytes(launch_)},
       {"statistics_frequency_axis", bytes(omega_)},
       {"carrier", bytes(carrier_)},
       {"node_raman_drive", bytes(node_raman_drive_)},

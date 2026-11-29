@@ -101,10 +101,12 @@ def _known(check: Callable[[object], None], value: object) -> None:
         raise ProcessingError(str(error)) from error
 
 
-def check_aperture_choices(profile: object, weighting: object) -> None:
-    """Refuse, by name, an aperture profile or weighting that does not exist.
+def check_aperture_choices(
+    profile: object, weighting: object, field: object = "total"
+) -> None:
+    """Refuse, by name, an aperture profile, weighting or field that does not exist.
 
-    The check :class:`ApertureSet` makes of its two choices. It takes any object,
+    The check :class:`ApertureSet` makes of its three choices. It takes any object,
     because a caller outside the test session's runtime type checker can pass
     anything.
 
@@ -114,11 +116,13 @@ def check_aperture_choices(profile: object, weighting: object) -> None:
         The edge profile asked for.
     weighting : object
         The weighting asked for.
+    field : object, optional
+        The field the apertures reduce, ``total`` by default (SEP 53).
 
     Raises
     ------
     ProcessingError
-        If either is not one of its choices.
+        If any is not one of its choices.
 
     Examples
     --------
@@ -132,6 +136,9 @@ def check_aperture_choices(profile: object, weighting: object) -> None:
             f"unknown aperture weighting {weighting!r}; choose 'amplitude' or "
             "'quadrature'"
         )
+        raise ProcessingError(msg)
+    if field not in ("total", "nonlinear"):
+        msg = f"unknown aperture field {field!r}; choose 'total' or 'nonlinear'"
         raise ProcessingError(msg)
 
 
@@ -310,7 +317,7 @@ class ApertureSet:
         object.__setattr__(
             self, "distances", _aperture_array(self.distances, (count,), "distances")
         )
-        check_aperture_choices(self.profile, self.weighting)
+        check_aperture_choices(self.profile, self.weighting, self.field)
         self._adopt_rows(count)
         self._check_outlines(count)
         if np.any(np.asarray(self.distances) <= 0):
@@ -526,12 +533,7 @@ class ApertureSet:
                 )
 
     def _check_exact(self) -> None:
-        """Check the field choice and the rules of the exact rows (SEP 53 section 5)."""
-        if self.field not in ("total", "nonlinear"):
-            msg = (
-                f"unknown aperture field {self.field!r}; choose 'total' or 'nonlinear'"
-            )
-            raise ProcessingError(msg)
+        """Check the rules of the exact rows (SEP 53 section 5)."""
         exact = [row for row, kind in enumerate(self.row_profiles) if kind == "exact"]
         if not exact:
             return

@@ -35,10 +35,12 @@
 #include "solprop_native/runtime/execution.hpp"
 #include "solprop_native/runtime/fp.hpp"
 
+#include <KokkosFFT.hpp>
 #include <Kokkos_Core.hpp>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <numbers>
 #include <vector>
 
@@ -73,6 +75,9 @@ enum FarFieldProfile : int {
   far_field_tanh = 1,
   far_field_rcos = 2,
   far_field_supergauss = 3,
+  // solprop SEP 53: a hard hole integrated exactly over the grid's spectrum, read from
+  // the table `FarFieldPass` builds, not evaluated per element.
+  far_field_exact = 4,
 };
 
 /** solprop's `APERTURE_SHAPES`, the codes of a row's shape. */
@@ -331,6 +336,89 @@ KOKKOS_INLINE_FUNCTION double far_field_shaped_weight(const double across,
   return keeps_above ? kept : 1.0 - kept;
 }
 
+/**
+ * The Bessel function `J_1(x)` to an absolute error near 2e-16 (solprop SEP 53 section
+ * 6), from standard formulas with no transcribed coefficients: the power series for
+ * `|x| < 2` (DLMF 10.2.2); Miller's backward recurrence for `|x| < 18` (DLMF 3.6(vi)),
+ * started at the even order above `|x| + 6 sqrt|x| + 12` and normalised by
+ * `J_0 + 2 sum J_2k = 1` (DLMF 10.12.4); and the Hankel expansion beyond (DLMF
+ * 10.17.3), its `cos(x - 3 pi / 4)` formed from `sin x` and `cos x`, whose argument a
+ * library reduces exactly. A device library's own `j1` is about 5e-12 absolute at large
+ * arguments, too loose for the exact weight.
+ */
+KOKKOS_INLINE_FUNCTION double far_field_bessel_j1(const double x) {
+  const double magnitude = Kokkos::abs(x);
+  double value = 0.0;
+  if (magnitude < 2.0) {
+    const double half = 0.5 * magnitude;
+    double term = half;
+    value = half;
+    for (int k = 1; k < 40; ++k) {
+      term *= -(half * half) / static_cast<double>(k * (k + 1));
+      value += term;
+      if (Kokkos::abs(term) < 1e-17 * Kokkos::abs(value))
+        break;
+    }
+  } else if (magnitude < 18.0) {
+    const int start =
+        2 *
+        (static_cast<int>(0.5 * (magnitude + 6.0 * Kokkos::sqrt(magnitude) + 12.0)) +
+         1);
+    const double twice_inverse = 2.0 / magnitude;
+    double above = 0.0;      // J_{k+1}
+    double current = 1e-300; // J_k, an arbitrary start
+    double norm = 0.0;
+    double order_one = 0.0;
+    for (int k = start; k > 0; --k) {
+      const double below = static_cast<double>(k) * twice_inverse * current - above;
+      above = current;
+      current = below; // J_{k-1}
+      if (k - 1 == 1)
+        order_one = current;
+      if (k - 1 > 0 && (k - 1) % 2 == 0)
+        norm += 2.0 * current;
+      if (Kokkos::abs(current) > 1e250) {
+        above *= 1e-250;
+        current *= 1e-250;
+        norm *= 1e-250;
+        order_one *= 1e-250;
+      }
+    }
+    value = order_one / (norm + current);
+  } else {
+    // P = sum (-1)^k a_2k, Q = sum (-1)^k a_(2k+1), a_k = prod (4 - (2m-1)^2) / (k!
+    // (8x)^k).
+    double coefficient = 1.0;
+    double p = 1.0;
+    double q = 0.0;
+    for (int k = 1; k < 40; ++k) {
+      const double odd = static_cast<double>(2 * k - 1);
+      coefficient *= (4.0 - odd * odd) / (static_cast<double>(k) * 8.0 * magnitude);
+      switch (k % 4) {
+      case 0:
+        p += coefficient;
+        break;
+      case 1:
+        q += coefficient;
+        break;
+      case 2:
+        p -= coefficient;
+        break;
+      default:
+        q -= coefficient;
+        break;
+      }
+      if (k > 4 && Kokkos::abs(coefficient) < 1e-18)
+        break;
+    }
+    const double sine = Kokkos::sin(magnitude);
+    const double cosine = Kokkos::cos(magnitude);
+    value = Kokkos::sqrt(1.0 / (std::numbers::pi * magnitude)) *
+            (p * (sine - cosine) + q * (sine + cosine));
+  }
+  return x < 0.0 ? -value : value;
+}
+
 /** Whether a column lies in a half-open box of physical transverse wavevector: the
     stored axes negated, `[low, high)` on both axes (SEP 23 section 4.7). */
 KOKKOS_INLINE_FUNCTION bool far_field_member(const double k_x, const double k_y,
@@ -365,9 +453,14 @@ public:
     ComplexView on_axis;
     ComplexView square, square_low;
     RealView transverse, transverse_low, spectral_rate, user_rate, transverse_rate,
-        omega;
+        omega, frame;
     ByteView active;
     double evanescent{};
+    // solprop SEP 53: the held launch field, `field`'s shape, and the distance from its
+    // position, m. Set, the apertures reduce `N = E - exp(distance D) E0` with the
+    // separable operator's `D`; empty, they reduce `E`.
+    ComplexView2 launch;
+    double distance{};
   };
 
   FarFieldPass(const Problem& problem, ExecutionSpace execution);
@@ -402,6 +495,10 @@ public:
 
   /** The bytes of the band partials, the ledger's `far_field_partials` row. */
   [[nodiscard]] std::size_t partial_bytes() const noexcept;
+  /** The bytes of the exact rows' weights, the ledger's `far_field_exact_weights`. */
+  [[nodiscard]] std::size_t exact_bytes() const noexcept;
+  /** The bytes of the weights' build buffer, the ledger's `far_field_exact_build`. */
+  [[nodiscard]] std::size_t exact_build_bytes() const noexcept;
   /** The bytes of the column axes, tables and packed output. */
   [[nodiscard]] std::size_t table_bytes() const noexcept;
 
@@ -420,14 +517,37 @@ public:
   void finish(const FarFieldLayout& layout, std::size_t n_bands,
               std::size_t n_apertures, std::size_t n_regions, double intensity_factor,
               std::size_t packed_size);
+  /** Build the exact rows' weights from the device tables (solprop SEP 53 (4)): for
+      each live bin and exact row, the disc's transform on the grid's centred
+      positions, one batched inverse 2-D transform, then its real part times
+      `(-1)^(ix+iy) / (n_x n_y dk_x dk_y)`, laid out `(column, exact row, live bin)`. */
+  void build_exact(std::size_t n_apertures);
 
 private:
+  using ComplexView3 = Kokkos::View<Complex***, Layout, MemorySpace>;
+  using ExactPlan = KokkosFFT::Plan<ExecutionSpace, ComplexView3, ComplexView3, 2>;
+  using BinView = Kokkos::View<std::size_t*, Layout, MemorySpace>;
+
+  // Allocate the exact weights, their build and the live bins at construction.
+  void size_exact(const Problem& problem);
+
   ExecutionSpace execution_;
   std::size_t n_x_{}, n_y_{}, n_omega_{}, n_pol_{}, n_t_{};
   double dt_{};
   bool envelope_{};
   RealView k_x_, k_y_, partials_, tables_, packed_;
   RealView::host_mirror_type host_tables_, host_packed_;
+  // solprop SEP 53: the exact rows sized for (`Problem::Spatial::far_field_exact`), the
+  // live bins (active, positive frequency) and each bin's index among them (`n_omega`
+  // off them), the weights, the build's batch and plan, and the aperture rows the
+  // weights were built from, so a request with other rows rebuilds them.
+  std::size_t n_exact_{}, n_live_{}, exact_batch_{};
+  double step_x_{}, step_y_{};
+  BinView live_bins_, live_index_;
+  RealView exact_;
+  ComplexView3 exact_buffer_;
+  std::unique_ptr<ExactPlan> exact_plan_;
+  std::vector<double> exact_key_;
 };
 
 } // namespace solprop_native

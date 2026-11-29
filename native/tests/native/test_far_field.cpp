@@ -408,6 +408,34 @@ INSTANTIATE_TEST_SUITE_P(Grids, FarFieldPassAgainstHost,
                                            Variant{5, 4, 2, true, 0, 2},
                                            Variant{130, 1, 1, true, 2, 1}));
 
+TEST(FarFieldPass, TheBesselFunctionMeetsItsBudget) {
+  // J_1 to 20 digits (mpmath at 40), across the series, the recurrence and the
+  // expansion and at their crossings; SEP 53 fixes an absolute 5e-16 before measuring.
+  constexpr std::array<std::array<double, 2>, 19> table{{
+      {0.0, 0.0},
+      {1e-08, 5.0000000000000000421e-9},
+      {0.5, 0.24226845767487388638},
+      {1.0, 0.44005058574493351596},
+      {1.9999, 0.57673125291779343927},
+      {2.0, 0.5767248077568733872},
+      {3.8317059702075125, -6.1498073569949060914e-17},
+      {5.0, -0.32757913759146522204},
+      {7.5, 0.13524842757970550518},
+      {10.0, 0.04347274616886143667},
+      {13.0, -0.070318052121778371157},
+      {17.9999, -0.18799459338564458034},
+      {18.0, -0.18799488548806959401},
+      {25.0, -0.12535024958028990465},
+      {40.0, 0.12603831803758499921},
+      {77.7, 0.090408396777184832059},
+      {123.4, -0.0068509998856543724112},
+      {250.0, -0.043269038410330749511},
+      {-3.0, -0.33905895852593645893},
+  }};
+  for (const auto& [x, expected] : table)
+    EXPECT_NEAR(solprop_native::far_field_bessel_j1(x), expected, 5e-16) << "x = " << x;
+}
+
 TEST(FarFieldPass, EveryRadiusPathMatchesTheSerialReduction) {
   // One distance and centre (both radii shared), one distance (the origin's shared)
   // and a second distance (neither): each against the host reduction.

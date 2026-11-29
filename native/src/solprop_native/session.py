@@ -117,7 +117,7 @@ from solprop.backends.session import (
     check_preparation,
     statistics_unavailable,
 )
-from solprop.backends.spatial import FarFieldTables
+from solprop.backends.spatial import FarFieldTables, holds_launch
 from solprop.exceptions import (
     BackendError,
     ConvergenceError,
@@ -606,13 +606,6 @@ class NativeSession:
     ) -> StatisticsLowering:
         """Lower statistics for the native plan, with their far-field tables."""
         apertures = None
-        held = self._spec.apertures
-        if held is not None and (held.field != "total" or "exact" in held.row_profiles):
-            msg = (
-                "the native backend does not yet reduce field='nonlinear' or exact "
-                "apertures (solprop SEP 53); use backend='numpy_ref'"
-            )
-            raise BackendError(msg)
         if self._spatial and names:
             tables = self._far_field.for_spec(self._spec)
             apertures = _aperture_payload(tables, int(self._problem.shape[-1]))
@@ -641,6 +634,13 @@ class NativeSession:
         """
         driver = self._driver(backend)
         integrator = self._stepper.integrator
+        if start.resume and holds_launch(self._spec):
+            msg = (
+                "apertures with field='nonlinear' subtract the launch field carried to "
+                "each plane, and a resumed run does not carry it; start the run from "
+                "its launch"
+            )
+            raise BackendError(msg)
         # The load: the field, the noise and a fresh Adams record (`NativeBackend.
         # _load`); then a resume's ledgers and its method history, whose state replaces
         # the loaded one. The workspace puts the collar back in the stages.
