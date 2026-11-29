@@ -244,14 +244,16 @@ def _peak_reynolds(high):
 def test_gebhardts_capillary_warns_at_4p2_bar_and_not_at_2p9_bar():
     # 2542 with optmat's nitrogen viscosity since SEP 3's Phase 4a (2539 on the
     # registry's: the dilute viscosity is 0.08 % lower), at 294 K; 2561 at 293.15 K,
-    # the default since 2026-10 (the density 0.3 % higher, the viscosity 0.2 % lower).
-    with pytest.warns(GasFlowWarning, match="Reynolds number of 2561"):
+    # the default since 2026-10 (the density 0.3 % higher, the viscosity 0.2 % lower);
+    # 2573 since CoolProp 8.1's nitrogen viscosity, Huber et al. (2024), 0.24 % below
+    # Lemmon and Jacobsen's (#943).
+    with pytest.warns(GasFlowWarning, match="Reynolds number of 2573"):
         steady_fill("N2", [0.0, GEBHARDT_LENGTH], [4.2, 0.0], radius=GEBHARDT_RADIUS)
     with warnings.catch_warnings():
         warnings.simplefilter("error", GasFlowWarning)
         steady_fill("N2", [0.0, GEBHARDT_LENGTH], [2.9, 0.0], radius=GEBHARDT_RADIUS)
-    # The worked number, Re about 2560 at 4.2 bar.
-    assert _peak_reynolds(4.2) == pytest.approx(2560, rel=0.005)
+    # The worked number, Re about 2570 at 4.2 bar.
+    assert _peak_reynolds(4.2) == pytest.approx(2570, rel=0.005)
 
 
 def test_the_laminar_limit_falls_at_gebhardts_threshold_pressure():
