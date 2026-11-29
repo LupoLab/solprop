@@ -685,7 +685,7 @@ element, never storing it, and reads the weights as a table. Both appear in the 
 ledger (`far_field_launch`, `far_field_exact_weights`). They are taken for the run's own
 request: a run asking only for other statistics beside such a set takes neither. The
 design and its measured cost are in
-[SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0053-exact-disc-far-field.md).
+[SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0053-exact-disc-far-field.md).
 
 **Checking a run's sampling.** No statistic reports whether $N$ stays compact or whether the
 admittance is resolved. Check both together on a short run:

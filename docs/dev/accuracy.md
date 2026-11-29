@@ -466,7 +466,7 @@ card it runs on. On an AMD Instinct MI300X it fails 31 of its 120 cases with the
 field's contraction pragma removed
 ([#504](https://github.com/LupoLab/solprop/issues/504)).
 
-**An exact aperture** ([SEP 53](seps/sep-0053-exact-disc-far-field.md)) integrates over
+**An exact aperture** ([SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0053-exact-disc-far-field.md)) integrates over
 the hole's disc, to rounding, the grid's trigonometric interpolant of each integrand's
 samples: $N$ for the on-axis amplitude, $\overline yN$ for its closure and $\eta|N|^2$ for
 the collected energy. That equals the physical integral only as far as the grid resolves

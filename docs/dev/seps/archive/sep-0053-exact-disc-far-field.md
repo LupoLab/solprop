@@ -6,17 +6,17 @@
 | **Title** | Exact hard-disc far-field spectra of the nonlinear field |
 | **Author** | John Travers |
 | **Drafting agent** | Opus 5.5 (2026-11-29) |
-| **Status** | Draft |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | John Travers (human); GPT-6 (AI) |
 | **Type** | Feature |
 | **Created** | 2026-11-29 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-11-29 by John Travers in [PR #939](https://github.com/LupoLab/solprop/pull/939), after the GPT-6 review and the response that answered R1–R8. |
 | **Requires** | [SEP 23](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0023-far-field-aperture-spectra.md) (far-field aperture spectra) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0053-exact-disc-far-field` |
-| **Manual pages** | — |
+| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0053-exact-disc-far-field` ([#939](https://github.com/LupoLab/solprop/pull/939)); started and complete 2026-11-29; the device build run on an NVIDIA A40, the H200 not measured ([#938](https://github.com/LupoLab/solprop/issues/938)) |
+| **Manual pages** | [Statistics](../../../guide/results/statistics.md#exact-discs-on-the-nonlinear-field), [Statistic definitions](../../../guide/results/statistics-definitions.md) and the [statistics catalogue](../../../guide/results/statistics-catalogue.md); developer pages [Backends](../../backends.md), [Accuracy](../../accuracy.md) and [Kernel contract](../../kernel-contract.md) |
 
 ## Part I — Proposal
 
@@ -274,7 +274,7 @@ spec = StatsSpec(
 two statistics reduce, $E$ or $N$ of (1). Any profile may use `"nonlinear"`. Every
 `ApertureSet` now records `field`, the default included, so the configuration hash of a run
 with apertures changes, and such a run saved by an earlier version is not resumed by this
-one ([ADR-066](../decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash)).
+one ([ADR-066](../../decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash)).
 Future fields follow ADR-066 the same way: recording a new default may change a key, and
 resume across versions carries no migration requirement.
 
@@ -475,9 +475,10 @@ One branch and one pull request, with phases as commits:
 - **Q1.** Should a wrap diagnostic (the share of $N$'s real-space energy near the box edge)
   become a statistic? **Deferred** by the maintainer (review R8): an edge-energy fraction
   would miss the weighted-integrand error of §4.3, so the manual gives the convergence
-  check of §8 instead.
+  check of §8 instead. Tracked in [#947](https://github.com/LupoLab/solprop/issues/947).
 - **Q2.** Should exact rows accept a bin subset, to bound the table? **Deferred** by the
   maintainer (review R8): the table is about one field volume at the motivating shape.
+  Tracked in [#948](https://github.com/LupoLab/solprop/issues/948).
 
 ### 13. References
 
@@ -611,7 +612,11 @@ One branch and one pull request, with phases as commits:
     `rcos` pass took 349 ms on the base release build and 346 ms on this branch (best
     of seven, two rounds).
 - **Not measured:** the H200. The issue keeps it open.
-- **Open questions:** none new; Q1 and Q2 stand.
+- **Open questions:** none new. At Final they are issues: Q1 is
+  [#947](https://github.com/LupoLab/solprop/issues/947), Q2 is
+  [#948](https://github.com/LupoLab/solprop/issues/948), the refusal to reduce $N$ on a
+  resumed run is [#949](https://github.com/LupoLab/solprop/issues/949), and the H200
+  timing stays with [#938](https://github.com/LupoLab/solprop/issues/938).
 
 ## Part III — History
 
@@ -619,6 +624,8 @@ One branch and one pull request, with phases as commits:
   which tracks it. The storage of the weight was decided by the A40 measurement in §6.
 - 2026-11-29: John Travers completed the human review and is happy with the proposal.
   GPT-6 reviewed Part I against the implementation on PR #939.
+- 2026-11-29: Accepted by John Travers after the response to review R1–R8, and set Final
+  in the last commit of PR #939, with the open questions moved to issues #947–#949.
 
 ### AI review — 2026-11-29
 
@@ -701,7 +708,7 @@ implementer's. Please respond to R1–R8 in Part III.
    Please update the two promises that default hashes stay identical and state the
    cross-version consequence. Follow ADR-066 for future fields as well. Recording a
    new default field may change a key, and preserving resume across versions imposes
-   no implementation or migration requirement. [ADR-066](../decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash)
+   no implementation or migration requirement. [ADR-066](../../decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash)
 
 8. **R8 (maintainer decision, §§7–8, 12) — Defer Q1 and Q2 and give a check users
    can run now.** John Travers defers both a built-in wrap diagnostic and bin

@@ -165,5 +165,5 @@ An `exact` row replaces $W_a^p$ in $S_a$ and $W_a$ in $S^{\rm ax}_a$ by the weig
 $M_a(\mathbf k_c,\omega_k)$ of {py:func}`~solprop.spatial.exact_disc_weights`, the
 hole's exact integral over the grid's spectrum; for an aperture set with
 `field="nonlinear"` both $S_a$ and $S^{\rm ax}_a$ take $N=E-e^{(z-z_0)D}E(z_0)$ in place
-of $E$ ([SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0053-exact-disc-far-field.md)).
+of $E$ ([SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0053-exact-disc-far-field.md)).
 

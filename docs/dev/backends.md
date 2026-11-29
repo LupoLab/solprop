@@ -1434,7 +1434,7 @@ compiles but is not qualified: its partials live in global memory, not in regist
 about 2.3–2.6 % of one Runge–Kutta step at the sizes of
 [benchmarks.md](benchmarks.md#far-field-statistics-pass), paid at save planes and periodic rows only.
 
-**Exact discs and the nonlinear field** ([SEP 53](seps/sep-0053-exact-disc-far-field.md)).
+**Exact discs and the nonlinear field** ([SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0053-exact-disc-far-field.md)).
 An `ApertureSet` with `field="nonlinear"` makes the aperture slots reduce
 `N = E - exp((z - z0) D) E0` while every other slot reads `E`. The launch field `E0` is held in
 `GeneralWorkspace::launch_` (`far_field_launch` in the ledger) and copied from the loaded state by
