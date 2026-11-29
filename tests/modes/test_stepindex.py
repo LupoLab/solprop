@@ -332,6 +332,13 @@ def test_aperture_channels_are_one_guide_by_cladding_and_aperture():
     assert not glass.same_guide(one)
 
 
+def test_stepindex_same_guide_returns_bool_for_numpy_indices():
+    one = mode(core=np.float64(1.46), cladding=np.float64(1.40))
+    assert one.same_guide(replace(one)) is True
+    assert one.same_guide(replace(one, cladding=np.float64(1.41))) is False
+    assert one.same_guide(replace(one, core=np.float64(1.47))) is False
+
+
 def test_stepindex_mpmath_witness():
     rows = json.loads(
         (Path(__file__).parents[1] / "data/symbolic_stepindex.json").read_text()
