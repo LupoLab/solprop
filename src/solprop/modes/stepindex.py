@@ -993,7 +993,7 @@ class StepIndexMode(Displayed):
         >>> one.same_guide(two)
         True
         """
-        return (
+        return bool(
             isinstance(other, StepIndexMode)
             and (self.radius is other.radius or self.radius == other.radius)
             and self._core == other._core
