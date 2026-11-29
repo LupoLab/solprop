@@ -1434,6 +1434,24 @@ compiles but is not qualified: its partials live in global memory, not in regist
 about 2.3–2.6 % of one Runge–Kutta step at the sizes of
 [benchmarks.md](benchmarks.md#far-field-statistics-pass), paid at save planes and periodic rows only.
 
+**Exact discs and the nonlinear field** ([SEP 53](seps/sep-0053-exact-disc-far-field.md)).
+An `ApertureSet` with `field="nonlinear"` makes the aperture slots reduce
+`N = E - exp((z - z0) D) E0` while every other slot reads `E`. The launch field `E0` is held in
+`GeneralWorkspace::launch_` (`far_field_launch` in the ledger, allocated when the problem's
+`spatial.far_field_launch` says so) and copied from the loaded state by the session at its start
+(`Resident::hold_launch`), since the timing probe reloads the state through `set_initial`. The pass
+forms `N` per element inside its accumulate kernel from the separable operator's `D`, the same
+expression as `SpatialCoefficients::value`, and never stores it; a separate subtraction pass
+measured as much as the reduction on an A40. An `exact` row (profile code 4) reads its weight from
+a table `(column, exact row, live bin)`, live bin fastest so that threads over bins read it
+coalesced, with the live bins the active ones at positive frequency. The table is allocated at
+construction from `spatial.far_field_exact` (`far_field_exact_weights`), built on the device at the
+first call that needs it -- the disc's transform on the grid's centred positions with a
+coefficient-free `far_field_bessel_j1`, one batched Kokkos-FFT inverse 2-D transform per 64 MiB
+batch (`far_field_exact_build`), the real part times `(-1)^(ix+iy)` -- and rebuilt only when an
+exact row's centre, radius or scale row changes. `numpy_ref` forms the same weights with NumPy and
+SciPy in `FarFieldTables`, on the first call that reads them, and holds `E0` in its workspace.
+
 **The plane measure on `native`** (SEP 34, kernel schema 35). `native` measures every spatial field
 statistic by the medium's axial flux, as `collect_spatial` defines it, and reads the admittance
 `c k_z / omega` from the root the operator uses, per element, with no column-by-frequency table. A
@@ -2055,7 +2073,9 @@ never ask for any of them).
 
 **The far-field pass** (§3.13) holds `far_field_partials` on the native backend, the band
 partials, `8 n_bands n_slots n_omega` bytes, which its `memory_ledger()` counts and so
-`Simulation.estimate` with it.
+`Simulation.estimate` with it. Exact apertures add `far_field_exact_weights`,
+`8 n_exact n_live n_x n_y` bytes and the live-bin tables, and `far_field_exact_build`, the build's
+batch of 2-D transforms; nonlinear apertures add `far_field_launch`, one field volume (SEP 53).
 `numpy_ref`'s reference pass allocates per call.
 
 **Statistics.** The modal power weight enters the statistics alone: `numpy_ref` evaluates

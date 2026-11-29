@@ -187,8 +187,11 @@ std::vector<double> run(Case& data, const std::uint64_t flags, const int profile
       .user_rate = device("test.user_rate", data.user_rate),
       .transverse_rate = device("test.transverse_rate", data.transverse_rate),
       .omega = device("test.omega", data.omega),
+      .frame = {},
       .active = device("test.active", data.active),
-      .evanescent = data.evanescent};
+      .evanescent = data.evanescent,
+      .launch = {},
+      .distance = 0.0};
   auto values = pass.run(flags, apertures, exponent, data.regions, 0.5, field, inputs);
   return values;
 }
@@ -416,8 +419,10 @@ TEST(FarFieldPass, TheBesselFunctionMeetsItsBudget) {
       {1e-08, 5.0000000000000000421e-9},
       {0.5, 0.24226845767487388638},
       {1.0, 0.44005058574493351596},
+      // NOLINTBEGIN(modernize-use-std-numbers): J_1 near 2, not Euler's constant
       {1.9999, 0.57673125291779343927},
       {2.0, 0.5767248077568733872},
+      // NOLINTEND(modernize-use-std-numbers)
       {3.8317059702075125, -6.1498073569949060914e-17},
       {5.0, -0.32757913759146522204},
       {7.5, 0.13524842757970550518},

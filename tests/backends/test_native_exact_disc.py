@@ -300,6 +300,19 @@ def test_the_native_ledger_holds_the_launch_and_the_weights_to_the_byte():
     assert ledger["far_field_exact_build"] == 16 * batch * plane.n_columns
 
 
+def test_the_reference_ledger_names_the_launch_and_the_weights():
+    grid, problem, run_request, _, _ = built("envelope", 1)
+    plane = space()
+    owner = select("numpy_ref", problem, run_request, grid=grid)
+    try:
+        ledger = owner.memory_ledger()
+    finally:
+        owner.close()
+    assert ledger["far_field_launch"] == 16 * math.prod(problem.shape)
+    # The reference holds two exact rows on every bin, zero off the live ones.
+    assert ledger["far_field_exact_weights"] == 8 * 2 * grid.n_omega * plane.n_columns
+
+
 @pytest.mark.parametrize("backend", ["native", "numpy_ref"])
 def test_a_resume_is_refused_by_name(backend):
     grid, problem, run_request, field, _ = built("envelope", 1)

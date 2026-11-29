@@ -143,14 +143,17 @@ Use this reference to find the saved statistic, shape and units for your geometr
        at each column's paraxial image ``z c kappa / omega`` in the mask plane
        (``W**2`` under amplitude weighting, ``W`` at the corrected diameter under
        quadrature weighting) and by its real axial admittance. Cartesian and line
-       grids.
+       grids. An ``exact`` row weighs by the hole's exact integral over the grid's
+       spectrum, and a set with ``field="nonlinear"`` reduces the state less the
+       carried launch field (SEP 53).
    * - ``aperture_on_axis_spectrum``
      - ``(n_apertures, n_omega)``
      - J s/m²
      - no
      - The on-axis spectral fluence behind each aperture placed in a Fourier plane
        of focal length ``distances``, summed over polarisation; with every weight
-       one it is ``on_axis_spectrum``.
+       one it is ``on_axis_spectrum``. Exact rows and nonlinear sets as for
+       ``aperture_spectrum``.
    * - ``region_spectrum``
      - ``(n_regions, n_omega)``
      - J/(rad/s)

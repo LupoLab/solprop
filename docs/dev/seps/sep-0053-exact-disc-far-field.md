@@ -347,13 +347,17 @@ runs:
   of about ten steps.
 - **The launch plane.** Every nonlinear aperture statistic is exactly zero at $z_0$, on
   both backends.
-- **Backend parity.** `numpy_ref` against native for $M$ itself, through a test-only
-  binding. Also for both nonlinear statistics, within the summation bound of
-  `tests/backends/far_field_cases.py` plus an FFT term $O(\varepsilon\log_2n^2)$ for
-  $M$. The bound is asserted positive, and the test fails on a deliberate defect (a flipped
-  sign on the launch field).
-- **The $J_1$ helper** against `scipy.special.j1` over $0\le x\le300$, to an absolute
-  $5\times10^{-16}$. That is twice the prototype's measured error, as a fixed budget.
+- **Backend parity.** `numpy_ref` against native for both nonlinear statistics and for
+  exact rows on a state loaded directly, within the summation bound of
+  `tests/backends/far_field_cases.py`. To that is added what an error $\delta$ in each
+  weight contributes: $\delta$ bounds two transforms of $n$ points,
+  $\gamma_{4\log_2n+16}\sum|W|$, plus the Bessel function's budget. The bound is
+  asserted positive wherever anything is collected, and the test fails on a deliberate
+  defect (a flipped sign on the launch field). The weights enter only through these
+  statistics: no binding exports the native table.
+- **The $J_1$ helper** against 40-digit values at 19 arguments from 0 to 250, across the
+  three methods and at their crossings, to an absolute $5\times10^{-16}$. That is twice the
+  prototype's measured error, fixed as a budget.
 - **Refusals and the memory ledger**, to the byte.
 - **Device.** The `gpu` lane on a CUDA build. The cost per save plane of the fused
   reduction, and the one-off table build, at the production shape on an NVIDIA A40, with

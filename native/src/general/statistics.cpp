@@ -1485,7 +1485,7 @@ std::vector<double> GeneralWorkspace::aperture_statistics(
 }
 
 void GeneralWorkspace::hold_launch(const double z) {
-  if (!initialized_ || launch_.size() == 0)
+  if (!initialized_ || launch_.empty())
     throw std::logic_error("this workspace holds no launch field");
   graph::deep_copy(execution_space_, launch_, current_);
   execution_space_.fence("solprop_native launch field");
@@ -1506,7 +1506,9 @@ FarFieldPass::Inputs GeneralWorkspace::far_field_inputs() const {
                               .omega = omega_,
                               .frame = spatial_.frame,
                               .active = active_mask_,
-                              .evanescent = spatial_.evanescent};
+                              .evanescent = spatial_.evanescent,
+                              .launch = {},
+                              .distance = 0.0};
 }
 
 std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t flags,

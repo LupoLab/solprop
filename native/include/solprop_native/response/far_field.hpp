@@ -392,7 +392,7 @@ KOKKOS_INLINE_FUNCTION double far_field_bessel_j1(const double x) {
     double p = 1.0;
     double q = 0.0;
     for (int k = 1; k < 40; ++k) {
-      const double odd = static_cast<double>(2 * k - 1);
+      const auto odd = static_cast<double>(2 * k - 1);
       coefficient *= (4.0 - odd * odd) / (static_cast<double>(k) * 8.0 * magnitude);
       switch (k % 4) {
       case 0:

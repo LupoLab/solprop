@@ -428,6 +428,7 @@ $r=D/2$ and $t=(\rho-r)/w$:
 | `tanh` | $\tfrac12[1-\tanh t]$ | width $w$ in m |
 | `rcos` | $\tfrac12[1-\sin(\pi t/2)]$, $t$ clipped to $[-1,1]$: exactly one inside $r-w$ and zero outside $r+w$ | width $w$ in m |
 | `supergauss` | $\exp[-(\rho/r)^n]$ | order $n\ge2$ |
+| `exact` | the hard hole's indicator, integrated exactly over the grid's spectrum ([below](#exact-discs-on-the-nonlinear-field)) | `None` |
 
 `tanh` and `rcos` share the edge symmetry $W(r+u)+W(r-u)=1$. The two **weightings**
 answer different questions:
@@ -597,6 +598,74 @@ physical-space spatial collar and the temporal collar are diagonal in other
 representations and are not included (the collar diagnostic watches the first), nor are
 nonlinear losses. It is the one far-field statistic admitted
 [between the planes](#between-the-planes), where an absorber budget is watched.
+
+### Exact discs on the nonlinear field
+
+A hard hole sampled on the mask-plane lattice has a staircase error, and a smooth profile
+trades it for an edge model. Where a weak generated signal must be measured to a part in
+$10^5$ of its peak, as in a TG-FROG trace, neither is accurate enough. For that case an
+{py:class}`~solprop.stats.ApertureSet` can integrate its holes **exactly**, on the
+**nonlinear part** of the field.
+
+**The nonlinear part.** With `field="nonlinear"`, `aperture_spectrum` and
+`aperture_on_axis_spectrum` reduce
+
+$$
+N(z)=E(z)-e^{(z-z_0)D}E(z_0),
+$$
+
+the state less the launch field carried to the plane by the run's exact linear flow $D$
+(dispersion, diffraction, the spectral collar and the transverse ramp). Everything that
+acts outside that flow is part of $N$: the nonlinear response, and also the real-space
+collar, the temporal collar and the band mask, as they act on the launch. At the launch
+plane $N$ is exactly zero. Behind compact input holes no linear light reaches a signal
+window, so $N$ there is the whole signal, free of leakage from the input arms. Every
+other statistic of the same spec (`beam_spectrum`, `region_spectrum`, `energy`) still
+reduces $E$. A run holds the launch field for this, one field volume. It refuses
+`field="nonlinear"` when it resumes, since a resume does not carry the launch, and
+{py:func}`~solprop.stats.collect` refuses it on a saved plane.
+
+**The exact weight.** $N$ is driven by products of focal fields, so it is confined near
+the focus, inside the transverse box. The spectrum of a field of compact support is a
+finite Fourier series, $N(\mathbf k)=\sum_ln_le^{-i\mathbf k\cdot\mathbf x_l}$, and its
+integral over a disc of radius $R$ about $\mathbf k_c$ (the hole's image) is a finite
+sum against the disc's transform
+$W(\mathbf r)=e^{-i\mathbf k_c\cdot\mathbf r}\,2\pi RJ_1(R|\mathbf r|)/|\mathbf r|$.
+Both the collected energy and the on-axis amplitude are then fixed linear functionals of
+the stored samples: a weight $M(\mathbf k)$ per row and bin, the disc's indicator
+interpolated by the grid's own Dirichlet kernel
+({py:func}`~solprop.spatial.exact_disc_weights`). It replaces the sampled indicator one
+for one, and gives the hard hole's integral to rounding at any sampling, as long as
+the field is compact: the on-axis amplitude needs $N$ inside the box, and the energy
+needs it inside half the box on each axis, so that its autocorrelation does not wrap.
+On $E$, whose input arms reach the box edge, the weight means nothing, so `exact`
+requires `field="nonlinear"`. It is defined for circles under amplitude weighting with no
+edge, on a Cartesian grid of even sample counts, and is refused on a line.
+
+```{code-block} python
+from solprop.stats import ApertureSet, StatsSpec
+
+signal = ApertureSet(
+    centres=[[-1e-3, -1e-3], [-1e-3, -1e-3]],  # m, two concentric holes
+    diameters=[1e-3, 2e-3],
+    distances=[0.1, 0.1],  # m
+    profile="exact",
+    field="nonlinear",
+)
+spec = StatsSpec(
+    names=("aperture_spectrum", "aperture_on_axis_spectrum", "beam_spectrum"),
+    apertures=signal,
+)
+```
+
+**The cost.** The native backend builds the weights once, on the device, the first time
+a plane asks for them, and keeps them for the run: $8\,n_\text{exact}\,n_\text{live}\,
+n_xn_y$ bytes, with $n_\text{live}$ the active bins at positive frequency, about one
+field volume for six holes over a third of the bins. Its far-field pass forms $N$ per
+element, never storing it, and reads the weights as a table. Both appear in the memory
+ledger (`far_field_launch`, `far_field_exact_weights`). The design and its measured cost
+are in
+[SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0053-exact-disc-far-field.md).
 
 ### The line, end bins and what is refused
 

@@ -239,7 +239,7 @@ std::vector<double> FarFieldPass::run(const std::uint64_t flags,
   if (apertures_asked && n_exact > n_exact_)
     throw std::invalid_argument("the request has more exact apertures than the pass "
                                 "was sized for");
-  if (inputs.launch.size() != 0 &&
+  if (!inputs.launch.empty() &&
       (inputs.launch.extent(0) != field.extent(0) ||
        inputs.launch.extent(1) != field.extent(1) ||
        inputs.frame.extent(0) != n_omega_ || !std::isfinite(inputs.distance)))
@@ -405,9 +405,9 @@ void FarFieldPass::build_exact(const std::size_t n_apertures) {
           const double centre_x = -tables(constants + far_field_centre_x) / scale;
           const double centre_y = -tables(constants + far_field_centre_y) / scale;
           const double x =
-              (static_cast<double>(ix) - static_cast<double>(n_x / 2)) * dx;
+              (static_cast<double>(ix) - 0.5 * static_cast<double>(n_x)) * dx;
           const double y =
-              (static_cast<double>(iy) - static_cast<double>(n_y / 2)) * dy;
+              (static_cast<double>(iy) - 0.5 * static_cast<double>(n_y)) * dy;
           const double distance = Kokkos::sqrt(x * x + y * y);
           const double jinc =
               distance > 0.0 ? 2.0 * std::numbers::pi * radius *
@@ -482,7 +482,7 @@ void FarFieldPass::accumulate(const FarFieldLayout& layout, const std::size_t n_
   const bool circles = sharing.circles;
   // solprop SEP 53: the apertures reduce N = E - exp(distance D) E0, formed per element
   // and never stored; every other quantity reads E.
-  const bool nonlinear = launch.size() != 0 && apertures_used > 0;
+  const bool nonlinear = !launch.empty() && apertures_used > 0;
   if (nonlinear && n_pol > 2)
     throw std::invalid_argument("the far-field pass holds at most two polarisations");
   // A host team is one thread, which then walks its band's columns with frequency
