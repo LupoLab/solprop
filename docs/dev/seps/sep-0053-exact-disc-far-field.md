@@ -526,16 +526,20 @@ One branch and one pull request, with phases as commits:
   - **Against the host route.** The exact route costs about what the rendered device
     route did, and about a ninth of the 4.5 s of host work per plane the motivating user
     measured.
-  - **Where the time goes.** The pass as a whole is about ten times the 33 ms the
-    standalone table reduction took in §6. The existing pass accumulates its band
-    partials in global memory (`backends.md` §3.13), which is the next thing to make
-    fast; a follow-up issue tracks it. The fused subtraction adds about 117 ms, an
-    exponential, a sine and a cosine per element at the A40's FP64 rate. The table's
+  - **Where the time goes.** On the A40 the pass as a whole takes about ten times the
+    33 ms of the standalone register-accumulating reduction of §6. The existing pass adds
+    into band partials in global memory. On an H200 that same pass took 15–37 ms at
+    $768^2$ with `rcos` rows, where the design was measured and kept
+    ([#364](https://github.com/LupoLab/solprop/issues/364)); it weighs more on a card of
+    low binary64 rate, and this SEP leaves it as #364 decided. The fused subtraction adds
+    about 117 ms on the A40, an exponential, a sine and a cosine per element. The table's
     build, 2.25 s once per workspace, is twice the spike's: the coefficient-free $J_1$
     costs more than the CUDA library's.
+  - **No regression.** For runs without exact rows, an interleaved A/B on one A40 of the
+    `rcos` pass took 349 ms on the base release build and 346 ms on this branch (best
+    of seven, two rounds).
 - **Not measured:** the H200. The issue keeps it open.
-- **Open questions:** Q3, a faster device pass (register accumulation per band), goes to
-  an issue.
+- **Open questions:** none new; Q1 and Q2 stand.
 
 ## Part III — History
 
