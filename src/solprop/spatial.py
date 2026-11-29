@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Literal, cast
 import numpy as np
 from jaxtyping import Complex, Float
 from numpy.typing import ArrayLike
+from scipy.special import j1
 
 from solprop import fourier
 from solprop._process import parallel_rows
@@ -92,6 +93,7 @@ __all__ = [
     "column_spectrum",
     "critical_power",
     "edge_profile",
+    "exact_disc_weights",
     "fwhm_r",
     "mask_plane_offsets",
     "mask_plane_radius",
@@ -1892,10 +1894,21 @@ def on_axis_field(
 
 # ----------------------------------------------- far-field apertures (SEP 23)
 
-ApertureProfile = Literal["hard", "tanh", "rcos", "supergauss"]
-"""The edge profile of a far-field aperture (SEP 23 section 4.4)."""
+ApertureProfile = Literal["hard", "tanh", "rcos", "supergauss", "exact"]
+"""The edge profile of a far-field aperture (SEP 23 section 4.4, SEP 53).
 
-APERTURE_PROFILES: tuple[ApertureProfile, ...] = ("hard", "tanh", "rcos", "supergauss")
+``exact`` is not a function of the image's position: it is the hard disc's
+indicator interpolated by the grid's Dirichlet kernel (:func:`exact_disc_weights`),
+valid only on a field of compact transverse support.
+"""
+
+APERTURE_PROFILES: tuple[ApertureProfile, ...] = (
+    "hard",
+    "tanh",
+    "rcos",
+    "supergauss",
+    "exact",
+)
 """Every aperture edge profile, in the order of their integer profile codes."""
 
 ApertureShape = Literal[
@@ -2037,6 +2050,17 @@ def check_aperture_shape(kind: object) -> None:
         raise OutputError(msg)
 
 
+def _refuse_exact(kind: str) -> None:
+    """Refuse the exact profile where a weight of the image's position is asked for."""
+    if kind == "exact":
+        msg = (
+            "the exact profile is the disc's integral over the grid's spectrum, not a "
+            "weight of an image's position; it exists only in the far-field statistics "
+            "(solprop.spatial.exact_disc_weights)"
+        )
+        raise OutputError(msg)
+
+
 def edge_profile(
     distance: ArrayLike | float, edge: float, kind: ApertureProfile
 ) -> Float[np.ndarray, "*shape"]:
@@ -2070,8 +2094,8 @@ def edge_profile(
     Raises
     ------
     OutputError
-        If the profile is unknown or ``supergauss``, or the edge width is not finite
-        and positive where it is used.
+        If the profile is unknown, ``supergauss`` or ``exact``, or the edge width is
+        not finite and positive where it is used.
 
     Examples
     --------
@@ -2083,6 +2107,7 @@ def edge_profile(
     [1.0, 0.5, 0.0]
     """
     check_aperture_profile(kind)
+    _refuse_exact(kind)
     signed = np.asarray(distance, dtype=np.float64)
     if kind == "hard":
         return np.asarray(np.where(signed <= 0.0, 1.0, 0.0))
@@ -2150,8 +2175,8 @@ def aperture_profile(
     Raises
     ------
     OutputError
-        If the profile is unknown, the half-width is not finite and positive, or the
-        edge is not valid for the profile.
+        If the profile is unknown or ``exact``, the half-width is not finite and
+        positive, or the edge is not valid for the profile.
 
     Examples
     --------
@@ -2165,6 +2190,7 @@ def aperture_profile(
     [1.0, 0.5, 0.0]
     """
     check_aperture_profile(kind)
+    _refuse_exact(kind)
     if not math.isfinite(half_width) or half_width <= 0:
         msg = f"an aperture half-width must be finite and positive, got {half_width}"
         raise OutputError(msg)
@@ -2358,6 +2384,111 @@ def mask_plane_radius(
     """
     across, along = mask_plane_offsets(scale, k_x, k_y, centre)
     return np.sqrt(across * across + along * along)
+
+
+def exact_disc_weights(
+    k_x: Float[np.ndarray, " n_x"],
+    k_y: Float[np.ndarray, " n_y"],
+    centre: Sequence[float] | np.ndarray,
+    half_width: float,
+    scale: Float[np.ndarray, " n_omega"],
+) -> Float[np.ndarray, "n_omega n_columns"]:
+    r"""Return a hard hole's exact weight on the stored columns at every frequency.
+
+    SEP 53 section 4. On a compactly supported field, the grid's continuous spectrum
+    :math:`N(\mathbf k)=\sum_ln_le^{-i\mathbf k\cdot\mathbf x_l}` integrates over a
+    disc as a finite sum against the disc's transform
+    :math:`W(\mathbf r)=e^{-i\mathbf k_c\cdot\mathbf r}\,2\pi R
+    J_1(R|\mathbf r|)/|\mathbf r|`. The weight is
+
+    .. math::
+
+       M(\mathbf k_j)=\frac{1}{n_xn_y\,\delta k_x\delta k_y}\operatorname{Re}
+       \sum_lW(\mathbf x_l)\,e^{i\mathbf k_j\cdot\mathbf x_l},
+
+    over the grid's own centred positions :math:`\mathbf x_l`, which on an even grid
+    are also the centred lags. It replaces the sampled hard indicator one for one, in
+    grid-sum units: :math:`\sum_jM_jf_j` is :math:`\int_\text{disc}f\,d^2k` divided
+    by the pixel area for :math:`f=\eta|N|^2`, and the on-axis amplitude is
+    :math:`\sum_j\alpha_jM_jN_j` with the geometry's on-axis weights. Both are exact to
+    rounding while the field's real-space support (its autocorrelation, for the energy)
+    does not wrap the box. The disc is the image of the hole under SEP 23's paraxial map
+    in the **stored** axes: radius :math:`R=r/s` about :math:`\mathbf k_c=-\mathbf X/s`.
+
+    Parameters
+    ----------
+    k_x, k_y : numpy.ndarray
+        The stored transverse axes in rad/m, unshifted FFT order, even lengths of at
+        least 2; column ``ix + n_x*iy`` carries ``(k_x[ix], k_y[iy])``.
+    centre : sequence of float or numpy.ndarray
+        The hole's centre ``(X, Y)`` in the mask plane, physical axes, in m.
+    half_width : float
+        The hole's radius ``D/2`` in m, positive.
+    scale : numpy.ndarray
+        The hole's row of :func:`aperture_scale`, m^2, shape ``(n_omega,)``; the
+        weight is zero on every bin where it is not positive.
+
+    Returns
+    -------
+    numpy.ndarray
+        The dimensionless weight, shape ``(n_omega, n_x*n_y)``.
+
+    Raises
+    ------
+    OutputError
+        If an axis is not of even length at least 2, or the radius is not positive.
+
+    Examples
+    --------
+    The weights sum to the disc's area in pixels, ``W(0)`` over the pixel area:
+
+    >>> import math
+    >>> import numpy as np
+    >>> from solprop.spatial import exact_disc_weights
+    >>> k = 2 * np.pi * np.fft.fftfreq(8)
+    >>> weights = exact_disc_weights(k, k, (0.0, 0.0), 2.0, np.array([0.0, 1.0]))
+    >>> weights.shape, bool(np.all(weights[0] == 0.0))
+    ((2, 64), True)
+    >>> step = k[1]
+    >>> math.isclose(weights[1].sum(), math.pi * 2.0**2 / step**2)
+    True
+    """
+    n_x, n_y = int(k_x.size), int(k_y.size)
+    if n_x < 2 or n_y < 2 or n_x % 2 or n_y % 2:
+        msg = (
+            "an exact aperture needs a Cartesian grid of even sample counts, at least "
+            f"2 each, so that its positions are the centred lags; got {n_x} x {n_y}"
+        )
+        raise OutputError(msg)
+    if not math.isfinite(half_width) or half_width <= 0:
+        msg = f"an exact aperture needs a positive radius, got {half_width}"
+        raise OutputError(msg)
+    step_x, step_y = float(k_x[1]), float(k_y[1])
+    x = (np.arange(n_x) - n_x // 2) * (2 * math.pi / (n_x * step_x))
+    y = (np.arange(n_y) - n_y // 2) * (2 * math.pi / (n_y * step_y))
+    distance = np.hypot(x[None, :], y[:, None])
+    safe = np.where(distance > 0.0, distance, 1.0)
+    # e^{i k x_l} with x_l = (l - n/2) dx is (-1)^l times the DFT's e^{i k l dx}.
+    sign = np.where((np.arange(n_y)[:, None] + np.arange(n_x)[None, :]) % 2, -1.0, 1.0)
+    weights = np.zeros((scale.size, n_x * n_y))
+    for bin_index in np.flatnonzero(scale > 0):
+        factor = float(scale[bin_index])
+        radius = half_width / factor
+        centre_x, centre_y = -float(centre[0]) / factor, -float(centre[1]) / factor
+        jinc = np.where(
+            distance > 0.0,
+            (2 * math.pi * radius) * j1(radius * safe) / safe,
+            math.pi * radius * radius,
+        )
+        transform = (
+            np.exp(-1j * centre_y * y)[:, None] * np.exp(-1j * centre_x * x)[None, :]
+        ) * jinc
+        # Taking the real part gives the unpaired lag -n/2 the hermitian average of W;
+        # only a field at the box edge meets it.
+        weights[bin_index] = (
+            np.real(np.fft.ifft2(transform)) * sign / (step_x * step_y)
+        ).ravel()
+    return weights
 
 
 @dataclass(frozen=True)
@@ -2777,6 +2908,7 @@ def aperture_statistics(
     *,
     axial: AxialFactors,
     chunk: int | None = None,
+    exact: Mapping[int, np.ndarray] | None = None,
 ) -> dict[str, np.ndarray]:
     r"""Form the far-field statistics of one Cartesian or line spectrum (SEP 23).
 
@@ -2812,6 +2944,10 @@ def aperture_statistics(
     chunk : int or None, optional
         Columns per chunk, at least 1; ``None`` bounds the chunk's temporaries at
         64 MiB.
+    exact : collections.abc.Mapping or None, optional
+        :func:`exact_disc_weights` of every ``exact`` row, keyed by its index, each of
+        shape ``(n_omega, n_x*n_y)``. An exact row collects ``M`` in place of ``W**p``
+        and applies it once to the on-axis amplitude (SEP 53).
 
     Returns
     -------
@@ -2828,10 +2964,24 @@ def aperture_statistics(
     ------
     OutputError
         If a name is not a far-field statistic, the field does not match the
-        tables, a requested statistic needs a table the request does not carry, or
-        an operator statistic is asked for without the operator's rates.
+        tables, a requested statistic needs a table the request does not carry, an
+        ``exact`` row has no weights, or an operator statistic is asked for without
+        the operator's rates.
     """
     wanted = _far_field_request(names, grid, field, tables)
+    held = {} if exact is None else dict(exact)
+    if wanted & _THROUGH_APERTURES:
+        assert tables.profiles is not None  # filled in at construction
+        for index, kind in enumerate(tables.profiles):
+            weights = held.get(index)
+            if kind == "exact" and (
+                weights is None or weights.shape != (grid.n_omega, tables.n_columns)
+            ):
+                msg = (
+                    f"aperture {index} is exact and needs its weights of shape "
+                    f"({grid.n_omega}, {tables.n_columns}) (exact_disc_weights)"
+                )
+                raise OutputError(msg)
     n_pol = field.shape[1]
     step = (
         max(1, _FAR_FIELD_BUDGET // (16 * (n_pol + 4) * grid.n_omega))
@@ -2841,7 +2991,7 @@ def aperture_statistics(
     if step < 1:
         msg = f"a far-field chunk must hold at least one column, got {step}"
         raise OutputError(msg)
-    sums = _FarFieldSums(wanted, grid, tables, n_pol)
+    sums = _FarFieldSums(wanted, grid, tables, n_pol, held)
     for first in range(0, tables.n_columns, step):
         stop = min(first + step, tables.n_columns)
         sums.add(first, field[first:stop], axial)
@@ -2891,10 +3041,19 @@ class _FarFieldSums:
     """Accumulate the far-field partials chunk by chunk, in ascending order."""
 
     def __init__(
-        self, wanted: set[str], grid: TimeGrid, tables: ApertureTables, n_pol: int
+        self,
+        wanted: set[str],
+        grid: TimeGrid,
+        tables: ApertureTables,
+        n_pol: int,
+        exact: Mapping[int, np.ndarray],
     ) -> None:
-        """Allocate one accumulator per requested quantity."""
+        """Allocate one accumulator per requested quantity.
+
+        - ``exact``: the weights of the exact rows, ``(n_omega, n_columns)`` each.
+        """
         n_omega = grid.n_omega
+        self._exact = exact
         self._wanted = wanted
         self._grid = grid
         self._tables = tables
@@ -2982,9 +3141,19 @@ class _FarFieldSums:
         tables = self._tables
         stop = first + spectrum.shape[0]
         for index in range(tables.n_apertures):
-            weight = _aperture_weight(tables, index, k_x, k_y)
+            exact = self._exact.get(index)
+            weight = (
+                _aperture_weight(tables, index, k_x, k_y)
+                if exact is None
+                else exact[:, first:stop].T
+            )
             if "aperture_spectrum" in self._wanted:
-                power = weight if tables.exponent == 1 else weight * weight
+                # The exact weight is the hard hole's integral, used once (SEP 53).
+                power = (
+                    weight
+                    if tables.exponent == 1 or exact is not None
+                    else weight * weight
+                )
                 self._collected[index] += np.sum(weighted * power, axis=0)
             if "aperture_on_axis_spectrum" in self._wanted:
                 # The weight enters the amplitude once under both weightings; the

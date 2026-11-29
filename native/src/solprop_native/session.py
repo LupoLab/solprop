@@ -606,6 +606,13 @@ class NativeSession:
     ) -> StatisticsLowering:
         """Lower statistics for the native plan, with their far-field tables."""
         apertures = None
+        held = self._spec.apertures
+        if held is not None and (held.field != "total" or "exact" in held.row_profiles):
+            msg = (
+                "the native backend does not yet reduce field='nonlinear' or exact "
+                "apertures (solprop SEP 53); use backend='numpy_ref'"
+            )
+            raise BackendError(msg)
         if self._spatial and names:
             tables = self._far_field.for_spec(self._spec)
             apertures = _aperture_payload(tables, int(self._problem.shape[-1]))

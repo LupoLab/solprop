@@ -142,6 +142,11 @@ class ReferenceStatistics:
         """The Poynting weight buffer's size, which the memory ledger names."""
         return self._power_weight.nbytes
 
+    @property
+    def exact_weight_bytes(self) -> int:  # numpydoc ignore=RT01
+        """The exact apertures' weights' size, which the memory ledger names."""
+        return self._far_field.exact_bytes
+
     def close(self) -> None:
         """Release the weight buffer. Idempotent."""
         self._power_weight = np.empty(0)
@@ -153,6 +158,7 @@ class ReferenceStatistics:
         z: float,
         *,
         alarm: float,
+        nonlinear: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None,
     ) -> dict[str, np.ndarray]:
         """Collect the requested statistics of a state at a position.
 
@@ -174,6 +180,9 @@ class ReferenceStatistics:
         alarm : float
             The quadrature alarm the last accepted step scored, which the
             ``quadrature_error`` statistic reports.
+        nonlinear : numpy.ndarray or None, optional
+            The state less the launch field carried by the linear flow, which the
+            apertures of a set with ``field="nonlinear"`` reduce (SEP 53).
 
         Returns
         -------
@@ -208,6 +217,8 @@ class ReferenceStatistics:
                 tables=tables,
                 operator=self._problem.linear.separable,
                 node_chunk=self._node_chunk,
+                nonlinear=nonlinear,
+                exact=self._far_field.exact_for(tables),
             )
             return {
                 name: np.array(spatial[name]) for name in spatial_spec.names

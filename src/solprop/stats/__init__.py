@@ -66,6 +66,7 @@ from solprop.stats.evaluation import (
 from solprop.stats.spec import (
     MAX_APERTURES,
     MAX_REGIONS,
+    ApertureField,
     ApertureSet,
     ApertureWeighting,
     StatsSpec,
@@ -95,6 +96,7 @@ __all__ = [
     "PROFILE_STATISTICS",
     "WEIGHT_DEPENDENT_STATISTICS",
     "WITHHELD_WITH_A_FLOW",
+    "ApertureField",
     "ApertureSet",
     "ApertureWeighting",
     "StatDefinition",

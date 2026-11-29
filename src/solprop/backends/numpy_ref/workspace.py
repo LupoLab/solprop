@@ -28,6 +28,7 @@ arrays, so the representation of the z tables can change without touching a back
 import dataclasses
 import functools
 import logging
+import math
 from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
@@ -61,6 +62,7 @@ from solprop.backends.numpy_ref.passes.stepping import (
 from solprop.backends.numpy_ref.source import StageSource
 from solprop.backends.numpy_ref.statistics import ReferenceStatistics
 from solprop.backends.spatial import (
+    holds_launch,
     slab_columns,
     slab_rows,
 )
@@ -185,6 +187,11 @@ class NumpyWorkspace:
             profiles=profiles,
             name=name,
         )
+        # The launch field the nonlinear aperture statistics subtract once carried
+        # to the plane (SEP 53), captured at a fresh load when the request asks.
+        self._wants_launch = holds_launch(request.observation.stats)
+        self._launch: _State | None = None
+        self._launch_z = 0.0
         self.stage_source = StageSource(
             problem,
             chunk_plan=chunk_plan,
@@ -283,6 +290,12 @@ class NumpyWorkspace:
         resume : bool
             Whether `field` came back from a saved plane, and so never takes the
             ``input`` draw.
+
+        Raises
+        ------
+        BackendError
+            If the run's apertures reduce the nonlinear part of the field and the
+            state is a resume, which carries no launch field (SEP 53).
         """
         values = field
         drawn = self._noise_field(noise)
@@ -303,6 +316,16 @@ class NumpyWorkspace:
         self._noise = drawn if model == "modified" else None
         self._input_floor = drawn if model == "input" else None
         self.stage_source.reset_alarm()
+        if self._wants_launch:
+            if resume:
+                msg = (
+                    "apertures with field='nonlinear' subtract the launch field "
+                    "carried to each plane, and a resumed run does not carry it; "
+                    "start the run from its launch"
+                )
+                raise BackendError(msg)
+            self._launch = self._state.copy()
+            self._launch_z = z
 
     def install(self, state: _State) -> None:
         """Make an array the committed state, as it is.
@@ -1169,8 +1192,14 @@ class NumpyWorkspace:
             Small host arrays keyed by statistic name
             (:meth:`~solprop.backends.numpy_ref.statistics.ReferenceStatistics.collect`).
         """
+        state = self.committed()
+        nonlinear = None
+        if self._launch is not None and holds_launch(spec):
+            # N = E - U(z, z0) E0: at the launch U is exp(0) = 1 and the state is the
+            # loaded launch, so N is exactly zero there (SEP 53 section 4.1).
+            nonlinear = state - self.propagator(self._launch_z, z) * self._launch
         return self.statistics.collect(
-            spec, self.committed(), z, alarm=self.stage_source.alarm
+            spec, state, z, alarm=self.stage_source.alarm, nonlinear=nonlinear
         )
 
     def nonlinear(
@@ -1285,6 +1314,11 @@ class NumpyWorkspace:
             # section with its Schur factors, the residual's terms, and the one
             # forward/inverse action pair held for the section and length last seen.
             # All of them are on the active bins alone.
+            # The held launch field and the exact apertures' weights (SEP 53).
+            "far_field_launch": (
+                16 * math.prod(problem.shape) if self._wants_launch else 0
+            ),
+            "far_field_exact_weights": self.statistics.exact_weight_bytes,
             "coupled_flow_factors": 0
             if self._flow is None
             else self._flow.vectors.nbytes
@@ -1319,6 +1353,7 @@ class NumpyWorkspace:
         """Release the buffers. Idempotent."""
         self._state = None
         self._noise = None
+        self._launch = None
         self.stage_source.close()
         self._flow_cache = None
         self.statistics.close()
