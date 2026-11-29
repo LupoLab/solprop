@@ -843,3 +843,7 @@ with one addition, now fixed: closing the reference backend now releases the exa
   - The new and existing far-field modules, the seam and memory tests, the far-field
     gtests (11/11), and the SEP, guide-snippet, layer and API-reference tests.
 - *Device:* the CUDA `gpu` lane on an NVIDIA A40, recorded below.
+  On commit "Resolve SEP 53 review R1-R8", CUDA 12.8.1 and AMPERE86: 311 passed and 1
+  skipped in solprop's `gpu` tests, 31 passed and 1 skipped in solprop-native's. That
+  includes the device variants of the exact-row and nonlinear parity tests. The next
+  commit changes only the reference backend and documentation.
