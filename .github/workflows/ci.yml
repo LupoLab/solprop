@@ -250,6 +250,10 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: ${{ matrix.vc }}
+      # The x64 image's MSVC STL needs Clang 22 or newer, newer than the image's LLVM
+      # (#940): a pinned, checksummed upstream LLVM goes first on PATH.
+      - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows' && matrix.vc == 'x64'
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File native\ci\install-llvm-windows.ps1 -Prefix C:\llvm
       # The Arm image carries Ninja; Chocolatey's is an x64 build.
       - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows' && matrix.vc == 'x64'
         run: choco install ninja --yes --no-progress

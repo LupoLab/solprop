@@ -30,8 +30,16 @@ from solprop.physdata.transport import (
 GAS_CONSTANT = K_B * N_A
 
 # NIST Chemistry WebBook (SRD 69) isobaric data at 0.1 MPa and 294 K, micro-Pa s,
-# retrieved 2026-09-23.
-WEBBOOK_AT_294_K = {Gas.N2: 17.6123, Gas.Ar: 22.3604}
+# retrieved 2026-09-23. Nitrogen is not here: the WebBook serves Lemmon and Jacobsen
+# (2004), which Huber et al. (2024) find 0.3 % to 0.5 % above the dilute-gas data, and
+# CoolProp 8.1 evaluates Huber et al. (#943); its values are below.
+WEBBOOK_AT_294_K = {Gas.Ar: 22.3604}
+
+# Nitrogen's dilute-gas viscosity, micro-Pa s, by temperature in K: M. L. Huber, R. A.
+# Perkins and E. W. Lemmon, Int. J. Thermophys. 45, 146 (2024),
+# doi:10.1007/s10765-024-03440-1, Table 7 (the computer-verification value at zero
+# density, 300 K) and Eq. 3 (the value at 298.15 K, fixed to Berg and Moldover's).
+NITROGEN_HUBER_2024 = {300.0: 17.83446070, 298.15: 17.7494}
 
 # The same WebBook source at 225 K and every 50 K above, micro-Pa s.
 WEBBOOK_MIDPOINTS = {
@@ -52,6 +60,14 @@ def test_the_viscosity_matches_the_webbook_at_room_temperature(gas, expected):
     # optmat's viscosity is the zero-density limit and the WebBook's is at 1 bar: the
     # density correction there is 7.5e-4 for both gases (measured), and 1e-3 bounds it.
     assert viscosity(gas, 294.0) == pytest.approx(expected * 1e-6, rel=1e-3)
+
+
+@pytest.mark.parametrize(("temperature", "expected"), NITROGEN_HUBER_2024.items())
+def test_nitrogen_reproduces_its_reference_correlation(temperature, expected):
+    # The correlation's own verification values: optmat takes CoolProp's viscosity at
+    # 1e-6 mol/m^3, whose density terms are below 1e-10, and the printed values have
+    # nine significant figures. Measured 8e-11 and 2e-11.
+    assert viscosity(Gas.N2, temperature) == pytest.approx(expected * 1e-6, rel=1e-9)
 
 
 @pytest.mark.parametrize("gas", list(WEBBOOK_MIDPOINTS))

@@ -77,7 +77,9 @@ uvx cibuildwheel --platform linux --output-dir wheelhouse native
 ```
 
 **Windows x64 or on Arm**, from a Visual Studio developer prompt (that architecture's
-MSVC tools and SDK in the environment), with LLVM, CMake and Ninja installed:
+MSVC tools and SDK in the environment), with LLVM, CMake and Ninja installed. The LLVM must
+be one the installed MSVC STL accepts (22 or newer for the STL on CI's `windows-2025` image);
+CI installs the release `native/ci/install-llvm-windows.ps1` pins on x64:
 
 ```sh
 uvx cibuildwheel --platform windows --output-dir wheelhouse native

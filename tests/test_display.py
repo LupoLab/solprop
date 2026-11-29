@@ -641,8 +641,11 @@ def without_optmat_release(value: object, *, materials: bool = False) -> object:
     return value
 
 
-RUN_RECORD_SKELETON = "980bd76c7bf1793a20b6e1c15151ecd88c357847c09fab9c6f165ac70ce8a4c4"
-"""The structure of the example run's record, without what an optmat release writes."""
+RUN_RECORD_SKELETON = "ecc736158d08fd6e400e8c519e89c7622db9ca10b5d64d0c2c3de75e658ff1f8"
+"""The structure of the example run's record, without what an optmat release writes.
+
+A CoolProp release moves it: the backend version is part of each equation-of-state and
+transport record's digest."""
 
 
 def test_the_run_record_keeps_its_structure_and_numbers(examples):
