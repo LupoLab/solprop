@@ -7,9 +7,15 @@ All notable changes to solprop are recorded here. The format follows
 
 ## Unreleased
 
+## [0.4.0] - 2026-11-29
+
+### Changed (breaking)
+
+- A run or scan started on 0.3.0 that records a far-field aperture or a gas has another configuration hash under 0.4.0, so it is not resumed (ADR-066): finish it with solprop 0.3.x. A recorded `ApertureSet` now carries its `field` (SEP 53), and the CoolProp 8.1 floor changes every gas equation-of-state and transport record, whose digest names CoolProp's version. Files written by 0.3.0 still read: the output schema is unchanged at 3.
+
 ### Added
 
-- Far-field aperture statistics can reduce the nonlinear part of the field and integrate their holes exactly (SEP 53, #938). `ApertureSet(field="nonlinear")` makes `aperture_spectrum` and `aperture_on_axis_spectrum` reduce the state less the launch field carried by the run's linear flow. `profile="exact"` integrates a circular hole over the grid's interpolant of each integrand to rounding, through the new `solprop.spatial.exact_disc_weights`, on `numpy_ref` and the native backend, CPU and device. That is the physical integral where the grid resolves the integrand, which the manual says how to check. An exact hole that reaches a transverse Nyquist limit on an active bin is refused. A recorded `ApertureSet` now carries its `field`, so a run with apertures saved by an earlier version has another configuration hash and is not resumed (ADR-066).
+- Far-field aperture statistics can reduce the nonlinear part of the field and integrate their holes exactly (SEP 53, #938). `ApertureSet(field="nonlinear")` makes `aperture_spectrum` and `aperture_on_axis_spectrum` reduce the state less the launch field carried by the run's linear flow. `profile="exact"` integrates a circular hole over the grid's interpolant of each integrand to rounding, through the new `solprop.spatial.exact_disc_weights`, on `numpy_ref` and the native backend, CPU and device. That is the physical integral where the grid resolves the integrand, which the manual says how to check. An exact hole that reaches a transverse Nyquist limit on an active bin is refused.
 
 ### Changed
 
