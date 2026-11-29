@@ -416,6 +416,127 @@ One branch and one pull request, with phases as commits:
 
 ## Part II — Implementation record
 
+### Phase 1 report — numpy_ref
+
+- **Scope:** phase 1, 2026-11-29, Opus 5.5 (AI) for John Travers, branch
+  `feature/sep-0053-exact-disc-far-field`, commit "Reduce the nonlinear field through
+  exact hard discs on numpy_ref (SEP 53)".
+- **Delivered:**
+  - `solprop.spatial`: the `exact` profile code and `exact_disc_weights`; the pointwise
+    profiles refuse `exact`; `aperture_statistics(..., exact=...)`.
+  - `solprop.stats.spec`: `ApertureSet.field`, `ApertureField`, the exact rows' rules,
+    and the line and odd-grid refusals in `far_field_tables`.
+  - `solprop.stats.evaluation`: the saved-plane refusal.
+  - `solprop.backends.spatial`: `exact_weights`, `holds_launch`, the lazy weights in
+    `FarFieldTables`, and the split of the pass between `E` and `N`.
+  - `solprop.backends.numpy_ref`: the held launch, `N` at each plane, the resume
+    refusal and two ledger rows.
+  - Tests in `tests/test_exact_disc_statistics.py`.
+- **Deviations:**
+  - `check_aperture_choices` gained the `field` argument. The test session's type
+    checker refuses an unknown literal before `ApertureSet` sees it, so the public
+    checker is where the refusal is reached and tested.
+  - A recorded `ApertureSet` now carries `field`. Every field of the set was already
+    recorded, so this adds one entry to each record and changes its hash.
+- **Decisions:**
+  - The reference holds the weights on every bin, zero off the active band, and forms
+    them on the first call that reads them, so a native run never forms them on the
+    host.
+  - Exact rows need even sample counts on both axes: only then are the grid's centred
+    positions also its centred lags, so one weight serves the energy and the amplitude.
+- **Verification:**
+  - A compact Gaussian against `dblquad` at 190, 260 and 400 nm, to `rtol=1e-13`.
+  - The sum of the weights is the disc's area in pixels, to 1e-12.
+  - Padded hard-disc renderings at 4, 8 and 16 converge strictly onto the exact value.
+  - Zero cases and refusals.
+  - Against pnps's `ExactWindows` masks on its own test grid (64 x 64, two windows,
+    three bins), a one-off check outside the suite: 1.5e-15 of the largest weight.
+- **Sources checked:** the disc transform and DLMF 10.2.2 and 10.17.3, from memory and
+  by the agreement above; the DLMF equation numbers were not checked online.
+- **Limitations:** circles, amplitude weighting, Cartesian planes of even sample counts.
+- **Open questions:** Q1 and Q2 stand (§12).
+- **Cost:** the Python half is about 560 lines added and 50 removed, docstrings included.
+
+### Phase 2 report — native
+
+- **Scope:** phase 2, 2026-11-29, same branch, commits "Reduce the nonlinear field
+  through exact discs on native (SEP 53)" and "Document SEP 53 and settle the native lint
+  and tidy findings".
+- **Delivered:**
+  - `FarFieldPass`: profile code 4; `far_field_bessel_j1`; the exact table with its
+    live bins, its batched Kokkos-FFT build and its rebuild key.
+  - `N` formed per element in the accumulate kernel.
+  - `GeneralWorkspace::launch_` and `hold_launch`; `Resident::hold_launch`, called at the
+    session's start; the `Plan.far_field_nonlinear` flag.
+  - `Problem::Spatial::far_field_exact` and `far_field_launch`.
+  - The adapter's lowering and resume refusal; `_testing.hold_launch` and the
+    `aperture_statistics` binding's new arguments; regenerated stubs.
+  - Three ledger rows: `far_field_launch`, `far_field_exact_weights` and
+    `far_field_exact_build`.
+  - Tests in `tests/backends/test_native_exact_disc.py`, and the $J_1$ gtest in
+    `native/tests/native/test_far_field.cpp`.
+- **Deviations:**
+  - The launch is held by the session at its start, not in `set_initial`: the timing
+    probe reloads a trial's state through `set_initial`, which would have overwritten
+    it.
+  - The weights are compared through the statistics, not through a binding that
+    exports the table.
+- **Decisions:**
+  - $J_1$ comes from standard formulas, not transcribed rational coefficients (§6).
+  - The table's live bins are the active bins at positive frequency, a third of the
+    bins at the motivating shape.
+- **Verification (macOS arm64, Apple clang, CPU debug and editable Release builds):**
+  - The new native tests: exact-row parity on field and envelope grids with one and two
+    polarisations, nonlinear parity with a defect check, a run on both backends, ledger,
+    resume.
+  - The existing far-field modules, and the far-field gtests (11 of 11).
+  - clang-tidy on the changed files is clean; stubs are current.
+  - A short Kerr run agreed between the backends to 4e-15 relative, and was exactly
+    zero at the launch on both.
+- **Limitations:** as phase 1. The device's table is held for the workspace's life.
+- **Cost:** the C++ half is about 455 lines added and 24 removed. Tests on both halves
+  add about 640 lines.
+
+### Phase 3 report — device qualification and cost on an A40
+
+- **Scope:** phase 3, 2026-11-29, same branch. A CUDA build (AMPERE86, CUDA 12.8.1,
+  GCC 14.4 as host compiler) of commit "Reduce the nonlinear field through exact discs on
+  native (SEP 53)", on an NVIDIA A40 node of a university cluster.
+- **Verification:**
+  - The `gpu` lane (`poe test-gpu`): 311 passed and 1 skipped in solprop, 31 passed and
+    1 skipped in solprop-native. This includes the device variants of the exact-row and
+    nonlinear parity tests.
+  - The later lint commit changed no arithmetic and was not rerun on the device.
+- **Cost.** The shape was $768\times768$, 576 bins of which 223 live (190–400 nm), and six
+  exact holes of 0.5–2.5 mm at 0.1 m. The native far-field call was driven directly on a
+  loaded state (no march), each the best of five, on an exclusive node:
+
+  | Far-field call per save plane | A40 |
+  |---|---|
+  | exact rows on $N$ | 397 ms |
+  | exact rows on $E$ (no subtraction) | 280 ms |
+  | hard rows on $N$ | 430 ms |
+  | `rcos` rows on $E$ (the rendered route before this SEP) | 346 ms |
+  | first exact call, the table's build included | 2.65 s |
+  | one step of the low-storage RK4IP march, no response | 522 ms |
+
+  - **Memory.** The ledger came to 42.4 GiB with the low-storage march, of which the
+    table took 5.9 GiB and the launch field 5.1 GiB. The device peaked at 42.2 GB of
+    44.4. A Runge–Kutta march's stage rows (35 GiB) do not fit beside them at this shape.
+  - **Against the host route.** The exact route costs about what the rendered device
+    route did, and about a ninth of the 4.5 s of host work per plane the motivating user
+    measured.
+  - **Where the time goes.** The pass as a whole is about ten times the 33 ms the
+    standalone table reduction took in §6. The existing pass accumulates its band
+    partials in global memory (`backends.md` §3.13), which is the next thing to make
+    fast; a follow-up issue tracks it. The fused subtraction adds about 117 ms, an
+    exponential, a sine and a cosine per element at the A40's FP64 rate. The table's
+    build, 2.25 s once per workspace, is twice the spike's: the coefficient-free $J_1$
+    costs more than the CUDA library's.
+- **Not measured:** the H200. The issue keeps it open.
+- **Open questions:** Q3, a faster device pass (register accumulation per band), goes to
+  an issue.
+
 ## Part III — History
 
 - 2026-11-29: Drafted, from issue [#938](https://github.com/LupoLab/solprop/issues/938),
