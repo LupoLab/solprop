@@ -81,11 +81,16 @@ equations throughout, and leaves the rest to later proposals that build on it.
 Each of these goes to an issue linked from the tracking issue, and from there to its own
 proposal when someone needs it:
 
-- optical parametric generation from vacuum, and any quantum noise model in crystals;
-- interfaces: entrance and exit faces, Fresnel loss, external incidence angles;
-- dispersive (Miller-type or general two-frequency) χ⁽²⁾;
-- domain reversal and quasi-phase matching;
-- linear loss, including weak absorption near band edges;
+- optical parametric generation from vacuum, and any quantum noise model in crystals
+  ([#954](https://github.com/LupoLab/solprop/issues/954));
+- interfaces: entrance and exit faces, Fresnel loss, external incidence angles
+  ([#955](https://github.com/LupoLab/solprop/issues/955));
+- dispersive (Miller-type or general two-frequency) χ⁽²⁾
+  ([#277](https://github.com/LupoLab/solprop/issues/277));
+- domain reversal and quasi-phase matching
+  ([#956](https://github.com/LupoLab/solprop/issues/956));
+- linear loss, including weak absorption near band edges
+  ([#957](https://github.com/LupoLab/solprop/issues/957));
 - temperature as a run parameter, beyond what the chosen material models already fix;
 - the anisotropic χ⁽³⁾ tensor of a crystal (beyond the isotropic term of §4.7), Raman
   and multiphoton absorption.
