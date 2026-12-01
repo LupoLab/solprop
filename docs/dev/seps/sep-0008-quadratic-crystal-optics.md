@@ -343,23 +343,39 @@ samples with $|\mathbf q|$ up to $0.7k_0$.)
 sample, and the assignment of branches to rows. Both are fixed by rule, because the
 absorbers, the edge monitor and the output act on $a_j$ across samples (§6.3):
 
-- the domain (the active band and every $\mathbf q$ of the window up to the mask's
-  limit) must contain no degeneracy of the two forward roots, with a stated relative
-  margin; otherwise construction refuses the run, naming the nearest degenerate direction
-  and frequency;
-- rows are ordered by $k_z$ (row 0 the slow branch, larger $k_z$), which is then
+- **No degeneracy in the domain.** The domain is the active band and every direction of
+  the window up to the mask's limit, taken as a continuous set, not as its samples: a test
+  on the gap between sampled roots misses an optic axis that falls between bins. At each
+  frequency of the band the optic axes are computed in closed form from the principal
+  permittivities (one for a uniaxial crystal, two for a biaxial one), and the run is
+  refused if any lies within a stated angular margin of the cone of wave-normal directions
+  the domain spans; a frequency where the birefringence vanishes is found by a sign change
+  of the principal-index differences between band edges, and refused the same way. The
+  refusal names the direction and frequency. An isotropic medium, and a uniaxial crystal
+  at $\theta=0$, are therefore refused at the public constructor; the checks that need
+  them run on the physics module (§7).
+- **Rows** are ordered by $k_z$ (row 0 the slow branch, larger $k_z$), which is then
   continuous over the domain; the `ordinary`/`extraordinary` names map to rows at the
-  frame's reference sample and are recorded;
-- the sign of each row is chosen so that $\mathbf e_j\cdot\mathbf e_j^{\rm ref}>0$, with
-  $\mathbf e_j^{\rm ref}$ that branch's vector at the reference sample (the frame's
-  frequency, $\mathbf q=0$); construction refuses the run if
-  $|\hat{\mathbf e}_j\cdot\hat{\mathbf e}_j^{\rm ref}|$ falls below a stated bound anywhere
-  in the domain, where the rule would be ambiguous.
+  anchor below and are recorded.
+- **The anchor** is a grid bin, never an interpolated frequency: at $\mathbf q=0$, the
+  active-band bin nearest the frame's reference frequency when the frame names a branch and
+  wavelength, and the grid's reference bin when the caller gives the group delay directly
+  (§5). Its vectors $\mathbf e_j^{\rm a}$ are fixed in sign without the eigensolver's help:
+  the first laboratory component, in the order $x$, $y$, $z$, whose magnitude exceeds half
+  the vector's largest component is made positive; a vector with a component within a
+  stated tolerance of that threshold is refused by name rather than resolved by rounding.
+- **Every other sample** takes the sign with $\mathbf e_j\cdot\mathbf e_j^{\rm a}>0$;
+  construction refuses the run if $|\hat{\mathbf e}_j\cdot\hat{\mathbf e}_j^{\rm a}|$ falls
+  below a stated bound anywhere in the domain, where the rule would be ambiguous.
 
 Only positive frequencies are stored, so the real-field pairing needs no table. The rule
 makes $F_E$ a deterministic function of the material tables, the orientation and the grid,
-independent of the eigensolver's own sign choices; the output records the rule's
-identifier and a resume refuses a mismatch (§5).
+independent of the eigensolver's own sign choices, including at the anchor (the additional
+AI review's T2 showed that propagating the eigensolver's anchor sign alone does not). The
+output records the rule's identifier and the anchor bin, whose permittivities the stored
+tables contain, and a resume refuses a mismatch (§5). A new launch is projected with the
+same rule, so the relative sign of the two branches of a coherent launch is part of the
+recorded state.
 
 From $V_+$ follow the map $F_E(\omega,\mathbf q)$ (3×2) from branch amplitudes to the full
 electric field, including $E_z$ from the linear relation above. The magnetic field needs no
@@ -374,6 +390,23 @@ feedback. The small parameter is $\|\chi^{(2)}E\|/\|\boldsymbol\varepsilon\|$, t
 weak coupling to the backward pair; accumulated conversion need not be small. Near a
 backward degeneracy or grazing propagation, a small $d$ alone does not make the
 approximation valid (Q3).
+
+**When the omitted feedback is the leading effect.** "Higher order" is relative to the
+first-order conversion, not to every observable. The additional AI review (T5) gives the
+isolating case: distinct diagonal principal permittivities, $\mathbf q=0$, an
+$x$-polarised pump, and a tensor whose only nonzero entries are $\chi^{(2)}_{zxx}=\gamma$
+and its permutations. Both forward modes are transverse, so the projection discards the
+whole driven $P_z(2\omega)$, and the model predicts no cascaded phase at all. Maxwell's
+equations give $E_z(2\omega)=-P_z(2\omega)/[\varepsilon_0\varepsilon_{zz}(2\omega)]$ from
+$D_z=0$, which mixes with the pump through $P_x=2\varepsilon_0\gamma E_xE_z$ into a
+fundamental polarisation of order $\gamma^2E_x^3$: a nonlinear phase the model misses
+entirely, while the pump energy agrees. More generally the omitted term is (by the drafting agent's estimate) a local,
+Kerr-like $\gamma^2/\varepsilon_{zz}$ phase, of the same order in $\gamma$ as the cascaded
+phase but without its $1/\Delta k$, so it matters when the cascade is weak or absent. This
+is a limitation of the model, stated in the manual and the output: the weak cascaded phase
+is predicted only to an absolute error that Phase 0 bounds with this case in the slab
+reference, and Phase 1 compares the route against it (§7). Including the local
+longitudinal feedback is a follow-up.
 
 In the branch basis the linear propagation over $\Delta z$ is diagonal,
 $a_j\to e^{ik_{z,j}\Delta z}a_j$, and local in $(\omega,\mathbf q)$: no coupling between
@@ -400,8 +433,15 @@ For $\omega_3=\omega_1+\omega_2$, translation invariance gives
 $\mathbf q_3=\mathbf q_1+\mathbf q_2$ and the mismatch
 $\Delta k=k_{z,3}-k_{z,1}-k_{z,2}$. DFG and OPA use the negative-frequency conjugate of one
 input. Type I and II name the branches involved, not laboratory $x$ and $y$. The
-phase-matching helper returns every bracketed root in the requested interval, with its
-branches and its sensitivities, never the minimum of a coarse scan.
+phase-matching helper returns every root in the requested interval, with its branches and
+its sensitivities, never the minimum of a coarse scan. "Every root" includes tangential
+ones: in noncritical phase matching $\Delta k$ can touch zero without changing sign (the
+additional AI review's synthetic uniaxial case, $n_e(2\omega)=n_o(\omega)=1.5$ and
+$n_o(2\omega)=1.7$, has an exact root at $\theta=\pi/2$ with positive mismatch on both
+sides), and a sign-change scan misses it. The helper therefore brackets the zeros of both
+$\Delta k$ and $\partial_\theta\Delta k$, refines each critical point, and reports one as a
+tangential root when $|\Delta k|$ there is below a stated tolerance, and as a near miss with
+its residual otherwise; the interval's endpoints are evaluated as candidates too.
 
 #### 4.5 Analytic limits
 
@@ -537,7 +577,7 @@ evaluated on the three-component physical field $\mathbf E=F_E\,a$, never on the
 branch amplitudes or on the two transverse components alone. It is conservative (its
 energy density is $\tfrac14\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)^2$), so it
 leaves the lossless energy budget of §4.1 intact, and it adds into the same polarisation
-that the source $\tfrac{i\omega}4F_E^\dagger\widetilde{\mathbf P}$ projects. A crystal's third-order response is anisotropic (BBO's
+that the source $\tfrac{i\omega}{2\varepsilon_0c}F_E^T\widetilde{\mathbf P}$ projects (optics convention, §4.3). A crystal's third-order response is anisotropic (BBO's
 is discussed by Bache et al. [7]); the isotropic form is an approximation, named as such
 in the interface and the output, and the anisotropic tensor is a follow-up.
 
@@ -566,11 +606,22 @@ conjugated factors has support $\omega_c-\omega_a-\omega_b$. On this route the p
 band always spans an octave (a fundamental and its harmonic), so this support reaches
 positive frequencies and the term is kept under the projection of §4.6, like every other
 term with positive support; the definition is the exact statement of §4.6,
-$P_A=e^{i\omega_0t}\,2\Pi_+[\mathbf P({\rm Re}\,\mathcal E)]$. Whether third-harmonic products are retained is the user's declared
-choice, as for the existing envelope Kerr response; the carrier lattice of §4.6 applies to
-the $e^{\pm 2i\omega_0t}$ factors as well. A cubic product reaches three times the highest
-populated frequency, which sets the fine temporal support and the transverse product
-margin when the Kerr term is present.
+$P_A=e^{i\omega_0t}\,2\Pi_+[\mathbf P({\rm Re}\,\mathcal E)]$.
+
+**The full cubic, always.** The terms of the expansion are not independent. The
+third-harmonic product $(\mathcal E\cdot\mathcal E)\mathcal E$ and the doubly conjugated
+products that land on the fundamental are the two halves of one exchange,
+$\omega+\omega+\omega\leftrightarrow3\omega$, and the energy identity of §4.8 holds only for
+the pair. The additional AI review (T1) shows it with two tones at $\omega$ and $3\omega$:
+dropping the third-harmonic product alone leaves a net energy rate of $+3/4$ in scaled
+units, with no aliasing, absorber or stepper involved. Unlike the existing envelope Kerr
+response, the crystal route therefore has no third-harmonic switch: it always evaluates the
+positive-frequency part of the full real cubic, on both grids, and the carrier lattice of
+§4.6 applies to the $e^{\pm 2i\omega_0t}$ factors as well. A reduced interaction, with its
+own conservation and parity tests, is a follow-up. A cubic product reaches three times the
+highest populated frequency, which sets the fine temporal support and the transverse
+product margin when the Kerr term is present; content beyond the mask is not generated and
+costs no energy (§4.6).
 
 #### 4.8 Flux and energy
 
@@ -635,7 +686,7 @@ Names are provisional; the implementation follows the existing frozen-dataclass 
 
 | Object | Contract |
 |---|---|
-| `CrystalMedium` | Principal-axis permittivity models (two or three), the principal frame's handedness, a χ⁽²⁾ tensor in that frame with its form (`"d"` or `"chi2"`), its provenance, and an explicit `symmetrise=False`; optionally an isotropic intrinsic `chi3` (m²/V²) with its provenance and the declared third-harmonic choice; validated once |
+| `CrystalMedium` | Principal-axis permittivity models (two or three), the principal frame's handedness, a χ⁽²⁾ tensor in that frame with its form (`"d"` or `"chi2"`), its provenance, and an explicit `symmetrise=False`; optionally an isotropic intrinsic `chi3` (m²/V²) with its provenance and the branch a quoted $n_2$ was measured on (always the full cubic, §4.7); validated once |
 | `CrystalOrientation` | A proper 3×3 rotation, or three angles in rad under one documented convention |
 | `Simulation.from_crystal` | Medium, orientation, length (m), temporal grid, transverse grid (`FreeGrid`, `LineGrid`, or the plane-wave case), launch, frame and backend, with the existing run and output interface |
 | `CrystalFrame` | The moving frame's reference (§4.6): a branch and a wavelength, at $\mathbf q=0$, or a group delay per length (s/m). Defaults to the launch's branch at the grid's reference wavelength when the launch has one branch; required, and refused by name when missing, when it has two |
@@ -664,7 +715,8 @@ outside a model's range; a launch with content outside the sample mask (§4.6);
 insufficient temporal or transverse product support; a degeneracy of the forward roots
 in the domain, or a sign rule that would be ambiguous (§4.3); a radial grid; a missing
 frame reference for a two-branch launch; any response other than the χ⁽²⁾ tensor and the
-medium's isotropic Kerr term (Q5); any noise model (Q6); and the statistics, absorbers and
+medium's isotropic Kerr term (Q5); a third-harmonic switch on that term (§4.7); the
+polarisation taper (§6.4); any noise model (Q6); and the statistics, absorbers and
 options §6.3 lists as refused.
 
 **Output.** The raw output is the state: the branch amplitudes on the grid, equal-flux
@@ -699,7 +751,7 @@ reuses an existing linear leaf on those kinds.
 | Option | Linear step | Nonlinear step | Assessment |
 |---|---|---|---|
 | Laboratory $(E_x,E_y)$ | A 2×2 block $U{\rm diag}(e^{ik_{z,j}\Delta z})U^{-1}$ per sample: a new non-diagonal leaf on spatial kinds, its exponential inside the interaction picture, and a singular-$U$ refusal | $F_E$ on the laboratory state, through $U^{-1}$ | Saved meaning kept inside the kernel; four complex numbers per sample for the block, plus $U^{-1}$ for the source; a new kind of linear step in both backends |
-| **Branch amplitudes $a_j$** (recommended) | A dense constant diagonal $D$ over `(n_modes, n_pol, n_omega)`, the form the radial kind already carries (`phi_constant`) | $F_E$ and $\tfrac{\omega}4F_E^\dagger$ act on $a$ directly | Admits on the line and Cartesian kinds a representation the backends already execute radially; two complex numbers per sample; the laboratory field is formed only at the launch and output boundaries, on the host |
+| **Branch amplitudes $a_j$** (recommended) | A dense constant diagonal $D$ over `(n_modes, n_pol, n_omega)`, the form the radial kind already carries (`phi_constant`) | $F_E$ and $\tfrac{\omega}{2\varepsilon_0c}F_E^T$ act on $a$ directly | Admits on the line and Cartesian kinds a representation the backends already execute radially; two complex numbers per sample; the laboratory field is formed only at the launch and output boundaries, on the host |
 
 The branch basis still wins, but not because it needs "no new linear machinery": it needs
 the dense constant representation admitted on two more kinds, which the backends already
@@ -795,11 +847,12 @@ $\mathbf q$. Every consumer of the stored rows is therefore either redefined or 
 | `energy_window`, `peak_power`, `peak_power_window`, `peak_power_total`, `analytic_flux` | Per transverse column, synthesise $\mathcal E=F_Ea$ and $\mathcal H$ from $\mathbf k_j\times\mathbf e_j/(\omega\mu_0)$, inverse temporal transform, $S_z(t)$ summed over columns (transverse Parseval); no transverse transform | Exact for the analytic fields |
 | `aperture_spectrum`, `aperture_on_axis_spectrum` | Refused by name: far-field apertures describe propagation outside the crystal, which needs the exit face (#955) | — |
 | `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r`, `beam_radius` | Synthesise $\mathcal E$ and $\mathcal H$ in real space; intensity is the local $S_z$, not $\varepsilon_0cn|E|^2/2$ | Exact for the analytic fields; "axis" is the laboratory $z$ axis through the window centre |
-| `absorbed_power` | The spectral collar's and the ramp's channels from their rate vectors in the tables, $\tfrac{\varepsilon_0c}2\sum{\rm rate}\,|a_j|^2$; the node collar's and the temporal absorber's channels from the energy each removes in the same measure | Exact (equal flux); a custom `user_rate` is refused (loss is out of scope, #957); the channel list is confirmed against the catalogue in Phase 1 |
+| `absorbed_power` | Its five entries (`spatial.ABSORBED_CHANNELS`) keep their meaning and units: the energy per metre of propagation each channel removes at the plane (J/m for a Cartesian beam, J/m² per width on a line, J/m³ per area for a plane wave), formed from per-sample power rates in 1/m. `spectral` uses the spectral collar's rate vector and `transverse` the ramp's, each $\tfrac{\varepsilon_0c}2\sum{\rm rate}\,|a_j|^2$ with the Parseval weights; `evanescent` from the cap off the mask, which is zero at an accepted plane because the mask is re-applied (below); `material` zero (transparent crystal); `custom` refused (loss is out of scope, #957). The node collar and the temporal absorber remove energy in finite steps, not at a rate at a plane, and are not folded into any entry: a new statistic, `absorbed_energy`, reports the energy each has removed since the launch, in J, J/m or J/m² as the geometry gives | Exact (equal flux); one single-channel excitation per mechanism checks its slot and normalisation (§7) |
 | Plasma and ionisation statistics | Refused by name | — |
 | Spectral collar, transverse safety ramp | Folded into $D$ (§6.2) | Passive by construction |
-| Transverse collar on the nodes (`absorber_rate`, SEP 40) | Applied to each branch's amplitude after the inverse transverse transform, $-\tfrac12\,{\rm rate}\,a_j$, inside the nonlinear evaluation | Passive in the energy norm by Parseval; not a local field absorber, since $a_j(x)$ is not the field; its reflection qualified as SEP 40's is |
-| Temporal absorber, either scheme | Applied to each branch's amplitude in time, per column | Passive in the energy norm by Parseval; same caveat |
+| Transverse collar on the nodes (`absorber_rate`, SEP 40) | Applied to each branch's amplitude after the inverse transverse transform, $-\tfrac12\,{\rm rate}\,a_j$, inside the nonlinear evaluation; the result is transformed back and the full mask $M(\omega,\mathbf q)$ applied before it enters the stage | Passive in the energy norm by Parseval; not a local field absorber, since $a_j(x)$ is not the field; its reflection qualified as SEP 40's is |
+| Temporal absorber, either scheme | Applied to each branch's amplitude in time, per column; then the full mask $M$, in place of the frequency-only active mask the scalar routes re-apply | Passive in the energy norm by Parseval; same caveat |
+| Mask after absorbers | A multiplication in $x$ or $t$ convolves in $\mathbf q$ or $\omega$ and can move amplitude off $M$, where $F_E=0$ and the raw sum would count energy that E × H does not contain (additional AI review, T4). Every absorber update is therefore followed by $M$; the amplitude it removes is counted with that absorber in `absorbed_energy` | Raw $\tfrac{\varepsilon_0c}2\sum|a_j|^2$ equals reconstructed E × H energy at every accepted plane |
 | Boundary monitor, temporal and transverse edges | Reads $\tfrac{\varepsilon_0c}2|a_j|^2$ in the edge cells, under the gauge rule | A guard, not a statistic |
 | Mask diagnostic (§4.6) | Recorded share of $\widetilde{\mathbf P}$ landing below the band, above it, and beyond the cutoff in $\mathbf q$ | A diagnostic; no stop |
 | Noise, dense observation | Noise refused (Q6); dense observation admitted with the conversion below | — |
@@ -819,9 +872,15 @@ One evaluation:
    on the envelope grid, form the two carrier terms of §4.6. Add the isotropic Kerr term
    of §4.7 on the same three components, when present, into the same polarisation.
 4. Forward transforms of the three components, the projection to positive frequencies,
-   and the source $\tfrac{i\omega}{2\varepsilon_0c}F_E^T\widetilde{\mathbf P}$ on the mask
-   (in the kernel's convention, §6.2); the share of $\widetilde{\mathbf P}$ off the mask is
-   accumulated for the diagnostic when it is requested.
+   and, on the mask, the kernel source
+   $-\tfrac{i\omega}{2\varepsilon_0c}F_E^{{\rm int}\,T}\widetilde{\mathbf P}$ of §6.2 (its optics
+   form is $+\tfrac{i\omega}{2\varepsilon_0c}F_E^T\widetilde{\mathbf P}$, §4.3); the share of
+   $\widetilde{\mathbf P}$ off the mask is accumulated for the diagnostic when it is
+   requested. The existing polarisation taper (`omega_window`,
+   `assemble(..., polarisation_taper=True)`) is refused on this route: it weakens the drive
+   at a populated harmonic while leaving its back-action on the fundamental at full
+   strength, so the two energy-transfer rates of §4.5 no longer cancel with every absorber
+   off (additional AI review, T8).
 
 The seam carries `CrystalRoute` and `CrystalTables`: $F_E$, the mask, the rate vectors,
 the laboratory tensor (3×6 real) and the Kerr coefficient, beside the dense `phi_constant`.
@@ -899,14 +958,14 @@ the standing policy of `backends.md`, later.
 
 #### 6.7 Cost
 
-An estimate, to be compared with `poe size` at Final: about 3300–5000 lines of code, by
+An estimate, to be compared with `poe size` at Final: about 3400–5150 lines of code, by
 part:
 
 | Part | Lines of code |
 |---|---|
-| Physics: medium, tensor, modes, maps, analytic limits, phase matching | 850–1300 |
+| Physics: medium, tensor, modes, maps, gauge rule and optic axes, analytic limits, phase matching with tangential roots | 900–1400 |
 | Translation: `CrystalRoute`, tables, mask, dense operator admission and exponent budget | 800–1100 |
-| Statistics, absorbers and monitor on the crystal route (§6.3) | 300–500 |
+| Statistics, absorbers and monitor on the crystal route, `absorbed_energy` (§6.3) | 350–550 |
 | Interface, output and processing (launch, laboratory conversion, file record) | 400–600 |
 | `numpy_ref` | 300–450 |
 | native | 650–1050 |
@@ -927,14 +986,16 @@ material record describes a crystal (data validation, mostly optmat's).
 | Contraction | Explicit 3×3×3 sum; one- and two-tone expansions | Full $\mathbf P$ with mixed factors; operation-count rounding |
 | Rotations | Rotating fields, tensor and geometry together | Laboratory observables invariant; norm and conditioning bound |
 | Symmetry | Point-group operations on the user tensor | Forbidden entries; Kleinman check and its tolerance |
-| Modes | The 4×4 system against $Q\varepsilon^{-1}Q$ and the Maxwell nullspace; isotropic, uniaxial ($n_o$, $n_e$ limits) and biaxial cases | Roots, E/H residuals, flux sign; backward error times condition number |
+| Modes | The 4×4 system against $Q\varepsilon^{-1}Q$ and the Maxwell nullspace; isotropic, uniaxial ($n_o$, $n_e$ limits) and biaxial cases, on the physics module (the degenerate ones cannot pass the public constructor, §4.3) | Roots, E/H residuals, flux sign, and the forward subspace where roots coincide; backward error times condition number |
 | Near degeneracy | Samples just inside the degeneracy margin of §4.3 | $J$-form left vectors against the inverted eigenvector matrix; the margin's conditioning bound holds |
 | Walk-off and diffraction | Gaussian centroid against $-\nabla_{\mathbf q}k_zL$, its direction in laboratory coordinates against $\mathbf S_\perp/S_z$ from the eigenvectors (§6.2, kernel convention); width against the Hessian | Taylor remainder plus window and sampling error |
 | Delay | Narrowband arrival against $\partial_\omega k_zL$ | Taylor and window error |
-| Scalar limit | Isotropic collinear source prefactor and $|\mathbf e|^2=1/n$ at equal flux (§4.3) | Exact to rounding |
+| Scalar limit | Isotropic collinear source prefactor and $|\mathbf e|^2=1/n$ at equal flux (§4.3), on the physics module; end to end, a diagonal biaxial medium at normal incidence driven along one principal axis, whose roots are distinct | Exact to rounding |
 | Real maps | $F_E$ real on random rotated biaxial samples at oblique $\mathbf q$ | Imaginary part zero to rounding |
-| Gauge and labelling | Tables re-signed per sample at random: laboratory output with absorbers off unchanged; the rule's tables rebuilt from the file equal the run's; a degeneracy inside the domain (BBO at its zero-birefringence wavelength; an optic axis in the cone) refused by name | Rounding; exact refusal |
-| Source identity | $L_+C$ from the inverted eigenvector matrix against $\tfrac{\omega}4\mathbf e_j^\dagger$, random rotated biaxial $\boldsymbol\varepsilon$, oblique $\mathbf q$ (§4.3) | Backward error times condition number |
+| Gauge and labelling | Tables re-signed per sample at random: laboratory output with absorbers off unchanged; the rule's tables rebuilt from the file equal the run's | Rounding |
+| Anchor | Saved amplitudes held fixed and the eigensolver's signs reversed on read, at the anchor included: complex laboratory fields and the relative phase of a coherent two-branch launch unchanged; both frame options (a named branch and wavelength between grid bins, and a direct group delay) | Rounding |
+| Degeneracy refusal | Through the public constructor: an isotropic medium; a uniaxial crystal at $\theta=0$; an optic axis inside the cone but between angular FFT bins; BBO's zero-birefringence wavelength inside the band | Exact refusal, naming direction and frequency |
+| Source identity | The forward rows of $V^{-1}C$ after flux normalisation against $\tfrac{\omega}{2\varepsilon_0c}F_E^T$, random rotated biaxial $\boldsymbol\varepsilon$, oblique $\mathbf q$ (§4.3); one complex source evaluation in both conventions, optics $+i$ and kernel $-i$ at $-\mathbf k^{(s)}$ (§6.2), against the directly projected Maxwell system | Backward error times condition number; a conversion test alone cannot tell the two signs apart |
 | Energy identity | $\partial_z\tfrac{\varepsilon_0c}2\sum|a_j|^2$ against $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.8) | Rounding |
 | Mask | Content placed off the mask is not driven and decays; the diagnostic's shares against a direct sum | Exact; rounding |
 | Undepleted SHG, SFG | sinc² law and the SFG solution, versus length and mismatch | Complex amplitude; envelope and depletion bounded separately |
@@ -942,9 +1003,14 @@ material record describes a crystal (data validation, mostly optmat's).
 | OPA | Analytic gain with mismatch; phase-sensitive degenerate case | Signal gain, idler phase |
 | Cascading | Large-mismatch asymptotic phase, both signs | Phase and its $1/\Delta k$ scaling |
 | Mixed processes | A phase-matched and a strongly mismatched process in one carrier-resolved run (type I SHG with the o + o → o product present) | Conversion of the matched process, and the mismatched phase against its $1/\Delta k$ value; detects a step controller that does not resolve the weak band (§6.5) |
-| Isotropic Kerr | With χ⁽²⁾ off in an isotropic medium, the existing scalar Kerr response, at $\mathbf q=0$ only (the existing route has no $E_z$ and uses the scalar admittance); self-phase $B$-integral of a narrowband pulse | Phase and spectrum; stepper envelope; off-axis departures of order $q^2/k^2$ are not a failure |
+| Isotropic Kerr | With χ⁽²⁾ off, a diagonal biaxial medium at normal incidence driven along one principal axis (distinct roots, so it passes admission), against the existing scalar Kerr response at $\mathbf q=0$ with that axis's index (the existing route has no $E_z$ and uses the scalar admittance); self-phase $B$-integral of a narrowband pulse | Phase and spectrum; stepper envelope; off-axis departures of order $q^2/k^2$ are not a failure |
+| Kerr pairing | The seeded two-tone case of the additional review ($\omega$ and $3\omega$, the full cubic): $\sum\omega\,{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ zero, on both grids; with the third-harmonic product removed by hand, the $+3/4$ imbalance reproduced | Rounding |
 | Octave-spanning Kerr | Field against envelope grid with a fundamental and its harmonic populated, Kerr on | Complex spectra; exercises the doubly conjugated terms (§4.7) |
 | Kerr with cascading | χ⁽³⁾ alone, χ⁽²⁾ alone at large mismatch, and both: the nonlinear phases add at leading order | Phase versus intensity; the $1/\Delta k$ expansion's remainder |
+| Longitudinal feedback | The $\chi^{(2)}_{zxx}$-only case of §4.3 at $\mathbf q=0$: the route's fundamental phase against the Phase 0 slab reference | The stated absolute phase-error bound, or the stated limitation |
+| Absorbers and mask | A populated bin next to the cutoff with the node collar and the temporal absorber on: raw $\tfrac{\varepsilon_0c}2\sum|a_j|^2$ against reconstructed E × H energy at an accepted plane; the energy removed by the mask counted in `absorbed_energy` | Rounding |
+| Absorbed power | One single-channel excitation per mechanism (spectral collar, ramp, node collar, temporal absorber): its slot in `absorbed_power` or `absorbed_energy`, its normalisation in J/m, J/m² or J/m³, and zero in the others | Rounding; quadrature |
+| Polarisation taper | A seeded SHG case with `polarisation_taper=True` | Refused by name |
 | Energy | Total E × H energy in a lossless run, with and without the Kerr term, absorbers off, mask on with a large share of the source off it (including the intrapulse difference-frequency source below the active band) | Conservation to the stepper's accuracy envelope: the mask is not a departure (§4.8) |
 | Field/envelope | The same physical problem on both grids | Complex spectra and conversion, not harmonic magnitudes alone |
 | Geometry | Line against a $y$-invariant Cartesian problem; both transverse axes | Per-width units; parity of axes |
@@ -953,7 +1019,7 @@ material record describes a crystal (data validation, mostly optmat's).
 | Non-Kleinman tensor | A tensor with $d_{31}\ne d_{15}$ | Refused by name; with `symmetrise=True`, the symmetric part and the recorded size of the discarded part |
 | Launch round trip | Laboratory fields → branches → laboratory fields; requested energy against $\tfrac{\varepsilon_0c}2\sum|a|^2$ and against $\int S_z$ from synthesised E and H | Rounding; the transverse 2×2 inverse's condition number |
 | Output round trip | Saved branch amplitudes and permittivity tables → rebuilt $F_E$ under the recorded gauge rule → laboratory fields, against the run's own conversion; a file with another rule's identifier refused | Rounding (the rule makes the rebuild independent of the eigensolver's signs) |
-| Phase-matching helper | The closed-form uniaxial type I angle; BBO type I SHG at 800 nm against optmat's pinned 29.226° (`tests/solid/test_crystals.py` in optmat) | Root-finding tolerance |
+| Phase-matching helper | The closed-form uniaxial type I angle (unrounded), and the mismatch residual at the returned root; an interior tangency (the synthetic case of §4.4), a root at an interval endpoint, and a nearby extremum with nonzero mismatch reported as a near miss; BBO type I SHG at 800 nm against optmat's pinned value | Root-finding tolerance on the unrounded angle and the residual; the BBO regression to optmat's own 0.002° on its rounded 29.226° (`tests/solid/test_crystals.py` in optmat) |
 | Frame | A narrowband pulse on the reference branch stays centred; changing the reference shifts every band by the group-delay difference | Taylor and window error |
 | Statistics | Each statistic of §6.3: whole-plane ones against $\tfrac{\varepsilon_0c}2\sum|a|^2$, real-space ones against a direct E × H synthesis on a small grid; each refused one refused by name | Rounding; Parseval |
 | Backends | `numpy_ref` against native | Summation bounds, `testing.md` |
@@ -961,7 +1027,9 @@ material record describes a crystal (data validation, mostly optmat's).
 The forward approximation (Q3) is bounded against a small independent Maxwell
 calculation: a resolved, weakly nonlinear one-dimensional slab solved in the frequency
 domain without the forward projection, comparing generated fields, longitudinal fields
-and backward energy as the angle and intensity vary. Published frequency-domain theory for
+and backward energy as the angle and intensity vary, and including the
+$\chi^{(2)}_{zxx}$-only case of §4.3, where the omitted longitudinal feedback is the whole
+nonlinear phase of the fundamental. Published frequency-domain theory for
 anisotropic media [8] is a further consistency check. A stored Luna.jl run of uniaxial,
 in-plane SHG is a witness for the line route, not a reference.
 
@@ -1009,7 +1077,9 @@ Changes to the kernel contract, made in Phase 1 (frozen tables of
 - a one-column line geometry at $\mathbf q=0$, admitted on the crystal route only, for the
   plane-wave case (Q1);
 - on this route only, `n_pol = 2` indexes forward branches, and the statistics,
-  absorbers and monitor act as §6.3 says.
+  absorbers and monitor act as §6.3 says: the full mask re-applied after every absorber
+  update, the polarisation taper refused, and a new statistic, `absorbed_energy`, for the
+  energy removed by the node collar, the temporal absorber and the mask after them.
 
 Changes to `conventions.md`: on this route the internal amplitude is normalised so that
 each branch carries the flux of a unit vacuum plane wave, a departure from the rule that
@@ -1036,6 +1106,7 @@ transverse components) are recorded on the differences page.
 | Laboratory $x$/$y$ as ordinary/extraordinary branches with $E_z=0$ | Valid only with the optic axis in a laboratory plane and small angles; misses $E_z$, $P_z$, biaxial media and out-of-plane directions |
 | Laboratory state with a 2×2 linear block | Viable (§6.2); a non-diagonal linear step that no backend executes today, against a dense diagonal one the backends already execute radially, for no physical gain |
 | Branch amplitudes normalised to unit electric field | Keeps the scalar-limit test's form, but needs a flux-weight table, a weighted controller norm and a conversion at the interface; equal flux removes all three (§4.3) |
+| A switch for the third-harmonic Kerr products, as on the existing envelope Kerr response | Not conservative on its own: the third-harmonic product and the doubly conjugated products at the fundamental are one exchange (§4.7). A reduced interaction that drops both halves of each such exchange, with its own conservation and parity tests, is a follow-up |
 | Absorbers and monitor on the synthesised field instead of on $a_j$ | Gauge-free, but a node absorber on $\mathbf E$ must be projected back through the source map each stage, and the monitor needs a synthesis; deferred with propagation near optic axes, where no gauge exists (§2.3) |
 | A transverse shear frame, subtracting $\mathbf g\cdot\mathbf q$ with one constant $\mathbf g$ from every $k_z$ | Exact in a transversely uniform crystal (transverse momentum is conserved, so $\Delta k$ is unchanged), one more term in $D$; keeps a chosen walking beam centred but does not shrink the window two diverging beams need. Left out of the core and tracked as [#959](https://github.com/LupoLab/solprop/issues/959). A frame shift that depends on frequency or branch is rejected: it adds a false mismatch, as $\beta_0$ does |
 | Laboratory fields as the saved raw output | Needs the maps to recover energy, and an inverse map to resume; branch amplitudes with the permittivity tables are exact and smaller (§5) |
@@ -1051,9 +1122,12 @@ in one draft pull request (SEP 0), each with targeted checks locally, a report i
 and the full gate on CI.
 
 **Phase 0 — Mathematical qualification.** Qualifiable without a crystal route. The
-physics module's mode solver, tensor handling, source and energy identities and analytic
-limits, with their tests; the independent frequency-domain Maxwell slab reference of §7,
-standalone; the batched eigenproblem rate (§6.5); the memory model; and the error of an
+physics module's mode solver (including the isotropic and degenerate cases the public
+constructor refuses), tensor handling, the gauge rule and its anchor, the closed-form
+optic axes, the source and energy identities, the Kerr pairing and analytic limits, with
+their tests; the independent frequency-domain Maxwell slab reference of §7, standalone,
+with the bound for the $\chi^{(2)}_{zxx}$-only case of §4.3; the phase-matching helper with
+tangential roots; the batched eigenproblem rate (§6.5); the memory model; and the error of an
 incommensurate carrier, measured on the existing envelope route (Q4).
 
 **Phase 1 — `numpy_ref` field-grid route.** The contract changes of §9: `CrystalRoute`,
@@ -1092,7 +1166,10 @@ manual updates; open questions moved to issues; Final.
 3. **Q3 — Forward accuracy; Phase 1.** What bounds on angle, intensity and branch
    separation make the omitted backward and longitudinal feedback negligible? Recommend
    admission limits (the mask's margins, §4.6) measured against the Maxwell slab
-   reference of Phase 0, not promised in advance.
+   reference of Phase 0, not promised in advance. For tensors whose driven $P_z$ projects
+   away (§4.3), the longitudinal feedback can be the whole weak nonlinear phase; Phase 0
+   gives its absolute bound, and if it is not small the manual states the limitation and
+   the local feedback becomes a follow-up.
 4. **Q4 — Carrier lattice and transverse support.** Phase 0: the error of an
    incommensurate carrier on the existing envelope route; construction moves $\omega_0$
    either way, and nothing is refused on this ground (§4.6). Phase 1: transverse product
@@ -1230,6 +1307,12 @@ examples; this proposal transcribes none of their numbers.
   to break energy conservation, the kernel-convention forms, the remaining contract
   changes, the memory and time on the chunked free-space pattern, real maps, the
   $\varepsilon_0c/2$ flux measure, and housekeeping. Drafting agent Opus 5.5.
+- 2026-12-01: Additional AI review by GPT-6 (T1–T9) recorded by the maintainer, and Part I
+  revised in response: the full Kerr cubic always, an eigensolver-independent anchor,
+  consistent source factors and signs, the mask re-applied after absorbers, the
+  longitudinal-feedback limitation, degeneracies found in closed form, tangential
+  phase-matching roots, the polarisation taper refused, and `absorbed_power`'s entries
+  mapped with a new `absorbed_energy`. Drafting agent Opus 5.5.
 
 ### AI review — 2026-12-01
 
@@ -1963,3 +2046,52 @@ split-step loss become a rate at an observation plane, including the launch plan
 Please specify the mapping and the units for energy, energy per width and fluence, or
 expose step-integrated losses separately. A single-channel excitation for each admitted
 mechanism would check both its slot and its normalisation.
+
+### Response to additional review — 2026-12-01
+
+By the drafting agent, Opus 5.5, to the GPT-6 review above, which is unchanged. All nine
+points are accepted; T2, T3 and T4 were faults in the previous revision. This response
+does not imply acceptance.
+
+- **T1 — Accepted: the full cubic, always.** §4.7 explains why the third-harmonic product and
+  the doubly conjugated products at the fundamental are one exchange, and removes the
+  third-harmonic switch on this route; §5 refuses it. A reduced interaction is a follow-up
+  (§10). §7 adds the seeded two-tone case on both grids, including the $+3/4$ imbalance
+  with the product removed by hand. The Conforti et al. appendix the review cites
+  (doi:10.1364/OE.21.031239) was not read by the drafting agent.
+- **T2 — Accepted.** §4.3's anchor is now a grid bin at $\mathbf q=0$, for both frame options
+  (the bin nearest a named wavelength, or the grid's reference bin for a direct group
+  delay), with its sign fixed by a component rule that does not use the eigensolver's sign;
+  an ambiguous anchor is refused. The file stores the rule and the anchor bin, and a new
+  launch is projected under the same rule. §7 adds the test the review describes, with the
+  saved amplitudes held fixed and the eigensolver's signs reversed on read.
+- **T3 — Accepted.** §4.7, the §6.2 options table and the §7 source-identity row now give
+  $\tfrac{\omega}{2\varepsilon_0c}F_E^T$; §6.4 step 4 gives the kernel source with $-i$ and
+  its optics form with $+i$. §7 qualifies one complex source evaluation in both conventions
+  against the directly projected Maxwell system.
+- **T4 — Accepted.** §6.3 re-applies the full mask $M(\omega,\mathbf q)$ after every absorber
+  update, in place of the frequency-only active mask, and counts what it removes with that
+  absorber. §7 adds the test with a populated bin next to the cutoff and the collar on.
+- **T5 — Accepted as a stated limitation, to be bounded.** §4.3 states the
+  $\chi^{(2)}_{zxx}$-only case, where the omitted longitudinal feedback is the whole weak
+  nonlinear phase of the fundamental. It is in the Phase 0 slab reference and the Phase 1
+  comparison (§7, §11), and Q3 says what follows if the bound is not small.
+- **T6 — Accepted.** The isotropic and $\theta=0$ checks run on the physics module in
+  Phase 0; the end-to-end scalar and Kerr references use a diagonal biaxial medium at normal
+  incidence along a principal axis. Degeneracies are found from the closed-form optic axes
+  against the continuous cone of directions, not from sampled root gaps, and §7 tests the
+  refusal through the public constructor, including an optic axis between angular bins.
+- **T7 — Accepted.** §4.4 defines "every root" to include tangential roots, found from the
+  critical points of $\Delta k$, with near misses reported and endpoints evaluated. §7 tests
+  an interior tangency, an endpoint and a near miss, uses the unrounded analytic angle and
+  the residual for the solver tolerance, and keeps optmat's own 0.002° for the rounded
+  29.226° regression.
+- **T8 — Accepted: refused.** The polarisation taper is refused on the crystal route (§6.4,
+  §5); §7 checks the refusal. A conservative taper is not proposed.
+- **T9 — Accepted.** §6.3 maps the five `absorbed_power` entries with their units (energy
+  per metre of propagation, per width or per area as the geometry gives): `spectral` and
+  `transverse` from the rate vectors, `evanescent` zero at an accepted plane, `material`
+  zero, `custom` refused. The node collar, the temporal absorber and the mask after them
+  remove energy in finite steps and are reported by a new statistic, `absorbed_energy`,
+  since the launch. §7 adds a single-channel excitation for each mechanism. The cost in
+  §6.7 rises to 3400–5150 lines of code.
