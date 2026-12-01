@@ -29,7 +29,8 @@ crystals of any fixed orientation. The linear part is the exact pair of forward 
 modes at every frequency and transverse wavevector, so birefringence, spatial walk-off,
 anisotropic diffraction and group-velocity mismatch need no separate model. The
 nonlinear part is a constant, user-supplied χ⁽²⁾ tensor contracted with the full
-three-component electric field and projected back onto the two forward modes. It runs on
+three-component electric field and projected back onto the two forward modes; an
+optional isotropic Kerr term, a labelled approximation, acts on the same field. It runs on
 real-field and analytic-envelope grids, in plane-wave, line and Cartesian geometries, on
 `numpy_ref` and the native CPU build, and reports the true axial (E × H) energy. Success is
 judged against analytic mixing limits, an independent coupled-wave solution, Maxwell
@@ -62,6 +63,9 @@ equations throughout, and leaves the rest to later proposals that build on it.
   provenance, in a declared frame. The conservative (fully index-symmetric) form is the
   model; a measured tensor that is not symmetric is symmetrised only on explicit request
   (§4.1, Q2).
+- An optional isotropic, instantaneous Kerr term with a user-supplied intrinsic χ⁽³⁾,
+  acting on the three-component physical field alongside χ⁽²⁾, as an explicitly labelled
+  approximation to the crystal's anisotropic third-order response (§4.7).
 - Real-field and analytic-envelope grids, with the exact envelope products and
   positive-frequency projection.
 - Plane-wave, line and Cartesian geometries, including noncollinear beams.
@@ -83,7 +87,8 @@ proposal when someone needs it:
 - domain reversal and quasi-phase matching;
 - linear loss, including weak absorption near band edges;
 - temperature as a run parameter, beyond what the chosen material models already fix;
-- crystal-specific (anisotropic) Kerr, Raman and multiphoton absorption tensors.
+- the anisotropic χ⁽³⁾ tensor of a crystal (beyond the isotropic term of §4.7), Raman
+  and multiphoton absorption.
 
 Also out of scope: radial geometry (a birefringent crystal breaks cylindrical symmetry),
 guided-wave quadratic routes, media that vary along $z$, resonators, bidirectional
@@ -395,7 +400,51 @@ only with a demonstrated margin, in both axes. A crystal run also refuses any po
 $(\omega,\mathbf q)$ sample beyond a stated fraction of the branch cutoff, and zero
 frequency: nothing divides by it or replaces a missing index by vacuum.
 
-#### 4.7 Flux and energy
+#### 4.7 An isotropic Kerr term
+
+An isotropic, instantaneous third-order response with a scalar
+$\chi^{(3)}$ (m²/V²) is
+
+$$
+\mathbf P^{(3)}=\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\,\mathbf E ,
+$$
+
+evaluated on the three-component physical field $\mathbf E=F_E\,a$, never on the
+branch amplitudes or on the two transverse components alone. It is conservative (its
+energy density is $\tfrac14\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)^2$), so it
+leaves the lossless energy budget of §4.1 intact, and it adds into the same polarisation
+that the source map $S$ projects. A crystal's third-order response is anisotropic (BBO's
+is discussed by Bache et al. [7]); the isotropic form is an approximation, named as such
+in the interface and the output, and the anisotropic tensor is a follow-up.
+
+For a linearly polarised wave of index $n$, with $E=\tfrac12(Ae^{i(kz-\omega t)}+{\rm c.c.})$
+and $I=n\varepsilon_0c|A|^2/2$, the self-phase index change is $n_2I$ with
+
+$$
+n_2=\frac{3\chi^{(3)}}{4\varepsilon_0cn^2},
+$$
+
+so a quoted $n_2$ converts with the index of the branch it was measured on, which the
+input records. (The drafting agent derived this on 2026-12-01 from the phasor of
+$(\mathbf E\cdot\mathbf E)\mathbf E$ at $\omega$, $\tfrac34\varepsilon_0\chi^{(3)}|A|^2A$.)
+The coefficient must be the **intrinsic** electronic response. A measured $n_2$ of a
+quadratic crystal can include the cascaded χ⁽²⁾ phase of §4.5, which this route computes
+from the propagated harmonic; using such a value would count cascading twice [7].
+
+On the envelope grid, $(\mathbf E\cdot\mathbf E)\mathbf E$ expands with
+$E=(\mathcal E+\mathcal E^*)/2$ into products at $+3\omega_0$ ($(\mathcal E\cdot\mathcal
+E)\mathcal E$), at $+\omega_0$ ($(\mathcal E\cdot\mathcal E)\mathcal E^*$ and
+$2(\mathcal E\cdot\mathcal E^*)\mathcal E$), and their conjugates. A product with two
+conjugated factors has support $\omega_c-\omega_a-\omega_b$, which is negative for every
+triple when the populated band spans less than an octave; beyond an octave it reaches
+positive frequencies and is kept under the projection of §4.6, like every other term with
+positive support. Whether third-harmonic products are retained is the user's declared
+choice, as for the existing envelope Kerr response; the carrier lattice of §4.6 applies to
+the $e^{\pm 2i\omega_0t}$ factors as well. A cubic product reaches three times the highest
+populated frequency, which sets the fine temporal support and the transverse product
+margin when the Kerr term is present.
+
+#### 4.8 Flux and energy
 
 The cycle-averaged axial flux of the analytic fields is
 
@@ -412,7 +461,7 @@ temporal factors apply; a line gives J/m and a plane wave fluence in J/m². Mult
 vacuum energy by one carrier index does not give this; nor does SEP 34's scalar
 admittance, which the crystal route does not use.
 
-#### 4.8 Material inputs
+#### 4.9 Material inputs
 
 The route needs, for the chosen crystal:
 
@@ -445,7 +494,7 @@ Names are provisional; the implementation follows the existing frozen-dataclass 
 
 | Object | Contract |
 |---|---|
-| `CrystalMedium` | Principal-axis permittivity models (two or three), the principal frame's handedness, a χ⁽²⁾ tensor in that frame with its form (`"d"` or `"chi2"`), its provenance, and an explicit `symmetrise=False`; validated once |
+| `CrystalMedium` | Principal-axis permittivity models (two or three), the principal frame's handedness, a χ⁽²⁾ tensor in that frame with its form (`"d"` or `"chi2"`), its provenance, and an explicit `symmetrise=False`; optionally an isotropic intrinsic `chi3` (m²/V²) with its provenance and the declared third-harmonic choice; validated once |
 | `CrystalOrientation` | A proper 3×3 rotation, or three angles in rad under one documented convention |
 | `Simulation.from_crystal` | Medium, orientation, length (m), temporal grid, transverse grid (`FreeGrid`, `LineGrid`, or the plane-wave case), launch and backend, with the existing run and output interface |
 | Launch | Laboratory $x$/$y$ fields inside the crystal, projected on the forward branches; energy normalised by the crystal flux (J, J/m or J/m²); branch-aware helpers (`ordinary`, `extraordinary`, `slow`, `fast`) that keep the frequency-dependent eigenpolarisation |
@@ -470,7 +519,8 @@ Refused, by name: a rotation that is not proper; a tensor that is not symmetric 
 tolerance unless `symmetrise=True`; a populated frequency outside a model's range;
 evanescent, grazing or near-degenerate forward and backward branches; insufficient
 temporal or transverse product support; an incommensurate carrier; a radial grid; any
-response other than the χ⁽²⁾ tensor (Q5); and any noise model (Q6). Saved fields keep
+response other than the χ⁽²⁾ tensor and the medium's isotropic Kerr term (Q5); and any
+noise model (Q6). Saved fields keep
 laboratory $x$/$y$ components; the output records the crystal, the orientation, the tensor
 and its provenance, the frame and the flux convention, and older processing refuses a
 crystal file rather than computing a scalar energy from it.
@@ -508,13 +558,17 @@ One evaluation:
 2. Inverse transverse transforms, then inverse temporal transforms, to three real
    components (or three complex envelopes) on the fine grid.
 3. Contract the laboratory tensor (rotated once, at translation) with the six products;
-   on the envelope grid, form the two carrier terms of §4.6.
+   on the envelope grid, form the two carrier terms of §4.6. Add the isotropic Kerr term
+   of §4.7 on the same three components, when present, into the same polarisation.
 4. Forward transforms of the three components, the projection to positive frequencies,
    the source map $S$ and the route prefactor.
 
 The new typed leaf (a component on `SpatialRoute`, or a new route variant; Q7) carries
-$F_E$ (3×2), $S$ (2×3), the laboratory tensor (3×6 real), and the per-branch flux weights.
-Three components instead of two make the transform count 3/2 of the vector Kerr pass. The
+$F_E$ (3×2), $S$ (2×3), the laboratory tensor (3×6 real), the Kerr coefficient, and the
+per-branch flux weights. Three components instead of two make the transform count 3/2 of
+the vector Kerr pass; the Kerr term adds no transforms. The existing Kerr response is not
+reused on this route, because it acts on the stored rows, which here are branch
+amplitudes; the crystal pass owns the term. The
 seam change rewrites the frozen tables of `tests/backends/test_driver.py` and adds a
 release-note fragment, in the phase that introduces it. Each backend's
 `_refuse_unsupported` refuses the leaf until it prepares it.
@@ -550,9 +604,10 @@ the standing policy of `backends.md`, later.
 
 #### 6.6 Cost
 
-An estimate, to be compared with `poe size` at Final: about 2000–3000 lines of code
-(physics 800–1200, translation 500–700, `numpy_ref` 200–300, native 500–800, interface and
-output 300–400), 1000–1500 lines of docstrings and 2500–3500 lines of tests. The main
+An estimate, to be compared with `poe size` at Final: about 2200–3300 lines of code
+(physics 850–1300, translation 550–750, `numpy_ref` 230–330, native 550–900, interface and
+output 300–400), 1100–1600 lines of docstrings and 2800–4000 lines of tests. The isotropic
+Kerr term accounts for about 150–300 lines of code and 300–500 of tests. The main
 uncertainty is the native leaf and the envelope projection.
 
 ### 7. Verification and validation
@@ -575,7 +630,9 @@ material record describes a crystal (data validation, mostly optmat's).
 | Depletion | High-accuracy coupled-wave ODE [1] | Amplitudes, phases and Manley–Rowe invariants; ODE tolerance below the tested error |
 | OPA | Analytic gain with mismatch; phase-sensitive degenerate case | Signal gain, idler phase |
 | Cascading | Large-mismatch asymptotic phase, both signs | Phase and its $1/\Delta k$ scaling |
-| Energy | Total E × H energy in a lossless run | Conservation to the stepper's accuracy envelope |
+| Isotropic Kerr | With χ⁽²⁾ off in an isotropic medium, the existing scalar Kerr response; self-phase $B$-integral of a narrowband pulse | Phase and spectrum; stepper envelope |
+| Kerr with cascading | χ⁽³⁾ alone, χ⁽²⁾ alone at large mismatch, and both: the nonlinear phases add at leading order | Phase versus intensity; the $1/\Delta k$ expansion's remainder |
+| Energy | Total E × H energy in a lossless run, with and without the Kerr term | Conservation to the stepper's accuracy envelope |
 | Field/envelope | The same physical problem on both grids | Complex spectra and conversion, not harmonic magnitudes alone |
 | Geometry | Line against a $y$-invariant Cartesian problem; both transverse axes | Per-width units; parity of axes |
 | Noncollinear SFG | Transverse momentum sum and spatial separation | Centroids and mismatch |
@@ -620,7 +677,8 @@ The output schema gains the crystal metadata and flux convention (a new
 crystal route only, `n_pol` inside the kernel indexes forward branches, while the
 interface and files keep laboratory $x$/$y$. Deliberate differences from Luna.jl's crystal
 propagation (three-component field and $P_z$, biaxial media, flux normalisation, the
-carrier lattice) are recorded on the differences page.
+carrier lattice, and a Kerr term on the three-component field rather than on the two
+transverse components) are recorded on the differences page.
 
 ### 10. Alternatives considered
 
@@ -651,9 +709,10 @@ launch and output; flux; the phase-matching helper; native refusal by name. The 
 mode, walk-off, SHG, SFG, depletion, OPA, cascading, energy and geometry rows of §7. The
 manual page and the SHG tutorial.
 
-**Phase 2 — `numpy_ref` envelope grid.** The envelope products, projection, carrier
-lattice and carrier-mixing frame; field/envelope parity in complex spectra, conversion and
-back-conversion.
+**Phase 2 — `numpy_ref` envelope grid and isotropic Kerr.** The envelope products,
+projection, carrier lattice and carrier-mixing frame; the isotropic Kerr term on both
+grids; field/envelope parity in complex spectra, conversion and back-conversion; the Kerr
+rows of §7.
 
 **Phase 3 — native CPU.** The same leaf and passes; the backend parity matrix; memory
 ledger; benchmarks on ten steps.
@@ -676,10 +735,10 @@ manual updates; open questions moved to issues; Final.
 4. **Q4 — Carrier lattice; Phase 0.** Move $\omega_0$ to the nearest commensurate value
    (recommended), or qualify an exact remapping? And: transverse product padding, or
    admission with a measured margin?
-5. **Q5 — Other responses; before acceptance.** Refuse every other response on the
-   crystal route (recommended for the core), or admit the isotropic Kerr response on the
-   three-component field as a labelled approximation? Anisotropic crystal Kerr is a
-   follow-up either way.
+5. **Q5 — Other responses; before acceptance.** The proposal admits one isotropic
+   intrinsic Kerr term on the three-component field, as a labelled approximation (§4.7),
+   and refuses every other response. To confirm at acceptance: that this approximation is
+   wanted in the core, and that anisotropic crystal Kerr remains a follow-up (#277).
 6. **Q6 — Noise; before acceptance.** Refuse noise on the crystal route (recommended):
    input shot noise in a crystal is the subject of the OPG follow-up.
 7. **Q7 — Seam shape; Phase 1.** A crystal component on `SpatialRoute`, or a new route
@@ -788,3 +847,6 @@ examples; this proposal transcribes none of their numbers.
   crystal frame supplied by the user until optmat holds crystal records, a branch-amplitude
   state that keeps the existing diagonal linear operator, a commensurate envelope carrier,
   and a cost estimate in lines. Drafting agent Opus 5.5.
+- 2026-12-01: Added an optional isotropic, intrinsic Kerr term on the three-component
+  field as a labelled approximation (§2.2, §4.7, §6, §7, Phase 2, Q5).
+  Drafting agent Opus 5.5.
