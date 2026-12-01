@@ -7,8 +7,8 @@
 | **Author** | John Travers |
 | **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route) |
 | **Status** | Draft |
-| **Review status** | Not reviewed |
-| **Reviewers** | — |
+| **Review status** | In review |
+| **Reviewers** | Fable 5.2 (AI) |
 | **Type** | Feature |
 | **Created** | 2026-09-27 |
 | **Resolution** | — |
@@ -855,3 +855,204 @@ examples; this proposal transcribes none of their numbers.
 - 2026-12-01: Added an optional isotropic, intrinsic Kerr term on the three-component
   field as a labelled approximation (§2.2, §4.7, §6, §7, Phase 2, Q5).
   Drafting agent Opus 5.5.
+- 2026-12-01: AI review by Fable 5.2 recorded below (R1–R10); responses and revisions to
+  follow.
+
+### AI review — 2026-12-01
+
+Reviewer: Fable 5.2 (AI). Scope: Part I as of commit 8f611e07. Recorded by the drafting
+agent from the reviewer's report, without changes to its content.
+
+**What was checked, and how.** Conventions: $\widetilde E(\omega)=\int E e^{+i\omega t}dt$,
+plane waves $e^{i(\mathbf k\cdot\mathbf r-\omega t)}$, so $\nabla\times\mathbf E=i\omega\mu_0\mathbf H$
+and $\nabla\times\mathbf H=-i\omega\mathbf D$.
+
+- *Re-derived by hand, all correct:*
+  - §4.2: $H_z$, $E_z$, the four $\partial_z$ equations and every entry of $C$.
+  - §4.3: the isotropic limit $i\omega\widetilde P/(2\varepsilon_0cn)$, with unit-$E$
+    eigenvectors.
+  - §4.4: both walk-off and delay signs, by stationary phase and against
+    $k_z=\sqrt{k^2-q^2}$.
+  - §4.5: the three-wave and SHG equations, Manley–Rowe, $N_1+2N_2$, the sinc²
+    prefactor, $g^2$, and the sign of the cascading phase.
+  - §4.6: both envelope formulas, and the negative support of the doubly conjugated term.
+  - §4.1 and §4.7: $\mathbf E\cdot\partial_t\mathbf P^{(2)}=2\partial_tV_3$, the Kerr energy
+    density, $n_2=3\chi^{(3)}/(4\varepsilon_0cn^2)$, and the six-term envelope expansion.
+  - §4.8: zero cross flux between modes of distinct real $k_z$.
+- *Checked numerically* (random rotated biaxial $\boldsymbol\varepsilon$, oblique
+  $\mathbf q$): the 4×4 system with source against a direct 3×3 Maxwell solve (residual
+  $4\times10^{-17}$), flux orthogonality, and the identity of R3 (both to $4\times10^{-15}$).
+- *Checked against code:* the points citing files below, and the §6.4 table arithmetic,
+  which is right.
+- *Only read:* §4.9, the references (none opened), and the §6.6 line counts.
+
+No error was found in the equations of §4. The problems are in the implementation strategy
+and in what is left unspecified.
+
+**R1 — §3, §6.2, §9, §10: the "existing diagonal $D$" does not exist on line and Cartesian
+routes. Priority: high.**
+§6.2 recommends branch amplitudes because they need "no new linear machinery". Today a
+free or slab geometry must carry the separable representation, and anything else is
+refused.
+- Evidence: `src/solprop/translate/problem.py:1019–1025` ("propagation requires a
+  constant separable operator"); `translate/free.py:239`; `kernel-contract.md` §3 ("There
+  are no arrays proportional to `n_modes*n_omega` in this leaf").
+- `SeparableOperator` has one $k^2(\omega)$ shared by both polarisation rows, so it
+  cannot express two branches. The dense `phi_constant` is carried on spatial routes only
+  by the radial kind (`kernel-contract.md` §3, "The radial kind carries a dense
+  operator").
+- The step-exponent budget (`rate_bounds`), the propagator mode ("recompute … for a
+  separable free-space operator") and the transverse safety ramp (`kperp_rate`, a field
+  of the separable leaf) are all written against the separable form.
+- Recommended change: say that the route admits a dense constant $D$ on the line and
+  Cartesian kinds, or a new two-branch representation. List what that changes in
+  `PropagationProblem.validate`, both backends, the exponent budget and the ramp. Add its
+  storage (one more state-sized volume, more if tabulated) to §6.4 and its lines to
+  §6.6. Re-compare with the 2×2-block option on that basis.
+
+**R2 — §5, §6.2, §6.3, §7: nothing says what happens to every consumer of the stored rows
+in real space. Priority: high.**
+Branch amplitudes transformed to $(t,x,y)$ are not a field: the eigenvectors depend on
+$\mathbf q$.
+- `SpatialRoute.flux` is a mandatory `FluxPlan` whose `base` is a `SeparableOperator`
+  (`translate/routes.py:267–300`, `translate/spatial.py:875–900`).
+- Every spatial statistic weights columns by that scalar admittance or synthesises
+  real-space fields from the rows (`kernel-contract.md` §1, `flux` row). This covers
+  energy, spectra, fluence width, `peak_intensity`, `on_axis_intensity`,
+  `on_axis_spectrum`, aperture and region spectra (`stats/catalogue.py:439–518`).
+- The temporal absorber's split step, the transverse collar (`absorber_rate` on nodes)
+  and the transverse monitor act on the rows too.
+- §6.3 carries only "per-branch flux weights"; §7 says "each statistic" without defining
+  any.
+- Recommended change: add a table of statistic, absorber and monitor, each either
+  redefined (through $F_E$, and $F_H$ where E × H is needed in real space; $F_H$ is not in
+  the 14 numbers of §6.4) or refused by name. Say what replaces `FluxPlan` in the route
+  type.
+- Also say where the branch→laboratory conversion of an `Observation` runs, and how
+  processing recovers energy from saved $E_x,E_y$. That needs the maps again, so the file
+  must hold either reconstructible permittivity models (a user callable is not) or the
+  tables.
+
+**R3 — §4.3, §4.8, §6.3, §6.4: the source map is not independent of $F_E$, and the
+eigenvector normalisation is unspecified. Priority: medium.**
+For real symmetric $\boldsymbol\varepsilon$ and real $\mathbf q$, $JB$ is Hermitian, with
+$J$ the matrix of the flux form $\psi^\dagger J\psi=4S_z$. The left eigenvectors are
+therefore $v_j^\dagger J/(4w_j)$. Multiplying out $JC$ and using the linear $E_z$ relation
+gives
+
+$$S_j=(L_+C)_j=\frac{\omega}{4w_j}\,\mathbf e_j^{\dagger},\qquad
+\partial_za_j=ik_{z,j}a_j+\frac{i\omega}{4w_j}\,\mathbf e_j^*\!\cdot\widetilde{\mathbf P}.$$
+
+(Derived by hand and confirmed numerically; the isotropic case gives §4.3's limit.)
+Consequences:
+1. $S$ need not be stored. $F_E$, two real $k_z$ and two real $w_j$ are 128 B per sample,
+   not about 300 B, so the 37 GiB row becomes about 16 GiB.
+2. $d_z\sum_jw_j|a_j|^2=-(\omega/2)\,{\rm Im}(\widetilde{\mathbf E}^*\!\cdot\widetilde{\mathbf P})$
+   sample by sample. This is the statement behind the "Energy" row of §7. It shows
+   conservation is exact for the forward model with $\mathbf P$ evaluated on $F_Ea$, given a
+   Kleinman tensor and no aliasing or masking. The SEP asserts this without proof.
+3. Near a degeneracy, rows of the inverse of the 4×4 eigenvector matrix are
+   ill-conditioned; a flux-orthogonalised basis with $L=V^\dagger J/(4w)$ is not.
+
+Separately, "unit amplitude" in §4.8 is undefined. The scalar-limit test ("exact to
+rounding") implies unit $E$. Unit flux ($w_j=1$) would instead make $\sum|a|^2$ the energy,
+make the controller's norm a power norm, remove the weights table, and match the
+contract's "true-power amplitudes". Recommended change: state the identity, choose the
+normalisation, and add the identity as a test row.
+
+**R4 — §11, §12: Phase 0 cannot be qualified as written, and three deferrals do not meet
+SEP 0. Priority: medium.**
+- Phase 0 has "no route yet", but it owns the forward-approximation bounds (Q3) and the
+  weak-band controller measurement (Q9). Both need a forward propagator and the stepper.
+- Q8 is deferred to "Phases 1–3", not to a named phase.
+- Q7 (seam shape) is deferred to Phase 1, while acceptance requires the effect on the
+  kernel contract. With R1 and R2 that effect is larger than one leaf.
+- Q2, Q5 and Q6 are "before acceptance" and carry recommendations; they need the
+  maintainers' decisions recorded.
+- Recommended change: move Q3 and Q9 to Phase 1 (or give Phase 0 a declared throwaway
+  plane-wave integrator), name one phase for Q8, and state the contract changes now.
+
+**R5 — §6.4, §7, Q9: the step count set by non-phase-matched products is missing from the
+cost. Priority: medium.**
+On a carrier-resolved grid every product is present, not only the phase-matched one. In
+the interaction picture each oscillates at its own $\Delta k$. In BBO at 800 nm the
+o+o→o harmonic has a coherence length of about 6 µm ($\Delta n\approx0.03$; indices from
+memory, not checked). §4.5 says the cascaded phase from such products "emerges from the
+propagated harmonic", so they must be resolved: steps of about a micrometre, $10^3$ or
+more per millimetre, each with six multi-dimensional transforms. These bands are weak, so
+a global error norm will not see them. That is Q9, but the cost is independent of Q9's
+answer.
+- Recommended change: add a step-count estimate to §6.4 for the named use cases. Add a
+  test with a phase-matched and a mismatched process together, the mismatched phase
+  checked against its $1/\Delta k$ value.
+
+**R6 — §4.6, §5: admission by "populated sample" is a run-time property with no owner.
+Priority: medium.**
+The second harmonic, the idler and the cascades populate samples that were empty at
+launch, so a translation-time check cannot refuse them. The SEP also does not say what
+the maps hold on samples it will not propagate (evanescent corners, the inactive band).
+- Intrapulse difference-frequency generation drives every bin from zero up to the
+  bandwidth. Below the active band (`grid.py:1367`, $\omega>\omega_{\min}/2$) that source is
+  discarded, which is the right model here (rectification is out of scope). But it is a
+  truncation, and energy is conserved only up to it.
+- Recommended change: define the $(\omega,\mathbf q)$ mask and the maps' values off it. Say
+  which component monitors population during the run and how it stops. State the
+  discarded low-frequency source in §4.6 and in the energy test's tolerance.
+
+**R7 — §4.6, §5: the frame is underspecified, and a free walk-off frame is not
+considered. Priority: medium.**
+- "The common $\beta_1\omega$" does not say which branch, frequency and direction define
+  $\beta_1$, and §5 has no parameter for it. With group-velocity mismatch of order
+  100 fs/mm between bands, the choice decides the window.
+- A term linear in $\mathbf q$ subtracted from every branch's $k_z$ is a transverse shear,
+  exact in a diagonal operator. It would keep a chosen extraordinary beam centred instead
+  of widening the grid by $\rho L$.
+- Recommended change: define the reference and expose it. Adopt the shear frame or reject
+  it in §10.
+
+**R8 — §4.7, §7: Kerr statements that are moot or approximate on this route. Priority:
+low.**
+- The "less than an octave" case never applies: a fundamental with its harmonic spans an
+  octave by construction. The exact statement is
+  $P_A=e^{i\omega_0t}\,2\Pi_+[\mathbf P({\rm Re}\,\mathcal E)]$, which also covers §4.6's
+  quadratic formula. Evaluating the real product on the fine grid avoids enumerating terms.
+- The $n_2$ conversion assumes $I=n\varepsilon_0c|A|^2/2$. On an extraordinary branch
+  $\mathbf E\not\perp\mathbf k$ and $I=w|a|^2$; the difference is of order $\rho^2$. Say so.
+- The row "the existing scalar Kerr response" can agree only at $\mathbf q=0$. The existing
+  route has no $E_z$ and uses the scalar admittance; set the tolerance accordingly.
+- Add an octave-spanning Kerr parity test.
+
+**R9 — §4.6, Q4: the carrier-lattice requirement is overstated. Priority: low.**
+An incommensurate $\omega_0$ puts a phase jump at the window wrap. The error is the size of
+the field there, negligible for a pulse that vanishes at the edges, and today's
+third-harmonic envelope runs live with it. Moving $\omega_0$ is harmless. Phase 0 should
+measure the error before it becomes a refusal ("an incommensurate carrier", §5), since
+construction already moves the carrier.
+
+**R10 — §6.4, §6.6, §7: omissions in the cost and the test table. Priority: low.**
+- §6.4 counts the state and the maps only. Missing: the three fine-grid components and
+  their polarisation (with transverse padding, larger than the maps on Cartesian grids);
+  the stepper's registers; and the translation time of up to $1.3\times10^8$ 4×4
+  eigenproblems in Python.
+- §6.6 itemises no statistics, no operator admission (R1) and no processing.
+- §7 lacks rows for: the launch round trip and its energy normalisation; an output round
+  trip; refusal of a non-Kleinman tensor; the phase-matching helper against the
+  closed-form uniaxial angle; and each statistic.
+
+**Assessment.** Against SEP 0:
+- Use case: named (BBO type I and II, noncollinear OPA, LBO) but without pulse or grid
+  numbers, so the cost cannot be tested against it.
+- Theory: correct and nearly complete. It lacks the normalisation and the source identity
+  (R3), the mask (R6) and the frame reference (R7).
+- Options and contract effect: not met. The recommended option rests on a linear operator
+  the line and Cartesian kinds do not carry (R1), and the route's flux, statistics,
+  absorbers and output are unspecified for a branch state (R2).
+- Verification: references and tolerances are named for most rows; R5 and R10 list the
+  gaps.
+- Documentation: adequate.
+- Phases: Phase 0 is not independently qualifiable (R4).
+- Open questions: Q7 and Q8 are not properly deferred; Q2, Q5 and Q6 await decisions.
+- Cost: given in lines, but it omits R1 and R2 and is likely low.
+
+Revision on R1–R4 is recommended before acceptance. R5–R7 should be answered in Part I;
+R8–R10 can be answered point by point.
