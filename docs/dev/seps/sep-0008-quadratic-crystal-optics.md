@@ -8,7 +8,7 @@
 | **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route) |
 | **Status** | Draft |
 | **Review status** | In review |
-| **Reviewers** | Fable 5.2 (AI) |
+| **Reviewers** | Fable 5.2 (AI); GPT-6 (AI) |
 | **Type** | Feature |
 | **Created** | 2026-09-27 |
 | **Resolution** | — |
@@ -1857,3 +1857,109 @@ acceptance.
 - **S11 — Accepted.** **Requires** drops SEP 34; the §5 example gives three angles; Q5's
   status is corrected as above. §2.1's pulse and grid numbers remain for Phase 1's step
   count measurements.
+
+### Additional AI review — 2026-12-01
+
+GPT-6 (AI) reviewed Part I at `d2aa79e6` after the responses to R1–R10 and S1–S11.
+The following questions remain for the drafting agent and the human reviewer.
+
+**T1 — High priority (§§4.6–4.8, 5, 7). Which Kerr products can be switched off together?**
+§4.7 always keeps the positive-frequency part of the term with two conjugated factors,
+but makes third-harmonic generation optional. These two terms exchange energy. For a
+scalar analytic field $u=e^{-it}+i e^{-3it}$, take $\omega_1=1$ and
+$\varepsilon_0\chi^{(3)}=1$ in scaled units. A 128-point periodic transform of
+$2\Pi_+[(\operatorname{Re}u)^3]$ gives contributions $+3/4$ and $-3/4$ at the two
+tones to $\sum_\omega\omega\,\operatorname{Im}(u_\omega^*P_\omega)$. Omitting only
+$u^3/4$ leaves $+3/4$ in total, with no aliasing, absorber or stepper involved.
+Please specify whether the core always evaluates the full cubic, or define a reduced
+interaction with its own conservation and parity tests. Run this seeded two-tone case
+for each admitted setting. The conjugate and third-harmonic terms are also paired in
+[Conforti et al., Appendix A](https://doi.org/10.1364/OE.21.031239).
+
+**T2 — High priority (§§4.3, 5, 7). What fixes the sign at the reference sample?**
+The dot-product rule propagates the sign that the eigensolver returns at the reference.
+Flipping that reference vector flips the whole branch table and still satisfies every
+positive-dot-product test. Reading the same stored $a_j$ then reverses that branch's
+laboratory field, while its energy and the gauge identifier still agree. Which reference
+is used when the caller supplies $\beta_1$ directly? If the reference wavelength falls
+between grid bins, the file contains only the sampled permittivities. Please define a
+reproducible anchor for both frame options, including how the two reference signs
+are chosen for a new launch and what the file stores. In the file test, hold the saved amplitudes fixed
+and deliberately reverse the eigensolver's reference signs on read. Compare complex
+laboratory fields and their relative phase for a coherent two-branch launch.
+
+**T3 — High priority (§§4.3, 4.7, 6.2, 6.4, 7). Which source should both backends and the independent test use?**
+With $w_j=\varepsilon_0 c/2$, the optics source map before multiplication by $i$ is
+$\omega F_E^T/(2\varepsilon_0c)$. On a rotated biaxial tensor at oblique incidence I
+compared this with the forward rows of $V^{-1}C$ after flux normalisation. The relative
+residual was $1.5\times10^{-15}$. The coefficient $\omega/4$ still printed in the §7
+source-identity row gave a relative discrepancy of $0.999$ and also appears in §4.7 and
+the §6.2 options table. §6.4 step 4 prints $+i$ while calling the result the kernel
+source, for which §6.2 derives $-i$. Please reconcile these occurrences and qualify one
+complex source evaluation in both conventions against the directly projected Maxwell
+system. A conversion-efficiency test alone cannot distinguish the two signs.
+
+**T4 — High priority (§§4.6, 4.8, 6.2–6.3, 7). Who keeps absorber updates on the crystal mask?**
+A node collar convolves transverse bins. For example, multiplying a branch amplitude
+$e^{3ix}$ by the nonnegative rate $1+\tfrac12\cos x$ produces a $q=4$ component even
+if $M$ ends at $q=3$. A temporal collar can cross a frequency-dependent cutoff in the
+same way. Off $M$, $F_E=0$ but the proposed cap leaves the new amplitude finite. A raw
+sum of $|a_j|^2$ then counts energy where reconstructed E × H is zero. The existing
+free-space in-stage pass and the split collar reapply the frequency-only active mask.
+Please define where the full $M(\omega,\mathbf q)$ acts in each crystal absorber scheme,
+how any projected loss is counted, and test equality of raw and reconstructed energies
+at an accepted plane with a populated bin next to the cutoff and the collar on.
+
+**T5 — High priority (§§4.3, 4.5, 7, Q3). How accurately does the model predict a weak cascaded phase?**
+The omitted longitudinal feedback can be the leading signal in that observable. Take
+diagonal, distinct principal permittivities, $\mathbf q=0$, an $x$-polarised pump, zero
+intrinsic Kerr, and only the three permutations of $\chi^{(2)}_{zxx}=\gamma$ nonzero.
+Both forward modes are transverse, so the model projects away the entire driven $P_z$.
+In Maxwell's equations $D_z(2\omega)=0$ gives
+$E_z(2\omega)=-P_z(2\omega)/[\varepsilon_0\varepsilon_{zz}(2\omega)]$.
+Mixing that field with the pump through $P_x=2\varepsilon_0\gamma E_xE_z$ gives a
+fundamental polarisation of order $\gamma^2 E_x^3$, even if DC is excluded. Please
+include this isolating case in the Phase 0 slab reference and the Phase 1 comparison.
+Give an absolute phase-error bound or state the limitation for this class of tensors.
+Total pump energy can agree while the entire leading phase shift is missed.
+
+**T6 — Medium priority (§§4.2–4.3, 7, 11). Which scalar-limit tests can enter through the public constructor?**
+An isotropic medium at $\mathbf q=0$ has coincident forward roots at every frequency.
+The uniaxial $\theta=0$ endpoint is also degenerate. §5 requires refusal, but §7 calls
+for an isotropic Kerr propagation on that very grid. Please distinguish the analytic
+root or subspace checks that Phase 0 can run from an end-to-end propagation that passes
+admission. For the latter, a diagonal biaxial medium at normal incidence, driven along
+one principal axis with $\chi^{(2)}=0$, supplies a scalar Kerr reference with distinct
+roots. Test the public refusal separately, including an optic axis between angular FFT
+bins. A gap test on the sampled roots alone can miss a degeneracy inside the continuous
+cone that §2.3 promises to refuse.
+
+**T7 — Medium priority (§§2.2, 4.4, 5, 7). Does the angle search include tangential phase matching?**
+“Every root” and “every bracketed root” differ in noncritical phase matching. For a
+synthetic uniaxial type I case choose $n_e(2\omega)=n_o(\omega)=1.5$ and
+$n_o(2\omega)=1.7$. The §4.2 formula gives an exact root at $\theta=\pi/2$ with
+the same positive mismatch on both sides, away from an optic axis. A sign-change scan
+can miss it. Please specify the search guarantee and test an interior tangency, an
+endpoint, and a nearby extremum with nonzero mismatch. For the BBO regression, optmat
+compares the rounded $29.226^\circ$ with an absolute tolerance of $0.002^\circ$.
+Reserve the solver tolerance for the unrounded analytic angle or its mismatch residual.
+
+**T8 — Medium priority (§§4.8, 5, 6.3–6.4, 7). Is the optional polarisation taper admitted?**
+The existing free-space pass multiplies the material source by `omega_window` when
+`polarisation_taper=True` (kernel contract §2, `numpy_ref/source.py`). Unlike the
+binary mask, this can attenuate the nonlinear drive at a populated harmonic while
+leaving its back-action on the fundamental at full strength. The two energy-transfer
+rates in §4.5 then cease to cancel even with every field absorber off. Please give this
+option an explicit admission rule. A seeded SHG case with unequal taper weights at
+$\omega$ and $2\omega$ distinguishes refusal, a measured energy defect and any proposed
+conservative treatment.
+
+**T9 — Medium priority (§§6.3, 7, 9). What are the five entries and units of `absorbed_power`?**
+`solprop.spatial.ABSORBED_CHANNELS` fixes their order as `spectral`, `transverse`,
+`evanescent`, `material` and `custom`. They are per-length rates evaluated at a
+plane. §6.3 also assigns channels to node and temporal collars, and describes the
+energy removed by each. Which entry holds each contribution, and how does a finite
+split-step loss become a rate at an observation plane, including the launch plane?
+Please specify the mapping and the units for energy, energy per width and fluence, or
+expose step-integrated losses separately. A single-channel excitation for each admitted
+mechanism would check both its slot and its normalisation.
