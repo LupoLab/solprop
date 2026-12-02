@@ -260,11 +260,6 @@ def test_the_template_carries_every_header_field_and_part():
     assert header(template)["Review status"] == "Not reviewed"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEP 50 is in no file and the index records no reservation for it; "
-    "recording what became of it is the maintainers' decision",
-)
 def test_sep_numbers_leave_no_unrecorded_gap():
     numbers = {int(header(page)["SEP"]) for page in SEP_FILES}
     reserved = {int(n) for n in RESERVED.findall((SEPS / "index.md").read_text())}
