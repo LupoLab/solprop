@@ -12,7 +12,7 @@
 | **Type** | Feature |
 | **Created** | 2026-09-27 |
 | **Resolution** | — |
-| **Requires** | [SEP 3 — Materials, Raman responses and ionisation rates from optmat](archive/sep-0003-optmat-materials.md) |
+| **Requires** | [SEP 3 — Materials, Raman responses and ionisation rates from optmat](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
 | **Implementation** | — |
@@ -107,7 +107,7 @@ small-ASE comparison, not a default justified by the presence of a seed.
 The current [solid-fibre guide](../../guide/waveguides/solid-fibres.md),
 [GNLSE](../../guide/waveguides/gnlse.md) and [general modal model](../../guide/waveguides/general-modal.md)
 already provide much of the passive propagation physics. The missing functionality is
-the “Gain with saturation” item in the [roadmap](../roadmap.md). Prescribed gain in a
+the “Gain with saturation” item in the [roadmap](https://github.com/LupoLab/solprop/blob/11cd808fe03db935457f432f790939d44a243c16/docs/dev/roadmap.md). Prescribed gain in a
 linear operator supplies neither populations nor a pump energy budget.
 
 The first delivery should extend the existing mode-averaged GNLSE interface, supplying
@@ -127,10 +127,11 @@ The relevant boundaries are:
   spectrum determined by the pulse or by time-dependent populations is not generally
   such an operator. A frozen-gain calculation is permissible only within a converged
   outer solve, or as a separately qualified splitting.
-- [Kernel contract](../kernel-contract.md): `KernelProblem`, stage bundles and the
-  protected `StepDriver` surface are versioned together; the audited schema is 15.
-  `src/solprop/backends/driver.py` currently accepts or rejects a field trial. Gain adds
-  coupled state and rollback obligations, so implementation requires a schema bump.
+- [Kernel contract](../kernel-contract.md): `PropagationProblem`, `RunRequest`, the
+  stage bundles and the `Backend` protocol are frozen together in
+  `tests/backends/test_driver.py`; the seam has no version number (ADR-068). Each
+  backend's march currently accepts or rejects a field trial. Gain adds coupled state
+  and rollback obligations, so implementation changes the seam.
 - [Conventions](../conventions.md): ordinary modal internal amplitudes are
   vacuum-normalised, whereas interface amplitudes are in true square-root watts.
   Population rates must use physical optical flux, not the unconverted internal array.
@@ -138,7 +139,7 @@ The relevant boundaries are:
   uses physical vector fields, a flux metric, and a field grid. It cannot be advertised
   as a scalar envelope gain route without a new derivation and implementation.
 
-[SEP 3](archive/sep-0003-optmat-materials.md) establishes the dependency and provenance pattern
+[SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md) establishes the dependency and provenance pattern
 for optmat, but its scope is gases and passive silica properties. It does not supply
 rare-earth spectroscopy. This proposal needs an upstream gain-spectroscopy extension
 in addition to SEP 3. [SEP 32](sep-0032-raman-maxwell-bloch.md) proposes a Raman
@@ -487,7 +488,7 @@ needs the noise to see only the emission gain, not the net gain. Either the nois
 injected separately and acted on by the emission part of the gain operator alone, as in
 the split of Chen and Wise (arXiv:2410.20567), which solprop's modified-noise injection
 path (ADR-008) could carry, or a gain Langevin term supplies the distributed
-spontaneous emission. [SEP 37](archive/sep-0037-noise-and-stepper-defaults.md) keeps that
+spontaneous emission. [SEP 37](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0037-noise-and-stepper-defaults.md) keeps that
 injection path until this choice is made. Such stochastic work is deferred here; there
 is no claim of reproducing all stochastic figures in [1, 2].
 
@@ -702,12 +703,11 @@ sensitivity near transparency. Refining $\Delta z$ cannot repair a fixed tempora
 population error. Adaptive rejection restores **all** candidate state and cached stage
 data. Replay carries sufficient information to reproduce the coupled accepted path.
 
-Extend `KernelProblem` with immutable gain tables and flags and extend the stage/driver
+Extend `PropagationProblem` with immutable gain tables and flags and extend the stage/driver
 contract with typed coupled state, observations and transaction boundaries. Preserve
 the existing field array layout; do not disguise pump power or population fractions as
-extra coherent modes. Bump `SCHEMA_VERSION` at the implementing commit, update the
-literal seam tests and the changelog, and coordinate the Kokkos admission check. Do not
-reserve a schema number in this draft.
+extra coherent modes. Rewrite the frozen seam tables at the implementing commit, with
+a release-note fragment, and coordinate the Kokkos admission check.
 
 For ordinary modal amplitudes $b=W^{1/2}a$, where
 $W=\operatorname{Re}n_{\mathrm{eff}}$ on the relevant route, the gain increment
@@ -1106,6 +1106,14 @@ is an algebraic consistency check, not experimental evidence.
 - 2026-10-26: Added a note to §4.6 that stochastic ASE needs the noise to see only the
   emission gain, through a separate injection path or a gain Langevin term (SEP 37).
 - 2026-11-01: Tracking issue [#117](https://github.com/LupoLab/solprop/issues/117).
-- 2026-11-02: [SEP 43](archive/sep-0043-retire-numba-cpu.md) retired `numba_cpu` (ADR-064). Where this
+- 2026-11-02: [SEP 43](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0043-retire-numba-cpu.md) retired `numba_cpu` (ADR-064). Where this
   proposal names Numba or `numba_cpu`, it was written before that: such a phase or check falls
   away, and the feature goes on `numpy_ref` and the native backend (SEP 0).
+- 2026-11-17: The kernel-contract references follow the current seam: `PropagationProblem`
+  for `KernelProblem`, and the frozen seam tables for the retired schema version and
+  `StepDriver` surface (ADR-068, SEP 52).
+- 2026-11-18: Written before the current architecture. Where this proposal names
+  solprop-kokkos or its files, read the native package in this repository (`native/`,
+  [SEP 29](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0029-compiled-backend-distribution.md)); the backends have since been
+  cut to two, binary64 only, with one shape and a native seam that only marshals
+  ([SEP 52](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0052-backend-shape.md), ADR-077, ADR-079).

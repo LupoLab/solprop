@@ -19,7 +19,10 @@ import warnings
 import numpy as np
 import pytest
 
+from bounds import assert_within
+from builders import load_reference
 from convergence_records import Column, Study, record
+from march_bounds import evaluation_rounding
 from sessions.executors import IDENTITY
 from sessions.runs import launch_statistics, launched, run
 from solprop import fourier
@@ -34,6 +37,7 @@ from solprop.exceptions import (
 from solprop.grid import FieldGrid
 from solprop.modes import MarcatiliMode, ModeCollection, transverse_quadrature
 from solprop.nonlinear.responses import KerrResponse
+from solprop.profiles import Linear
 from solprop.pulses import GaussianPulse
 from solprop.stats import StatsSpec, analytic_field
 from solprop.stepper import FixedSchedule, PIController
@@ -67,7 +71,7 @@ def grid():
 @pytest.fixture(scope="module")
 def capillary():
     """A lossless helium-filled capillary, so a Kerr run conserves energy exactly."""
-    return MarcatiliMode(125e-6, "He", 1.0, cladding=1.45, loss=False)
+    return MarcatiliMode(125e-6, "He", 1.0, cladding=1.45, loss_scale=0.0)
 
 
 def modes_of(capillary, count):
@@ -79,7 +83,7 @@ def modes_of(capillary, count):
             capillary.pressure,
             m=m,
             cladding=capillary.cladding,
-            loss=False,
+            loss_scale=0.0,
         )
         for m in range(1, count + 1)
     ]
@@ -128,12 +132,16 @@ def scored_alarm(backend):
     """Read the last step's quadrature score from the backend's own owner.
 
     The reference keeps it on the backend; the native backend's state keeps the last
-    step's score its session's march left (``_core.State.quadrature_error``), which
+    step's score its session's march left (``_testing.quadrature_error``), which
     is what the warning of the retired step driver quoted.
     """
     if backend.name == "numpy_ref":
-        return backend._alarm
-    return backend._native_state.quadrature_error
+        return backend.workspace.stage_source._alarm
+    from solprop_native._core import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+        _testing,
+    )
+
+    return _testing.quadrature_error(backend._workspace)
 
 
 ALARM = ("quadrature_error",)
@@ -247,7 +255,7 @@ def test_modes_with_a_zero_coefficient_propagate_independently_and_exactly(
 
 
 def total_energy(grid, field):
-    """Return the energy summed over the modes of one batch member, in joules."""
+    """Return the energy of a state summed over its modes, in joules."""
     return float(fourier.energy_omega(field, grid.dt, kind=grid.kind).sum())
 
 
@@ -308,6 +316,54 @@ def test_a_kerr_run_keeps_the_energy_the_medium_does_not_hold(
     # allows for the second-order term, which is a further factor of ten down.
     assert 9.9 < strong / weak < 10.1
     assert strong < 1e-7
+
+
+# ------------------------------------------------------------------------ a taper
+
+
+def test_a_taper_s_source_at_z_is_the_local_radius_s_source(grid):
+    """A tapered capillary's source at ``z`` is a straight one's of radius ``a(z)``.
+
+    The reference synthesises the fields on the entrance's quadrature times the taper
+    factor and projects back divided by it: the Bessel modes are self-similar in the
+    radius, so that is the straight capillary's own pipeline on its own nodes, scaled.
+    One evaluation each, on the reference alone (native's taper is held to this by the
+    parity catalogue's taper rows), for the same internal modal state.
+    """
+    taper = Linear(125e-6, 75e-6, LENGTH)
+    z = 0.75 * LENGTH
+
+    def built(radius):
+        modes = [
+            MarcatiliMode(radius, "He", 1.0, m=m, cladding=1.45, loss_scale=0.0)
+            for m in (1, 2)
+        ]
+        rule = transverse_quadrature(modes, n_r=CONVERGED_N_R_SET)
+        # Steps short enough for the taper's mode coupling, which would warn at the
+        # module's default; the source evaluated here does not depend on them.
+        problem, run_request = build(
+            grid, modes, pulse(grid, 2), quadrature=rule, dz_max=LENGTH / 16
+        )
+        return NumpyRefBackend(problem, run_request, grid=grid, modes=modes), rule
+
+    tapered, rule = built(taper)
+    straight, _ = built(float(taper(np.array([z]))[0]))
+    try:
+        state = load_reference(straight)
+        taper_scale = tapered.workspace.problem.transform.taper_scale
+        assert taper_scale is not None
+        scale = float(taper_scale(z))
+        expected = straight.workspace.lab_source(state, 0.0)
+        found = tapered.workspace.lab_source(state, z)
+    finally:
+        tapered.close()
+        straight.close()
+    # Both sides' rounding of one evaluation, on the same nodes up to the radius.
+    # Measured 9.0e-16 of the source. A projection that applied the factor the wrong
+    # way round would be off by its square less one, 1.04 here.
+    bound = evaluation_rounding(grid.n_to, rule.n_nodes, 2)
+    assert scale**2 - 1.0 > 1e6 * bound
+    assert_within(found, expected, bound, what="tapered source")
 
 
 # ----------------------------------------------------------------------- node chunks
@@ -466,7 +522,7 @@ def test_the_alarm_falls_with_the_radial_order_on_a_three_mode_set(
         rule = transverse_quadrature(modes, n_r=n_r, radial_rule="gauss_kronrod")
         problem, run_request = build(grid, modes, pulse(grid, 3), quadrature=rule)
         _, backend = propagate(DEFAULT_BACKEND, problem, run_request, grid)
-        alarms[n_r] = float(backend._alarm)
+        alarms[n_r] = float(backend.workspace.stage_source._alarm)
     # The ladder is monotone and spans more than ten orders, and the threshold lands
     # where the two constants at the top of this file say it does.
     assert sorted(alarms, key=lambda order: alarms[order], reverse=True) == list(orders)
@@ -505,11 +561,15 @@ def test_the_alarm_is_not_a_number_where_the_polarisation_vanishes(grid, capilla
     )
     problem, run_request = build(grid, modes, pulse(grid, 2), quadrature=rule)
     _, backend = propagate(NumpyRefBackend, problem, run_request, grid)
-    assert backend._alarm > 0.0
-    backend._last_projected = np.zeros_like(backend._last_projected)
-    backend._last_coarse = np.zeros_like(backend._last_coarse)
-    backend._update_alarm()
-    assert math.isnan(backend._alarm)
+    assert backend.workspace.stage_source._alarm > 0.0
+    backend.workspace.stage_source._last_projected = np.zeros_like(
+        backend.workspace.stage_source._last_projected
+    )
+    backend.workspace.stage_source._last_coarse = np.zeros_like(
+        backend.workspace.stage_source._last_coarse
+    )
+    backend.workspace.score_quadrature()
+    assert math.isnan(backend.workspace.stage_source._alarm)
 
 
 # ------------------------------------------------------------- vector polarisation

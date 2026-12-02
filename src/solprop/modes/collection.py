@@ -4,58 +4,50 @@
 
 r"""Ordered, validated sets of modes, and the overlaps between them.
 
-A multimode simulation propagates a *set* of modes through one transverse quadrature
-rule and one pair of transform matrices, which only works if they share a
-cross-section. :class:`ModeCollection` is that set: ordered, because the mode axis of
-the kernel state is, and validated once at construction rather than at every use.
+:class:`ModeCollection` is the set of modes a multimode run propagates through one
+transverse rule and one pair of transform matrices: ordered, because the kernel's mode
+axis is, and validated once to share a cross-section. It reports whether the azimuthal
+coordinate has to be resolved and to what order, and expands a spatial set into its
+polarisation partners (:func:`polarisation_pairs`). :func:`transverse_measure` names
+the measure a set is integrated over.
 
-It also answers the two questions the translation layer asks of a mode set --
-whether the azimuthal coordinate has to be resolved, and to what order -- and offers
-the overlaps that say whether the set is orthonormal at all.
-
-:func:`overlap` integrates adaptively with :func:`scipy.integrate.dblquad`,
-deliberately *not* on the fixed rule. The fixed rule's orthonormality is the thing
-being checked in ``tests/modes/test_quadrature.py``; if the check used the same rule it
-would be true by construction and would say nothing.
-
-Overlaps use the package normalisation (``docs/dev/conventions.md`` section 4),
-
-.. math:: \langle m_1 | m_2 \rangle
-   = \tfrac12 \sqrt{\varepsilon_0/\mu_0} \int e_1^* \cdot e_2 \, \mathrm{d}A
-   \Big/ \sqrt{N_1 N_2},
-
-so a mode overlaps itself by one. For a slab set (:mod:`solprop.modes.slab`) the
-integral is over x alone, per metre of y, with :func:`scipy.integrate.quad`.
+:func:`orthonormality` integrates the whole matrix in one pass, adaptively in the
+first coordinate with :func:`scipy.integrate.quad_vec` and on a rule refined to
+convergence in the second, and :func:`overlap` is its entry for one pair --
+deliberately *not* on the fixed rule whose orthonormality they check. They use the
+package normalisation (``docs/dev/conventions.md`` section 4),
+:math:`\langle m_1|m_2\rangle = \tfrac12\sqrt{\varepsilon_0/\mu_0}\int e_1^*\cdot
+e_2\,\mathrm{d}A / \sqrt{N_1N_2}`, so a mode overlaps itself by one. The manual page is
+``docs/guide/waveguides/mode-sets.md``.
 """
 
 import logging
-import math
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import cast
 
 import numpy as np
 from jaxtyping import Float
-from scipy.integrate import dblquad, quad
+from scipy.integrate import quad_vec
 
 from solprop._display import Displayed
-from solprop.constants import EPS0, ROOM_TEMPERATURE, C
+from solprop.constants import EPS0, C
 from solprop.exceptions import ModeError
 from solprop.modes.antiresonant import TubeLattice, VincettiMode
 from solprop.modes.capillary import (
-    LossSpec,
     MarcatiliMode,
     MarcatiliModel,
     ModeKind,
 )
+from solprop.modes.fill import LossFunction
 from solprop.modes.protocol import (
     ChannelLabel,
     CrossSection,
     Mode,
     TransverseMeasure,
 )
+from solprop.modes.quadrature import _normalisation, _shared_limits
 from solprop.modes.slab import SlabMode, SlabPolarisation
-from solprop.modes.stepindex import StepIndexMode
 from solprop.physdata.gases import Gas
 from solprop.physdata.glasses import GlassIndex
 from solprop.physdata.mixtures import Mixture
@@ -72,20 +64,18 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+_GRAM_TOLERANCE = 1e-12
+"""Absolute tolerance on each normalised overlap of :func:`orthonormality`: of the
+adaptive integral in the first coordinate, and of the change on doubling the rule in
+the second. Far below the driver's acceptance of a set (1e-6)."""
 
-def _normalisation(mode: Mode, z: float) -> float:
-    """Return a mode's closed-form normalisation.
+_FIRST_NODES = 16
+"""Fewest nodes of the second coordinate's rule before the first doubling; a polar set
+starts above its products' highest harmonic (:func:`_first_nodes`)."""
 
-    - ``z``: position along the waveguide, m.
-    - Returns: ``N`` in W.
-    """
-    closed_form: Callable[[float], float] | None = getattr(mode, "normalisation", None)
-    if not callable(closed_form):
-        raise ModeError(
-            f"{type(mode).__name__} provides no normalisation(z), so its overlaps "
-            "cannot be normalised"
-        )
-    return float(closed_form(z))
+_MAX_NODES = 1024
+"""Most nodes of the second coordinate's rule, or four times the first rule if that is
+more: a set that needs more is refused."""
 
 
 def overlap(first: Mode, second: Mode, z: float = 0.0) -> float:
@@ -101,15 +91,16 @@ def overlap(first: Mode, second: Mode, z: float = 0.0) -> float:
     Returns
     -------
     float
-        ``1`` for a mode with itself and ``0`` for an orthogonal pair. Integrated
-        adaptively, not on the transform's fixed rule, so that the rule can be
-        checked against it.
+        ``1`` for a mode with itself and ``0`` for an orthogonal pair: the
+        off-diagonal entry of the pair's :func:`orthonormality`, to about ``1e-12``.
+        Integrated adaptively, not on the transform's fixed rule, so that the rule
+        can be checked against it.
 
     Raises
     ------
     ModeError
-        If the modes do not share a cross-section, or either has no closed-form
-        normalisation.
+        If the modes do not share a cross-section, either has no closed-form
+        normalisation, or the integration does not converge.
 
     Examples
     --------
@@ -119,57 +110,7 @@ def overlap(first: Mode, second: Mode, z: float = 0.0) -> float:
     >>> f"{overlap(mode, mode):.9f}"
     '1.000000000'
     """
-    limits = first.dimlimits(z)
-    if second.dimlimits(z) != limits:
-        raise ModeError(
-            f"an overlap needs one cross-section; {limits} and "
-            f"{second.dimlimits(z)} differ"
-        )
-    kind, lower, upper = limits
-    scale = (
-        0.5 * EPS0 * C / math.sqrt(_normalisation(first, z) * _normalisation(second, z))
-    )
-
-    def _integrand(inner: float, outer: float) -> float:
-        """Return the product of the two profiles times the area element.
-
-        - ``inner``: the first cross-section coordinate, ``r`` or ``x`` in m. dblquad
-          passes the *inner* variable first, which is why the order looks reversed.
-        - ``outer``: the second coordinate, ``theta`` in rad or ``y`` in m.
-        """
-        point = np.array([[inner, outer]])
-        product = float(np.sum(first.field(point, z) * second.field(point, z)))
-        return product * inner if kind == "polar" else product
-
-    if kind == "slab":
-        # Uniform in y: the overlap is per metre of y, over x alone, as N is.
-        return scale * _overlap_along_x(first, second, (lower[0], upper[0]), z)
-    # The outer variable is the second coordinate and the inner the first, with the
-    # polar Jacobian r folded into the integrand above.
-    value, _ = dblquad(_integrand, lower[1], upper[1], lower[0], upper[0])
-    return scale * value
-
-
-def _overlap_along_x(
-    first: Mode, second: Mode, limits: tuple[float, float], z: float
-) -> float:
-    """Return the integral over x of two slab profiles' product, per metre of y.
-
-    - ``limits``: the gap's edges in m.
-    - ``z``: position along the waveguide, m.
-    - Returns: ``int e_1 . e_2 dx`` in m, integrated adaptively.
-    """
-
-    def along_x(x: float) -> float:
-        """Return the product of the two slab profiles at one x.
-
-        - ``x``: transverse coordinate in m.
-        """
-        point = np.array([[x, 0.0]])
-        return float(np.sum(first.field(point, z) * second.field(point, z)))
-
-    value, _ = quad(along_x, limits[0], limits[1], limit=200)
-    return value
+    return float(orthonormality([first, second], z)[0, 1])
 
 
 def orthonormality(
@@ -187,12 +128,27 @@ def orthonormality(
     Returns
     -------
     numpy.ndarray
-        Shape ``(n_modes, n_modes)``, symmetric, the identity for an orthonormal set.
+        Shape ``(n_modes, n_modes)``, symmetric, the identity for an orthonormal set;
+        each entry the :func:`overlap` of its pair to about ``1e-12``.
 
     Raises
     ------
     ModeError
-        If `modes` is empty, or the modes do not share a cross-section.
+        If `modes` is empty, the modes do not share a cross-section or one has no
+        closed-form normalisation, or the integration does not converge in either
+        coordinate.
+
+    Notes
+    -----
+    Every entry is integrated in one pass: adaptively in the first coordinate (``r`` or
+    ``x``) with :func:`scipy.integrate.quad_vec`, whose error control covers the whole
+    matrix, and in the second on an offset periodic trapezoid (polar) or a
+    Gauss--Legendre rule (Cartesian), doubled until no entry changes by more than
+    ``1e-12``: from 16 nodes, or for a polar set from above twice its highest azimuthal
+    order, so that no product's harmonic aliases alike in two rules. Each mode's field
+    is evaluated once per node, not once per pair, so a set of 48 modes takes seconds
+    rather than the minutes of :func:`overlap` pair by pair. A slab set integrates over
+    x alone, per metre of y.
 
     Examples
     --------
@@ -205,15 +161,116 @@ def orthonormality(
     """
     if not modes:
         raise ModeError("orthonormality needs at least one mode")
-    count = len(modes)
-    matrix = np.eye(count)
-    for row in range(count):
-        matrix[row, row] = overlap(modes[row], modes[row], z)
-        for column in range(row + 1, count):
-            value = overlap(modes[row], modes[column], z)
-            matrix[row, column] = value
-            matrix[column, row] = value
-    return matrix
+    kind, lower, upper = _shared_limits(modes, z)
+    # Each mode's share of the overlap's normalisation, inside the integrand: the
+    # integrals are then of order one, as the absolute tolerance assumes.
+    scale = np.sqrt(0.5 * EPS0 * C / np.array([_normalisation(m, z) for m in modes]))
+    first = (lower[0], upper[0])
+    if kind == "slab":
+        # Uniform in y: one node at y = 0 of unit weight, per metre of y as N is.
+        return _gram(modes, scale, first, (np.zeros(1), np.ones(1)), z=z, polar=False)
+    nodes = _first_nodes(modes) if kind == "polar" else _FIRST_NODES
+    # Every set is allowed at least two doublings, so that convergence is shown on
+    # three rules even where a polar set's first rule reaches the cap.
+    most = max(_MAX_NODES, 4 * nodes)
+    previous = None
+    while nodes <= most:
+        rule = _second_rule(kind, (lower[1], upper[1]), nodes)
+        matrix = _gram(modes, scale, first, rule, z=z, polar=kind == "polar")
+        if (
+            previous is not None
+            and np.max(np.abs(matrix - previous)) <= _GRAM_TOLERANCE
+        ):
+            return matrix
+        previous = matrix
+        nodes *= 2
+    raise ModeError(
+        f"the overlaps of this {kind} mode set did not converge in the second "
+        f"coordinate with {most} nodes"
+    )
+
+
+def _first_nodes(modes: Sequence[Mode]) -> int:
+    """Return the polar rule's first node count, above every product's harmonics.
+
+    A pair's product reaches azimuthal degree ``h_a + h_b``, and the offset periodic
+    trapezoid of N nodes integrates degree k exactly unless N divides k. Started at
+    or below the degree, two consecutive rules can alias a harmonic alike -- 16 and 32
+    nodes both read ``cos(64 theta)`` as +1 at every node -- and agree on a wrong
+    value. The first rule is therefore the smallest power of two above twice the
+    set's highest order, and at least :data:`_FIRST_NODES`.
+    """
+    degree = 2 * max(mode.azimuthal_order for mode in modes)
+    nodes = _FIRST_NODES
+    while nodes <= degree:
+        nodes *= 2
+    return nodes
+
+
+def _second_rule(
+    kind: CrossSection, limits: tuple[float, float], nodes: int
+) -> tuple[Float[np.ndarray, " n_nodes"], Float[np.ndarray, " n_nodes"]]:
+    """Return the nodes and weights of the rule in the second coordinate.
+
+    Polar: the offset periodic trapezoid over the full circle, exact for trigonometric
+    polynomials below degree `nodes`; its offset keeps nodes off the axes, where
+    products such as ``E_x E_y`` vanish (:mod:`solprop.modes.quadrature`). Cartesian:
+    Gauss--Legendre over the y limits.
+    """
+    low, high = limits
+    if kind == "polar":
+        step = (high - low) / nodes
+        return low + step * (np.arange(nodes) + 0.5), np.full(nodes, step)
+    x, weights = np.polynomial.legendre.leggauss(nodes)
+    half = 0.5 * (high - low)
+    return low + half * (x + 1.0), half * weights
+
+
+def _gram(
+    modes: Sequence[Mode],
+    scale: Float[np.ndarray, " n_modes"],
+    limits: tuple[float, float],
+    rule: tuple[Float[np.ndarray, " n_nodes"], Float[np.ndarray, " n_nodes"]],
+    *,
+    z: float,
+    polar: bool,
+) -> Float[np.ndarray, "n_modes n_modes"]:
+    """Return the normalised overlap matrix on one rule in the second coordinate.
+
+    - ``scale``: each mode's ``sqrt(eps0 c / (2 N))``: two scaled fields' product
+      integrates over the area to the dimensionless overlap.
+    - ``limits``: the first coordinate's range, m.
+    - ``polar``: whether the first coordinate is a radius; its Jacobian r is folded in.
+    """
+    second, weights = rule
+
+    def _line(first: float) -> Float[np.ndarray, "n_modes n_modes"]:
+        """Return the matrix integrand at one value of the first coordinate."""
+        points = np.column_stack((np.full(second.size, first), second))
+        fields = np.stack([mode.field(points, z) for mode in modes])
+        fields = fields * scale[:, None, None]
+        matrix = np.einsum("mpc,p,npc->mn", fields, weights, fields)
+        return matrix * first if polar else matrix
+
+    matrix, _, info = quad_vec(
+        _line,
+        limits[0],
+        limits[1],
+        epsabs=_GRAM_TOLERANCE,
+        epsrel=0.0,
+        norm="max",
+        full_output=True,
+    )
+    # quad_vec returns its best estimate without a warning when it stops short of the
+    # tolerance; an unconverged matrix must not pass as an orthonormality check.
+    if info.status != 0:
+        raise ModeError(
+            "the overlaps of this mode set did not converge in the first coordinate: "
+            f"{info.message}"
+        )
+    matrix = np.asarray(matrix)
+    # Symmetric by construction up to the summation order; made exactly so.
+    return 0.5 * (matrix + matrix.T)
 
 
 def transverse_measure(modes: Sequence[Mode]) -> TransverseMeasure:
@@ -242,7 +299,8 @@ def transverse_measure(modes: Sequence[Mode]) -> TransverseMeasure:
 
     Examples
     --------
-    >>> from solprop.modes import MarcatiliMode, SlabMode, transverse_measure
+    >>> from solprop.modes import MarcatiliMode, SlabMode
+    >>> from solprop.modes.collection import transverse_measure
     >>> transverse_measure([MarcatiliMode(125e-6)])
     'area'
     >>> transverse_measure([SlabMode(50e-6)])
@@ -304,7 +362,7 @@ def polarisation_pairs(modes: Sequence[Mode]) -> tuple[Mode, ...]:
     Raises
     ------
     ModeError
-        If a mode cannot say whether it has a partner, which every ported mode can.
+        If a mode cannot say whether it has a partner.
 
     Examples
     --------
@@ -361,30 +419,13 @@ class ModeCollection(Displayed, Sequence[Mode]):
             raise ModeError("a mode collection needs at least one mode")
         transverse_measure(self.modes)
         self._validate_channels()
-        limits = self.modes[0].dimlimits(0.0)
-        for index, mode in enumerate(self.modes[1:], start=1):
-            if mode.dimlimits(0.0) != limits and not self._same_stepindex_guide(mode):
-                raise ModeError(
-                    f"every mode in a collection must share a cross-section; mode "
-                    f"{index} has {mode.dimlimits(0.0)} against {limits}"
-                )
+        limits = _shared_limits(self.modes, 0.0)
         logger.debug(
             "mode collection of %d modes, %s, azimuthal order %d, full rule %s",
             len(self.modes),
             limits[0],
             self.azimuthal_order,
             self.needs_full_rule,
-        )
-
-    def _same_stepindex_guide(self, mode: Mode) -> bool:
-        """Check whether a channel shares the first physical guide."""
-        first = self.modes[0]
-        return (
-            isinstance(first, StepIndexMode)
-            and isinstance(mode, StepIndexMode)
-            and (first.radius is mode.radius or first.radius == mode.radius)
-            and first._core == mode._core
-            and first._cladding == mode._cladding
         )
 
     def _validate_channels(self) -> None:
@@ -453,15 +494,17 @@ class ModeCollection(Displayed, Sequence[Mode]):
     def he1m(
         cls,
         radius: float | ZProfile,
-        gas: Gas | str,
-        pressure: float | ZProfile,
-        count: int,
+        gas: Gas | str | None = None,
+        pressure: float | ZProfile | None = None,
         *,
+        count: int = 1,
         model: MarcatiliModel = "full",
-        loss: LossSpec = True,
+        alpha: float | LossFunction | None = None,
+        loss_scale: float = 1.0,
         cladding: GlassIndex | complex | None = None,
-        temperature: float | ZProfile = ROOM_TEMPERATURE,
+        temperature: float | ZProfile | None = None,
         susceptibility: GasSusceptibility | None = None,
+        mixture: Mixture | None = None,
     ) -> "ModeCollection":
         """Build the first `count` HE_1m modes of one gas-filled capillary.
 
@@ -479,22 +522,28 @@ class ModeCollection(Displayed, Sequence[Mode]):
         ----------
         radius : float or ZProfile
             Core radius, m, constant or along z.
-        gas : Gas or str
-            Filling gas.
-        pressure : float or ZProfile
-            Fill pressure, bar, constant or along z.
-        count : int
+        gas : Gas, str or None, optional
+            Filling gas; None for vacuum or an explicit mixture.
+        pressure : float, ZProfile or None, optional
+            Fill pressure, bar, constant or along z; required beside `gas`, and
+            ``None`` without one.
+        count : int, optional
             How many modes, at least one; the modes are HE_11 to HE_1count.
         model : {'full', 'reduced'}, optional
             Which Marcatili model the modes use.
-        loss : bool, float or callable, optional
-            Whether to include propagation loss, or the loss to use.
+        alpha : float, callable or None, optional
+            Absolute power attenuation in 1/m replacing the model's loss.
+        loss_scale : float, optional
+            Factor on the model's own loss; 0 is lossless.
         cladding : GlassIndex, complex or None, optional
             The cladding index; ``None`` is the package default silica.
-        temperature : float or ZProfile, optional
-            Gas temperature, K, or a path of it along z.
+        temperature : float, ZProfile or None, optional
+            Gas temperature, K, or a path of it along z; ``None`` is room
+            temperature, or the mixture's own.
         susceptibility : GasSusceptibility or None, optional
             A susceptibility to use in place of the built-in gas's.
+        mixture : Mixture or None, optional
+            Ordered species and density paths; owns the gas and susceptibility.
 
         Returns
         -------
@@ -504,12 +553,12 @@ class ModeCollection(Displayed, Sequence[Mode]):
         Raises
         ------
         ModeError
-            If `count` is below one.
+            If `count` is below one or the modes are invalid.
 
         Examples
         --------
         >>> from solprop.modes import ModeCollection
-        >>> modes = ModeCollection.he1m(125e-6, "He", 0.8, 4)
+        >>> modes = ModeCollection.he1m(125e-6, "He", 0.8, count=4)
         >>> len(modes), modes[3].m, modes.azimuthal_order
         (4, 4, 0)
         """
@@ -527,10 +576,12 @@ class ModeCollection(Displayed, Sequence[Mode]):
                     n=1,
                     m=m,
                     model=model,
-                    loss=loss,
+                    alpha=alpha,
+                    loss_scale=loss_scale,
                     cladding=cladding,
                     temperature=temperature,
                     susceptibility=susceptibility,
+                    mixture=mixture,
                 )
                 for m in range(1, count + 1)
             ]
@@ -540,12 +591,13 @@ class ModeCollection(Displayed, Sequence[Mode]):
     def slab(
         cls,
         half_gap: float | ZProfile,
-        orders: Sequence[int],
         gas: Gas | str | None = None,
-        pressure: float | ZProfile = 0.0,
+        pressure: float | ZProfile | None = None,
         *,
+        orders: Sequence[int] = (1,),
         polarisation: SlabPolarisation = "te",
-        loss: LossSpec = True,
+        alpha: float | LossFunction | None = None,
+        loss_scale: float = 1.0,
         cladding: GlassIndex | complex | None = None,
         temperature: float | ZProfile | None = None,
         susceptibility: GasSusceptibility | None = None,
@@ -555,7 +607,7 @@ class ModeCollection(Displayed, Sequence[Mode]):
 
         A centred, symmetric launch couples only to odd orders, so the set a
         compressor run wants is usually ``(1, 3, 5)``; an offset or tilted launch
-        needs the even ones too. Every keyword is
+        needs the even ones too. Every keyword after `orders` is
         :class:`~solprop.modes.slab.SlabMode`'s own and is given to each mode
         unchanged. For TE and TM rows in one set, build the two polarisations and
         pass them to the constructor, or use :meth:`with_polarisations`: each is a
@@ -565,21 +617,26 @@ class ModeCollection(Displayed, Sequence[Mode]):
         ----------
         half_gap : float or ZProfile
             Half the plate separation in m, constant or along z.
-        orders : sequence of int
-            Mode orders ``p >= 1``, non-empty and without repeats, in state order.
         gas : Gas, str or None, optional
             Filling gas; None for vacuum or an explicit mixture.
-        pressure : float or ZProfile, optional
-            Gas pressure in bar, constant or along z; default zero.
+        pressure : float, ZProfile or None, optional
+            Gas pressure in bar, constant or along z; required beside `gas`, and
+            ``None`` without one.
+        orders : sequence of int, optional
+            Mode orders ``p >= 1``, non-empty and without repeats, in state order;
+            default the lowest order alone.
         polarisation : {'te', 'tm'}, optional
             ``"te"`` (E along y, the default) or ``"tm"`` (E along x), for every
             order.
-        loss : bool, float or callable, optional
-            Inherited mode loss policy.
+        alpha : float, callable or None, optional
+            Absolute power attenuation in 1/m replacing the model's loss.
+        loss_scale : float, optional
+            Factor on the model's own loss; 0 is lossless.
         cladding : GlassIndex, complex or None, optional
             Plate index; None selects the default silica.
         temperature : float, ZProfile or None, optional
-            Gas temperature in K, or a path of it along z.
+            Gas temperature in K, or a path of it along z; ``None`` is room
+            temperature, or the mixture's own.
         susceptibility : GasSusceptibility or None, optional
             Explicit gas susceptibility.
         mixture : Mixture or None, optional
@@ -598,7 +655,7 @@ class ModeCollection(Displayed, Sequence[Mode]):
         Examples
         --------
         >>> from solprop.modes import ModeCollection
-        >>> modes = ModeCollection.slab(63.5e-6, (1, 3, 5), "Ar", 1.0)
+        >>> modes = ModeCollection.slab(63.5e-6, "Ar", 1.0, orders=(1, 3, 5))
         >>> [label.display_label for label in modes.channel_labels]
         ['TE1', 'TE3', 'TE5']
         >>> modes.transverse_measure, modes.needs_full_rule
@@ -614,7 +671,8 @@ class ModeCollection(Displayed, Sequence[Mode]):
                     pressure,
                     order=order,
                     polarisation=polarisation,
-                    loss=loss,
+                    alpha=alpha,
+                    loss_scale=loss_scale,
                     cladding=cladding,
                     temperature=temperature,
                     susceptibility=susceptibility,
@@ -629,11 +687,12 @@ class ModeCollection(Displayed, Sequence[Mode]):
         cls,
         radius: float | ZProfile,
         gas: Gas | str | None = None,
-        pressure: float | ZProfile = 0.0,
-        count: int = 1,
+        pressure: float | ZProfile | None = None,
         *,
+        count: int = 1,
         lattice: TubeLattice,
-        loss: LossSpec = True,
+        alpha: float | LossFunction | None = None,
+        loss_scale: float = 1.0,
         cladding: GlassIndex | complex | None = None,
         temperature: float | ZProfile | None = None,
         susceptibility: GasSusceptibility | None = None,
@@ -650,18 +709,22 @@ class ModeCollection(Displayed, Sequence[Mode]):
             Positive core radius in m, constant or along z.
         gas : Gas, str or None, optional
             Filling gas; None for vacuum or an explicit mixture.
-        pressure : float or ZProfile, optional
-            Gas pressure in bar, constant or along z; default zero.
+        pressure : float, ZProfile or None, optional
+            Gas pressure in bar, constant or along z; required beside `gas`, and
+            ``None`` without one.
         count : int, optional
             Number of modes, at least one, in radial order.
         lattice : TubeLattice
             Tube geometry shared by all modes.
-        loss : bool, float or callable, optional
-            Inherited mode loss policy.
+        alpha : float, callable or None, optional
+            Absolute power attenuation in 1/m replacing the model's loss.
+        loss_scale : float, optional
+            Factor on the model's own loss; 0 is lossless.
         cladding : GlassIndex, complex or None, optional
             Tube index; None selects the default silica.
         temperature : float, ZProfile or None, optional
-            Gas temperature in K, or a path of it along z.
+            Gas temperature in K, or a path of it along z; ``None`` is room
+            temperature, or the mixture's own.
         susceptibility : GasSusceptibility or None, optional
             Explicit gas susceptibility.
         mixture : Mixture or None, optional
@@ -687,7 +750,8 @@ class ModeCollection(Displayed, Sequence[Mode]):
                     pressure,
                     m=index + 1,
                     lattice=lattice,
-                    loss=loss,
+                    alpha=alpha,
+                    loss_scale=loss_scale,
                     cladding=cladding,
                     temperature=temperature,
                     susceptibility=susceptibility,
@@ -698,20 +762,22 @@ class ModeCollection(Displayed, Sequence[Mode]):
         )
 
     @classmethod
-    def marcatili(  # noqa: PLR0917 - called positionally
+    def marcatili(
         cls,
         radius: float | ZProfile,
-        gas: Gas | str,
-        pressure: float | ZProfile,
+        gas: Gas | str | None = None,
+        pressure: float | ZProfile | None = None,
+        *,
         kinds: Sequence[ModeKind],
         n: Sequence[int],
         m: Sequence[int],
-        *,
         model: MarcatiliModel = "full",
-        loss: LossSpec = True,
+        alpha: float | LossFunction | None = None,
+        loss_scale: float = 1.0,
         cladding: GlassIndex | complex | None = None,
-        temperature: float | ZProfile = ROOM_TEMPERATURE,
+        temperature: float | ZProfile | None = None,
         susceptibility: GasSusceptibility | None = None,
+        mixture: Mixture | None = None,
     ) -> "ModeCollection":
         """Build an ordered mixture of hybrid and transverse capillary modes.
 
@@ -719,10 +785,11 @@ class ModeCollection(Displayed, Sequence[Mode]):
         ----------
         radius : float or ZProfile
             Core radius, m, constant or along z.
-        gas : Gas or str
-            Filling gas.
-        pressure : float or ZProfile
-            Fill pressure, bar, constant or along z.
+        gas : Gas, str or None, optional
+            Filling gas; None for vacuum or an explicit mixture.
+        pressure : float, ZProfile or None, optional
+            Fill pressure, bar, constant or along z; required beside `gas`, and
+            ``None`` without one.
         kinds : sequence of {'HE', 'TE', 'TM'}
             Family of each mode, non-empty.
         n : sequence of int
@@ -731,14 +798,19 @@ class ModeCollection(Displayed, Sequence[Mode]):
             Positive radial indices, one per family.
         model : {'full', 'reduced'}, optional
             Marcatili approximation used by every mode.
-        loss : bool, float or callable, optional
-            Propagation-loss specification passed to every mode.
+        alpha : float, callable or None, optional
+            Absolute power attenuation in 1/m replacing the model's loss.
+        loss_scale : float, optional
+            Factor on the model's own loss; 0 is lossless.
         cladding : GlassIndex, complex or None, optional
             Cladding index; ``None`` selects the package default silica.
-        temperature : float or ZProfile, optional
-            Gas temperature, K, positive, or a path of it along z.
+        temperature : float, ZProfile or None, optional
+            Gas temperature, K, positive, or a path of it along z; ``None`` is
+            room temperature, or the mixture's own.
         susceptibility : GasSusceptibility or None, optional
             Explicit susceptibility in place of the selected fit.
+        mixture : Mixture or None, optional
+            Ordered species and density paths; owns the gas and susceptibility.
 
         Returns
         -------
@@ -756,7 +828,7 @@ class ModeCollection(Displayed, Sequence[Mode]):
         --------
         >>> from solprop.modes import ModeCollection
         >>> modes = ModeCollection.marcatili(
-        ...     125e-6, "He", 1.0, ["HE", "HE", "TM"], [1, 2, 0], [1, 1, 1]
+        ...     125e-6, "He", 1.0, kinds=["HE", "HE", "TM"], n=[1, 2, 0], m=[1, 1, 1]
         ... )
         >>> len(modes), modes.azimuthal_order
         (3, 1)
@@ -775,10 +847,12 @@ class ModeCollection(Displayed, Sequence[Mode]):
                     n=azimuthal,
                     m=radial,
                     model=model,
-                    loss=loss,
+                    alpha=alpha,
+                    loss_scale=loss_scale,
                     cladding=cladding,
                     temperature=temperature,
                     susceptibility=susceptibility,
+                    mixture=mixture,
                 )
                 for kind, azimuthal, radial in zip(kinds, n, m, strict=True)
             )
@@ -877,21 +951,7 @@ class ModeCollection(Displayed, Sequence[Mode]):
         >>> ModeCollection([MarcatiliMode(125e-6, "He", 1.0)]).dimlimits()[0]
         'polar'
         """
-        limits = self.modes[0].dimlimits(z)
-        for index, mode in enumerate(self.modes[1:], start=1):
-            if mode.dimlimits(z) != limits and self._same_stepindex_guide(mode):
-                other = mode.dimlimits(z)
-                limits = (
-                    limits[0],
-                    limits[1],
-                    (max(limits[2][0], other[2][0]), limits[2][1]),
-                )
-            elif mode.dimlimits(z) != limits:
-                raise ModeError(
-                    f"the modes disagree about the cross-section at z = {z}: mode "
-                    f"{index} has {mode.dimlimits(z)} against {limits}"
-                )
-        return limits
+        return _shared_limits(self.modes, z)
 
     @property
     def azimuthal_order(self) -> int:  # numpydoc ignore=RT01

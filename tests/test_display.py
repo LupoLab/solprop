@@ -10,7 +10,6 @@ import time
 import warnings
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -20,7 +19,6 @@ from record_numbers import (
     assert_record_numbers,
     record_skeleton,
     skeleton_hash,
-    without_sep21_absorber,
 )
 from solprop import _display, tools
 from solprop.coupling import AdmissionItem, CouplingReport
@@ -35,7 +33,6 @@ from solprop.modes import (
     IndexTable,
     MarcatiliMode,
     MaterialKerr,
-    ModalConnection,
     ModalGuide,
     ModeCollection,
     PowerLawPermittivity,
@@ -49,11 +46,14 @@ from solprop.modes import (
     vector_wall_operator,
     wall_operator,
 )
-from solprop.modes.guide import ModalPath, circular_pair
+from solprop.modes.connection import ModalConnection
+from solprop.modes.guide import circular_pair
+from solprop.modes.path import ModalPath, sample_modal_path
 from solprop.modes.protocol import ChannelLabel
+from solprop.modes.tables import sample_modal_table
 from solprop.nonlinear.raman import SilicaTensorResponse
 from solprop.optics import Chain, ChirpedMirror, Material, TaylorPhase
-from solprop.output.hdf5 import open_file, resume
+from solprop.output.hdf5 import open_file, read_resume_state
 from solprop.output.records import StepHistory
 from solprop.physdata import Mixture, calcium_fluoride, species
 from solprop.physdata.mixtures import Component
@@ -81,11 +81,9 @@ from solprop.spatial import SpatialMedium
 from solprop.stepper import PIController, RungeKutta
 from solprop.translate.coupled import CoupledFlowTables, ModalMetricTables
 from solprop.translate.general import GeneralModalRoute
-from solprop.translate.modal_path import sample_modal_path
 from solprop.translate.modal_tables import (
     modal_transform_tables,
     project_transverse_field,
-    sample_modal_table,
 )
 from solprop.translate.responses import (
     RegionalResponseTables,
@@ -257,10 +255,7 @@ def modal_records():
             moving_grin,
             np.linspace(0.99 * grin_omega, 1.01 * grin_omega, 4),
             moving_grin.node_rule(0.99 * grin_omega, 0.0),
-            np.array([0.0, 1e-3]),
-            rtol=1.0,
-            degree=1,
-            measured=(2.0e-6, 5.8e-6),
+            path=ModalPath(np.array([0.0, 1e-3]), 1, 1, 1.0, 2.0e-6, 5.8e-6),
         ),
         "StepIndexProvider": provider,
         "MaterialRegion": guide.regions[0],
@@ -356,7 +351,7 @@ def build_examples(folder):
     example_output().to_file(folder / "run.h5")
     plane = run.planes()[-1]
     gaussian = GaussianPulse(
-        wavelength=800e-9, fwhm=30e-15, energy=1e-6, phase=(0.3, 0.0, 250e-30)
+        wavelength=800e-9, fwhm=30e-15, energy=1e-6, phases=(0.3, 0.0, 250e-30)
     )
     data = DataPulse(
         omega=np.linspace(2e15, 3e15, 512), spectrum=np.ones(512, complex), energy=1e-6
@@ -399,7 +394,7 @@ def build_examples(folder):
         "SimulationSettings": sim.settings,
         "MemoryOutput": run,
         "HDF5Output": open_file(folder / "run.h5"),
-        "ResumeState": resume(folder / "run.h5"),
+        "ResumeState": read_resume_state(folder / "run.h5"),
         "ScanOutput": scan_output(folder / "scan.h5"),
         "RunMetadata": run.metadata,
         "SavedPlane": plane,
@@ -594,22 +589,24 @@ def test_ipython_is_shown_the_block_and_a_cycle_the_repr(examples, name):
 
 def test_the_reprs_that_existed_keep_their_text(examples):
     assert repr(examples["MarcatiliMode"]) == (
-        "MarcatiliMode(HE11, a=125 um, He, model=full, loss=True)"
+        "MarcatiliMode(HE11, a=125 um, He, model=full, loss=model)"
     )
     assert repr(examples["VincettiMode"]) == (
-        "VincettiMode(HE11, a=15 um, t=180 nm, r_ext=9 um, N=6, Ar 1 bar, loss=True)"
+        "VincettiMode(HE11, a=15 um, t=180 nm, r_ext=9 um, N=6, Ar 1 bar, loss=model)"
     )
-    assert repr(examples["IndexTable"]) == "IndexTable(64 rows, 400-2000 nm, loss=log)"
+    assert repr(examples["IndexTable"]) == (
+        "IndexTable(64 rows, 400-2000 nm, loss_interpolation=log)"
+    )
     assert repr(examples["TabulatedMode"]) == (
-        "TabulatedMode(HE11, a=15 um, None, pressure=0.0, "
-        "IndexTable(64 rows, 400-2000 nm, loss=log))"
+        "TabulatedMode(HE11, a=15 um, evacuated, loss=model, "
+        "IndexTable(64 rows, 400-2000 nm, loss_interpolation=log))"
     )
     assert repr(examples["TabulatedHollowMode"]) == (
-        "TabulatedHollowMode(HE11, a=15 um, Ar, pressure=1.0, "
-        "IndexTable(64 rows, 400-2000 nm, loss=log))"
+        "TabulatedHollowMode(HE11, a=15 um, Ar 1 bar, loss=model, "
+        "IndexTable(64 rows, 400-2000 nm, loss_interpolation=log))"
     )
     assert repr(MarcatiliMode(50e-6)) == (
-        "MarcatiliMode(HE11, a=50 um, evacuated, model=full, loss=True)"
+        "MarcatiliMode(HE11, a=50 um, evacuated, model=full, loss=model)"
     )
 
 
@@ -644,59 +641,28 @@ def without_optmat_release(value: object, *, materials: bool = False) -> object:
     return value
 
 
-RUN_RECORD_SKELETON = "f21c76f5c17db893aa436cc88749c124d41e7052ceb28cdd8c01a20e4e442121"
-"""The structure of the example run's record, as the projection below takes it."""
+RUN_RECORD_SKELETON = "ecc736158d08fd6e400e8c519e89c7622db9ca10b5d64d0c2c3de75e658ff1f8"
+"""The structure of the example run's record, without what an optmat release writes.
+
+A CoolProp release moves it: the backend version is part of each equation-of-state and
+transport record's digest."""
 
 
-def test_the_run_record_is_what_it_was_before_the_printing(examples):
-    # The run record, without what an optmat release writes into it, is what it was
-    # when the printing was added, less what was added to the record since, which
-    # the projection here takes back out: the launch position, the TDSE descriptor,
-    # the transverse quadrature, the norm's region in the controller, the
-    # interaction formulation's name in an Adams method's representation, the
-    # held-current identity, whose record and hash
-    # separation have their own held-source contract test, and the absorber's spatial
-    # flag (SEP 21).
-    # Every built-in material is optmat's since SEP 3, so the manifest is never
-    # empty here.
-    #
-    # Since the pin to optmat 0.8.0 the optmat version, the citations and the
-    # manifest's model digests are neutralised (without_optmat_release), so that only a
-    # change to solprop's record, or to a number in it, fails here. The record was a
-    # single SHA-256 literal until SEP 25; that hash also covered the last bits of its
-    # derived numbers, which a platform's libm moves. Its structure is still hashed
-    # exactly (identity metadata); its numbers are stored beside this test and
-    # compared to RECORD_RTOL.
+def test_the_run_record_keeps_its_structure_and_numbers(examples):
+    # The run record, less what an optmat release writes into it
+    # (without_optmat_release), is pinned in two parts: its structure is identity
+    # metadata and is hashed exactly; its numbers, whose last bits a platform's libm
+    # moves, are stored beside this test and compared to RECORD_RTOL. Every built-in
+    # material is optmat's, so the manifest is never empty here.
     metadata = quiet(examples["Simulation"].metadata)
     assert not metadata.materials.empty
-    hashed: dict[str, Any] = metadata.hashed()
-    # Output schema 2 adds a field only to `DataPulse`, which this run does not hold.
-    hashed["schema_version"] = 1
-    for later in ("initial_z", "tdse", "quadrature"):
-        del hashed[later]
-    hashed["configuration"] = {
-        key: value
-        for key, value in hashed["configuration"].items()
-        if key != "plasma_source"
-    }
-    stepper = dict(hashed["stepper"])
-    stepper["controller"] = {
-        key: value for key, value in stepper["controller"].items() if key != "region"
-    }
-    if isinstance(stepper["method"], str):
-        stepper["method"] = stepper["method"].replace(
-            ", formulation='interaction'", "", 1
-        )
-    hashed["stepper"] = stepper
-    skeleton, values, floor = record_skeleton(
-        without_optmat_release(without_sep21_absorber(hashed))
-    )
+    skeleton, values, floor = record_skeleton(without_optmat_release(metadata.hashed()))
     assert skeleton_hash(skeleton) == RUN_RECORD_SKELETON
     assert_record_numbers(
         values,
         floor,
         Path(__file__).with_suffix("")
-        / "test_the_run_record_is_what_it_was_before_the_printing.npz",
+        / "test_the_run_record_keeps_its_structure_and_numbers.npz",
     )
 
 
@@ -704,14 +670,14 @@ def test_the_run_record_names_its_power_convention(examples):
     # The amplitude label is part of what a file means, so the block prints it beside
     # the spectral convention and the output schema.
     metadata = quiet(examples["Simulation"].metadata)
-    assert "optics spectra, poynting amplitudes, schema 2" in str(metadata)
+    assert "optics spectra, poynting amplitudes, schema 3" in str(metadata)
 
 
 def test_a_mode_built_over_a_mixture_names_its_fill():
     # The run interfaces build every capillary mode over a mixture, and such a mode
     # must not print as evacuated.
     mode = MarcatiliMode(125e-6, mixture=Mixture.air(1.0, argon=False))
-    assert repr(mode) == "MarcatiliMode(HE11, a=125 um, N2+O2, model=full, loss=True)"
+    assert repr(mode) == "MarcatiliMode(HE11, a=125 um, N2+O2, model=full, loss=model)"
     assert "N2+O2 1 bar" in str(mode)
     assert "evacuated" in str(MarcatiliMode(50e-6))
     apart = MarcatiliMode(125e-6, mixture=Mixture.of(*Mixture.air(1.0).components))
@@ -766,8 +732,9 @@ def test_an_hdf5_output_says_what_state_its_file_is_in(tmp_path):
     assert str(path)[-40:] in str(handler)
     handler.close()
     assert "closed, read-only" in repr(handler)
-    assert "positions unavailable" in str(handler)
-    state = resume(path)
+    # A closed handler still reads its file, one read at a time.
+    assert "0 m to 100 mm" in str(handler)
+    state = read_resume_state(path)
     assert repr(state).startswith("ResumeState(5 planes saved")
     assert "last plane" in str(state)
     path.unlink()
@@ -801,14 +768,14 @@ def test_a_mode_in_a_message_stays_on_one_line(caplog):
         mode.at_parameters({"pressure": 1.0})
     assert "\n" not in str(refusal.value)
     assert repr(mode) in str(refusal.value)
-    curve = replace(mode, loss=lambda omega: np.full_like(omega, 2.0))
+    curve = replace(mode, alpha=lambda omega: np.full_like(omega, 2.0))
     with caplog.at_level("WARNING", logger="solprop"):
         curve.neff(np.array([2.4e15]))
     (record,) = [r for r in caplog.records if "derivative" in r.getMessage()]
     assert "\n" not in record.getMessage()
     assert repr(curve) in record.getMessage()
     assert "loss:" in str(curve)
-    assert "callable" in str(curve)
+    assert "alpha(omega)" in str(curve)
 
 
 def test_a_mode_without_a_parity_prints_without_one():
@@ -818,9 +785,11 @@ def test_a_mode_without_a_parity_prints_without_one():
     assert repr(mode).startswith("StepIndexMode(TE01, a=2 um")
 
 
-def test_a_loss_factor_of_zero_prints_as_the_number_it_is():
-    assert "loss=0.0" in repr(MarcatiliMode(125e-6, "He", 1.0, loss=0.0))
-    assert "loss=False" in repr(MarcatiliMode(125e-6, "He", 1.0, loss=False))
+def test_a_loss_declaration_prints_as_what_it_does():
+    assert "loss=model)" in repr(MarcatiliMode(125e-6, "He", 1.0))
+    assert "loss=none)" in repr(MarcatiliMode(125e-6, "He", 1.0, loss_scale=0.0))
+    assert "loss=model x 0.5)" in repr(MarcatiliMode(125e-6, "He", 1.0, loss_scale=0.5))
+    assert "loss=alpha 2 1/m)" in repr(MarcatiliMode(125e-6, "He", 1.0, alpha=2.0))
 
 
 def test_a_scan_file_is_described_and_a_missing_one_is_not_an_error(tmp_path):

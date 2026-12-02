@@ -5,9 +5,11 @@
 
 """Design solvers: the parameter of a guide or fill that meets a design target.
 
-:func:`solve_parameter` brackets every root of a target's residual over a parameter;
-:func:`radius_zdw`, :func:`pressure_zdw` and :func:`pressure_rdw` are its capillary
-forms.
+:func:`solve_parameter` brackets every root of a target's residual over a parameter of a
+guide or fill built by a :data:`DesignBuild`, returning :class:`DesignRoots`, one of
+which a :data:`RootChoice` selects. The targets (:data:`DesignTarget`) are :class:`ZDW`,
+:class:`RDW` and :class:`SolitonOrder`; :func:`radius_zdw`, :func:`pressure_zdw` and
+:func:`pressure_rdw` are its capillary forms.
 """
 
 import logging
@@ -101,7 +103,7 @@ bracket's ends, for the change to be a root. Brent's method converges onto a pol
 readily as onto a zero; at a zero the residual it ends on is of the order of the slope
 times the tolerance, many orders below the ends, and at a pole it diverges past both.
 A parameter has no integral like ``beta1`` to test the change against (see
-:data:`~solprop.tools.waveguide._POLE_FACTOR`), so the residual's own size decides."""
+:func:`~solprop.modes.base._is_zero`), so the residual's own size decides."""
 
 
 def _pressure_root(
@@ -388,6 +390,9 @@ def pressure_rdw(
         Positive input power FWHM in s, required with power for the default phase.
     shape : {'sech', 'gauss'}, optional
         Unchirped input shape.
+        Default ``"sech"``, unlike the ``"gauss"`` default of
+        :func:`~solprop.driver.interface.prop_capillary` and
+        :func:`~solprop.driver.interface.prop_gnlse`.
     nonlinear_phase : {'largest', 'supplied_power', 'linear'}, optional
         Largest constituent by default; supplied power preserves gamma P0/2
         without fwhm. Linear requires omitting pulse numbers.
@@ -727,7 +732,7 @@ class SolitonOrder:
                 "the soliton order is defined for sech and Gaussian pulses, and this "
                 f"is a super-Gaussian of order m={self.pulse.m}"
             )
-        if np.any(np.asarray(self.pulse.phase, dtype=float)[2:] != 0.0):
+        if np.any(np.asarray(self.pulse.phases, dtype=float)[2:] != 0.0):
             # The design numbers take the width and peak power of an unchirped pulse.
             raise ToolsError(
                 "the soliton order is defined for an unchirped pulse; this one has "

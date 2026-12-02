@@ -4,8 +4,18 @@
 
 """The hollow-guide route: capillaries and supplied gas-filled mode sets.
 
-The grid, modes, transverse quadrature, responses and statistics of a gas-filled hollow
-guide, the checks of its walls, gas flow and plasma settings, and the route itself.
+``_from_hollow`` builds a simulation of a pulse in a gas-filled hollow waveguide, for
+:meth:`~solprop.driver.simulation.Simulation.from_capillary` and for
+:meth:`~solprop.driver.simulation.Simulation.from_waveguide` given gas-filled modes,
+from its keywords (``_HollowRequest``). Around it: the grid (``_capillary_grid``), the
+mode set, built or supplied and rebound to the fill (``_capillary_modes``,
+``_given_gas_modes``, checked to :data:`ORTHONORMALITY_TOLERANCE`), the transverse
+quadrature (``_capillary_quadrature``, :func:`default_radial_order`), the responses
+(``_capillary_responses``, ``_default_raman``, ``_ionisation_rate``) and the statistics
+(``_capillary_stats``, with :data:`PLASMA_STATISTICS` and
+:data:`BACKEND_STATISTICS`); the checks of its walls, gas flow and plasma settings; and
+the ``tdse=`` capillary keywords (``_tdse_entry``, SEP 20). The manual page is
+``docs/guide/waveguides/capillaries.md``.
 """
 
 import dataclasses
@@ -13,12 +23,12 @@ import functools
 import logging
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 import numpy as np
 from scipy.special import j0, jn_zeros
 
+from solprop._validation import PACKAGE_FILES
 from solprop.boundaries import Absorber, warn_walkoff
 from solprop.driver.defaults import WAVEGUIDE_ATOL, resolve_noise, route_row
 from solprop.driver.inputs import (
@@ -33,7 +43,6 @@ from solprop.driver.inputs import (
 from solprop.driver.mixtures import (
     ResponseSelection,
     capillary_fill,
-    is_air,
     mixture_profiles,
 )
 from solprop.driver.routes.keywords import (
@@ -47,10 +56,8 @@ from solprop.driver.routes.materials import _check_selection_carrier, _default_c
 from solprop.driver.settings import (
     NoiseSetting,
     _boundary,
-    _save_planes,
     keyword_settings,
 )
-from solprop.driver.tdse_run import _entry_overrides, _tdse_entry, _tdse_stats
 from solprop.exceptions import (
     DriverError,
     GasFlowWarning,
@@ -61,14 +68,10 @@ from solprop.gasflow import VacuumEnd
 from solprop.grid import EnvelopeGrid, FieldGrid, TimeGrid
 from solprop.linear import Frame, frame_quantities
 from solprop.modes.antiresonant import TubeLattice
-from solprop.modes.capillary import (
-    CoherentWall,
-    GlassIndex,
-    LossSpec,
-    MarcatiliMode,
-    MarcatiliModel,
-)
+from solprop.modes.capillary import GlassIndex, MarcatiliMode, MarcatiliModel
 from solprop.modes.collection import ModeCollection
+from solprop.modes.fill import LossFunction
+from solprop.modes.material import JsonValue
 from solprop.modes.protocol import Mode
 from solprop.modes.quadrature import (
     RadialRule,
@@ -78,6 +81,7 @@ from solprop.modes.quadrature import (
 )
 from solprop.modes.slab import SlabMode
 from solprop.modes.stepindex import StepIndexMode
+from solprop.modes.wall import CoherentWall
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.nonlinear.envelope_plasma import EnvelopePlasmaResponse
 from solprop.nonlinear.ionisation import IntegrationPolicy, IonisationRate
@@ -90,13 +94,18 @@ from solprop.nonlinear.responses import (
     KerrResponse,
     PlasmaResponse,
 )
-from solprop.nonlinear.tdse import TDSEExecution, TDSEGasResponse
+from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution, TDSEGasResponse
 from solprop.output.records import ModeRecord
-from solprop.physdata import Gas, Mixture, species
+from solprop.physdata import Gas, Mixture, is_air, species
 from solprop.physdata.mixtures import Pressure
 from solprop.physdata.selection import MaterialSelection
 from solprop.physdata.sellmeier import GasSusceptibility
-from solprop.physdata.species import Species, built_in_population
+from solprop.physdata.species import (
+    MIXTURE_AIR_POINTER,
+    Species,
+    built_in_population,
+    dispersion_only_air,
+)
 from solprop.profiles import PressureGradient, ZProfile, as_profile
 from solprop.pulses import Pulse
 from solprop.stats import PLASMA_INTEGRATION_STATISTICS, StatsSpec, default_spec
@@ -106,6 +115,7 @@ from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.masks import AbsorberScheme
 from solprop.translate.problem import DEFAULT_COMPONENTS
+from solprop.translate.tdse_source import TDSE_UNAVAILABLE_STATISTICS
 
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
@@ -157,7 +167,7 @@ class _HollowRequest:
     - ``length``: capillary length, m.
     - ``gas``: Built-in gas, mole fractions keyed by species name, or ordered
       populations carrying their own density paths. A mapping uses total pressure.
-    - ``pressure``: None uses one bar for a gas or fractions. Omit pressure beside a
+    - ``pressure``: required beside a built-in gas or fractions. Omit it beside a
       Mixture; every explicit pressure is refused because it already carries its
       paths. Fill pressure in **bar**: a number for a constant fill, a pair ``(p_in,
       p_out)`` for the steady-flow gradient of
@@ -236,7 +246,8 @@ class _HollowRequest:
       (``docs/guide/waveguides/capillaries.md``, "Tapers").
     - ``model``: which Marcatili model the modes use; beside a supplied set, refused
       unless it is the default or the modes' own.
-    - ``loss``: propagation loss of the modes; beside a supplied set, refused unless
+    - ``alpha``: an absolute power attenuation in 1/m replacing the modes' loss;
+      ``loss_scale``: a factor on it. Beside a supplied set, each is refused unless
       it is the default or the modes' own.
     - ``cladding``: cladding index; ``None`` is the package's cited silica. Beside a
       supplied set, refused unless it is the default or the modes' own.
@@ -301,8 +312,10 @@ class _HollowRequest:
     - ``dz_init``: first step, m; ``None`` takes ``length * 1e-4``.
     - ``integrator``: the method that steps the run
       (``docs/guide/numerics/choosing-a-stepper.md``). ``None``, the default, takes
-      ``Multistep()``: the low-call exponential Adams method, one response
-      evaluation per step. ``RungeKutta()`` is the interaction-picture DOPRI5 march,
+      the `route`'s row of :data:`~solprop.driver.defaults.ROUTE_DEFAULTS`:
+      ``Multistep()`` on a capillary, the low-call exponential Adams method, one
+      response evaluation per step, and ``RungeKutta()`` on a gas-filled waveguide.
+      ``RungeKutta()`` is the interaction-picture DOPRI5 march,
       for a cheap response or a state too large for the Adams history.
       ``LowStorageRungeKutta()`` replays `schedule` in three registers (SEP 24).
     - ``route``: the interface building the run, whose row of
@@ -358,7 +371,8 @@ class _HollowRequest:
     wall: CoherentWall | None = None
     taper_coupling: bool = True
     model: MarcatiliModel = "full"
-    loss: LossSpec = True
+    alpha: float | LossFunction | None = None
+    loss_scale: float = 1.0
     cladding: GlassIndex | complex | None = None
     susceptibility: GasSusceptibility | None = None
     temperature: float | ZProfile | None = None
@@ -392,10 +406,25 @@ class _HollowRequest:
     polarisation_taper: bool = False
     node_budget: int | None = None
     backend: str = "auto"
-    polarisation: str | float | None = None
     materials: MaterialSelection | None = None
     tdse: TDSEGasResponse | None = None
     tdse_execution: TDSEExecution | None = None
+
+
+def _note_linear_air(
+    request: _HollowRequest, mixture: Mixture, responses: Sequence[object]
+) -> None:
+    """Log that a fill with the dispersion-only built-in ``Air`` entry runs linear.
+
+    Only on the envelope route with plasma left at its default (off there), where
+    switching Kerr off is all it takes to leave the fill without a response; the
+    run proceeds, since a linear run in air is a fair request. An explicit
+    ``plasma=False`` beside ``kerr=False`` already says the user chose a linear run.
+    """
+    if not request.envelope or request.plasma is not None or responses:
+        return
+    if any(dispersion_only_air(component.species) for component in mixture.components):
+        logger.info("the fill has no nonlinear response: %s", MIXTURE_AIR_POINTER)
 
 
 def _from_hollow(  # noqa: PLR0915 - the route's whole build, keyword by keyword
@@ -454,22 +483,11 @@ def _from_hollow(  # noqa: PLR0915 - the route's whole build, keyword by keyword
             "kernel through the Kerr term (docs/guide/media/raman.md)"
         )
         raise DriverError(msg, parameter=("raman", "kerr"), rule="raman-needs-kerr")
-    if request.polarisation is not None:
-        msg = (
-            f"polarisation={request.polarisation!r}: this path is scalar and "
-            "propagates one transverse component per mode row. Declare the "
-            "polarisation in the modes instead -- a rectangular or slab guide's own "
-            "polarisation, each partner a row of its own -- or, for a vector "
-            "capillary run, a polarisation-resolved mode set, which is not "
-            "validated end to end yet"
-        )
-        raise DriverError(
-            msg, parameter="polarisation", rule="scalar-capillary-polarisation"
-        )
     _check_wall_declaration(
         request.wall,
         model=request.model,
-        loss=request.loss,
+        alpha=request.alpha,
+        loss_scale=request.loss_scale,
         lattice=request.lattice,
         taper_coupling=request.taper_coupling,
     )
@@ -538,7 +556,8 @@ def _from_hollow(  # noqa: PLR0915 - the route's whole build, keyword by keyword
             length=request.length,
             lattice=request.lattice,
             model=request.model,
-            loss=request.loss,
+            alpha=request.alpha,
+            loss_scale=request.loss_scale,
             cladding=_default_cladding(request.cladding)
             if isinstance(request.modes, int)
             else request.cladding,
@@ -641,6 +660,7 @@ def _from_hollow(  # noqa: PLR0915 - the route's whole build, keyword by keyword
             )
     with _about(("preionisation", "plasma")):
         _refuse_idle_preionisation(mixture, responses)
+    _note_linear_air(request, mixture, responses)
     pulse = _shaped_pulse(
         request.shape,
         wavelength=request.wavelength,
@@ -675,7 +695,8 @@ def _from_hollow(  # noqa: PLR0915 - the route's whole build, keyword by keyword
         atol=request.atol,
         dz_max=request.dz_max,
         dz_init=request.dz_init,
-        save_planes=_save_planes(request.length, request.save_planes, n_save),
+        save_planes=request.save_planes,
+        n_save=n_save,
         schedule=request.schedule,
         integrator=request.integrator,
         interpolate_planes=request.interpolate_planes,
@@ -775,6 +796,152 @@ def _from_hollow(  # noqa: PLR0915 - the route's whole build, keyword by keyword
     return _redrawable(simulation, draw, request.seed)
 
 
+@dataclasses.dataclass(frozen=True)
+class _TDSEEntry:
+    """Hold a TDSE capillary run's resolved response, resources and defaults.
+
+    Attributes
+    ----------
+    response : TDSEGasResponse
+        The declared response, its atomic window's duration resolved.
+    execution : TDSEExecution
+        Atomic runtime resources.
+    backend : str
+        The resolved backend (``"auto"`` resolves to ``native``).
+    step_planes : int
+        Resolved natural-step save interval.
+    n_save : int or None
+        Resolved requested-plane count; 2 (the entrance and the end) when neither
+        `save_planes` nor `n_save` was given.
+    record : dict
+        The resolved defaults, recorded in the run's configuration.
+    """
+
+    response: TDSEGasResponse
+    execution: TDSEExecution
+    backend: str
+    step_planes: int
+    n_save: int | None
+    record: dict[str, JsonValue]
+
+
+def _tdse_entry(
+    tdse: TDSEGasResponse | None,
+    execution: TDSEExecution | None,
+    *,
+    trange: float | None,
+    kerr: bool,
+    mode_average: bool,
+    unset: Mapping[str, object],
+    backend: str,
+    step_planes: int | None,
+    save_planes: Sequence[float] | np.ndarray | None,
+    n_save: int | None,
+) -> _TDSEEntry | None:
+    """Resolve the ``tdse=`` capillary keywords (SEP 20 sections 5.2 and 5.8).
+
+    - ``tdse``: the declared response, or None for a rate-based run.
+    - ``trange``: requested time window in s, the default atomic-window duration.
+    - ``kerr``: the Kerr switch, which must stay true beside a TDSE response.
+    - ``mode_average``: the mode-averaged switch, which must stay false beside a TDSE
+      response: its translation needs the resolved radial quadrature.
+    - ``unset``: Electronic-response keywords that must be left unset beside it.
+    - ``save_planes``: requested save positions in m.
+    - Returns: the resolution, or None without `tdse`.
+    """
+    if tdse is None:
+        if execution is not None:
+            raise DriverError(
+                "tdse_execution requires a TDSEGasResponse",
+                parameter=("tdse_execution", "tdse"),
+                rule="tdse-execution-needs-tdse",
+            )
+        return None
+    if not isinstance(tdse, TDSEGasResponse):
+        raise DriverError("tdse must be a TDSEGasResponse", parameter="tdse")
+    given = [name for name, value in unset.items() if value is not None]
+    if not kerr:
+        given.append("kerr=False")
+    if mode_average:
+        given.append("mode_average=True")
+    if given:
+        raise DriverError(
+            f"the TDSE response owns the electronic response; leave "
+            f"{', '.join(given)} unset beside tdse=",
+            parameter=("tdse", *(name.removesuffix("=False") for name in given)),
+            rule="tdse-owns-electronic",
+        )
+    response = tdse
+    window = tdse.atomic_window
+    duration_source = None
+    if isinstance(window, TDSEAtomicWindow):
+        duration_source = "explicit"
+        if window.duration is None:
+            if trange is None:
+                raise DriverError(
+                    "the atomic window's duration is unresolved: give trange or "
+                    "TDSEAtomicWindow(duration=...)",
+                    parameter=("tdse", "trange"),
+                )
+            response = dataclasses.replace(
+                tdse, atomic_window=dataclasses.replace(window, duration=trange)
+            )
+            duration_source = "trange"
+    # Both backends run the TDSE response; "auto" is native, as for every run
+    # (SEP 49).
+    resolved_backend = "native" if backend == "auto" else backend
+    final_only = save_planes is None and n_save is None
+    resolved_steps = 1 if step_planes is None else step_planes
+    record: dict[str, JsonValue] = {
+        "model": tdse.model,
+        "backend": {"requested": backend, "resolved": resolved_backend},
+        "step_planes": {"requested": step_planes, "resolved": resolved_steps},
+        "requested_planes": "final_only" if final_only else "explicit",
+        "atomic_window_duration": duration_source,
+        "execution": "default" if execution is None else "explicit",
+    }
+    return _TDSEEntry(
+        response=response,
+        execution=TDSEExecution() if execution is None else execution,
+        backend=resolved_backend,
+        step_planes=resolved_steps,
+        n_save=2 if final_only else n_save,
+        record=record,
+    )
+
+
+def _entry_overrides[P, R](  # noqa: PLR0917 - called positionally
+    atomic: _TDSEEntry | None,
+    plasma: P,
+    raman: R,
+    backend: str,
+    n_save: int | None,
+    step_planes: int | None,
+) -> tuple[_TDSEEntry | None, P, R, str, int | None, int]:
+    """Return a TDSE entry with the capillary settings it overrides, or the originals.
+
+    - ``step_planes``: requested natural-step interval; ``None`` is 0 without TDSE.
+    - Returns: the entry, the plasma and Raman switches, the backend, the plane count
+      and the step interval.
+    """
+    if atomic is None:
+        steps = 0 if step_planes is None else step_planes
+        return None, plasma, raman, backend, n_save, steps
+    # False is a member of both switches' declared types.
+    off = cast("P", False), cast("R", False)
+    return atomic, *off, atomic.backend, atomic.n_save, atomic.step_planes
+
+
+def _tdse_stats(spec: StatsSpec) -> StatsSpec:
+    """Remove the statistics a TDSE response cannot supply from a default spec."""
+    return dataclasses.replace(
+        spec,
+        names=tuple(
+            name for name in spec.names if name not in TDSE_UNAVAILABLE_STATISTICS
+        ),
+    )
+
+
 def _refuse_plasma_settings(
     integration: IntegrationPolicy | None, *, envelope: bool, active: bool, thg: bool
 ) -> None:
@@ -858,7 +1025,8 @@ def _check_wall_declaration(
     wall: CoherentWall | None,
     *,
     model: MarcatiliModel,
-    loss: LossSpec,
+    alpha: float | LossFunction | None,
+    loss_scale: float,
     lattice: TubeLattice | None,
     taper_coupling: bool = True,
 ) -> None:
@@ -868,7 +1036,7 @@ def _check_wall_declaration(
     argument rather than the object it became: the backend selection, the loss
     setting the block would replace, the capillary model it is not derived for and
     the structured cladding it does not describe. Each is refused again further
-    down -- in :func:`solprop.modes.capillary.wall_operator` and at the backend --
+    down -- in :func:`solprop.modes.wall.wall_operator` and at the backend --
     so nothing depends on this one being reached.
 
     - ``wall``: what was declared. ``None`` leaves every other argument alone.
@@ -885,15 +1053,20 @@ def _check_wall_declaration(
         raise DriverError(
             msg, parameter=("wall", "taper_coupling"), rule="wall-keeps-taper-coupling"
         )
-    if loss is not True:
+    if alpha is not None or loss_scale != 1.0:
+        if alpha is None:
+            declared, shown = "loss_scale", repr(loss_scale)
+        else:
+            declared, shown = "alpha", "a callable" if callable(alpha) else repr(alpha)
         msg = (
             f"a coherent wall block is the loss model, and this run declares "
-            f"loss={loss!r}: the condensed Robin boundary condition replaces the "
-            "Marcatili attenuation of every channel, so a LossSpec beside it would "
-            "be discarded in silence. Pass loss=True with wall=, or leave wall=None "
-            "and keep the uncoupled loss you asked for"
+            f"{declared}={shown}: the condensed Robin boundary "
+            "condition replaces the Marcatili attenuation of every channel, so a "
+            "loss setting beside it would be discarded in silence. Leave alpha and "
+            "loss_scale at their defaults with wall=, or leave wall=None and keep "
+            "the uncoupled loss you asked for"
         )
-        raise DriverError(msg, parameter=("wall", "loss"), rule="wall-is-the-loss")
+        raise DriverError(msg, parameter=("wall", declared), rule="wall-is-the-loss")
     if model != "full":
         msg = (
             f"a coherent wall block needs one capillary model, the full one, and "
@@ -915,10 +1088,6 @@ def _check_wall_declaration(
 
 # Positions along the capillary at which the modes' group delays are read.
 _WALKOFF_SAMPLES: Final = 33
-
-
-_PACKAGE_FILES: Final = (str(Path(__file__).resolve().parents[1]),)
-"""Frames a fill warning skips, so that it names the caller's line, not solprop's."""
 
 
 def _flow_radius(
@@ -960,7 +1129,7 @@ def _flow_radius(
             message,
             GasFlowWarning,
             stacklevel=2,
-            skip_file_prefixes=_PACKAGE_FILES,
+            skip_file_prefixes=PACKAGE_FILES,
         )
     return None
 
@@ -992,7 +1161,7 @@ def _warn_boreless_gradient(mixture: Mixture, radius: ZProfile | None) -> None:
         "and let the constructor build the fill",
         GasFlowWarning,
         stacklevel=2,
-        skip_file_prefixes=_PACKAGE_FILES,
+        skip_file_prefixes=PACKAGE_FILES,
     )
 
 
@@ -1131,7 +1300,8 @@ def _capillary_modes(
     length: float,
     lattice: TubeLattice | None = None,
     model: MarcatiliModel,
-    loss: LossSpec,
+    alpha: float | LossFunction | None,
+    loss_scale: float,
     cladding: GlassIndex | complex | None,
 ) -> ModeCollection:
     """Return the mode set under the declared capillary material.
@@ -1162,7 +1332,8 @@ def _capillary_modes(
             count=modes,
             mixture=mixture,
             lattice=lattice,
-            loss=loss,
+            alpha=alpha,
+            loss_scale=loss_scale,
             cladding=cladding,
         )
     if isinstance(modes, int):
@@ -1173,7 +1344,8 @@ def _capillary_modes(
                     mixture=mixture,
                     m=index + 1,
                     model=model,
-                    loss=loss,
+                    alpha=alpha,
+                    loss_scale=loss_scale,
                     cladding=cladding,
                 )
                 for index in range(modes)
@@ -1187,7 +1359,13 @@ def _capillary_modes(
         )
     given = _given_gas_modes(modes, mixture)
     _refuse_ignored_geometry(
-        given, radius, length=length, model=model, loss=loss, cladding=cladding
+        given,
+        radius,
+        length=length,
+        model=model,
+        alpha=alpha,
+        loss_scale=loss_scale,
+        cladding=cladding,
     )
     return given
 
@@ -1205,19 +1383,21 @@ def _refuse_ignored_geometry(
     *,
     length: float,
     model: MarcatiliModel,
-    loss: LossSpec,
+    alpha: float | LossFunction | None,
+    loss_scale: float,
     cladding: GlassIndex | complex | None,
 ) -> None:
     """Refuse, by name, a declared capillary argument a supplied mode set ignores.
 
-    A supplied set is the run's geometry: its modes keep their own radius, model, loss
-    and cladding and are only rebound to the declared fill, so an argument that
+    A supplied set is the run's geometry: its modes keep their own radius, model,
+    loss and cladding and are only rebound to the declared fill, so an argument that
     disagrees with them would be silently discarded. The radius is always declared -- it
     is positional -- and is compared with each mode's own ``core_radius`` path over the
     run, breakpoints included, so a taper beside a constant bore, or a different bore,
-    is named. `model`, `loss` and `cladding` are compared only when they differ from
-    their defaults, which is the only way this layer can tell a declaration from an
-    omission: a default beside a mode that says otherwise was not asked for.
+    is named. `model`, `alpha`, `loss_scale` and `cladding` are compared only when
+    they differ from their defaults, which is the only way this layer can tell a
+    declaration from an omission: a default beside a mode that says otherwise was not
+    asked for.
 
     - ``modes``: the supplied set, non-empty.
     - ``radius``: the declared core radius, m.
@@ -1244,7 +1424,8 @@ def _refuse_ignored_geometry(
             )
             raise DriverError(msg, parameter=("radius", f"modes[{index}]"))
         _refuse_ignored_setting(index, mode, "model", model, default="full")
-        _refuse_ignored_setting(index, mode, "loss", loss, default=True)
+        _refuse_ignored_setting(index, mode, "alpha", alpha, default=None)
+        _refuse_ignored_setting(index, mode, "loss_scale", loss_scale, default=1.0)
         _refuse_ignored_setting(index, mode, "cladding", cladding, default=None)
 
 
@@ -1253,8 +1434,8 @@ def _refuse_ignored_setting(
 ) -> None:
     """Refuse a non-default capillary setting that a supplied mode does not carry.
 
-    - ``name``: the keyword, which is also the mode's attribute: ``"model"``, ``"loss"``
-      or ``"cladding"``.
+    - ``name``: the keyword, which is also the mode's attribute: ``"model"``,
+      ``"alpha"``, ``"loss_scale"`` or ``"cladding"``.
     """
     if declared is default or declared == default:
         return

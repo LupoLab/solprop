@@ -8,6 +8,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -18,15 +19,15 @@ import h5py
 import numpy as np
 import pytest
 
+from solprop._file_lock import lock, unlock
+from solprop._identity import text_digest
 from solprop.driver.scan import Scan
 from solprop.exceptions import OutputError, ProcessingError
-from solprop.output._file_lock import lock, unlock
 from solprop.output._scan_lock import lock_path, read_scan
 from solprop.output.hdf5 import _dataset, _group
-from solprop.output.metadata import _example_metadata
-from solprop.output.scan import PointResult, ScanWriter, _hash, _json, read_point
-from solprop.processing.scans import ScanOutput
-from solprop.processing.scans import open as open_scan
+from solprop.output.metadata import SCHEMA_VERSION, _example_metadata
+from solprop.output.scan import PointResult, ScanWriter, _json, read_point
+from solprop.processing.scans import ScanOutput, open_scan
 
 
 def test_failed_scan_point_keeps_provenance_and_masks_numerical_arrays(tmp_path):
@@ -188,11 +189,18 @@ def test_scan_bad_payload_never_publishes_done(tmp_path, changes):
     writer.close()
 
 
-@pytest.mark.parametrize("status,index", [("unknown", 0), ("done", -1), ("done", 1)])
-def test_scan_writer_refuses_invalid_publication(tmp_path, status, index):
+@pytest.mark.parametrize(
+    "status,index,message",
+    [
+        ("unknown", 0, "invalid point status 'unknown'"),
+        ("done", -1, "result index is outside the scan"),
+        ("done", 1, "result index is outside the scan"),
+    ],
+)
+def test_scan_writer_refuses_invalid_publication(tmp_path, status, index, message):
     writer = ScanWriter(tmp_path / "scan.h5", Scan("scan", x=[1]), {})
     try:
-        with pytest.raises(OutputError):
+        with pytest.raises(OutputError, match=message):
             writer.commit(dataclasses.replace(result(index), status=status))
         assert writer.state(0)[0] == "todo"
     finally:
@@ -266,7 +274,7 @@ def _declare_schema(path, index, version):
     """Point a staged record's schema_version at a common record of `version`."""
     with h5py.File(path, "a") as file:
         text = _json(version)
-        digest = _hash(text)
+        digest = text_digest(text)
         if f"common/{digest}" not in file:
             _group(file, "common").create_dataset(
                 digest, data=text, dtype=h5py.string_dtype()
@@ -277,16 +285,22 @@ def _declare_schema(path, index, version):
         group.attrs["metadata_refs"] = json.dumps(references)
 
 
-def test_scan_of_another_output_schema_is_refused_by_every_route(tmp_path):
-    # A 0.1.0 scan: the same container, records declaring output schema 1.
+@pytest.mark.parametrize("declared", [1, 2], ids=["0.1.0", "0.2.0"])
+def test_scan_of_another_output_schema_is_refused_by_every_route(tmp_path, declared):
+    # A released scan: the same container, records declaring the output schema 0.1.0
+    # or 0.2.0 wrote, and a refusal naming the release to read it with.
     path = tmp_path / "scan.h5"
     scan = Scan("scan", x=[1, 2, 3])
     writer = ScanWriter(path, scan, {})
     writer.commit(result(0))
     writer.commit(dataclasses.replace(result(1), status="failed", arrays={}))
     writer.close()
-    _declare_schema(path, 1, 1)
-    refusal = "scan point 1: this record declares output schema_version 1, and this"
+    _declare_schema(path, 1, declared)
+    refusal = (
+        rf"{re.escape(str(path))}, scan point 1: this record declares output "
+        rf"schema_version {declared}, and this.*; output schema {declared} is solprop "
+        rf"0\.{declared}\.x's: read it with that release$"
+    )
     with pytest.raises(OutputError, match=refusal):
         ScanOutput(path)
     with pytest.raises(OutputError, match=refusal):
@@ -298,7 +312,7 @@ def test_scan_of_another_output_schema_is_refused_by_every_route(tmp_path):
         status = np.asarray(_dataset(file, "points/status").asstr()[...])
     assert status.tolist() == ["done", "failed", "todo"]
     # The point of this release's schema is still read alone.
-    assert cast(Mapping, read_point(path, 0)["metadata"])["schema_version"] == 2
+    assert cast(Mapping, read_point(path, 0)["metadata"])["schema_version"] == 3
 
 
 def test_scan_of_this_output_schema_reads_as_before(tmp_path):
@@ -308,7 +322,7 @@ def test_scan_of_this_output_schema_reads_as_before(tmp_path):
     writer.commit(result(0))
     writer.commit(result(1))
     writer.close()
-    _declare_schema(path, 0, 2)
+    _declare_schema(path, 0, SCHEMA_VERSION)
     reader = ScanOutput(path)
     assert reader.status.tolist() == ["done", "done"]
     assert reader.as_grid("stats/energy").shape == (2, 3, 2)
@@ -415,3 +429,46 @@ def test_partial_staging_never_exposes_unvalidated_metadata(tmp_path):
     writer.close()
     assert ScanOutput(path).point(0)["status"] == "todo"
     assert "metadata" not in ScanOutput(path).point(0)
+
+
+def _materialised(path):
+    """Read the global indices each consolidated layout holds."""
+    with h5py.File(path) as file:
+        return [
+            _dataset(layout, "index")[...].tolist()
+            for layout in _group(file, "layouts").values()
+        ]
+
+
+def test_a_rerun_that_commits_nothing_keeps_the_layouts_and_the_file_size(tmp_path):
+    # Every close used to delete and rebuild the layouts, and HDF5 does not reclaim
+    # a deleted group's space: an unchanged rerun grew the file each time.
+    path = tmp_path / "scan.h5"
+    scan = Scan("scan", power=[1, 2, 3])
+    writer = ScanWriter(path, scan, {})
+    for index in range(3):
+        writer.commit(result(index))
+    writer.close()
+    size = path.stat().st_size
+    for _ in range(3):
+        writer = ScanWriter(path, scan, {})
+        writer.commit(dataclasses.replace(result(0), status="skipped"))
+        writer.close()
+    assert path.stat().st_size == size
+    assert _materialised(path) == [[0, 1, 2]]
+
+
+def test_a_commit_after_an_interrupted_close_still_rebuilds_the_layouts(tmp_path):
+    path = tmp_path / "scan.h5"
+    scan = Scan("scan", power=[1, 2])
+    writer = ScanWriter(path, scan, {})
+    writer.commit(result(0))
+    writer.close()
+    writer = ScanWriter(path, scan, {})
+    writer.commit(result(1))
+    # Killed before its close consolidated: the next writer, with nothing of its
+    # own to commit, rebuilds what the last one left.
+    writer.close(consolidate=False)
+    assert _materialised(path) == [[0]]
+    ScanWriter(path, scan, {}).close()
+    assert _materialised(path) == [[0, 1]]

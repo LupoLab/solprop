@@ -60,7 +60,7 @@ longest step and `dz_init` is informational.
 ## The Runge–Kutta integrator
 
 On the native backend the adaptive Runge–Kutta loop runs in compiled code, with solprop's own
-loop as its reference ([SEP 45](../../dev/seps/archive/sep-0045-native-rk-march.md)): a run's
+loop as its reference ([SEP 45](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0045-native-rk-march.md)): a run's
 metadata records it (`rk_march`). A controller with methods of its own is refused by
 name on `native` and runs on `numpy_ref`.
 
@@ -118,6 +118,18 @@ $$\mathrm{err} = \frac{\lVert e \rVert_2}
 + \texttt{atol}},$$
 
 so that $\mathrm{err} = 1$ means the step sat exactly at the requested tolerance.
+
+**A weak launch is held to `atol`, not to `rtol`.** Where the state's norm is far below
+`atol / rtol`, `atol` dominates the scale and the relative error is not controlled: the
+steps grow to `dz_max` and the error is what that step gives, whatever `rtol`. A linear
+run launched at $10^{-9}\,\sqrt{\mathrm{W}}$ in one bin of the moving-guide tests'
+graded-index taper (1 mm, a frozen-residual coupled flow, `Multistep()`, `dz_max` a tenth
+of the length, `prop_waveguide`'s `atol` of $10^{-10}\,\sqrt{\mathrm{W}}$) took ten steps
+at `rtol` of 1e-4 and of 1e-8 alike, with a relative error of 7.7e-4 against a converged
+Runge–Kutta reference. With `atol=0`, or launched at $1\,\sqrt{\mathrm{W}}$, it took 22
+and 94 steps, and its error fell from 4.4e-6 to 4.4e-10 and 4.8e-10. `numpy_ref` and the
+native CPU build gave the same errors to the digits shown. For a run far weaker than an
+interface's default `atol` expects, scale `atol` with the launch or set it to zero.
 
 The norm scores the whole **active band** ([grids](../setup/grids.md#the-active-band-and-absorbing-collars)):
 the requested band and the spectral collars around it, where light generated in the run
@@ -189,7 +201,7 @@ below were measured on the test problems the controller was designed on:
 same step sizes. Norms that differ by rounding — another backend, thread count or build
 — can produce slightly different steps, or flip an accept/reject decision, so two
 adaptive runs agree to their accuracy, not bit for bit. A replayed schedule takes the
-recorded steps and meets the run's accuracy target ([SEP 25](../../dev/seps/archive/sep-0025-rounding-level-reproducibility.md)).
+recorded steps and meets the run's accuracy target ([SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md)).
 
 Asking for a step below `dz_min` raises
 {py:obj}`~solprop.exceptions.ConvergenceError` rather than clamping and carrying on. A

@@ -45,7 +45,6 @@ _SPECTROGRAM = AnalysisPage("spectrogram", "Spectrogram", ("fields",))
 _ALONG = AnalysisPage("along", "Along z", ("statistics",))
 _MODES = AnalysisPage("modes", "Modes", ("fields", "modes"))
 _COMPRESS = AnalysisPage("compress", "Compress", ("fields",), "compression")
-_NOISE = AnalysisPage("noise", "Noise and coherence", ("fields", "ensemble"))
 _HEALTH = AnalysisPage("health", "Run health")
 
 _PULSE = Section(
@@ -66,7 +65,7 @@ _WINDOW = Section(
     (
         Field("wavelength_limits", "Wavelengths"),
         Field("trange", "Time window"),
-        Field("n_save", "Saved planes"),
+        Field("n_save", "Saved planes", positions="save_planes"),
     ),
     folded=True,
 )
@@ -187,7 +186,7 @@ FILAMENT: Final = ProblemClass(
                     ),
                 ),
                 Field("medium.pressure", "Pressure"),
-                Field("grid.length", "Propagate", moves_planes="settings.save_planes"),
+                Field("grid.length", "Propagate"),
             ),
         ),
         Section(
@@ -233,7 +232,7 @@ FILAMENT: Final = ProblemClass(
                 Field("grid.wavelength_limits", "Wavelengths"),
                 Field("grid.trange", "Time window"),
                 Field(
-                    "settings.save_planes", "Saved planes", planes_over="grid.length"
+                    "settings.n_save", "Saved planes", positions="settings.save_planes"
                 ),
             ),
             folded=True,
@@ -300,7 +299,7 @@ GNLSE: Final = ProblemClass(
             (
                 Field("grid.wavelength_limits", "Wavelengths"),
                 Field("grid.trange", "Time window"),
-                Field("n_save", "Saved planes"),
+                Field("n_save", "Saved planes", positions="save_planes"),
             ),
             folded=True,
         ),
@@ -316,7 +315,7 @@ GNLSE: Final = ProblemClass(
     numbers="fibre_sheet",
     curve="fibre_curve",
     preview="Group-velocity dispersion against wavelength",
-    pages=(_OVERVIEW, _PLANE, _SPECTROGRAM, _ALONG, _COMPRESS, _NOISE, _HEALTH),
+    pages=(_OVERVIEW, _PLANE, _SPECTROGRAM, _ALONG, _COMPRESS, _HEALTH),
     statistics=("energy",),
 )
 
@@ -359,7 +358,7 @@ STEP_INDEX: Final = ProblemClass(
             (
                 Field("wavelength_limits", "Wavelengths"),
                 Field("trange", "Time window"),
-                Field("n_save", "Saved planes"),
+                Field("n_save", "Saved planes", positions="save_planes"),
             ),
             folded=True,
         ),
@@ -411,7 +410,7 @@ GRIN: Final = ProblemClass(
             (
                 Field("grid.wavelength_limits", "Wavelengths"),
                 Field("grid.trange", "Time window"),
-                Field("n_save", "Saved planes"),
+                Field("n_save", "Saved planes", positions="save_planes"),
             ),
             folded=True,
         ),
@@ -447,7 +446,7 @@ CARTESIAN: Final = ProblemClass(
                     also=("responses[*].chi3.gas",),
                 ),
                 Field("medium.pressure", "Pressure"),
-                Field("grid.length", "Propagate", moves_planes="settings.save_planes"),
+                Field("grid.length", "Propagate"),
             ),
         ),
         Section(
@@ -501,7 +500,7 @@ CARTESIAN: Final = ProblemClass(
                 Field("grid.wavelength_limits", "Wavelengths"),
                 Field("grid.trange", "Time window"),
                 Field(
-                    "settings.save_planes", "Saved planes", planes_over="grid.length"
+                    "settings.n_save", "Saved planes", positions="settings.save_planes"
                 ),
             ),
             folded=True,
@@ -545,7 +544,7 @@ CARTESIAN_BEAM: Final = ProblemClass(
                     also=("responses[*].chi3.gas",),
                 ),
                 Field("medium.pressure", "Pressure"),
-                Field("grid.length", "Propagate", moves_planes="settings.save_planes"),
+                Field("grid.length", "Propagate"),
             ),
         ),
         Section(
@@ -581,7 +580,7 @@ CARTESIAN_BEAM: Final = ProblemClass(
                 Field("grid.wavelength_limits", "Wavelengths"),
                 Field("grid.trange", "Time window"),
                 Field(
-                    "settings.save_planes", "Saved planes", planes_over="grid.length"
+                    "settings.n_save", "Saved planes", positions="settings.save_planes"
                 ),
             ),
             folded=True,
@@ -635,7 +634,7 @@ LINE: Final = ProblemClass(
                 Field("grid.wavelength_limits", "Wavelengths"),
                 Field("grid.trange", "Time window"),
                 Field(
-                    "settings.save_planes", "Saved planes", planes_over="grid.length"
+                    "settings.n_save", "Saved planes", positions="settings.save_planes"
                 ),
             ),
             folded=True,

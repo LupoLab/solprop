@@ -4,9 +4,12 @@
 
 """A run's input: its pulse, its launch, its shot noise and its peak field.
 
-The keyword routes shape their pulses and draw their noise here; a derived run's input
-is checked and installed here; and the input's peak field sets the range of each
-optmat ionisation rate a run carries (SEP 3).
+The keyword routes shape their pulses and launches here (:data:`ModalLaunch` is the
+``launch`` keyword's form; an incident beam is coupled into a guide's channels) and
+draw their shot noise, temporal, modal or spatial; a derived run's input
+(:meth:`~solprop.driver.simulation.Simulation.with_input`) is checked against the
+problem it replaces and installed here; and the input's peak field sets the range of
+each optmat ionisation rate a run carries (:func:`default_field_range`, SEP 3).
 """
 
 import dataclasses
@@ -19,7 +22,7 @@ from typing import TYPE_CHECKING, Final, cast
 import numpy as np
 from jaxtyping import Complex
 
-from solprop._ownership import borrow, hold, hold_view
+from solprop._ownership import borrow, frozen_copy, hold, hold_view
 from solprop.coupling import (
     CouplingLaunch,
     CouplingModel,
@@ -29,7 +32,7 @@ from solprop.coupling import (
 )
 from solprop.driver._launch import launch_pulse
 from solprop.driver.defaults import NoiseModel
-from solprop.driver.routes.keywords import _PULSE_KEYWORDS, _about
+from solprop.driver.routes.keywords import _about
 from solprop.driver.settings import SimulationSettings
 from solprop.exceptions import CouplingError, DriverError
 from solprop.fourier import power_amplitude
@@ -67,6 +70,7 @@ from solprop.stats import analytic_field
 from solprop.translate.linop import power_weight_at
 from solprop.translate.masks import noise_spectrum
 from solprop.translate.problem import (
+    Flags,
     PropagationProblem,
     _held_block,
     _held_state,
@@ -117,17 +121,11 @@ def _check_initial_position(
     """Validate an absolute launch before translation can normalize its field.
 
     - ``simulation``: declared optical input, grid and absolute launch position in m.
+
+    The position itself, finite, nonnegative and before the end, with every plane
+    after it, is already checked where the settings were adopted (SEP 51).
     """
     z = simulation.initial_z
-    if (
-        not np.isfinite(z)
-        or z < 0
-        or z >= simulation.grid.length
-        or np.any(np.asarray(settings.save_planes) <= z)
-    ):
-        raise DriverError(
-            "initial_z must be finite, nonnegative and before every save plane"
-        )
     if z == 0:
         return
     if (
@@ -182,6 +180,45 @@ def _check_input_identity(
             f"a {type(initial).__name__} is recorded as itself"
         )
         raise DriverError(msg)
+
+
+def _frozen_configuration(
+    configuration: Mapping[str, object] | None,
+) -> dict[str, object]:
+    """Return a run's extra configuration as the simulation keeps it, sharing nothing.
+
+    What the caller passed is read once, here, as the array input is: changing it
+    afterwards changes neither the run nor its record and configuration hash
+    (`_frozen_value`).
+    """
+    return {key: _frozen_value(item) for key, item in (configuration or {}).items()}
+
+
+def _frozen_value(value: object) -> object:
+    """Return one configuration value with its containers rebuilt and arrays frozen.
+
+    Dictionaries, lists, tuples and sets are rebuilt member by member, and an array
+    becomes a read-only copy (:func:`~solprop._ownership.frozen_copy`; an array
+    solprop already holds is kept). Each keeps the type it serialises as, so the record
+    of a value that is not changed is the same. Any other object is kept as it is:
+    solprop's own are frozen value types, and an arbitrary object cannot be copied in
+    general.
+    """
+    if isinstance(value, np.ndarray):
+        return frozen_copy(value)
+    if isinstance(value, dict):
+        members = cast("dict[object, object]", value)
+        return {key: _frozen_value(item) for key, item in members.items()}
+    if isinstance(value, list):
+        return [_frozen_value(item) for item in cast("list[object]", value)]
+    # A named tuple is immutable and keeps its own type; a plain tuple's members may
+    # not be.
+    if type(value) is tuple:
+        return tuple(_frozen_value(item) for item in cast("tuple[object, ...]", value))
+    if isinstance(value, set | frozenset):
+        members = [_frozen_value(item) for item in cast("set[object]", value)]
+        return set(members) if isinstance(value, set) else frozenset(members)
+    return value
 
 
 def _given_input(
@@ -324,15 +361,14 @@ def _shaped_pulse(
             return PulseSum(tuple(pulses))
     if shape == "sech":
         # The pulse names its own arguments, which are the keywords but for phase.
-        with _about(renamed=_PULSE_KEYWORDS):
-            return SechPulse(
-                wavelength=wavelength,
-                fwhm=fwhm,
-                width=width,
-                energy=energy,
-                peak_power=peak_power,
-                phase=phases,
-            )
+        return SechPulse(
+            wavelength=wavelength,
+            fwhm=fwhm,
+            width=width,
+            energy=energy,
+            peak_power=peak_power,
+            phases=phases,
+        )
     if shape != "gauss":
         msg = f"shape must be 'gauss' or 'sech', got {shape!r}"
         raise DriverError(msg, parameter="shape")
@@ -346,14 +382,13 @@ def _shaped_pulse(
             parameter="fwhm" if width is None else ("width", "shape"),
             rule="gauss-fwhm",
         )
-    with _about(renamed=_PULSE_KEYWORDS):
-        return GaussianPulse(
-            wavelength=wavelength,
-            fwhm=fwhm,
-            energy=energy,
-            peak_power=peak_power,
-            phase=phases,
-        )
+    return GaussianPulse(
+        wavelength=wavelength,
+        fwhm=fwhm,
+        energy=energy,
+        peak_power=peak_power,
+        phases=phases,
+    )
 
 
 def _shot_noise(
@@ -438,8 +473,8 @@ def _with_noise(
     """Return `problem` carrying `noise`, every other leaf shared by identity.
 
     A realisation reaches a translation only through the initial record and the
-    ``has_noise`` flag; what else consults it is a refusal keyed on the model, and a
-    replacement that changes the model is checked by its caller.
+    ``has_noise`` flag, re-derived here; what else consults it is a refusal keyed on the
+    model, and a replacement that changes the model is checked by its caller.
 
     - ``noise``: the realisation in true sqrt(W) on a modal route, or ``None`` for no
       noise.
@@ -451,15 +486,15 @@ def _with_noise(
         noise0 = power_amplitude(
             noise0, power_weight_at(problem, problem.initial.z), inverse=True
         )
-    return dataclasses.replace(
-        problem,
-        initial=dataclasses.replace(
-            problem.initial,
-            noise0=noise0,
-            noise_model="none" if noise is None else noise.model,
-        ),
-        flags=dataclasses.replace(problem.flags, has_noise=noise0 is not None),
+    initial = dataclasses.replace(
+        problem.initial,
+        noise0=noise0,
+        noise_model="none" if noise is None else noise.model,
     )
+    flags = Flags.from_content(
+        problem.shape, problem.linear, problem.transform, problem.responses, initial
+    )
+    return dataclasses.replace(problem, initial=initial, flags=flags)
 
 
 def _redrawable(
@@ -631,7 +666,7 @@ is below exp(-1000): the beam is resolved to rounding.
 
 def _beam_grid(pulse: SpatialPulse) -> RadialGrid:
     """Return the radial plane an incident beam is sampled on before coupling."""
-    radius = _BEAM_MARGIN * pulse.waist * _BEAM_EXTENT ** (1.0 / (2.0 * pulse.order))
+    radius = _BEAM_MARGIN * pulse.waist * _BEAM_EXTENT ** (1.0 / (2.0 * pulse.m))
     return RadialGrid(radius, _BEAM_NODES)
 
 
@@ -884,7 +919,7 @@ def _bind_spatial_rates(
     are all bound is only checked.
     """
     if _unbound_rates(simulation.responses):
-        simulation.responses = tuple(
+        simulation._responses = tuple(
             _bound_rates(
                 simulation.responses,
                 _spatial_input_peak(simulation, initial),

@@ -7,10 +7,9 @@
 The native response executes the layout the adapter packs (``_lower_dispersive``):
 these tests hold the layout to
 the leaf (the general modal route's regions among it), the field family to the sector
-and one evaluation to solprop's reference. The full parity ladders are solprop's
-``tests/backends/test_native_dispersive_kerr.py`` (the fused node path) and
-``test_native_dispersive_routes.py`` (the Cartesian, line, planar and general modal
-routes).
+and one evaluation to solprop's reference. The full parity ladder is solprop's
+case catalogue (``tests/capability_routes.py``, the dispersive rows: the fused node
+path and the Cartesian, line, planar and general modal routes).
 """
 
 from __future__ import annotations
@@ -43,7 +42,8 @@ from solprop.translate.responses import dispersive_terms
 from solprop.translate.run_request import RunRequest
 
 from solprop_native import NativeBackend, _core
-from solprop_native.backend import (
+from solprop_native._core import _testing  # pyright: ignore[reportPrivateUsage]
+from solprop_native._lowering import (
     _lower,  # pyright: ignore[reportPrivateUsage]
     _lower_dispersive,  # pyright: ignore[reportPrivateUsage]
     _LowerPlan,  # pyright: ignore[reportPrivateUsage]
@@ -88,7 +88,7 @@ def capillary(
             thg=thg,
             noise=None,
         )
-        return simulation.translate(), simulation._run_request()  # pyright: ignore[reportPrivateUsage]
+        return simulation.translate(), simulation.run_request()
 
 
 def averaged(
@@ -99,7 +99,7 @@ def averaged(
     pulse = GaussianPulse(wavelength=800e-9, fwhm=10e-15, energy=2e-6).build(grid)
     problem, run_request = assemble(
         grid,
-        MarcatiliMode(75e-6, cladding=1.45, loss=False),
+        MarcatiliMode(75e-6, cladding=1.45, loss_scale=0.0),
         [
             DispersiveKerrResponse(
                 OptmatKerr("Ar").dispersive_model(), evaluator, thg=thg
@@ -282,13 +282,14 @@ def test_a_trial_without_the_densities_is_refused() -> None:
     problem, run_request, grid = averaged("symmetric", thg=True)
     backend = NativeBackend(problem, run_request, grid=grid)
     try:
-        load_native(backend, problem.initial.field0, clear_fsal=False)
+        load_native(backend, problem.initial.field0)
         stages = run_request.stepper.tableau.n_stages
         terms = backend._terms.phi  # pyright: ignore[reportPrivateUsage]
         assert terms is not None
         n_phi = terms.shape[0]
         with pytest.raises(ValueError, match="dispersive densities"):
-            backend._native_state.trial_step(  # pyright: ignore[reportPrivateUsage]
+            _testing.trial_step(
+                backend._workspace,  # pyright: ignore[reportPrivateUsage]
                 1e-4,
                 np.zeros((stages + 1) * n_phi),
                 np.zeros(stages * n_phi),
@@ -320,13 +321,18 @@ def test_one_evaluation_matches_the_reference(evaluator: str, thg: bool) -> None
         backend = backend_class(problem, run_request, grid=grid)
         try:
             if isinstance(backend, NativeBackend):
-                state = load_native(backend, problem.initial.field0, clear_fsal=False)
+                state = load_native(backend, problem.initial.field0)
                 native_trial(backend, 0.0, 0.0)
-                spectra.append(state.projected_to_host(False))
+                spectra.append(_testing.projected_to_host(state, False))
             else:
-                backend.set_initial(problem.initial.field0, None)
-                backend._adams_lab_source(problem.initial.field0[None], 0.0)  # pyright: ignore[reportPrivateUsage]
-                projected = np.asarray(backend._last_projected)  # pyright: ignore[reportPrivateUsage]
+                backend.workspace.load(
+                    np.ascontiguousarray(problem.initial.field0, dtype=complex),
+                    None,
+                    z=0.0,
+                    resume=False,
+                )
+                backend.workspace.lab_source(problem.initial.field0, 0.0)
+                projected = np.asarray(backend.workspace.stage_source._last_projected)  # pyright: ignore[reportPrivateUsage]
                 spectra.append(np.asarray(np.fft.rfft(projected, axis=-1)))
         finally:
             backend.close()

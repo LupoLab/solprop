@@ -4,25 +4,20 @@
 
 """The simulation object: physics objects in, a written, resumable run out.
 
-A :class:`Simulation` holds what a run is made of -- the grid, the modes, the responses,
-the input, the noise and the numerical settings -- translates it **once** into a
+A :class:`Simulation` holds what a run is made of (the grid, the modes, the responses,
+the input, the noise and the numerical settings), translates it **once** into a
 :class:`solprop.translate.problem.PropagationProblem`, and can then be run as often as
-one likes, into memory or into a file. It owns three things the loop of
+one likes, into memory or into a file. Its ``from_*`` constructors are the keyword
+routes (:mod:`solprop.driver.routes`); ``with_input`` and ``with_mixture`` derive a run
+from it, ``runner`` reuses its backend across inputs, and ``estimate`` and
+``calibrate`` cost and tune it. It owns three things the loop of
 :mod:`solprop.driver.run` does not: the translation and its cache, the
 :class:`solprop.output.metadata.RunMetadata` that says what produced a file, and the
-resume decision.
-
-**Resume.** Given a path, a run checks the file that is already there with
-:func:`solprop.output.hdf5.check_cache`: the digest covers the grid, the modes, the
-whole serialised configuration, the noise and the stepper settings, so a file written
-for a different run is refused by name rather than continued from someone else's
-state. If it passes, the last plane comes back through
-:func:`solprop.output.hdf5.resume`, the backend is loaded at that plane's position, and
-the run carries on into the same file with ``HDF5Output(path, append=True)``.
-
-Layer D of ``docs/dev/architecture.md`` section 3: this module imports the physics, the
-translation, the backends and the output layer, and nothing imports it. The manual page
-is ``docs/guide/setup/running.md``.
+resume decision (:mod:`solprop.driver.resume`), which refuses by name a file written
+for a different run and otherwise carries on into the same file. Layer D of
+``docs/dev/architecture.md`` section 3: it imports the physics, the translation, the
+backends and the output layer. The manual pages are ``docs/guide/setup/running.md``
+and ``docs/guide/results/resuming.md``.
 """
 
 import copy
@@ -33,7 +28,7 @@ import math
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 import numpy as np
 from jaxtyping import Complex, Float, Shaped
@@ -47,7 +42,6 @@ from solprop.coupling import (
     CouplingModel,
     InputPort,
     PlaneBasis,
-    modal_basis_identity,
 )
 from solprop.driver.defaults import (
     DEFAULT_ATOL,
@@ -65,6 +59,7 @@ from solprop.driver.inputs import (
     _check_input_identity,
     _check_planar_input,
     _check_rate_inputs,
+    _frozen_configuration,
     _given_input,
     _redrawable,
     _replaced_launch,
@@ -76,17 +71,20 @@ from solprop.driver.inputs import (
 from solprop.driver.material_output import material_manifest
 from solprop.driver.metadata import (
     RecipeSource,
-    _frame_follows_the_electronic_rule,
+    _plane_frame,
     metadata_for,
 )
-from solprop.driver.mixtures import ResponseSelection, mixture_profiles
+from solprop.driver.mixtures import (
+    ResponseSelection,
+    _mixture_reuse,
+    _simulation_mixture,
+    mixture_profiles,
+)
 from solprop.driver.resume import (
-    _adopt_recorded_seed,
     _check_resume_choice,
     _continues,
-    _interpolated,
     _open_output,
-    _ResumeChoice,
+    _resumed_simulation,
     _start,
     _validate_resume,
 )
@@ -121,17 +119,23 @@ from solprop.driver.routes.spatial import (
     _selected_planar,
     _transverse_specification,
 )
-from solprop.driver.run import check_snapshot_request, field_retention, run_problem
+from solprop.driver.run import (
+    _TDSE_OUTPUT_REFUSAL,
+    check_snapshot_request,
+    field_retention,
+    run_problem,
+)
 from solprop.driver.runner import SimulationRunner, _peak_field_reports
 from solprop.driver.settings import (
     _EXECUTION_SETTINGS,
     _RECIPE_EXECUTION,
     NoiseSetting,
     SimulationSettings,
+    _adopted,
     _boundary,
     _quiet_collar,
+    _run_length,
     _same_setting,
-    _save_planes,
     _scheme,
     _spatial_default,
     _spatial_settings,
@@ -163,39 +167,30 @@ from solprop.log import (
     DEFAULT_PROGRESS_PERIOD,
     ProgressChoice,
     ProgressReporter,
+    ResumeChoice,
     StopFlag,
 )
 from solprop.modes.antiresonant import TubeLattice
-from solprop.modes.capillary import (
-    CoherentWall,
-    GlassIndex,
-    LossSpec,
-    MarcatiliMode,
-    MarcatiliModel,
-    taper_coupling_block,
-    worst_wall_limits,
-)
+from solprop.modes.capillary import GlassIndex, MarcatiliMode, MarcatiliModel
+from solprop.modes.fill import LossFunction
 from solprop.modes.guide import ModalGuide
 from solprop.modes.material import JsonValue
-from solprop.modes.protocol import Mode, ParameterisedMode
+from solprop.modes.protocol import Mode
 from solprop.modes.quadrature import RadialRule
 from solprop.modes.slab import PlanarGrid
 from solprop.modes.tabulated import IndexTable
+from solprop.modes.wall import CoherentWall, taper_coupling_block, worst_wall_limits
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck, BoundaryMonitor
 from solprop.noise import NoiseRealisation
 from solprop.nonlinear.envelope_plasma import EnvelopePlasmaResponse
 from solprop.nonlinear.ionisation import IntegrationPolicy, IonisationRate
 from solprop.nonlinear.optmat_rates import PeakFieldReport
 from solprop.nonlinear.raman import (
-    DampedOscillator,
     MolecularOptions,
-    RamanResponse,
-    RotationalLines,
 )
 from solprop.nonlinear.responses import DispersiveKerrResponse, PlasmaResponse
 from solprop.nonlinear.tdse import TDSEExecution, TDSEGasResponse
 from solprop.output.metadata import (
-    INTERPOLATED_RESUMES_ANNOTATION,
     PEAK_FIELDS_ANNOTATION,
     RunMetadata,
 )
@@ -221,7 +216,6 @@ from solprop.stepper.tableau import DOPRI5
 from solprop.translate.assembly import assemble
 from solprop.translate.coupled import taper_identity, wall_identity
 from solprop.translate.coupling import input_port as fill_port
-from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.general import GeneralModalRoute, modal_identity
 from solprop.translate.masks import AbsorberScheme
 from solprop.translate.problem import PropagationProblem, TranslationReuse
@@ -240,8 +234,28 @@ __all__ = ["Simulation"]
 
 logger = logging.getLogger(__name__)
 
-_PRESSURE_FORM_ENTRIES = 2
-"""Entries in either of the two pair forms of the ``pressure`` keyword."""
+_FIXED_INPUTS: Final = frozenset(
+    {
+        "configuration",
+        "frame",
+        "general",
+        "grid",
+        "guide",
+        "initial",
+        "initial_z",
+        "materials",
+        "medium",
+        "modes",
+        "noise",
+        "noise_resolution",
+        "profiles",
+        "responses",
+        "spatial_grid",
+        "taper_coupling",
+        "wall",
+    }
+)
+"""What a :class:`Simulation` is built from: read-only, refused on assignment."""
 
 
 def _one_material_context[**P, R](build: Callable[P, R]) -> Callable[P, R]:
@@ -266,11 +280,18 @@ class Simulation(Displayed):
     """A run that can be translated once and executed many times.
 
     Construct it from the physics objects and a
-    :class:`~solprop.driver.settings.SimulationSettings`, or through
-    :meth:`from_gnlse` for a GNLSE fibre. :meth:`translate` assembles the kernel problem
+    :class:`~solprop.driver.settings.SimulationSettings`, or through one of the
+    ``from_*`` constructors: :meth:`from_free`, :meth:`from_planar`,
+    :meth:`from_gnlse`, :meth:`from_capillary` and :meth:`from_waveguide`.
+    :meth:`translate` assembles the kernel problem
     and caches it, so a second :meth:`run` -- into another handler, or resuming a
     file -- reuses it. :attr:`settings` may be replaced until that first translation;
-    after it only its ``backend`` may change.
+    after it only the execution settings :attr:`settings` lists may change. What the
+    run is built from -- the grid, the modes, the responses, the input and the rest of
+    the parameters below -- is read-only, because the input, the translation and the
+    record are derived from it: :meth:`with_input` derives a run with a new input,
+    noise or launch position, :meth:`with_mixture` one with a new fill, and anything
+    else is a new simulation.
 
     Parameters
     ----------
@@ -295,10 +316,14 @@ class Simulation(Displayed):
         copy rather than another; on a modal route it holds the launch converted to
         its internal amplitude beside the simulation's copy, two states in all.
     settings : SimulationSettings
-        How to step it, what to record and which backend to use.
+        How to step it, what to record and which backend to use. Its ``stats=None``
+        records no statistics here, unlike the ``from_*`` constructors: pass
+        :func:`solprop.stats.default_spec` of the run's kind, or a route's resolved
+        ``settings.stats`` (:attr:`~solprop.driver.settings.SimulationSettings.stats`).
     initial_z : float, optional
-        Absolute position of an array input, m, default zero. Every requested save
-        plane must follow it. An interior launch keeps the original profiles and
+        Absolute position of an array input, m, default zero, before
+        ``grid.length``: the run records ``[initial_z, grid.length]`` (SEP 51), a count
+        spread over that interval. An interior launch keeps the original profiles and
         propagation frame; it requires a modal array input, no noise and no fixed
         step schedule.
     noise : solprop.noise.NoiseRealisation or None, optional
@@ -308,10 +333,16 @@ class Simulation(Displayed):
         records the realisation as asked for explicitly.
     profiles : collections.abc.Mapping, optional
         The z-profiles keyed by statistic name, for the ``density``, ``pressure`` and
-        ``core_radius`` statistics. Passed to the backend, which computes them.
+        ``core_radius`` statistics. Passed to the backend, which computes them. The
+        mapping is copied; the profiles of :mod:`solprop.profiles` keep read-only
+        copies of their tables, so changing the caller's arrays afterwards changes
+        neither the run nor its record. Another implementation is kept as it is.
     configuration : collections.abc.Mapping, optional
         Extra provenance to record beside what the simulation can see for itself, such
-        as the coefficients a mapping came from.
+        as the coefficients a mapping came from. Copied here, as an array input is:
+        dictionaries, lists, tuples and sets are rebuilt and arrays become read-only
+        copies, so changing the caller's afterwards changes neither the record nor its
+        configuration hash. Other objects are kept as they are.
     spatial_grid : RadialGrid, FreeGrid, PlanarGrid or None, optional
         Transverse grid for spatial propagation; use an empty mode sequence (a
         :class:`solprop.modes.slab.PlanarGrid` carries its own slab modes).
@@ -328,7 +359,7 @@ class Simulation(Displayed):
         The general modal guide `general` was built from, kept so that the run's
         material manifest finds what its regions hold (their laws and delayed
         responses); it enters no translation. Set by :meth:`from_waveguide`.
-    wall : solprop.modes.capillary.CoherentWall or None, optional
+    wall : solprop.modes.wall.CoherentWall or None, optional
         The declaration of a coherent wall block. Built by :meth:`from_capillary`
         from a ``wall=``; with it the mode set must be the contiguous ``HE_11`` to
         ``HE_1N`` block -- or, with ``impedance="te_tm"``, one azimuthal order -- on a
@@ -342,7 +373,7 @@ class Simulation(Displayed):
         ``True``, the default; ``False`` is the explicit opt-out to the **adiabatic**
         route, on which each channel follows its local mode and no power is exchanged.
         No effect on a set the coupling does not apply to
-        (:func:`solprop.modes.capillary.taper_coupling_block`); ``False`` beside a
+        (:func:`solprop.modes.wall.taper_coupling_block`); ``False`` beside a
         `wall` is refused, because the wall carries its connection.
     materials : solprop.physdata.selection.MaterialSelection or None, optional
         The material selection the run was built with, recorded in its material
@@ -415,21 +446,21 @@ class Simulation(Displayed):
         declared = tuple(responses)
         _check_electronic_policy(materials, declared)
         grid, settings = _resolve_tdse_grid(grid, declared, settings)
-        self.grid = grid
-        self.materials = materials
+        self._grid = grid
+        self._materials = materials
         # The run's material log: the one its constructor opened, or a new one, which
         # its translation, record and run resume (`_one_material_context`).
         self._material_log = _optmat.open_log() or MaterialLog()
-        self.general = general
-        self.guide = guide
-        self.wall = wall
-        self.taper_coupling = taper_coupling
-        self.modes: tuple[Mode, ...] = (
+        self._general = general
+        self._guide = guide
+        self._wall = wall
+        self._taper_coupling = taper_coupling
+        self._modes: tuple[Mode, ...] = (
             tuple(modes) if isinstance(modes, Sequence) else (modes,)
         )
-        self.responses = declared
-        self.initial = initial
-        self.initial_z = initial_z
+        self._responses = declared
+        self._initial = initial
+        self._initial_z = initial_z
         self._problem: PropagationProblem | None = None
         # The request translation returned with the problem: every policy of a fresh
         # run of it (SEP 47 section 5.2).
@@ -439,6 +470,7 @@ class Simulation(Displayed):
         # every run repeated (``_transverse_edge``).
         self._edge_k_min: dict[float, float] = {}
         self.settings = settings
+        settings = self.settings
         if settings.controller is None:
             msg = (
                 "settings.controller is None: Simulation.from_free and "
@@ -446,8 +478,8 @@ class Simulation(Displayed):
                 "but a Simulation built directly needs a PIController"
             )
             raise DriverError(msg)
-        self.noise = noise
-        self.noise_resolution = (
+        self._noise = noise
+        self._noise_resolution = (
             NoiseResolution(
                 None if noise is None else noise.model,
                 None if noise is None else noise.model,
@@ -455,17 +487,20 @@ class Simulation(Displayed):
             if noise_resolution is None
             else noise_resolution
         )
-        self.profiles = dict(profiles or {})
-        self.configuration = dict(configuration or {})
+        # Read once, here, as an array input is: changing what the caller passed
+        # afterwards changes neither the run nor its record (issue #471). solprop's
+        # profiles keep read-only copies of their tables themselves.
+        self._profiles = dict(profiles or {})
+        self._configuration = _frozen_configuration(configuration)
         if (spatial_grid is None) != (medium is None):
             msg = "spatial_grid and medium must be supplied together"
             raise DriverError(msg)
-        if spatial_grid is not None and self.modes:
+        if spatial_grid is not None and self._modes:
             msg = "spatial propagation requires an empty mode sequence"
             raise DriverError(msg)
-        self.spatial_grid = spatial_grid
-        self.medium = medium
-        self.frame = frame
+        self._spatial_grid = spatial_grid
+        self._medium = medium
+        self._frame = frame
         _check_initial_position(self, settings)
         _check_tdse_execution(self, settings)
         self._metadata: RunMetadata | None = None
@@ -478,7 +513,7 @@ class Simulation(Displayed):
         if isinstance(initial, np.ndarray):
             # What was passed is what runs and what is recorded: a read-only view of
             # the simulation's own copy, as the caller gave it (`_given_input`).
-            self.initial = _given_input(initial, self._field0)
+            self._initial = _given_input(initial, self._field0)
 
     def _built_input(
         self,
@@ -500,8 +535,8 @@ class Simulation(Displayed):
         if self.spatial_grid is None or self.medium is None:
             msg = "a SpatialPulse requires spatial_grid and medium"
             raise DriverError(msg)
-        if self.frame is None:
-            self.frame = Frame.comoving(
+        if self._frame is None:
+            self._frame = Frame.comoving(
                 grid, thg=declares_harmonic_carrier(self.responses, grid)
             )
         return _built_state(
@@ -522,9 +557,10 @@ class Simulation(Displayed):
         Assigning a new :class:`~solprop.driver.settings.SimulationSettings` before the
         first :meth:`translate` (or :meth:`run`) takes effect. After it the translated
         problem is cached, so an assignment that changes anything the translation
-        consumed is refused, because it could no longer change the run; the ``backend``
-        and ``tdse_execution`` resources, which are read when the run executes, may
-        still change.
+        consumed is refused, because it could no longer change the run. The execution
+        settings, read when the run executes, may still change: ``backend``,
+        ``node_budget``, ``resume_history``, ``tdse_execution``, ``fields``,
+        ``field_planes`` and ``boundary_check``.
 
         The settings the run is, or will be, translated with.
         """
@@ -534,6 +570,12 @@ class Simulation(Displayed):
     def settings(self, settings: SimulationSettings) -> None:
         """Replace settings; after translation, execution resources alone.
 
+        The replacement is adopted as the constructor adopts its settings (SEP 51):
+        validated against this run's interval ``[initial_z, grid.length]`` and
+        resolved into the positions after the entrance, ending exactly at the length,
+        before anything is compared, so a count and the positions it resolves to are
+        the same setting.
+
         Parameters
         ----------
         settings : SimulationSettings
@@ -542,10 +584,14 @@ class Simulation(Displayed):
         Raises
         ------
         DriverError
-            If the simulation has already been translated and the replacement changes
-            a setting other than ``backend``, ``resume_history``, ``fields``,
-            ``field_planes``, ``tdse_execution`` or ``boundary_check``, naming them.
+            If the planes do not fit this run's interval, a replayed schedule does not
+            cover it, or the simulation has already been translated and the
+            replacement changes a setting other than the execution settings
+            :attr:`settings` lists, naming them.
         """
+        settings = _adopted(
+            settings, entrance=float(self.initial_z), length=float(self.grid.length)
+        )
         if self._problem is not None:
             changed = [
                 one.name
@@ -561,9 +607,8 @@ class Simulation(Displayed):
                     f"this Simulation is already translated, so a new "
                     f"{', '.join(changed)} would be ignored; set the settings before "
                     "the first translate() or run(), or build a new Simulation (only "
-                    "the backend, resume_history, fields, field_planes, the TDSE "
-                    "execution resources and boundary_check may change after "
-                    "translation)"
+                    f"{', '.join(_EXECUTION_SETTINGS[:-1])} and "
+                    f"{_EXECUTION_SETTINGS[-1]} may change after translation)"
                 )
                 raise DriverError(msg)
         if self._recipe is not None:
@@ -578,13 +623,132 @@ class Simulation(Displayed):
             ]
             if dropped:
                 self._drop_recipe(f"its {', '.join(dropped)} changed")
-        if hasattr(self, "noise"):
+        if hasattr(self, "_noise"):
             _check_initial_position(self, settings)
             _check_tdse_execution(self, settings)
             if _quiet_collar(settings) != _quiet_collar(self._settings):
                 # The opt-in is part of the resume key: the record is built again.
                 self._metadata = None
         self._settings = settings
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Refuse to replace what the run is built from; set anything else.
+
+        The input is built, and the record and translation are derived, from these
+        when the simulation is constructed, so a new value assigned afterwards would
+        pair with what was built from the old one.
+
+        Parameters
+        ----------
+        name : str
+            The attribute.
+        value : object
+            Its new value.
+
+        Raises
+        ------
+        AttributeError
+            If `name` is one of the simulation's inputs, naming the methods that
+            derive a simulation with a new one.
+        """
+        if name in _FIXED_INPUTS:
+            msg = (
+                f"Simulation.{name} is fixed when the simulation is built, because "
+                "its input, translation and record are derived from it; use "
+                "with_input(...) for a new input, noise or launch position, "
+                "with_mixture(...) for a new fill, or build a new Simulation"
+            )
+            raise AttributeError(msg)
+        super().__setattr__(name, value)
+
+    @property
+    def grid(self) -> TimeGrid:  # numpydoc ignore=RT01
+        """The field or envelope grid the run is built on."""
+        return self._grid
+
+    @property
+    def modes(self) -> tuple[Mode, ...]:  # numpydoc ignore=RT01
+        """The ordered modes; empty on a spatial route."""
+        return self._modes
+
+    @property
+    def responses(self) -> tuple[object, ...]:  # numpydoc ignore=RT01
+        """The declared nonlinear responses."""
+        return self._responses
+
+    @property
+    def initial(  # numpydoc ignore=RT01
+        self,
+    ) -> Pulse | SpatialPulse | SpatialPulseSum | np.ndarray:
+        """The input as given: a pulse, or a read-only view of an array input."""
+        return self._initial
+
+    @property
+    def initial_z(self) -> float:  # numpydoc ignore=RT01
+        """The launch position, m."""
+        return self._initial_z
+
+    @property
+    def noise(self) -> NoiseRealisation | None:  # numpydoc ignore=RT01
+        """The shot-noise realisation the run carries, or ``None``."""
+        return self._noise
+
+    @property
+    def noise_resolution(self) -> NoiseResolution:  # numpydoc ignore=RT01
+        """How the noise model was chosen (SEP 37)."""
+        return self._noise_resolution
+
+    @property
+    def profiles(self) -> dict[str, ZProfile]:  # numpydoc ignore=RT01
+        """The z-profiles keyed by statistic name, as a copy that changes nothing."""
+        return dict(self._profiles)
+
+    @property
+    def configuration(self) -> dict[str, object]:  # numpydoc ignore=RT01
+        """The extra provenance the run records, as a copy that changes nothing."""
+        return dict(self._configuration)
+
+    @property
+    def spatial_grid(  # numpydoc ignore=RT01
+        self,
+    ) -> RadialGrid | FreeGrid | PlanarGrid | None:
+        """The transverse grid of a spatial route, or ``None``."""
+        return self._spatial_grid
+
+    @property
+    def medium(self) -> SpatialMedium | None:  # numpydoc ignore=RT01
+        """The bulk material of a spatial route, or ``None``."""
+        return self._medium
+
+    @property
+    def frame(self) -> Frame | None:  # numpydoc ignore=RT01
+        """The propagation frame, or ``None`` for the route's default."""
+        return self._frame
+
+    @property
+    def general(self) -> GeneralModalRoute | None:  # numpydoc ignore=RT01
+        """The seam leaves of a general modal guide, or ``None``."""
+        return self._general
+
+    @property
+    def guide(self) -> ModalGuide | None:  # numpydoc ignore=RT01
+        """The general modal guide `general` was built from, or ``None``."""
+        return self._guide
+
+    @property
+    def wall(self) -> CoherentWall | None:  # numpydoc ignore=RT01
+        """The coherent wall block's declaration, or ``None``."""
+        return self._wall
+
+    @property
+    def taper_coupling(self) -> bool:  # numpydoc ignore=RT01
+        """Whether a varying multimode capillary carries its taper coupling."""
+        return self._taper_coupling
+
+    @property
+    def materials(self) -> MaterialSelection | None:  # numpydoc ignore=RT01
+        """The material selection the run records, or ``None``."""
+        return self._materials
 
     def _kind(self) -> str:
         """Return what kind of run this is, for printing."""
@@ -701,9 +865,10 @@ class Simulation(Displayed):
                     initial_z=self.initial_z,
                     # Simulation.__init__ refuses a missing controller.
                     controller=cast("PIController", settings.controller),
-                    save_planes=settings.save_planes,
-                    dz_max=settings.dz_max,
-                    dz_init=settings.dz_init,
+                    save_planes=np.asarray(settings.save_planes),
+                    # Adoption resolves a step left None (`_adopted`).
+                    dz_max=cast("float", settings.dz_max),
+                    dz_init=cast("float", settings.dz_init),
                     dz_min=settings.dz_min,
                     stretch=settings.stretch,
                     auto_init=settings.auto_init,
@@ -753,13 +918,42 @@ class Simulation(Displayed):
                 )
         return self._problem
 
-    def _run_request(self) -> RunRequest:
-        """Return the request translation returned with the problem, translating once.
+    def run_request(self) -> RunRequest:
+        """Return the run request built beside the problem, translating once.
 
         Every policy of a fresh run of :meth:`translate`'s problem: the method, the
         error control, the itinerary, the planes and the statistics (SEP 47 section
-        5.2). A run adapts it to its start, retention, monitor and history
-        (:meth:`~solprop.translate.run_request.RunRequest.for_run`).
+        5.2). Translation builds the problem and the request together and caches
+        both, so this translates only when :meth:`translate` has not run yet, and
+        returns the same object on every call. The problem and this request are what
+        the run-layer functions take when the outer loop is run by hand
+        (``docs/dev/architecture.md`` section 5):
+        :func:`~solprop.backends.registry.select`,
+        :func:`~solprop.translate.problem.validate_run`,
+        :meth:`~solprop.translate.problem.PropagationProblem.validate_launch` and
+        :func:`~solprop.driver.run.field_retention`. A run adapts it to its start,
+        retention, monitor and history
+        (:meth:`~solprop.translate.run_request.RunRequest.for_run`), which returns a
+        new request and leaves this one as it is.
+
+        Returns
+        -------
+        solprop.translate.run_request.RunRequest
+            The request of a fresh run from the simulation's launch.
+
+        Examples
+        --------
+        >>> from solprop.driver import Simulation
+        >>> simulation = Simulation.from_gnlse(
+        ...     0.11, 0.01, [0.0, 0.0, -1.183e-26], wavelength=835e-9,
+        ...     wavelength_limits=(500e-9, 2e-6), trange=1e-12,
+        ...     width=100e-15, peak_power=9.8, shape="sech", n_save=3,
+        ... )
+        >>> request = simulation.run_request()
+        >>> request.integration.kind.value, request.observation.save_planes.tolist()
+        ('runge_kutta', [0.005, 0.01])
+        >>> simulation.run_request() is request
+        True
         """
         self.translate()
         assert self._request is not None  # set with the problem
@@ -795,46 +989,43 @@ class Simulation(Displayed):
             release, or an interior entrance outside the run.
         """
         problem = self.translate()
-        metadata = self.metadata()
-        reference = cast("Mapping[str, object]", metadata.reference)
-        bases = cast("Mapping[str, object]", reference["basis"])
-        route = cast("str", bases["route"])
-        if route == "planar":
+        geometry = problem.transform.geometry
+        kind = "multimode" if geometry is None else geometry.kind
+        if kind == "slab":
             msg = (
                 "a hybrid planar run's columns are slab amplitudes per y frequency; "
                 "planar planes are not exchanged in this release"
             )
             raise DriverError(msg)
         if z is not None and not (
-            math.isfinite(z) and 0.0 <= z < float(np.max(self.settings.save_planes))
+            math.isfinite(z)
+            and 0.0 <= z < float(np.max(np.asarray(self.settings.save_planes)))
         ):
             msg = f"an interior entrance lies inside the run, got z = {z!r} m"
             raise DriverError(msg)
-        identity = cast("list[str]", bases["identity"])[0]
-        if route == "modal" and z is not None:
-            identity = modal_basis_identity(self.modes, self.grid, z)
-        labels = tuple(mode.channel_label.display_label for mode in self.modes)
-        space = (
-            self.spatial_grid
-            if isinstance(self.spatial_grid, RadialGrid | FreeGrid)
-            else None
-        )
-        basis = PlaneBasis(
-            cast("Literal['modal', 'general_modal', 'radial', 'cartesian']", route),
-            identity,
-            labels,
-            space,
+        basis = PlaneBasis.of_run(
+            kind,
+            labels=tuple(mode.channel_label.display_label for mode in self.modes),
+            space=(
+                self.spatial_grid
+                if isinstance(self.spatial_grid, RadialGrid | FreeGrid)
+                else None
+            ),
+            modal=None if self.general is None else self._modal_identity(),
+            modes=self.modes,
+            grid=self.grid,
+            z=problem.initial.z if z is None else z,
         )
         return fill_port(
             problem,
             self.grid,
             route=basis.kind,
             basis=basis,
-            frame=cast("dict[str, object] | None", reference["frame"]),
+            frame=_plane_frame(problem, self.grid, self.frame),
             medium=self.medium,
             tables=None if self.general is None else self.general.tables,
             z=z,
-            modes=tuple(self.modes) if route == "modal" else (),
+            modes=tuple(self.modes) if basis.kind == "modal" else (),
             guide=self.guide if isinstance(self.guide, ModalGuide) else None,
         )
 
@@ -881,12 +1072,15 @@ class Simulation(Displayed):
             the seed a resume's file or a scan point supplies.
         initial_z : float or None, optional
             Absolute launch position in metres. None retains this simulation's
-            launch. An explicit position keeps only existing save planes beyond
-            it, preserving all absolute profiles, propagation tables and the frame.
+            launch. An explicit position keeps the already resolved observations
+            beyond it, which always include the end, and records the new entrance
+            there (SEP 51): it requests no new count. All absolute profiles,
+            propagation tables and the frame are kept.
         configuration : collections.abc.Mapping or None, optional
             Caller keys merged into the derived run's configuration record, and so
             into its configuration hash: the delay of a scan, the label of an input.
-            A key the run already records is refused.
+            A key the run already records is refused. Copied as the constructor's
+            `configuration` is.
         input_identity : str or None, optional
             What an array input is, stated by the caller who already knows: the record
             then holds this string, the dtype and the shape
@@ -982,7 +1176,7 @@ class Simulation(Displayed):
             materials=self.materials,
         )
         # Recorded from what the derived run holds, not from the caller's input.
-        updated.configuration = self._derived_configuration(
+        updated._configuration = self._derived_configuration(
             updated.initial, configuration, coupling
         )
         updated._input_identity = input_identity
@@ -1005,9 +1199,11 @@ class Simulation(Displayed):
         updated._problem = _with_noise(
             dataclasses.replace(original, initial=record), replacement_noise
         )
-        request = self._run_request()
+        request = self.run_request()
         updated._request = request.with_stepper(
-            dataclasses.replace(request.stepper, save_planes=settings.save_planes)
+            dataclasses.replace(
+                request.stepper, save_planes=updated.settings.save_planes
+            )
         )
         route = updated._problem.route
         if isinstance(route, SpatialRoute):
@@ -1091,7 +1287,8 @@ class Simulation(Displayed):
             recorded.update(configuration)
         if coupling is not None:
             recorded["coupling"] = dict(coupling)
-        return recorded
+        # The caller's keys are copied as the constructor copies its configuration.
+        return _frozen_configuration(recorded)
 
     def _check_replaced_array(
         self,
@@ -1273,10 +1470,10 @@ class Simulation(Displayed):
         )
         updated._material_log = self._material_log.copy()
         with _optmat.material_context(updated._material_log):
-            updated.noise, updated._noise_redraw = self._rebound_noise(updated.medium)
+            updated._noise, updated._noise_redraw = self._rebound_noise(updated.medium)
         if self._recipe is not None:
             self._warn_recipe_dropped("with_mixture")
-        updated.initial = self.initial
+        updated._initial = self._initial
         updated._input_identity = self._input_identity
         updated._mixture_selection = self._mixture_selection
         updated._reuse = _mixture_reuse(self, updated, old, mixture, original)
@@ -1355,15 +1552,9 @@ class Simulation(Displayed):
         )
         if self.frame is not None:
             configuration["frame"] = self.frame
-        elif _frame_follows_the_electronic_rule(self.responses, self.grid):
-            # A Raman thg flag kept beta_0 on an envelope grid before the frame
-            # followed the electronic responses alone (issue #77). Recording the
-            # co-moving frame here, and only here, refuses a resume of such an
-            # earlier run by name, which would otherwise continue under another
-            # frame with the same digest; every other run keeps its digest.
-            configuration["frame"] = Frame.comoving(self.grid)
-        # The operator settings of SEP 22 phase 2, recorded only where set, so
-        # every earlier run keeps its digest; a collar as its two numbers.
+        # The operator settings of SEP 22 phase 2, recorded only where set: unset,
+        # each is its documented default, which its absence implies, so the record
+        # stays short. A collar as its two numbers.
         if self.settings.evanescent_rate is not None:
             configuration["evanescent_rate"] = self.settings.evanescent_rate
         if self.settings.spatial_absorber is not None:
@@ -1382,7 +1573,7 @@ class Simulation(Displayed):
         with _optmat.material_context(self._material_log):
             return metadata_for(
                 self.translate(),
-                self._run_request(),
+                self.run_request(),
                 self.grid,
                 modes=self.modes,
                 configuration=configuration,
@@ -1488,7 +1679,7 @@ class Simulation(Displayed):
         entrance's, and they are the geometry the admission check warns about. Scanning
         the midpoints alone would record a radius the run merely passes through -- on a
         50 to 30 micrometre linear taper, 40 rather than 30 micrometres, a third
-        optimistic in every ratio (:func:`solprop.modes.capillary.worst_wall_limits`).
+        optimistic in every ratio (:func:`solprop.modes.wall.worst_wall_limits`).
 
         - Returns: the ``modal`` record, or ``None``.
         """
@@ -1581,7 +1772,7 @@ class Simulation(Displayed):
     ) -> TransverseEdge:
         """Return the transverse edge a free-space run's monitor reads (SEP 40 5.3)."""
         problem = self.translate()
-        planes = self._run_request().observation.save_planes
+        planes = self.run_request().observation.save_planes
         length = float(np.max(planes)) - float(problem.initial.z)
         k_min = self._edge_k_min.get(length)
         if k_min is None:
@@ -1605,7 +1796,7 @@ class Simulation(Displayed):
         *,
         progress: ProgressReporter | ProgressChoice | None = None,
         progress_period: float = DEFAULT_PROGRESS_PERIOD,
-        resume: _ResumeChoice = False,
+        resume: ResumeChoice = False,
         tdse_archive: TDSEArchive | None = None,
         snapshots: SnapshotController | None = None,
         stop: StopFlag | None = None,
@@ -1617,8 +1808,8 @@ class Simulation(Displayed):
         output : solprop.output.store.Output or pathlib.Path or str or None, optional
             Where the planes go: a handler, a path to write an HDF5 file at, or ``None``
             for a :class:`solprop.output.memory.MemoryOutput`. The handler is closed
-            when the run ends, so a file handler is returned closed and is read back
-            with :func:`solprop.output.hdf5.open_file`; a memory handler stays readable.
+            when the run ends and stays readable: a file handler opens its file for
+            each read and closes it again.
             A run with optmat ionisation rates then annotates it with their peak-field
             report (:data:`~solprop.output.metadata.PEAK_FIELDS_ANNOTATION`).
         progress : ProgressReporter, {'auto', 'bar', 'log', 'none'} or None, optional
@@ -1637,10 +1828,13 @@ class Simulation(Displayed):
             file is returned. Only a path can be resumed: the driver has to open the
             file in append mode itself. Noise a constructor drew without a seed is drawn
             again from the seed the file recorded, so re-running the same call continues
-            its file. A file whose last plane was interpolated inside a step is refused
-            unless this is ``"interpolated"``: it then continues afresh from the
+            its file; the redraw is the resume's own, and this simulation keeps its
+            realisation for a later fresh run. A file whose last plane was interpolated
+            inside a step is refused unless this is ``"interpolated"``: it then
+            continues afresh from the
             interpolated field, and the position is recorded in the annotation
-            :data:`~solprop.output.metadata.INTERPOLATED_RESUMES_ANNOTATION`.
+            :data:`~solprop.output.metadata.INTERPOLATED_RESUMES_ANNOTATION` before
+            the first step, so a session that stops later still records it.
         tdse_archive : solprop.output.TDSEArchive or None, optional
             Archive every raw TDSE provider evaluation of a run with a TDSE
             response in this separate HDF5 file (SEP 20 section 5.8); ``None``
@@ -1654,7 +1848,7 @@ class Simulation(Displayed):
             interpolated plane its step crossed. Requires HDF5 and ``fields='all'``.
             Adams history cannot be explicitly disabled. A configured archive is
             copied together with the optical file.
-        stop : object or None, optional
+        stop : solprop.log.StopFlag or None, optional
             This run's own stop flag: any object with an ``is_set()`` method, such as
             a :class:`threading.Event` (SEP 41, S17). It is polled before the first
             step and before every trial step, so the run answers within one step or
@@ -1675,10 +1869,9 @@ class Simulation(Displayed):
 
         Raises
         ------
-        ValueError
-            If `resume` is not one of its three values.
         DriverError
-            If a resume is asked for and `output` is not a path, or the file's last
+            If `resume` is not one of its three values, a resume is asked for and
+            `output` is not a path, or the file's last
             plane was interpolated and `resume` is not ``"interpolated"``; or
             `tdse_archive` is given without a TDSE response or at the
             path of the optical file.
@@ -1711,13 +1904,13 @@ class Simulation(Displayed):
             stop=stop,
         )
 
-    def _run(  # noqa: PLR0915 - run's controls, and the backend it may be handed
+    def _run(
         self,
         output: Output | Path | str | None = None,
         *,
         progress: ProgressReporter | ProgressChoice | None = None,
         progress_period: float = DEFAULT_PROGRESS_PERIOD,
-        resume: _ResumeChoice = False,
+        resume: ResumeChoice = False,
         tdse_archive: TDSEArchive | None = None,
         snapshots: SnapshotController | None = None,
         stop: StopFlag | None = None,
@@ -1725,20 +1918,53 @@ class Simulation(Displayed):
     ) -> Output:
         """Execute the run, on a new backend or on one a caller keeps between runs.
 
+        A resume runs the copy :func:`~solprop.driver.resume._resumed_simulation`
+        returns, so this simulation keeps its own noise realisation; what the run
+        learns about its peak fields is kept here as for any run.
+
         - ``progress_period``: as for :meth:`run`, s.
         - ``kept``: a backend built for this problem but for its input, which is loaded
           and left open for the caller; ``None`` constructs one and closes it. It serves
           a fresh run only, with no TDSE response.
         """
         _check_resume_choice(resume)
+        simulation = self
+        if resume:
+            with _optmat.material_context(self._material_log):
+                simulation = _resumed_simulation(self, output)
+        handler = simulation._execute(
+            output,
+            progress=progress,
+            progress_period=progress_period,
+            resume=resume,
+            tdse_archive=tdse_archive,
+            snapshots=snapshots,
+            stop=stop,
+            kept=kept,
+        )
+        self._peak_fields = simulation._peak_fields
+        return handler
+
+    def _execute(
+        self,
+        output: Output | Path | str | None,
+        *,
+        progress: ProgressReporter | ProgressChoice | None,
+        progress_period: float,
+        resume: ResumeChoice,
+        tdse_archive: TDSEArchive | None,
+        snapshots: SnapshotController | None,
+        stop: StopFlag | None,
+        kept: Backend | None,
+    ) -> Output:
+        """Execute the run on this simulation as it is (:meth:`_run`)."""
         with _optmat.material_context(self._material_log):
-            if resume:
-                _adopt_recorded_seed(self, output)
             problem = self.translate()
-            request = self._run_request()
+            request = self.run_request()
             _refuse_pending_check(problem)
             metadata = self.metadata()
             handler, state = _open_output(output, metadata, resume=resume)
+            next_plane: int | None = None
             if state is not None:
                 next_plane = _validate_resume(
                     problem, request, state, self.settings.tdse_execution
@@ -1760,9 +1986,7 @@ class Simulation(Displayed):
             if tdse_descriptor(problem.route) is not None and not isinstance(
                 handler, CheckpointOutput
             ):
-                raise DriverError(
-                    "TDSE output must support terminal checkpoints and call ledgers"
-                )
+                raise DriverError(_TDSE_OUTPUT_REFUSAL)
             _check_tdse_archive(tdse_archive, problem, handler)
             check_snapshot_request(
                 request,
@@ -1808,11 +2032,11 @@ class Simulation(Displayed):
                 restoration: dict[str, object] = {}
                 start = _start(
                     self,
-                    backend,
                     problem,
                     state,
                     kept=kept is not None,
                     restoration=restoration,
+                    next_plane=next_plane,
                 )
                 _restore_atomic(binding, start)
                 _consistency_gate(self, binding, problem, handler, metadata, backend)
@@ -1835,11 +2059,15 @@ class Simulation(Displayed):
                     stop=stop,
                     recipe=None if self._recipe is None else self._recipe.record(self),
                     restoration=restoration or None,
+                    # Allowed only by resume="interpolated"; the record says where.
+                    interpolated_resume=state is not None and state.interpolated,
                 )
             except StopRequested as error:
-                failure = error
-                # A stop raised by another run's flag is that run's to catch.
+                # A stop raised by another run's flag is that run's to catch. The run's
+                # own stop is not an error, so a resource that fails to close after it
+                # is raised rather than noted on a stop nobody sees.
                 if error.flag is not stop:
+                    failure = error
                     raise
             except BaseException as error:
                 failure = error
@@ -1853,17 +2081,6 @@ class Simulation(Displayed):
                     failure,
                 )
             self._peak_fields = _peak_field_reports(problem, handler, self.responses)
-        if (
-            state is not None
-            and _interpolated(state)
-            and isinstance(handler, PlaneStore)
-        ):
-            # Allowed only by resume="interpolated"; the record says where.
-            earlier = handler.annotations.get(INTERPOLATED_RESUMES_ANNOTATION, [])
-            handler.annotate(
-                INTERPOLATED_RESUMES_ANNOTATION,
-                [*cast("list[JsonValue]", earlier), float(state.plane.z)],
-            )
         if self._peak_fields and isinstance(handler, PlaneStore):
             # Learned only now the run has closed, so outside its record and its
             # configuration hash: a post-run annotation (SEP 3, Q13).
@@ -1949,18 +2166,18 @@ class Simulation(Displayed):
         """
         if self._noise_redraw is None or self.noise is None or self.noise.seed == seed:
             return False
-        self.noise = self._noise_redraw(seed)
+        self._noise = self._noise_redraw(seed)
         if self._problem is not None:
-            self._problem = _with_noise(self._problem, self.noise)
+            self._problem = _with_noise(self._problem, self._noise)
         self._metadata = None
         return True
 
     def _reseeded(self, seed: int) -> "Simulation":
         """Return this run with unseeded noise drawn from `seed`, leaving it as it is.
 
-        A scan's builder may return one object for every point, and a batch keeps each
-        member by reference, so a point's realisation must not land on the object the
-        other points share. Translated first, so that they share its translation.
+        A scan's builder may return one object for every point, so a point's realisation
+        must not land on the object the other points share. Translated first, so that
+        they share its translation.
 
         - Returns: a copy carrying the new realisation and sharing the translation's
           other leaves, with its own material log as any derived run has; or this run,
@@ -2043,8 +2260,13 @@ class Simulation(Displayed):
             columns, on a radial grid; a Cartesian DFT spectrum in V/m, ``n_x*n_y``
             columns, otherwise.
         settings : SimulationSettings
-            Step tolerances, positive save positions in m, statistics and backend.
-            Absolute tolerance has the input spectrum's units.
+            Step tolerances, the saved planes (``n_save`` or positions in m over
+            ``[0, grid.length]``; the run ends at ``grid.length``), statistics and
+            backend. Absolute tolerance has the input spectrum's units. Steps left
+            ``None`` take the keyword routes' fractions of ``grid.length``, and
+            statistics left ``None`` take ``default_spec("radial")`` on a radial grid
+            and ``default_spec("free")`` otherwise (:func:`solprop.stats.default_spec`),
+            with a mixture's per-species statistics beside them.
         frame : solprop.linear.Frame or None, optional
             Moving frame. None uses the declared responses' THG choice.
         noise : {'default', None, 'input', 'modified'}, optional
@@ -2125,7 +2347,7 @@ class Simulation(Displayed):
         if isinstance(space, LineGrid):
             # The run's powers and energies are per metre of y; processing and
             # plotting label them from this key, as for a slab.
-            simulation.configuration["transverse_measure"] = space.transverse_measure
+            simulation._configuration["transverse_measure"] = space.transverse_measure
         return simulation
 
     @classmethod
@@ -2170,8 +2392,12 @@ class Simulation(Displayed):
             amplitudes in sqrt(W/m), shape ``(n_p*n_y, 1, n_omega)``, the mode
             index fastest. Any other pulse is refused by name.
         settings : SimulationSettings
-            Step tolerances, positive save positions in m, statistics and backend.
-            Absolute tolerance has the input spectrum's units, sqrt(W/m).
+            Step tolerances, the saved planes (``n_save`` or positions in m over
+            ``[0, grid.length]``; the run ends at ``grid.length``), statistics and
+            backend. Absolute tolerance has the input spectrum's units, sqrt(W/m).
+            Steps left ``None`` take the keyword routes' fractions of
+            ``grid.length``, and statistics left ``None`` take
+            ``default_spec("free")`` (:func:`solprop.stats.default_spec`).
         frame : solprop.linear.Frame or None, optional
             Moving frame. None uses the declared responses' THG choice, following
             the first mode at ``k_y = 0`` as the modal route does.
@@ -2242,6 +2468,9 @@ class Simulation(Displayed):
             ),
             grid,
         )
+        if settings.stats is None:
+            # The route's statistics, as every other route takes its own.
+            settings = dataclasses.replace(settings, stats=default_spec("free"))
         simulation = cls(
             grid,
             (),
@@ -2264,7 +2493,7 @@ class Simulation(Displayed):
     def from_gnlse(
         cls,
         gamma: float | None,
-        length: float,
+        length: float | None,
         betas: Sequence[float] | np.ndarray | None = None,
         *,
         wavelength: float,
@@ -2319,8 +2548,13 @@ class Simulation(Displayed):
         ----------
         gamma : float or None
             Nonlinear coefficient in 1/(W m), positive for a self-focusing medium.
-        length : float
-            Fibre length, m, positive.
+        length : float or None
+            Fibre length, which is the run's length and its end, m, positive
+            (SEP 51): the grid is built with it, and the default steps
+            derive from it. Required, but ``None`` beside `grid`, which then
+            supplies it as ``grid.length``; a length given beside a grid must agree
+            with ``grid.length`` to within
+            :data:`~solprop.stepper.schedule.LANDING_ULPS` ulps.
         betas : array_like, optional
             Taylor coefficients of ``beta`` about `wavelength`, ``beta_0, beta_1, ...``,
             in s^n/m. ``beta_0`` and ``beta_1`` only fix the frame and change no
@@ -2338,7 +2572,8 @@ class Simulation(Displayed):
             An envelope grid to propagate on instead of building one from `length`,
             `wavelength`, `wavelength_limits` and `trange`. This is the way to choose
             the sample spacing, the oversampling factor or the transform size. A field
-            grid is refused: the GNLSE mapping is the envelope Kerr response.
+            grid is refused: the GNLSE mapping is the envelope Kerr response. Its
+            length is the run's (`length`).
         beta : tuple or callable, optional
             The propagation constant as data instead of a series: a pair of arrays
             ``(omega, beta)`` in rad/s and 1/m with strictly increasing frequencies, or
@@ -2436,7 +2671,8 @@ class Simulation(Displayed):
             A fixed schedule to replay instead of stepping adaptively, which makes a run
             bit-identical on re-running (``docs/dev/stepper.md`` section 8). Its edges
             must contain every save plane, which
-            :meth:`solprop.stepper.schedule.FixedSchedule.uniform` guarantees.
+            :meth:`solprop.stepper.schedule.FixedSchedule.uniform` guarantees, and it
+            must cover the run, from the entrance to the length (SEP 51).
         integrator : Multistep, RungeKutta or LowStorageRungeKutta, optional
             The method that steps the run
             (``docs/guide/numerics/choosing-a-stepper.md``). ``None``, the default,
@@ -2453,12 +2689,13 @@ class Simulation(Displayed):
             Also save the end of every `step_planes`-th accepted step, the
             march's own positions, beside the requested planes (SEP 14);
             ``None``, the default, and ``0`` save the requested planes only.
-        save_planes : array_like, optional
-            Positions along the fibre to save at, m, increasing and positive; the plane
-            at ``z = 0`` is saved as well. Give this or `n_save`.
-        n_save : int, optional
-            Number of planes to store, counting the one at ``z = 0``, spread evenly over
-            the fibre. Default 201.
+        save_planes : sequence of float or None, optional
+            Positions to record the run at, m, finite, strictly increasing and inside
+            ``[0, length]``; the entrance and the end are added when absent, and an
+            empty list records them alone (SEP 51). Give this or `n_save`.
+        n_save : int or None, optional
+            How many evenly spaced observations to record over the run, both ends
+            included: an integer of at least 2. Default 201.
         stats : solprop.stats.StatsSpec, optional
             Which statistics to record at every plane; ``None`` records
             :func:`solprop.stats.default_spec` of a mode-averaged run. A ``periodic``
@@ -2517,6 +2754,7 @@ class Simulation(Displayed):
         >>> simulation.settings.save_planes.tolist()
         [0.005, 0.01]
         """
+        length = _run_length(length, grid)
         materials = MaterialSelection() if materials is None else materials
         _refuse_dispersive_policy(materials, "a GNLSE run's fitted gamma")
         working = _gnlse_grid(
@@ -2559,7 +2797,8 @@ class Simulation(Displayed):
             atol=atol,
             dz_max=dz_max,
             dz_init=dz_init,
-            save_planes=_save_planes(length, save_planes, n_save),
+            save_planes=save_planes,
+            n_save=n_save,
             schedule=schedule,
             integrator=integrator,
             interpolate_planes=interpolate_planes,
@@ -2597,7 +2836,7 @@ class Simulation(Displayed):
     def from_capillary(
         cls,
         radius: float | ZProfile,
-        length: float,
+        length: float | None,
         gas: Gas | str | Mapping[str, float] | Mixture,
         pressure: Pressure | None = None,
         *,
@@ -2622,7 +2861,8 @@ class Simulation(Displayed):
         wall: CoherentWall | None = None,
         taper_coupling: bool = True,
         model: MarcatiliModel = "full",
-        loss: LossSpec = True,
+        alpha: float | LossFunction | None = None,
+        loss_scale: float = 1.0,
         cladding: GlassIndex | complex | None = None,
         susceptibility: GasSusceptibility | None = None,
         temperature: float | ZProfile | None = None,
@@ -2661,7 +2901,6 @@ class Simulation(Displayed):
         polarisation_taper: bool = False,
         node_budget: int | None = None,
         backend: str = "auto",
-        polarisation: str | float | None = None,
         materials: MaterialSelection | None = None,
         tdse: TDSEGasResponse | None = None,
         tdse_execution: TDSEExecution | None = None,
@@ -2682,13 +2921,19 @@ class Simulation(Displayed):
         ----------
         radius : float or solprop.profiles.ZProfile
             Core radius, m, constant or along z.
-        length : float
-            Capillary length, m.
+        length : float or None
+            Capillary length, which is the run's length and its end, m, positive
+            (SEP 51): the grid is built with it, and the default steps and profiles
+            derive from it. Required, but ``None`` beside `grid`, which then
+            supplies it as ``grid.length``; a length given beside a grid must agree
+            with ``grid.length`` to within
+            :data:`~solprop.stepper.schedule.LANDING_ULPS` ulps.
         gas : Gas, str, Mapping or Mixture
-            Built-in gas, mole fractions keyed by species name, or ordered populations
-            carrying their own density paths. A mapping uses total pressure.
+            Built-in gas, mole fractions keyed by species name, or ordered
+            populations carrying their own density paths. A mapping uses
+            total pressure.
         pressure : float, sequence, ZProfile or None, optional
-            None uses one bar for a gas or fractions. Omit pressure beside a Mixture;
+            Required beside a built-in gas or fractions. Omit it beside a Mixture;
             every explicit pressure is refused because it already carries its paths.
             Fill pressure in **bar**: a number for a constant fill, a pair
             ``(p_in, p_out)`` for the steady-flow gradient of
@@ -2726,7 +2971,8 @@ class Simulation(Displayed):
             Requested width of the time window, s. Required unless `grid` is given.
         grid : solprop.grid.TimeGrid or None, optional
             A grid of one's own, instead of the three keywords above; the only way to
-            reach ``dt``, ``ffac`` or the transform size.
+            reach ``dt``, ``ffac`` or the transform size. Its length is the run's
+            (`length`).
         envelope : bool, optional
             Propagate an envelope. Plasma is off by default; explicit ``plasma=True``
             selects cycle averaging of instantaneous rates. Plasma forbids THG.
@@ -2767,9 +3013,9 @@ class Simulation(Displayed):
             for orthonormality. Supplied sets may include TabulatedHollowMode or
             TabulatedMode with their own tables. A supplied set **carries its own
             geometry**: `radius` must agree with every mode's core radius along the run,
-            and a `model`, `loss` or `cladding` declared away from its default must be
-            every mode's own, or the call is refused by name rather than the argument
-            ignored.
+            and a `model`, `alpha`, `loss_scale` or `cladding` declared away from its
+            default must be every mode's own, or the call is refused by name rather
+            than the argument ignored.
         mode_average : bool, optional
             Propagate the one mode **mode-averaged**, as a uniform disc of its effective
             area, instead of resolving it on the transverse rule, as Luna.jl's default
@@ -2807,9 +3053,16 @@ class Simulation(Displayed):
         model : {'full', 'reduced'}, optional
             Which Marcatili model the modes use; beside a supplied set, refused unless
             it is the default or the modes' own.
-        loss : bool, float or callable, optional
-            Propagation loss of the modes; beside a supplied set, refused unless it
-            is the default or the modes' own.
+        alpha : float, callable or None, optional
+            An absolute power attenuation coefficient in 1/m replacing the modes'
+            own loss: a number, or a callable ``alpha(omega)``
+            (:class:`~solprop.modes.capillary.MarcatiliMode`). ``None``, the default,
+            keeps the model's loss. Refused beside a `loss_scale` other than 1 and
+            beside `wall`; beside a supplied set, refused unless it is the modes' own.
+        loss_scale : float, optional
+            Factor on the modes' own loss: ``1.0``, the default, is the model and
+            ``0.0`` lossless. Refused away from 1 beside `wall`; beside a supplied
+            set, refused unless it is the default or the modes' own.
         cladding : GlassIndex, complex or None, optional
             Cladding index; ``None`` is the package's cited silica. Beside a
             supplied set, refused unless it is the default or the modes' own.
@@ -2936,9 +3189,12 @@ class Simulation(Displayed):
             ``1`` with a `tdse` response, which saves every accepted step without
             imposing a landing (SEP 20 section 5.8).
         save_planes : sequence of float or None, optional
-            Positions to save at, m. Give this or `n_save`.
+            Positions to record the run at, m, finite, strictly increasing and inside
+            ``[0, length]``; the entrance and the end are added when absent, and an
+            empty list records them alone (SEP 51). Give this or `n_save`.
         n_save : int or None, optional
-            How many planes to save, counting ``z = 0``.
+            How many evenly spaced observations to record over the run, both ends
+            included: an integer of at least 2.
         stats : solprop.stats.StatsSpec or None, optional
             Which statistics to record; ``None`` takes
             :func:`solprop.stats.default_spec` with the profiles, for a multimode run
@@ -2957,8 +3213,6 @@ class Simulation(Displayed):
             Registry name, or ``"auto"`` (the default) for ``native``, which refuses if
             it isn't installed or this processor is below its baseline. There is no
             fallback, and import or construction errors stay visible.
-        polarisation : str, float or None, optional
-            Refused; this path is scalar.
         materials : solprop.physdata.selection.MaterialSelection or None, optional
             Take the run's built-in materials from optmat under this selection: a gas or
             fraction mapping of built-in gases, ``"air"`` and ``Gas.Air`` resolve
@@ -3008,6 +3262,7 @@ class Simulation(Displayed):
         >>> sorted(simulation.profiles)
         ['core_radius', 'density', 'pressure']
         """
+        length = _run_length(length, grid)
         return _from_hollow(
             cls,
             keyword_request(
@@ -3022,7 +3277,7 @@ class Simulation(Displayed):
     def from_waveguide(
         cls,
         modes: Sequence[Mode],
-        length: float,
+        length: float | None,
         gas: Gas | str | Mapping[str, float] | Mixture | None = None,
         pressure: Pressure | None = None,
         *,
@@ -3031,8 +3286,6 @@ class Simulation(Displayed):
         incident: SpatialPulse | None = None,
         coupling: CouplingModel | None = None,
         kerr_form: KerrForm = "real",
-        observable_rtol: float | None = None,
-        observable_atol: float | None = None,
         pressure_floor: float | None = None,
         vacuum_end: VacuumEnd | None = None,
         wavelength: float,
@@ -3086,7 +3339,6 @@ class Simulation(Displayed):
         polarisation_taper: bool = False,
         node_budget: int | None = None,
         backend: str = "auto",
-        polarisation: str | float | None = None,
         taper_coupling: bool = True,
         materials: MaterialSelection | None = None,
     ) -> "Simulation":
@@ -3106,9 +3358,10 @@ class Simulation(Displayed):
         three-component
         E and H at quadrature nodes, whose material regions own their responses and
         whose channels are Poynting-normalised, so that a channel amplitude is a
-        true-power amplitude by construction. It is qualified on ``numpy_ref`` and the
-        native CPU backend, a declared split block's coupled
-        flow included, and propagates constant geometry on a **field** grid.
+        true-power amplitude by construction. It runs on ``numpy_ref`` and the
+        native backend, its CPU build and its CUDA and HIP device builds alike, a
+        declared split block's coupled flow included, on a **field** grid, for a
+        guide of constant geometry or a solid guide whose geometry moves along z.
         Every gas keyword is refused by name beside a provider, because a guide's
         materials are its regions' and not a fill.
 
@@ -3123,14 +3376,19 @@ class Simulation(Displayed):
             `provider` it must be empty or exactly the guide's own ordered channels:
             a guide supplies its channels itself, and the provider has already
             validated their order against its fields.
-        length : float
-            Waveguide length, m.
+        length : float or None
+            Waveguide length, which is the run's length and its end, m, positive
+            (SEP 51): the grid is built with it, and the default steps and profiles
+            derive from it. Required, but ``None`` beside `grid`, which then
+            supplies it as ``grid.length``; a length given beside a grid must agree
+            with ``grid.length`` to within
+            :data:`~solprop.stepper.schedule.LANDING_ULPS` ulps.
         gas : Gas, str, Mapping, Mixture or None
             Built-in gas, mole fractions keyed by species name, or ordered populations
             carrying their own density paths. A mapping uses total pressure. Required
             without `provider` and refused beside one.
         pressure : float, sequence, ZProfile or None, optional
-            None uses one bar for a gas or fractions. Omit pressure beside a Mixture;
+            Required beside a built-in gas or fractions. Omit it beside a Mixture;
             every explicit pressure is refused because it already carries its paths.
             Fill pressure in **bar**: a number for a constant fill, a pair
             ``(p_in, p_out)`` for the steady-flow gradient of
@@ -3181,7 +3439,7 @@ class Simulation(Displayed):
         kerr_form : {'real', 'analytic'}, optional
             Which instantaneous cubic a general modal run's material regions respond
             with. ``"real"``, the default, is the real-field cubic
-            ``P = eps0 chi3 (E.E) E`` the legacy field route evaluates, third harmonic
+            ``P = eps0 chi3 (E.E) E`` the channel field route evaluates, third harmonic
             included; ``"analytic"`` is the analytic-signal form
             ``eps0 chi3 (2 |E|^2 E + (E.E) E*) / 4``, which carries the fundamental
             band alone and is what a comparison with an envelope route wants. The real
@@ -3190,14 +3448,6 @@ class Simulation(Displayed):
             dispersive electronic policies a region's gas fill takes the dispersive
             cubic in the matching sector: ``"real"`` its full cubic, ``"analytic"``
             its number-conserving sector. Requires `provider`.
-        observable_rtol, observable_atol : float or None, optional
-            Requested accuracy of the named physical observables of a general modal run.
-            ``None``, the only value accepted, means **the solver's own** `rtol` and
-            `atol`: the route's basis is orthonormal in true power, so the controller's
-            weighted norm on the amplitudes already is a norm on the physical channel
-            powers. A different number is refused by name, because the separate error
-            allocation it would ask for -- over the table's interpolation, the
-            transverse rule and the step -- is not implemented. Require `provider`.
         pressure_floor : float or None, optional
             Lowest pressure the fill is allowed to reach, bar; ``None`` takes
             :data:`solprop.profiles.DEFAULT_PRESSURE_FLOOR_FRACTION` of the highest
@@ -3229,7 +3479,8 @@ class Simulation(Displayed):
             Requested width of the time window, s. Required unless `grid` is given.
         grid : solprop.grid.TimeGrid or None, optional
             A grid of one's own, instead of the three keywords above; the only way to
-            reach ``dt``, ``ffac`` or the transform size.
+            reach ``dt``, ``ffac`` or the transform size. Its length is the run's
+            (`length`).
         envelope : bool, optional
             Propagate an envelope. Plasma is off by default; explicit ``plasma=True``
             selects cycle averaging of instantaneous rates. Plasma forbids THG.
@@ -3403,9 +3654,12 @@ class Simulation(Displayed):
             march's own positions, beside the requested planes (SEP 14); ``None``,
             the default, and ``0`` save the requested planes only.
         save_planes : sequence of float or None, optional
-            Positions to save at, m. Give this or `n_save`.
+            Positions to record the run at, m, finite, strictly increasing and inside
+            ``[0, length]``; the entrance and the end are added when absent, and an
+            empty list records them alone (SEP 51). Give this or `n_save`.
         n_save : int or None, optional
-            How many planes to save, counting ``z = 0``.
+            How many evenly spaced observations to record over the run, both ends
+            included: an integer of at least 2.
         stats : solprop.stats.StatsSpec or None, optional
             Which statistics to record; ``None`` takes
             :func:`solprop.stats.default_spec` with the profiles, for a multimode run
@@ -3424,8 +3678,6 @@ class Simulation(Displayed):
             Registry name, or ``"auto"`` (the default) for ``native``, which refuses if
             it isn't installed or this processor is below its baseline. There is no
             fallback, and import or construction errors stay visible.
-        polarisation : str, float or None, optional
-            Refused; this path is scalar.
         taper_coupling : bool, optional
             Carry the taper coupling of a supplied capillary set on a varying radius, as
             :meth:`~solprop.driver.simulation.Simulation.from_capillary` does; ``False``
@@ -3453,6 +3705,7 @@ class Simulation(Displayed):
             provider, a general-guide keyword is given without one, or any supplied
             setting is invalid.
         """
+        length = _run_length(length, grid)
         if provider is not None:
             # The gas-filled keywords are carried to be refused by name if set.
             scope = locals()
@@ -3470,8 +3723,6 @@ class Simulation(Displayed):
             ("incident", incident),
             ("coupling", coupling),
             ("kerr_form", None if kerr_form == "real" else kerr_form),
-            ("observable_rtol", observable_rtol),
-            ("observable_atol", observable_atol),
         ):
             if value is not None:
                 msg = (
@@ -3500,133 +3751,6 @@ class Simulation(Displayed):
         )
 
 
-def _simulation_mixture(simulation: Simulation) -> Mixture:
-    """Require a material declaration the update can identify by component."""
-    if simulation.medium is not None and isinstance(
-        simulation.medium.material, Mixture
-    ):
-        return simulation.medium.material
-    materials = [getattr(mode, "mixture", None) for mode in simulation.modes]
-    if not materials or not isinstance(materials[0], Mixture):
-        raise DriverError("with_mixture needs a Mixture in the modes or spatial medium")
-    material = materials[0]
-    for index, other in enumerate(materials[1:], 1):
-        if serialise(other) != serialise(material):
-            raise DriverError(f"mode {index} carries a different mixture")
-    return material
-
-
-def _same_operator_function(
-    source: Simulation,
-    updated: Simulation,
-    old: Mixture,
-    new: Mixture,
-    expansion: ParameterExpansion | None,
-) -> ParameterExpansion | None:
-    """Keep terms only when every dependency outside their axes is unchanged.
-
-    - ``expansion``: previously sampled coefficients and axis names.
-    - Returns: the old coefficients when the function is identical, else None with a
-      log.
-    """
-    if source.settings.prefactor_index != updated.settings.prefactor_index:
-        logger.info("Mixture update: expansion reuse refused; prefactor_index changed")
-        return None
-    if expansion is None:
-        return None
-    if len(old.components) > 1 and (
-        (old.shared is None) != (new.shared is None)
-        or (
-            old.shared is not None
-            and (old.fractions != new.fractions or old.temperature != new.temperature)
-        )
-    ):
-        logger.info(
-            "Mixture update: rebuild expansion; fill fractions, EOS temperature "
-            "or parameterisation changed"
-        )
-        return None
-    positions = np.asarray(expansion.z_span)
-    if source.medium is not None and updated.medium is not None:
-        paths = [(source.medium.parameter_paths, updated.medium.parameter_paths)]
-    else:
-        paths = [
-            (before.parameter_paths, after.parameter_paths)
-            for before, after in zip(source.modes, updated.modes, strict=True)
-            if isinstance(before, ParameterisedMode)
-            and isinstance(after, ParameterisedMode)
-        ]
-    for before_paths, after_paths in paths:
-        for name, path in before_paths.items():
-            if name in expansion.parameters:
-                continue
-            other = after_paths.get(name)
-            if (
-                other is None
-                or not other.is_constant
-                or not np.array_equal(path(positions), other(positions))
-            ):
-                logger.info(
-                    "Mixture update: rebuild expansion; fixed parameter %s changed",
-                    name,
-                )
-                return None
-    return expansion
-
-
-def _mixture_reuse(
-    source: Simulation,
-    updated: Simulation,
-    old: Mixture,
-    new: Mixture,
-    problem: PropagationProblem,
-) -> TranslationReuse:
-    """Collect eligible immutable translation data after a material-path update."""
-    before = {
-        response.species or old.labels[0]: response
-        for response in source.responses
-        if isinstance(response, RamanResponse)
-    }
-    after = {
-        response.species or new.labels[0]: response
-        for response in updated.responses
-        if isinstance(response, RamanResponse)
-    }
-    kernels = {}
-    for leaf in problem.responses.raman_terms:
-        if _undamped_model_key(before[leaf.label]) == _undamped_model_key(
-            after[leaf.label]
-        ):
-            kernels[leaf.label] = leaf.undamped
-        else:
-            logger.info("Mixture update: rebuild %s undamped Raman model", leaf.label)
-    return TranslationReuse(
-        problem.transform,
-        problem.initial,
-        _same_operator_function(
-            source, updated, old, new, problem.linear.phi_expansion
-        ),
-        _same_operator_function(
-            source, updated, old, new, problem.responses.prefactor_expansion
-        ),
-        kernels,
-        transverse_of(problem.route),
-    )
-
-
-def _undamped_model_key(response: RamanResponse) -> object:
-    """Describe only the inputs to the undamped Raman samples."""
-    models = []
-    for term in response.tensor_terms:
-        model = term.model
-        record = serialise(model)
-        if isinstance(model, (DampedOscillator, RotationalLines)):
-            assert isinstance(record, dict)
-            record.pop("dephasing", None)
-        models.append((term.contraction, record))
-    return models
-
-
 def _warn_adiabatic_taper(modes: Sequence[Mode]) -> None:
     """Warn, once per translation, that a moving multimode set omits its connection.
 
@@ -3638,7 +3762,7 @@ def _warn_adiabatic_taper(modes: Sequence[Mode]) -> None:
     radius alone -- has none. The coherent wall route carries the connection and never
     reaches here, and neither does a run that declined it (``taper_coupling=False``); a
     capillary's contiguous ``HE_1m`` set carries it by default
-    (:func:`solprop.modes.capillary.taper_coupling_block`), so what warns is a moving
+    (:func:`solprop.modes.wall.taper_coupling_block`), so what warns is a moving
     set the coupling is not derived for.
     """
     channels = tuple(modes)

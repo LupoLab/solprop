@@ -16,8 +16,12 @@ import pytest
 from tests.driver.test_sep12_sep14_integration import _Binding
 from tests.hacc_cases import hacc_response, plain, preset_basis
 
-import solprop.driver.tdse_run as tdse_run_module
-from record_numbers import assert_record_numbers, record_skeleton, skeleton_hash
+import solprop.driver.routes.hollow as hollow_route
+from record_numbers import (
+    assert_record_numbers,
+    record_skeleton,
+    skeleton_hash,
+)
 from solprop.driver import Simulation, prop_capillary
 from solprop.driver import tdse as runtime
 from solprop.driver.settings import SimulationSettings
@@ -166,7 +170,7 @@ def test_tdse_execution_alone_and_a_foreign_record_are_refused():
     with pytest.raises(DriverError, match="tdse_execution requires"):
         _capillary(tdse_execution=TDSEExecution())
     # The record's own check, beneath the test session's annotation checker.
-    entry = inspect.unwrap(tdse_run_module._tdse_entry)
+    entry = inspect.unwrap(hollow_route._tdse_entry)
     with pytest.raises(DriverError, match="must be a TDSEGasResponse"):
         entry(
             object(),
@@ -204,16 +208,19 @@ def test_statistics_default_excludes_what_a_tdse_response_cannot_supply():
 def test_tdse_output_defaults_and_their_explicit_overrides():
     final_only = _capillary(tdse=_sae())
     assert final_only.settings.step_planes == 1
-    assert tuple(final_only.settings.save_planes) == (_LENGTH,)
+    assert tuple(np.asarray(final_only.settings.save_planes)) == (_LENGTH,)
     entry = plain(final_only.configuration["tdse_entry"])
     assert entry["requested_planes"] == "final_only"
     assert entry["step_planes"] == {"requested": None, "resolved": 1}
     no_steps = _capillary(tdse=_sae(), step_planes=0)
     assert no_steps.settings.step_planes == 0
     planes = _capillary(tdse=_sae(), n_save=5)
-    assert len(planes.settings.save_planes) == 4 and planes.settings.step_planes == 1
+    assert (
+        len(np.asarray(planes.settings.save_planes)) == 4
+        and planes.settings.step_planes == 1
+    )
     explicit = _capillary(tdse=_sae(), save_planes=[_LENGTH / 2, _LENGTH])
-    assert tuple(explicit.settings.save_planes) == (_LENGTH / 2, _LENGTH)
+    assert tuple(np.asarray(explicit.settings.save_planes)) == (_LENGTH / 2, _LENGTH)
     assert plain(explicit.configuration["tdse_entry"])["requested_planes"] == (
         "explicit"
     )
@@ -221,17 +228,15 @@ def test_tdse_output_defaults_and_their_explicit_overrides():
     assert SimulationSettings.__dataclass_fields__["step_planes"].default == 0
 
 
-# Computed on the base commit of SEP 20 Phase 1: a rate-based capillary call without
-# `tdse` builds this exact configuration, responses, itinerary and statistics. A change
-# of optmat's models would legitimately move it; recompute it there, not here. Until
-# SEP 25 one SHA-256 pinned the whole record, last bits of its derived numbers
-# included, which another platform's libm and FFT move. Its structure is still hashed
-# exactly; its numbers are stored beside this test (recorded from the state the
-# former digest certified) and compared within a bound (tests/record_numbers.py).
-_UNCHANGED = "fe3cea40a780789cb5b8a8d3da0d4cb1abf5aea0654ad6da91c80a2f82f6d9b8"
+# A rate-based capillary call without `tdse` builds this configuration, responses,
+# itinerary and statistics. Its structure is identity metadata and is hashed exactly;
+# its numbers, whose last bits another platform's libm and FFT move, are stored beside
+# this test and compared within a bound (tests/record_numbers.py). A change of optmat's
+# models legitimately moves them: recompute them there, not here.
+_CAPILLARY_DEFAULTS = "e164082efb1559372f4bb2aa1999e7c95654289315b35413d508a2ddb5140381"
 
 
-def test_without_tdse_a_representative_call_is_unchanged():
+def test_a_capillary_call_without_tdse_builds_its_recorded_configuration():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
         simulation = Simulation.from_capillary(
@@ -253,7 +258,7 @@ def test_without_tdse_a_representative_call_is_unchanged():
     record = {
         "configuration": serialise(simulation.configuration),
         "responses": serialise(list(simulation.responses)),
-        "save_planes": [float(x) for x in simulation.settings.save_planes],
+        "save_planes": [float(x) for x in np.asarray(simulation.settings.save_planes)],
         "step_planes": simulation.settings.step_planes,
         "backend": simulation.settings.backend,
         "stats": list(stats.names),
@@ -262,15 +267,15 @@ def test_without_tdse_a_representative_call_is_unchanged():
     skeleton, numbers, floors = record_skeleton(
         json.loads(json.dumps(record, sort_keys=True, default=repr))
     )
-    assert skeleton_hash(skeleton) == _UNCHANGED
+    assert skeleton_hash(skeleton) == _CAPILLARY_DEFAULTS
     assert_record_numbers(
         numbers,
         floors,
         Path(__file__).with_suffix("")
-        / "test_without_tdse_a_representative_call_is_unchanged.npz",
+        / "test_a_capillary_call_without_tdse_builds_its_recorded_configuration.npz",
     )
     assert simulation.settings.step_planes == 0
-    assert len(simulation.settings.save_planes) == 200
+    assert len(np.asarray(simulation.settings.save_planes)) == 200
 
 
 def test_prop_capillary_forwards_the_tdse_keywords(monkeypatch):

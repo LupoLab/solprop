@@ -2,49 +2,28 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-r"""Steady gas flow in a hollow fibre: the fill, the choked end and the flow regime.
+"""Steady gas flow in a hollow fibre: the fill, the choked end and the flow regime.
 
-A hollow fibre filled from gas cells at its ends carries a steady laminar flow. For an
-isothermal ideal gas in Poiseuille flow the mass flow is constant along each stage and
-proportional to :math:`a^4\,p\,\mathrm{d}p/\mathrm{d}z`, which makes :math:`p^2` linear
-in the hydraulic resistance :math:`R = \int a^{-4}\,\mathrm{d}z`
-(:class:`solprop.profiles.PressureGradient`, Pennetta et al., APL Photonics 4, 056105
-(2019), eq. 6). The PV throughput of a stage is
+The steady laminar (Poiseuille) flow of an ideal gas fed from cells at a fibre's ends,
+with ``p^2`` linear in the hydraulic resistance of the bore
+(:func:`solprop.profiles.hydraulic_integral`).
 
-.. math:: Q = \frac{\pi\,(p_h^2 - p_l^2)}{16\,\eta\,R}.
+- **The fill**: :func:`steady_fill` builds a taper-aware
+  :class:`~solprop.profiles.PressureGradient`, raises an outer vacuum end to its choked
+  pressure unless told otherwise (:data:`VacuumEnd`), and checks the flow regime,
+  warning (:class:`~solprop.exceptions.GasFlowWarning`) past
+  :data:`REYNOLDS_LAMINAR_LIMIT` or the Knudsen limits; :func:`temperature_weight` is
+  the flow weight ``eta(T) T`` along a temperature path.
+- **The report**: :func:`flow_report` returns a :class:`FlowReport` of a fill, one
+  :class:`StageFlow` per stage.
+- **Closed forms**: :func:`throughput`, :func:`choked_pressure`, :func:`mass_flow`,
+  :func:`reynolds_number`, :func:`knudsen_number`, and :func:`chamber_pressure`, the
+  pressure at which a pump removes a throughput.
 
-**Choked ends.** An end that exhausts into a pumped chamber cannot pass more than the
-sonic throughput :math:`p_e \pi a_e^2 c`. Equating the two, as HiSol.jl's
-``choked_pressure`` does (which then drops :math:`p_e^2`), gives
-
-.. math:: k (p_h^2 - p_e^2) = p_e, \quad k = \frac{1}{16\,\eta\,c\,a_e^2 R}, \quad
-   p_e = \frac{2 k p_h^2}{1 + \sqrt{1 + 4 k^2 p_h^2}},
-
-solved here in that non-cancelling form. :func:`steady_fill` applies
-:math:`\max(\text{declared}, \text{choked}, \text{floor})` at each outer end that is the
-low end of its stage: a fill "to vacuum" ends at its choked pressure, not at zero and
-not at a numerical floor. ``c`` is the adiabatic sound speed at the fill temperature,
-as HiSol takes it; an independent integration of the one-dimensional compressible
-flow (``tests/test_gasflow.py``) brackets the result between an isothermal and an
-adiabatic wall, which is why the adiabatic speed is kept (``docs/dev/decisions.md``).
-
-**Flow regime.** Gebhardt et al., Opt. Express 29, 6957 (2021), measured output-beam
-instabilities in differentially pumped capillaries from :math:`Re \approx 2040`, worst
-near 2400, and recommend :math:`Re < 2000` (their eq. 4); the laminar fill itself is not
-valid there. With :math:`Re = 4\dot m/(\pi d \eta)` and the mass flow constant along a
-stage, the narrowest point of a taper has the largest Reynolds number. At the other
-extreme the gas stops being a continuum: with :math:`Kn = \lambda / d`, first-order
-wall slip raises the throughput by :math:`8\,Kn`, and above 0.1 the flow is
-transitional. :func:`steady_fill` warns
-(:class:`~solprop.exceptions.GasFlowWarning`) for a Reynolds number above 2000, for a
-stage whose Knudsen number at its mean pressure and narrowest bore exceeds 0.01, or for
-one with more than 1 % of its gas where the Knudsen number exceeds 0.1, and otherwise
-logs the exit's Knudsen number. It does not replace the laminar law: a turbulent or
-rarefied fill is out of scope.
-
-Pressures are in **bar** at this interface (``docs/dev/conventions.md`` section 1);
-throughputs are in Pa m^3 s^-1, with :func:`mbar_litres_per_second` and
-:func:`standard_litres_per_minute` for the units vacuum practice quotes.
+Pressures are in **bar** (``docs/dev/conventions.md`` §1); throughputs are in Pa m^3
+s^-1, with :func:`mbar_litres_per_second` and :func:`standard_litres_per_minute` for the
+units vacuum practice quotes. The manual page ``docs/guide/waveguides/profiles.md``,
+"Steady-flow fills", derives the choke and the regime limits and gives their sources.
 """
 
 import dataclasses
@@ -55,7 +34,6 @@ import math
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Final, Literal, get_args
 
 import numpy as np
@@ -66,7 +44,7 @@ from scipy.integrate import quad
 from scipy.optimize import brentq
 
 from solprop._display import Displayed, engineering, line
-from solprop._validation import choice, positive
+from solprop._validation import PACKAGE_FILES, choice, positive
 from solprop.constants import BAR, K_B, N_A, ROOM_TEMPERATURE, STD_ATMOSPHERE
 from solprop.exceptions import GasFlowWarning, MaterialError, TranslationError
 from solprop.physdata.mixtures import Mixture
@@ -202,13 +180,6 @@ _VISCOSITY_CHECKS: Final = 4
 """Check points per degree at which a trial viscosity law is compared with direct calls:
 ``4 d + 1`` evenly spaced temperatures, never the interpolation nodes themselves."""
 
-_PACKAGE_FILES: Final = (str(Path(__file__).resolve().parent),)
-"""Frames a flow warning skips, so that it names the caller's line, not solprop's.
-
-A fill is built several calls deep inside the package (a constructor, the mixture, the
-builder), and no fixed ``stacklevel`` reaches the user's code from all of them.
-"""
-
 
 @dataclass(frozen=True)
 class _FlowGas:
@@ -247,7 +218,7 @@ class _FlowGas:
             composition=composition,
             temperature=float(temperature),
             viscosity=viscosity(composition, temperature),
-            sound_speed=sound_speed(composition, temperature),
+            sound_speed=sound_speed(composition, temperature=temperature),
             molar_mass=molar_mass(composition),
         )
 
@@ -460,8 +431,8 @@ def throughput(
     gas: Composition | Mixture,
     radius: float | ZProfile,
     length: float,
-    start_bar: float,
-    end_bar: float,
+    start_pressure: float,
+    end_pressure: float,
     *,
     temperature: float = ROOM_TEMPERATURE,
 ) -> float:
@@ -477,7 +448,7 @@ def throughput(
         Core radius in m, > 0, over ``[0, length]``.
     length : float
         Length in m, > 0.
-    start_bar, end_bar : float
+    start_pressure, end_pressure : float
         Pressures in bar at ``z = 0`` and ``z = length``, >= 0.
     temperature : float, optional
         Gas temperature in K.
@@ -501,12 +472,12 @@ def throughput(
     >>> from solprop.gasflow import mbar_litres_per_second, throughput
     >>> q = throughput("N2", 250e-6, 5.0, 4.2, 0.0)
     >>> f"{mbar_litres_per_second(q):.2f}"
-    '15.41'
+    '15.45'
     """
     flow = _FlowGas.of(gas, temperature)
     _, resistance = _resistance(radius, length)
-    high = _checked_pressure(start_bar, "start_bar") * BAR
-    low = _checked_pressure(end_bar, "end_bar") * BAR
+    high = _checked_pressure(start_pressure, "start_pressure") * BAR
+    low = _checked_pressure(end_pressure, "end_pressure") * BAR
     return _poiseuille(flow, high, low, resistance)
 
 
@@ -528,7 +499,7 @@ def choked_pressure(
     gas: Composition | Mixture,
     radius: float | ZProfile,
     length: float,
-    high_bar: float,
+    high_pressure: float,
     *,
     exit_end: Literal["start", "end"] = "end",
     temperature: float = ROOM_TEMPERATURE,
@@ -543,7 +514,7 @@ def choked_pressure(
         Core radius in m, > 0, over ``[0, length]``.
     length : float
         Length in m, > 0.
-    high_bar : float
+    high_pressure : float
         Pressure in bar at the fed end, >= 0.
     exit_end : {'end', 'start'}, optional
         Which end exhausts: ``z = length`` (the default) or ``z = 0``. Its radius sets
@@ -555,7 +526,8 @@ def choked_pressure(
     -------
     float
         The exit pressure in bar below which the exit throughput would exceed the
-        sonic limit; the module docstring gives the relation.
+        sonic limit; ``docs/guide/waveguides/profiles.md``, "A vacuum end is
+        choked", gives the relation.
 
     Raises
     ------
@@ -568,7 +540,7 @@ def choked_pressure(
     --------
     >>> from solprop.gasflow import choked_pressure
     >>> f"{choked_pressure('N2', 250e-6, 5.0, 4.2) * 1e3:.1f}"
-    '224.3'
+    '224.8'
     >>> f"{choked_pressure('Ar', 15e-6, 1.0, 20.0) * 1e3:.1f}"
     '79.1'
     """
@@ -577,21 +549,21 @@ def choked_pressure(
     path, resistance = _resistance(radius, length)
     position = 0.0 if exit_end == "start" else float(length)
     exit_radius = float(path(np.array([position]))[0])
-    high = _checked_pressure(high_bar, "high_bar") * BAR
+    high = _checked_pressure(high_pressure, "high_pressure") * BAR
     return _choke(flow, high, exit_radius, resistance) / BAR
 
 
 def mass_flow(
     gas: Composition | Mixture,
     throughput: float,
-    pressure_bar: float,
+    pressure: float,
     *,
     temperature: float = ROOM_TEMPERATURE,
 ) -> float:
     """Return the mass flow carried by a PV throughput measured at a given pressure.
 
     ``mdot = Q rho(p, T) / p`` with the real-gas mass density at the reference state
-    ``(pressure_bar, temperature)``; a mixture sums its species' partial densities. A
+    ``(pressure, temperature)``; a mixture sums its species' partial densities. A
     throughput is conventionally quoted at the low-pressure end, where the gas is
     close to ideal and this is ``Q M / (R T)``, which is also the limit taken at zero
     pressure.
@@ -602,7 +574,7 @@ def mass_flow(
         One built-in gas, gases to mole fractions, or a mixture with a shared fill.
     throughput : float
         PV throughput in Pa m^3 s^-1, >= 0.
-    pressure_bar : float
+    pressure : float
         Pressure in bar at which the throughput is measured, >= 0.
     temperature : float, optional
         Gas temperature in K.
@@ -627,23 +599,21 @@ def mass_flow(
     """
     flow = _FlowGas.of(gas, temperature)
     rate = _checked_pressure(throughput, "throughput")
-    return rate * _mass_per_pv(flow, _checked_pressure(pressure_bar, "pressure_bar"))
+    return rate * _mass_per_pv(flow, _checked_pressure(pressure, "pressure"))
 
 
-def _mass_per_pv(flow: _FlowGas, pressure_bar: float) -> float:
+def _mass_per_pv(flow: _FlowGas, pressure: float) -> float:
     """Return ``rho / p`` in kg per Pa m^3 at a pressure, real-gas where it matters.
 
-    - ``pressure_bar``: pressure in bar, >= 0.
+    - ``pressure``: pressure in bar, >= 0.
     """
-    if pressure_bar == 0.0:
+    if pressure == 0.0:
         return flow.molar_mass / (_GAS_CONSTANT * flow.temperature)
     total = math.fsum(
-        member.density(fraction * pressure_bar, flow.temperature)
-        * member.molar_mass
-        / N_A
+        member.density(fraction * pressure, flow.temperature) * member.molar_mass / N_A
         for member, fraction in _composition(flow.composition, "density")
     )
-    return total / (pressure_bar * BAR)
+    return total / (pressure * BAR)
 
 
 def reynolds_number(
@@ -690,7 +660,7 @@ def reynolds_number(
     >>> import numpy as np
     >>> from solprop.gasflow import reynolds_number
     >>> reynolds_number("N2", 1e-5, 250e-6, np.array([0.0])).round(1)
-    array([1450.2])
+    array([1453.6])
     """
     flow = _FlowGas.of(gas, temperature)
     rate = _checked_pressure(mass_flow, "mass_flow")
@@ -714,7 +684,7 @@ def _reynolds(
 
 def knudsen_number(
     gas: Composition | Mixture,
-    pressure_bar: ArrayLike | float,
+    pressure: ArrayLike | float,
     radius: ArrayLike | float,
     *,
     temperature: float = ROOM_TEMPERATURE,
@@ -725,10 +695,10 @@ def knudsen_number(
     ----------
     gas : Gas, str, Species, Mapping or Mixture
         One built-in gas, gases to mole fractions, or a mixture with a shared fill.
-    pressure_bar : array_like or float
+    pressure : array_like or float
         Pressure in bar, >= 0; zero gives an infinite Knudsen number.
     radius : array_like or float
-        Core radius in m, > 0, broadcast against `pressure_bar`.
+        Core radius in m, > 0, broadcast against `pressure`.
     temperature : float, optional
         Gas temperature in K.
 
@@ -751,7 +721,7 @@ def knudsen_number(
     >>> f"{float(knudsen_number('N2', 0.01, 250e-6)):.4f}"
     '0.0130'
     """
-    pressures = np.asarray(pressure_bar, dtype=float)
+    pressures = np.asarray(pressure, dtype=float)
     radii = np.asarray(radius, dtype=float)
     if not np.all(np.isfinite(pressures)) or np.any(pressures < 0.0):
         raise TranslationError("pressures must be finite and not negative")
@@ -817,17 +787,17 @@ def chamber_pressure(
 
 
 def _pump_excess(
-    pressure_bar: float, *, pump_speed: Callable[[float], float], rate: float
+    pressure: float, *, pump_speed: Callable[[float], float], rate: float
 ) -> float:
     """Return a pump's throughput less the gas's at a chamber pressure.
 
-    - ``pressure_bar``: chamber pressure in bar.
+    - ``pressure``: chamber pressure in bar.
     - ``pump_speed``: pumping speed in m^3 s^-1 as a function of the pressure in bar.
     - ``rate``: the gas throughput in Pa m^3 s^-1.
     - Returns: ``p S(p) - Q`` in Pa m^3 s^-1.
     """
-    speed = positive(pump_speed(pressure_bar), "pump speed in m^3/s", TranslationError)
-    return pressure_bar * BAR * speed - rate
+    speed = positive(pump_speed(pressure), "pump speed in m^3/s", TranslationError)
+    return pressure * BAR * speed - rate
 
 
 def mbar_litres_per_second(throughput: float) -> float:
@@ -898,7 +868,7 @@ class StageFlow(Displayed):
     ----------
     start, end : float
         The stage's ends in m.
-    start_bar, end_bar : float
+    start_pressure, end_pressure : float
         The fill's pressures in bar at the two ends.
     temperature : float
         Gas temperature in K.
@@ -929,8 +899,8 @@ class StageFlow(Displayed):
 
     start: float
     end: float
-    start_bar: float
-    end_bar: float
+    start_pressure: float
+    end_pressure: float
     temperature: float
     throughput: float
     mass_flow: float
@@ -951,7 +921,9 @@ class StageFlow(Displayed):
         ``knudsen_end`` when the flow runs towards +z, else ``knudsen_start``.
         """
         return (
-            self.knudsen_end if self.end_bar <= self.start_bar else self.knudsen_start
+            self.knudsen_end
+            if self.end_pressure <= self.start_pressure
+            else self.knudsen_start
         )
 
     @property
@@ -1001,7 +973,7 @@ class FlowReport(Displayed):
         The gas viscosity in Pa s.
     sound_speed : float
         The dilute adiabatic sound speed in m s^-1.
-    choked_start_bar, choked_end_bar : float or None
+    choked_start_pressure, choked_end_pressure : float or None
         The choked pressure in bar of the first and last outer end, where that end is
         the low end of its stage; ``None`` where it is not.
     start_is_choked, end_is_choked : bool
@@ -1012,8 +984,8 @@ class FlowReport(Displayed):
     stages: tuple[StageFlow, ...]
     viscosity: float
     sound_speed: float
-    choked_start_bar: float | None
-    choked_end_bar: float | None
+    choked_start_pressure: float | None
+    choked_end_pressure: float | None
     start_is_choked: bool
     end_is_choked: bool
 
@@ -1080,8 +1052,8 @@ class FlowReport(Displayed):
                 )
             )
         for name, value, flag in (
-            ("start", self.choked_start_bar, self.start_is_choked),
-            ("end", self.choked_end_bar, self.end_is_choked),
+            ("start", self.choked_start_pressure, self.start_is_choked),
+            ("end", self.choked_end_pressure, self.end_is_choked),
         ):
             if value is not None:
                 state = "choked" if flag else "not choked"
@@ -1170,8 +1142,8 @@ def _stage_flow(  # noqa: PLR0917 - called positionally
     return StageFlow(
         start=float(samples[0]),
         end=float(samples[-1]),
-        start_bar=first,
-        end_bar=second,
+        start_pressure=first,
+        end_pressure=second,
         temperature=temperature,
         throughput=rate,
         mass_flow=mass,
@@ -1267,7 +1239,7 @@ def _transitional(
 
 def _outer_chokes(
     flows: tuple[_FlowGas, _FlowGas],
-    pressures_bar: Float[np.ndarray, " n_positions"],
+    pressures: Float[np.ndarray, " n_positions"],
     exit_radii: tuple[float, float],
     resistances: tuple[float, float],
 ) -> tuple[float | None, float | None]:
@@ -1275,7 +1247,7 @@ def _outer_chokes(
 
     - ``flows``: the gas properties at the first and the last end: the same object at a
       constant temperature, each end's own along a temperature path.
-    - ``pressures_bar``: stage pressures in bar.
+    - ``pressures``: stage pressures in bar.
     - ``exit_radii``: the core radius in m at the first and the last position.
     - ``resistances``: the ``int a^-4 dz`` in m^-3 of the first and the last stage;
       along a temperature path ``int (eta T) / (eta_e T_e) a^-4 dz`` with the end's own
@@ -1289,8 +1261,8 @@ def _outer_chokes(
         (0, 1, flows[0], exit_radii[0], resistances[0]),
         (-1, -2, flows[1], exit_radii[1], resistances[1]),
     ):
-        if pressures_bar[end] < pressures_bar[other]:
-            high = float(pressures_bar[other]) * BAR
+        if pressures[end] < pressures[other]:
+            high = float(pressures[other]) * BAR
             chokes.append(_choke(flow, high, exit_radius, float(resistance)) / BAR)
         else:
             chokes.append(None)
@@ -1397,7 +1369,7 @@ def flow_report(
     >>> fill = steady_fill("N2", [0.0, 5.0], [2.9, 0.0], radius=250e-6)
     >>> report = flow_report(fill, "N2", radius=250e-6)
     >>> round(report.peak_reynolds), report.end_is_choked
-    (1223, True)
+    (1229, True)
     """
     kelvin = _checked_temperature(temperature, "the flow")
     path = as_profile(radius)
@@ -1416,8 +1388,8 @@ def flow_report(
         ),
         viscosity=flow.viscosity,
         sound_speed=flow.sound_speed,
-        choked_start_bar=choked_start,
-        choked_end_bar=choked_end,
+        choked_start_pressure=choked_start,
+        choked_end_pressure=choked_end,
         start_is_choked=_at_choke(float(fill.pressures[0]), choked_start),
         end_is_choked=_at_choke(float(fill.pressures[-1]), choked_end),
     )
@@ -1468,7 +1440,7 @@ def temperature_weight(
     >>> from solprop.profiles import Linear
     >>> weight = temperature_weight("N2", Linear(293.15, 350.0, 1.0), [0.0, 1.0])
     >>> f"{float(weight(np.array([0.0]))[0]):.4e}"
-    '5.1476e-03'
+    '5.1355e-03'
     """
     edges = _checked_edges(positions, "temperature_weight")
     kelvin = _checked_temperature(temperature, "the flow")
@@ -1480,7 +1452,7 @@ def temperature_weight(
 def steady_fill(
     gas: Composition | Mixture,
     positions: Sequence[float] | np.ndarray,
-    pressures_bar: Sequence[float] | np.ndarray,
+    pressures: Sequence[float] | np.ndarray,
     *,
     radius: float | ZProfile,
     temperature: float | ZProfile = ROOM_TEMPERATURE,
@@ -1514,7 +1486,7 @@ def steady_fill(
         a shared fill.
     positions : array_like
         Stage boundaries in m, strictly increasing, at least two.
-    pressures_bar : array_like
+    pressures : array_like
         Declared pressure in bar at each boundary, >= 0.
     radius : float or ZProfile
         Core radius in m, > 0, over the fill.
@@ -1562,7 +1534,7 @@ def steady_fill(
     """
     choice(vacuum_end, "vacuum_end", get_args(VacuumEnd), TranslationError)
     edges = _checked_edges(positions, "steady_fill")
-    declared = _checked_pressures(edges, pressures_bar)
+    declared = _checked_pressures(edges, pressures)
     path = as_profile(radius)
     kelvin = _checked_temperature(temperature, "the steady-flow fill")
     try:
@@ -1664,7 +1636,7 @@ def _check_regime(report: FlowReport) -> None:
             "bore",
             GasFlowWarning,
             stacklevel=2,
-            skip_file_prefixes=_PACKAGE_FILES,
+            skip_file_prefixes=PACKAGE_FILES,
         )
     for stage in report.stages:
         span = f"{stage.start:.4g} m to {stage.end:.4g} m"
@@ -1684,7 +1656,7 @@ def _check_regime(report: FlowReport) -> None:
                 "more",
                 GasFlowWarning,
                 stacklevel=2,
-                skip_file_prefixes=_PACKAGE_FILES,
+                skip_file_prefixes=PACKAGE_FILES,
             )
         else:
             logger.info(

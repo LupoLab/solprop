@@ -33,13 +33,16 @@ from flow_parity import LENGTH as FLOW_LENGTH
 from flow_parity import build as flow_case
 from march_bounds import TIGHTER, assert_in_envelope
 from solprop.backends import available
-from solprop.backends.host.driver import HostDriver
+from solprop.backends.events import ObservationReady
 from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.backends.numpy_ref.session import HostSession
+from solprop.backends.numpy_ref.workspace import NumpyWorkspace
 from solprop.backends.registry import select
+from solprop.backends.session import Start
 from solprop.exceptions import OutputError, SolpropWarning
 from solprop.log import NullReporter
 from solprop.output import HDF5Output
-from solprop.output.hdf5 import open_file, resume
+from solprop.output.hdf5 import open_file, read_resume_state
 from solprop.output.metadata import _example_metadata
 from solprop.output.records import MarchSnapshot, SavedPlane
 from solprop.stepper import Multistep, RungeKutta
@@ -169,7 +172,7 @@ def test_a_resumed_run_is_the_uninterrupted_one(
         CASES[case](build_simulation, rtol=RTOL / TIGHTER), tmp_path / "tight.h5"
     )
     run_until(build(), part, after=2)
-    state = resume(part)
+    state = read_resume_state(part)
     assert state.march is not None
     assert state.march.z == state.plane.z
     with caplog.at_level(logging.INFO, logger="solprop.driver"):
@@ -193,7 +196,7 @@ def test_a_run_stopped_between_planes_continues_from_its_checkpoint(
         soliton(build_simulation, "numpy_ref", rtol=RTOL / TIGHTER),
         tmp_path / "tight.h5",
     )
-    original = NumpyRefBackend._adams_lab_source
+    original = NumpyWorkspace.lab_source
     planes = [0.0, *build().settings.save_planes.tolist()]
     positions = []
 
@@ -201,16 +204,18 @@ def test_a_run_stopped_between_planes_continues_from_its_checkpoint(
         # The first call after a step accepted strictly between two planes past the
         # first: the run stops there, with no plane to resume from.
         last = positions[-1] if positions else 0.0
-        if last > planes[1] and not any(np.isclose(last, one) for one in planes):
+        if last > planes[1] and not any(
+            np.isclose(last, one, atol=0.0) for one in planes
+        ):
             raise CrashError("the source failed")
         positions.append(position)
         return original(self, field, position, *args, **keywords)
 
     with monkeypatch.context() as patch:
-        patch.setattr(NumpyRefBackend, "_adams_lab_source", failing)
+        patch.setattr(NumpyWorkspace, "lab_source", failing)
         with pytest.raises(CrashError):
             build().run(part, progress="none")
-    state = resume(part)
+    state = read_resume_state(part)
     assert state.checkpoint is not None
     assert state.march is not None and state.march.z == state.checkpoint.plane.z
     with open_file(whole) as first:
@@ -233,7 +238,7 @@ def test_without_the_history_a_resume_starts_afresh(build_simulation, tmp_path):
         tmp_path / "tight.h5",
     )
     run_until(build(), part, after=2)
-    assert resume(part).march is None
+    assert read_resume_state(part).march is None
     build().run(part, resume=True, progress="none")
     found, truth = fields(part)[1], fields(whole)[1]
     # A fresh history at order one is a different trajectory, as accurate as the first.
@@ -249,13 +254,13 @@ def test_a_snapshot_over_the_default_size_is_kept_only_on_request(
     path = tmp_path / "run.h5"
     with caplog.at_level(logging.INFO, logger="solprop.driver.run"):
         soliton(build_simulation, "numpy_ref")().run(path, progress="none")
-    assert resume(path).march is None
+    assert read_resume_state(path).march is None
     assert "resume_history=True keeps it" in caplog.text
     asked = tmp_path / "asked.h5"
     soliton(build_simulation, "numpy_ref", resume_history=True)().run(
         asked, progress="none"
     )
-    assert resume(asked).march is not None
+    assert read_resume_state(asked).march is not None
 
 
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
@@ -270,15 +275,15 @@ def test_a_snapshot_over_the_default_size_is_never_copied(
     def refuse(*_):
         pytest.fail("a snapshot over the limit was taken")
 
-    # The reference's session takes its driver's; the native session its own.
-    monkeypatch.setattr(HostDriver, "march_snapshot", refuse)
+    # Each session takes its own.
+    monkeypatch.setattr(HostSession, "march_snapshot", refuse)
     if backend == "native":
         monkeypatch.setattr(
             "solprop_native.session.NativeSession.march_snapshot", refuse
         )
     path = tmp_path / "run.h5"
     soliton(build_simulation, backend)().run(path, progress="none")
-    assert resume(path).march is None
+    assert read_resume_state(path).march is None
 
 
 @pytest.mark.parametrize(
@@ -292,7 +297,7 @@ def test_a_snapshot_s_size_is_known_without_it(build_simulation, integrator):
     backend = "numpy_ref"
     simulation = soliton(build_simulation, backend, integrator=integrator)()
     problem = simulation.translate()
-    run_request = simulation._run_request()
+    run_request = simulation.run_request()
     engine = cast(
         "Any",
         select(
@@ -305,15 +310,52 @@ def test_a_snapshot_s_size_is_known_without_it(build_simulation, integrator):
         ),
     )
     try:
-        engine.set_initial(problem.initial.field0, None, z=problem.initial.z)
-        assert engine.march_snapshot_nbytes(0.0) is None
-        engine.propagate_to(0.5 * LENGTH)
-        snapshot = engine.march_snapshot()
+        session = _started(engine, problem, run_request)
+        # No history at the launch.
+        assert session.march_snapshot_nbytes() is None
+        snapshot, nbytes = _first_plane_snapshot(session)
         assert snapshot is not None
-        assert engine.march_snapshot_nbytes(snapshot.z) == snapshot.nbytes
-        assert engine.march_snapshot_nbytes(0.5 * snapshot.z) is None
+        assert nbytes == snapshot.nbytes
+        session.close()
     finally:
         engine.close()
+
+
+def _started(backend, problem, run_request, z=None, march=None):
+    """Start the reference's session at `z` (the launch by default), with `march`."""
+    position = float(problem.initial.z) if z is None else float(z)
+    planes = run_request.observation.save_planes
+    start = Start(
+        field=problem.initial.field0,
+        z=position,
+        plane_index=int(np.searchsorted(planes, position, side="right")),
+        march=march,
+    )
+    return backend.prepare(problem, run_request).start(start, owns=False)
+
+
+def _first_plane_snapshot(session):
+    """Advance past the launch to the first plane; return its snapshot and size."""
+    while True:
+        batch = session.advance()
+        event = batch.events[-1]
+        if isinstance(event, ObservationReady) and event.plane_index >= 0:
+            break
+        session.acknowledge(batch.receipt)
+    snapshot = session.march_snapshot(event.ticket)
+    nbytes = session.march_snapshot_nbytes()
+    session.acknowledge(batch.receipt)
+    return snapshot, nbytes
+
+
+def _launch_snapshot(session):
+    """Return the method history at a session's launch plane, before any step."""
+    batch = session.advance()
+    (event,) = batch.events
+    assert isinstance(event, ObservationReady)
+    snapshot = session.march_snapshot(event.ticket)
+    session.acknowledge(batch.receipt)
+    return snapshot
 
 
 @pytest.mark.medium
@@ -338,32 +380,39 @@ def test_a_snapshot_from_another_run_is_not_continued(build_simulation):
         length=LENGTH, n_save=N_SAVE, backend="numpy_ref", integrator=Multistep()
     )
     problem = simulation.translate()
-    run_request = simulation._run_request()
+    run_request = simulation.run_request()
     backend = NumpyRefBackend(problem, run_request, grid=simulation.grid)
     try:
-        backend.set_initial(problem.initial.field0, None)
-        backend.propagate_to(float(run_request.stepper.save_planes[0]))
-        snapshot = backend.march_snapshot()
+        session = _started(backend, problem, run_request)
+        snapshot, _ = _first_plane_snapshot(session)
+        session.close()
         assert snapshot is not None
-        backend.set_initial(problem.initial.field0, None)
-        assert "resumes at z = 0.0 m" in str(backend.restore_march(snapshot))
-        backend.set_initial(problem.initial.field0, None, z=snapshot.z)
-        assert backend.restore_march(snapshot) is None
+        session = _started(backend, problem, run_request, march=snapshot)
+        assert "resumes at z = 0.0 m" in str(cast("Any", session).march_refusal)
+        session.close()
+        session = _started(backend, problem, run_request, snapshot.z, snapshot)
+        assert cast("Any", session).march_refusal is None
+        session.close()
         moved = snapshot.__class__(
             **{**vars(snapshot), "history_key": INTERACTION.history_key},
         )
-        backend.set_initial(problem.initial.field0, None, z=snapshot.z)
-        assert "history was kept by" in str(backend.restore_march(moved))
+        session = _started(backend, problem, run_request, snapshot.z, moved)
+        assert "history was kept by" in str(cast("Any", session).march_refusal)
+        session.close()
     finally:
         backend.close()
     runge_kutta = build_simulation(
         length=LENGTH, n_save=N_SAVE, backend="numpy_ref", integrator=RungeKutta()
     )
-    problem, run_request = runge_kutta.translate(), runge_kutta._run_request()
+    problem, run_request = runge_kutta.translate(), runge_kutta.run_request()
     backend = NumpyRefBackend(problem, run_request, grid=runge_kutta.grid)
     try:
-        assert backend.march_snapshot() is None
-        assert "Runge-Kutta" in str(backend.restore_march(snapshot))
+        session = _started(backend, problem, run_request)
+        assert _launch_snapshot(session) is None
+        session.close()
+        session = _started(backend, problem, run_request, snapshot.z, snapshot)
+        assert "Runge-Kutta" in str(cast("Any", session).march_refusal)
+        session.close()
     finally:
         backend.close()
 
@@ -378,7 +427,7 @@ def test_native_keeps_its_history_resident_and_continues_it(
     build = soliton(build_simulation, "native")
     path = tmp_path / "run.h5"
     run_until(build(), path, after=2)
-    march = resume(path).march
+    march = read_resume_state(path).march
     assert march is not None and set(march.rows) == {"store"}
     with caplog.at_level(logging.INFO, logger="solprop.driver"):
         build().run(path, resume=True, progress="none")
@@ -450,7 +499,7 @@ def test_a_rewritten_snapshot_holds_only_its_own_rows(tmp_path):
     store = np.zeros((4, 1, 1, 1, 4), complex)
     compensated = {"store": store, "states": store + 1, "rates": store + 2}
     saved_with(path, march(rows=compensated), march(rows={"store": store + 3}))
-    snapshot = resume(path).march
+    snapshot = read_resume_state(path).march
     assert snapshot is not None
     assert set(snapshot.rows) == {"store"}
     assert np.array_equal(snapshot.rows["store"], store + 3)
@@ -459,10 +508,10 @@ def test_a_rewritten_snapshot_holds_only_its_own_rows(tmp_path):
 def test_the_history_key_crosses_the_file_and_a_rewrite_replaces_it(tmp_path):
     path = tmp_path / "run.h5"
     saved_with(path, march(history_key="adams-pec2/3"))
-    snapshot = resume(path).march
+    snapshot = read_resume_state(path).march
     assert snapshot is not None and snapshot.history_key == "adams-pec2/3"
     saved_with(path, march(history_key="adams-pec2/3"), march())
-    snapshot = resume(path).march
+    snapshot = read_resume_state(path).march
     assert snapshot is not None and snapshot.history_key == "adams"
 
 
@@ -472,7 +521,7 @@ def test_the_collar_flag_crosses_the_file(tmp_path, quiet):
     # returns to its stable step (SEP 39 R9), so a resume carries it exactly.
     path = tmp_path / "run.h5"
     saved_with(path, march(collar_was_quiet=quiet))
-    snapshot = resume(path).march
+    snapshot = read_resume_state(path).march
     assert snapshot is not None
     assert snapshot.collar_was_quiet is quiet
 
@@ -482,7 +531,7 @@ def test_a_snapshot_taken_elsewhere_is_not_returned(tmp_path):
     # snapshot's own rewrite was not -- describes another state.
     path = tmp_path / "run.h5"
     saved_with(path, march(z=0.2, positions=np.array([0.15, 0.2])))
-    assert resume(path).march is None
+    assert read_resume_state(path).march is None
 
 
 @pytest.mark.parametrize(
@@ -505,7 +554,7 @@ def test_an_unreadable_snapshot_is_ignored_with_a_warning(
     with h5py.File(path, "a") as file:
         damage(file["march_snapshot"])
     with caplog.at_level(logging.WARNING, logger="solprop.output.hdf5"):
-        state = resume(path)
+        state = read_resume_state(path)
     assert state.march is None
     assert state.plane.z == 0.25
     assert "ignoring the unreadable march snapshot" in caplog.text
@@ -518,7 +567,7 @@ def test_a_kept_history_is_set_aside_on_request(build_simulation, tmp_path, capl
     whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
     soliton(build_simulation, "numpy_ref")().run(whole, progress="none")
     run_until(soliton(build_simulation, "numpy_ref")(), part, after=2)
-    assert resume(part).march is not None
+    assert read_resume_state(part).march is not None
     afresh = soliton(build_simulation, "numpy_ref", resume_history=False)()
     with caplog.at_level(logging.INFO, logger="solprop.driver"):
         afresh.run(part, resume=True, progress="none")
@@ -548,7 +597,7 @@ def test_rows_that_do_not_fit_the_store_start_the_history_afresh(
         store = np.asarray(rows["store"])
         del rows["store"]
         rows["store"] = store[:-1]
-    assert resume(part).march is not None
+    assert read_resume_state(part).march is not None
     with pytest.warns(
         SolpropWarning, match="the Adams history starts afresh: the snapshot's 'store'"
     ):
@@ -567,20 +616,22 @@ def test_rows_another_history_keeps_are_refused_by_name(build_simulation):
         length=LENGTH, n_save=N_SAVE, backend="numpy_ref", integrator=Multistep()
     )
     problem = simulation.translate()
-    run_request = simulation._run_request()
+    run_request = simulation.run_request()
     backend = NumpyRefBackend(problem, run_request, grid=simulation.grid)
     try:
-        backend.set_initial(problem.initial.field0, None)
-        backend.propagate_to(float(run_request.stepper.save_planes[0]))
-        snapshot = backend.march_snapshot()
+        session = _started(backend, problem, run_request)
+        snapshot, _ = _first_plane_snapshot(session)
+        session.close()
         assert snapshot is not None
         rows = {**snapshot.rows, "states": snapshot.rows["store"]}
-        backend.set_initial(problem.initial.field0, None, z=snapshot.z)
-        reason = backend.restore_march(dataclasses.replace(snapshot, rows=rows))
-        assert reason == (
+        damaged = dataclasses.replace(snapshot, rows=rows)
+        session = _started(backend, problem, run_request, snapshot.z, damaged)
+        assert cast("Any", session).march_refusal == (
             "the numpy_ref backend cannot continue this Adams history: its engine "
             "keeps no ['states'] rows"
         )
-        assert backend.march_snapshot() is None
+        # Nothing of it was installed: the march starts afresh, with no history.
+        assert _launch_snapshot(session) is None
+        session.close()
     finally:
         backend.close()

@@ -45,7 +45,7 @@ def declaration():
     grid = refine_response_grid(
         FieldGrid.from_limits(0.001, 800e-9, (500e-9, 1e-6), 8e-15), TDSESampling(64)
     )
-    mode = MarcatiliMode(125e-6, "He", 0.1, cladding=1.45, loss=False)
+    mode = MarcatiliMode(125e-6, "He", 0.1, cladding=1.45, loss_scale=0.0)
     basis = TDSEBasis(
         "manufactured", (0.0, 1e-9), (8,), 3, 1e-16, source="admission fixture"
     )
@@ -100,7 +100,7 @@ def admitted_request(admitted_translation):
     return admitted_translation.request
 
 
-def test_legacy_helium_mode_refuses_a_separate_nonlinear_density(declaration):
+def test_a_single_gas_helium_mode_refuses_a_separate_nonlinear_density(declaration):
     _, mode, _ = declaration
     assert mode.mixture is None
     with pytest.raises(TranslationError, match=r"density.*helium fill"):
@@ -125,14 +125,14 @@ def test_initial_seam_refuses_invalid_absolute_positions(admitted, z):
 
 
 @pytest.mark.parametrize("periodic", [False, True])
-def test_manual_atomic_seam_refuses_legacy_plasma_statistics(
+def test_manual_atomic_seam_refuses_the_rate_model_statistics(
     admitted, admitted_request, periodic
 ):
     stats = StatsSpec(
         names=("energy", "electron_density"),
         periodic=("electron_density",) if periodic else (),
     )
-    with pytest.raises(TranslationError, match="TDSE does not define legacy"):
+    with pytest.raises(TranslationError, match="TDSE does not define the rate-model"):
         validate_run(admitted, admitted_request.for_run(stats=stats))
 
 
@@ -221,14 +221,23 @@ def test_seam_rejects_a_changed_current_sign_or_crop_factor(
         )
 
 
-@pytest.mark.parametrize("flag", ["has_plasma", "has_raman", "mode_averaged"])
+@pytest.mark.parametrize(
+    ("flag", "reason"),
+    [
+        ("has_plasma", "a plasma response"),
+        ("has_raman", "a Raman response"),
+        ("mode_averaged", "a mode-averaged transform"),
+    ],
+)
 def test_seam_rejects_unsupported_flags_before_atomic_setup(
-    admitted, flag, admitted_request
+    admitted, flag, reason, admitted_request
 ):
     damaged = dataclasses.replace(
         admitted, flags=dataclasses.replace(admitted.flags, **{flag: True})
     )
-    with pytest.raises(TranslationError, match="scalar resolved modal Adams"):
+    with pytest.raises(
+        TranslationError, match=f"scalar resolved modal Adams route, not {reason}$"
+    ):
         validate_run(damaged, admitted_request)
 
 
@@ -253,13 +262,19 @@ def test_seam_admits_the_input_draw_and_rejects_the_modified_one(
     if model == "input":
         validate_run(noisy, admitted_request)
         return
-    with pytest.raises(TranslationError, match="scalar resolved modal Adams"):
+    with pytest.raises(
+        TranslationError, match=r"Adams route, not the 'modified' noise model$"
+    ):
         validate_run(noisy, admitted_request)
 
 
-@pytest.mark.parametrize("interpolate", [False, True], ids=["no-adams", "dense"])
+@pytest.mark.parametrize(
+    ("interpolate", "reason"),
+    [(False, "a method other than Adams"), (True, "interpolated save planes")],
+    ids=["no-adams", "dense"],
+)
 def test_seam_requires_adams_and_landed_save_planes(
-    admitted, interpolate, admitted_request
+    admitted, interpolate, reason, admitted_request
 ):
     damaged, damaged_request = (
         admitted,
@@ -273,7 +288,7 @@ def test_seam_requires_adams_and_landed_save_planes(
             )
         ),
     )
-    with pytest.raises(TranslationError, match="scalar resolved modal Adams"):
+    with pytest.raises(TranslationError, match=f"Adams route, not {reason}"):
         validate_run(damaged, damaged_request)
 
 
@@ -282,7 +297,11 @@ def test_seam_refuses_split_step_absorption(admitted, admitted_request):
         admitted,
         responses=dataclasses.replace(admitted.responses, absorber_scheme="split_step"),
     )
-    with pytest.raises(TranslationError, match="scalar resolved modal Adams"):
+    with pytest.raises(
+        TranslationError,
+        match=r"Adams route, not the 'split_step' absorber scheme \(it takes the "
+        "in-stage 'nonlinear' one\\)$",
+    ):
         validate_run(damaged, admitted_request)
 
 

@@ -53,7 +53,7 @@ from solprop.backends.registry import available
 from solprop.driver import Simulation
 from solprop.exceptions import GrazingIncidenceWarning, MaterialRangeWarning
 from solprop.modes import CoherentWall
-from solprop.output.hdf5 import resume
+from solprop.output.hdf5 import read_resume_state
 from solprop.stepper import FixedSchedule
 
 pytestmark = [
@@ -105,7 +105,7 @@ def wall_case(kind, backend):
         return capillary(wall=CoherentWall(), **arguments)
     if kind == "lossless":
         # The taper coupling without a wall.
-        return varying(loss=False, cladding=1.45, **arguments)
+        return varying(loss_scale=0.0, cladding=1.45, **arguments)
     return varying(wall=CoherentWall(), **arguments)
 
 
@@ -167,7 +167,7 @@ def interrupted(build, tmp_path, *, planes):
     # Stopped at the plane after the entrance: the rest comes from the resume.
     assert stored(part)["z"].size == planes - 1
     build().run(part, resume=True, progress="none")
-    whole_state, resumed_state = resume(whole), resume(part)
+    whole_state, resumed_state = read_resume_state(whole), read_resume_state(part)
     first, second = whole_state.metadata, resumed_state.metadata
     whole_outcome, resumed_outcome = whole_state.outcome, resumed_state.outcome
     assert whole_outcome is not None and resumed_outcome is not None
@@ -212,7 +212,7 @@ def resumed_bound(simulation, final) -> float:
     arithmetic over the five steps left is less). Both are taken over the whole run.
     """
     problem = simulation.translate()
-    scales = flow_scales(problem, simulation._run_request(), simulation.grid, final)
+    scales = flow_scales(problem, simulation.run_request(), simulation.grid, final)
     carried = scales.condition**STEPS * math.exp(scales.phi) * scales.attenuation
     return 2.0 * UNIT * carried + ten_step_bound(scales)
 
@@ -275,7 +275,7 @@ def test_a_moving_guide_run_stopped_and_resumed_is_the_uninterrupted_run(
     bound = ten_step_bound(
         flow_scales(
             simulation.translate(),
-            simulation._run_request(),
+            simulation.run_request(),
             simulation.grid,
             expected["field"][-1],
         )

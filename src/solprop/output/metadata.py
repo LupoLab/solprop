@@ -4,24 +4,19 @@
 
 """The run record: what produced an output file, and the resume key it is checked by.
 
-An output file has to answer one question years later: *what produced this?*
-:class:`RunMetadata` is that answer: the grid, the modes, the serialised physics
-configuration, the package versions, the git provenance of the running checkout, the
-noise seed and realisation, and the stepper settings.
+- :class:`RunMetadata` answers, years later, *what produced this file?*: the grid, the
+  modes, the serialised configuration, the package versions, the git provenance, the
+  noise and the stepper settings. Its :meth:`~RunMetadata.hashed` part is what was
+  computed (not the start time, the versions or the provenance), and
+  :meth:`~RunMetadata.configuration_hash`, a SHA-256 of its canonical JSON, is the
+  identity a resume, a suspended writer, a snapshot and a scan row are checked by
+  (ADR-066); :meth:`~RunMetadata.summarise_differences` names what changed.
+- :data:`SCHEMA_VERSION` is the output schema; a file of another one is refused.
+- :func:`resolve_metadata_write` is the one rule for writing a record into a handler
+  that holds one already; the ``*_ANNOTATION`` constants name the post-run annotations.
 
-**The resume key.** :meth:`RunMetadata.hashed` is the part of the record that says what
-was computed: the schema version, the grid, the modes, the configuration, the noise, the
-stepper settings with the stepping method when it is not the tableau (SEP 13), and the
-identities and policies of the run's material manifest, and nothing else: not the
-wall-clock time the run started, not the package versions, and not the git provenance.
-:meth:`RunMetadata.configuration_hash` is a SHA-256 of its canonical JSON rather than
-:func:`hash`, so it is stable across processes; it is stamped in every file and is the
-exact identity a resume, a suspended writer, a snapshot and a scan row are checked by
-(ADR-066): a resume with different physics or numerics of the same shape is refused,
-naming the fields that changed (:meth:`RunMetadata.summarise_differences`). A record
-read from a file is compared as it was written.
-
-The manual page is ``docs/guide/results/provenance.md``.
+The manual pages are ``docs/guide/results/provenance.md`` and, for what the hash
+covers, ``docs/guide/results/resuming.md`` ("What a resume compares").
 """
 
 import dataclasses
@@ -87,18 +82,23 @@ _ELEMENT_INDICES = re.compile(r"(?:\[\d+\])+$")
 _ARRAY_PART = re.compile(r"\.__(?:ndarray|imaginary)__$")
 """The key of an array record's real or imaginary part, dropped from its stem."""
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 """Version of the saved-output layout; incremented when a stored field changes meaning.
 
 Schema 1 is the first released layout, 0.1.0's: the record types of this module, written
 by :class:`solprop.output.memory.MemoryOutput` and
 :class:`solprop.output.hdf5.HDF5Output` as ``docs/guide/results/output.md`` describes
-them. Schema 2 records ``DataPulse.spectral_phase``. A record that declares any other
-version is refused by name (:class:`RunMetadata`): files written by an earlier release
-or by development versions of solprop, which declared output schemas up to 28, are not
-read, and nor is a file from a later release. Read such a file with the solprop version
-that wrote it.
+them. Schema 2, 0.2.0's, records ``DataPulse.spectral_phase``. Schema 3 stores a march
+snapshot's state and engine rows without the leading axis of one they kept before, and
+records no basis identities in the plane reference: a plane's basis is derived when it
+is read. A record that declares any other version is refused by name
+(:class:`RunMetadata`): files written by an earlier release or by development versions
+of solprop before 0.1.0, which declared output schemas up to 28, are not read, and nor
+is a file from a later release. Read such a file with the solprop version that wrote it.
 """
+
+_WRITTEN_BY = {1: "0.1", 2: "0.2"}
+"""The release series that wrote each earlier output schema, which its refusal names."""
 
 PEAK_FIELDS_ANNOTATION = "material_peak_fields"
 """Name of the post-run annotation holding the material manifest's peak-field report.
@@ -117,8 +117,9 @@ INTERPOLATED_RESUMES_ANNOTATION = "interpolated_resumes"
 A list of the positions of the interpolated save planes a run observed densely was
 continued from with ``resume="interpolated"``: each continuation started afresh from a
 field interpolated inside a step, not a state the march passed through (SEP 14).
-Written by :meth:`solprop.driver.simulation.Simulation.run`, outside the configuration
-hash.
+Written by :meth:`solprop.driver.simulation.Simulation.run` before the continuation's
+first step, so a session stopped or failed later still records it, outside the
+configuration hash.
 """
 
 RUN_SUMMARY_ANNOTATION = "run_summary"
@@ -171,26 +172,31 @@ def _refuse_schema(declared: object) -> None:
         f"this record declares output schema_version {declared!r}, and this release "
         f"of solprop reads output schema {SCHEMA_VERSION} only: a file written by an "
         "earlier release, by a development version of solprop or by a later release is "
-        "not read; read it with the solprop version that wrote it"
+        f"not read; {_schema_remedy(declared)}"
     )
     raise OutputError(msg)
+
+
+def _schema_remedy(declared: object) -> str:
+    """Say which solprop reads a file of another output schema: its release if known."""
+    # A bool equals 0 or 1 but is not a schema number, so it names no release.
+    release = _WRITTEN_BY.get(declared) if type(declared) is int else None
+    if release is None:
+        return "read it with the solprop version that wrote it"
+    return (
+        f"output schema {declared} is solprop {release}.x's: read it with that release"
+    )
 
 
 def _stored_hashed(document: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
     """Return the hashed part of a stored record, as the stored text holds it.
 
     The entries :meth:`RunMetadata.hashed` covers, taken from the document rather than
-    from the objects rebuilt from it: the general modal identity without its accessor
-    list (:func:`_hashed_modal`), and the material manifest's hashed part
+    from the objects rebuilt from it, with the material manifest's hashed part
     (:func:`solprop.physdata.selection.hashed_document`). An entry the document lacks
     stays absent, so the record digests to the stamp its writer computed.
     """
     hashed = {name: document[name] for name in _HASHED_ENTRIES if name in document}
-    modal = hashed.get("modal")
-    if isinstance(modal, dict):
-        hashed["modal"] = {
-            key: value for key, value in modal.items() if key != "accessors"
-        }
     if "materials" in hashed:
         materials = hashed["materials"]
         hashed["materials"] = cast(
@@ -200,28 +206,6 @@ def _stored_hashed(document: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
             ),
         )
     return hashed
-
-
-def _hashed_modal(modal: Mapping[str, object] | None) -> JsonValue:
-    """Return the general modal identity as the resume key sees it.
-
-    Everything in the record except ``accessors``. Every other entry says what
-    *was computed* -- which guide, which tables, which basis, which responses, how
-    far from orthonormal it measured -- and a resume must refuse when one of them
-    moves. ``accessors`` says what *this package version can compute*, which is a
-    property of the build and not of the run: leaving it in the key would make
-    every accessor this package gains invalidate every general modal file ever
-    written, for a capability those files **gain** rather than lose. The list stays in
-    the record for a reader, and the resume door checks it as a **subset** instead
-    (:func:`solprop.output.hdf5.check_cache`).
-
-    - ``modal``: the identity, as :func:`solprop.translate.general.modal_identity`
-      writes it, or ``None`` for a run that is not a general modal one.
-    - Returns: the serialised identity without ``accessors``, or ``None``.
-    """
-    if modal is None:
-        return None
-    return serialise({key: value for key, value in modal.items() if key != "accessors"})
 
 
 def _guide_text(guide: object) -> str:
@@ -472,10 +456,10 @@ class RunMetadata(Displayed):
         is rebuilt from, the gauge, the frame, the active band, the noise reference
         basis and the accessors this basis admits, as
         :func:`solprop.translate.general.modal_identity` writes it. ``None`` for
-        every other route. Included in the resume key, less the accessor list, so
-        that a run continued against a different guide, a different table or a
-        reordered mode axis is refused by the field that changed
-        (:mod:`solprop.output.capability`).
+        every other route. Included in the resume key, accessor list and all, so
+        that a run continued against a different guide, a different table, a
+        reordered mode axis or another set of admitted accessors is refused by the
+        field that changed (:mod:`solprop.output.capability`).
     materials : solprop.physdata.selection.MaterialManifest
         The run's **material manifest**: the optmat version, the
         identity of every optmat model the run resolved, its species, compositions
@@ -503,10 +487,11 @@ class RunMetadata(Displayed):
         run launched from one; ``parent``, that parent's provenance or ``None``;
         ``frame``, the frame integral of
         :func:`solprop.translate.coupling.frame_record`, or ``None`` for an operator
-        supplied without frame tables; and ``basis``, the route and the basis
-        identity (:func:`solprop.coupling.plane.basis_identity`) at each planned plane
-        ``z``, the launch plane first. :func:`solprop.coupling.plane.reference_at`
-        rebuilds any saved plane's reference from it. Derived numbers, so outside
+        supplied without frame tables. It holds no basis identity: a plane's basis is
+        derived when the plane is read
+        (:meth:`solprop.coupling.plane.PlaneBasis.of_run`).
+        :func:`solprop.coupling.plane.reference_at` rebuilds any saved plane's
+        reference from it. Derived numbers, so outside
         the hash; the inherited origin enters it through
         ``configuration["coupling"]``. Every run records one; ``None`` on a record
         built without it, as by hand, whose planes cannot be exchanged
@@ -582,10 +567,8 @@ class RunMetadata(Displayed):
     spatial: Mapping[str, object] | None = dataclasses.field(
         default=None, metadata=_HASHED
     )
-    # The whole identity is stored; the key leaves out the accessor list, which is
-    # the build's capability and not the run's description (_hashed_modal).
     modal: Mapping[str, object] | None = dataclasses.field(
-        default=None, metadata={**_HASHED, "key": _hashed_modal}
+        default=None, metadata=_HASHED
     )
     # The whole manifest, measurements included, is stored; the key takes its
     # identities and policies, and a run of solprop's own materials keys on `None`.
@@ -766,8 +749,6 @@ class RunMetadata(Displayed):
         git provenance are excluded, so that a resume survives an unrelated commit or a
         dirty working tree, as long as they move no number the record holds; a new
         library or platform may move one, and the resume is then refused.
-        ``modal.accessors`` is excluded for the same reason -- it is what this build can
-        compute, not what this run did (``_hashed_modal``).
 
         Returns
         -------
@@ -1022,11 +1003,10 @@ class RunMetadata(Displayed):
         Returns
         -------
         str
-            Canonical JSON carrying the hashed part plus the whole general modal
-            identity, whose published accessor list the hashed part leaves out, the
-            whole material manifest, the plane-reference record, the noise model's
-            resolution, the conventions, the backend record, the versions, the git
-            provenance and the creation time.
+            Canonical JSON carrying the hashed part plus the whole material
+            manifest, the plane-reference record, the noise model's resolution, the
+            conventions, the backend record, the versions, the git provenance and the
+            creation time.
 
         Examples
         --------

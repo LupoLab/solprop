@@ -76,11 +76,14 @@ percentage point of the first case's step.
 to evaluate, the spectral windows the windowed statistics need, the periodic subset and
 its period. It validates on construction — an unknown name, a repeated name, a window
 that is not ordered, a periodic statistic the run does not record, all raise
-{py:class}`~solprop.exceptions.OutputError` — so a mistake surfaces where the run is set
+{py:class}`~solprop.exceptions.ProcessingError` — so a mistake surfaces where the run is set
 up rather than at the first save plane.
 
 {py:func}`~solprop.stats.default_spec` returns what a run of each kind records unless
-told otherwise; it names no periodic subset, so the channel is off unless asked for.
+told otherwise; it names no periodic subset, so the channel is off unless asked for. The
+`prop_*` interfaces and `Simulation.from_*` start from it and add their route's
+statistics; a `Simulation` built directly records none until given a spec
+([configure before running](../setup/running.md#configure-before-running)).
 
 ```{code-block} python
 import numpy as np
@@ -122,7 +125,7 @@ recorded no subset reads back as an **empty channel** rather than an error, so a
 there is one.
 
 **A row is the plane's own number.** The channel evaluates through the same
-{py:meth}`~solprop.backends.protocol.HostStepping.stats` a save plane uses, on the state the
+statistics a save plane uses, on the state the
 accepted step committed, so a row that lands on a plane is what that plane records, to
 the statistic's rounding. There is one definition of each statistic and no second implementation to drift
 from the first.
@@ -136,9 +139,10 @@ below. What disqualifies one is cost per step, not difficulty: `zdw` is a root s
 mode, which would dominate the step if paid on every accepted one; `peak_intensity` is
 admitted because its on-axis matrix is built once and rescaled with the taper rather than
 rebuilt on every call. A spec naming `zdw` in the periodic subset raises
-{py:class}`~solprop.exceptions.OutputError` when it is built. `zdw` searches the grid's own
-band; a mode with one sign of $\beta_2$ at both ends of the band records `nan` with a
-warning, and the run continues.
+{py:class}`~solprop.exceptions.ProcessingError` when it is built. `zdw` searches the grid's own
+band and records the zero nearest the grid's reference wavelength
+({py:func}`~solprop.modes.base.zdw` with `near`); a mode whose band holds no zero on the
+reference's side of its resonances records `nan` with a warning, and the run continues.
 
 ## Which names a basis admits
 
@@ -294,7 +298,7 @@ Six statistics are functionals of the physical same-frequency flux
 $\sum_{mn}\bar a_m W_{mn} a_n$ — its integral (`physical_energy`), its density in
 frequency (`spectral_flux`), its peak
 (`analytic_flux`), its two widths (`fwhm_t`, `fwhm_t_outer`) and the spectral centroid
-of its per-channel share (`omega0`) — and {py:data}`~solprop.stats.METRIC_WEIGHTED_STATISTICS`
+of its per-channel share (`omega0`) — and {py:data}`~solprop.stats.catalogue.METRIC_WEIGHTED_STATISTICS`
 names them. Each takes `metric=`, the basis's flux metric $W(\omega)$ of shape
 `(n_modes, n_modes, n_omega)`. **`metric=None` is the identity** and is the path an
 ordinary modal or spatial run takes, bit for bit the unweighted statistic.
@@ -321,7 +325,7 @@ column whose density sums to at most one machine epsilon of the largest column's
 basis at all. It is **withheld** beside a coupled flow — a declared basis of a split
 block, whose rotated channels carry only the block's mean propagation constant — and
 asked for by name there it is refused at the driver, the backend and the file
-({py:data}`~solprop.stats.WITHHELD_WITH_A_FLOW`,
+({py:data}`~solprop.stats.catalogue.WITHHELD_WITH_A_FLOW`,
 [general modal propagation](../waveguides/modal-bases.md#a-declared-basis-of-a-block-that-is-only-nearly-degenerate)).
 
 The run's own statistics get $W$ from the backend, which evaluates the
@@ -424,6 +428,7 @@ $r=D/2$ and $t=(\rho-r)/w$:
 | `tanh` | $\tfrac12[1-\tanh t]$ | width $w$ in m |
 | `rcos` | $\tfrac12[1-\sin(\pi t/2)]$, $t$ clipped to $[-1,1]$: exactly one inside $r-w$ and zero outside $r+w$ | width $w$ in m |
 | `supergauss` | $\exp[-(\rho/r)^n]$ | order $n\ge2$ |
+| `exact` | the hard hole's indicator, integrated exactly over the grid's spectrum ([below](#exact-discs-on-the-nonlinear-field)) | `None` |
 
 `tanh` and `rcos` share the edge symmetry $W(r+u)+W(r-u)=1$. The two **weightings**
 answer different questions:
@@ -594,6 +599,110 @@ representations and are not included (the collar diagnostic watches the first), 
 nonlinear losses. It is the one far-field statistic admitted
 [between the planes](#between-the-planes), where an absorber budget is watched.
 
+### Exact discs on the nonlinear field
+
+A hard hole sampled on the mask-plane lattice has a staircase error, and a smooth profile
+trades it for an edge model. Where a weak generated signal must be measured to a part in
+$10^5$ of its peak, as in a TG-FROG trace, neither is accurate enough. For that case an
+{py:class}`~solprop.stats.ApertureSet` can integrate its holes **exactly**, on the
+**nonlinear part** of the field.
+
+**The nonlinear part.** With `field="nonlinear"`, `aperture_spectrum` and
+`aperture_on_axis_spectrum` reduce
+
+$$
+N(z)=E(z)-e^{(z-z_0)D}E(z_0),
+$$
+
+the state less the launch field carried to the plane by the run's exact linear flow $D$
+(dispersion, diffraction, the spectral collar and the transverse ramp). Everything that
+acts outside that flow is part of $N$: the nonlinear response, and also the real-space
+collar, the temporal collar and the band mask, as they act on the launch. At the launch
+plane $N$ is exactly zero. Behind compact input holes no linear light reaches a signal
+window, so $N$ there is the whole signal, free of leakage from the input arms. Every
+other statistic of the same spec (`beam_spectrum`, `region_spectrum`, `energy`) still
+reduces $E$. A run holds the launch field for this, one field volume. It refuses
+`field="nonlinear"` when it resumes, since a resume does not carry the launch, and
+{py:func}`~solprop.stats.collect` refuses it on a saved plane.
+
+**The exact weight.** $N$ is driven by products of focal fields, so it is confined near
+the focus, inside the transverse box. The spectrum of a field of compact support is a
+finite Fourier series, $N(\mathbf k)=\sum_ln_le^{-i\mathbf k\cdot\mathbf x_l}$, and its
+integral over a disc of radius $R$ about $\mathbf k_c$ (the hole's image) is a finite
+sum against the disc's transform
+$W(\mathbf r)=e^{-i\mathbf k_c\cdot\mathbf r}\,2\pi RJ_1(R|\mathbf r|)/|\mathbf r|$.
+Both the collected energy and the on-axis amplitude are then fixed linear functionals of
+the stored samples: a weight $M(\mathbf k)$ per row and bin, the disc's indicator
+interpolated by the grid's own Dirichlet kernel
+({py:func}`~solprop.spatial.exact_disc_weights`). It replaces the sampled indicator one
+for one.
+
+**What it integrates exactly.** The weight integrates over the disc, to rounding at any
+sampling, the grid's trigonometric interpolant of each integrand's samples: $N$ for the
+on-axis amplitude, $\overline yN$ for its magnetic closure and $\eta|N|^2$ for the
+collected energy, with $y$ the admittance and $\eta$ its real part. That is the hard
+hole's physical integral only as far as the grid resolves each integrand:
+
+- the amplitude needs $N$ inside the box;
+- the energy needs $N$ inside half the box on each axis, so that its autocorrelation does
+  not wrap;
+- the energy and the closure also multiply by the admittance, which is no trigonometric
+  polynomial of the grid. They are resolved only as far as it varies slowly on the
+  grid's scale. On a coarse grid near cutoff the difference reaches $10^{-3}$; on a grid
+  that resolves the beam it is near $10^{-7}$ of the trace peak.
+
+On $E$, whose input arms reach the box edge, the first condition fails, so `exact` requires
+`field="nonlinear"`; choosing $N$ does not by itself bound its support. The weight is
+defined for circles under amplitude weighting with no edge, on a Cartesian grid of even
+sample counts (two included), and is refused on a line.
+
+**The Nyquist limit.** A disc moved by $2\pi/\delta x$ has the same weight, so a hole whose
+image reaches $|k|=\pi/\delta x$ on either axis would collect a periodic copy of the
+spectrum. Such a row is refused when the run is built, naming the row and the frequency.
+A crossing confined to bins outside the active band, where the field is zero, is allowed.
+
+```{code-block} python
+from solprop.stats import ApertureSet, StatsSpec
+
+signal = ApertureSet(
+    centres=[[-1e-3, -1e-3], [-1e-3, -1e-3]],  # m, two concentric holes
+    diameters=[1e-3, 2e-3],
+    distances=[0.1, 0.1],  # m
+    profile="exact",
+    field="nonlinear",
+)
+spec = StatsSpec(
+    names=("aperture_spectrum", "aperture_on_axis_spectrum", "beam_spectrum"),
+    apertures=signal,
+)
+```
+
+**The cost.** The native backend builds the weights once, on the device, the first time
+a plane asks for them, and keeps them for the run: $8\,n_\text{exact}\,n_\text{live}\,
+n_xn_y$ bytes, with $n_\text{live}$ the active bins at positive frequency, about one
+field volume for six holes over a third of the bins. Its far-field pass forms $N$ per
+element, never storing it, and reads the weights as a table. Both appear in the memory
+ledger (`far_field_launch`, `far_field_exact_weights`). They are taken for the run's own
+request: a run asking only for other statistics beside such a set takes neither. The
+design and its measured cost are in
+[SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0053-exact-disc-far-field.md).
+
+**Checking a run's sampling.** No statistic reports whether $N$ stays compact or whether the
+admittance is resolved. Check both together on a short run:
+
+1. Keep the physical apertures and frequencies fixed.
+2. Enlarge the transverse box at the same real-space spacing, and compare the two aperture
+   statistics. A change shows $N$ reaching the box edge.
+3. At the original box, refine the spacing, and compare again. A change shows an
+   unresolved integrand.
+4. Report each change relative to the hole's trace peak, not bin by bin, so that a dark
+   window has a meaningful error scale.
+
+An edge-energy fraction alone would miss the second kind of error.
+
+A recorded `ApertureSet` carries `field`, the default included, so a run with apertures
+saved by a version before this one has another configuration hash and is not resumed.
+
 ### The line, end bins and what is refused
 
 On a line ($n_y=1$) the spectra and powers are per metre of $y$ and the on-axis spectra
@@ -615,7 +724,6 @@ reference within a rounding bound, and decides every hard edge as the reference 
 The same pass also forms `on_axis_spectrum` (an aperture with
 $W\equiv1$). A solprop-native build from before this pass is refused them by
 name, before it is built.
-Lockstep batch members must carry equal tables.
 
 ```{code-block} python
 import numpy as np
@@ -645,15 +753,21 @@ output["stats/aperture_spectrum"]   # (n_z, 4, n_omega) in J/(rad/s)
 
 The [far-field statistics tutorial](../../auto_tutorials/free_space/plot_07_far_field_statistics.rst)
 runs all five on a free-space run. The design is
-[SEP 23](../../dev/seps/archive/sep-0023-far-field-aperture-spectra.md), and the
-medium measure is [SEP 34](../../dev/seps/archive/sep-0034-medium-flux.md).
+[SEP 23](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0023-far-field-aperture-spectra.md), and the
+medium measure is [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md).
 
 ## What `collect` guarantees
 
 Each statistic is evaluated by the public function of the same name, so there is exactly
-one definition of each and no path computes anything twice. Reductions run over the contiguous frequency and time axes, and two evaluations of the
-same input agree to rounding ([SEP 25](../../dev/seps/archive/sep-0025-rounding-level-reproducibility.md)). Every value is a NumPy array — zero-dimensional for a scalar — and its shape
+one definition of each and no path computes anything twice: no host definition beside a
+device one, and a backend's fused pass is validated against it. Reductions run over the contiguous frequency and time axes, and two evaluations of the
+same input agree to rounding ([SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md)). Every value is a NumPy array — zero-dimensional for a scalar — and its shape
 is the `shape` field of its {py:class}`~solprop.stats.StatDefinition`.
+
+Spatial statistics are in field units on the geometry's transverse integration measure;
+their host definitions are in {py:mod}`solprop.spatial`, and a backend's periodic
+reductions are qualified against them. Plasma statistics need the compiled response, and
+spatial widths need the geometry declared at assembly.
 
 A dependency that is missing raises {py:class}`~solprop.exceptions.OutputError` naming
 what is wanted: a windowed statistic with no windows, `zdw` with no modes, a profile

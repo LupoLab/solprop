@@ -18,12 +18,9 @@ from solprop.boundaries import (
     Absorber,
     SpatialAbsorber,
     absorber,
-    apply_band_mask,
-    apply_split_step,
     collar_rate,
     custom_absorber,
     nonlinear_absorber_term,
-    split_step_factor,
     temporal_collar_rate,
     warn_walkoff,
 )
@@ -80,7 +77,7 @@ def test_the_rate_reproduces_the_collar_over_one_reference_length():
     alpha = collar_rate(window, length)
     # Nothing here is near the cap, so the round trip is exact to the rounding of a
     # logarithm and an exponential: a few units in the last place.
-    assert np.allclose(np.exp(-alpha * length / 2.0), window, rtol=8 * EPS)
+    assert np.allclose(np.exp(-alpha * length / 2.0), window, rtol=8 * EPS, atol=0.0)
 
 
 def test_the_rate_is_exactly_zero_in_the_flat_region():
@@ -118,50 +115,6 @@ def test_a_profile_outside_the_unit_interval_is_rejected(bad):
         collar_rate(bad, 0.1)
 
 
-# ------------------------------------------------------------- rate semantics
-
-
-@pytest.mark.parametrize("n_steps", [1, 10, 100, 1000])
-def test_the_absorption_depends_on_the_distance_and_not_on_the_subdivision(n_steps):
-    # The property the whole scheme exists for. A fixed profile multiplied in once per
-    # accepted step would give a total of W^n with n set by rtol.
-    alpha = collar_rate(np.array([1.0, 0.9, 0.5, 1e-3]), 0.075)
-    total = 0.3
-    rng = np.random.default_rng(20260905)
-    steps = rng.random(n_steps)
-    steps *= total / steps.sum()
-    product = np.ones_like(alpha)
-    for step in steps:
-        product = product * split_step_factor(alpha, float(step))
-    once = split_step_factor(alpha, total)
-    # n multiplications of doubles, each with half an ulp of rounding, give at worst
-    # n * eps; at n = 1000 that is 2e-13.
-    assert np.allclose(product, once, rtol=n_steps * EPS)
-
-
-def test_the_split_factor_is_the_field_factor_not_the_power_factor():
-    # alpha is a power coefficient, so the field carries alpha/2. Getting this wrong
-    # would make the temporal absorber twice as strong as the spectral one built from
-    # the same profile.
-    alpha = collar_rate(np.array([0.5]), 0.075)
-    factor = float(split_step_factor(alpha, 0.075)[0])
-    assert factor == pytest.approx(0.5, rel=8 * EPS)
-    assert factor**2 == pytest.approx(math.exp(-float(alpha[0]) * 0.075), rel=8 * EPS)
-
-
-def test_a_zero_step_leaves_the_field_alone():
-    alpha = collar_rate(np.array([1.0, 0.5]), 0.075)
-    field = np.array([[1.0 + 2.0j, 3.0 - 1.0j]])
-    # An explicitly exact no-op: a zero step multiplies by exp(0) = 1.
-    assert np.array_equal(apply_split_step(field, alpha, 0.0), field)
-
-
-@pytest.mark.parametrize("bad", [-1e-3, math.inf, math.nan])
-def test_a_bad_step_is_rejected(bad):
-    with pytest.raises(GridError, match="step must be non-negative"):
-        split_step_factor(collar_rate(np.array([0.5]), 0.075), bad)
-
-
 # ------------------------------------------- the two ADR-025 applications
 
 
@@ -175,7 +128,7 @@ def test_the_two_temporal_applications_agree_to_first_order_in_the_step():
     field = np.array([1.0, 1.0, 1.0])
 
     def deviation(step):
-        exact = apply_split_step(field, alpha, step)
+        exact = field * np.exp(-0.5 * alpha * step)
         euler = field + step * nonlinear_absorber_term(field, alpha)
         return float(np.max(np.abs(exact - euler)))
 
@@ -192,33 +145,16 @@ def test_the_in_term_is_the_derivative_of_the_split_factor():
     alpha = collar_rate(np.array([0.9, 0.5]), 0.075)
     field = np.array([2.0 + 1.0j, -1.0 + 0.5j])
     step = 1e-9
-    numerical = (apply_split_step(field, alpha, step) - field) / step
-    assert np.allclose(numerical, nonlinear_absorber_term(field, alpha), rtol=1e-6)
-
-
-def test_both_applications_broadcast_over_the_leading_axes():
-    alpha = collar_rate(np.linspace(0.2, 1.0, 8), 0.075)
-    field = np.ones((2, 3, 8), dtype=complex)
-    assert apply_split_step(field, alpha, 0.01).shape == (2, 3, 8)
-    assert nonlinear_absorber_term(field, alpha).shape == (2, 3, 8)
+    numerical = (field * np.exp(-0.5 * alpha * step) - field) / step
     assert np.allclose(
-        apply_split_step(field, alpha, 0.01)[0, 0], split_step_factor(alpha, 0.01)
+        numerical, nonlinear_absorber_term(field, alpha), rtol=1e-6, atol=0.0
     )
 
 
-# ---------------------------------------------------------------- the hard mask
-
-
-def test_the_hard_band_mask_is_idempotent():
-    # Why it stays a per-step 0/1 multiply rather than becoming a rate: applying it any
-    # number of times gives the same answer, exactly (a hard mask, a structural zero).
-    rng = np.random.default_rng(11)
-    spectrum = rng.normal(size=(2, 16)) + 1j * rng.normal(size=(2, 16))
-    mask = rng.random(16) > 0.4
-    once = apply_band_mask(spectrum, mask)
-    assert np.array_equal(apply_band_mask(once, mask), once)
-    assert np.array_equal(once[:, ~mask], np.zeros((2, int(np.sum(~mask)))))
-    assert np.array_equal(once[:, mask], spectrum[:, mask])
+def test_the_in_term_broadcasts_over_the_leading_axes():
+    alpha = collar_rate(np.linspace(0.2, 1.0, 8), 0.075)
+    field = np.ones((2, 3, 8), dtype=complex)
+    assert nonlinear_absorber_term(field, alpha).shape == (2, 3, 8)
 
 
 # ------------------------------------------------------------- from a grid
@@ -236,8 +172,14 @@ def test_the_absorber_reproduces_the_collars_over_one_reference_length(
     # is deliberately zeroed rather than capped. The temporal rates are not the
     # logarithm; the tests below say what they are.
     unclamped = (window > math.exp(-MAX_ALPHA_LENGTH / 2.0)) & (rate > 0.0)
+    # exp(log(W)) carries the logarithm's rounding times |log W|, its condition
+    # number: 24 eps at W = 2e-13, deep in the collar.
+    kept = window[unclamped]
     assert np.allclose(
-        np.exp(-rate[unclamped] * length / 2.0), window[unclamped], rtol=8 * EPS
+        np.exp(-rate[unclamped] * length / 2.0),
+        kept,
+        rtol=(8 + np.abs(np.log(kept))) * EPS,
+        atol=0.0,
     )
 
 
@@ -454,9 +396,12 @@ def test_a_malformed_absorber_is_rejected(field_grid):
 
 
 def crossing_nepers(grid, group_delay_span, boundary_n=DEFAULT_BOUNDARY_N):
-    """The field attenuation a walking packet accumulates crossing the collar."""
+    """The field attenuation a walking packet accumulates crossing the collar.
+
+    The rate summed over the periodic axis, which the packet crosses whole.
+    """
     rate = absorber(grid, boundary_N=boundary_n).temporal_rate
-    return 0.5 * float(np.trapezoid(rate, dx=grid.dt)) * grid.length / group_delay_span
+    return 0.5 * float(np.sum(rate)) * grid.dt * grid.length / group_delay_span
 
 
 def test_the_walk_off_warning_fires_when_the_absorber_is_too_weak(field_grid):
@@ -466,6 +411,32 @@ def test_the_walk_off_warning_fires_when_the_absorber_is_too_weak(field_grid):
     assert crossing_nepers(field_grid, span) < MIN_COLLAR_ATTENUATION
     with pytest.warns(SolpropWarning, match="wrapping around"):
         warn_walkoff(field_grid, span)
+
+
+@pytest.mark.parametrize("grid_name", GRIDS)
+def test_the_walk_off_warning_reads_the_periodic_sum_of_the_collar(grid_name, request):
+    """The threshold is the closed form ``6.3 w L / (Gamma ell)``, not one sample short.
+
+    Over both edges the rate integrates to ``12.6 w / ell`` exactly on the periodic
+    axis; a trapezoid over the samples would read ``w - dt`` and fire at a span
+    ``dt / w`` short of the threshold.
+    """
+    grid = request.getfixturevalue(grid_name)
+    width = edge_width(grid)
+    reference = grid.length / DEFAULT_BOUNDARY_N
+    threshold = (
+        0.5
+        * TEMPORAL_ALPHA_LENGTH
+        * width
+        * grid.length
+        / (reference * MIN_COLLAR_ATTENUATION)
+    )
+    assert grid.dt / width > 1e-4
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        warn_walkoff(grid, threshold * (1.0 - 1e-6))
+    with pytest.warns(SolpropWarning, match="wrapping around"):
+        warn_walkoff(grid, threshold * (1.0 + 1e-6))
 
 
 def test_the_walk_off_warning_is_silent_when_the_absorber_is_strong_enough(field_grid):
@@ -554,20 +525,15 @@ def edge_width(grid):
 def test_a_walkoff_sets_the_length_the_derivation_gives(field_grid):
     """``ell_c = 6.3 w L / (Gamma dtau)``, on the integral ``warn_walkoff`` reads.
 
-    The integral of ``1 - W`` over both edges is ``w`` by the Planck taper's symmetry;
-    the trapezoid on the axis, which stops one sample short of closing the period,
-    reads ``w - dt``. So the bound is that one sample, and the sampled form is exact.
+    The integral of ``1 - W`` over both edges is ``w`` by the Planck taper's symmetry,
+    and the rectangle sum over the periodic axis reads it exactly, so the bound is the
+    rounding margin of the sizing.
     """
     drift = 3e-12
     width = edge_width(field_grid)
     collar = absorber(field_grid, walkoff=drift)
     closed_form = 6.3 * width * field_grid.length / (MIN_COLLAR_ATTENUATION * drift)
-    assert collar.in_stage_length == pytest.approx(
-        closed_form, rel=2.0 * field_grid.dt / width
-    )
-    assert collar.in_stage_length == pytest.approx(
-        closed_form * (width - field_grid.dt) / width, rel=1e-6
-    )
+    assert collar.in_stage_length == pytest.approx(closed_form, rel=1e-8)
     assert float(collar.temporal_rate.max()) == pytest.approx(
         TEMPORAL_ALPHA_LENGTH / collar.in_stage_length, rel=1e-3
     )
@@ -815,11 +781,12 @@ def test_a_walkoff_collar_removes_light_of_the_stated_walk_off(backend, stretch)
     """A packet of the stated drift leaves a millionth of its power, and no more.
 
     The packet crosses both edges rigidly, so its power falls by exactly the integral
-    of the rate over the ring divided by the speed: ``exp(-2 Gamma)`` of the sizing,
-    corrected by the one sample the sizing's trapezoid leaves out of the periodic sum.
+    of the rate over the ring divided by the speed: ``exp(-2 Gamma)``, which the sizing
+    reads from the same periodic sum.
     A drift of half the collar's or twice its stated value shows the exponent is
     linear in the speed, and that the light has no other way out. The bound on the
-    exponent is the controller's ``rtol``; measured 6e-9 on both backends.
+    exponent is the controller's ``rtol``; measured 2.4e-9 at the stated drift on
+    ``numpy_ref``.
     """
     if backend == "native":
         pytest.importorskip("solprop_native")
@@ -830,7 +797,7 @@ def test_a_walkoff_collar_removes_light_of_the_stated_walk_off(backend, stretch)
     collar = absorber(grid, walkoff=drift / stretch)
     closed_period = np.sum(temporal_collar_rate(grid.t, grid.t_collar, 1.0)) * grid.dt
     expected = closed_period * grid.length / (collar.in_stage_length * drift)
-    assert expected == pytest.approx(2.0 * MIN_COLLAR_ATTENUATION / stretch, rel=0.02)
+    assert expected == pytest.approx(2.0 * MIN_COLLAR_ATTENUATION / stretch, rel=1e-8)
     power = transmitted_power(grid, collar, drift, backend=backend)
     assert -math.log(power) == pytest.approx(expected, rel=1e-7)
 
@@ -846,8 +813,7 @@ def test_without_a_temporal_collar_the_same_packet_loses_nothing():
 def test_the_split_scheme_removes_the_same_light():
     """The split's factors telescope, within its crossing limit, to the same exponent.
 
-    The split's first-order error in the step and the sizing's left-out sample, 0.7 %
-    here, set the bound; measured 0.5 %.
+    The split's first-order error in the step sets the bound; measured 0.23 %.
     """
     grid = EnvelopeGrid.from_limits(1.0, 800e-9, (600e-9, 1200e-9), 2e-12, thg=False)
     drift = 0.8 * grid.n_t * grid.dt
@@ -861,3 +827,26 @@ def test_the_split_scheme_removes_the_same_light():
 def test_the_temporal_profile_rejects_a_bad_reference_length(bad):
     with pytest.raises(GridError, match="reference_length must be positive"):
         temporal_collar_rate(np.array([0.0]), Collar(-2.0, -1.0, 1.0, 2.0), bad)
+
+
+def test_the_walk_off_warning_names_the_line_outside_solprop(field_grid):
+    # The route calls warn_walkoff from inside the package; the warning must still name
+    # the user's line, not the route's. The call is compiled as if it sat in a package
+    # module, so a fixed stacklevel would stop there.
+    import inspect  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    import solprop  # noqa: PLC0415
+
+    package = Path(solprop.__file__).resolve().parent
+    frame = compile(
+        "warn_walkoff(grid, 2e-12)",
+        str(package / "driver" / "routes" / "caller.py"),
+        "exec",
+    )
+    # The session's jaxtyping hook wraps every solprop function in a frame of its own,
+    # outside the package, where the walk would stop; a user's session has none.
+    namespace = {"warn_walkoff": inspect.unwrap(warn_walkoff), "grid": field_grid}
+    with pytest.warns(SolpropWarning, match="wrapping around") as caught:
+        exec(frame, namespace)
+    assert [w.filename for w in caught] == [__file__]

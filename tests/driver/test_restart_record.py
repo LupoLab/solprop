@@ -25,16 +25,15 @@ import solprop.driver.session_loop as session_loop_module
 from driver.test_abandoned_step import built as low_storage
 from driver.test_resume import run_until
 from driver.test_resume_history import AFRESH, soliton
-from solprop.backends.host.driver import HostDriver
-from solprop.backends.host.session import HostSession
+from solprop.backends.numpy_ref.session import HostSession
 from solprop.backends.session import SessionError
 from solprop.exceptions import SolpropWarning
 from solprop.output import (
     HDF5Output,
     SnapshotController,
     open_file,
+    read_resume_state,
     read_snapshot,
-    resume,
 )
 from solprop.output.hdf5 import _dataset
 from solprop.stepper import Multistep, RungeKutta
@@ -77,7 +76,7 @@ def warned_once_and_reset(build, path, text, reason) -> None:
 def interrupted(build, path) -> float:
     """Run into `path`, stop after two planes and return where it stopped."""
     run_until(build(), path, after=2)
-    return resume(path).plane.z
+    return read_resume_state(path).plane.z
 
 
 @pytest.mark.parametrize(
@@ -170,32 +169,10 @@ def test_a_history_this_backend_cannot_install_is_recorded_as_incompatible(
     path = tmp_path / "run.h5"
     interrupted(build, path)
     monkeypatch.setattr(
-        HostDriver, "restore_march", lambda self, snapshot: "refused by the test"
+        HostSession, "_restore_march", lambda self, snapshot: "refused by the test"
     )
     warned_once_and_reset(
         build, path, "refused by the test", "incompatible_representation"
-    )
-
-
-def test_a_resuming_march_that_cannot_carry_a_history_warns_once_and_resets(
-    build_simulation, tmp_path, monkeypatch
-):
-    # The file keeps a history, and the resuming engine says before installing it that
-    # its march cannot carry one (the protocol's `march_export_refusal`): the history
-    # restarts, once, with a warning that gives the engine's reason.
-    build = soliton(build_simulation, "numpy_ref")
-    path = tmp_path / "run.h5"
-    interrupted(build, path)
-    assert restart(path)["retention"]["state"] == "retained"
-    monkeypatch.setattr(
-        HostDriver, "march_export_refusal", lambda self: "refused by the test"
-    )
-    caught = resumed(build, path)
-    assert [str(one.message) for one in caught] == [f"{AFRESH}: refused by the test"]
-    restoration = restart(path)["restoration"]
-    assert (restoration["state"], restoration["reason"]) == (
-        "reset",
-        "incompatible_representation",
     )
 
 
@@ -223,7 +200,7 @@ def test_a_low_storage_resume_has_no_history_to_record(tmp_path):
         return low_storage(fields="all")
 
     run_until(build(), path, after=1)
-    z = resume(path).plane.z
+    z = read_resume_state(path).plane.z
     assert restart(path)["retention"] == {
         "state": "not_applicable",
         "reason": "no_method_history",
@@ -238,13 +215,13 @@ def test_a_low_storage_resume_has_no_history_to_record(tmp_path):
 
 
 @pytest.mark.parametrize("march", [True, False])
-def test_a_file_without_the_record_reads_as_unknown_and_resumes(
+def test_a_record_that_states_no_retention_reads_as_unknown_and_resumes(
     build_simulation, tmp_path, march
 ):
-    # A file written before the record: no reason is invented for it, and a missing
-    # history is not warned about, as before.
+    # No reason is invented for a record that states nothing, and a missing history
+    # is not warned about.
     build = soliton(build_simulation, "numpy_ref")
-    path = tmp_path / "legacy.h5"
+    path = tmp_path / "unstated.h5"
     z = interrupted(build, path)
     with h5py.File(path, "r+") as file:
         outcome = json.loads(str(_dataset(file, "meta/outcome").asstr()[()]))
@@ -256,12 +233,12 @@ def test_a_file_without_the_record_reads_as_unknown_and_resumes(
         )
         if not march:
             del file["march_snapshot"]
-    state = resume(path)
+    state = read_resume_state(path)
     assert state.outcome is not None and "restart" not in state.outcome.execution
     assert run_module.retention_at(state.outcome.execution, z) is None
     assert resumed(build, path) == []
     restoration = restart(path)["restoration"]
-    assert restoration["retention"] == {"state": "unknown", "reason": "legacy"}
+    assert restoration["retention"] == {"state": "unknown", "reason": "not_recorded"}
     assert (restoration["state"], restoration["reason"]) == (
         ("restored", "retained_history") if march else ("reset", "unavailable_history")
     )
@@ -325,7 +302,7 @@ def test_a_history_write_cut_short_warns_once_on_resume(
             build().run(path, progress="none")
     retention = restart(path)["retention"]
     assert (retention["state"], retention["reason"]) == ("omitted", "write_failed")
-    assert resume(path).march is None
+    assert read_resume_state(path).march is None
     warned_once_and_reset(build, path, "write failed", "unavailable_history")
 
 
@@ -375,29 +352,3 @@ def test_a_history_set_aside_on_request_restarts_quietly_under_the_default_polic
     restoration = restart(path)["restoration"]
     assert (restoration["state"], restoration["reason"]) == ("reset", "explicit_policy")
     assert restoration["retention"]["state"] == "omitted"
-
-
-def test_a_history_the_writing_engine_could_not_export_warns_once_on_resume(
-    build_simulation, tmp_path, monkeypatch
-):
-    # The run that wrote the file had an engine that did not export its history; a
-    # resume whose engine could install one finds none and says why, once.
-    build = soliton(build_simulation, "numpy_ref")
-    path = tmp_path / "run.h5"
-    with monkeypatch.context() as patched:
-        patched.setattr(HostDriver, "march_snapshot_nbytes", lambda self, z: None)
-        patched.setattr(
-            HostDriver, "march_export_refusal", lambda self: "refused by the test"
-        )
-        interrupted(build, path)
-    retention = restart(path)["retention"]
-    assert (retention["state"], retention["reason"]) == (
-        "omitted",
-        "incompatible_representation",
-    )
-    warned_once_and_reset(
-        build,
-        path,
-        "the run's engine does not export it",
-        "incompatible_representation",
-    )

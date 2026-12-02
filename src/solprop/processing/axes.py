@@ -4,18 +4,19 @@
 
 """Rebuild the axes and the layout of a saved run from its grid record.
 
-A saved run carries a :class:`solprop.output.records.GridRecord` -- scalars only, so
-that the metadata stays small and its digest cheap -- and not the
-:class:`solprop.grid.TimeGrid` it was computed on. Everything else in
-:mod:`solprop.processing` needs the axes back, and :mod:`solprop.stats` needs a grid
-object, so this module is the one place that rebuilds them.
+A saved run carries a :class:`solprop.output.records.GridRecord` -- scalars only -- and
+not the grid it was computed on, so this module is the one place that rebuilds it:
+:func:`grid_from_record` and :func:`grid_of` (the time grid), :func:`spatial_grid_of`
+(the transverse grid), :func:`layout` (the stored shape) and
+:func:`transverse_units` with :class:`TransverseUnits` (what a spatial integral is in).
+The spectral helpers fix two things the rest of the package relies on: the stored
+frequency axis is in the kernels' layout (FFT order about ``omega0`` on an envelope
+grid; ``conventions.md`` §3) and processing shows it **ascending**
+(:func:`spectral_order`); and accessors keep the grid's **active band** by default
+(:func:`band_mask`, :data:`BANDS`). :func:`spectral_axis` gives an abscissa
+(:data:`SPECTRAL_AXES`) with the Jacobian that maps a density onto it.
 
-Two things the rest of the package can then rely on. First, the frequency axis is stored
-in the layout the kernels use: non-negative and increasing on a field grid, in FFT order
-about ``omega0`` on an envelope grid (``conventions.md`` section 3). Processing shows an
-**ascending** axis, and :func:`spectral_order` is the permutation that gets there.
-Second, the accessors work on the grid's **active band** by default, which is what keeps
-the wavelength axis finite and the selection contiguous.
+The manual page is ``docs/guide/results/processing.md`` ("Rebuilding the axes").
 """
 
 from collections.abc import Mapping, Sequence
@@ -482,8 +483,8 @@ def layout(output: Output) -> tuple[int, int, int, int]:
     """Return the shape of a saved run as ``(n_z, n_modes, n_pol, n_omega)``.
 
     The mode and polarisation counts are not in the metadata -- a mode-averaged run
-    records no modes at all -- so they are read off the stored field, which on an HDF5
-    handler means reading it.
+    records no modes at all -- so they come from the store's ``field_shape``, which
+    reads no field; a handler that is not a plane store is asked for its fields.
 
     Parameters
     ----------
@@ -494,7 +495,7 @@ def layout(output: Output) -> tuple[int, int, int, int]:
     Returns
     -------
     tuple of int
-        ``(n_z, n_modes, n_pol, n_omega)``.
+        ``(n_z, n_modes, n_pol, n_omega)``, ``n_z`` counting every saved plane.
 
     Examples
     --------
@@ -503,6 +504,9 @@ def layout(output: Output) -> tuple[int, int, int, int]:
     >>> layout(example_output())[1:3]
     (1, 1)
     """
+    if isinstance(output, PlaneStore) and output.field_shape:
+        n_modes, n_pol, n_omega = output.field_shape
+        return int(output.n_saved), int(n_modes), int(n_pol), int(n_omega)
     n_z, n_modes, n_pol, n_omega = output["field"].shape
     return int(n_z), int(n_modes), int(n_pol), int(n_omega)
 
@@ -519,20 +523,40 @@ def _nearest_plane(output: Output, z: float) -> int:
     return int(np.argmin(np.abs(positions - z)))
 
 
+def _check_plane_or_z(plane: int | None, z: float | None) -> None:
+    """Refuse a selection that names a plane both by index and by position."""
+    if plane is not None and z is not None:
+        msg = f"give a plane index or a position, not both: plane={plane}, z={z}"
+        raise ProcessingError(msg)
+
+
+def _plane_index(output: Output, plane: int | None, z: float | None) -> int:
+    """Return the index of the one saved plane a reader of one plane is asked for.
+
+    - ``plane``: plane index, negative from the end; ``None``, the last.
+    - ``z``: plane position, m: the nearest saved plane; refused beside a `plane`.
+    - Returns: the index as given, the last plane's (-1), or the nearest to `z`.
+    """
+    _check_plane_or_z(plane, z)
+    if z is not None:
+        return _nearest_plane(output, z)
+    return -1 if plane is None else plane
+
+
 def _refuse_by_basis(output: Output, name: str) -> None:
     """Refuse a reader the stored basis does not define, by name.
 
     The whitelist's fourth door (:mod:`solprop.output.capability`). The readers of
     :mod:`solprop.processing.time`, :mod:`solprop.processing.fields` and the plots
-    drawn from them were written when every run's mode axis was an orthogonal one- or
-    two-component basis whose coordinate powers add up to the physical power. A
-    general modal file is not that, and ``peak_power(modes='sum')`` is
-    :func:`solprop.stats.peak_power_total`, which the run loop, both CPU backends and
-    :mod:`solprop.processing.modal` all refuse on that basis. A spatial file is not
-    that either: its columns are fields in V m or V/m or slab amplitudes, and the
-    readers of :data:`~solprop.output.capability.COLUMN_READINGS` would read them as
-    modes in sqrt(W). Without this check the same numbers came back through a
-    different import, silently wrong in joules and watts.
+    drawn from them read the mode axis as an orthogonal one- or two-component basis
+    whose coordinate powers add up to the physical power. A general modal file is not
+    that, and ``peak_power(modes='sum')`` is :func:`solprop.stats.peak_power_total`,
+    which the run loop, both CPU backends and :mod:`solprop.processing.modal` all
+    refuse on that basis. A spatial file is not that either: its columns are fields in
+    V m or V/m or slab amplitudes, and the readers of
+    :data:`~solprop.output.capability.COLUMN_READINGS` would read them as modes in
+    sqrt(W). Read through these readers, either would give numbers silently wrong in
+    joules and watts.
 
     Nothing changes for a run on an ordinary modal basis, which is every gas-filled
     guided run. Each public reader calls this once, under its own name; what it reads
@@ -551,34 +575,21 @@ def _plane_field(
 ) -> Complex[np.ndarray, "*planes n_modes n_pol n_omega"]:
     """Return the stored spectrum of the selected plane, or of every plane.
 
+    One plane is read alone (``Output.plane_field``), so a run that kept its field
+    on some planes only answers for those and refuses the others by name.
+
     - ``plane``: plane index, negative from the end, or ``None``.
-    - ``z``: plane position, m, or ``None``.
+    - ``z``: plane position, m, or ``None``: the nearest saved plane.
     - ``convention``: sign convention wanted.
     - Returns: shape ``(n_z, n_modes, n_pol, n_omega)`` when no plane was selected, and
       ``(n_modes, n_pol, n_omega)`` when one was.
     """
-    if plane is not None and z is not None:
-        msg = f"give a plane index or a position, not both: plane={plane}, z={z}"
-        raise OutputError(msg)
-    if isinstance(output, PlaneStore) and (plane is not None or z is not None):
-        # One plane is read alone, so a run that kept its field on some planes only
-        # answers for those, and refuses the others by name.
-        index = _nearest_plane(output, z) if z is not None else cast("int", plane)
-        return output.plane_field(index, convention)
-    values = output.fields(convention)
-    n_z = values.shape[0]
-    if n_z == 0:  # pragma: no cover - the handlers refuse to read an empty run
-        msg = "the output holds no saved plane"
-        raise OutputError(msg)
+    _check_plane_or_z(plane, z)
     if z is not None:
-        return values[_nearest_plane(output, z)]
-    if plane is None:
-        return values
-    index = plane + n_z if plane < 0 else plane
-    if not 0 <= index < n_z:
-        msg = f"plane {plane} is out of range for a run of {n_z} saved planes"
-        raise OutputError(msg)
-    return values[index]
+        return output.plane_field(_nearest_plane(output, z), convention)
+    if plane is not None:
+        return output.plane_field(plane, convention)
+    return output.fields(convention)
 
 
 def _keep_index(grid: TimeGrid, band: Band) -> Int[np.ndarray, " n_x"]:

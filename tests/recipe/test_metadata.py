@@ -25,7 +25,7 @@ from solprop.driver.interface import (
 from solprop.driver.settings import SimulationSettings
 from solprop.exceptions import DriverError
 from solprop.modes.slab import SlabMode
-from solprop.recipe import metadata
+from solprop.recipe import metadata, type_metadata
 from solprop.recipe.document import EXECUTION_KEYS, REFUSED_BUILD_KEYS
 from solprop.recipe.quantity import Unit
 from solprop.recipe.registry import REGISTRY
@@ -172,7 +172,7 @@ def test_the_resolvable_keywords_are_those_the_sep_measured():
         "raman",
         "step_planes",
         "save_planes",
-        "loss",
+        "loss_scale",
         "model",
     }
     found = {
@@ -193,7 +193,8 @@ def test_the_capillary_s_rules_follow_the_envelope_and_the_tdse():
     assert _resolve(table, "thg", {}).value is True
     assert _resolve(table, "plasma", {"envelope": True}).value is False
     assert _resolve(table, "step_planes", {"tdse": object()}).value == 1
-    assert _resolve(table, "pressure", {}).value == 1.0
+    # A gas fill needs its pressure, so no rule supplies one.
+    assert table["pressure"].resolver is None
     assert _resolve(table, "dz_max", {"length": 0.4}).value == 0.2
     assert _resolve(table, "dz_init", {}).value is None
     assert _resolve(table, "raman", {}).value is None
@@ -239,8 +240,9 @@ def test_a_type_s_table_names_every_keyword_its_target_takes(name):
         if parameter.kind not in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
         and parameter.name not in factory.omitted
     ][len(factory.context) :]
-    assert [entry.name for entry in metadata._TYPES[name]] != [] or not keywords
-    assert sorted(entry.name for entry in metadata._TYPES[name]) == sorted(keywords)
+    entries = type_metadata._TYPES[name]
+    assert [entry.name for entry in entries] != [] or not keywords
+    assert sorted(entry.name for entry in entries) == sorted(keywords)
     assert list(metadata.parameters(name)) == keywords
 
 

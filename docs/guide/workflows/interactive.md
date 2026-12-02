@@ -89,9 +89,9 @@ the same object as in its home module:
    * - group
      - names
    * - runs
-     - ``prop_capillary``, ``prop_gnlse``, ``prop_waveguide``, ``prop_free``, ``prop_planar``, ``Simulation``, ``SimulationSettings``, ``Multistep``, ``RungeKutta``, ``Scan``, ``ScanPoint``, ``run_scan``, ``Local``, ``Pool``, ``Queue``, ``Slurm``, ``Batch``
+     - ``prop_capillary``, ``prop_gnlse``, ``prop_waveguide``, ``prop_free``, ``prop_planar``, ``Simulation``, ``SimulationSettings``, ``StatsSpec``, ``Multistep``, ``RungeKutta``, ``Scan``, ``ScanPoint``, ``run_scan``, ``Local``, ``Pool``, ``Queue``, ``Slurm``
    * - outputs
-     - ``open_file``, ``resume``, ``MemoryOutput``, ``HDF5Output``, ``CallbackOutput``, ``open_scan``, ``ScanOutput``
+     - ``open_file``, ``MemoryOutput``, ``HDF5Output``, ``CallbackOutput``, ``open_scan``, ``ScanOutput``
    * - building blocks
      - the grids, the pulses, ``MarcatiliMode``, ``VincettiMode``, ``TubeLattice``, ``StepIndexMode``, ``RectMode``, ``SlabMode`` (with ``gaussian_coupling``, ``gaussian_projection``, ``per_unit_width_to_gaussian`` and ``gaussian_to_per_unit_width``), ``PlanarGrid``, ``IndexTable``, the tabulated modes, ``ModeCollection``, ``Gas``, ``Mixture``, ``species``, ``MaterialSelection``, the glasses and ``glass``, ``Constant``, ``Linear``, ``PiecewiseLinear``, ``PressureGradient``, ``DensityPath``, ``OptmatRate``, ``KerrResponse``, ``PlasmaResponse``, ``EnvelopePlasmaResponse``, ``RamanResponse``, ``DampedOscillator``, ``RotationalLines``, ``SpecifiedMode``
    * - mode and material numbers
@@ -113,8 +113,12 @@ takes a `plot_` prefix. {py:func}`solprop.processing.time.energy` is `sol.energy
 {py:func}`solprop.plotting.propagation.plot_energy` is `sol.plot_energy`, the figure; likewise
 `sol.plot_stats`. `numpy` and `matplotlib.pyplot` are deliberately **not** re-exported, so
 `from solprop.sol import *` never shadows your own `np` and `plt`. A test compares
-`sol.__all__` with the public names of the home modules, so the namespace cannot fall
-behind them. `SpecifiedMode` is here, but the dispersion data it is built from is not:
+`sol.__all__` with the public names of nine home modules (`solprop.plotting`,
+`solprop.processing`, `solprop.processing.compression`, `solprop.tools`,
+`solprop.optics`, `solprop.driver.interface`, `solprop.nonlinear`,
+`solprop.nonlinear.ionisation` and `solprop.profiles`), so the namespace cannot fall
+behind those; what it takes from other modules, such as the grids, pulses, modes and
+output, is a selection that no test checks for completeness. `SpecifiedMode` is here, but the dispersion data it is built from is not:
 `TaylorDispersion`, `TabulatedDispersion`, `DispersionPath`, `ConstantDispersion`,
 `InterpolatedDispersion` and `as_dispersion_path` are imported from
 {py:mod}`solprop.nonlinear.gnlse`, where they live beside the mapping that uses them.
@@ -156,8 +160,8 @@ FieldGrid: a real field grid
 In [2]: simulation
 Simulation: 2 modes
   grid:      FieldGrid(n_t=2048, window=455.4 fs, band=200-2000 nm, reference=800 nm)
-  mode 0:    MarcatiliMode(HE11, a=125 um, He, model=full, loss=True)
-  mode 1:    MarcatiliMode(HE12, a=125 um, He, model=full, loss=True)
+  mode 0:    MarcatiliMode(HE11, a=125 um, He, model=full, loss=model)
+  mode 1:    MarcatiliMode(HE12, a=125 um, He, model=full, loss=model)
   responses: KerrResponse, PlasmaResponse
   input:     <2x1x1025 complex>
   noise:     none
@@ -185,8 +189,8 @@ GaussianPulse
 
 In [5]: modes
 ModeCollection: 2 modes
-  0: MarcatiliMode(HE11, a=125 um, He, model=full, loss=True)
-  1: MarcatiliMode(HE12, a=125 um, He, model=full, loss=True)
+  0: MarcatiliMode(HE11, a=125 um, He, model=full, loss=model)
+  1: MarcatiliMode(HE12, a=125 um, He, model=full, loss=model)
 ```
 
 An {py:class}`~solprop.output.hdf5.HDF5Output` says whether its file is open, closed,

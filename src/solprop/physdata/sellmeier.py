@@ -2,33 +2,31 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-r"""Refractive-index models for gases, with analytic frequency derivatives.
+"""Refractive-index models for gases, with analytic frequency derivatives.
 
-A gas is described by its **per-particle susceptibility** ``gamma(omega)``, in m^3, so
-that the linear susceptibility at a number density ``rho`` is simply
+A gas is described by its **per-particle susceptibility** ``gamma(omega)`` in m^3, so
+the linear susceptibility at number density ``rho`` is ``chi = gamma rho`` and the index
+``n = sqrt(1 + chi)``; keeping the density outside the model makes a pressure gradient a
+scalar multiplier and lets ``n - 1`` be formed without cancellation
+(``docs/dev/conventions.md`` §5).
 
-.. math:: \\chi^{(1)}(\\omega) = \\gamma(\\omega)\\,\\rho
+- **Laws**: :class:`GasSusceptibility` is the base class. Every built-in gas's law is
+  optmat's polarizability (:class:`OptmatSusceptibility`, SEP 3), which :func:`gamma`
+  returns; a model variant is chosen with a
+  :class:`~solprop.physdata.selection.MaterialSelection`, never a separate pseudo-gas.
+- **A caller's own expression**: :class:`PoleSumSusceptibility`, and the refractivity
+  forms (:class:`RefractivitySusceptibility`) :class:`InversePoleIndex` and
+  :class:`WavenumberPoleIndex`, each a rational function of ``1/lambda^2`` with a
+  closed-form derivative, a validity range, a citation and the :class:`ReferenceState`
+  its source reports.
+- **Accessors at a state**: :func:`chi1`, :func:`refractive_index`,
+  :func:`refractive_index_minus_one` and the derivatives :func:`dchi1_domega` and
+  :func:`drefractive_index_domega`, with optmat's equation of state.
 
-and the refractive index is ``n = sqrt(1 + chi)``. Keeping the density outside the model
-is what lets ``n - 1`` be formed directly rather than as ``(1 + x) - 1``
-(``docs/dev/conventions.md`` section 5), and it makes a pressure gradient a scalar
-multiplier on one fixed spectral profile.
-
-Every built-in gas's law is optmat's polarizability (:class:`OptmatSusceptibility`,
-SEP 3), with its exact frequency derivative and its qualified wavelength intervals;
-:func:`gamma` returns it and the accessors below evaluate it at a state, with optmat's
-equation of state. A model variant is chosen with a
-:class:`~solprop.physdata.selection.MaterialSelection`, never a separate pseudo-gas.
-
-The formula types (:class:`PoleSumSusceptibility`, :class:`InversePoleIndex`,
-:class:`WavenumberPoleIndex`) are for a caller's own published expression: each is a
-rational function of ``1 / lambda^2``, so its derivative with respect to angular
-frequency is available in closed form. That is a requirement, not a convenience: the
-co-moving frame needs ``beta_1`` to about 1e-10 and a finite-difference derivative of a
-Sellmeier expression has a roughness floor near 5e-8 (see ``docs/dev/decisions.md``).
-Each carries the wavelength range over which its source is valid, the state at which
-it reports its refractivity (:class:`ReferenceState`) and a citation. Evaluating outside
-that range emits :class:`~solprop.exceptions.MaterialRangeWarning` once per call.
+The derivatives are analytic because the co-moving frame needs ``beta_1`` to about
+1e-10, below the roughness floor of a differenced one. Evaluating outside a law's range
+emits :class:`~solprop.exceptions.MaterialRangeWarning`. The manual page is
+``docs/guide/media/materials.md``.
 """
 
 import functools
@@ -86,14 +84,14 @@ class ReferenceState:
 
     Attributes
     ----------
-    pressure_bar : float
+    pressure : float
         Absolute pressure of the reported measurement, in bar.
     temperature : float
         Temperature of the reported measurement, in K, or room temperature where the
         source declares none.
     """
 
-    pressure_bar: float
+    pressure: float
     temperature: float
 
 
@@ -103,7 +101,7 @@ def _reference_density(gas: Gas, state: ReferenceState) -> float:
 
     - Returns: number density in m^-3, from optmat's equation of state.
     """
-    return density(gas, state.pressure_bar, state.temperature)
+    return density(gas, state.pressure, state.temperature)
 
 
 def _wavelength_extremes(omega: Float[np.ndarray, "*shape"]) -> tuple[float, float]:
@@ -656,7 +654,7 @@ class OptmatSusceptibility(GasSusceptibility):
             compute=lambda: (np.asarray(evaluator(wavelength)) / EPS0,),
         )
         # A transparent model's imaginary part is identically zero, not small: taking
-        # the real part drops nothing and keeps the legacy real dtype downstream.
+        # the real part drops nothing and keeps a transparent gas real downstream.
         return np.asarray(sampled if self.absorbing else np.real(sampled))
 
     def susceptibility(
@@ -767,7 +765,7 @@ class OptmatSusceptibility(GasSusceptibility):
             wavelength = wavelength[inside]
         state = f"{density:.6g} m^-3 and {temperature:g} K"
         # Beside a pole of the law 1 + chi can fall below zero, in optmat's refractivity
-        # and in the comparison below; the error there is NaN, as before, without a
+        # and in the comparison below; the error there is NaN, without a
         # RuntimeWarning at every sample of a pressure search.
         with (
             np.errstate(invalid="ignore"),
@@ -781,8 +779,7 @@ class OptmatSusceptibility(GasSusceptibility):
         ):
             # optmat's ideal-gas state of this density: its law then takes N = p /
             # (k_B T), which is `density` to one rounding, and the refractivity
-            # virial still enters. Its real-gas inverse is not needed (and before
-            # optmat 0.1.1 it failed for Ar, N2 and CH4 below about 255-284 K).
+            # virial still enters. Its real-gas inverse is not needed.
             ideal = State(density * K_B * temperature, temperature)
             exact = np.asarray(
                 model.refractivity(wavelength, ideal, ideal=True, warn=False)
@@ -934,15 +931,32 @@ def _one_plus_chi(
     - Raises :class:`MaterialError` at or below -1 for ``chi1``, which happens only
       when a model is extrapolated onto a pole.
     """
-    values = np.asarray(
-        1.0 + chi1(gas, omega, pressure=pressure, temperature=temperature)
+    return np.asarray(1.0 + _checked_chi(gas, omega, pressure, temperature))
+
+
+def _checked_chi(
+    gas: Gas | str,
+    omega: ArrayLike | float | int,
+    pressure: float,
+    temperature: float,
+) -> Float[np.ndarray, "*shape"]:
+    """Return ``chi1``, checked to exceed -1 so that the index is real.
+
+    - ``omega``: angular frequency in rad/s.
+    - ``pressure``: absolute pressure in bar.
+    - ``temperature``: temperature in K.
+    - Raises :class:`MaterialError` at or below -1, which happens only when a model is
+      extrapolated onto a pole.
+    """
+    susceptibility = np.asarray(
+        chi1(gas, omega, pressure=pressure, temperature=temperature)
     )
-    if np.any(values <= 0.0):
+    if np.any(susceptibility <= -1.0):
         raise MaterialError(
             f"the index model for {as_gas(gas).value} gives a non-positive dielectric "
             "constant here; it has been extrapolated onto a pole of the expansion"
         )
-    return values
+    return susceptibility
 
 
 def refractive_index(
@@ -1030,8 +1044,8 @@ def refractive_index_minus_one(
     >>> f"{float(refractive_index_minus_one(Gas.Ar, 2.356e15, pressure=1.0)):.6e}"
     '2.570726e-04'
     """
-    values = _one_plus_chi(gas, omega, pressure, temperature)
-    return np.asarray((values - 1.0) / (1.0 + np.sqrt(values)))
+    susceptibility = _checked_chi(gas, omega, pressure, temperature)
+    return np.asarray(susceptibility / (1.0 + np.sqrt(1.0 + susceptibility)))
 
 
 def drefractive_index_domega(

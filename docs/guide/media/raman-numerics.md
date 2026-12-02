@@ -23,8 +23,9 @@ implements
 The factor of one half is the cycle average of $\cos^2$: $E^2$ and
 $\tfrac12\lvert E_a\rvert^2$ agree in their slowly varying part and differ only by the
 $2\omega_0$ beat. When that beat lies well above the Raman lines, the response suppresses it
-strongly. For a 1030 nm pulse in nitrogen the two
-field-grid forms give polarisations differing by 2.4 × 10⁻⁴. The `thg` switch therefore
+strongly. For a 120 fs, 1030 nm pulse in nitrogen at about one bar (the built-in
+response) the two field-grid forms give polarisations differing by 4 × 10⁻⁴ of the
+peak. The `thg` switch therefore
 matters far less for Raman than for Kerr, for that narrowband optical example. At longer wavelengths or with broad mixing
 bands, compare the beat frequency with the actual Raman spectrum instead.
 
@@ -102,9 +103,17 @@ it differs by 12 % at its peak.
 
 **The dephasing is applied per term, per density.** The compiled response keeps
 separate undamped rows because the dephasing depends on the density, which varies along
-a pressure gradient, and a molecular gas has *two* dephasing times: at one bar hydrogen's rotational and vibrational coherences decay
-3.5 times apart, and nitrogen's 17 times apart. Summing the models first and damping the
-sum once is wrong for every gas with both a rotation and a vibration.
+a pressure gradient, and a molecular gas's lines do not share one dephasing time: at one
+bar and 293.15 K hydrogen's strongest rotational line, S(1), decays in 2.9 ns and its
+Q(1) vibration in 0.84 ns, 3.4 times faster, and nitrogen's lines each have their own
+width, between about 80 and 240 ps. Summing the models first and damping the sum once is
+wrong for every gas whose lines have more than one width. The undamped rows,
+the expensive part, are sampled once per grid; the cheap part is one exponential per
+term at a decay rate that is a scalar path along z
+({func}`solprop.translate.raman.decay_rate_profiles`), and the damped spectrum is
+recomputed and memoised whenever a rate changes: one real transform of length $2n_{to}$
+per change, against $n_\text{modes} n_\text{pol}$ transforms of length $n_{to}$ per
+stage.
 
 ## Backends, and the drive form
 
@@ -114,7 +123,12 @@ of your problem. Backend agreement measures numerical implementation of the
 same response, not agreement with a material outside its validated range.
 
 On a field grid the Kerr and Raman responses must agree about `thg`; a Raman
-response without a Kerr response is refused on that route. On an envelope grid
+response without a Kerr response is refused on that route. The drive form is a property
+of the problem rather than of either response: a drive that keeps the $2\omega$ beat
+radiates a third harmonic through the later multiplication by the field, and a grid
+built without one does not oversample enough to hold it. So the compiled form is a field
+of {class}`~solprop.translate.responses.RamanCoefficients`, not of the Kerr or the Raman
+response. On an envelope grid
 the Raman drive is $\tfrac12|A|^2$, independent of `thg`, and an explicitly
 constructed Raman response can stand alone. Convenience constructors may impose
 additional joint-response choices described in the [Raman workflow](raman.md).

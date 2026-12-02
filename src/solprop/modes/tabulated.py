@@ -4,9 +4,13 @@
 
 """Build waveguide modes from loaded effective-index arrays.
 
-An evacuated table gains its fill through ``n_eff**2 = n_v**2 + chi_g``;
-a filled table already contains the whole linear response. Both hollow modes
-retain Marcatili's transverse field. See ``docs/guide/waveguides/tabulated-modes.md``.
+:class:`IndexTable` interpolates a passive mode's complex index (and optional
+effective area) in angular frequency, from at least :data:`MIN_TABLE_POINTS` samples.
+Two hollow modes are built on one: :class:`TabulatedHollowMode` gives an evacuated
+table its fill through ``n_eff**2 = n_v**2 + chi_g``, and :class:`TabulatedMode`
+takes a filled table as the whole linear response; both retain Marcatili's transverse
+field. :func:`sample_index_table` samples any mode into a dense table with analytic
+Hermite slopes. See ``docs/guide/waveguides/tabulated-modes.md``.
 """
 
 import logging
@@ -486,7 +490,8 @@ class IndexTable(Displayed):
         low, high = self.wavelength_range
         return (
             f"IndexTable({np.asarray(self.omega).size} rows, "
-            f"{low * 1e9:g}-{high * 1e9:g} nm, loss={self.loss_interpolation})"
+            f"{low * 1e9:g}-{high * 1e9:g} nm, "
+            f"loss_interpolation={self.loss_interpolation})"
         )
 
 
@@ -581,16 +586,12 @@ class _TableMode(MarcatiliMode):
         return title, [*kept, ("table", repr(self.table))]
 
     def __repr__(self) -> str:
-        """Return the mode, geometry, fill and table support."""
+        """Return the mode, geometry, fill, loss and table support."""
         radius = float(self.core_radius(np.array([0.0]))[0])
-        fill = (
-            repr(self.mixture)
-            if self.mixture is not None
-            else f"{self.gas}, pressure={self.pressure!r}"
-        )
         return (
             f"{type(self).__name__}({self.kind}{self.n}{self.m}, "
-            f"a={radius * 1e6:g} um, {fill}, {self.table!r})"
+            f"a={radius * 1e6:g} um, {self._fill_text()}, loss={self._loss_text()}, "
+            f"{self.table!r})"
         )
 
 
@@ -729,7 +730,7 @@ class TabulatedMode(_TableMode):
         Returns
         -------
         numpy.ndarray
-            Zeros in 1/m, shape ``(n_species, n_omega)``; one row for a legacy gas.
+            Zeros in 1/m, shape ``(n_species, n_omega)``; one row for a single gas.
         """
         del z
         values = self.table._checked(omega)
@@ -741,8 +742,8 @@ class TabulatedMode(_TableMode):
 class _SampledIndexTable(IndexTable):
     """Retain sampled dispersion derivatives and snapshot provenance.
 
-    ``repr=False``: a regenerated dataclass ``__repr__`` dumped 809 characters of
-    arrays and undid :class:`IndexTable`'s one-line description.
+    ``repr=False``: a generated dataclass ``__repr__`` would print the arrays in
+    place of :class:`IndexTable`'s one-line description.
 
     - ``omega``: positive finite angular frequencies in rad/s, shape ``(n_nodes,)``.
     - ``area``: positive finite effective areas in m^2 at the same samples.

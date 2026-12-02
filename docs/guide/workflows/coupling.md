@@ -5,7 +5,7 @@ a fibre, a gas cell. Carrying only its spectrum or duration loses its wavefront,
 modal coherence and the frequency dependence of its transverse profile; carrying a bare
 array leaves its basis, units, frame and energy meaning implicit.
 {py:mod}`solprop.coupling` connects simulations through a **coherent field at a
-reference plane** instead ([SEP 31](../../dev/seps/archive/sep-0031-simulation-coupling.md)).
+reference plane** instead ([SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md)).
 This page covers reading a saved plane as a field plane, moving it between temporal
 grids, and coupling it into another simulation: a relaunch into the same basis, a
 beam or a guide's exit into a capillary or another fibre, a guide's exit field
@@ -15,13 +15,14 @@ lenses, apertures, mirrors, interfaces and spectral optics.
 ## A plane, and what it means
 
 A {py:class}`~solprop.coupling.plane.FieldPlane` holds a field's native coefficients
-exactly as an output stores them -- the optics-convention raw spectrum of each
-column, referenced to the centre of the time window -- together with everything
-needed to use them:
+exactly as an output stores them -- the optics-convention raw forward DFT of each
+column, referenced to the centre of the time window
+({py:func}`~solprop.fourier.spectrum_to_optics`), shape `(n_modes, n_pol, n_omega)` --
+together with everything needed to use them:
 
 | part | what it says |
 |---|---|
-| `kind`, `units`, `basis` | the representation: ordinary true-power mode coefficients (`modal`, √W), general-modal coordinates (`general_modal`, √W), the Hankel spectrum of a radial field (`radial`, V m) or the transverse DFT of a Cartesian one (`cartesian`, V/m); the basis carries an identity digest |
+| `kind`, `units`, `basis` | the representation: ordinary true-power mode coefficients $b = \sqrt{\operatorname{Re}n_{\rm eff}}\,a$ (`modal`, √W), general-modal coordinates (`general_modal`, √W), the order-zero Hankel spectrum of a radial field (`radial`, V m), the transverse DFT of a Cartesian one (`cartesian`, V/m) or the slab amplitude per y frequency of a planar one (`planar`, √(W/m)); the basis carries an identity digest |
 | `grid` | the temporal grid: field or envelope layout, time samples, the absolute frequency of every bin, the carrier |
 | `reference` | the affine reference of the stored spectrum (below) |
 | `geometry` | the plane's position, the side of a declared index jump, and its oriented right-handed transverse frame |
@@ -93,6 +94,19 @@ into a plane, so the stored samples alone would drop it in the next stage. A sou
 meant for coupling uses the default `noise="input"`, whose background travels in the
 saved field, or `noise=None`.
 
+A file records no basis identity either: a plane's basis is derived when it is read
+({py:meth}`~solprop.coupling.plane.PlaneBasis.of_run`, which a receiving simulation's
+port uses too), so a run that is never coupled computes none. A spatial plane's is its
+transverse grid, read from the file, and a general modal plane's the reference identities
+the file records. An ordinary mode set's is its value at the plane, which needs the
+modes: those of the `source=` simulation, or of the simulation the file's recorded recipe
+rebuilds, for a run built from a recipe. That simulation is built only when the identity
+is first read, which only coupling does, so reading planes for their fields builds
+nothing. A plane of a run from a script read without `source=`, like `plane` above, has
+no basis identity (`plane.basis.identity` is `None`); it can still be moved and saved,
+but `same_basis` refuses to copy it, since there is nothing to check the port's basis
+against.
+
 ## Moving a plane between grids
 
 {py:func}`~solprop.coupling.remap.regrid` puts a plane on another temporal grid -- a longer
@@ -110,6 +124,24 @@ with $q = 2$ on interior bins of a field grid and 1 otherwise, and $\Delta$,
 $\Delta\phi$ the change of reference, so that the absolute spectrum is unchanged. The
 direct sum is the implementation; complex spectral zeros and separated bands need no
 special case, since no phase is unwrapped and nothing is interpolated.
+
+Three things are kept apart: the sign convention (a plane's samples are already in the
+optics convention), the raw DFT's time origin (the window centre) and its amplitude
+scaling. With $s_k$ a plane's stored spectrum, its normalised analytic spectral density
+is $f_k = (\Delta t/\sqrt{2\pi})\,q_k s_k$, so that
+$\Delta\omega\sum_k f_k^\dagger Q_k f_k$ is the energy in the native metric $Q$ ($q_k$
+is 1 at a field grid's zero-frequency and Nyquist bins as on every envelope bin), and
+copying $f$ between identical physical frequencies is the operation that raw DFT
+amplitudes do not give. The analytic signal is
+$a_j = N^{-1}\sum_k q_k s_k e^{-i\omega_k t_j}$ at the source's own time samples. The sum
+is evaluated only on target bins inside the source lattice's own span: beyond it a sum of
+samples spaced $\Delta t$ repeats with period $2\pi/\Delta t$ and returns aliases of the
+record, not light. It is evaluated in bounded chunks of target bins, and its one
+acceleration is the identical lattice in an unchanged reference, where the map is the
+identity: the samples inside the target's band are copied and those outside it zeroed,
+as the sum leaves them (checked against the direct sum by the tests). The band is not
+part of the lattice, so two grids with the same `dt` and window but different
+wavelength limits share a lattice and still differ in what they can hold.
 
 ```python
 from solprop.coupling import regrid
@@ -187,7 +219,9 @@ second = Simulation.from_capillary(
     noise=None,
 )
 relaunch = couple(
-    field_plane(run), second.input_port(), model=CouplingModel("same_basis")
+    field_plane(run, source=simulation),  # the modes give the plane its basis
+    second.input_port(),
+    model=CouplingModel("same_basis"),
 )
 continued = second.with_input(relaunch.launch).run(progress="none")
 print(field_plane(continued).reference.delay)  # the whole 2 mm path's
@@ -199,7 +233,8 @@ tests hold it to the tolerance's level between the two CPU backends. The
 basis of an ordinary mode set is its value at the plane -- each mode's class, label,
 effective area and effective index on the active band -- so the exit of one capillary
 and the entrance of an identical one of another length are the same basis, and a
-different radius is not. A simulation can also continue from inside its own path:
+different radius is not. It is evaluated when the plane is read, at the plane's own
+position, so any saved plane has one, whether it was planned or saved at a natural step. A simulation can also continue from inside its own path:
 `simulation.input_port(z)` is an interior entrance of a modal run.
 
 `same_basis` also takes a declared invertible change of basis or gauge,
@@ -220,7 +255,7 @@ run keeps its ionisation tables and their ranges, as every derived run does.
 ## Coupling between different representations
 
 A different guide, radius or medium is not a relaunch. Three quantities must then be
-kept apart ([SEP 31](../../dev/seps/archive/sep-0031-simulation-coupling.md), section 4.3): the
+kept apart ([SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md), section 4.3): the
 Hermitian E/H flux pairing $F$ of a modal basis, the Gram $G = S^\dagger MS$ of a scalar
 least-squares fit in a common measure $M$, and a representation's native power metric
 $Q$ -- the identity for ordinary true-power coefficients, a dense Gram for a declared
@@ -269,7 +304,7 @@ these items, every one a relative energy discrepancy:
 | `source metric` | the common measure $M_0$ against the source's native metric | $\epsilon_m/8$ |
 | `closure` | $2\delta + \delta^2$ of the H-closure's field error $\delta$ (vector model) | $\epsilon_m/8$ |
 | `passivity` | the whitened certificate $C^\dagger Q_BC \preceq Q_A$: an apparent gain within the model's own defects is reported here, never rescaled or clipped; a larger one refuses | the total |
-| `envelope` | the recorded provider-pair envelope's allowance, plus the incident share of any bins outside its range | the total |
+| `envelope` | the recorded provider-pair envelope's allowance -- for a capillary, the discrepancy evaluated for this field -- plus the incident share of any bins outside its range | the total |
 | `numerical` | the source's content at its spectral edge, an analytic field's domain and resolution checks, the overlap quadrature (an amplitude error $\delta$ counted as $2\delta + \delta^2$) | the total |
 
 The counted items must sum to at most $\epsilon_m$. The
@@ -284,13 +319,30 @@ approximate models omit, measured by the test suite against independent physics:
 
 - *Capillary.* The scalar profile $J_0(u_mr/a)$ against Marcatili's leaky core field
   $J_0(u_m(1 - i\delta)r/a)$, $\delta = |\nu_n|c/(\omega a)$ with $\nu_n$ the wall
-  term (Marcatili and Schmeltzer 1964). Over waists 0.3a--1.0a, displacements to 0.2a,
-  tilts to $0.59/ka$, 1--8 modes and radius ratios 0.5--2 the captured shares differ by
-  at most $2.9\times10^{-3}$ at $\delta = 10^{-2}$, the range's top (an 18.8 µm silica
-  capillary at 800 nm); the bound is twice that, $6\times10^{-3}$. The difference
-  falls at least linearly with $\delta$, so the reported allowance is the bound scaled
-  by the pair's energy-weighted $\delta$: about $1.5\times10^{-3}$ for a 75 µm
-  capillary at 800 nm.
+  term (Marcatili and Schmeltzer 1964). The discrepancy is the summed change of the
+  power launched into each mode, $\sum_c\bigl||y_{L,c}|^2 - |y_{S,c}|^2\bigr|/P$, with
+  $y = G^{-1}o$ each model's least-squares amplitudes and P the incident power: a
+  beam's energy on its plane, a capillary exit's modal power. Mode m departs from its
+  scalar profile by about $u_m\delta$, so the discrepancy depends on how the field
+  fills the modes: a Gaussian beam that is mostly $HE_{11}$ sees little of it (about
+  $5\times10^{-5}$ for a 0.5a waist into a 75 µm capillary at 800 nm), while a field
+  with energy in the higher orders sees far more (several $10^{-2}$ at
+  $\delta = 10^{-2}$, and $1$--$2\times10^{-2}$ at $\delta = 2.5\times10^{-3}$, for
+  structured beams and capillary exits of a few modes with arbitrary complex
+  amplitudes). No fixed bound covers both usefully, so this envelope is a
+  {py:class}`~solprop.coupling.envelopes.FieldEnvelope`: `couple` evaluates the
+  discrepancy for the field being coupled, at every bin, in closed form, and reports
+  its energy-weighted value (scope `field`). A capillary exit is a finite sum of
+  profiles and its discrepancy is exact -- zero into an identical capillary, which
+  launches the same amplitudes under both models; a beam's leaky overlaps come from
+  the Taylor series of the leaky profile in $\delta$, whose remainder is bounded. The
+  test suite recomputes it by independent quadrature for centred, displaced, tilted
+  and structured beams on Cartesian and radial planes and for capillary exits of
+  random amplitudes. The range covers radial orders up to $HE_{1,24}$ (the highest
+  order present, not the count; two polarisations of one mode are one profile),
+  radius ratios 0.5--2 and $\delta \le 10^{-2}$. Why an envelope may be evaluated
+  per field, and why it measures launched power, is
+  [ADR-081](../../dev/decisions.md).
 - *Step index.* The LP01 overlap against the full-vector flux overlap of the exact
   $HE_{11}$ fields: $3.0\times10^{-4}$ over contrasts to 0.01, V from 1.5 to 2.4 and
   radius ratios 0.7--1.43. V is checked at the profile wavelength and at every occupied
@@ -682,7 +734,7 @@ certificate (ratio $2.5\times10^{-4}$ against the budget of $10^{-3}$).
 ## Composing simulations
 
 The blocks above compose into the calculations
-[SEP 31](../../dev/seps/archive/sep-0031-simulation-coupling.md) set out to support. Each is an
+[SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) set out to support. Each is an
 ordinary chain of runs and planes; nothing schedules them, and each run keeps its own
 step control. The test suite runs every one of them as a short integrated case
 (`tests/coupling/test_workflows.py`), asserting its energy ledger.
@@ -761,4 +813,4 @@ print(ledger.specified_loss, ledger.removed, second.report.efficiency)
 ```
 
 Field planes, coupling models and their budgets, and transport between planes were
-proposed and carried out by [SEP 31](../../dev/seps/archive/sep-0031-simulation-coupling.md).
+proposed and carried out by [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md).

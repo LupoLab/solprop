@@ -2,20 +2,17 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The keyword interface: one call from GNLSE coefficients to a written run.
+"""The keyword interface: one call from keywords to a written run.
 
 :func:`prop_gnlse` builds the grid, the dispersion-specified fibre, the input pulse,
 the noise realisation and the numerical settings from keywords, hands them to
 :meth:`solprop.driver.simulation.Simulation.from_gnlse`, runs it and returns the output
 handler it wrote. :func:`prop_capillary` and :func:`prop_waveguide` do the same for a
-gas-filled capillary and for any other modal waveguide.
-
-The step controls ``rtol``, ``atol``, ``dz_init`` and ``dz_max`` are keywords of every
-interface. ``raman`` defaults to false, and the whole of ``gamma`` then acts as Kerr;
-the Raman share is taken from ``gamma`` only when the Raman response is on. What a run
-was asked for is recorded as structured metadata.
-
-The manual page is ``docs/guide/setup/running.md``.
+gas-filled capillary and for any other modal waveguide, and :func:`prop_free` and
+:func:`prop_planar` for free space and a planar guide, which take the step controls in
+their ``settings``. What a run was asked for is recorded as structured metadata. The
+manual page is ``docs/guide/setup/running.md`` ("One call"), with the step controls'
+defaults there and the GNLSE's Raman share in ``docs/guide/waveguides/gnlse.md``.
 """
 
 import inspect
@@ -32,25 +29,26 @@ from solprop.boundaries import Absorber, SpatialAbsorber
 from solprop.coupling.models import CouplingModel
 from solprop.driver.defaults import DEFAULT_ATOL, WAVEGUIDE_ATOL
 from solprop.driver.inputs import ModalLaunch
-from solprop.driver.resume import _ResumeChoice
 from solprop.driver.settings import NoiseSetting, SimulationSettings
 from solprop.driver.simulation import Simulation
 from solprop.gasflow import VacuumEnd
 from solprop.grid import FreeGrid, RadialGrid, TimeGrid
 from solprop.linear import Frame
-from solprop.log import DEFAULT_PROGRESS_PERIOD, ProgressChoice, ProgressReporter
-from solprop.modes.antiresonant import TubeLattice
-from solprop.modes.capillary import (
-    CoherentWall,
-    GlassIndex,
-    LossSpec,
-    MarcatiliModel,
+from solprop.log import (
+    DEFAULT_PROGRESS_PERIOD,
+    ProgressChoice,
+    ProgressReporter,
+    ResumeChoice,
 )
+from solprop.modes.antiresonant import TubeLattice
+from solprop.modes.capillary import GlassIndex, MarcatiliModel
+from solprop.modes.fill import LossFunction
 from solprop.modes.guide import ModalGuide
 from solprop.modes.protocol import Mode
 from solprop.modes.quadrature import RadialRule
 from solprop.modes.slab import PlanarGrid
 from solprop.modes.tabulated import IndexTable
+from solprop.modes.wall import CoherentWall
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.nonlinear.ionisation import IntegrationPolicy, IonisationRate
 from solprop.nonlinear.raman import MolecularOptions
@@ -94,31 +92,6 @@ _RUN_CONTROLS: Final = (
 )
 """The keywords of a ``prop_*`` function that are :meth:`Simulation.run`'s."""
 
-_RUN_CONTROLS_DOC: Final = """\
-output : solprop.output.store.Output or pathlib.Path or str or None, optional
-    Where the run goes: a handler, a path to stream an HDF5 file to, or ``None`` for
-    a :class:`solprop.output.memory.MemoryOutput`.
-snapshots : solprop.output.SnapshotController or None, optional
-    Immutable local checkpoints at committed accepted steps; requires HDF5,
-    all fields and non-interpolated observations.
-resume : bool or {'interpolated'}, optional
-    Continue the file at `output` when its record and this run's have one
-    configuration hash; otherwise it is refused, naming what changed. Only a
-    path can be resumed. ``"interpolated"`` also continues from a plane
-    interpolated inside a step
-    (:meth:`solprop.driver.simulation.Simulation.run`).
-progress : ProgressReporter, {'auto', 'bar', 'log', 'none'} or None, optional
-    Where progress goes; ``None`` takes the process default: a bar on a terminal
-    or in a notebook, log lines otherwise (:func:`solprop.driver.run.run_problem`).
-progress_period : float, optional
-    Seconds between the default reporter's periodic lines, s; ``0`` leaves only the
-    plane and closing lines. Ignored when `progress` is given.
-tdse_archive : solprop.output.TDSEArchive or None, optional
-    Archive every raw provider evaluation of `tdse` in a separate HDF5 file
-    (:meth:`~solprop.driver.simulation.Simulation.run`); refused without `tdse`.
-"""
-"""The run controls' parameter entries, in :data:`_RUN_CONTROLS` order."""
-
 _SECTION = re.compile(r"^(\w[\w ]*)\n-{3,}\n", re.MULTILINE)
 """A numpydoc section header: its title, then its underline."""
 
@@ -135,8 +108,12 @@ def _parameters(doc: str) -> str:
 
 
 def _run_controls(names: Sequence[str]) -> str:
-    """Return the entries of the run controls among `names`, in their order."""
-    entries = re.split(r"\n(?=\S)", _RUN_CONTROLS_DOC.strip("\n"))
+    """Return :meth:`Simulation.run`'s entries for the run controls among `names`.
+
+    In the order of `names`; each control is documented once, on the method.
+    """
+    run_doc = inspect.getdoc(Simulation.run) or ""
+    entries = re.split(r"\n(?=\S)", _parameters(run_doc).strip("\n"))
     by_name = {entry.split(" :", 1)[0]: entry for entry in entries}
     return "".join(by_name[name] + "\n" for name in names if name in by_name)
 
@@ -184,7 +161,7 @@ def _propagate(build: Callable[..., Simulation], scope: Mapping[str, object]) ->
         "%s: %d modes, %d save planes, %r backend",
         build.__name__,
         len(simulation.modes),
-        len(simulation.settings.save_planes),
+        len(np.asarray(simulation.settings.save_planes)),
         simulation.settings.backend,
     )
     # Each control is the type Simulation.run declares: prop_* declares it the same.
@@ -210,7 +187,7 @@ def prop_free(  # numpydoc ignore=PR01
     spatial_absorber: SpatialAbsorber | Literal[False] | None = None,
     output: Output | Path | str | None = None,
     snapshots: SnapshotController | None = None,
-    resume: _ResumeChoice = False,
+    resume: ResumeChoice = False,
     progress: ProgressReporter | ProgressChoice | None = None,
     progress_period: float = DEFAULT_PROGRESS_PERIOD,
 ) -> Output:
@@ -249,7 +226,7 @@ def prop_planar(  # numpydoc ignore=PR01
     spatial_absorber: SpatialAbsorber | Literal[False] | None = None,
     output: Output | Path | str | None = None,
     snapshots: SnapshotController | None = None,
-    resume: _ResumeChoice = False,
+    resume: ResumeChoice = False,
     progress: ProgressReporter | ProgressChoice | None = None,
     progress_period: float = DEFAULT_PROGRESS_PERIOD,
 ) -> Output:
@@ -275,7 +252,7 @@ def prop_planar(  # numpydoc ignore=PR01
 @_propagates(Simulation.from_gnlse)
 def prop_gnlse(  # numpydoc ignore=PR01
     gamma: float | None,
-    length: float,
+    length: float | None,
     betas: Sequence[float] | np.ndarray | None = None,
     *,
     wavelength: float,
@@ -319,7 +296,7 @@ def prop_gnlse(  # numpydoc ignore=PR01
     materials: MaterialSelection | None = None,
     output: Output | Path | str | None = None,
     snapshots: SnapshotController | None = None,
-    resume: _ResumeChoice = False,
+    resume: ResumeChoice = False,
     progress: ProgressReporter | ProgressChoice | None = None,
     progress_period: float = DEFAULT_PROGRESS_PERIOD,
 ) -> Output:
@@ -344,9 +321,8 @@ def prop_gnlse(  # numpydoc ignore=PR01
     Returns
     -------
     solprop.output.store.Output
-        The handler the run was written to, closed. A
-        :class:`solprop.output.memory.MemoryOutput` stays readable; read an HDF5 file
-        back with :func:`solprop.output.hdf5.open_file`.
+        The handler the run was written to, closed and still readable: an HDF5
+        handler opens its file for each read and closes it again.
 
     Raises
     ------
@@ -389,7 +365,7 @@ def prop_gnlse(  # numpydoc ignore=PR01
 @_propagates(Simulation.from_capillary)
 def prop_capillary(  # numpydoc ignore=PR01
     radius: float | ZProfile,
-    length: float,
+    length: float | None,
     gas: Gas | str | Mapping[str, float] | Mixture,
     pressure: Pressure | None = None,
     *,
@@ -414,7 +390,8 @@ def prop_capillary(  # numpydoc ignore=PR01
     wall: CoherentWall | None = None,
     taper_coupling: bool = True,
     model: MarcatiliModel = "full",
-    loss: LossSpec = True,
+    alpha: float | LossFunction | None = None,
+    loss_scale: float = 1.0,
     cladding: GlassIndex | complex | None = None,
     susceptibility: GasSusceptibility | None = None,
     temperature: float | ZProfile | None = None,
@@ -447,13 +424,12 @@ def prop_capillary(  # numpydoc ignore=PR01
     polarisation_taper: bool = False,
     node_budget: int | None = None,
     backend: str = "auto",
-    polarisation: str | float | None = None,
     materials: MaterialSelection | None = None,
     tdse: TDSEGasResponse | None = None,
     tdse_execution: TDSEExecution | None = None,
     output: Output | Path | str | None = None,
     snapshots: SnapshotController | None = None,
-    resume: _ResumeChoice = False,
+    resume: ResumeChoice = False,
     progress: ProgressReporter | ProgressChoice | None = None,
     progress_period: float = DEFAULT_PROGRESS_PERIOD,
     tdse_archive: TDSEArchive | None = None,
@@ -476,7 +452,8 @@ def prop_capillary(  # numpydoc ignore=PR01
 
     The step control is reached through `rtol`, `atol`, `dz_max` and `dz_init`, and
     the default step caps are relative to the capillary length rather than absolute.
-    The path is scalar: `polarisation` and the vector route are refused by name.
+    The path is scalar: a mode row carries one transverse component, and the
+    polarisation is declared in the modes.
 
     Its keywords are :meth:`~solprop.driver.simulation.Simulation.from_capillary`'s,
     then the run controls of :meth:`~solprop.driver.simulation.Simulation.run`.
@@ -484,9 +461,8 @@ def prop_capillary(  # numpydoc ignore=PR01
     Returns
     -------
     solprop.output.store.Output
-        The handler the run wrote, closed. A
-        :class:`~solprop.output.memory.MemoryOutput` stays readable; read a file back
-        with :func:`solprop.output.hdf5.open_file`.
+        The handler the run wrote, closed and still readable: an HDF5 handler opens
+        its file for each read and closes it again.
 
     Raises
     ------
@@ -531,7 +507,7 @@ def prop_capillary(  # numpydoc ignore=PR01
 @_propagates(Simulation.from_waveguide)
 def prop_waveguide(  # numpydoc ignore=PR01
     modes: Sequence[Mode],
-    length: float,
+    length: float | None,
     gas: Gas | str | Mapping[str, float] | Mixture | None = None,
     pressure: Pressure | None = None,
     *,
@@ -540,8 +516,6 @@ def prop_waveguide(  # numpydoc ignore=PR01
     incident: SpatialPulse | None = None,
     coupling: CouplingModel | None = None,
     kerr_form: KerrForm = "real",
-    observable_rtol: float | None = None,
-    observable_atol: float | None = None,
     pressure_floor: float | None = None,
     vacuum_end: VacuumEnd | None = None,
     wavelength: float,
@@ -589,12 +563,11 @@ def prop_waveguide(  # numpydoc ignore=PR01
     polarisation_taper: bool = False,
     node_budget: int | None = None,
     backend: str = "auto",
-    polarisation: str | float | None = None,
     taper_coupling: bool = True,
     materials: MaterialSelection | None = None,
     output: Output | Path | str | None = None,
     snapshots: SnapshotController | None = None,
-    resume: _ResumeChoice = False,
+    resume: ResumeChoice = False,
     progress: ProgressReporter | ProgressChoice | None = None,
     progress_period: float = DEFAULT_PROGRESS_PERIOD,
 ) -> Output:

@@ -4,24 +4,22 @@
 
 """A run's record in its folder: what a run says about itself (design 13.4).
 
-A run with a record writes, beside ``recipe.toml``, ``run.h5`` and ``run.log``:
+Beside ``recipe.toml``, ``run.h5`` and ``run.log`` a run writes ``job.json`` (how it
+was started: :class:`Job`, :func:`write_job`, :func:`read_job`), ``events.bin`` (every
+event it streams, appended as frames by :class:`EventLog` and read back by
+:func:`read_events`) and ``status.json`` (a small summary, :func:`read_status`), and it
+watches a ``stop`` file (:func:`request_stop`, :func:`stop_requested`,
+:func:`watch_stop`, :func:`clear_stop`). So a run needs no connection: whoever can read
+its folder can follow it, whoever can write there can stop it, and its state is read
+from these files, never kept by a daemon. :func:`set_aside` keeps a continued run's
+earlier record apart (and :func:`put_back` returns it when the continuation cannot be
+launched), :func:`write_json` replaces a file whole, and :func:`alive` says whether a
+run's process still lives.
 
-``job.json``
-    How it was started: where, as which process or Slurm job, when, with which
-    solprop. Written when it starts and again when it ends.
-``events.bin``
-    Every event it streams (its rows, progress, log, a scan's points and its ending),
-    appended as frames (:mod:`solprop.service.frames`). Progress is kept at most every
-    :data:`RECORD_PROGRESS_PERIOD` seconds; rows and endings are never dropped.
-``status.json``
-    A small summary, rewritten as the run goes and at least every
-    :data:`HEARTBEAT` seconds while it lives: the last progress, the scan's count,
-    and the ending.
-
-and reads ``stop``, a file whose appearance asks it to stop as the window's Stop
-does. So a run needs no connection to anything: whoever can read its folder can follow
-it, and whoever can write there can stop it. Its state is read from these files
-(:func:`summary`), never kept by a daemon.
+**The ending is recorded last**: the terminal event, then ``job.json``'s end, and only
+then ``status.json``, after which the run writes nothing more, so a reader acting on a
+run's end goes by the summary. The files, the periods and the ending's order are in
+``docs/dev/gui/design.md`` (13.4, "The record").
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -44,7 +42,7 @@ from solprop.service.messages import TERMINAL, Event, ServiceError
 
 if TYPE_CHECKING:
     # Only named here: this module stays light (no propagation imports), and the
-    # worker that runs the propagation makes the token.
+    # run's process, which runs the propagation, makes the token.
     from solprop.backends.session import StopToken
 
 __all__ = [
@@ -60,6 +58,7 @@ __all__ = [
     "alive",
     "clear_stop",
     "process_stamp",
+    "put_back",
     "read_events",
     "read_job",
     "read_status",
@@ -160,8 +159,7 @@ class Job:
     run_id : str
         The run, its folder's name.
     launcher : str
-        ``"window"`` (a window's own worker), ``"direct"`` (a detached process) or
-        ``"slurm"``.
+        ``"direct"`` (a detached process) or ``"slurm"``.
     host : str
         The machine the run's process runs on.
     pid : int
@@ -169,7 +167,8 @@ class Job:
     stamp : str or None
         When that process started (:func:`process_stamp`).
     slurm_job : str or None
-        Its Slurm job, when it runs in one.
+        The Slurm job solprop submitted it as (launcher ``"slurm"``); ``None`` for a
+        run started any other way, even one inside a Slurm allocation.
     started : float
         When it started, s since the epoch.
     ended : float or None
@@ -205,7 +204,8 @@ class Job:
         run_id : str
             The run.
         launcher : str
-            How it was started.
+            How it was started; ``"slurm"`` records this process's Slurm job as the
+            run's own.
         threads : int or None, optional
             Its thread budget.
 
@@ -222,7 +222,7 @@ class Job:
             host=socket.gethostname(),
             pid=os.getpid(),
             stamp=process_stamp(os.getpid()),
-            slurm_job=os.environ.get("SLURM_JOB_ID"),
+            slurm_job=os.environ.get("SLURM_JOB_ID") if launcher == "slurm" else None,
             started=time.time(),
             solprop=__version__,
             threads=threads,
@@ -309,40 +309,91 @@ def stop_requested(folder: Path) -> bool:
     return (folder / STOP).exists()
 
 
-def set_aside(folder: Path) -> None:
+def _aside(count: int) -> tuple[tuple[str, str], ...]:
+    """Return each record file and its name when set aside as the ``count``-th part."""
+    return (
+        (EVENTS, f"events-{count}.bin"),
+        (JOB, f"job-{count}.json"),
+        (STATUS, f"status-{count}.json"),
+    )
+
+
+def _aside_number(folder: Path) -> int:
+    """Return the number :func:`set_aside` keeps a folder's record under next."""
+    count = 1
+    while any((folder / kept).exists() for _, kept in _aside(count)):
+        count += 1
+    return count
+
+
+def set_aside(folder: Path) -> int:
     """Keep a continued run's earlier record apart, so its new one starts empty.
 
     A window following the continued run reads its new events from the start, not the
     ending of the part before (``events.bin`` becomes ``events-1.bin``, then
-    ``events-2.bin``, ...); its summary and stop file start afresh too. A folder with
-    no record is left as it is.
+    ``events-2.bin``, ...), and the earlier part's ``job.json`` and ``status.json``
+    go beside them (``job-1.json``, ``status-1.json``, ...), so its process is never
+    taken for the new part's and its summary starts afresh; the stop file is
+    removed. A folder with no record is left as it is.
 
     Parameters
     ----------
     folder : pathlib.Path
         The run's folder.
 
+    Returns
+    -------
+    int
+        The number the record is kept under, as :func:`put_back` takes it.
+
     Examples
     --------
     >>> import tempfile
     >>> folder = Path(tempfile.mkdtemp())
     >>> _ = (folder / EVENTS).write_bytes(b"")
+    >>> _ = (folder / JOB).write_text("{}", encoding="utf-8")
     >>> set_aside(folder)
+    1
     >>> sorted(path.name for path in folder.iterdir())
-    ['events-1.bin']
+    ['events-1.bin', 'job-1.json']
     """
-    events = folder / EVENTS
-    if events.exists():
-        count = 1
-        while (folder / f"events-{count}.bin").exists():
-            count += 1
-        events.replace(folder / f"events-{count}.bin")
-    (folder / STATUS).unlink(missing_ok=True)
+    count = _aside_number(folder)
+    for name, kept in _aside(count):
+        if (folder / name).exists():
+            (folder / name).replace(folder / kept)
     clear_stop(folder)
+    return count
+
+
+def put_back(folder: Path, count: int) -> None:
+    """Return a record :func:`set_aside` kept apart to its place, as before.
+
+    For a continuation that could not be launched: the folder then reads as the
+    earlier part left it, its ending included.
+
+    Parameters
+    ----------
+    folder : pathlib.Path
+        The run's folder.
+    count : int
+        The number the record was kept under.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> _ = (folder / EVENTS).write_bytes(b"")
+    >>> put_back(folder, set_aside(folder))
+    >>> sorted(path.name for path in folder.iterdir())
+    ['events.bin']
+    """
+    for name, kept in _aside(count):
+        if (folder / kept).exists():
+            (folder / kept).replace(folder / name)
 
 
 def clear_stop(folder: Path) -> None:
-    """Remove a run's stop file, as a run does when it starts or continues.
+    """Remove a run's stop file, as a launcher does before a run starts.
 
     Parameters
     ----------
@@ -471,7 +522,8 @@ class EventLog:
     Attributes
     ----------
     job : Job or None
-        The run's ``job.json``, once the writer has written it.
+        The run's ``job.json``, once the writer has written it, with its end once
+        the ending is recorded.
 
     Examples
     --------
@@ -500,6 +552,8 @@ class EventLog:
         self._status: dict[str, Any] = {"run_id": run_id, "updated": time.time()}
         self._written = -float("inf")
         self._stream = (folder / EVENTS).open("ab")
+        self._length = self._stream.tell()  # appending starts at the end
+        self._intact = True
         self._thread = threading.Thread(
             target=self._write, name="solprop-record", daemon=True
         )
@@ -569,18 +623,71 @@ class EventLog:
             if event is None:
                 self._rewrite(force=True)
                 return
-            if self._kept(event):
-                try:
-                    self._stream.write(encode(_value(event)))
-                    self._stream.flush()
-                except OSError, ServiceError:
-                    # A full disk or an unwritable value costs the record, not the run.
-                    continue
+            if event.terminal:
+                self._end(event)
+                return
+            if self._kept(event) and not self._append(event):
+                continue
             self._summarise(event)
-            self._rewrite(force=event.terminal)
+            self._rewrite()
+
+    def _append(self, event: Event) -> bool:
+        """Append one event to ``events.bin``; return whether it was written."""
+        if not self._intact:
+            return False
+        try:
+            frame = encode(_value(event))
+            self._stream.write(frame)
+            self._stream.flush()
+        except ServiceError:
+            return False  # an unwritable value costs that event, not the run
+        except OSError:
+            # A full disk costs the event, not the run. Part of the frame may have
+            # been written, and a reader would take the frames after it for its rest.
+            self._intact = self._cut_back()
+            return False
+        self._length += len(frame)
+        return True
+
+    def _cut_back(self) -> bool:
+        """Cut ``events.bin`` back to its whole frames and reopen it; return success.
+
+        Closing drops what the failed write left buffered; a record that cannot be cut
+        back keeps no more events, so none follows a part of a frame.
+        """
+        with contextlib.suppress(OSError):
+            self._stream.close()
+        try:
+            os.truncate(self.folder / EVENTS, self._length)
+            self._stream = (self.folder / EVENTS).open("ab")
+        except OSError:
+            return False
+        return True
+
+    def _end(self, event: Event) -> None:
+        """Record the run's ending, in the order the module describes, and stop.
+
+        The summary says the ending only once ``events.bin`` is closed and
+        ``job.json`` has its end, and nothing is rewritten after it: a run continued
+        the moment its ending is recorded sets aside a record no process holds, and
+        its fresh summary is never overwritten by this one.
+        """
+        self._append(event)
+        with contextlib.suppress(OSError):
+            self._stream.close()
+        if self.job is not None:
+            with contextlib.suppress(OSError, ValueError):
+                self.job = replace(self.job, ended=time.time())
+                write_job(self.folder, self.job)
+        self._summarise(event)
+        self._rewrite(force=True)
 
     def close(self) -> None:
-        """Write what is waiting, then close the record."""
+        """Write what is waiting, then close the record.
+
+        The record ends at its terminal event: an event handed over after it is not
+        kept.
+        """
         self._queue.put(None)
         self._thread.join(timeout=30.0)
         self._stream.close()

@@ -26,9 +26,11 @@ from solprop.spatial import (
     _ring_fluence_widths,
     aperture_statistics,
     cartesian_fluence_widths,
+    exact_disc_weights,
     radial_fluence_widths,
 )
 from solprop.stats import PROFILE_STATISTICS, StatsSpec, analytic_field, profile_value
+from solprop.translate.masks import Grids
 from solprop.translate.modal import Transform
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.spatial import (
@@ -49,10 +51,12 @@ __all__ = [
     "collar_block",
     "collar_field_fraction",
     "collect_spatial",
+    "exact_weights",
     "far_field_bands",
     "far_field_layout",
     "far_field_partials",
     "fluence_budget",
+    "holds_launch",
     "plane_fluence_widths",
     "radial_absorber_matrix",
     "signed_fluence_widths",
@@ -98,7 +102,7 @@ def collar_field_fraction(
     of frequency** (:func:`collar_block`), never as the whole volume: each node's
     fluence is a sum over frequency, so blocks accumulate it exactly, up to the order
     of the sum (SEP 22 section 6.3), and the transient is one block, bounded by the
-    node chunk. The radial kind synthesises by node chunk, as before.
+    node chunk. The radial kind synthesises by node chunk.
     """
     transform = problem.transform
     chunk = plan_node_chunk(problem).chunk if node_chunk is None else node_chunk
@@ -429,6 +433,40 @@ def far_field_partials(problem: PropagationProblem, spec: StatsSpec) -> tuple[in
     return layout.n_slots, edges.size - 1
 
 
+def exact_weights(tables: ApertureTables, grids: Grids) -> dict[int, np.ndarray]:
+    """Return the weights of a table's exact rows on the live bins (SEP 53).
+
+    :func:`solprop.spatial.exact_disc_weights` of each ``exact`` row, zero on every
+    bin outside the active band, where the state is masked to zero.
+
+    Parameters
+    ----------
+    tables : solprop.spatial.ApertureTables
+        The far-field tables.
+    grids : solprop.translate.masks.Grids
+        The run's grids, whose active mask selects the live bins.
+
+    Returns
+    -------
+    dict
+        Each exact row's weights, shape ``(n_omega, n_x*n_y)``, keyed by its index;
+        empty when no row is exact.
+    """
+    assert tables.profiles is not None  # filled in at construction
+    active = np.asarray(grids.active_mask, dtype=bool)
+    return {
+        index: exact_disc_weights(
+            tables.k_x,
+            tables.k_y,
+            tables.centres[index],
+            float(tables.half_widths[index]),
+            np.where(active, tables.scale[index], 0.0),
+        )
+        for index, kind in enumerate(tables.profiles)
+        if kind == "exact"
+    }
+
+
 class FarFieldTables:
     """Hold a problem's far-field tables, formed at construction, for its statistics.
 
@@ -455,7 +493,7 @@ class FarFieldTables:
     """
 
     def __init__(self, problem: PropagationProblem, spec: StatsSpec) -> None:
-        """Form the run's own tables once."""
+        """Form the run's own tables once, with the weights of any exact rows."""
         self._problem = problem
         self._spec = spec
         self._held = (
@@ -463,6 +501,76 @@ class FarFieldTables:
             if problem.transform.geometry is None
             else aperture_tables(self._spec, problem.grids, problem.transform.geometry)
         )
+        # Formed at the first call that reads them: a compiled backend holds the
+        # tables for their constants and forms its own weights on the device.
+        self._exact: dict[int, np.ndarray] | None = None
+        # The tables and weights of the last other spec a call handed it: a run's own
+        # request (RunRequest.for_run) keeps one spec for all its planes and rows.
+        self._other: tuple[StatsSpec, ApertureTables | None] | None = None
+        self._other_exact: dict[int, np.ndarray] | None = None
+
+    @property
+    def exact_bytes(self) -> int:  # numpydoc ignore=RT01
+        """The exact weights' size in bytes, for the memory ledger.
+
+        The problem's own request's, once formed or not, and those formed for a run's
+        other request.
+        """
+        other = (
+            0
+            if self._other_exact is None
+            else sum(weights.nbytes for weights in self._other_exact.values())
+        )
+        if self._held is None or self._held.profiles is None:
+            return other
+        if not (set(self._spec.names) | set(self._spec.periodic)) & _THROUGH_APERTURES:
+            return other
+        rows = self._held.profiles.count("exact")
+        return other + 8 * rows * int(self._held.scale.shape[1]) * self._held.n_columns
+
+    @property
+    def held_exact_bytes(self) -> int:  # numpydoc ignore=RT01
+        """The exact weights formed and still held, in bytes; zero before or after."""
+        return sum(
+            sum(weights.nbytes for weights in held.values())
+            for held in (self._exact, self._other_exact)
+            if held is not None
+        )
+
+    def close(self) -> None:
+        """Release the exact weights formed for the held tables. Idempotent.
+
+        A later call that reads them forms them again.
+        """
+        self._exact = None
+        self._other = None
+        self._other_exact = None
+
+    def exact_for(self, tables: ApertureTables | None) -> dict[int, np.ndarray]:
+        """Return the exact rows' weights for tables :meth:`for_spec` returned.
+
+        Parameters
+        ----------
+        tables : solprop.spatial.ApertureTables or None
+            The tables of a statistics call.
+
+        Returns
+        -------
+        dict
+            The held weights for the held tables, weights formed for any other, and
+            none without tables (:func:`exact_weights`).
+        """
+        if tables is None:
+            return {}
+        if tables is self._held:
+            if self._exact is None:
+                self._exact = exact_weights(tables, self._problem.grids)
+            return self._exact
+        if self._other is not None and tables is self._other[1]:
+            if self._other_exact is None:
+                self._other_exact = exact_weights(tables, self._problem.grids)
+            return self._other_exact
+        return exact_weights(tables, self._problem.grids)
 
     def for_spec(self, spec: StatsSpec) -> ApertureTables | None:
         """Return the tables a statistics call's spec reads.
@@ -476,8 +584,9 @@ class FarFieldTables:
         -------
         solprop.spatial.ApertureTables or None
             The held tables when the spec carries the problem's own apertures and
-            regions and they were formed, tables formed for this spec otherwise, and
-            ``None`` when it names no far-field statistic.
+            regions and they were formed; the last other spec's tables when it carries
+            its apertures and regions; tables formed and kept for this spec otherwise;
+            and ``None`` when it names no far-field statistic.
         """
         if not set(spec.names) & set(FAR_FIELD_STATISTICS):
             return None
@@ -487,9 +596,17 @@ class FarFieldTables:
             and np.array_equal(spec.spectral_regions, self._held.regions)
         ):
             return self._held
-        return aperture_tables(
+        if (
+            self._other is not None
+            and spec.apertures is self._other[0].apertures
+            and np.array_equal(spec.spectral_regions, self._other[0].spectral_regions)
+        ):
+            return self._other[1]
+        tables = aperture_tables(
             spec, self._problem.grids, self._problem.transform.geometry
         )
+        self._other, self._other_exact = (spec, tables), None
+        return tables
 
 
 def collect_spatial(
@@ -505,6 +622,8 @@ def collect_spatial(
     tables: ApertureTables | None = None,
     operator: SeparableOperator | None = None,
     node_chunk: int | None = None,
+    nonlinear: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None,
+    exact: Mapping[int, np.ndarray] | None = None,
 ) -> dict[str, np.ndarray]:
     """Collect spatial statistics without retaining a full physical-space field.
 
@@ -540,6 +659,12 @@ def collect_spatial(
     node_chunk : int or None, optional
         The backend's node chunk, which bounds each pass's columns; ``None`` takes
         every column in one chunk.
+    nonlinear : numpy.ndarray or None, optional
+        The nonlinear part of the field, ``E - U E0`` (SEP 53), which the aperture
+        statistics of a set with ``field="nonlinear"`` reduce; shape agrees with
+        ``field``.
+    exact : collections.abc.Mapping or None, optional
+        The weights of the tables' exact rows (:meth:`FarFieldTables.exact_for`).
 
     Returns
     -------
@@ -550,7 +675,8 @@ def collect_spatial(
     ------
     BackendError
         If geometry, the plane measure or a requested statistic dependency is
-        missing, or a width is asked of a fluence negative beyond its rounding.
+        missing, the nonlinear part is missing where a set asks for it, or a width is
+        asked of a fluence negative beyond its rounding.
 
     Notes
     -----
@@ -616,11 +742,12 @@ def collect_spatial(
         _far_field(
             wanted,
             grid,
-            field,
+            (field, _nonlinear_part(spec, wanted, nonlinear)),
             tables,
             plane=plane,
             operator=operator,
             chunk=chunk,
+            exact=exact,
         )
     )
     axis_fluence = 0.0
@@ -915,19 +1042,79 @@ def _rows(
     ).reshape(-1, source.shape[1], source.shape[2])
 
 
+def holds_launch(spec: StatsSpec) -> bool:
+    """Return whether a run's statistics need the launch field held (SEP 53).
+
+    Parameters
+    ----------
+    spec : solprop.stats.StatsSpec
+        The run's statistics.
+
+    Returns
+    -------
+    bool
+        True when its apertures reduce the nonlinear part of the field and an aperture
+        statistic is asked for, at the planes or between them.
+    """
+    apertures = spec.apertures
+    return (
+        apertures is not None
+        and apertures.field == "nonlinear"
+        and bool((set(spec.names) | set(spec.periodic)) & _THROUGH_APERTURES)
+    )
+
+
+def _nonlinear_part(
+    spec: StatsSpec,
+    wanted: set[str],
+    nonlinear: Complex[np.ndarray, "n_modes n_pol n_omega"] | None,
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"] | None:
+    """Return the field the aperture statistics reduce when it is not the state.
+
+    - Returns: `nonlinear` when the spec's apertures ask for it and an aperture
+      statistic is wanted, ``None`` when they reduce the state.
+    """
+    apertures = spec.apertures
+    if (
+        apertures is None
+        or apertures.field != "nonlinear"
+        or not wanted & _THROUGH_APERTURES
+    ):
+        return None
+    if nonlinear is None:
+        msg = (
+            "apertures with field='nonlinear' need the state less the launch field "
+            "carried by the linear flow, which the backend forms from the launch it "
+            "holds"
+        )
+        raise BackendError(msg)
+    return nonlinear
+
+
+_THROUGH_APERTURES = frozenset({"aperture_spectrum", "aperture_on_axis_spectrum"})
+"""The far-field statistics an aperture set's field choice governs."""
+
+
 def _far_field(
     names: set[str],
     grid: TimeGrid,
-    field: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    fields: tuple[
+        Complex[np.ndarray, "n_modes n_pol n_omega"],
+        Complex[np.ndarray, "n_modes n_pol n_omega"] | None,
+    ],
     tables: ApertureTables | None,
     *,
     plane: SeparableOperator | None,
     operator: SeparableOperator | None,
     chunk: int,
+    exact: Mapping[int, np.ndarray] | None,
 ) -> dict[str, np.ndarray]:
-    """Form the requested far-field statistics in one chunked pass.
+    """Form the requested far-field statistics in one chunked pass per field.
 
-    - ``field``: one internal spectrum, shape ``(n_x*n_y, n_pol, n_omega)``.
+    - ``fields``: the state, shape ``(n_x*n_y, n_pol, n_omega)``, and the nonlinear
+      part the aperture statistics reduce instead, or ``None`` when they reduce the
+      state too.
+    - ``exact``: the weights of the tables' exact rows.
     - Returns: the requested far-field statistics, empty when none is asked for.
     """
     names = names & set(FAR_FIELD_STATISTICS)
@@ -956,9 +1143,31 @@ def _far_field(
         _, rates = axial_factors(rated, grid.omega, columns)
         return axial_admittance(plane, grid.omega, columns), rates
 
-    return aperture_statistics(
-        sorted(names), grid, field, tables, axial=axial, chunk=chunk
-    )
+    field, nonlinear = fields
+    split = names & _THROUGH_APERTURES if nonlinear is not None else set()
+    values: dict[str, np.ndarray] = {}
+    if names - split:
+        values |= aperture_statistics(
+            sorted(names - split),
+            grid,
+            field,
+            tables,
+            axial=axial,
+            chunk=chunk,
+            exact=exact,
+        )
+    if split:
+        assert nonlinear is not None
+        values |= aperture_statistics(
+            sorted(split),
+            grid,
+            nonlinear,
+            tables,
+            axial=axial,
+            chunk=chunk,
+            exact=exact,
+        )
+    return values
 
 
 def _axis_statistics(
@@ -975,8 +1184,10 @@ def _axis_statistics(
     - Returns: requested on-axis statistics and axial fluence in J/m^2.
     """
     conversion = 0.5 * EPS0 * C
-    factor = fourier.spectral_density(
-        np.ones(grid.n_omega, complex), grid.dt, kind=grid.kind
+    # The energy weight of each bin per unit frequency: on a field grid the end bins
+    # take the analytic signal's weight, a quarter of an interior bin's.
+    factor = (
+        fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind) / grid.d_omega
     )
     density = conversion * factor * np.sum(np.real(axis * np.conj(closure)), axis=0)
     values: dict[str, np.ndarray] = {}

@@ -192,7 +192,7 @@ frequency and projects it back, so it costs roughly the node count times the cha
 count times the frequency count, about a hundred times a capillary step of the same
 grid. The dense maps and the stored E/H reference are held for the whole run
 (`16 × nodes × components × channels × n_omega` bytes each): the
-[backends chapter](../performance/resources.md#memory) says how that is estimated and budgeted before
+[execution resources](../performance/resources.md#memory) says how that is estimated and budgeted before
 anything is allocated.
 
 ## A graded-index multimode fibre
@@ -351,8 +351,8 @@ frozen-section flow. The model, its validation and its limits are in
 It runs on both backends, `numpy_ref` and `native` (CPU and GPU builds).
 A strong taper couples strongly: the run's advisory step warns when the steps are too
 long, and `sections=` shortens the frozen sections. Beside a moving guide the
-`modified` noise model, a lockstep batch and a fixed schedule that straddles a kink of
-the path are refused. The
+`modified` noise model and a fixed schedule that straddles a kink of the path are
+refused. The
 [tapered graded-index worked example](../../auto_examples/waveguides/plot_05_moving_solid_guide.rst)
 runs eight tapers from abrupt to adiabatic against a first-order coupled-mode estimate
 and Love's criterion, rebuilds the fields at the entrance and the waist, and puts a
@@ -384,8 +384,8 @@ The ones a user meets first:
   for its harmonic;
 * the per-channel power statistics (`energy`, `peak_power`, ...), replaced by
   `physical_energy` and `analytic_flux` ([reading the output](../results/reading-output.md));
-* on a moving guide, the `modified` noise model, a lockstep batch or a fixed schedule that
-  straddles a kink (above).
+* on a moving guide, the `modified` noise model or a fixed schedule that straddles a
+  kink (above).
 
-The incident-beam launch into a fibre and its coupling budget were proposed and carried
-out by [SEP 31](../../dev/seps/archive/sep-0031-simulation-coupling.md).
+The design of the incident-beam launch into a fibre and its coupling budget is
+[SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md).

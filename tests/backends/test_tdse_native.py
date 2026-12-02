@@ -31,6 +31,7 @@ from solprop import _interrupts
 from solprop.backends import tdse_source
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.multistep import HostHistory
+from solprop.backends.numpy_ref.source import StageSource
 from solprop.backends.session import Start
 from solprop.backends.sessions import start_session
 from solprop.driver import Simulation
@@ -143,7 +144,7 @@ def _case(
         profiles=parent.profiles,
         frame=parent.frame,
     )
-    return simulation.translate(), simulation._run_request(), simulation.grid
+    return simulation.translate(), simulation.run_request(), simulation.grid
 
 
 class Unbudgeted(ManufacturedBinding):
@@ -305,7 +306,7 @@ def _reference_startup(case, monkeypatch):
     """The reference's startup: the field it evaluates, its ``F`` and row zero."""
     problem, request, grid = case
     seen: dict[str, Any] = {}
-    nonlinear = NumpyRefBackend._nonlinear_tdse
+    nonlinear = StageSource._nonlinear_tdse
     project = tdse_source.project_atomic_sources
     start = HostHistory.start
 
@@ -320,13 +321,12 @@ def _reference_startup(case, monkeypatch):
         return result
 
     def recording_start(self, z):
-        row = start(self, z)
-        seen.setdefault("row", np.array(row).reshape(-1))
+        start(self, z)
+        seen.setdefault("row", np.array(self.rows.store[0]).reshape(-1))
         seen.setdefault("history", self)
-        return row
 
     with monkeypatch.context() as patch:
-        patch.setattr(NumpyRefBackend, "_nonlinear_tdse", recording_nonlinear)
+        patch.setattr(StageSource, "_nonlinear_tdse", recording_nonlinear)
         patch.setattr(tdse_source, "project_atomic_sources", recording_project)
         patch.setattr(HostHistory, "start", recording_start)
         binding = Unbudgeted(tdse_descriptor(problem.route), 10**6, _law)
@@ -339,7 +339,7 @@ def _reference_startup(case, monkeypatch):
                 batch = session.advance(work_limit=1)
                 if batch.receipt is not None:
                     session.acknowledge(batch.receipt)
-            seen["after"] = np.array(seen["history"]._store[0]).reshape(-1)
+            seen["after"] = np.array(seen["history"].rows.store[0]).reshape(-1)
             status = session.status()
             seen["attempts"], seen["position"] = status.attempts, status.z
         finally:
@@ -381,7 +381,7 @@ def _native_startup(case):
             raw.acknowledge(batch.sequence)
             batch = raw.advance(1, math.inf)
         seen["attempts"], seen["position"] = raw.status().attempts, raw.status().z
-        snapshot = raw.march_snapshot(batch.sequence, raw.status().generation)
+        snapshot = raw.snapshot((batch.sequence, raw.status().generation))
         assert snapshot is not None
         seen["row"] = np.array(snapshot[2]["store"][0]).reshape(-1)
     finally:
@@ -517,8 +517,9 @@ def test_a_failed_evaluation_keeps_the_last_accepted_state(binding_class):
 
 
 def test_an_abandoned_attempt_s_failed_release_is_a_note_on_the_run_s_error():
-    """Section 6.3: the step-size floor abandons the first attempt, whose release
-    fails; that failure rides on the floor's error as a note, on both."""
+    """Section 6.3: the step-size floor follows the first attempt, recorded as
+    rejected (issue #651), whose release fails; that failure rides on the floor's
+    error as a note, on both."""
     case = _case(length=1e-2, dz_max=1e-4, dz_init=1e-4, dz_min=9e-5, absorber=None)
     runs = _pair(case, ReleaseFails)
     errors = [runs[name][0].terminal.error for name in ("numpy_ref", "native")]

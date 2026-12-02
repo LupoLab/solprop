@@ -4,10 +4,9 @@
 
 """SEP 6's dispersive response on numpy_ref's free-space, planar and general routes.
 
-Slice 1b of the SEP's phase 1: the Cartesian free-space pipeline (and the line grid
-that shares it) and the hybrid planar pipeline evaluate ``responses.dispersive_kerr``
-node by node, and the general modal route evaluates a gas region's channels at the
-nodes of that region. Per route:
+The Cartesian free-space pipeline (and the line grid that shares it) and the hybrid
+planar pipeline evaluate ``responses.dispersive_kerr`` node by node, and the general
+modal route evaluates a gas region's channels at the nodes of that region. Per route:
 
 - one nonlinear evaluation, caught where the route calls it, equals the reference
   :meth:`~solprop.nonlinear.responses.DispersiveKerrResponse.evaluate` at a node, bit
@@ -19,7 +18,7 @@ nodes of that region. Per route:
   constant cubic itself (below), and the dispersive response adds no work to that.
 
 The compiled backends run the leaf on these routes against this one
-(``test_native_dispersive_routes.py``).
+(the dispersive rows of ``tests/capability_routes.py``).
 
 The general modal route also takes a guide with a constant solid region beside a gas
 one, the carrier policy's constant cubic for a gas region, and the record of both.
@@ -42,8 +41,8 @@ from legacy_geometry import LEGACY_GRID, bare_absorber
 from modal_provider_cases import GENERAL_Z_END, WAVELENGTH, general_grid
 from solprop.backends import node_chunk
 from solprop.backends.node_chunk import DEFAULT_NODE_BUDGET
-from solprop.backends.numpy_ref import general_modal, passes
-from solprop.backends.numpy_ref.backend import _general_maps
+from solprop.backends.numpy_ref import general_modal, source
+from solprop.backends.numpy_ref.source import _general_maps
 from solprop.boundaries import Absorber
 from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import (
@@ -276,7 +275,7 @@ def test_the_free_route_evaluates_the_reference_at_a_node(monkeypatch, case, eva
     grid = free_grid(kind)
     response = DispersiveKerrResponse(ARGON, evaluator, thg=thg)
     problem, run_request = free_problem(response, grid)
-    calls = caught(monkeypatch, passes, "nonlinear_sources")
+    calls = caught(monkeypatch, source, "nonlinear_sources")
     stage_derivative(problem, run_request, grid)
     args, kwargs, result = calls[0]
     field_t = args[0]
@@ -405,7 +404,7 @@ def planar_simulation(
     grid = FieldGrid.from_limits(
         PLANAR_LENGTH, 800e-9, (200e-9, 3e-6), 100e-15, **LEGACY_GRID
     )
-    modes = [SlabMode(HALF_GAP, "Ar", 2.0, order=p, loss=False) for p in (1, 3)]
+    modes = [SlabMode(HALF_GAP, "Ar", 2.0, order=p, loss_scale=0.0) for p in (1, 3)]
     pulse = PlanarPulse(
         GaussianPulse(wavelength=800e-9, fwhm=15e-15, energy=2e-4),
         3e-4,
@@ -444,8 +443,8 @@ def test_the_planar_route_evaluates_the_reference_at_a_node(
     response = DispersiveKerrResponse(ARGON, evaluator, thg=thg)
     simulation = planar_simulation(response)
     problem = simulation.translate()
-    run_request = simulation._run_request()
-    calls = caught(monkeypatch, passes, "nonlinear_sources")
+    run_request = simulation.run_request()
+    calls = caught(monkeypatch, source, "nonlinear_sources")
     stage_derivative(problem, run_request, simulation.grid)
     args, kwargs, result = calls[0]
     field_t = args[0]
@@ -477,7 +476,7 @@ def test_without_dispersion_the_planar_derivative_is_the_constant_one(thg):
         simulation = planar_simulation(response)
         launch = simulation._field0 * sub_octave(simulation.grid)
         problem = simulation.with_input(launch).translate()
-        run_request = simulation.with_input(launch)._run_request()
+        run_request = simulation.with_input(launch).run_request()
         derivatives.append(stage_derivative(problem, run_request, simulation.grid))
     assert_same_derivative(*derivatives)
 

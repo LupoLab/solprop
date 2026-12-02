@@ -2,9 +2,19 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Tests of the general modal source (`response/general_modal.hpp`) alone and through
+// the general state: both cubics, crops and the delayed tensor response against a
+// straightforward host source, chunking and repetition within rounding bounds, refusals
+// before allocation, transform policy and ledger rows, the Adams rows and an edge line,
+// and moving guides' stage maps.
+
 #include "execution.hpp"
-#include "solprop_native/core.hpp"
-#include "solprop_native/general_modal.hpp"
+#include "solprop_native/general/general_state.hpp"
+#include "solprop_native/problem/problem.hpp"
+#include "solprop_native/response/general_modal.hpp"
+#include "solprop_native/runtime/cpu_execution.hpp"
+#include "solprop_native/runtime/execution.hpp"
+#include "solprop_native/session/readings.hpp"
 
 #include <Kokkos_Core.hpp>
 #include <gtest/gtest.h>
@@ -407,9 +417,9 @@ TEST(GeneralModal, MalformedDataIsRefusedBeforeAllocation) {
   auto two = modal_problem(true, 2, true);
   two.general.components = 2;
   EXPECT_THROW(native::require_general_modal(two), std::invalid_argument);
-  auto legacy = modal_problem(true, 2, false);
-  legacy.kerr.nonlinear = true;
-  EXPECT_THROW(native::require_general_modal(legacy), std::invalid_argument);
+  auto channel_kerr = modal_problem(true, 2, false);
+  channel_kerr.kerr.nonlinear = true;
+  EXPECT_THROW(native::require_general_modal(channel_kerr), std::invalid_argument);
   auto envelope = modal_problem(true, 2, false);
   envelope.dims.family = native::FieldFamily::envelope;
   EXPECT_THROW(native::require_general_modal(envelope), std::invalid_argument);

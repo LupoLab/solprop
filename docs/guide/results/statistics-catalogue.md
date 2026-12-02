@@ -35,7 +35,9 @@ Use this reference to find the saved statistic, shape and units for your geometr
      - ``(n_modes,)``
      - W
      - yes
-     - :math:`\max_t P_m(t)` for each mode.
+     - :math:`\max_t P_m(t)` for each mode, :math:`P_m` the analytic Poynting flux;
+       ``processing.peak_power`` of a saved plane measures the squared amplitude
+       instead (`conventions.md` §7).
    * - ``peak_power_window``
      - ``(n_windows, n_modes)``
      - W
@@ -78,7 +80,8 @@ Use this reference to find the saved statistic, shape and units for your geometr
      - ``()``
      - s
      - yes
-     - Width of the central feature of the total power at half its maximum.
+     - Width of the central feature of the total power at half its maximum, of the
+       analytic Poynting flux; ``processing.fwhm_t`` measures the squared amplitude.
    * - ``fwhm_t_outer``
      - ``()``
      - s
@@ -140,14 +143,17 @@ Use this reference to find the saved statistic, shape and units for your geometr
        at each column's paraxial image ``z c kappa / omega`` in the mask plane
        (``W**2`` under amplitude weighting, ``W`` at the corrected diameter under
        quadrature weighting) and by its real axial admittance. Cartesian and line
-       grids.
+       grids. An ``exact`` row weighs by the hole's exact integral over the grid's
+       spectrum, and a set with ``field="nonlinear"`` reduces the state less the
+       carried launch field (SEP 53).
    * - ``aperture_on_axis_spectrum``
      - ``(n_apertures, n_omega)``
      - J s/m²
      - no
      - The on-axis spectral fluence behind each aperture placed in a Fourier plane
        of focal length ``distances``, summed over polarisation; with every weight
-       one it is ``on_axis_spectrum``.
+       one it is ``on_axis_spectrum``. Exact rows and nonlinear sets as for
+       ``aperture_spectrum``.
    * - ``region_spectrum``
      - ``(n_regions, n_omega)``
      - J/(rad/s)
@@ -332,7 +338,7 @@ without plasma and the TDSE route (which never evaluates an atom for a statistic
 Every backend uses the same host routine for an extra axis scan, or reuses a Radau
 axis row from its own node scan. CPU parity is qualified. A GPU build of the native backend brings
 only that row's spectrum to the host; GPU qualification remains follow-up work
-([SEP 19](../../dev/seps/archive/sep-0019-field-scale-quadrature.md)). A multimode
+([SEP 19](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0019-field-scale-quadrature.md)). A multimode
 field's largest density need not lie on the axis, so the node maxima keep their
 meaning beside them.
 

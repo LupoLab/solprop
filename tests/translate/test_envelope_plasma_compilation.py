@@ -22,6 +22,7 @@ from solprop.nonlinear.envelope_plasma import EnvelopePlasmaResponse
 from solprop.nonlinear.optmat_rates import OptmatRate
 from solprop.nonlinear.responses import KerrResponse
 from solprop.profiles import Constant
+from solprop.translate import envelope_plasma
 from solprop.translate.envelope_plasma import (
     AngularRule,
     CycleIntegralData,
@@ -125,7 +126,12 @@ def test_envelope_plasma_contract_fields_are_frozen():
 
 
 def test_cycle_data_are_validated_owned_readonly_and_cached(cycle):
-    assert cycle is build_cycle_integrals(
+    # Built again here, not compared with the module's fixture: the memo is bounded,
+    # and other tests may have pushed the fixture's entry out.
+    again = build_cycle_integrals(
+        EnvelopePlasmaResponse("Ar", adk_oracle("Ar")), (1e9, 1e11)
+    )
+    assert again is build_cycle_integrals(
         EnvelopePlasmaResponse("Ar", adk_oracle("Ar")), (1e9, 1e11)
     )
     assert cycle.rate.field_min < 1e9
@@ -216,7 +222,7 @@ def test_absolute_frequency_source_factors(grid):
 
 def test_compilation_keeps_currents_separate_from_ordinary_polarisation(grid):
     response = EnvelopePlasmaResponse("Ar", adk_oracle("Ar"), preionisation=0.2)
-    mode = MarcatiliMode(125e-6, "Ar", 1.0, loss=False)
+    mode = MarcatiliMode(125e-6, "Ar", 1.0, loss_scale=0.0)
     # No range warning: optmat's models are qualified here (SEP 3, Phase 4a).
     with nullcontext():
         compiled = compile_responses(
@@ -254,6 +260,18 @@ def test_rate_model_identity_changes_cycle_cache():
     assert first.identity != second.identity
 
 
+def test_the_cycle_memo_keeps_only_the_newest_entries(monkeypatch):
+    """An energy scan builds one cycle per field range; the memo is bounded."""
+    monkeypatch.setattr(envelope_plasma, "_CYCLES", {})
+    monkeypatch.setattr(envelope_plasma, "_CYCLES_KEPT", 1)
+    response = EnvelopePlasmaResponse("Ar", adk_oracle("Ar"))
+    first = build_cycle_integrals(response, (1e9, 1e11))
+    second = build_cycle_integrals(response, (1e9, 2e11))
+    assert first.identity != second.identity
+    assert list(envelope_plasma._CYCLES) == [second.identity]
+    assert build_cycle_integrals(response, (1e9, 2e11)) is second
+
+
 def test_invalid_cycle_data_and_domains_fail(cycle):
     with pytest.raises(TranslationError, match="unvalidated"):
         replace(cycle, moment_rtol=1e-3)
@@ -278,7 +296,7 @@ def test_thg_combined_with_envelope_plasma_is_refused(grid):
                 EnvelopePlasmaResponse("Ar", adk_oracle("Ar")),
             ],
             grid,
-            MarcatiliMode(125e-6, "Ar", 1.0, loss=False),
+            MarcatiliMode(125e-6, "Ar", 1.0, loss_scale=0.0),
             density=2.5e25,
             z_max=0.01,
             ionisation_field_range=(1e9, 1e11),
@@ -319,7 +337,7 @@ def test_analytic_rate_needs_a_valid_tabulation_domain():
 
 
 def test_compiled_envelope_channel_and_spectral_consistency(grid, cycle):
-    mode = MarcatiliMode(125e-6, "Ar", 1.0, loss=False)
+    mode = MarcatiliMode(125e-6, "Ar", 1.0, loss_scale=0.0)
     # No range warning: optmat's models are qualified here (SEP 3, Phase 4a).
     with nullcontext():
         compiled = compile_responses(
@@ -351,7 +369,7 @@ def test_mismatched_envelope_material_is_refused(grid, cycle):
         compile_responses(
             [EnvelopePlasmaResponse("Ar", cycle.rate)],
             grid,
-            MarcatiliMode(125e-6, "He", 1.0, loss=False),
+            MarcatiliMode(125e-6, "He", 1.0, loss_scale=0.0),
             density=2.5e25,
             z_max=0.01,
         )

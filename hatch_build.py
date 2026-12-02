@@ -18,7 +18,7 @@ from hatchling.metadata.plugin.interface import MetadataHookInterface
 
 
 class NativePinHook(MetadataHookInterface):
-    """Write the dependencies, with native pinned, and the two extras."""
+    """Write the dependencies, with native pinned, and the gui extra."""
 
     PLUGIN_NAME = "custom"
 
@@ -49,7 +49,12 @@ class NativePinHook(MetadataHookInterface):
             "h5py>=3.15",
             # Every built-in material model (SEP 3): gases with their equation of state
             # and transport, solids, Raman responses and ionisation rates.
-            "optmat[gas]>=0.9.1",
+            "optmat[gas]>=0.10.0",
+            # optmat's gas extra takes CoolProp unbounded, and optmat evaluates the
+            # gases through it at run time. 8.1: nitrogen's viscosity is Huber et al.
+            # (2024) and its reducing density the published constant, which solprop's
+            # tests and doctests hold (#943).
+            "coolprop>=8.1",
             # The native backend limits the other BLAS pools in its process through this
             # (solprop_native/_host_blas.py): no BLAS exposes a runtime thread count
             # except through the library walk this does.

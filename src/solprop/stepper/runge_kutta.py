@@ -4,10 +4,12 @@
 
 """The interaction-picture Runge-Kutta march as a run's integrator.
 
-A run is stepped by one of two integrators: :class:`RungeKutta`, the embedded explicit
-Runge-Kutta pair in the interaction picture (IP-DOPRI5 by default), or
-:class:`solprop.stepper.multistep.Multistep`, the low-call Adams method, which is the
-default. ``docs/guide/numerics/choosing-a-stepper.md`` compares them.
+:class:`RungeKutta` is the embedded explicit Runge-Kutta pair in the interaction picture
+(IP-DOPRI5 by default), one of three integrators beside
+:class:`solprop.stepper.multistep.Multistep`, the low-call Adams method, and
+:class:`solprop.stepper.low_storage.LowStorageRungeKutta`, the fixed-schedule replay.
+Which one a run takes by default depends on the interface;
+``docs/guide/numerics/choosing-a-stepper.md`` compares them.
 """
 
 from dataclasses import dataclass
@@ -21,8 +23,9 @@ __all__ = ["RungeKutta"]
 class RungeKutta:
     """The interaction-picture Runge-Kutta march with an embedded error estimate.
 
-    Every accepted step pays the tableau's stages in source calls (six for DOPRI5, the
-    first-same-as-last stage recycled) and keeps no history, where the Adams method
+    Every accepted step pays the tableau's stages in source calls (six for DOPRI5 on
+    the native backend, which recycles the first-same-as-last stage, and all seven on
+    the NumPy reference) and keeps no history, where the Adams method
     holds from seven to about sixty further copies of the state, by backend and
     formulation: the integrator to choose when a source evaluation is cheap or the
     state is too large for the Adams history

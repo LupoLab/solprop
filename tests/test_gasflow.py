@@ -60,10 +60,10 @@ GEBHARDT_LENGTH = 5.0
 
 
 def _factor(gas, radius, length, *, exit_radius=None):
-    """k = 1 / (16 eta c a_e^2 R) of the module docstring, in Pa^-1."""
+    """k = 1 / (16 eta c a_e^2 R) of the manual's choked end, in Pa^-1."""
     resistance = hydraulic_integral(radius, [0.0, length])[0]
     exit_radius = radius if exit_radius is None else exit_radius
-    eta, c = viscosity(gas, ROOM), sound_speed(gas, ROOM)
+    eta, c = viscosity(gas, ROOM), sound_speed(gas, temperature=ROOM)
     return 1.0 / (16.0 * eta * c * exit_radius**2 * resistance)
 
 
@@ -96,7 +96,7 @@ def test_the_choked_pressure_reduces_to_hisols_small_exit_limit(
     # HiSol.jl's choked_pressure: D^2 p0^2 / (64 eta L c), which drops p_e^2 from
     # k (p0^2 - p_e^2) = p_e. The exact root is k p0^2 (1 - (p_e/p0)^2 + ...), so the
     # relative difference is (p_e/p0)^2 to leading order.
-    eta, c = viscosity(gas, ROOM), sound_speed(gas, ROOM)
+    eta, c = viscosity(gas, ROOM), sound_speed(gas, temperature=ROOM)
     hisol = (2 * radius) ** 2 * (high * BAR) ** 2 / (64 * eta * length * c)
     got = choked_pressure(gas, radius, length, high) * BAR
     ratio = got / (high * BAR)
@@ -244,14 +244,16 @@ def _peak_reynolds(high):
 def test_gebhardts_capillary_warns_at_4p2_bar_and_not_at_2p9_bar():
     # 2542 with optmat's nitrogen viscosity since SEP 3's Phase 4a (2539 on the
     # registry's: the dilute viscosity is 0.08 % lower), at 294 K; 2561 at 293.15 K,
-    # the default since 2026-10 (the density 0.3 % higher, the viscosity 0.2 % lower).
-    with pytest.warns(GasFlowWarning, match="Reynolds number of 2561"):
+    # the default since 2026-10 (the density 0.3 % higher, the viscosity 0.2 % lower);
+    # 2573 since CoolProp 8.1's nitrogen viscosity, Huber et al. (2024), 0.24 % below
+    # Lemmon and Jacobsen's (#943).
+    with pytest.warns(GasFlowWarning, match="Reynolds number of 2573"):
         steady_fill("N2", [0.0, GEBHARDT_LENGTH], [4.2, 0.0], radius=GEBHARDT_RADIUS)
     with warnings.catch_warnings():
         warnings.simplefilter("error", GasFlowWarning)
         steady_fill("N2", [0.0, GEBHARDT_LENGTH], [2.9, 0.0], radius=GEBHARDT_RADIUS)
-    # The worked number, Re about 2560 at 4.2 bar.
-    assert _peak_reynolds(4.2) == pytest.approx(2560, rel=0.005)
+    # The worked number, Re about 2570 at 4.2 bar.
+    assert _peak_reynolds(4.2) == pytest.approx(2570, rel=0.005)
 
 
 def test_the_laminar_limit_falls_at_gebhardts_threshold_pressure():
@@ -443,7 +445,7 @@ def test_a_mixture_fill_uses_the_mixtures_flow_properties():
     mixture = Mixture.fill(fractions, fill)
     report = flow_report(fill, mixture, radius=100e-6)
     assert report.viscosity == viscosity(fractions, ROOM)
-    assert report.sound_speed == sound_speed(fractions, ROOM)
+    assert report.sound_speed == sound_speed(fractions, temperature=ROOM)
 
 
 def test_independent_populations_are_not_one_flow():
@@ -491,7 +493,7 @@ def test_the_throughput_is_the_poiseuille_law():
     assert taper == pytest.approx(expected, rel=1e-12)
     with pytest.raises(TranslationError, match="length"):
         throughput("N2", 1e-4, 0.0, 1.0, 0.0)
-    with pytest.raises(TranslationError, match="start_bar"):
+    with pytest.raises(TranslationError, match="start_pressure"):
         throughput("N2", 1e-4, 1.0, -1.0, 0.0)
 
 

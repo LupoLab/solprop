@@ -24,6 +24,7 @@ from solprop.linear import Frame
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialDispersion, SpatialMedium
 from solprop.stepper import PIController, RungeKutta
+from solprop.translate.problem import LOG_DBL_MAX
 from solprop.translate.routes import transverse_of
 from solprop.translate.transverse import band_wavenumbers, resolve_transverse
 
@@ -91,6 +92,24 @@ def test_the_default_is_the_safety_ramp_alone(route: str) -> None:
     assert np.array_equal(ramp, design.ramp_rate)
 
 
+@pytest.mark.parametrize("length", [LENGTH, 1.0])
+def test_the_safety_ramp_alone_holds_the_longest_step_to_its_exponent_budget(
+    length: float,
+) -> None:
+    # With no collar, nothing else holds an adaptive run's longest step: the ramp's
+    # inverse factor exp(alpha_s h / 2) stays within half binary64's range only if
+    # h <= log(DBL_MAX) / alpha_s, about 7 mm here, whatever the run's length.
+    simulation = suite(0.0, None, length=length)
+    design = transverse_of(simulation.translate().route)
+    assert design is not None and not design.has_collar
+    budget = LOG_DBL_MAX / design.ramp_strength
+    assert budget < LENGTH  # the clamp binds on the requested dz_max = length
+    stepper = simulation.run_request().stepper
+    # Exact: the clamp is a min() of the requested step and the budget.
+    assert stepper.dz_max == budget
+    assert stepper.dz_init <= budget
+
+
 def test_the_radial_ramp_rides_the_dense_operator_exactly() -> None:
     # The radial operator is diagonal in k_r, so the ramp enters it as -alpha_s / 2
     # on each column's real part, inside the active band, and nowhere else.
@@ -130,7 +149,7 @@ def test_the_scaled_suite_collar_is_the_full_case_s_design_scaled() -> None:
     # lengths by 1/8 scales the rate by 8.
     simulation = suite(2.6, SpatialAbsorber())
     problem = simulation.translate()
-    run_request = simulation._run_request()
+    run_request = simulation.run_request()
     design = transverse_of(problem.route)
     assert design is not None and design.has_collar
     assert design.alpha0 == pytest.approx(8 * 242, rel=0.01)
@@ -240,22 +259,6 @@ def test_the_record_holds_the_specification_and_the_design() -> None:
     assert "spatial_absorber" not in default.configuration
     assert default.transverse is not None
     assert default.transverse["collar"] is False
-
-
-def test_a_backend_that_does_not_read_the_edge_refuses_a_collar(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # SEP 40 section 6: a requested collar is refused by name where its return
-    # monitor is not carried. Every solprop backend carries it; numpy_ref with its
-    # reading switched off stands in for one that does not.
-    from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
-    from solprop.exceptions import BackendError  # noqa: PLC0415
-
-    monkeypatch.setattr(NumpyRefBackend, "reads_transverse_edge", False)
-    simulation = suite(2.6, SpatialAbsorber())
-    simulation.settings = dataclasses.replace(simulation.settings, backend="numpy_ref")
-    with pytest.raises(BackendError, match="numpy_ref backend does not carry"):
-        simulation.run(progress="none")
 
 
 def test_a_requested_band_without_an_active_bin_is_refused() -> None:

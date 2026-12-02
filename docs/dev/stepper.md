@@ -31,9 +31,9 @@ backend is validated against what it produces.
 | 1 | `stage_input` | `u = exp(ΔΦ_i) (y + h Σ_j a_ij k_j) + N₀ exp(i Im Φ(z_i))` |
 | 2 | `to_time` | zero-pad onto the fine grid and inverse transform every modal column |
 | 3 | `synthesise` | `E_ip(t) = τ(z) Σ_m S_ip,m a_m(t)` on a chunk of quadrature nodes, in V/m |
-| 4 | `nonlinear_polarisation` | `P(t)` from the compiled responses, times the temporal collar |
+| 4 | `nonlinear_sources` | the collared local polarisation `P(t)` from the compiled responses and, with field plasma, the ungated plasma current `J(t)`, held separately ([SEP 27](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0027-held-plasma-current.md)) |
 | 5 | `project` | `P_m(t) = Σ_ip W_m,ip P_ip(t) / τ(z)`, accumulated over the chunks |
-| 6 | `to_frequency` | forward transform every modal column and crop to the coarse grid |
+| 6 | `to_frequency` | forward transform every modal column and crop to the coarse grid; a held current's streams join here (`held_plasma_spectrum`) |
 | 7 | `stage_output` | `k_i = exp(−ΔΦ_i) p(ω, z) W(ω) P̃` |
 | 8 | `accumulate` | `acc += b_i k_i`, and the embedded difference into its own accumulator |
 
@@ -122,7 +122,7 @@ output multipliers and is added after:
 |---|---|---|
 | `intensity`, `ionisation_rate` | `ionisation_rate` | `W(abs(E))` from the table; `hypot(E_x, E_y)` for two components |
 | `plasma_scan` | `plasma_scan` | `f = 1 − (1 − f₀) exp(−∫W dt)` and `J_free = (e²/m_e) ∫ f E dt` |
-| `plasma_current` | `plasma_current` | `J_loss = I_p W (1 − f) E / abs(E)²`, then `P = ρ ∫ (J_free + J_loss) dt` |
+| `plasma_current` | `plasma_total_current` | `J = ρ (J_free + J_loss)` with `J_loss = I_p W (1 − f) E / abs(E)²`, held for pass 6 rather than integrated in time (`plasma_current`'s `P = ρ ∫ J dt` is the oracles' form, `nonlinear_polarisation`) |
 | `kerr` | `kerr_polarisation` | the two cubic forms of `solprop.translate.responses.KerrCoefficients` |
 | `dispersive_kerr` | `dispersive_kerr_polarisation` | per polynomial channel, or per symmetric group under its mixture filter, `P = ε₀ γ₀ ρ` times the filtered cubic of `solprop.nonlinear.responses.dispersive_cubic` on the multipliers of `solprop.translate.responses.DispersiveKerrTerms`, `G[w (G E)³]` with the collar `w` inside |
 | `raman_drive` | `raman_polarisation` | `P = ε₀ ρ E(t) irfft[H̃ · rfft(D)]` on the doubled grid, with `D` the real drive of the grid |
@@ -158,7 +158,13 @@ depend on the field. A rule with no embedded pair reports `nan` rather than the 
 difference with itself would give. Measured on a three-mode set: 1.6e-1, 2.1e-2, 4.1e-5,
 7.2e-9 and 1.2e-15 at `n_r = 8, 16, 24, 32` and 48.
 
-## 2. Scheme: IP-DOPRI5 (IP-Tsit5 available)
+## 2. Schemes: IP-DOPRI5 (IP-Tsit5 available), low-storage RK4IP and the Adams methods
+
+Each route's default integrator is in `solprop.driver.defaults.ROUTE_DEFAULTS` (SEP 37):
+`Multistep()`, the exponential Adams method of *Low-call Adams methods* below, on the
+capillary (with or without the TDSE response), radial and planar routes and for settings
+built by hand; `RungeKutta()`, the interaction-picture DOPRI5 march of this section's
+first part, on the GNLSE, waveguide, slab and Cartesian and line free-space routes.
 
 The pairs, their orders and their tableau theory are
 [algorithms.md §2](algorithms.md#2-the-rungekutta-pairs). The evidence for choosing them:
@@ -175,10 +181,10 @@ order conditions are checked for both weight vectors and the propagated solution
 fifth-order one, and the FSAL stage is not recycled before anything that depends on the
 completed step (irrelevant without dense output, but tested).
 
-**Who marches** ([SEP 47](seps/archive/sep-0047-run-ownership.md)). The NumPy reference runs
-its own step driver and marches in `backends/host/`: `HostDriver`, `HostAdamsMarch`,
-`HostLowStorageMarch` and the fixed-schedule group `HostGroup`. Every
-native run is its native session's, whose compiled Runge-Kutta, Adams and low-storage
+**Who marches** ([SEP 47](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0047-run-ownership.md), [SEP 52](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0052-backend-shape.md)).
+The NumPy reference's session schedules its runs and drives its marches in
+`backends/numpy_ref/`: `HostSession` over `RungeKuttaMarch`, `HostAdamsMarch` and
+`HostLowStorageMarch`. Every native run is its native session's, whose compiled Runge-Kutta, Adams and low-storage
 marches decide natively from one policy record each: the native backend loads a start
 itself (`solprop_native._load`) and keeps its Adams march's policy, ledger and history
 in a record of its own (`_NativeAdamsMarch`), and inherits no Python step loop. The
@@ -253,7 +259,7 @@ section takes the section it **closes** in.
 
 ### The low-storage march
 
-The design record is [SEP 24](seps/archive/sep-0024-low-storage-interaction-picture-runge-kutta.md).
+The design record is [SEP 24](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0024-low-storage-interaction-picture-runge-kutta.md).
 
 `stepper/low_storage.py` and `backends/low_storage.py` hold a third integrator,
 `LowStorageRungeKutta()` (ADR-050): classical RK4 in the interaction picture anchored at
@@ -262,7 +268,7 @@ only forward flows are applied, four per element, and on a constant operator
 `P = Q = exp(hD/2)`. The step is four passes over three registers -- the state `A`,
 overwritten in place by `P A` and then by the accepted step, the accumulator `B` and the
 stage input `C` -- beside the pipeline's scratch, each pass one source evaluation
-(`_adams_lab_source`, the complete lab-frame source with the noise draw at the pass's
+(the workspace's `lab_source`, the complete lab-frame source with the noise draw at the pass's
 position) and one fold:
 
 | pass | evaluation | fold |
@@ -273,18 +279,20 @@ position) and one fold:
 | 4 | `F4` at `z_n + h` | `A <- Q B + h/6 S` |
 
 `HostLowStorageMarch` replays a schedule and nothing else, mirroring `HostAdamsMarch`'s
-replay: each step calls the host engine (`HostLowStorage.step`), applies `_finish` and
-moves the position in one commit. The native backend holds no such march: its resident
-registers (`_ResidentLowStorage`) step only for a timing probe's trial, one native call
-per step. The native execution session ([SEP 47](seps/archive/sep-0047-run-ownership.md) section 6.3,
+replay: each step's trial (`NumpyLowStorage.trial`) overwrites the state, in flight until
+the engine's accept finishes it, and the march moves its position in the same commit
+(SEP 52 §5.2). The native backend holds no such march in Python: a timing probe's
+trial is one step of the workspace's own low-storage engine (`Workspace.probe`, which
+closes the workspace afterwards, SEP 52 §5.5). The native execution session ([SEP 47](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0047-run-ownership.md) section 6.3,
 `solprop_native.session`) owns the loop itself: the native Runge-Kutta march replays the
 schedule, and each step is one in-place native step whose stage scalars, the table keys
 of `table_steps` and the flows' increments, the native state forms from its stage
-tables (`native/src/low_storage.cpp`), with no return to Python; a failure partway
+tables (`native/src/march/low_storage.cpp`), with no return to Python; a failure partway
 through a step leaves no consistent state, so the session's terminal event is poisoned
 and claims no checkpoint. There is no estimate: the history's norm is 0.0, "not estimated". The step
-is **in flight** from its start to its commit (`HostDriver._in_flight`), and every entry
-that reads or advances the state refuses it until `set_initial`; divergence is detected
+is **in flight** from its start to its commit (the engine's `in_flight`, which the march
+reports with the step's start and length), and every entry that reads or advances the
+state refuses it until a new session loads a start; divergence is detected
 on the accepted state's squared norm, which pass 4 reduces over the norm mask. The
 stiffness indicator `h rho = 2 ||F3 - F2|| / ||F2 - g1||` (exactly `|h lambda|` for
 `u' = lambda u`) is kept by the host engine and logged when it passes RK4's negative-real
@@ -303,58 +311,59 @@ a Cartesian Kerr beam, `tests/backends/test_low_storage.py`).
 
 ### Low-call Adams methods
 
-`stepper/multistep.py` and `backends/numpy_ref/multistep.py` hold the Adams integrator, the default
+`stepper/multistep.py` and `backends/numpy_ref/multistep.py` (with `adams_kernels.py` and
+`adams_tables.py`) hold the Adams integrator, the default
 of `prop_capillary`, `prop_free` on a radial grid and `prop_planar` (ADR-037, ADR-045, ADR-055;
 `stepper/runge_kutta.py`'s `RungeKutta` names the tableau's march, the default of
 `prop_gnlse`, `prop_waveguide` and `prop_free`).
 `Multistep` is an Adams march with a derivative history, in the exponential formulation
-by default ([SEP 16](seps/archive/sep-0016-unified-multistep.md)) and in the interaction
+by default ([SEP 16](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0016-unified-multistep.md)) and in the interaction
 picture, transporting the history, on request
-([SEP 13](seps/archive/sep-0013-expensive-response-steppers.md)):
+([SEP 13](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0013-expensive-response-steppers.md)):
 
 - one source call per accepted step (PEC);
 - a corrector one order higher than its predictor;
 - variable order up to five by default.
 
-The march (`backends/numpy_ref/multistep.py`) is shared: a backend supplies the step driver's two
-hooks `_adams_source`, one source evaluation at a lab-frame field returned in the step's
-anchor frame, and `_adams_propagator`, and takes the march as its `_march_to` when the
-problem carries an integrator. `numpy_ref` evaluates through its reference passes. `native` keeps
-its state natively, so it also supplies `_adams_state` and `_adams_adopt`, a host copy of
-the accepted state and the native finish; its source is stage zero of a trial whose
-every stage row is the evaluation position's (`State.adams_source`), on every route
-but a coupled flow, and its lab-frame source the same with the anchor at the
-position, and after a dense
-observation, which loads the interpolated field natively, `_adams_restore` reloads the
-march's own state. The selected family, one-order-higher PEC, takes a **fused**
+The reference's march (`backends/numpy_ref/marches/adams.py`) hands every state-sized operation to its
+engine, `HostHistory` (`backends/numpy_ref/multistep.py`), over the workspace's
+operations: `source`, one source evaluation at a lab-frame field returned in the step's
+anchor frame, and `propagator`. `native` marches natively, its source stage zero of a
+trial whose every stage row is the evaluation position's, on every route but a coupled
+flow, and its lab-frame source the same with the anchor at the position. The selected family, one-order-higher PEC, takes a **fused**
 path: the history is a store of rows, and a step is three passes of `AdamsKernels` --
 the predictor's lab-frame field, the corrected field with the defects of the step's own
 and the neighbouring orders, and the transport -- which the native engine runs in its kernels. Dense observation of save planes is ADR-036's; on the
 fused path the step's slopes are copied before the in-place transport.
 **The exponential formulation** (ADR-041) shares the march. Its samples are
-untransported: the source comes from the hook `_adams_lab_source`, the lab-frame
+untransported: the source comes from the workspace's `lab_source`, the lab-frame
 evaluation, and lands in the same store of rows, which an accepted step does not
-re-anchor. A trial takes `x = ΔΦ` over the step from the backend's own `_delta_phi`,
+re-anchor. A trial takes `x = ΔΦ` over the step from the workspace's own `delta_phi`,
 so that its flow `exp(x)` is the propagator the interaction formulation would apply,
 forms the moments `k! φ_{k+1}(x)` once (`backends/exponential.py`), and applies the
 predictor, the corrector and the neighbouring orders' defects in the monomial basis of
 their interpolants (`ExponentialKernels`): the defects are already at the step's end,
-so no propagator multiplies them. The defect, the norm's scale and the lifecycle are
+so no propagator multiplies them. The moments `φ_0 … φ_{q+2}` are formed for every element by a
+scaled Taylor series and doubling for `|x| ≤ 3` and an upward recurrence beyond, so no
+per-node weight array is formed; checked against augmented matrix exponentials and
+quadrature, each is within a few hundred ulp of its scale, so no term for them enters the
+error norm. The defect, the norm's scale and the lifecycle are
 the transported formulation's; so is the order choice, but for the in-stage collar's
 stability, which it weighs (`adams_core.order_weight`): each order's
 step factor is capped at `COLLAR_STABILITY` times PEC's negative-real interval over
-`h max(α) / 2`, the step itself left to the chosen order's defect. **Beside a coupled flow** (ADR-044) the backend's hook `_adams_block` returns the frozen block of the step's
-section (`CoupledBlock`); `coupled_moments` forms the trial's flow and moments as
-matrix functions of `(ΔΦ/h) I + G_s` on the block's bins, `CoupledExponentialKernels`
-applies them -- on the native backend in its kernels, which
-take the matrix functions from the flow actions' eigenbasis (`CoupledBlock.basis`;
-`numpy_ref` keeps the augmented exponential as the reference) -- and a frozen-residual section's residual joins the
+`h max(α) / 2`, the step itself left to the chosen order's defect. **Beside a coupled flow** (ADR-044) the workspace's `coupled_block` returns the frozen block of the step's
+section (`CoupledBlock`); `coupled_moments` forms the trial's flow and moments
+(`MatrixMoments`) as matrix functions of `(ΔΦ/h) I + G_s` on the block's bins, and
+`ExponentialKernels` applies them -- on the native backend in its kernels, which
+take the matrix functions from the flow actions' eigenbasis
+(`solprop.translate.coupled.schur_eigenbasis`; `numpy_ref` keeps the augmented
+exponential as the reference) -- and a frozen-residual section's residual joins the
 compensation below,
 formed from each sample's flow weights against the step's own section. The lab-frame
 source runs without the flow's pipeline on every backend. The interaction formulation
-is refused by name (`backends.exponential.refuse_formulation`).
+is refused by name (`backends.exponential.refuse_adams`).
 
-**The carrier frame** ([SEP 35](seps/archive/sep-0035-carrier-frame-exponential-adams.md),
+**The carrier frame** ([SEP 35](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0035-carrier-frame-exponential-adams.md),
 `Multistep.carrier_frame`, opt-in) changes what an exponential trial interpolates and
 nothing it stores. `HostHistory` holds the run's `CarrierReference`
 (`backends.exponential.carrier_reference`: the active bin nearest the grids' `omega0`,
@@ -374,8 +383,8 @@ caps each proposal at `CARRIER_PHASE_CAP` of carrier phase before the landing ru
 (`HostAdamsMarch._capped`), measured by the reference element's chord alone
 (`CarrierChord`, the operator's own constant, expansion or z table at that element),
 so a capped step is not a landing; a replayed schedule is not capped. The native
-engine (`_ResidentAdams`) forms its `sigma` from the same chord on the host and passes
-it with the factors in `ExponentialWeights` (`shifted`, `shift`, `factor_re`,
+engine (`engines::ResidentEngine`) forms its `sigma` from the same chord, read from the
+stage tables (`stage::chord`), and passes it with the factors in `ExponentialWeights` (`shifted`, `shift`, `factor_re`,
 `factor_im`); its kernels read rows through `adams_history` and form moments through
 `adams_moment_phi`, and dense observation takes the accepted step's carrier frame. An
 inert or `"off"` run takes the unshifted arithmetic exactly. `"scalar"` runs on
@@ -394,32 +403,34 @@ structurally absent source (`source_absent`) takes the chord alone.
 
 **The engine** (ADR-043): the march keeps the controller -- the
 stencil, the orders, rejection, restarts, the budget and the ledger -- and hands every
-state-sized operation of the fused and exponential paths to an `AdamsEngine`: the
-startup sample, a trial's predictor, source, corrector and scored norms (held until the
-decision), the adoption and transport of an accepted step, holding the accepted state
-across a dense observation, and the observation. `HostHistory` is the host engine,
-whose passes are the kernels above; a backend may return its own from the hook
-`_adams_engine`, as `native` does to keep the history resident in its
-native state, always -- beside a coupled flow too, whose block functions, coupled predictor,
+state-sized operation of the fused and exponential paths to an `AdamsEngine`
+(`backends/engines.py`, the Python statement of native's `march::Engine`): the startup
+sample, a trial's predictor, source, corrector and scored norms (held until the
+decision), and the adoption and transport of an accepted step. The dense hold and
+observation and the snapshot rows are the session's (`backends/numpy_ref/dense.py` on
+the reference); no engine holds, restores or observes (the commit contract of
+`backends/engines.py`). `HostHistory` is the reference's engine, whose passes are the
+kernels above; native's compiled Adams march runs on its own resident engine, which keeps
+the history resident in its native state, always -- beside a coupled flow too, whose block functions, coupled predictor,
 corrector, carry and defect norms are native passes over its resident eigenbasis, a
 frozen-residual flow's generator applied once per sample.
 
-**The native Runge–Kutta march** (ADR-069, [SEP 45](seps/archive/sep-0045-native-rk-march.md)):
-`HostDriver._march_to`'s decisions are pure functions of a `RungeKuttaPolicy`
+**The native Runge–Kutta march** (ADR-069, [SEP 45](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0045-native-rk-march.md)):
+`RungeKuttaMarch.march_to`'s decisions are pure functions of a `RungeKuttaPolicy`
 (`backends/rk_core.py`), held to a decision corpus recorded before the refactor
-(`tests/data/rk_traces.json.gz`), and `native` executes them (`native/src/rk_march.cpp`) on
+(`tests/data/rk_traces.json.gz`), and `native` executes them (`native/src/march/rk_march.cpp`) on
 its staged trial and native norm, a call of attempts at a time, returning only at a host
 event and taking the boundary checks itself; the kernel contract's section 12 is the
-interface. It covers interpolated planes (the step across a plane returns to solprop, which
-holds its extension; in SEP 47's native session the march holds it through its engine,
-`rk::Engine::extend`, finishes the step itself and the session observes the plane where the
-state lives, `native/src/dense.cpp`), a replayed schedule, a coupled flow (its guards transcribed), a z table
-the transverse edge (read on the host, as the Adams march reads it) and a weighted norm
+interface. It covers interpolated planes (the march holds the crossing step's extension through its
+engine, `rk::Engine::extend`, finishes the step itself, and the native session observes the
+plane where the state lives, `native/src/march/dense.cpp`), a replayed schedule, a coupled
+flow (its guards transcribed), a z table, the transverse edge (read by the native session
+where the march returns to it, as for the Adams march) and a weighted norm
 (reduced natively in both loops), on CPU and device builds alike. `PIController` is final
 (ADR-077): defining a subclass raises `StepperError`, so its decisions and its norm are the
 only ones either backend takes.
 
-**The policy and the native march** (ADR-060, [SEP 39](seps/archive/sep-0039-native-adams-march.md)):
+**The policy and the native march** (ADR-060, [SEP 39](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0039-native-adams-march.md)):
 every number the controller reads -- the order and its variability, the safety and
 growth factors, the restart and hysteresis constants, the collar's and the carrier's
 caps, the budget, the floor and ceiling, the landings and the run's end -- is one
@@ -427,40 +438,40 @@ record, `MarchPolicy`, formed by `march_policy` from the method and the settings
 the decisions are pure functions of the policy, the march's state and a trial's norms
 (`backends/adams_core.py`). The kernel contract's section 11 specifies them. `native`
 executes `Multistep()` in either formulation and replayed schedules from that record on its resident engine
-(`native/src/adams_march.cpp`), a run of attempts per call, and returns to solprop
-only at an event: the target reached or crossed, an accepted step on which the driver
-has work (a statistics row, a natural stop), a boundary check whose verdict needs
-solprop, the call's bound, the budget, the floor or a native error. The march takes the
-boundary monitor's checks itself ([SEP 45](seps/archive/sep-0045-native-rk-march.md) §4.8),
+(`native/src/march/adams_march.cpp`), a run of attempts per call, and returns to its
+native session (`native/src/session/session.cpp`) only at an event: the target reached
+or crossed, an accepted step on which the session has work (a statistics row, a natural
+stop), a boundary check whose verdict the session gives, the call's bound, the budget, the floor or a native error. The march takes the
+boundary monitor's checks itself ([SEP 45](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0045-native-rk-march.md) §4.8),
 buffers their readings and predicts the monitor's verdict; a run with a transverse
 edge keeps returning at each check. The run's stop flag is polled before each call
 and a signal's handler runs after it, so the call's bound, 256 attempts or 0.1 s, is
-what either waits for. The driver books the call's attempts through
-`_record_attempt` and `_account_step`, inside one commit, replaying each buffered
-reading through the monitor at its own step. The Python march is the reference --
+what either waits for. The session books the call's attempts (`absorb`, as
+`HostSession.record`) and accounts each accepted step as `HostSession._account_step`
+does, inside one commit, replaying each buffered reading through the monitor at its own
+step. The Python march is the reference --
 `HostAdamsMarch` for `numpy_ref`; native steps every configuration it admits with the
 native march and has no Python march to fall back on (SEP 47 phase 5): the interaction
 formulation beside a coupled flow, a representation its stage tables do not read and
 the untransported compensation witness are refused by name. A z table's carrier frame steps natively: the stage tables carry the imaginary
 part of the table's reference element as a scalar table, read by the Clenshaw helper
-solprop's tables use, so its shift and step cap are the host's (issue #255). A native
-group replays each member in its own native session (`solprop_native.group`).
+solprop's tables use, so its shift and step cap are the host's (issue #255).
 
-**Resume** (ADR-046): an engine that can export its rows (`snapshot_rows`, and
-`load_rows` to install them) lets `HostAdamsMarch.snapshot` (and the native session's
-`march_snapshot`) return a `MarchSnapshot` -- the
-accepted state, the rows, each history entry's position, kind and row, the order, the
-rejection count and the proposed step -- which the run loop keeps beside every save
+**Resume** (ADR-046): an Adams history keeps its rows where the state lives, behind the
+session's `HistoryRows` (`export`, and `install` to put them back; the reference's
+`AdamsRows`, which `HostHistory` writes). The session's `march_snapshot` returns a
+`MarchSnapshot` -- the accepted state, the rows, and, from
+`HostAdamsMarch.snapshot_fields`, each history entry's position, kind and row, the order,
+the rejection count and the proposed step -- which the run loop keeps beside every save
 plane and terminal checkpoint through an output's `save_march`, and which
-`HostAdamsMarch.load` installs at the same position on a resume. `HostHistory` exports
-them, and so does the native backend's resident engine (SEP 29 §6.6): it copies its
+`HostAdamsMarch.load` installs at the same position on a resume, its rows installed
+beside it. The native backend's resident engine exports them too (SEP 29 §6.6): it copies its
 persistent views to the host, losslessly, under the host engine's names and layout
 (`store`, and `states` and `rates` for a compensated history), and a frozen-residual
 flow's `G(z_j) u_j` per sample as `applied` where the host engine keeps the sample's
 weights (`weights_<row>`). Each engine refuses rows it does not keep, so those two
 histories do not cross; every other history does. The engines' trial and dense-step
-bookkeeping is not exported: a load forgets it (`reset`), as the next step is a new
-trial. Both methods are part of the `AdamsEngine` protocol. A march whose saved rows
+bookkeeping is not exported: a load forgets it, as the next step is a new trial. A march whose saved rows
 the engine refuses (another engine's rows, another build's shapes) resumes afresh, and
 the driver warns.
 Nothing in the trial lifecycle reads a held trial across the snapshot: it is taken
@@ -469,11 +480,9 @@ only at an accepted position with nothing ahead of it.
 **Prescribed schedules**: with a schedule the march replays its steps
 (`HostAdamsMarch._replay_to`), accepting each whatever its estimate, which is recorded as
 the Runge–Kutta replay records it; a hard kink on an edge restarts the history.
-`HostAdamsMarch.replay_step` is also the unit a lockstep batch advances each member by
-(`HostGroup._replay_to`), each member keeping its own history and ledger.
 
 The derivation, the stability limits and the measured comparison are in
-[SEP 13](seps/archive/sep-0013-expensive-response-steppers.md) and on the manual page
+[SEP 13](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0013-expensive-response-steppers.md) and on the manual page
 `docs/guide/numerics/adams.md`. Two differences from the Runge–Kutta march are
 deliberate:
 
@@ -487,7 +496,11 @@ deliberate:
 
 The norm, the PI controller, landing and the equivalent norm are defined in
 [algorithms.md §3](algorithms.md#3-step-control); this section is the design choices and
-the measurements behind them.
+the measurements behind them. The error estimate and the PI controller below are the
+Runge–Kutta march's (`RungeKutta()`); the Adams march scores its own defect and takes the
+factor `safety · norm^(−1/(order+1))` of the order it chose, capped by its own
+`max_growth` (default 2) and floored by `min_factor` (`factor` in `backends/adams_core.py`;
+*Low-call Adams methods* above). The landings, the floor and the stretch are shared.
 
 - **Error estimate**: the embedded pair, order 4, observed order 4.03 (DOPRI5) / 3.99 (Tsit5)
   against the analytic local error in the prototype study, and 4.02 / 4.03 on solprop's own
@@ -520,7 +533,7 @@ the measurements behind them.
   buys 2.4–22.7× better error, so it is neutral to favourable on efficiency. On the CPU the
   default is lag 1 with rejection allowed. The same controller is used on devices;
   `reject_free=True` is an explicit option, not a backend-selected default.
-- **Start-up rule** (`auto_init`, [SEP 14](seps/archive/sep-0014-stepper-efficiency.md)): the first step is `dz_init`, a guess (the
+- **Start-up rule** (`auto_init`, [SEP 14](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0014-stepper-efficiency.md)): the first step is `dz_init`, a guess (the
   convenience interfaces' `1e-4` of the length); the step after it is the deadbeat step its
   own scaled norm implies, `safety · norm^(−1/(q+1))`, at most 100 times the first
   (`PIController.start_factor`), and the history is given the norm the first step would
@@ -548,14 +561,15 @@ the measurements behind them.
   Landing on genuine kinks matters for splitting schemes (order 2.8 vs 6.3) and is harmless
   for IP-RK; landing on save planes replaces dense output (ADR-009) unless
   `interpolate_planes=True` asks for DOPRI5's continuous extension (ADR-039): then the save planes leave the landing targets, the accepted step that
-  crosses a plane is contracted into its five extension coefficients (driver hook
-  `_dense_stages`), and the plane is evaluated and carried there by the exact flow while
+  crosses a plane is contracted into its five extension coefficients
+  (`solprop.stepper.tableau.extension_coefficients`, applied by the engine's `extend`),
+  and the plane is evaluated and carried there by the exact flow while
   the march's own state is held ahead. A session keeps the two positions apart: a
   snapshot latched while a plane's field is held waits for the next accepted endpoint,
   every plane its step crossed observed first -- the end of that step itself when the
   next plane lies beyond it, since with planes closer than the steps every later step
   crosses another plane -- so a checkpoint never needs the extension to reconstruct a
-  plane ([SEP 47](seps/archive/sep-0047-run-ownership.md) section 5.5). After an observation
+  plane ([SEP 47](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0047-run-ownership.md) section 5.5). After an observation
   the next step evaluates its first stage afresh rather than recycle the crossing step's
   last (FSAL), in the native session as on the host: a recycled stage once parted the
   two by up to 9e-8 in a norm, and by 2e-10 in the positions after it, under some FFT
@@ -692,8 +706,7 @@ Memory: the expansion is `n_terms × n_modes × n_pol × n_omega × 16 B` plus s
 `n_intervals × (degree+1) × n_modes × n_pol × n_omega × 16 B`. On the comb-to-continuum
 size — six modes, 16 385 bins, a 1.5 m hydrogen gradient — that is 49.7 MB against 792 MB
 for Φ and 15.1 MB against 759 MB for the prefactor, so the pair falls from 1.55 GB to
-64.8 MB; `ΔΦ` falls from 17.8 ms to 1.2 ms with it. Either is shared
-across batch members with the same fibre.
+64.8 MB; `ΔΦ` falls from 17.8 ms to 1.2 ms with it.
 
 ## 5. The co-moving frame and analytic β₁
 
@@ -772,7 +785,7 @@ estimated (replayed schedule)" where a ratio would stand.
 
 **What a replay reproduces.** A replay is required to meet the overall accuracy target
 of the run it replays, not to reproduce its bits or every adaptive decision
-([SEP 25](seps/archive/sep-0025-rounding-level-reproducibility.md)). `FixedSchedule` stores
+([SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md)). `FixedSchedule` stores
 step lengths and a start position, nothing more. The Runge–Kutta replay takes those steps
 with the same fixed-order method; the Adams replay does not repeat the original
 computation: `HostAdamsMarch._replay_to` chooses its orders afresh, by the adaptive rule from
@@ -781,20 +794,20 @@ rejected a step the replay may choose a different order; and a resumed march can
 its history from a restart rather than carry the original one. A replay of an adaptive
 run is therefore an accuracy comparison (an envelope against a tighter or stored
 reference), and so is a resumed run against the uninterrupted one. Rounding-level
-comparisons — backend against backend, one thread against many, a batch member against its
-solo run — run **both** sides on one prescribed schedule with a fixed-order method and
+comparisons — backend against backend, one thread against many, a scan point against its
+run alone — run **both** sides on one prescribed schedule with a fixed-order method and
 matched startup, restart history and save planes ([testing.md](testing.md) section 3).
 Recording and replaying every adaptive decision is not provided.
 
-Batch lockstep execution uses fixed schedules only (ADR-013).
-
 ## 9. Open numerical questions
 
-The solver's open questions — error norms for weak observables, reject-free efficiency at
-matched error, schedule transfer, round-off growth with varying operators, save-plane
-density and FSAL through a coupled flow — are listed with the others under
-[numerical methods](open-questions.md#numerical-methods) in the open questions. None
-blocks the current solver.
+The solver's open questions are issues: error norms for weak observables
+([#259](https://github.com/LupoLab/solprop/issues/259)), reject-free efficiency at
+matched error ([#260](https://github.com/LupoLab/solprop/issues/260)), schedule transfer
+([#261](https://github.com/LupoLab/solprop/issues/261)), round-off growth with varying
+operators ([#262](https://github.com/LupoLab/solprop/issues/262)), save-plane density
+([#263](https://github.com/LupoLab/solprop/issues/263)) and FSAL through a coupled flow
+([#264](https://github.com/LupoLab/solprop/issues/264)). None blocks the current solver.
 
 ## 10. Traps (each silent, each measured)
 
@@ -822,7 +835,7 @@ blocks the current solver.
 | rung | problem | truth | asserts |
 |---|---|---|---|
 | P0 | linear only, nasty D(ω, z) (pressure step, taper, absorbing edge) | `quad_vec` per ω to machine precision | Φ table 1e-14; right-endpoint rule reproduces `(h/2)ΔD` as a regression witness |
-| P1 | N-soliton recurrence, constant D, N = 3…8 | analytic, phase-resolved | observed order 5 above the floor; phase `π/4`; error at ×4 steps ~1e-10 |
+| P1 | N-soliton recurrence, constant D, N = 3 and 6 (`tests/backends/test_numpy_ref_soliton.py`) | analytic, phase-resolved | observed order 5 above the floor; phase `π/4`; error at ×4 steps ~1e-10 |
 | P2 | N-soliton with arbitrary z-varying d(z) and α(z), γ = d·e^Γ | analytic | dissipative, z-varying, exact; step-function α (P2b); out-of-band absorber (P2a) |
 | P3 | full UPPE: Kerr → shock → plasma → Raman; RDW parameters | three-level Richardson with order gate; cross-scheme reference | efficiency at matched error; weak-bin metric |
 | targets | RDW VUV 4-mode gradient; CtC H₂ 6-mode | stored Luna results and solprop's own converged references | regression within stated tolerance; convergence ladder |

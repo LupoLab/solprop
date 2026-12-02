@@ -14,6 +14,7 @@ worker installs its own hook (``docs/dev/testing.md`` section 2).
 
 import importlib
 import importlib.util
+import numbers
 import os
 import sys
 
@@ -58,6 +59,7 @@ import convergence_records  # noqa: E402 - `tests/` reaches sys.path with this f
 import shards  # noqa: E402 - test helper beside conftest
 import solprop  # noqa: E402, F401 - imported after the hook so the package is checked too
 import solprop.driver.settings as driver_settings  # noqa: E402 - needs the hook above
+import tier_budget  # noqa: E402 - test helper beside conftest
 from distribution import remember_nodeid  # noqa: E402 - test helper beside conftest
 from solprop import _process  # noqa: E402 - needs the hook above
 from solprop.backends import registry  # noqa: E402 - needs the hook above
@@ -92,6 +94,45 @@ if _NAMED_BACKEND and importlib.util.find_spec("solprop_native") is None:
     driver_settings.resolve_name = _resolve_for_tests
 
 
+_PYTEST_APPROX = pytest.approx
+_PYTEST_REL = 1e-6
+"""pytest's default relative tolerance, which a bare ``approx`` of a number keeps."""
+
+
+def _approx(expected, rel=None, abs=None, nan_ok=False):
+    """Return ``pytest.approx`` with no absolute tolerance unless the test gives one.
+
+    pytest's ``approx`` keeps a default absolute tolerance of 1e-12 beside any ``rel``,
+    and accepts ``|actual - expected| <= max(rel |expected|, 1e-12)``. The suite's
+    quantities are SI values, many of 1e-15 to 1e-53 (times, nonlinear indices,
+    polarisabilities, energies), and for them that default accepts any result. So in
+    this suite the absolute tolerance is zero unless the test gives ``abs=``: with
+    ``rel=`` alone the comparison is relative only, and a bare ``approx(x)`` of a
+    nonzero number is relative to pytest's 1e-6 only. A bare ``approx`` of zero, or of
+    a sequence, array or mapping, keeps pytest's defaults. A test that needs an
+    absolute tolerance, an expected value of exactly zero among them, gives ``abs=``
+    (``docs/dev/testing.md`` section 3).
+    """
+    if abs is None:
+        if rel is not None:
+            abs = 0.0
+        elif _nonzero_number(expected):
+            rel, abs = _PYTEST_REL, 0.0
+    return _PYTEST_APPROX(expected, rel=rel, abs=abs, nan_ok=nan_ok)
+
+
+def _nonzero_number(value) -> bool:
+    """Return whether `value` is a real or complex number, not a bool, other than 0."""
+    return (
+        isinstance(value, numbers.Complex)
+        and not isinstance(value, bool)
+        and value != 0
+    )
+
+
+pytest.approx = _approx
+
+
 @pytest.fixture(autouse=True)
 def _keep_the_real_auto(request, monkeypatch):
     """Give a ``real_auto`` test the refusal that the session otherwise replaces."""
@@ -122,9 +163,13 @@ def pytest_collection_modifyitems(config, items):
         if no_native and item.get_closest_marker("child_runs_auto") is not None:
             item.add_marker(pytest.mark.skip(reason="auto refuses in a child process"))
         remember_nodeid(item)
-        _COLLECTED_TIERS[item.nodeid] = tuple(
+        tiers = tuple(
             name for name in TIER_MARKERS if item.get_closest_marker(name) is not None
         )
+        _COLLECTED_TIERS[item.nodeid] = tiers
+        # The tier travels with the test's report into a JUnit file's properties, where
+        # tests/tier_budget.py reads it to hold each tier to its budget.
+        item.user_properties.append((tier_budget.PROPERTY, tier_budget.tier_of(tiers)))
     # Workers reset ``dist`` to "no" and retain the selected strategy in
     # ``loadgroup``; checking only the controller option would split fixtures.
     if config.getoption("loadgroup", default=False) or (

@@ -4,9 +4,15 @@
 
 """The exception and warning hierarchies.
 
-Every error raised by solprop is a :class:`SolpropError` and every warning it emits is a
-:class:`SolpropWarning`, so callers can catch or filter the whole family with one clause
-and still tell the cases apart. Raise the most specific subclass; never raise a bare
+Every error solprop raises is a :class:`SolpropError`, one subclass per layer or concern
+(:class:`GridError`, :class:`MaterialError`, :class:`TranslationError`,
+:class:`BackendError`, :class:`OutputError`, ...), and every warning it emits is a
+:class:`SolpropWarning`, likewise subclassed (:class:`MaterialRangeWarning`,
+:class:`GasFlowWarning`, :class:`BoundaryWarning`, ...), so callers can catch or filter
+the whole family with one clause and still tell the cases apart. The two signals that
+end a run from outside are not errors: :class:`RunTerminated` (SIGTERM) is a
+:class:`SystemExit` and :class:`StopRequested` (the run's stop flag) a
+:class:`BaseException`. Raise the most specific subclass; never raise a bare
 :class:`Exception`, and never return a sentinel where raising is correct.
 """
 
@@ -22,12 +28,12 @@ __all__ = [
     "CouplingError",
     "DiluteScalingWarning",
     "DriverError",
+    "ExecutorError",
     "ExponentBudgetWarning",
     "GasFlowWarning",
     "GeneralModalBasisWarning",
     "GrazingIncidenceWarning",
     "GridError",
-    "HostMarchWarning",
     "MaterialError",
     "MaterialRangeWarning",
     "MaterialStatusWarning",
@@ -36,6 +42,7 @@ __all__ = [
     "NoiseError",
     "OpticsGeometryError",
     "OutputError",
+    "OutputRequestError",
     "ParameterPath",
     "PolarisationError",
     "ProcessingError",
@@ -190,8 +197,21 @@ class StopRequested(BaseException):
         self.flag = flag
 
 
-class DriverError(SolpropError, RuntimeError):
-    """A run was asked for something the driver cannot execute."""
+class DriverError(SolpropError, ValueError):
+    """A run was asked for something the driver cannot execute.
+
+    Almost always a refused argument or combination of arguments, so it is a
+    ``ValueError``, as the grid, pulse and noise errors are.
+    """
+
+
+class ExecutorError(SolpropError, RuntimeError):
+    """A scan executor, or the machine it runs on, failed while running points.
+
+    The few failures of the environment rather than of the request: a refused memory
+    query, a failed batch submission or lease refresh, a scan point interrupted in its
+    worker. A refused argument is a :class:`DriverError`.
+    """
 
 
 class BoundaryError(SolpropError, RuntimeError):
@@ -218,7 +238,7 @@ class ModeError(SolpropError, ValueError):
 
 
 class NoZeroDispersionError(ModeError):
-    """``beta_2`` has one sign at both ends of a zero-dispersion search window."""
+    """A zero-dispersion search found no zero of ``beta_2`` in its window."""
 
 
 class PulseError(SolpropError, ValueError):
@@ -249,6 +269,16 @@ class OutputError(SolpropError, RuntimeError):
     """An output handler could not save, load or resume a run."""
 
 
+class OutputRequestError(SolpropError, ValueError):
+    """An output request was given a value it refuses.
+
+    Raised when a :class:`~solprop.output.snapshots.SnapshotController` or a
+    :class:`~solprop.output.tdse_archive.TDSEArchive` is built, so it is a
+    ``ValueError``, as the driver's refusals are. A file that cannot be written or
+    read later is an :class:`OutputError`.
+    """
+
+
 class TDSEArchiveError(OutputError):
     """A TDSE response archive could not be opened, serialized or written (SEP 20).
 
@@ -272,7 +302,11 @@ class TDSEConsistencyError(MaterialError):
 
 
 class ProcessingError(SolpropError, ValueError):
-    """A post-processing or plotting request is invalid."""
+    """A post-processing, plotting or statistics request is invalid.
+
+    Raised for a malformed :class:`~solprop.stats.StatsSpec` too, and for a plane
+    selected both by index and by position.
+    """
 
 
 class ConvergenceError(SolpropError, RuntimeError):
@@ -396,16 +430,6 @@ class CalibrationNotice(SolpropWarning):
     and allocation runs the quick calibration (about 30 s), saying where the result
     goes and how to choose another level or turn it off. Silence it with the standard
     warnings filters, or with ``SOLPROP_CALIBRATION=use``.
-    """
-
-
-class HostMarchWarning(SolpropWarning):
-    """The native backend steps a run with solprop's Python march.
-
-    No built-in backend issues it since SEP 47's phase 5: the native backend steps
-    every run it admits with its own ``Multistep()`` (SEP 39) and ``RungeKutta()``
-    (SEP 45) marches and refuses the rest by name. The class stays importable for
-    warning filters that name it.
     """
 
 

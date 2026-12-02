@@ -8,7 +8,9 @@ import pytest
 from matplotlib.collections import QuadMesh
 
 from solprop.exceptions import ModeError, ProcessingError
+from solprop.plotting.propagation import default_spec_range, default_time_range
 from solprop.plotting.spectrograms import spectrogram
+from solprop.processing import get_power
 
 
 def test_a_spectrogram_has_a_time_axis_and_a_spectral_axis(single):
@@ -18,6 +20,16 @@ def test_a_spectrogram_has_a_time_axis_and_a_spectral_axis(single):
     assert ax.get_ylabel() == "Wavelength (nm)"
     # The map and its colour bar.
     assert len(figure.axes) == 2
+
+
+def test_a_spectrogram_shows_the_plane_and_band_of_its_run_by_default(single):
+    t, power = get_power(single, plane=0)
+    low, high = default_time_range(t, power)
+    ax = spectrogram(single, 0.0).axes[0]
+    assert ax.get_xlim() == pytest.approx((low * 1e15, high * 1e15), rel=1e-12)
+    band = default_spec_range(single, "wavelength")
+    assert ax.get_ylim() == pytest.approx((band[0] * 1e9, band[1] * 1e9), rel=1e-12)
+    plt.close("all")
 
 
 @pytest.mark.parametrize(
@@ -84,6 +96,20 @@ def test_a_spectrogram_defaults_to_the_end_of_the_run(single):
     end = spectrogram(single).axes[0].collections[0].get_array()
     last = spectrogram(single, 0.1).axes[0].collections[0].get_array()
     assert np.array_equal(np.asarray(end), np.asarray(last))
+
+
+def test_a_spectrogram_selects_a_plane_by_index_as_by_position(single):
+    by_index = spectrogram(single, plane=2).axes[0].collections[0].get_array()
+    by_position = spectrogram(single, 0.05).axes[0].collections[0].get_array()
+    assert np.array_equal(np.asarray(by_index), np.asarray(by_position))
+    first = spectrogram(single, plane=0).axes[0].collections[0].get_array()
+    # A different plane draws a different map, so the index is not ignored.
+    assert not np.array_equal(np.asarray(first), np.asarray(by_index))
+
+
+def test_a_spectrogram_refuses_a_plane_and_a_position_together(single):
+    with pytest.raises(ProcessingError, match="not both"):
+        spectrogram(single, 0.05, plane=2)
 
 
 def test_a_spectrogram_draws_into_a_given_axis(single):

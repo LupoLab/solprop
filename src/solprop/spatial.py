@@ -2,14 +2,36 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Describe bulk media and exact longitudinal propagation of spatial fields.
+"""Describe bulk media, exact longitudinal propagation and spatial field measures.
 
-Spatial fields are in V/m. Energy, fluence and intensity are the axial Poynting flux
-of the medium at the measured plane (:class:`SpatialFlux`, SEP 34). On a
-line uniform in y (:class:`solprop.grid.LineGrid`) every transverse integral is per
-metre of y: energy in J/m and power in W/m, while intensity and fluence stay local.
-Transverse wave numbers are angular frequencies in rad/m. The propagation sign
-and co-moving frame are those of ``docs/dev/conventions.md``.
+The physics behind the free-space routes and the spatial statistics, in sections:
+
+- Media and dispersion: :class:`SpatialMedium` (a gas, glass or constant complex
+  index) and :class:`SpatialDispersion` (exact :math:`k_z` in the run's frame, with
+  the evanescent cap :data:`EVANESCENT_RATE`); :func:`attenuation_extremes` and
+  :func:`physical_evanescent_rate` bound the field attenuation a grid holds.
+- The flux measure (SEP 34): :class:`SpatialFlux` resolves one plane's axial
+  Poynting flux (:func:`plane_sample`; :data:`FluxSide` at an index jump), and the
+  energy functions read it: :func:`spatial_energy` and its spectra
+  (:func:`spatial_energy_spectrum`, :func:`column_spectrum`, :func:`node_spectrum`),
+  the maps in time (:func:`spatial_power`, :func:`spatial_intensity`,
+  :func:`spatial_fluence`, :func:`peak_field`) and their ``planar_*`` counterparts.
+- On-axis readings: :func:`on_axis_field`, :func:`on_axis_trace`,
+  :func:`on_axis_intensity`, :func:`on_axis_spectrum`.
+- Far-field apertures (SEP 23): the edge profiles and outlines
+  (:func:`edge_profile`, :func:`aperture_profile`, :class:`ApertureOutline`), the
+  mask-plane geometry (:func:`aperture_scale`, :func:`mask_plane_offsets`,
+  :func:`mask_plane_radius`), and :func:`aperture_statistics` over the constants of
+  :class:`ApertureTables`, with the statistic names :data:`FAR_FIELD_STATISTICS`.
+- Beam widths: :func:`radial_fluence_widths`, :func:`cartesian_fluence_widths`,
+  :func:`beam_radius`, :func:`fwhm_r`; and the Townes :func:`critical_power`.
+
+Spatial fields are in V/m and transverse wave numbers in rad/m. On a line uniform in y
+(:class:`solprop.grid.LineGrid`) every transverse integral is per metre of y (energy in
+J/m, power in W/m) while intensity and fluence stay local. The propagation sign and
+co-moving frame are those of ``docs/dev/conventions.md``. The manual pages are under
+``docs/guide/free-space/`` (the flux in ``flux.md``) and the apertures in
+``docs/guide/results/statistics.md``.
 """
 
 import copy
@@ -23,6 +45,7 @@ from typing import TYPE_CHECKING, Literal, cast
 import numpy as np
 from jaxtyping import Complex, Float
 from numpy.typing import ArrayLike
+from scipy.special import j1
 
 from solprop import fourier
 from solprop._process import parallel_rows
@@ -70,6 +93,7 @@ __all__ = [
     "column_spectrum",
     "critical_power",
     "edge_profile",
+    "exact_disc_weights",
     "fwhm_r",
     "mask_plane_offsets",
     "mask_plane_radius",
@@ -112,9 +136,11 @@ class SpatialMedium:
         Gas name, existing glass model, or constant index. Default 1 is vacuum.
         Positive imaginary index is loss; negative imaginary index is gain.
         A mixture supplies its own density paths, temperature and optical models.
-    pressure : float or solprop.profiles.ZProfile
-        Absolute gas pressure in bar, nonnegative, optionally varying along z.
-        Only gas media use pressure; other materials require the default 1.
+    pressure : float or solprop.profiles.ZProfile or None
+        Absolute gas pressure in bar, nonnegative, optionally varying along z. A gas
+        needs it: ``None`` (the default) beside a gas is refused. A glass, a constant
+        index or a mixture takes none; the attribute then holds 1, which nothing
+        reads, and an explicit 1 is accepted so that a recorded medium rebuilds.
     temperature : float or None
         Gas temperature in K, finite and positive; ``None`` (the default) is room
         temperature for a gas and the mixture's own beside a mixture, which is what
@@ -138,7 +164,7 @@ class SpatialMedium:
     """
 
     material: Gas | str | GlassIndex | complex | Mixture = 1.0
-    pressure: float | ZProfile = 1.0
+    pressure: float | ZProfile | None = None
     temperature: float | None = None
     susceptibility: GasSusceptibility | None = None
     density: ZProfile = field(init=False, repr=False)
@@ -146,8 +172,13 @@ class SpatialMedium:
     def __post_init__(self) -> None:
         """Resolve the material and its scalar density path."""
         self._resolve_temperature()
+        given = self.pressure is not None and self.pressure != 1.0
+        if not isinstance(self.material, str | Gas):
+            # No gas, so no pressure applies; the field holds a placeholder 1, which
+            # keeps the records of such media as they were.
+            object.__setattr__(self, "pressure", 1.0)
         if isinstance(self.material, Mixture):
-            if self.pressure != 1.0 or self.susceptibility is not None:
+            if given or self.susceptibility is not None:
                 raise MaterialError("mixture carries its pressure and susceptibility")
             paths = tuple(c.density for c in self.material.components)
             object.__setattr__(
@@ -156,7 +187,7 @@ class SpatialMedium:
         elif isinstance(self.material, str | Gas):
             self._resolve_gas()
         else:
-            if self.pressure != 1.0 or self.susceptibility is not None:
+            if given or self.susceptibility is not None:
                 msg = "pressure and susceptibility apply only to gas media"
                 raise MaterialError(msg)
             if not isinstance(self.material, GlassIndex):
@@ -211,6 +242,12 @@ class SpatialMedium:
         The built-in gas is optmat's: its law and its equation of state.
         """
         gas = as_gas(cast("str | Gas", self.material))
+        if self.pressure is None:
+            msg = (
+                f"a gas fill needs its pressure: pass pressure= in bar beside "
+                f"material={self.material!r}"
+            )
+            raise MaterialError(msg, parameter="pressure")
         pressure = as_profile(self.pressure)
         if float(pressure(np.array([0.0]))[0]) < 0:
             msg = "spatial medium pressure must be nonnegative"
@@ -1687,8 +1724,11 @@ def on_axis_spectrum(
     -------
     numpy.ndarray
         Real spectral fluence in J s/m^2 per angular frequency bin, shape
-        ``(n_omega,)``. Its sum times ``grid.d_omega`` is the on-axis fluence.
-        It is a density, so changing Fourier convention leaves it unchanged.
+        ``(n_omega,)``. Each bin carries its weight in
+        :func:`solprop.fourier.energy_weights` per ``grid.d_omega``, so a field grid's
+        end bins count a quarter of an interior bin, as in the analytic signal, and the
+        sum times ``grid.d_omega`` is exactly the on-axis fluence. It is a density, so
+        changing Fourier convention leaves it unchanged.
 
     Raises
     ------
@@ -1697,8 +1737,10 @@ def on_axis_spectrum(
     """
     field, closure = _on_axis_pair(spectrum, flux)
     grid = flux.grid
-    factor = fourier.spectral_density(
-        np.ones(grid.n_omega, complex), grid.dt, kind=grid.kind
+    # The energy weight of each bin per unit frequency: on a field grid the end bins
+    # take the analytic signal's weight, a quarter of an interior bin's.
+    factor = (
+        fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind) / grid.d_omega
     )
     return 0.5 * EPS0 * C * factor * np.sum(np.real(field * np.conj(closure)), axis=0)
 
@@ -1724,8 +1766,9 @@ def node_spectrum(
     -------
     numpy.ndarray
         Real spectral fluence in J s/m^2 per angular frequency bin, shape
-        ``(n_nodes, n_omega)``. Its sum over frequency times ``grid.d_omega`` is the
-        node's :func:`spatial_fluence`.
+        ``(n_nodes, n_omega)``, weighted per bin as :func:`on_axis_spectrum` is. Its
+        sum over frequency times ``grid.d_omega`` is the node's
+        :func:`spatial_fluence`.
 
     Raises
     ------
@@ -1735,8 +1778,10 @@ def node_spectrum(
     _check_flux(spectrum, flux, planar=False)
     field, closure = _local_pair(spectrum, flux)
     grid = flux.grid
-    factor = fourier.spectral_density(
-        np.ones(grid.n_omega, complex), grid.dt, kind=grid.kind
+    # The energy weight of each bin per unit frequency: on a field grid the end bins
+    # take the analytic signal's weight, a quarter of an interior bin's.
+    factor = (
+        fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind) / grid.d_omega
     )
     return 0.5 * EPS0 * C * factor * np.sum(np.real(field * np.conj(closure)), axis=1)
 
@@ -1849,10 +1894,21 @@ def on_axis_field(
 
 # ----------------------------------------------- far-field apertures (SEP 23)
 
-ApertureProfile = Literal["hard", "tanh", "rcos", "supergauss"]
-"""The edge profile of a far-field aperture (SEP 23 section 4.4)."""
+ApertureProfile = Literal["hard", "tanh", "rcos", "supergauss", "exact"]
+"""The edge profile of a far-field aperture (SEP 23 section 4.4, SEP 53).
 
-APERTURE_PROFILES: tuple[ApertureProfile, ...] = ("hard", "tanh", "rcos", "supergauss")
+``exact`` is not a function of the image's position: it is the hard disc's
+indicator interpolated by the grid's Dirichlet kernel (:func:`exact_disc_weights`),
+valid only on a field of compact transverse support.
+"""
+
+APERTURE_PROFILES: tuple[ApertureProfile, ...] = (
+    "hard",
+    "tanh",
+    "rcos",
+    "supergauss",
+    "exact",
+)
 """Every aperture edge profile, in the order of their integer profile codes."""
 
 ApertureShape = Literal[
@@ -1994,6 +2050,17 @@ def check_aperture_shape(kind: object) -> None:
         raise OutputError(msg)
 
 
+def _refuse_exact(kind: str) -> None:
+    """Refuse the exact profile where a weight of the image's position is asked for."""
+    if kind == "exact":
+        msg = (
+            "the exact profile is the disc's integral over the grid's spectrum, not a "
+            "weight of an image's position; it exists only in the far-field statistics "
+            "(solprop.spatial.exact_disc_weights)"
+        )
+        raise OutputError(msg)
+
+
 def edge_profile(
     distance: ArrayLike | float, edge: float, kind: ApertureProfile
 ) -> Float[np.ndarray, "*shape"]:
@@ -2027,8 +2094,8 @@ def edge_profile(
     Raises
     ------
     OutputError
-        If the profile is unknown or ``supergauss``, or the edge width is not finite
-        and positive where it is used.
+        If the profile is unknown, ``supergauss`` or ``exact``, or the edge width is
+        not finite and positive where it is used.
 
     Examples
     --------
@@ -2040,6 +2107,7 @@ def edge_profile(
     [1.0, 0.5, 0.0]
     """
     check_aperture_profile(kind)
+    _refuse_exact(kind)
     signed = np.asarray(distance, dtype=np.float64)
     if kind == "hard":
         return np.asarray(np.where(signed <= 0.0, 1.0, 0.0))
@@ -2107,8 +2175,8 @@ def aperture_profile(
     Raises
     ------
     OutputError
-        If the profile is unknown, the half-width is not finite and positive, or the
-        edge is not valid for the profile.
+        If the profile is unknown or ``exact``, the half-width is not finite and
+        positive, or the edge is not valid for the profile.
 
     Examples
     --------
@@ -2122,6 +2190,7 @@ def aperture_profile(
     [1.0, 0.5, 0.0]
     """
     check_aperture_profile(kind)
+    _refuse_exact(kind)
     if not math.isfinite(half_width) or half_width <= 0:
         msg = f"an aperture half-width must be finite and positive, got {half_width}"
         raise OutputError(msg)
@@ -2315,6 +2384,116 @@ def mask_plane_radius(
     """
     across, along = mask_plane_offsets(scale, k_x, k_y, centre)
     return np.sqrt(across * across + along * along)
+
+
+def exact_disc_weights(
+    k_x: Float[np.ndarray, " n_x"],
+    k_y: Float[np.ndarray, " n_y"],
+    centre: Sequence[float] | np.ndarray,
+    half_width: float,
+    scale: Float[np.ndarray, " n_omega"],
+) -> Float[np.ndarray, "n_omega n_columns"]:
+    r"""Return a hard hole's exact weight on the stored columns at every frequency.
+
+    SEP 53 section 4. The grid's trigonometric interpolant of any samples
+    :math:`f_j`, :math:`f(\mathbf k)=\sum_lc_le^{-i\mathbf k\cdot\mathbf x_l}`,
+    integrates over a disc as a finite sum against the disc's transform
+    :math:`W(\mathbf r)=e^{-i\mathbf k_c\cdot\mathbf r}\,2\pi R
+    J_1(R|\mathbf r|)/|\mathbf r|`. The weight is
+
+    .. math::
+
+       M(\mathbf k_j)=\frac{1}{n_xn_y\,\delta k_x\delta k_y}\operatorname{Re}
+       \sum_lW(\mathbf x_l)\,e^{i\mathbf k_j\cdot\mathbf x_l},
+
+    over the grid's own centred positions :math:`\mathbf x_l`, which on an even grid
+    are also the centred lags. It replaces the sampled hard indicator one for one, in
+    grid-sum units: :math:`\sum_jM_jf_j` is the disc integral of that interpolant over
+    the pixel area, to rounding, for any samples. It is the physical integral of the
+    hard hole only where the grid resolves the integrand. For the on-axis amplitude
+    :math:`\sum_j\alpha_jM_jN_j`, the field must lie inside the box. For the energy
+    :math:`f=\eta|N|^2`, and the closure with :math:`\overline yN`, the field must lie
+    inside half the box, and the admittance, no trigonometric polynomial, must vary
+    slowly on the grid's scale. The disc is the image of the hole under SEP 23's
+    paraxial map in the **stored** axes: radius :math:`R=r/s` about
+    :math:`\mathbf k_c=-\mathbf X/s`.
+
+    Parameters
+    ----------
+    k_x, k_y : numpy.ndarray
+        The stored transverse axes in rad/m, unshifted FFT order, even lengths of at
+        least 2; column ``ix + n_x*iy`` carries ``(k_x[ix], k_y[iy])``.
+    centre : sequence of float or numpy.ndarray
+        The hole's centre ``(X, Y)`` in the mask plane, physical axes, in m.
+    half_width : float
+        The hole's radius ``D/2`` in m, positive.
+    scale : numpy.ndarray
+        The hole's row of :func:`aperture_scale`, m^2, shape ``(n_omega,)``; the
+        weight is zero on every bin where it is not positive.
+
+    Returns
+    -------
+    numpy.ndarray
+        The dimensionless weight, shape ``(n_omega, n_x*n_y)``.
+
+    Raises
+    ------
+    OutputError
+        If an axis is not of even length at least 2, or the radius is not positive.
+
+    Examples
+    --------
+    The weights sum to the disc's area in pixels, ``W(0)`` over the pixel area:
+
+    >>> import math
+    >>> import numpy as np
+    >>> from solprop.spatial import exact_disc_weights
+    >>> k = 2 * np.pi * np.fft.fftfreq(8)
+    >>> weights = exact_disc_weights(k, k, (0.0, 0.0), 2.0, np.array([0.0, 1.0]))
+    >>> weights.shape, bool(np.all(weights[0] == 0.0))
+    ((2, 64), True)
+    >>> step = k[1]
+    >>> math.isclose(weights[1].sum(), math.pi * 2.0**2 / step**2)
+    True
+    """
+    n_x, n_y = int(k_x.size), int(k_y.size)
+    if n_x < 2 or n_y < 2 or n_x % 2 or n_y % 2:
+        msg = (
+            "an exact aperture needs a Cartesian grid of even sample counts, at least "
+            f"2 each, so that its positions are the centred lags; got {n_x} x {n_y}"
+        )
+        raise OutputError(msg)
+    if not math.isfinite(half_width) or half_width <= 0:
+        msg = f"an exact aperture needs a positive radius, got {half_width}"
+        raise OutputError(msg)
+    # The positive spacing: entry 1 of a two-sample axis is the negative Nyquist
+    # frequency.
+    step_x, step_y = abs(float(k_x[1])), abs(float(k_y[1]))
+    x = (np.arange(n_x) - n_x // 2) * (2 * math.pi / (n_x * step_x))
+    y = (np.arange(n_y) - n_y // 2) * (2 * math.pi / (n_y * step_y))
+    distance = np.hypot(x[None, :], y[:, None])
+    safe = np.where(distance > 0.0, distance, 1.0)
+    # e^{i k x_l} with x_l = (l - n/2) dx is (-1)^l times the DFT's e^{i k l dx}.
+    sign = np.where((np.arange(n_y)[:, None] + np.arange(n_x)[None, :]) % 2, -1.0, 1.0)
+    weights = np.zeros((scale.size, n_x * n_y))
+    for bin_index in np.flatnonzero(scale > 0):
+        factor = float(scale[bin_index])
+        radius = half_width / factor
+        centre_x, centre_y = -float(centre[0]) / factor, -float(centre[1]) / factor
+        jinc = np.where(
+            distance > 0.0,
+            (2 * math.pi * radius) * j1(radius * safe) / safe,
+            math.pi * radius * radius,
+        )
+        transform = (
+            np.exp(-1j * centre_y * y)[:, None] * np.exp(-1j * centre_x * x)[None, :]
+        ) * jinc
+        # Taking the real part gives the unpaired lag -n/2 the hermitian average of W;
+        # only a field at the box edge meets it.
+        weights[bin_index] = (
+            np.real(np.fft.ifft2(transform)) * sign / (step_x * step_y)
+        ).ravel()
+    return weights
 
 
 @dataclass(frozen=True)
@@ -2734,6 +2913,7 @@ def aperture_statistics(
     *,
     axial: AxialFactors,
     chunk: int | None = None,
+    exact: Mapping[int, np.ndarray] | None = None,
 ) -> dict[str, np.ndarray]:
     r"""Form the far-field statistics of one Cartesian or line spectrum (SEP 23).
 
@@ -2769,6 +2949,10 @@ def aperture_statistics(
     chunk : int or None, optional
         Columns per chunk, at least 1; ``None`` bounds the chunk's temporaries at
         64 MiB.
+    exact : collections.abc.Mapping or None, optional
+        :func:`exact_disc_weights` of every ``exact`` row, keyed by its index, each of
+        shape ``(n_omega, n_x*n_y)``. An exact row collects ``M`` in place of ``W**p``
+        and applies it once to the on-axis amplitude (SEP 53).
 
     Returns
     -------
@@ -2785,10 +2969,24 @@ def aperture_statistics(
     ------
     OutputError
         If a name is not a far-field statistic, the field does not match the
-        tables, a requested statistic needs a table the request does not carry, or
-        an operator statistic is asked for without the operator's rates.
+        tables, a requested statistic needs a table the request does not carry, an
+        ``exact`` row has no weights, or an operator statistic is asked for without
+        the operator's rates.
     """
     wanted = _far_field_request(names, grid, field, tables)
+    held = {} if exact is None else dict(exact)
+    if wanted & _THROUGH_APERTURES:
+        assert tables.profiles is not None  # filled in at construction
+        for index, kind in enumerate(tables.profiles):
+            weights = held.get(index)
+            if kind == "exact" and (
+                weights is None or weights.shape != (grid.n_omega, tables.n_columns)
+            ):
+                msg = (
+                    f"aperture {index} is exact and needs its weights of shape "
+                    f"({grid.n_omega}, {tables.n_columns}) (exact_disc_weights)"
+                )
+                raise OutputError(msg)
     n_pol = field.shape[1]
     step = (
         max(1, _FAR_FIELD_BUDGET // (16 * (n_pol + 4) * grid.n_omega))
@@ -2798,7 +2996,7 @@ def aperture_statistics(
     if step < 1:
         msg = f"a far-field chunk must hold at least one column, got {step}"
         raise OutputError(msg)
-    sums = _FarFieldSums(wanted, grid, tables, n_pol)
+    sums = _FarFieldSums(wanted, grid, tables, n_pol, held)
     for first in range(0, tables.n_columns, step):
         stop = min(first + step, tables.n_columns)
         sums.add(first, field[first:stop], axial)
@@ -2848,10 +3046,19 @@ class _FarFieldSums:
     """Accumulate the far-field partials chunk by chunk, in ascending order."""
 
     def __init__(
-        self, wanted: set[str], grid: TimeGrid, tables: ApertureTables, n_pol: int
+        self,
+        wanted: set[str],
+        grid: TimeGrid,
+        tables: ApertureTables,
+        n_pol: int,
+        exact: Mapping[int, np.ndarray],
     ) -> None:
-        """Allocate one accumulator per requested quantity."""
+        """Allocate one accumulator per requested quantity.
+
+        - ``exact``: the weights of the exact rows, ``(n_omega, n_columns)`` each.
+        """
         n_omega = grid.n_omega
+        self._exact = exact
         self._wanted = wanted
         self._grid = grid
         self._tables = tables
@@ -2939,9 +3146,19 @@ class _FarFieldSums:
         tables = self._tables
         stop = first + spectrum.shape[0]
         for index in range(tables.n_apertures):
-            weight = _aperture_weight(tables, index, k_x, k_y)
+            exact = self._exact.get(index)
+            weight = (
+                _aperture_weight(tables, index, k_x, k_y)
+                if exact is None
+                else exact[:, first:stop].T
+            )
             if "aperture_spectrum" in self._wanted:
-                power = weight if tables.exponent == 1 else weight * weight
+                # The exact weight is the hard hole's integral, used once (SEP 53).
+                power = (
+                    weight
+                    if tables.exponent == 1 or exact is not None
+                    else weight * weight
+                )
                 self._collected[index] += np.sum(weighted * power, axis=0)
             if "aperture_on_axis_spectrum" in self._wanted:
                 # The weight enters the amplitude once under both weightings; the
@@ -2962,8 +3179,9 @@ class _FarFieldSums:
         """Return the requested statistics from the accumulated partials."""
         conversion = 0.5 * EPS0 * C
         grid = self._grid
-        factor = fourier.spectral_density(
-            np.ones(grid.n_omega, complex), grid.dt, kind=grid.kind
+        # Per unit frequency, with the analytic signal's end-bin weights.
+        factor = (
+            fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind) / grid.d_omega
         )
         on_axis = factor * np.sum(
             np.real(self._amplitude * np.conj(self._closure)), axis=1

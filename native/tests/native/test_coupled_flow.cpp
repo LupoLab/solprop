@@ -2,10 +2,18 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Tests of the coupled flow (`response/coupled_flow.hpp`,
+// `response/flow_functions.hpp`) through the general state: the whole-step and
+// residual stage actions against host references, the actions' formation on both
+// routes and its conditioning, a defective block's phi functions and squarings,
+// refusals before allocation, and the ledger.
+
 #include "execution.hpp"
-#include "solprop_native/core.hpp"
-#include "solprop_native/coupled_flow.hpp"
-#include "solprop_native/flow_functions.hpp"
+#include "solprop_native/general/general_state.hpp"
+#include "solprop_native/problem/problem.hpp"
+#include "solprop_native/response/coupled_flow.hpp"
+#include "solprop_native/response/flow_functions.hpp"
+#include "solprop_native/runtime/execution.hpp"
 
 #include <gtest/gtest.h>
 
@@ -148,8 +156,9 @@ Complex cexp(const Complex value) {
   return {scale * std::cos(value.imag()), scale * std::sin(value.imag())};
 }
 
-// solprop `NumpyRefBackend._trial_step` on a linear coupled flow, with its
-// `_channels` and `_residual_drive`, written directly: every stage input carried
+// solprop's Runge-Kutta trial on a linear coupled flow (`NumpyRungeKutta.trial`, with
+// `NumpyWorkspace.channels` and numpy_ref/coupled_flow.py's `residual_drive`),
+// written directly: every stage input carried
 // forward, the source (the residual alone, since no response is declared) carried
 // back, the accepted step carried by the whole action.
 std::vector<Complex> reference_step(const native::Problem& problem, const Actions& flow,

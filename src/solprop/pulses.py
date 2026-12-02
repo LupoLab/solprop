@@ -4,32 +4,33 @@
 
 """Initial pulses on either grid: shape, exact scaling and the user's spectral phase.
 
-Every builder here is a frozen dataclass with one method, ``build(grid)``, which returns
-the initial spectrum in the canonical ``(n_modes, n_pol, n_omega)`` layout of
-``docs/dev/conventions.md`` §6 with both leading axes equal to one. The spectrum is in
-the internal FFT convention, ready to be handed to the translation layer.
+Every builder is a frozen dataclass whose ``build(grid)`` returns the initial spectrum
+in the canonical ``(n_modes, n_pol, n_omega)`` layout (``docs/dev/conventions.md`` §6),
+both leading axes one, in the internal FFT convention.
 
-**Signs.** Spectral phases, Taylor coefficients and delays are given in the **optics**
-convention (``docs/dev/conventions.md`` §2): a positive group-delay dispersion
-chirps the pulse positively, and a positive ``t0`` makes it arrive later. They are
-converted to the internal convention exactly once, when the phase factor is formed, with
-:func:`solprop.fourier.to_internal`; a measured *absolute* spectrum additionally needs
-the half-window origin shift and goes through
-:func:`solprop.fourier.spectrum_to_internal`. This module is the first of the three
-boundary places where the optics sign convention meets the internal FFT convention
-(see ``docs/dev/decisions.md``), and nothing else in it conjugates anything.
+- **Temporal pulses** (:class:`Pulse`): :class:`GaussianPulse`, :class:`SechPulse` and
+  :class:`CustomPulse` share :class:`ShapedPulse`'s build path; :class:`DataPulse` and
+  :class:`TimeDataPulse` take a measured spectrum or field, read from a text file by
+  :func:`load_spectrum`; :class:`CWPulse` is a continuous wave; :class:`PulseSum` adds
+  pulses.
+- **Beams**: :class:`SpatialPulse` and :class:`SpatialPulseSum` wrap a temporal pulse in
+  transverse beams, :class:`IncidentField` samples an incident beam at given points, and
+  :class:`PlanarPulse` launches into the hybrid planar grid.
 
-**Scaling.** A pulse is specified by its ``energy`` or by its ``peak_power``, never
-both. Both are realised exactly on the grid, to the round-off of one rescaling, and
-both are applied *after* the spectral phase, so the peak power of a chirped pulse is the
-peak power the caller asked for.
-
-The manual page is ``docs/guide/setup/pulses.md``.
+**Signs.** Spectral phases, Taylor coefficients and delays are in the **optics**
+convention (§2): a positive group-delay dispersion chirps positively and a positive
+``t0`` arrives later. They are converted exactly once, when the phase factor is formed,
+through :func:`solprop.fourier.to_internal` (or
+:func:`solprop.fourier.spectrum_to_internal` for an absolute measured spectrum); nothing
+else here conjugates. **Scaling.** A pulse takes ``energy`` or ``peak_power``, never
+both, realised exactly on the grid after the phase is applied. The manual page is
+``docs/guide/setup/pulses.md``.
 """
 
 import io
 import logging
 import math
+import operator
 import os
 import warnings
 from collections.abc import Callable, Sequence
@@ -81,7 +82,7 @@ logger = logging.getLogger(__name__)
 
 # sech^2(x) falls to one half at x = ln(1 + sqrt(2)), so a sech^2 pulse of intensity
 # FWHM tau has natural width tau/(2 ln(1 + sqrt(2))).
-SECH_FWHM_TO_WIDTH = 1.0 / (2.0 * math.log(1.0 + math.sqrt(2.0)))
+_SECH_FWHM_TO_WIDTH = 1.0 / (2.0 * math.log(1.0 + math.sqrt(2.0)))
 
 # cosh(340)**2 is 1.2e294, the largest such square that stays finite in double
 # precision, and sech^2 there is 8e-295: zero for every purpose, but reached without an
@@ -157,9 +158,9 @@ class SpatialPulse(Displayed):
     waist : float
         Positive finite 1/e^2 intensity radius in m; on a line, the 1/e^2
         intensity half-width in x.
-    order : int
-        Super-Gaussian order, at least 1. The field profile is
-        ``exp(-(r/waist)**(2*order))``, with ``r = |x|`` on a line.
+    m : int
+        Super-Gaussian order, at least 1, as :class:`GaussianPulse`'s in time. The
+        field profile is ``exp(-(r/waist)**(2*m))``, with ``r = |x|`` on a line.
     propz : float
         Signed launch pre-propagation distance in m, finite. Applied by the exact
         longitudinal operator with the launch plane's material frozen. Zero launches
@@ -178,7 +179,8 @@ class SpatialPulse(Displayed):
     Raises
     ------
     PulseError
-        If the waist, order, distance, Jones vector, displacement or tilt is invalid.
+        If the temporal pulse is a beam, or the waist, `m`, distance, Jones vector,
+        displacement or tilt is invalid.
 
     Notes
     -----
@@ -199,7 +201,7 @@ class SpatialPulse(Displayed):
 
     temporal: Pulse
     waist: float
-    order: int = 1
+    m: int = 1
     propz: float = 0.0
     jones: tuple[complex, ...] = (1.0 + 0.0j,)
     displacement: tuple[float, float] = (0.0, 0.0)
@@ -207,14 +209,15 @@ class SpatialPulse(Displayed):
 
     def __post_init__(self) -> None:
         """Validate the beam specification before sampling any grids."""
+        if isinstance(self.temporal, SpatialPulse | SpatialPulseSum):
+            msg = (
+                f"the temporal pulse of a SpatialPulse is a "
+                f"{type(self.temporal).__name__}, which is a beam: give a temporal "
+                "pulse such as a GaussianPulse"
+            )
+            raise PulseError(msg, parameter="temporal")
         positive(self.waist, "waist", PulseError, parameter="waist")
-        if (
-            isinstance(self.order, bool)
-            or not isinstance(self.order, int)
-            or self.order < 1
-        ):
-            msg = "spatial order must be an integer of at least 1"
-            raise PulseError(msg)
+        object.__setattr__(self, "m", _order(self.m))
         if not math.isfinite(self.propz):
             msg = "spatial propz must be finite"
             raise PulseError(msg)
@@ -252,13 +255,13 @@ class SpatialPulse(Displayed):
         Returns
         -------
         str
-            For example ``SpatialPulse(waist=100 um, order=1, GaussianPulse(...))``.
+            For example ``SpatialPulse(waist=100 um, m=1, GaussianPulse(...))``.
         """
         return line(
             "SpatialPulse",
             [
                 ("waist", engineering(self.waist, "m")),
-                ("order", self.order),
+                ("m", self.m),
                 ("", repr(self.temporal)),
             ],
         )
@@ -270,7 +273,7 @@ class SpatialPulse(Displayed):
         """
         rows: list[tuple[str, object]] = [
             ("waist", f"{engineering(self.waist, 'm')} (1/e^2 intensity radius)"),
-            ("order", self.order),
+            ("m", self.m),
             ("launched", f"{engineering(self.propz, 'm')} from the waist"),
             ("components", len(self.jones)),
         ]
@@ -336,7 +339,7 @@ class SpatialPulse(Displayed):
         if isinstance(space, PlanarGrid):
             msg = (
                 "a planar grid's launch is projected onto its slab modes in x: use "
-                "PlanarPulse(temporal, waist_y, waist_x=...), not a SpatialPulse"
+                "PlanarPulse(temporal, waist, waist_x=...), not a SpatialPulse"
             )
             raise PulseError(msg)
         aligner = _Aligner.of(self, grid, space, medium, plane_sample(medium, z, side))
@@ -501,7 +504,7 @@ class SpatialPulse(Displayed):
             )
             raise PulseError(msg)
         live = grid.active_mask & (grid.omega > 0) & (reference > 0.0)
-        order = self.order
+        order = self.m
         area = (
             math.pi * self.waist**2 * 2.0 ** (-1.0 / order) * math.gamma(1 + 1 / order)
         )
@@ -546,9 +549,9 @@ class SpatialPulse(Displayed):
 
         - ``radius``: distances from the beam axis in m, shape ``(n_r,)``.
         """
-        limit = _GAUSS_EXPONENT_CLIP ** (1 / (2 * self.order))
+        limit = _GAUSS_EXPONENT_CLIP ** (1 / (2 * self.m))
         scaled = np.minimum(radius, self.waist * limit) / self.waist
-        return np.exp(-(scaled ** (2 * self.order)))
+        return np.exp(-(scaled ** (2 * self.m)))
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -771,9 +774,7 @@ class _Aligner:
                 )
                 raise PulseError(msg)
         # The beam's width where its intensity falls to the edge's fluence.
-        width = (
-            2 * beam.waist * (math.log(1 / _EDGE_FLUENCE) / 2) ** (1 / (2 * beam.order))
-        )
+        width = 2 * beam.waist * (math.log(1 / _EDGE_FLUENCE) / 2) ** (1 / (2 * beam.m))
         slope = math.hypot(math.sin(beam.tilt[0]), math.sin(beam.tilt[1]))
         delay = width * slope * float(np.max(wavenumber)) / float(np.max(grid.omega))
         span = float(grid.t[-1] - grid.t[0])
@@ -883,7 +884,7 @@ def _unit_jones(jones: Sequence[complex]) -> Complex[np.ndarray, " n_pol"]:
 class PlanarPulse(SpatialPulse):
     """Launch an astigmatic Gaussian beam into the hybrid planar grid.
 
-    The beam is ``exp(-((x - offset_x)/waist_x)**2) exp(-(|y|/waist)**(2 order))`` in
+    The beam is ``exp(-((x - offset_x)/waist_x)**2) exp(-(|y|/waist)**(2 m))`` in
     field, carrying the temporal pulse, polarised along the slab modes' own
     component (``y`` for TE, ``x`` for TM). In x it is projected onto the slab modes
     (:func:`solprop.modes.slab.gaussian_projection`, with signs); in y it is sampled
@@ -901,7 +902,7 @@ class PlanarPulse(SpatialPulse):
         beam's.
     waist : float
         The 1/e **field** radius in y (the 1/e^2 intensity radius), m, positive.
-    order : int
+    m : int
         Super-Gaussian order in y, at least 1.
     propz : float
         Must be 0: the launch is at the entrance plane; a free-space
@@ -918,7 +919,8 @@ class PlanarPulse(SpatialPulse):
     Raises
     ------
     PulseError
-        If a waist, the order, `offset_x`, `propz` or `jones` is invalid.
+        If a waist, `m`, `offset_x`, `propz` or `jones` is invalid, or
+        `displacement` or `tilt` is set: they apply on a FreeGrid only.
 
     Examples
     --------
@@ -972,13 +974,13 @@ class PlanarPulse(SpatialPulse):
         Returns
         -------
         str
-            For example ``PlanarPulse(waist_x=47 um, waist_y=2 mm, ...)``.
+            For example ``PlanarPulse(waist_x=47 um, waist=2 mm, ...)``.
         """
         return line(
             "PlanarPulse",
             [
                 ("waist_x", engineering(self.waist_x, "m")),
-                ("waist_y", engineering(self.waist, "m")),
+                ("waist", engineering(self.waist, "m")),
                 ("", repr(self.temporal)),
             ],
         )
@@ -992,7 +994,7 @@ class PlanarPulse(SpatialPulse):
             ("waist in x", f"{engineering(self.waist_x, 'm')} (1/e field radius)"),
             ("offset in x", engineering(self.offset_x, "m")),
             ("waist in y", f"{engineering(self.waist, 'm')} (1/e field radius)"),
-            ("order in y", self.order),
+            ("m in y", self.m),
             ("temporal", str(self.temporal)),
         ]
 
@@ -1046,11 +1048,11 @@ class PlanarPulse(SpatialPulse):
         if not isinstance(space, PlanarGrid):
             msg = "a PlanarPulse launches into a PlanarGrid"
             raise PulseError(msg)
-        limit = _GAUSS_EXPONENT_CLIP ** (1 / (2 * self.order))
+        limit = _GAUSS_EXPONENT_CLIP ** (1 / (2 * self.m))
         profile_y = np.exp(
             -(
                 (np.minimum(np.abs(space.y), self.waist * limit) / self.waist)
-                ** (2 * self.order)
+                ** (2 * self.m)
             )
         )
         coupled = gaussian_projection(space.modes, self.waist_x, offset=self.offset_x)
@@ -1385,19 +1387,35 @@ def _normalised(  # noqa: PLR0917 - called positionally
     return field
 
 
-def _frozen_phase(phase: Sequence[float] | np.ndarray) -> Float[np.ndarray, " n_deg"]:
+def _frozen_phase(phases: Sequence[float] | np.ndarray) -> Float[np.ndarray, " n_deg"]:
     """Return the Taylor coefficients as a validated read-only array.
 
-    - ``phase``: coefficients about the centre frequency, rad for order 0 and
+    - ``phases``: coefficients about the centre frequency, rad for order 0 and
       ``s**n`` for order ``n`` thereafter.
     - Returns: a read-only copy, shape ``(n_deg,)``.
     """
-    coefficients = np.array(phase, dtype=np.float64).reshape(-1)
+    coefficients = np.array(phases, dtype=np.float64).reshape(-1)
     if not np.all(np.isfinite(coefficients)):
-        msg = f"every spectral phase coefficient must be finite, got {phase!r}"
-        raise PulseError(msg, parameter="phase")
+        msg = f"every spectral phase coefficient must be finite, got {phases!r}"
+        raise PulseError(msg, parameter="phases")
     coefficients.setflags(write=False)
     return coefficients
+
+
+def _order(m: object) -> int:
+    """Return a super-Gaussian order as an int, refusing one below 1 or not integral.
+
+    A NumPy integer, as an ``np.arange`` of orders gives, is an integer here; a bool
+    is not.
+    """
+    try:
+        order = operator.index(m)  # pyright: ignore[reportArgumentType] - checked here
+    except TypeError:
+        order = 0
+    if isinstance(m, bool) or order < 1:
+        msg = f"m must be a super-Gaussian order of at least 1, got {m!r}"
+        raise PulseError(msg, parameter="m")
+    return order
 
 
 def _check_delay(grid: TimeGrid, t0: float) -> None:
@@ -1527,7 +1545,7 @@ class ShapedPulse(Displayed):
         Pulse energy, J. Exactly one of ``energy`` and ``peak_power`` is given.
     peak_power : float or None
         Peak power, W, realised *after* the spectral phase is applied.
-    phase : array_like
+    phases : array_like
         Optics-convention spectral phase as Taylor coefficients about ``wavelength``:
         ``[CEP (rad), group delay (s), GDD (s**2), TOD (s**3), ...]``. Empty by default.
     t0 : float
@@ -1537,7 +1555,7 @@ class ShapedPulse(Displayed):
     wavelength: float
     energy: float | None = None
     peak_power: float | None = None
-    phase: Sequence[float] | np.ndarray = ()
+    phases: Sequence[float] | np.ndarray = ()
     t0: float = 0.0
 
     def __post_init__(self) -> None:
@@ -1551,7 +1569,7 @@ class ShapedPulse(Displayed):
         """
         positive(self.wavelength, "wavelength", PulseError, parameter="wavelength")
         _scaling(self.energy, self.peak_power)
-        object.__setattr__(self, "phase", _frozen_phase(self.phase))
+        object.__setattr__(self, "phases", _frozen_phase(self.phases))
 
     def _shape_fields(self) -> list[tuple[str, object]]:
         """Return the fields a subclass adds, for printing.
@@ -1582,8 +1600,8 @@ class ShapedPulse(Displayed):
             *self._shape_fields(),
             self._scale(),
         ]
-        if len(self.phase):
-            fields.append(("phase", f"[{phase_text(self.phase)}]"))
+        if len(self.phases):
+            fields.append(("phases", f"[{phase_text(self.phases)}]"))
         if self.t0:
             fields.append(("t0", engineering(self.t0, "s")))
         return line(type(self).__name__, fields)
@@ -1597,7 +1615,7 @@ class ShapedPulse(Displayed):
             ("wavelength", engineering(self.wavelength, "m")),
             *self._shape_fields(),
             self._scale(),
-            ("spectral phase", phase_text(self.phase)),
+            ("spectral phase", phase_text(self.phases)),
             ("delay", engineering(self.t0, "s")),
         ]
 
@@ -1672,7 +1690,7 @@ class ShapedPulse(Displayed):
         else:
             samples = amplitude * np.exp(1j * (omega_p - grid.omega0) * grid.t)
         spectrum = fourier.forward(samples, kind=grid.kind)
-        phase = np.asarray(self.phase)
+        phase = np.asarray(self.phases)
         spectrum = spectrum * _phase_factor(grid, phase, self.t0, omega_p)
         return _canonical(_rescale(spectrum, grid, target, quantity))
 
@@ -1719,13 +1737,21 @@ class PulseSum(Displayed):
         Raises
         ------
         PulseError
-            If there are no members, or a member has no ``build`` method.
+            If there are no members, or a member is a beam or has no ``build``
+            method.
         """
         members = tuple(self.pulses)
         if not members:
             msg = "a PulseSum needs at least one pulse"
             raise PulseError(msg)
         for index, member in enumerate(members):
+            if isinstance(member, SpatialPulse | SpatialPulseSum):
+                msg = (
+                    f"member {index} of the PulseSum is a {type(member).__name__}, "
+                    "which is a beam: a PulseSum adds temporal pulses, and a "
+                    "SpatialPulseSum adds beams"
+                )
+                raise PulseError(msg)
             if not callable(getattr(member, "build", None)):
                 msg = (
                     f"member {index} of the PulseSum is a {type(member).__name__}, "
@@ -1827,7 +1853,7 @@ class GaussianPulse(ShapedPulse):
         Pulse energy, J. Exactly one of ``energy`` and ``peak_power`` is given.
     peak_power : float or None
         Peak power, W, realised after the spectral phase.
-    phase : array_like
+    phases : array_like
         Optics-convention Taylor coefficients about ``wavelength``: radians at order 0
         and ``s**n`` at order ``n`` thereafter.
     t0 : float
@@ -1856,13 +1882,11 @@ class GaussianPulse(ShapedPulse):
         Raises
         ------
         PulseError
-            If ``fwhm`` is not positive or ``m`` is less than one.
+            If ``fwhm`` is not positive or ``m`` is not an integer of at least one.
         """
         super().__post_init__()
         positive(self.fwhm, "fwhm", PulseError, parameter="fwhm")
-        if self.m < 1:
-            msg = f"m must be a super-Gaussian order of at least 1, got {self.m!r}"
-            raise PulseError(msg)
+        object.__setattr__(self, "m", _order(self.m))
 
     def _shape_fields(self) -> list[tuple[str, object]]:
         """Return the duration, and the order when it is not the plain Gaussian's.
@@ -1920,7 +1944,7 @@ class SechPulse(ShapedPulse):
         Pulse energy, J. Exactly one of ``energy`` and ``peak_power`` is given.
     peak_power : float or None
         Peak power, W, realised after the spectral phase.
-    phase : array_like
+    phases : array_like
         Optics-convention Taylor coefficients about ``wavelength``: radians at order 0
         and ``s**n`` at order ``n`` thereafter.
     t0 : float
@@ -2010,7 +2034,7 @@ def _sech_width(fwhm: float | None, width: float | None) -> float:
         msg = "one of fwhm or width must be given, got neither"
         raise PulseError(msg, parameter=("fwhm", "width"), rule="fwhm-or-width")
     positive(fwhm, "fwhm", PulseError, parameter="fwhm")
-    return fwhm * SECH_FWHM_TO_WIDTH
+    return fwhm * _SECH_FWHM_TO_WIDTH
 
 
 @dataclass(frozen=True, eq=False, kw_only=True, repr=False)
@@ -2028,7 +2052,7 @@ class CustomPulse(ShapedPulse):
         Pulse energy, J. Exactly one of ``energy`` and ``peak_power`` is given.
     peak_power : float or None
         Peak power, W, realised after the spectral phase.
-    phase : array_like
+    phases : array_like
         Optics-convention Taylor coefficients about ``wavelength``: radians at order 0
         and ``s**n`` at order ``n`` thereafter.
     t0 : float
@@ -2129,7 +2153,7 @@ class _MeasuredPulse(Displayed):
     """
 
     energy: float
-    phase: Sequence[float] | np.ndarray = ()
+    phases: Sequence[float] | np.ndarray = ()
     t0: float = 0.0
     wavelength: float | None = None
     _TITLE: ClassVar[str]
@@ -2142,7 +2166,7 @@ class _MeasuredPulse(Displayed):
         positive(self.energy, "energy", PulseError, parameter="energy")
         if self.wavelength is not None:
             positive(self.wavelength, "wavelength", PulseError, parameter="wavelength")
-        object.__setattr__(self, "phase", _frozen_phase(self.phase))
+        object.__setattr__(self, "phases", _frozen_phase(self.phases))
 
     def _data_centre(self) -> float:
         """Return the data's spectral centre of mass, rad/s."""
@@ -2182,7 +2206,7 @@ class _MeasuredPulse(Displayed):
         return f"{type(self).__name__}: {self._TITLE}", [
             ("data", self._data_text()),
             ("energy", engineering(self.energy, "J")),
-            ("further phase", f"{phase_text(self.phase)} about {reference}"),
+            ("further phase", f"{phase_text(self.phases)} about {reference}"),
             ("further delay", engineering(self.t0, "s")),
         ]
 
@@ -2196,7 +2220,7 @@ class _MeasuredPulse(Displayed):
         """
         optics = optics * grid.omega_window
         spectrum = fourier.spectrum_to_internal(optics, kind=grid.kind)
-        phase = np.asarray(self.phase)
+        phase = np.asarray(self.phases)
         spectrum = spectrum * _phase_factor(
             grid, phase, self.t0, self._reference_frequency()
         )
@@ -2243,7 +2267,7 @@ class DataPulse(_MeasuredPulse):
         ``None``, the default, recovers the phase from ``spectrum`` by unwrapping it.
     energy : float
         Pulse energy to scale to, J.
-    phase : array_like
+    phases : array_like
         Further optics-convention Taylor coefficients, applied on top of the phase
         already in the data, about ``wavelength``; radians at order 0 and ``s**n``
         thereafter.
@@ -2414,7 +2438,7 @@ class DataPulse(_MeasuredPulse):
         spectral_phase: Float[np.ndarray, " n_data_phase"],
         *,
         energy: float,
-        phase: Sequence[float] | np.ndarray = (),
+        phases: Sequence[float] | np.ndarray = (),
         t0: float = 0.0,
         wavelength: float | None = None,
         # The return annotation stays quoted: beartype resolves it while the class body
@@ -2438,7 +2462,7 @@ class DataPulse(_MeasuredPulse):
             shape ``(n_data,)``.
         energy : float
             Pulse energy to scale to, J.
-        phase : array_like, optional
+        phases : array_like, optional
             Further Taylor coefficients about ``wavelength``, ``s**n`` at order ``n``.
         t0 : float, optional
             Further delay, s.
@@ -2481,7 +2505,7 @@ class DataPulse(_MeasuredPulse):
             spectrum=spectrum,
             spectral_phase=angle,
             energy=energy,
-            phase=phase,
+            phases=phases,
             t0=t0,
             wavelength=wavelength,
         )
@@ -2557,7 +2581,7 @@ class TimeDataPulse(_MeasuredPulse):
         Measured field on ``t``, arbitrary units, shape ``(n_data,)``, real or complex.
     energy : float
         Pulse energy to scale to, J.
-    phase : array_like
+    phases : array_like
         Further optics-convention Taylor coefficients, applied on top of the phase
         already in the record, about ``wavelength``; radians at order 0 and ``s**n``
         thereafter.
@@ -3337,7 +3361,7 @@ class CWPulse(Displayed):
             # the same FWHM-to-natural-width ratio as a sech**2 pulse.
             width = (
                 2.0 * np.pi * C * self.bandwidth / self.wavelength**2
-            ) * SECH_FWHM_TO_WIDTH
+            ) * _SECH_FWHM_TO_WIDTH
             scaled = np.minimum(np.abs((grid.omega - omega_p) / width), _SECH_CLIP)
             rng = np.random.default_rng(self.seed)
             optics = np.exp(1j * rng.uniform(0.0, 2.0 * np.pi, grid.n_omega)) / np.cosh(

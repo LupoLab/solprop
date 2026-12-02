@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Describe indexed parameter scans and dispatch independent simulations."""
+"""Describe indexed parameter scans and dispatch independent simulations.
+
+The public scan API: :class:`Scan` and :class:`ScanPoint` (defined in
+``solprop.driver._scan_model``), and :func:`run_scan`, which runs a scan's points
+under an executor (:mod:`solprop.driver.executors`) into one collected file through
+``solprop.driver._scan_run``. The worker-side reductions and the reader of a scan
+file live in :mod:`solprop.processing.scans`; the command-line launcher of a scan script
+is :mod:`solprop.scan`. The manual page is ``docs/guide/workflows/scans.md``.
+"""
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -30,7 +38,6 @@ def run_scan(
     field_planes: Sequence[int] = (),
     stats: Literal["all", "none"] | Sequence[str] = "all",
     retry_failed: bool = False,
-    stale_age: float = 600.0,
     progress: ProgressChoice | ScanReporter = "auto",
     stop: StopFlag | None = None,
     recipe: RecipeRecord | None = None,
@@ -49,7 +56,9 @@ def run_scan(
         callables. Cache a base simulation lazily inside this callable for one
         translation per worker.
     output : pathlib.Path or str
-        Collected HDF5 path. Matching completed points are skipped on rerun.
+        Collected HDF5 path. Matching completed points are skipped on rerun; on
+        ``Local`` and ``Pool``, a point an earlier scan left ``running`` is computed
+        again.
     executor : Executor or None, optional
         Execution policy. None uses the CLI policy, or Local outside the CLI.
     reductions : sequence of Reduction, optional
@@ -63,23 +72,20 @@ def run_scan(
         statistics are the diagnostics needed to assess a scan.
     retry_failed : bool, optional
         Retry previously failed points; false leaves them recorded as failures.
-    stale_age : float, optional
-        Positive lease age in seconds before abandoned running points are recovered.
     progress : {'auto', 'bar', 'log', 'none'} or solprop.log.ScanReporter, optional
         One outer progress display; individual runs never draw their own bars. A
         :class:`~solprop.log.ScanReporter` replaces the display and is told when the
-        scan and each point start and finish; a
-        :class:`~solprop.log.WatchingScanReporter` also receives each point's run on
-        ``Local`` and ``Pool`` (SEP 41, S4).
+        scan and each point start and finish, and the reporter its ``point_reporter``
+        returns receives each point's run on ``Local`` and ``Pool`` (SEP 41, S4).
     stop : object or None, optional
         The scan's stop flag: any object with an ``is_set()`` method, such as a
         :class:`threading.Event` (SEP 41, S17). Once it is set no further point is
         dispatched; ``Local`` and ``Pool`` stop the points in flight within one step,
-        a ``Pool`` through a message on each busy worker's pipe; ``Batch`` stops
-        between groups. A stopped point is not committed, so a rerun computes it
-        again, and the scan returns normally, its file holding the points finished
-        before the stop; it logs at ``INFO`` that it stopped, and a scan reporter is
-        told ``"stopped"`` for each stopped point. ``Queue`` and ``Slurm`` refuse it.
+        a ``Pool`` through a message on each busy worker's pipe. A stopped point is
+        not committed, so a rerun computes it again, and the scan returns normally,
+        its file holding the points finished before the stop; it logs at ``INFO``
+        that it stopped, and a scan reporter is told ``"stopped"`` for each stopped
+        point. ``Queue`` and ``Slurm`` refuse it.
     recipe : solprop.output.records.RecipeRecord or None, optional
         The recipe the scan was built from, which the scan file records once, so that
         it reopens with its setup (SEP 41, S2); :meth:`solprop.recipe.core.Recipe.scan`
@@ -108,7 +114,6 @@ def run_scan(
         field_planes=field_planes,
         stats=stats,
         retry_failed=retry_failed,
-        stale_age=stale_age,
         progress=progress,
         stop=stop,
         recipe=recipe,

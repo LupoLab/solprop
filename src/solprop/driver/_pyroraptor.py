@@ -5,15 +5,16 @@
 """Run Pyroraptor inside the source worker: the TDSE binding's provider adapter.
 
 The one place solprop imports the optional provider, and only in the worker
-(:mod:`solprop.driver._source_worker`, SEP 49 section 6.5). It builds the provider's
-models and plans from the plain records the binding sends, makes its atomic calls and
-returns their results as plain records, with the provider's errors classified. Budgets,
-the archive, validation, normalisation and warnings stay in the binding
-(:mod:`solprop.driver.tdse`), in solprop's own process.
-
-Requests: ``basis_from_preset``, ``hacc_preset`` and ``hacc_basis`` (queries); then for
-a run ``prepare``, ``build_plans`` and ``evaluate``; for a consistency check
-``diagnostic_plan``, ``diagnostic_evaluate`` and ``diagnostic_close``.
+(:mod:`solprop.driver._source_worker`, SEP 49 section 6.5). :func:`make_adapter` returns
+the :class:`PyroraptorAdapter`, which builds the provider's models and plans from the
+plain records the binding sends, makes its atomic calls and returns their results as
+plain records, with the provider's errors classified; :func:`check_info` requires a haCC
+plan's or result's ``info`` to describe exactly its model. Budgets, the archive,
+validation, normalisation and warnings stay in the binding (:mod:`solprop.driver.tdse`),
+in solprop's own process. Requests: ``basis_from_preset``, ``hacc_preset`` and
+``hacc_basis`` (queries); then for a run ``prepare``, ``build_plans`` and ``evaluate``;
+for a consistency check ``diagnostic_plan``, ``diagnostic_evaluate`` and
+``diagnostic_close``.
 """
 
 import importlib
@@ -95,8 +96,16 @@ class _Provider(Protocol):
 
 def _load_provider() -> _Provider:
     """Load the optional package, in the worker only."""
+    # Pyroraptor's package declares Python 3.14 alone (requires-python >=3.14,<3.15),
+    # though solprop's own floor admits later interpreters: another one is refused by
+    # name here, before its native extension is imported.
     if sys.version_info[:2] != (3, 14):
-        raise BackendError("the pinned TDSE provider requires Python 3.14")
+        major, minor = sys.version_info[:2]
+        msg = (
+            "the TDSE provider, Pyroraptor, supports Python 3.14 only, and this is "
+            f"Python {major}.{minor}: run a TDSE response under Python 3.14"
+        )
+        raise BackendError(msg)
     try:
         return cast("_Provider", importlib.import_module("pyroraptor"))
     except (ImportError, OSError) as error:

@@ -115,10 +115,12 @@ def test_refractive_index_minus_one_avoids_the_cancellation(gas):
     # ~1e-4 quantity formed from a number near 1, so they agree only to ~1e-12.
     assert direct == pytest.approx(naive, rel=1e-11)
     # The direct form is the one that stays exact as the pressure falls: at 1e-6 bar
-    # n - 1 is ~1e-10 and the subtraction would keep about six figures.
+    # n - 1 is ~1e-10 and the subtraction would keep about six figures. The density
+    # scales the susceptibility n^2 - 1 = (n - 1)(n + 1), not n - 1, which departs from
+    # proportion by chi/4 (3.5e-4 for SF6 at 1 bar).
     tiny = float(refractive_index_minus_one(gas, omega, pressure=1e-6))
-    assert tiny == pytest.approx(
-        direct * density(gas, 1e-6) / density(gas, 1.0), rel=1e-9
+    assert tiny * (tiny + 2.0) == pytest.approx(
+        direct * (direct + 2.0) * density(gas, 1e-6) / density(gas, 1.0), rel=1e-13
     )
 
 
@@ -279,7 +281,7 @@ def test_index_is_physical_over_the_whole_parameter_space(
 def test_a_supplied_law_declares_a_range_a_state_and_a_citation(law):
     shortest, longest = law.wavelength_range
     assert 0.0 < shortest < longest
-    assert law.reference_state.pressure_bar > 0.0
+    assert law.reference_state.pressure > 0.0
     assert law.reference_state.temperature > 0.0
     assert "doi:" in law.citation or "Luna" in law.citation
     assert not law.absorbing
@@ -288,7 +290,7 @@ def test_a_supplied_law_declares_a_range_a_state_and_a_citation(law):
 @pytest.mark.parametrize("law", ALL_LAWS, ids=LAW_IDS)
 def test_a_supplied_reference_density_is_the_state_of_the_source(law):
     assert law.reference_density == density(
-        law.gas, law.reference_state.pressure_bar, law.reference_state.temperature
+        law.gas, law.reference_state.pressure, law.reference_state.temperature
     )
 
 

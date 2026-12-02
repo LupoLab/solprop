@@ -15,6 +15,7 @@ every ``ffac`` agrees to 1e-12, so the plasma-off run at ``ffac = 96`` is the ba
 """
 
 import dataclasses
+import math
 import warnings
 from typing import Any, cast
 
@@ -145,6 +146,7 @@ def _run(gas, ffac, *, plasma, integration=None):
     return np.asarray(run["field"])[-1, 0, 0], run, grid
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("gas", list(CASES))
 def test_ten_band_steps_meet_their_targets(request, gas):
     off, _, base = _run(gas, 96.0, plasma=False)
@@ -296,11 +298,13 @@ def test_the_reference_s_plasma_statistics_refuse_a_problem_with_no_plasma(
     )
     problem = simulation.translate()
     backend = select(
-        "numpy_ref", problem, simulation._run_request(), grid=simulation.grid
+        "numpy_ref", problem, simulation.run_request(), grid=simulation.grid
     )
     try:
-        state = simulation._field0[np.newaxis]
+        state = simulation._field0
         with pytest.raises(BackendError, match=message):
-            cast("NumpyRefBackend", backend)._backend_statistics((name,), state)
+            cast("NumpyRefBackend", backend).workspace.statistics._backend_statistics(
+                (name,), state, float(problem.initial.z), math.nan
+            )
     finally:
         backend.close()

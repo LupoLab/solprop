@@ -66,7 +66,7 @@ and every higher order stay inside the current, and no optmat Kerr or plasma ter
 added for these atoms. The shadow is subtracted unscaled, then density and scale enter
 once. In the internal Fourier convention the projected current enters mode $m$ as
 $-\mathcal Q_m[\widehat J_{\rm NL}]/(2\epsilon_0c\operatorname{Re}n_{{\rm eff},m})$ through
-the existing modal projection, which supplies the area weights; a one-mode run still
+the modal projection, which supplies the area weights; a one-mode run still
 integrates the actual radial field. No mean, pulse area or residual current is removed.
 
 Two research policies for SAE, `"optmat_cubic"` and `"tdse_shadow"`, instead subtract
@@ -114,7 +114,13 @@ The sampled $g'$ must resolve the tapers. Translation computes the steady-curren
 certificate $\kappa_{\rm ss}$, the active-band norm of the discrete edge-free source of
 $S\equiv1$ relative to the full transform of the gate, and refuses a run whose value
 exceeds $10^{-10}$ with a `TranslationError`: widen the taper or raise `TDSESampling`.
-Resolved gates certify at rounding level, about $10^{-17}$. The certificate is recorded in
+Resolved gates certify at rounding level, about $10^{-17}$. Because the certificate is
+relative to the gate's transform, not to the band's own rounding budget, it can refuse a long,
+well-resolved taper on a band far above the taper's frequencies, such as a UV-only band,
+although the absolute edge error is at rounding level: a 20 fs taper on a 90–200 nm band
+was refused at $1.8\times10^{-10}$. No default configuration comes near this (the largest
+certificate in the source's qualification is $1.8\times10^{-14}$), and there is no
+truncating source to fall back to. The certificate is recorded in
 the run's execution metadata, and the last-evaluation diagnostic
 (`metadata()["tdse_last_evaluation"]`) reports the norms of the truncating source, the
 edge term and the corrected source, with their rounding floors.
@@ -243,7 +249,7 @@ repeated as a noise ensemble, and its checks are coherent. Input shot noise
 (`noise="input"`) can be asked for, with a warning; its draw is part of the
 launch, so the atom is driven by the pulse plus the draw, inside the same gated window
 and on the same active band, and the realisation is stored with the run like any other
-([SEP 37](../../dev/seps/archive/sep-0037-noise-and-stepper-defaults.md), section 6). One photon
+([SEP 37](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0037-noise-and-stepper-defaults.md), section 6). One photon
 per bin drives the atom far below the weak-field consistency check's intensity, where
 its response is the certified linear one. `noise="modified"` is refused: its draw is
 kept apart from the field the atom is driven by. Each radial node is one atom in every call, so the node
@@ -273,6 +279,34 @@ its trial, position and role (`startup`, `predictor`, `corrector`, `diagnostic` 
 corrected one the optical file saves. The optical file records the archive's path and
 run identifier but never needs it, and no run reads it back.
 {func}`~solprop.output.tdse_archive.open_tdse_archive` reads it one array at a time.
+
+The archive is a history of evaluations, not a restart store: the optical file's call
+ledger stays authoritative for calls, budgets and resume, and the archive does no charge
+accounting. Its layout (schema `TDSE_ARCHIVE_SCHEMA`):
+
+```{code-block} text
+/                                       attrs: schema, run_uuid
+/sessions/session_NNNNNN/               one run or resume (or one standalone consistency
+                                        check): its context and, once it closes, the
+                                        bytes written and the write time
+  shared/                               sample times, gates and structured records,
+                                        stored once and hard-linked where they are used
+  evaluations/evaluation_NNNNNNNNN/     one logical provider evaluation: its labels as
+                                        attributes, the outcome attribute last
+    prewindow_field                     the full nodal field of the evaluation, V/m
+    gate                                when an atomic window applies
+    chunk_NNN/                          one provider call
+      drive                             the exact float64 field passed, V/m
+      raw                               the returned record, through a versioned serializer
+    exception/                          when the evaluation raised
+  trials/trial_NNNNNNNNN                whether an optical trial was accepted or rejected,
+                                        appended when the stepper decides
+```
+
+Groups are flushed as they complete, so a crash leaves every earlier evaluation
+readable: an evaluation without its `outcome`, or missing a chunk or a dataset, is
+reported as incomplete by {class}`~solprop.output.tdse_archive.TDSEArchiveReader` rather
+than failing the read.
 
 ## How the research settings were chosen
 
@@ -335,4 +369,4 @@ See also §10.6 of the primer's [ionisation chapter](../../primer/ionisation.md)
 [radial nodes for expensive responses](../waveguides/radial-quadrature.md), and the API
 reference of {mod}`solprop.nonlinear.tdse`, {mod}`solprop.driver.tdse` and
 {mod}`solprop.driver.tdse_consistency`. The native backend's TDSE response and the provider's
-worker process are [SEP 49](../../dev/seps/archive/sep-0049-tdse-on-native.md).
+worker process are [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md).

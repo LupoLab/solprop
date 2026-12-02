@@ -11,7 +11,7 @@ metrics, smoothing and bandpass tools. Read [power and intensity](power-and-inte
 before comparing a reconstructed amplitude with a broadband Poynting-flux statistic.
 [Plotting](plotting.md) converts those SI results into labelled display units.
 
-## Three rules that hold everywhere
+## Four rules that hold everywhere
 
 **Convention.** Arrays come back in the **optics** convention by default, and in the FFT
 convention on request (see [output](output.md) for why the file is in the optics
@@ -46,6 +46,26 @@ the FFT-order storage has been shifted — [conventions.md](../../dev/convention
 {py:func}`~solprop.processing.axes.spectral_order`. Pass `band="all"` for every stored
 bin, remembering that a field grid then includes the zero-frequency bin, where a
 wavelength is undefined and asking for one raises.
+
+**Plane.** Every function of {py:mod}`solprop.processing` (and the compressors) selects
+a saved plane the same way: by index with `plane=` (negative from the end) or by position
+with `z=` (the nearest saved plane), never both: giving both raises
+{py:class}`~solprop.exceptions.ProcessingError`. Both default to `None`. With neither, a
+function that returns **one** plane — the compressors, `apply_transfer`,
+`get_spectrogram`, the beam readers of {py:mod}`~solprop.processing.beams`, the
+reconstructions of {py:mod}`~solprop.processing.modal`, `fluence_map` and `field_plane` —
+reads the last plane, and the metrics and field accessors that can return **every**
+plane (`energy`, `peak_power`, `get_spectrum`, `get_power`, `physical_energy`, ...)
+return them all with a leading `n_z` axis. `fluence_map` and
+`field_plane` read a plane for a coupling or a map, so their `z=` must be a stored
+plane's position rather than the nearest one.
+
+```{code-block} python
+compress_taylor(output)               # the last plane
+compress_taylor(output, z=0.35)       # the plane nearest 0.35 m
+energy(output)                        # every plane, shape (n_z,)
+energy(output, plane=0)               # the entrance
+```
 
 And one rule about what does *not* happen: no window is applied unless the call asks for
 one. `bandpass` is an explicit keyword, it is a pair of wavelengths, a
@@ -466,7 +486,7 @@ every band wider than 256 bins keeps the 64-bin edge.
 A run with input shot noise ([shot noise](../media/noise.md)) saves a field that carries
 its seed: one photon per active bin and channel, a floor of $\hbar\omega/\Delta\omega$
 under the whole spectrum. `get_spectral_density(..., noise_floor="subtract")` removes it
-([SEP 37](../../dev/seps/archive/sep-0037-noise-and-stepper-defaults.md), section 5.5). It
+([SEP 37](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0037-noise-and-stepper-defaults.md), section 5.5). It
 subtracts the energy of the stored realisation, $|N_0|^2$ bin by bin and channel by
 channel in the route's own photon measure, before the polarisation components are summed
 and before any mode selection or smoothing:
@@ -560,8 +580,8 @@ print(f"time-bandwidth product {float(time_bandwidth(output, plane=-1)):.3f}")
 Reading a run from disk goes through a handler that is **open**: during the run it already
 is, and afterwards {py:func}`~solprop.output.hdf5.open_file` opens the file read-only
 through the same protocol, as a context manager if you like.
-{py:func}`~solprop.output.hdf5.resume` returns the last plane only; it is for continuing a
-run, not for reading one.
+{py:func}`~solprop.output.hdf5.read_resume_state` returns the last plane only, the state a
+resume continues from; it is not for reading a run.
 
 ```{code-block} python
 from solprop.output import open_file

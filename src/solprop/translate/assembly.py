@@ -6,10 +6,12 @@
 
 :func:`assemble` is the translation layer's entry point. It chooses the route -- the
 mode-set route (with the coupled flows of :mod:`solprop.translate.walls`), the general
-modal route or a spatial geometry -- builds its operator, transform and prefactor,
-compiles the responses, resolves the step limits the collars set, and returns the
-:class:`~solprop.translate.problem.PropagationProblem` with its run's request,
-validated.
+modal route (:mod:`solprop.translate.general`) or a spatial geometry -- builds its
+operator, transform and prefactor, compiles the responses, resolves the step limits
+the collars set, and returns a :class:`~solprop.translate.problem.Translation`: the
+validated :class:`~solprop.translate.problem.PropagationProblem` and its run's
+:class:`~solprop.translate.run_request.RunRequest`. The policy it applies is
+:mod:`solprop.translate.validation`'s.
 """
 
 import logging
@@ -31,11 +33,7 @@ from solprop.boundaries import (
 from solprop.exceptions import TranslationError
 from solprop.grid import FreeGrid, RadialGrid, TimeGrid
 from solprop.linear import DEFAULT_LOSS_POLICY, Frame, LossPolicy
-from solprop.modes.capillary import (
-    CoherentWall,
-    _shared_sampling,
-    taper_coupling_block,
-)
+from solprop.modes.capillary import shared_sampling
 from solprop.modes.protocol import (
     ChannelLabel,
     CrossSection,
@@ -44,7 +42,9 @@ from solprop.modes.protocol import (
 )
 from solprop.modes.quadrature import TransverseQuadrature
 from solprop.modes.slab import PlanarGrid
+from solprop.modes.wall import CoherentWall, taper_coupling_block
 from solprop.noise import NoiseRealisation
+from solprop.nonlinear.responses import MAX_N_POL
 from solprop.physdata import Gas
 from solprop.physdata.mixtures import Mixture
 from solprop.profiles import FromCallable, ZProfile
@@ -58,6 +58,7 @@ from solprop.stepper.controller import PIController, default_dz_min
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
+from solprop.stepper.settings import PropagatorMode, StepperSettings
 from solprop.stepper.tableau import DOPRI5, Tableau
 from solprop.translate.chebyshev import (
     DEFAULT_TOL,
@@ -96,12 +97,9 @@ from solprop.translate.problem import (
     DEFAULT_COMPONENTS,
     DEFAULT_STRETCH,
     LOG_DBL_MAX,
-    MAX_N_POL,
     Flags,
     Initial,
     PropagationProblem,
-    PropagatorMode,
-    StepperSettings,
     Translation,
     TranslationReuse,
     _state,
@@ -127,6 +125,7 @@ from solprop.translate.routes import (
     TDSESource,
     spatial_kind,
 )
+from solprop.translate.run_request import describe_run
 from solprop.translate.spatial import (
     FluxPlan,
     SeparableOperator,
@@ -137,7 +136,6 @@ from solprop.translate.tdse_source import (
 )
 from solprop.translate.transverse import checked_design, resolve_transverse
 from solprop.translate.validation import (
-    _INPUT_NOISE_ADMITTED,
     DEFAULT_FLOW_CONDITION_LIMIT,
     MOVING_FLOW_CERTIFICATE,
     _Assembly,
@@ -147,6 +145,7 @@ from solprop.translate.validation import (
     _check_tdse_assembly_route,
     _refuse_a_wall_off_the_capillary_route,
     _refuse_carrier_removing_frame,
+    _refuse_modified_noise,
     _refuse_planes_at_jumps,
     _refuse_split_crossing,
     _validated,
@@ -173,7 +172,7 @@ _GENERAL_INDEX = 1.0
 
 A general guide's basis is Poynting-normalised by construction, so its amplitude is
 already the true-power amplitude every route carries and the statistics power
-weight is the constant one: the legacy ``sqrt(Re n_eff)`` boundary is not
+weight is the constant one: the channel routes' ``sqrt(Re n_eff)`` boundary is not
 crossed on this route. The same override removes the cumulative normalisation term
 from ``Phi``, which is the term that renormalises a vacuum amplitude along a varying
 index and has no meaning for a basis that carries its own flux metric.
@@ -381,7 +380,7 @@ def _split_crossing(
     crossing = SplitCrossing(buckets, width, fastest=fastest)
     return replace(
         crossing,
-        launch_limit=crossing.limit(crossing.occupancy(launch[np.newaxis], columns)),
+        launch_limit=crossing.limit(crossing.occupancy(launch, columns)),
     )
 
 
@@ -559,14 +558,7 @@ def _general_flow(
       n_modes, n_omega)``.
     - ``grid``: the run's grid, whose coarse axis the leaf is tabulated on.
     """
-    if build.noise_model == "modified":
-        msg = (
-            "a split block's coupled flow refuses the 'modified' noise model: its "
-            "draw is transported by the unitary phase of a diagonal flow, and the "
-            "transport of a draw through a nonunitary coupled flow is not measured "
-            "in this package; the backend refuses it too. " + _INPUT_NOISE_ADMITTED
-        )
-        raise TranslationError(msg)
+    _refuse_modified_noise(build.noise_model, "a split block's coupled flow")
     exponent = float(build.dz_max) * float(np.max(abs(coupled)))
     if exponent > MAX_GENERAL_FLOW_EXPONENT:
         worst = int(np.argmax(np.max(abs(coupled), axis=(0, 1))))
@@ -797,14 +789,7 @@ def _moving_flow(
     flow's sections are the maps' here, which is natural and not required: the
     stage bundle carries the two weight rows separately (kernel schema 14).
     """
-    if build.noise_model == "modified":
-        msg = (
-            "a moving guide's coupled flow refuses the 'modified' noise model: its "
-            "draw is transported by the unitary phase of a diagonal flow, and its "
-            "transport through a moving guide's coupled flow is not measured in "
-            "this package; the backend refuses it too. " + _INPUT_NOISE_ADMITTED
-        )
-        raise TranslationError(msg)
+    _refuse_modified_noise(build.noise_model, "a moving guide's coupled flow")
     assert route.moving_generator is not None
     return frozen_residual_flow(
         grid.omega,
@@ -838,16 +823,16 @@ def _modal_linear(
     if wall is not None:
         # Every channel's frequency-only terms are sampled once for the whole wall
         # assembly rather than at each of its positions.
-        with _shared_sampling():
+        with shared_sampling():
             return _wall_assembly(wall, modes, grid, frame, build)
     block = taper_coupling_block(modes) if build.taper_coupling else None
     if block is not None:
-        with _shared_sampling():
+        with shared_sampling():
             return _taper_assembly(block, grid, frame, build)
     # The frame tables read the reference mode at every sample along z, and each
     # read would sample its fill and wall again (SEP 3, Q22): once per frequency
     # vector here too.
-    with _shared_sampling():
+    with shared_sampling():
         _, linear = _coupled_assembly(
             modes,
             modes,
@@ -870,7 +855,7 @@ def _general_prefactor(
     Re n_eff)`` with the crop scale folded in. On the general route that factor is
     replaced by the record's own ``source_frequency_factor`` and by the reciprocal
     normalisation inside Q, so what is left for this row is the crop scale
-    ``n_t / n_to`` -- which stays here, where it has always been, because the
+    ``n_t / n_to`` -- which stays here, as on every other route, because the
     projection is frequency dependent and folding a grid convention into it would
     hide it. It is real, and it is exactly zero outside the
     active band as every other route's prefactor is, so no unnormalised
@@ -880,7 +865,7 @@ def _general_prefactor(
     - Returns: one interval of degree zero with value shape ``(n_modes, n_pol,
       n_omega)``.
     """
-    n_modes = linear.value_shape[1]
+    n_modes = linear.value_shape[0]
     values = np.zeros((1, 1, n_modes, n_pol, grid.n_omega), dtype=np.complex128)
     values[:, :, :, :, grid.active_mask] = grid.crop_scale
     return PiecewiseChebyshev(
@@ -901,7 +886,7 @@ def _material_mixture(
     - ``modes``: ordered mode set, empty for spatial geometry.
     - ``medium``: spatial material, or None for modal geometry.
     - ``density``: optional explicit response density in m^-3.
-    - Returns: the declared mixture, or None for the legacy single material.
+    - Returns: the declared mixture, or None for a single material.
     """
     if medium is not None and isinstance(medium.material, Gas) and density is not None:
         # The linear operator takes the medium's own density path; an explicit one
@@ -939,12 +924,23 @@ def _stepper_settings(
 
     SEP 14 phase 1 relaxes the step limits on the diagonal-flow routes only. A coupled
     flow's error lies outside the embedded estimate, and a reject-free run cannot undo
-    an overshoot, so both keep the version-16 policy: the interval cap and no start-up
-    rule.
+    an overshoot, so both keep the interval cap and no start-up rule.
 
-    - ``interval_cap``: the interval cap asked for; ``None`` takes the route's.
+    - ``interval_cap``: the interval cap asked for; ``None`` takes the route's. The
+      Adams march caps by its method's own ``interval_cap`` (ADR-037), which is what
+      is recorded; a different request is refused.
     """
     restrained = linear.coupled_flow is not None or controller.reject_free
+    method = fields.get("integrator")
+    if isinstance(method, Multistep):
+        if interval_cap is not None and interval_cap != method.interval_cap:
+            msg = (
+                f"interval_cap={interval_cap} would be ignored: Multistep() caps its "
+                f"steps by its own interval_cap. Use "
+                f"Multistep(interval_cap={interval_cap}), or leave interval_cap unset"
+            )
+            raise TranslationError(msg)
+        interval_cap = method.interval_cap
     return StepperSettings(
         controller=controller,
         interval_cap=restrained if interval_cap is None else interval_cap,
@@ -1022,9 +1018,9 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         :func:`solprop.translate.responses.compile_responses`. A TDSE response
         owns the complete gas nonlinearity and refuses another Kerr or plasma term.
     field0 : numpy.ndarray
-        Initial state, shape ``(n_modes, n_pol, n_omega)`` or already batched, complex,
-        in the square root of watts and the internal FFT convention — a
-        :meth:`solprop.pulses.Pulse.build` result, or a stack of them.
+        Initial state, shape ``(n_modes, n_pol, n_omega)``, complex, in the square root
+        of watts and the internal FFT convention — a :meth:`solprop.pulses.Pulse.build`
+        result.
     controller : solprop.stepper.controller.PIController
         Tolerances, norm and step-control parameters.
     save_planes : array_like
@@ -1084,6 +1080,8 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     interval_cap : bool or None, optional
         Whether a step is capped at its operator-table interval's width. ``None`` caps
         it only for a coupled flow or a reject-free controller (SEP 14 section 4.1).
+        An Adams `integrator` caps by its own ``interval_cap``, which ``None`` takes and
+        a different value is refused.
     auto_init : bool, optional
         Whether the start-up rule chooses the step after the first; `dz_init` is the
         first. Default ``False``, the convenience interfaces' choice when no `dz_init`
@@ -1138,7 +1136,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         `prefactor_index`, declared `responses` or ``shock=False`` is refused beside
         it by name, and the grid must be a field grid whose active band lies inside
         the guide's support.
-    wall : solprop.modes.capillary.CoherentWall or None, optional
+    wall : solprop.modes.wall.CoherentWall or None, optional
         The declaration of a scalar coherent wall block on the capillary route
         or, with ``impedance="te_tm"``, of one azimuthal order, on a constant or a
         varying guide. With it ``Phi`` carries the mode-independent carrier alone
@@ -1151,7 +1149,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         z: the moving-basis connection between the ``HE_1m`` channels, in a
         frozen-residual ``linear.coupled_flow`` whose diagonal is each channel's own
         propagation constant, lossless or not
-        (:func:`solprop.modes.capillary.taper_coupling_block` says which sets). The
+        (:func:`solprop.modes.wall.taper_coupling_block` says which sets). The
         default ``True``; ``False`` keeps the adiabatic diagonal route, in which each
         channel propagates on its own. It has no effect on any other mode set or
         route, and ``False`` beside a `wall` is refused, because the wall always
@@ -1319,7 +1317,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     )
     # Each mode's frequency-only terms are sampled once per frequency vector for the
     # whole assembly: the dispersion, power-weight and prefactor tables all read them.
-    with _shared_sampling():
+    with shared_sampling():
         translated_prefactor = None
         flux = None
         design = None
@@ -1437,7 +1435,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         grids=build_masks(
             grid,
             polarisation_taper=polarisation_taper,
-            region=getattr(settings.controller, "region", "active"),
+            region=settings.controller.region,
             harmonic_carrier=compiled.harmonic_carrier,
         ),
         linear=linear,
@@ -1453,8 +1451,6 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         ),
         split_crossing=crossing,
     )
-    # The run module builds on this one, for the stepper section.
-    from solprop.translate.run_request import describe_run  # noqa: PLC0415
 
     statistics = StatsSpec() if stats_spec is None else stats_spec
     request = describe_run(settings, stats=statistics)

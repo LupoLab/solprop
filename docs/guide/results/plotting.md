@@ -52,8 +52,8 @@ their labels ({py:func}`~solprop.plotting.style.per_width`).
 {py:func}`~solprop.plotting.propagation.prop_2d` is the figure most runs are looked at
 through: the spectral energy density in decibels beside the instantaneous power, both
 against distance. A multimode run gets one figure per mode and a last one for the modal
-sum; a single-mode run gets one figure. The spectral abscissa is frequency by default
-and may be `"wavelength"` or `"omega"`; the colour scale runs down to `db_min`
+sum; a single-mode run gets one figure. The spectral abscissa is wavelength by default,
+as on every plot, and may be `"f"` or `"omega"`; the colour scale runs down to `db_min`
 (−60 dB). The decibel scale is **shared**, normalised by the
 peak of the modal sum, so the modes are comparable, the sum's map peaks at 0 dB and no
 map goes above it.
@@ -64,9 +64,12 @@ displayed beside would be circular.
 The spectral window `spec_range` is in the SI units of the abscissa, as everywhere in
 {py:mod}`solprop.processing`: metres on `"wavelength"`, hertz on `"f"` and rad/s on
 `"omega"`, so a frequency map can start at zero, which no wavelength range can say. The
-same holds for `spec_1d` and `spectrogram`. Left out, it is a fixed wavelength range
-converted to the abscissa; {py:func}`~solprop.plotting.style.wavelength_to_axis` makes
-that conversion for anyone who thinks in wavelength:
+same holds for `spec_1d` and `spectrogram`. Left out, it is the band the run's grid was
+declared over (its `wavelength_limits`) on the abscissa
+({py:func}`~solprop.plotting.propagation.default_spec_range`), so an ultraviolet, a
+near-infrared and a mid-infrared run each fill their figure.
+{py:func}`~solprop.plotting.style.wavelength_to_axis` converts a wavelength range for
+anyone who thinks in wavelength:
 
 ```python
 from solprop.plotting import prop_2d, wavelength_to_axis
@@ -86,21 +89,31 @@ prop_2d(output, "omega", spec_range=wavelength_to_axis("omega", (600e-9, 1100e-9
    from solprop.plotting import prop_2d
    from solprop.processing import example_output
 
-   figure = prop_2d(example_output(), "wavelength", spec_range=(600e-9, 1100e-9),
+   figure = prop_2d(example_output(), spec_range=(600e-9, 1100e-9),
                     time_range=(-100e-15, 100e-15))[0]
    figure.set_size_inches(9.5, 3.4)
    figure.tight_layout()
 ```
 
+`time_range`, in seconds, works the same way on the temporal panel, `time_1d` and
+`spectrogram`. Left out, it is where the drawn light is
+({py:func}`~solprop.plotting.propagation.default_time_range`): from the earliest instant
+any drawn trace (each plane of a map, each slice) has passed 0.05 % of its energy to the
+latest it has passed 99.95 %, widened by a quarter of that span on each side and kept
+within the run's time window. A few-cycle pulse and a picosecond fibre pulse both fill
+their figure, and a map follows a pulse that walks off or spreads along the run.
+
 ## The slices
 
 {py:func}`~solprop.plotting.propagation.time_1d` and
 {py:func}`~solprop.plotting.propagation.spec_1d` draw one or more positions along the
-fibre: a colour per position, a dash pattern per mode (the patterns repeat when there
+fibre, chosen by position with `z=` or by index with `plane=` as the
+[processing readers](processing.md) choose a plane (the spectrogram draws one, chosen
+the same way): a colour per position, a dash pattern per mode (the patterns repeat when there
 are more modes than patterns), and the width at half maximum
 appended to each temporal legend entry. `time_1d` draws the power, the real field or its
 square; `spec_1d` draws the density on any of the three abscissae, logarithmic by default
-over six decades.
+down to `db_min` (−60 dB, six decades) below the peak.
 
 ```{eval-rst}
 .. plot::
@@ -160,8 +173,10 @@ and transforms at evenly spaced positions, through
 $\tau$ resolves frequencies no better than $1/\tau$, so a short gate shows *when* and a
 long gate shows *what*. The gate below is at the geometric mean of the transform-limited
 duration and the chirped one, which is where a linear chirp is most legible. By default
-the gate is a twentieth of the time range wide (`gate_fwhm`) and is placed at 256
-positions across it (`positions`); `log=True` draws decibels below the peak. A spectrogram
+the gate's width (`gate_fwhm`) is a twentieth of the time range clipped to the window
+({py:func}`~solprop.processing.fields.default_gate_fwhm`), and it is placed at 256
+positions across that range (`positions`); `log=True` draws decibels below the peak, down
+to `db_min` (−40 dB by default). A spectrogram
 is of one field, so a multimode run must name the mode it means, and is refused if it
 does not. The map itself, without the figure, is
 {py:func}`~solprop.processing.fields.get_spectrogram`: the gate positions, the spectral
@@ -315,4 +330,4 @@ icon.savefig(buffer, format="png")  # 96 x 96 pixels, for a picker's icon
 ```
 
 The geometry outlines were proposed and carried out by
-[SEP 41](../../dev/seps/archive/sep-0041-recipes-and-front-ends.md).
+[SEP 41](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0041-recipes-and-front-ends.md).

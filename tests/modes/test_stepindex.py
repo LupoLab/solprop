@@ -25,7 +25,6 @@ from witness_materials import malitson_silica
 from solprop.constants import C
 from solprop.exceptions import ModeError
 from solprop.modes import StepIndexMode, stepindex
-from solprop.modes._stepindex_vector import _radial
 from solprop.modes.base import beta2, zdw
 from solprop.modes.stepindex import (
     _MAX_V,
@@ -37,6 +36,7 @@ from solprop.modes.stepindex import (
     _partials,
     _roots,
 )
+from solprop.modes.stepindex_vector import _radial
 from solprop.physdata import fused_silica
 from solprop.physdata.glasses import GlassIndex
 from solprop.profiles import Linear
@@ -73,6 +73,12 @@ def mode(**keywords):
     parameters.setdefault("cladding", 1.0)
     parameters.setdefault("profile_wavelength", 1030e-9)
     return StepIndexMode(1e-6, **parameters)
+
+
+def test_a_step_index_mode_prints_its_attenuation():
+    assert "none" in str(mode())
+    assert "alpha 0.1 1/m" in str(mode(alpha=0.1))
+    assert "alpha(omega)" in str(mode(alpha=lambda omega: 0.1 + 0.0 * omega))
 
 
 def test_stepindex_issue320_guided_modes_and_refusals():
@@ -263,7 +269,7 @@ def test_stepindex_exact_cutoffs_and_weak_guidance_limit():
         ({"n": 0}, "require"),
         ({"m": 0}, "radial"),
         ({"parity": "bad"}, "parity"),
-        ({"loss": -1.0}, "loss"),
+        ({"alpha": -1.0}, "alpha"),
         ({"core": 0.9}, "core index"),
         ({"core": float("nan")}, "indices"),
         ({"profile_wavelength": 0.0}, "profile_wavelength"),
@@ -304,6 +310,33 @@ def test_stepindex_taper_freezing_and_na_constructor():
         4e-6, core=1.45 + 0.12**2 / 2.9, cladding=1.45, profile_wavelength=1030e-9
     )
     assert_allclose(na.neff(omega), direct.neff(omega), rtol=0, atol=0)
+
+
+def test_aperture_channels_are_one_guide_by_cladding_and_aperture():
+    # Each from_numerical_aperture call builds its own core index; channels of one
+    # fibre compare equal, and hash alike, by cladding law and aperture, not identity.
+    one, two = (
+        StepIndexMode.from_numerical_aperture(10e-6, 0.12, m=m, profile_wavelength=1e-6)
+        for m in (1, 2)
+    )
+    wider = StepIndexMode.from_numerical_aperture(10e-6, 0.13, profile_wavelength=1e-6)
+    assert one._core is not two._core
+    assert one.same_guide(two)
+    assert not one.same_guide(wider)
+    assert len({one._core, two._core, wider._core}) == 2
+    # A core given as a glass law is another guide, whatever its index there.
+    glass = StepIndexMode(
+        10e-6, core=fused_silica(), cladding=1.40, profile_wavelength=1e-6
+    )
+    assert not one.same_guide(glass)
+    assert not glass.same_guide(one)
+
+
+def test_stepindex_same_guide_returns_bool_for_numpy_indices():
+    one = mode(core=np.float64(1.46), cladding=np.float64(1.40))
+    assert one.same_guide(replace(one)) is True
+    assert one.same_guide(replace(one, cladding=np.float64(1.41))) is False
+    assert one.same_guide(replace(one, core=np.float64(1.47))) is False
 
 
 def test_stepindex_mpmath_witness():
@@ -360,7 +393,7 @@ def test_stepindex_corrected_luna_witness():
             profile_wavelength=row["wavelength"],
             # Luna's lossless, even-parity mode, stated (``docs/dev/testing.md``).
             parity="even",
-            loss=0.0,
+            alpha=0.0,
         )
         omega = np.asarray([2 * math.pi * C / row["wavelength"]])
         # Independent double Bessel libraries and independent bracketing: rounding.
@@ -441,7 +474,7 @@ def test_stepindex_absolute_loss_and_derivative(caplog):
     omega = np.asarray([2e15, 2.5e15])
     lossless = mode()
     for loss in (2.0, LossCurve(), lambda omega: (omega / 1e15) ** 2):
-        one = mode(loss=loss)
+        one = mode(alpha=loss)
         attenuation = (
             np.full_like(omega, loss) if isinstance(loss, (int, float)) else loss(omega)
         )
@@ -470,8 +503,8 @@ def test_stepindex_absolute_loss_and_derivative(caplog):
 
 @pytest.mark.parametrize("output", [-1.0, np.nan, np.inf, [1.0, 2.0]])
 def test_stepindex_invalid_callable_loss(output):
-    one = mode(loss=lambda omega: np.asarray(output))
-    with pytest.raises(ModeError, match="loss callable"):
+    one = mode(alpha=lambda omega: np.asarray(output))
+    with pytest.raises(ModeError, match="alpha callable"):
         one.neff(np.asarray([2e15]))
 
 
@@ -479,8 +512,8 @@ def test_stepindex_invalid_derivative_and_solver_results(monkeypatch):
     omega = np.asarray([2e15])
     curve = LossCurve()
     monkeypatch.setattr(curve, "derivative", lambda omega: np.asarray([np.nan]))
-    with pytest.raises(ModeError, match="loss derivative"):
-        mode(loss=curve).dneff_domega(omega)
+    with pytest.raises(ModeError, match="alpha derivative"):
+        mode(alpha=curve).dneff_domega(omega)
     one = mode()
     with monkeypatch.context() as patch:
         # Failure injection qualifies the public response to a singular implicit
@@ -491,7 +524,7 @@ def test_stepindex_invalid_derivative_and_solver_results(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(
             stepindex,
-            "_material",
+            "real_index_and_slope",
             lambda material, omega: (
                 np.full_like(omega, 1.45 if material == 1.45 else 1.0),
                 np.full_like(omega, np.nan),

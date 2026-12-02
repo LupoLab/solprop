@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from solprop.backends.numpy_ref import passes
+from solprop.backends.numpy_ref.passes.transforms import project
 from solprop.backends.tdse_source import (
     FFT_ERROR_CONSTANT,
     _current_operands,
@@ -112,9 +112,7 @@ class EdgeCase:
         """
         problem, bundle = self.problem, self.bundle
         ones = np.ones((problem.transform.n_nodes, 1, 1))
-        weight = passes.project(
-            ones, problem.transform.projection, bundle.taper_scale, 1
-        )
+        weight = project(ones, problem.transform.projection, bundle.taper_scale, 1)
         scale = bundle.density * self.descriptor.remainder_scale
         source = tdse_of(problem.route)
         assert source is not None
@@ -167,7 +165,7 @@ def make_case(
     """
     parent = FieldGrid.from_limits(0.001, 800e-9, limits, trange, fft_size=fft_size)
     grid = refine_response_grid(parent, TDSESampling(refinement))
-    mode = MarcatiliMode(125e-6, cladding=1.45, loss=False)
+    mode = MarcatiliMode(125e-6, cladding=1.45, loss_scale=0.0)
     problem = assemble(
         grid,
         mode,

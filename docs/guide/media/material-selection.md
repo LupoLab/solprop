@@ -15,7 +15,7 @@ response — its total $n_2$, Raman
 fraction and Raman shape — from optmat's silica bundle, each gas's ionisation rate
 ([rates from optmat](ionisation.md#rates-from-optmat)) and a gas fill's Raman response
 ([Raman responses from optmat](raman-data.md#raman-responses-from-optmat)). An omitted selection is `MaterialSelection()`, which takes optmat's recommended
-models. The [material integration proposal](../../dev/seps/archive/sep-0003-optmat-materials.md)
+models. The [material integration proposal](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md)
 records how the data are mapped into solprop.
 
 ## Selecting gases
@@ -50,7 +50,7 @@ optmat's whole hyperpolarisability model
 ([below](#the-dispersive-electronic-policies)). `raman` selects a gas response in a gas-filled guide or a silica bundle for the GNLSE;
 the permitted objects differ between those contexts. `ionisation` names the run's rate models:
 `plasma=True` takes optmat's rate for each species, its plasma loss pays
-that rate's own energy per event (`energy_loss="peak-weighted"`), and a custom species
+that rate's own energy per event, and a custom species
 needs an explicit rate; see [rates from optmat](ionisation.md#rates-from-optmat).
 `raman` names a gas fill's Raman response and `raman_shift` its density-shift
 approximation ([Raman responses from optmat](raman-data.md#raman-responses-from-optmat)).
@@ -109,7 +109,7 @@ n2("Ar", pressure=3.0, wavelength=800e-9, selection=selection)
 ## The dispersive electronic policies
 
 `MaterialSelection(electronic="gas-polynomial")` and `"symmetric-kerr"`, from
-[SEP 6](../../dev/seps/archive/sep-0006-dispersive-nonlinearity.md), evaluate optmat's whole fit,
+[SEP 6](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0006-dispersive-nonlinearity.md), evaluate optmat's whole fit,
 $\gamma_T=\gamma_0[1+AS_2+BS_2^2+B'S_4]$ over each quartet's four signed vacuum
 wavenumbers, at the absolute frequencies of every quartet the cubic couples, instead of
 one coefficient: the polynomial itself, or a symmetric factorisation of its Kerr
@@ -358,9 +358,22 @@ polarisabilities are identical.
 For a fill of optmat-selected species, {mod}`solprop.gasflow` takes optmat's
 transport properties (`optmat.gas.transport`): the zero-density viscosity, the
 ideal-gas heat capacity and the molar mass, each over optmat's own temperature range,
-the real-gas sound speed of the equation of state, and optmat's Wilke rule for a
-mixture (air resolved into its constituents). The mean free path, the flow law and the
-regime checks are solprop's. A custom species without an
+and optmat's Wilke rule for a mixture (air resolved into its constituents). The flow
+law and the regime checks are solprop's, and so are two properties of
+{mod}`solprop.physdata.transport`, dilute-gas values like the rest, which is what the
+laminar law and the choke use:
+
+- the **dilute sound speed** $c = \sqrt{\gamma R T/M}$, with the heat-capacity ratio
+  $\gamma = c_p/c_v$, $c_v = c_p - R$, and for a mixture the mole-weighted molar mass
+  and $\gamma = \sum_i x_i c_{p,i} / \sum_i x_i c_{v,i}$ (ideal-gas mixing of heat
+  capacities); the real-gas sound speed of the equation of state is
+  {func}`~solprop.physdata.transport.sound_speed` given a pressure, for a pure gas;
+- the **mean free path** in the viscosity-based kinetic-theory form
+  $\lambda = (\eta/p)\sqrt{\pi k_B T/(2m)}$, which needs no collision diameter. Other
+  conventions exist; the Knudsen thresholds of the flow regime assume this form and the
+  core diameter.
+
+A custom species without an
 {class}`~solprop.physdata.species.OptmatGas` equation of state has no transport
 properties, and a flow fill containing one is refused.
 
@@ -420,27 +433,15 @@ so two default walls or cores built separately are one material.
 and the compressors, which name their glasses.
 
 **Named models.** `model=` selects any other optmat model of the material, among them
-the published Sellmeier formulas, made absolute (see below):
+the published Sellmeier formulas, made absolute (see below). optmat's registry lists a
+material's models by name, the recommended one among them; the material names are
+`SiO2`, `CaF2`, `MgF2`, `BaF2`, `Al2O3` (sapphire) and `N-BK7`:
 
-```{eval-rst}
-.. list-table::
-   :header-rows: 1
-   :widths: 34 66
+```{code-block} python
+from optmat.solid.models import registry
 
-   * - factory
-     - optmat model
-   * - ``fused_silica``
-     - ``malitson_1965/sellmeier``; ``franta_2016/udm_lithosil_q2``
-   * - ``calcium_fluoride``
-     - ``daimon_2002/sellmeier_20C``; ``malitson_1963/sellmeier``
-   * - ``magnesium_fluoride``
-     - ``dodge_1984/sellmeier_o``
-   * - ``bk7``
-     - ``schott_2023/sellmeier``
-   * - ``sapphire``
-     - ``weber_2003/sellmeier_o`` (Malitson and Dodge's ordinary-ray formula, as Weber prints it)
-   * - ``barium_fluoride``
-     - ``malitson_1964/sellmeier``
+sorted(registry.models("CaF2"))
+# ['daimon_2002/sellmeier_20C', 'daimon_2002/sellmeier_25C', 'malitson_1963/sellmeier']
 ```
 
 - **Absolute index.** Every optmat index is relative to vacuum. The published
@@ -452,7 +453,7 @@ the published Sellmeier formulas, made absolute (see below):
 - **Birefringence.** MgF₂ and sapphire are uniaxial, and an optmat model is per ray: a
   window or wall names its ray, `axis="o"` or `axis="e"`, and the recommended model
   without an axis is refused by name — `magnesium_fluoride()`, `sapphire()` and
-  `glass("MgF2")` included, a deliberate breaking change. A named model is per ray
+  `glass("MgF2")` included. A named model is per ray
   too, and refuses the other `axis`.
 - **Metals** are tables with their interpolant's exact derivative. Outside their range
   they hold their end values, with a warning.
@@ -569,14 +570,7 @@ and carry their own citations.
 
 - The gas law is linear density scaling, with the error above declared and measured,
   not removed.
-- solprop requires optmat 0.3.0 or later: the noble gases' recommended ionisation rates
-  take the frequency-dependent Coulomb factor from 0.3.0, which run records and their
-  digests assume; a gas's Raman status is read without
-  building its response, which 0.2.1 could not do; D₂'s viscosity is a smooth
-  correlation from 0.2.2, so a D₂ temperature path over its whole range has a
-  viscosity series; `Gas.Air` takes its molar mass from the equation of state, which
-  0.2.0 did not expose; and 0.1.0's density inverse (a
-  pressure from a density) failed for Ar, N₂ and CH₄ below about 255 K, 284 K and 256 K. A
+- solprop requires optmat 0.10.0 or later, the floor its dependencies declare. A
   temperature at an equation's lowest temperature, its triple point, is refused.
 - One grade and temperature per solid; N-BK7 is lossless; no OH, dopant or
   temperature absorption model.
@@ -597,5 +591,5 @@ and carry their own citations.
   recommended model, as `MaterialSelection()` does.
 
 This page documents the functionality proposed and implemented by
-[SEP 3](../../dev/seps/archive/sep-0003-optmat-materials.md); its dispersive electronic
-policies are [SEP 6](../../dev/seps/archive/sep-0006-dispersive-nonlinearity.md)'s.
+[SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md); its dispersive electronic
+policies are [SEP 6](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0006-dispersive-nonlinearity.md)'s.

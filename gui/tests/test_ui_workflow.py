@@ -4,6 +4,7 @@
 
 """The workflow window, offscreen: Home, Setup, Run and Analyse, for every class."""
 
+import gc
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,13 +12,14 @@ from typing import Any
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QSettings, QStandardPaths, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QStandardPaths, Qt
 from PySide6.QtGui import QFontDatabase, QStandardItemModel
 from PySide6.QtWidgets import QBoxLayout, QLabel, QLineEdit, QWidget
 from pytestqt.qtbot import QtBot
+from shiboken6 import isValid
 from solprop.constants import C
 from solprop.output import open_file
-from solprop.service.messages import Event
+from solprop.service.messages import Event, Reply
 from solprop.service.states import ExecutionState
 
 from conftest import TINY
@@ -52,7 +54,7 @@ from solprop_gui.ui.fields import ParameterRow
 from solprop_gui.ui.home import HomePage
 from solprop_gui.ui.quantity import QuantityField, _readable
 from solprop_gui.ui.theme import FONT
-from solprop_gui.ui.workflow_window import WorkflowWindow
+from solprop_gui.ui.workflow_window import WorkflowWindow, collect_between_events
 from solprop_gui.views.cross_section import CrossSection
 
 WAIT_MS = 120_000
@@ -90,6 +92,19 @@ def shot(widget: QWidget, folder: Path, name: str) -> None:
     assert image.save(str(folder / f"{name}.png"))
 
 
+def listed_runs(home: HomePage) -> list[str]:
+    """Return the first line of each item Home lists under its runs."""
+    texts = []
+    for index in range(home.runs.count()):
+        entry: Any = home.runs.itemAt(index)
+        item = entry.widget()
+        if not isinstance(item, QLabel):  # an item: its title line
+            item = item.findChild(QLabel, "itemTitle")
+        assert isinstance(item, QLabel)
+        texts.append(item.text())
+    return texts
+
+
 def open_tiny(window: WorkflowWindow, qtbot: QtBot) -> None:
     """Open the quick capillary, and wait until solprop has accepted it."""
     window.document.set_model(RecipeModel(TINY), base=None)
@@ -123,10 +138,11 @@ def test_home_offers_each_class_and_asks_for_nothing_open(
     assert window.home.workspace.text().startswith("In ")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    window.run_panel.set_workspace(elsewhere)
+    with qtbot.waitSignal(window.runs_listed, timeout=WAIT_MS):
+        window.run_panel.set_workspace(elsewhere)
     assert window.home.workspace.toolTip() == str(elsewhere)
     assert window.settings.value("workspace") == str(elsewhere)
-    assert window.home.runs.count() == 1  # "No runs yet." in the new folder
+    assert listed_runs(window.home) == ["No runs yet."]  # none in the new folder
     window.home.show_workspace(Path.home() / "runs")
     assert window.home.workspace.text() == "In ~/runs"
 
@@ -298,15 +314,45 @@ def test_the_gas_is_a_list_with_plain_names(
     assert row.choice.currentText().startswith("Helium")
 
 
-def test_a_lost_worker_explains_itself(window: WorkflowWindow, qtbot: QtBot) -> None:
+def test_a_lost_run_explains_itself(window: WorkflowWindow, qtbot: QtBot) -> None:
     open_tiny(window, qtbot)
     panel = window.run_panel
     panel.run_id = "gone"
     panel.state = ExecutionState.RUNNING
-    panel.on_event(Event("gone", "lost", {"exitcode": -9}))
+    panel.on_event(Event("gone", "lost", {"message": "out of memory"}))
     assert not window.analyse.advice.isHidden()
-    assert "out of memory" in window.analyse.advice_text.text()
+    assert "(out of memory)" in window.analyse.advice_text.text()
     assert "LowStorageRungeKutta" in window.analyse.advice_text.text()
+
+
+def test_a_host_collects_garbage_on_a_timer_not_automatically(qtbot: QtBot) -> None:
+    del qtbot  # the application, for the collector's timer
+    gc.enable()
+    try:
+        collector = collect_between_events()
+        assert not gc.isenabled() and collector.timer.isActive()
+        collector.timer.stop()
+    finally:
+        gc.disable()  # as the suite keeps it (conftest.py)
+
+
+def test_a_failed_reply_to_the_windows_own_request_is_said(
+    window: WorkflowWindow,
+) -> None:
+    bar = window.statusBar()
+    window._pending[-7] = "gases"
+    window._on_reply(Reply("gases", -7, 0, error="no gas data"))
+    assert (
+        bar.currentMessage() == "solprop could not give the list of gases: no gas data"
+    )
+    window._pending[-6] = "warm-rdw"
+    window._on_reply(Reply("example", -6, 0, error="gone"))
+    assert bar.currentMessage() == "solprop could not give the example rdw: gone"
+    # A superseded reply is no failure: a newer request answers instead.
+    bar.clearMessage()
+    window._pending[-5] = "curve"
+    window._on_reply(Reply("curve", -5, 0, superseded=True))
+    assert bar.currentMessage() == ""
 
 
 def test_the_sheet_helps_finds_and_folds(window: WorkflowWindow, qtbot: QtBot) -> None:
@@ -414,9 +460,10 @@ def test_a_run_goes_from_setup_to_analyse_with_one_scrubber(
     assert not window.analyse.rail.isVisible()
     window.show_stage(Stage.SETUP)
     assert window.top.isVisible()
-    window.show_stage(Stage.HOME)
+    with qtbot.waitSignal(window.runs_listed, timeout=WAIT_MS):
+        window.show_stage(Stage.HOME)
     assert window.top.isVisible()  # the stages lead back to what is open
-    assert window.home.runs.count() == 1
+    assert listed_runs(window.home) == [Path(session.path or "").parent.name]
 
 
 def test_results_from_home_find_their_class_and_restore_the_setup(
@@ -739,12 +786,21 @@ def test_the_filament_s_sheet_links_its_rows(  # noqa: PLR0915 - one story
     assert model.get("settings.ionisation_field_range") is MISSING
     plasma.click()
     assert len(model.get("responses")) == 2  # pyright: ignore[reportArgumentType]
-    planes = sheet.rows["settings.save_planes", "build"].number.number
-    planes.setText("10")
-    planes.textEdited.emit("10")
-    held = model.get("settings.save_planes")
-    assert isinstance(held, list)
-    assert len(held) == 10
+    # The example lists its planes, so they open as explicit positions, unchanged.
+    planes = sheet.rows["settings.n_save", "build"]
+    listed = model.get("settings.save_planes")
+    assert isinstance(listed, list)
+    assert planes.current_mode == "text"
+    assert planes.mode.currentText() == "Explicit positions"
+    assert planes.value == listed
+    planes.mode.setCurrentIndex(planes.modes.index("number"))
+    planes.number.number.setText("10")
+    planes.number.number.textEdited.emit("10")
+    assert model.get("settings.n_save") == 10
+    assert model.get("settings.save_planes") is MISSING
+    window.document.undo.undo()
+    assert model.get("settings.save_planes") == listed
+    assert model.get("settings.n_save") is MISSING
     sheet.apply_lens(50e-6, 0.1)
     assert str(model.get("initial.waist")).endswith("um")
     assert str(model.get("initial.propz")).startswith("-")
@@ -761,6 +817,95 @@ def test_the_filament_s_sheet_links_its_rows(  # noqa: PLR0915 - one story
     assert lens.args == [pytest.approx(0.5), pytest.approx(2e-3)]
     window._ask_lens(0.5, 2e-3)
     window.document.undo.undo()
+
+
+def _planes_held(model: RecipeModel) -> tuple[object, object]:
+    """Return the count and the positions a keyword route's recipe holds."""
+    return model.get("n_save"), model.get("save_planes")
+
+
+def test_the_saved_planes_are_a_count_or_positions_never_both(  # noqa: PLR0915 - one story
+    window: WorkflowWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    open_tiny(window, qtbot)
+    sheet = window.sheet
+    model = window.document.model
+    assert model is not None
+    row = sheet.rows["n_save", "build"]
+    assert ("save_planes", "build") not in sheet.rows
+    assert row.current_mode == "number"
+    assert not row.mode.isHidden()
+    assert [row.mode.itemText(i) for i in range(row.mode.count())] == [
+        "Evenly spaced",
+        "Explicit positions",
+    ]
+    assert row.number.number.text() == "6"
+    # A length change leaves the count to spread itself.
+    sheet.rows["length", "build"].edited.emit("length", "build", "4 cm")
+    assert _planes_held(model) == (6, MISSING)
+    window.document.undo.undo()
+    # Switching shows the other editor, empty: a count is never shown as positions.
+    row.mode.setCurrentIndex(row.modes.index("text"))
+    assert row.text.text() == ""
+    row.text.editingFinished.emit()
+    assert _planes_held(model) == (6, MISSING)
+    # The first entry in the new form replaces the count, in one undoable edit.
+    done = window.document.undo.index()
+    row.text.setText('["1 cm", "4 cm"]')
+    row.text.editingFinished.emit()
+    assert _planes_held(model) == (MISSING, ["1 cm", "4 cm"])
+    assert window.document.undo.index() == done + 1
+    window.document.undo.undo()
+    assert _planes_held(model) == (6, MISSING)
+    assert row.current_mode == "number"
+    window.document.undo.redo()
+    assert _planes_held(model) == (MISSING, ["1 cm", "4 cm"])
+    assert row.current_mode == "text"
+    # One position typed is a list of one.
+    row.text.setText('"2 cm"')
+    row.text.editingFinished.emit()
+    assert _planes_held(model) == (MISSING, ["2 cm"])
+    row.text.setText('["1 cm", "4 cm"]')
+    row.text.editingFinished.emit()
+    # Explicit positions stay as entered; one beyond a shorter length is refused there.
+    sheet.rows["length", "build"].edited.emit("length", "build", "3 cm")
+    assert _planes_held(model) == (MISSING, ["1 cm", "4 cm"])
+    qtbot.waitUntil(lambda: not row.issue.isHidden(), timeout=WAIT_MS)
+    assert "length" in row.issue.text()
+    assert sheet.ready.text().startswith("Not ready")
+    sheet.rows["length", "build"].edited.emit("length", "build", "5 cm")
+    qtbot.waitUntil(row.issue.isHidden, timeout=WAIT_MS)
+    # Saved and opened again, the setup opens on the form it holds.
+    path = tmp_path / "planes.toml"
+    assert window.document.save_as(path)
+    assert "n_save" not in path.read_text(encoding="utf-8")
+    window.document.set_model(RecipeModel(TINY), base=None)
+    qtbot.waitUntil(lambda: sheet.rows["n_save", "build"].value == 6, timeout=WAIT_MS)
+    window.open_setup(str(path))
+    qtbot.waitUntil(
+        lambda: sheet.rows["n_save", "build"].current_mode == "text", timeout=WAIT_MS
+    )
+    reopened = window.document.model
+    assert reopened is not None
+    assert _planes_held(reopened) == (MISSING, ["1 cm", "4 cm"])
+    assert sheet.rows["n_save", "build"].text.text() == '["1 cm", "4 cm"]'
+    # Back to a count: one edit takes the positions away.
+    row = sheet.rows["n_save", "build"]
+    row.mode.setCurrentIndex(row.modes.index("number"))
+    assert row.number.number.text() == ""
+    row.number.number.setText("9")
+    row.number.number.textEdited.emit("9")
+    assert _planes_held(reopened) == (9, MISSING)
+
+
+def test_an_uneven_list_opens_as_itself(window: WorkflowWindow, qtbot: QtBot) -> None:
+    text = TINY.replace("n_save = 6", 'save_planes = ["1 cm", "1.5 cm", "4 cm"]')
+    window.document.set_model(RecipeModel(text), base=None)
+    qtbot.waitUntil(lambda: bool(window.sheet.rows), timeout=WAIT_MS)
+    row = window.sheet.rows["n_save", "build"]
+    qtbot.waitUntil(lambda: row.current_mode == "text", timeout=WAIT_MS)
+    assert row.value == ["1 cm", "1.5 cm", "4 cm"]
+    assert row.number.number.text() == ""
 
 
 def test_every_page_of_a_filament_shows_it(  # noqa: PLR0915 - one story
@@ -944,7 +1089,7 @@ def test_a_solid_core_fibre_runs_and_every_page_reads_it(  # noqa: PLR0915 - one
     low, high = overview.spectrum_map.box.viewRange()[0]
     assert low > 500.0
     assert high < 2000.0
-    assert not analyse.buttons["noise"].isEnabled()
+    assert "noise" not in analyse.buttons  # no run is a seeded ensemble yet
     # A plane that has arrived but is not drawn yet is read as the last drawn one.
     top = float(overview.rows[-1]["z"]) * overview._unit[1]
     overview.rows.append({**overview.rows[-1], "z": 2 * float(overview.rows[-1]["z"])})
@@ -1130,7 +1275,7 @@ def test_a_fibre_has_its_own_rows_and_no_map(
     assert stage.fields["lattice.n_tubes"].isVisible()
     assert not stage.solve_button.isEnabled()
     zero = stage.numbers["zdw"]
-    qtbot.waitUntil(lambda: zero.text() == "483 nm", timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: zero.text() == "484 nm", timeout=WAIT_MS)
     stage.show_page("map")
     assert stage.page == "curves"
     assert "capillary" in stage.note.text()
@@ -1434,6 +1579,26 @@ def test_a_step_index_fibre_solves_its_mode_for_its_numbers(
     assert any(
         box.placeholderText() == "fused silica" for box in core.findChildren(QLineEdit)
     )
+
+
+def test_a_second_answer_to_a_routes_description_leaves_its_sheet_standing(
+    window: WorkflowWindow, qtbot: QtBot
+) -> None:
+    # A route asked ahead and asked again as its setup opened is answered twice when
+    # the first answer is through before the second question is sent (#791).
+    window.begin_class("gnlse")
+    sheet = window.sheet
+    qtbot.waitUntil(lambda: sheet.problem is GNLSE, timeout=WAIT_MS)
+    order = sheet.derived["soliton_order"]
+    model = window.document.model
+    assert model is not None
+    route = model.route
+    again = window.document._ask("describe", {"route": route}, f"describe-{route}")
+    qtbot.waitUntil(lambda: again not in window.document._pending, timeout=WAIT_MS)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert sheet.derived["soliton_order"] is order
+    assert isValid(order)
+    qtbot.waitUntil(lambda: order.text() == "3", timeout=WAIT_MS)
 
 
 def test_a_graded_index_fibre_shows_its_profile_and_its_modes(

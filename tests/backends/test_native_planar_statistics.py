@@ -25,10 +25,11 @@ import numpy as np
 import pytest
 
 from backends.planar_cases import planar_case
-from backends.test_planar_native import chunked
-from backends.test_planar_native import planar_case as collar_family_case
+from backends.planar_plate_cases import chunked
+from backends.planar_plate_cases import planar_case as collar_family_case
 from bounds import assert_within, fft_bound, gamma
-from sessions.runs import launch_statistics, load_native
+from builders import load_reference
+from sessions.runs import bare, final_field, launch_statistics, load_native
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.stats import StatsSpec
 
@@ -42,6 +43,7 @@ pytestmark = [
 ]
 
 solprop_native = pytest.importorskip("solprop_native")
+_testing = pytest.importorskip("solprop_native._core")._testing
 NativeBackend = solprop_native.NativeBackend
 
 EPS = float(np.finfo(float).eps)
@@ -82,25 +84,35 @@ def run(backend_class, problem, run_request, grid, length):
     """Propagate the problem's launch and return the state."""
     backend = backend_class(problem, run_request, grid=grid)
     try:
-        backend.set_initial(problem.initial.field0, None)
-        backend.propagate_to(length)
-        return backend.observe().require_field().copy()
+        result = final_field(backend, problem, bare(run_request))
+        assert math.isclose(float(run_request.stepper.z_end), length, rel_tol=1e-12)
+        return result.copy()
     finally:
         backend.close()
 
 
-@pytest.mark.medium
-@pytest.mark.parametrize("name", ["kerr", "field-plasma", "envelope-plasma"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("kerr", marks=pytest.mark.medium),
+        # slow by cost (#792): ~50 s on CI macOS and 74-106 s on Windows x64; a parity
+        # check, not a witness
+        pytest.param("field-plasma", marks=pytest.mark.slow),
+        pytest.param("envelope-plasma", marks=pytest.mark.medium),
+    ],
+)
 def test_each_statistic_is_the_reference_s_on_the_same_state(name):
     """Every spatial statistic, and each plasma one, at the reference's final state.
 
-    The field statistics are one shared host function on both backends
-    (:func:`solprop.backends.spatial.collect_spatial`, synthesising the node volume
-    itself), so they agree to that function's own reductions, the Cartesian statistics'
-    ``gamma``. The plasma statistics are native's columns against the reference's passes
-    on nodes that differ by one evaluation's rounding; each is bounded by its own
-    measured response to a one-ulp launch perturbation (the largest of three random-sign
-    draws) times that rounding in ulps, plus ``gamma(n_to)`` for either side's own scan.
+    Each backend forms the field statistics itself: the reference through
+    :func:`solprop.backends.spatial.collect_spatial`, which synthesises the node volume,
+    native from its own columns and nodes by the geometry's rules. Both are reductions
+    over the same columns, nodes and time samples, so they agree within either side's
+    reduction bound, the Cartesian statistics' ``gamma``. The plasma statistics are
+    native's columns against the reference's passes on nodes that differ by one
+    evaluation's rounding; each is bounded by its own measured response to a one-ulp
+    launch perturbation (the largest of three random-sign draws) times that rounding in
+    ulps, plus ``gamma(n_to)`` for either side's own scan.
     """
     grid, space, problem, run_request = planar_case(name)
     plasma = name in PLASMA_CASES
@@ -157,16 +169,16 @@ def finished(problem, run_request, grid, rows, dz, options=None):
     """Return each backend's finish of the rows it is handed, the reference's first."""
     reference = NumpyRefBackend(problem, run_request, grid=grid, options=options)
     try:
-        reference.set_initial(problem.initial.field0, None)
-        reference._hoist(0.0)
-        expected = np.array(reference._finish(rows[None].copy(), dz))[0]
+        load_reference(reference)
+        reference.workspace.hoist(0.0)
+        expected = np.array(reference.workspace.finish(rows.copy(), dz)[0])
     finally:
         reference.close()
     backend = NativeBackend(problem, run_request, grid=grid, options=options)
     try:
-        native = load_native(backend, problem.initial.field0, clear_fsal=False)
-        native.adopt(np.ascontiguousarray(rows.reshape(-1)), dz)
-        actual = native.field_to_host().reshape(problem.shape)
+        native = load_native(backend, problem.initial.field0)
+        _testing.adopt(native, np.ascontiguousarray(rows.reshape(-1)), dz)
+        actual = _testing.field(native).reshape(problem.shape)
     finally:
         backend.close()
     return expected, actual
@@ -219,7 +231,8 @@ def test_the_finish_on_the_band_is_the_reference_s():
     reason=(
         "SEP 43 inventory 35: native's split-step finish masks only after the temporal "
         "absorber; the reference also masks before it, so content off the band leaks "
-        "onto it (1.1e-8 against 3.2e-12). No march hands it such rows"
+        "onto it (normwise departure 2.2e-8 against a bound of 3.2e-12). No march "
+        "hands it such rows"
     ),
 )
 def test_a_finish_with_content_off_the_band_is_the_reference_s_on_it():
@@ -227,7 +240,8 @@ def test_a_finish_with_content_off_the_band_is_the_reference_s_on_it():
 
     Reached only by handing the finish such rows, ``adopt`` directly: a load masks, the
     source's prefactor and the in-stage term are zero there, and the flow is the
-    identity there. Measured 1.1e-8 at unit content off the band, 4.4e6 V/m at the peak.
+    identity there. Measured on Linux x86-64 at unit content off the band: a departure
+    of 2.186e-8 relative to the norm of the reference finish, whose peak is 4.4e6 V/m.
     """
     problem, _, expected, actual = _split_step_finish(1.0 + 1.0j)
     assert_within(actual, expected, finish_bound(problem), what="the finish")

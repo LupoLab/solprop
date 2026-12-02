@@ -27,8 +27,8 @@ from pathlib import Path
 
 import pytest
 
-from solprop.backends.host.driver import HostDriver
-from solprop.backends.numpy_ref import passes
+from solprop.backends.numpy_ref.passes import plasma, responses, stepping, transforms
+from solprop.backends.numpy_ref.session import HostSession
 from solprop.backends.protocol import Backend
 from solprop.output.metadata import RunMetadata
 from solprop.output.records import HISTORY_FIELDS
@@ -42,6 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIGURES = ROOT / "docs" / "dev" / "figures"
 PACKAGE = ROOT / "src" / "solprop"
 PAGE = ROOT / "docs" / "dev" / "structure.md"
+CONTRACT = ROOT / "docs" / "dev" / "kernel-contract.md"
 
 spec = importlib.util.spec_from_file_location("structure_figures", FIGURES / "build.py")
 assert spec is not None and spec.loader is not None
@@ -107,9 +108,42 @@ def test_every_contract_section_names_fields_of_the_problem(section):
 
 
 def test_the_contract_figure_covers_every_field():
-    """Between them the eight sections account for all ten fields."""
+    """Between them the eight sections account for every field."""
     drawn = {name for section in build.CONTRACT_SECTIONS for name in section.fields}
     assert drawn == {field.name for field in dataclasses.fields(PropagationProblem)}
+
+
+def _section_case(section):
+    """Return a section as a parameter, a strict expected failure where one is known."""
+    marks = (
+        [
+            pytest.mark.xfail(
+                strict=True,
+                reason="figure 3 titles section 5 'responses and the prefactor'; the "
+                "contract's heading is 'Responses (the compiled nonlinear term)'",
+            )
+        ]
+        if section.number == 5
+        else []
+    )
+    return pytest.param(section, id=str(section.number), marks=marks)
+
+
+@pytest.mark.parametrize(
+    "section", [_section_case(section) for section in build.CONTRACT_SECTIONS]
+)
+def test_every_contract_section_is_titled_as_the_contract_heads_it(section):
+    """Figure 3's section number and title are a ``## N.`` heading of the contract."""
+    headings = dict(
+        re.findall(r"^## (\d+)\. (.+)$", CONTRACT.read_text(), flags=re.MULTILINE)
+    )
+    assert section.title.casefold() == headings[str(section.number)].casefold()
+
+
+def test_the_figure_script_names_no_retired_part():
+    """The removed step driver and the retired backends appear nowhere in the script."""
+    text = (FIGURES / "build.py").read_text(encoding="utf-8")
+    assert re.findall(r"StepDriver|numba|mlx", text, flags=re.IGNORECASE) == []
 
 
 @pytest.mark.parametrize("section", build.CONTRACT_SECTIONS)
@@ -160,6 +194,14 @@ def test_the_seam_figure_draws_the_whole_protocol():
     assert declared == {name for name, _ in build.SEAM_METHODS}
 
 
+PASSES = frozenset(
+    name
+    for module in (transforms, responses, plasma, stepping)
+    for name in module.__all__
+)
+"""Every reference pass: the public functions of `numpy_ref.passes`' four modules."""
+
+
 @pytest.mark.parametrize(
     "name",
     [name for step in build.STAGE_PASSES for name in step.functions]
@@ -168,7 +210,7 @@ def test_the_seam_figure_draws_the_whole_protocol():
 )
 def test_every_pass_a_figure_names_is_a_reference_pass(name):
     """Figure 4 labels each pass with a function of `numpy_ref.passes`."""
-    assert name in passes.__all__
+    assert name in PASSES
 
 
 def test_the_stage_figure_draws_every_reference_pass():
@@ -178,15 +220,15 @@ def test_the_stage_figure_draws_every_reference_pass():
         | {name for _, _, funcs in build.RESPONSE_COLUMN for name in funcs}
         | {name for name, _ in build.STEP_PASSES}
     )
-    assert set(passes.__all__) == drawn
+    assert drawn == PASSES
 
 
 @pytest.mark.parametrize(
     "name", [name for _, members in build.DRIVER_PARTS for name in members]
 )
-def test_every_driver_part_is_a_member_of_the_step_driver(name):
-    """Figure 5 breaks `HostDriver` into parts, and each part names real members."""
-    assert hasattr(HostDriver, name)
+def test_every_driver_part_is_a_member_of_the_reference_session(name):
+    """Figure 5 breaks `HostSession` into parts, and each part names real members."""
+    assert hasattr(HostSession, name)
 
 
 @pytest.mark.parametrize("name", build.CONTROLLER_PARTS)

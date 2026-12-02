@@ -4,10 +4,12 @@
 
 """Run one translated simulation many times on one backend, input by input.
 
-:class:`SimulationRunner` keeps a backend between runs that differ only in their input,
-and :func:`check_derived_problem` refuses a derived problem that differs in anything
-else. The largest field each optmat rate saw is reported here after a run, a runner's
-or a simulation's own. The manual page is ``docs/guide/setup/running.md``.
+:class:`SimulationRunner`, built by
+:meth:`~solprop.driver.simulation.Simulation.runner`, keeps a backend between runs that
+differ only in their input, and :func:`check_derived_problem` refuses a derived problem
+that differs in anything else. The largest field each optmat rate saw is reported here
+after a run, a runner's or a simulation's own. The manual page is
+``docs/guide/setup/running.md`` ("Many inputs, one backend: the runner").
 """
 
 import dataclasses
@@ -32,7 +34,7 @@ from solprop.driver.inputs import (
 from solprop.driver.resume import _open_output
 from solprop.driver.routes.hollow import _warn_sampled_peak
 from solprop.driver.run import field_retention, run_problem
-from solprop.driver.settings import _same_setting
+from solprop.driver.settings import SimulationSettings, _same_setting
 from solprop.exceptions import DriverError, MaterialRangeWarning
 from solprop.log import (
     DEFAULT_PROGRESS_PERIOD,
@@ -113,10 +115,9 @@ class SimulationRunner(Displayed):
     every input.
 
     A run on the reused backend repeats a fresh backend's run, to the rounding that
-    separates any two runs: loading an input restores everything the march reads
-    (the reference's :meth:`solprop.backends.host.driver.HostDriver.set_initial`, the
-    native backend's own load). Each run's record is
-    its own input's, so each has its own configuration hash.
+    separates any two runs: each run's session builds its march afresh and loads its
+    input, on either backend. Each run's record is its own input's, so each has its own
+    configuration hash.
 
     Use it as a context manager, or call :meth:`close`: the backend holds about
     fifteen copies of the state until then. A closed runner refuses :meth:`run`. A
@@ -167,10 +168,13 @@ class SimulationRunner(Displayed):
             )
             raise DriverError(msg)
         settings = simulation.settings
-        request = simulation._run_request()
+        request = simulation.run_request()
         self._simulation = simulation
         self._problem = problem
         self._request = request
+        # A snapshot, not the simulation's settings, which the caller may replace: the
+        # backend was selected and prepared for these execution choices alone.
+        self._execution = (settings.backend, settings.execution_options())
         self._lock = threading.Lock()
         self._closed = False
         self.runs = 0
@@ -309,11 +313,12 @@ class SimulationRunner(Displayed):
         Raises
         ------
         DriverError
-            If the runner is closed or already running an input; if the derived
-            problem is not the runner's but for its input (a different launch
-            position, or a shared leaf replaced); if the noise model differs from
-            the runner's, which the backend could not carry; or if `input_identity`
-            is empty or names anything but an array input.
+            If the runner is closed or already running an input; if the
+            simulation's backend or execution options have changed since the runner
+            was built; if the derived problem is not the runner's but for its input
+            (a different launch position, or a shared leaf replaced); if the noise
+            model differs from the runner's, which the backend could not carry; or if
+            `input_identity` is empty or names anything but an array input.
         """
         if not self._lock.acquire(blocking=False):
             msg = (
@@ -347,14 +352,36 @@ class SimulationRunner(Displayed):
         finally:
             self._lock.release()
 
+    def _check_execution(self, settings: SimulationSettings) -> None:
+        """Refuse settings whose backend or execution options are not the runner's.
+
+        They are outside the resume key, so :func:`check_derived_problem` cannot see
+        them, yet the held backend was selected and prepared for the runner's own.
+        """
+        backend, options = self._execution
+        if settings.backend != backend:
+            msg = (
+                f"this runner's backend is {backend!r}, not {settings.backend!r}; "
+                "build another with simulation.runner()"
+            )
+            raise DriverError(msg)
+        if settings.execution_options() != options:
+            msg = (
+                f"this runner's backend was prepared with {options!r}, not "
+                f"{settings.execution_options()!r}; build another with "
+                "simulation.runner()"
+            )
+            raise DriverError(msg)
+
     def _takes(self, simulation: "Simulation") -> bool:
         """Return whether a simulation is this runner's but for its input."""
         try:
+            self._check_execution(simulation.settings)
             check_derived_problem(
                 self._problem,
                 simulation.translate(),
                 self._request,
-                simulation._run_request(),
+                simulation.run_request(),
             )
         except DriverError as error:
             logger.debug("a new backend for this run: %s", error)
@@ -394,6 +421,7 @@ class SimulationRunner(Displayed):
         returns, and the start alone holds the converted launch of a modal route or the
         view of the input, until the run's session takes it.
         """
+        self._check_execution(self._simulation.settings)
         derived = self._simulation.with_input(
             _borrowed_input(initial, stated=input_identity is not None),
             noise=noise,
@@ -401,7 +429,7 @@ class SimulationRunner(Displayed):
             input_identity=input_identity,
         )
         problem = derived.translate()
-        request = derived._run_request()
+        request = derived.run_request()
         check_derived_problem(self._problem, problem, self._request, request)
         settings = self._simulation.settings
         with _optmat.material_context(derived._material_log):
@@ -517,8 +545,8 @@ def check_derived_problem(
     >>> problem = simulation.translate()
     >>> derived = simulation.with_input(problem.initial.field0)
     >>> check_derived_problem(
-    ...     problem, derived.translate(), simulation._run_request(),
-    ...     derived._run_request(),
+    ...     problem, derived.translate(), simulation.run_request(),
+    ...     derived.run_request(),
     ... ) is None
     True
     """

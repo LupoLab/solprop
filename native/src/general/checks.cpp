@@ -3,8 +3,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // What the general workspace refuses before it allocates, and a trial's scalars.
+// require_general_problem checks a Problem in groups, each refusing by name: the
+// extents and their size arithmetic (require_extents), the spatial measure and the
+// separable and planar geometries (require_spatial), the windows, transforms,
+// operator, tableau and absorbers (require_operator), the plasma and Raman component
+// tables (require_components), the plasma column (require_plasma) and the Raman terms
+// and kernel (require_raman). GeneralWorkspace::require_trial_scalars checks a
+// trial's TrialScalars against the bound problem.
 
-#include "workspace.hpp"
+#include "general_workspace.hpp"
 
 #include <tuple>
 
@@ -209,7 +216,8 @@ void require_spatial(const Problem& problem) {
   }
   if (!problem.free_geometry() &&
       (!problem.spatial.k_x.empty() || !problem.spatial.k_y.empty() ||
-       problem.spatial.far_field_slots != 0))
+       problem.spatial.far_field_slots != 0 || problem.spatial.far_field_exact != 0 ||
+       problem.spatial.far_field_launch))
     throw std::invalid_argument("the far-field statistics belong to free space");
 }
 
@@ -375,10 +383,6 @@ void require_plasma(const Problem& problem) {
   if (!problem.plasma.band &&
       (problem.plasma.taps.size() != 1 || problem.plasma.taps[0] != 1.0))
     throw std::invalid_argument("the trapezoid rule is the one identity tap");
-  if (problem.plasma.gated &&
-      (!problem.plasma.enabled || problem.plasma.envelope || problem.general.enabled))
-    throw std::invalid_argument(
-        "the gated plasma benchmark needs a field plasma column off the general route");
   if (problem.plasma.band) {
     if (!problem.plasma.enabled || problem.plasma.envelope ||
         problem.dims.family == FieldFamily::envelope)

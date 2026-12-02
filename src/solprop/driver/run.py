@@ -4,28 +4,22 @@
 
 """The outer loop of a run: save planes in, saved planes out.
 
-The inner loop -- many adaptive or replayed steps between two save planes -- lives
-inside a backend and is compiled; this is the Python loop around it, which runs a few
-hundred times at most (``docs/dev/architecture.md`` section 5). It asks the backend to
-land on each save plane in turn, takes the observation and the statistics there, and
-hands them to an output handler.
-
-**What this module does not do.** It never conjugates a spectrum and never touches the
-state between planes: the backend owns the step loop and the output handler owns the
-sign convention on disk (``docs/dev/conventions.md`` section 2, boundary place 2). A
-plane is carried across as a :class:`solprop.output.records.SavedPlane` in the internal
-FFT convention, with modal amplitudes converted to true-power units.
-
-Progress is reported through :class:`solprop.log.ProgressReporter` -- the run's summary
-(:mod:`solprop.driver.summary`) before the first step, one call at the start, one per
-attempted step from inside the backend, one per save plane and one at the end. The
-protocol and the default :class:`solprop.log.LogReporter` live in :mod:`solprop.log`,
-and are re-exported here because this is where a run reaches them. A bar shows the
-summary and the closing line on its stream; the line reporter logs them, and
-:func:`solprop.log.configure_logging` is how a script sees those records
-(``docs/dev/architecture.md`` section 14).
-
-The manual page is ``docs/guide/setup/running.md``.
+The inner loop, many adaptive or replayed steps between two save planes, lives inside a
+backend and is compiled; :func:`run_problem` is the Python loop around it, which runs a
+few hundred times at most (``docs/dev/architecture.md`` section 5). It starts the
+backend's session and hands it to :mod:`solprop.driver.session_loop`, which opens the
+output (:func:`open_run`), lands on each save plane in turn and hands the plane, its
+step history converted by :func:`history_of`, to the output handler;
+:func:`plane_from_observation` builds the same plane from one session observation by
+hand. It never conjugates a spectrum and never touches the state between planes: the
+backend owns the step loop and the output handler the sign convention on disk
+(``docs/dev/conventions.md`` section 2); a plane crosses as a
+:class:`solprop.output.records.SavedPlane` in the internal FFT convention, with modal
+amplitudes in true-power units. :func:`field_retention`, :func:`retention_at` and
+:func:`check_snapshot_request` resolve what a run keeps. Progress goes to a
+:class:`solprop.log.ProgressReporter`; the protocol is ``docs/dev/architecture.md``
+section 14. The manual page is
+``docs/guide/setup/running.md``.
 """
 
 import logging
@@ -38,8 +32,8 @@ import numpy as np
 from solprop._interrupts import handled
 from solprop.backends.populations import axis_refusal
 from solprop.backends.protocol import Backend, BackendHistory, Observation
-from solprop.backends.registry import statistics_refusal
 from solprop.backends.session import RunSession, Start, statistics_unavailable
+from solprop.driver.settings import _FIELDS_BESIDE_STEP_PLANES
 from solprop.exceptions import (
     BackendError,
     DriverError,
@@ -48,7 +42,6 @@ from solprop.exceptions import (
 )
 from solprop.log import (
     DEFAULT_PROGRESS_PERIOD,
-    LogReporter,
     ProgressChoice,
     ProgressReporter,
     StopFlag,
@@ -91,8 +84,6 @@ from solprop.translate.tdse import TDSEBinding
 
 __all__ = [
     "RESTART_RECORD",
-    "LogReporter",
-    "ProgressReporter",
     "SessionFacts",
     "check_snapshot_request",
     "field_retention",
@@ -104,6 +95,9 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+# Refused here and, before the atomic provider is started, by Simulation.run.
+_TDSE_OUTPUT_REFUSAL = "TDSE output must support terminal checkpoints and call ledgers"
 
 
 def history_of(history: BackendHistory) -> StepHistory:
@@ -158,11 +152,9 @@ def plane_from_observation(
     Parameters
     ----------
     observation : solprop.backends.protocol.Observation
-        The state at a save plane, from
-        :meth:`solprop.backends.protocol.HostStepping.observe`.
+        The state at a save plane, as a session observes it.
     stats : collections.abc.Mapping, optional
-        What :meth:`solprop.backends.protocol.HostStepping.stats` returned there, keyed
-        by statistic name. Empty when omitted.
+        The plane's statistics, keyed by statistic name. Empty when omitted.
     field : bool, optional
         Whether the plane keeps the field and its noise phase; ``False``, or an
         observation that carries no field, builds a field-free plane (SEP 22), which
@@ -198,14 +190,13 @@ def plane_from_observation(
 
 
 class SessionFacts:
-    """A session's execution facts, as the service loop's records read a backend's.
+    """A session's execution facts, as the service loop's records read them.
 
-    The transitional output and record helpers (:mod:`solprop.driver.run`) read a
-    backend: its name, metadata, method history and in-flight state. A session that
-    owns its backend answers them through its protocol: its execution record, its
-    method-history size, and the in-place step a failure left in flight, which a
-    session that steps in place reports as ``in_flight`` (the native session's
-    low-storage replay, SEP 47 section 5.5); any other leaves none.
+    The output and record helpers (:mod:`solprop.driver.run`) read the run's name,
+    metadata, method history and in-flight state, which the session answers through
+    its protocol: its execution record, its method-history snapshot and size, and the
+    in-place step a failure left in flight (``in_flight``, a low-storage step's, SEP 47
+    section 5.5).
 
     Parameters
     ----------
@@ -218,9 +209,6 @@ class SessionFacts:
         self._session = session
         record = session.execution_record()
         self.name = str(record.get("backend", type(session).__name__))
-        self.reads_transverse_edge = bool(
-            getattr(session, "reads_transverse_edge", False)
-        )
 
     @property
     def in_flight(self) -> tuple[float, float] | None:  # numpydoc ignore=RT01
@@ -228,7 +216,7 @@ class SessionFacts:
 
         Where the step started and its length, m, as the session reports it.
         """
-        return getattr(self._session, "in_flight", None)
+        return self._session.in_flight
 
     def metadata(self) -> dict[str, object]:
         """Return the session's execution record.
@@ -255,32 +243,15 @@ class SessionFacts:
         ticket = session.pending_ticket()
         return None if ticket is None else session.march_snapshot(ticket)
 
-    def march_snapshot_nbytes(self, z: float) -> int | None:
+    def march_snapshot_nbytes(self) -> int | None:
         """Return the size of the session's method-history snapshot, or ``None``.
-
-        Parameters
-        ----------
-        z : float
-            The position, m.
 
         Returns
         -------
         int or None
             Bytes, or ``None`` without one.
         """
-        del z
         return self._session.march_snapshot_nbytes()
-
-    def march_export_refusal(self) -> str | None:
-        """Return why the session's method history is not exported here, or ``None``.
-
-        Returns
-        -------
-        str or None
-            The session's own reason
-            (:meth:`~solprop.backends.session.RunSession.march_export_refusal`).
-        """
-        return self._session.march_export_refusal()
 
 
 @handled()  # SIGTERM and Ctrl-C stop a run between its commits
@@ -304,6 +275,7 @@ def run_problem(
     stop: StopFlag | None = None,
     recipe: RecipeRecord | None = None,
     restoration: Mapping[str, object] | None = None,
+    interpolated_resume: bool = False,
 ) -> None:
     """Run one translated problem to its save planes, writing each one out.
 
@@ -318,10 +290,11 @@ def run_problem(
     then each save plane in turn: propagate, observe, collect statistics, save. Steps
     land on the planes exactly, so a saved field is an exact step endpoint and there
     is no interpolation (``docs/dev/stepper.md`` section 3), unless the request asks
-    for dense output. With ``stepper.step_planes`` the march also stops at the end of
-    every ``step_planes``-th accepted step, which is saved too before the same plane
-    is asked for again. A plane whose propagation did not meet its tolerance is logged
-    as a warning naming that plane (``docs/dev/stepper.md`` section 8).
+    for dense output. With ``backend.request.observation.step_planes`` the march also
+    stops at the end of every ``step_planes``-th accepted step, which is saved too
+    before the same plane is asked for again. A plane whose propagation did not meet
+    its tolerance is logged as a warning naming that plane (``docs/dev/stepper.md``
+    section 8).
 
     Parameters
     ----------
@@ -358,7 +331,9 @@ def run_problem(
         :class:`solprop.log.LogReporter` -- a periodic line, one line per plane and one
         at the end, all at ``INFO`` -- otherwise, so redirected, piped and captured
         output gets lines and never a bar. The four names force a choice; a reporter
-        is used as given.
+        is used as given, and must define all of
+        :class:`~solprop.log.ProgressReporter`'s calls (subclass
+        :class:`~solprop.log.NullReporter` to inherit no-ops).
     progress_period : float, optional
         Seconds between the line reporter's periodic lines, s; ``0`` leaves only the
         plane and closing lines. A bar has its own redraw period and a given reporter
@@ -411,6 +386,12 @@ def run_problem(
         method history (``start.march``), this is the record of its restoration, and
         a history the session cannot install is warned about and recorded as reset
         instead.
+    interpolated_resume : bool, optional
+        Whether a resume continues afresh from a plane interpolated inside a step
+        (``resume="interpolated"``). A plane store then appends the start's position
+        to the annotation
+        :data:`~solprop.output.metadata.INTERPOLATED_RESUMES_ANNOTATION` before the
+        first step, so a run stopped or failed later still records it.
 
     Raises
     ------
@@ -421,7 +402,8 @@ def run_problem(
         plane of this problem; or if the field retention is not valid, names a plane
         outside the run, asks for ``fields='planes'`` beside ``step_planes`` (whose
         plane count is not known in advance), or is not ``'all'`` for an output that
-        cannot store field-free planes.
+        cannot store field-free planes; or if ``progress`` is neither a name nor a
+        :class:`~solprop.log.ProgressReporter`.
 
     Examples
     --------
@@ -458,19 +440,20 @@ def run_problem(
     _refuse_unrunnable(
         problem, prepared, spec, start_plane, planes.size, metadata=metadata
     )
-    # The backend's door for a spec handed here rather than the problem's own, which
-    # `select` already checked (SEP 23: a backend without a statistic refuses it).
-    refusal = statistics_refusal(backend.name, spec.names)
-    if refusal is not None:
-        raise DriverError(refusal)
     retention = field_retention(prepared, fields, field_planes)
     _check_retainable(output, retention)
     check_snapshot_request(prepared, output, snapshots, resume_history, fields)
     if tdse_descriptor(problem.route) is not None and not isinstance(
         output, CheckpointOutput
     ):
+        raise DriverError(_TDSE_OUTPUT_REFUSAL)
+    if progress is not None and not isinstance(
+        progress, str | ProgressReporter
+    ):  # pragma: no cover - refused by the annotation where it is checked
         raise DriverError(
-            "TDSE output must support terminal checkpoints and call ledgers"
+            "progress must be 'auto', 'bar', 'log', 'none' or a ProgressReporter "
+            "(subclass solprop.log.NullReporter to inherit a no-op for each call), "
+            f"got {progress!r}"
         )
     reporter = resolve_reporter(
         progress,
@@ -510,9 +493,7 @@ def run_problem(
     )
     try:
         if march is not None and restoration is not None:
-            restoration = _restored(
-                march, restoration, getattr(session, "march_refusal", None)
-            )
+            restoration = _restored(march, restoration, session.march_refusal)
         serve(
             session,
             output,
@@ -530,6 +511,7 @@ def run_problem(
                 start_plane=start_plane,
                 stop=stop,
                 restoration=restoration,
+                interpolated_resume=interpolated_resume,
             ),
         )
     finally:
@@ -655,7 +637,7 @@ def field_retention(
     ...     wavelength_limits=(500e-9, 2e-6), trange=1e-12,
     ...     width=100e-15, peak_power=9.8, shape="sech", n_save=3,
     ... )
-    >>> field_retention(simulation._run_request(), "planes", [-1]).field_planes
+    >>> field_retention(simulation.run_request(), "planes", [-1]).field_planes
     (2,)
     """
     refusal = field_retention_refusal(fields, field_planes)
@@ -663,12 +645,7 @@ def field_retention(
         raise DriverError(refusal)
     observation = request.observation
     if fields == "planes" and observation.step_planes:
-        msg = (
-            "fields='planes' names saved planes by index, and step_planes saves the "
-            "march's own steps as well, so the plane count is not known in advance; "
-            "keep fields='all' or 'none' beside step_planes"
-        )
-        raise DriverError(msg)
+        raise DriverError(_FIELDS_BESIDE_STEP_PLANES)
     try:
         return FieldRetention(
             cast("FieldsChoice", fields), tuple(int(index) for index in field_planes)
@@ -724,8 +701,8 @@ def open_run(
     """
     # A session that holds its monitor from the start (the native session) reports
     # the launch's zeros here. The execution record carries the monitor instead
-    # (`_record_execution`), as a group's points do (`_scan_batch`); a scan writes the
-    # opening record into every point's metadata.
+    # (`_record_execution`); a scan writes the opening record into every point's
+    # metadata.
     executed = {
         name: value
         for name, value in backend.metadata().items()
@@ -740,13 +717,12 @@ def open_run(
 RESTART_RECORD = "restart"
 """The execution record's entry for what a restart keeps and restores (SEP 47 5.5).
 
-Optional, under the output compatibility rules: ``"retention"``, what the run kept of
-its method history at the record's position (``_MarchKeeper``), and, in a resumed
-execution, ``"restoration"`` (what it restored,
-``solprop.driver.resume._continue_march``) and ``"monitor"`` (how
-the boundary monitor was restored). Each decision is a mapping with a ``"state"`` and
-a ``"reason"``. A file written before this record has none, which a reader takes as
-unknown, never as a reason (``retention_at``).
+Optional: ``"retention"``, what the run kept of its method history at the record's
+position (``_MarchKeeper``), and, in a resumed execution, ``"restoration"`` (what it
+restored, ``solprop.driver.resume._continue_march``) and ``"monitor"`` (how the
+boundary monitor was restored). Each decision is a mapping with a ``"state"`` and a
+``"reason"``. An execution that has persisted nothing yet records none, which a reader
+takes as unknown, never as a reason (``retention_at``).
 """
 
 
@@ -766,8 +742,8 @@ def retention_at(
     -------
     collections.abc.Mapping or None
         The retention decision recorded there, or ``None`` when the record states
-        none at `z`: a file written before the restart record, or a position where no
-        method history was persisted.
+        none at `z`: nothing persisted yet, or a decision recorded at another
+        position.
     """
     if execution is None:
         return None
@@ -809,10 +785,11 @@ def _refuse_a_record_that_misnames_the_basis(
     pieces itself: ``run_problem(general_problem, backend, handler, metadata=...)``
     with a record that carries no ``modal`` identity would write a file that
     :func:`solprop.output.capability.capability_of` reads as an **ordinary modal**
-    run, and every legacy accessor would then be admitted on a three-component basis
-    -- the one thing the whitelist exists to prevent. The two are required to agree
-    in both directions: a record claiming a general modal guide for a problem that
-    carries no tables would promise a reconstruction no guide can be rebuilt for.
+    run, and every per-channel accessor would then be admitted on a three-component
+    basis -- the one thing the whitelist exists to prevent. The two are required to
+    agree in both directions: a record claiming a general modal guide for a problem
+    that carries no tables would promise a reconstruction no guide can be rebuilt
+    for.
 
     What is compared is the record's **basis**, not whether it carries an identity at
     all, and it is read exactly as :func:`solprop.output.capability.capability_of` reads
@@ -913,7 +890,7 @@ def _refuse_unrunnable(
     if refusal is not None:
         raise DriverError(refusal)
     # What the problem does not carry, refused here for every executor rather than at
-    # the first plane (SEP 47 section 6.3), as a preparation and a group refuse it.
+    # the first plane (SEP 47 section 6.3), as a preparation refuses it.
     refusal = statistics_unavailable(problem, [*spec.names, *spec.periodic])
     if refusal is not None:
         raise BackendError(refusal)

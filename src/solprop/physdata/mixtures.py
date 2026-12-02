@@ -2,7 +2,28 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Compose ordered gas populations with their own number-density paths."""
+"""Compose ordered gas populations with their own number-density paths.
+
+The mixture *type* of the physics layer. Each of the four ``mixtures`` modules plays one
+per-layer role: this one is the type, :mod:`solprop.nonlinear.mixtures` selects its
+responses, :mod:`solprop.driver.mixtures` resolves a run's declarations into it, and
+:mod:`solprop.processing.mixtures` analyses a saved run's populations.
+
+- :class:`Mixture` keeps ordered, labelled :class:`Component` populations, each a
+  species with its density path. :meth:`Mixture.fill`, :meth:`Mixture.air`,
+  :meth:`Mixture.partial_pressures` and :meth:`Mixture.of` build one, and
+  :meth:`Mixture.with_fill` replaces its shared fill; it supplies densities,
+  susceptibilities and Kerr paths, and measures its linear density scaling against
+  :data:`DILUTE_SCALING_THRESHOLD`.
+- The pressure vocabulary (``Pressure``: a number, an endpoint pair, a ``(z, p)`` table
+  or a profile, in bar) resolves through :mod:`solprop.profiles`, and, given the guide's
+  radius or a temperature path, through :func:`solprop.gasflow.steady_fill` and
+  :func:`solprop.gasflow.temperature_weight`, imported lazily because
+  :mod:`solprop.gasflow` imports this module.
+- :func:`check_preionisation` validates an initial ionised fraction.
+
+The manual page is ``docs/guide/media/mixtures.md``.
+"""
 
 import math
 import numbers
@@ -17,7 +38,7 @@ from solprop._display import Displayed, line
 from solprop.constants import ROOM_TEMPERATURE
 from solprop.exceptions import DiluteScalingWarning, MaterialError
 from solprop.physdata import _optmat
-from solprop.physdata.gases import Gas
+from solprop.physdata.gases import Gas, _fractions
 from solprop.physdata.raman_types import Dephasing, MolecularOptions
 from solprop.physdata.selection import (
     DiluteScalingCheck,
@@ -409,17 +430,6 @@ def _check_flow_weight(
             f"or temperature path: its eta(T) T differs from this declaration's by "
             f"{mismatch:.2g} relative (at most {_WEIGHT_MATCH:g}). {build}"
         )
-
-
-def _fractions(values: Sequence[float]) -> tuple[float, ...]:
-    """Validate a distribution without silently renormalising supplied fractions."""
-    result = tuple(float(v) for v in values)
-    if not result or any(not math.isfinite(v) or v < 0 for v in result):
-        raise MaterialError("fractions must be finite, non-negative and non-empty")
-    # A supplied distribution can incur one rounding per entry and its sum.
-    if abs(math.fsum(result) - 1.0) > 2 * len(result) * np.finfo(float).eps:
-        raise MaterialError(f"fractions must sum to one, got {math.fsum(result):.17g}")
-    return result
 
 
 _PREIONISATION_PROBES = 65

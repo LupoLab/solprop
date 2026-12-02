@@ -22,7 +22,7 @@ from scipy import integrate, special
 from bounds import EPS, assert_within, gamma
 from solprop import fourier
 from solprop.constants import EPS0, C
-from solprop.exceptions import ApertureEdgeWarning, OutputError
+from solprop.exceptions import ApertureEdgeWarning, OutputError, ProcessingError
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.modes import PlanarGrid, SlabMode
 from solprop.output.records import SavedPlane
@@ -252,7 +252,10 @@ def test_profile_and_correction_refusals():
     # check is what a caller outside it meets.
     with pytest.raises(OutputError, match="unknown aperture profile"):
         check_aperture_profile("square")
-    with pytest.raises(OutputError, match="unknown aperture weighting"):
+    # The choices of a spec's apertures are refused as a malformed spec.
+    with pytest.raises(ProcessingError, match="unknown aperture profile"):
+        check_aperture_choices("square", "amplitude")
+    with pytest.raises(ProcessingError, match="unknown aperture weighting"):
         check_aperture_choices("tanh", "intensity")
     check_aperture_choices("hard", "amplitude")
     with pytest.raises(OutputError, match="half-width"):
@@ -806,11 +809,11 @@ def test_a_slit_on_a_line_and_its_refusals(grid):
     assert_within(values["aperture_spectrum"][0], values["beam_spectrum"], 1e-12)
     assert_within(values["region_spectrum"][0], values["beam_spectrum"], gamma(256))
     off_axis = ApertureSet(centres=[[0.0, 1e-3]], diameters=[1e-3], distances=[0.25])
-    with pytest.raises(OutputError, match="y centre must be zero"):
+    with pytest.raises(ProcessingError, match="y centre must be zero"):
         aperture_tables(
             StatsSpec(names=("aperture_spectrum",), apertures=off_axis), grid, space
         )
-    with pytest.raises(OutputError, match="would select nothing"):
+    with pytest.raises(ProcessingError, match="would select nothing"):
         aperture_tables(
             StatsSpec(
                 names=("region_spectrum",),
@@ -873,7 +876,7 @@ def apertures(**changes):
     ],
 )
 def test_an_aperture_set_refuses_by_name(changes, message):
-    with pytest.raises(OutputError, match=message):
+    with pytest.raises(ProcessingError, match=message):
         apertures(**changes)
 
 
@@ -922,23 +925,20 @@ def test_an_aperture_set_owns_its_tables_and_compares_by_content():
 
 
 def test_a_spec_refuses_a_missing_or_malformed_table():
-    with pytest.raises(OutputError, match="aperture_on_axis_spectrum"):
+    with pytest.raises(ProcessingError, match="aperture_on_axis_spectrum"):
         StatsSpec(names=("aperture_on_axis_spectrum",))
-    with pytest.raises(OutputError, match="region_spectrum"):
+    with pytest.raises(ProcessingError, match="region_spectrum"):
         StatsSpec(names=("region_spectrum",))
-    with pytest.raises(OutputError, match="at most 16"):
+    with pytest.raises(ProcessingError, match="at most 16"):
         StatsSpec(spectral_regions=np.tile([0.0, 1.0, 0.0, 1.0], (MAX_REGIONS + 1, 1)))
-    with pytest.raises(OutputError, match="NaN"):
+    with pytest.raises(ProcessingError, match="NaN"):
         StatsSpec(spectral_regions=np.array([[np.nan, 1.0, 0.0, 1.0]]))
-    with pytest.raises(OutputError, match=r"rows \[0\]"):
+    with pytest.raises(ProcessingError, match=r"rows \[0\]"):
         StatsSpec(spectral_regions=np.array([[0.0, 1.0, 1.0, 1.0]]))
-    with pytest.raises(OutputError, match="between save planes"):
+    with pytest.raises(ProcessingError, match="between save planes"):
         StatsSpec(names=("beam_spectrum",), periodic=("beam_spectrum",))
     spec = StatsSpec(names=("energy",), apertures=apertures())
     assert (spec.n_apertures, spec.n_regions, StatsSpec().n_apertures) == (1, 0, 0)
-    assert spec.same_tables(StatsSpec(apertures=apertures()))
-    assert not spec.same_tables(StatsSpec())
-    assert not StatsSpec().same_tables(spec)
 
 
 def test_collect_refuses_the_operator_statistics_and_non_cartesian_grids(grid):
@@ -1445,8 +1445,10 @@ def test_an_unset_shape_is_recorded_as_unset_and_a_circle_says_nothing_new():
         "shapes",
         "profiles",
         "extents",
+        "field",
     }
     assert record["shapes"] is None
+    assert record["field"] == "total"
     # One request, one record: rows that add nothing are stored as unset.
     named = hole(1e-3, shapes=("circle",), profiles=("hard",))
     assert named.shapes is None and named.profiles is None
@@ -1574,12 +1576,12 @@ RECTANGLE = {
     ],
 )
 def test_a_shaped_set_refuses_by_name(options, message):
-    with pytest.raises(OutputError, match=message):
+    with pytest.raises(ProcessingError, match=message):
         ApertureSet(**options)
 
 
 def test_a_mixed_set_refuses_an_edge_on_a_hard_row_and_a_circle_without_a_diameter():
-    with pytest.raises(OutputError, match="give zero on its row"):
+    with pytest.raises(ProcessingError, match="give zero on its row"):
         ApertureSet(
             centres=[[0.0, 0.0]] * 2,
             diameters=[1e-3] * 2,
@@ -1587,14 +1589,14 @@ def test_a_mixed_set_refuses_an_edge_on_a_hard_row_and_a_circle_without_a_diamet
             edges=[1e-4, 1e-4],
             profiles=("hard", "rcos"),
         )
-    with pytest.raises(OutputError, match="positive"):
+    with pytest.raises(ProcessingError, match="positive"):
         ApertureSet(
             centres=[[0.0, 0.0]] * 2,
             diameters=[0.0, 0.0],
             distances=[DISTANCE] * 2,
             shapes=("circle", "half_plane_x_ge"),
         )
-    with pytest.raises(OutputError, match="needs edges"):
+    with pytest.raises(ProcessingError, match="needs edges"):
         ApertureSet(
             centres=[[0.0, 0.0]] * 2,
             diameters=[1e-3] * 2,
@@ -1678,5 +1680,5 @@ def test_line_routes_refuse_what_has_no_meaning_uniform_in_y(grid, shape, extent
         names=("aperture_spectrum",),
         apertures=set_of((shape,), [[0.0, 0.0]], extents=extents),
     )
-    with pytest.raises(OutputError, match="has no meaning there"):
+    with pytest.raises(ProcessingError, match="has no meaning there"):
         aperture_tables(spec, grid, space)

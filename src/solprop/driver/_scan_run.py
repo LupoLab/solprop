@@ -2,7 +2,23 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Build scan points, collect bounded output, and coordinate durable results."""
+"""Build scan points, collect bounded output, and coordinate durable results.
+
+The engine behind :func:`solprop.driver.scan.run_scan`. :func:`execute_scan` validates
+the retention options, resolves the executor (the CLI policy of
+:mod:`solprop.driver._scan_context`, else ``Local``) and hands it one ``_Job`` per point
+with a ``_Work``: the picklable per-point callable that builds the point's simulation,
+runs it into a ``_Capture`` and returns a :class:`~solprop.output.scan.PointResult`.
+``_Capture`` is a bounded memory output that keeps only the statistics, the selected
+field planes and the reductions. Results are committed on one of two paths: under
+``Local`` and ``Pool`` this process claims each point in its own
+:class:`~solprop.output.scan.ScanWriter` and commits it as it arrives (``_jobs``,
+``_collect``); under ``Queue`` and ``Slurm`` the controllers publish artifacts to the
+queue directory, which is collected into the scan file at the end
+(:func:`~solprop.driver.executors.queue.collect`). ``_Display`` and ``_ScanEvents``
+carry the outer progress display and a scan reporter's point events;
+:func:`launch_statistics` loads a probed backend's launch plane for resource admission.
+"""
 
 import copy
 import dataclasses
@@ -12,7 +28,7 @@ import logging
 import math
 import time
 import traceback
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,25 +44,22 @@ from solprop.backends.session import Start
 from solprop.backends.sessions import start_session
 from solprop.driver._scan_context import current_executor
 from solprop.driver._scan_model import Scan, ScanPoint, name_seed
-from solprop.driver.executors import Batch, Executor, Local
+from solprop.driver.executors import Executor, Local
 from solprop.driver.executors._request import ScanRequest
 from solprop.driver.executors.pool import PlaneScalars, peak_rss
 from solprop.driver.executors.queue import Queue, collect
 from solprop.driver.executors.slurm import Slurm
 from solprop.driver.runner import SimulationRunner
 from solprop.driver.simulation import Simulation
-from solprop.exceptions import DriverError, OutputError, StopRequested
+from solprop.exceptions import DriverError, ExecutorError, OutputError, StopRequested
 from solprop.fourier import spectrum_to_optics
 from solprop.log import (
     BarReporter,
-    InterruptibleReporter,
     NullScanReporter,
     ProgressChoice,
     ProgressReporter,
     ScanReporter,
     StopFlag,
-    SummarisingReporter,
-    WatchingScanReporter,
     is_interactive,
 )
 from solprop.output.hdf5 import HDF5Output, _dataset, open_file
@@ -103,7 +116,7 @@ def launch_statistics(
     assembled with: the builders' own is in true sqrt(W), while ``initial.noise0``
     is already divided by the entrance weight.
 
-    - Returns: the launch plane's statistics, without a batch axis.
+    - Returns: the launch plane's statistics.
     """
     session = start_session(
         backend, problem, backend.request, Start.entrance(problem), owns=False
@@ -164,7 +177,7 @@ class _Capture(MemoryOutput):
         """Initialize the declared scan component."""
         super().__init__(block=1)
         self.options = options
-        self.count = len(simulation.settings.save_planes) + 1
+        self.count = len(np.asarray(simulation.settings.save_planes)) + 1
         problem = simulation.translate()
         self._field_shape = tuple(problem.shape)
         self.selected = (
@@ -368,13 +381,11 @@ class _ScanEvents:
     def begin(self, point: ScanPoint) -> ProgressReporter | None:
         """Report a point's start and return the reporter for its run, if any.
 
-        - Returns: the reporter :meth:`solprop.log.WatchingScanReporter.point_reporter`
+        - Returns: the reporter :meth:`solprop.log.ScanReporter.point_reporter`
           returned, or ``None``.
         """
         self.started.add(point.index)
         self.reporter.point_started(point.index, point)
-        if not isinstance(self.reporter, WatchingScanReporter):
-            return None
         watcher = self.reporter.point_reporter(point.index)
         if watcher is not None:
             self.watchers[point.index] = watcher
@@ -396,8 +407,7 @@ class _ScanEvents:
         if watcher is None:
             return
         if call == "summary":
-            if isinstance(watcher, SummarisingReporter):
-                watcher.summary(cast(str, args[0]))
+            watcher.summary(cast(str, args[0]))
         elif call == "started":
             z_start, z_end, n_planes = cast(tuple[float, float, int], args)
             watcher.started(z_start, z_end, n_planes)
@@ -406,12 +416,12 @@ class _ScanEvents:
             watcher.plane(z, summary)
         elif call == "finished":
             watcher.finished(cast(float, args[0]))
-        elif call == "interrupted" and isinstance(watcher, InterruptibleReporter):
+        else:  # "interrupted", the last of the five calls a worker sends
             z, stopped, text = cast(tuple[float, bool, str], args)
             error: BaseException = (
                 StopRequested(stop)
                 if stopped and stop is not None
-                else DriverError(f"scan point {index} was interrupted: {text}")
+                else ExecutorError(f"scan point {index} was interrupted: {text}")
             )
             watcher.interrupted(z, error)
 
@@ -506,14 +516,6 @@ class _Work:
             job.point.index, "stopped", error=STOPPED, wall_time=wall_time
         )
 
-    def run_batch(self, jobs: Iterable[_Job], executor: Batch) -> Iterator[PointResult]:
-        """Delegate compatible jobs to the common lockstep scan driver."""
-        from solprop.driver._scan_batch import (  # noqa: PLC0415 - shared worker types
-            execute,
-        )
-
-        yield from execute(jobs, self, executor)
-
     def simulation(self, job: _Job) -> Simulation:
         """Construct a simulation and give its noise the point's seed.
 
@@ -542,7 +544,7 @@ class _Work:
             name_seed(self.scan_name, point.index) if point.seed is None else point.seed
         )
         requested = self.options.stats
-        available = simulation._run_request().observation.stats.names
+        available = simulation.run_request().observation.stats.names
         if not isinstance(requested, str) and set(requested) - set(available):
             raise DriverError(
                 "requested scan statistics are not collected by the simulation"
@@ -579,7 +581,7 @@ class _Work:
         backend = select(
             simulation.settings.backend,
             simulation.translate(),
-            simulation._run_request(),
+            simulation.run_request(),
             grid=simulation.grid,
             modes=simulation.modes,
             profiles=simulation.profiles,
@@ -612,7 +614,7 @@ class _Work:
         - ``statistics``: one plane of statistics with resolved species and mode axes.
         - Returns: retained array bytes; adaptive periodic rows use the memory headroom.
         """
-        count = len(simulation.settings.save_planes) + 1
+        count = len(np.asarray(simulation.settings.save_planes)) + 1
         selected = (
             count
             if self.options.fields == "all"
@@ -629,7 +631,7 @@ class _Work:
             for name, value in statistics.items()
             if keep == "all" or (not isinstance(keep, str) and name in keep)
         )
-        request = simulation._run_request()
+        request = simulation.run_request()
         spec = request.observation.stats
         schedule = request.stepper.schedule
         periodic_bytes = 0
@@ -808,27 +810,26 @@ def _retained(simulation: Simulation, capture: _Capture) -> Simulation:
     return retained
 
 
-def _jobs(  # noqa: PLR0917 - called positionally
+def _jobs(
     scan: Scan,
     writer: ScanWriter,
     retry: bool,
-    age: float,
     stop: StopFlag | None,
     claims: dict[int, tuple[str, float]],
 ) -> Iterator[_Job]:
     """Claim eligible points lazily as dispatch capacity becomes available.
 
-    - ``age``: positive abandonment interval, s.
+    A ``running`` point is claimed whatever its age: the writer holds the file's lock
+    for its whole session, so that mark was left by a controller that has gone.
+
     - ``claims``: filled with each claimed point's state and update time before the
-      claim, so that a stopped point is given back as it was (`_release`).
+      claim, so that a point not committed is given back as it was (`_release`).
     """
     for point in scan.points():
         if stop is not None and stop.is_set():
             return
         state, digest, updated = writer.state(point.index)
         if state == "failed" and not retry:
-            continue
-        if state == "running" and time.time() - updated < age:
             continue
         if state != "done":
             claims[point.index] = state, updated
@@ -837,10 +838,10 @@ def _jobs(  # noqa: PLR0917 - called positionally
 
 
 def _release(writer: ScanWriter, index: int, claim: tuple[str, float]) -> None:
-    """Give a stopped point back as it was before this scan claimed it.
+    """Give a point not committed back as it was before this scan claimed it.
 
-    A stopped point is not committed, so a rerun computes it again: left ``running``,
-    a rerun would skip it for ``stale_age``.
+    A stopped point, or one still claimed when the scan raises, is not committed, so
+    the file shows it as it was and a rerun computes it again.
 
     - ``claim``: its state and update time before the claim.
     """
@@ -848,6 +849,44 @@ def _release(writer: ScanWriter, index: int, claim: tuple[str, float]) -> None:
     _dataset(writer.file, "points/status")[index] = state
     _dataset(writer.file, "points/updated")[index] = updated
     writer.file.flush()
+
+
+def _release_uncommitted(
+    writer: ScanWriter | None, claims: Mapping[int, tuple[str, float]]
+) -> None:
+    """Give back every point still claimed when the scan ends, whatever ended it.
+
+    - ``writer``: local controller writer, or None for a durable queue, whose claims
+      are leases.
+    """
+    if writer is not None:
+        for index, claim in claims.items():
+            _release(writer, index, claim)
+
+
+def _end_execution(
+    executor: Executor,
+    build: Callable[[ScanPoint], Simulation],
+    writer: ScanWriter | None,
+    output: Path | str,
+    claims: Mapping[int, tuple[str, float]],
+    *,
+    failing: bool,
+) -> None:
+    """Give back the uncommitted claims, then record provenance and close the writer.
+
+    The writer, and the lock it holds, are closed whatever the release did. A scan
+    already failing, most likely on the same file, reports its own error rather than
+    the release's, which follows from it and is logged.
+    """
+    try:
+        _release_uncommitted(writer, claims)
+    except Exception:
+        if not failing:
+            raise
+        logger.exception("the failing scan could not give back its claimed points")
+    finally:
+        _finish_execution(executor, build, writer, output)
 
 
 def execute_scan(
@@ -861,7 +900,6 @@ def execute_scan(
     field_planes: Sequence[int],
     stats: str | Sequence[str],
     retry_failed: bool,
-    stale_age: float,
     progress: ProgressChoice | ScanReporter,
     stop: StopFlag | None = None,
     recipe: RecipeRecord | None = None,
@@ -869,9 +907,8 @@ def execute_scan(
     """Validate, dispatch and commit a scan through one writer.
 
     - ``executor``: execution policy; None selects the CLI policy or Local.
-    - ``stale_age``: positive abandonment interval, s.
     """
-    _validate_options(fields, field_planes, stats, stale_age, reductions)
+    _validate_options(fields, field_planes, stats, reductions)
     if progress not in _PROGRESS_CHOICES and not isinstance(
         progress, ScanReporter
     ):  # pragma: no cover - refused by the annotation where it is checked
@@ -900,7 +937,7 @@ def execute_scan(
         build,
         options,
         scan.name,
-        watched=display is None and isinstance(progress, WatchingScanReporter),
+        watched=display is None,
         stop=stop,
         events=events,
         keeps_backend=isinstance(executor, Local),
@@ -917,17 +954,22 @@ def execute_scan(
     writer = None
     claims: dict[int, tuple[str, float]] = {}
     if isinstance(executor, (Queue, Slurm)):
-        executor.prepare(ScanRequest(scan, settings, output, work, retry_failed))
+        executor.prepare(
+            ScanRequest(scan, settings, output, work, retry_failed, recipe)
+        )
         jobs = (_Job(point) for point in scan.points())
     else:
         writer = ScanWriter(output, scan, settings)
         writer.record_recipe(recipe)
-        jobs = _jobs(scan, writer, retry_failed, stale_age, stop, claims)
+        jobs = _jobs(scan, writer, retry_failed, stop, claims)
     counts = dict.fromkeys(("finished", "stopped"), 0)
+    completed = False
     try:
         events.reporter.scan_started(len(scan))
         for result in executor.run(jobs, work):
-            _collect(result, writer, claims.pop(result.index, None))
+            _collect(result, writer, claims.get(result.index))
+            # Only once committed: a point whose commit raised is given back below.
+            claims.pop(result.index, None)
             counts["stopped" if result.status == "stopped" else "finished"] += 1
             events.finish(result)
         if stop is not None and stop.is_set():
@@ -940,11 +982,12 @@ def execute_scan(
                 counts["stopped"],
             )
         events.reporter.scan_finished()
+        completed = True
     finally:
         work.close()
         if display is not None:
             display.close()
-        _finish_execution(executor, build, writer, output)
+        _end_execution(executor, build, writer, output, claims, failing=not completed)
     return ScanOutput(output)
 
 
@@ -1007,8 +1050,10 @@ def _finish_execution(
         policy["script_hash"] = hashlib.sha256(Path(source).read_bytes()).hexdigest()
         policy["script"] = source
     if writer is not None:
-        writer.record_execution(type(executor).__qualname__, policy)
-        writer.close()
+        try:
+            writer.record_execution(type(executor).__qualname__, policy)
+        finally:
+            writer.close()
     elif isinstance(executor, Queue) and executor.path is not None:
         collect(executor.path, output)
     elif isinstance(executor, Slurm) and executor.queue_path is not None:
@@ -1019,18 +1064,12 @@ def _validate_options(
     fields: str,
     field_planes: Sequence[int],
     stats: str | Sequence[str],
-    stale_age: float,
     reductions: Sequence[Reduction],
 ) -> None:
-    """Reject ambiguous retention controls before opening the output.
-
-    - ``stale_age``: positive abandonment interval, s.
-    """
+    """Reject ambiguous retention controls before opening the output."""
     refusal = field_retention_refusal(fields, field_planes)
     if refusal is not None:
         raise DriverError(refusal)
-    if not math.isfinite(stale_age) or stale_age <= 0:
-        raise DriverError("stale_age must be positive and finite")
     if isinstance(stats, str) and stats not in ("all", "none"):
         raise DriverError("stats must be all, none or a sequence of names")
     names = [r.name for r in reductions]

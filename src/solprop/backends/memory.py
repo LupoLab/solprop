@@ -16,7 +16,8 @@ import numpy as np
 
 from solprop.fourier import n_omega_for
 from solprop.stepper.low_storage import LowStorageRungeKutta
-from solprop.translate.problem import PropagationProblem, StepperSettings
+from solprop.stepper.settings import StepperSettings
+from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import tdse_descriptor
 
 __all__ = [
@@ -57,7 +58,7 @@ def reference_base_memory(
     ----------
     problem : solprop.translate.problem.PropagationProblem
         The translated problem.
-    stepper : solprop.translate.problem.StepperSettings
+    stepper : solprop.stepper.settings.StepperSettings
         The run's stepper section (``RunRequest.stepper``), whose method decides the
         rows.
     tabulating : bool
@@ -233,18 +234,16 @@ def _low_storage_rows(
         "accumulator_error": 0,
         "register_accumulator": field_bytes,
         "register_stage": field_bytes,
-        "propagators": low_storage_flows(problem, stepper, "numpy_ref") * field_bytes,
+        "propagators": low_storage_flows(problem, stepper) * field_bytes,
     }
 
 
-def low_storage_flows(
-    problem: PropagationProblem, stepper: StepperSettings, backend: str
-) -> int:
+def low_storage_flows(problem: PropagationProblem, stepper: StepperSettings) -> int:
     """Return how many flow volumes a compiled backend's low-storage march holds.
 
     The one predicate the engines share (SEP 24 section 4.3): with
-    ``propagator_mode="auto"`` resolved for this march as
-    ``HostDriver._propagator_mode`` resolves it on a CPU, a tabulated constant operator
+    ``propagator_mode="auto"`` resolved for this march as the reference resolves it
+    on a CPU (``NumpyRefBackend._propagator_mode``), a tabulated constant operator
     -- every separable one included, whose ``phi_representation`` is ``"separable"`` --
     holds one volume, ``exp(h_t D / 2)``; a tabulated varying operator holds the
     step's ``P`` and ``Q``; recomputing holds none. A native device build resolves
@@ -255,10 +254,8 @@ def low_storage_flows(
     ----------
     problem : solprop.translate.problem.PropagationProblem
         The translated problem.
-    stepper : solprop.translate.problem.StepperSettings
+    stepper : solprop.stepper.settings.StepperSettings
         The run's stepper section, whose propagator mode decides the count.
-    backend : str
-        A registry name; every backend that runs the march counts the same.
 
     Returns
     -------
@@ -281,10 +278,9 @@ def low_storage_flows(
     ...                    controller=PIController(rtol=1e-8, atol=1e-16),
     ...                    save_planes=[0.01], dz_max=0.01, dz_init=1e-3,
     ...                    density=1.0, shock=False, prefactor_index=1.0)
-    >>> low_storage_flows(problem, request.stepper, "native")  # a constant table
+    >>> low_storage_flows(problem, request.stepper)  # a constant table
     1
     """
-    del backend
     asked = stepper.propagator_mode
     constant = problem.flags.constant_linop
     if asked == "recompute" or (asked == "auto" and not constant):
@@ -360,7 +356,7 @@ def adams_memory(
     ----------
     problem : solprop.translate.problem.PropagationProblem
         The translated problem.
-    stepper : solprop.translate.problem.StepperSettings
+    stepper : solprop.stepper.settings.StepperSettings
         The run's stepper section, whose method decides the rows.
 
     Returns
@@ -434,7 +430,7 @@ def z_table_slots(stepper: StepperSettings) -> int:
 
     Parameters
     ----------
-    stepper : solprop.translate.problem.StepperSettings
+    stepper : solprop.stepper.settings.StepperSettings
         The run's stepper section, whose method and tableau decide the positions.
 
     Returns

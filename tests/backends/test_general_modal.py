@@ -4,21 +4,16 @@
 
 """The general modal route across the seam: its leaves, and its absence.
 
-Kernel schema 12 adds four optional leaves and no behaviour: every route that exists
-carries all four as ``None``, nothing new crosses the seam, and every backend refuses
-each leaf by name until it executes that exact representation.
+Every other route carries the four general modal leaves as ``None`` and puts nothing
+of them across the seam, and every backend refuses a leaf beside a problem it does not
+belong to by its dotted name.
 
-The refusal is not the schema check in disguise. A backend compiled against schema 12
-accepts every schema-12 problem, so without these four checks a wheel would take a
-problem carrying a representation it has no kernel for and silently run the old
-physical model.
-
-The second half of this module is the route itself on ``numpy_ref``: the nonlinear
+The second part of this module is the route itself on ``numpy_ref``: the nonlinear
 source of a general modal guide against the modal Kerr coefficient and against a
 separately written quadrature, its chunking, its ledger and every combination it
-refuses. The translation layer's half -- the record, the
-placeholders and the assembly's refusals -- is
-``tests/translate/test_general_route.py``.
+refuses. The last holds native's ten fixed steps of the route to the reference's. The
+translation layer's half -- the record, the placeholders and the assembly's refusals --
+is ``tests/translate/test_general_route.py``.
 """
 
 import copy
@@ -31,6 +26,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from bounds import assert_within, fft_bound, higham_gamma
+from builders import load_reference
 from legacy_geometry import LEGACY_GRID
 from modal_provider_cases import (
     GENERAL_CHI3 as CHI3,
@@ -39,14 +35,13 @@ from modal_provider_cases import (
     GENERAL_Z_END as Z_END,
 )
 from modal_provider_cases import general_case as strand_case
-from sessions.runs import launch_statistics
+from sessions.runs import bare, final_field, launch_statistics, summary
 from sessions.runs import run as session_run
 from solprop import fourier
 from solprop import stats as stats_module
 from solprop.backends import select
 from solprop.backends.node_chunk import general_node_chunk
 from solprop.backends.numpy_ref import NumpyRefBackend
-from solprop.backends.numpy_ref.backend import _GENERAL_LEDGER_ROWS, _general_maps
 from solprop.backends.numpy_ref.general_modal import (
     GeneralMaps,
     delayed_polarisation,
@@ -57,6 +52,8 @@ from solprop.backends.numpy_ref.general_modal import (
     symmetric_kerr_coefficients,
     symmetric_monomials,
 )
+from solprop.backends.numpy_ref.source import _general_maps
+from solprop.backends.numpy_ref.workspace import _GENERAL_LEDGER_ROWS
 from solprop.boundaries import absorber
 from solprop.constants import EPS0
 from solprop.exceptions import BackendError, TranslationError
@@ -575,11 +572,11 @@ def test_a_millimetre_of_one_channel_accumulates_the_self_phase(
     index, state = continuous_wave(case, [9.5e3])
     problem, run_request = general_problem(case, state)
     backend = NumpyRefBackend(problem, run_request, grid=case.grid)
-    backend.set_initial(problem.initial.field0, None)
-    summary = backend.propagate_to(length)
-    final = backend.observe().require_field()[0, 0, index]
+    result = session_run(backend, problem, bare(run_request))
+    assert result.observations[-1].z == length
+    final = result.fields[-1][0, 0, index]
     backend.close()
-    assert summary.met_tolerance
+    assert summary(result).met_tolerance
 
     omega = float(case.grid.omega[index])
     sample = case.table.evaluate(omega, 0.0)
@@ -592,7 +589,7 @@ def test_a_millimetre_of_one_channel_accumulates_the_self_phase(
     )
     amplitude = fourier.analytic_signal(fourier.inverse(state[0], kind="field"))
     power = float(np.abs(amplitude[0, 0]) ** 2)
-    linear = np.exp(delta_phi(problem.linear, 0.0, length))[0, 0, 0, index]
+    linear = np.exp(delta_phi(problem.linear, 0.0, length))[0, 0, index]
     turned = final / (state[0, 0, index] * linear)
     expected = -gamma * power * length
     assert abs(expected) > 1.0
@@ -665,8 +662,10 @@ def test_the_reference_executes_a_dense_metric_of_a_declared_basis(circular_stra
     assert problem.linear.modal_metric is not None
     assert problem.linear.modal_metric.kind == "dense"
     backend = NumpyRefBackend(problem, run_request, grid=circular_strand.grid)
-    backend.set_initial(problem.initial.field0, None)
-    values = backend.stats(StatsSpec(names=("physical_energy", "analytic_flux")))
+    load_reference(backend)
+    values = backend.workspace.stats(
+        StatsSpec(names=("physical_energy", "analytic_flux")), problem.initial.z
+    )
     assert set(values) == {"physical_energy", "analytic_flux"}
     # The metric is handed over, so the numbers are the weighted ones. What sets
     # the difference is the **stored block's** departure from the identity at the
@@ -687,7 +686,9 @@ def test_the_reference_executes_a_dense_metric_of_a_declared_basis(circular_stra
         assert_allclose(float(value), plain[name], rtol=2 * departure, atol=0.0)
     # The unlaunched partner carries only the whitening's rounding, so it has no
     # centroid to report: the guard is relative to the plane, not to zero.
-    centroid = backend.stats(StatsSpec(names=("omega0",)))["omega0"]
+    centroid = backend.workspace.stats(StatsSpec(names=("omega0",)), problem.initial.z)[
+        "omega0"
+    ]
     assert np.isfinite(centroid[0, 0])
     assert np.isnan(centroid[1, 0])
     backend.close()
@@ -1272,8 +1273,8 @@ def test_a_linear_guide_does_not_run_the_source_pass(strand, monkeypatch):
     position, and the synthesis, the `3 x n_nodes` transforms, the contraction and
     the projection would spend 108 ms per step producing it (measured on this case,
     single-threaded; the short-circuit is 0.1 ms and the whole run of ten steps drops
-    from 1.08 s to 0.001 s). The legacy path short-circuits the same way when nothing
-    but the accumulation was compiled.
+    from 1.08 s to 0.001 s). The channel node pipeline short-circuits the same way when
+    nothing but the accumulation was compiled.
 
     Not asserted as a ratio, which would be a clock on a shared machine: the pass is
     replaced by something that raises, so the assertion is that it was not called.
@@ -1296,23 +1297,21 @@ def test_a_linear_guide_does_not_run_the_source_pass(strand, monkeypatch):
     )
 
     def step(backend):
-        backend.set_initial(problem.initial.field0, None)
-        backend.propagate_to(plane)
-        field = backend.observe().require_field().copy()
+        field = final_field(backend, problem, bare(run_request), z=plane).copy()
         backend.close()
         return field
 
     forced = NumpyRefBackend(problem, run_request, grid=case.grid)
-    assert not forced._general_responds
-    forced._general_responds = True
+    assert not forced.workspace.stage_source._general_responds
+    forced.workspace.stage_source._general_responds = True
     expected = step(forced)
 
     def refuse(*arguments, **keywords):
         raise AssertionError("the general source pass ran for a linear guide")
 
-    monkeypatch.setattr("solprop.backends.numpy_ref.backend.general_source", refuse)
+    monkeypatch.setattr("solprop.backends.numpy_ref.source.general_source", refuse)
     short = NumpyRefBackend(problem, run_request, grid=case.grid)
-    assert not short._general_responds
+    assert not short.workspace.stage_source._general_responds
     field = step(short)
     assert np.any(field)
     np.testing.assert_array_equal(field.view(np.uint8), expected.view(np.uint8))
@@ -1360,9 +1359,7 @@ def test_the_route_carries_the_in_stage_absorber(strand):
             scheme is not None
         )
         backend = NumpyRefBackend(problem, run_request, grid=case.grid)
-        backend.set_initial(problem.initial.field0, None)
-        backend.propagate_to(plane)
-        field = backend.observe().require_field()[0, 0]
+        field = final_field(backend, problem, bare(run_request), z=plane)[0, 0]
         backend.close()
         traces[scheme] = np.abs(fourier.inverse(field[None], kind="field")[0])
     middle = len(traces[None]) // 2

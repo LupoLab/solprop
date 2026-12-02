@@ -4,42 +4,28 @@
 
 """The cumulative linear operator in a form a kernel can evaluate.
 
-``D(omega, z)`` is diagonal in ``omega``, so it commutes with itself along z and
-``exp(Phi(z2) - Phi(z1))`` is the *exact* linear flow over any step.
-For a physical modal index, ``Phi = integral of D - log(w(z)/w(0))/2`` also
-conserves true power along a gradient. This module turns
-:func:`solprop.linear.dispersion_operator` into
-something a kernel can evaluate, plus the hard kinks steps must land on and the frame
-quantities as diagnostics. Section 3 of ``docs/dev/kernel-contract.md`` is the class
-:class:`LinearOperator`, field for field, and the derivation is in
-``docs/guide/numerics/linear-operator.md``.
+This module turns :func:`solprop.linear.dispersion_operator` into the cumulative
+operator ``Phi = integral of D - log(w(z)/w(0))/2``, whose difference
+``exp(Phi(z2) - Phi(z1))`` is the exact linear flow over any step and, for a physical
+modal index, conserves true power along a gradient
+(``docs/guide/numerics/linear-operator.md``), plus the hard kinks steps must land on and
+the frame quantities as diagnostics.
 
-There are three representations, and :func:`delta_phi` and :func:`unitary_phase` take
-any of them, which is what lets the choice change without a backend noticing:
+- :class:`LinearOperator`: section 3 of ``docs/dev/kernel-contract.md``, field for
+  field.
+- :func:`build_phi` chooses the representation: :func:`constant_phi`, exact for a
+  z-constant operator; an expansion in the scalar paths the mode set declares
+  (:mod:`solprop.translate.expansion`); otherwise the adaptive z table
+  (:mod:`solprop.translate.chebyshev`). :func:`tabulate` and :func:`profile_table`
+  table one scalar path.
+- :func:`delta_phi`, :func:`unitary_phase`, :func:`phi_rate` and :func:`rate_weights`
+  take any representation, so the choice changes without a backend noticing;
+  :func:`verify_phi` checks it against ``scipy.integrate.quad_vec``.
+- :func:`with_power_weight`, :func:`power_weight_at`, :func:`power_weight_row` and
+  :func:`power_weight_factors` give the modal power weight outside the step loop.
 
-* a **z-constant** operator is the exact ``D (z2 - z1)``, to the last bit;
-* a mode set whose whole z dependence runs through scalar paths it declares
-  (:class:`solprop.modes.protocol.ParameterisedMode`) takes an **expansion in those
-  parameters** with scalar integral tables along z
-  (:mod:`solprop.translate.expansion`): ``D`` is analytic in the density and the core
-  radius, while it is ``rho(z)`` that carries the cusps and the kinks, so the expensive
-  array-valued object is resolved where it is easy and the hard structure stays in
-  tables of scalars;
-* anything else takes the **z table**, an adaptive piecewise Chebyshev polynomial in z
-  with array-valued coefficients, integrated exactly in the Chebyshev basis. It is the
-  general representation and the fallback for a mode set the expansion cannot serve.
-
-Three things this module is careful about:
-
-* The z-dependent operator is integrated, not applied by a rectangle rule, which would
-  be globally first order in the step and invisible to the error estimate. Either
-  representation is exact instead, and :func:`verify_phi` proves it against
-  ``scipy.integrate.quad_vec``.
-* Both cover slightly beyond the fibre end (a five per cent margin), so the last step
-  and the noise phase are defined there.
-* The tolerance is the measured round-off floor of ``D``, taken in the acceptance test's
-  own norm so that the two are comparable; measured any other way the search is paid
-  twice.
+The representations, their margin past the fibre end and their measured tolerance are
+``docs/guide/numerics/linear-tables.md``.
 """
 
 import functools
@@ -77,10 +63,10 @@ from solprop.translate.chebyshev import (
     DEFAULT_TOL,
     ENVELOPE_FLOOR,
     PiecewiseChebyshev,
-    _held_table,
     build,
     build_from_paths,
     clenshaw,
+    held_table,
     lobatto_points,
     resolve_axis,
 )
@@ -153,16 +139,15 @@ absolute round-off of order 1e-7 whatever the frame quantities cost. A hundred i
 smallest round decade that leaves margin above the floor; see
 ``docs/guide/numerics/linear-operator.md``.
 
-The factor was originally what stood between a floor measured against the *global*
-envelope and a tail measured *per element*, and it was not enough: with the spectral
-collar active the global envelope is the collar's own rate, the floor is read two orders
-too small, and the interval budget is exhausted before the tolerance is relaxed and the
-whole search paid again. The floor is now measured in the
-acceptance test's own norm, so the two are comparable and the factor is a margin rather
-than a correction. Measured on a capillary with its absorber (1.5 m, 90 nm to 4 um,
-n_omega 2049, four modes): the floor goes from 1.5e-13 to 2.3e-7 at 1 mm and the first
-build from 416 s to 1.1 s, at half the memory and an agreement with ``quad_vec`` of
-5.5e-11 against 2.5e-12.
+The floor is measured in the acceptance test's own norm, per element, so floor and tail
+are comparable and the factor is a margin rather than a correction. A floor read against
+the *global* envelope would not be: with the spectral collar active that envelope is the
+collar's own rate, the floor would be read two orders too small, and the interval budget
+would be exhausted before the tolerance is relaxed and the whole search paid again.
+Measured on a capillary with its absorber (1.5 m, 90 nm to 4 um, n_omega 2049, four
+modes), the per-element floor is 2.3e-7 at 1 mm against 1.5e-13 for the global one, and
+the first build takes 1.1 s against 416 s, at half the memory and an agreement with
+``quad_vec`` of 5.5e-11 against 2.5e-12.
 """
 
 MAX_TOL = 1e-7
@@ -199,9 +184,9 @@ _AGREEMENT_PROBES = 17
 _FLOOR_PROBES = 3
 _FLOOR_STEP_FRACTION = 1e-9
 
-_OperatorAt = Callable[[float], Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]]
+_OperatorAt = Callable[[float], Complex[np.ndarray, "n_modes n_pol n_omega"]]
 _OperatorOf = Callable[
-    [Mapping[str, float]], Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]
+    [Mapping[str, float]], Complex[np.ndarray, "n_modes n_pol n_omega"]
 ]
 
 
@@ -229,11 +214,9 @@ class LinearOperator:
         the schedule read the same field either way.
     phi_coefficients : numpy.ndarray or None
         Chebyshev coefficients of ``Phi``, complex128, shape ``(n_intervals, n_deg,
-        1, n_modes, n_pol, n_omega)``, present when `phi_representation` is
-        ``"table"`` and also for ``"constant"``, whose one interval of degree 1 is
-        exact; absent for ``"expansion"``. The axis of one is the value layout the
-        native build reads; the state has none. Units are dimensionless: ``Phi`` is an
-        exponent.
+        n_modes, n_pol, n_omega)``, present when `phi_representation` is ``"table"``
+        and also for ``"constant"``, whose one interval of degree 1 is exact; absent
+        for ``"expansion"``. Units are dimensionless: ``Phi`` is an exponent.
     phi_degrees : numpy.ndarray
         Degree used on each interval, ``numpy.intp``, shape ``(n_intervals,)``.
         Diagnostic: the zero padding makes it unnecessary for evaluation.
@@ -242,7 +225,7 @@ class LinearOperator:
         Steps land on them; the far more numerous split edges are not tracked
         here and nothing lands on those.
     phi_constant : numpy.ndarray or None
-        ``D`` itself, complex128, shape ``(1, n_modes, n_pol, n_omega)``,
+        ``D`` itself, complex128, shape ``(n_modes, n_pol, n_omega)``,
         present exactly when `phi_representation` is ``"constant"``, so that
         :func:`delta_phi` returns ``D (z2 - z1)`` to the last bit rather than the
         difference of two Clenshaw sums.
@@ -280,7 +263,7 @@ class LinearOperator:
     modal_metric : solprop.translate.coupled.ModalMetricTables or None
         Kernel schema 12: the explicit physical flux metric, a documented leaf here
         and not a nested record, so that the controller, the flow and the output
-        layer share one W by identity. ``None`` for the legacy orthogonal routes,
+        layer share one W by identity. ``None`` for the orthogonal channel routes,
         whose power weight is the row above.
 
     Raises
@@ -297,18 +280,18 @@ class LinearOperator:
     >>> table = constant_phi(np.full(4, -1j), 2.0)
     >>> table.phi_representation, table.phi_degrees.tolist()
     ('constant', [1])
-    >>> bool(np.array_equal(delta_phi(table, 0.0, 0.5), np.full((1, 1, 1, 4), -0.5j)))
+    >>> bool(np.array_equal(delta_phi(table, 0.0, 0.5), np.full((1, 1, 4), -0.5j)))
     True
     """
 
     phi_representation: PhiRepresentation
     phi_breakpoints: Float[np.ndarray, " n_edges"]
     phi_coefficients: (
-        Complex[np.ndarray, "n_intervals n_deg n_batch n_modes n_pol n_omega"] | None
+        Complex[np.ndarray, "n_intervals n_deg n_modes n_pol n_omega"] | None
     )
     phi_degrees: Int[np.ndarray, " n_degrees"]
     hard_kinks: Float[np.ndarray, " n_kinks"]
-    phi_constant: Complex[np.ndarray, "n_batch_c n_modes_c n_pol_c n_omega_c"] | None
+    phi_constant: Complex[np.ndarray, "n_modes_c n_pol_c n_omega_c"] | None
     phi_expansion: ParameterExpansion | None = field(default=None)
     beta0: PiecewiseChebyshev | None = field(default=None)
     beta1: PiecewiseChebyshev | None = field(default=None)
@@ -450,7 +433,7 @@ class LinearOperator:
     def value_shape(self) -> tuple[int, ...]:  # numpydoc ignore=RT01
         """Shape of ``Phi`` at one position.
 
-        ``(1, n_modes, n_pol, n_omega)``, whichever representation
+        ``(n_modes, n_pol, n_omega)``, whichever representation
         carries it.
 
         Examples
@@ -458,7 +441,7 @@ class LinearOperator:
         >>> import numpy as np
         >>> from solprop.translate.linop import constant_phi
         >>> constant_phi(np.full(4, -1j), 2.0).value_shape
-        (1, 1, 1, 4)
+        (1, 1, 4)
         """
         if self.separable is not None:
             return self.separable.value_shape
@@ -584,31 +567,24 @@ class LinearOperator:
 
 def _value_shape(
     operator: Complex[np.ndarray, "*value n_omega"], n_pol: int
-) -> Complex[np.ndarray, "1 n_modes n_pol n_omega"]:
-    """Bring an operator to the value layout ``(1, n_modes, n_pol, n_omega)``.
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+    """Bring an operator to the state layout ``(n_modes, n_pol, n_omega)``.
 
-    The operator's values keep a leading broadcast axis of one, the layout the native
-    build reads; the state itself has none (SEP 47 section 6.2).
-
-    - ``operator``: ``D`` as ``(n_omega,)``, in the state's ``(n_modes, n_pol,
-      n_omega)`` or already in the value layout.
-    - Returns: the operator with four axes.
+    - ``operator``: ``D`` as ``(n_omega,)`` or already in the state layout.
     """
     values = np.asarray(operator)
-    if values.ndim == 4:
-        return values
     if values.ndim == 3:
-        return values[np.newaxis]
+        return values
     if values.ndim != 1:
         msg = (
-            "the operator must have shape (n_omega,), (n_modes, n_pol, n_omega) or "
-            f"(1, n_modes, n_pol, n_omega), got {values.shape}"
+            "the operator must have shape (n_omega,) or (n_modes, n_pol, n_omega), "
+            f"got {values.shape}"
         )
         raise TranslationError(msg)
     if n_pol not in (1, 2):
         msg = f"n_pol must be 1 or 2 (conventions.md section 5), got {n_pol!r}"
         raise TranslationError(msg)
-    return np.broadcast_to(values, (1, 1, n_pol, values.size))
+    return np.broadcast_to(values, (1, n_pol, values.size))
 
 
 def tabulate(
@@ -657,7 +633,7 @@ def tabulate(
             if z0 < float(value) < z1
         }
     )
-    return _held_table(build(func, z0, z1, tol=tol, mandatory_breakpoints=edges))
+    return held_table(build(func, z0, z1, tol=tol, mandatory_breakpoints=edges))
 
 
 def profile_table(
@@ -788,8 +764,8 @@ def constant_phi(
     Parameters
     ----------
     operator : numpy.ndarray
-        ``D(omega)`` in 1/m, complex, shape ``(n_omega,)`` or ``(n_batch, n_modes,
-        n_pol, n_omega)``.
+        ``D(omega)`` in 1/m, complex, shape ``(n_omega,)`` or ``(n_modes, n_pol,
+        n_omega)``.
     z_max : float
         Length the run covers, m, positive and finite.
     n_pol : int, optional
@@ -822,7 +798,7 @@ def constant_phi(
     >>> from solprop.translate.linop import constant_phi
     >>> table = constant_phi(np.array([0.0, -1j, -2j]), 1.0)
     >>> table.phi_coefficients.shape, table.z_span
-    ((1, 2, 1, 1, 1, 3), (0.0, 1.05))
+    ((1, 2, 1, 1, 3), (0.0, 1.05))
     >>> table.phi_representation
     'constant'
     """
@@ -921,8 +897,8 @@ def build_phi(
     that expansion against scalar integral tables along z
     (:mod:`solprop.translate.expansion`). The paths' breakpoints are mandatory edges of
     the scalar tables, so a stage boundary or a taper corner is never crossed and
-    becomes a hard kink, exactly as before; what changes is that the cusps and the
-    corners are resolved in tables of ``n_terms`` scalars rather than of the state.
+    becomes a hard kink, as in the z table; the cusps and the corners are resolved in
+    tables of ``n_terms`` scalars rather than of the state.
 
     Anything else takes the **z table**: the scalar paths are resolved first, because
     they are cheap and carry the structure that makes the operator hard, and the
@@ -1058,58 +1034,9 @@ def _dispersion_phi(
     reuse: ParameterExpansion | None = None,
     kinks: Sequence[float] | np.ndarray = (),
 ) -> LinearOperator:
-    """Build the cumulative linear operator of a mode set over a run.
+    """Build the operator of :func:`build_phi` without its power weight.
 
-    Three representations, in the order they are tried.
-
-    A mode set that reports ``z_constant`` takes :func:`constant_phi`: one interval,
-    degree 1, and a :func:`delta_phi` that is exact to the last bit.
-
-    A mode set whose whole z dependence runs through scalar paths it declares
-    (:class:`solprop.modes.protocol.ParameterisedMode`) takes the **expansion in those
-    parameters**: ``D`` is resolved once over the range each path spans, and ``Phi`` is
-    that expansion against scalar integral tables along z
-    (:mod:`solprop.translate.expansion`). The paths' breakpoints are mandatory edges of
-    the scalar tables, so a stage boundary or a taper corner is never crossed and
-    becomes a hard kink, exactly as before; what changes is that the cusps and the
-    corners are resolved in tables of ``n_terms`` scalars rather than of the state.
-
-    Anything else takes the **z table**: the scalar paths are resolved first, because
-    they are cheap and carry the structure that makes the operator hard, and the
-    operator itself is then resolved on the union of their edges and integrated exactly
-    in the Chebyshev basis. That is the general representation and the fallback for a
-    mode whose parameters do not resolve; the only approximation anywhere in ``Phi`` is
-    the interpolation of ``D`` (``docs/guide/numerics/linear-operator.md``).
-
-    - ``mode``: only ``neff``, ``dneff_domega``, the declared ``core_radius`` and
-      ``density`` paths and, for the expansion, ``at_parameters`` are used.
-    - ``grid``: the grid; supplies the frequency axis, the active band and the layout.
-    - ``z_max``: length the run covers, m, positive and finite.
-    - ``n_pol``: polarisation components, 1 or 2. ``D`` is the same for both components
-      of one mode, and is stored for each so that a birefringent mode needs no new
-      layout.
-    - ``absorber_rate``: spectral absorber rate in 1/m, shape ``(n_omega,)``, folded
-      into ``D`` before the integration so the collar is exact as a rate.
-    - ``loss``: applied to ``D`` before ``Phi`` is integrated, never to an accumulated
-      exponent afterwards.
-    - ``tol``: target bound on the uniform error of the table relative to the value
-      scale. The request is raised to :data:`ROUNDOFF_SAFETY` times the measured
-      round-off floor of ``D`` when that is larger, because no interpolant can resolve a
-      function below the noise of its own evaluation, and relaxed further, by decades up
-      to :data:`MAX_TOL`, if the interval budget is exhausted anyway
-      (``docs/dev/stepper.md`` section 4, step 4). Both are logged.
-    - ``max_intervals``: exceeding it sets the fallback flag and logs a warning.
-    - ``representation``: which representation to build. ``"auto"``, the default,
-      prefers the expansion; ``"table"`` forces the z table, which is what an
-      equivalence test between the two needs; ``"expansion"`` refuses to fall back. A
-      ``z_constant`` mode set takes :func:`constant_phi` whatever this says, since that
-      path is exact.
-    - ``reuse``: coefficients of the identical operator function on the same grid, frame
-      and fixed parameters. The caller must establish function identity. Covered paths
-      receive new scalar weights; other paths rebuild normally, with a logged reason.
-    - ``kinks``: further hard kinks in m beside the mode set's breakpoints, as for
-      :func:`build_phi`.
-    - Returns: section 3 of the kernel contract, covering ``[0, z_max (1 + margin)]``.
+    :func:`build_phi` describes the three representations and every argument.
     """
     _checked_representation(representation)
     span = _checked_span(z_max, margin)
@@ -1264,7 +1191,7 @@ def with_power_weight(
     LinearOperator
         Operator with a constant, parameter-expansion or z-table weight row.
     """
-    n_pol = linear.value_shape[2]
+    n_pol = linear.value_shape[1]
     sample = _weight_sampler(modes, grid, n_pol, index)
     if index is not None or all(mode.z_constant for mode in modes):
         constant = hold(sample(0.0))
@@ -1322,7 +1249,7 @@ def with_power_weight(
         mandatory_breakpoints=linear.hard_kinks,
     )
     return replace(
-        linear, power_weight_representation="table", power_weight=_held_table(table)
+        linear, power_weight_representation="table", power_weight=held_table(table)
     )
 
 
@@ -1371,7 +1298,7 @@ def power_weight_row(
     """Evaluate the modal power weight of an assembled linear group at one position.
 
     :func:`power_weight_at` on a problem and the entrance conversion of the launch in
-    :mod:`solprop.translate.problem` are the same quantity, so they share this one
+    :mod:`solprop.translate.assembly` are the same quantity, so they share this one
     arithmetic path: a second, independent evaluation of the mode's index would leave
     the launch and the output sites disagreeing at the last few bits and break the
     exactness of the entrance round trip.
@@ -1464,14 +1391,14 @@ def _log_weight_sampler(
     - Returns: minus one half the logarithmic weight in canonical state shape.
     """
 
-    def sample(z: float) -> Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+    def sample(z: float) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
         """Sample the index at the requested position.
 
         - ``z``: positions within the translated span, in metres.
         """
-        columns = np.zeros((1, len(modes), n_pol, grid.n_omega), dtype=complex)
+        columns = np.zeros((len(modes), n_pol, grid.n_omega), dtype=complex)
         for number, mode in enumerate(modes):
-            columns[0, number][:, grid.active_mask] = -0.5 * log_power_weight(
+            columns[number][:, grid.active_mask] = -0.5 * log_power_weight(
                 mode, grid.omega[grid.active_mask], z, index=index
             )
         return columns
@@ -1491,12 +1418,12 @@ def _power_phi(
     """
     if linear.phi_representation == "constant" or index is not None:
         return linear
-    n_pol = linear.value_shape[2]
+    n_pol = linear.value_shape[1]
     frozen = [mode for mode in modes if isinstance(mode, ParameterisedMode)]
 
     def value_at(
         values: Mapping[str, float],
-    ) -> Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+    ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
         """Sample the weight inside the declared parameter box.
 
         - Returns: weight values in the mode and frequency layout.
@@ -1531,8 +1458,9 @@ def endpoint_phi(
     resolved as the endpoint function itself, never as a differentiated table, and
     joined to ``Phi``: a z table gains the resolved function less its entrance value,
     an expansion an endpoint block over its own parameter box, whose weights
-    :func:`~solprop.translate.expansion.reweight_expansion` rebuilds for batch reuse.
-    An expansion that already carries an endpoint block is returned unchanged.
+    :func:`~solprop.translate.expansion.reweight_expansion` rebuilds when a material
+    update reuses the expansion. An expansion that already carries an endpoint block is
+    returned unchanged.
 
     Parameters
     ----------
@@ -1597,7 +1525,7 @@ def endpoint_phi(
 
     def _correction(
         z: Float[np.ndarray, " n_z"],
-    ) -> Complex[np.ndarray, "n_z n_batch n_modes n_pol n_omega"]:
+    ) -> Complex[np.ndarray, "n_z n_modes n_pol n_omega"]:
         """Sample the endpoint function along z.
 
         - ``z``: positions within the translated span, in metres.
@@ -1616,7 +1544,7 @@ def endpoint_phi(
     coefficients = endpoint.coefficients.copy()
     coefficients[:, 0] -= entrance
     endpoint = replace(endpoint, coefficients=coefficients)
-    combined = _held_table(_add_phi_tables(linear.polynomial, endpoint))
+    combined = held_table(_add_phi_tables(linear.polynomial, endpoint))
     return replace(
         linear,
         phi_coefficients=combined.coefficients,
@@ -1809,7 +1737,7 @@ def _z_table_operator(
 
     def sample(
         z: Float[np.ndarray, " n_z"], *_: object
-    ) -> Complex[np.ndarray, "n_z n_batch n_modes n_pol n_omega"]:
+    ) -> Complex[np.ndarray, "n_z n_modes n_pol n_omega"]:
         """Return the operator at every position of a Chebyshev node set.
 
         - ``z``: positions along the waveguide, m, shape ``(n_z,)``.
@@ -1846,7 +1774,7 @@ def _z_table_operator(
             n_max=n_max,
             max_intervals=max_intervals,
         )
-    phi = _held_table(resolved.integral())
+    phi = held_table(resolved.integral())
     if resolved.budget_exceeded:
         logger.warning(
             "Phi: the interval budget of %d is exhausted even at %.1e over [0, %.6g] "
@@ -1889,14 +1817,14 @@ def _operator_sampler(  # noqa: PLR0917 - called positionally
 ) -> _OperatorAt:
     """Return a callable giving ``D`` in the canonical layout at one position.
 
-    - Returns: ``z -> D`` of shape ``(1, n_modes, n_pol, n_omega)``.
+    - Returns: ``z -> D`` of shape ``(n_modes, n_pol, n_omega)``.
     """
 
-    def operator_at(z: float) -> Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+    def operator_at(z: float) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
         """Return the linear operator at one position, in the canonical layout.
 
         - ``z``: position along the waveguide, m.
-        - Returns: ``D(omega, z)`` in 1/m, shape ``(1, n_modes, n_pol, n_omega)``.
+        - Returns: ``D(omega, z)`` in 1/m, shape ``(n_modes, n_pol, n_omega)``.
         """
         shared = _shared_frame(modes[0], frame, z)
         columns = [
@@ -1932,16 +1860,16 @@ def _operator_of_parameters(  # noqa: PLR0917 - called positionally
     - ``frame``: its ``beta_0`` and ``beta_1`` follow the frozen reference mode, so the
       frame subtraction is a function of the same parameters and needs no dimension
       of its own.
-    - Returns: ``values -> D`` of shape ``(1, n_modes, n_pol, n_omega)``.
+    - Returns: ``values -> D`` of shape ``(n_modes, n_pol, n_omega)``.
     """
     parameterised = [one for one in modes if isinstance(one, ParameterisedMode)]
 
     def operator_of(
         values: Mapping[str, float],
-    ) -> Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+    ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
         """Return the linear operator at one point of the parameter space.
 
-        - Returns: ``D(omega; values)`` in 1/m, shape ``(1, n_modes, n_pol, n_omega)``.
+        - Returns: ``D(omega; values)`` in 1/m, shape ``(n_modes, n_pol, n_omega)``.
         """
         frozen = [one.at_parameters(values) for one in parameterised]
         # One frame for the whole set, from the reference mode at *these* parameter
@@ -1962,7 +1890,7 @@ def _operator_of_parameters(  # noqa: PLR0917 - called positionally
 
 def _canonical(
     columns: Sequence[Complex[np.ndarray, " n_omega"]], n_pol: int
-) -> Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
     """Stack one operator per mode into the canonical state layout.
 
     - ``n_pol``: polarisation components; ``D`` is the same for both components of one
@@ -1970,8 +1898,8 @@ def _canonical(
     """
     # The repeat makes the array that owns the result's memory, so that a caller can
     # hold it (solprop._ownership.hold), as it could not hold a view of it.
-    stacked = np.stack(columns)[np.newaxis, :, np.newaxis, :]
-    return np.repeat(stacked, n_pol, axis=2)
+    stacked = np.stack(columns)[:, np.newaxis, :]
+    return np.repeat(stacked, n_pol, axis=1)
 
 
 def _shared_frame(reference: Mode, frame: Frame, z: float) -> Frame:
@@ -2184,7 +2112,7 @@ def parameter_paths(
 _SPECTRAL_PATHS = (
     ("dispersion_path", "dispersion"),
     ("derivative_path", "dispersion derivative"),
-    ("loss_path", "loss"),
+    ("alpha_path", "attenuation alpha"),
 )
 """The declared spectral paths of a specified mode, with the name each is refused by."""
 
@@ -2302,7 +2230,7 @@ def _frame_tables(
 
 def delta_phi(
     table: LinearOperator, z1: float, z2: float, *, helpers: Helpers | None = None
-) -> Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
     """Return the exponent of the exact linear flow between two positions.
 
     ``Phi(z2) - Phi(z1)``, so that ``exp(delta_phi(table, z1, z2))`` is the linear
@@ -2326,7 +2254,7 @@ def delta_phi(
     Returns
     -------
     numpy.ndarray
-        Dimensionless exponent, complex, shape ``(n_batch, n_modes, n_pol, n_omega)``.
+        Dimensionless exponent, complex, shape ``(n_modes, n_pol, n_omega)``.
 
     Raises
     ------
@@ -2361,7 +2289,7 @@ def phi_rate(
     *,
     before: bool = False,
     helpers: Helpers | None = None,
-) -> Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
     """Return the rate ``D(z) = dPhi/dz`` of the representation that defines the flow.
 
     A constant or separable operator returns ``D`` itself. A table's interval edges
@@ -2385,7 +2313,7 @@ def phi_rate(
     Returns
     -------
     numpy.ndarray
-        ``D(z)`` in 1/m, shape ``(n_batch, n_modes, n_pol, n_omega)``.
+        ``D(z)`` in 1/m, shape ``(n_modes, n_pol, n_omega)``.
 
     Examples
     --------
@@ -2510,10 +2438,10 @@ def _separable_phase(
     # Six complex-equivalent arrays cover square root, masks and products.
     # This independent host evaluation uses the same 64 MiB workspace ceiling.
     chunk = max(1, (64 << 20) // (8 * 16 * len(coefficients.k_squared)))
-    for first in range(0, coefficients.value_shape[1], chunk):
+    for first in range(0, coefficients.value_shape[0], chunk):
         rows = slice(first, first + chunk)
         operator, _ = separable_values(coefficients, rows)
-        result[:, rows] = (np.imag(operator) if imaginary else operator) * distance
+        result[rows] = (np.imag(operator) if imaginary else operator) * distance
     return result
 
 
@@ -2528,8 +2456,8 @@ def walk_off_buckets(
     every ``(mode, frequency)`` bin, read from the operator ``D = -i (beta -
     beta_frame) - alpha / 2`` by centred differences along the sorted frequency axis,
     one-sided at the edges of what may be read (the axis's ends, the active band's
-    edges, the last propagating bin before evanescence), the fastest of its batch
-    members and polarisations, as its bucket
+    edges, the last propagating bin before evanescence), the fastest of its
+    polarisations, as its bucket
     (:func:`solprop.boundaries.split_rate_buckets`). Inactive bins, and a separable
     operator's evanescent bins, are in the slowest bucket: no propagating light sits
     there. A tabulated operator's columns, modes or a radial grid's, are read as they
@@ -2643,11 +2571,11 @@ def walk_off_buckets(
     widest: np.ndarray | None = None
     for z, before, section in _rate_positions(table):
         rate = _channel_rate(table, z, before, section)
-        n_batch, n_modes, n_pol, n_omega = rate.shape
+        n_modes, n_pol, n_omega = rate.shape
         phase = -np.imag(rate.reshape(-1, n_omega))[:, order]
         valid = np.broadcast_to(sorted_active[None, :], phase.shape)
-        each = _rates(phase, valid).reshape(n_batch, n_modes, n_pol, n_omega)
-        each = each.max(axis=(0, 2))
+        each = _rates(phase, valid).reshape(n_modes, n_pol, n_omega)
+        each = each.max(axis=1)
         widest = each if widest is None else np.maximum(widest, each)
     assert widest is not None
     buckets = np.empty(widest.shape, dtype=np.uint8)
@@ -2695,7 +2623,7 @@ def _rate_positions(
 
 def _channel_rate(
     table: LinearOperator, z: float, before: bool, section: int | None
-) -> Complex[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
     """Return each channel's own operator at one position, ``D`` plus its flow's.
 
     A coupled flow's channels share the carrier's ``D``: each one's own propagation
@@ -2720,12 +2648,12 @@ def _channel_rate(
     diagonal = np.diagonal(flow.generator, axis1=2, axis2=3)  # (i, d, w, m)
     flat = diagonal.reshape(-1, *diagonal.shape[2:])
     own = np.tensordot(flow_weights(flow, z, section), flat, axes=1).T
-    return rate + own[None, :, None, :]
+    return rate + own[:, None, :]
 
 
 def unitary_phase(
     table: LinearOperator, z: float
-) -> Float[np.ndarray, "n_batch n_modes n_pol n_omega"]:
+) -> Float[np.ndarray, "n_modes n_pol n_omega"]:
     """Return the phase that advances the shot-noise field to a position.
 
     The modified noise realisation is drawn once and carried along the fibre by the
@@ -2745,7 +2673,7 @@ def unitary_phase(
     Returns
     -------
     numpy.ndarray
-        Phase in radians, shape ``(n_batch, n_modes, n_pol, n_omega)``.
+        Phase in radians, shape ``(n_modes, n_pol, n_omega)``.
 
     Raises
     ------

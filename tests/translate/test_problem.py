@@ -32,9 +32,10 @@ from solprop.pulses import GaussianPulse, SechPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
 from solprop.stepper import DOPRI5, FixedSchedule, PIController, default_dz_min
-from solprop.stepper.multistep import Multistep
+from solprop.stepper.settings import StepperSettings
 from solprop.translate.assembly import assemble
 from solprop.translate.chebyshev import PiecewiseChebyshev, build
+from solprop.translate.coupled import constant_schur_flow
 from solprop.translate.ionisation import build_rate_table
 from solprop.translate.linop import LinearOperator, constant_phi, profile_table
 from solprop.translate.masks import Grids
@@ -44,7 +45,7 @@ from solprop.translate.problem import (
     Flags,
     Initial,
     PropagationProblem,
-    StepperSettings,
+    _check_scalar_domain,
     _held_state,
     _walk_arrays,
     validate_run,
@@ -57,9 +58,14 @@ DOCS = CONTRACT.parents[1]
 CURRENT_SCHEMA = re.compile(r"\b(kernel|output) schema \*\*(\d+)\*\*")
 """How a page states a current schema number: in bold, after the schema's name."""
 NUMBERED_SCHEMA = re.compile(
-    r"\b(?:(kernel|saved-output|output) )?schema:? \(?\**(\d+)\b"
+    r"\b(?:(kernel|saved-output|output) )?(?:schema|record layout):? \(?\**"
+    r"(?:currently )?(\d+)\b"
 )
-"""Any schema number, bold, bracketed or plain; one not named kernel is the output's."""
+"""Any schema number, bold, bracketed or plain; one not named kernel is the output's.
+
+The metadata record's layout is the output schema, and a page may call it that:
+``record layout (currently 2)`` is held to the number too.
+"""
 
 # The six array groups the contract's own walking rule names; everything else a field
 # holds -- Flags, StatsSpec, a Tableau, a RateTable -- is a leaf whose fields are not
@@ -261,7 +267,7 @@ def test_every_page_states_the_schema_the_code_writes():
     is not a statement of the current one; the SEP records are history throughout. The
     kernel contract no longer has a number (ADR-068): it names the last one as history.
     """
-    assert OUTPUT_SCHEMA_VERSION == 2
+    assert OUTPUT_SCHEMA_VERSION == 3
     stated: dict[str, list[str]] = {}
     for page in sorted(DOCS.rglob("*.md")):
         name = page.relative_to(DOCS).as_posix()
@@ -765,6 +771,36 @@ def test_validate_still_rejects_a_negative_density(gradient, density, gradient_r
         validate_run(corrupt(gradient, "responses", "density", table), gradient_request)
 
 
+def test_scalar_domain_check_refuses_a_dip_at_a_clustered_stationary_point():
+    # (u - 0.3)^4 - 1e-6 dips below zero only at its fourth-order minimum, where the
+    # derivative has a triple root. chebroots may return that cluster with a
+    # rounding-size imaginary part on some of its roots, which the check drops, but a
+    # real matrix's eigenvalues come in conjugate pairs, so an odd cluster keeps one
+    # exactly real root, and the check sees the dip there.
+    root = np.polynomial.polynomial.polypow([-0.3, 1.0], 4)
+    coefficients = np.polynomial.chebyshev.poly2cheb(
+        np.polynomial.polynomial.polyadd(root, [-1e-6])
+    )
+    stationary = np.polynomial.chebyshev.chebroots(
+        np.polynomial.chebyshev.chebder(coefficients)
+    )
+    # Three stationary points within 1e-4 of the minimum (the cluster's spread is
+    # about 1e-5 at a triple root), at least one of them exactly real.
+    assert np.all(np.abs(stationary - 0.3) < 1e-4)
+    assert np.any(np.isreal(stationary))
+    # Positive at both ends, so only the stationary point can refuse it.
+    assert np.all(np.polynomial.chebyshev.chebval([-1.0, 1.0], coefficients) > 0)
+    table = PiecewiseChebyshev(
+        coefficients=coefficients[None, :],
+        breakpoints=np.array([0.0, 1.0]),
+        degrees=np.array([coefficients.size - 1]),
+        hard_kinks=np.empty(0),
+        budget_exceeded=False,
+    )
+    with pytest.raises(TranslationError, match=r"density must lie in \[0"):
+        _check_scalar_domain(table, "density")
+
+
 @pytest.fixture(scope="module")
 def raman_soliton_translation(envelope_grid, gnlse):
     """The soliton problem with a fused-silica Raman response beside its Kerr term."""
@@ -849,6 +885,145 @@ def test_validate_allows_a_fixed_fibre_to_go_without_the_fast_path(
     validate_run(
         corrupt(soliton, "responses", "prefactor_constant", None), soliton_request
     )
+
+
+# ------------------------------------------------------- dense observation's admission
+
+
+def observed_densely(run_request):
+    """Return a landed request adapted to dense observation, its replay dropped."""
+    return dataclasses.replace(
+        run_request,
+        replay=None,
+        observation=dataclasses.replace(run_request.observation, dense=True),
+    )
+
+
+def split_collar_run(field_grid, capillary, **extra):
+    """Assemble the gradient capillary under the per-step temporal collar."""
+    start = GaussianPulse(wavelength=800e-9, fwhm=10e-15, energy=1e-6).build(field_grid)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MaterialRangeWarning)
+        return assemble(
+            field_grid,
+            capillary,
+            [KerrResponse(chi3=2.2e-52, thg=True)],
+            start,
+            controller=PIController(rtol=1e-8, atol=1e-14),
+            save_planes=[0.1, 0.2],
+            dz_max=0.01,
+            dz_init=1e-4,
+            absorber=absorber(field_grid),
+            absorber_scheme="split_step",
+            **extra,
+        )
+
+
+def noisy_run(envelope_grid, gnlse, **extra):
+    """Assemble the soliton launched with the 'modified' noise draw."""
+    start = SechPulse(wavelength=WAVELENGTH, width=TAU0, peak_power=1.0).build(
+        envelope_grid
+    )
+    return assemble(
+        envelope_grid,
+        gnlse.mode,
+        [gnlse.kerr],
+        start,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[1.0],
+        dz_max=0.05,
+        dz_init=1e-4,
+        noise=modified_noise(envelope_grid, np.random.default_rng(3)),
+        **GNLSE,
+        **extra,
+    )
+
+
+@pytest.fixture(scope="module")
+def split_collar_translation(field_grid, capillary):
+    """The split-collar capillary, landed on a fixed schedule."""
+    schedule = FixedSchedule.uniform(0.0, 0.2, 0.01, save_planes=[0.1, 0.2])
+    return split_collar_run(field_grid, capillary, schedule=schedule)
+
+
+@pytest.fixture(scope="module")
+def noisy_translation(envelope_grid, gnlse):
+    """The noisy soliton, landed."""
+    return noisy_run(envelope_grid, gnlse)
+
+
+@pytest.fixture(scope="module")
+def coupled_translation(field_grid):
+    """A constant-fill capillary carrying a zero constant-Schur coupled flow."""
+    start = GaussianPulse(wavelength=800e-9, fwhm=10e-15, energy=1e-6).build(field_grid)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MaterialRangeWarning)
+        problem, run_request = assemble(
+            field_grid,
+            MarcatiliMode(125e-6, "He", 1.0, cladding=1.45),
+            [KerrResponse(chi3=2.2e-52, thg=True)],
+            start,
+            controller=PIController(rtol=1e-8, atol=1e-14),
+            save_planes=[0.1, 0.2],
+            dz_max=0.01,
+            dz_init=1e-4,
+        )
+    flow = constant_schur_flow(
+        problem.grids.omega,
+        problem.linear.phi_breakpoints[[0, -1]],
+        np.zeros((1, 1, problem.grids.omega.size), dtype=complex),
+        dz_max=run_request.stepper.dz_max,
+        condition_limit=1e6,
+        gauge_id="test",
+        certificate_id="constant-schur",
+    )
+    linear = dataclasses.replace(problem.linear, coupled_flow=flow)
+    return dataclasses.replace(problem, linear=linear), run_request
+
+
+@pytest.mark.parametrize(
+    ("which", "reason"),
+    [
+        ("split_collar_translation", "per-step temporal collar"),
+        ("noisy_translation", "'modified' noise model"),
+        ("coupled_translation", "a coupled linear flow"),
+    ],
+)
+def test_validate_run_refuses_a_request_adapted_to_dense_observation(
+    request, which, reason
+):
+    # The landed request is admitted; the same problem observed densely is refused
+    # where a backend is built, not only where the request was first assembled.
+    problem, landed = request.getfixturevalue(which)
+    assert not landed.observation.dense
+    assert validate_run(problem, landed) is None
+    with pytest.raises(TranslationError, match=reason):
+        validate_run(problem, observed_densely(landed))
+
+
+def test_validate_run_admits_a_request_adapted_to_dense_observation(
+    soliton, soliton_request
+):
+    dense = observed_densely(soliton_request)
+    assert dense.stepper.interpolate_planes
+    assert validate_run(soliton, dense) is None
+
+
+@pytest.mark.parametrize(
+    ("which", "run", "inputs"),
+    [
+        ("split_collar_translation", split_collar_run, ("field_grid", "capillary")),
+        ("noisy_translation", noisy_run, ("envelope_grid", "gnlse")),
+    ],
+)
+def test_assembly_and_validate_run_refuse_dense_alike(request, which, run, inputs):
+    problem, landed = request.getfixturevalue(which)
+    with pytest.raises(TranslationError) as adapted:
+        validate_run(problem, observed_densely(landed))
+    arguments = [request.getfixturevalue(name) for name in inputs]
+    with pytest.raises(TranslationError) as assembled:
+        run(*arguments, interpolate_planes=True)
+    assert str(assembled.value) == str(adapted.value)
 
 
 # ------------------------------------------------------------------------ immutability
@@ -1017,62 +1192,6 @@ def test_a_broadcast_free_space_input_runs_as_its_expansion():
     assert expanded.initial.field0.strides[1] != 0
     # Both runs load the same copied state, so the entrance plane is the same bits.
     np.testing.assert_array_equal(held.plane_field(0), reference.plane_field(0))
-
-
-def test_the_stepper_group_refuses_planes_that_do_not_increase():
-    with pytest.raises(TranslationError, match="non-empty and increasing"):
-        StepperSettings(
-            DOPRI5,
-            PIController(rtol=1e-8, atol=1e-14),
-            1e-9,
-            0.1,
-            1e-3,
-            1.1,
-            None,
-            [1.0, 0.5],
-            "tabulate",
-        )
-
-
-def test_the_stepper_group_leaves_the_caller_s_planes_writeable():
-    planes = np.array([0.5, 1.0])
-    settings = StepperSettings(
-        DOPRI5,
-        PIController(rtol=1e-8, atol=1e-14),
-        1e-9,
-        0.1,
-        1e-3,
-        1.1,
-        None,
-        planes,
-        "tabulate",
-    )
-    held = cast("np.ndarray", settings.save_planes)
-    assert planes.flags.writeable
-    assert not held.flags.writeable
-    # Not a view either: writing the caller's array later leaves the settings alone.
-    planes[0] = 0.25
-    assert held[0] == 0.5
-
-
-def _stepper(controller, integrator):
-    """Return stepper settings with one controller and one integrator."""
-    return StepperSettings(
-        DOPRI5, controller, 1e-9, 0.1, 1e-3, 1.1, None, [0.5, 1.0], "tabulate",
-        integrator=integrator,
-    )  # fmt: skip
-
-
-def test_the_adams_march_refuses_the_controller_settings_it_ignores():
-    # It reads the tolerances, the weights and the region, and chooses its steps by its
-    # own safety, min_factor and max_growth: anything else would be silently unused.
-    plain = PIController(rtol=1e-8, atol=1e-14, weights=None, region="active")
-    _stepper(plain, Multistep())
-    tuned = PIController(rtol=1e-8, atol=1e-14, safety=0.5, reject_free=True)
-    with pytest.raises(TranslationError, match="safety, reject_free would be ignored"):
-        _stepper(tuned, Multistep())
-    # The Runge-Kutta march reads them all.
-    _stepper(tuned, None)
 
 
 def test_the_stats_request_is_the_catalogue_object(
@@ -1521,7 +1640,7 @@ def radial_problem():
         ),
         noise=None,
     )
-    return simulation.translate(), simulation._run_request()
+    return simulation.translate(), simulation.run_request()
 
 
 def test_validate_pairs_the_plane_measure_with_spatial_geometry(
@@ -1553,3 +1672,37 @@ def test_validate_pairs_the_plane_measure_with_spatial_geometry(
             ),
             radial_request,
         )
+
+
+def test_every_table_along_z_is_named_by_its_own_leaf():
+    """A span refusal names the leaf a reader can find on the problem.
+
+    A pressure gradient carries both the operator and the prefactor as parameter
+    expansions, so every optional weight table is present.
+    """
+    from solprop.translate.problem import _walk_tables  # noqa: PLC0415
+
+    grid = FieldGrid.from_limits(0.2, 800e-9, (200e-9, 4e-6), 100e-15)
+    mode = MarcatiliMode(
+        125e-6, "He", PressureGradient.two_point(0.2, 2.0, 0.2), cladding=1.45
+    )
+    start = GaussianPulse(wavelength=800e-9, fwhm=10e-15, energy=1e-6).build(grid)
+    problem, _ = assemble(
+        grid,
+        mode,
+        [KerrResponse(chi3=2.2e-52, thg=True)],
+        start,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[0.1, 0.2],
+        dz_max=0.01,
+        dz_init=1e-4,
+    )
+    assert problem.responses.prefactor_expansion is not None
+    for name, table in _walk_tables(problem):
+        found: object = problem
+        for part in name.split("."):
+            attribute, _, index = part.partition("[")
+            found = getattr(found, attribute)
+            if index:
+                found = found[int(index.rstrip("]"))]  # pyright: ignore[reportIndexIssue]
+        assert found is table, name

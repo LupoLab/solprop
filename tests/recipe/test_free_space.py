@@ -318,7 +318,7 @@ PLANAR = textwrap.dedent(
 
 def _planar_call() -> Simulation:
     grid = EnvelopeGrid.from_limits(1e-2, 800e-9, (650e-9, 1000e-9), 400e-15)
-    modes = ModeCollection.slab(63.5e-6, (1, 3), "Ar", 1.0)
+    modes = ModeCollection.slab(63.5e-6, "Ar", 1.0, orders=(1, 3))
     return Simulation.from_planar(
         grid,
         PlanarGrid(modes, 1e-3, 16, n_x=24),
@@ -398,20 +398,6 @@ def test_the_execution_settings_are_refused_in_the_settings_table():
     with pytest.raises(RecipeError, match=r"\[execution\]") as caught:
         Recipe.loads(text).build()
     assert caught.value.parameter == "settings.fields"
-
-
-def test_a_double_precision_settings_table_still_builds_and_single_is_refused():
-    """``precision = "double"`` under settings is what solprop does anyway: dropped."""
-    double = RADIAL.replace(
-        'backend = "numpy_ref"', 'backend = "numpy_ref"\nprecision = "double"'
-    )
-    assert _hash(Recipe.loads(double).build()) == _hash(_radial_call())
-    single = Recipe.loads(double.replace('"double"', '"single"'))
-    with pytest.raises(
-        RecipeError, match=r"binary64 only \(ADR-077\); remove the key"
-    ) as caught:
-        single.build()
-    assert caught.value.parameter == "settings.precision"
 
 
 def test_what_only_python_holds_points_to_the_export():

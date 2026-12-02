@@ -89,8 +89,10 @@ contrast, raises.
 {py:class}`~solprop.profiles.ZProfile` paths at the plane's position; the catalogue gives
 each its own units.
 
-{py:func}`~solprop.stats.zdw` root-finds $\beta_2 = 0$ for each mode, which is why it is
-off by default. {py:func}`~solprop.stats.collect` narrows the search window to the grid's
+{py:func}`~solprop.stats.zdw` searches $\beta_2 = 0$ for each mode, which is why it is
+off by default; `collect` takes the zero nearest the grid's reference wavelength that no
+line separates from it, passing over fine structure such as silica's OH bands (the rule
+is in [mode sets](../waveguides/mode-sets.md)). {py:func}`~solprop.stats.collect` narrows the search window to the grid's
 own band with {py:func}`~solprop.stats.inband_wavelengths`, because a zero-dispersion
 point outside the simulated band says nothing about the run and hunting for one there
 drives every material model into extrapolation. Each call stands alone -- no search
@@ -158,4 +160,10 @@ $\alpha_{\rm user}(\omega_k)$ of the absorber's rate on every bin. With $W\equiv
 $S_a$ is $S^{\rm beam}$ and $S^{\rm ax}_a$ is `on_axis_spectrum`; $\delta\omega
 \sum_kS^{\rm beam}_k$ is `energy` on every interior bin, and $-\sum_jP_j$ is the
 derivative of `energy` along $z$ under the linear flow.
+
+An `exact` row replaces $W_a^p$ in $S_a$ and $W_a$ in $S^{\rm ax}_a$ by the weight
+$M_a(\mathbf k_c,\omega_k)$ of {py:func}`~solprop.spatial.exact_disc_weights`, the
+hole's exact integral over the grid's spectrum; for an aperture set with
+`field="nonlinear"` both $S_a$ and $S^{\rm ax}_a$ take $N=E-e^{(z-z_0)D}E(z_0)$ in place
+of $E$ ([SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0053-exact-disc-far-field.md)).
 

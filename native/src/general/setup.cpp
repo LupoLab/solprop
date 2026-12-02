@@ -3,9 +3,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The general workspace's construction: its allocations, uploads, FFT plans and
-// memory ledger.
+// memory ledger, all made once when a GeneralWorkspace is built, since a trial step
+// allocates and plans nothing (native/AGENTS.md).
+// Functions: the constructor (refusals, route choices and execution pools, then
+// allocate, upload and plan, the planning timed and its opaque allocations measured
+// through memory.hpp); allocate and its parts by concern (allocate_separable,
+// allocate_low_storage, allocate_statistics, allocate_raman, allocate_transforms,
+// allocate_forward_rows, allocate_absorbers, allocate_envelope_plasma,
+// allocate_plasma, allocate_split, allocate_parts); upload; the measured FFTW wisdom
+// (seed_free_wisdom, seed_modal_wisdom, seed_stream_wisdom); plan with
+// plan_transverse, plan_raman and plan_split; and memory_ledger with
+// base_memory_ledger, each persistent allocation's bytes by row.
 
-#include "workspace.hpp"
+#include "general_workspace.hpp"
+#include "memory.hpp"
 
 namespace solprop_native {
 
@@ -509,14 +520,14 @@ void GeneralWorkspace::allocate_transforms(const std::size_t columns,
   }
 }
 
-// The forward rows and spectra: the projection's, the absorber's, a device's pack and
-// the held and gated plasma currents'.
+// The forward rows and spectra: the projection's, the absorber's, the forward pack and
+// the held plasma current's.
 void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
                                              const std::size_t chunk_rows,
                                              const std::size_t temporal_columns) {
-  // A device's packed forward rows (`packs_forward`): the absorber's, the projection's,
-  // the coarse projection's and the held pack's, in that order, carved from one buffer
-  // and one spectrum.
+  // The packed forward rows (`packs_forward`): the absorber's, the projection's, the
+  // coarse projection's and the held pack's, carved from one buffer and one spectrum,
+  // in the host's or the device's order below.
   const bool pack = packs_forward();
   const std::size_t absorber_rows =
       pack && problem_.absorber.in_stage ? temporal_columns : 0;
@@ -652,17 +663,9 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
             : RealView2("solprop_native.absorber.fine_real", temporal_columns,
                         problem_.dims.n_to);
   }
-  if (field_plasma())
+  if (held_plasma()) {
     held_current_ =
         RealView2("solprop_native.held.current", chunk_rows, problem_.dims.n_to);
-  if (gated_plasma()) {
-    gated_prefix_ =
-        RealView2("solprop_native.gated.prefix", chunk_rows, problem_.dims.n_to);
-    if (problem_.plasma.band)
-      gated_filtered_ =
-          RealView2("solprop_native.gated.filtered", chunk_rows, problem_.dims.n_to);
-  }
-  if (held_plasma()) {
     held_derivative_ = RealView("solprop_native.held.derivative", problem_.dims.n_to);
     held_inverse_ = RealView("solprop_native.held.inverse", problem_.dims.n_omega);
     const bool radial = held_radial();
@@ -1018,6 +1021,9 @@ void GeneralWorkspace::allocate_parts() {
   }
   if (problem_.free_geometry() && !problem_.spatial.spectral_weights.empty())
     far_field_ = std::make_unique<FarFieldPass>(problem_, execution_space_);
+  if (problem_.spatial.far_field_launch)
+    launch_ = ComplexView2("solprop_native.far_field.launch", problem_.n_columns(),
+                           problem_.dims.n_omega);
   if (problem_.dispersive.enabled && problem_.separable_geometry()) {
     // The planar kind's slab rule in x; free space has none.
     const bool slab = problem_.slab_geometry();
@@ -1714,7 +1720,6 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
   return {
       {"held_current_host_derivative", reserved(problem_.grid.time_window_derivative)},
       {"held_current", bytes(held_current_)},
-      {"gated_current_prefix", bytes(gated_prefix_, gated_filtered_)},
       {"held_current_gj", held_streams_[0].bytes()},
       {"held_current_edge", held_streams_[1].bytes()},
       {"held_current_nonplasma", held_streams_[2].bytes()},
@@ -1865,6 +1870,9 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       {"spatial_statistics_partials", bytes(spatial_statistics_partials_)},
       {"far_field_partials", far_field_ ? far_field_->partial_bytes() : 0},
       {"far_field_tables", far_field_ ? far_field_->table_bytes() : 0},
+      {"far_field_exact_weights", far_field_ ? far_field_->exact_bytes() : 0},
+      {"far_field_exact_build", far_field_ ? far_field_->exact_build_bytes() : 0},
+      {"far_field_launch", bytes(launch_)},
       {"statistics_frequency_axis", bytes(omega_)},
       {"carrier", bytes(carrier_)},
       {"node_raman_drive", bytes(node_raman_drive_)},

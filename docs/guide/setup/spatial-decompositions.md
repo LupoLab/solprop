@@ -251,7 +251,7 @@ independently, and power never moves between them through the wall.
 $\partial_rE = ik_{\rm eff}E$ of the exact radial problem onto the retained basis
 $\mathrm{HE}_{11}\ldots\mathrm{HE}_{1N}$. The result is the rank-one generator
 $G = D + g(a)\,hh^{\rm T}$, where $h_m$ is the $m$-th mode's slope at the wall. It is
-carried as the `linear.coupled_flow` leaf ({class}`~solprop.modes.capillary.CoherentWall`,
+carried as the `linear.coupled_flow` leaf ({class}`~solprop.modes.wall.CoherentWall`,
 [the coherent wall](../waveguides/coherent-wall.md#the-coherent-wall)). `impedance="te_tm"` condenses the two
 conditions the glass really imposes, one for the tangential and one for the normal field.
 It couples the two radial families of one azimuthal order
@@ -267,7 +267,7 @@ taper's connection between the channels ([below](#guides-that-move-along-z)).
 **Valid when** the condensation is: it is quasi-static and paraxial. Three ratios —
 $u_N/(ka)$, $u_N/(k_0a)$ and $2N/|ak_{\rm eff}|$ — are computed over the active band and
 recorded. The run warns within a factor ten of
-{attr}`~solprop.modes.capillary.CoherentWall.validity_limit` and refuses above it.
+{attr}`~solprop.modes.wall.CoherentWall.validity_limit` and refuses above it.
 
 **Not valid when** the set is not contiguous from `HE_11`, spans two azimuthal orders or
 two polarisations, sits beside a tube lattice or a noise model, or declares a loss other
@@ -299,7 +299,7 @@ with {class}`~solprop.modes.antiresonant.VincettiMode` supplying the index.
 $r$, wall $t$, $N$ of them, clear gap $\delta = 2[(a+r)\sin(\pi/N) - r]$ — enter only
 through the fitted $n_{\rm eff}(\omega)$ and loss of Vincetti (2016), Vincetti and Rosa
 (2019) and Rosa, Melli and Vincetti (2021), in the form set out in
-[the five conventions](../waveguides/antiresonant.md#the-five-conventions).
+[the four conventions](../waveguides/antiresonant.md#the-four-conventions).
 
 **Propagation.** Exactly the capillary's. The field normalisation and the protocol's
 `aeff` are Marcatili's. The fitted area `effective_area(omega)` is a
@@ -344,7 +344,7 @@ exterior field has fallen by a factor $10^8$. Normalisation and area integrate a
 n2=...)` or `Simulation.from_gnlse`: the fibre supplies $\beta(\omega)$, its loss and
 `aeff()`. Vector, through the general route below:
 `ModalGuide.from_step_index(...).field_provider` is a
-{class}`~solprop.modes.guide.StepIndexProvider`, and
+{class}`~solprop.modes.stepindex_vector.StepIndexProvider`, and
 `ModalGuide.from_provider(provider, knots, nodes=...)` solves it over the band.
 `prop_waveguide` refuses a bare `StepIndexMode` and names the entry to use.
 
@@ -435,7 +435,7 @@ agreement is where the scalar routes on this page are the same physics.
 **Not valid when** the route refuses it; the refusals are not approximations:
 `peak_intensity` and the scalar-route power names (use `analytic_flux`), `quadrature_error`
 (no embedded rule), a nonorthogonal basis, a guide that does not span the active band,
-`n_pol` > 1, and numeric `observable_rtol` ([declared, refused,
+and `n_pol` > 1 ([declared, refused,
 recorded](../waveguides/general-modal.md#declared-refused-recorded)).
 
 **Entry point.** `prop_waveguide((), length, provider=guide, ...)` and

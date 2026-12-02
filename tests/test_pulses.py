@@ -15,6 +15,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from numpy.testing import assert_allclose
 
+from runtime_types import unchecked
 from solprop import _process, fourier
 from solprop.constants import C
 from solprop.exceptions import PulseError
@@ -120,7 +121,7 @@ def test_the_requested_peak_power_is_realised_exactly(grid_name, request):
 def test_the_peak_power_is_taken_after_the_spectral_phase(grid_name, request):
     grid = request.getfixturevalue(grid_name)
     chirped = GaussianPulse(
-        wavelength=WAVELENGTH, fwhm=FWHM, peak_power=3e9, phase=(0.0, 0.0, 2e-27)
+        wavelength=WAVELENGTH, fwhm=FWHM, peak_power=3e9, phases=(0.0, 0.0, 2e-27)
     )
     flat = GaussianPulse(wavelength=WAVELENGTH, fwhm=FWHM, peak_power=3e9)
     chirped_energy = fourier.energy_omega(
@@ -140,7 +141,7 @@ def test_a_spectral_phase_does_not_change_the_energy(grid_name, request):
         wavelength=WAVELENGTH,
         fwhm=FWHM,
         energy=ENERGY,
-        phase=(1.1, 5e-15, 3e-27, 1e-41),
+        phases=(1.1, 5e-15, 3e-27, 1e-41),
         t0=100e-15,
     )
     for pulse in (plain, phased):
@@ -313,7 +314,7 @@ def test_a_positive_delay_moves_the_pulse_later(t0, grid_name, request):
 def test_a_group_delay_coefficient_moves_the_pulse_later(grid_name, request):
     grid = request.getfixturevalue(grid_name)
     spectrum = GaussianPulse(
-        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phase=(0.0, 120e-15)
+        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phases=(0.0, 120e-15)
     ).build(grid)[0, 0]
     # The first-order Taylor coefficient is the group delay, so it must act exactly as
     # t0 does; that is what makes the two ways of writing a delay interchangeable.
@@ -325,7 +326,7 @@ def test_a_positive_gdd_chirps_the_pulse_positively(grid_name, request):
     grid = request.getfixturevalue(grid_name)
     gdd = 2e-27
     spectrum = GaussianPulse(
-        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phase=(0.0, 0.0, gdd)
+        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phases=(0.0, 0.0, gdd)
     ).build(grid)[0, 0]
     signal = analytic(spectrum, grid)
     power = np.abs(signal) ** 2
@@ -334,7 +335,7 @@ def test_a_positive_gdd_chirps_the_pulse_positively(grid_name, request):
     slope = np.polyfit(grid.t[keep], instantaneous[keep], 1, w=np.sqrt(power[keep]))[0]
     assert slope > 0.0
     with_negative = GaussianPulse(
-        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phase=(0.0, 0.0, -gdd)
+        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phases=(0.0, 0.0, -gdd)
     ).build(grid)[0, 0]
     mirror = analytic(with_negative, grid)
     mirror_power = np.abs(mirror) ** 2
@@ -355,7 +356,7 @@ def test_a_taylor_phase_gives_the_group_delay_it_asks_for(grid_name, request):
     grid = request.getfixturevalue(grid_name)
     gdd = 2e-27
     spectrum = GaussianPulse(
-        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phase=(0.0, 0.0, gdd)
+        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phases=(0.0, 0.0, gdd)
     ).build(grid)[0, 0]
     optics = fourier.spectrum_to_optics(spectrum, kind=grid.kind)
     band = np.abs(spectrum) > 0.05 * np.abs(spectrum).max()
@@ -370,10 +371,44 @@ def test_a_taylor_phase_gives_the_group_delay_it_asks_for(grid_name, request):
 
 
 @pytest.mark.parametrize("grid_name", GRIDS)
+def test_third_and_fourth_order_phases_give_the_group_delay_they_ask_for(
+    grid_name, request
+):
+    grid = request.getfixturevalue(grid_name)
+    # About 0.2 ps of group delay at the band's edge from each term: well inside the
+    # 2 ps window, and under a radian of phase between neighbouring bins to unwrap.
+    tod, fod = 20000e-45, 3e5 * 1e-60
+    spectrum = GaussianPulse(
+        wavelength=WAVELENGTH,
+        fwhm=FWHM,
+        energy=ENERGY,
+        phases=(0.0, 0.0, 0.0, tod, fod),
+    ).build(grid)[0, 0]
+    optics = fourier.spectrum_to_optics(spectrum, kind=grid.kind)
+    band = np.abs(spectrum) > 0.05 * np.abs(spectrum).max()
+    order = np.argsort(grid.omega[band])
+    omega = grid.omega[band][order]
+    delay = np.gradient(np.unwrap(np.angle(optics[band][order])), omega)[1:-1]
+    detuning = omega[1:-1] - 2.0 * np.pi * C / WAVELENGTH
+    reach = float(np.max(np.abs(detuning)))
+    cubic = np.polynomial.Polynomial.fit(
+        detuning / reach, delay, 3, domain=[-1, 1], window=[-1, 1]
+    ).coef
+    # The group delay of c3 x^3/3! + c4 x^4/4! is c3 x^2/2 + c4 x^3/6. A central
+    # difference of a quartic phase is exact in those two coefficients (its error
+    # adds only h^2 c3/6 and h^2 c4 x/6), so the fit recovers them to rounding: a few
+    # eps of 20 rad of phase over 2h ~ 5e12 rad/s is ~1e-27 s, under 1e-14 of the
+    # 0.3 ps delay at the edge (1e-15 measured); 1e-10 leaves the fit's conditioning
+    # ample room and is far below the factor 6 or 24 of a wrong factorial.
+    assert_allclose(cubic[2], tod / 2 * reach**2, rtol=1e-10, atol=0.0)
+    assert_allclose(cubic[3], fod / 6 * reach**3, rtol=1e-10, atol=0.0)
+
+
+@pytest.mark.parametrize("grid_name", GRIDS)
 def test_the_spectrum_helpers_round_trip_a_built_pulse(grid_name, request):
     grid = request.getfixturevalue(grid_name)
     spectrum = GaussianPulse(
-        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phase=(0.3, 0.0, 1e-27)
+        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phases=(0.3, 0.0, 1e-27)
     ).build(grid)[0, 0]
     optics = fourier.spectrum_to_optics(spectrum, kind=grid.kind)
     # Conjugation and a multiplication by +-1 are exact: a structural contract.
@@ -387,7 +422,7 @@ def test_the_carrier_envelope_phase_is_the_zeroth_taylor_coefficient(field_grid)
         field_grid
     )[0, 0]
     shifted = GaussianPulse(
-        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phase=(0.5 * np.pi,)
+        wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, phases=(0.5 * np.pi,)
     ).build(field_grid)[0, 0]
     band = np.abs(plain) > 0.05 * np.abs(plain).max()
     difference = np.angle(
@@ -867,7 +902,7 @@ def test_a_time_record_expands_its_further_phase_about_the_wavelength_given(
     t = np.linspace(-100e-15, 100e-15, 2048)
     record = gaussians_on_a_carrier(t, ((0.0, 1.0),))
     pulse = TimeDataPulse(
-        t=t, field=record, energy=ENERGY, phase=(0.0, 30e-15), wavelength=900e-9
+        t=t, field=record, energy=ENERGY, phases=(0.0, 30e-15), wavelength=900e-9
     )
     assert_allclose(pulse.reference_wavelength, 900e-9, rtol=1e-15, atol=0.0)
     # A pure first-order phase is a delay, wherever it is expanded.
@@ -1035,7 +1070,7 @@ def test_a_broadband_cw_field_is_wider_than_a_monochromatic_one(envelope_grid):
         ({"wavelength": -800e-9}, "wavelength must be finite and positive"),
         ({"fwhm": -30e-15}, "fwhm must be finite and positive"),
         ({"m": 0}, "m must be a super-Gaussian order"),
-        ({"phase": (1.0, math.inf)}, "phase coefficient must be finite"),
+        ({"phases": (1.0, math.inf)}, "phase coefficient must be finite"),
     ],
 )
 def test_gaussian_pulse_validation_rejects_bad_settings(overrides, message):
@@ -1279,7 +1314,7 @@ def test_energy_and_arrival_hold_for_any_pulse(fwhm, energy, gdd, t0, kind):
         else EnvelopeGrid.from_limits(1.0, WAVELENGTH, LIMITS, TRANGE)
     )
     spectrum = GaussianPulse(
-        wavelength=WAVELENGTH, fwhm=fwhm, energy=energy, phase=(0.0, 0.0, gdd), t0=t0
+        wavelength=WAVELENGTH, fwhm=fwhm, energy=energy, phases=(0.0, 0.0, gdd), t0=t0
     ).build(grid)[0, 0]
     realised = fourier.energy_omega(spectrum, grid.dt, kind=grid.kind)
     assert_allclose(realised, energy, rtol=1e-12, atol=0.0)
@@ -1315,3 +1350,73 @@ def test_a_large_launch_is_the_same_on_any_number_of_threads(
     budget = dataclasses.replace(_process.thread_budget(), threads=workers)
     monkeypatch.setattr(_process, "thread_budget", lambda: budget)
     assert pulse.build(grid, space, medium=medium).tobytes() == serial.tobytes()
+
+
+@pytest.mark.parametrize("m", [1.5, True, 2.0], ids=["fraction", "bool", "float"])
+def test_a_gaussian_pulse_refuses_an_order_that_is_not_an_integer(m):
+    # The same integer check as SpatialPulse's, naming the same parameter. The test
+    # session's annotation check would refuse a float before the constructor's own
+    # check runs; a user's session has none, so the constructor is called past it.
+    pulse = object.__new__(GaussianPulse)
+    with pytest.raises(PulseError, match="m must be a super-Gaussian order") as caught:
+        unchecked(GaussianPulse.__init__)(
+            pulse, wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, m=m
+        )
+    assert caught.value.parameter == "m"
+
+
+@pytest.mark.parametrize("kind", ["temporal", "spatial"])
+def test_a_numpy_integer_is_a_super_gaussian_order(kind):
+    """An order from ``np.arange`` is taken, and kept as a Python int."""
+    from solprop.pulses import SpatialPulse  # noqa: PLC0415
+
+    # The test session's annotation check refuses a NumPy integer for `int`; a user's
+    # session has none, so the constructor is called past it.
+    pulse = object.__new__(GaussianPulse)
+    unchecked(GaussianPulse.__init__)(
+        pulse, wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY, m=np.int64(2)
+    )
+    if kind == "spatial":
+        temporal, pulse = pulse, object.__new__(SpatialPulse)
+        unchecked(SpatialPulse.__init__)(pulse, temporal, 1e-3, m=np.int64(2))
+    assert type(pulse.m) is int
+    assert pulse.m == 2
+
+
+def test_a_pulse_sum_refuses_a_beam_as_a_temporal_member():
+    from solprop.pulses import PulseSum, SpatialPulse, SpatialPulseSum  # noqa: PLC0415
+
+    temporal = GaussianPulse(wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY)
+    beam = SpatialPulse(temporal, 1e-3)
+    for member in (beam, SpatialPulseSum((beam,))):
+        with pytest.raises(PulseError, match="member 1 of the PulseSum is a"):
+            PulseSum((temporal, member))  # pyright: ignore[reportArgumentType]
+
+
+def test_a_spatial_pulse_refuses_a_beam_as_its_temporal_pulse():
+    from solprop.pulses import SpatialPulse, SpatialPulseSum  # noqa: PLC0415
+
+    temporal = GaussianPulse(wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY)
+    beam = SpatialPulse(temporal, 1e-3)
+    for inner in (beam, SpatialPulseSum((beam,))):
+        with pytest.raises(PulseError, match="temporal pulse") as caught:
+            SpatialPulse(inner, 1e-3)  # pyright: ignore[reportArgumentType]
+        assert caught.value.parameter == "temporal"
+
+
+def test_a_planar_launch_is_described_by_its_real_keywords():
+    # The keyword is waist, as PlanarPulse(temporal, waist, waist_x=...) takes it.
+    from solprop.modes import PlanarGrid, SlabMode  # noqa: PLC0415
+    from solprop.pulses import PlanarPulse, SpatialPulse  # noqa: PLC0415
+    from solprop.spatial import SpatialMedium  # noqa: PLC0415
+
+    temporal = GaussianPulse(wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY)
+    planar = PlanarPulse(temporal, 400e-6, waist_x=40e-6)
+    assert "waist=400 um" in repr(planar)
+    assert "waist_y" not in repr(planar)
+    grid = EnvelopeGrid.from_limits(1e-4, WAVELENGTH, LIMITS, TRANGE)
+    space = PlanarGrid([SlabMode(63.5e-6, "Ar", 1.0)], 1e-3, 8)
+    with pytest.raises(PulseError, match=r"PlanarPulse\(temporal, waist, waist_x="):
+        SpatialPulse(temporal, 400e-6).build(
+            grid, space, medium=SpatialMedium("Ar", 1.0)
+        )

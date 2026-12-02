@@ -22,8 +22,20 @@ conversion built from Luna's own archived cladding and gas data, and the witness
 launch the *true* energy of Luna's pulse — the nominal energy times the
 launch-spectrum-weighted mean of `Re n_eff(ω, 0)`, 1.0000357 for the reduced M2 case
 and 1.0049222 for the reduced CtC case. That mean agrees with the true energy of the
-archives' own plane zero to 2e-16 on both RDW cases and the full CtC one, and to 1.2e-11
-on the reduced CtC one.
+reduced CtC archive's own plane zero to 1.2e-11.
+
+**Comparisons between time windows.** Runs on different windows differ by a band-edge
+term at first order in the window factor, whatever the boundary does: Kerr-generated
+content at the band's low-frequency edge, where the spectral collar and the mask are
+sampled on bins that move with the bin spacing. [SEP 21's phase
+0a](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0021-absorbing-boundaries.md#phase-0a--decisions-and-interim-findings) measured it, and no test holds it:
+widening the band from 1.6 to 3.2 µm cut the edge energy from 2.5e-3 to 1.4e-6 and the
+term about threefold; it floors every requested-window comparison at order 1e-5 (1.9e-5
+on the canonical case, [findings](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0021-absorbing-boundaries.md#phase-0a-report--2026-10-25) item 1); and
+field errors near 1e-4 on smooth windows are this term, not the boundary (item 13).
+A boundary is therefore measured with and without temporal absorption at equal window,
+or against references extrapolated as $2F(2M) - F(M)$, whose uncertainty there was 4e-6
+to 5e-5 per case ([the boundaries guide](../guide/numerics/boundaries.md#watching-the-windows-edges)).
 
 ## 1. The integrators and the tables
 
@@ -36,7 +48,7 @@ on the reduced CtC one.
 | the parameter expansion against the z table | 9.8e-10 on the RDW capillary and 4.9e-9 on the reduced M2 case, each two orders inside the tolerance both are built to | `tests/translate/test_linop.py` |
 | ionisation rate tables | relative error falls at fourth order as the knots double; 1e-6 relative at 257 knots for optmat's PPT form of every noble gas | `tests/translate/test_ionisation_tables.py` |
 | the plasma column's cumulative trapezoid | second order in the sample spacing on a constant field: 9.9e-5 at 8193 samples, falling by four at each doubling; a pre-ionised tone has the Drude susceptibility times the two integrals' multiplier, $((\theta/2)\cot(\theta/2))^2$, to round-off — 3.7e-8 short of it at $\theta = 4.7\times10^{-4}$, 0.8225 of it at the default grid's $\omega_{\max}$ and 0.7866 at $1.1\,\omega_{\max}$ (below) | `tests/nonlinear/test_plasma.py` |
-| the plasma column's band rule ([SEP 18](seps/archive/sep-0018-band-exact-plasma-integrals.md)) | the composite multiplier within a certified $10^{-5}$ of one across the active band; on ionising fields $\le 6.5\times10^{-6}$ per band against an independent reference, and over ten propagation steps $\le 4.2\times10^{-6}$ (below) | `tests/nonlinear/test_plasma_band*.py`, `tests/driver/test_plasma_band_propagation.py` |
+| the plasma column's band rule ([SEP 18](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0018-band-exact-plasma-integrals.md)) | the composite multiplier within a certified $10^{-5}$ of one across the active band; on ionising fields $\le 6.5\times10^{-6}$ per band against an independent reference, and over ten propagation steps $\le 4.2\times10^{-6}$ (below) | `tests/nonlinear/test_plasma_band*.py`, `tests/driver/test_plasma_band_propagation.py` |
 | the Raman kernel's normalisation | analytic against quadrature; the dephasing-capped decay exponent; the window residual reported at debug level | `tests/nonlinear/test_raman.py` |
 ```{eval-rst}
 .. plot::
@@ -93,7 +105,7 @@ the default `ffac = 6`. A physical-polarisation evaluation applies the rule thre
 $\int fE$ gives $J_{\rm free}$, and $\int(J_{\rm free} + J_{\rm loss})$ gives $P$. The loss
 current goes through one integral and the Drude term through two. The production
 column stops at the current and forms the held source in frequency
-([SEP 27](seps/archive/sep-0027-held-plasma-current.md)): its interior Drude multiplier
+([SEP 27](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0027-held-plasma-current.md)): its interior Drude multiplier
 has one integration factor, and its loss current has none. The two-integral values
 below qualify the direct physical response:
 
@@ -107,7 +119,7 @@ below qualify the direct physical response:
 The two-integral identity on a pre-ionised tone is exact to round-off and held by
 `tests/nonlinear/test_plasma.py`. That is the trapezoid rule, `integration="trapezoid"`,
 which the comparisons with Luna use. The band rule of
-[SEP 18](seps/archive/sep-0018-band-exact-plasma-integrals.md) filters each integrand with taps
+[SEP 18](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0018-band-exact-plasma-integrals.md) filters each integrand with taps
 designed for the grid ([field plasma](../guide/media/field-plasma.md#how-the-current-integrals-are-formed)).
 It brings the composite multiplier to within a certified $10^{-5}$ of one across the
 active band: $K = 4$ and $4.92\times10^{-6}$ at `ffac = 6`, $K = 7$ at `ffac = 4`. It is
@@ -243,10 +255,7 @@ hyperpolarisability.
 fill reaching a true vacuum has `dp/dz` diverging at the exit. Measured on the reduced
 case at 250, 500 and 1000 fixed steps, all four rows run back to back, changing one
 thing at a time (coarser rungs exceed the in-stage absorber's stability limit, 5.5 mm on
-this metre, ADR-025). The plasma rows use the held-current source; the Luna comparisons
-below run the time-domain gated plasma source through a test-only hook
-(`tests/gated_source.py`), which `numpy_ref` and `native` both run, held to each other
-by `tests/backends/test_native_held_plasma.py`:
+this metre, ADR-025). The plasma rows use the held-current source:
 
 | fill | plasma | order |
 |---|---|---|
@@ -260,9 +269,6 @@ is the second candidate — and at these rungs it costs nothing: the switch-on i
 once the steps are fine enough, and the vacuum end never is, so the diverging `dp/dz` of
 [stepper.md](stepper.md) section 10, trap 5, is the whole of it. Coarser ladders, at which
 the plasma row is not yet asymptotic, attribute the gradient's cost to the plasma instead.
-
-The answer is converged regardless: two decades of tolerance move the reduced case's
-shape by 6.7e-6 under the default integrator (`m2_witness_metrics.json`).
 ```{eval-rst}
 .. plot::
    :filename-prefix: accuracy-m2-order
@@ -275,51 +281,33 @@ shape by 6.7e-6 under the default integrator (`m2_witness_metrics.json`).
 ```
 
 
-**Against Luna.** The witness is production Luna at `rtol = 1e-6`, the tolerance its
-interface cannot change; a second witness at `rtol = 1e-9` is the converged one. All rows
-are asserted in `tests/driver/test_prop_capillary.py`.
-
-| metric | reduced case (2 modes, 1 m) |
-|---|---|
-| fundamental, shape | 5.7e-2 |
-| fundamental, content | 1.02783 |
-| VUV band, 100–140 nm | 1.43× in the fundamental, 1.30× over both modes; arrival 4.730 fs against 4.622 fs |
-| second mode, energy | 1.107 |
-
-The witness runs use the true-power conversion and launch of the introduction; that
-launch moves the reduced M2 metrics by parts in 1e4 and not to zero, because the fill is
-a gradient, whose change of variables keeps a `−½[ln w(z) − ln w(0)]` term.
-
-Most of the reduced fundamental's 5.7e-2 shape is the witness rate's barrier-suppression
-factor, which Luna's rate lacks: the reduced case run as in
-`tests/driver/test_prop_capillary.py` with that factor alone off — Luna's own PPT, Stark
-shift and dipole factor kept — measures 2.0e-2 and a content of 0.995, and on optmat's
-default helium rate also 2.0e-2. Taking the Stark shift and the dipole factor off as well
-raises the shape again to 5.2e-2, so they are not part of the gap.
-
-On the full case the second mode is Luna's to converge: the `benchmark`-marked
-`test_the_full_m2_case_against_its_witness` holds solprop's second mode to between 0.97
-and 1.03 of Luna's own converged answer (`rtol = 1e-9`), where against production Luna
-it is between 0.45 and 0.7. With the barrier-suppression correction off the two codes'
-on-axis electron densities agree to 0.04 %, which is what excludes the rate as a cause.
+**Against Luna.** No exit spectrum of this case is compared with Luna. The comparisons
+were of the reduced case (two modes, 1 m: the fundamental's shape and content, the
+100–140 nm band and its arrival, the second mode's energy) and the full case (four
+modes, 1.5 m, against production Luna at `rtol = 1e-6` and a converged Luna at
+`rtol = 1e-9`), and each ran a private, test-only copy of the time-domain gated plasma
+source that Luna steps. Since [SEP 27](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0027-held-plasma-current.md)
+solprop's plasma is the held current, which no stored Luna run computes, so with that
+gated source removed nothing compares like with like, and the comparisons and their
+field archives went with it. What stays compared with Luna is what such a comparison
+controls for: the grid (bitwise), the helium susceptibility, its equation-of-state
+offset and the launch, all asserted in `tests/driver/test_prop_capillary.py`.
 
 
 ## 6. Milestone M4: the comb-to-continuum case
 
 All rows are asserted in `tests/driver/test_prop_capillary.py`. Luna is compared on the
-reduced case only; the full case (six modes, 0.3 m on a 4 ps window) is solprop's own.
+reduced case only (the fundamental alone, 0.1 m on a 2 ps window, without input noise);
+the full case (six modes, 0.3 m on a 4 ps window) is solprop's own. The two codes start
+from the same state (measured 1.8e-13 apart in total energy) and reach the same peak
+electron density (measured 1.1e-6 apart, bounded at 1e-3).
 
-| metric | reduced case (1 mode, 2 ps window, 0.1 m) |
-|---|---|
-| exit energy, ours over Luna's | 1.00001 |
-| fundamental, content | 1.00001 |
-| fundamental, shape | 0.03833 |
-
-The reduced case is the fundamental alone on a window five pulse widths wide, so the
-pump stays clear of both codes' temporal collars, and it runs without input noise.
-Noise-free, its Raman cascade grows only from rounding, so the two codes agree on the
-fundamental and its energy, and the shape row is the relative L2 distance of the
-normalised exit spectra. Seeded with shot noise the same case forms the cascade
+The exit-spectrum bounds (the fundamental's shape and content and the exit energy, each
+against Luna's) ran the private gated plasma source of section 5 under Luna's
+vibrational Raman amplitude, half of solprop's, and were dropped with it for the same
+reason: the time-domain gated integral no longer exists to compare like with like.
+The reduced case's window is five pulse widths wide, so the pump stays clear of both
+codes' temporal collars. Seeded with shot noise it forms the Raman cascade
 (`test_the_seeded_reduced_ctc_case_forms_the_raman_cascade`), which is asserted on
 solprop alone. The former reduced case, two modes on a 1 ps window, clipped the 400 fs
 pump at the window's edge, and the stimulated Raman scattering it seeded in both codes
@@ -330,7 +318,7 @@ was the boundary's (SEP 21, D2).
 The installed native backend against `numpy_ref`, bounds derived from summation lengths
 and then measured; the measured values are the native CPU build's unless a row names
 another. No comparison is bitwise
-([SEP 25](seps/archive/sep-0025-rounding-level-reproducibility.md)): independent
+([SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md)): independent
 floating-point computations are compared by numerical error — numpy's complex multiply
 can contract into a fused multiply-add where a compiled kernel's does not — so every
 round-off bound is a multiple of ε. The ladder has two kinds of row, and the criterion
@@ -338,8 +326,8 @@ follows the kind
 ([testing.md](testing.md) section 3):
 
 - **Matched discrete computations: rounding budgets** (class R). One application, one
-  step, eight steps, a kernel, a scan, two thread layouts, a batch member or a scan
-  point against the same computation alone: the same method, orders, history, schedule
+  step, eight steps, a kernel, a scan, two thread layouts or a scan point against the
+  same computation alone: the same method, orders, history, schedule
   and inputs on both sides. The bound is fixed from operation and reduction counts and
   transform lengths, with a margin, before anything is measured.
 - **Adaptive runs: accuracy envelopes** (class T). A full adaptive run, the reduced M2
@@ -363,19 +351,19 @@ relative-L2 bounds of `1e-10` and `1e-9`.
 | ladder rung | bound | measured | where |
 |---|---|---|---|
 | one linear application | 32 ε | 3.1e-22 (not bitwise: the contraction above) | `tests/backends/test_backend_ladder.py` |
-| one step | 16 ε | 3.8e-18 | `tests/backends/test_backend_ladder.py` |
-| eight steps | 128 ε | 2.2e-17 | `tests/backends/test_backend_ladder.py` |
+| one step | 16 ε | 3.8e-18 | the case catalogue's `ladder soliton` rows (`tests/backends/ladder_rows.py`) |
+| eight steps | 128 ε | 2.2e-17 | the case catalogue's `ladder soliton` rows (`tests/backends/ladder_rows.py`) |
 | a full adaptive soliton run | 1600 ε | 4.9e-16 | `tests/backends/test_backend_ladder.py` |
 | a capillary with an absorber and a kink | 3200 ε | 9.3e-16 | `tests/backends/test_backend_ladder.py` |
 | the analytic field family | 1e-13 | 2.2e-18 | `tests/backends/test_backend_ladder.py` |
 | the reduced M2 case | 1e-10 | 3.5e-14, at identical step counts | `tests/driver/test_prop_capillary.py` |
-| the reduced M2 case, native CUDA | 1e-10 | 5.5534e-13, at identical step counts | `tests/backends/test_native_gpu.py` (the `gpu` lane) |
+| the reduced M2 case, native CUDA | 1e-10 | 5.5534e-13, at identical step counts | `tests/driver/test_prop_capillary.py` (the slow lane on a CUDA build) |
 | native Raman kernel/convolution | operation-count and FFT-depth bounds fixed before execution | native host reference, all three drive forms and tail chunks pass | the native tests under `native/tests/native/` |
 | two runs, one thread against many, on one fixed schedule | the step's rounding budget from its reduction lengths | within it | `tests/backends/test_backend_ladder.py` |
 | same-backend resume through true-power output | 2.7e-16 of the global field peak; statistic-specific rounding bounds | field 1.77333e-16; energy up to 2.64009e-16; rate up to 5.06947e-15 | `tests/driver/test_resume.py` |
 | a run continued on the other backend | — | 2.2–2.7e-16 against either uninterrupted run | `tests/driver/test_resume.py` |
-| ten exponential Adams steps beside a coupled flow with every bin, or every other one, off the eigenbasis route (the augmented exponential's scaling and squaring against SciPy's `expm`), native CPU, eight cases | `B_10` at `flow_parity.adams_formation_bound`: 2.1e-10 to 1.5e-9 | 3.5e-16 to 5.9e-15 against `numpy_ref`, solprop's host engine and the eigenbasis route; each trial's assembled flow and moments within 1e-12 of `multistep.coupled_moments`, counts up to seven, with and without a carrier frame | `tests/driver/test_native_flow_session.py` (SEP 47 phase 4) |
-| ten exponential Adams steps beside a 17- and a 24-channel coupled flow, native CPU | `parity_bound`: 6.0e-10 and 4.6e-7 | 4.2e-16 against `numpy_ref`, 9.8e-18 and 3.3e-17 against solprop's host engine | `tests/driver/test_native_flow_session.py` (SEP 47 phase 4) |
+| ten exponential Adams steps beside a coupled flow with every bin, or every other one, off the eigenbasis route (the augmented exponential's scaling and squaring against SciPy's `expm`), native CPU, eight cases | `B_10` at `flow_parity.adams_formation_bound`: 2.1e-10 to 1.5e-9 | 3.5e-16 to 5.9e-15 against `numpy_ref`, solprop's host engine and the eigenbasis route; each trial's assembled flow and moments within 1e-12 of `multistep.coupled_moments`, counts up to seven, with and without a carrier frame | the case catalogue's `flow off route ...` rows (`tests/backends/flow_rows.py`); the eigenbasis route and the block functions in `tests/driver/test_native_flow_session.py` (SEP 47 phase 4) |
+| ten exponential Adams steps beside a 17- and a 24-channel coupled flow, native CPU | `parity_bound`: 6.0e-10 and 4.6e-7 | 4.2e-16 against `numpy_ref`, 9.8e-18 and 3.3e-17 against solprop's host engine | the case catalogue's `flow wide ...` rows (`tests/backends/flow_rows.py`, SEP 47 phase 4) |
 
 The measured columns of the ladder are the committed record. The native CPU and
 `native_cuda` series each cover all seven rungs through reduced M2; on a data-centre
@@ -440,13 +428,11 @@ most 3.7e-11 of the peak. So the size of a step difference says little about the
 earlier comparison of 1.9e-12 in the steps with 1.5e-10 in the field, a factor of 65, set side
 by side two effects of the plan, not a cause and its result.
 
-**Scans and batches** are execution paths, not numerical models: a scan point agrees with
-the same simulation run alone, and a batch member with the same member run singly under
-the same fixed schedule, within a matched-discrete rounding budget, on every backend (scan
-points under `Local` and a fresh `Pool`; batches of 1, 2 and 3 with a partial final
-group). Neither is required to be bitwise: a batch's lockstep reductions, its thread
-layout and a worker process's library state may order sums differently. A scan point or
-batch member run adaptively is class T against its own reference. The reduced M2 case on
+**Scans** are execution paths, not numerical models: a scan point agrees with the same
+simulation run alone within a matched-discrete rounding budget, on every backend (under
+`Local` and a fresh `Pool`). It is not required to be bitwise: a worker process's thread
+layout and library state may order sums differently. A scan point run adaptively is
+class T against its own reference. The reduced M2 case on
 the GPU agreed with the fixed-schedule CPU fields to 7.9e-14 (a diagnostic; no bound
 asserted). A calibrated reduced-M2 schedule
 (eight seeds, 515 steps) transfers to 4.7e-7 in its scalar metrics against `rtol = 1e-10`
@@ -480,18 +466,33 @@ card it runs on. On an AMD Instinct MI300X it fails 31 of its 120 cases with the
 field's contraction pragma removed
 ([#504](https://github.com/LupoLab/solprop/issues/504)).
 
+**An exact aperture** ([SEP 53](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0053-exact-disc-far-field.md)) integrates over
+the hole's disc, to rounding, the grid's trigonometric interpolant of each integrand's
+samples: $N$ for the on-axis amplitude, $\overline yN$ for its closure and $\eta|N|^2$ for
+the collected energy. That equals the physical integral only as far as the grid resolves
+the integrand. The amplitude needs the field inside the box, and the energy needs it inside
+half the box on each axis, so that its autocorrelation does not wrap. The admittance is no
+trigonometric polynomial of the grid, so the energy and the closure are resolved only as
+far as it varies slowly on the grid's scale. A one-sample field on a coarse grid near
+cutoff differs by $2\times10^{-3}$ (`tests/test_exact_disc_statistics.py`). A short
+propagated weak signal at a beam-resolving grid agrees with an independent integral using
+the true admittance to $3\times10^{-7}$ of the trace peak
+(`tests/backends/test_native_exact_disc.py`). The total field, whose input arms reach the
+box edge, fails the first condition, and an exact row is refused on it. So is a disc that
+reaches a transverse Nyquist limit on an active bin, which would integrate a periodic copy
+of the spectrum. No statistic reports these conditions; the manual gives a convergence
+check (enlarge the box, then refine the spacing, at fixed apertures). The weight's own
+error is that of two transforms of the grid's size and of the Bessel function $J_1$, which
+`numpy_ref` takes from SciPy and `native` evaluates from standard formulas to an absolute
+$2\times10^{-16}$ (`far_field_bessel_j1`); `tests/backends/test_native_exact_disc.py`
+holds the two backends' statistics to a bound formed from both.
+
 
 ## 8. Where Luna is not converged, and where the two codes still differ
 
-- **Luna's weak modes on a stiff case**: the second mode of the full M2 case at Luna's
-  default tolerance is far from its converged one (`rtol = 1e-9`, above); its global weak norm gives a
-  mode at a percent of the fundamental no relative error control, and the tolerance is
-  unsettable through its interface. The quadrature-off control excludes its two
-  first-order mechanisms, the right-endpoint operator and the per-step window, on that
-  case.
 - **Accepted-step counts.** Luna's are not reproducible across machines (4856 against 4851
   on one case); solprop's were identical on both when measured, an observation rather
-  than a requirement ([SEP 25](seps/archive/sep-0025-rounding-level-reproducibility.md)).
+  than a requirement ([SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md)).
   solprop takes 58 % fewer steps than Luna on the M2 case at the same nominal tolerance,
   because the two norms mean different things. On the reduced CtC case (one mode, 2 ps)
   it takes 3163 accepted steps to Luna's 205; that gap is recorded and not yet explained.
@@ -500,8 +501,7 @@ field's contraction pragma removed
 ## 9. Regenerating the numbers
 
 **The witnesses.** Every Luna witness has a generator beside it under `tests/data/`
-(`generate_luna_rdw.py`, `generate_luna_ctc.py`,
-`generate_luna_rdw_converged.py` and the others named
+(`generate_luna_rdw.py`, `generate_luna_ctc.py` and the others named
 `generate_luna_*.py`), each recording Luna's commit, the thread counts and the run time in
 its provenance; none is run by the suite, and nothing on this page needs a new Luna run.
 
@@ -564,15 +564,16 @@ SOLPROP_FFTW_PLAN=estimate SOLPROP_WRITE_RECORDS=1 \
 ```
 
 then each `benchmark`-marked writer by hand, per its own docstring — the two middle
-switches of the M2 order study and the full-size witness comparison. The environment
+switches of the M2 order study. The environment
 matters: the thread pins are the slow lane's own (`poe test-slow`) and `estimate` is
 the plan flag CI uses, so a record taken without them is compared in CI against a run
 that had them.
 
 The spatial record (§10) is written the same way, with an installed native wheel built
 from the same committed tree, by every module that calls
-`spatial_records.record_metric`, radial and Cartesian, in one session, so that each
-series' largest fraction is taken over all its cases:
+`spatial_records.record_metric`, radial and Cartesian, and the case catalogue's
+free-space rows (`tests/backends/free_rows.py`), in one session, so that each series'
+largest fraction is taken over all its cases:
 
 ```
 SOLPROP_WRITE_RECORDS=1 SOLPROP_NATIVE_THREADS=1 OMP_PROC_BIND=false \
@@ -586,15 +587,16 @@ SOLPROP_WRITE_RECORDS=1 SOLPROP_NATIVE_THREADS=1 OMP_PROC_BIND=false \
     tests/backends/test_free_memory.py tests/backends/test_free_noise.py \
     tests/backends/test_free_nonlinear.py tests/backends/test_free_statistics.py \
     tests/backends/test_spatial_execution.py \
-    tests/driver/test_prop_free.py tests/driver/test_prop_radial.py
+    tests/driver/test_prop_free.py tests/driver/test_prop_radial.py \
+    tests/backends/test_parity_catalogue.py -k "not catalogue or free"
 ```
 
 **A write run is not a green run**: it says at the end which files it wrote, and those
 are what is committed. And because a stored number is a regression witness, a genuine
 *improvement* fails its comparison — the order is to commit the code with the records
-red, regenerate, and commit the records. `uv run poe docs-clean` before `poe docs` if a
-figure looks stale: the plot directive decides from the page's own timestamp, not the
-record's.
+red, regenerate, and commit the records. `uv run poe docs-clean`, which removes the build
+output under `docs/_build`, before `poe docs` if a figure looks stale: the plot directive
+decides from the page's own timestamp, not the record's.
 
 ## 10. Free space, tabulated, step-index and rectangular modes
 
@@ -772,7 +774,7 @@ that comparison, not a general estimate for a changing basis.
 
 ## 12. Coupling between simulations
 
-A coupling ([SEP 31](seps/archive/sep-0031-simulation-coupling.md),
+A coupling ([SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md),
 [the manual's chapter](../guide/workflows/coupling.md)) joins two runs that each have
 their own accuracy envelope; the coupling adds its own, and the three are kept apart
 rather than folded into one number.

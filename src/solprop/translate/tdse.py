@@ -4,9 +4,21 @@
 
 """Define the provider-free host contract for the helium TDSE response.
 
-The seam holds immutable descriptors and owning SI arrays. The driver owns the
-optional native runtime, stable row chunks and transactional call reservations.
-No physical subtraction, calibration or density factor is applied here.
+The seam holds immutable descriptors and owning SI arrays; the driver owns the optional
+native runtime, stable row chunks and transactional call reservations. No physical
+subtraction, calibration or density factor is applied here.
+
+- :class:`TDSEDescriptor`: the resolved response identity the route carries
+  (:class:`solprop.translate.routes.TDSESource`), with its
+  :class:`AtomicWindowRecord` (:func:`resolve_atomic_window`) on the fine response
+  lattice (:func:`refine_response_grid`, :func:`lattice_times`).
+- :class:`TDSEBinding`: the driver's resource-owning atomic service, returning
+  :class:`TDSEResult` responses and charging calls through :class:`AtomicCallBudget`
+  and :class:`AtomicCallLedger`.
+- :func:`waveform_identity` hashes host waveforms for diagnostic reuse.
+
+The manual page is ``docs/guide/media/tdse.md``; the binding is
+``docs/dev/kernel-contract.md`` section 6.
 """
 
 import functools
@@ -70,6 +82,9 @@ HACC_NORM_GROWTH_LIMIT = 2.0
 TDSEPurpose = Literal["startup", "predictor", "corrected", "diagnostic"]
 """The relation of an evaluated field to the optical integration or diagnostics."""
 _PURPOSES = ("startup", "predictor", "corrected", "diagnostic")
+_MEMO_SIZE = 16
+"""Configurations each per-configuration memo keeps: a run reads one, and a long scan
+or a front-end session must not keep a gate array for every configuration it met."""
 
 
 def refine_response_grid(grid: TimeGrid, sampling: TDSESampling) -> FieldGrid:
@@ -396,7 +411,7 @@ def _hacc_setup() -> dict[str, object]:
     }
 
 
-@functools.cache
+@functools.lru_cache(maxsize=_MEMO_SIZE)
 def _window_from_json(encoded: str) -> AtomicWindowRecord | None:
     """Parse a descriptor's resolved atomic window once per configuration.
 
@@ -779,7 +794,7 @@ def _setup_fields(model: TDSEModel, setup: Mapping[str, object]) -> _SetupScalar
     return _SetupScalars(0, 0, str(setup["growing"]), 1e-3, None, False)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=_MEMO_SIZE)
 def _cached_response(encoded: str) -> TDSEGasResponse:
     """Rebuild a descriptor's response once per configuration."""
     return _response_from_json(encoded)
@@ -797,7 +812,7 @@ def _breakpoints_from_json(encoded: str) -> tuple[float, float, float, float]:
     return (collar.zero_low, collar.one_low, collar.one_high, collar.zero_high)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=_MEMO_SIZE)
 def _gate_derivative_from_json(
     encoded: str, *, error: bool = False
 ) -> Float[np.ndarray, " n_to"]:
@@ -813,7 +828,7 @@ def _gate_derivative_from_json(
     return hold(derivative)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=_MEMO_SIZE)
 def _gate_from_json(encoded: str) -> Float[np.ndarray, " n_to"] | None:
     """Evaluate a descriptor's window gate once per configuration.
 

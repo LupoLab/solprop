@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Host vector maths for the CPU kernels' transcendental passes (solprop ADR-059,
-# include/solprop_native/vmath.hpp): SLEEF's vector exp, log and sincos, its 1.0 ulp
+# include/solprop_native/runtime/vmath.hpp): SLEEF's vector exp, log and sincos, its 1.0 ulp
 # (u10) functions, called over contiguous blocks. glibc's scalar exp, cos and sin cost a
 # complex exponential 10 to 30 ns on an AMD EPYC 7763 and 9.8 ns on an Intel Xeon Gold
 # 6240, and SLEEF's AVX2 and AVX-512 functions take it 3 to 3.6 times faster at the same
 # worst error on the kernels' own arguments. On Apple silicon the system libm is already
 # about 3 ns, but SLEEF's AdvSIMD functions over the gathered blocks, and the passes and
-# lanes kernels they enable, ran an Apple M5 Max's cases faster once the plasma column
-# gathered its live samples: comb-to-continuum 0.84 at one thread and 0.87 at six, the
+# lanes kernels they enable, run an Apple M5 Max's cases faster since the plasma column
+# gathers its live samples: comb-to-continuum 0.84 at one thread and 0.87 at six, the
 # averaged helium 0.91, the Raman GNLSE 0.91, the graded-index guide level within its
-# A/A spread; geometric mean 0.934 (solprop issue #339, November 2026). Earlier, with
-# per-sample plasma kernels, it was 11.6 % slower there.
+# A/A spread; geometric mean 0.934 (solprop issue #339, November 2026). The gain depends
+# on that gathering: over per-sample plasma kernels SLEEF measured 11.6 % slower there.
 #
 # AUTO takes SLEEF on x86-64 CPU builds and on macOS arm64, and the system libm on Linux
 # aarch64 (where SLEEF measured level, 1.00 on a Neoverse V2) and in device builds, whose
@@ -28,6 +28,10 @@
 #
 # SLEEF 3.9.0 is fetched like Kokkos (FETCHCONTENT_SOURCE_DIR_SLEEF names a local copy
 # for an offline build) and linked static.
+#
+# Included by cmake/Dependencies.cmake; expects cmake/HostLibraries.cmake's
+# _device_build and _x86_processor. Defines SOLPROP_NATIVE_VECTOR_MATH (resolved),
+# SOLPROP_NATIVE_SLEEF_VERSION, sleef_SOURCE_DIR and solprop_native_link_vector_math().
 set(SOLPROP_NATIVE_SLEEF_VERSION "3.9.0")
 set(SOLPROP_NATIVE_VECTOR_MATH "AUTO" CACHE STRING
     "Host vector maths for the transcendental passes: AUTO, SLEEF or SCALAR")

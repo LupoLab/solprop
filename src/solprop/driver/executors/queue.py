@@ -2,7 +2,19 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Drain durable point work across controllers sharing a filesystem."""
+"""Drain durable point work across controllers sharing a filesystem.
+
+A :class:`Queue` directory holds an immutable manifest (the scan, its retention
+settings and its builder's identity), one state row per point and the published
+artifacts. Each controller claims points under a lock with a refreshed lease
+(``_Claim``, ``_Heartbeat``; the lock and row helpers are
+``solprop.driver.executors._queue_state``), runs them in its own
+:class:`~solprop.driver.executors.pool.Pool`, and publishes each result as a checked
+artifact only while its claim token still holds. :func:`collect` then validates the
+artifacts and writes them, idempotently, into the collected scan file through one
+locked writer. Leases, takeover and the publication order are in ``docs/dev/scans.md``
+("Durable executor implementation").
+"""
 
 import dataclasses
 import functools
@@ -10,6 +22,7 @@ import hashlib
 import inspect
 import json
 import math
+import os
 import pickle
 import sys
 import threading
@@ -25,6 +38,7 @@ import h5py
 import numpy as np
 
 from solprop._durable import sync_directory
+from solprop._identity import text_digest
 from solprop.driver._scan_model import Scan, ScanPoint
 from solprop.driver.executors._queue_state import (
     atomic_json,
@@ -37,14 +51,17 @@ from solprop.driver.executors._queue_state import (
 )
 from solprop.driver.executors._request import ScanRequest
 from solprop.driver.executors.pool import Pool
-from solprop.exceptions import DriverError, OutputError
-from solprop.output.hdf5 import _dataset, _group
-from solprop.output.scan import PointResult, ScanWriter, _hash, _json
+from solprop.exceptions import DriverError, ExecutorError, OutputError
+from solprop.output.hdf5 import _dataset, _group, read_recipe, write_recipe
+from solprop.output.records import RecipeRecord
+from solprop.output.scan import PointResult, ScanWriter, _json
 from solprop.output.scan_artifacts import artifact_digest, read_artifact, write_artifact
-from solprop.output.serialisation import _decode
+from solprop.output.serialisation import deserialise
 from solprop.processing.scans import ScanOutput
 
 __all__ = ["Queue", "collect"]
+
+_RECIPE = "recipe.h5"
 
 
 def _point(job: object) -> ScanPoint:
@@ -57,7 +74,26 @@ def _point(job: object) -> ScanPoint:
 
 def _point_id(point: ScanPoint) -> str:
     """Bind a claim to its global index, variable values and derived seed."""
-    return _hash(_json(point))
+    return text_digest(_json(point))
+
+
+def _keep_recipe(path: Path, record: RecipeRecord | None) -> None:
+    """Keep the scan's recipe in the queue, once, for :func:`collect` to record.
+
+    Outside the manifest and its scan identity, as a scan file keeps it outside the
+    run records: a recipe is provenance, written once and never rewritten.
+    """
+    target = path / _RECIPE
+    if record is None or target.exists():
+        return
+    staged = path / f".{uuid.uuid4().hex}{_RECIPE}"
+    with h5py.File(staged, "x") as file:
+        write_recipe(file, record)
+    # Windows commits a file only through a handle open for writing.
+    with staged.open("r+b") as stream:
+        os.fsync(stream.fileno())
+    staged.replace(target)
+    sync_directory(path)
 
 
 def _filename(manifest: Mapping, index: int) -> str:
@@ -97,7 +133,7 @@ def _restore_scan(manifest: Mapping) -> Scan:
     """
     description = json.loads(manifest["description"])
     variables = {
-        name: cast(np.ndarray, _decode(description["variables"][name]))
+        name: cast(np.ndarray, deserialise(description["variables"][name]))
         for name in description["order"]
     }
     return Scan(description["name"], base_seed=description["base_seed"], **variables)
@@ -222,7 +258,7 @@ class _Heartbeat:
     def check(self) -> None:
         """Raise a captured heartbeat failure before dispatch continues."""
         if self.error is not None:
-            raise DriverError(f"queue lease refresh failed:\n{self.error}")
+            raise ExecutorError(f"queue lease refresh failed:\n{self.error}")
 
     def close(self) -> None:
         """Stop the refresher and propagate any failure."""
@@ -311,7 +347,7 @@ class Queue:
                 "settings": settings,
             }
         )
-        self._scan_id = _hash(description)
+        self._scan_id = text_digest(description)
         self._retry = retry_failed
         manifest = {
             "queue_schema_version": 1,
@@ -328,6 +364,7 @@ class Queue:
                 )
             if not saved.exists():
                 atomic_json(saved, manifest)
+            _keep_recipe(self.path, request.recipe)
             if (
                 not (self.path / "queue.json").exists()
                 and not (self.path / ".done").exists()
@@ -463,7 +500,7 @@ def collect(path: Path | str, output: Path | str) -> ScanOutput:
     manifest = read_json(path / "manifest.json")
     if (
         manifest.get("queue_schema_version") != 1
-        or _hash(manifest["description"]) != manifest["scan_id"]
+        or text_digest(manifest["description"]) != manifest["scan_id"]
     ):
         raise OutputError("invalid queue manifest version or description digest")
     scan = _restore_scan(manifest)
@@ -486,6 +523,10 @@ def collect(path: Path | str, output: Path | str) -> ScanOutput:
             )
             changed = True
         changed |= _collect_points(path, manifest, record, writer)
+        if (path / _RECIPE).exists() and "recipe" not in writer.file:
+            with h5py.File(path / _RECIPE, "r") as file:
+                writer.record_recipe(read_recipe(file))
+            changed = True
         seen = set(
             json.loads(str(writer.file.attrs.get("collected_controllers", "[]")))
         )

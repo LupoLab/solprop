@@ -16,25 +16,18 @@ from mixture_cases import AnalyticRate, mixture_case
 from selected_backend import selected_backend
 from solprop.constants import K_B
 from solprop.driver import Simulation, prop_capillary
-from solprop.driver.mixtures import is_air
 from solprop.exceptions import DriverError, MaterialError
 from solprop.grid import EnvelopeGrid
 from solprop.modes import MarcatiliMode
 from solprop.nonlinear.gnlse import SpecifiedMode
 from solprop.nonlinear.responses import PlasmaResponse
-from solprop.physdata import Gas, Mixture
+from solprop.physdata import Mixture
 from solprop.physdata.raman_types import Dephasing, Linewidth
 from solprop.physdata.sellmeier import gamma
 from solprop.processing import species_ionisation, species_ionisation_energy
 from solprop.profiles import Constant
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule
-
-
-@pytest.mark.parametrize("material", [Gas.Air, "air", " AIR ", Gas.He, "He"])
-def test_air_selection_accepts_the_enum_and_normalised_name(material):
-    assert is_air(material) == (material in (Gas.Air, "air", " AIR "))
-
 
 COLLAR_STEPS = 1600
 """Replayed steps under the in-stage collar's limit for the default integrator."""
@@ -65,7 +58,7 @@ def construct(mixture, grid, **options):
                     "n_r": 8,
                     "n_save": 2,
                     "plasma": {mixture.labels[0]: AnalyticRate()},
-                    "loss": False,
+                    "loss_scale": 0.0,
                     "cladding": 1.45,
                     "ionisation_field_range": (1e7, 1e11),
                 }
@@ -113,6 +106,7 @@ def test_mixture_optics_conflict_is_explicit(material_grid, fractions):
             30e-6,
             grid.length,
             material,
+            1.0 if fractions else None,
             wavelength=800e-9,
             grid=grid,
             fwhm=10e-15,
@@ -189,7 +183,7 @@ def test_analytic_plasma_with_temporal_collar_matches_the_reference(material_gri
         # One exposure/current pair and the temporal absorber enter each step
         # through its evaluations' weights. Allocate 64 eps per fine sample and 128
         # per radial node, following the channel ladder.
-        evaluations = step_evaluations(simulation._run_request())
+        evaluations = step_evaluations(simulation.run_request())
         bound = (64 * grid.n_to + 128 * 8) * evaluations * steps * np.finfo(float).eps
         outputs.append(simulation.run())
     fields = [output.fields("fft") for output in outputs]
@@ -305,7 +299,7 @@ def test_fraction_mapping_uses_total_pressure(material_grid):
             plasma=False,
             n_r=8,
             n_save=2,
-            loss=False,
+            loss_scale=0.0,
             cladding=1.45,
             noise=None,
         )
@@ -348,7 +342,7 @@ def test_public_propagation_accepts_mixture_and_periodic_species(
         plasma={mixture.labels[0]: AnalyticRate()},
         n_r=8,
         n_save=2,
-        loss=False,
+        loss_scale=0.0,
         cladding=1.45,
         backend=backend,
         ionisation_field_range=(1e7, 1e11),
@@ -430,12 +424,7 @@ def test_envelope_mixture_temporal_collar_matches_reference(material_grid):
             stats=StatsSpec(names=("energy",)),
             schedule=FixedSchedule(np.full(steps, grid.length / steps)),
         )
-        evaluations = step_evaluations(simulation._run_request())
+        evaluations = step_evaluations(simulation.run_request())
         bound = (64 * grid.n_to + 128 * 8) * evaluations * steps * np.finfo(float).eps
         fields.append(simulation.run().fields("fft"))
     assert np.linalg.norm(fields[1] - fields[0]) / np.linalg.norm(fields[0]) < bound
-
-
-def test_air_enum_and_string_names_select_the_same_material():
-    assert is_air(Gas.Air) and is_air(" AIR ")
-    assert not is_air(Gas.Ar)

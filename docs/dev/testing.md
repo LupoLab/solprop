@@ -1,20 +1,22 @@
 # Testing
 
-All code is tested, to 100 % of statements and branches (the coverage lane fails below
-it), in lanes, with several kinds of test
-per feature (ADR-022). This page fixes the taxonomy, the lanes, the reference problems, the
+solprop's package is tested to 100 % of statements and branches (the coverage lane fails
+below it), and so are the front end's modules outside its Qt layer (`gui/pyproject.toml`
+omits `ui/`, `views/`, `app.py`, `__main__.py` and `askpass.py`); the native package has
+no coverage gate, only a weekly report of its C++ source coverage (`native-deep.yml`).
+Tests run in lanes, with several kinds of test per feature (ADR-022). This page fixes the taxonomy, the lanes, the reference problems, the
 tolerance policy and the layout. `AGENTS.md` carries the short rules; this is the long form.
 
 ## Documentation-only changes
 
-Adding or editing a SEP, its index or roadmap entry, or making other documentation-only
+Adding or editing a SEP or its index, or making other documentation-only
 changes does **not** require `uv run poe check`, the full test suite, `uv run poe test-slow`
 or `uv run poe cov` before completion, commit or merge. This includes prose, links,
 documentation assets, contributor instructions and prose-only docstring edits. Select
 checks that cover what changed:
 
 - Run `git diff --check` and `uv run codespell <changed-files>`.
-- For SEP content, status, index or roadmap entries, run `uv run pytest tests/test_seps.py`.
+- For SEP content, status or index entries, run `uv run pytest tests/test_seps.py`.
 - For Sphinx content, links or assets, run `uv run poe docs` (warnings remain errors).
 - For docstring prose, run the relevant docstring validation and documentation build.
 
@@ -33,13 +35,13 @@ do not launch the full suite merely because a SEP is being committed or merged.
 | invariant | energy and photon number where conserved, Parseval, time reversal, symmetries, positivity, orthonormality of modes | grids, transforms, modes, responses |
 | convergence | halve the step or double the grid and the error scales at the expected order; three levels with an order gate that rejects `order > p + 3` | stepper, quadrature, tables, Chebyshev |
 | round trip | build → translate → run → process and recover a known input | pulses, output, processing |
-| parity | field vs envelope for narrowband pulses; mode-averaged vs one-mode multimode; batch vs sequential; backend vs reference | every nonlinear feature, on each backend that runs it (on `numpy_ref` and `native` always; ADR-068, ADR-077) |
+| parity | field vs envelope for narrowband pulses; mode-averaged vs one-mode multimode; scan point vs run alone; backend vs reference | every nonlinear feature, on each backend that runs it (on `numpy_ref` and `native` always; ADR-068, ADR-077) |
 | property-based | `hypothesis` over grid sizes, pulse parameters, pressures | grids, pulses, materials, Chebyshev |
 | golden regression | `pytest-regressions` (`num_regression`) with tolerance, reference stored next to the test | materials tables, stored Luna results |
 | reference problem | the ladder in [stepper.md §11](stepper.md#11-verification-ladder-for-solprops-solver-tests): P0 linear, P1 N-soliton with phase, P2 analytic z-varying loss and dispersion, P3 cross-scheme Richardson | solver work |
-| target simulation | RDW VUV and CtC against stored Luna results and solprop's own converged references (§8) | the named problems M2, M3, M4 |
+| target simulation | RDW VUV and CtC against solprop's own converged references, and their inputs and plasma against stored Luna results (§8) | the named problems M2, M3, M4 |
 | doctest | every `Examples` section runs | all docstrings |
-| smoke | import time budget; a run of every gallery example in reduced size | package, docs |
+| smoke | the top-level import loads no heavy module; a gallery script that an example recipe mirrors builds the recipe's simulation, up to its first run (`tests/recipe/test_examples.py`); CI's docs job executes every lesson and tutorial at full size, and the worked examples run only by hand | package, docs |
 
 ## 2. Tiers and lanes
 
@@ -52,8 +54,8 @@ the default one.
 | tier | marker | what belongs in it | budget |
 |---|---|---|---|
 | **fast** | none | unit, invariant, property and error-path tests; doctests; no propagation longer than a few steps | under a second each |
-| **medium** | `medium` | a functional check that needs a real but short run — a few hundred steps — or a parameter sweep that genuinely costs seconds | 60 s for the tier |
-| **slow** | `slow` | regressions against a stored witness (M1, M2, M4), convergence ladders and order studies whose numbers are in the convergence records (§5), and the CtC-size build | 4 min for the lane |
+| **medium** | `medium` | a functional check that needs a real but short run — a few hundred steps — or a parameter sweep that genuinely costs seconds | under 30 s each; the tier's total held to a ratchet |
+| **slow** | `slow` | regressions against a stored witness (M1, M2, M4), convergence ladders and order studies whose numbers are in the convergence records (§5), and the CtC-size build | about 50 min of wall time for each slow CI job |
 
 The benchmark harness's own tests (`tests/test_benchmark_*.py`) follow the same rule:
 its logic — plans, records, history, case definitions, builders, and the worker and
@@ -78,16 +80,16 @@ instead of a tier marker:
 
 | lane | command | what it selects |
 |---|---|---|
-| default | `uv run poe test` | fast **and** medium, compiled kernels, random order (`pytest-randomly`), warnings as errors, doctests included, under xdist with every thread pool at one thread per worker. Step 8 of `poe check`. Plain `uv run pytest` runs the same selection serially (`addopts` carries no `-n`), for one file or test and for debugging. |
+| default | `uv run poe test` | fast **and** medium, compiled kernels, random order (`pytest-randomly`), warnings as errors, doctests included, under xdist with every thread pool at one thread per worker. The `test` step of `poe check`. Plain `uv run pytest` runs the same selection serially (`addopts` carries no `-n`), for one file or test and for debugging. |
 | medium alone | `uv run poe test-medium` | the medium tier, timed against its budget |
 | slow | `uv run poe test-slow` | the slow tier under xdist, one worker per core, `--dist loadgroup`, every thread pool pinned to one thread per worker |
-| coverage | `uv run poe cov` | the fast and medium tiers under xdist with one thread per worker; 100 % of the package (`coverage-cpu.ini`) |
+| coverage | `uv run poe cov` | the fast and medium tiers under xdist with one thread per worker; 100 % of the package (`[tool.coverage]` in `pyproject.toml`) |
 | gpu | `uv run poe test-gpu` | the `gpu`-marked tests of solprop and of solprop-native, against an installed CUDA or HIP build that sees a device; it fails on a CPU build rather than skipping every test |
 | benchmark | by hand, per docstring; `uv run poe bench` for `benchmarks/` | see [benchmarks.md](benchmarks.md) |
 
 Hypothesis properties use the `solprop` profile loaded by `tests/conftest.py`.
 Their example count bounds the work; the per-example wall-clock deadline is disabled
-because imports, JIT compilation and contention on shared machines can exceed it
+because imports and contention on shared machines can exceed it
 without indicating a correctness failure.
 
 Parallel lanes use `--dist loadgroup`. The collection hook groups a test with its
@@ -153,34 +155,29 @@ For native development, a plain `uv sync` builds `native/` and installs it
 editable into the repository's environment before a lane runs; how, and when a build
 must be rebuilt, is
 [Building the native backend](../guide/performance/building-native.md#a-development-build).
-`uv run poe check-native` runs the native package's own gate and `uv run poe check-all`
-both gates. What the backend does not support it refuses by name
+`uv run poe check-native` runs the native package's own gate, and a native change runs it
+after `uv run poe check` ([tooling](tooling.md#the-gate-uv-run-poe-check)). What the
+backend does not support it refuses by name
 ([backends.md](backends.md)).
 The `gpu` lane checks build coherence, one complete device step and same-card
 repeats within a rounding bound on an accelerator build; host thread-count tests skip on a
 device build by design, and fixed-geometry same-card repeats stand in for them. The slow equivalence and
 M2/CtC witnesses are selected by node id so one marker remains one tier. With the build
-installed, the lanes run as:
+installed, the lanes' poe tasks hold every thread pool, the native one included, at one
+thread per worker, since eighteen xdist workers each initialising an eighteen-thread
+Kokkos pool would oversubscribe the machine. The full gate, slow and coverage lanes run in
+CI on the pull request, not locally (`AGENTS.md`, "Definition of done"). On an
+accelerator build (the task sets `SOLPROP_TEST_BACKEND=native`):
 
 ```console
-SOLPROP_NATIVE_THREADS=1 OMP_PROC_BIND=false uv run poe check
-SOLPROP_NATIVE_THREADS=1 OMP_PROC_BIND=false uv run poe test-slow
-SOLPROP_NATIVE_THREADS=1 OMP_PROC_BIND=false uv run poe cov
-SOLPROP_TEST_BACKEND=native SOLPROP_NATIVE_THREADS=1 uv run poe test-slow
-
-# On an accelerator build (the task sets SOLPROP_TEST_BACKEND=native):
 uv run poe test-gpu
 ```
-
-The two thread settings matter: eighteen xdist workers each initialising an
-eighteen-thread Kokkos pool oversubscribe the machine, and OpenMP binding pins each
-worker's threads to the same first cores.
 
 ### Shared code and out-of-process providers
 
 Parity between the backends checks what each computes independently. It cannot check
 code both call: a defect in the TDSE response's source assembly
-(`solprop.backends.tdse_source`, [SEP 49](seps/archive/sep-0049-tdse-on-native.md)) is the same
+(`solprop.backends.tdse_source`, [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md)) is the same
 on both. That module's tests state their expectations independently of it, analytic or
 manufactured (`tests/backends/test_tdse_source.py`, `tests/edge_source_cases.py`), and a
 deliberate defect in each term is shown to fail one of them; parity then covers what each
@@ -192,12 +189,81 @@ signal and stop flag, and clean-up. These tests have hard deadlines, so a broken
 cancellation fails instead of hanging; the production code has none. An installed
 Pyroraptor is not tested in CI; it is checked by hand (SEP 49, section 7.4).
 
+### Scripted engines
+
+Step control, the session lifecycle and the service loop are tested with their numerical
+outcomes scripted, never by substituting the code under test. A scripted engine replaces
+the engine under the real march and the real session ([SEP 52](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0052-backend-shape.md)
+§6.3), as native's scripted engines test its compiled marches:
+
+- `tests/scripted_driver.py`'s `HostScriptedDriver` is the reference backend whose
+  Runge-Kutta engine multiplies the state by a constant and scores norms from a list,
+  with statistics that read the position; `tests/sessions/executors.py`'s
+  `HostSessionScript` adds the lifecycle suite's rejections, failures and in-flight
+  failures, and `ScriptedSession` a warning barrier at a chosen endpoint.
+- The decision traces (`tests/backends/rk_traces.py`, `adams_traces.py`) run each
+  reference march over a scripted engine and a stub session that applies the session's
+  own rules (`numpy_ref.session.step_cap`, `natural_stop`), and the native marches over the same
+  stub (`tests/backends/native_trace_marches.py`); the stored corpora
+  (`tests/data/*_traces.json.gz`) hold both to the same decisions and are regenerated only
+  under SEP 52 §4's rule. Native's marches run over its own scripted engines
+  (`_core._testing.ScriptedMarch`, `ScriptedRkMarch`).
+
+### Engine-level parity
+
+Below a whole run, the backends are compared engine by engine, through the protocols both
+implement (`solprop.backends.engines`: `RungeKuttaEngine`, `AdamsEngine`; SEP 52 §6.5).
+A case is written once against the protocol and played on each backend's engines over a
+workspace loaded with the launch, configured with the run's records and watched by the
+case's monitor (`tests/engine_pairs.py`): the reference's own engines over its
+`NumpyWorkspace`, and native's from the private `_core._testing.engines(workspace)`,
+whose prefixed methods `NativeRungeKutta` and `NativeAdams` put behind the protocols'
+names. `tests/backends/test_engine_parity.py` takes rejected and accepted Runge–Kutta
+trials, the stage registers, a dense extension, the low-storage step's in-flight interval,
+the split collar's sums in each `AcceptRecord` and the boundary reading; its Adams cases
+record the calls the reference's own march makes on a run (`engine_pairs.record_adams`:
+the startup, every trial, each accept with the history it keeps, the carrier chord and
+rotations) and replay them on both engines. Every comparison is held to a SEP 25 budget
+from `tests/march_bounds.py`, fixed before the run: `k` matched steps' share of
+`march_bound` for the state, that over `rtol` for a scaled norm, four times it against
+the state's energy for a sum over part of the window. Each compared term is also asserted
+to stand well clear of its bound, so a zero or misplaced term fails (the split sums
+against the same reduction of the finished field, for example). The state-level entry
+points of `_testing` (a trial's partials, the stage rows, the flow actions, the
+statistics) stay for the tests of what the protocols do not expose; they promise
+nothing.
+
 ### Budgets and timing assertions
 
-The medium tier's budget is tight: time it with `poe test-medium` before adding to it. Most
-of the default lane's time is the compiled-kernel tests, which compile one kernel per
-parametrisation, so parametrise a compiled test only over what the kernel actually
-branches on.
+The fast and medium budgets are judged on CI's macOS arm64 test lane, from each test's
+JUnit time: setup, call and teardown, so a shared fixture counts against the first test
+that builds it. A fast test takes under a second and a medium test under 30 s. The medium
+tier's total, the sum of its tests' times over the lane's shards, is held to a ratchet:
+`max_total` in `tests/tier_budget.toml`, which may only go down. Lower it when medium
+tests are trimmed or moved to slow; never raise it to let a change through. It was reset
+once, when the first baseline turned out to be one low run (#792). Time a new medium test
+(`uv run pytest <file> --durations=0`) before adding it.
+
+The budgets are read from the lanes' JUnit reports. The collection hook in
+`tests/conftest.py` writes each test's tier into its report as the property `tier`
+(`fast` where it carries no marker), and `tests/tier_budget.py` reads one lane's reports,
+the shards of one platform together, and names the fast tests that took a second or more
+and the medium tests that took 30 s or more, slowest first, and the medium tier's total
+against the ratchet. CI's **tier-budget** job writes that report for each platform of the
+test lane into the run's summary; the Windows reports are for comparison. Locally,
+`uv run poe test --junitxml=report.xml` and then
+`uv run python tests/tier_budget.py report.xml`. The report is advisory: tests exceed
+both per-test budgets today, so the job does not gate a pull request, and `--enforce`
+(exit 1 when a test exceeds its tier's budget or the medium total exceeds the ratchet) is
+for when they hold. The slow lane's budget is about 50 minutes of pytest wall time for each
+slow CI job, which the job's log shows: after the re-tiering of #792 the jobs took 37 min
+on macOS arm64 (three workers) and 43 min on Ubuntu (two), the larger plus 5 % rounded
+up to five minutes. Sharding the lane, as the default lane is sharded, is #803.
+
+A test may be in `slow` by **cost** rather than by purpose when it takes over 60 s on CI
+and can't be made cheaper without changing its claim. Its marker then carries a comment
+saying so, with its CI time and what it is: `# slow by cost (#792): ~190 s on CI macOS; a
+functional check, not a witness`. Such a test is a candidate to bring back.
 
 A **cost** is not asserted by a test: a wall-clock verdict needs a quiet machine and
 repeated fresh processes, which no lane has. Cost claims are measured by the benchmarks
@@ -213,15 +279,15 @@ rounding budget (Higham's `γ_n` bound for a reduction of length `n`, the transf
 `B_fft`, operation counts per step, with a stated margin); discretisation error of the grid
 or step; the accuracy of a reference (a table's stated accuracy, an experimental figure, a
 Luna result's own convergence). Independent floating-point computations are compared by
-numerical error, never by bits ([SEP 25](seps/archive/sep-0025-rounding-level-reproducibility.md)):
+numerical error, never by bits ([SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md)):
 no comparison requires bitwise agreement across backends, builds, machines, thread counts,
-batch membership, scan execution or repeated runs. Every comparison belongs to one of five
+scan execution or repeated runs. Every comparison belongs to one of five
 classes, and `tests/bounds.py` holds the reusable parts of their bounds.
 
 | class | what is compared | criterion |
 |---|---|---|
 | **P**, structural | lossless storage, copies and views; integer accounting and ledgers; identity metadata and hashes used for configuration identity, cache validation or provenance; hard-mask zeros; explicitly exact no-ops (a feature left off, a row reusing the data its plane stores) | exact (`np.array_equal`, `==`), with a comment saying why the contract is exact |
-| **R**, matched discrete computation | two backends, thread counts, a batch member and its solo run, a scan point and its run, a fast path and the general path: the same method, orders, startup and restart history, schedule and inputs | a rounding bound |
+| **R**, matched discrete computation | two backends, thread counts, a scan point and its run, a fast path and the general path: the same method, orders, startup and restart history, schedule and inputs | a rounding bound |
 | **T**, accuracy | adaptive runs, ordinary replay, resumed against uninterrupted runs: discrete trajectories that may differ | an accuracy envelope |
 | **D**, recorded state | a route's stored final state (§5) | `ndarrays_regression` at a bound of class R or T |
 | **N**, noise | a seeded realisation | a short-window R comparison, or an ensemble observable with a tolerance set from the ensemble size |
@@ -240,6 +306,16 @@ against nontrivial reference fields, so a zeros-returning backend cannot pass:
 the observed margin. A result that is mathematically zero but reached through inexact
 arithmetic gets a justified absolute tolerance; a zero that is a structural contract
 (a hard mask, a disabled term) stays exact.
+
+**No default absolute tolerance.** Many of the suite's quantities are SI values far below
+pytest's default absolute tolerance of 1e-12 or NumPy's 1e-8 (times of 1e-15 s, nonlinear
+indices of 1e-25 m²/W), which would accept any result for them. So in the suite
+`pytest.approx` has no absolute tolerance unless the test gives `abs=`, whether it gives
+`rel=` or compares with a nonzero number bare (the test conftests wrap it; a bare
+`approx` of zero or of a sequence keeps pytest's defaults), and every `np.allclose` or
+`np.isclose` states its `atol`, 0.0 for a relative comparison
+(`tests/test_tolerance_defaults.py` checks). A test that needs an absolute tolerance, an
+expected zero among them, gives it explicitly.
 
 **Accuracy envelopes** (class T) are set per case, in a comment: the run's error against
 a reference at a tighter tolerance, or against an existing stored converged reference,
@@ -288,7 +364,7 @@ reproducible.
 
 **Fixtures and the defaults.** Most tests pass `noise=None`, so that a run compares
 deterministically; noise is tested where it is the subject. Some pin the time-window
-geometry of before [SEP 21](seps/archive/sep-0021-absorbing-boundaries.md) through
+geometry of before [SEP 21](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0021-absorbing-boundaries.md) through
 `tests/legacy_geometry.py` (`LEGACY_GRID`, `bare_absorber`). Pin it only where a stored
 measurement depends on it (a convergence record, a Luna witness, a frozen cross-backend
 comparison) and say which in a comment: it is the one compatibility option solprop keeps
@@ -305,7 +381,7 @@ configuration identity, cache validation, artifact integrity or provenance are e
 these records.
 
 - **Recorded final states.** A route that must not move when nothing in it changed (an
-  opt-in feature left off, a section with nothing to score, the legacy entry points) is
+  opt-in feature left off, a section with nothing to score, the `prop_*` entry points) is
   checked against its recorded final state with `ndarrays_regression`
   (`tests/state_records.py`, stored beside the test), at a bound derived as class R for
   a fixed-schedule case and as a class T envelope otherwise. That bound is above what a
@@ -333,6 +409,16 @@ these records.
   compared; where the explicit value is solprop's own rather than Luna's, deliberately,
   to measure the difference, the test says so. A witness is retired, with its
   generator, only when it blocks a change, and that change says so.
+- **The backend corpus** (`tests/data/backend_corpus.npz`, [SEP 52](seps/index.md) §7)
+  pins what every march and route family left on `numpy_ref` and the native CPU build
+  before that SEP restructured them: short fixed-schedule runs (and two adaptive ones),
+  their monitor and edge records, a resume and the timing probe
+  (`tests/backend_corpus_cases.py`). `tests/backends/test_backend_corpus.py` holds each
+  backend to its own record within the matched march's budget (class R) or an accuracy
+  envelope (class T), and reports bitwise agreement on the recording build and thread
+  setting as a diagnostic only. Its generator refuses to overwrite it unless a change
+  of the reference's numbers is recorded under SEP 52 §4. The split collar's session
+  rules are held beside it (`tests/sessions/test_split_collar_rules.py`).
 - **Analytic problems** (P1, P2) are truth and need no stored data.
 - **Converged solprop references** (P3) are produced by the three-level ladder with the order
   gate and stored with their observed order.
@@ -348,6 +434,11 @@ these records.
 The mechanism (`tests/convergence_records.py`), how a record is compared or written, the
 tolerance each column carries and the commands are in [accuracy.md, "Regenerating the numbers"](accuracy.md#9-regenerating-the-numbers).
 
+Each record names the commit it was written at, and a test requires that commit to be in
+the repository's history. A pull request that regenerates a record is therefore merged
+with a merge commit, never squashed or rebased: squashing discards the recorded commit
+and the test then fails on `main`.
+
 ## 6. Layout and naming
 
 `tests/` mirrors `src/solprop/` (`tests/modes/test_capillary.py` ↔ `solprop/modes/capillary.py`);
@@ -359,9 +450,36 @@ top of `tests/` (`*_cases.py`, `*_oracles.py`, `*_parity.py`, `convergence_studi
 parametrise instead of copy-pasting; shared tolerances are named constants with their
 justification.
 
+Backend parity on a fixed schedule lives in one **case catalogue**:
+`tests/capability_routes.py` collects the rows, each a built problem with the axes it
+covers (route, response, stepper, features) and the bound of each rung it runs, and
+`tests/parity_ladder.py` runs a row on native against `numpy_ref`
+(`tests/backends/test_parity_catalogue.py`). A family's rows live beside its cases in
+`tests/backends/*_rows.py`: `dispersive_rows.py` (whose docstring shows how to read one),
+`optmat_rows.py`, `plasma_rows.py`, `column_rows.py`, `free_rows.py`, `geometry_rows.py`,
+`planar_rows.py`, `session_rows.py`, `general_rows.py`, `mixture_rows.py`,
+`ladder_rows.py`, `flow_rows.py`, `driver_rows.py`, `axis_plasma_rows.py` and
+`vector_raman_rows.py`; a row's cases come from plain `*_cases.py` modules, never from a
+test module. Comparisons the catalogue does not express stay in their modules: adaptive
+marches (#809), monitors, events, resume, and checks against an oracle, a host formula
+or native itself. A row that writes an accuracy record does so through `Row.record`; a
+row slow by cost says why in `Row.slow`. A row states the physical claim it holds in one sentence
+(`why`), and explains a bound with a floor, a margin or a choice in `bound_note` (what
+was measured against it, what a wrong backend would miss by); every failure quotes
+both, and a rung outside its bound gives the measured value, the bound and their ratio.
+Every row says how to switch its term off, and each guarded rung's reference must then
+move by more than a thousand bounds (`parity_ladder.DETECTION`, the guard the optmat
+rows held their first stage to before they joined), so a parity rung cannot pass
+vacuously. A rung that cannot clear a thousand declares its own lower
+guard, at least a hundred bounds, with the measured margin that limits it
+(`parity_ladder.Detection`); a rung the term cannot move that far is listed as unguarded,
+with why it is kept. Every row guards at least one rung, unless the guard found an old
+claim vacuous: that row is kept, declared `vacuous` with what was measured. A new
+parity case is a row, not a new ladder.
+
 Two tests read the documentation rather than the package: `tests/test_guide_snippets.py`
 runs the user guide's code, and `tests/test_seps.py` keeps each enhancement proposal's
-header, folder, index row and roadmap link consistent with its status
+header, folder and index row consistent with its status
 ([SEP 0](seps/sep-0000-process.md)).
 
 ## 7. Definition of done for a pull request
@@ -396,6 +514,6 @@ Tests, records and benchmarks refer to these by name.
 |---|---|
 | **P0–P3** | the solver's verification ladder: linear only (P0), N-soliton recurrence with phase (P1), analytic z-varying loss and dispersion (P2), full UPPE against a Richardson reference (P3); see [stepper.md](stepper.md) §11 |
 | **M1** | N = 6 soliton recurrence through `prop_gnlse`: GNLSE, envelope grid, mode-averaged, checked against the analytic solution with its phase |
-| **M2**, **RDW** | resonant dispersive-wave emission into the VUV in a hollow capillary: 125 µm core radius, 1.5 m, helium from 0.8 bar to vacuum, four HE₁ₘ modes, a 7.5 fs 275 µJ pulse, field grid, Kerr and plasma; full and reduced sizes, against a stored Luna witness and solprop's own converged reference |
-| **M3** | the M2 case on a compiled backend (`numba_cpu` when it was recorded): against `numpy_ref` (and Luna) at equal achieved error; the whole-run benchmark rows |
-| **M4**, **CtC** | the comb-to-continuum supercontinuum: 16 µm core radius, 0.2 m of hydrogen at 40 bar, six HE₁ₘ modes, a 400 fs pulse at 515 nm on a 4 ps field grid, Raman and plasma; full and reduced sizes, against a stored Luna witness |
+| **M2**, **RDW** | resonant dispersive-wave emission into the VUV in a hollow capillary: 125 µm core radius, 1.5 m, helium from 0.8 bar to vacuum, four HE₁ₘ modes, a 7.5 fs 275 µJ pulse, field grid, Kerr and plasma; full and reduced sizes, against solprop's own converged reference, with its inputs against a stored Luna witness ([accuracy.md](accuracy.md) §5) |
+| **M3** | the M2 case on native: against `numpy_ref` at equal achieved error; the whole-run benchmark rows |
+| **M4**, **CtC** | the comb-to-continuum supercontinuum: 16 µm core radius, 0.2 m of hydrogen at 40 bar, six HE₁ₘ modes, a 400 fs pulse at 515 nm on a 4 ps field grid, Raman and plasma; full and reduced sizes, with the reduced case's inputs and plasma against a stored Luna witness ([accuracy.md](accuracy.md) §6) |

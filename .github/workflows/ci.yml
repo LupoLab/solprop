@@ -27,12 +27,15 @@ env:
 jobs:
   # Which lanes to run. A change confined to docs/ and Markdown files runs the static
   # checks, the documentation build and the tests that read the documentation
-  # (docs-tests), not the test lanes; one confined to the front end (gui/, with docs/
-  # and Markdown) runs the static checks, the documentation build and the front end's
-  # own job; anything else, or a push whose base is unknown, runs everything, the front
-  # end's job included, so a change to solprop is checked against the front end. A push to main that merges a pull request runs nothing when the
-  # pushed tree is the pull request head's tree and CI passed on that head: the pull
-  # request was up to date with main, so its run already tested exactly this tree.
+  # (docs-tests), not the test lanes. Otherwise, one confined to gui/, docs/ and
+  # Markdown files runs those and the front end's own job; so does a documentation
+  # change to the front end's chapter of the user guide (docs/guide/front-end/), which
+  # its tests read. Anything else, gui/pyproject.toml included (solprop's release tests
+  # read it), or a push whose base is unknown, runs everything, the front end's job
+  # included, so a change to solprop is checked against the front end. A push to main
+  # that merges a pull request runs nothing when the pushed tree is the pull request
+  # head's tree and CI passed on that head: the pull request was up to date with main,
+  # so its run already tested exactly this tree.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -55,12 +58,21 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           lanes=full
+          # A pull request's checkout is GitHub's merge of its head into the base branch's
+          # current tip, its first parent. The event's base.sha can be older than that tip
+          # (it does not follow later pushes to main), and a diff against it would count
+          # whatever main merged since as the pull request's own change.
+          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify HEAD^2 > /dev/null; then
+            BASE=$(git rev-parse HEAD^1)
+          fi
           if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             git diff --name-only "$BASE" HEAD > changed.txt
             cat changed.txt
-            if ! grep -qvE '^docs/|\.md$' changed.txt; then
+            # The front end's tests read its chapter of the user guide, and solprop's
+            # release tests read gui/pyproject.toml.
+            if ! grep -qvE '^docs/|\.md$' changed.txt && ! grep -q '^docs/guide/front-end/' changed.txt; then
               lanes=docs
-            elif ! grep -qvE '^gui/|^docs/|\.md$' changed.txt; then
+            elif ! grep -qvE '^gui/|^docs/|\.md$' changed.txt && ! grep -qx 'gui/pyproject.toml' changed.txt; then
               lanes=gui
             fi
           fi
@@ -79,15 +91,17 @@ jobs:
           fi
           echo "lanes=$lanes" | tee -a "$GITHUB_OUTPUT"
           # Whether a device build could have changed; without a diff to read, it could.
+          # The second grep reads the whole pipe: grep -q stops at its first match, the
+          # first grep then dies of SIGPIPE, and under pipefail that reads as no match.
           device=true
-          if [ -f changed.txt ] && ! grep -vE '\.md$' changed.txt | grep -qE '^native/|^\.github/workflows/ci\.yml$'; then
+          if [ -f changed.txt ] && ! grep -vE '\.md$' changed.txt | grep -E '^native/|^\.github/workflows/ci\.yml$' > /dev/null; then
             device=false
           fi
           echo "device=$device" | tee -a "$GITHUB_OUTPUT"
 
   docs-tests:
     needs: [changes, native-wheel]
-    if: needs.changes.outputs.lanes == 'docs'
+    if: needs.changes.outputs.lanes == 'docs' || needs.changes.outputs.lanes == 'gui'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -114,6 +128,11 @@ jobs:
       - name: The tests that read the documentation
         run: |
           uv run --no-sync pytest -n 4 $(grep -lE '"docs"|"docs/|"(CHANGELOG|README|AGENTS)\.md"|\.md"\)|/ "[a-z0-9-]+\.md"' tests/test_*.py tests/*/test_*.py)
+      # Every python block of docs/guide/ runs (AGENTS.md): the slow-tier test that
+      # executes them, in the slow lane's configuration, so a documentation-only change
+      # cannot merge a broken snippet.
+      - name: The guide's snippets
+        run: uv run --no-sync poe test-slow tests/test_guide_snippets.py
 
   # The definition-of-done gate of AGENTS.md (`poe check`), split into jobs that run in
   # parallel: the static checks, the documentation, and the default lane, sharded, with
@@ -141,6 +160,9 @@ jobs:
       - run: uv run poe reuse
       - run: uv run poe changelog-check
       - run: uv run poe size-check
+      # solprop's sdist, whose include list and readme the root pyproject.toml sets: the
+      # wheels workflow builds it only weekly and on a release tag.
+      - run: uv build --package solprop --sdist --out-dir dist
 
   docs:
     needs: [changes, native-wheel]
@@ -228,6 +250,10 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: ${{ matrix.vc }}
+      # The x64 image's MSVC STL needs Clang 22 or newer, newer than the image's LLVM
+      # (#940): a pinned, checksummed upstream LLVM goes first on PATH.
+      - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows' && matrix.vc == 'x64'
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File native\ci\install-llvm-windows.ps1 -Prefix C:\llvm
       # The Arm image carries Ninja; Chocolatey's is an x64 build.
       - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows' && matrix.vc == 'x64'
         run: choco install ninja --yes --no-progress
@@ -303,6 +329,34 @@ jobs:
           path: junit.xml
           retention-days: 14
 
+  # The tiers' budgets (docs/dev/testing.md section 2) against the test lane's JUnit
+  # reports, one platform's shards at a time (tests/tier_budget.py), written to the run's
+  # summary. The rule is judged on macos-arm64; the Windows reports are for comparison.
+  # Report-only: the budgets are exceeded today, so the script runs without --enforce
+  # and ci-passed does not need the job.
+  tier-budget:
+    needs: [changes, test]
+    if: ${{ !cancelled() && needs.changes.outputs.lanes == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: junit-*
+          path: reports
+      - run: uv python install 3.14
+      - name: Report the tiers against their budgets
+        shell: bash
+        run: |
+          for platform in macos-arm64 windows-amd64 windows-arm64; do
+            files=(reports/junit-"$platform"-*/junit.xml)
+            [ -e "${files[0]}" ] || continue
+            uv run --no-project --python 3.14 python -I tests/tier_budget.py \
+              --title "$platform" "${files[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
   # The slow lane on Linux with the native wheel.
   slow:
     needs: [changes, native-wheel]
@@ -331,7 +385,10 @@ jobs:
       - run: uv python install 3.14
       - run: uv sync --locked --no-install-package solprop-native
       - run: uv pip install --no-deps wheelhouse/*.whl
-      - run: uv run --no-sync poe test-slow
+      - run: uv run --no-sync poe test-slow --junitxml=junit.xml
+      - name: No unexpected skips
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python -I native/ci/check_skips.py junit.xml
 
   # The slow lane on macOS, with the native wheel installed.
   slow-macos:
@@ -356,7 +413,10 @@ jobs:
       - run: uv python install 3.14
       - run: uv sync --locked --no-install-package solprop-native
       - run: uv pip install --no-deps wheelhouse/*.whl
-      - run: uv run --no-sync poe test-slow
+      - run: uv run --no-sync poe test-slow --junitxml=junit.xml
+      - name: No unexpected skips
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python -I native/ci/check_skips.py junit.xml
 
   # The coverage lane (`poe cov`) as parallel jobs, on Linux with the native wheel
   # installed and the driver tests on it (solprop's native paths are part of the 100 %):
@@ -400,6 +460,7 @@ jobs:
       # which kills the job with its log.
       - name: Add swap
         run: |
+          df -h /
           sudo fallocate -l 4G /swap.extra
           sudo chmod 600 /swap.extra
           sudo mkswap /swap.extra
@@ -573,9 +634,16 @@ jobs:
   device-compile-cuda:
     needs: changes
     if: needs.changes.outputs.lanes == 'full' && needs.changes.outputs.device == 'true'
-    name: device-compile (CUDA 12.8)
+    name: device-compile (CUDA 12.8, ${{ matrix.arch }})
     runs-on: ubuntu-24.04
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # HOPPER90 is the preset's production target. AMPERE86 (the NVIDIA A40)
+        # compiles kernels that HOPPER90 does not, such as the device GEMM behind
+        # #815, which only that build's objects can show.
+        arch: [HOPPER90, AMPERE86]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -606,6 +674,7 @@ jobs:
           cmake --preset cuda \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_CUDA_HOST_COMPILER=g++-14 \
             -DCUDA_ROOT=/usr/local/cuda-12.8 \
+            -DSOLPROP_NATIVE_CUDA_ARCH=${{ matrix.arch }} \
             -DPython_EXECUTABLE="$GITHUB_WORKSPACE/.venv/bin/python"
       - name: Compile, tests included
         working-directory: native
@@ -615,6 +684,11 @@ jobs:
           export PATH="/usr/local/cuda-12.8/bin:$PATH"
           cmake --build --preset cuda --parallel 4
           df -h /
+      - name: No device lambda in two of the extension's files (#815)
+        working-directory: native/build/presets/cuda
+        run: |
+          python3 ../../../ci/check_lambda_tags.py \
+            $(find CMakeFiles/solprop_native_core.dir CMakeFiles/_core.dir -name '*.o')
 
   device-compile-hip:
     needs: changes

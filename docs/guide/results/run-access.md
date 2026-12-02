@@ -20,6 +20,10 @@ steps = output["step_history/counts"]    # attempts belonging to each plane
 rows = output["step_stats/energy"]       # (n_rows, n_modes, n_pol), with a periodic spec
 ```
 
+From a {py:class}`~solprop.output.memory.MemoryOutput` these arrays are read-only views of
+the stored run: writing through one raises `ValueError`, so take `.copy()` of an array to
+change it.
+
 Stored spectra are in the **optics convention** and the file says so
 (`spectral_convention = "optics"`): a spectral phase read out of one is referenced to
 `t = 0` and has the sign a textbook gives it ([conventions.md](../../dev/conventions.md)
@@ -70,9 +74,11 @@ Pass a path and the run streams to HDF5 instead of memory, one plane at a time:
 output = prop_gnlse(..., output="run.h5")
 ```
 
-The handler is closed when the run ends, so read the file back with
-{py:func}`~solprop.output.hdf5.open_file` rather than through the returned handler; a
-`MemoryOutput` stays readable.
+The handler is closed when the run ends and stays readable: each read through it
+(`output["field"]`, `fields()`, a processing function or a plot) opens the file
+read-only, reads and closes it again, so no handle is left open between reads and the
+file can be copied, appended to or resumed. To read many arrays through one handle,
+open the file with {py:func}`~solprop.output.hdf5.open_file` in a `with` block.
 
 If that run is interrupted — `Ctrl-C`, a crash, a queue limit, a laptop lid — the file
 holds the entrance and every plane completed before the interruption, because the run
@@ -146,7 +152,7 @@ the last bit. An adaptive Adams run -- the default -- continues from the march's
 the output keeps at each plane and checkpoint, and on every backend
 continues the uninterrupted run's computation, agreeing with it to rounding while the steps are the same
 ([the Adams integrator](../numerics/adams.md)). No resume promises identical bits
-([SEP 25](../../dev/seps/archive/sep-0025-rounding-level-reproducibility.md)).
+([SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md)).
 
 For a resume to work in a *new process*, everything in the configuration has to hash the
 same way twice. Objects that carry their data — the pulses, the profiles, the responses,

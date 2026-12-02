@@ -2,9 +2,19 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Emit and submit quoted Slurm array jobs with explicit controller resources."""
+"""Emit and submit quoted Slurm array jobs with explicit controller resources.
+
+:class:`Slurm` renders a Bash array script (:meth:`Slurm.render`) whose tasks each run
+``python -m solprop.scan`` controllers on the scan script, in queue mode (shared claims)
+or chunk mode (disjoint round-robin subsets), with CPUs, memory and devices divided
+across a task's instances; :meth:`Slurm.submit` hands it to ``sbatch``. Inside a task
+the same policy prepares a :class:`~solprop.driver.executors.queue.Queue` over the
+shared queue directory and drains it, and the submitting process collects that queue
+into the scan file. Quoting and resource export are in ``docs/dev/scans.md``.
+"""
 
 import hashlib
+import math
 import os
 import re
 import shlex
@@ -22,7 +32,7 @@ from solprop.driver.executors._queue_state import atomic_json
 from solprop.driver.executors._request import ScanRequest
 from solprop.driver.executors.pool import Pool
 from solprop.driver.executors.queue import Queue
-from solprop.exceptions import DriverError
+from solprop.exceptions import DriverError, ExecutorError
 
 __all__ = ["Slurm"]
 
@@ -75,6 +85,9 @@ class Slurm:
         Whether every point uses a fresh process.
     workdir : pathlib.Path, str or None
         Shared working directory; defaults to the submitting process's directory.
+    stale_age : float
+        Positive remote lease duration of the tasks' shared queue, s, as for
+        :class:`~solprop.driver.executors.queue.Queue`.
     job_id : str or None
         Scheduler identifier after a successful submission.
     """
@@ -93,6 +106,7 @@ class Slurm:
     threads: int = 1
     fresh: bool = False
     workdir: Path | str | None = None
+    stale_age: float = 600.0
     job_id: str | None = field(init=False, default=None)
     _queue: Queue | None = field(init=False, default=None, repr=False)
 
@@ -110,6 +124,8 @@ class Slurm:
             )
         if self.workers is not None and self.workers < 1:
             raise DriverError("Slurm workers must be positive")
+        if not math.isfinite(self.stale_age) or self.stale_age <= 0:
+            raise DriverError("Slurm stale_age must be positive and finite")
         _memory_bytes(self.mem)
         for value in (str(self.script), self.time, self.partition, self.gres):
             if value is not None and any(char in value for char in "\r\n\x00"):
@@ -159,7 +175,9 @@ class Slurm:
             threads=self.threads,
             fresh=self.fresh,
         )
-        self._queue = Queue(self.queue_path, pool=pool, chunk=chunk)
+        self._queue = Queue(
+            self.queue_path, stale_age=self.stale_age, pool=pool, chunk=chunk
+        )
         self._queue.prepare(request)
 
     def render(self) -> str:
@@ -246,6 +264,8 @@ class Slurm:
             str(self.threads),
             "--memory-limit",
             str(_memory_bytes(self.mem) // count),
+            "--stale-age",
+            str(self.stale_age),
         ]
         workers = self.workers or (1 if self._has_gpu else None)
         if workers is not None:
@@ -286,7 +306,7 @@ class Slurm:
 
         Raises
         ------
-        DriverError
+        ExecutorError
             If sbatch is unavailable or refuses the submission.
         """
         queue = (
@@ -307,7 +327,7 @@ class Slurm:
                 check=True,
             )
         except (FileNotFoundError, subprocess.CalledProcessError) as error:
-            raise DriverError(f"Slurm submission failed: {error}") from error
+            raise ExecutorError(f"Slurm submission failed: {error}") from error
         self.job_id = result.stdout.strip()
         reports = queue / "submissions"
         reports.mkdir(parents=True, exist_ok=True)

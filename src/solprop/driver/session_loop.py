@@ -4,20 +4,22 @@
 
 """The session loop: Python's side of an execution session (SEP 47 section 5).
 
-Not to be confused with :mod:`solprop.service`, the front end's service.
-
-A session (:mod:`solprop.backends.session`) owns the run's numerical state and its
-schedule. This loop advances it and services what it reports -- saved planes and their
-output transactions, plane observers and progress, snapshot persistence, warnings and
-the terminal record -- then acknowledges each batch. It holds no numerical state of its
-own: it never rediscovers the next plane, rebuilds a statistic or replays the attempts
-to reconstruct a controller.
-
-Ordering follows SEP 47 section 5.3: a plane is committed with its method history and
-its execution record in one transaction (``solprop._interrupts.committing``); a
-snapshot is serviced after that commit; the plane observer and the reporter follow.
-A service failure leaves the batch unacknowledged, so the field it names can still be
-exported for the terminal checkpoint, and the primary failure is preserved.
+Not to be confused with :mod:`solprop.service`, the front end's service. A session
+(:mod:`solprop.backends.session`) owns the run's numerical state and its schedule;
+:func:`serve` advances it and services what it reports (saved planes and their output
+transactions, plane observers and progress, snapshot persistence, warnings and the
+terminal record), then acknowledges each batch, with what it needs besides the session
+and the output in a :class:`ServiceContext`. It holds no numerical state of its own: it
+never rediscovers the next plane, rebuilds a statistic or replays the attempts to
+reconstruct a controller. ``_Exports`` shares one export per pending ticket among its
+consumers, ``_Chunks`` gathers the attempts and rows since the last plane,
+``_MarchKeeper`` keeps the Adams march's state beside each save, and ``_Status`` and
+:data:`MONITOR_RECONSTRUCTED` feed the execution record. Ordering follows SEP 47
+section 5.3: a plane is committed with its method history and its execution record in
+one transaction (``solprop._interrupts.committing``); a snapshot is serviced after that
+commit; the plane observer and the reporter follow. A service failure leaves the batch
+unacknowledged, so the field it names can still be exported for the terminal
+checkpoint, and the primary failure is preserved.
 """
 
 from __future__ import annotations
@@ -47,8 +49,7 @@ from solprop.backends.events import (
     join_attempts,
 )
 from solprop.backends.export import ExportRecipe
-from solprop.backends.host.session import HostSession
-from solprop.backends.protocol import Backend, BackendHistory, HostStepping
+from solprop.backends.protocol import BackendHistory
 from solprop.backends.protocol import StepStats as BackendRows
 from solprop.backends.session import RunSession
 from solprop.driver.plane_view import PlaneWatch
@@ -61,22 +62,20 @@ from solprop.driver.run import (
 )
 from solprop.driver.summary import resources, run_summary
 from solprop.exceptions import (
-    BackendError,
     OutputError,
     ResponseBudgetError,
     RunTerminated,
     StopRequested,
 )
 from solprop.fourier import GridKind, spectrum_to_internal
-from solprop.log import (
-    InterruptibleReporter,
-    ProgressReporter,
-    StopFlag,
-    SummarisingReporter,
-)
+from solprop.log import ProgressReporter, StopFlag
 from solprop.monitor import BoundaryCheck
 from solprop.output.hdf5 import HDF5Output
-from solprop.output.metadata import RUN_SUMMARY_ANNOTATION, RunMetadata
+from solprop.output.metadata import (
+    INTERPOLATED_RESUMES_ANNOTATION,
+    RUN_SUMMARY_ANNOTATION,
+    RunMetadata,
+)
 from solprop.output.records import (
     RecipeRecord,
     RunOutcome,
@@ -99,7 +98,6 @@ from solprop.output.tdse_archive import TDSEArchiveWriter
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import transverse_of
 from solprop.translate.run_request import MARCH_SNAPSHOT_AUTO_BYTES, RunRequest
 from solprop.translate.tdse import TDSEBinding
 
@@ -109,6 +107,8 @@ __all__ = [
     "serve",
 ]
 
+# Not `__name__`: a run's lines, from run_problem and from this loop it serves, share
+# one logger, so a caller filtering on it sees all of them.
 logger = logging.getLogger("solprop.driver.run")
 
 _CONSUMER = ExportRecipe(power=True, optics=False)
@@ -154,6 +154,10 @@ class ServiceContext:
         What a resumed execution restored of the method history
         (``solprop.driver.resume._continue_march``), for its
         execution record; ``None`` for a fresh run or a caller that says nothing.
+    interpolated_resume : bool, optional
+        Whether a resumed run continues afresh from a plane interpolated inside a
+        step (``resume="interpolated"``), whose position a plane store then records
+        before the first step.
     """
 
     problem: PropagationProblem
@@ -169,12 +173,13 @@ class ServiceContext:
     start_plane: int
     stop: StopFlag | None = None
     restoration: Mapping[str, object] | None = None
+    interpolated_resume: bool = False
 
 
 def _rows(rows: BackendRows) -> StepStats:
     """Return a session's periodic rows in the form an output handler stores.
 
-    - ``rows``: the rows, with a leading row axis and no batch axis.
+    - ``rows``: the rows, with a leading row axis.
     """
     return StepStats(z=rows.z, step=rows.step, values=dict(rows.values))
 
@@ -322,7 +327,7 @@ class _Chunks:
         Every attempt arrives exactly once, so the reporter hears each once, in order,
         at the cadence of the session's yields rather than from inside its march.
 
-        - ``rows``: its periodic rows, without a batch axis.
+        - ``rows``: its periodic rows.
         - ``report``: ``False`` for the attempts no event delivered, which a failure's
           checkpoint holds and no reporter call may lose.
         """
@@ -425,10 +430,9 @@ def serve(  # noqa: PLR0912, PLR0915 - the commit sequence of SEP 47 section 5.3
 ) -> None:
     """Advance a session to its end, servicing every event it reports.
 
-    Any :class:`~solprop.backends.session.RunSession` is served: the reference's
-    :class:`~solprop.backends.host.session.HostSession`, whose driver gives the
-    execution facts and method history, or a backend's own session, through its
-    protocol alone (:class:`~solprop.driver.run.SessionFacts`).
+    Any :class:`~solprop.backends.session.RunSession` is served -- the reference's
+    :class:`~solprop.backends.numpy_ref.session.HostSession` or the native backend's --
+    through its protocol alone (:class:`~solprop.driver.run.SessionFacts`).
 
     Parameters
     ----------
@@ -463,7 +467,6 @@ def serve(  # noqa: PLR0912, PLR0915 - the commit sequence of SEP 47 section 5.3
     reached, missing_current_save = _resume_position(
         output, checkpoint_output, problem, context.request
     )
-    _refuse_unread_collar(problem, backend)
     # The request's own monitor: its thresholds; the session owns its state.
     monitor = context.request.boundary.monitor
     # Read before this execution's first record replaces the earlier one's.
@@ -494,6 +497,8 @@ def serve(  # noqa: PLR0912, PLR0915 - the commit sequence of SEP 47 section 5.3
         request=context.request,
         boundary_check=None if monitor is None else monitor.check,
     )
+    if context.interpolated_resume and isinstance(output, PlaneStore):
+        _record_interpolated_resume(output, reached)
     keeper = _MarchKeeper(
         output,
         backend,
@@ -635,8 +640,7 @@ def serve(  # noqa: PLR0912, PLR0915 - the commit sequence of SEP 47 section 5.3
                         terminal_rows = chunks.joined()
                         raise event.error
         reporter.finished(time.perf_counter() - started)
-        if isinstance(reporter, SummarisingReporter):
-            reporter.summary(resources(usage(clock)))
+        reporter.summary(resources(usage(clock)))
     except BaseException as error:
         failure = error
         failed_z = _persist_failure(
@@ -670,8 +674,7 @@ def serve(  # noqa: PLR0912, PLR0915 - the commit sequence of SEP 47 section 5.3
                 if failed_z is not None
                 else "no state was written there",
             )
-        if isinstance(reporter, InterruptibleReporter):
-            reporter.interrupted(reached, error)
+        reporter.interrupted(reached, error)
         raise
     finally:
         try:
@@ -709,7 +712,7 @@ def _service_snapshot(  # noqa: PLR0917 - the snapshot transaction's context
     event: ServiceRequired,
     output: HDF5Output,
     checkpoint_output: CheckpointOutput | None,
-    backend: object,
+    backend: SessionFacts,
     keeper: _MarchKeeper,
     exports: _Exports,
     context: ServiceContext,
@@ -739,7 +742,7 @@ def _service_snapshot(  # noqa: PLR0917 - the snapshot transaction's context
         keeper.keep(z, required=adams)
         _record_execution(
             checkpoint_output,
-            backend,  # pyright: ignore[reportArgumentType]
+            backend,
             context.tdse_binding,
             _Status("running", z),
             clock=clock,
@@ -820,7 +823,7 @@ def _persist_failure(  # noqa: PLR0917 - the failure's whole context
     if ticket is None:
         # The loop's own session is open, and a state left in flight is recorded
         # above: the committed state always has a ticket.
-        ticket = _fallback_ticket(session)
+        ticket = session.failure_ticket()
         assert ticket is not None
     problem = context.problem
     reached = None
@@ -908,41 +911,19 @@ def _persist_failure(  # noqa: PLR0917 - the failure's whole context
     return reached
 
 
-def _fallback_ticket(session: RunSession) -> ExportTicket | None:
-    """Return a ticket for the committed state after a failure outside the session.
-
-    A service failure -- an output error, a signal during a commit -- leaves the
-    session's batch pending, so its state is still where the batch left it. When
-    nothing is pending, the session issues a failed terminal batch whose ticket exports
-    the committed state (``HostSession.pending_ticket``).
-
-    - Returns: a ticket for the committed state, or ``None`` when the session is closed
-      or its state was left in flight.
-    """
-    # A session that can end itself at its committed state for the checkpoint says
-    # so (`NativeSession.failure_ticket`); the reference session's pending ticket
-    # already does.
-    issue = getattr(session, "failure_ticket", None)
-    if callable(issue):
-        return cast("ExportTicket | None", issue())
-    return session.pending_ticket()
-
-
-def _facts(session: RunSession) -> HostStepping | SessionFacts:
+def _facts(session: RunSession) -> SessionFacts:
     """Return what the service loop's records read as the session's backend.
 
-    The reference session's driver, or a session's own facts
-    (:class:`~solprop.driver.run.SessionFacts`).
+    The session's own facts (:class:`~solprop.driver.run.SessionFacts`), through its
+    protocol: every session reports them through ``execution_record``.
     """
-    if isinstance(session, HostSession):
-        return session.driver
     return SessionFacts(session)
 
 
 def _announce(  # noqa: PLR0917 - called positionally
     problem: PropagationProblem,
     metadata: RunMetadata,
-    backend: Backend | SessionFacts,
+    backend: SessionFacts,
     output: Output,
     reporter: ProgressReporter,
     start: tuple[int, float],
@@ -952,8 +933,7 @@ def _announce(  # noqa: PLR0917 - called positionally
 ) -> None:
     """Show the run's summary through the reporter and record it on a plane store.
 
-    - ``reporter``: where progress goes; only a :class:`solprop.log.SummarisingReporter`
-      is shown the summary.
+    - ``reporter``: where progress goes.
     - ``start``: the first save plane beyond the loaded state, and the position the run
       starts from, m.
     """
@@ -969,8 +949,7 @@ def _announce(  # noqa: PLR0917 - called positionally
         z_start=z_start,
         boundary_check=boundary_check,
     )
-    if isinstance(reporter, SummarisingReporter):
-        reporter.summary(summary.text())
+    reporter.summary(summary.text())
     if isinstance(output, PlaneStore):
         # An annotation stays outside the record and its hash, so a summary needs no
         # schema of its own; a resume adds its continuation's to the list.
@@ -979,6 +958,21 @@ def _announce(  # noqa: PLR0917 - called positionally
             RUN_SUMMARY_ANNOTATION,
             [*cast("list[object]", earlier), summary.record()],
         )
+
+
+def _record_interpolated_resume(output: PlaneStore, z: float) -> None:
+    """Append the position an interpolated resume starts from to the store's record.
+
+    Written before the first step, beside the run summary, so that a session stopped
+    or failed later still names where it restarted (issue #152).
+
+    - ``z``: the position, m.
+    """
+    earlier = output.annotations.get(INTERPOLATED_RESUMES_ANNOTATION, [])
+    output.annotate(
+        INTERPOLATED_RESUMES_ANNOTATION,
+        [*cast("list[object]", earlier), float(z)],
+    )
 
 
 def _retain(
@@ -1023,29 +1017,6 @@ def _resume_position(
         and (output.n_saved == 0 or float(output["z"][-1]) < reached)
     )
     return reached, missing_current_save
-
-
-def _refuse_unread_collar(
-    problem: PropagationProblem, backend: Backend | SessionFacts
-) -> None:
-    """Refuse a requested collar on a backend that does not read its return (SEP 40).
-
-    A requested real-space collar is judged by what it returns, which the monitor's
-    transverse edge reads; a backend that does not read it refuses the collar by name
-    before the first step (SEP 40 section 6). Its in-stage rate is not the reason:
-    the backends compute it alike.
-    """
-    design = transverse_of(problem.route)
-    if design is None or not design.has_collar:
-        return
-    if backend.reads_transverse_edge:
-        return
-    msg = (
-        f"the {backend.name} backend does not carry a requested real-space collar "
-        "(SpatialAbsorber with real_space=True): run it on one of solprop's own "
-        "backends, or ask for the safety ramp alone"
-    )
-    raise BackendError(msg)
 
 
 def _earlier_execution(
@@ -1143,7 +1114,7 @@ class _MarchKeeper:
     def __init__(
         self,
         output: Output,
-        backend: HostStepping | SessionFacts,
+        backend: SessionFacts,
         policy: bool | None,
         *,
         method: Literal["adams", "rk", "low_storage"] = "adams",
@@ -1153,7 +1124,6 @@ class _MarchKeeper:
         self._save = getattr(output, "save_march", None)
         self._snapshot = backend.march_snapshot
         self._snapshot_nbytes = backend.march_snapshot_nbytes
-        self._refusal = backend.march_export_refusal
         self._policy = policy
         self._method = method
         # Measured once against the automatic limit: kept from then on, or not.
@@ -1218,9 +1188,9 @@ class _MarchKeeper:
         if self._policy is None and not required and not self._within_limit:
             # Before any copy: the snapshot over the limit is the state and the whole
             # history, on the host.
-            nbytes = self._snapshot_nbytes(z)
+            nbytes = self._snapshot_nbytes()
             if nbytes is None:
-                self._omit_unavailable(z)
+                self._decide(z, "omitted", "unavailable_history")
                 return
             if nbytes > MARCH_SNAPSHOT_AUTO_BYTES:
                 logger.info(
@@ -1241,7 +1211,7 @@ class _MarchKeeper:
             self._within_limit = True
         snapshot = self._snapshot()
         if snapshot is None or snapshot.z != z:
-            self._omit_unavailable(z)
+            self._decide(z, "omitted", "unavailable_history")
             if required:
                 raise OutputError(
                     "snapshot requires Adams history at the accepted endpoint"
@@ -1265,21 +1235,9 @@ class _MarchKeeper:
             nbytes=snapshot.nbytes,
         )
 
-    def _omit_unavailable(self, z: float) -> None:
-        """Record history that could not be had at `z`, naming an engine's refusal.
-
-        - ``z``: the persisted position, m.
-        """
-        refused = self._refusal() is not None
-        self._decide(
-            z,
-            "omitted",
-            "incompatible_representation" if refused else "unavailable_history",
-        )
-
 
 def _record_abandoned_step(
-    backend: Backend | SessionFacts,
+    backend: SessionFacts,
     output: CheckpointOutput,
     binding: TDSEBinding | None,
     failure: _FailedObservation,
@@ -1376,7 +1334,7 @@ class _Status:
 
 def _record_execution(
     output: CheckpointOutput | None,
-    backend: Backend | SessionFacts,
+    backend: SessionFacts,
     binding: TDSEBinding | None,
     status: _Status,
     *,

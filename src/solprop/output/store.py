@@ -4,12 +4,16 @@
 
 """The one save protocol both output handlers implement, and the field retention.
 
-:class:`Output` is the protocol :class:`solprop.output.memory.MemoryOutput` and
-:class:`solprop.output.hdf5.HDF5Output` both implement, so processing reads either
-through the same accessors; :class:`PlaneStore` is the base class both are built on,
-and :class:`FieldRetention` says which planes keep their field. A handler converts each
-plane's field to the optics convention on the way to storage
-(``docs/dev/conventions.md`` §2; this module and the handlers are boundary place 2).
+- :class:`Output` is what every handler does and all that processing may assume of one;
+  :class:`CheckpointOutput` and :class:`RetainingOutput` declare the optional outcome
+  and checkpoint persistence and the acceptance of field-free planes.
+- :class:`PlaneStore` is the shared half of :class:`solprop.output.memory.MemoryOutput`
+  and :class:`solprop.output.hdf5.HDF5Output`, with :class:`PlaneLayout` the shape every
+  plane of a run shares; :func:`stored_spectrum` converts a large field to the optics
+  convention on the way to storage (``docs/dev/conventions.md`` §2; this module and the
+  handlers are boundary place 2).
+- :class:`FieldRetention`, :data:`FieldsChoice` and :func:`field_retention_refusal` say
+  which saved planes keep their field (SEP 22).
 
 The manual page is ``docs/guide/results/output.md``.
 """
@@ -387,6 +391,26 @@ class Output(Protocol):
         """
         ...
 
+    def plane_field(self, index: int, convention: Convention = "optics") -> np.ndarray:
+        """Return one saved plane's field, in the requested sign convention.
+
+        The reader that works whatever planes the run kept its field on, and the one
+        processing uses to read a single plane.
+
+        Parameters
+        ----------
+        index : int
+            The saved plane, the entrance as 0 and negative from the end.
+        convention : {'optics', 'fft'}, optional
+            As for :meth:`fields`.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape ``(n_modes, n_pol, n_omega)``, complex.
+        """
+        ...
+
 
 @runtime_checkable
 class CheckpointOutput(Protocol):
@@ -741,14 +765,16 @@ class PlaneStore(Displayed, ABC):
 
     @property
     def annotations(self) -> Mapping[str, JsonValue]:  # numpydoc ignore=RT01
-        """Post-run annotations the store holds, by name.
+        """The annotations the store holds, by name.
 
-        An annotation is something learned only once the run has closed -- the material
-        manifest's peak-field report
-        (:data:`~solprop.output.metadata.PEAK_FIELDS_ANNOTATION`) is one -- so it is not
-        part of the run's record: the configuration hash, a resume and a scan's reuse
-        never see it. A store without any, a file written before annotations existed
-        included, answers with an empty mapping.
+        An annotation is written beside the run's record, after it: something learned
+        only once the run has closed -- the material manifest's peak-field report
+        (:data:`~solprop.output.metadata.PEAK_FIELDS_ANNOTATION`) is one -- or a
+        description for a person, such as the start-of-run summary
+        (:data:`~solprop.output.metadata.RUN_SUMMARY_ANNOTATION`), written when the run
+        starts. It is not part of the record: the configuration hash, a resume and a
+        scan's reuse never see it. A store without any, a file written before
+        annotations existed included, answers with an empty mapping.
 
         Each annotation's plain JSON values, by name; a copy.
 
@@ -761,7 +787,7 @@ class PlaneStore(Displayed, ABC):
         return cast("dict[str, JsonValue]", json.loads(json.dumps(self._annotations)))
 
     def annotate(self, name: str, value: object) -> None:
-        """Record a post-run annotation, replacing any of the same name.
+        """Record an annotation beside the run's record, replacing any of the same name.
 
         The run's record is not touched: an annotation stays outside the
         configuration hash, so a file annotated after its run is still the same run
@@ -861,7 +887,7 @@ class PlaneStore(Displayed, ABC):
         try:
             z = np.asarray(self["z"], dtype=float)
         except OutputError:
-            return "positions unavailable while the store is closed"
+            return "positions unavailable"
         return f"{engineering(float(z[0]), 'm')} to {engineering(float(z[-1]), 'm')}"
 
     def __repr__(self) -> str:
@@ -1403,7 +1429,7 @@ class PlaneStore(Displayed, ABC):
         -------
         bool
             ``True`` when the handler holds the array; ``False`` for an unknown form,
-            a name not stored, nothing saved yet or a closed file.
+            a name not stored, or nothing saved yet.
         """
         if not isinstance(key, str):
             return False

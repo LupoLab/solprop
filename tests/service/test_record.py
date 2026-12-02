@@ -99,8 +99,14 @@ def test_progress_is_kept_on_a_period_and_the_summary_has_the_latest(
 def test_a_quiet_run_still_beats(tmp_path, monkeypatch):
     monkeypatch.setattr(record, "HEARTBEAT", 0.05)
     log = EventLog(tmp_path, "r1")
-    time.sleep(0.3)
+    # Poll to a generous deadline rather than read once after a fixed sleep: a loaded
+    # runner can delay the writer thread, and on Windows a read that meets the summary's
+    # atomic replace fails and reads as no summary (issue #664).
+    deadline = time.monotonic() + 10.0
     status = read_status(tmp_path)
+    while status is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+        status = read_status(tmp_path)
     log.close()
     assert status is not None and status["run_id"] == "r1"
 
@@ -111,6 +117,64 @@ def test_an_event_that_cannot_be_written_costs_the_record_not_the_run(tmp_path):
     log.put(Event("r1", "finished", {}))
     log.close()
     assert [event.kind for event in read_events(tmp_path)[0]] == ["finished"]
+
+
+class ShortWriteOnce:
+    """A record's stream whose second write stops halfway, as a disk filling up."""
+
+    def __init__(self, stream) -> None:
+        self.stream = stream
+        self.writes = 0
+
+    def write(self, data: bytes) -> int:
+        self.writes += 1
+        if self.writes == 2:
+            self.stream.write(data[: len(data) // 2])
+            self.stream.flush()
+            raise OSError(28, "No space left on device")
+        return self.stream.write(data)
+
+    def flush(self) -> None:
+        self.stream.flush()
+
+    def close(self) -> None:
+        self.stream.close()
+
+
+def test_a_write_cut_short_leaves_no_part_of_a_frame_in_the_record(tmp_path):
+    log = EventLog(tmp_path, "r1")
+    log._stream = ShortWriteOnce(log._stream)  # pyright: ignore[reportAttributeAccessIssue]
+    for index in range(3):
+        log.put(Event("r1", "row", {"index": index}))
+    log.put(Event("r1", "finished", {}))
+    log.close()
+    events = read_events(tmp_path)[0]
+    assert [(e.kind, e.data.get("index")) for e in events] == [
+        ("row", 0),
+        ("row", 2),
+        ("finished", None),
+    ]
+
+
+def test_a_record_that_cannot_be_cut_back_keeps_no_more_events(tmp_path, monkeypatch):
+    def refused(path, length):
+        raise OSError(30, "Read-only file system")
+
+    log = EventLog(tmp_path, "r1")
+    log._stream = ShortWriteOnce(log._stream)  # pyright: ignore[reportAttributeAccessIssue]
+    monkeypatch.setattr(record.os, "truncate", refused)
+    for index in range(3):
+        log.put(Event("r1", "row", {"index": index}))
+    log.put(Event("r1", "finished", {}))
+    log.close()
+    events, offset = read_events(tmp_path)
+    # Nothing follows the part of a frame: the reader stops before it. The summary
+    # counts only the rows kept, and still records the run's ending.
+    assert [(e.kind, e.data.get("index")) for e in events] == [("row", 0)]
+    assert offset < (tmp_path / EVENTS).stat().st_size
+    status = read_status(tmp_path)
+    assert status is not None and status["rows"] == 1
+    assert status["ending"]["kind"] == "finished"
 
 
 def test_the_job_record_round_trips_and_a_torn_one_reads_as_none(tmp_path):
@@ -188,7 +252,7 @@ def test_a_continued_run_sets_its_earlier_records_aside(tmp_path):
         request_stop(tmp_path)
         set_aside(tmp_path)
     names = sorted(path.name for path in tmp_path.iterdir())
-    assert names == ["events-1.bin", "events-2.bin"]
+    assert names == ["events-1.bin", "events-2.bin", "status-1.json", "status-2.json"]
 
 
 def test_a_run_tied_to_a_window_stops_when_the_window_goes(tmp_path, monkeypatch):
@@ -241,3 +305,45 @@ def test_a_summary_held_open_is_replaced_once_let_go(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         write_json(tmp_path / "t.json", {"a": 1})
     assert not list(tmp_path.glob(".t.json.*"))  # its temporary file is gone
+
+
+def test_a_run_continued_the_moment_its_ending_is_recorded_finds_its_record_let_go(
+    tmp_path, monkeypatch
+):
+    from solprop.service.record import STATUS, set_aside  # noqa: PLC0415
+
+    real_replace = Path.replace
+    real_write_json = record.write_json
+    log: EventLog | None = None
+    failures: list[BaseException] = []
+
+    def windows_replace(self, target):
+        # Windows refuses to rename a file another handle holds open.
+        if self.name == EVENTS and log is not None and not log._stream.closed:
+            raise PermissionError("in use")
+        return real_replace(self, target)
+
+    def write_json(path, value):
+        real_write_json(path, value)
+        if path.name == STATUS and "ending" in value:
+            # The harshest schedule: a window continues the run as soon as the ending
+            # is recorded, before the old writer does anything more.
+            try:
+                job = read_job(tmp_path)
+                assert job is not None and job.ended is not None
+                set_aside(tmp_path)
+            except BaseException as error:
+                failures.append(error)
+
+    monkeypatch.setattr(Path, "replace", windows_replace)
+    monkeypatch.setattr(record, "write_json", write_json)
+    log = EventLog(tmp_path, "r1", job=lambda: Job.here("r1", "direct"))
+    log.put(Event("r1", "row", {"index": 0}))
+    log.put(Event("r1", "stopped", {"path": "run.h5"}))
+    log.put(Event("r1", "log", {"message": "after the ending"}))
+    log.close()
+    assert failures == []
+    # Every event once, in the record set aside; nothing rewritten after it.
+    assert not (tmp_path / EVENTS).exists() and not (tmp_path / STATUS).exists()
+    (tmp_path / "events-1.bin").replace(tmp_path / EVENTS)
+    assert [e.kind for e in read_events(tmp_path)[0]] == ["row", "stopped"]

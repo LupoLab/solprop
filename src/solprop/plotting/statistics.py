@@ -4,12 +4,13 @@
 
 """Line plots of the statistics a run recorded at its saved planes.
 
-Two figures: what the pulse did, and what the waveguide and the gas were doing while
-it did it. Only the statistics the run actually recorded are drawn, and a figure with
-nothing to put in it is not made at all rather than raising.
+:func:`plot_stats` draws two figures: what the pulse did (:data:`PULSE_STATISTICS`), and
+what the waveguide and the gas were doing meanwhile (:data:`OTHER_STATISTICS`). Only
+the statistics the run recorded are drawn, and a figure with nothing to put in it is not
+made at all rather than raising.
 
-The catalogue of names, shapes and units is :data:`solprop.stats.CATALOGUE`; the display
-units are :mod:`solprop.plotting.style`'s.
+The catalogue of names, shapes and units is :data:`solprop.stats.catalogue.CATALOGUE`;
+the display units are :mod:`solprop.plotting.style`'s.
 """
 
 from typing import Any
@@ -96,7 +97,7 @@ def plot_stats(output: Output, **kwargs: Any) -> list[Figure]:
     (:attr:`solprop.stats.StatsSpec.periodic`), the between-planes rows are drawn
     instead: they are the same numbers on a far denser grid of z, so a curve that a
     few save planes would render as a polygon is drawn as the trace it is. A run
-    without that channel is drawn from its planes exactly as before.
+    without that channel is drawn from its planes.
 
     Parameters
     ----------

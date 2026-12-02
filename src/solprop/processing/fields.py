@@ -4,41 +4,24 @@
 
 """Read fields, spectra and spectral densities out of a saved run.
 
-The field, spectrum and density accessors, in solprop's conventions. Each one takes an
-:class:`~solprop.output.store.Output` -- a memory handler or an HDF5 handler, through
-the same protocol -- selects a saved plane and a set of modes, and returns an abscissa
-and an array whose trivial mode and polarisation axes have been squeezed away.
+Each accessor takes an :class:`~solprop.output.store.Output`, selects a saved plane and
+a set of modes, and returns an abscissa and an array with trivial mode and polarisation
+axes squeezed away: :func:`get_spectrum`, :func:`get_spectral_density` (J/(rad/s) or
+on another axis), :func:`get_field`, :func:`get_power` and :func:`get_phase`, with
+:func:`nearest_plane` and :func:`time_axis`; :func:`get_spectrogram` and
+:func:`field_spectrogram` (with :func:`real_field_oversampling`) map time and
+frequency.
 
-Three rules hold throughout.
+The rules every accessor follows -- the optics convention by default, the spectral
+normalisation of :func:`get_spectrum`, the active band, the plane selection, and no
+implicit window -- are in ``docs/guide/results/processing.md`` ("Four rules that hold
+everywhere"). Two more:
 
-**Convention.** Arrays come back in the optics convention by default and in the FFT
-convention on request. For a spectrum the difference is the conjugation *and*
-the phase origin, both of which the output layer applies; for a time-domain array it is
-the conjugation alone. A real field, an energy and a density are convention-free.
-
-**Normalisation.** :func:`get_spectrum` carries the spectral normalisation, so that
-``abs(spectrum) ** 2`` is the spectral energy density in J/(rad/s) --
-:func:`solprop.fourier.spectral_density` of the same plane, to round-off. The stored
-array itself, the raw forward DFT, is ``output.fields()``.
-
-**Band.** The default is the grid's active band, on an ascending
-frequency axis. Pass ``band="all"`` for every stored bin, remembering that a field grid
-then includes the zero-frequency bin, where a wavelength is undefined.
-
-No window is ever applied implicitly. ``bandpass`` is a keyword, it is a wavelength
-range, and nothing happens without it.
-
-**A spatial file's columns are not modes.** :func:`get_power` and
-:func:`get_spectral_density` read each column of the mode axis as a modal amplitude in
-sqrt(W), so on a radial, Cartesian, line or planar file they refuse by name and name the
-functional of :mod:`solprop.spatial` that measures the quantity. :func:`get_spectrum`,
-:func:`get_field` and :func:`get_phase` return the stored columns as they are, in the
-file's own units, and read every file.
-
-**The noise floor.** A run with input shot noise saves a field that carries its seed,
-one photon per active bin and channel. ``noise_floor="subtract"`` on
-:func:`get_spectral_density` removes exactly that seed's energy, bin by bin and channel
-by channel, and returns the signed remainder (SEP 37, section 5.5).
+- On a spatial file :func:`get_power` and :func:`get_spectral_density` refuse by name,
+  since they read each column as a modal amplitude in sqrt(W); :func:`get_spectrum`,
+  :func:`get_field` and :func:`get_phase` return the stored columns in the file's units.
+- ``noise_floor="subtract"`` on :func:`get_spectral_density` removes the input
+  shot-noise seed's energy bin by bin (SEP 37; "Removing the noise floor").
 """
 
 import math
@@ -64,6 +47,7 @@ from solprop.processing.axes import (
     _keep_index,
     _nearest_plane,
     _plane_field,
+    _plane_index,
     _refuse_by_basis,
     _squeeze,
     grid_of,
@@ -80,6 +64,7 @@ __all__ = [
     "FieldKind",
     "ModeSelection",
     "NoiseFloor",
+    "default_gate_fwhm",
     "field_spectrogram",
     "get_field",
     "get_phase",
@@ -192,6 +177,8 @@ def get_spectrum(
     ------
     solprop.exceptions.ModeError
         If ``modes='sum'``.
+    solprop.exceptions.ProcessingError
+        If both ``plane`` and ``z`` are given.
 
     Examples
     --------
@@ -372,8 +359,8 @@ def _check_spec_range(
 ) -> None:
     """Refuse a ``spec_range`` that selects no sample of the abscissa.
 
-    Without it the density came back empty, and a plot failed later inside NumPy with
-    a message that named neither the range nor its units.
+    An empty selection would give an empty density, and a plot would fail later inside
+    NumPy with a message that named neither the range nor its units.
 
     - ``x``: the abscissa, ascending, in the units of ``axis``.
     """
@@ -865,11 +852,11 @@ def get_spectrogram(
         An opened output handler.
     axis : {'f', 'omega', 'wavelength'}
         The spectral abscissa, in Hz, rad/s or m.
-    plane : int or None
-        Index of the plane, negative from the end; the last plane when neither it nor
-        ``z`` is given.
+    plane : int or None, optional
+        Index of the plane, negative from the end; the last by default.
     z : float or None
-        Position of the plane, m: the nearest saved plane.
+        Position of the plane instead, m: the nearest saved plane. Refused beside a
+        `plane`.
     modes : int, sequence of int, 'sum' or None
         Which mode. A multimode run must name one: a spectrogram is of a field, and
         modal fields do not add away from a point in space.
@@ -877,7 +864,8 @@ def get_spectrogram(
         The time range the gate positions cover, s, in either order and clipped to
         the time window; the whole window by default.
     gate_fwhm : float or None
-        Width of the gate, s; a twentieth of the time range by default.
+        Width of the gate, s; a twentieth of the time range by default
+        (:func:`default_gate_fwhm`).
     positions : int
         How many gate positions to place across the time range.
     bandpass : tuple of float, Passband, numpy.ndarray or None
@@ -904,7 +892,8 @@ def get_spectrogram(
     solprop.exceptions.ProcessingError
         If the time range misses the time window or selects no gate position, the
         gate is not positive or is wider than the window, the number of positions is
-        not positive, or ``axis`` is unknown.
+        not positive, ``axis`` is unknown, or the plane is named both by index and by
+        position.
 
     Examples
     --------
@@ -916,13 +905,10 @@ def get_spectrogram(
     (True, True)
     """
     choice(axis, "axis", SPECTRAL_AXES, ProcessingError)
-    if plane is None and z is None:
-        plane = -1
     t, field = get_field(
         output,
         kind="real",
-        plane=plane,
-        z=z,
+        plane=_plane_index(output, plane, z),
         modes=modes,
         oversampling=real_field_oversampling(grid_of(output)),
         bandpass=bandpass,
@@ -1004,7 +990,8 @@ def field_spectrogram(
         The time range the gate positions cover, s, in either order and clipped to
         the time window; the whole window by default.
     gate_fwhm : float or None
-        Width of the gate, s; a twentieth of the time range by default.
+        Width of the gate, s; a twentieth of the time range by default
+        (:func:`default_gate_fwhm`).
     positions : int
         How many gate positions to place across the time range.
 
@@ -1029,17 +1016,9 @@ def field_spectrogram(
         msg = f"a spectrogram needs at least one gate position, got {positions!r}"
         raise ProcessingError(msg)
     window = (float(t[0]), float(t[-1]))
-    low, high = window if time_range is None else time_range
-    low, high = min(low, high), max(low, high)
-    if high < window[0] or low > window[1]:
-        msg = (
-            f"the time range {time_range!r} holds no gate position: the window is "
-            f"{window[0]:.4g} s to {window[1]:.4g} s"
-        )
-        raise ProcessingError(msg)
-    low, high = max(low, window[0]), min(high, window[1])
+    low, high = _gate_range(t, time_range)
     span = high - low
-    width = span / 20.0 if gate_fwhm is None else gate_fwhm
+    width = default_gate_fwhm(t, time_range) if gate_fwhm is None else gate_fwhm
     if not 0.0 < width <= window[1] - window[0]:
         msg = (
             f"the gate's width must be positive and within the time window "
@@ -1061,6 +1040,62 @@ def field_spectrogram(
     values = intensity[positive][:, inside] * (jacobian / (2.0 * np.pi))[:, None]
     order = np.argsort(x)
     return times[inside], x[order], values[order]
+
+
+def default_gate_fwhm(
+    t: Float[np.ndarray, " n_t"], time_range: tuple[float, float] | None = None
+) -> float:
+    """Return the gate width a spectrogram uses when it is given none.
+
+    A twentieth of the time range its gate positions cover, that range clipped to the
+    field's time window: what :func:`get_spectrogram`, :func:`field_spectrogram` and
+    :func:`~solprop.processing.beams.on_axis_spectrogram` take for ``gate_fwhm=None``.
+
+    Parameters
+    ----------
+    t : numpy.ndarray
+        The field's times, s, evenly spaced and ascending: for a saved plane,
+        :func:`time_axis` at :func:`real_field_oversampling`.
+    time_range : tuple of float or None, optional
+        The time range of the gate positions, s, in either order; the whole window by
+        default.
+
+    Returns
+    -------
+    float
+        The gate's full width at half maximum, s.
+
+    Raises
+    ------
+    solprop.exceptions.ProcessingError
+        If the time range misses the time window.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> t = np.linspace(-1e-12, 1e-12, 401)
+    >>> whole, half = default_gate_fwhm(t), default_gate_fwhm(t, (0.0, 9.0))
+    >>> round(whole * 1e15, 6), round(half * 1e15, 6)
+    (100.0, 50.0)
+    """
+    low, high = _gate_range(t, time_range)
+    return (high - low) / 20.0
+
+
+def _gate_range(
+    t: Float[np.ndarray, " n_t"], time_range: tuple[float, float] | None
+) -> tuple[float, float]:
+    """Return the time range of a spectrogram's gate positions, within the window, s."""
+    window = (float(t[0]), float(t[-1]))
+    low, high = window if time_range is None else time_range
+    low, high = min(low, high), max(low, high)
+    if high < window[0] or low > window[1]:
+        msg = (
+            f"the time range {time_range!r} holds no gate position: the window is "
+            f"{window[0]:.4g} s to {window[1]:.4g} s"
+        )
+        raise ProcessingError(msg)
+    return max(low, window[0]), min(high, window[1])
 
 
 def _gate_transform(

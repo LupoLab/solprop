@@ -2,71 +2,31 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The streaming HDF5 output handler, with cache and resume.
+"""The streaming HDF5 output handler, with cache, resume and read-only reopening.
 
-One file per run, kept open between optional snapshot transactions. Saves and
-metadata calls reuse the handle. Without snapshots the file opens only once.
+- :class:`HDF5Output` streams a run to one file, kept open between optional snapshot
+  transactions; it preallocates the planes the run reserved, writes the saved-plane
+  count ``n_saved`` last so that it never covers a partly written plane, follows the
+  run's field retention, and with ``append=True`` continues a file it wrote earlier.
+- :func:`check_cache` is the resume gate: the file's configuration hash must equal the
+  requested one (ADR-066); :func:`read_resume_state` returns a :class:`ResumeState`: the
+  record, the terminal checkpoint or else the last plane, back in the internal
+  convention, the whole step history, the outcome and any Adams march snapshot.
+- :func:`open_file` opens a finished run read-only through the same protocol, which is
+  how :mod:`solprop.processing` reads it; :func:`read_recipe` and :func:`write_recipe`
+  read and write the recipe group (SEP 41).
+- :data:`COMPRESSIONS` is what h5py ships without a filter plugin.
 
-**What is on disk, and where.** Root attributes carry the identifying scalars --
-``schema_version``, ``spectral_convention``, ``field_layout``, ``configuration_hash``,
-``simulation_kind``, ``grid_kind``, ``created`` and, once a backend has executed the
-run, ``backend`` -- and ``meta/json`` carries the
-whole :class:`solprop.output.metadata.RunMetadata` as one JSON string. The metadata goes
-in a *dataset* rather than an attribute because HDF5 caps an attribute in the object
-header at 64 kB and a serialised configuration -- a capillary with a tabulated
-cladding glass, a stored noise realisation -- goes past that; the identifying scalars
-stay attributes, where a reader looks for them first. ``field`` is ``(n_z, n_modes,
-n_pol, n_omega)`` complex, chunked one plane at a time and extendable along ``n_z``,
-in the **optics** convention and marked so. ``noise_phase``, when the run
-has noise, has the same shape and stays in the internal convention. ``z`` is the plane
-positions, ``stats/<name>`` one dataset per statistic, each with a leading plane axis,
-and ``step_history/<column>`` the attempts of the whole run concatenated, with
-``step_history/counts`` saying how many belong to each plane.
-
-**Preallocation and the saved-plane count.** The plane-indexed datasets are created at
-the first save for every plane the run reserved
-(:meth:`~solprop.output.store.PlaneStore.reserve`), with an unlimited leading axis, and
-grow by doubling if the run saves more; the step-history and between-planes columns
-grow by doubling too. The root attribute ``n_saved`` counts the planes actually
-written: each plane's data is written and flushed first and the count last, so a hard
-stop leaves the count at the last complete plane. The attempts and rows belonging to
-those planes are the sums of ``step_history/counts`` and ``step_stats/counts`` over
-them, so the count alone fixes every column's length. Every reader and :func:`resume`
-read only the first ``n_saved`` planes. A clean close trims every dataset to its count,
-so a finished file holds no unused rows.
-
-**Field retention** (SEP 22). The root attribute ``fields`` says
-which planes keep their field (:class:`~solprop.output.store.FieldRetention`), and
-``field_shape`` the shape of one plane's field whether or not it is stored. A run that
-keeps every field stores ``field`` and ``noise_phase`` as above. One that keeps the
-named planes stores exactly those, in plane order, with a ``field_planes`` dataset of
-their indices beside them; one that keeps none has no ``field`` and no ``noise_phase``
-dataset. :func:`resume` continues only from a plane that carries a field: a
-terminal checkpoint always does, and a file whose last regular plane is field-free and
-which holds no checkpoint is refused by name when a run is continued from it.
-
-**Cache and resume.** :func:`check_cache` compares the file's configuration hash with
-the requested one (ADR-066): they must be equal, so resuming with different physics or
-numerics of the same shape is refused, by naming what changed. A file of another output
-schema is not read at all (:data:`~solprop.output.metadata.SCHEMA_VERSION`).
-:func:`resume` returns the metadata, the last plane -- converted back to the internal
-convention -- and the step history. A handler built with ``append=True`` then carries
-on in the same file: it opens it read-write instead of replacing it, compares the
-record offered with the file's, holds the file's record as its own, and continues
-numbering planes and attempts where the file left off. :func:`open_file`
-opens a finished file **read-only** through the same protocol it was written with, which
-is how :mod:`solprop.processing` reads a run after the driver has closed it.
-
-Compression is restricted to what h5py ships: ``None``, ``'gzip'`` or ``'lzf'``. Blosc
-is not offered, because it needs a filter plugin solprop does not depend on.
-
-The manual page is ``docs/guide/results/output.md``.
+The on-disk layout, preallocation, the saved-plane count and field retention are in
+``docs/guide/results/output.md`` ("What is on disk"); the cache and resume rules in
+``docs/guide/results/resuming.md``.
 """
 
 import json
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import cast
@@ -93,7 +53,7 @@ from solprop.output.records import (
     StoredField,
     TerminalCheckpoint,
 )
-from solprop.output.serialisation import JsonValue
+from solprop.output.serialisation import JsonValue, _rebuild
 from solprop.output.store import (
     FieldRetention,
     FieldsChoice,
@@ -109,7 +69,7 @@ __all__ = [
     "check_cache",
     "open_file",
     "read_recipe",
-    "resume",
+    "read_resume_state",
     "write_recipe",
 ]
 
@@ -125,12 +85,13 @@ _COLUMN_CHUNK = 256
 """Entries per chunk of a one-dimensional column; one per plane would be wasteful."""
 
 _METADATA_KEY = "meta/json"
+"""Dataset holding the whole run record as JSON."""
+
 _RECORD_ARRAYS_KEY = "meta/arrays"
 """The group of the record's arrays, named by digest, dtype and shape (#309)."""
 
 _ANNOTATIONS_KEY = "meta/annotations"
 """Group of the post-run annotations, one JSON string dataset each; optional."""
-"""Dataset holding the whole run record as JSON."""
 
 _OUTCOME_KEY = "meta/outcome"
 _CHECKPOINT_KEY = "terminal_checkpoint"
@@ -141,15 +102,23 @@ _MARCH_KEY = "march_snapshot"
 def _read_outcome(file: h5py.File) -> RunOutcome | None:
     """Read the execution status a file records, if it records one.
 
+    Read as the record is (:func:`~solprop.output.serialisation._rebuild`), so that
+    another build's status reads: an entry this build lacks is dropped and an absent
+    one takes its default.
+
     - Returns: validated execution status; ``None`` when the file records none.
     """
     if _OUTCOME_KEY not in file:
         return None
-    stored = _dataset(file, _OUTCOME_KEY)[()]
-    text = stored.decode("utf-8") if isinstance(stored, bytes) else str(stored)
-    record = json.loads(text)
-    record["previous_executions"] = tuple(record["previous_executions"])
-    return RunOutcome(**record)
+    try:
+        record = json.loads(_text(_dataset(file, _OUTCOME_KEY)[()]))
+        if not isinstance(record, dict):
+            raise OutputError("it is not a JSON object")
+        record["previous_executions"] = tuple(record.get("previous_executions", ()))
+        return _rebuild(RunOutcome, record, ("outcome",))
+    except (ValueError, TypeError, OutputError) as error:
+        msg = f"{file.filename}: cannot read the execution status it records: {error}"
+        raise OutputError(msg) from error
 
 
 def _overwrite(group: h5py.Group, name: str, data: np.ndarray) -> None:
@@ -197,11 +166,7 @@ def _overwrite_text(file: h5py.File, name: str, text: str) -> None:
 def _write_march(group: h5py.Group, snapshot: MarchSnapshot) -> None:
     """Store a march snapshot, its position last, so that a torn write reads as none."""
     group.attrs["z"] = math.nan
-    # The dataset keeps the leading axis of one it has always had, so that every
-    # reader of the format reads it (SEP 47 section 6.7).
-    _overwrite(
-        group, "state", np.asarray(snapshot.state, dtype=np.complex128)[np.newaxis]
-    )
+    _overwrite(group, "state", np.asarray(snapshot.state, dtype=np.complex128))
     _overwrite(group, "positions", np.asarray(snapshot.positions, dtype=np.float64))
     _overwrite(group, "slots", np.asarray(snapshot.slots, dtype=np.int64))
     rows = group.require_group("rows")
@@ -234,10 +199,17 @@ def _read_march(file: h5py.File, z: float) -> MarchSnapshot | None:
     if stored != z:
         return None
     try:
+        held = np.asarray(_dataset(group, "state")[()])
+    except (KeyError, ValueError) as error:
+        logger.warning("ignoring the unreadable march snapshot in the file: %s", error)
+        return None
+    # Outside the tolerant reads: a state of another shape is refused, not ignored.
+    state = _trajectory_state(held)
+    try:
         rows = _group(group, "rows")
         return MarchSnapshot(
             z=stored,
-            state=_trajectory_state(np.asarray(_dataset(group, "state")[()])),
+            state=state,
             proposal=float(np.asarray(group.attrs["proposal"])),
             method=str(group.attrs["method"]),
             order=int(np.asarray(group.attrs["order"])),
@@ -260,19 +232,12 @@ def _read_march(file: h5py.File, z: float) -> MarchSnapshot | None:
 def _trajectory_state(
     stored: Complex[np.ndarray, "*shape"],
 ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
-    """Return a stored march state without the leading axis of one its file keeps.
-
-    Every file writes ``(1, n_modes, n_pol, n_omega)``; ``(n_modes, n_pol, n_omega)``
-    is taken as it is. A leading axis longer than one is a stacked group, which a
-    single trajectory's snapshot never is, and is refused rather than squeezed.
-    """
-    if stored.ndim == 4 and stored.shape[0] == 1:
-        return stored[0]
+    """Return a stored march state, ``(n_modes, n_pol, n_omega)``, or refuse it."""
     if stored.ndim == 3:
         return stored
     msg = (
         f"the march snapshot's state has shape {stored.shape}, expected one "
-        "trajectory's (1, n_modes, n_pol, n_omega)"
+        "trajectory's (n_modes, n_pol, n_omega)"
     )
     raise OutputError(msg)
 
@@ -470,11 +435,19 @@ def _write_record(file: h5py.File, metadata: RunMetadata) -> None:
 
 
 def _read_record(file: h5py.File) -> RunMetadata:
-    """Return the run record of an open file, with the arrays beside it."""
+    """Return the run record of an open file, with the arrays beside it.
+
+    A record that cannot be read, or declares another output schema, is refused with the
+    file's name.
+    """
+    text = _read_json(file)
     held = file.get(_RECORD_ARRAYS_KEY)
-    return RunMetadata.from_json(
-        _read_json(file), held if isinstance(held, h5py.Group) else None
-    )
+    try:
+        return RunMetadata.from_json(
+            text, held if isinstance(held, h5py.Group) else None
+        )
+    except OutputError as error:
+        raise OutputError(f"{file.filename}: {error}") from error
 
 
 _RECIPE_KEY = "recipe"
@@ -566,8 +539,7 @@ def _read_annotations(file: h5py.File) -> dict[str, JsonValue]:
     found: dict[str, JsonValue] = {}
     group = _group(file, _ANNOTATIONS_KEY)
     for name in group:
-        stored = _dataset(group, str(name))[()]
-        text = stored.decode("utf-8") if isinstance(stored, bytes) else str(stored)
+        text = _text(_dataset(group, str(name))[()])
         found[str(name)] = cast("JsonValue", json.loads(text))
     return found
 
@@ -580,8 +552,7 @@ def _read_json(file: h5py.File) -> str:
             "solprop output file"
         )
         raise OutputError(msg)
-    stored = _dataset(file, _METADATA_KEY)[()]
-    return stored.decode("utf-8") if isinstance(stored, bytes) else str(stored)
+    return _text(_dataset(file, _METADATA_KEY)[()])
 
 
 def _current_checkpoint(
@@ -598,7 +569,7 @@ def _current_checkpoint(
     (SEP 47 section 5.5): a process killed between the two leaves a checkpoint behind
     the last plane, or one the ``running`` outcome does not name. That state is stale,
     not inconsistent, and is ignored. A closing (non-running) record that disagrees
-    with its checkpoint is refused, as before.
+    with its checkpoint is refused.
     """
     if checkpoint is None:
         return None
@@ -712,10 +683,13 @@ class ResumeState(Displayed):
 class HDF5Output(PlaneStore):
     """Stream a run to one HDF5 file, opened once and extended plane by plane.
 
-    Reading through ``__getitem__`` and
-    :meth:`~solprop.output.store.PlaneStore.fields` works while the handler is
-    open and stops when it is closed, because the arrays live in the file rather than in
-    memory; :func:`open_file` opens a finished file for reading afterwards.
+    Reading through ``__getitem__``, :meth:`~solprop.output.store.PlaneStore.fields`
+    and :meth:`~solprop.output.store.PlaneStore.plane_field` works throughout. While
+    the handler is open the reads go through its handle; once the run has closed it,
+    each read opens the file for reading, reads, and closes it again, so a finished run
+    returned by ``prop_*(..., output="run.h5")`` or ``Simulation.run`` reads like one in
+    memory and holds no handle between reads. :func:`open_file` keeps one handle open
+    for many reads.
 
     Parameters
     ----------
@@ -730,11 +704,11 @@ class HDF5Output(PlaneStore):
         Level for ``'gzip'``, 0 to 9; not accepted for the other choices.
     append : bool, optional
         Continue the run the file already holds instead of replacing the file: the
-        resume path, after :func:`resume` has handed the driver the last plane. The
-        record given to ``open`` is refused when its configuration hash differs from
-        the file's; the file's own record is kept, creation time included, and becomes
-        the handler's ``metadata``, and the run's layout is read from the file so that
-        the next plane is checked against the ones already there.
+        resume path, after :func:`read_resume_state` has handed the driver the last
+        plane. The record given to ``open`` is refused when its configuration hash
+        differs from the file's; the file's own record is kept, creation time
+        included, and becomes the handler's ``metadata``, and the run's layout is read
+        from the file so that the next plane is checked against the ones already there.
     readonly : bool, optional
         Open the file at once, for reading only: the handler comes back open, with
         the file's own record as its ``metadata``, and refuses ``open`` and ``save``.
@@ -883,12 +857,15 @@ class HDF5Output(PlaneStore):
     def save(self, plane: SavedPlane) -> None:
         """Store one saved plane and flush it to disk; refused on a read-only handler.
 
-        The flush is what makes a hard stop -- a SIGKILL, an out-of-memory kill, a lost
-        node -- lose at most the plane being written: the plane's data is flushed before
-        the file's ``n_saved`` count is raised, so a plane cut off half-way is not
-        counted, and readers do not see it. An ordinary interruption
-        (``KeyboardInterrupt``, an error) never needed it: the run loop closes the
-        handler in a ``finally`` and closing writes everything. One flush per plane
+        The flush keeps the file's ``n_saved`` count consistent through a hard stop --
+        a SIGKILL, an out-of-memory kill, a lost node: the plane's data is flushed
+        before the count is raised, so a plane cut off half-way is not counted, and
+        readers do not see it. The flush does not sync to disk and the file is not
+        opened in SWMR mode, so HDF5 does not promise that a file stopped mid-write
+        can be opened at all; ``snapshots=`` on a run publishes synced, checksummed
+        copies that a hard stop cannot damage. An ordinary interruption
+        (``KeyboardInterrupt``, an error) never needed the flush: the run loop closes
+        the handler in a ``finally`` and closing writes everything. One flush per plane
         costs nothing against the steps between planes.
 
         Parameters
@@ -974,13 +951,13 @@ class HDF5Output(PlaneStore):
             raise OutputError(msg) from error
         try:
             self._metadata = _read_record(file)
-        except OutputError:
+            self._adopt_state(file)
+            self._annotations = _read_annotations(file)
+            self._recipe = read_recipe(file)
+        except BaseException:
             file.close()
             raise
         self._file = file
-        self._adopt_state(file)
-        self._annotations = _read_annotations(file)
-        self._recipe = read_recipe(file)
 
     def _open_file(self) -> h5py.File:
         """Open the file once: fresh, or read-write to continue what it holds."""
@@ -1020,7 +997,6 @@ class HDF5Output(PlaneStore):
             return file
         if self._path.exists():
             logger.warning("replacing the existing output file %s", self._path)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         return h5py.File(self._path, "w")
 
     def suspend(self) -> None:
@@ -1148,12 +1124,58 @@ class HDF5Output(PlaneStore):
         file.flush()
 
     def _require_file(self) -> h5py.File:
-        """Return the open file, refusing once the handler is closed."""
+        """Return the open handle a write goes through, refusing without one."""
         if self._file is None:
-            action = "reopen it" if self._closed else "call open(metadata) first"
-            msg = f"the output file {self._path} is not open; {action}"
+            if self._suspended_identity is not None:
+                action = "the run holding it is suspended; resume the run first"
+            elif self._closed:
+                action = "the run has finished, so it can only be read"
+            else:
+                action = "call open(metadata) first"
+            msg = f"the output file {self._path} is not open for writing; {action}"
             raise OutputError(msg)
         return self._file
+
+    @contextmanager
+    def _reading(self) -> Iterator[h5py.File]:
+        """Yield a handle to read through: the open one, or a read-only one for a read.
+
+        A finished handler opens its file read-only for the one read and closes it
+        again, so a closed run stays readable without holding a handle; a suspended
+        writer keeps refusing, because its run still owns the file. A file that no
+        longer holds the run as the handler closed it is refused, since its counts
+        and record would describe another file's rows.
+        """
+        if self._file is not None or not self._closed:
+            yield self._require_file()
+            return
+        try:
+            file = h5py.File(self._path, "r")
+        except OSError as error:
+            msg = f"cannot read the output file {self._path}: {error}"
+            raise OutputError(msg) from error
+        with file:
+            self._refuse_changed(file)
+            yield file
+
+    def _refuse_changed(self, file: h5py.File) -> None:
+        """Refuse a file another run replaced, or continued, since this one closed."""
+        metadata = self._require_metadata()
+        # A run's record keeps its creation time across a resume, so the time and the
+        # hash name the run, and the counts how much of it the file holds.
+        if (
+            str(file.attrs.get("created", "")) == metadata.created
+            and str(file.attrs.get("configuration_hash", ""))
+            == metadata.configuration_hash()
+            and (_stored_counts(file) if "z" in file else (0, 0, 0))
+            == (self._n_saved, self._history_length, self._step_stats_length)
+        ):
+            return
+        msg = (
+            f"{self._path} has changed since this handler closed: another run wrote "
+            "it or continued the run in it; open it again with open_file to read it"
+        )
+        raise OutputError(msg)
 
     def _write_metadata(self, metadata: RunMetadata) -> None:
         """Open the file if it is not open yet, and write the run record.
@@ -1482,11 +1504,15 @@ class HDF5Output(PlaneStore):
                 dataset.resize(length, axis=0)
 
     def _read(self, group: str, name: str) -> np.ndarray:
-        """Return one stored array, read out of the open file.
+        """Return one stored array, through the open handle or a read-only one.
 
         - ``group``: ``''``, ``'stats'``, ``'step_history'`` or ``'step_stats'``.
         """
-        file = self._require_file()
+        with self._reading() as file:
+            return self._read_from(file, group, name)
+
+    def _read_from(self, file: h5py.File, group: str, name: str) -> np.ndarray:
+        """Return one stored array, read out of a handle (:meth:`_read`)."""
         if group == "step_stats" and (
             group not in file
             or (name not in _group(file, group) and not self.step_stat_names)
@@ -1521,7 +1547,8 @@ class HDF5Output(PlaneStore):
 
         - Returns: the stored field, optics convention.
         """
-        return np.asarray(_dataset(self._require_file(), "field")[slot])
+        with self._reading() as file:
+            return np.asarray(_dataset(file, "field")[slot])
 
     def _write_recipe(self, record: RecipeRecord) -> None:
         """Write the recipe group into the open file (SEP 41, S2)."""
@@ -1675,8 +1702,7 @@ def check_cache(path: Path | str | Output, metadata: RunMetadata) -> bool:
     ------
     OutputError
         If the hashes differ, or the file was written at another output schema; or
-        if the file's general modal record names an accessor this build no longer
-        admits (``_check_accessors``); or if `path` is an output handler.
+        if `path` is an output handler.
 
     Examples
     --------
@@ -1690,51 +1716,9 @@ def check_cache(path: Path | str | Output, metadata: RunMetadata) -> bool:
         logger.debug("no cache at %s; starting from the beginning", path)
         return False
     stored, _ = _stored_metadata(path)
-    _check_plasma_benchmark(stored)
-    _check_accessors(path, stored, metadata)
     if stored.configuration_hash() == metadata.configuration_hash():
         return True
     raise OutputError(_resume_refusal(path, stored, metadata))
-
-
-def _check_plasma_benchmark(metadata: RunMetadata) -> None:
-    """Keep the historical gated equation out of every continuation path."""
-    if metadata.configuration.get("_benchmark_plasma_source"):
-        raise OutputError("gated plasma benchmark output cannot be resumed")
-
-
-def _check_accessors(
-    path: Path | str, stored: RunMetadata, metadata: RunMetadata
-) -> None:
-    """Refuse a resume whose file names an accessor this build cannot supply.
-
-    The published accessor list is **not** in the resume key: it says what the
-    package version that wrote the file could compute, not what the run computed,
-    and keeping it in the key would make every accessor this package gains
-    invalidate every general modal file ever written. What
-    matters is the one direction that is a real loss -- a file naming a capability
-    this build has dropped -- so the list is checked as a **subset** here instead.
-    A file written before an accessor was added resumes; one written by a build
-    that had an accessor this one does not is refused by the name it is missing.
-    """
-    if stored.modal is None or metadata.modal is None:
-        return
-    theirs = stored.modal.get("accessors")
-    mine = metadata.modal.get("accessors")
-    if not isinstance(theirs, list) or not isinstance(mine, list):
-        return
-    missing = sorted(str(one) for one in theirs if one not in mine)
-    if not missing:
-        return
-    msg = (
-        f"{path} was written by a build whose general modal basis admitted "
-        f"{', '.join(missing)}, which this build does not: a resume would silently "
-        "drop a statistic the file's own record says the run could ask for. The "
-        "accessor list is not in the resume key -- a file written before an "
-        "accessor existed resumes -- so this is a capability that was removed, not "
-        "one that was added"
-    )
-    raise OutputError(msg)
 
 
 def _last_history(file: h5py.File, index: int) -> tuple[StepHistory, StepHistory]:
@@ -1777,7 +1761,7 @@ def _last_step_stats(file: h5py.File, index: int) -> StepStats:
     )
 
 
-def resume(path: Path | str | Output) -> ResumeState:
+def read_resume_state(path: Path | str | Output) -> ResumeState:
     """Read a file's resumable state and cumulative work, preferring its checkpoint.
 
     The last plane comes back in the **internal** FFT convention, through
@@ -1817,7 +1801,7 @@ def resume(path: Path | str | Output) -> ResumeState:
     >>> from pathlib import Path
     >>> from solprop.grid import EnvelopeGrid
     >>> from solprop.output import HDF5Output
-    >>> from solprop.output.hdf5 import resume
+    >>> from solprop.output.hdf5 import read_resume_state
     >>> from solprop.output.metadata import _example_metadata
     >>> from solprop.output.records import SavedPlane
     >>> metadata = _example_metadata()
@@ -1827,7 +1811,7 @@ def resume(path: Path | str | Output) -> ResumeState:
     ...     handler.open(metadata)
     ...     handler.save(SavedPlane(z=0.25, field=np.ones((1, 1, n_omega), complex)))
     ...     handler.close()
-    ...     state = resume(Path(folder) / "run.h5")
+    ...     state = read_resume_state(Path(folder) / "run.h5")
     >>> state.n_saved, state.plane.z
     (1, 0.25)
 
@@ -1842,12 +1826,11 @@ def resume(path: Path | str | Output) -> ResumeState:
     ...     again.open(metadata)
     ...     again.save(SavedPlane(z=0.5, field=np.ones((1, 1, n_omega), complex)))
     ...     again.close()
-    ...     resume(Path(folder) / "run.h5").n_saved
+    ...     read_resume_state(Path(folder) / "run.h5").n_saved
     2
     """
-    path = _file_path(path, "resume")
+    path = _file_path(path, "read_resume_state")
     metadata, _ = _stored_metadata(path)
-    _check_plasma_benchmark(metadata)
     with h5py.File(path, "r") as file:
         outcome = _read_outcome(file)
         checkpoint = _current_checkpoint(
@@ -1928,8 +1911,8 @@ def open_file(path: Path | str) -> HDF5Output:
     ``stat_names``, ``n_saved`` and ``metadata`` answer from the file, ``open`` and
     ``save`` are refused, and ``close`` releases the file -- a ``with`` block does that
     on the way out. It is how :mod:`solprop.processing` reads a file after the run that
-    wrote it has ended; :func:`resume` reads the last plane only, and a handler built
-    with ``append=True`` opens the file read-write to continue the run.
+    wrote it has ended; :func:`read_resume_state` reads the last plane only, and a
+    handler built with ``append=True`` opens the file read-write to continue the run.
 
     Parameters
     ----------

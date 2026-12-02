@@ -2,11 +2,18 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Describe indexed parameter scans and dispatch their independent simulations.
+"""Describe an indexed parameter scan: its points, their order and their seeds.
 
-Scan indices are zero-based and use C order, with the last declared variable
-fastest. Selecting a subset never renumbers points. See
-``docs/guide/workflows/scans.md`` for execution, seeds and storage.
+:class:`Scan` holds the ordered variables and enumerates their Cartesian product as
+:class:`ScanPoint` records; :func:`name_seed` derives a point's noise seed from the
+scan's name and the point's index. Nothing here runs a simulation:
+:func:`solprop.driver.scan.run_scan` does, through :mod:`solprop.driver._scan_run`. The
+model lives apart from those modules, which import the executors and backends, so that
+:mod:`solprop.output.scan` can import :class:`Scan` without them.
+
+Scan indices are zero-based and use C order, with the last declared variable fastest.
+Selecting a subset never renumbers points. See ``docs/guide/workflows/scans.md`` for
+execution, seeds and storage.
 """
 
 import hashlib
@@ -61,6 +68,17 @@ def name_seed(name: str, index: int) -> int:
     root = int.from_bytes(hashlib.sha256(name.encode("utf-8")).digest()[:8], "little")
     sequence = np.random.SeedSequence([root, index])
     return int(sequence.generate_state(1, dtype=np.uint64)[0])
+
+
+def _axis_summary(values: np.ndarray) -> str:
+    """Describe an axis by its length and end values, of any kind and length."""
+    if values.size == 0:
+        return "no values"
+    if values.dtype.kind in "iuf":
+        first, last = f"{values[0]:.6g}", f"{values[-1]:.6g}"
+    else:
+        first, last = (repr(value) for value in values[[0, -1]].tolist())
+    return f"{values.size} values, {first} to {last}"
 
 
 class Scan(Displayed):
@@ -129,8 +147,7 @@ class Scan(Displayed):
         - Returns: the title and ``(key, value)`` rows.
         """
         rows: list[tuple[str, object]] = [
-            (name, f"{values.size} values, {values[0]:.6g} to {values[-1]:.6g}")
-            for name, values in self._variables.items()
+            (name, _axis_summary(values)) for name, values in self._variables.items()
         ]
         rows.append(("base seed", self.base_seed))
         if self._indices is not None:

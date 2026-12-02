@@ -106,12 +106,14 @@ Launched into `HE_11` alone, the walled run puts energy into `HE_12` and `HE_13`
 incoherent one cannot, and what it leaves there is the Kerr overlap between the modes
 alone, many orders of magnitude smaller.
 
-**What the wall replaces.** It *is* the loss model: `loss=` must stay `True` (a scale,
-a curve or `False` beside a wall is refused rather than silently dropped), and
+**What the wall replaces.** It *is* the loss model: `alpha` and `loss_scale` must keep
+their defaults (an `alpha` or a `loss_scale` other than one beside a wall is refused
+rather than silently dropped), and
 `model="reduced"` is refused because the condensation inverts the full model's
 eigenvalue. A tube lattice (`lattice=`) is refused beside it: an antiresonant fibre's
 loss is its tubes' resonances, not a boundary condition at one radius. Two
-polarisations, a noise model and a fused batch are refused too, each by name.
+polarisations and the `modified` noise model are refused too, each by name; the default
+`input` draw is admitted.
 
 **Validity.** The condensation is quasi-static and paraxial. Three dimensionless ratios
 are computed for the highest retained mode over the band the run **scores** — the
@@ -261,14 +263,14 @@ a fixed bore moves no mode shape, so it carries no connection.
 A multimode capillary whose **radius** varies carries the connection **by default**,
 with or without a wall and lossless or not: the same frozen-residual flow as the walled
 taper, with the wall term zero and each mode's own propagation constant — its Marcatili
-index, with whatever `model=` and `loss=` it declares — on the diagonal. A lossless
-capillary (`loss=False`) is then a crude model of a low-loss anti-resonant fibre whose
+index, with whatever `model=`, `alpha=` and `loss_scale=` it declares — on the
+diagonal. A lossless capillary (`loss_scale=0.0`) is then a crude model of a low-loss anti-resonant fibre whose
 small-core tapers convert as they should. `taper_coupling=False` is the **explicit
 opt-out** to the adiabatic route, on which each mode follows its local shape and no
 power moves between them:
 
 ```python
-lossless = dict(common, loss=False, cladding=1.45)
+lossless = dict(common, loss_scale=0.0, cladding=1.45)
 coupled = prop_capillary(taper, length, "He", 1.0, **lossless)
 adiabatic = prop_capillary(taper, length, "He", 1.0, taper_coupling=False, **lossless)
 
@@ -299,14 +301,15 @@ adiabatic opt-out (dotted) converts nothing.
 What applies it, and what does not:
 
 * **Which sets.** The contiguous `HE_11` to `HE_1N` block of plain capillary modes,
-  `N >= 2`, on a varying radius ({func}`~solprop.modes.capillary.taper_coupling_block`).
+  `N >= 2`, on a varying radius ({func}`~solprop.modes.wall.taper_coupling_block`).
   One mode needs no connection, and a constant bore has none — a **pressure gradient**
   included, which changes each mode's index, carried on its own diagonal, but not its
   $J_0(u_m r/a)$ shape. A set the connection is not derived for (a tube lattice, a
   sparse or mixed set, tabulated modes) stays adiabatic and warns
   ({class}`~solprop.exceptions.AdiabaticTaperWarning`).
 * **What it refuses**, by name and naming the opt-out: an envelope grid (no coupled
-  flow is built on its frequency axis), a noise model, a second field component, and a
+  flow is built on its frequency axis), the `modified` noise model (the default `input`
+  draw is admitted), a second field component, and a
   radius profile without an analytic slope (the connection is $a'/a$). Beside a `wall`,
   `taper_coupling=False` is refused: the wall carries the connection.
 * **The step.** As with a wall, the interaction picture inverts the flow over each
@@ -380,7 +383,8 @@ print("HE_11, HE_12, EH_11, EH_12:", ", ".join(f"{share:.2e}" for share in share
 ```
 
 A supplied set carries its own geometry: the positional radius must agree with every
-mode's, and `model`, `loss` or `cladding` away from their defaults must be the modes' own;
+mode's, and `model`, `alpha`, `loss_scale` or `cladding` away from their defaults must be
+the modes' own;
 a disagreement is refused by name rather than silently ignored. A `TE_0m` or `TM_0m` launch has no field on the axis, so the
 ionisation table's default range is read from the peak over the axis and the run's own
 transverse nodes, where the plasma is evaluated; `ionisation_field_range=` still
@@ -410,12 +414,14 @@ launch, each with three radial orders and the vector wall.
 
 ## Backends
 
-Both CPU backends run the wall — scalar and TE/TM, straight, tapered or in a gradient —
-and the taper coupling without one, with the frozen split.
+Both backends run the wall — `numpy_ref` and `native`, on the CPU and on the GPU builds —
+scalar and TE/TM, straight, tapered or in a gradient, and the taper coupling without one,
+with the frozen split.
 The **adiabatic** opt-out of a multimode taper (`taper_coupling=False`) puts every mode
 on its own row of the linear operator, and where that expansion does not resolve (a
-metre of kinked taper, for instance) it takes the general z table, which every CPU
-backend runs, the native CPU build included, so `backend="auto"` runs such a comparison;
-the native backend's GPU builds refuse it by name, naming the CPU backends. On the capillary's small grids a locally built native backend is the fastest backend at one
-to four threads; see [backends](../performance/backends.md), [the native backend](../performance/native.md) and
+metre of kinked taper, for instance) it takes the general z table, which `numpy_ref` and
+the native CPU build run, so `backend="auto"` on a CPU build runs such a comparison;
+the native backend's GPU builds refuse it by name, naming what runs it. On the capillary's
+small grids a native backend built on the machine that runs it is the fastest choice at
+one to four threads; see [backends](../performance/backends.md), [the native backend](../performance/native.md) and
 [performance](../performance/tuning.md).

@@ -5,7 +5,7 @@
 | **SEP** | 50 |
 | **Title** | Multi-pass cells assembled from free-space passes |
 | **Author** | Matthieu Guer |
-| **Drafting agent** | Claude Opus 5.5 (2026-11-12); Claude Fable 5.2 (revision after the AI review, 2026-11-13) |
+| **Drafting agent** | Claude Opus 5.5 (2026-11-12); Claude Fable 5.2 (revision after the AI review, 2026-11-13); Claude Opus 5.5 (revision after the second AI review, 2026-12-02) |
 | **Status** | Draft |
 | **Review status** | In review |
 | **Reviewers** | GPT-6 (AI); Opus 5.5 (AI) |
@@ -46,8 +46,9 @@ of [10], and the spectra of a solid-state cell [12, 13, 14] within stated tolera
 ### 2. Motivation and scope
 
 Gas-filled MPCs are the standard post-compression stage for millijoule ytterbium lasers:
-pulses of 300–700 fs are broadened by self-phase modulation over 15–30 passes in argon
-and compressed to below 20 fs with transmissions above 90 % [9, 10]. Bulk MPCs do the same
+pulses of 300–700 fs are broadened by self-phase modulation over 15–30 passes in argon,
+with transmissions above 90 % [9, 10]. A single gas stage "routinely achieves around
+30–40 fs" [9], and [10] reaches below 20 fs. Bulk MPCs do the same
 with fused silica inside the cell, first the mirror substrates themselves [2], then plates
 in air or in vacuum [12, 13, 15], up to 30 mJ [14]. Their design is a compromise
 between the B-integral per pass, the peak power against the critical power, the fluence
@@ -85,12 +86,13 @@ the handoff of a plane into another run. Nothing assembles them into a cell
 - The executor, its ledger, its resume at pass granularity, and per-pass observables:
   energy, on-axis intensity at the centre, second-moment beam radius at the mirrors and
   at the centre, spectral width, the transform limit of the beam-integrated spectrum, the
-  duration after one spectral transfer applied to the whole beam, and an on-axis
-  intensity integral as a diagnostic of the B-integral (section 4.6).
+  duration after one spectral transfer applied to the whole beam, an on-axis intensity
+  integral as a diagnostic of the B-integral, and the energy outside the fundamental
+  mode of the linear eigenmode (section 4.6).
 - Scans of cells: `run_scan` accepts a builder that returns a cell, so the pressure,
   the energy, the length, the chirp of the launch, the plates or the coating can be
   scanned with the `Local`, `Pool`, `Queue` and `Slurm` executors, the existing resume
-  and the collected file (section 5.5).
+  and the collected file (section 5.5). These are all the executors solprop has.
 
 **Out of scope, explicitly.**
 
@@ -112,9 +114,8 @@ the handoff of a plane into another run. Nothing assembles them into a cell
 - A launch of beam quality other than one. The design takes a beam quality as a
   parameter of its second-moment law (section 4.3); the launch it generates is an ideal
   Gaussian, and a measured or constructed field is the caller's own plane.
-- Scans of cells on the `Batch` executor, which advances single kernel problems in
-  lockstep (section 5.5), and a search for the focus along a pass: the fixed observation
-  plane is the centre (section 4.6).
+- A search for the focus along a pass: the fixed observation plane is the centre
+  (section 4.6).
 
 ### 3. Context
 
@@ -147,22 +148,36 @@ uncalibrated in those two terms, and `FieldPlane.absolute()` then refuses.
 **Reuse and run ownership.** `SimulationRunner` (SEP 22 section 5.2) keeps one translated
 problem and one backend for many inputs; its `run` takes a pulse or an array, not a
 `CouplingLaunch` (an array drops the coupling record and the inherited reference), and it
-refuses an input whose noise model differs from its own. Its public `run` takes no stop
-flag: a scan stops a running point through the runner's private path. SEP 47 keeps
+refuses an input whose noise model differs from its own, or another backend or other
+execution options ([#705](https://github.com/LupoLab/solprop/issues/705), fixed). Its
+public `run` takes no stop flag: a scan stops a running point through the runner's
+private `_run_point`, which takes one. SEP 47 keeps
 orchestration between simulations in Python and forbids a change of physics inside a run
 or a Python hook inside a native march (SEP 47 section 5.1): a mirror can only act
 between runs, which is what this SEP does.
 
 **Scans.** `run_scan` ([scans](../../guide/workflows/scans.md)) takes a `Scan` and a
 builder that turns each `ScanPoint` into a `Simulation`, which it checks by type. `Local`
-and `Pool` run whole points, `Queue` and `Slurm` drain them through pools, and `Batch`
-advances compatible points as one lockstep group on one backend (SEP 47 section 6.7),
-each a single kernel problem. It draws unseeded noise from the point's seed, or from the
-scan's name and the point's index when the scan declares none, keeps one backend for
-consecutive points that differ only in their input, stops a running point within a step,
-skips completed points on a rerun and collects statistics, declared reductions and, when
-asked (`fields`, `"none"` by default), fields into one file read by `ScanOutput`. A
-point is one run.
+and `Pool` run whole points and `Queue` and `Slurm` drain them through pools; the `Batch`
+executor, which advanced points in lockstep, was removed with every group path by
+[SEP 52](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0052-backend-shape.md).
+It draws unseeded noise from the point's seed, or from the scan's name and the point's
+index when the scan declares none, keeps one backend for consecutive points that differ
+only in their input, stops a running point within a step on `Local` and `Pool` (`Queue`
+and `Slurm` refuse a stop flag), skips completed points on a rerun and collects
+statistics, declared reductions and, when asked (`fields`, `"none"` by default), fields
+into one file read by `ScanOutput`. A point is one run, and a builder that sets the
+field retention of its settings is refused: the scan's `fields` decides it.
+
+**Saved planes.** A run records its entrance and the end of its `length`, and in between
+either `n_save` evenly spaced planes, both ends included, or a list of positions
+`save_planes`, never both
+([SEP 51](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0051-save-planes.md)).
+The statistics are evaluated at every saved plane, whatever fields are retained, and the
+field of the last plane is kept as the run's terminal checkpoint whatever the retention.
+A statistic marked as between planes, among them `on_axis_intensity`, can also be
+recorded every few accepted steps (`StatsSpec.periodic`), at positions the step
+controller chooses.
 
 **Design helpers.** `solprop.spatial.critical_power` gives the Townes baseline, its mass
 1.86226 fixed in the code; `solprop.tools.beam_params`, `pulse_peak_power` and
@@ -185,17 +200,13 @@ follows its list of qualification checks. It bears on:
 - [#238](https://github.com/LupoLab/solprop/issues/238): a relaunched run's boundary
   monitor starts at zero and no object owns a chain's ledger; the cell owns its own
   (section 5.3).
-- [#705](https://github.com/LupoLab/solprop/issues/705): a reused runner does not compare
-  execution options; the executor builds each runner from one settings object, and the
-  fix should precede phase 2.
 - [#218](https://github.com/LupoLab/solprop/issues/218): `SpatialPulse` has a scalar waist;
   the matched launch, whose waist varies with frequency, is built with
   `FieldPlane.from_analytic` instead.
-- [#618](https://github.com/LupoLab/solprop/issues/618) and
-  [#78](https://github.com/LupoLab/solprop/issues/78): the transverse judgement of a
-  relaunched run and the collar strength of a sliced run, which every pass after the first
-  meets; `with_input` also re-checks a spatial run's transverse design for a launch that is
-  not a multiple of the original, and warns when its band exceeds the designed one.
+- [#78](https://github.com/LupoLab/solprop/issues/78): among its items, the collar
+  strength of a run cut into slices, which every pass after the first meets; `with_input`
+  also re-checks a spatial run's transverse design for a launch that is not a multiple of
+  the original, and warns when its band exceeds the designed one.
 - [#206](https://github.com/LupoLab/solprop/issues/206) and
   [#193](https://github.com/LupoLab/solprop/issues/193): why a solid-state pass is a
   sequence of runs.
@@ -203,9 +214,12 @@ follows its list of qualification checks. It bears on:
 Two changes merged while this SEP was drafted: the split of `simulation.py`, which moved
 `SimulationRunner` into `driver/runner.py` and replaced `from_radial` by `from_free` with a
 `RadialGrid`, and SEP 49, which brought the TDSE response to native and left `numpy_ref` a
-complete backend, with a new feature landing on both (ADR-077, ADR-068). The proposal adds
-no backend code and is written against the concepts, not the names; the implementation
-follows whichever names hold when it starts.
+complete backend, with a new feature landing on both (ADR-077, ADR-068). Three more merged
+while it was under review: SEP 51, whose saved planes the centre plane and the intensity
+integral use (sections 4.6 and 5.2); SEP 52, which removed the `Batch` executor that the
+first revision refused cells on; and the fix of #705. The proposal adds no backend code
+and is written against the concepts, not the names; the implementation follows whichever
+names hold when it starts.
 
 **Literature.** The cell is Herriott's [1]. MPC compression was first demonstrated in [2]
 with the mirror substrates as the nonlinear medium: at each bounce the beam crosses 13 mm
@@ -223,7 +237,10 @@ plates in air whose nonlinear mode matching is published beside the linear one [
 24 plates of 0.8 mm in vacuum at 30 mJ, near the edge of stability [14]; and two cells of
 1 mm plates in air in series [15], in which nonlinear matching reduced the mirror radius
 by about 30 % with five plates near the centre and raised it by about 15 % with two plates
-near the mirrors.
+near the mirrors. Two Kerr lenses of a plate are published for such cells: the thin lens
+per step of Hanna et al. [18], and the quadratic duct of Seidel et al. [19], fitted to a
+simulated Z-scan, with which [13] computes its matching and which [15] cites for its own
+(section 4.4).
 
 ### 4. Theory
 
@@ -272,9 +289,14 @@ leaving the first mirror, whose reflection is not applied to it. A cell of $N$ p
 therefore applies $N-1$ reflections, the one after pass $j$ on the second mirror when $j$
 is even and on the first when it is odd, and its result is the exit plane of pass $N-1$,
 before any further reflection: the plane where the beam is picked off in a Herriott cell.
-Injection and extraction mirrors, which in [10] carry the coating of the cell mirrors,
-belong to the coupling optics (section 2), and the caller applies them to the launch and
-to the result. A scalar cell takes the coating's $r_c$ as $r_s$; a field polarised along
+Injection and extraction mirrors belong to the coupling optics (section 2), and the
+caller applies them to the launch and to the result. Their response is not that of the
+cell mirrors in general. [10] states that they "share the same reflectivity as the
+cavity mirrors" (p. 4); the author of this SEP, a co-author of [10], adds that they carry
+the same coating, used at 45° incidence (2026-12-02), where its reflectance and its
+group-delay dispersion, different for s and p, are not those it has at normal incidence.
+A reproduction declares them as assumptions (section 7). A scalar cell takes the
+coating's $r_c$ as $r_s$; a field polarised along
 p differs from it by the sign $(-1)^{N-1}$, which has no effect at normal incidence.
 
 **Plates.** A plate is declared once, by the interval $[p,p+d]$ it occupies measured from
@@ -286,7 +308,10 @@ centre has identical passes; any other has two kinds of pass, a period of two pa
 a different beam on each mirror. A plate may touch a mirror ($p=0$ or $p+d=L$): the gap
 between them has zero length and is not an element, and the beam crosses that plate at
 the end of one pass and again at the start of the next, on either side of the
-reflection, which is the substrate geometry of [2].
+reflection, which is the substrate geometry of [2]. The reflection is then applied in the
+plate's medium, with its $k$, and the entrance and exit planes of the passes that start
+or end on that mirror lie in the plate: in particular the launch, when a plate touches
+the first mirror ($p=0$), is a plane in the plate's medium (section 5.1).
 
 An off-axis Herriott path is, in the same paraxial and small-angle limit, the same
 sequence of passes along the ray: the mirrors act on the beam about its local axis, with
@@ -322,13 +347,19 @@ $|A+D|/2<1$ of the round-trip matrix with the plates in place, and refuses a cel
 fails it. The eigenmode is then the fixed point of the round-trip map of the complex beam
 parameter that has a real beam size, found numerically and checked against the closed
 form above for the gas cell. An asymmetric layout has one beam size on each mirror.
+The inequality is strict with a stated tolerance $\epsilon$: a half-trace within
+$\epsilon$ of one in magnitude is marginal and is refused by that name, unless the
+round-trip matrix is $\pm I$ to the same tolerance, the degenerate cell whose every beam
+repeats, whose eigenmode is then that of one pass.
 
 #### 4.3 Kerr-corrected design
 
 **The aberrationless beam.** Bélanger and Paré [5] showed, and [4] uses, that a continuous
 Gaussian beam of power $P$ in a homogeneous Kerr medium follows
 $w^2(z)=w_0^2[1+\sigma(z/z_R)^2]$ and $R(z)=z[1+(z_R/z)^2/\sigma]$, with
-$z_R=\pi n_0w_0^2/\lambda_0$ and $\sigma=1-P/P_c$. It propagates through any ABCD system
+$z_R=\pi n_0w_0^2/\lambda_0$ and $\sigma=1-P/P_c$. [5] obtains this law, with its own
+$P_c$, from the parabolic expansion of the Gaussian index about the axis; [4] pairs it
+with the constant of [7] (below). It propagates through any ABCD system
 with the generalised reduced parameter [4, eq. (8)]
 
 $$
@@ -362,20 +393,37 @@ $$
 
 the beam propagating as a linear beam of wavelength $\lambda_0M^2\sqrt\sigma$. This is the
 form the design uses: the beam quality multiplies the diffraction and leaves the Kerr
-lens of the profile unchanged. It is a parameter of the design only. A value of $M^2$
-does not determine a field, and the launch the design generates is the Gaussian, $M^2=1$
-(section 5.1). [10] applies its beam quality differently: it scales the beam size by
-$M^2$ and computes $\sigma$ without it, which multiplies the Kerr term by $M^4$ as well,
-10 % at $M^2=1.05$ and 59 % at 1.26. The two forms differ by 6 % in the mirror fluence of
-its Fig. 2 (section 7), and the design reproduces [10] with an effective power multiplied
-by $M^4$.
+lens of the profile unchanged. It is exact under the closure that the intensity stays
+Gaussian at the same second-moment radius, and only there. Rivet and Canioni [16] derive
+the critical power of a modal field from its spatial and angular variances (their eqs.
+(19) and (20)): it depends on $\int I^2/(\int I)^2$ of the actual profile as well as on
+its divergence, so that for the Hermite- and Laguerre-Gauss modes the Kerr term changes
+too (their Table 2), and $M^4$ in $\sigma$ is then not exact. It is a parameter of the
+design only. A value of $M^2$ does not determine a field, and the launch the design
+generates is the Gaussian, $M^2=1$ (section 5.1).
+
+Publications apply a beam quality in three ways, and each reproduction records which
+(section 7): this SEP's $M^4$ in $\sigma$; [10], which scales the beam size by $M^2$,
+computes $\sigma$ without it and includes it in its B-integral; and [18], which uses "an
+equivalent beam size of $w\times M$" in its nonlinear coefficient and its Kerr lens. The
+form of [10] multiplies the Kerr term by $M^4$ as well, 10 % at $M^2=1.05$ and 59 % at
+1.26. The two forms differ by 6 % in the mirror fluence of its Fig. 2 (section 7), and
+the design reproduces [10] with an effective power multiplied by $M^4$.
 
 **The critical power.** In the form $P=\alpha\lambda_0^2/(4\pi n_0n_2)$ of
-`critical_power`, the derivation gives $\alpha=2$; the Townes baseline is
-$\alpha=1.86226$; the computed collapse threshold of a collimated Gaussian is
-$\alpha\approx1.89$, written $3.77\lambda_0^2/(8\pi n_0n_2)$ [6, 7], and is the value [4]
-and [10] use. They place $\sigma=0$ at the power where a Gaussian actually collapses; the
-derivation places it where $H$ vanishes, slightly above. The difference is 6 % in $P/P_c$:
+`critical_power`, which is that of [6], the derivation gives $\alpha=2$; the Townes
+baseline is $\alpha=1.86226$, the lower bound $N_{\rm cr}\approx1.86225$ of [6] (Table 1);
+the collapse threshold that [6] computes for a collimated Gaussian is $\alpha=1.8962$,
+$3.79\lambda_0^2/(8\pi n_0n_2)$ in the other form, and its Hamiltonian upper bound is
+$\alpha=2$ ([6], eqs. (7) and (8)), the constant derived above. The value [4] and [10]
+use, $3.77\lambda_0^2/(8\pi n_0n_2)$, $\alpha=1.885$, is that of [7] (eq. (103), after
+Marburger). [5]'s own constant is $\lambda_0^2/(8\pi n_0n_2)$, $\alpha=1/2$: the on-axis
+lens of section 4.4. That $\sigma$ belongs with the variance constant is the result of
+moment theory: [16] gives $\lambda_0^2/(2\pi n_0n_2)$ for a Gaussian (eqs. (19) and (20),
+Table 2), and Couairon and Mysyrowicz [17] (section 2.4.3) note that the paraxial theory
+on the axis underestimates that threshold "by a factor of four". [4] and [10] place
+$\sigma=0$ near the power where a Gaussian actually collapses; the derivation places it
+where $H$ vanishes, slightly above. The difference is 6 % in $P/P_c$:
 for the cell of [4] section 3, $\sigma$ moves from 0.595 to 0.618, $w_0$ by 0.9 % and the
 B-integral by 1.9 %, against the 30 % by which aberrations raise the simulated B-integral
 above the aberrationless estimate in the same paper. The design's default is the
@@ -396,8 +444,10 @@ from optmat: `solprop.physdata.n2` for a gas, at the carrier and the medium's te
 0.9.1 gives $n_2=1.000\times10^{-23}$ m²/W per bar (model `hyperpolarizability/Ar`, fitted
 to Hättig et al.'s coupled-cluster values and to Shelton's measurements and compilation;
 fit uncertainty 0.2 %), linear in pressure to 0.06 % up to 3.5 bar. The literature used here
-takes $9.7\times10^{-24}$ m²/W per bar ([4], [10]) and $7.0\times10^{-24}$ ([9], Table 1):
-optmat is 3.1 % and 43 % higher. [10] quotes its value as $(9.7\pm1.2)\times10^{-24}$, a
+takes $9.7\times10^{-24}$ m²/W per bar ([4], [10]) and $7.0\times10^{-24}$, which is
+derived here from the indices that Table 1 of [9] prints at each cell's pressure
+($4.2\times10^{-20}$ cm²/W at 0.6 bar, $2.4\times10^{-19}$ at 3.5 bar and $4.9\times10^{-19}$
+at 7 bar): optmat is 3.1 % and 43 % higher. [10] quotes its value as $(9.7\pm1.2)\times10^{-24}$, a
 measurement uncertainty of 12 %, which the 0.2 % of optmat's fit does not replace:
 optmat's value lies well inside it. The temperature alone moves $n_2$ by 1 % per 3 K
 through the density, and none of [4], [9] and [10] states it.
@@ -405,7 +455,7 @@ through the density, and none of [4], [9] and [10] states it.
 *Glass.* For fused silica at 1030 nm optmat's long-pulse $n_2$ is $2.53\times10^{-20}$
 m²/W, against $2.2\times10^{-20}$ in [14], $2.74\times10^{-20}$ in [13] and
 $2.8\times10^{-20}$ in [9]; [12] and [15] state none. It is a total. optmat's silica bundle
-([SEP 3](archive/sep-0003-optmat-materials.md) section 4.5) splits it into an electronic
+([SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md) section 4.5) splits it into an electronic
 share $(1-f_R)n_2$, which a `KerrResponse` carries, and a delayed share $f_Rn_2$, which a
 `RamanResponse` carries, with $f_R=0.219$ for its copolarised shape and 0.245 for its
 tensor one. The design's index of a segment is the long-pulse total for the polarisation
@@ -439,7 +489,8 @@ and [10]; the index of [9] would lower the B-integral by a third, and the 12 % t
 quotes is ±15 % on it. The B-integral sets the broadening: with the rule of [9] that the
 compression factor is about $B/\pi$, 4 % more B-integral is about 4 % off the
 Fourier-limited duration, the size of the agreement between simulation and measurement in
-[10] (18.5 against 19.2 fs for MPC2). The effect on the propagated results is measured,
+[10] (18.5 fs simulated at 1.2 bar against 19.4 fs measured at 1.3 bar for MPC2, its
+section 3.2). The effect on the propagated results is measured,
 not assumed (section 7).
 
 **Pulses.** Each time slice of a pulse whose shape is fixed over a pass (dispersion
@@ -514,6 +565,7 @@ SEP infers by recomputation are kept apart.
 | MPC3 in Table 2 | 1200 mbar, 160 mJ/cm² and $2.0\times10^{13}$ W/cm²; the text calls the column the optimal pressure, and its section 2.4 reports MPC3 compressed to 20 fs at 1.2 bar | 1.2 bar must be the pressure of the 20 fs measurement; the fluence was in all likelihood computed at another pressure | 2 bar, the pressure of Fig. 2, reproduces both columns: 156 mJ/cm² and $1.96\times10^{13}$ W/cm², against 131 and $1.65\times10^{13}$ at 1.2 bar |
 | Pressures of the other cells | MPC1: 3500 mbar in Table 2, 3.0 bar in section 2.4. MPC2: 1300 mbar in Table 2, 19.2 fs at 1.1 bar in section 2.4, 19.4 fs at 1.3 bar in section 3.2. MPC4: 1100 mbar in Table 2, 1.15 bar in section 2.4 | — | — |
 | Argon | $n_2=(9.7\pm1.2)\times10^{-24}$ m²/W per bar | — | — |
+| Injection and extraction mirrors | They "share the same reflectivity as the cavity mirrors" (p. 4) | The same coating, used at 45° incidence (2026-12-02) | Their reflectance and group-delay dispersion at 45° are not known; a reproduction declares them (section 7) |
 
 $E/(\sqrt2\,\tau_{\rm FWHM})$ is the effective power of a Gaussian whose peak is taken as
 $E/\tau_{\rm FWHM}$; it exceeds the exact $P_{\rm eff}$ by 6.4 % for a Gaussian and by
@@ -558,14 +610,25 @@ the second its diffraction term. A segment without a Kerr index has $x_s=0$.
   - *Its stability.* Each segment is the flow of $w''=c_s/w^3$, each lens a shear of $w'$
     and each interface a rescaling of $w'$ that the return interface undoes, so the
     round-trip map preserves area in $(w,n\,w')$. Its Jacobian $J$ at the fixed point has
-    unit determinant, and the stationary beam is stable when $|\operatorname{tr}J|/2\le1$.
-    This is the counterpart of $|A+D|/2<1$: at zero power
+    unit determinant, and the stationary beam is stable when
+    $|\operatorname{tr}J|/2<1-\epsilon$, with the tolerance $\epsilon$ of section 4.2.
+    A half-trace within $\epsilon$ of one in magnitude is marginal, not stable: with
+    eigenvalues $\pm1$ repeated, a perturbation grows linearly through a Jordan block
+    unless $J=\pm I$, the degenerate case of section 4.2, which is accepted only to that
+    tolerance. This is the counterpart of $|A+D|/2<1$: at zero power
     $\operatorname{tr}J/2=\cos2\Psi$, with $\cos\Psi=(A+D)/2$ of the round trip, which is
-    at most one in magnitude exactly when the linear cell is stable.
+    less than one in magnitude exactly when the linear cell is stable. No published
+    analysis of the stability of a Kerr-corrected stationary beam in a cell with plates
+    was found by the second AI review: the review of Hanna et al. [23] (p. 3) notes only
+    that the picture fails "if the nonlinearity is so strong that it makes the elementary
+    optical system unstable", and the plate cells that review found were matched
+    numerically or by trial. This test is therefore new, without an external check, and
+    blind to what the second moments do not see (*Validity*, below).
   - *The refusals.* A cell whose continuation ends before $P_{\rm eff}$, by a fold, by a
-    failure to converge or by $|\operatorname{tr}J|/2>1$, has no stable stationary beam
-    in this model. The design says so, with the power at which the branch was lost,
-    rather than return another root.
+    failure to converge, by a marginal half-trace or by
+    $|\operatorname{tr}J|/2>1$, has no stable stationary beam in this model. The design
+    says so, with the power at which the branch was lost, rather than return another
+    root.
 - *The complex parameter $\hat q$.* A plate runs far above its own critical power. Fused
   silica has $P_c\approx4$–5 MW at 1030 nm with the $n_2$ of [13] and [14] and the constant
   of [6], and the cells of [12, 13, 14] run at 0.3 to 60 GW, $x_p$ from about $10^2$ to
@@ -600,10 +663,40 @@ the second its diffraction term. A segment without a Kerr index has $x_s=0$.
   times for the default: the centre of the beam is focused more than its wings, and the
   second moment follows the average. For the admitted ambient media $n_a-1$ is below
   $10^{-3}$; the factor is kept, not approximated. The two lenses give different
-  eigenmodes. [13] and [15] take their matching from the same earlier work, not read
-  here, and [14] from an earlier paper of its authors; none prints its lens. The numbers
-  [13] and [15] publish are those of the moment lens, not of the on-axis one (below, and
-  Q7).
+  eigenmodes.
+
+  Two calibrated lenses of a plate are published. Hanna et al. [18] (eq. (5), p. 2984)
+  place a thin Kerr lens at the middle of each step, $f=K\pi w^4/(P_{\rm peak}n_2\,dz)$
+  with $K=0.47$, set so that a beam collapses at the constant of [7], for "MPCs including
+  plates of nonlinear material" (p. 2983). Seidel et al. [19] (supplement S2) give a
+  plate the ray matrix of a quadratic duct with
+  $\gamma=(\kappa/w^2)(8n_2P_p/\pi n)^{1/2}$, $w$ the $1/e^2$ radius, $P_p$ the peak
+  power and $\kappa=0.43$ fitted to a simulated Z-scan; with $\kappa=1$ it is the
+  parabolic expansion of the Gaussian index. Its matrix is printed with $+n\gamma\sin\gamma l$
+  in the lower left, whose determinant is $\cos2\gamma l$; the focusing duct has the minus
+  sign, which the thin limit below assumes. [13] computes its nonlinear matching "by the
+  modified ABCD matrix" of [19] (p. 13617), and [15] cites [19] for its matching (p. 985);
+  [14] takes its matching from an earlier paper of its authors, not read here. In the thin
+  limit, for a Gaussian pulse, in units of $n_2d/(\pi n_aw^4)$:
+
+  | Lens | $1/f$ in units of $n_2d/(\pi n_aw^4)$ | Against the default |
+  |---|---|---|
+  | Moment lens, $\alpha=2$, $P_{\rm eff}$ (default) | $2P_{\rm eff}=1.41P_{\rm peak}$ | 1 |
+  | Seidel et al. [19], $\kappa=0.43$ | $8\kappa^2P_{\rm peak}=1.48P_{\rm peak}$ | 1.046 |
+  | Moment lens, $\alpha=2$, $P_{\rm peak}$ | $2P_{\rm peak}$ | 1.414 |
+  | Hanna et al. [18], $K=0.47$ | $P_{\rm peak}/K=2.13P_{\rm peak}$ | 1.504 |
+  | On-axis lens, $P_{\rm eff}$ | $8P_{\rm eff}$ | 4 |
+
+  The lens of [18] is the moment lens with the constant of [7] and the peak power,
+  $(4/1.885)P_{\rm peak}=2.12P_{\rm peak}$, to the rounding of $K$; the design expresses
+  it as `critical="published"` with `power` the peak power (section 5.1). The lens of
+  [19] is 4.6 % stronger than the default for a Gaussian, and the design expresses it,
+  in a cell whose gaps are linear, as `power` $=4\kappa^2P_{\rm peak}$. That the moment
+  lens reproduces the designs of [13] and [15] (below) is therefore the expected
+  agreement with the calibration of [19], within 5 %, not independent evidence for it.
+  The two calibrations differ by 1.44 in strength, mainly through the power they put in
+  the lens, which gives Q7 a second axis: the form of the lens and the power that enters
+  it.
 - *One lens for the whole pulse.* Each time slice sees its own lens, from zero in the
   wings to its full value at the peak, and $P_{\rm eff}$ weights the slices by energy. In
   the gas cells of [4] and [10] $\sigma$ goes from 1 in the wings to 0.4–0.6 at the peak;
@@ -613,7 +706,10 @@ the second its diffraction term. A segment without a Kerr index has $x_s=0$.
   of [14]: with its geometry (mirrors of 1 m, a round-trip $|A+D|/2$ of 0.992, 0.8 mm
   plates before the mirrors, 30 mJ in 460 fs, $M^2=1.17$) the moment map gives a beam
   diameter on the mirrors of 6.6 mm for $P\to0$, 9.5 mm for $P_{\rm eff}$ and 10.2 mm for
-  the peak slice, where [14] reports about 7.2 mm. The design reports the matched mirror
+  the peak slice. [14] designed its cell for a diameter of 7.2 mm ($1/e^2$), "enlarging
+  the beam size on the mirrors from 4 mm to 7.2 mm" (p. 54909), and reports about 7.2 mm
+  (p. 54911): a linear design value, which cannot witness the Kerr-corrected one
+  (section 7). The design reports the matched mirror
   radius for $P\to0$ and for the slice at the peak. Where the peak slice has no stable
   stationary beam, in a fill when $P_{\rm peak}\ge M^4P_c$ and in a cell with plates when
   its branch is lost, the design reports that, with the power at which it happens, in
@@ -626,13 +722,19 @@ symmetric cell the eigenmode enters the plate with $U=W/(2f_K)$, so the beam sti
 into the plate and the centre is wider than the linear waist, with a waist on either side;
 beside a mirror the lens adds to the mirror's power and brings the cell toward the edge of
 stability, so the mirror radius grows. [15] reports both signs (section 3), and its
-magnitudes follow from the moment lens. For its geometry ($R=0.2$ m, $L=0.38$ m, 1 mm
-plates, $M^2=1$, optmat's index) the moment map gives −32 % on the mirror radius for its
-first cell (128.5 µJ in 1 ps, $x_p=19$, five plates taken within 1 to 3 cm of the
-centre, their positions not being published), where [15] reports about −30 %; and +17 %
-for its second (two plates 11 cm from the centre, with the 33.4 µJ in 46 fs that [15]
-itself simulates to account for its beam quality and its Brewster plates, $x_p=105$),
-where [15] reports about +15 %. The on-axis lens gives −51 % and +47 %.
+magnitudes follow from the moment lens, as they should from a design made with the lens
+of [19]. For its geometry ($R=0.2$ m, $L=0.38$ m, 1 mm plates, $M^2=1$, optmat's index,
+a Gaussian pulse) the moment map gives, for its first cell, −27.4 to −27.8 % on the
+mirror radius with the 96.5 µJ in 1 ps that [15] states for its 1 ps run ($x_p=14$),
+where [15] reports about −30 %. Its five plates are taken within 1 to 3 cm of the
+centre, their positions not being published, and the range is over those positions. Its
+full energy, 128.5 µJ, was run with pulses "longer than 1 ps" of unstated duration (p.
+985): −32 % in 1 ps and −28 % in 1.33 ps bracket it. For its second cell (two plates
+11 cm from the centre, with the 33.4 µJ in 46 fs that [15] itself simulates to account
+for its beam quality and its Brewster plates, $x_p=105$) the moment map gives +17 %, where
+[15] reports about +15 %. For the 1 ps run of the first cell and the second cell, the
+lens of [19] gives −28.5 % and +17 %, the moment lens at the peak power −33 % and +22 %,
+the lens of [18] −34 % and +23 %, and the on-axis lens −48 % and +47 %.
 
 Whether the stationary beam is stable depends on the layout. In these symmetric cells,
 to $x_p=10^4$, and in the geometry of [14], to $x_p=4.6\times10^4$, it persists and stays
@@ -649,10 +751,11 @@ design assumes.
 $\sigma_a=1-P_{\rm eff}/(M^4P_{c,a})$; [13] leaves the air out of its matching and bounds
 its B-integral per pass instead. For a circular polarisation the index of an
 isotropic medium is lower than for a linear one, by a factor that depends on the
-response. The instantaneous electronic response gives $c_e=2/3$ [13]. A delayed response
+response. The instantaneous electronic response gives $c_e=2/3$ ([13]; Fibich and Ilan
+[20], eq. (30)). A delayed response
 with Hellwarth's isotropic part $a$ and anisotropic part $b$
 ($R_{ijkl}=a\,\delta_{ij}\delta_{kl}+\tfrac12b(\delta_{ik}\delta_{jl}+\delta_{il}\delta_{jk})$,
-[SEP 3](archive/sep-0003-optmat-materials.md) sections 4.4 and 4.5), of integrals
+[SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md) sections 4.4 and 4.5), of integrals
 $\bar a+\bar b=1$, gives in the long-pulse limit
 
 $$
@@ -662,7 +765,8 @@ $$
 the isotropic part responds to the total intensity whatever the polarisation, and the
 anisotropic part to the slow part of $E_iE_j$, of which a circular field keeps half on
 each axis and none between them. For the tensor shape of silica, $\bar a=0.75$,
-$\bar b=0.25$ and $f_R=0.245$, so the total factor is
+$\bar b=0.25$ (from $f_b=0.21$ and $f_c=0.04$ of Lin and Agrawal [21], eqs. (1) and (4))
+and $f_R=0.245$, so the total factor is
 $0.755\times\tfrac23+0.245\times0.875=0.718$, 8 % above two thirds. The design applies
 $c_e$ and $c_R$ to the two shares of section 4.3 when the launch declares a circular
 polarisation, and refuses there a delayed response that has no tensor decomposition, as
@@ -672,10 +776,27 @@ responses act on the two components of the field.
 **Validity.** The design is aberrationless in the sense above, monochromatic in its beam
 parameters, and neglects the change of the pulse over a pass and over the cell (section
 4.3). In a fill the Kerr phase is spread over the pass, and [4] finds the simulated
-B-integral 30 % above the aberrationless estimate. In a plate cell the Kerr phase of a
-pass is concentrated in millimetres, about 0.3 rad per plate in [13] and [14], and the
-beam leaves each plate with an aberration of that order, which the closure ignores until
-the cavity reshapes the beam.
+B-integral 30 % above the aberrationless estimate. Daher et al. [22], comparing their
+one- and three-dimensional models at $P_{\rm peak}/P_{\rm crit}=0.6$, find 4.3 rad on the
+first round trip against an estimated 2.5 rad. Fibich and Ilan [20] (footnote 4) warn
+that the aberrationless approximation can give "completely incorrect predictions" for
+the two-dimensional nonlinear Schrödinger equation, and [17] (section 2.4) sets out the
+limits of moment and variational models. The design's B-integral and radii are therefore
+sizing estimates, and named so. In a plate cell the Kerr phase of a pass is concentrated
+in millimetres, about 0.3 rad per plate in [13] and [14], and the beam leaves each plate
+with an aberration of that order, which the closure ignores until the cavity reshapes
+the beam.
+
+The stability test of the design sees the second moments only, and is blind by
+construction to instabilities that leave them unchanged. Mei et al. [24] show a
+parametric growth of the higher radial modes of a mode-matched cell, quasi-phase-matched
+by the Gouy-phase imbalance of a pass, near the resonances $\psi=n\pi/p$ of [23] (p. 5).
+Daher et al. [22] report the beam pointing becoming unstable from
+$P_{\rm peak}/P_{\rm crit}=0.73$ in their convention, and Schönberg et al. [25] measure the
+spectral homogeneity falling from 98.3 % to 90.5 % between $P/P_c\approx0.4$ and 0.6, and
+faster beyond. A cell the design calls stable can therefore degrade in the propagation,
+and the energy outside the fundamental mode of the linear eigenmode, a per-pass
+observable (section 4.6), is what shows it.
 
 Two published designs can be compared with it. [13] (0.75 mJ, 598 fs sech², circular
 polarisation, two 0.5 mm plates 280 mm apart in air, $R=300$ mm, $L\approx550$ mm,
@@ -691,9 +812,10 @@ power of $E/\tau$ or of the sech², and an injected focus of 352 to 354 µm, 4.4
 from the centre. The on-axis lens gives 273 to 280 µm and a focus 13 to 14 mm away.
 [15] agrees, with both of its cells (above).
 
-These are comparisons with two design calculations of one lineage, not with a
-measurement or a propagation. They show which lens those designs amount to; whether the
-closure holds is still judged on propagated cells (Q7). The first draft quoted 0.926 for
+These are comparisons with two design calculations of one lineage, both made with the
+lens of [19], not with a measurement or a propagation. They show which lens those designs
+amount to; whether the closure holds, and with which power, is still judged on
+propagated cells (Q7). The first draft quoted 0.926 for
 [13]: that was the injected waist, with the air in the matching, the effective power and
 $M^2$ out of $\sigma$, and its agreement was fortuitous.
 
@@ -756,14 +878,31 @@ field, or a declared circular one, in the long-pulse limit, and is not offered
 otherwise. A gap propagated as a linear element has no response and contributes nothing.
 The integral is taken segment by segment: the samples of a medium are joined within it,
 and no interval crosses an interface, where the index jumps and the intensity with it.
-Its sampling is set, not inherited from the step history. The statistic is recorded at
-every accepted step of a nonlinear segment, through the periodic statistics; the
-trapezoid sum $T_h$ over all the samples is compared with $T_{2h}$ over every second
-one, and $|T_h-T_{2h}|/3$ is reported as the quadrature error. A pass whose error exceeds
-a stated fraction of $\mathcal B_j$ is marked unresolved rather than reported as a
-number, and is resolved by a smaller `dz_max`. The rule is verified against the analytic
-integral of a Gaussian beam (section 4.3) at three samplings before it is used to compare
-matching models.
+Its sampling is set, not inherited from the step history: the positions of accepted
+steps are chosen by the controller and refine around a focus, so halving them is not the
+same rule at twice the spacing, and a Richardson estimate on them is unjustified. The
+statistic is read instead on a fixed uniform lattice of $2^m+1$ planes over each
+nonlinear segment, ends included, which the executor gives the segment run as saved
+planes (SEP 51), together with the centre when it falls inside (section 5.2); the
+statistics are evaluated at every saved plane, and no field is retained for them. The
+trapezoid sum $T_h$ over the lattice is compared with $T_{2h}$ over its every second
+plane, the nested lattice of spacing $2h$, and $|T_h-T_{2h}|/3$ is reported as the
+quadrature error, which is valid for a smooth integrand on nested uniform lattices. A
+pass whose error exceeds a stated fraction of $\mathcal B_j$ is marked unresolved rather
+than reported as a number, and is resolved by a finer lattice. The default $m$ puts
+several planes within the design's Rayleigh range of the segment. The rule is verified
+against the analytic integral of a Gaussian beam (section 4.3) at three samplings before
+it is used to compare matching models.
+
+**Modal content.** The energy outside the fundamental mode of the linear eigenmode is
+the fraction of the energy of a plane not carried by the $\mathrm{LG}_{00}$ mode of the
+cell's linear eigenmode at each frequency, the isodiffracting Gaussian of section 4.2 at
+that plane, and its share in each of the first few radial modes $\mathrm{LG}_{p0}$. On a
+radial grid it is one projection per frequency and per plane, at the planes of a pass
+that are retained or measured. It sees the growth of the higher radial modes that the
+second moments miss (section 4.4), and is reported per pass at the mirrors and the
+centre. For a cell whose launch is not matched, it also contains the mismatch, which the
+first pass gives.
 
 **Durations.** Three quantities are kept apart.
 
@@ -783,8 +922,20 @@ matching models.
 For a beam separable in space and frequency the three durations agree. They do not in
 general: two transverse channels of equal energy carrying disjoint spectra have a
 spectral transform limit whose peak is twice the peak of their summed compressed power.
-Each comparison with a publication names the quantity it uses (section 7). A
-spatio-spectral homogeneity measure is chosen in phase 4 (Q4).
+Each comparison with a publication names the quantity it uses (section 7).
+
+**Homogeneity.** The spatio-spectral homogeneity is the overlap of Weitenberg et al.
+[26] (p. 20509),
+
+$$
+V=\frac{\left[\int\sqrt{I(\lambda)I_0(\lambda)}\,d\lambda\right]^2}
+{\int I(\lambda)\,d\lambda\int I_0(\lambda)\,d\lambda} .
+$$
+
+[14] and Pfaff et al. [27] print under the same
+citation the squared overlap normalised by $\int I^2\,d\lambda\int I_0^2\,d\lambda$, a
+different number for the same spectra. The default is the primary source's; a comparison
+with a publication computes the variant that publication used and names it (Q4).
 
 ### 5. Proposed interface
 
@@ -825,22 +976,35 @@ side by side for each segment.
 
 `CellMirror(radius, *, reflectance, coating=None, calibration=None, model_error)` expands
 to the elements of section 4.1; `calibration` states the constant phase and the delay of
-a coating whose data lack them (section 4.5).
+a coating whose data lack them (section 4.5). `model_error` is the budget
+$\epsilon_m\in(0,1)$ of the thin-screen certificate of the mirror's `ThinLens` (SEP 31
+section 4.6): each field crossing the screen is admitted when its defect, the share of
+its energy beyond the cone $1-\cos\theta_*=\epsilon_m/8$ plus the numerical error, is at
+most $\epsilon_m$ of its energy. It is required, as on `ThinLens`, because it is the
+accuracy the caller accepts for the paraxial screen; the $10^{-3}$ of the examples is
+well above the defect of the beams of section 4.1, whose angles are of order $w/R$, and
+it is entered in the ledger as a bound (section 5.3).
 
 `cell.design(pulse, *, power=None, beam_quality=1.0, critical="variance" | "published",
 plate_lens="moment" | "on_axis")` returns a frozen `CellDesign`, with the two lenses of
 section 4.4 for plates. `beam_quality` is the $M^2$ of section 4.3, a parameter of the
 design and of nothing else. `power` (W), None by default, replaces the $P_{\rm eff}$
-computed on the pulse by a publication's effective power; [10] is
-`power` $=M^4E/(\sqrt2\,\tau)$ with `critical="published"`. The design reports, for each
+computed on the pulse wherever the design uses it: in $\sigma$ of a fill and of a
+nonlinear gap, in the Kerr lens of every plate, and in the drift from pass to pass. The
+B-integral keeps the peak power of the launched pulse (section 4.3). [10] is
+`power` $=M^4E/(\sqrt2\,\tau)$ with `critical="published"`; the plate lens of [18] is
+`power` $=P_{\rm peak}$ with `critical="published"`, and that of [19], in a cell whose
+gaps are linear, `power` $=4\kappa^2P_{\rm peak}$ (section 4.4). The design reports, for each
 pass and each mirror, the matched radius and the drift (section 4.3), the stability of
 the cell and of its stationary beam, and for the peak slice a radius or the statement
 that it has none (section 4.4).
 
 `design.matched_plane(grid, space, *, medium=None)` returns the launch: an isodiffracting
-Gaussian at the entrance plane of pass 0, sampled and normalised in the cell's medium, or
-in `medium` when the beam of this design is to be launched into another medium, as a
-mismatch study does (section 5.5). It refuses a design whose `beam_quality` is not one:
+Gaussian at the entrance plane of pass 0, sampled and normalised in the medium of the
+first segment of pass 0, the cell's medium or, when a plate touches the first mirror,
+that plate's (section 4.1), with the design's beam in that medium. `medium` replaces it
+when the beam of this design is to be launched into another medium of the same kind, as
+a mismatch study does (section 5.5). It refuses a design whose `beam_quality` is not one:
 no Gaussian has that quality, and enlarging a Gaussian's waist changes its Rayleigh
 range, not its quality.
 
@@ -858,7 +1022,7 @@ from solprop.driver import MultipassSimulation
 
 simulation = MultipassSimulation(cell, grid=grid, space=RadialGrid(4e-3, 256),
                                  responses=[KerrResponse(...)], settings=settings,
-                                 noise="input", seed=7)
+                                 design=design, noise="input", seed=7)
 result = simulation.run(launch, output="cell-run/")
 result.ledger                     # per pass and per element, in joules
 result.output_plane               # FieldPlane: exit of the last pass, before a reflection
@@ -867,11 +1031,22 @@ result.pass_outputs(26)           # the ordinary run outputs of the pass's segme
 result.series("mirror_radius")    # per-pass observables against z_abs
 ```
 
-`MultipassSimulation(cell, *, grid, space, responses=(), settings, noise="default",
-seed=None)` is imported from the driver, where it lives (section 6.2); the physics module
-`solprop.multipass` holds the description and the design only. `responses` are those of
-the cell's medium, the fill or the ambient gas; a plate brings its own (section 5.1).
-`noise` and `seed` are those of section 4.5. The executor builds one `Simulation` and one
+`MultipassSimulation(cell, *, grid, space, responses=(), settings, design=None,
+noise="default", seed=None)` is imported from the driver, where it lives (section 6.2);
+the physics module `solprop.multipass` holds the description and the design only.
+`responses` are those of the cell's medium, the fill or the ambient gas; a plate brings
+its own (section 5.1). `noise` and `seed` are those of section 4.5.
+
+`design` binds a `CellDesign` to the execution. A design carries its cell, its pulse,
+`power`, `beam_quality`, `critical` and `plate_lens`; one made for another cell is refused.
+The cell record keeps it, and compares the launch with it: the launch's second-moment
+radius, wavefront curvature, energy and effective power at the entrance plane against the
+design's, as numbers, not as a refusal, since a mismatch study launches another beam on
+purpose (section 5.5). The per-pass radii are then reported beside the design's drift
+and matched radii (section 4.3). Without a design the record says so, and no comparison
+with a design is made; the cell runs the same. `with_launch` keeps the binding.
+
+The executor builds one `Simulation` and one
 `SimulationRunner` per distinct nonlinear segment: the whole pass in a gas cell, with or
 without responses; each plate; and the ambient gaps when `responses` is not empty, equal
 segments sharing a runner. Ambient gaps without responses are `FreeSpace` elements. Every
@@ -882,14 +1057,18 @@ A pass is the ordered sequence of its segments and elements, reversed on odd pas
 receiving port, as the mirror does between passes. Three planes of every pass are defined
 whatever the layout: its entrance, its exit (section 4.1) and its centre, $z=L/2$.
 
-- The *centre* is a save plane of the run that contains it, at that run's local
-  position. When it falls in a linear gap, that `FreeSpace` is split there and the
+- The *centre* is a saved plane of the run that contains it, at that run's local
+  position: the executor gives each nonlinear segment run its planes as `save_planes`
+  (SEP 51), the lattice of the intensity integral (section 4.6) and the centre when it
+  falls inside. When it falls in a linear gap, that `FreeSpace` is split there and the
   intermediate plane is measured. When it falls exactly on a face of a plate, it is taken
   on the ambient side.
 - The *exit* is the last plane of the pass's last run, carried through the linear
-  elements that follow it in the pass, if any. The last run of every pass always retains
-  the field of its last plane, whatever field retention the caller asks for: it is the
-  checkpoint of the pass (section 5.3).
+  elements that follow it in the pass, if any. A run keeps the field of its last plane as
+  its terminal checkpoint whatever the field retention (SEP 51), and that field is the
+  checkpoint of the pass (section 5.3). The retention of the other fields follows the
+  `fields` of the cell's settings, which the executor passes to its segment runs; in a
+  scan the scan's `fields` decides it, as for a simulation (section 5.5).
 
 `result.plane(j, where)` returns these planes as `FieldPlane`s with their medium,
 geometry, reference and calibration status: the exit always, recomputed from the
@@ -909,7 +1088,8 @@ or is stopped, and when the construction of the executor fails part-way.
 
 - **A directory.** One ordinary output per segment run, readable by every existing
   reader, and a versioned cell record, the manifest, beside them. The record holds the
-  cell, the design, the identity of the run and, for each committed pass, the
+  cell, the bound design and the launch's comparison with it (section 5.2), the identity
+  of the run and, for each committed pass, the
   configuration hash of each segment run, its $z_{\rm abs}$ offset, the transport reports
   of the elements crossed, the measurements of its centre plane, the runs'
   boundary-monitor totals, the thin-screen certificate of the mirror that preceded it and
@@ -945,9 +1125,9 @@ The modified noise model (`field_plane` refuses it), TDSE responses (a runner re
 them), planar and line grids, a medium varying along a pass, different grids between
 segments, a plate outside $[0,L]$ or overlapping another, oblique plates, mirrors of
 different radii and astigmatic mirrors, a launch asked of a design whose beam quality is
-not one, a circular launch on a delayed response without a tensor decomposition, a scan
-of cells on the `Batch` executor, and a rerun whose identity differs from the
-directory's, each by name. The design's own refusals (an unstable cell, a lost
+not one, a circular launch on a delayed response without a tensor decomposition, a
+design made for another cell, and a rerun whose identity differs from the directory's,
+each by name. The design's own refusals (an unstable cell, a lost
 stationary branch, section 5.1) refuse the design, not a run: a launch the caller
 supplies runs in any cell the executor can build.
 
@@ -960,9 +1140,10 @@ from solprop.driver.scan import Scan, run_scan
 def build(point):
     cell = MultipassCell(mirror, length=0.495, passes=27,
                          medium=SpatialMedium("Ar", float(point.values["pressure"])))
-    launch = cell.design(pulse).matched_plane(grid, space)   # matched at every point
+    design = cell.design(pulse)                    # matched at every point
+    launch = design.matched_plane(grid, space)
     return MultipassSimulation(cell, grid=grid, space=space, responses=responses,
-                               settings=settings).with_launch(launch)
+                               settings=settings, design=design).with_launch(launch)
 
 scan = Scan("mpc1-pressure", pressure=np.linspace(0.5, 3.5, 7))
 result = run_scan(scan, build, output="mpc1-pressure.h5",
@@ -981,19 +1162,21 @@ design at the point, as above. A mismatch study keeps the beam of a nominal desi
 curvature at the entrance plane and the energy are held, and the plane is sampled and
 normalised in the point's medium. The field amplitude and the peak axial power then
 follow from the medium and are not held; a study that holds another quantity says which.
+The design bound to such a point is the point's own, `cell.design(pulse)`, not the
+nominal one, which belongs to another cell: the record then states the mismatch of the
+launched beam against the point's matched one (section 5.2).
 An old plane is never relabelled, and no interface is inserted to pass the guard.
 
 **Executors.** `Local` runs the points in turn, `Pool` in worker processes, and `Queue`
-and `Slurm` drain them through pools; a point's passes run in one worker. `Batch` is
-refused for cells, by name. It advances compatible points in lockstep, each a single
-kernel problem under one group session, and a cell is a chain of runs with host elements
-between them: admitting it needs a backend change, which this SEP excludes (section 10).
-On every admitted executor the stop flag reaches the segment in progress through the
-runner (section 6.2), and a stopped point keeps its committed passes; the point's
-reporter receives the calls of each segment run with its pass index; a failed segment
-fails the point and leaves it resumable; a `Queue` lease covers the whole point and is
-renewed between segments; a completed point is skipped on a rerun, and an interrupted one
-resumes from its last committed pass (section 5.3).
+and `Slurm` drain them through pools; a point's passes run in one worker. These are all
+of solprop's executors since SEP 52 removed `Batch`. On `Local` and `Pool` the stop flag
+reaches the segment in progress through the runner (section 6.2), and a stopped point
+keeps its committed passes; `Queue` and `Slurm` refuse a stop flag for cells as they do
+for simulations. On every executor the point's reporter receives the calls of each
+segment run with its pass index; a failed segment fails the point and leaves it
+resumable; a `Queue` lease covers the whole point and is renewed between segments; a
+completed point is skipped on a rerun, and an interrupted one resumes from its last
+committed pass (section 5.3).
 
 **Memory.** A point holds all its runners at once, so its admission is the sum of their
 backends' `memory_ledger()` totals, with the translated tables they do not share, the
@@ -1075,15 +1258,15 @@ with no scheduling of its own.
   its transaction and its lock, and the noise identity. `SimulationRunner.run`, in
   `driver/runner.py`, gains two things its private paths already do: it accepts a
   `CouplingLaunch` bound to its port, as `Simulation.with_input` does, and a `stop` flag
-  (`solprop.log.StopFlag`), as the scan's `_run_point` does. The scan driver accepts a
-  cell point (section 5.5). That is more than its type check: the worker of a point
-  reads a `Simulation` for its reseeding, its statistics, its memory probe, its record
-  and its capture, and each of these gets its counterpart for a cell, in the scan
-  modules, which hold the logic of a point today; the `Batch` path gets the refusal.
-  `simulation.py` is not touched for it.
+  (`solprop.log.StopFlag`), as its private `_run_point` does for a scan. The scan driver
+  accepts a cell point (section 5.5). That is more than its type check: the worker of a
+  point reads a `Simulation` for its reseeding, its statistics, its memory probe, its
+  record and its capture, and each of these gets its counterpart for a cell, in the scan
+  modules, which hold the logic of a point today. `simulation.py` is not touched for it.
 - **X** — `src/solprop/processing/multipass.py` (new): the per-pass series of section 5.2
   from the pass outputs and the cell record, the intensity integral with its quadrature
-  error (section 4.6), and one plotting function. In `processing/compression.py`, the
+  error, the modal content and the homogeneity measure (section 4.6), and one plotting
+  function. In `processing/compression.py`, the
   compressors gain the physical-flux objective that their refusal of a spatial output
   names: one transfer applied to every column of a spatial plane and the axial power in
   time (section 4.6). Their refusal of a spatial output without that objective stays.
@@ -1112,28 +1295,32 @@ backend. A cell with plates holds one per distinct nonlinear segment, three for 
 plates placed symmetrically in a nonlinear ambient gas (the plates, the outer gaps, the
 inner gap), and their memory adds (section 5.5). The last run of every pass retains the
 field of its last plane, the checkpoint; other fields are retained only when asked. The
-overhead against the propagation is recorded in a benchmark ledger entry for two short
-cases, a gas cell and a cell with two plates in a nonlinear gas, on about ten steps per
-segment over three passes, with the allocations and the transfers counted, not estimated.
+lattice of the intensity integral adds an evaluation of the statistics at each of its
+planes (section 4.6), and no field. The overhead against the propagation is measured in
+the pull request ([benchmarking](../benchmarking.md)) for two short cases, a gas cell and
+a cell with two plates in a nonlinear gas, on about ten steps per segment over three
+passes, with the allocations and the transfers counted, not estimated.
 
 #### 6.5 Cost in code
 
-Expected, from `poe size`, over the five phases: about 2100 lines of code in `src/solprop`
-(design and description 620, with the round-trip moment map of section 4.4, its
-continuation and its stability; executor, record and transaction 600; processing, the
-flux objective of the compressors and plotting 400; the runner and interface changes 110;
-scans of cells 300; documentation helpers 70), about 650 lines of public docstrings, and
-about 1900 lines of tests. The first draft expected 1550, 520 and 1350. The difference is
-what the AI review added to the contracts (sections 4.4, 4.6, 5.2, 5.3 and 5.5); it is
-estimated by scaling the first figures, not measured.
+Expected, from `poe size`, over the five phases: about 2200 lines of code in `src/solprop`
+(design and description 650, with the round-trip moment map of section 4.4, its
+continuation and its stability; executor, record, transaction and the binding of the
+design 620; processing, the flux objective of the compressors, the modal content, the
+homogeneity measure and plotting 460; the runner and interface changes 110; scans of
+cells 280; documentation helpers 70), about 680 lines of public docstrings, and about
+2000 lines of tests. The first draft expected 1550, 520 and 1350, and the first revision
+2100, 650 and 1900. The differences are what the two AI reviews added to the contracts;
+they are estimated by scaling the first figures, not measured.
 
 The implementation is one branch and one pull request, its phases milestones on it
 (section 11). The size workflow measures the net growth of every line of the Python
 files of `src/solprop` against the merge base, code, docstrings, comments and blank lines
-together: about 3000 lines here, twice its budget of 1500. No removal offsets it. The
+together: about 3150 lines here, twice its budget of 1500. No removal offsets it. The
 reuse is in what is not written: no element class, no reader, no executor and no backend
 code. Whether that pull request carries the `size-ok` label, or the SEP is granted the
-delivery by phases that SEP 47 was, is the maintainers' decision (Q8).
+delivery by phases that SEP 47 and SEP 52 were (SEP 0, history of 2026-11-09 and
+2026-11-15), is the maintainers' decision (Q8).
 
 #### 6.6 Dependencies
 
@@ -1188,14 +1375,17 @@ distance to the publication is recorded with those inputs, not turned into a tol
   −1.29, refused although $L<2R$; a continuation that loses its branch, reported with its
   power; the asymmetric pair of the next item, stable at $x_p=50$
   ($\operatorname{tr}J/2=-0.77$) and refused at $x_p=200$ ($-1.57$), its branch lost at
-  $x_p\approx102$; the peak slice of a fill above $M^4P_c$ reported as having no
-  stationary beam; a cell in vacuum designed without a call to `critical_power`.
+  $x_p\approx102$; a marginal half-trace, within $\epsilon$ of $-1$ with $J\ne-I$,
+  refused by that name, and a degenerate round trip $J=\pm I$ accepted; the peak slice
+  of a fill above $M^4P_c$ reported as having no stationary beam; a cell in vacuum
+  designed without a call to `critical_power`.
 - The order of the plates: two unequal plates at asymmetric positions ($R=0.3$ m,
   $L=0.55$ m, 1 mm at 50 mm and 2 mm at 400 mm from the first mirror, $x_p=50$). Crossed
   in reverse on the return pass, the stationary radii are 645 µm on the first mirror and
   576 µm on the second; repeating the forward order on every pass gives 605 µm on both,
   6 % and 5 % off. A symmetric pair gives the same radius either way and cannot test the
-  order. A plate touching a mirror, with its gap of zero length.
+  order. A plate touching a mirror, with its gap of zero length; touching the first
+  mirror, the launch is sampled in the plate's medium.
 - From pass to pass: the drift of a launch through passes of falling $\sigma_j$ against
   the matched radii of the same passes, which differ; a cell with two different
   reflectances; the fixed-pulse limit stated in the design's output.
@@ -1214,10 +1404,18 @@ distance to the publication is recorded with those inputs, not turned into a tol
 - The linear mirror radius of [2], 460 µm, which the closed form gives (459 µm) for
   $R=0.35$ m and $L=0.54$ m with the meniscus given to the mirror (section 2).
 - The two cells of [15] (section 4.4): the mirror radius falls with plates at the centre
-  and rises with plates beside the mirrors, the centre radius moving the other way; −32 %
-  and +17 % with the moment lens against the −30 % and +15 % of [15], and −51 % and +47 %
-  with the on-axis lens. The positions of the five plates of its first cell are an
-  assumption, stated with the test.
+  and rises with plates beside the mirrors, the centre radius moving the other way. The
+  witness of the first cell is its published 1 ps run, 96.5 µJ: −27.4 to −27.8 % with the
+  moment lens against the −30 % of [15]; its 128.5 µJ run, of unstated duration above
+  1 ps, is recorded as the bracket −32 % (1 ps) to −28 % (1.33 ps). The second gives
+  +17 % against +15 %. The lenses of [19] and [18], the moment lens at the peak power and
+  the on-axis lens give the values of section 4.4. The positions of the five plates of
+  the first cell and the Gaussian shape of the pulses are assumptions, stated with the
+  test; the design of [15] was made with the lens of [19] (section 4.4).
+- The published plate lenses: the lens of [18], through `critical="published"` and
+  `power` $=P_{\rm peak}$, against its eq. (5) with $K=0.47$, to the rounding of $K$;
+  the thin limit of the duct of [19], through `power` $=4\kappa^2P_{\rm peak}$, against
+  its ray matrix with the focusing sign.
 - The thin-lens limit of a plate against the moment law in an ambient medium of index
   other than one and, for $\alpha=2$, against an independent radial integration of the
   Gaussian phase kick: for $w=0.7$ mm, $P=10^8$ W, $n_2=2.53\times10^{-20}$ m²/W, $d=1$
@@ -1244,8 +1442,10 @@ interface conserves the axial flux to the transform's rounding.
   its second-moment radius at the mirrors and the centre; launched off it, the radius
   oscillates with the period the Gouy phase predicts; an aberrated launch, a Gaussian
   with a quartic phase, follows the linear moment law in its second-moment radius while
-  its $1/e^2$ radius does not; tolerances from the thin-screen certificate and a grid
-  convergence study.
+  its $1/e^2$ radius does not; the energy outside the fundamental mode of the linear
+  eigenmode stays at the grid's error for the matched launch and constant for a launch
+  with a known share in $\mathrm{LG}_{10}$, a linear cell exchanging no energy between
+  its modes; tolerances from the thin-screen certificate and a grid convergence study.
 - **Coherent phase and delay:** with a calibrated coating, the plane's reference after
   several passes equals the sum of the frame integrals, and the absolute fields on the
   two sides of each mirror satisfy the stated map, the screen and the Jones matrix of
@@ -1260,6 +1460,9 @@ interface conserves the axial flux to the transform's rounding.
 - **Dispersion:** the spectral phase of a linear cell of $N$ passes is that of its $N-1$
   reflections, $\lceil(N-1)/2\rceil$ times the second mirror's coating and
   $\lfloor(N-1)/2\rfloor$ times the first's, plus the fill's dispersion over $NL$.
+- **Design binding:** a design made for another cell refused; the launch's radius,
+  curvature, energy and effective power recorded against the bound design, for a matched
+  and a mismatched launch; a cell without a design runs and records none.
 - **Noise:** noiseless, seeded, unseeded (the seed read back from the record) and
   supplied-realisation launches; no draw after the first launch; an interruption before
   the first committed pass redraws the same realisation.
@@ -1270,8 +1473,9 @@ interface conserves the axial flux to the transform's rounding.
   identity is a conflict; every runner is closed after a failure in construction, a
   failure in a run and a stop.
 - **Weak Kerr:** for $P\ll P_c$ the intensity integral of section 4.6 approaches
-  $B_{\rm axis}$ with $\sigma\to1$, and its quadrature error falls as it should over
-  three samplings of the analytic Gaussian integral.
+  $B_{\rm axis}$ with $\sigma\to1$, and its quadrature error, from the nested uniform
+  lattices of saved planes, falls as $h^2$ over three lattices of the analytic Gaussian
+  integral and bounds the actual error.
 - **Field against envelope:** a narrowband pulse through a mirror and through a plate on
   a field grid and on an envelope grid, within an accuracy envelope.
 - **Radial against Cartesian** on the symmetric on-axis cell, as #191 asks (phase 3).
@@ -1286,12 +1490,18 @@ and both scaled to a publication's index changing the two alike. Two different g
 in one cell, each with its own responses. The change of the second moment across one
 thin plate, for a long pulse at low B-integral, against the moment lens of section 4.4,
 which is exact there for $\alpha=2$: this checks the run, not the closure. Then the
-closure itself: a plate cell launched on the eigenmode of each lens, whose mirror radius
-is followed over the passes; the one that keeps the beam more stationary, and by how
-much, is the evidence for Q7. A cell of two unequal plates at asymmetric positions,
-propagated at a power where its stationary beam is stable, against the design's two
-mirror radii; and at a power where the design finds it unstable, to see whether the
-propagated radii depart as the map predicts.
+closure itself, along both axes of Q7: a plate cell launched on the eigenmode of the
+moment lens at $P_{\rm eff}$ (the default), of the moment lens at the peak power, of the
+lenses of [19] and [18], and of the on-axis lens, whose mirror radius is followed over
+the passes; the one that keeps the beam more stationary, and by how much, is the
+evidence for Q7. The calibrated lenses of [18] and [19] are recorded comparisons,
+expressed through `critical` and `power` (section 5.1), not options of the interface. A
+cell of two unequal plates at asymmetric positions, propagated at a power where its
+stationary beam is stable, against the design's two mirror radii; and at a power where
+the design finds it unstable, to see whether the propagated radii depart as the map
+predicts. In both, and in a symmetric cell near a Gouy resonance of [23], the energy
+outside the fundamental mode is followed over the passes, for what the second moments
+cannot see (section 4.4).
 
 **Integrated references (galleries, run by hand).** Published simulations and measurements
 are witnesses, not truth. Each comparison fixes its metric and its tolerance in the phase
@@ -1309,8 +1519,10 @@ part of the beam it measured.
   over 16 passes for the linear and the nonlinear launch (2.5 → 1.9 mm against
   2.18 ± 0.02 mm at the mirrors, 103 to 133 µm against 117 ± 1 µm at the centre), the peak
   intensity at the centre (36 to 81 against 43 to 64 TW/cm²) and the on-axis B-integral of
-  the first round trip (11.2 rad in [4]). The radius [4] plots is a time-averaged RMS
-  radius, the second-moment radius of section 4.6.
+  the first round trip (11.2 rad in [4]). [4] plots a "time-averaged RMS beam radius"
+  without a formula, and defines its $w$ as the radius "at $1/e$" of the field; that the
+  plotted radius is the second-moment radius of section 4.6 is an assumption of this
+  comparison, stated with it.
 - [10] MPC2 (2 mJ, 320 fs, $R=300$ mm, $L=595$ mm, argon about 1 bar, 27 passes as in the
   simulation of [10], whose Table 2 extracts at pass 25): the spectral width at $1/e^2$, the
   Fourier-limited duration against pressure and its $1/p$ trend, and the compressed
@@ -1320,8 +1532,11 @@ part of the beam it measured.
   durations those of measured spectra; [10] does not say whether its simulated profile is
   taken on the axis or over the beam. The spectral transform limit, the compressed pulse
   and the on-axis pulse of section 4.6 are therefore all three reported against them.
-  The coating of the injection and extraction mirrors, the same as the cell's in [10], is
-  applied by the gallery to the launch and to the result (section 4.1).
+  The injection and extraction mirrors carry the cell's coating at 45° (section 4.1),
+  whose response there is not known. The gallery applies them to the launch and to the
+  result as declared assumptions: the cell's reflectance, and a group-delay dispersion
+  run at none and at the cell coating's normal-incidence value, the spread of the
+  compressed durations between the two being reported with them.
 - [10] MPC1, MPC3 and MPC4: the spectral width at $1/e^2$ (140–160 nm for all four
   cells), the Fourier-limited durations (18.3, 19.5 and 20.5 fs measured, 17.9 fs for
   MPC2) and the compressed ones; and the spectral width and Fourier-limited duration of
@@ -1349,12 +1564,16 @@ part of the beam it measured.
   Raman response of the plates and the polarisation factors of the design (section 4.4).
 - [14]: 24 passes near the edge of stability, mirrors of 1 m about 2 m apart, a 0.8 mm
   plate before each mirror in vacuum, 30 mJ, about 460 fs, $M^2=1.16\times1.18$. Its
-  stability parameter, $|A+D|/2\approx0.992$, is that of the round trip, which puts $L$
-  at $1.998R$ and agrees with the beam diameter of about 7.2 mm it reports on the
-  mirrors; read as that of one pass it would give 4.9 mm. The comparison is on the width
-  at −10 dB (32.5 nm measured, 32.2 nm simulated in [14]), the Fourier-limited duration
-  (91.8 fs measured, 93 fs compressed), the transmission (90 %) and the beam diameter on
-  the mirrors (section 4.4). It stresses the design's sensitivity near the edge and the
+  stability parameter, $S=|A+D|/2\approx0.992$, is read as that of the round trip, which
+  puts $L$ at $1.998R$ and agrees with the diameter of about 7.2 mm ($1/e^2$) on the
+  mirrors for which [14] designed the cell; read as that of one pass it would give
+  4.9 mm. [14] does not say which it is. The 7.2 mm is a linear design target, recorded
+  as such: the propagated radii are compared with the design's Kerr-corrected ones (9.5 mm
+  at $P_{\rm eff}$, section 4.4), and 7.2 mm is not their witness. The comparison is on the
+  width at −10 dB (32.5 nm measured, 32.2 nm simulated in [14]), the Fourier-limited
+  duration (91.8 fs measured, 93 fs compressed), the transmission (90 %) and, against the
+  design, the beam diameter on the mirrors. Its homogeneity is the variant of [26] that
+  [14] prints (section 4.6). It stresses the design's sensitivity near the edge and the
   radial grid, whose mirror spot is almost 30 times the focus.
 
 **Sensitivity to the nonlinear index (phases 2 to 4).** The comparisons with measurements
@@ -1372,12 +1591,13 @@ tolerance against the measurement, the comparison states both.
 
 **Scans (phase 5).** A scan of three cells reproduces the same cells run alone: within a
 rounding bound on a prescribed schedule (class R, a scan point and its run), within an
-accuracy envelope for adaptive runs (class T), on each admitted executor, `Local` and
-`Pool`, and `Queue` and `Slurm` where the platform has them. `Batch` refuses a cell by
-name. A matched and a mismatched pressure scan run through the public builder, and a
-launch kept from another pressure is refused by the port. A rerun skips completed points
-and resumes an interrupted one from its last committed pass; a stop reaches the segment
-in progress; consecutive points that differ only in energy reuse the runners and rerun
+accuracy envelope for adaptive runs (class T), on each executor, `Local` and `Pool`, and
+`Queue` and `Slurm` where the platform has them. A matched and a mismatched pressure scan
+run through the public builder, each point binding its own design, and a launch kept from
+another pressure is refused by the port. A rerun skips completed points and resumes an
+interrupted one from its last committed pass; on `Local` and `Pool` a stop reaches the
+segment in progress, and `Queue` and `Slurm` refuse a stop flag; consecutive points that
+differ only in energy reuse the runners and rerun
 the transverse checks; the admission of a point with plates is the sum of its runners;
 a per-pass reduction refuses a scan of `passes`; the seeds of cell points are those of
 simulation points, explicit and derived.
@@ -1411,8 +1631,8 @@ run, and none to the seam. The cell record is a new file with its own version.
 `SimulationRunner.run` gains an accepted input type and a stop flag. `PlanarInterface`
 gains an option whose default keeps today's behaviour. The compressors gain an objective
 for spatial planes, and still refuse a spatial output without it. `critical_power` gains
-a keyword whose default is today's mass. `run_scan` refuses a cell on `Batch`. Nothing is
-expected on the differences-from-Luna page.
+a keyword whose default is today's mass. Nothing is expected on the differences-from-Luna
+page.
 
 ### 10. Alternatives considered
 
@@ -1427,34 +1647,35 @@ expected on the differences-from-Luna page.
 | A loop in user code only | Leaves the ledger, the noise identity, the resume and the observables to every user |
 | A scan loop over cells in user code | Loses the executors, the resume, the seeds and the collected file that `run_scan` already provides |
 | The on-axis parabolic Kerr lens as the only plate lens | Simple, but $2\alpha$ times the second-moment response of the beam and inconsistent with the $\sigma$ of a fill in the same design; kept as an option for comparison (Q7) |
+| The calibrated plate lenses of [18] and [19] as named options of `plate_lens` | They are the moment lens with another constant or another power (section 4.4), which `critical` and `power` already express; named options would add two lenses to the interface without a new form. Recorded comparisons in phase 3 (Q7) |
+| The peak power in the plate lens by default | The choice of [18] and [19]; inconsistent with the $\sigma$ of a fill, which weights the slices by energy [4]. Compared on propagated cells in phase 3, the second axis of Q7 |
 | The $\hat q$ parameter of [4] extended to plates as published | Undefined for $\sigma<0$, which every plate of [12, 13, 14] reaches; the moment law is the same for $\sigma>0$ and holds for both signs |
 | The published constant of $P_c$ as the design's default | Would not reproduce [4] and [10] by default in any case, since the index and the effective power already differ; makes the plate lens a calibration of the exact Gaussian kick; kept as an option (Q1) |
 | The beam quality as [10] applies it, in the beam size and not in $\sigma$ | Multiplies the Kerr term by $M^4$, 10 % at 1.05 and 59 % at 1.26; reproduced through `power` (section 4.3) |
 | A generated launch that realises $M^2>1$ | $M^2$ does not determine a field; a family of fields would be a model of its own; the caller's plane is admitted as it is |
 | One backend alive at a time in a cell with plates | Bounds a point's memory by its largest segment, but pays allocation and planning at every segment of every pass |
-| Cells on the `Batch` executor | Needs a group session over chains of runs with host elements between them: a backend change |
 | One file for the exit plane of each pass | Makes the exit plane a stored object, but doubles the number of files; the checkpoint in the last run's output and a recomputed exit plane need none (Q2) |
 
 ### 11. Phases
 
 | Phase | Deliverables | Required evidence |
 |---|---|---|
-| **1 — Cell design** | `multipass.py`: the description with the plate layout and its reverse traversal, the linear and Kerr-corrected design with the beam quality, the round-trip moment map for plates with its continuation, stability and refusals, both plate lenses, the matched radius and the drift, the matched launch plane; the design section of the manual page | Closed forms, the numbers of [2], [4], [10] (Fig. 2 and Table 2, in its conventions), [12] and [13], the signs of [15], the stability and plate-order checks, $P_{\rm eff}$ for two shapes, refusals |
-| **2 — Gas-filled cells** | `driver/multipass.py`, the runner accepting a launch and a stop flag, the ledger, the cell record with its transaction, the planes of a pass, the noise identity, minimal per-pass series; the tutorial; the worked example of [4] | The composition checks of section 7 but the radial–Cartesian one; parity on the CPU backends; the benchmark ledger entry of the gas case; the comparison with [4] and its sensitivity to $n_2$ |
-| **3 — Solid-state cells** | Plates with their responses, the matched interface, linear and nonlinear ambient gaps, the centre plane in a gap, the unfolded `Mirror` for two components, the Cartesian check, the solid-state worked example | The solid-state checks of section 7, including the closure comparison for Q7; radial against Cartesian; the benchmark ledger entry of the two-plate case; the comparison with the chosen reference among [12, 13, 14] and its sensitivity to $n_2$ |
-| **4 — Observables and compression** | `processing/multipass.py`, the flux objective of the compressors, plotting, the homogeneity measure, the worked example of the four cells of [10], the complete manual page | The reference comparisons of section 7 with their metrics, tolerances and input tables, and their sensitivity to $n_2$; the compression of a separable beam and of a beam with a spatially varying chirp; convergence studies; final gates |
+| **1 — Cell design** | `multipass.py`: the description with the plate layout and its reverse traversal, the linear and Kerr-corrected design with the beam quality, the round-trip moment map for plates with its continuation, stability and refusals, both plate lenses, the matched radius and the drift, the matched launch plane; the design section of the manual page | Closed forms, the numbers of [2], [4], [10] (Fig. 2 and Table 2, in its conventions), [12] and [13], the magnitudes of [15], the lenses of [18] and [19] through `critical` and `power`, the stability and plate-order checks, $P_{\rm eff}$ for two shapes, refusals |
+| **2 — Gas-filled cells** | `driver/multipass.py`, the runner accepting a launch and a stop flag, the ledger, the cell record with its transaction, the binding of a design, the planes of a pass with the lattice of saved planes, the noise identity, minimal per-pass series; the tutorial; the worked example of [4] | The composition checks of section 7 but the radial–Cartesian one; parity on the CPU backends; the measurement of the gas case in the pull request; the comparison with [4] and its sensitivity to $n_2$ |
+| **3 — Solid-state cells** | Plates with their responses, the matched interface, linear and nonlinear ambient gaps, the centre plane in a gap, the unfolded `Mirror` for two components, the Cartesian check, the solid-state worked example | The solid-state checks of section 7, including the closure comparison for Q7 along its two axes; radial against Cartesian; the measurement of the two-plate case in the pull request; the comparison with the chosen reference among [12, 13, 14] and its sensitivity to $n_2$ |
+| **4 — Observables and compression** | `processing/multipass.py`, the flux objective of the compressors, plotting, the modal content, the homogeneity measure, the worked example of the four cells of [10], the complete manual page | The reference comparisons of section 7 with their metrics, tolerances and input tables, and their sensitivity to $n_2$; the compression of a separable beam and of a beam with a spatially varying chirp; convergence studies; final gates |
 | **5 — Scans of cells** | `run_scan` accepting cells on `Local`, `Pool`, `Queue` and `Slurm`, reductions on a cell result, the pressure scan of MPC1 in the worked example of [10], the section of the scans page | The scan checks of section 7; the spectral width and Fourier-limited duration of MPC1 against pressure |
 
 The implementation is one branch, `feature/sep-0050-multipass-cells`, and one pull
 request, a draft from the start, as SEP 0 asks. The phases are milestones on that branch,
-each qualified and reported in Part II when it is reached; they are not separate pull
-requests unless the maintainers grant that (Q8).
+commits each qualified and reported in Part II when it is reached; they are not separate
+pull requests unless the maintainers grant that (Q8).
 
 The follow-ups go in issues: the spot pattern and re-entrance, the coupling optics and
 their nonlinearity, recipes and front-end hooks for cells (SEP 41), astigmatic mirrors on
-the Cartesian grid, cells on the `Batch` executor, generated launches of beam quality
-above one, a tool that packs a finished cell into one file, and mirror events inside the
-march if a measurement ever calls for them.
+the Cartesian grid, generated launches of beam quality above one, a tool that packs a
+finished cell into one file (Q2), and mirror events inside the march if a measurement
+ever calls for them.
 
 ### 12. Open questions
 
@@ -1469,24 +1690,23 @@ march if a measurement ever calls for them.
    not computed at the 1.2 bar the table prints, and 2 bar reproduces it (section 4.3).
    The nonlinear index comes from optmat, and its effect against the literature's values
    is measured (sections 4.3 and 7).
-2. **Q2 — The form of the output:** a directory of ordinary run files and a cell record
-   (proposed), or one file. Left to the review (the author, 2026-11-13). The author
-   prefers the directory, which every existing reader and the resume use as they are, and
-   asks the reviewers to weigh the number of files it makes: one per nonlinear segment and
-   pass, so 27 for the MPC2 of [10], 48 for [14], 82 for [12] with its air linear and 205
-   with its air nonlinear, and 189 for the pressure scan of MPC1 at seven points. The
-   volume is the same in one file, set by the retained planes (about 8 MB per field on 128
-   radial and 4096 spectral samples); the count is what differs, and it matters on file
-   systems with a quota of files. A tool that packs a finished cell into one file would be
-   follow-up work. The AI review supports the directory with a versioned record, and asks
-   that checkpoints be counted (R7): there are none beyond these files, the checkpoint of
-   a pass being the last plane of its last run (section 5.2), and the record and its lock
-   add two files per cell. The human review is still to weigh the count.
+2. **Q2 — The form of the output:** resolved by the author on 2026-12-02, after both AI
+   reviews recommended it (R7, R27): a directory of ordinary run files and a versioned
+   cell record (section 5.3), which every existing reader and the resume use as they are.
+   It makes one file per nonlinear segment and pass, so 27 for the MPC2 of [10], 48 for
+   [14], 82 for [12] with its air linear and 205 with its air nonlinear, and 189 for the
+   pressure scan of MPC1 at seven points, plus the record and its lock, two files per
+   cell; there are no checkpoint files beyond these, the checkpoint of a pass being the
+   last plane of its last run (section 5.2). The volume would be the same in one file,
+   set by the retained planes (about 8 MB per field on 128 radial and 4096 spectral
+   samples); the count is what differs, and it matters on file systems with a quota of
+   files. A tool that packs a finished cell into one file goes to an issue (section 11).
 3. **Q3 — Scans of cells:** resolved by the author on 2026-11-12: in scope, phase 5
    (section 5.5).
-4. **Q4 — The homogeneity measure** for phase 4. [12] and [14] both report the spectral
-   overlap measure of Weitenberg et al.; it is the proposed default, defined and cited from
-   its primary source in phase 4. Deferred to phase 4.
+4. **Q4 — The homogeneity measure:** resolved on 2026-12-02 as the second AI review
+   recommended (R26). The default is the overlap $V$ of its primary source, [26]; [14]
+   and [27] print another quantity under the same citation, which a comparison with them
+   computes and names (section 4.6). Implemented in phase 4.
 5. **Q5 — A solid-state reference:** answered by the author with [2, 12, 13, 14, 15]. Which
    one becomes the worked example, and how the inputs that [12] does not state (its $n_2$
    and its coating; its plate loss is bounded by the two transmissions it gives, section
@@ -1498,23 +1718,30 @@ march if a measurement ever calls for them.
    its calibration are enough to describe the coatings in use. Deferred to phase 2, where
    the coatings are first applied (the author, 2026-11-13). A `ChirpedMirror` runs with
    an uncalibrated reference until its constant phase and delay are given (section 4.5).
-7. **Q7 — The Kerr lens of a plate in the design:** the moment lens (proposed default,
-   consistent with the $\sigma$ of a fill and exact for a Gaussian at the default
-   constant) or the on-axis lens, $2\alpha$ times stronger (section 4.4). Both stay
-   selectable. Deferred to phase 3, settled by the closure comparison of section 7 on
-   propagated cells. The designs of [13] and [15] are reproduced by the moment lens and
-   not by the on-axis one (section 4.4); that says which lens those designs use, not
-   which is right.
+7. **Q7 — The Kerr lens of a plate in the design**, along two axes (section 4.4): its form,
+   the moment lens or the on-axis lens, $2\alpha$ times stronger; and the power that
+   enters it, the effective power, which weights the slices by energy as the $\sigma$ of a
+   fill does, or the peak power, which the calibrated lenses of [18] and [19] use. The
+   default stays the moment lens at $P_{\rm eff}$ (the author, 2026-12-02), consistent
+   with the $\sigma$ of a fill and exact for a Gaussian at the default constant. The
+   on-axis lens stays selectable; the lenses of [18] and [19] and the moment lens at the
+   peak power are expressed through `critical` and `power` (section 5.1). Deferred to
+   phase 3, settled by the closure comparison of section 7 on propagated cells, along both
+   axes. The designs of [13] and [15] are reproduced by the moment lens and not by the
+   on-axis one; since they were made with the lens of [19], 4.6 % from the default, that
+   says which lens those designs use, not which is right.
 8. **Q8 — Delivery:** SEP 0 asks for one branch and one pull request, and this
    implementation is about twice the size budget of one pull request (section 6.5).
    Whether it merges as one pull request with the `size-ok` label, or by the delivery in
-   phases that SEP 47 was granted, is the maintainers' decision, raised by the AI review
-   (R18). Until it is made, the plan is one pull request.
+   phases that SEP 47 and SEP 52 were granted, is the maintainers' decision, raised by the
+   first AI review (R18). It must be recorded here before acceptance (R27). Until it is
+   made, the plan is one pull request.
 
 ### 13. References
 
 DOIs, titles and authors checked against Crossref on 2026-11-12, and for [15] on
-2026-11-13.
+2026-11-13; [16]–[27] checked on 2026-12-02 against their registry records and their full
+texts, the title of [26] as the paper prints it.
 
 1. D. Herriott, H. Kogelnik and R. Kompfner, "Off-axis paths in spherical mirror
    interferometers," *Applied Optics* **3**, 523 (1964). doi:10.1364/AO.3.000523
@@ -1559,6 +1786,44 @@ DOIs, titles and authors checked against Crossref on 2026-11-12, and for [15] on
 15. A.-L. Viotti, C. Li, G. Arisholm, L. Winkelmann, I. Hartl, C. M. Heyl and M. Seidel,
     "Few-cycle pulse generation by double-stage hybrid multi-pass multi-plate nonlinear
     pulse compression," *Optics Letters* **48**, 984 (2023). doi:10.1364/OL.478790
+16. S. Rivet and L. Canioni, "Aberrationless theory of self-focusing via spatial and angular
+    variances for modal laser fields," *Journal of the Optical Society of America B*
+    **24**, 1901 (2007). doi:10.1364/JOSAB.24.001901
+17. A. Couairon and A. Mysyrowicz, "Femtosecond filamentation in transparent media,"
+    *Physics Reports* **441**, 47 (2007). doi:10.1016/j.physrep.2006.12.005
+18. M. Hanna, N. Daher, F. Guichard, X. Délen and P. Georges, "Hybrid pulse propagation
+    model and quasi-phase-matched four-wave mixing in multipass cells," *Journal of the
+    Optical Society of America B* **37**, 2982 (2020). doi:10.1364/JOSAB.395789
+19. M. Seidel, P. Balla, C. Li, G. Arisholm, L. Winkelmann, I. Hartl and C. M. Heyl,
+    "Factor 30 pulse compression by hybrid multipass multiplate spectral broadening,"
+    *Ultrafast Science* **2022**, 9754919 (2022). doi:10.34133/2022/9754919; supplement S2
+    read in its arXiv version, arXiv:2111.12834
+20. G. Fibich and B. Ilan, "Self-focusing of circularly polarized beams," *Physical Review
+    E* **67**, 036622 (2003). doi:10.1103/PhysRevE.67.036622
+21. Q. Lin and G. P. Agrawal, "Raman response function for silica fibers," *Optics
+    Letters* **31**, 3086 (2006). doi:10.1364/OL.31.003086
+22. N. Daher, F. Guichard, S. W. Jolly, X. Délen, F. Quéré, M. Hanna and P. Georges,
+    "Multipass cells: 1D numerical model and investigation of spatio-spectral couplings at
+    high nonlinearity," *Journal of the Optical Society of America B* **37**, 993 (2020).
+    doi:10.1364/JOSAB.386049
+23. M. Hanna, F. Guichard, N. Daher, Q. Bournet, X. Délen and P. Georges, "Nonlinear optics
+    in multipass cells," *Laser & Photonics Reviews* **15**, 2100220 (2021).
+    doi:10.1002/lpor.202100220
+24. C. Mei, J. Yang, T. Sun, Q. Gao, J. Yuan, J. Fan, P. Yang and G. Steinmeyer, "Geometric
+    parametric instability in nonlinear multipass cells," arXiv:2608.13288 (2026).
+    doi:10.48550/arXiv.2608.13288
+25. A. Schönberg, S. Rajhans, E. Escoto, N. Khodakovskiy, V. Hariton, B. Farace, K. Põder,
+    A.-K. Raab, S. Westerberg, M. Merdanov, A.-L. Viotti, C. L. Arnold, W. P. Leemans,
+    I. Hartl and C. M. Heyl, "Compact, folded multi-pass cells for energy scaling of
+    post-compression," *Photonics Research* **13**, 761 (2025). doi:10.1364/PRJ.540977
+26. J. Weitenberg, A. Vernaleken, J. Schulte, A. Ozawa, T. Sartorius, V. Pervak,
+    H.-D. Hoffmann, T. Udem, P. Russbüldt and T. W. Hänsch, "Multi-pass-cell-based
+    nonlinear pulse compression to 115 fs at 7.5 µJ pulse energy and 300 W average power,"
+    *Optics Express* **25**, 20502 (2017). doi:10.1364/OE.25.020502
+27. Y. Pfaff, G. Barbiero, M. Rampp, S. Klingebiel, J. Brons, C. Y. Teisset, H. Wang,
+    R. Jung, J. Jaksic, A. H. Woldegeorgis, M. Trunk, A. R. Maier, C. J. Saraceno and
+    T. Metzger, "Nonlinear pulse compression of a 200 mJ and 1 kW ultrafast thin-disk
+    amplifier," *Optics Express* **31**, 22740 (2023). doi:10.1364/OE.494359
 
 ## Part II — Implementation record
 
@@ -1602,6 +1867,12 @@ DOIs, titles and authors checked against Crossref on 2026-11-12, and for [15] on
 - 2026-11-16: Opus 5.5 completed a second AI review below, with a literature search,
   for Christian Brahms (points R19–R28). Part I is unchanged; the findings await the
   response of the drafting agent and the author's and maintainers' decisions.
+- 2026-12-02: Revised in response to the second AI review and to the eight Codex
+  findings on its commit, with the author's decisions (Claude Opus 5.5 as drafting
+  agent), and brought up to the main of 2026-11-29: SEP 51's saved planes, the removal of
+  the `Batch` executor by SEP 52, the fix of #705, the end of the roadmap and of the
+  benchmark ledger, and links to archived SEPs on GitHub. Q2 and Q4 are resolved; Q7 has
+  a second axis; Q8 awaits the maintainers. The response follows the review.
 
 ### AI review — 2026-11-13
 
@@ -2147,7 +2418,8 @@ was checked against them.
   and the positions of the five plates of its first cell are not published.
 
 The earlier work from which [13] and [15] take their nonlinear matching (Seidel et al.,
-2022) was not read, so the lens they use is inferred from their numbers, not read.
+2022) was not read, so the lens they use is inferred from their numbers, not read. (It was
+read on 2026-12-02, as [19]; see the probes of that date.)
 
 Checks of this documentation-only revision: `git diff --check` and codespell on the two
 changed files, clean; `pytest tests/test_seps.py`, 363 passed and 3 skipped;
@@ -2417,3 +2689,173 @@ in R20 and R24, and no cell was propagated.
       pulse, while the B-integral of section 4.3 uses $P_{\rm peak}$. Section 5.1 should
       state which `power` overrides, so that a reproduction of Hanna 2020 or Seidel 2022
       (R20), which use the peak power in the lens, is expressible.
+
+### Response to review — 2026-12-02
+
+Drafting agent: **Claude Opus 5.5**, with the author's decisions of 2026-12-02 where a
+point was the author's to settle. Each finding is answered with what changed and where.
+Every recommendation is taken. The four Codex findings on the review's commit that the
+review does not contain are answered after R28, and the other four under the points they
+repeat. Every literature statement of the review was checked against the papers (probes,
+below); where the check refined it, the response says how.
+
+- **R19 — taken.** Section 4.3 attributes the constants as the review gives them, checked
+  against the papers: [6] in the form of `critical_power`, with its numerical threshold
+  1.8962 (3.79 in the other form), its lower bound 1.86225 and its Hamiltonian bound 2;
+  the 3.77 of [4] and [10] to [7], eq. (103), after Marburger; [5]'s own constant,
+  $\alpha=1/2$, as the on-axis lens; and the identification of $\sigma$ with the variance
+  constant to moment theory, [16] and [17], added as references. The 6 % and its effects
+  are unchanged.
+- **R20 — taken, with the author's decision on Q7.** Section 4.4 cites the two published
+  lenses, [18] and [19], with their table in the thin limit, and corrects the statement
+  that none of [13] and [15] prints its lens: [13] computes its matching with [19], and
+  [15] cites it. Two findings of the check sharpen the review's. The lens of [18] is
+  exactly the moment lens with the constant of [7] and the peak power ($4/1.885=2.122$
+  against $1/K=2.128$), so the design already expresses it; and the duct of [19] is printed
+  with a sign whose determinant is not one, read here with the focusing sign. The
+  agreement of the moment lens with [13] and [15] is now called what it is, agreement with
+  the calibration of [19] within 5 %. Q7 has its second axis, the power in the lens. The
+  author keeps the moment lens at $P_{\rm eff}$ as the default (2026-12-02); the lenses of
+  [18] and [19] and the moment lens at the peak power are recorded comparisons in the
+  closure test of phase 3, expressed through `critical` and `power`, not options of the
+  interface (sections 5.1, 7, 10, Q7). On the cells of [15] they give −28.5 %, −33 % and
+  −34 % for the first and +17 %, +22 % and +23 % for the second, against −27.8 % and +17 %
+  for the default (section 4.4). Incorporates
+  [Codex's published-lens finding](https://github.com/LupoLab/solprop/pull/794#discussion_r4586423607).
+- **R21 — taken.** Section 4.3 cites [16] for the critical power of a modal field, states
+  that $M^4$ in $\sigma$ is exact only under the Gaussian-intensity closure, and names the
+  three conventions in use, this SEP's, that of [10] and that of [18]; each reproduction
+  records which its publication used. The check refines the review on one point: in [16]
+  the critical power depends on the divergence of the profile at its waist as well as on
+  $\int I^2/(\int I)^2$, and section 4.3 says so.
+- **R22 — taken.** Section 4.4 presents the stability test as new, without an external
+  check, and its *Validity* states what the second moments cannot see, with [22], [24]
+  and [25]. The measured decline of [25] is quoted as measured, from 98.3 % to 90.5 %
+  between $P/P_c\approx0.4$ and 0.6, the onset near 0.55 being its simulation's. The
+  energy outside the fundamental mode of the linear eigenmode is a per-pass observable
+  (sections 2 and 4.6), checked on a linear cell (section 7) and followed in the
+  asymmetric cells of phase 3 and in a symmetric one near a Gouy resonance. Section 7
+  already propagated the cell the design refuses as unstable.
+- **R23 — taken.** Section 4.4 (*Validity*) cites [22], [20] and [17] where the design's
+  B-integral and radii are called sizing estimates.
+- **R24 — taken, with the author's decisions.**
+  - [10]: section 4.3 compares the simulated 18.5 fs at 1.2 bar with the 19.4 fs measured
+    at 1.3 bar of its section 3.2. On the injection and extraction mirrors, the author,
+    a co-author of [10], states that they carry the same coating as the cell mirrors but
+    at 45° incidence (2026-12-02), so that neither the reflectance nor the group-delay
+    dispersion of the cell mirrors can be assumed for them. Sections 4.1 and 4.3 record
+    this beside the published sentence, and the gallery of section 7 declares both as
+    assumptions, with the group-delay dispersion run at none and at the normal-incidence
+    value. Incorporates
+    [Codex's coupling-mirror finding](https://github.com/LupoLab/solprop/pull/794#discussion_r4586423640).
+  - [15]: the witness of the first cell is now its published 1 ps run at 96.5 µJ, −27.4 to
+    −27.8 % with the moment lens over the assumed plate positions, against about −30 %;
+    the 128.5 µJ run, of unstated duration above 1 ps, is the bracket −32 % (1 ps) to
+    −28 % (1.33 ps) (the author's choice, 2026-12-02; sections 4.4 and 7). Incorporates
+    [Codex's energy-duration finding](https://github.com/LupoLab/solprop/pull/794#discussion_r4586423616).
+  - [14]: the 7.2 mm is a $1/e^2$ diameter, the linear value the cell was designed for, and
+    sections 4.4 and 7 record it as such; the propagated radii are compared with the
+    design's Kerr-corrected ones. [14] does not say whether its $S$ is of one pass or of a
+    round trip, and section 7 now says that the round trip is a reading. Incorporates
+    [Codex's 7.2 mm finding](https://github.com/LupoLab/solprop/pull/794#discussion_r4586423666).
+- **R25 — taken.** Section 2 cites [9] for 30–40 fs from a single gas stage and [10] for
+  below 20 fs; section 4.3 states that the argon index of [9] is derived from the values
+  its Table 1 prints at each cell's pressure, and quotes them; section 7 states the
+  definitions of [4] and that their identification with the second-moment radius is an
+  assumption.
+- **R26 — taken.** Section 4.6 defines $V$ as [26] does, notes that [14] and [27] print
+  another quantity under that citation, and computes the variant a comparison needs. Q4
+  is resolved accordingly.
+- **R27 — taken.** Q2 is resolved by the author (2026-12-02): the directory with its
+  versioned record, and the packing tool in an issue (section 11). Q8 is the maintainers'
+  decision and is marked as required before acceptance. The other questions are resolved
+  or deferred to named phases.
+- **R28 — taken.** Section 5.1 says what `model_error` is, the budget of the thin-screen
+  certificate of the mirror's `ThinLens`, why it is required and why the examples'
+  $10^{-3}$ suffices; and which quantities `power` replaces (the effective power in
+  $\sigma$, the plate lenses and the drift, not the peak power of the B-integral), with
+  the settings that reproduce [10], [18] and [19].
+
+**The other Codex findings on the review's commit.**
+
+- **[Marginal fixed points](https://github.com/LupoLab/solprop/pull/794#discussion_r4586423657)
+  — taken.** A unit-determinant map with $|\operatorname{tr}J|/2=1$ has a repeated
+  eigenvalue $\pm1$ and, unless $J=\pm I$, a Jordan block. Sections 4.2 and 4.4 make the
+  criterion strict with a stated tolerance, refuse a marginal half-trace by name, and
+  accept $J=\pm I$ only as the degenerate cell; section 7 tests both.
+- **[Nested samples for the B-integral](https://github.com/LupoLab/solprop/pull/794#discussion_r4586423645)
+  — taken.** The positions of accepted steps are not a uniform mesh, so halving them is not
+  Richardson's rule. Since SEP 51 a run evaluates its statistics at every saved plane, and
+  section 4.6 reads the intensity on a uniform lattice of $2^m+1$ saved planes per
+  nonlinear segment, without retaining fields, with $T_h$ against $T_{2h}$ on the nested
+  lattice; an unresolved pass is resolved by a finer lattice. Sections 5.2, 6.4 and 7
+  follow.
+- **[The launch of a mirror-substrate cell](https://github.com/LupoLab/solprop/pull/794#discussion_r4586423628)
+  — taken.** When a plate touches the first mirror, pass 0 starts in the plate. Section
+  4.1 places the reflection and the planes of such a pass in the plate's medium, and
+  section 5.1 samples the launch in the medium of the first segment of pass 0; section 7
+  tests it.
+- **[Binding the design](https://github.com/LupoLab/solprop/pull/794#discussion_r4586423634)
+  — taken.** `MultipassSimulation` takes `design`, refuses one made for another cell, keeps
+  it in the record, and records the launch's radius, curvature, energy and effective power
+  against it, as numbers, so that a mismatch study stays possible; a mismatch scan binds
+  the point's own design (sections 5.2, 5.3, 5.5 and 7).
+
+**Since the review, on main.** The `Batch` executor no longer exists (SEP 52): the
+refusal of cells on it, its alternative and its follow-up are removed, and sections 3 and
+5.5 say that `Queue` and `Slurm` refuse a stop flag, as they do for simulations. #705 is
+fixed, so section 3 drops it from the issues, as it drops #618, closed by SEP 52. The
+centre plane and the exit checkpoint are stated in the terms of SEP 51 (section 5.2). The
+roadmap is gone; the benchmark ledger is a measurement in the pull request; links to
+archived SEPs point at GitHub. Section 6.5 re-estimates the cost, about 2200 lines of
+code, 680 of docstrings and 2000 of tests, about 3150 net lines of `src/solprop`.
+
+### Probes and sources of the revision — 2026-12-02
+
+**Literature.** Every paper the review cites was read in full text, and every quotation
+in Part I was checked against it. Confirmed: the constants of [6] (Table 1, eqs. (7) and
+(8)), [7] (eq. (103)), [5] (eq. (15)), [16] (eqs. (19) and (20), Table 2) and [17]
+(section 2.4.3); eq. (5) of [18] with $K=0.47$ and its peak power, and its sentence on
+plates; supplement S2 of [19], in its arXiv version, with $\kappa=0.43$, the peak power
+and $w$ the $1/e^2$ radius of its Table S1; the sentences of [13] (p. 13617) and [15]
+(p. 985) on their matching; [10], sections 2.4 and 3.2 and p. 4; [15], pp. 984–986;
+[14], pp. 54909 and 54911; [9], p. 205 and Table 1; [4], p. 733 and the caption of its
+Fig. 2; [26], p. 20509, and the variants of [27] (p. 22748) and [14] (p. 54912); [20]
+(footnote 4, eq. (30)); [21] (eqs. (1) and (4)); [22], [23], [24] and [25] for the
+statements of section 4.4. Five refinements of the review came out of it. The lower-left
+element of the duct matrix of [19] is printed with a plus sign, whose determinant is
+$\cos2\gamma l$; the arXiv text agrees, so it is the paper's, and the thin limit takes
+the focusing sign. The 4 mm and 7.2 mm of [14] are $1/e^2$ diameters. The critical power
+of [16] depends on the waist's divergence as well as on the profile's overlap integral.
+The measured decline of [25] starts near $P/P_c=0.4$, 0.55 being its simulated onset.
+[15] cites [19] for its matching rather than saying in so many words that it uses it.
+The Crossref title of [26] reads "75 µJ"; the paper prints 7.5 µJ. The papers that the
+review could not obtain were not sought.
+
+**Numbers.** The round-trip moment map of section 4.4 was rewritten as a short standalone
+script, not part of the change. It reproduces the −32 % (128.5 µJ in 1 ps, five plates
+within 1 to 3 cm of the centre) and the +17 % (33.4 µJ in 46 fs, two plates 11 cm from the
+centre) of the revision of 2026-11-14 for the cells of [15], with $x_p=18.5$ and 105, the
+Jacobian's determinant one to five digits. It then gives −27.4 to −27.8 % for 96.5 µJ in
+1 ps ($x_p=13.9$), and for 128.5 µJ −30.7 % in 1.1 ps, −29.4 % in 1.2 ps, −27.9 % in
+1.33 ps and −26.1 % in 1.5 ps, plates spaced by 1 cm. The other lenses were applied as
+factors on $x_p$, from the thin-lens equivalence of the table of section 4.4 (1.046,
+1.414, 1.504 and 4 for a Gaussian pulse); with plates 1 mm thick, much thinner than their
+self-focusing distance, the thin-lens factor carries over to the segment law. On the
+first cell at 96.5 µJ they give −28.5, −33.0, −34.0 and −47.6 %; at 128.5 µJ in 1 ps
+−32.8, −37.3, −38.2 and −51.1 %; on the second cell +17.2, +22.2, +23.3 and +47.1 %. The
+stationary beam is stable in every case, with $\operatorname{tr}J/2$ between −0.31 and
+−0.76. The design numbers of [14] were not recomputed; R24 asked only how its 7.2 mm is
+read.
+
+**Code.** The statements of sections 3, 5 and 6 were read again on the main of 2026-11-29
+(750ab2ff): `SimulationRunner` with `_check_execution` (#705) and its private
+`_run_point` taking a stop flag; the removal of `Batch` and the group paths (e52efb20,
+SEP 52 phase 1); the stop flag on `Local` and `Pool` only; `n_save` and `save_planes`,
+exclusive, with statistics at every saved plane and the terminal checkpoint kept whatever
+the retention; `StatsSpec.periodic` at accepted steps; the refusal of a builder that sets
+its own field retention in a scan; `critical_power` with its fixed mass; `memory_ledger()`
+in the scan's admission; the coupling names of SEP 31, unchanged; and `ScreenCertificate`
+with `model_error` on `ThinLens`. #618 was closed by the second milestone of SEP 52. The
+test of SEP numbering on main marks the gap of SEP 50 as an expected failure, since
+SEP 50 is in no file there; the merge of main into this branch lifts that mark.

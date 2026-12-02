@@ -10,15 +10,18 @@ radial or Cartesian :class:`~solprop.coupling.plane.FieldPlane` of the physical
 field, under an **explicitly declared** forward interface model. No Fresnel factor
 is implied: the one model offered, ``"matched"``, is the guide's exit into a medium
 of its own core index, where the transverse field is continuous; a change of index is
-a separate ``PlanarInterface`` element in the transport sequence that follows,
-applied once.
+a separate :class:`~solprop.coupling.elements.PlanarInterface` element in the
+transport sequence that follows, applied once. :data:`OutcouplingModel` names the
+models, and :class:`OutcoupleResult` is the synthesised exit plane with its energy
+account.
 
 The guide's field per true-power coefficient is
-:math:`\sqrt{2/(\varepsilon_0c\operatorname{Re}n_{\rm eff})}\,v_m` (``docs/dev/
-conventions.md`` section 4). It is written into the grid's columns through each
-profile's closed-form transform (:func:`~solprop.coupling.coupler.target_columns`),
-so a profile's kink at the core radius is not sampled; what the grid's spectral
-window cannot hold is reported, not renormalised.
+:math:`\sqrt{2/(\varepsilon_0c\operatorname{Re}n_{\rm eff})}\,v_m`
+(``docs/dev/conventions.md`` section 4). It is written into the grid's columns
+through each profile's closed-form transform
+(:func:`~solprop.coupling.coupler.target_columns`), so a profile's kink at the core
+radius is not sampled; what the grid's spectral window cannot hold is reported, not
+renormalised.
 """
 
 from dataclasses import dataclass
@@ -29,7 +32,7 @@ from jaxtyping import Float
 
 from solprop import fourier
 from solprop.constants import EPS0, C
-from solprop.coupling.coupler import target_columns
+from solprop.coupling.coupler import _channels, target_columns
 from solprop.coupling.plane import FieldPlane, PlaneBasis, PlaneMetric
 from solprop.coupling.port import METRIC_TOLERANCE
 from solprop.exceptions import CouplingError
@@ -174,13 +177,7 @@ class Outcouple:
             )
             raise CouplingError(msg)
         columns = target_columns(profiles, self.space)
-        jones = np.asarray(profiles.jones)
-        n_pol_in = plane.samples.shape[1]
-        if n_pol_in == 2:
-            jones_c = np.tile(np.eye(2), (profiles.n_modes, 1))
-            mode_of = np.repeat(np.arange(profiles.n_modes), 2)
-        else:
-            jones_c, mode_of = jones, np.arange(profiles.n_modes)
+        jones_c, mode_of = _channels(profiles, plane.samples.shape[1])
         n_pol = 2 if np.any(jones_c[:, 1] != 0.0) else 1
         effective = profiles.effective_index[mode_of]
         factor = np.where(

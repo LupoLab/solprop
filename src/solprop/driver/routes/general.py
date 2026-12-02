@@ -2,7 +2,17 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The general modal route: a supplied guide's modes and its keywords."""
+"""The general modal route: a supplied guide's modes and its keywords.
+
+``_from_general`` builds a general modal run from a guide that solves its own fields,
+for :meth:`~solprop.driver.simulation.Simulation.from_waveguide` given a ``provider``,
+from its keywords (``_GeneralRequest``): it refuses the gas-filled keywords given beside
+a provider (``_refuse_gas_keywords``; :data:`GAS_KEYWORD_DEFAULTS` are their "not
+given" values), places a one-channel pulse in a named or indexed channel
+(``_in_channel``), and takes the default statistics (``_general_stats``) and the core's
+phase index at the grid's frequencies (``_core_index``). The manual page is
+``docs/guide/waveguides/general-modal.md``.
+"""
 
 import functools
 import logging
@@ -29,7 +39,6 @@ from solprop.driver.routes.materials import _selected_guide
 from solprop.driver.settings import (
     NoiseSetting,
     _boundary,
-    _save_planes,
     keyword_settings,
 )
 from solprop.exceptions import DriverError, TranslationError
@@ -65,8 +74,6 @@ class _GeneralRequest:
 
     - ``length``: guide length, m.
     - ``channel``: which channel the pulse enters; ``None`` takes the first.
-    - ``observable_rtol``, ``observable_atol``: accepted only as ``None``, which
-      means the solver's own tolerances.
     - ``fwhm``, ``width``, ``shape``, ``energy``, ``peak_power``, ``phases``,
       ``pulses``: the input pulse, as :func:`_shaped_pulse` takes it.
     - ``absorber``: the collar rates; ``None`` builds the grid's default collar, and
@@ -74,8 +81,9 @@ class _GeneralRequest:
     - ``absorber_scheme``: how the temporal collar is applied; ``None`` is the
       default scheme.
     - ``stats``: which statistics to record; ``None`` takes :func:`_general_stats`.
-    - ``integrator``: the method that steps the run; ``None`` takes ``Multistep()``,
-      and ``LowStorageRungeKutta()`` replays `schedule` in three registers.
+    - ``integrator``: the method that steps the run; ``None`` takes the waveguide row
+      of :data:`~solprop.driver.defaults.ROUTE_DEFAULTS`, ``RungeKutta()``, and
+      ``LowStorageRungeKutta()`` replays `schedule` in three registers.
     - ``step_planes``: also save the end of every `step_planes`-th accepted step;
       ``None`` is ``0``.
     - ``refused``: every gas-filled keyword, by name; each is refused when it is
@@ -89,8 +97,6 @@ class _GeneralRequest:
     incident: SpatialPulse | None
     coupling: CouplingModel | None
     kerr_form: KerrForm
-    observable_rtol: float | None
-    observable_atol: float | None
     wavelength: float
     wavelength_limits: tuple[float, float] | None
     trange: float | None
@@ -140,21 +146,6 @@ def _from_general(cls: type["Simulation"], request: _GeneralRequest) -> "Simulat
         provider,
         MaterialSelection() if request.materials is None else request.materials,
     )
-    for name, value in (
-        ("observable_rtol", request.observable_rtol),
-        ("observable_atol", request.observable_atol),
-    ):
-        if value is not None:
-            msg = (
-                f"{name}={value!r}: a general modal run's observables are its "
-                "channel amplitudes in a basis orthonormal in true power, so "
-                "the controller's own rtol and atol already bound them, and "
-                "the separate allocation a different number would ask for -- "
-                "over the table's frequency interpolation, the transverse rule "
-                "and the step -- is not implemented. Pass None, and set rtol "
-                "and atol"
-            )
-            raise DriverError(msg)
     working = _capillary_grid(
         request.grid,
         request.length,
@@ -182,7 +173,6 @@ def _from_general(cls: type["Simulation"], request: _GeneralRequest) -> "Simulat
             "provider.mode_collection.modes"
         )
         raise DriverError(msg)
-    planes = _save_planes(request.length, request.save_planes, request.n_save)
     refuse_beside(
         request.launch,
         channel=request.channel,
@@ -208,7 +198,8 @@ def _from_general(cls: type["Simulation"], request: _GeneralRequest) -> "Simulat
         route = general_modal_route(
             provider,
             working,
-            z_max=float(np.max(planes)),
+            # The run ends at its length (SEP 51), so the tables cover the grid's.
+            z_max=float(working.length),
             omega_reference=float(working.omega0),
             kerr_form=request.kerr_form,
             selection=MaterialSelection()
@@ -266,7 +257,8 @@ def _from_general(cls: type["Simulation"], request: _GeneralRequest) -> "Simulat
         atol=request.atol,
         dz_max=request.dz_max,
         dz_init=request.dz_init,
-        save_planes=planes,
+        save_planes=request.save_planes,
+        n_save=request.n_save,
         schedule=request.schedule,
         integrator=request.integrator,
         interpolate_planes=request.interpolate_planes,
@@ -329,7 +321,6 @@ GAS_KEYWORD_DEFAULTS: Mapping[str, object] = {
     "n_theta": None,
     "radial_rule": "gauss_kronrod",
     "ionisation_field_range": None,
-    "polarisation": None,
     "envelope": False,
     "node_budget": None,
     "taper_coupling": True,
@@ -372,9 +363,6 @@ _GAS_KEYWORD_REASONS: Mapping[str, str] = {
     "taper_coupling": "a guide that moves along z carries its own connection in the "
     "general route's flow; the opt-out is the capillary route's",
     "ionisation_field_range": "a general guide carries no ionisation table",
-    "polarisation": "a general guide puts every physical channel, including each "
-    "parity partner, in its own row; launch into them by name with channel=, or "
-    "build the launch yourself and pass it to Simulation.with_input",
     "envelope": "the general route synthesises an analytic field from a "
     "carrier-resolved spectrum and propagates on a field grid",
     "node_budget": "the general route sizes its node chunk from its own memory "
@@ -419,7 +407,7 @@ def _refuse_gas_keywords(supplied: Mapping[str, object]) -> None:
 def _general_stats() -> StatsSpec:
     """Return the statistics a general modal run records by default.
 
-    The route's **own** names, not the legacy ones: ``physical_energy`` is the
+    The route's **own** names, not the per-channel ones: ``physical_energy`` is the
     metric-weighted energy through the plane and ``analytic_flux`` the peak total
     analytic Poynting flux, both scalars, because a coordinate energy and a
     coordinate power are not additive on a basis that is not orthonormal

@@ -15,9 +15,9 @@ import math
 import numpy as np
 import pytest
 
-from solprop.constants import BAR, K_B, N_A
+from solprop.constants import BAR, K_B, N_A, ROOM_TEMPERATURE
 from solprop.exceptions import MaterialError
-from solprop.physdata import Gas, IdealGas, Species, gamma, species
+from solprop.physdata import Gas, IdealGas, Mixture, Species, gamma, species
 from solprop.physdata.transport import (
     heat_capacity_ratio,
     mean_free_path,
@@ -30,8 +30,16 @@ from solprop.physdata.transport import (
 GAS_CONSTANT = K_B * N_A
 
 # NIST Chemistry WebBook (SRD 69) isobaric data at 0.1 MPa and 294 K, micro-Pa s,
-# retrieved 2026-09-23.
-WEBBOOK_AT_294_K = {Gas.N2: 17.6123, Gas.Ar: 22.3604}
+# retrieved 2026-09-23. Nitrogen is not here: the WebBook serves Lemmon and Jacobsen
+# (2004), which Huber et al. (2024) find 0.3 % to 0.5 % above the dilute-gas data, and
+# CoolProp 8.1 evaluates Huber et al. (#943); its values are below.
+WEBBOOK_AT_294_K = {Gas.Ar: 22.3604}
+
+# Nitrogen's dilute-gas viscosity, micro-Pa s, by temperature in K: M. L. Huber, R. A.
+# Perkins and E. W. Lemmon, Int. J. Thermophys. 45, 146 (2024),
+# doi:10.1007/s10765-024-03440-1, Table 7 (the computer-verification value at zero
+# density, 300 K) and Eq. 3 (the value at 298.15 K, fixed to Berg and Moldover's).
+NITROGEN_HUBER_2024 = {300.0: 17.83446070, 298.15: 17.7494}
 
 # The same WebBook source at 225 K and every 50 K above, micro-Pa s.
 WEBBOOK_MIDPOINTS = {
@@ -52,6 +60,14 @@ def test_the_viscosity_matches_the_webbook_at_room_temperature(gas, expected):
     # optmat's viscosity is the zero-density limit and the WebBook's is at 1 bar: the
     # density correction there is 7.5e-4 for both gases (measured), and 1e-3 bounds it.
     assert viscosity(gas, 294.0) == pytest.approx(expected * 1e-6, rel=1e-3)
+
+
+@pytest.mark.parametrize(("temperature", "expected"), NITROGEN_HUBER_2024.items())
+def test_nitrogen_reproduces_its_reference_correlation(temperature, expected):
+    # The correlation's own verification values: optmat takes CoolProp's viscosity at
+    # 1e-6 mol/m^3, whose density terms are below 1e-10, and the printed values have
+    # nine significant figures. Measured 8e-11 and 2e-11.
+    assert viscosity(Gas.N2, temperature) == pytest.approx(expected * 1e-6, rel=1e-9)
 
 
 @pytest.mark.parametrize("gas", list(WEBBOOK_MIDPOINTS))
@@ -101,7 +117,7 @@ def test_the_dilute_sound_speed_is_the_ideal_gas_form(gas):
     expected = math.sqrt(
         heat_capacity_ratio(gas, 294.0) * GAS_CONSTANT * 294.0 / molar_mass(gas)
     )
-    assert sound_speed(gas, 294.0) == pytest.approx(expected, rel=1e-14)
+    assert sound_speed(gas, temperature=294.0) == pytest.approx(expected, rel=1e-14)
 
 
 def test_the_mixture_sound_speed_uses_the_mean_mass_and_mixed_heat_capacities():
@@ -110,7 +126,9 @@ def test_the_mixture_sound_speed_uses_the_mean_mass_and_mixed_heat_capacities():
     expected = math.sqrt(5.0 / 3.0 * GAS_CONSTANT * 294.0 / mean)
     assert molar_mass(fractions) == pytest.approx(mean, rel=1e-15)
     # Both noble gases' c_p are 5R/2 to rounding, so the mixture's ratio is 5/3.
-    assert sound_speed(fractions, 294.0) == pytest.approx(expected, rel=1e-12)
+    assert sound_speed(fractions, temperature=294.0) == pytest.approx(
+        expected, rel=1e-12
+    )
 
 
 def test_the_mean_free_path_is_the_viscosity_form():
@@ -149,13 +167,18 @@ def test_a_custom_species_is_refused_by_name():
     ("fractions", "message"),
     [
         ({"N2": 0.5, "O2": 0.4}, "sum to one"),
-        ({"N2": 1.2, "O2": -0.2}, "not negative"),
-        ({}, "sum to one"),
+        # Off by more than the rounding of two entries and their sum (4 eps): the
+        # rule a mixture's fill applies, so a flow and a fill accept the same sets.
+        ({"N2": 0.5, "O2": 0.5 + 1e-13}, "sum to one"),
+        ({"N2": 1.2, "O2": -0.2}, "non-negative"),
+        ({}, "non-empty"),
     ],
 )
 def test_invalid_fractions_are_refused(fractions, message):
     with pytest.raises(MaterialError, match=message):
         viscosity(fractions, 294.0)
+    with pytest.raises(MaterialError, match=message):
+        Mixture.fill(fractions, 1.0)
 
 
 def test_an_unknown_gas_is_refused():
@@ -166,11 +189,33 @@ def test_an_unknown_gas_is_refused():
 @pytest.mark.parametrize("pressure", [0.0, -1.0, math.inf])
 def test_a_non_positive_pressure_is_refused(pressure):
     with pytest.raises(MaterialError, match="positive"):
-        sound_speed("N2", 294.0, pressure)
+        sound_speed("N2", pressure, 294.0)
     with pytest.raises(MaterialError, match="positive"):
         mean_free_path("N2", pressure, 294.0)
 
 
 def test_a_real_gas_sound_speed_of_a_mixture_is_refused():
     with pytest.raises(MaterialError, match="pure gas only"):
-        sound_speed({"N2": 0.5, "O2": 0.5}, 294.0, 1.0)
+        sound_speed({"N2": 0.5, "O2": 0.5}, 1.0, 294.0)
+
+
+def test_a_real_gas_sound_speed_checks_only_the_equation_of_state():
+    # Methane's transport model is provisional and declared for 95 K to 600 K; its
+    # equation of state is declared for 90.69 K to 625 K, and is all this value uses.
+    # Warnings are errors in the suite, so the first call also says that none is raised.
+    assert sound_speed("CH4", 1.0, ROOM_TEMPERATURE) > 0.0
+    assert sound_speed("CH4", 1.0, 610.0) > sound_speed("CH4", 1.0, 590.0)
+    with pytest.raises(MaterialError, match="equation of state"):
+        sound_speed("CH4", 1.0, 700.0)
+    with pytest.raises(MaterialError, match="temperature"):
+        sound_speed("CH4", 1.0, math.nan)
+
+
+def test_every_transport_function_defaults_to_room_temperature():
+    # One argument order with the rest of physdata: (gas, pressure, temperature), the
+    # temperature defaulting to 293.15 K. Identical calls, so exact equality.
+    assert viscosity("N2") == viscosity("N2", ROOM_TEMPERATURE)
+    assert heat_capacity_ratio("N2") == heat_capacity_ratio("N2", ROOM_TEMPERATURE)
+    assert sound_speed("N2") == sound_speed("N2", None, ROOM_TEMPERATURE)
+    assert sound_speed("N2", 2.0) == sound_speed("N2", 2.0, ROOM_TEMPERATURE)
+    assert mean_free_path("N2", 2.0) == mean_free_path("N2", 2.0, ROOM_TEMPERATURE)

@@ -2,22 +2,24 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Time and frequency grids for field-resolved and envelope propagation.
+"""Time, frequency and transverse grids for field-resolved and envelope propagation.
 
-Two grids implement one protocol. :class:`FieldGrid` carries a real field ``E(t)`` and
-stores its one-sided spectrum; :class:`EnvelopeGrid` carries a complex envelope ``A(t)``
-and stores the full spectrum in FFT order. Both carry an oversampled *fine* grid on
-which nonlinear responses are evaluated, the masks that say which bins are physical, and
-the Planck-taper collars that absorb what leaves the window.
+Key types: :class:`FieldGrid` carries a real field ``E(t)`` and stores its one-sided
+spectrum; :class:`EnvelopeGrid` carries a complex envelope ``A(t)`` and stores the full
+spectrum in FFT order. Both derive from :class:`TimeGrid`, which holds the oversampled
+*fine* grid the nonlinear responses are evaluated on, the masks that say which bins are
+physical, and the Planck-taper collars (:class:`Collar`) that absorb what leaves the
+window. :class:`RadialGrid`, :class:`FreeGrid` and :class:`LineGrid` are the transverse
+grids of free-space propagation.
 
-The construction arithmetic, the invariants, the layout rules and the sign convention
-are fixed by ``docs/dev/conventions.md`` §2-§3, and the manual page
-``docs/guide/setup/grids.md`` derives them. Four hazards are guarded against, each noted
-where
-it is handled: overlapping coarse spectral bins when the transform size is not a power
-of two, a degenerate temporal collar when the realised window equals the requested one,
-an envelope fine spacing that ignores the low-frequency edge, and an envelope crop that
-is derived from the upper edge alone and then applied symmetrically.
+Key functions: :func:`planck_taper` and its derivative, the collar profile;
+:func:`fft_cost`, the transform-cost model behind ``fft_size="auto"``; and
+:func:`suggest`, which proposes ``wavelength_limits`` and ``trange`` for an input
+(:class:`GridSuggestion`).
+
+The construction arithmetic, the invariants, the layouts and the sign convention are
+fixed by ``docs/dev/conventions.md`` §2-§3, which also lists the hazards the
+construction guards against; the manual page ``docs/guide/setup/grids.md`` derives them.
 """
 
 import logging
@@ -61,6 +63,11 @@ logger = logging.getLogger(__name__)
 # The frequency window is widened past the requested maximum so that the spectral collar
 # has somewhere to fall to zero.
 WINDOW_FACTOR = 1.1
+
+# The least field-grid ffac: the fine Nyquist frequency, ffac omega_max / 2, must reach
+# the collar's foot at WINDOW_FACTOR omega_max, so that the coarse Nyquist bin lies at
+# or past it and carries no field.
+FIELD_FFAC_MIN = 2.0 * WINDOW_FACTOR
 
 # Relative tolerance for the grid invariants. They are exact in real arithmetic and are
 # built from products and quotients of a handful of exactly representable integers, so
@@ -1243,7 +1250,8 @@ class TimeGrid(Displayed):
         Fine sample spacing, s.
     ffac : float
         Oversampling factor: the fine grid is sampled at ``ffac`` times the highest
-        frequency of the window. At least 2.
+        frequency of the window. At least 2 (at least 2.2 when a field grid is built
+        by :meth:`FieldGrid.from_limits`).
     omega_collar : Collar
         Spectral collar geometry, rad/s: rises over ``[omega_min/2, omega_min]`` and
         falls over ``[omega_max, 1.1 omega_max]``.
@@ -1657,7 +1665,9 @@ class FieldGrid(TimeGrid):
     """Grid for field-resolved propagation of a real electric field.
 
     The state is the one-sided spectrum on ``omega_k = k d_omega``, ``k = 0 ... n_t/2``,
-    so ``n_omega = n_t/2 + 1`` and the time samples are real. Build one with
+    so ``n_omega = n_t/2 + 1`` and the time samples are real. Both end bins, zero
+    frequency and Nyquist, lie outside the spectral collar, where its window is exactly
+    zero, so they carry no field; :meth:`~TimeGrid.validate` checks it. Build one with
     :meth:`from_limits`; see :class:`TimeGrid` for the stored attributes.
 
     Examples
@@ -1712,11 +1722,12 @@ class FieldGrid(TimeGrid):
             Requested fine sample spacing, s. The value used is this or the value the
             frequency window demands, whichever is smaller.
         ffac : float, optional
-            Fine-grid oversampling factor, at least 2. The default 6 resolves a cubic
+            Fine-grid oversampling factor, at least 2.2. The default 6 resolves a cubic
             response, whose third harmonic reaches ``3 omega_max``; 4 suffices for a
-            response that generates no third harmonic, such as ``|E_a|^2 E``. At exactly
-            2 the fine Nyquist frequency is ``omega_max`` itself, so the apodisation
-            collar above it is truncated rather than represented.
+            response that generates no third harmonic, such as ``|E_a|^2 E``. The fine
+            Nyquist frequency is ``ffac omega_max / 2``, and the least value puts it at
+            the collar's foot, ``1.1 omega_max``: below that the coarse Nyquist bin
+            would lie inside the collar and keep field there.
         fft_size : {'auto', 'pow2', 'smooth'}, optional
             How the transform sizes are rounded up: ``'auto'``, the default, takes the
             cheapest even 2-3-5-smooth size between the requirement and the next power
@@ -1755,6 +1766,14 @@ class FieldGrid(TimeGrid):
         2.0
         """
         _check_common(length, reference_wavelength, trange, dt, ffac, collar_fraction)
+        if ffac < FIELD_FFAC_MIN:
+            msg = (
+                f"ffac must be at least {FIELD_FFAC_MIN:g} on a field grid, so that "
+                f"the fine Nyquist frequency, ffac omega_max / 2, reaches the spectral "
+                f"collar's foot at {WINDOW_FACTOR:g} omega_max and the Nyquist bin "
+                f"carries no field, got {ffac!r}"
+            )
+            raise GridError(msg, parameter="ffac")
         omega_min, omega_max = _frequency_limits(wavelength_limits)
         omega_max_window = WINDOW_FACTOR * omega_max
 
@@ -1778,28 +1797,37 @@ class FieldGrid(TimeGrid):
         # dt comes from the integer ratio rather than from pi/omega[-1], so that the
         # dt/dt_fine == n_to/n_t invariant holds by construction, not to round-off.
         dt_coarse = dt_fine * (n_to // n_t)
+        omega = np.arange(n_t // 2 + 1, dtype=float) * d_omega
+        # At the least ffac the Nyquist bin is the collar's foot in exact arithmetic,
+        # and rounding can leave it an ulp below, where the taper is about 1e-305
+        # rather than zero; the foot then moves onto the bin. Above that, or with a
+        # finer dt, the Nyquist bin lies past the foot and this changes nothing.
+        zero_high = min(omega_max_window, float(omega[-1]))
 
         _log_grid("field", n_t, n_to, dt_coarse, trange_even)
         grid = cls(
             length=float(length),
             reference_wavelength=float(reference_wavelength),
             t=(np.arange(n_t, dtype=float) - n_t / 2) * dt_coarse,
-            omega=np.arange(n_t // 2 + 1, dtype=float) * d_omega,
+            omega=omega,
             t_fine=(np.arange(n_to, dtype=float) - n_to / 2) * dt_fine,
             omega_fine=np.arange(n_to // 2 + 1, dtype=float) * d_omega,
             dt=dt_coarse,
             dt_fine=float(dt_fine),
             ffac=float(ffac),
-            omega_collar=Collar(
-                0.5 * omega_min, omega_min, omega_max, omega_max_window
-            ),
+            omega_collar=Collar(0.5 * omega_min, omega_min, omega_max, zero_high),
             t_collar=_temporal_collar(trange, trange_even, collar_fraction),
         )
         grid.validate()
         return grid
 
     def _validate_spectrum(self) -> None:
-        """Check that the frequency axis is the one-sided rfft axis of the time axis."""
+        """Check the one-sided rfft axis, and that the collar is zero at both its ends.
+
+        The end bins are self-conjugate, so the analytic signal does not double them:
+        the identities of :func:`solprop.fourier.oversample` and
+        :func:`solprop.fourier.spectral_density` hold only where they carry no field.
+        """
         expected_dt = np.pi / self.omega[-1]
         if not math.isclose(self.dt, expected_dt, rel_tol=INVARIANT_RTOL):
             msg = f"dt is {self.dt!r}, expected pi/omega[-1] = {expected_dt!r}"
@@ -1808,6 +1836,22 @@ class FieldGrid(TimeGrid):
         if not np.allclose(self.omega, expected, rtol=INVARIANT_RTOL, atol=0.0):
             msg = "omega is not the non-negative rfft axis k*d_omega, k = 0 ... n_t/2"
             raise GridError(msg)
+        ends = self.omega_collar.window(self.omega[[0, -1]])
+        for end, frequency, value in zip(
+            ("zero frequency", "Nyquist"), self.omega[[0, -1]], ends, strict=True
+        ):
+            if value != 0.0:
+                hint = (
+                    f"; build the grid with ffac >= {FIELD_FFAC_MIN:g}"
+                    if end == "Nyquist"
+                    else ""
+                )
+                msg = (
+                    f"the spectral collar must vanish at the {end} bin of a field "
+                    f"grid, but its window at {frequency:.6g} rad/s is {value:.3g}"
+                    f"{hint}"
+                )
+                raise GridError(msg)
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -2007,10 +2051,10 @@ def _fft_order(n: int) -> Float[np.ndarray, " n"]:
 # ------------------------------------------------------------------ grid suggestions
 
 _TIME_BANDWIDTH: Final = {
-    "GaussianPulse": 2.0 * math.log(2.0) / math.pi,
-    "SechPulse": 0.315,
+    "gaussian": 2.0 * math.log(2.0) / math.pi,
+    "sech": 0.315,
 }
-"""Transform-limited intensity time-bandwidth products of the shaped pulses."""
+"""Transform-limited intensity time-bandwidth products of the pulse shapes."""
 
 _SUGGESTED_HALF_WIDTH: Final = {"gnlse": 0.5, "capillary": 1.0}
 """The least half-width of a suggested band, as a fraction of the carrier, by route.
@@ -2068,7 +2112,7 @@ def _extent(pulse: object) -> tuple[float, float, float, float]:
       delay, s.
     """
     from solprop.pulses import (  # noqa: PLC0415 - pulses import this module
-        SECH_FWHM_TO_WIDTH,
+        _SECH_FWHM_TO_WIDTH,
         DataPulse,
         GaussianPulse,
         SechPulse,
@@ -2077,9 +2121,10 @@ def _extent(pulse: object) -> tuple[float, float, float, float]:
     if isinstance(pulse, GaussianPulse | SechPulse):
         fwhm = pulse.fwhm
         if fwhm is None and isinstance(pulse, SechPulse):
-            fwhm = float(cast("float", pulse.width)) / SECH_FWHM_TO_WIDTH
+            fwhm = float(cast("float", pulse.width)) / _SECH_FWHM_TO_WIDTH
         fwhm = float(cast("float", fwhm))
-        product = _TIME_BANDWIDTH[type(pulse).__name__]
+        shape = "sech" if isinstance(pulse, SechPulse) else "gaussian"
+        product = _TIME_BANDWIDTH[shape]
         return C / pulse.wavelength, product / fwhm, fwhm, abs(pulse.t0)
     if isinstance(pulse, DataPulse):
         frequency = np.asarray(pulse.omega) / (2.0 * math.pi)
@@ -2088,7 +2133,7 @@ def _extent(pulse: object) -> tuple[float, float, float, float]:
         bandwidth = float(above.max() - above.min()) or float(np.ptp(frequency))
         centre = float(np.sum(frequency * power) / np.sum(power))
         # Its duration if it were transform-limited and Gaussian.
-        limited = _TIME_BANDWIDTH["GaussianPulse"] / bandwidth
+        limited = _TIME_BANDWIDTH["gaussian"] / bandwidth
         return centre, bandwidth, limited, abs(pulse.t0)
     msg = (
         f"no grid can be suggested for a {type(pulse).__name__}: give a "
@@ -2141,6 +2186,8 @@ def suggest(pulses: object, *, route: str = "capillary") -> GridSuggestion:
     >>> suggestion.wavelength_limits, suggestion.trange
     ((3.1e-07, 4e-06), 2.3e-13)
     """
+    from solprop.pulses import PulseSum  # noqa: PLC0415 - pulses import this module
+
     if route not in _SUGGESTED_HALF_WIDTH:
         msg = f"no grid suggestion for route {route!r}; the routes are gnlse, capillary"
         raise GridError(msg, parameter="route")
@@ -2148,9 +2195,8 @@ def suggest(pulses: object, *, route: str = "capillary") -> GridSuggestion:
     flat: list[object] = []
     while members:
         member = members.pop(0)
-        inner = getattr(member, "pulses", None)
-        if type(member).__name__ == "PulseSum" and inner is not None:
-            members.extend(inner)
+        if isinstance(member, PulseSum):
+            members.extend(member.pulses)
         else:
             flat.append(member)
     if not flat:

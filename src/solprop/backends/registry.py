@@ -6,9 +6,9 @@
 
 ``docs/dev/backends.md`` section 1: there are exactly two backends (ADR-077),
 ``native`` and ``numpy_ref``. Selection is by name; availability is detected with
-:func:`importlib.util.find_spec` and **never cached**. A name that is neither, a
-retired backend's included, is a :class:`~solprop.exceptions.BackendError` naming the
-two; ``native`` without its package is an :class:`ImportError` saying what to install.
+:func:`importlib.util.find_spec` and **never cached**. A name that is neither is a
+:class:`~solprop.exceptions.BackendError` naming the two; ``native`` without its
+package is an :class:`ImportError` saying what to install.
 
 The native backend is a second distribution, ``solprop-native``, built from ``native/``
 in this repository and a required dependency; probing availability does not import it.
@@ -23,18 +23,17 @@ import importlib
 import importlib.util
 import logging
 import os
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Final, cast
 
-from solprop.backends.protocol import Backend, BatchBackend
+from solprop.backends.protocol import Backend
 from solprop.backends.session import ExecutionOptions
 from solprop.exceptions import BackendError
 from solprop.grid import TimeGrid
 from solprop.modes.protocol import Mode
 from solprop.profiles import ZProfile
-from solprop.spatial import FAR_FIELD_STATISTICS
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.run_request import RunRequest
 from solprop.translate.tdse import TDSEBinding
@@ -46,8 +45,6 @@ __all__ = [
     "available",
     "resolve_name",
     "select",
-    "select_batch",
-    "statistics_refusal",
 ]
 
 logger = logging.getLogger(__name__)
@@ -63,8 +60,7 @@ _NATIVE_PACKAGE: Final = "solprop_native"
 
 _UNKNOWN: Final = (
     "the backends are backend='native', the solprop-native package, and "
-    "backend='numpy_ref', the reference, which is unthreaded and far slower. Output "
-    "and snapshots that record another backend still load"
+    "backend='numpy_ref', the reference, which is unthreaded and far slower"
 )
 """What a name that is neither backend is told to use instead."""
 
@@ -100,52 +96,11 @@ def _native_installed() -> bool:
     return importlib.util.find_spec(_NATIVE_PACKAGE) is not None
 
 
-def statistics_refusal(name: str, names: Sequence[str]) -> str | None:
-    """Return why a backend cannot form some of the statistics named, or ``None``.
-
-    Asking about the native backend imports the installed package, as selecting it
-    would, to read the far-field statistics its class declares it forms.
-
-    Parameters
-    ----------
-    name : str
-        The resolved backend name.
-    names : collections.abc.Sequence of str
-        The statistics asked for.
-
-    Returns
-    -------
-    str or None
-        The refusal, naming the backend that forms them, or ``None`` when the backend
-        forms every one (or is not installed, which selecting it reports).
-
-    Examples
-    --------
-    >>> from solprop.backends.registry import statistics_refusal
-    >>> statistics_refusal("numpy_ref", ["energy", "beam_spectrum"]) is None
-    True
-    """
-    asked = [one for one in names if one in FAR_FIELD_STATISTICS]
-    # numpy_ref forms every far-field statistic.
-    if not asked or name != "native" or not _native_installed():
-        return None
-    from solprop_native import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
-        NativeBackend,
-    )
-
-    formed = cast(Collection[str], NativeBackend.far_field_statistics)
-    missing = [one for one in asked if one not in formed]
-    if not missing:
-        return None
-    return (
-        f"the installed native backend does not form the far-field statistics "
-        f"{missing}; install a solprop-native build that does, or run them on "
-        "numpy_ref"
-    )
-
-
 def available() -> tuple[str, ...]:
-    """Return the names of the backends that can run here and now.
+    """Return the names of the backends installed here.
+
+    An installed native package may still be refused when selected: on a processor
+    below its build's CPU baseline (:func:`resolve_name`), or when it does not load.
 
     Detection is by :func:`importlib.util.find_spec`, so nothing is imported and nothing
     is cached: a native package installed while the process runs becomes available
@@ -155,7 +110,7 @@ def available() -> tuple[str, ...]:
     Returns
     -------
     tuple of str
-        The usable names, in the order of :data:`BACKEND_NAMES`.
+        The installed names, in the order of :data:`BACKEND_NAMES`.
 
     Examples
     --------
@@ -188,8 +143,8 @@ def resolve_name(name: str = "auto") -> str:
     Raises
     ------
     BackendError
-        If ``name`` is neither backend (a retired backend's name included), or
-        ``"auto"`` has nothing to select; the message says what to do.
+        If ``name`` is neither backend, or ``"auto"`` has nothing to select; the
+        message says what to do.
 
     Examples
     --------
@@ -368,8 +323,9 @@ def select(
     Raises
     ------
     BackendError
-        If ``name`` is neither backend, or the backend does not run what the problem
-        asks for; the message says what to use instead.
+        If ``name`` is neither backend, the native package refuses one of its
+        process-start settings as it loads, or the backend does not run what the
+        problem asks for; the message says what to use instead.
     ImportError
         If ``name`` is ``"native"`` and its package is missing; the message says what
         to install.
@@ -381,19 +337,17 @@ def select(
     ('numpy_ref', 'native')
     """
     name = resolve_name(name)
+    _check_required_device(name)
     if name == "native":
+        if not _native_installed():
+            raise ImportError(_NATIVE_INSTALL)
         # SEP 46: a first native workspace in an allocation with no profile row runs
-        # the quick calibration first, before the extension's runtime starts if it
-        # has not yet.
+        # the quick calibration first, once every refusal above has passed, and before
+        # the extension's runtime starts if it has not yet. A required device that
+        # passed is a device build, which never calibrates.
         from solprop.calibration.first_use import ensure  # noqa: PLC0415 - layer above
 
         ensure()
-    _check_required_device(name)
-    refusal = statistics_refusal(name, request.observation.stats.names)
-    if refusal is not None:
-        raise BackendError(refusal)
-    if name == "native" and not _native_installed():
-        raise ImportError(_NATIVE_INSTALL)
     backend = _construct(
         name,
         problem,
@@ -406,48 +360,6 @@ def select(
     )
     logger.info("Using %s backend", backend.name)
     return backend
-
-
-def select_batch(owners: Sequence[Backend]) -> BatchBackend:
-    """Select batch arithmetic without substituting a different backend.
-
-    This is the reference group's lockstep runner. The native backend runs its groups
-    through its own prepared group instead
-    (:func:`solprop.backends.sessions.start_group`; SEP 47 section 6.7), and is
-    refused here by name.
-
-    Parameters
-    ----------
-    owners : sequence of solprop.backends.protocol.Backend
-        Compatible, loaded member owners.
-
-    Returns
-    -------
-    BatchBackend
-        Common fixed march using the selected backend's arithmetic.
-
-    Raises
-    ------
-    BackendError
-        If the members are not of one backend, or their backend has no lockstep runner
-        (its groups start through ``start_group``).
-    """
-    if not owners:
-        raise BackendError("Batch requires at least one loaded member")
-    if any(owner.name != owners[0].name for owner in owners):
-        raise BackendError("Batch refuses mixed backends")
-    name = owners[0].name
-    if name != "numpy_ref":
-        msg = (
-            f"Batch has no runner for backend {name!r}: select_batch is the "
-            "reference's lockstep runner, and native runs its groups through its own "
-            "prepared group, which solprop.backends.sessions.start_group starts "
-            "(SEP 47 section 6.7)"
-        )
-        raise BackendError(msg)
-    from solprop.backends.numpy_ref.batch import lockstep_runner  # noqa: PLC0415
-
-    return lockstep_runner(owners)
 
 
 def _construct(
@@ -464,27 +376,32 @@ def _construct(
     """Import and build the named backend, whose package is installed.
 
     Imported here, not at module scope: selecting a backend must not be a reason to
-    import the other or initialize a native runtime. A TDSE binding goes to either
-    backend, which refuses a problem without its binding by name.
+    import the other or initialize a native runtime. The native package reads its
+    process-start settings (thread counts, the CPU variant, the wait policy) as it
+    loads, and refuses a malformed one with a plain ``ValueError`` or ``RuntimeError``,
+    which is re-raised as a :class:`BackendError` with its text. A TDSE binding goes to
+    either backend, which refuses a problem without its binding by name.
     """
     factory: Callable[..., Backend]
     if name == "native":
-        from solprop_native import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
-            NativeBackend,
-        )
+        try:
+            from solprop_native import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+                NativeBackend,
+            )
+        except (ValueError, RuntimeError) as error:
+            raise BackendError(f"solprop-native did not load: {error}") from error
 
         factory = cast("Callable[..., Backend]", NativeBackend)
     else:
-        from solprop.backends.numpy_ref import construct  # noqa: PLC0415
+        from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
 
-        factory = construct
-    host = {} if tdse_binding is None else {"tdse_binding": tdse_binding}
+        factory = NumpyRefBackend
     return factory(
         problem,
         request,
         grid=grid,
         modes=modes,
         profiles=profiles,
+        tdse_binding=tdse_binding,
         options=options,
-        **host,
     )

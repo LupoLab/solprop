@@ -126,15 +126,15 @@ The column is defined in [nonlinear.md](../../../guide/media/field-plasma.md#the
 [algorithms.md](../../algorithms.md) ("Ionisation and the plasma current", "Order and
 accuracy"). Where it is implemented:
 
-- **`numpy_ref`.** The oracle is {py:func}`solprop.backends.numpy_ref.passes.plasma_scan`
-  (exposure and free current), {py:func}`~solprop.backends.numpy_ref.passes.plasma_current`
+- **`numpy_ref`.** The oracle is {py:func}`solprop.backends.numpy_ref.passes.plasma.plasma_scan`
+  (exposure and free current), {py:func}`~solprop.backends.numpy_ref.passes.plasma.plasma_current`
   (polarisation), and `plasma_channel_fractions` with `plasma_channels_polarisation` for
   mixtures. Each running integral is a call to {py:func}`scipy.integrate.cumulative_trapezoid`.
 - **The physics layer.** {py:class}`solprop.nonlinear.responses.PlasmaResponse` repeats the
   same column.
 - **`numba_cpu`.** `make_response_column` fuses the whole nonlinear term into one
   traversal of $t$ per node. It carries the three running sums as scalars, through the
-  shared increment `trapezoid` in {py:mod}`solprop.backends.bodies`, in the same order
+  shared increment `trapezoid` in `solprop.backends.bodies`, in the same order
   as SciPy, so it matches the oracle's multipass scan bit for bit.
 - **Kokkos.** The CPU build follows that traversal. The CUDA path evaluates the rate in
   parallel and then runs each running sum as a deterministic fixed-tree inclusive scan

@@ -6,6 +6,7 @@
 
 import dataclasses
 import json
+import re
 import signal
 import subprocess
 import sys
@@ -22,28 +23,30 @@ from solprop.exceptions import OutputError
 from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.noise import input_noise
 from solprop.output import (
-    COMPRESSIONS,
-    HISTORY_FIELDS,
     HDF5Output,
     MemoryOutput,
     Output,
-    PlaneStore,
     check_cache,
     open_file,
-    resume,
+    read_resume_state,
 )
 from solprop.output import hdf5 as hdf5_module
+from solprop.output.hdf5 import COMPRESSIONS
 from solprop.output.metadata import PEAK_FIELDS_ANNOTATION, SCHEMA_VERSION, RunMetadata
 from solprop.output.provenance import BackendRecord
 from solprop.output.records import (
+    HISTORY_FIELDS,
     GridRecord,
     NoiseRecord,
+    RecipeRecord,
+    RunOutcome,
     SavedPlane,
     StepHistory,
     StepLimits,
     StepperRecord,
     StepStats,
 )
+from solprop.output.store import PlaneStore
 from solprop.spatial import ABSORBED_CHANNELS
 from solprop.stepper import DOPRI5, FixedSchedule, PIController
 
@@ -266,6 +269,16 @@ def test_a_handler_refuses_to_work_after_it_is_closed(grid, metadata, tmp_path):
             handler.open(metadata)
 
 
+def test_a_finished_file_run_refuses_a_write_by_saying_it_can_only_be_read(
+    grid, metadata, tmp_path
+):
+    handler = HDF5Output(tmp_path / "run.h5")
+    run_into(handler, grid, metadata, 1)
+    handler.close()
+    with pytest.raises(OutputError, match="has finished, so it can only be read"):
+        handler._require_file()
+
+
 def test_an_unknown_key_names_the_ones_that_exist(grid, metadata):
     memory = MemoryOutput()
     run_into(memory, grid, metadata, 1)
@@ -304,8 +317,9 @@ def test_membership_answers_for_exactly_the_keys_the_accessor_accepts(
     assert 0 not in handler
     assert None not in handler
     handler.close()
-    if factory == "file":
-        assert "z" not in handler
+    # A closed handler still answers, a file handler by opening its file for the read.
+    assert "z" in handler
+    assert "banana" not in handler
 
 
 # --------------------------------------------------------------- the conventions
@@ -422,8 +436,53 @@ def test_open_file_reads_a_finished_run_through_the_protocol(grid, metadata, tmp
         with pytest.raises(OutputError, match="reading only"):
             stored.save(planes[0])
     assert stored.closed
-    with pytest.raises(OutputError, match="not open"):
-        stored["field"]
+    # Closed, it reads the file again for each read rather than holding it.
+    assert np.array_equal(stored["field"], memory["field"])
+
+
+def _restamp_outcome(path, change):
+    """Rewrite a file's stored execution status as `change` edits its JSON."""
+    with h5py.File(path, "r+") as file:
+        record = json.loads(item(file, "meta", "outcome")[()].decode("utf-8"))
+        change(record)
+        del file["meta/outcome"]
+        file.create_dataset(
+            "meta/outcome", data=json.dumps(record), dtype=h5py.string_dtype()
+        )
+
+
+def test_an_outcome_from_another_build_reads_tolerantly(grid, metadata, tmp_path):
+    # As the record does: an entry this build lacks is dropped, an absent one defaults.
+    path = tmp_path / "run.h5"
+    with HDF5Output(path) as handler:
+        run_into(handler, grid, metadata, 1)
+        handler.record_outcome(RunOutcome("complete", 0.25, message="done"))
+
+    def change(record):
+        record["entry_of_a_later_build"] = 1
+        del record["message"]
+
+    _restamp_outcome(path, change)
+    with open_file(path) as stored:
+        assert stored.outcome == RunOutcome("complete", 0.25)
+
+
+def test_an_unreadable_outcome_is_refused_by_name_and_releases_the_file(
+    grid, metadata, tmp_path
+):
+    path = tmp_path / "run.h5"
+    with HDF5Output(path) as handler:
+        run_into(handler, grid, metadata, 1)
+        handler.record_outcome(RunOutcome("complete", 0.25))
+    _restamp_outcome(path, lambda record: record.pop("status"))
+    with pytest.raises(
+        OutputError, match=rf"{re.escape(str(path))}: .*outcome\.status"
+    ) as refused:
+        open_file(path)
+    # Closed by the refusal itself: the traceback still holds the half-built
+    # handler, so collecting it is not what releases the file.
+    assert refused.tb is not None
+    assert str(path) not in _open_paths()
 
 
 def test_open_file_refuses_what_is_not_a_run(tmp_path):
@@ -445,7 +504,7 @@ def test_the_noise_realisation_travels_in_the_metadata(grid, schedule, tmp_path)
     handler = HDF5Output(tmp_path / "run.h5")
     run_into(handler, grid, metadata, 1)
     handler.close()
-    stored = resume(tmp_path / "run.h5").metadata.noise
+    stored = read_resume_state(tmp_path / "run.h5").metadata.noise
     assert stored is not None
     assert stored.spectral_convention == "fft"
     assert np.array_equal(stored.spectrum, realisation.spectrum)
@@ -569,6 +628,30 @@ def test_the_memory_store_names_what_it_holds_when_a_key_is_missing(grid, metada
         memory["step_history/banana"]
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["field", "z", "noise_phase", "stats/energy", "step_history/h", "step_stats/z"],
+)
+def test_the_memory_store_hands_out_read_only_views(grid, metadata, key):
+    memory = MemoryOutput()
+    run_into(memory, grid, metadata, 2, with_noise=True)
+    stored = memory[key]
+    # A view of the buffer, not a copy, and one that cannot write the run.
+    assert not stored.flags.writeable
+    before = stored.copy()
+    with pytest.raises(ValueError, match="read-only"):
+        stored[...] = 0
+    assert np.array_equal(memory[key], before)
+
+
+def test_the_memory_store_views_share_its_buffers(grid, metadata):
+    memory = MemoryOutput()
+    run_into(memory, grid, metadata, 2)
+    assert np.shares_memory(memory["field"], memory["field"])
+    assert np.shares_memory(memory.plane_field(-1), memory["field"])
+    assert not memory.plane_field(-1).flags.writeable
+
+
 def test_the_memory_store_refuses_a_field_before_the_first_plane(metadata):
     memory = MemoryOutput()
     memory.open(metadata)
@@ -580,13 +663,76 @@ def test_the_memory_store_refuses_a_field_before_the_first_plane(metadata):
     assert memory.stat_names == ()
 
 
-def test_a_closed_file_handler_cannot_be_read(grid, metadata, tmp_path):
+def _open_paths() -> list[str]:
+    """Return the names of the HDF5 files this process holds open."""
+    ids = h5py.h5f.get_obj_ids(types=h5py.h5f.OBJ_FILE)
+    return [h5py.h5f.FileID(id_).name.decode() for id_ in ids]
+
+
+def test_a_closed_file_handler_reads_without_holding_the_file(grid, metadata, tmp_path):
+    handler = HDF5Output(tmp_path / "run.h5")
+    planes = run_into(handler, grid, metadata, 2)
+    handler.close()
+    assert str(tmp_path / "run.h5") not in _open_paths()
+    # Each read opens the file read-only and closes it again: the same stored rows.
+    last = planes[-1].field
+    assert last is not None
+    expected = fourier.spectrum_to_optics(last, kind=grid.kind)
+    assert np.array_equal(handler["field"][-1], expected)
+    assert np.array_equal(handler.plane_field(-1), expected)
+    assert np.array_equal(handler.fields("fft")[-1], last)
+    assert np.array_equal(handler["z"], [plane.z for plane in planes])
+    assert handler["stats/energy"].shape[0] == 2
+    assert str(tmp_path / "run.h5") not in _open_paths()
+    # Nothing is left open, so the file can be written to again at once.
+    with h5py.File(tmp_path / "run.h5", "r+"):
+        pass
+    assert handler.path == tmp_path / "run.h5"
+
+
+def test_a_closed_file_handler_names_a_missing_file(grid, metadata, tmp_path):
     handler = HDF5Output(tmp_path / "run.h5")
     run_into(handler, grid, metadata, 1)
     handler.close()
-    with pytest.raises(OutputError, match="is not open"):
+    (tmp_path / "run.h5").unlink()
+    with pytest.raises(OutputError, match="cannot read the output file"):
         handler["field"]
-    assert handler.path == tmp_path / "run.h5"
+
+
+@pytest.mark.parametrize("change", ["another run", "a continuation"])
+def test_a_closed_file_handler_refuses_a_file_that_changed(
+    grid, metadata, schedule, tmp_path, change
+):
+    # A second run into the same path, or a continuation of the run there, leaves a
+    # file the closed handler's counts and record no longer describe.
+    path = tmp_path / "run.h5"
+    first = HDF5Output(path)
+    run_into(first, grid, metadata, 2)
+    first.close()
+    if change == "another run":
+        other = make_metadata(grid, schedule, configuration={"gamma": 0.22})
+        with HDF5Output(path) as second:
+            run_into(second, grid, other, 3)
+    else:
+        with HDF5Output(path, append=True) as second:
+            second.open(metadata)
+            second.save(make_plane(grid, 2))
+    with pytest.raises(OutputError, match=rf"{re.escape(str(path))} has changed"):
+        first["field"]
+    # The file itself reads, through a handler of its own.
+    with hdf5_module.open_file(path) as current:
+        assert current.n_saved == 3
+
+
+def test_a_suspended_file_handler_refuses_to_read(grid, metadata, tmp_path):
+    handler = HDF5Output(tmp_path / "run.h5")
+    run_into(handler, grid, metadata, 1)
+    handler.suspend()
+    with pytest.raises(OutputError, match="suspended"):
+        handler["field"]
+    handler.reopen()
+    assert handler["field"].shape[0] == 1
+    handler.close()
 
 
 def test_a_never_opened_file_handler_says_so(tmp_path):
@@ -681,7 +827,7 @@ def test_a_different_run_is_refused_unless_forced(grid, schedule, tmp_path):
     assert handler.metadata is two
     handler.save(make_plane(grid, 0))
     handler.close()
-    assert resume(tmp_path / "run.h5").metadata.configuration_hash() == (
+    assert read_resume_state(tmp_path / "run.h5").metadata.configuration_hash() == (
         two.configuration_hash()
     )
 
@@ -785,7 +931,7 @@ def test_resume_restores_the_last_plane_the_schedule_and_the_history(
     handler = HDF5Output(tmp_path / "run.h5")
     planes = run_into(handler, grid, metadata, 4, with_noise=True)
     handler.close()
-    state = resume(tmp_path / "run.h5")
+    state = read_resume_state(tmp_path / "run.h5")
     assert state.n_saved == 4
     assert state.plane.z == pytest.approx(planes[-1].z)
     # The field comes back through the inverse of the storage boundary, which is exact.
@@ -804,7 +950,7 @@ def test_resume_refuses_a_file_with_no_plane(metadata, tmp_path):
     handler.open(metadata)
     handler.close()
     with pytest.raises(OutputError, match="holds no saved plane"):
-        resume(tmp_path / "run.h5")
+        read_resume_state(tmp_path / "run.h5")
 
 
 # ------------------------------------------------------------------------ append
@@ -832,7 +978,7 @@ def test_an_appending_handler_continues_the_file_where_it_stopped(
     assert again["step_history/counts"].tolist() == [1, 2, 3, 1]
     again.close()
 
-    state = resume(path)
+    state = read_resume_state(path)
     assert state.n_saved == 4
     assert np.array_equal(kept(state.plane.field), kept(later[-1].field))
     assert state.history.n_steps == sum(
@@ -859,7 +1005,7 @@ def test_an_appending_handler_refuses_a_different_run(grid, schedule, tmp_path):
         again.open(make_metadata(grid, schedule, configuration={"gamma": 0.22}))
     again.close()
     # The refusal left the file as it was.
-    assert resume(path).n_saved == 1
+    assert read_resume_state(path).n_saved == 1
 
 
 def test_an_appending_handler_needs_a_file_to_append_to(metadata, tmp_path):
@@ -905,7 +1051,7 @@ def test_an_appending_handler_accepts_a_file_with_metadata_but_no_plane(
     assert again.n_saved == 0
     again.save(make_plane(grid, 0))
     again.close()
-    assert resume(path).n_saved == 1
+    assert read_resume_state(path).n_saved == 1
 
 
 # ------------------------------------------------------------------------ to_file
@@ -931,6 +1077,16 @@ def test_to_file_writes_what_the_file_handler_would_have(grid, metadata, tmp_pat
             path = f"step_history/{name}"
             assert np.array_equal(item(one, path)[()], item(two, path)[()]), path
         assert item(one, "meta/json")[()] == item(two, "meta/json")[()]
+
+
+def test_to_file_keeps_the_recipe_the_run_was_built_from(grid, metadata, tmp_path):
+    # The recipe is what resumes the file and what rebuilds its planes' modes.
+    record = RecipeRecord(1, 'route = "gnlse"\n', 'route = "gnlse"\nseed = "7"\n')
+    memory = MemoryOutput()
+    run_into(memory, grid, metadata, 2)
+    memory.record_recipe(record)
+    memory.to_file(tmp_path / "run.h5")
+    assert hdf5_module.open_file(tmp_path / "run.h5").recipe == record
 
 
 def test_to_file_passes_its_compression_through(grid, metadata, tmp_path):
@@ -987,9 +1143,9 @@ def test_the_backend_group_survives_both_handlers(tmp_path, grid, schedule):
     """
     record = BackendRecord.from_metadata(
         {
-            "backend": "numba_cpu",
+            "backend": "native",
             "propagator_mode": "recompute",
-            "numba_threads": 4,
+            "thread_count": 4,
             "plan_flag": "measure",
             "wisdom_digest": "0" * 16,
         }
@@ -1006,30 +1162,30 @@ def test_the_backend_group_survives_both_handlers(tmp_path, grid, schedule):
         assert record is not None
         stored = record.backend
         assert stored is not None
-        assert stored.name == "numba_cpu"
+        assert stored.name == "native"
         assert stored.propagator_mode == "recompute"
-        assert stored.settings["numba_threads"] == 4
+        assert stored.settings["thread_count"] == 4
         assert stored.settings["wisdom_digest"] == "0" * 16
     with h5py.File(path, "r") as file:
-        assert file.attrs["backend"] == "numba_cpu"
+        assert file.attrs["backend"] == "native"
 
 
-def test_a_file_recording_a_removed_backend_still_opens_and_resumes(
+def test_a_backend_name_this_build_does_not_know_is_read_not_refused(
     tmp_path, grid, schedule
 ):
-    """A recorded name is not a request: old output keeps the name it was written with.
+    """A recorded name is not a request: a file keeps the name it was written with.
 
-    Hand-built, as 0.2.0 wrote a file with ``mlx`` before SEP 47 retired it; the name
-    is refused where a run asks for it (``tests/backends/test_registry.py``), never
-    where a file is read.
+    An unknown name is refused where a run asks for it
+    (``tests/backends/test_registry.py``), never where a file is read, so a file written
+    by a build with another backend opens and resumes here.
     """
-    name, settings = "mlx", {"device": "gpu", "fused": True}
+    name, settings = "elsewhere", {"device": "gpu", "fused": True}
     assert name not in BACKEND_NAMES
     record = BackendRecord.from_metadata(
         {"backend": name, "propagator_mode": "recompute", **settings}
     )
     metadata = dataclasses.replace(make_metadata(grid, schedule), backend=record)
-    path = tmp_path / "old.h5"
+    path = tmp_path / "elsewhere.h5"
     with HDF5Output(path) as handler:
         handler.open(metadata)
         handler.save(make_plane(grid, 0))
@@ -1044,10 +1200,10 @@ def test_a_file_recording_a_removed_backend_still_opens_and_resumes(
         assert written.name == name
         assert dict(written.settings) == settings
         assert name in repr(stored)
-    # The resume key holds the problem and the state: the old file is the same run.
+    # The resume key holds the problem and the state: the file is the same run.
     assert check_cache(path, metadata)
     assert check_cache(path, make_metadata(grid, schedule))
-    assert resume(path).plane.z == make_plane(grid, 0).z
+    assert read_resume_state(path).plane.z == make_plane(grid, 0).z
 
 
 def test_the_backend_group_is_outside_the_resume_key(grid, schedule):
@@ -1230,7 +1386,7 @@ def test_an_appending_handler_continues_the_channel_where_it_stopped(
         handler.open(metadata)
         for plane in first:
             handler.save(plane)
-    state = hdf5_module.resume(path)
+    state = hdf5_module.read_resume_state(path)
     # The last plane comes back with its own rows, not the whole run's.
     assert state.plane.step_stats.n_rows == first[-1].step_stats.n_rows
     np.testing.assert_array_equal(state.plane.step_stats.z, first[-1].step_stats.z)
@@ -1270,9 +1426,9 @@ def test_a_plane_whose_channel_changes_its_statistics_is_refused(grid, metadata)
 
 
 def test_a_run_record_declares_the_current_output_schema(metadata):
-    """Schema 2 is schema 1, the first released layout, plus a recorded field."""
-    assert SCHEMA_VERSION == 2
-    assert metadata.schema_version == 2
+    """Schema 3 is schema 1, the first released layout, plus three changes."""
+    assert SCHEMA_VERSION == 3
+    assert metadata.schema_version == 3
 
 
 def test_five_columns_continue_as_before(grid, metadata, tmp_path):
@@ -1282,15 +1438,21 @@ def test_five_columns_continue_as_before(grid, metadata, tmp_path):
     with HDF5Output(path) as handler:
         handler.open(metadata)
         handler.save(plane)
-    assert hdf5_module.resume(path).n_saved == 1
+    assert hdf5_module.read_resume_state(path).n_saved == 1
     assert hdf5_module.check_cache(path, metadata)
 
 
-@pytest.mark.parametrize("declared", [1, 10, 28, SCHEMA_VERSION + 1])
+@pytest.mark.parametrize(
+    "declared",
+    [1, 2, 10, 28, SCHEMA_VERSION + 1],
+    ids=["0.1.0", "0.2.0", "ten", "last", "later"],
+)
 def test_a_file_of_another_output_schema_is_refused_by_name(
     grid, metadata, tmp_path, declared
 ):
-    """A development file or one from a later release is not read, at any door.
+    """A released file, a development file or one from a later release is not read.
+
+    Every door refuses it: reading, resuming, the cache check and appending.
 
     The file is a current one whose record is restamped with another version, so the
     refusal is the version's and not that of some field the layout lacks.
@@ -1308,11 +1470,21 @@ def test_a_file_of_another_output_schema_is_refused_by_name(
             "meta/json", data=json.dumps(document), dtype=h5py.string_dtype()
         )
         file.attrs["schema_version"] = declared
-    refusal = rf"schema_version {declared}.*reads output schema 2 only"
+    # Every door names the file, and the refusal the release that wrote a released one.
+    refusal = (
+        rf"^{re.escape(str(path))}: this record declares output schema_version "
+        rf"{declared}.*reads output schema 3 only.*"
+        + (
+            rf"; output schema {declared} is solprop 0\.{declared}\.x's: read it with "
+            "that release$"
+            if declared in {1, 2}
+            else "; read it with the solprop version that wrote it$"
+        )
+    )
     with pytest.raises(OutputError, match=refusal):
         hdf5_module.open_file(path)
     with pytest.raises(OutputError, match=refusal):
-        hdf5_module.resume(path)
+        hdf5_module.read_resume_state(path)
     with pytest.raises(OutputError, match=refusal):
         hdf5_module.check_cache(path, metadata)
     continued = HDF5Output(path, append=True)

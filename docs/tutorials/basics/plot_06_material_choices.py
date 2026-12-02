@@ -8,7 +8,8 @@ Compare material choices
 
 The default material data for gases, solids, Raman responses and ionisation
 rates come from the curated library optmat
-(`SEP 3 <../../dev/seps/archive/sep-0003-optmat-materials.html>`_): a run
+(`SEP 3 <https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md>`_):
+a run
 with no ``materials=`` takes ``MaterialSelection()``, optmat's recommended model of
 each family. This tutorial shows how to see what a run resolved, how to declare a
 different material, and how to tell which part of the physics a change touches.
@@ -35,6 +36,7 @@ from optmat.gas.ionisation_rates import ionisation_rate_model
 from solprop.boundaries import absorber
 from solprop.constants import C
 from solprop.driver import prop_capillary
+from solprop.exceptions import MaterialRangeWarning
 from solprop.grid import FieldGrid
 from solprop.nonlinear.optmat_raman import raman_status
 from solprop.nonlinear.optmat_rates import OptmatRate
@@ -96,7 +98,7 @@ def run(**choices):
     with warnings.catch_warnings():
         # The padded grid reaches beyond every model's qualified range; each run says
         # so once (MaterialRangeWarning), which is not this tutorial's point.
-        warnings.simplefilter("ignore")
+        warnings.simplefilter("ignore", MaterialRangeWarning)
         return prop_capillary(
             50e-6,
             LENGTH,

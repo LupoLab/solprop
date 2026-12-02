@@ -4,19 +4,23 @@
 
 """The record types of a saved run: its grid, modes, noise, stepper and saved planes.
 
-Each is a frozen dataclass that a handler writes and reads back. :class:`SavedPlane`
-carries one saved position with its field, its statistics and the step history since the
-previous plane; :class:`RunOutcome` and :class:`TerminalCheckpoint` how a run ended.
+Each is a frozen dataclass that a handler writes and reads back.
 
-**Conventions on the way out.** A ``SavedPlane`` holds its field in the internal FFT
-convention, as a backend produces it; a handler converts it with
-:func:`solprop.fourier.spectrum_to_optics` on the way to storage, so that what is stored
-is the window-centred optics spectrum a spectrometer would agree with, marked
-``spectral_convention = "optics"`` (:data:`SPECTRAL_CONVENTION`;
-``docs/dev/conventions.md`` §2). The noise realisation and ``noise_phase`` are internal
-objects and stay in the FFT convention, marked so by :data:`INTERNAL_CONVENTION`.
+- What identifies a run: :class:`GridRecord`, :class:`ModeRecord`, :class:`NoiseRecord`
+  with :class:`NoiseResolution`, :class:`DefaultsResolution`, and :class:`StepperRecord`
+  with :class:`StepLimits`; the recipe it was built from, :class:`RecipeRecord` and
+  :class:`RecipeFile` (SEP 41).
+- What a run saved: :class:`SavedPlane` (one position with its field, statistics and
+  :class:`StepHistory` since the previous plane), :class:`StepStats` (between planes)
+  and :class:`StoredField` (a field exported straight into the stored form).
+- How a run ended: :class:`RunOutcome`, :class:`TerminalCheckpoint` and the Adams
+  :class:`MarchSnapshot`.
 
-The manual page is ``docs/guide/results/output.md``.
+A :class:`SavedPlane` holds its field in the internal FFT convention; a handler converts
+it to the optics convention on the way to storage and marks the file with
+:data:`SPECTRAL_CONVENTION`, while the noise realisation and ``noise_phase`` stay
+internal (:data:`INTERNAL_CONVENTION`; ``docs/dev/conventions.md`` §2). The manual page
+is ``docs/guide/results/output.md``.
 """
 
 import copy
@@ -41,10 +45,10 @@ from solprop.modes.material import JsonValue
 from solprop.modes.protocol import Mode
 from solprop.noise import NoiseRealisation
 from solprop.output.serialisation import (
-    _decode,
     _optional_text,
     _rebuild,
     _stored_entry,
+    deserialise,
     serialise,
 )
 from solprop.stepper import FixedSchedule, PIController, Tableau
@@ -276,7 +280,7 @@ class ModeRecord:
         # sequence or a callable, and a mode is none of those, so the cast is total.
         configuration = cast("dict[str, JsonValue]", serialise(mode))
         if getattr(mode, "mixture", None) is not None:
-            # These legacy constructor slots are placeholders when a mixture owns
+            # These single-gas constructor slots are placeholders when a mixture owns
             # every species model and density path; they would imply a second fill.
             for name in ("gas", "pressure", "temperature", "source", "susceptibility"):
                 configuration.pop(name, None)
@@ -613,7 +617,7 @@ class StepperRecord:
             functools.partial(_stored_entry, document, path=("stepper",)),
         )
 
-        schedule = _decode(stored("schedule"))
+        schedule = deserialise(stored("schedule"))
         limits = stored("limits")
         return cls(
             tableau=str(stored("tableau", required=True)),
@@ -909,9 +913,8 @@ def _adopted(values: np.ndarray) -> np.ndarray:
     """Mark an array a :class:`SavedPlane` takes as it is, instead of copying it.
 
     The driver's route (:func:`solprop.driver.run.run_problem`) for what an observation
-    holds. Only for an array that nothing writes to again, as
-    :meth:`solprop.backends.protocol.HostStepping.observe` promises, and never for a
-    batch member, whose view would pin the whole batch.
+    holds. Only for an array that nothing writes to again, as a session's observation
+    promises, and never for a view into a larger array, which it would pin.
 
     - Returns: the same array, read-only.
     """
@@ -1310,8 +1313,7 @@ class MarchSnapshot:  # numpydoc ignore=PR02
         The accepted position, m.
     state : numpy.ndarray
         The accepted state, shape ``(n_modes, n_pol, n_omega)``, in the internal FFT
-        convention, exactly as the backend held it. A file stores it with a leading
-        axis of one, the layout it has always had (SEP 47 section 6.7).
+        convention, exactly as the backend held it.
     proposal : float
         The step the controller proposed next, m.
     method : str
@@ -1331,8 +1333,8 @@ class MarchSnapshot:  # numpydoc ignore=PR02
     rows : collections.abc.Mapping
         The engine's rows by name: the samples (``"store"``) and, for a compensated
         exponential march, the sampled states and rates and each sample's flow
-        weights, in the engine's own layout, which keeps a leading axis of one after
-        the row axis.
+        weights, in the engine's own layout, the row axis first: a state-shaped row
+        is ``(n_slots, n_modes, n_pol, n_omega)``.
     history_key : str
         What defines the history
         (:attr:`solprop.stepper.multistep.Multistep.history_key`), which the resuming
@@ -1355,7 +1357,7 @@ class MarchSnapshot:  # numpydoc ignore=PR02
     ...     z=0.5, state=np.ones((1, 1, 4), complex), proposal=0.1, method="M()",
     ...     order=2, rejections=0, last_rejected=False,
     ...     positions=np.array([0.4, 0.5]), identities=("accepted", "predicted"),
-    ...     slots=np.array([0, 1]), rows={"store": np.zeros((4, 1, 1, 1, 4), complex)},
+    ...     slots=np.array([0, 1]), rows={"store": np.zeros((4, 1, 1, 4), complex)},
     ...     history_key="adams",
     ... )
     >>> snapshot.nbytes

@@ -2,7 +2,18 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The spatial routes: free space and planar grids, and their transverse design."""
+"""The spatial routes: free space and planar grids, and their transverse design.
+
+``_from_spatial`` builds a radial or Cartesian propagation of physical fields for
+:meth:`~solprop.driver.simulation.Simulation.from_free`; ``_selected_planar`` and
+``_planar_medium`` give :meth:`~solprop.driver.simulation.Simulation.from_planar` its
+grid's built-in materials under a material selection and its modes' fill as a bulk
+medium, and ``_selected_medium`` resolves a bulk medium's built-in gas likewise. The
+transverse design: the transverse boundary a translation resolves
+(``_transverse_specification``, SEP 40), a derived run's design rechecked on its new
+launch (``_rechecked``, ``_launch_band``), and a refusal to start a run whose collar's
+check never saw a launch (``_refuse_pending_check``).
+"""
 
 import dataclasses
 import warnings
@@ -81,11 +92,12 @@ def _from_spatial(  # noqa: PLR0917 - called positionally
         chosen_frame = Frame.comoving(
             grid, thg=declares_harmonic_carrier(responses, grid)
         )
-    if isinstance(medium.material, Mixture) and settings.stats is None:
+    if settings.stats is None:
+        # The route's statistics, as the modal routes take theirs; a mixture's
+        # populations add their own.
         base = default_spec("radial" if isinstance(space, RadialGrid) else "free")
-        settings = dataclasses.replace(
-            settings,
-            stats=dataclasses.replace(
+        if isinstance(medium.material, Mixture):
+            base = dataclasses.replace(
                 base,
                 names=(
                     *base.names,
@@ -95,8 +107,8 @@ def _from_spatial(  # noqa: PLR0917 - called positionally
                     "species_density",
                     "species_ionisation_energy",
                 ),
-            ),
-        )
+            )
+        settings = dataclasses.replace(settings, stats=base)
     settings = _spatial_default(settings, grid)
     if isinstance(initial, np.ndarray):
         # Refused before the simulation copies it.
@@ -123,10 +135,10 @@ def _from_spatial(  # noqa: PLR0917 - called positionally
         noise,
         seed,
     )
-    simulation.noise_resolution = resolution
+    simulation._noise_resolution = resolution
     if noise_model is not None:
         draw = _spatial_draw(noise_model, simulation, medium)
-        simulation.noise = draw(seed)
+        simulation._noise = draw(seed)
         _redrawable(simulation, draw, seed)
     _bind_spatial_rates(simulation, initial)
     return simulation
@@ -247,7 +259,9 @@ def _selected_medium(
         selected = dataclasses.replace(selected, susceptibility=medium.susceptibility)
     # A constructed medium holds its resolved temperature, a number.
     fill = Mixture.fill(
-        {selected: 1.0}, medium.pressure, temperature=cast("float", medium.temperature)
+        {selected: 1.0},
+        cast("float | ZProfile", medium.pressure),
+        temperature=cast("float", medium.temperature),
     )
     return SpatialMedium(fill)
 

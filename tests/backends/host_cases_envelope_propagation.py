@@ -9,7 +9,6 @@ import warnings
 import numpy as np
 
 from backends.host_cases_envelope_qualification import InstantaneousPolynomial
-from envelope_oracle_angular import order_record
 from sessions.runs import run as session_run
 from sessions.runs import summary as run_summary
 from solprop.backends.numpy_ref import NumpyRefBackend
@@ -120,69 +119,10 @@ def propagate_pair(
     }
 
 
-def refinement_record(rows, reference, expected_order):
-    """Keep an independent numerical floor beside every propagation order study."""
-    floor = (
-        128
-        * max(one["n_to"] for one in reference["models"].values())
-        * np.finfo(float).eps
-    )
-    return {
-        "levels": rows,
-        "reference": reference,
-        "fraction_orders": {
-            kind: order_record(
-                [
-                    abs(
-                        one["models"][kind]["final_fraction"]
-                        - reference["models"][kind]["final_fraction"]
-                    )
-                    / reference["models"][kind]["final_fraction"]
-                    for one in rows
-                ],
-                expected_order,
-                floor,
-            )
-            for kind in ("field", "envelope")
-        },
-    }
-
-
-def propagation_studies():
-    return {
-        "mixture_temporal_levels": [mixture_propagation(value) for value in (4, 8, 16)],
-        "model_comparisons": [
-            propagate_pair(cycles, depletion, ratio)
-            for cycles in (2, 8)
-            for depletion in (1e-3, 0.05, 0.5)
-            for ratio in (0.0, 0.35, 1.0)
-        ],
-        "temporal_refinement": [
-            refinement_record(
-                [
-                    propagate_pair(2, 0.05, ratio, oversampling=value)
-                    for value in (4, 8, 16)
-                ],
-                propagate_pair(2, 0.05, ratio, oversampling=32),
-                2,
-            )
-            for ratio in (0.0, 0.35, 1.0)
-        ],
-        "step_refinement": [
-            refinement_record(
-                [propagate_pair(2, 0.05, ratio, steps=value) for value in (2, 4, 8)],
-                propagate_pair(2, 0.05, ratio, steps=16),
-                5,
-            )
-            for ratio in (0.0, 0.35, 1.0)
-        ],
-    }
-
-
 def mixture_propagation(oversampling, *, backend_class=NumpyRefBackend):
     """Compare two independently depleting species through complete propagation."""
     fill = Mixture.fill({"Ar": 0.3, "He": 0.7}, 1.0)
-    mode = MarcatiliMode(125e-6, mixture=fill, cladding=1.45, loss=False)
+    mode = MarcatiliMode(125e-6, mixture=fill, cladding=1.45, loss_scale=0.0)
     pulse = GaussianPulse(wavelength=800e-9, fwhm=60e-15, energy=1e-3)
     rates = {
         species: InstantaneousPolynomial(

@@ -2,17 +2,22 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""What translation refuses, and what it warns about, before a problem is returned.
+"""The route policy translation refuses or warns on before a problem is returned.
 
 The policy :func:`solprop.translate.assembly.assemble` applies to its arguments and to
 the problem it assembled: the refusals of a route's settings (a wall off the capillary
 route, operator settings without a spatial grid, a save plane on an index jump, a frame
 that removes ``beta_0`` beside the third harmonic, a TDSE response off its route, the
-general modal route's legacy knobs), the split collar's fixed-schedule limit, dense
-observation where its interpolant is not the run's field, and the coupled flow's
-advisory step (:func:`validate_coupled_flow`). The kernel contract's own checks are
+static-quadrature knobs a general modal route refuses), the split collar's
+fixed-schedule limit and the coupled flow's advisory step
+(:func:`validate_coupled_flow`). The kernel contract's own checks are
 :meth:`solprop.translate.problem.PropagationProblem.validate` and
-:func:`solprop.translate.problem.validate_run`.
+:func:`solprop.translate.problem.validate_run`, which also refuses dense observation
+where its interpolant is not the run's field, so a request changed after assembly is
+refused there too. The checks that the arguments agree with one another (the state's
+layout with the mode set, a spatial grid with its medium, the save planes' range) stay
+inline in :func:`~solprop.translate.assembly.assemble` and the builders it calls,
+beside the code that reads them.
 """
 
 import math
@@ -35,13 +40,14 @@ from solprop.exceptions import (
 )
 from solprop.grid import FreeGrid, RadialGrid, TimeGrid
 from solprop.linear import Frame, LossPolicy
-from solprop.modes.capillary import CoherentWall
 from solprop.modes.quadrature import TransverseQuadrature
 from solprop.modes.slab import PlanarGrid
+from solprop.modes.wall import CoherentWall
 from solprop.profiles import ZProfile
 from solprop.spatial import SpatialMedium
 from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stepper.schedule import FixedSchedule
+from solprop.stepper.settings import StepperSettings
 from solprop.translate.coupled import (
     CoupledFlowTables,
     advisory_step,
@@ -55,7 +61,6 @@ from solprop.translate.masks import AbsorberScheme
 from solprop.translate.problem import (
     NoiseModel,
     PropagationProblem,
-    StepperSettings,
     TranslationReuse,
     validate_run,
 )
@@ -73,21 +78,35 @@ __all__ = [
 ]
 
 
-_INPUT_NOISE_ADMITTED = (
-    "The 'input' model is admitted: its draw is part of the entrance state, in the "
-    "channel basis, which is orthonormal in true power on every coupled-flow route, "
-    "and the flow propagates it like any field"
-)
-"""The clause every coupled-flow refusal of the modified noise model ends with.
+def _refuse_modified_noise(
+    noise_model: str | None, flow: str, remedy: str = ""
+) -> None:
+    """Refuse the 'modified' noise model beside the coupled flow `flow` names.
 
-SEP 37 section 6. The input draw is one photon per channel and bin only in a basis
-orthonormal in true power. The capillary's ``HE_1m`` set (and the vector wall's
-``TE_0m``/``TM_0m`` families) are real Bessel profiles, orthogonal on the core and
-each normalised to its own power by
-:meth:`solprop.modes.capillary.MarcatiliMode.normalisation`. A general modal guide's
-basis is gated by :func:`solprop.translate.general.check_noise_basis` before any flow
-is built, at the entrance of a moving guide as everywhere else.
-"""
+    - ``flow``: the flow, as the message's subject ("a split block's coupled flow").
+    - ``remedy``: a route's own way out, a sentence, put before the input model's.
+
+    SEP 37 section 6. The modified model's draw is kept apart from the field and
+    advanced by the unitary phase of a diagonal flow; its transport through a coupled
+    flow is not measured. The input draw is one photon per channel and bin only in a
+    basis orthonormal in true power. The capillary's ``HE_1m`` set (and the vector
+    wall's ``TE_0m``/``TM_0m`` families) are real Bessel profiles, orthogonal on the
+    core and each normalised to its own power by
+    :meth:`solprop.modes.capillary.MarcatiliMode.normalisation`. A general modal
+    guide's basis is gated by :func:`solprop.translate.general.check_noise_basis`
+    before any flow is built, at the entrance of a moving guide as everywhere else.
+    """
+    if noise_model != "modified":
+        return
+    msg = (
+        f"{flow} refuses the 'modified' noise model: its draw is transported by the "
+        "unitary phase of a diagonal flow, and its transport through a coupled flow "
+        f"is not measured in this package. {remedy}{' ' if remedy else ''}The 'input' "
+        "model is admitted: its draw is part of the entrance state, in the channel "
+        "basis, which is orthonormal in true power on every coupled-flow route, and "
+        "the flow propagates it like any field"
+    )
+    raise TranslationError(msg)
 
 
 @dataclass(frozen=True)
@@ -200,7 +219,7 @@ DEFAULT_FLOW_CONDITION_LIMIT: float = 1.0e4
 """Largest inverse conditioning a general modal coupled flow is admitted at.
 
 Dimensionless, and the same number
-:attr:`solprop.modes.capillary.CoherentWall.condition_limit` defaults to, because it
+:attr:`solprop.modes.wall.CoherentWall.condition_limit` defaults to, because it
 bounds the same thing: how far the interaction picture's inverse action may amplify
 the nonlinear source over one step. A general guide's block is far below it -- a
 unitary rotation of a lossless split block has an exactly Hermitian-free part and
@@ -221,7 +240,6 @@ def _validated(problem: "PropagationProblem", request: "RunRequest") -> None:
     """Validate an assembled problem and run every diagnostic that only warns."""
     validate_run(problem, request)
     validate_coupled_flow(problem, request.stepper)
-    _admit_dense(problem, request.stepper)
 
 
 def validate_coupled_flow(
@@ -258,12 +276,6 @@ def validate_coupled_flow(
     solprop.exceptions.SolpropWarning
         Naming the step that exceeds the limit, with the term, the section, the
         frequency, ``K``, the conditioning factor and the limit.
-
-    Examples
-    --------
-    >>> from solprop.translate.validation import validate_coupled_flow
-    >>> validate_coupled_flow.__name__
-    'validate_coupled_flow'
     """
     flow = problem.linear.coupled_flow
     if flow is None:
@@ -350,12 +362,11 @@ def _refuse_a_wall_off_the_capillary_route(
 ) -> None:
     """Refuse a coherent wall declared beside a route that cannot carry it.
 
-    The **first** door of the route, before anything is assembled, because it is the
-    one a wall silently fell through: :func:`assemble` reads ``wall`` only in its
-    modal branch, so a general modal or spatial run carrying one used to translate
-    with ``linear.coupled_flow`` absent, no ``modal.flow`` key on its record and no
-    word said. The other two doors are the mode set's
-    (:func:`solprop.modes.capillary.wall_operator`) and the backend's.
+    The **first** door of the route, before anything is assembled: :func:`assemble`
+    reads ``wall`` only in its modal branch, so without this check a general modal or
+    spatial run carrying one would translate with ``linear.coupled_flow`` absent, no
+    ``modal.flow`` key on its record and no word said. The other two doors are the
+    mode set's (:func:`solprop.modes.wall.wall_operator`) and the backend's.
     """
     if wall is not None and not taper_coupling:
         msg = (
@@ -382,11 +393,11 @@ def _check_general(
     grid: TimeGrid,
     refusals: _Assembly,
 ) -> None:
-    """Refuse every legacy knob and every grid a general modal route cannot take.
+    """Refuse every static-quadrature knob and grid a general modal route cannot take.
 
-    - ``refusals``: the assembly's knobs; each legacy one is refused by name when it is
-      set, and the declared responses must be empty, a general guide's belonging to its
-      material regions.
+    - ``refusals``: the assembly's knobs; each static-quadrature one is refused by name
+      when it is set, and the declared responses must be empty, a general guide's
+      belonging to its material regions.
     """
     named = (
         ("quadrature", refusals.quadrature),
@@ -470,35 +481,6 @@ def _check_tdse_assembly_route(
         raise TranslationError(
             "TDSE takes density from its helium fill; drop the density override"
         )
-
-
-def _admit_dense(problem: "PropagationProblem", stepper: StepperSettings) -> None:
-    """Refuse dense observation where its interpolant is not the run's field.
-
-    SEP 14 section 5's admission matrix, for the Runge-Kutta extension and for SEP 13's
-    Adams interpolant alike. The per-step temporal collar changes the state after the
-    step, so an interpolated plane would be uncollared; a coupled flow's action and the
-    ``modified`` noise's draw are outside the interpolant.
-    """
-    if not stepper.interpolate_planes:
-        return
-    responses = problem.responses
-    reasons = []
-    if (
-        responses.temporal_absorber is not None
-        and responses.absorber_scheme == "split_step"
-    ):
-        reasons.append("the per-step temporal collar (absorber_scheme='split_step')")
-    if problem.linear.coupled_flow is not None:
-        reasons.append("a coupled linear flow")
-    if problem.initial.noise_model == "modified":
-        reasons.append("the 'modified' noise model")
-    if reasons:
-        msg = (
-            "dense observation interpolates inside an accepted step and is refused "
-            f"beside {', '.join(reasons)}: land on the save planes instead"
-        )
-        raise TranslationError(msg)
 
 
 def _check_harmonic_frame(harmonic: bool, compiled: CompiledResponses) -> None:

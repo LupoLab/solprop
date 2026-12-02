@@ -4,18 +4,17 @@
 
 """The calibration controller: children, rounds, a deadline and publication (SEP 46).
 
-The controller never loads the native extension (section 6.2). It starts one child
-per candidate process setting (:mod:`solprop.calibration.child`), each pinned to the
-allocation being calibrated, plus one child on the built-in rules, and times the
-calibration problems' windows in interleaved rounds: in each round every child once,
-in a fresh order, and the built-in child twice for the A/A noise. The selection rule
-(:mod:`solprop.calibration.selection`) admits a candidate only if it wins every round
-by more than the noise; the winner is then validated against the built-in child on
-fresh rounds, window by window. Everything runs under one monotonic deadline per
-level (section 6.9): a child that overruns is terminated, a stage that cannot finish
-its rounds is skipped and reported, and nothing partial is published. Publication
-writes one complete generation, keeping the other allocation classes' rows, and
-swaps ``current`` (section 6.8).
+:func:`calibrate` measures one allocation, and the nested ones (:func:`nested`) its
+time allows, at a :class:`Level` of :data:`LEVELS`: it starts a ``_Child`` per
+:class:`Candidate` process setting (:func:`candidates`; :func:`builtin_wait` is the
+built-in rule's wait) plus one on the built-in rules, times the calibration problems'
+windows in interleaved rounds (``_Bench``, under one ``_Deadline``), admits and
+validates the winners by :mod:`solprop.calibration.selection`, tries the operation
+grain (:mod:`solprop.calibration.grain`) and the FFT planning efforts (:data:`POLICY`
+is the plan policy's), and publishes a complete generation, returning a
+:class:`CalibrationReport`. It never loads the native extension; the native modules it
+needs come from ``solprop.calibration._native``. The rounds, deadline and publication
+are described in ``docs/dev/backends.md`` (section 3.4a).
 """
 
 from __future__ import annotations
@@ -163,8 +162,16 @@ _CLEARED = (
     "SOLPROP_NATIVE_WAIT",
     "SOLPROP_NATIVE_WAIT_REQUEST",
     "OMP_NUM_THREADS",
+    "SOLPROP_BLAS_THREADS",
+    "SOLPROP_OVERSUBSCRIBE",
+    "SOLPROP_NATIVE_BAND_TILES",
+    "SOLPROP_NATIVE_FORWARD_PACK",
 )
-"""The user's thread, wait and wisdom settings, which a child never inherits."""
+"""The user's thread, wait, wisdom and kernel-form settings: a child inherits none.
+
+A stored row records only the settings it chose (``fitted_under``), so a child timed
+under an override of the user's would choose for a process that later runs without it.
+"""
 
 
 @dataclass(frozen=True)
@@ -195,11 +202,12 @@ class Candidate:
     def environment(self, base: Mapping[str, str]) -> dict[str, str]:
         """Return a child's environment, which never calibrates.
 
-        `base` without the user's thread, wait and wisdom settings, with this
-        candidate's, and with FFT plans at estimate, so that no stage outside the
-        FFT stage spends its time planning (SEP 46 section 6.3). NumPy's and SciPy's
-        BLAS threads go idle at once (``solprop._process.child_environment``),
-        so that they do not spin on the CPUs being timed.
+        `base` without the user's thread, wait, wisdom and kernel-form settings,
+        with this candidate's, and with FFT plans at estimate, so that no stage
+        outside the FFT stage spends its time planning (SEP 46 section 6.3). NumPy's
+        and SciPy's BLAS threads go idle at once
+        (``solprop._process.child_environment``), so that they do not spin on the
+        CPUs being timed.
 
         Parameters
         ----------
@@ -233,9 +241,11 @@ class CalibrationReport:
     level : str
         The level run.
     status : str
-        ``"published"``, ``"inconclusive"`` (nothing published: a busy or noisy
-        machine, a failed child, or too little time), or ``"held"`` (another process
-        is calibrating this allocation).
+        ``"published"``, ``"kept"`` (nothing published: the store holds a row of
+        this allocation from a higher level, which a lower one does not replace;
+        `chosen` is that row's settings), ``"inconclusive"`` (nothing published: a
+        busy or noisy machine, a failed child, or too little time), or ``"held"``
+        (another process is calibrating this allocation).
     fingerprint : str
         The machine and build's store key.
     allocation : Mapping[str, object]
@@ -256,7 +266,7 @@ class CalibrationReport:
     """
 
     level: str
-    status: Literal["published", "inconclusive", "held"]
+    status: Literal["published", "kept", "inconclusive", "held"]
     fingerprint: str
     allocation: Mapping[str, object]
     chosen: Mapping[str, object] = field(default_factory=dict[str, object])
@@ -1197,7 +1207,7 @@ def _planning(
         Each capture takes its share of the stage's time, so that the timing in the
         step still has the rest (SEP 46 section 6.7).
 
-        - ``effort``: ``"measure"`` or ``"patient"``.
+        - ``effort``: the FFTW planning effort, ``"measure"``.
         """
         budget = max(0.0, plan.deadline.remaining() - until) * share
         return cast(
@@ -1314,6 +1324,41 @@ def _planning(
     return {"efforts": chosen}, wisdom, evidence
 
 
+def _classified(
+    generation: Generation | None, allocation: AllocationClass
+) -> list[tuple[Row, bool]]:
+    """Return a generation's readable rows, each with whether it is `allocation`'s.
+
+    A row whose allocation cannot be read is dropped.
+    """
+    rows: list[tuple[Row, bool]] = []
+    for row in () if generation is None else generation.rows:
+        try:
+            same = _native.allocation.AllocationClass.read(row.allocation) == allocation
+        except ValueError:
+            continue
+        rows.append((row, same))
+    return rows
+
+
+def _higher_row(
+    store: Store, fingerprint: str, allocation: AllocationClass, level: str
+) -> Row | None:
+    """Return the store's row of `allocation` from a level above `level`, if any.
+
+    A lower level does not replace it: a quick or standard run after a thorough one
+    would otherwise discard the better measurement.
+    """
+    return next(
+        (
+            row
+            for row, same in _classified(store.current(fingerprint), allocation)
+            if same and ORDER.get(row.level, -1) > ORDER[level]
+        ),
+        None,
+    )
+
+
 def _publish(
     store: Store,
     fingerprint: str,
@@ -1321,23 +1366,9 @@ def _publish(
     allocation: AllocationClass,
     wisdom: Mapping[str, str] | None = None,
 ) -> Path:
-    """Publish `row` in a new generation, keeping the other classes' rows.
-
-    A row of the same class from a higher level is kept instead.
-    """
+    """Publish `row` in a new generation, keeping the other classes' rows."""
     previous: Generation | None = store.current(fingerprint)
-    rows: list[Row] = []
-    for kept in () if previous is None else previous.rows:
-        try:
-            same = (
-                _native.allocation.AllocationClass.read(kept.allocation) == allocation
-            )
-        except ValueError:
-            continue
-        if not same:
-            rows.append(kept)
-        elif ORDER.get(kept.level, -1) > ORDER[row.level]:
-            row = kept
+    rows = [kept for kept, same in _classified(previous, allocation) if not same]
     rows.append(row)
     return store.publish(
         _native.store.Generation(
@@ -1428,6 +1459,25 @@ def _calibrate_allocation(
             "grain": grain_evidence,
             "planning": planning_evidence,
         }
+        higher = _higher_row(plan.store, plan.digest, allocation, plan.level.name)
+        if higher is not None:
+            # Report what later runs apply, and publish nothing: neither this run's
+            # row nor its wisdom, which the kept row's plans were not chosen with.
+            return CalibrationReport(
+                level=plan.level.name,
+                status="kept",
+                fingerprint=plan.digest,
+                allocation=allocation.record(),
+                chosen={**higher.process, **higher.workspace},
+                builtin=builtin | {name: table[name] for name in higher.workspace},
+                evidence=evidence,
+                reason=(
+                    f"the store keeps its {higher.level} row of this allocation, "
+                    f"which a {plan.level.name} calibration does not replace; this "
+                    f"run's result is discarded ({reason})"
+                ),
+                seconds=plan.deadline.elapsed(),
+            )
         row = _native.store.Row(
             allocation=allocation.record(),
             level=plan.level.name,

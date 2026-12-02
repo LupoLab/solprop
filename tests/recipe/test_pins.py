@@ -186,7 +186,7 @@ def test_a_pinned_required_keyword_builds_where_a_missing_one_is_refused():
     without = pinned({"radius": pin}, drop=("radius", "length"))
     for call in (without.build, without.resolve, lambda: without.pin_roots("radius")):
         with pytest.raises(
-            RecipeError, match=r"^length: a required keyword is missing$"
+            RecipeError, match=r"^length: a length or a grid is required$"
         ) as caught:
             call()
         assert caught.value.parameter == "length"
@@ -387,6 +387,17 @@ def test_a_route_that_does_not_build_is_refused_on_the_pin():
         solve_pin("gnlse", {}, "pressure", ZDW(500e-9), (0.1, 1.0))
 
 
+def test_a_pressure_pin_beside_a_temperature_path_is_refused_on_the_pin():
+    # Regression: the re-filled mode took its density at a scalar temperature, so a
+    # temperature path reached the equation of state and raised a TypeError.
+    path = {"type": "Linear", "start": 293.15, "end": 400.0, "length": 1.0}
+    recipe = pinned({"pressure": ZDW_PIN}, drop=("pressure",), temperature=path)
+    with pytest.raises(RecipeError, match="temperature is a path") as caught:
+        recipe.resolve()
+    assert caught.value.path == "pressure"
+
+
+@pytest.mark.medium
 @pytest.mark.child_runs_auto
 def test_an_rdw_pin_with_its_pulse_exports_its_solver_call(tmp_path):
     pin = {

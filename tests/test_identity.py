@@ -22,7 +22,7 @@ from solprop.driver import tdse_consistency
 from solprop.grid import EnvelopeGrid, RadialGrid
 from solprop.nonlinear.tdse import TDSEBasis
 from solprop.output.metadata import _example_metadata
-from solprop.output.scan import _hash, _json
+from solprop.output.scan import _json
 
 
 def test_the_canonical_text_sorts_keys_and_drops_whitespace():
@@ -61,7 +61,7 @@ def test_a_numpy_scalar_is_written_as_the_number_it_holds():
     [
         (
             "metadata",
-            "9e1f945c0ab5246cc011e9bb713242ac19d8fb4e76b58ba4e95f23af58fc6964",
+            "7cf89527a88bf97f031f79b4447ec19cb89639e78db71e9c930b8fbd7717d8fe",
         ),
         ("scan", "80f9c7ee2c67bb3246215ab42ce1d49fa0cb9f93e774cd9b2d543229b4ae335b"),
         ("basis", "d7b11decb56fec6a504280a7c9e26f83c5f33d84fa111aa9a9b27f9e87481587"),
@@ -82,7 +82,9 @@ def test_a_numpy_scalar_is_written_as_the_number_it_holds():
 def test_a_stored_identity_keeps_its_value(name, digest):
     computed = {
         "metadata": lambda: _example_metadata().configuration_hash(),
-        "scan": lambda: _hash(_json({"gamma": 0.11, "modes": [1, 2], "inf": math.inf})),
+        "scan": lambda: text_digest(
+            _json({"gamma": 0.11, "modes": [1, 2], "inf": math.inf})
+        ),
         "basis": lambda: basis_identity("radial", space_record(RadialGrid(1e-3, 64))),
         "lattice": lambda: lattice_identity(
             EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 2e-12)

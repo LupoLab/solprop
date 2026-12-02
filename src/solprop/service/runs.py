@@ -2,25 +2,19 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The runs in a workspace and the state of each, read from their folders (13.4).
+"""The runs in a workspace and the state of each, read from their folders (design 13.4).
 
 Nothing here keeps state: a run's state is what its folder says (its record,
-:mod:`solprop.service.record`, and how it was started, ``submitted.json``), with the
-scheduler's word for a Slurm job and the operating system's for a process of this
-machine. So any helper on the machine, started at any time, lists the same runs in the
-same states.
+:mod:`solprop.service.record`, and ``submitted.json``), with the scheduler's word for a
+Slurm job (:func:`slurm_jobs`) and the operating system's for a process of this
+machine. So any helper, started at any time, lists the same runs in the same states.
+:func:`list_runs` returns every run's :func:`summarise` summary, newest first.
 
-The states, beside those of a run's ending (``finished``, ``stopped``, ``failed``):
-
-``queued``
-    Submitted to Slurm and waiting; the summary's ``detail`` says why.
-``starting``
-    Started, and nothing recorded yet.
-``running``
-    Its process lives, or its job runs and it has written its summary lately.
-``lost``
-    Ended without saying so: its process has gone, or its job ended or was cancelled
-    before the run could record an ending. Its file may still be resumable.
+Beside the endings (``finished``, ``stopped``, ``failed``) the states are ``queued``
+(waiting in Slurm; the summary's ``detail`` says why), ``starting`` (nothing recorded
+yet), ``running`` (its process lives, or its job runs and its summary is fresh) and
+``lost`` (gone without recording an ending; its file may still be resumable). The
+manual's table is in ``docs/guide/front-end/machines.md`` ("The Runs window").
 """
 
 import socket
@@ -85,6 +79,19 @@ def _title(folder: Path) -> str:
     return folder.name
 
 
+def _own_slurm_job(submitted: Mapping[str, Any]) -> str | None:
+    """Return the Slurm job solprop submitted a run as, or ``None`` for any other run.
+
+    - ``submitted``: its ``submitted.json``.
+
+    Only the job ``sbatch`` named for the run is its own: a run started directly
+    inside a Slurm allocation sits in a job that is not the run's to follow or cancel,
+    whatever its ``job.json`` says.
+    """
+    job = submitted.get("slurm_job") if submitted.get("launcher") == "slurm" else None
+    return str(job) if job else None
+
+
 def slurm_jobs(folders: Sequence[Path]) -> list[str]:
     """Return the Slurm jobs of the runs that have not recorded an ending.
 
@@ -103,9 +110,9 @@ def slurm_jobs(folders: Sequence[Path]) -> list[str]:
         status = read_status(folder)
         if status is not None and "ending" in status:
             continue
-        submitted = _read(folder / SUBMITTED)
-        if submitted is not None and submitted.get("slurm_job"):
-            jobs.append(str(submitted["slurm_job"]))
+        job = _own_slurm_job(_read(folder / SUBMITTED) or {})
+        if job is not None:
+            jobs.append(job)
     return jobs
 
 
@@ -131,9 +138,10 @@ def summarise(
     -------
     dict
         ``run_id``, ``folder``, ``title``, ``state`` (as the module lists them),
-        ``detail`` (a reason or a message), ``launcher``, ``slurm_job``,
-        ``submitted``, ``started`` and ``ended`` (s since the epoch, or ``None``),
-        ``progress`` (the last, or ``None``), ``points`` and ``done`` for a scan,
+        ``detail`` (a reason or a message), ``launcher``, ``slurm_job`` (the job
+        solprop submitted it as, or ``None``), ``submitted``, ``started`` and
+        ``ended`` (s since the epoch, or ``None``), ``progress`` (the last, or
+        ``None``), ``points`` and ``done`` for a scan,
         ``scan``, ``output`` (its results file, or ``None`` before one exists),
         ``record`` (whether it keeps one) and ``stopping`` (asked to stop and not yet
         ended).
@@ -141,16 +149,19 @@ def summarise(
     status = read_status(folder) or {}
     job = read_job(folder)
     submitted = _read(folder / SUBMITTED) or {}
-    scan = (folder / SCAN_OUTPUT).exists() or "points" in status
-    output = folder / (SCAN_OUTPUT if scan else OUTPUT)
     ending = status.get("ending")
-    slurm_job = submitted.get("slurm_job") or (job.slurm_job if job else None)
+    scan = (
+        (folder / SCAN_OUTPUT).exists()
+        or "points" in status
+        or (isinstance(ending, Mapping) and bool(ending.get("data", {}).get("scan")))  # pyright: ignore[reportUnknownMemberType]
+    )
+    output = folder / (SCAN_OUTPUT if scan else OUTPUT)
     summary: dict[str, Any] = {
         "run_id": folder.name,
         "folder": str(folder),
         "title": _title(folder),
         "launcher": submitted.get("launcher") or (job.launcher if job else None),
-        "slurm_job": slurm_job,
+        "slurm_job": _own_slurm_job(submitted),
         "submitted": submitted.get("submitted"),
         "started": job.started if job else None,
         "ended": job.ended if job else None,
@@ -194,9 +205,9 @@ def _living_state(  # noqa: PLR0917 - called positionally
     - Returns: the state and its detail.
     """
     del folder
-    slurm_job = submitted.get("slurm_job") or (job.slurm_job if job else None)
+    slurm_job = _own_slurm_job(submitted)
     if slurm_job is not None:
-        known = slurm.get(str(slurm_job))
+        known = slurm.get(slurm_job)
         if known is None and job is None:
             # Not listed, and not started: just submitted (the scheduler lists a job
             # a moment later), or asked about without the scheduler.

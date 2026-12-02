@@ -4,22 +4,17 @@
 
 """The in-memory output handler.
 
-Everything in RAM: the handler for fast, small problems and for the members of a scan,
-where a file per run would cost more than the run. It stores exactly what
-:class:`solprop.output.hdf5.HDF5Output` stores, in the same layout and the same sign
-convention -- both go through :class:`solprop.output.store.PlaneStore` -- so a test can
-compare the two bitwise and :meth:`MemoryOutput.to_file` writes the file the other
+:class:`MemoryOutput` holds a whole run in RAM: the handler for fast, small problems and
+for the members of a scan, where a file per run would cost more than the run. It stores
+exactly what :class:`solprop.output.hdf5.HDF5Output` stores, in the same layout and sign
+convention -- both are :class:`solprop.output.store.PlaneStore` subclasses -- so a test
+can compare the two bitwise and :meth:`MemoryOutput.to_file` writes the file the other
 handler would have written.
 
-The plane-indexed arrays are allocated once, for the planes the run reserved
-(:meth:`~solprop.output.store.PlaneStore.reserve`; the run loop reserves the entrance
-and every save plane), or for a block of :data:`INITIAL_BLOCK` planes when nothing was
-reserved, and grow by doubling past that rather than by concatenating on every save,
-which would be quadratic in the number of planes. The field block follows the run's
-field retention (:meth:`~solprop.output.store.PlaneStore.retain`): every plane,
-exactly the named planes, or none at all, in which case no field block is allocated.
-The step history is variable in length per plane, so it is kept as a
-list of pieces, concatenated when read, with a per-plane count beside it.
+The plane-indexed arrays are allocated once for the planes the run reserved (or a block
+of :data:`INITIAL_BLOCK` planes) and grow by doubling, never by concatenating on every
+save, which would be quadratic in the number of planes; the field block follows the
+run's field retention, and the variable-length step history is kept as per-plane pieces.
 
 The manual page is ``docs/guide/results/output.md``.
 """
@@ -112,9 +107,10 @@ def _step_stats_slice(
 class MemoryOutput(PlaneStore):
     """Hold a whole run in memory, in the layout an HDF5 file would use.
 
-    Reading stays available after :meth:`~solprop.output.store.PlaneStore.close`,
-    unlike the file handler: nothing is
-    released, so a driver may close in a ``finally`` and a caller keep reading.
+    Reading stays available after :meth:`~solprop.output.store.PlaneStore.close`:
+    nothing is released, so a driver may close in a ``finally`` and a caller keep
+    reading. What ``handler[key]`` returns is a read-only view of the stored buffer,
+    with no copy; ``.copy()`` gives an array to change.
 
     Parameters
     ----------
@@ -407,10 +403,20 @@ class MemoryOutput(PlaneStore):
                 pieces.append(np.zeros((0, *shape)))
 
     def _read(self, group: str, name: str) -> np.ndarray:
-        """Return one stored array, trimmed to the planes actually saved.
+        """Return one stored array, trimmed to the planes saved, as a read-only view.
+
+        The view shares the handler's buffers, so a write through it would change the
+        stored run; it is refused instead, and :meth:`numpy.ndarray.copy` gives an
+        array to change.
 
         - ``group``: ``''``, ``'stats'``, ``'step_history'`` or ``'step_stats'``.
         """
+        view = self._stored(group, name).view()
+        view.flags.writeable = False
+        return view
+
+    def _stored(self, group: str, name: str) -> np.ndarray:
+        """Return one stored array, trimmed to the planes saved (:meth:`_read`)."""
         saved = self._n_saved
         if group == "":
             return self._read_plane_array(name, saved)
@@ -579,7 +585,7 @@ class MemoryOutput(PlaneStore):
         >>> from pathlib import Path
         >>> from solprop.grid import EnvelopeGrid
         >>> from solprop.output import HDF5Output, MemoryOutput
-        >>> from solprop.output.hdf5 import resume
+        >>> from solprop.output.hdf5 import read_resume_state
         >>> from solprop.output.metadata import RunMetadata
         >>> from solprop.output.records import GridRecord, SavedPlane, StepperRecord
         >>> from solprop.stepper import DOPRI5, PIController
@@ -600,7 +606,7 @@ class MemoryOutput(PlaneStore):
         >>> with tempfile.TemporaryDirectory() as folder:
         ...     path = Path(folder) / "run.h5"
         ...     handler.to_file(path)
-        ...     resume(path).plane.z
+        ...     read_resume_state(path).plane.z
         0.5
         """
         # Imported here rather than at the top so that this module, and everything
@@ -613,6 +619,8 @@ class MemoryOutput(PlaneStore):
         )
         try:
             handler.open(metadata)
+            if self.recipe is not None:
+                handler.record_recipe(self.recipe)
             handler.reserve(self._n_saved)
             handler.retain(self.retention, self.field_shape)
             for plane in self.planes():

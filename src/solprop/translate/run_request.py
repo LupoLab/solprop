@@ -4,32 +4,28 @@
 
 """The immutable run request a backend prepares beside its problem (SEP 47 section 6.3).
 
-The translated problem (:class:`solprop.translate.problem.PropagationProblem`) says
-*what* is propagated. A :class:`RunRequest` says *how it is run*: which integration
-method, how errors are controlled, which fixed itinerary is replayed, what is observed
-and kept, what the boundary watches and which method history is retained. Python
-resolves every default before preparation, so a backend never invents a policy, and the
-request never changes during a run: stop and snapshot requests travel separately
-(:mod:`solprop.backends.session`).
+The problem (:class:`~solprop.translate.problem.PropagationProblem`) says *what* is
+propagated; a :class:`RunRequest` says *how it is run*. Python resolves every default
+before preparation, so a backend never invents a policy, and the request never changes
+during a run: stop and snapshot requests travel separately
+(:mod:`solprop.backends.session`). Its parts separate method selection from error
+scaling and acceptance:
 
-The request separates method selection from error scaling and acceptance, as SEP 47
-section 6.3 specifies:
-
-- :class:`IntegrationSpec` names the method -- an embedded Runge-Kutta tableau, the
-  low-call Adams family or the fixed low-storage replay -- and its options;
-- :class:`ErrorControlSpec` holds the tolerances, the norm, the controller and the
-  step limits;
+- :class:`IntegrationSpec` names the method (:class:`MethodKind`: an embedded
+  Runge-Kutta tableau, the low-call Adams family or the fixed low-storage replay);
+- :class:`ErrorControlSpec` holds the tolerances, norm, controller and step limits;
 - :class:`ReplaySpec` holds a fixed itinerary, when one is replayed;
-- :class:`ObservationRequest` holds the planes, dense output, step planes,
-  statistics and field retention;
-- :class:`BoundaryRequest` holds the boundary monitor's configuration;
-- :class:`HistoryPolicy` says when the method's history is kept for a resume.
+- :class:`ObservationRequest` holds the planes, dense output, step planes, statistics
+  and field retention;
+- :class:`BoundaryRequest` configures the boundary monitor;
+- :class:`HistoryPolicy` (:class:`HistoryRetention`) says when the method's history is
+  kept for a resume.
 
-:func:`describe_run` builds one from the stepper section translation resolved
-(:class:`~solprop.translate.problem.StepperSettings`) and the run's settings;
-:func:`solprop.translate.assembly.assemble` returns the request for a fresh run beside
-its problem, and :meth:`RunRequest.for_run` adapts it to one run's start, retention,
-monitor and history. The problem carries none of this (SEP 47 section 5.2).
+:func:`describe_run` builds one from the resolved
+:class:`~solprop.stepper.settings.StepperSettings` and the run's settings;
+:func:`solprop.translate.assembly.assemble` returns it beside its problem, which
+:meth:`solprop.driver.simulation.Simulation.run_request` gives out, and
+:meth:`RunRequest.for_run` adapts it to one run's start, retention, monitor and history.
 """
 
 from __future__ import annotations
@@ -51,8 +47,8 @@ from solprop.stepper.controller import PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
+from solprop.stepper.settings import PropagatorMode, StepperSettings
 from solprop.stepper.tableau import Tableau
-from solprop.translate.problem import PropagatorMode, StepperSettings
 
 __all__ = [
     "MARCH_SNAPSHOT_AUTO_BYTES",
@@ -258,6 +254,11 @@ class HistoryPolicy:
 class RunRequest:
     """Every policy of one run, resolved before preparation.
 
+    A :class:`~solprop.driver.simulation.Simulation` gives the request its translation
+    built beside the problem through
+    :meth:`~solprop.driver.simulation.Simulation.run_request`;
+    :func:`describe_run` builds one from a stepper section of your own.
+
     Attributes
     ----------
     integration : IntegrationSpec
@@ -289,17 +290,17 @@ class RunRequest:
         """Stepping policy as the one record translation resolved.
 
         The method, the error control, the itinerary and the planes, gathered back
-        into :class:`~solprop.translate.problem.StepperSettings` for the code that
+        into :class:`~solprop.stepper.settings.StepperSettings` for the code that
         reads them together: the march drivers, the request-aware checks
         (:func:`solprop.translate.problem.validate_run`) and the run's configuration
-        record, whose hash they enter exactly as before.
+        record, whose hash they enter.
 
         The record, built once per request.
 
         Examples
         --------
         >>> from solprop.stepper import DOPRI5, PIController
-        >>> from solprop.translate.problem import StepperSettings
+        >>> from solprop.stepper.settings import StepperSettings
         >>> from solprop.translate.run_request import describe_run
         >>> settings = StepperSettings(DOPRI5, PIController(rtol=1e-8, atol=1e-14),
         ...                            1e-9, 0.1, 1e-3, 1.1, None, [0.5, 1.0], "auto")
@@ -328,14 +329,17 @@ class RunRequest:
     def with_stepper(self, stepper: StepperSettings) -> RunRequest:
         """Return this request with another stepper section, its other policies kept.
 
-        The statistics, retention, start, monitor, history and snapshot policy stay;
-        the method, the error control, the itinerary and the planes are `stepper`'s.
+        The statistics, monitor, history and snapshot policy stay; the method, the
+        error control, the itinerary and the planes are `stepper`'s.
         :meth:`solprop.driver.simulation.Simulation.with_input` uses it for the planes
-        left beyond an interior launch.
+        left beyond an interior launch. It takes a fresh request only: a field
+        retention or a start plane is resolved against the planes, which the new
+        section replaces, so a request that keeps every field from the entrance is
+        the only one it accepts. Adapt the result to a run with :meth:`for_run`.
 
         Parameters
         ----------
-        stepper : solprop.translate.problem.StepperSettings
+        stepper : solprop.stepper.settings.StepperSettings
             The new stepper section.
 
         Returns
@@ -346,13 +350,14 @@ class RunRequest:
         Raises
         ------
         TranslationError
-            If this request's start plane is not a plane of the new section.
+            If this request keeps other than every field, or starts beyond the
+            entrance (:meth:`for_run` has adapted it to a run).
 
         Examples
         --------
         >>> import dataclasses
         >>> from solprop.stepper import DOPRI5, PIController
-        >>> from solprop.translate.problem import StepperSettings
+        >>> from solprop.stepper.settings import StepperSettings
         >>> from solprop.translate.run_request import describe_run
         >>> settings = StepperSettings(DOPRI5, PIController(rtol=1e-8, atol=1e-14),
         ...                            1e-9, 0.1, 1e-3, 1.1, None, [0.5, 1.0], "auto")
@@ -361,13 +366,24 @@ class RunRequest:
         >>> later = request.with_stepper(shorter)
         >>> later.observation.save_planes.tolist()
         [1.0]
+        >>> request.for_run(start_plane=1).with_stepper(shorter)  # doctest: +ELLIPSIS
+        Traceback (most recent call last):
+            ...
+        solprop.exceptions.TranslationError: with_stepper takes a fresh request, ...
         """
         observation = self.observation
+        if observation.retention != FieldRetention() or observation.start_plane != 0:
+            msg = (
+                "with_stepper takes a fresh request, which keeps every field from the "
+                f"entrance; this one keeps {observation.retention} from save plane "
+                f"{observation.start_plane}, resolved against the planes the new "
+                "stepper section replaces. Call with_stepper on the request before "
+                "for_run adapts it to a run"
+            )
+            raise TranslationError(msg)
         return describe_run(
             stepper,
             stats=observation.stats,
-            retention=observation.retention,
-            start_plane=observation.start_plane,
             monitor=self.boundary.monitor,
             history=self.history,
             snapshots=self.snapshots,
@@ -417,7 +433,7 @@ class RunRequest:
         Examples
         --------
         >>> from solprop.stepper import DOPRI5, PIController
-        >>> from solprop.translate.problem import StepperSettings
+        >>> from solprop.stepper.settings import StepperSettings
         >>> from solprop.translate.run_request import describe_run
         >>> settings = StepperSettings(DOPRI5, PIController(rtol=1e-8, atol=1e-14),
         ...                            1e-9, 0.1, 1e-3, 1.1, None, [0.5, 1.0], "auto")
@@ -457,7 +473,7 @@ def describe_run(
 
     Parameters
     ----------
-    stepper : solprop.translate.problem.StepperSettings
+    stepper : solprop.stepper.settings.StepperSettings
         The stepper section translation resolved; it supplies the method, error
         control, itinerary and planes.
     stats : solprop.stats.StatsSpec or None, optional

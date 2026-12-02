@@ -196,18 +196,17 @@ against a fill that reaches exactly zero, closes at a ratio of `1.6e-01`.
 
 ### Writing your own
 
-Progress goes through one {py:class}`~solprop.log.ProgressReporter` protocol:
-`started(z_start, z_end, n_planes)` once, `step(z, dz, accepted)` once per **attempted**
-step from inside the backend's own loop, `plane(z, summary)` once per saved plane, and
-`finished(total)` once. Subclass {py:class}`~solprop.log.NullReporter` and override the one call you want; the
-rest stay no-ops. A fifth call, `interrupted(z, error)`, reaches a reporter that has it
-({py:class}`~solprop.log.InterruptibleReporter`; `NullReporter` supplies a no-op) when
-the loop raises, `KeyboardInterrupt` included, before the error propagates -- it is how
-the bar gives the terminal back. A sixth, `summary(text)`
-({py:class}`~solprop.log.SummarisingReporter`; `NullReporter` supplies a no-op), is
-handed the start-of-run block before the first step, and the `resources` line after
-`finished`. A reporter written to the four
-calls alone is still complete and is simply not told.
+Progress goes through one {py:class}`~solprop.log.ProgressReporter` protocol of six
+calls: `summary(text)` with the start-of-run block before the first step (and the
+`resources` line after `finished`), `started(z_start, z_end, n_planes)` once,
+`step(z, dz, accepted)` once per **attempted** step, in order, delivered in batches as
+the run returns them (at each saved plane, and in between after at most 256 attempts or
+0.1 s), `plane(z, summary)` once per saved plane, and at the end `finished(total)`, or
+`interrupted(z, error)` when the loop raises, `KeyboardInterrupt` included, before the
+error propagates -- it is how the bar gives the terminal back. Subclass
+{py:class}`~solprop.log.NullReporter` (or the protocol itself) and override the calls you
+want; the rest are inherited no-ops. A class that subclasses neither must define all six,
+and a run refuses one that does not before it starts.
 
 ```{code-block} python
 from solprop.log import NullReporter
@@ -220,19 +219,21 @@ prop_capillary(..., progress=Bar())
 ```
 
 Pass it as `progress=` and `progress_period` becomes your reporter's business. `step` is
-called from inside the step loop, thousands of times a second on a small problem, so
-anything it does must be cheap or be put on a clock of its own — the line reporter's
-own `step` costs about 100 ns, five times the bare cost of the call.
+called once per attempt, thousands of times a second on a small problem and up to 256
+times in a row when a batch arrives, so anything it does must be cheap or be put on a
+clock of its own — the line reporter's own `step` costs about 100 ns, five times the
+bare cost of the call. Because the attempts arrive a batch at a time, a stop flag that a
+reporter sets lands up to one batch later, at most 256 attempts or 0.1 s, on either
+backend.
 Nothing a reporter does may change the run: the calls are observers made after each step
 is decided, and a run with a reporter is the same computation as a run without one.
 
 ### Watching each saved plane
 
-A reporter that also implements `observe_plane(z, plane)`
-({py:class}`~solprop.log.PlaneObserver`) is shown every saved plane, the entrance
-included, after the plane is committed to the output and before `plane()`; a resumed
+A reporter that also defines `observe_plane(z, plane)`, the one optional call, is shown
+every saved plane, the entrance included, after the plane is committed to the output and before `plane()`; a resumed
 run does not show again the planes it continues after, which are in the file.
-`NullReporter` is not one, so a quiet run builds nothing for it.
+`NullReporter` does not define it, so a quiet run builds nothing for it.
 
 The `plane` it receives ({py:class}`~solprop.driver.plane_view.PlaneView`) is lazy. Its
 position, statistics row, basis and whether its quantities are physical fluxes are there
@@ -281,11 +282,11 @@ monitor, which warns once with a `BoundaryWarning` or stops the run with a
 A [scan](../workflows/scans.md) shows one outer bar, or one line per point, and its
 points run silently. A program that draws its own display passes `run_scan` a
 {py:class}`~solprop.log.ScanReporter` as `progress=` instead: `scan_started(n_points)`,
-`point_started(index, point)`, `point_finished(index, status, wall)` and
-`scan_finished()`, all made in the process and thread that called `run_scan`. A
-{py:class}`~solprop.log.WatchingScanReporter` also has `point_reporter(index)`, which
-returns the `ProgressReporter` that point's run reports to, or `None`.
-{py:class}`~solprop.log.NullScanReporter` supplies a no-op for each call.
+`point_started(index, point)`, `point_finished(index, status, wall)`,
+`scan_finished()` and `point_reporter(index)`, which returns the `ProgressReporter` that
+point's run reports to, or `None`, all made in the process and thread that called
+`run_scan`. {py:class}`~solprop.log.NullScanReporter` (or the protocol itself, as a base
+class) supplies a no-op for each call, and `None` from `point_reporter`.
 
 ```{code-block} python
 from solprop.log import NullReporter, NullScanReporter
@@ -305,9 +306,9 @@ its run's `summary`, `started`, `plane`, `finished` and `interrupted` calls to t
 controller on its pipe, where they are made on the point's reporter as they arrive: a
 plane carries its position and the four scalars of its summary (steps, rejected steps,
 largest error norm, wall time), never a field, and `step` is not sent at all, since it is
-called thousands of times a second. `Batch`, `Queue` and `Slurm` report only the points'
+called thousands of times a second. `Queue` and `Slurm` report only the points'
 boundaries, as their results are collected. The table per executor, and the scan's
 `stop=` flag, are in [watching and stopping a scan](../workflows/scans.md#watching-and-stopping-a-scan).
 
 The plane observer, the scan reporter and the cost estimate were proposed and carried
-out by [SEP 41](../../dev/seps/archive/sep-0041-recipes-and-front-ends.md).
+out by [SEP 41](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0041-recipes-and-front-ends.md).

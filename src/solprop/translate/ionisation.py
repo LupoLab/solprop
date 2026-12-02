@@ -4,29 +4,19 @@
 
 """Ionisation rates as converged, clipped, log-spaced spline tables.
 
-Evaluating a rate model directly -- optmat's, through
-:class:`solprop.nonlinear.optmat_rates.OptmatRate` -- costs of order a microsecond per
-sample, special functions per point, per stage. A propagation
-evaluates the rate once per sample of the fine time grid on every column of every stage,
-so the rate has to be a table. This module builds it.
+Evaluating a rate model directly costs of order a microsecond per sample, and a
+propagation evaluates it on every fine-grid sample of every column at every stage, so
+the rate has to be a table. :class:`RateTable` (:func:`build_rate_table`) is that
+table: knots uniform in ``log E``, a knot count doubled until the interpolant meets the
+requested tolerance against direct evaluation, exactly zero below ``field_min`` and held
+at its last value above ``field_max``, so a diverged step cannot extrapolate into an
+overflow (``docs/dev/stepper.md`` section 10, trap 9). Tables are cached in the
+process under :func:`rate_table_key` (with :data:`SCHEMA_VERSION`, the layout's
+version) and :func:`clear_rate_table_cache` forgets them; :func:`frozen_table` makes a
+table's arrays read-only.
 
-Three properties of the table matter:
-
-* **Log-spaced knots.** ``log W`` is nearly linear in ``log E`` at the low-field turn-on
-  and flattens at high field, so uniform knots in ``log E`` put the samples where the
-  curvature is and let one table span four decades. Knots uniform in ``E`` over the
-  same span reach only about one per cent.
-* **A converged knot count.** The count doubles until the interpolant meets the
-  requested relative tolerance against direct evaluation everywhere, rather than being
-  fixed in advance.
-* **Clipping rather than throwing.** A rate that raised above its maximum field would
-  stop a run in the middle of a propagation. Here the table is exactly
-  zero below ``field_min`` -- which the plasma loss term ``Ip W (1-f) / E`` relies on --
-  and holds its last value above ``field_max``, so a diverged step cannot extrapolate a
-  cubic in ``log W`` into an overflow (``docs/dev/stepper.md`` section 10, trap 9).
-
-The manual page is ``docs/guide/media/ionisation.md``; the kernel's view of the table is
-``docs/dev/kernel-contract.md`` section 5.
+The manual page is ``docs/guide/media/ionisation.md``, "Tables"; the kernel's
+view of the table is ``docs/dev/kernel-contract.md`` section 5.
 """
 
 import hashlib
@@ -58,6 +48,7 @@ __all__ = [
     "RateTable",
     "build_rate_table",
     "clear_rate_table_cache",
+    "frozen_table",
     "rate_table_key",
 ]
 
@@ -132,10 +123,11 @@ class RateTable:
         The largest relative deviation from direct evaluation measured during the build.
     key : str
         A digest of the rate's parameters and the build settings, stable across
-        processes. Names a cache entry; two tables with the same key are the same table.
+        processes; two tables with the same key are the same table. A plasma channel's
+        identity records it, so a run's record names the table it used.
     convention : str
-        Optical-cycle convention retained from the source rate. Legacy manually
-        constructed tables default to ``'unspecified'``.
+        Optical-cycle convention retained from the source rate. A table constructed
+        by hand defaults to ``'unspecified'``.
     species_identity : str or None
         Chemical species name, when declared by the source rate.
     ionisation_potential : float or None
@@ -338,7 +330,7 @@ def rate_table_key(
 
     Every setting that changes the table appears once, in name order, so the key cannot
     depend on the order in which the rate's keyword arguments were written: the same
-    settings in a different order give the same cache file.
+    settings in a different order give the same entry in the in-memory cache.
 
     Parameters
     ----------
@@ -595,29 +587,27 @@ def build_rate_table(
 
 def _finalise(table: RateTable, error: float) -> RateTable:
     """Return a copy of the table with the measured error recorded."""
-    return RateTable(
-        log_rate=table.log_rate,
-        coefficients=table.coefficients,
-        log_field_min=table.log_field_min,
-        d_log_field=table.d_log_field,
-        field_min=table.field_min,
-        field_max=table.field_max,
-        rate_max=table.rate_max,
-        error=error,
-        key=table.key,
-        convention=table.convention,
-        species_identity=table.species_identity,
-        ionisation_potential=table.ionisation_potential,
-    )
+    return replace(table, error=error)
 
 
-def _frozen_table(table: RateTable) -> RateTable:
+def frozen_table(table: RateTable) -> RateTable:
     """Return the table with read-only arrays solprop holds.
 
     The contract promises read-only arrays and ``validate`` checks it.
     :func:`build_rate_table` freezes its tables once,
     before its memo hands them out, so a built table crosses as it stands; a table
     made any other way crosses as a frozen copy.
+
+    Parameters
+    ----------
+    table : RateTable
+        A rate table, built here or elsewhere.
+
+    Returns
+    -------
+    RateTable
+        `table` itself when its arrays are already held, otherwise a copy whose
+        ``log_rate`` and ``coefficients`` are frozen copies.
     """
     log_rate = frozen_copy(table.log_rate)
     coefficients = frozen_copy(table.coefficients)
@@ -627,10 +617,11 @@ def _frozen_table(table: RateTable) -> RateTable:
 
 
 def _digest(key: tuple[object, ...]) -> str:
-    """Return a stable hexadecimal digest of a cache key.
+    """Return a stable hexadecimal digest of a table's settings.
 
     Through :mod:`hashlib` rather than :func:`hash`, whose value for a string is salted
-    per process: the digest names a cache entry that may outlive this process.
+    per process: the digest is recorded in a run's identity
+    (``rate_table_identity``), which must name the same table in every process.
     """
     return hashlib.blake2b(repr(key).encode("utf-8"), digest_size=8).hexdigest()
 

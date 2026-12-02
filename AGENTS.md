@@ -24,10 +24,10 @@ physics or numerics rather than style, ask rather than guess.
 | Purpose | Ultrafast nonlinear pulse propagation (UPPE and GNLSE; field and envelope; single-mode, multimode and general modal guides; radial, Cartesian, planar and line free space) |
 | Python | 3.14 — equal to `requires-python` in `pyproject.toml` |
 | Platforms | solprop runs where solprop-native installs: wheels for osx-arm64, linux-64, linux-aarch64, win-64 and win-arm64; from source on Linux and macOS (GPU builds on Linux); the Queue and Slurm scan executors POSIX-only |
-| Backends | `native` (required; `auto`; CPU and GPU; implements every feature, the TDSE response on CPU builds only) and `numpy_ref` (the numerical reference). No other backend. Binary64 only (ADR-077): the single-precision code, CF4 sections, `ComparisonMultistep` and `PIController` overrides that still run on `numpy_ref` are being removed |
+| Backends | `native` (required; `auto`; CPU and GPU; implements every feature, the TDSE response on CPU builds only) and `numpy_ref` (the numerical reference). No other backend. Binary64 only (ADR-077), with one method set on both |
 | Type checker | `basedpyright`, pinned exactly in the dev group |
 | Materials | [optmat](https://github.com/LupoLab/optmat), the curated optical-materials package |
-| Planned work | [GitHub issues](https://github.com/LupoLab/solprop/issues), not the roadmap, which lists only SEPs (ADR-062); [`CONTRIBUTING.md`](CONTRIBUTING.md) says how to write and label one |
+| Planned work | [GitHub issues](https://github.com/LupoLab/solprop/issues) (ADR-062); [`CONTRIBUTING.md`](CONTRIBUTING.md) says how to write and label one |
 | Enhancement proposals | `docs/dev/seps/` — process in SEP 0 (`sep-0000-process.md`), form in `template.md` |
 
 ## Commands
@@ -36,7 +36,7 @@ physics or numerics rather than style, ask rather than guess.
 |---|---|
 | Sync environment | `uv sync` (builds native editable; needs a C++20 compiler). `--extra gui --group gui-test` adds the front end. No compiler: the lightweight setup and `poe fetch-wheel` ([`docs/dev/contributing.md`](docs/dev/contributing.md)) |
 | Full gate | `uv run poe check` |
-| Native gate | `uv run poe check-native`; `uv run poe check-all` runs the three gates |
+| Native gate | `uv run poe check-native`; `uv run poe check-all` runs the three gates (the front end's needs its extra, below) |
 | Front-end gate | `uv run poe check-gui` (needs `--extra gui --group gui-test`) |
 | Lint, format, types | `uv run ruff check --fix .`, `uv run ruff format .`, `uv run basedpyright` |
 | Docstrings, spelling, licences | `uv run poe docstrings`, `uv run codespell`, `uv run poe reuse` |
@@ -53,16 +53,16 @@ in `addopts` and selects the slow tier too. Select by path or `-k` instead.
 ## Definition of done
 
 **Documentation-only changes**, SEPs included: `git diff --check` and codespell on the
-changed files, `uv run pytest tests/test_seps.py` when proposals, their index or the
-roadmap change, and `uv run poe docs` when Sphinx content or links change (`testing.md`).
+changed files, `uv run pytest tests/test_seps.py` when proposals or their index
+change, and `uv run poe docs` when Sphinx content or links change (`testing.md`).
 
 **Other changes:** develop first, test towards the end. Run the fast checks (ruff check
 with `--fix`, ruff format, ruff check, basedpyright) and the modules that exercise what
 changed (`uv run pytest -n auto <files>`). The full gate, slow and coverage lanes run in CI
 on the pull request, not locally; after a CI failure, rerun the failing modules, never the
-whole lane. `poe check` and CI run the same steps ([`tooling.md`](docs/dev/tooling.md)):
-change both in the same commit. Coverage is 100 % of statements and branches; a
-`# pragma: no cover` gives its reason on its line. `gui/` and `native/` add their own gates.
+whole lane. CI runs `poe check`'s checks, split across its jobs
+([`tooling.md`](docs/dev/tooling.md)): change both in the same commit. Coverage is 100 %
+of statements and branches; a `# pragma: no cover` gives its reason on its line. `gui/` and `native/` add their own gates.
 
 **Qualification scope:** `numpy_ref` and the native CPU build; GPU builds separately with
 `poe test-gpu` on a device. **No test, lane or timing runs a full-length propagation**
@@ -91,6 +91,10 @@ validity range is cited to its primary source; say what you verified and what yo
   re-derived, chosen deliberately, tested against an independent reference and documented;
   deliberate differences from Luna.jl go in `docs/guide/workflows/luna.md`.
 - **Refactor what the task touches;** unrelated cleanup goes in its own commit or pull request.
+- **Scope resume support to restarting the same run.** Record new configuration fields
+  even at their defaults, and allow the hash to change across versions. Reading older
+  files of the current output schema is a separate guarantee under
+  [ADR-066](docs/dev/decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash).
 - **Open an issue for what you find and do not fix** — a bug, a wrong statement, a missing
   test, a slow path — straight away, searching first ([`CONTRIBUTING.md`](CONTRIBUTING.md)).
   A fix says `Closes #N` in a pull request based on `main`, or comments on the issue.
@@ -99,7 +103,7 @@ validity range is cited to its primary source; say what you verified and what yo
 - **Report failure honestly:** a failed check, an untested path, an invented assumption.
 - **The public tree stands alone.** No local paths, host names, private notes or links to
   them, and no development-register identifiers, in code, tests, docs or the changelog.
-  The hardware a benchmark ran on is part of its ledger entry.
+  The hardware a benchmark ran on is part of its record.
 
 ## Code
 
@@ -113,9 +117,12 @@ validity range is cited to its primary source; say what you verified and what yo
   fallbacks.
 - Validate once at the public boundary; inner layers trust validated objects.
 - Respect the layers (`architecture.md §3`): physics code holds no performance tricks,
-  backend code no physics; the kernel contract (`kernel-contract.md`) and the protected
-  driver surface (frozen in `tests/backends/test_driver.py`) are the crossings. No `utils`
-  modules: organise by domain concept, in the package tree of `architecture.md §4`.
+  backend code no physics; the kernel contract (`kernel-contract.md`) and the seam it
+  freezes in `tests/backends/test_driver.py` (the `Backend` protocol's members, the
+  problem and request fields, the stage bundles) are the crossings. Imports flow
+  P → S → T → B → D → X ⚙ (`tests/test_layers.py`; a deliberate exception goes in its
+  allowlist with its reason, and in `architecture.md §3`). No `utils` modules: organise
+  by domain concept, in the package tree of `architecture.md §4`.
 
 ### Style
 
@@ -150,7 +157,7 @@ validity range is cited to its primary source; say what you verified and what yo
 - `logging.getLogger(__name__)` per module; only `solprop.configure_logging()` configures
   handlers. Debug logging is welcome in the physics, translation and driver layers, guarded
   by `logger.isEnabledFor` when formatting costs anything. **Nothing logs in kernels or per-stage code**; progress goes through the
-  reporter protocols of `solprop/log.py` (`ProgressReporter` and those built on it).
+  `ProgressReporter` protocol of `solprop/log.py` (a scan's through its `ScanReporter`).
 
 ### Docstrings and comments
 
@@ -186,8 +193,8 @@ to it; a function that departs from it says so in the first line of its docstrin
 | Fourier sign | **Optics convention at the interface**: `Ẽ(ω) = ∫ E(t) e^{+iωt} dt`, plane wave `e^{i(βz − ωt)}`, delay `e^{+iωτ}`. **FFT convention inside the seam**: raw forward DFTs, `e^{i(ωt − βz)}`. The boundary is a conjugation in exactly three named places (`fourier.to_optics`/`to_internal`); HDF5 files are optics-convention (`conventions.md §2`) |
 | Linear operator (internal) | `D = −i(β − β₀ − β₁(ω − ω₀)) − α/2`, `Im n_eff > 0` is loss |
 | Amplitudes | interface modal amplitude `b = sqrt(Re n_eff) a` in true √W; the internal `a` is vacuum-normalised (`conventions.md §4`) |
-| Kernel state layout | `(n_modes, n_pol, n_omega)` complex128, ω contiguous, one trajectory (a group is a sequence of problems); saved fields `(n_z, n_modes, n_pol, n_omega)` |
-| Axis names | `n_batch n_modes n_pol n_omega n_omega_fine n_t n_to n_nodes n_z n_intervals n_deg n_windows`, reused verbatim in annotations |
+| Kernel state layout | `(n_modes, n_pol, n_omega)` complex128, ω contiguous, one trajectory; saved fields `(n_z, n_modes, n_pol, n_omega)` |
+| Axis names | `n_modes n_pol n_omega n_omega_fine n_t n_to n_nodes n_z n_intervals n_deg n_windows`, reused verbatim in annotations |
 
 ## Backends, kernels and hot paths
 
@@ -212,7 +219,7 @@ The long form is [`backends.md`](docs/dev/backends.md).
 - **The seam has no version number** (ADR-068). A change to the `PropagationProblem` or
   `RunRequest` fields or the stage bundles of `translate/stage.py` rewrites the frozen
   tables in `tests/backends/test_driver.py` in the same commit, with a release-note fragment.
-- A hot-path change comes with a benchmark ledger entry ([`benchmarks.md`](docs/dev/benchmarks.md))
+- A hot-path change comes with a benchmark measurement ([`benchmarks.md`](docs/dev/benchmarks.md))
   from `python -m benchmarks ab` on about ten steps or a short `--length` window; report the
   window, never extrapolate it.
 
@@ -259,8 +266,9 @@ The long form is [SEP 0](docs/dev/seps/sep-0000-process.md); the index is
 [`docs/dev/seps/index.md`](docs/dev/seps/index.md).
 
 - **When:** new physics models, routes, geometries, mode families or numerical schemes;
-  changed defaults or conventions; public interface redesigns; substantive
-  kernel-contract changes; process changes. Not for fixes, documentation, tests,
+  changed physics defaults or conventions; substantive kernel-contract changes; process
+  changes. Not for fixes, API fixes and cleanups that change no model or physics (even
+  when they rename, merge or refuse public parameters), documentation, tests,
   refactoring, tooling or optimisations that leave results unchanged.
 - **Writing:** from `template.md`, standing alone (SEP 0 §7), with its expected cost in
   code, docstring and test lines; merged early as `Draft`.

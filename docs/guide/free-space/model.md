@@ -43,8 +43,8 @@ orthogonal at finite size. The Cartesian grid's stored spectrum is a raw DFT, al
 V/m ([Cartesian free space](cartesian.md#transform-and-energy)).
 
 {py:class}`~solprop.pulses.SpatialPulse` wraps any scalar temporal pulse in a transverse
-beam. Its transverse field is `exp(-(r/waist)**(2*order))`, so `waist` is the 1/e²
-intensity radius and `order=1` is a Gaussian. The wrapper normalises the beam in the
+beam. Its transverse field is `exp(-(r/waist)**(2*m))`, so `waist` is the 1/e²
+intensity radius and `m=1` is a Gaussian. The wrapper normalises the beam in the
 medium's flux measure at the launch plane, so the temporal pulse's `energy` or
 `peak_power` is the whole beam's physical energy or peak axial power there: what an energy
 meter in that medium reads. The inactive band and zero frequency are set to zero first,
@@ -165,7 +165,7 @@ this way.
 A free-space grid has a hard edge: the radial transform holds the field at zero at its
 outer radius, and the Cartesian, line and planar grids are periodic, so light that
 reaches the edge is reflected or wraps round into the aperture, and the answer is wrong.
-solprop's answer, from [SEP 40](../../dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md),
+solprop's answer, from [SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md),
 is **room first, detection always, and absorption only for declared fast light**.
 
 **Room first.** The grids take `collar_fraction`, the room outside the requested size,
@@ -190,16 +190,15 @@ ceiling on the step: a low-source run, which would otherwise take long steps, ta
 more. The backstop `B` covers a spectrum that broadens after a read: it starts at `L/16`
 and doubles at each read whose spread has not grown by a tenth since it started, up to
 `L/4`, and starts again when it has. A beam whose spectrum holds, far from the edge, then
-reads at `4g/v` and its steps are left alone; on the suite's `line` case the reads no
-longer add a step. A fixed schedule cannot be held to it, and reports itself as `coarse`. A read covers
+reads at `4g/v` and its steps are left alone; on the suite's `line` case the reads add
+no step. A fixed schedule cannot be held to it, and reports itself as `coarse`. A read covers
 every frequency, and `native` takes it where the state lives, with only numbers crossing
-([SEP 44](../../dev/seps/archive/sep-0044-native-edge-read.md)).
+([SEP 44](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0044-native-edge-read.md)).
 
 Every run reports a `transverse_status` in its monitor record and says at the start what
 it will be able to report: `clear` (read at the spacing, below the warning), `warned`,
-`stopped`, `insensitive` (the input noise's allowance exceeds the warning), `coarse`,
-`unwatched` (a backend that does not read the edge; all of solprop's own do) or `off`
-(`boundary_check=None`). Only `clear` is a clean verdict. The tutorial
+`stopped`, `insensitive` (the input noise's allowance exceeds the warning), `coarse` or
+`off` (`boundary_check=None`). Only `clear` is a clean verdict. The tutorial
 [Is my transverse window big enough?](../../auto_tutorials/free_space/plot_09_transverse_window.rst)
 sizes a radial window with the monitor and checks it against a wider one.
 
@@ -248,6 +247,29 @@ or launched signal is protected only if its angle is declared: the launch-derive
 covers the launch, not what it will generate. The design check is rerun for a new launch
 given by `with_input`.
 
+**The design.** The potential follows Kosloff and Kosloff (1986) and Muga et al. (2004).
+For one frequency, with $k_z(\kappa) = \sqrt{k^2 - \kappa^2}$ and a collar of power rate
+$\alpha(x) = \alpha_0 P(x/w)$ over a width $w$, a component of transverse wavenumber
+$\kappa$ crossing the collar and coming back is attenuated in field by the local WKB
+integral with the exact symbol
+([SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md), section 4.2),
+
+$$
+\Gamma(\kappa; \alpha_0) = 2 w \int_0^1 \left|\operatorname{Im} q\right| ds,
+\qquad q^2 = \kappa^2 + i k_z \alpha_0 P(s) + \alpha_0^2 P(s)^2 / 4,
+$$
+
+which the phase-0 calibration on the discrete radial, Fourier and slab operators matched
+to between −1.3 % and +0.04 %. The strength $\alpha_0$
+({py:func}`~solprop.spatial_absorber.collar_strength`) is its root at the protected band's
+edge $\kappa_p$, $\Gamma = \Gamma_{\min}$, over every frequency of the requested band;
+the run length does not enter it. Below the reflection threshold $\kappa_{\rm lo}$
+({py:func}`~solprop.spatial_absorber.reflection_threshold`) the collar reflects rather
+than absorbs (section 4.3), with the measured law
+$\kappa_{\rm lo} w = 7.36\,(k_{\max} \alpha_0 w^2)^{0.182}$ for the Planck profile
+$P = 1 - W$. As for the temporal collars, $\alpha$ is a power coefficient and the
+attenuations are field nepers.
+
 The collar is an in-stage rate, `F diag(-alpha/2) B` in every stage, so the error
 controller sees it, under a step limit that stops a protected packet crossing it unseen
 within one step; a fixed schedule beyond that limit, or beyond the damping bound
@@ -263,7 +285,8 @@ strength, a collar's strength, band, threshold and step limit, and its check -- 
 run metadata's `transverse` record, outside the resume key.
 
 **Statistics.** The default set for a spatial run (`default_spec("radial")` or
-`default_spec("free")`) is `energy`, `on_axis_intensity`, `peak_intensity`,
+`default_spec("free")`, which `from_free` and `from_planar` take when the settings'
+`stats` is `None`) is `energy`, `on_axis_intensity`, `peak_intensity`,
 `beam_radius`, `fwhm_r` and `on_axis_spectrum`. The [statistics catalogue](../results/statistics.md)
 distinguishes `peak_intensity`, the largest axial flux over the physical samples, from
 `on_axis_intensity`, reconstructed separately on the axis. Both are signed local flux in
@@ -333,7 +356,6 @@ from solprop.driver import Simulation, SimulationSettings
 from solprop.grid import EnvelopeGrid, RadialGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
-from solprop.stats import default_spec
 from solprop.stepper import PIController
 
 grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (600e-9, 1.2e-6), 150e-15, thg=False)
@@ -347,7 +369,6 @@ settings = SimulationSettings(
     save_planes=[0.5e-3, 1e-3],
     dz_init=1e-4,
     dz_max=5e-4,
-    stats=default_spec("radial"),
 )
 simulation = Simulation.from_free(
     grid,
@@ -363,9 +384,11 @@ output = simulation.run()
 The empty response sequence gives exact linear diffraction in the selected temporal
 frame; add response objects — a `KerrResponse`, a plasma response — to the sequence for
 nonlinear propagation ([nonlinear responses](../media/nonlinear.md)). The absolute tolerance is
-in the stored Hankel spectrum's units, V m. The settings carry no absorber, so the collar
-here absorbs nothing ([above](#spatial-collar-and-statistics)). Translation is cached, so
-a second `run()` reuses it.
+in the stored Hankel spectrum's units, V m. The settings declare no absorber, so the run
+takes the grid's default temporal and spectral collar, applied once per accepted step
+(`absorber=False` switches it off); with no `spatial_absorber=` the transverse boundary
+is the safety ramp alone ([above](#spatial-collar-and-statistics)). Translation is
+cached, so a second `run()` reuses it.
 
 A spatial run's output metadata stores the spatial axes, frequency ordering,
 integration weights, collar, units and transform scalings. The state-layout names are

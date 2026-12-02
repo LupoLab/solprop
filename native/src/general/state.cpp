@@ -3,8 +3,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // GeneralState over its workspace: host transfers, closing and the forwarders.
+// GeneralWorkspace's part: field_to_host, cross_to_host, stage_to_host and
+// projected_to_host (each one copy from the memory space into the caller's buffer),
+// dispersive_path, and the destructor, which fences before the members are released.
+// GeneralState's part (include/solprop_native/general/general_state.hpp): the
+// constructor, one forwarder per workspace call through with_team (refused once the
+// state is closed, run inside the problem's CpuTeamScope), the counters' readers,
+// and close and closed.
 
-#include "workspace.hpp"
+#include "general_workspace.hpp"
 
 namespace solprop_native {
 
@@ -128,10 +135,6 @@ std::vector<double> GeneralState::trial_step(const double dz,
 void GeneralState::prepare_trial(const double dz, const TrialScalars& scalars) {
   with_team(&GeneralWorkspace::prepare_trial, dz, scalars);
 }
-std::vector<Complex> GeneralState::adams_source(const std::vector<Complex>& input,
-                                                const TrialScalars& scalars) {
-  return with_team(&GeneralWorkspace::adams_source, input, scalars);
-}
 void GeneralState::adopt(const std::vector<Complex>& field, const double dz) {
   with_team(&GeneralWorkspace::adopt, field, dz);
 }
@@ -149,9 +152,6 @@ void GeneralState::adams_compensation_start(const std::size_t slot,
 }
 void GeneralState::adams_start(const std::size_t slot, const TrialScalars& scalars) {
   with_team(&GeneralWorkspace::adams_start, slot, scalars);
-}
-double GeneralState::adams_magnitude() {
-  return with_team(&GeneralWorkspace::adams_magnitude);
 }
 void GeneralState::adams_scale(const double rtol, const double atol,
                                const std::vector<double>& weights) {
@@ -308,9 +308,6 @@ std::vector<double> GeneralState::plane_fluence_trace(
   return with_team(&GeneralWorkspace::plane_fluence_trace, center_x, center_y, dx, dy,
                    extent, spacing, n_radii, cosines, sines);
 }
-std::vector<Complex> GeneralState::axis_spectrum(const std::vector<double>& matrix) {
-  return with_team(&GeneralWorkspace::axis_spectrum, matrix);
-}
 std::vector<double>
 GeneralState::axis_populations(const std::vector<double>& matrix,
                                const std::vector<double>& channel_preionisation) {
@@ -318,9 +315,13 @@ GeneralState::axis_populations(const std::vector<double>& matrix,
 }
 std::vector<double> GeneralState::aperture_statistics(
     const std::uint64_t flags, const std::vector<double>& apertures, const int exponent,
-    const std::vector<double>& regions, const double intensity_factor) {
+    const std::vector<double>& regions, const double intensity_factor,
+    const bool nonlinear, const double z) {
   return with_team(&GeneralWorkspace::aperture_statistics, flags, apertures, exponent,
-                   regions, intensity_factor);
+                   regions, intensity_factor, nonlinear, z);
+}
+void GeneralState::hold_launch(const double z) {
+  with_team(&GeneralWorkspace::hold_launch, z);
 }
 void GeneralState::finish(const double dz) { with_team(&GeneralWorkspace::finish, dz); }
 void GeneralState::bind_monitor(const std::vector<double>& weights,
@@ -333,6 +334,9 @@ void GeneralState::unbind_monitor() noexcept {
 }
 std::vector<double> GeneralState::monitor_reading() {
   return with_team(&GeneralWorkspace::monitor_reading);
+}
+std::optional<std::array<double, 5>> GeneralState::split_sums() {
+  return with_team(&GeneralWorkspace::split_sums);
 }
 void GeneralState::bind_edge(const std::vector<double>& faces,
                              const std::vector<double>& clip,
@@ -463,6 +467,10 @@ void GeneralState::bind_host_source(std::shared_ptr<HostSource> source) {
 }
 HostSource* GeneralState::host_source() const noexcept {
   return workspace_ ? workspace_->host_source() : nullptr;
+}
+void GeneralState::arm_source_fault(std::function<void()> fault) noexcept {
+  if (workspace_)
+    workspace_->arm_source_fault(std::move(fault));
 }
 void GeneralState::host_evaluation(const double z, const HostPurpose purpose) noexcept {
   if (workspace_)

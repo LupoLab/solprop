@@ -4,12 +4,18 @@
 
 """How a run is stepped, what it records and which backend executes it.
 
-:class:`SimulationSettings` and the checks that admit it, and the settings defaults a
-keyword route applies: its save planes, its controller and its absorbing boundaries
-(SEP 21). The manual page is ``docs/guide/setup/running.md``.
+:class:`SimulationSettings` holds a run's numerical settings (its save planes, its
+controller or fixed schedule, its integrator, its absorbing boundaries, its statistics,
+its retained fields and its backend) with the checks that admit them.
+:func:`keyword_settings` builds the controller and steps a keyword route applies, and
+:func:`default_collar` a route's default absorbing boundaries on a grid (SEP 21);
+:data:`NoiseSetting` is what a constructor's ``noise`` keyword takes. The manual page is
+``docs/guide/setup/running.md``.
 """
 
 import dataclasses
+import math
+import numbers
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -17,6 +23,7 @@ from typing import Any, Literal, SupportsIndex, cast
 
 import numpy as np
 from jaxtyping import Float
+from numpy.typing import ArrayLike
 
 from solprop._display import Displayed, engineering, line, summarise
 from solprop._ownership import frozen_copy
@@ -45,9 +52,17 @@ from solprop.stepper.controller import PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
-from solprop.stepper.schedule import FixedSchedule
+from solprop.stepper.schedule import LANDING_ULPS, FixedSchedule, replay_tolerance
+from solprop.stepper.settings import PropagatorMode
 from solprop.translate.masks import AbsorberScheme
-from solprop.translate.problem import PropagatorMode
+
+# The refusal of fields='planes' beside step_planes, shared with the run's own check
+# (solprop.driver.run.field_retention).
+_FIELDS_BESIDE_STEP_PLANES = (
+    "fields='planes' names saved planes by index, and step_planes saves the march's "
+    "own steps as well, so the plane count is not known in advance; keep fields='all' "
+    "or 'none' beside step_planes"
+)
 
 __all__ = [
     "DEFAULT_N_SAVE",
@@ -68,7 +83,11 @@ history, and its predictor-corrector estimate is unreliable there
 """
 
 DEFAULT_N_SAVE = 201
-"""Planes a GNLSE run stores, counting the one at ``z = 0``."""
+"""Observations a run records when given neither ``n_save`` nor ``save_planes``.
+
+Evenly spaced over the run's interval ``[initial_z, length]``, both ends included
+(SEP 51). The TDSE capillary's route default is two instead.
+"""
 
 _RECIPE_EXECUTION = ("fields", "field_planes", "resume_history")
 """The settings a recipe's ``[execution]`` table holds: a change of any other one drops
@@ -150,15 +169,30 @@ class SimulationSettings(Displayed):
         grid. An explicit controller
         always wins, and settings that already belong to a route keep its default.
         The other fields are keyword-only.
-    save_planes : numpy.ndarray
-        Positions to save at, m, increasing and positive, shape ``(n_z,)``. The plane at
-        ``z = 0`` is saved as well and is not listed here. A sequence is adopted as a
-        read-only float64 array, so that two runs specified the same way record the same
-        planes whichever type they passed and therefore hash alike.
-    dz_max : float
-        Cap on the controller's proposal, m.
-    dz_init : float
-        First step, m.
+    save_planes : numpy.ndarray or None
+        Positions to record the run at, m, finite and strictly increasing, inside the
+        run's interval ``[initial_z, length]``, where ``length`` is the grid's
+        (SEP 51). The entrance and the end are recorded anyway and are added when
+        absent; either may be listed and is kept once, a position within
+        :data:`~solprop.stepper.schedule.LANDING_ULPS` ulps of an endpoint being that
+        endpoint. An empty list records the two endpoints alone. A sequence is adopted
+        as a read-only float64 array, so that two runs specified the same way record
+        the same planes whichever type they passed and therefore hash alike. Give this
+        or `n_save`, not both; given neither, the run records
+        :data:`DEFAULT_N_SAVE`. A simulation holds its settings *resolved*: the
+        positions after its entrance, the last exactly its length, and `n_save`
+        ``None``.
+    n_save : int or None
+        How many evenly spaced observations to record over ``[initial_z, length]``,
+        both ends included: an integer of at least 2. Give this or `save_planes`.
+    dz_max : float or None
+        Cap on the controller's proposal, m. ``None``, the default, takes half the
+        run's length (:func:`~solprop.driver.defaults.default_step`), as the keyword
+        routes do, when a simulation adopts the settings.
+    dz_init : float or None
+        First step, m. ``None``, the default, takes a ten-thousandth of the run's
+        length when a simulation adopts the settings, and sets `auto_init`, so the
+        start-up rule refines it.
     dz_min : float or None
         Floor on the proposal, m; ``None`` takes
         :func:`solprop.stepper.controller.default_dz_min` of the run length. A proposal
@@ -169,11 +203,13 @@ class SimulationSettings(Displayed):
     auto_init : bool
         Whether the start-up rule takes the step after the first from the first step's
         own error estimate, rather than growing from `dz_init` at the growth cap (SEP
-        14). The convenience constructors set it when no `dz_init` is given. It is off
-        for a coupled flow and a reject-free controller.
+        14). Set whenever no `dz_init` is given. It is off for a coupled flow and a
+        reject-free controller.
     interval_cap : bool or None
         Whether a step is capped at the width of its operator-table interval. ``None``
-        caps it only for a coupled flow or a reject-free controller (SEP 14).
+        caps it only for a coupled flow or a reject-free controller (SEP 14). An Adams
+        integrator caps by its own ``Multistep(interval_cap=...)``; a different value
+        here is refused.
     interpolate_planes : bool
         Observe the save planes inside accepted steps instead of landing on them (SEP
         14 phase 3): through the Adams march's own polynomial or, with
@@ -186,14 +222,15 @@ class SimulationSettings(Displayed):
         saves the requested planes only. Not in scans.
     integrator : Multistep, RungeKutta, LowStorageRungeKutta or None
         The method that steps the run (``docs/guide/numerics/choosing-a-stepper.md``).
-        ``None``, the default, takes ``Multistep()``, or ``RungeKutta()`` where the
-        interface's builder sets it
-        (:meth:`~solprop.driver.simulation.Simulation.from_gnlse`,
-        :meth:`~solprop.driver.simulation.Simulation.from_waveguide` and
-        :meth:`~solprop.driver.simulation.Simulation.from_free`;
-        ``docs/guide/numerics/choosing-a-stepper.md``); the stored value is the resolved
-        method. ``Multistep()`` is the low-call exponential Adams method, which
-        ``numpy_ref`` and ``native`` execute for supported configurations;
+        ``None``, the default, takes the route's method in every ``Simulation.from_*``
+        constructor (:data:`~solprop.driver.defaults.ROUTE_DEFAULTS`: ``RungeKutta()``
+        for :meth:`~solprop.driver.simulation.Simulation.from_gnlse`,
+        :meth:`~solprop.driver.simulation.Simulation.from_waveguide` and a Cartesian or
+        line :meth:`~solprop.driver.simulation.Simulation.from_free`, ``Multistep()``
+        for the others) and ``Multistep()`` on a
+        :class:`~solprop.driver.simulation.Simulation` built directly; the stored
+        value is the resolved method. ``Multistep()`` is the low-call exponential Adams
+        method, which ``numpy_ref`` and ``native`` execute for supported configurations;
         ``RungeKutta()`` is the interaction-picture DOPRI5 march, which every backend
         executes and which holds a third of the Adams history's memory.
         ``LowStorageRungeKutta()`` replays `schedule` with RK4 in three registers and no
@@ -238,7 +275,7 @@ class SimulationSettings(Displayed):
         node, a non-empty subset of ``("x", "y")``; ``None`` takes the union of
         the modes' nonzero components at the entrance (``("x",)`` for HE_1m modes
         at ``phi = 0``; ``docs/dev/conventions.md`` section 5). Refused without a
-        `quadrature`.
+        `quadrature`. Kept as a tuple copied from the sequence given.
     ionisation_field_range : tuple of float or None
         Lowest and highest field amplitude in V/m the compiled ionisation-rate table
         has to cover. Required beside a plasma response whose rate is not already a
@@ -254,7 +291,14 @@ class SimulationSettings(Displayed):
         :data:`~solprop.backends.node_chunk.DEFAULT_NODE_BUDGET`); an explicit budget
         is authoritative.
     stats : solprop.stats.StatsSpec or None
-        Which statistics to collect at every saved plane; ``None`` collects none.
+        Which statistics to collect at every saved plane. ``None`` takes the route's
+        default in every ``Simulation.from_*`` constructor and collects none on a
+        :class:`~solprop.driver.simulation.Simulation` built directly, which knows
+        the objects it is given but not the route they came from. There, pass
+        :func:`solprop.stats.default_spec` of the run's kind for the basic set, or
+        read a route's full default -- which adds the backend, plasma and species
+        statistics -- from ``Simulation.from_*(...).settings.stats``.
+        ``StatsSpec(names=())`` collects none anywhere.
     polarisation_taper : bool
         Whether the spectral collar tapers the nonlinear polarisation as well as
         absorbing the field through the linear operator. Default ``False``, which is
@@ -312,8 +356,8 @@ class SimulationSettings(Displayed):
         along z must meet (SEP 34 section 4.5). ``None``, the default, is
         ``AdiabaticAccuracy()``, both 1e-4; a path exceeding them is refused.
     tdse_execution : solprop.nonlinear.tdse.TDSEExecution or None
-        Explicit atomic runtime resources for a TDSE response. Requires an explicit
-        ``backend="numpy_ref"`` and a Multistep integrator. Execution resources are
+        Explicit atomic runtime resources for a TDSE response. Requires a Multistep
+        integrator. Execution resources are
         outside the scientific resume identity; attempted-call budgets are cumulative.
     boundary_check : solprop.monitor.BoundaryCheck or None
         How the run watches its time window's edges (SEP 21): guard and collar
@@ -325,9 +369,11 @@ class SimulationSettings(Displayed):
     Raises
     ------
     DriverError
-        If the save planes are empty, not increasing, or not positive. The same check
-        runs again in :func:`solprop.translate.assembly.assemble`; here it fires before
-        a run has built anything. Also if the field retention is not valid, asks for
+        If `save_planes` is a bare number, holds a position that is not finite or
+        does not increase strictly, or is given beside `n_save`, or if `n_save` is not
+        an integer of at least 2; each message names the fix. Positions outside the
+        run's interval are refused when a simulation adopts the settings, where the
+        interval is known. Also if the field retention is not valid, asks for
         ``fields='planes'`` beside `step_planes`.
 
     Examples
@@ -345,9 +391,12 @@ class SimulationSettings(Displayed):
 
     controller: PIController | None = None
     _: dataclasses.KW_ONLY
-    save_planes: Float[np.ndarray, " n_z"] | Sequence[float]
-    dz_max: float
-    dz_init: float
+    # A bare number is admitted by the annotation so that it is refused by name, with
+    # the fix, rather than by the run-time type check.
+    save_planes: Float[np.ndarray, " n_z"] | Sequence[float] | float | None = None
+    n_save: int | SupportsIndex | float | None = None
+    dz_max: float | None = None
+    dz_init: float | None = None
     dz_min: float | None = None
     stretch: float | None = None
     auto_init: bool = False
@@ -401,6 +450,9 @@ class SimulationSettings(Displayed):
 
     def _planes_text(self) -> str:
         """Return the save planes summarised, for printing."""
+        if self.save_planes is None:
+            count = DEFAULT_N_SAVE if self.n_save is None else self.n_save
+            return f"{count} planes" + ("" if self.n_save else " (default)")
         planes = np.asarray(self.save_planes, dtype=float)
         return summarise(planes, "m").replace("values", "planes")
 
@@ -459,7 +511,15 @@ class SimulationSettings(Displayed):
                     else ""
                 ),
             ),
-            ("steps", f"{schedule}, dz_max {engineering(self.dz_max, 'm')}"),
+            (
+                "steps",
+                f"{schedule}, dz_max "
+                + (
+                    "half the length"
+                    if self.dz_max is None
+                    else engineering(self.dz_max, "m")
+                ),
+            ),
             ("shock term", self.shock),
             (
                 "absorber",
@@ -475,40 +535,40 @@ class SimulationSettings(Displayed):
         ]
 
     def __post_init__(self) -> None:
-        """Adopt a read-only plane array and check it.
+        """Adopt a read-only plane array and check the selectors.
 
         Raises
         ------
         DriverError
-            If the planes are empty, not increasing, or not positive.
+            If the plane selectors are malformed (:func:`_selectors`), or if
+            `resume_history` is not a boolean or ``None``.
         """
-        planes = frozen_copy(np.reshape(self.save_planes, -1), np.float64)
-        if (
-            planes.size == 0
-            or not np.all(np.isfinite(planes))
-            or not np.all(np.diff(planes) > 0.0)
-            or planes[0] <= 0.0
-        ):
-            msg = (
-                f"save_planes must be positive and increasing, got {planes}; the plane "
-                "at z = 0 is saved anyway and is not one of them"
-            )
-            raise DriverError(msg, parameter="save_planes")
+        planes, count = _selectors(self.save_planes, self.n_save)
         object.__setattr__(self, "save_planes", planes)
+        object.__setattr__(self, "n_save", count)
         refusal = field_retention_refusal(self.fields, self.field_planes)
         if refusal is not None:
             raise DriverError(refusal, parameter=("fields", "field_planes"))
         object.__setattr__(self, "field_planes", tuple(self.field_planes))
+        if self.components is not None:
+            # A copy, so that changing the caller's list afterwards changes nothing
+            # (issue #471); translation reads it as a tuple either way.
+            object.__setattr__(self, "components", tuple(self.components))
         object.__setattr__(self, "node_budget", _held_budget(self.node_budget))
+        if self.resume_history is not None and not isinstance(
+            self.resume_history, bool
+        ):
+            # A truthy string such as a recipe's "none" would otherwise be read as
+            # True by the history policy, the opposite of what it says (issue #703).
+            msg = (
+                "resume_history must be True, False or None, got "
+                f"{self.resume_history!r}"
+            )
+            raise DriverError(msg, parameter="resume_history")
         self._resolve_defaults()
         if self.fields == "planes" and self.step_planes:
-            msg = (
-                "fields='planes' names saved planes by index, and step_planes saves "
-                "the march's own steps as well, so the plane count is not known in "
-                "advance; keep fields='all' or 'none' beside step_planes"
-            )
             raise DriverError(
-                msg,
+                _FIELDS_BESIDE_STEP_PLANES,
                 parameter=("fields", "step_planes"),
                 rule="fields-planes-step-planes",
             )
@@ -518,15 +578,14 @@ class SimulationSettings(Displayed):
         # checked at run time, as in the test suite.
         if not isinstance(
             self.integrator, Multistep | RungeKutta | LowStorageRungeKutta
-        ):  # pragma: no cover
+        ):  # pragma: no cover - its annotation refuses it first
             msg = (
                 "integrator must be Multistep(), RungeKutta() or "
                 f"LowStorageRungeKutta(), got {self.integrator!r}"
             )
             raise DriverError(msg, parameter="integrator")
         if isinstance(self.integrator, LowStorageRungeKutta):
-            backend = _admit_low_storage(self.integrator, self.backend, self)
-            object.__setattr__(self, "backend", backend)
+            _admit_low_storage(self.integrator, self)
         # An Adams integrator resolves "auto" as the Runge-Kutta march does: every
         # backend steps the exponential formulation on every route, and the
         # interaction one on every route but a coupled flow, which it refuses by name
@@ -847,13 +906,13 @@ integrator (:func:`solprop.backends.registry.resolve_name`: the native backend).
 
 
 def _admit_low_storage(
-    integrator: LowStorageRungeKutta, backend: str, settings: SimulationSettings
-) -> str:
+    integrator: LowStorageRungeKutta, settings: SimulationSettings
+) -> None:
     """Refuse what the low-storage march cannot run, before translation (SEP 24 5).
 
     The march replays a prescribed schedule, lands on its edges and accepts every
     step, so it needs a schedule and has no interpolated planes. Every registered
-    backend executes it (:data:`LOW_STORAGE_BACKENDS`), so the backend passes as asked.
+    backend executes it (:data:`LOW_STORAGE_BACKENDS`).
     """
     if settings.schedule is None:
         msg = (
@@ -873,7 +932,6 @@ def _admit_low_storage(
             parameter=("integrator", "interpolate_planes"),
             rule="low-storage-no-interpolation",
         )
-    return backend
 
 
 def _same_setting(old: object, new: object) -> bool:
@@ -897,32 +955,212 @@ def _same_setting(old: object, new: object) -> bool:
         return False
 
 
-def _save_planes(
-    length: float,
-    save_planes: Sequence[float] | np.ndarray | None,
-    n_save: int | None,
-) -> Float[np.ndarray, " n_z"]:
-    """Return the save planes a keyword interface asks for.
+_BOTH_SELECTORS = (
+    "give one of n_save and save_planes, not both; to carry a count to settings that "
+    "hold positions, pass dataclasses.replace(settings, n_save=N, save_planes=None)"
+)
 
-    - ``length``: fibre length, m.
-    - ``save_planes``: positions given by the caller, m.
-    - Returns: the planes after ``z = 0``, m, shape ``(n_z,)``.
+
+def _selectors(
+    save_planes: object, n_save: object
+) -> tuple[Float[np.ndarray, " n_z"] | None, int | None]:
+    """Return the plane selectors as settings hold them, refusing a malformed one.
+
+    The checks that need no interval (SEP 51 section 5.5): a bare number, a position
+    that is not finite or does not increase strictly, both selectors, and a count that
+    is not an integer of at least 2. Positions are a read-only float64 array, m.
     """
-    if save_planes is not None:
-        if n_save is not None:
-            msg = "give save_planes or n_save, not both"
-            raise DriverError(
-                msg, parameter=("save_planes", "n_save"), rule="save-planes-or-n-save"
-            )
-        return np.ascontiguousarray(save_planes, dtype=np.float64).reshape(-1)
-    count = DEFAULT_N_SAVE if n_save is None else n_save
-    if count < 2:
-        msg = (
-            f"n_save counts the plane at z = 0, so it must be at least 2, got {count}; "
-            "a run always stores the entrance"
+    if save_planes is not None and n_save is not None:
+        raise DriverError(
+            _BOTH_SELECTORS,
+            parameter=("save_planes", "n_save"),
+            rule="save-planes-or-n-save",
         )
-        raise DriverError(msg, parameter="n_save")
-    return np.linspace(0.0, length, count)[1:]
+    count = None
+    if n_save is not None:
+        if isinstance(n_save, bool) or not isinstance(n_save, numbers.Integral):
+            msg = f"n_save is an integer of at least 2, got {n_save!r}"
+            raise DriverError(msg, parameter="n_save")
+        count = int(n_save)
+        if count < 2:
+            msg = (
+                f"n_save is an integer of at least 2, got {count}: it counts the "
+                "entrance and the end, which a run always records"
+            )
+            raise DriverError(msg, parameter="n_save")
+    if save_planes is None:
+        return None, count
+    if isinstance(save_planes, bool):
+        msg = f"save_planes takes positions in m, got {save_planes!r}"
+        raise DriverError(msg, parameter="save_planes")
+    if isinstance(save_planes, numbers.Integral):
+        msg = (
+            f"save_planes={save_planes!r} reads as one position in m, not a count; for "
+            f"evenly spaced planes pass n_save={save_planes!r}"
+        )
+        raise DriverError(msg, parameter="save_planes", rule="save-planes-count")
+    given = cast("ArrayLike", save_planes)
+    if isinstance(save_planes, numbers.Real) or np.ndim(given) == 0:
+        msg = (
+            f"save_planes={save_planes!r} is a single position; pass "
+            f"[{save_planes!r}], or n_save for evenly spaced planes"
+        )
+        raise DriverError(msg, parameter="save_planes")
+    planes = frozen_copy(np.reshape(given, -1), np.float64)
+    for index, position in enumerate(planes.tolist()):
+        if not math.isfinite(position):
+            msg = f"save plane {position!r} is not finite"
+            raise DriverError(msg, parameter="save_planes")
+        previous = float(planes[index - 1])
+        if index and position <= previous:
+            relation = "repeats" if position == previous else "follows"
+            msg = (
+                f"save plane {position!r} m {relation} {previous!r} m; the positions "
+                "must increase strictly"
+            )
+            raise DriverError(msg, parameter="save_planes")
+    return planes, count
+
+
+def _at(position: float, endpoint: float) -> bool:
+    """Return whether a position is an endpoint, within the marches' landing slack.
+
+    :data:`~solprop.stepper.schedule.LANDING_ULPS` ulps of the endpoint itself, the
+    slack a march lands on a target with (SEP 51 section 5.4).
+    """
+    return bool(abs(position - endpoint) <= LANDING_ULPS * math.ulp(endpoint))
+
+
+def _observation_planes(
+    save_planes: Float[np.ndarray, " _"] | None,
+    n_save: int | None,
+    *,
+    entrance: float,
+    length: float,
+    default: int | None = None,
+) -> Float[np.ndarray, " n_z"]:
+    """Return the positions a run records after its entrance, the last exactly `length`.
+
+    The one placement rule of SEP 51, for selectors :func:`_selectors` admitted: a
+    count places that many observations evenly over ``[entrance, length]``, both
+    included; positions within :data:`~solprop.stepper.schedule.LANDING_ULPS` ulps of
+    an endpoint become it, each endpoint is kept once, the end is added when absent and
+    a position outside the interval is refused; neither selector takes `default`,
+    :data:`DEFAULT_N_SAVE` unless given.
+    Resolving the result again against the same interval returns it unchanged.
+    Positions in m; `entrance` before `length`.
+    """
+    if save_planes is None:
+        count = n_save or (DEFAULT_N_SAVE if default is None else default)
+        # linspace's last value is exactly `length`.
+        return frozen_copy(np.linspace(entrance, length, count)[1:], np.float64)
+    planes = np.array(save_planes, dtype=np.float64)
+    for index, position in enumerate(planes):
+        if _at(position, length):
+            planes[index] = length
+        elif _at(position, entrance):
+            planes[index] = entrance
+        elif position < entrance:
+            msg = (
+                f"save plane {position:g} m lies before the entrance, initial_z = "
+                f"{entrance:g} m; the run records [{entrance:g} m, {length:g} m]"
+            )
+            raise DriverError(msg, parameter="save_planes", rule="save-planes-outside")
+        elif position > length:
+            msg = (
+                f"save plane {position:g} m lies beyond the end of the run, "
+                f"grid.length = {length:g} m; the run records [{entrance:g} m, "
+                f"{length:g} m]: raise length (or grid.length), or drop the plane"
+            )
+            raise DriverError(msg, parameter="save_planes", rule="save-planes-outside")
+    # Normalization can only merge an endpoint with a listed neighbour.
+    interior = np.unique(planes[(planes > entrance) & (planes < length)])
+    return frozen_copy(np.append(interior, length), np.float64)
+
+
+def _run_length(length: float | None, grid: TimeGrid | None) -> float:
+    """Return a keyword route's one length, m, from `length`, `grid` or both (SEP 51).
+
+    Given both, they must agree within :data:`~solprop.stepper.schedule.LANDING_ULPS`
+    ulps of ``grid.length``, which is then the canonical value; a supplied grid is never
+    rebuilt, and a conflict is never settled silently.
+    """
+    if grid is None:
+        if length is None:
+            msg = "a length or a grid is required: pass length=, or grid="
+            raise DriverError(msg, parameter=("length", "grid"), rule="length-or-grid")
+        return length
+    if length is not None and not _at(length, float(grid.length)):
+        msg = (
+            f"length = {length!r} m and grid.length = {grid.length!r} m disagree: the "
+            "run ends at its one length, so give one of them, or make them agree"
+        )
+        raise DriverError(msg, parameter=("length", "grid"), rule="length-grid")
+    return float(grid.length)
+
+
+def _replay_refusal(
+    schedule: FixedSchedule, entrance: float, length: float
+) -> str | None:
+    """Return why a replayed schedule does not cover a run's interval, or ``None``.
+
+    Its start agrees with the entrance under the endpoint rule, and its end with the
+    length within :func:`~solprop.stepper.schedule.replay_tolerance`, which allows the
+    rounding its step sum accumulates (SEP 51 section 5.7).
+    """
+    if not _at(schedule.z_start, entrance):
+        return (
+            f"the replayed schedule starts at {schedule.z_start:g} m, but the run's "
+            f"entrance is {entrance:g} m"
+        )
+    if abs(schedule.z_end - length) > replay_tolerance(schedule, length):
+        return (
+            f"the replayed schedule ends at {schedule.z_end!r} m, but the run ends at "
+            f"its length, {length!r} m; replay a schedule over the run's interval, "
+            "such as FixedSchedule.uniform(z_start, length, ...)"
+        )
+    return None
+
+
+def _adopted(
+    settings: SimulationSettings, *, entrance: float, length: float
+) -> SimulationSettings:
+    """Return settings resolved for a run over ``[entrance, length]``, m (SEP 51 5.6).
+
+    Validated against the run whatever they hold, a count, a list or resolved
+    positions; the result holds the positions after the entrance ending exactly at
+    `length`, and ``n_save=None``, and a step left ``None`` takes its default fraction
+    of `length` (:func:`~solprop.driver.defaults.default_step`), a first step so
+    taken refined by the start-up rule. Settings already resolved for the run are
+    returned as they are. An interior launch's schedule is left to its own refusal.
+    """
+    if not (math.isfinite(entrance) and 0.0 <= entrance < length):
+        msg = (
+            f"initial_z must be finite, nonnegative and before the end of the run, "
+            f"grid.length = {length:g} m; got {entrance!r}"
+        )
+        raise DriverError(msg, parameter="initial_z")
+    # __post_init__ holds the selectors as _selectors returns them.
+    planes = _observation_planes(
+        cast("np.ndarray | None", settings.save_planes),
+        cast("int | None", settings.n_save),
+        entrance=entrance,
+        length=length,
+    )
+    if settings.schedule is not None and entrance == 0.0:
+        refusal = _replay_refusal(settings.schedule, entrance, length)
+        if refusal is not None:
+            raise DriverError(refusal, parameter="schedule", rule="replay-interval")
+    steps: dict[str, float | bool] = {}
+    if settings.dz_max is None:
+        steps["dz_max"] = default_step("dz_max", length)
+    if settings.dz_init is None:
+        steps["dz_init"] = default_step("dz_init", length)
+        steps["auto_init"] = True
+    current = settings.save_planes
+    if not steps and current is not None and np.array_equal(current, planes):
+        return settings
+    return dataclasses.replace(settings, save_planes=planes, n_save=None, **steps)
 
 
 def _scheme(settings: SimulationSettings) -> AbsorberScheme:

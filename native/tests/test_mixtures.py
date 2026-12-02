@@ -22,7 +22,8 @@ from solprop.translate.problem import PropagationProblem
 from solprop.translate.run_request import RunRequest
 
 from solprop_native import NativeBackend, _core
-from solprop_native.backend import (
+from solprop_native._core import _testing  # pyright: ignore[reportPrivateUsage]
+from solprop_native._lowering import (
     _lower,  # pyright: ignore[reportPrivateUsage] - corrupt native payloads
     _LowerPlan,  # pyright: ignore[reportPrivateUsage] - corrupt native payloads
 )
@@ -33,7 +34,7 @@ def mixture_case() -> tuple[PropagationProblem, RunRequest, FieldGrid]:
     """Declare nitrogen and oxygen channels with optmat's molecular rates."""
     mixture = Mixture.air(1.0)
     grid = FieldGrid.from_limits(1e-4, 800e-9, (400e-9, 2e-6), 400e-15, ffac=4.0)
-    mode = MarcatiliMode(30e-6, mixture=mixture, cladding=1.45, loss=False)
+    mode = MarcatiliMode(30e-6, mixture=mixture, cladding=1.45, loss_scale=0.0)
     responses = responses_for(
         mixture,
         thg=False,
@@ -77,7 +78,7 @@ def test_species_statistics_preserve_an_inert_component_and_close(
         assert backend.metadata()["plasma_channels"] == 2
     finally:
         backend.close()
-    assert backend._native_state.closed  # pyright: ignore[reportPrivateUsage] - lifecycle
+    assert backend._workspace.closed  # pyright: ignore[reportPrivateUsage] - lifecycle
     backend.close()
 
 
@@ -119,7 +120,7 @@ def test_native_channel_payload_refusals(
             plasma.channel_coefficients = np.empty(0)
         plasma.channel_parameters = parameters
         with pytest.raises(ValueError, match=r"channel|Channel|plasma"):
-            _core.State(payload)
+            _core.Workspace(payload)
     finally:
         backend.close()
 
@@ -130,13 +131,22 @@ def test_native_statistics_refuse_channel_preionisation_shape(
     problem, run_request, grid = mixture_case
     backend = NativeBackend(problem, run_request, grid=grid)
     try:
-        load_native(backend, problem.initial.field0, clear_fsal=False)
+        load_native(backend, problem.initial.field0)
         with pytest.raises(ValueError, match="channel preionisation"):
-            backend._native_state.statistics(  # pyright: ignore[reportPrivateUsage] - native refusal
-                1 << 11, np.empty(0), np.empty(0), 0.0, 1.0, 0.0, 1.0, np.zeros(1)
+            _testing.statistics(
+                backend._workspace,  # pyright: ignore[reportPrivateUsage] - native refusal
+                1 << 11,
+                np.empty(0),
+                np.empty(0),
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                np.zeros(1),
             )
         with pytest.raises(ValueError, match="channel preionisation"):
-            backend._native_state.statistics(  # pyright: ignore[reportPrivateUsage] - native refusal
+            _testing.statistics(
+                backend._workspace,  # pyright: ignore[reportPrivateUsage] - native refusal
                 1 << 11,
                 np.empty(0),
                 np.empty(0),

@@ -4,7 +4,7 @@
 
 """The open setup: its recipe, undo, checks and files, apart from any window.
 
-Both windows hold one of these. It owns the recipe model, the undo stack, the kernel's
+The window holds one of these. It owns the recipe model, the undo stack, the kernel's
 check and summary of each revision, the route's description, saving and the recovery
 copy, and says what happened through signals, so a window only shows the result.
 """
@@ -268,8 +268,11 @@ class SetupDocument(QObject):
         adapt = self._adapt.pop(reply.request_id, None)
         if purpose.startswith("describe-") and reply.ok and isinstance(value, dict):
             route = str(value["route"])
-            self.descriptions[route] = value
-            self.described.emit(route)
+            # A route asked ahead and asked again as its setup opened can be
+            # answered twice; a second answer would rebuild the sheet for nothing.
+            if route not in self.descriptions:
+                self.descriptions[route] = value
+                self.described.emit(route)
         elif purpose == "example" and reply.ok and isinstance(value, str):
             model = RecipeModel(value)
             if adapt is not None:
@@ -305,21 +308,20 @@ class SetupDocument(QObject):
                 self._adapt[request] = adapt
 
     def open_recipe(self, path: str | Path) -> None:
-        """Open a recipe file.
+        """Open a recipe file; one that cannot be read is said, and nothing is lost.
 
         Parameters
         ----------
         path : str or pathlib.Path
             The file.
         """
-        if not self.may_discard():
-            return
         try:
             model = RecipeModel.load(path)
         except (OSError, ValueError) as error:
             self.message.emit(f"Cannot open {path}: {error}")
             return
-        self.set_model(model, base=str(Path(path).parent))
+        if self.may_discard():
+            self.set_model(model, base=str(Path(path).parent))
 
     def open_text(self, text: str, base: str | None) -> None:
         """Open a recipe's text as a new, unsaved setup.
