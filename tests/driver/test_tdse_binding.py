@@ -382,6 +382,14 @@ def test_binding_maps_required_results_without_scaling(provider, model):
         binding.reserve(1)
 
 
+def test_sae_binding_refuses_the_hacc_setup_cache(provider, tmp_path):
+    with pytest.raises(BackendError, match="haCC setup cache"):
+        tdse.prepare_binding(
+            _descriptor("tdse_native"), TDSEExecution(hacc_cache=tmp_path), 2
+        )
+    assert provider.created == []
+
+
 def test_binding_diagnostic_reuse_requires_exact_fields(provider):
     binding = tdse.prepare_binding(_descriptor(), TDSEExecution(), 1)
     fields = np.ones((1, _SAMPLES))

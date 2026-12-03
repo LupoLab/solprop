@@ -188,6 +188,56 @@ def test_custom_preparation_calls_prepare_and_warns_once(fake):
     binding.close()
 
 
+@pytest.mark.parametrize("basis", [preset_basis(1, "fast"), tiny_basis()])
+def test_setup_cache_reaches_the_provider_and_its_records_the_metadata(
+    fake, tmp_path, basis
+):
+    directory = tmp_path / "hacc-cache"
+    binding = _bind(
+        _descriptor(basis), TDSEExecution(max_batch_rows=2, hacc_cache=directory)
+    )
+    # The same directory goes to the model's preparation and to every plan.
+    assert fake.prepare_options == [{"cache": str(directory)}]
+    assert [arguments["cache"] for arguments in fake.plan_arguments] == [
+        str(directory)
+    ] * len(fake.plan_arguments)
+    metadata = _meta(binding)
+    assert metadata["execution"]["hacc_cache"] == str(directory)
+    neutral = metadata["hacc"]["neutral_cache"]
+    assert (neutral["kind"], neutral["origin"], neutral["key"]) == (
+        "neutral",
+        "built",
+        "n" * 64,
+    )
+    assert neutral["builder"] == dataclasses.asdict(FakeBuild())
+    for plan in metadata["plans"].values():
+        kernel = plan["kernel_cache"]
+        assert (kernel["kind"], kernel["origin"], kernel["key"]) == (
+            "kernel",
+            "built",
+            "k" * 64,
+        )
+        assert kernel["builder"] == dataclasses.asdict(FakeBuild())
+    binding.close()
+
+
+@pytest.mark.parametrize("cache_keyword", [True, False])
+def test_without_a_setup_cache_no_cache_keyword_is_sent(fake, cache_keyword):
+    # A provider that predates the setup cache takes no ``cache`` keyword; the
+    # provider's own environment variable stays its only route.
+    fake.cache_keyword = cache_keyword
+    binding = _bind(_descriptor(preset_basis(1, "fast")))
+    assert fake.prepare_options == [{}]
+    assert fake.plan_arguments and all(
+        "cache" not in arguments for arguments in fake.plan_arguments
+    )
+    metadata = _meta(binding)
+    assert metadata["execution"]["hacc_cache"] is None
+    assert metadata["hacc"]["neutral_cache"] is None
+    assert all(plan["kernel_cache"] is None for plan in metadata["plans"].values())
+    binding.close()
+
+
 def test_shared_model_memory_is_counted_once_across_plan_sizes(fake):
     binding = _bind(_descriptor(), n_nodes=3)
     ledger = binding.memory_ledger()

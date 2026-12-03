@@ -17,6 +17,7 @@ SEP 20 the haCC model, the window and the consistency policy; the manual page is
 """
 
 import math
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import KW_ONLY, asdict, dataclass, field
@@ -637,6 +638,13 @@ class TDSEExecution:
         Positive limit on attempted provider calls, including failures and diagnostics.
     complement : {'deterministic', 'vendor_blas'}
         Explicit provider projector arithmetic; availability is checked at preparation.
+    hacc_cache : str or None
+        Directory of the provider's haCC setup cache, which keeps the field-independent
+        order-one kernel and helium neutral between worker starts; held as a string.
+        ``None`` passes nothing, so the provider follows its own environment variable
+        ``PYRORAPTOR_HACC_CACHE`` (no cache when that is unset). haCC responses only;
+        the provider must accept a ``cache`` argument. Never part of the resume
+        identity.
     """
 
     device: Literal["cpu", "cuda", "hip"] = "cpu"
@@ -644,6 +652,7 @@ class TDSEExecution:
     max_batch_rows: int = 32
     max_atomic_calls: int | None = None
     complement: Literal["deterministic", "vendor_blas"] = "deterministic"
+    hacc_cache: str | os.PathLike[str] | None = None
 
     def __post_init__(self) -> None:
         """Validate resource limits without importing or initializing a runtime."""
@@ -651,6 +660,15 @@ class TDSEExecution:
             raise MaterialError("TDSE device must be cpu, cuda or hip")
         if self.complement not in ("deterministic", "vendor_blas"):
             raise MaterialError("TDSE complement must be deterministic or vendor_blas")
+        if self.hacc_cache is not None:
+            # A string keeps the execution record JSON-compatible in run metadata.
+            try:
+                directory = os.fspath(self.hacc_cache)
+            except TypeError:
+                directory = None
+            if not isinstance(directory, str) or not directory.strip():
+                raise MaterialError("TDSE hacc_cache must name a directory")
+            object.__setattr__(self, "hacc_cache", directory)
         _count(self.max_batch_rows, "max_batch_rows")
         for name in ("memory_limit", "max_atomic_calls"):
             value = getattr(self, name)

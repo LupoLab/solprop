@@ -301,7 +301,9 @@ class _HaccModel:
     """One prepared haCC model and the output mode its plans use (SEP 20, C1).
 
     The model is entered into the adapter's stack first, so it closes after every plan
-    built on it.
+    built on it. ``cache`` holds the provider's ``cache`` keyword, ``{"cache": path}``
+    when the run names a setup-cache directory and empty otherwise, so that a provider
+    without the keyword is never sent it.
     """
 
     hacc: _Native
@@ -313,6 +315,7 @@ class _HaccModel:
     model: _Native
     outputs: Literal["full", "total_current"] | None
     closure: bool | None
+    cache: Mapping[str, str]
 
     def plan(self, *, rows: int, spacing: float, samples: int) -> _Native:
         """Construct one response plan, choosing the native output mode once.
@@ -331,6 +334,7 @@ class _HaccModel:
             "field": "electric_field",
             "shadow_order": 1,
             "norm_growth_limit": HACC_NORM_GROWTH_LIMIT,
+            **self.cache,
         }
         if self.outputs is None:
             try:
@@ -374,14 +378,21 @@ class _HaccModel:
         )
 
     def record(self) -> dict[str, object]:
-        """Return what the binding needs of the model: mode, closure, preset."""
+        """Return what the binding needs of the model: mode, closure, preset, neutral.
+
+        ``neutral_cache`` is the provider's record of where the helium neutral came
+        from, as plain values; None without a setup cache, or from a provider that
+        keeps no such record.
+        """
         preset = self.preset
+        neutral = getattr(self.model, "neutral_cache", None)
         return {
             "outputs": self.outputs,
             "closure": self.closure,
             "preset": None
             if preset is None
             else {name: getattr(preset, name) for name in _PRESET_FIELDS},
+            "neutral_cache": None if neutral is None else asdict(neutral),
         }
 
 
@@ -536,6 +547,8 @@ class PyroraptorAdapter:
             if not request["defer_plans"]:
                 memory.update(self._build_hacc_plans())
         else:
+            if request["hacc_cache"] is not None:
+                raise BackendError("the haCC setup cache applies to haCC responses")
             memory.update(self._prepare_sae(_rebuild(TDSEBasis, request["basis"])))
         _admit_memory(memory, request["memory_limit"])
         return self._prepared(memory)
@@ -630,13 +643,17 @@ class PyroraptorAdapter:
             )
         hacc = _hacc_surface(self._provider)
         atom, native_basis, gauge = _hacc_objects(self._provider, hacc, basis)
+        # Only a named directory is passed: a provider without the keyword keeps
+        # working, and without one the provider reads its own environment variable.
+        directory = request["hacc_cache"]
+        cache = {} if directory is None else {"cache": directory}
         preset: _Native = None
         if basis.preset is not None:
             preset = self._verified_preset(hacc, basis)
-            prepared = preset.prepare()
+            prepared = preset.prepare(**cache)
         else:
             prepared = hacc.prepare(
-                atom, native_basis, gauge=gauge, cut_energy=basis.cut_energy
+                atom, native_basis, gauge=gauge, cut_energy=basis.cut_energy, **cache
             )
         model = self._stack.enter_context(prepared)
         # The native output mode: compact with the escaped-electron closure, full
@@ -653,7 +670,16 @@ class PyroraptorAdapter:
         if request["archive_outputs"] == "full":
             outputs = "full"
         self._hacc = _HaccModel(
-            hacc, basis, atom, native_basis, gauge, preset, model, outputs, closure
+            hacc,
+            basis,
+            atom,
+            native_basis,
+            gauge,
+            preset,
+            model,
+            outputs,
+            closure,
+            cache,
         )
         return self._hacc
 
