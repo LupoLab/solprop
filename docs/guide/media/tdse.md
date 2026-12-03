@@ -158,7 +158,7 @@ frozen and carries a stable identity digest of its resolved fields.
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
 | `TDSEAtomicWindow` | the driven interval and its taper |
 | `TDSEConsistency` | the haCC check's bounds and its `enforce` switch |
-| `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls` and `complement` |
+| `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls`, `complement` and, for haCC, the setup cache directory `hacc_cache` |
 
 Execution resources are not part of the scientific identity. With the provider installed,
 {func}`~solprop.driver.tdse.basis_from_preset` resolves an SAE preset and
@@ -264,6 +264,34 @@ between steps: the worker is ended at once, the call in flight stays charged, an
 ends at its last accepted step with a terminal checkpoint. A call has no time limit. A
 capped or interrupted run resumes; the gate and window are part of the resume
 identity, so a run never resumes under another one.
+
+### Keeping the haCC setup between starts
+
+Every start or resume of a haCC run prepares the model and builds the order-one
+response kernel in the provider's worker, which takes minutes before the first call.
+Pyroraptor can keep both field-independent parts, the helium neutral and the kernel,
+in a setup cache directory and load them at the next start. Name the directory with
+`TDSEExecution(hacc_cache=...)`:
+
+```text
+tdse_execution=TDSEExecution(max_batch_rows=6, hacc_cache="/scratch/hacc-cache")
+```
+
+solprop passes it to the provider's model preparation and to every response plan,
+the consistency check's included. Left at `None`, the default, nothing is passed, and
+the provider follows its own `PYRORAPTOR_HACC_CACHE` environment variable, which the
+worker inherits; with neither set nothing is cached. A Pyroraptor that predates the
+cache refuses the keyword, so name a directory only with a build that has it. The
+directory is an execution resource, outside the resume identity, so a run can resume
+with another one or none. An SAE response refuses it.
+
+The provider's record of where each part came from is kept in the TDSE entry of the
+run's execution record (`tdse`), beside the plan records, and in the raw response
+archive's binding record: `hacc["neutral_cache"]` for the neutral and
+`plans[<rows>]["kernel_cache"]` for each plan's kernel, each giving whether the part was built or loaded, the entry's
+key and path, and the build that made it. Both are `None` without a cache. A kernel
+loaded from another build or thread count agrees with a fresh one to rounding, not
+necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 
 ## The raw response archive
 
