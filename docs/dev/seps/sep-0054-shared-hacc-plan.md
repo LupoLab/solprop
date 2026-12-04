@@ -7,8 +7,8 @@
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-04) |
 | **Status** | Draft |
-| **Review status** | Not reviewed |
-| **Reviewers** | — |
+| **Review status** | In review |
+| **Reviewers** | Opus 5.5 (AI) |
 | **Type** | Feature |
 | **Created** | 2026-12-04 |
 | **Resolution** | — |
@@ -733,3 +733,454 @@ Nothing is implemented.
   (Q5). Tracking issue: [#963](https://github.com/LupoLab/solprop/issues/963). The
   scan that starts the server itself was given back to
   [#962](https://github.com/LupoLab/solprop/issues/962).
+- 2026-12-04: Independent AI review of Part I at 3f26c016 (Opus 5.5), recorded below
+  with its findings R1 to R16. The human review is pending.
+
+### AI review — 2026-12-04
+
+An independent review of Part I at 3f26c016 by Opus 5.5, which had no part in the
+drafting. It checked the draft against SEP 0, solprop's code and the provider's accepted
+design. The reviewer's text follows, with its priorities: blocking (fix before
+acceptance), should, minor. One home-directory path spelling was replaced by words, as
+the public tree requires.
+
+The proposal is well grounded. Most of what §3.1 says about present behaviour is
+accurate, the options tables are honest, and the decision to leave the server to the
+provider is right. It is not yet fit for acceptance. Three gaps must be fixed first: the
+order of attaching, charging and archiving inside an evaluation is not specified and
+cannot be what §6.5 promises; the long-wait reporting of §6.6 contradicts the claim of
+§6.1 that the worker protocol is unchanged; and the device gate of §7.4 has a criterion
+that is either vacuous or undefined, plus a perturbation model that does not match the
+error it gates. Several further points concern the end of a run, reattachment and the
+consistency check. Each has a run stall or stop in a way the draft does not describe.
+The draft is ready for human review provided R1 to R3 are read as blocking.
+
+#### R1. Attaching, charging and archiving happen in an order the draft does not specify, and it cannot keep its own promises
+
+**Sections:** 6.5, 6.6, 7.1 (T6), 11. **Priority:** blocking.
+
+§6.5 says a refused attachment, or no place within `attach_timeout`, charges nothing.
+§6.6 attaches "at the first evaluation". Today `_ProviderBinding.evaluate`
+(`src/solprop/driver/tdse.py`) works in this order:
+
+1. it writes the evaluation's input to the archive (`_archive_begin`);
+2. it counts a logical evaluation (`AtomicCallBudget.begin_evaluation`);
+3. it charges the call (`charge`);
+4. only then does it send the worker its `evaluate` request.
+
+If the client is constructed inside the worker's first `evaluate` request, which is
+where the provider attaches, the call is already charged and an archive evaluation is
+already open when the refusal or time-out arrives. T6's oracle ("nothing is charged")
+would then fail against the design as written. A separate `attach` request would also
+tell the parent which phase it is waiting in (see R2).
+
+The phases make this worse. Phase 1 must pass T6 and T7 (refusal at attachment), but
+"attachment at the first evaluation" is a phase 2 deliverable, so phase 1 has no defined
+attach point.
+
+**Recommendation:** State that shared mode adds an `attach` worker request. The binding
+sends it in `evaluate` after its own checks and before `_archive_begin`,
+`begin_evaluation` and `charge`, and only when no client is attached. Reattachment
+inside a charged call (§6.5) stays inside the `evaluate` request. Move the attach point
+into phase 1, or move T6 and T7 to phase 2.
+
+#### R2. Reporting the phase of a long wait contradicts "the worker and its protocol are unchanged"
+
+**Sections:** 5.2, 6.1, 6.6. **Priority:** blocking.
+
+§6.6 says "the adapter reports the phase of a long wait to the parent, which logs it at
+intervals". §5.2 promises a log of the time spent waiting for a place. The worker cannot
+do either as it stands:
+
+- `main` in `src/solprop/driver/_source_worker.py` sends exactly one `reply` or `error`
+  per request, after `adapter.handle` returns.
+- The adapter has no channel to send anything earlier.
+- `Worker.request` treats any message other than `reply` as a protocol error and kills
+  the worker.
+
+Two implementers would resolve this differently: one changes the protocol (bumping
+`PROTOCOL_VERSION`, against §6.1), the other drops the phase reporting.
+
+**Recommendation:** Keep the protocol unchanged. With R1's separate `attach` request,
+the parent knows by itself whether it is waiting for a place (`attach` pending) or for a
+round, march or reconnection (`evaluate` pending), and it logs the elapsed time from
+`Worker._wait`. Say so in §6.6. If finer phases are wanted, list the protocol change as
+a deliverable and drop the "unchanged" claim.
+
+#### R3. The §7.4 gate: the unmatched criterion is vacuous or undefined, and the amplification is measured with the wrong perturbation
+
+**Sections:** 4, 7.4, 12 (Q9), 7.1 (T9). **Priority:** blocking.
+
+- **Unmatched sequences.** The criterion "No further apart than each is from a
+  reference at a tenfold tighter `rtol`" has three possible readings:
+  - against the sum of the two errors, it cannot fail, because
+    $|a-b| \le |a-r| + |b-r|$ always holds;
+  - against the smaller error, it fails for correct runs;
+  - against the larger error, it is usable, but the draft does not say this is meant.
+
+  Nor does it say on which device and plan the reference runs.
+- **The perturbation model.** $A$ is measured by multiplying each returned current row
+  by $1 + \eta\xi$, which leaves each row's spectrum unchanged in shape. Device rounding
+  is not proportional to the signal. It is measured "relative to a row's peak", and the
+  provider reports it as a difference spectrum relative to the peak spectral amplitude.
+  In a weak band such as 90 to 200 nm, its relative content is therefore far larger
+  than a scaled copy of the current. $A$ measured this way underestimates the 90 to
+  200 nm amplification, so the gate $100\,A\,\epsilon$ can fail for a correct
+  implementation.
+- **Undefined details.**
+  - "Relative change of the output field over a band" is not defined (which norm, at
+    which plane).
+  - "A fixed draw of unit size" does not say whether it is a random sign or a normal
+    variate, or whether it is drawn per row or per sample.
+  - A single draw gives a single sample of $A$.
+  - Independent draws per call add in quadrature, while a systematic route bias adds
+    linearly: up to about √(number of calls).
+- **Where to compare.** With `step_planes=1` (the TDSE default, `Simulation`
+  docstring), matched runs save at step positions that differ at $O(\epsilon)$. The
+  comparison must be at landed planes.
+- **The value of $\epsilon$.** "$\epsilon$ the spread the provider has measured and
+  published": the provider is not public (#248), so the gate's value would rest on
+  private material. $\epsilon$ measured on another card or backend may not apply to the
+  phase 4 device.
+- **T9.** T9 shows that a legitimate perturbation passes. It never shows that the gate
+  fails on a defect.
+
+**Recommendation:**
+
+- Define the perturbation as additive, $\eta\,\max|j_r|$ times a fixed, seeded
+  broadband pattern drawn per row, per sample and per call.
+- Define the band norm (for example, the L2 norm of the band-limited spectral
+  difference over that of the reference) and the plane (the final landed plane).
+- Take $A$ as the maximum over several seeds, and also measure it with a perturbation
+  of one sign throughout.
+- Require the perturbed host run to make the same decisions as the unperturbed one, or
+  reduce $\eta$.
+- State the unmatched criterion as
+  $|E_s - E_p| \le \max(|E_s - E_{\rm ref}|, |E_p - E_{\rm ref}|)$, name the
+  reference's device and plan, and say it is meaningful only when that maximum exceeds
+  rounding.
+- Record $\epsilon$, its card and build in the phase 4 report, in solprop's tree.
+- Add to T9 a perturbation of $10^3\,A\,\eta$ that must fail.
+
+#### R4. A run that ends, or fails on the optical side, stays attached while it writes its records, which stalls every other run
+
+**Sections:** 6.6 (pauses table, "Stopping"), 9 (Risks). **Priority:** should.
+
+"A run that ends for any reason closes its client before its other resources" has no
+mechanism behind it:
+
+- `run_service` in `src/solprop/driver/session_loop.py` writes the terminal record and
+  any checkpoint before the run's error propagates.
+- After success, the final plane and terminal record are written before
+  `Simulation.run` reaches `_close_run`.
+- `_close_run` (`src/solprop/driver/tdse_run.py`) closes the backend before the binding.
+
+The client stays attached until all of that is done, and so does the client of a run
+that stopped at `reserve` on its budget. Every round meanwhile waits for it: up to the
+stall timeout (300 s by default), then two plan rebuilds. Only a worker kill (a TDSE
+failure or a stop) detaches at once.
+
+**Recommendation:**
+
+- Add a binding method that detaches the client (closes the `SharedPlan`, keeping the
+  worker and the records).
+- The session loop calls it when the march has made its last evaluation, and first on
+  every exit path before records are written.
+- Close the binding's client before the backend in `_close_run`.
+- Add the end of a run and an optical-side failure to the pauses table and to T3.
+
+#### R5. Reattachment after eviction or restart has two timeouts and no rule; some failure cases are not covered
+
+**Sections:** 3.2, 5.1, 6.5, 5.3. **Priority:** should.
+
+- **Eviction.** Under the provider's rule, a suspended client loses its place after a
+  second timeout only when another client is waiting. The evicted run's reattachment
+  therefore normally has to wait for a place, and that wait can last until some other
+  run ends (hours). The draft does not say whether `reconnect_timeout` (600 s, cause
+  `server`) or `attach_timeout` (no limit by default) governs it. A cause of `server`
+  would also be wrong, since the server is fine.
+- **Restart.** After a restart, places are given again in order of reattachment, and
+  runs that held places may now wait. The provider adds a proviso §3.2 omits: a
+  restarted server has no lattice until the first client reattaches, and that client
+  fixes it.
+- **No server at the path.** Not covered: no socket at the path at the first attachment
+  (ENOENT or connection refused), as happens for a mistyped path or a `Slurm` or
+  `Queue` scan point on another node. Is that "lost" (retry for 600 s) or a
+  configuration error?
+- **A degraded server.** After a failed rebuild, the provider refuses newcomers "with
+  the reason". §6.5 would treat that as a configuration error of the run, with no retry.
+
+**Recommendation:**
+
+- Specify: a reattachment wait for a place counts against `attach_timeout`, and the
+  loss of the server against `reconnect_timeout`, each recorded with its own cause.
+- Treat "no server at the path" at first attachment as a configuration error, naming
+  the path.
+- Add the degraded-server refusal to P1.
+- Say in §5.3 and §8 that all clients must run on the server's machine. A multi-node
+  `Slurm` scan needs one server per node and per-node socket paths.
+
+#### R6. §3.2 misstates or omits parts of the provider's contract that solprop's design depends on
+
+**Sections:** 3.2, 5.3, 4, 7.3. **Priority:** should.
+
+Against the provider's accepted design:
+
+- **The model.** The model is fixed when the server starts (`--preset` on the command
+  line; any `hacc` model only through the `PlanServer` object), not by "the first
+  client". The first client fixes the lattice and settings. A custom `HaccBasis`
+  therefore needs a server started from Python with exactly the provider objects that
+  `_hacc_objects` (`src/solprop/driver/_pyroraptor.py`) builds. Neither §5.3 nor §8
+  says how a user does that.
+- **Admission.** The first client's attachment makes the server build its plan at
+  `max_rows`. With a cold kernel cache, that includes building the kernel, measured at
+  119 s on the production window. Whether `attach_timeout` covers that build is not
+  stated by either side.
+- **Host batch-independence.** It holds only given bitwise-identical setup (the same
+  kernel entry and thread count). The solprop worker's private plan uses the whole
+  thread budget and the run's `hacc_cache`, so §4's "on a host a row's result does not
+  depend on its batch" does not carry over to a private-against-shared comparison
+  without that proviso.
+- **Identical settings.** The shadow route is among them
+  (`ResponsePlanInfo.shadow_route`).
+- **Omissions.** The restart proviso (R5), the degraded-server mode (R5), and "one
+  thread at a time" are missing.
+
+Once these are added, §3.2 is enough for an implementer who cannot see the provider's
+repository.
+
+**Recommendation:** Correct the model sentence, add the items above, and add a manual
+paragraph on starting a server for a custom basis.
+
+#### R7. The §5.4 requests: some are already provided, one is missing, and the provider's design is frozen
+
+**Sections:** 5.4, 6.5, 11. **Priority:** should.
+
+- **P1.** An attachment time-out is already a distinct `TimeoutError`, and a refusal
+  already raises `ValueError` or `TypeError`, not `DrivenError`. The real gaps are:
+  - a lost server, an evicted client and a failed march all raise `DrivenError`;
+  - nothing structured names the setting that differs;
+  - a capacity or degraded refusal cannot be told from a mismatch.
+- **P4.** Attaching happens in the `SharedPlan` constructor, so `client.info.build` is
+  available before the first `evaluate`. Only the statement of the revision rule is
+  missing.
+- **P5.** It is partly provided: `BuildInfo` in the provider's `_build.py` is documented
+  to describe the build "without initializing its execution runtime". What remains is
+  importing the package and holding a client.
+- **P2, P3 and P6** are real gaps. On P3: the neutral's cache record is an attribute of
+  the prepared model, not of the plan's `info`.
+- **Missing requests.**
+  - What `attach_timeout` covers.
+  - A server-instance identifier in `info` or `shared`, so that solprop can record a
+    restart and refuse a server that changed in between.
+- **Process.** The provider's design is accepted and frozen. The requests need an
+  agreed route (provider issues, or an amendment), and §11 should say which phases
+  depend on which answers. The fallbacks in the "Without it" column, such as parsing
+  messages for P1, should be costed: the recommended reconnection option needs P1.
+
+**Recommendation:** Rewrite P1, P4 and P5 as above, add the two missing requests, and
+add a column for "already provided".
+
+#### R8. The consistency check on a cache miss: the lock, device context and standalone check are underspecified
+
+**Sections:** 6.4, 8, 12 (Q1). **Priority:** should.
+
+- **The lock.** The draft does not say which process holds it (it should be the
+  parent), or what happens to a lock left by a run killed with SIGKILL or preempted.
+  `cache_directory()` (`src/solprop/driver/tdse_consistency.py`) defaults to a
+  directory under the user's home, often on a network filesystem shared by several
+  nodes, where file locks are unreliable.
+- **Invalid results.** They are not cached (`evaluate_consistency` writes the cache
+  only for a valid reduction). After an invalid result or a failed holder, each waiter
+  in turn prepares its own model, one after another.
+- **Device context.** On a device build, the worker that prepared the private model
+  keeps its device runtime for the rest of the run: the worker never finalises the
+  provider's runtime (the `_source_worker` exit path). That is the very context P5
+  tries to avoid. Its device memory is also outside the server's admission at
+  `max_rows`, which was made earlier.
+- **The standalone check.** The manual is to recommend running `check_consistency`
+  first, but that function builds a `DiagnosticSession`, whose
+  `_build_record(worker.identity, execution)` refuses `device="hip"` on a host build,
+  which is exactly P5's fallback set-up. It also prepares a model even on a cache hit,
+  because the session is constructed before the cache is read.
+
+**Recommendation:**
+
+- Specify the lock: held by the parent, with an `flock` on a local cache, a stale-lock
+  rule (holder process id and host, plus an age), and what waiters do when they find no
+  entry.
+- State that the worker that computed the check is ended and replaced by a fresh worker
+  before attaching, so that it holds no device context. `_ensure_worker` machinery
+  exists for this.
+- Say how `check_consistency` treats an execution with `shared_plan`: ignore the
+  setting and check on the local build.
+
+#### R9. "Every run of the server stops on a failed march" is presented as settled; it should be an open question
+
+**Sections:** 6.5, 9, 12. **Priority:** should.
+
+Today a failure ends only the run whose plan failed. In shared mode, one transient
+device fault ends every run of the scan, and each is charged a failed call. A lost
+server, by contrast, is retried for 600 s. The asymmetry is a design choice with a large
+blast radius, and the draft gives only "the march is the shared computation" as its
+reason.
+
+**Recommendation:** Add a question Q10. The options are: today's rule; one resubmission
+of the same drive after a failed march, recorded and not charged again, as for a lost
+server; or reattach-and-retry only when the provider marks the failure as not caused by
+any submitted row (another P1 distinction).
+
+#### R10. The CI verification has gaps: the exact oracle for T1, the concurrency harness, and missing tests
+
+**Sections:** 7.1, 7.2. **Priority:** should.
+
+- **T1 on native.** T1 asserts that the saved fields are exactly equal to a private
+  run, and §7.2 runs it on native. SEP 25 and `AGENTS.md` require no bitwise agreement
+  across "repeated propagation runs", and keep exact equality for structural contracts.
+  A threaded native reduction can break T1 without any defect.
+- **The harness.** Clients live in the run's worker processes, so the "in-process"
+  manufactured server must be reachable across processes. The draft does not say
+  whether the two concurrent runs are threads of the test process (where only a
+  `StopFlag` cancels a run, and one thread budget serves the process) or subprocesses,
+  nor how the controlled clock reaches the server. T2's exact batch sequence depends on
+  when a join lands relative to a round; the test must order joins explicitly.
+- **Missing tests for promised behaviour.**
+  - The memory admission of §6.3.
+  - The archive's `shared` field (R12).
+  - The closure fallback of a custom mixed gauge in shared mode.
+  - Refusal by a provider without `hacc.SharedPlan` (§9).
+  - A revision change at reattachment.
+  - No server at the path (R5).
+  - The detach at the end of a run (R4).
+  - The lock's stale and invalid cases (R8).
+- **macOS socket paths.** pytest's `tmp_path` usually exceeds the roughly 104-byte
+  limit for a Unix socket path, which the provider refuses.
+
+**Recommendation:**
+
+- Make T1 exact on the drives and currents crossing the transport (structural), and on
+  `numpy_ref` fields. On native fields, use the existing matched-computation budget.
+- Specify the harness: subprocess runs, a socket server in the test process, and a
+  clock advanced over a control channel.
+- Add the tests listed.
+- Create sockets under a short temporary directory.
+
+#### R11. The oracle of §7.3 ("the rounding budget of a matched computation") is undefined for whole propagations
+
+**Sections:** 7.3. **Priority:** should.
+
+No matched-computation budget exists for a whole adaptive propagation. A rounding-level
+difference can flip a decision, after which only an accuracy envelope applies. The two
+shared runs must also run concurrently, which the draft does not say.
+
+**Recommendation:** Give the server and the private plans the same kernel cache
+directory and the same `PYRORAPTOR_THREADS`, and assert bitwise equality of the returned
+rows and of the `numpy_ref` fields. Alternatively, compare single calls rather than
+propagations.
+
+#### R12. The archive change is larger than "the serializer is extended"
+
+**Sections:** 6.7, 5.1, 9. **Priority:** should.
+
+`_write_record` (`src/solprop/output/tdse_archive.py`) stores only the fields its
+`RecordSchema` lists and silently drops others. `RecordSchema`'s own rule is that a
+change of the stored fields bumps its version, so `hacc.total_current_response.v1` and
+`hacc.grid_response.v1` become v2, and the reader must accept both. If the archive's
+`TDSE_ARCHIVE_SCHEMA` were raised instead, `_validate_existing` (exact match) would
+refuse to continue an existing archive on resume. That contradicts §5.1, which says a
+run may move between private and shared plans across a resume. §6.7 discusses only the
+optical output's schema.
+
+**Recommendation:** Name the serializer versions, keep `TDSE_ARCHIVE_SCHEMA` unchanged,
+and make `shared` an optional `structured` field that is `None` for a private plan.
+
+#### R13. Claims in §2 and §3.1 that are wrong or imprecise
+
+**Sections:** 2, 3.1, 6.6. **Priority:** minor.
+
+- `Local` runs points one after another in the calling process
+  (`src/solprop/driver/executors/local.py`), not each "in its own process". The
+  conclusion (each point has its own worker and plan) still holds.
+- SEP 49 measured the hook, the pipe copies and the host source assembly (1 to 2 ms).
+  It did not measure plane saves or running checkpoints, which the pauses table
+  attributes to it.
+- "The gain is expected to grow as the provider's large-batch kernels improve": the
+  provider states the gain after those changes is not known, and those changes also
+  cheapen small batches.
+- `_EXECUTION_SETTINGS` lists the settings that may change after translation. TDSE
+  execution stays out of the resume hash because `RunMetadata` excludes provider
+  execution facts.
+
+**Recommendation:** Correct the four sentences, and mark the first line of the pauses
+table as unmeasured until phase 2.
+
+#### R14. Two implementers would build the binding's shared-mode behaviour differently
+
+**Sections:** 5.1, 6.3. **Priority:** minor.
+
+- Today `_build_record` refuses at binding construction a worker whose execution space
+  differs from `device`. State that shared mode skips that check for the worker and
+  applies it to `client.info.build`.
+- The revision check is weak when either side reports
+  `source_revision == "unversioned"`.
+- Say what `plans_built`, `build_plans`, `reserve` (`_ensure_plans`) and
+  `_ensure_worker` (which re-prepares the model today) do in shared mode.
+- The transport memory should add the client's socket copies in the worker.
+
+**Recommendation:** Add these to the §6.3 table, and refuse or warn on an unversioned
+revision.
+
+#### R15. Theory: small gaps
+
+**Sections:** 4. **Priority:** minor.
+
+- The scale $s$ is not defined. The provider defines it as the largest represented
+  velocity plus $\max|A|$.
+- The draft should say that the bound gates nothing in solprop; only $\epsilon$ does.
+- An error estimate moves by $A'\epsilon$, not $\epsilon$.
+- Under `--fixed-rows`, reproducibility needs the row's position in the batch to stay
+  fixed as well as the batch size.
+
+**Recommendation:** Add one sentence for each.
+
+#### R16. Documentation
+
+**Sections:** 8, 11. **Priority:** minor.
+
+- "The scan guide" is ambiguous: there are both `docs/guide/workflows/scans.md` and
+  `docs/guide/front-end/scans.md`.
+- Phase 4 depends on the provider publishing $\epsilon$ and on approved device time.
+  Say what happens to the SEP if either never comes.
+
+**Recommendation:** Name the scan page, and state the fallback for phase 4.
+
+#### Checked and found correct
+
+- `TDSEExecution`'s fields and the default of 32 for `max_batch_rows`.
+- `_verified_preset`: identity, numeric fields and device admission.
+- `defer_plans` in `_prepare_atomic`.
+- `_row_chunks` and `_build_hacc_plans` (one plan per chunk size, one request per
+  chunk).
+- The closure fallback on a `ValueError` containing "closure", and full plans for a
+  full archive.
+- The fields that `check_info` compares.
+- The consistency cache key, and the protocol lattice of 1,601 samples at 25 as.
+- `AtomicCallBudget`: charge before the call, no refund, failed calls counted apart.
+- A failure kills the worker and raises `BackendError`; `_ensure_worker` requires the
+  same build.
+- Polling every 0.2 s in `Worker._wait`, and the process-group kill on a stop; the
+  `interrupted` archive record.
+- The order of calls in `Simulation.run`: prepare, backend, restore, gate, then
+  `open_run` in the session loop.
+- Resume compares only the ledger against `max_atomic_calls`.
+- The frozen tables in `tests/backends/test_driver.py` do not name TDSE execution.
+- The SEP 25 quotations.
+- The provider's measurements (1.6 and 1.8 times; 91.7 s and 133 s) and the bound's
+  arithmetic ($9\times10^{-5}$ atomic units, $3\times10^{-17}$ C m/s, 0.4% of the
+  peak).
+
+#### Not checked
+
+- The open issues named (#246 to #963), as GitHub was not reachable.
+- The provider's server and client, which do not exist yet.
+- Whether `Simulation.estimate` touches the binding.
