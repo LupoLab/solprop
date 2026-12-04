@@ -1138,6 +1138,9 @@ Nothing is implemented.
   Travers decided Q1 again (no private model on a device build), amended Q9 (the
   amplification at the size of the spread) and decided the new Q12 (a degraded
   server), each as recommended.
+- 2026-12-04: Second independent AI review (Opus 5.5), of Part I at 50eb4a72, recorded
+  at the end of this part with its findings R17 to R31. It is not yet answered, and
+  Part I is as the reviewer read it. The human review is pending.
 
 ### AI review — 2026-12-04
 
@@ -1680,3 +1683,237 @@ the session loop's terminal records.
   `--fixed-rows` needs.
 - **R16. Accepted.** §8 names the scan page, and §11 states what happens to phase 4 if
   the provider's spread or the device time does not come.
+
+### AI review (second) — 2026-12-04
+
+An independent review of Part I at 50eb4a72 by Opus 5.5, which had no part in drafting it. It was checked against SEP 0 and the template, against solprop's code at `origin/main`, and against the provider's accepted design and its answers to P1 to P8.
+
+The revision follows the provider's answers closely. I checked §3.2 point by point against those answers and found it correct, apart from a few small omissions. The error classes, the status query, the round's record, the version rule and the degraded state are all stated the way the provider gives them. The new consistency rule (§6.4) is a real improvement. The trouble is in how the revised sections meet the code. Two things are wrong as written:
+
+- The degraded-server retry at a first attachment assumes the worker survives a failed request. The worker never survives one.
+- T12 expects a second custom mixed-gauge run to attach to a server fixed at the full selection. Under §6.3 and §6.5 as written, that run is refused for a settings mismatch.
+
+Several reattachment cases inside a charged call also have no rule, and the adapter keeps records in the worker that are lost whenever the worker is killed. I would send Part I to the human review now, but not to acceptance until R17 and R18 are fixed. R19 to R26 should be fixed before implementation starts.
+
+#### R17. A failed `attach` request kills the worker, so the binding cannot "send the request again at intervals", and §6.1's "the worker is unchanged" does not hold
+
+**Sections:** 6.1, 6.5 (degraded server; the paragraph on the two retry places), 6.6 (Waiting), 7.1 (T14). **Priority:** blocking.
+
+§6.5 says: "At a first attachment the `attach` request fails with the cause, and the binding logs the warning and sends the request again at intervals." §6.1 says: "The worker (`solprop.driver._source_worker`) and its protocol are unchanged."
+
+In `src/solprop/driver/_source_worker.py`, `Worker.request` wraps its wait in `except BaseException: self.kill(); raise`. A `RemoteError`, which is what an adapter exception becomes, is raised from `Worker._wait` inside that block. Every failed request therefore ends the worker. The docstring says so too: "Either way the worker is ended: it is never used again after a failure." Each retry of `attach` after a `ServerDegradedError` would therefore have to go through `_ensure_worker`: a new worker, its handshake, a `prepare` request with its own status query, and the build comparison. The text says none of this. It also does not say how the retry interval relates to that cost, or what happens when the status query inside the repeated `prepare` itself reports the server as degraded.
+
+There is a second, smaller point. The parent "logs the time waited at intervals" (§6.6), but the only loop that runs while a reply is awaited is `Worker._wait`, which is in that same module. Logging from it means changing `_source_worker.py`, even though the frames stay the same.
+
+Two implementers would solve this differently. One restarts the worker on every retry. Another changes `Worker.request` to keep the worker alive after a `RemoteError` from `attach`. A third moves the retry into the adapter, as for a charged call, and gives up the warning during the wait.
+
+**Recommendation:** Choose one design and state it. The least invasive is this: `Worker.request` keeps the worker alive after a `RemoteError` from `attach` and from `detach`, and only from those, because neither leaves state that could be stale. Say so in §6.1 as a change to `_source_worker.py` that leaves the frames and `PROTOCOL_VERSION` alone. Add the logging hook in `Worker._wait` to the same item. If restarting the worker on each retry is preferred instead, say that each retry repeats `prepare` and the status query, and set the interval accordingly. T14 should assert which of the two happens (the worker process identifiers).
+
+#### R18. T12 contradicts §6.3 and §6.5: a second custom mixed-gauge run is refused, not attached, by a server fixed at the full selection
+
+**Sections:** 6.3 (the output selection; `build_plans`), 6.5 (refused attachment), 7.1 (T12), 11. **Priority:** blocking.
+
+T12's oracle reads: "the first attachment falls back to the full selection on the closure refusal; a second run attaches to the server so fixed."
+
+§6.3 says the selection is "Decided by the first attachment, by the same sequence". Today that sequence is `_HaccModel.plan`: try `total_current`, and fall back to `full` on a `ValueError` naming the closure. §6.3 also says: "A server already fixed at the other selection refuses with a `SettingsMismatchError` that names `outputs` alone, which tells it from the closure refusal." §6.5 makes every `SettingsMismatchError` "A configuration error: no retry."
+
+The second run uses the same custom mixed-gauge basis. It tries `total_current` first, so the server, already fixed at `full`, raises `SettingsMismatchError` with `settings == ("outputs",)`. The provider's answers confirm this: the server compares the settings before any plan is built, and only a server without a lattice produces the closure refusal. As written, the second run stops. T12 would fail against the design.
+
+The same gap reaches `build_plans`. `refusal(...)` needs an `outputs` argument. For a custom mixed-gauge basis the selection is not decided until the first plan exists (`outputs` is `None` in `_prepare_hacc` for that case), so the text does not say what to pass.
+
+**Recommendation:** Add a rule. For a binding whose selection is still undecided (a custom mixed-gauge basis with no full raw archive), a `SettingsMismatchError` whose `settings` is exactly `("outputs",)` from a server fixed at `full` means "fall back to `full` and attach again". That run is then recorded as a run without the closure, with the same warning as today. At `build_plans`, either take the selection from `status.plan` when a plan is recorded, or leave `outputs` out of the `refusal` comparison for an undecided binding. Every other `outputs` mismatch stays a refusal (Q4). T12 then tests the rule as stated, and a preset run against a server fixed at `full` is refused.
+
+#### R19. A missing server at the first attachment is treated as a configuration error even after the status query at preparation found one
+
+**Sections:** 6.3, 6.5 (no server at the path; the `ServerUnavailableError` paragraph), 12 (Q11). **Priority:** should.
+
+§6.5 says: "`ServerUnavailableError` is one class for a lost server and for a missing one. The run tells them apart by whether it had attached before." With Q11 and the status query at preparation, a run reaches its first attachment only after `prepare` has seen a server at the path.
+
+On a host build, a cache miss means preparing a private model, which takes minutes (§6.4). A run that waits for the cache lock behind other points of a wavelength scan can wait for several of those preparations. If the server is restarted in that time, the first `attach` gets `ServerUnavailableError` and the run is stopped as a mistyped path. The same restart during a call would have been waited for, for up to `reconnect_timeout`. Q11's reason, a wrong path or a point on another machine, has already been ruled out by the status query.
+
+**Recommendation:** Tell the cases apart by whether any status query or attachment has succeeded for this binding, not by whether the run has attached. A `ServerUnavailableError` at the first attachment after a successful status query is the `server` case, retried for `reconnect_timeout`. Charge nothing, since no call is open. Add the case to T4 or T6.
+
+#### R20. Reattachment inside a charged call has no complete rule when the causes combine
+
+**Sections:** 6.5, 6.6, 3.2. **Priority:** should.
+
+The table in §6.5 gives each cause its own clock: `reconnect_timeout` for `server` and `degraded`, and `attach_timeout` for `place` and `evicted`. Inside one call the causes can follow one another, and the text does not say what happens then:
+
+- **A lost server, then a wait in line.** After a restart, places are given again in the order the runs return (§6.5), so the new constructor can block in line. Does `reconnect_timeout` ("in all for this call") keep running while it does? The constructor cannot be interrupted except by `attach_timeout`, whose default is no limit.
+- **A failed march, then a lost server.** If the rebuild after a failed march fails a second time, the server stops (§3.2), and the resubmission sees `ServerUnavailableError`. After reconnecting, does a further `RoundFailedError` count as "the second march" that ends the run (Q10), or as a first one?
+- **A refusal at a reattachment.** A restarted server whose lattice was fixed first by a run with other settings, a smaller `--max-rows`, or a server of another family. §6.5 says another revision "refuses the attachment" and another family "stops the run". It does not say whether that stop counts as a failed call, how it is classified, or what is recorded.
+- **A failed admission build.** §3.2 says the first client "gets the exception the build raised". At a first attachment, or at the first reattachment to a restarted server, that is neither a closure refusal nor any row of §6.5 (it could be a `DrivenError` from the device, for example).
+- **No place at a later attachment.** The budget column says "Nothing is charged at a first attachment"; for a later one the call is already charged, and whether running out of time there counts as a failed call is not stated.
+
+**Recommendation:** Replace the per-cause rows for a charged call with one state table for the adapter's reattachment loop. For each outcome of a constructor or of `evaluate`, give the next action, the clock it uses, whether that clock is shared across causes within the call, and whether the stop is a failed call. For example:
+
+- `reconnect_timeout` bounds the whole loop.
+- `attach_timeout` bounds each wait in line.
+- At most one `RoundFailedError` resubmission per call, whatever reconnections lie between.
+- Refusals and a failed admission build end the run with a failed call and the classification of R21.
+
+#### R21. The adapter's records and the errors' attributes do not reach the parent as the worker stands
+
+**Sections:** 6.3, 6.5, 6.6, 6.7, 5.4 (P1, P6). **Priority:** should.
+
+Several items of §6.7 live in the worker. The adapter "counts and times each reattachment for the record", and "the failure is recorded" after a first failed march. The time spent waiting to attach is "measured" by the adapter. Two facts about the code matter here:
+
+- The only thing that crosses back on success is the `evaluate` reply (`{"kind", "raw", "model_match"}` in `PyroraptorAdapter._result`).
+- On failure, `_error_report` sends exactly `type`, `message`, `classification` and `traceback`.
+
+Any count kept in the adapter is lost when the worker is killed, and a call that ends after reattachments is exactly the case where it is killed. The `settings`, `rows`/`max_rows` and `client`/`server` attributes of the provider's refusals do not cross either, yet §6.5 promises "solprop's names for the settings in the error's `settings`". The provider's answers say both relays work, because each message names what its attributes hold. The design still has to choose one.
+
+`classify` "names the provider's new error classes" (§6.1), but the SEP does not give the strings. Today's vocabulary is `native`, `contract`, `interface` and `unexpected` (plus `worker` and `interrupted` in the binding), and `TDSEArchiveWriter.write_failure` documents only the first four.
+
+**Recommendation:**
+
+- State that every `attach` and `evaluate` reply in shared mode carries the adapter's events since its previous reply: reattachments with cause, duration and new `instance`, a failed march, and the time waited to attach. The binding keeps them, so nothing of record lives only in the worker.
+- State that the adapter maps a refusal's attributes to solprop's setting names before it raises. For example, it can raise a solprop error whose message is already the user-facing one, which `_local_error` rebuilds by class.
+- List the classification strings, extend the `write_failure` docstring to match, and say which ones the binding retries on.
+
+#### R22. The host-build consistency path needs a model the shared-mode `prepare` no longer prepares, and the text does not say where it is prepared or where the worker is replaced
+
+**Sections:** 6.1, 6.3, 6.4, 11. **Priority:** should.
+
+In shared mode, `prepare` "prepares no model and no plan" (§6.3). Today the diagnostic depends on the prepared model. `PyroraptorAdapter._diagnostic_plan` refuses with "the consistency diagnostic needs a haCC binding" unless `self._hacc` exists, and builds its plan from `model.plan(...)` on that prepared model. `_prepare` prepares the model even when `defer_plans` is true. On a host-build cache miss, then, something has to prepare the model inside the lock. §6.1 lists only `attach` and `detach` as new requests, so either `diagnostic_plan` gains that role or a further request is needed.
+
+"The worker that computed the check is ended and replaced by a fresh one before the run attaches" also has no place in the code. `_ensure_worker` replaces only a dead worker. `_consistency_gate` calls `gate_run` and then `binding.build_plans()`, and `build_plans` now needs a live worker for its status query.
+
+Three further gaps:
+
+- §6.4 does not say whether `check_consistency` takes the same lock. A user who runs it for several wavelengths at once on a device build, which is what §6.4 tells that user to do, can still put several models on the card.
+- `flock` can fail outright, rather than merely be unreliable, on some network or parallel filesystems, and the text does not say what happens then.
+- In phase 1, before §6.4 exists (phase 2), a shared-mode run that misses the cache has no defined behaviour.
+
+**Recommendation:**
+
+- Say which request prepares the private model on a host build (for example, `diagnostic_plan` prepares it when none exists), and that the binding kills that worker and starts a fresh one before `build_plans`, inside `_consistency_gate` or the binding's `diagnostic_currents`.
+- Say that `check_consistency` takes the same lock when it computes, and that an `flock` error is logged and the run continues without the lock.
+- State that in phase 1 a cache miss in shared mode is refused, and that phase 1 tests seed the cache.
+
+#### R23. The worker does more on a device build than the provider's "no device use in a client" covers
+
+**Sections:** 3.2 (no device use in a client), 5.4 (P5), 6.3, 6.4. **Priority:** should.
+
+The provider's requirement covers four things: importing the package, constructing a `SharedPlan`, evaluating through it, and reading its records. In shared mode the worker on a device build also does the following:
+
+- builds the handshake identity (`build_info()`);
+- calls `hacc.helium_preset(...)` and builds the preset's unprepared fields in `_verified_preset`;
+- builds the provider's atom, basis and gauge objects (`_hacc_objects`);
+- calls `hacc.server_status` and `ServerStatus.refusal`.
+
+None of these is named in the requirement. §6.4's claim, "A shared-mode run never puts a model on the card", is about the model. The question for the card is the execution runtime, and a context that a worker holds for the whole run is the very thing §6.4 was revised to avoid.
+
+**Recommendation:** Ask the provider to extend the requirement and its device-phase check to the unprepared preset and model objects and to `server_status` and `refusal`, or record why they cannot initialise the runtime. Until then, keep the host-build route as the safe one in the manual, as §8 already does for clients.
+
+#### R24. T1's exact comparison of drives and currents against separate private runs can fail without a defect
+
+**Sections:** 7.1 (T1), 7.2. **Priority:** should.
+
+T1 compares "every drive the server received and every current each run got back, against the same runs on private manufactured plans", with "Drives and currents exact". §7.2 runs T1 on native and says the fields may differ "since a threaded reduction may differ between two runs without any defect". A field that differs at the level of rounding gives a different drive at the next call, and so a different manufactured current. Only the first call's drive is guaranteed to be identical. The exactness belongs to the transport, not to two separate runs.
+
+**Recommendation:** Make T1's exact part a check on each call:
+
+- the drive the server received equals, bit for bit, the drive the binding sent (log it at the binding);
+- the rows returned equal the manufactured function of that drive at the run's rows.
+
+Compare the shared run with the private run only on the fields and within the budget, as now. Keep exact ledgers only where they do not depend on the step sequence, or compare them under a fixed step sequence.
+
+#### R25. The §7.4 gate leaves out run-to-run repeatability and has undefined edge cases
+
+**Sections:** 7.4, 4, 12 (Q9), 11. **Priority:** should.
+
+- **No baseline.** The criterion $\Delta_B(s,p) \le 100\,A_B\,\epsilon$ assumes that batch membership is the only difference between $s$ and $p$. §7.2 says two runs on the native backend may differ with no defect, and §7.4 does not name the backend of the device runs. If two private runs of the same configuration differ, that difference is not covered by $A_B\,\epsilon$, and the gate can fail for correct code. Equally, a gate that passes says nothing about batch dependence.
+- **$\epsilon = 0$.** The provider's short-window figure on the MI300X was bitwise equality. If its measured $\epsilon$ for a family is zero, "rounded up to a power of ten" is undefined, and the gate becomes bitwise equality, which SEP 25 does not ask for.
+- **The runs.** "Run as 2 and as 4 simultaneous runs" does not say whether the runs are identical or differ (in energy, say), nor whether the private runs are simultaneous on the card. Runs that differ can finish at different steps, which changes the batch during the segment.
+- **Shortening.** When no pair is matched, "the segment is shortened and the comparison repeated", but $A_B$ was measured on the longer segment and is not re-measured.
+- **Spectral shape.** $A_B$ is measured with a white pattern of a given maximum, and $\epsilon$ is a maximum relative to the peak. The ratio of in-band norm to maximum depends on the spectrum of the real difference. The factor of 100 has to absorb that, and the text should say so.
+
+**Recommendation:**
+
+- Name the optical backend of the device runs (`numpy_ref`, unless native is shown to repeat bit for bit on that machine).
+- Add a private-against-private repeat on the card. Gate on $\max(100\,A_B\,\epsilon,\ \text{that baseline})$, or require the baseline to be zero.
+- Define the effective size as $\max(\epsilon, \epsilon_{\min})$ with a stated floor.
+- Specify the run set: identical configurations, private runs started together.
+- Re-measure $A_B$ whenever the segment is shortened.
+- Add one sentence saying that the factor of 100 also covers the unknown spectral shape.
+
+#### R26. Several rules of the last revision have no test
+
+**Sections:** 7.1, 11. **Priority:** should.
+
+Not covered by T1 to T14:
+
+- a stop while waiting on the cache lock (§6.4: "The wait polls the stop flag"), during the degraded retries, and during the admission build (T5 lists only place, round, march and lost server);
+- a revision the provider cannot verify, which "warns once as well and records it" (§6.3);
+- a restarted server of another family stopping the run (§6.5; T4 covers only another revision);
+- the case of R19;
+- the cases of R20 (a failed march followed by a lost server; a refusal or failed admission build at reattachment);
+- whatever rule R27 settles for a server that reports itself degraded at preparation.
+
+**Recommendation:** Extend T4, T5 and T14, or add tests, for each item. Put each in the phase that delivers its rule (the lock and degraded stops in phase 2).
+
+#### R27. The status query's `degraded` flag and its latency are not used or bounded
+
+**Sections:** 6.3, 3.2. **Priority:** minor.
+
+The status gives "whether the server is degraded", and the provider's answers say that the consumer reads that flag itself, because `refusal` does not check it. §6.3 does nothing with it at `prepare` or at `build_plans`. The provider also states only a target, not a promise, for how fast the status is answered while the server marches or builds. `timeout=0.0` bounds only the wait for a server at the path, not a slow answer.
+
+**Recommendation:** At preparation, log the warning of §6.5 when `degraded` is true and continue (the first attachment then applies Q12). State that the parent's poll of the stop flag is the only bound on a slow status answer, or give it one.
+
+#### R28. T9's "must fail" depends on which perturbation pattern sets $A$
+
+**Sections:** 7.1 (T9), 7.4. **Priority:** minor.
+
+T9 perturbs rows "when the batch changes" and holds the result to $100\,A\,\eta$, with $A$ "measured as in §7.4". That $A$ is the largest over an independent and a biased pattern. If T9's own perturbation is the independent one and $A$ comes from the biased one, which adds linearly from call to call, then $10^{3}\,\eta$ may pass a gate set by the larger $A$, and the "must fail" oracle does not hold.
+
+**Recommendation:** In T9, measure $A$ with the same pattern and the same calls as T9's perturbation, or state the number of perturbed calls needed for the factor of 10 to hold.
+
+#### R29. §7.3 asserts bitwise `numpy_ref` fields while T1 holds `numpy_ref` fields to a budget; and the setup cache is not shared
+
+**Sections:** 7.1 (T1), 7.2, 7.3. **Priority:** minor.
+
+T1 and §7.2 hold the fields to "each backend's existing budget, not to equality", and the earlier response called this "more cautious" for `numpy_ref`. §7.3 then asserts the saved `numpy_ref` fields bitwise equal. Both cannot be the right expectation of the same backend. §7.3 also shares "one kernel cache directory and one thread count". The provider's condition is "the same prepared model", which also needs the same setup cache: the private runs' `hacc_cache` should be the server's cache.
+
+**Recommendation:** Settle whether `numpy_ref` repeats bit for bit and use that answer in both places. In §7.3, give the private runs' `hacc_cache` the server's cache directory.
+
+#### R30. Where and how the device-build refusal happens is loosely stated
+
+**Sections:** 5.2, 6.4, 7.1 (T8), 9. **Priority:** minor.
+
+§6.4 and T8 say the run is "refused at preparation". The cache is read in `_consistency_gate`, which runs after `_prepare_atomic`, after the backend is selected and after `_restore_atomic` (`Simulation.run`). The gate's existing refusals call `open_run` to write the opened record before raising. The text does not say whether this refusal does the same, or which exception it raises. "A host space" is not defined. In the code it is the set `{"openmp", "serial", "threads"}` in `_build_record`.
+
+**Recommendation:** Say "in the consistency gate, before any model is prepared". Name the exception and whether the opened record is written. Define a host build by that set of execution spaces.
+
+#### R31. Small inaccuracies
+
+**Sections:** 3.2, 6.8. **Priority:** minor.
+
+- §6.8: "0.46 MB each way for a 6-row client" is right for the drive (6 × 9,593 × 8 bytes). The compact reply also carries the order-one shadow total current of the same size, plus the validity mask and the time axis, so the return is about 1 MB.
+- §3.2 omits two points of the provider's answers: a round in which the server refused the client's submission counts in `missed_rounds`, and under `--fixed-rows` a client gets the lowest free block that fits. Neither changes the design.
+
+**Recommendation:** Correct the figure and add the two clauses.
+
+#### Checked and found correct
+
+- `Worker.request` sends one request and gets one reply or error, and ends the worker on any exception, including a `RemoteError`. `_error_report` carries only type, message, classification and traceback. The worker ignores SIGINT and SIGTERM, and a stop kills its process group.
+- `PyroraptorAdapter.classify` tests `DrivenError` first. In the provider, `TDSEError` is the base and `DrivenError` its subclass, so the new `PlanServerError` classes would be classed `native` unless tested first. `AttachRefusedError` (a `TDSEError` and a `ValueError`) classes as `interface`. §5.4's instruction for P1 is right.
+- `_ProviderBinding.evaluate` runs in this order: `_ensure_worker`, archive input, `begin_evaluation`, `charge`, then the request. An interruption releases the reservation and archives `interrupted` without counting a failure. Any other exception kills the worker, counts a failed call and raises `BackendError`.
+- The run's order in `Simulation.run`: `_prepare_atomic` (with `defer_plans` for haCC), backend selection, `_start`, `_restore_atomic`, `_consistency_gate` (`gate_run`, then `build_plans`), then `run_problem`. `serve` calls `open_run` first, writes the terminal record and checkpoint in its `except` before re-raising, and records completion on the `COMPLETED` event. `_close_run` closes the backend, the binding, the archive and the output, in that order.
+- `evaluate_consistency` reads the cache, computes on a miss and writes only a valid reduction. The key is basis identity, provider revision, material, reference wavelength and protocol version. `check_consistency` builds its `DiagnosticSession` before reading the cache, so it prepares a model even on a hit, and the session applies `_build_record` with `device`.
+- `_build_record` refuses a mismatched execution space; the host set is openmp, serial and threads. `_ensure_worker` requires the same build record.
+- The adapter's `_prepare` prepares the haCC model even with `defer_plans`. `_diagnostic_plan` requires a prepared model. `_verified_preset` judges device admission from the request's `device`.
+- `AtomicCallBudget(limit, calls_per_evaluation)`; one chunk gives one call per evaluation.
+- The two haCC record serializers are at version 1, there is one per model and selection, and `write_failure` does not validate the classification.
+- §3.2 against the provider's answers: the error classes, what raises them and the state of the client afterwards; the fields of the status and what `refusal` does and does not check; the nine fields of `result.shared`, including `plan_serial` normally being 2; the revision rule; `attach_timeout` not covering the admission build; the degraded state, its refusal of clients already waiting, and its absence under `--fixed-rows`; the rebuild after a failed march; the instance identifier; the socket rules. The provider's corrections 1 to 7 are all applied.
+- §4's figures against the provider's answers: the batched exchange from the first column on HIP and the eleventh on CUDA; 1 to 2 × 10⁻¹⁰ over 12,987 steps; bitwise on the MI300X and 3.0 × 10⁻¹³ on the A40 over 2,600 steps; 1.9 × 10⁻¹³ giving 3.0 × 10⁻¹⁰ between host builds. Also the bound's arithmetic (γ_d ≈ 1.3 × 10⁻¹², bound ≈ 9.6 × 10⁻⁵ atomic units).
+- The provider's accepted design text does not yet contain the additions (it still reports failures as `DrivenError`), which agrees with §5.4's "not yet implemented".
+
+#### Not checked
+
+- The provider's server and client, which do not exist yet.
+- Whether building the provider's unprepared preset and model objects, `build_info()`, or `server_status` initialises a device runtime (R23).
+- Whether `numpy_ref` and the native backend repeat bit for bit from one run to the next on one machine (R24, R25, R29).
+- The host cost of the twelve host runs of §7.4 at the production window, which the SEP does not estimate.
+- The internals of the native session. I found no Python threads in the backends or the session loop, and assumed evaluations are synchronous within `advance`.
+- The open issues the SEP cites, on GitHub.
