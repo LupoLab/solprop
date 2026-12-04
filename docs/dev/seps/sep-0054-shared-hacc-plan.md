@@ -70,8 +70,8 @@ all the same, which is what lets solprop test it without a GPU.
 - Waiting, stopping, a lost or restarted server, a refused attachment, a stalled run.
 - The weak-field consistency check in that mode.
 - Tests without a GPU, a qualification of whole propagations, and the manual.
-- The requests solprop makes of the provider's interface before the provider builds it
-  (§5.4).
+- The requests solprop made of the provider's interface before the provider builds it,
+  and the provider's answers (§5.4).
 
 **Out of scope.**
 
@@ -163,8 +163,10 @@ the source through that one binding (SEP 49). What matters here:
 Pyroraptor is solprop's sibling package, by the same maintainers, and is not yet public
 ([#248](https://github.com/LupoLab/solprop/issues/248)). Its design for a shared plan is
 accepted and not implemented; the provider builds it after its work on large-batch
-device kernels. This section records the contract solprop relies on, so that the SEP
-stands alone. A difference found when the provider ships is recorded in a phase report.
+device kernels. On 2026-12-04 its maintainers also accepted the additions solprop asked
+for (§5.4), and checked this section against their design. This section records the
+contract solprop relies on, so that the SEP stands alone. A difference found when the
+provider ships is recorded in a phase report.
 
 ```text
 # One server per machine owns the device, the prepared model, the kernel and the plan.
@@ -175,22 +177,33 @@ python -m pyroraptor.hacc.serve --socket PATH --preset 1 fast --cache DIR \
 hacc.PlanServer(PATH, model, cache=DIR, max_rows=72, fixed_rows=False,
                 stall_timeout=300.0).serve()
 
+# The server's state, without attaching:
+python -m pyroraptor.hacc.serve --socket PATH --status [--timeout SECONDS]
+status = hacc.server_status(PATH, timeout=0.0)
+status.refusal(model_spec, rows=6, spacing=..., ...)   # the SharedPlan arguments
+
 # In each propagation process, in place of hacc.ResponsePlan:
 client = hacc.SharedPlan(PATH, model_spec, rows=6, spacing=..., samples=...,
                          max_step_au=..., field="electric_field", shadow_order=1,
                          norm_growth_limit=2.0, outputs="total_current",
                          attach_timeout=None, reconnect_timeout=0.0)
 result = client.evaluate(electric_field)   # blocks until the round is marched
-result.shared                              # batch rows, first row, round number
-client.info, client.endpoints, client.memory_ledger(); client.close()
+result.shared                              # the round's record (below)
+client.info, client.instance, client.neutral_cache
+client.endpoints, client.memory_ledger(); client.close()
 ```
 
 - **The server holds the model.** The model is fixed when the server starts: a preset
   on the command line, or any haCC model through the server object. The server requires
-  a cache directory, so that the kernel is built once for each lattice.
+  a cache directory, so that the kernel is built once for each lattice. It creates its
+  socket once its model is prepared, so a server that answers is ready.
 - **The client holds no model.** `model_spec` is the unprepared description: a preset,
-  or the atom, basis, gauge and cut of a custom model. The client never prepares it and
-  needs no device. Constructing the client attaches it.
+  or the atom, basis, gauge and cut of a custom model. The client never prepares it.
+  Constructing the client attaches it.
+- **No device use in a client.** Importing the package, constructing a client,
+  evaluating through it and reading its records do not initialise the execution
+  runtime, so a client holds nothing on a card. The provider tests this on a host build
+  and checks it on each card in its device phase.
 - **One client per process, one submission per round.** A process sends all the rows it
   needs for a step in one `evaluate`. The server refuses a second client from a
   process. A client serves one thread at a time.
@@ -198,47 +211,116 @@ client.info, client.endpoints, client.memory_ledger(); client.close()
   and answers each client with its rows. All runs of a server therefore step together,
   at the pace of the march plus the longest time any of them spends between two calls.
   A client that attaches during a march joins the next round.
-- **Identical settings.** The first client fixes the lattice (spacing, samples, step),
-  the field kind, the shadow order and route, the norm-growth limit and `outputs`,
-  until the last client has left. A later client that differs in any of these or in
-  its declared model, or that has more rows than `--max-rows`, is refused with the
-  reason, as the `ValueError` or `TypeError` a plan would raise. The closure refusal
-  reaches the constructor in the same way.
+- **Identical settings.** Every client's declared model is compared with the server's,
+  the first client's included. The first client fixes the lattice (spacing, samples,
+  step), the field kind, the shadow order and route, the norm-growth limit and
+  `outputs`, until the last client has left. A client that differs in any of these, or
+  that has more rows than `--max-rows`, is refused (the errors are below).
+- **Versions.** The server refuses a client of another protocol version or another
+  source revision. Revisions compare as hashes: the mark of a modified tree is dropped,
+  and two revisions are equal when one abbreviated hash is a prefix of the other. Equal
+  hashes with either side modified, and a build that reports no revision, are allowed
+  with a warning. Every other build field may differ, so a host-build client attaches
+  to a device-build server.
 - **Admission.** When the first client has fixed the lattice, the server builds its
   plan at `--max-rows` before it answers, so that its memory is known to suffice. With
   no cached kernel that includes building the kernel, measured at 119 s on the
-  production window. If the build fails the client is refused with the reason.
+  production window. A client that arrives during the build waits for it and is then
+  compared with the lattice. If the build fails, the first client gets the exception
+  the build raised, and the first of those waiting takes its part.
 - **Waiting for a place.** A client whose rows do not fit beside the present ones
-  waits, in order of arrival. `attach_timeout` bounds the wait with a `TimeoutError`.
+  waits, in order of arrival. `attach_timeout` bounds that wait, and only that wait,
+  with a `TimeoutError`: the admission build is not counted. Nothing else bounds the
+  constructor; a process that ends is detached at once.
 - **Stalls.** A client silent for the stall timeout (300 s by default) after the first
   submission of a round is suspended: the round marches without it, and it rejoins with
   its next submission. It loses its place, and its connection is closed, after a second
-  timeout if another client is waiting, and after ten otherwise.
+  timeout if another client is waiting, and after ten otherwise. Each suspension and
+  each return changes the batch of the clients that stay, with a rebuild each time,
+  except under `--fixed-rows`.
 - **Departures.** A client whose connection closes is detached at once and its
   submission discarded.
 - **Membership.** When the set of active clients changes, the server rebuilds the plan
   at the new row count from its cached kernel, in 0.5 to 0.7 s on the production
   window. With `--fixed-rows` it keeps one plan of `--max-rows` instead and marches
-  unused rows with a zero field. If a rebuild fails, the server falls back to its
-  admitted plan of `--max-rows`, marches the active clients in it and refuses
-  newcomers with the reason.
+  unused rows with a zero field; a client then needs a contiguous block of free rows.
+- **The degraded state.** If a rebuild fails, the server falls back to its admitted
+  plan of `--max-rows`, marches the clients it has in it and makes no further rebuild.
+  Until its last client has left it refuses every newcomer at once, the clients already
+  waiting in line included. If the fallback fails too, the server stops. There is no
+  degraded state under `--fixed-rows`.
 - **Results.** A result is the type a plan returns, with the client's rows, and one new
-  field, `shared`, which is `None` from a private plan. `info` is the server plan's
-  record with `rows` set to the client's; its kernel and build fields may change when
-  the plan is rebuilt. `memory_ledger()` is the server plan's, marked shared.
-- **Failures.** A bad submission is refused for that client only, and a row that fails
-  its monitors is reported invalid to its client only. If the march fails, every client
-  of the round gets the provider's `DrivenError`. If the server is lost, `evaluate`
-  raises `DrivenError` after trying to attach again for `reconnect_timeout` seconds;
-  zero, the default, leaves reconnection to the consumer.
+  field, `shared`, which is `None` from a private plan (the table below). `info` is the
+  record of the plan of the latest result, and before the first result of the plan at
+  attachment, with `rows` set to the client's. `neutral_cache` is the server model's
+  cache record, `instance` identifies the server, and `memory_ledger()` is the server
+  plan's, marked shared.
+- **A failed march** is reported to every client of the round. It is never one row's
+  fault: submissions are checked before the batch is formed, a bad one is refused for
+  its client only, and a row that fails its monitors is reported invalid to its client
+  only. The clients stay attached, and the server builds its plan again before the next
+  round. If that build fails the server becomes degraded, or stops if it already was or
+  runs with `--fixed-rows`.
+- **A lost server.** `evaluate` reports it after trying to attach again for
+  `reconnect_timeout` seconds; zero, the default, leaves reconnection to the consumer.
+  The timeout never covers an eviction. A client that was closed by a lost server or
+  an eviction is not used again: the consumer constructs a new one.
 - **Restarts.** Calls carry no state, so a client that attaches to a restarted server
-  continues where it was. A restarted server has no lattice until its first client
-  brings one, and it gives its places again in the order the clients return.
+  continues where it was. A restarted server has another `instance` and no lattice
+  until its first client brings one, and it gives its places again in the order the
+  clients return. A client keeps its rows for the life of one attachment only.
 - **Rounding.** On a host a row's result does not depend on its batch, given the same
   prepared model, kernel entry and thread count. On a device it may, within the
   provider's device rounding allowance (§4).
 - **The socket.** A Unix-domain socket in a directory of mode 700; the server checks
-  that each peer is its own user. Clients on other machines are not served.
+  that each peer is its own user, refuses a path too long for the platform and holds a
+  lock file while it runs. A path left by a dead server is used again. Clients on other
+  machines are not served.
+
+The round's record, `result.shared`:
+
+| Field | Meaning |
+|---|---|
+| `batch_rows` | Rows of the plan the round was marched in |
+| `first_row` | The client's first row in that batch |
+| `round` | The number of the march, from 1 for each server instance; a failed march counts |
+| `instance` | The server instance: 32 hexadecimal digits, new at every start |
+| `plan_serial` | Serial number of the plan the round was marched in, from 1 for each instance and one higher at every successful build. A first result normally has 2, because the admitted plan is replaced before the first march |
+| `missed_rounds` | Rounds marched without a submission of this client since its previous result on this attachment |
+| `suspensions` | Times the client was suspended since its previous result on this attachment |
+| `wait_seconds` | From the server's receipt of the submission to the start of the march: the other clients and any rebuild |
+| `march_seconds` | Wall time of the march |
+
+The server's status, from `hacc.server_status` or the `--status` command, is not an
+attachment and holds no place. With no server at the path it waits up to `timeout`
+seconds. It gives the `instance`, the protocol version and build, the declared model
+and its neutral's cache record, the state (`idle` without a lattice, `admitting`,
+`collecting`, `marching` or `rebuilding`), the present plan's record with every fixed
+setting (none while idle or admitting), `max_rows`, `fixed_rows` and `stall_timeout`,
+the rows of the active, suspended and waiting clients, the round and whether the
+server is degraded. `refusal` returns the error an attachment with the given arguments
+would get from that state, or `None`, by the server's own comparison. It checks the
+model, the row limit and, when a plan is recorded, the settings. It does not predict
+the closure refusal or a wait for a place.
+
+The errors, all exported from the provider's package:
+
+| Error | Raised by | Meaning | The client afterwards |
+|---|---|---|---|
+| `ServerUnavailableError` | the constructor and `server_status` | No server answers at the socket | — |
+| `ServerUnavailableError` | `evaluate` | The connection ended without an eviction notice; a server stopped on purpose is the same | Closed |
+| `EvictedError` | the first `evaluate` after the eviction | The server took the client's place away after stalls | Closed |
+| `RoundFailedError` | `evaluate` | The march of the round failed, for every client of it | Attached; submit again |
+| `ServerDegradedError` | the constructor | The server takes no newcomers after a failed rebuild | — |
+| `SettingsMismatchError` | the constructor | `settings` names every `SharedPlan` argument that differs; a server fixed at the other output selection names `outputs` alone | — |
+| `RowLimitError` | the constructor | More rows than the server's limit; `rows` and `max_rows` | — |
+| `VersionMismatchError` | the constructor and `server_status` | Another protocol version or source revision; `client` and `server` | — |
+| `TimeoutError` | the constructor | No place within `attach_timeout` | — |
+| the `ValueError` or `TypeError` of a private plan | the constructor; `evaluate` | The closure refusal, unchanged; the client's own bad submission | —; attached |
+
+The first four are subclasses of `PlanServerError`, itself a `DrivenError`: the server
+or the round failed, not this client's call. The three mismatches are subclasses of
+`AttachRefusedError`, a `ValueError`.
 
 #### 3.3 Decisions and records this SEP builds on
 
@@ -286,9 +368,10 @@ state and independent of the others. A shared plan evaluates the same map; only 
 batch a row is marched in differs. The numerical consequence is rounding.
 
 **The provider's bound.** On a host build a row's result does not depend on its batch,
-given the same prepared model, kernel entry and thread count. On a device the kernels
-may take another route at another batch size, and a row's result may then differ within
-the provider's device rounding allowance. In atomic units of velocity, for $N$ RK4
+given the same prepared model, kernel entry and thread count. On a device it may, at
+any batch size: the device kernels form their exchange products over the whole batch,
+from the first row on HIP and from the eleventh on CUDA. A row's result may then differ
+within the provider's device rounding allowance. In atomic units of velocity, for $N$ RK4
 steps, a state of dimension $d$ and an observable of scale $s$,
 
 $$
@@ -305,13 +388,24 @@ atomic units the bound is $9\times10^{-5}$ atomic units, or $3\times10^{-17}$ C 
 atom, which is 0.4% of the peak current of the strongest row of the production drive.
 
 The bound is a guarantee against a wrong row or a wrong route, and it gates nothing in
-solprop: it is far above what is seen. The one measurement so far, between two device
-routes at 1 and 6 rows over a short window, differed by 1 to $2\times10^{-10}$ of a
-row's peak. The provider measures the spread between batch sizes over complete calls in
-its own device phase, and gates its later runs at a hundred times that measured spread.
-Write $\epsilon$ for the measured spread: the largest difference of a row's current
-between two batches, relative to that row's peak. Only $\epsilon$ enters solprop's
-tolerances (§7.4).
+solprop: it is far above what is seen. What has been measured so far is over short
+windows, and gates nothing either:
+
+- between two device routes at 1 and 6 rows, over 12,987 steps: 1 to $2\times10^{-10}$
+  of a row's peak;
+- a row alone and in batches of 6 and 12, over 2,600 steps: bitwise equal on an AMD
+  Instinct MI300X, and up to $3.0\times10^{-13}$ of the row's peak apart on an NVIDIA
+  A40. Independence is guaranteed on neither.
+
+A short-window figure does not scale to a complete call. Two host builds whose start
+states differed by $1.9\times10^{-13}$ gave complete calls up to $3.0\times10^{-10}$ of
+a row's peak apart, and the difference was not proportional to the perturbation. The
+spread over complete calls is therefore expected nearer $10^{-10}$ than $10^{-13}$. The
+provider measures it between batch sizes in its own device phase, after its work on
+large-batch kernels, and gates its later runs at a hundred times the measured spread.
+Write $\epsilon$ for that spread: the largest difference of a row's current between
+two batches, relative to that row's peak. Only $\epsilon$ enters solprop's tolerances
+(§7.4).
 
 **What it does to a propagation.** A shared run differs from the same run on a private
 plan by a perturbation of size $\epsilon$ times the row's peak in every source
@@ -328,7 +422,9 @@ spectrum is weak as where it is strong. Two things follow.
    Its size in a band is $A\,\epsilon$, where the amplification $A$ is a property of
    the propagation and of the band. Perturbations that are independent from call to
    call add in quadrature, and a bias of one sign adds linearly, so $A$ depends on the
-   perturbation's correlation as well; §7.4 measures both cases.
+   perturbation's correlation as well; §7.4 measures both cases. A call's own response
+   to so small a change of its drive need not be proportional to it either, so §7.4
+   measures $A$ at the size of $\epsilon$ as well as above it.
 2. *A changed decision.* The error estimate moves by $A'\epsilon$, with an
    amplification $A'$ of its own. An estimate that lies within that distance of the
    tolerance can be accepted in one run and rejected in the other. The two runs then
@@ -348,7 +444,10 @@ SEP 25, and it needs no new rule. It does need a record: every call's batch and 
 run's position in it are stored (§6.7). A server started with `--fixed-rows` keeps the
 batch size constant for a whole run, at the price of idle rows, for a user who wants the
 rounding to be the same throughout; that also needs the run's rows to keep their
-position in the batch, which the record shows.
+position in the batch, which the record shows. A run keeps its rows for one attachment
+and may get others after an eviction or a restart. That a row's device result does not
+depend on what its neighbours hold is expected, and the provider's device phase
+measures it.
 
 ### 5. Proposed interface
 
@@ -374,20 +473,22 @@ run = prop_capillary(..., tdse=response, tdse_execution=execution)
 |---|---|
 | `socket` | Path of the server's Unix-domain socket, held as a string |
 | `attach_timeout` | Positive seconds to wait for a place on the server, at the first attachment and at any later one, or `None` for no limit (the default) |
-| `reconnect_timeout` | Non-negative seconds to wait for a lost server before the run stops; 600 by default |
+| `reconnect_timeout` | Non-negative seconds to wait for a server that is lost, or that takes no new runs after a failed rebuild, before the run stops; 600 by default |
 
 `TDSEExecution.shared_plan` is `None` by default, and nothing changes then. With a
 `TDSESharedPlan`:
 
 - the response must be haCC; an SAE response is refused by name;
 - `device` names the execution family the *server* must report, with no fallback as
-  today: a server on another family is refused at attachment. It is not applied to the
-  worker's own build, in a run or in `check_consistency`; that build is recorded;
+  today: a server on another family is refused, at preparation and at any later
+  attachment. It is not applied to the worker's own build, in a run or in
+  `check_consistency`; that build is recorded;
 - `max_batch_rows` is the largest number of rows the run may submit. A run with more
   radial nodes is refused at preparation, naming the setting, because the rows cannot be
   sent in turn (§6.2);
 - `memory_limit` bounds the run's own memory; the server's is its own (§6.3);
-- `hacc_cache` is used only by the consistency check's private model (§6.4);
+- `hacc_cache` is used only by the consistency check's private model, on a host build
+  (§6.4);
 - `max_atomic_calls` counts as today (§6.5).
 
 The record is an execution setting: outside the scientific identity and the resume hash,
@@ -396,19 +497,28 @@ private one, and the reverse (§4).
 
 #### 5.2 What a user sees
 
-- A run that cannot have its place yet waits, and the log says at intervals how long it
-  has waited for a place. A stop ends the wait at once.
+- A run that cannot attach yet waits, and the log says at intervals how long it has
+  waited: for the server's first plan, which takes about two minutes when the server
+  has no cached kernel, or for a place. A stop ends the wait at once.
 - A call that takes long says at intervals how long it has been awaited; whether the
   time went to the other runs, the march or a reconnection is in the record afterwards.
 - A run whose settings differ from the server's is refused with the provider's reason
   and the names of the solprop settings that fix it (the time grid, `TDSESampling`, the
-  atomic window, the basis and the archive's `outputs`).
-- A socket path with no server behind it is refused at once, naming the path.
+  atomic window, the basis and the archive's `outputs`). The refusal comes at
+  preparation when the server already has its lattice, and at the first evaluation
+  otherwise.
+- A socket path with no server behind it is refused at preparation, naming the path.
 - A lost server is reported as such. The run waits `reconnect_timeout` for it, continues
   if it returns, and otherwise stops at its last accepted step with its terminal
   checkpoint, to be resumed.
-- The run's record says that it used a shared plan, on which server build, and what
-  batch each call was marched in.
+- A server that takes no new runs after a failed plan rebuild is reported as such, with
+  the advice to restart it. The run tries again for `reconnect_timeout` and then stops,
+  to be resumed.
+- On a device build of the provider, a run with no cached consistency result is
+  refused, with the instruction to run `check_consistency` before the server is started
+  (§6.4).
+- The run's record says that it used a shared plan, on which server build and instance,
+  and what batch each call was marched in.
 
 #### 5.3 Starting the server
 
@@ -420,8 +530,12 @@ one. The manual gives the command, and the settings every run of one server must
 - **A custom basis** needs a server started from Python with the provider's atom, basis
   and gauge objects, which are the ones the user gave
   `solprop.driver.tdse.hacc_basis` to make the `HaccBasis`.
-- **The runs start after the socket exists.** A job script waits for it; a run that
-  finds no server at the path is refused (§6.5).
+- **The runs start after the server answers.** The provider's `--status` command waits
+  for a server and exits nonzero when none answers, and a server that answers has its
+  model prepared. A job script runs it before the runs; a run that finds no server at
+  the path is refused (§6.5).
+- **The consistency check comes first** on a device build: `check_consistency` is run
+  before the server is started (§6.4).
 - **One machine.** Every run of a server is on the server's machine. A scan over
   several nodes needs a server on each node and a socket path that is the node's own.
 
@@ -430,28 +544,36 @@ points become clients as they start. With more points running at once than the s
 has rows for, the later ones wait for a place. The `Local` executor runs one point at a
 time and so shares nothing.
 
-#### 5.4 Requests to the provider
+#### 5.4 Requests to the provider, and its answers
 
-The provider's client is not built yet, so these can still shape it. Each says what the
-provider's design already gives, what solprop asks, and what solprop does without it.
+solprop made eight requests before the provider builds its client. The provider's
+maintainers accepted all eight on 2026-12-04, three in another form than asked (P1, P2
+and P6). The answers are additions to the provider's accepted design and are not yet
+implemented; §3.2 states the contract with them.
 
-| | Already there | Asked | Why | Without it |
-|---|---|---|---|---|
-| P1 | A refused attachment raises `ValueError` or `TypeError`, a wait for a place that runs out raises `TimeoutError`, and everything else raises `DrivenError` | A lost server, an evicted client and a failed march told apart, as subclasses of `DrivenError` or a `reason` attribute. A refusal that names the setting that differs, and that tells a mismatch from a row count above the limit and from a server that refuses newcomers after a failed rebuild | §6.5 treats each differently | solprop parses messages, as it does today for the closure refusal. That is fragile, and the reconnection of §6.5 then rests on it |
-| P2 | Nothing | A status query that needs no attachment: the server's fixed settings (or none yet), `max_rows`, `fixed_rows`, the stall timeout, the rows active and waiting, and its build | A mismatch is refused at preparation, before the run opens its output; the record names the server's limits; a job script can wait for a ready server | The mismatch is found at the first evaluation (§6.6), and the limits are not recorded |
-| P3 | The kernel's setup-cache record, in `info` | The helium neutral's, which belongs to the prepared model and not to a plan | The run records where the neutral came from (`neutral_cache`) | The record is `None` in shared mode |
-| P4 | The server's build, in `client.info` as soon as the client is constructed | A statement of whether a client and a server of different source revisions may attach | solprop requires equal revisions (§6.3) | solprop compares the two itself, which it does in any case |
-| P5 | The build record is read without initialising the execution runtime | The same for importing the package and for constructing and holding a client: nothing is allocated on the card | Otherwise every run holds a device context beside the server | The manual tells users to run clients from a host build of the same revision |
-| P6 | `result.shared`: the batch rows, the first row and the round | What happened to the client: rounds it missed while suspended, reconnections, plan rebuilds, and the seconds a call waited for its round and was marched | The run records the cost of stepping together and every change of company | Only the batch and the round are recorded, and the adapter's own count of reattachments |
-| P7 | `attach_timeout` bounds the wait for a place | A statement of whether it also covers the server's admission build for its first client, which can take minutes with no cached kernel | A user who sets a short timeout should not lose the first run of a scan to the build | The manual says to warm the server's cache, or to leave the timeout unset |
-| P8 | Nothing | An identifier of the server instance, in `info` or `shared` | The run records a restart, and can tell a restarted server from another one at the same path | A restart is inferred from the lost connection alone |
+| | Asked | Answer | What solprop does with it |
+|---|---|---|---|
+| P1 | A lost server, an evicted client and a failed march told apart; a refusal that names the setting that differs, and that tells a mismatch from a row count above the limit and from a server that takes no newcomers | Exception classes, with no `reason` attribute: four under `DrivenError` and three under `ValueError` (§3.2) | The cases of §6.5, by class. The adapter's `classify` tests the new classes before `DrivenError`, which they inherit from |
+| P2 | A status query that needs no attachment | `hacc.server_status`, with a `refusal` method that applies the server's own comparison, and a `--status` command | The refusals at preparation (§6.3); the server's limits in the record (§6.7); a job script's wait for a ready server (§5.3) |
+| P3 | The helium neutral's setup-cache record | `SharedPlan.neutral_cache`; `None` for a server model prepared without a cache directory | The run's `neutral_cache` record |
+| P4 | A statement of whether a client and a server of different source revisions may attach | The server itself refuses another protocol version or source revision, by the hash rule of §3.2 | solprop relies on the refusal and compares nothing itself (§6.3) |
+| P5 | Nothing allocated on the card by importing the package or holding a client | A requirement, tested on a host build and checked on each card in the provider's device phase | Until that check has run on a device, the manual names clients on a host build of the same revision as the safe route |
+| P6 | A record of missed rounds, reconnections, rebuilds and the seconds a call waited and was marched | Fields of `result.shared` (§3.2), with a plan serial number in place of a rebuild count. No reconnection count, since the consumer constructs the new client | Recorded with each call (§6.7). The adapter counts its own reattachments and times its own waits to attach |
+| P7 | Whether `attach_timeout` covers the admission build | It does not: it bounds only the wait in line | A short timeout cannot lose the first run of a scan to the build. The log of §6.6 names both waits |
+| P8 | An identifier of the server instance | `instance`, in the status, the client and `shared` | A restart is recorded, and a restarted server told from the one before |
 
-Requests go to the provider's maintainers as issues against its accepted design, which
-is frozen: each is answered there or taken up in an amendment. solprop changes nothing
-in the provider. The phases depend on the answers as follows: phase 2 on P1 (its
-fallback costs about 60 lines and a test for each message), phase 1 on P2 for the early
-refusal only, and the records of phases 1 and 2 on P3, P6 and P8. P4, P5 and P7 are
-statements for the manual.
+Three points of the answers changed this design:
+
+- **A degraded server refuses at once** and does not queue. The earlier draft had a run
+  wait for its place there; §6.5 now gives the case a rule of its own (Q12).
+- **A failed march is never one row's fault**, so the third option of Q10, a retry only
+  when no submitted row caused the failure, had nothing to distinguish.
+- **A private model on the card can make a later rebuild in the server fail**, which
+  leaves the server degraded. §6.4 no longer lets a run on a device build prepare one
+  (Q1).
+
+The provider does not expect its names to change before it ships. A change is recorded
+in a phase report.
 
 ### 6. Implementation strategies
 
@@ -461,7 +583,8 @@ Everything is in the driver: `TDSEExecution` and the new record in
 `solprop.nonlinear.tdse` (physics-layer records that load no native code), the binding
 in `solprop.driver.tdse` and the provider's adapter in `solprop.driver._pyroraptor`.
 The adapter gains two request kinds, `attach` and `detach`, beside `prepare` and
-`evaluate`. The worker (`solprop.driver._source_worker`) and its protocol are unchanged:
+`evaluate`; its `prepare` and `build_plans` read the server's status (§6.3), and its
+`classify` names the provider's new error classes. The worker (`solprop.driver._source_worker`) and its protocol are unchanged:
 one reply or error for each request, and the same frames. So are the backends: both
 evaluate through the binding, so the mode runs on `numpy_ref` and on the native CPU
 build as soon as the binding has it. The session loop gains one call (§6.6). The kernel
@@ -486,10 +609,16 @@ The worker prepares no model in shared mode. The binding's life is then:
 
 1. **Construction.** The worker starts, and its build is recorded without applying
    `device` to it. The `prepare` request verifies the preset or builds the custom
-   basis's provider objects, and prepares no model and no plan.
-2. **`build_plans`**, after the consistency check, attaches nothing: it marks the
-   binding ready, and `plans_built` is true from then on. `reserve` and the check that
-   plans exist behave as today.
+   basis's provider objects, and prepares no model and no plan. It then reads the
+   server's status with a zero timeout: no server at the path, a server of another
+   version or of another execution family than `device` ends the preparation there.
+2. **`build_plans`**, after the consistency check, attaches nothing. It reads the
+   status again and asks it for the refusal an attachment with the run's arguments
+   would get (`refusal`), and raises it: another model, more rows than the server's
+   limit or a differing setting. A server that has no lattice yet, or that is
+   admitting its first client, has no settings to compare; they are then compared at
+   the attachment. The binding is marked ready, and `plans_built` is true from then
+   on. `reserve` and the check that plans exist behave as today.
 3. **The first `evaluate`** sends `attach` and then proceeds (§6.6).
 4. **A fresh worker** after a failure (`_ensure_worker`) sends `prepare` again, which
    now takes seconds, and the next evaluation attaches again.
@@ -501,37 +630,53 @@ What each present check rests on:
 |---|---|---|
 | Preset identity, fields and device admission (`_verified_preset`) | on the unprepared preset the installed provider returns | Unchanged. The same unprepared preset is the client's `model_spec`; device admission is judged for the server's family |
 | A custom basis's provider objects (`_hacc_objects`) | built in the worker | Unchanged; they are the `model_spec` |
-| `device` against the build (`_build_record`) | the worker's `execution_space`, at construction | Skipped for the worker, whose build is recorded as the client's. Applied to the server's, from `client.info.build`, at each attachment |
-| One provider revision | a fresh worker must report the first one's build | Also: the server's source revision must equal the worker's, at attachment and at every reattachment, or the run stops. The consistency record and the preset's source name a revision, and one run should not mix two. A build that reports no revision (`unversioned`) cannot be compared: the run warns once and records it |
+| `device` against the build (`_build_record`) | the worker's `execution_space`, at construction | Skipped for the worker, whose build is recorded as the client's. Applied to the server's: from the status at preparation, and from `client.info.build` at each attachment |
+| One provider revision | a fresh worker must report the first one's build | Also: the server refuses a client of another protocol version or source revision, at the status query and at every attachment, by the rule of §3.2. solprop compares nothing itself, so that the two cannot disagree on what equal means. The provider allows a revision it cannot verify (a modified tree, a build that reports none) with a warning; the run warns once as well and records it |
 | The plan record (`check_info`) | each plan in the worker, each result in the parent | Unchanged, on `client.info` at each attachment and on each result, with the run's rows. The record's kernel and build fields are not compared, as today |
-| The output selection and the closure | decided by the first plan | Decided by the first attachment, by the same sequence. A server already fixed at the other selection refuses; with P1 or P2 the run can tell that from the closure refusal and report it |
-| The neutral and kernel cache records | from the model and from each plan's `info` | The kernel's from `client.info`; the neutral's with P3 |
+| The output selection and the closure | decided by the first plan | Decided by the first attachment, by the same sequence. A server already fixed at the other selection refuses with a `SettingsMismatchError` that names `outputs` alone, which tells it from the closure refusal, a plain `ValueError` |
+| The neutral and kernel cache records | from the model and from each plan's `info` | The kernel's from `client.info`; the neutral's from `client.neutral_cache` |
 | Memory (`_admit_memory`) | estimate, model, plans, host reserve, transport | The model and plan parts leave the run's admission: the server admitted them at `max_rows` when it took its first client. `memory_limit` bounds the host reserve, the transport copies on the pipe and, in the worker, on the socket, the archive's buffers and the private model of §6.4 while it lives. The server's ledger is recorded under its own key, as shared, and never added to the run's total |
 
 A refusal by any of these is a configuration error of the run, raised as today.
+
+When several runs of a custom mixed-gauge basis start together on a server without a
+lattice, each is refused for the closure in its turn, until one attaches with the full
+selection. The runs then get their places in another order than they started in, and
+nothing else differs.
 
 #### 6.4 The consistency check
 
 The check's one-row plan is on the protocol lattice, so it cannot go through a server
 whose lattice is the propagation's. It normally makes no call at all: the result is
-cached by basis, provider revision, material and wavelength, so of the runs of a scan
-at most the first to arrive computes it.
+cached by basis, provider revision, material and reference wavelength, so of the runs
+of a scan that share those at most the first to arrive computes it. A scan over the
+wavelength has an entry for each point, and every point misses the first time.
+
+A run that computes the check must prepare a model of its own. On a device build that
+model is on the card, beside the server and outside the memory the server admitted. The
+provider confirms that the check, or a later rebuild in the server, can then fail for
+want of memory, and a failed rebuild leaves the server degraded (§3.2).
 
 | Option on a cache miss | Trade-off |
 |---|---|
-| **A private model in the worker, before attaching, one run at a time (recommended)** | The worker prepares the model, builds the one-row plan, makes the call and closes both. The run occupies no place on the server meanwhile, so it delays nobody. A lock lets one run compute while the others wait and then read the entry, so a scan started all at once loads one extra model beside the server, not one per run. Costs the preparation (minutes, less with `hacc_cache`) and the model's memory, on the device for a device build and outside what the server admitted |
-| Require the record | A shared-mode run with no cached result is refused, with the instruction to run `check_consistency` once first. No model ever in a worker; one more step for the user, and a run that fails late in a queue for want of it |
-| Always compute on the host | A run's worker has one provider build, of one execution family. Where that is a host build (P5's fallback) the recommended option already computes on the host; where it is a device build, a second, host build would have to be installed and selected for this one call |
+| **By the worker's build: a private model on a host build, a refusal on a device build (recommended)** | A shared-mode run never puts a model on the card. On a host build the worker prepares the model, builds the one-row plan, makes the call and closes both, before the run attaches, so it delays nobody; the cost is the preparation (minutes, less with `hacc_cache`) and host memory. On a device build the run is refused at preparation, with the instruction to run `check_consistency` before the server is started, or to run the clients from a host build of the same revision. One more step for the user of a device build, and a run that can fail at its start for want of it |
+| A private model on every build | No refusal and no extra step. On a device build one model is loaded on the card beside the server, and where it does not fit the check fails or the server becomes degraded for every later run. This was the recommendation before the provider's answers |
+| Require the record on every build | The least code: no lock and no second worker. The extra step falls on host builds too, where a private model harms nothing |
 | Skip the check in shared mode | Gives up SEP 20's rule that nothing rescales the haCC current unchecked |
 
 The recommended option in detail:
 
-- **The lock.** The parent process, which runs the gate, takes an exclusive advisory
-  lock (`flock`) on a lock file beside the cache entry before it reads the entry a
-  second time and computes. The operating system releases the lock when its holder
-  ends, however it ends, so a killed run leaves no stale lock on a local filesystem.
-  The file records the holder's process and host for the log. The wait polls the stop
-  flag.
+- **The build decides.** The worker's build names its execution space, which is
+  recorded today. A host space computes; any other refuses. The cache is read first, so
+  a run with a cached result is never refused, on any build.
+- **One lock for the cache.** Before it computes, the parent process, which runs the
+  gate, takes an exclusive advisory lock (`flock`) on one lock file of the cache
+  directory, and then reads the entry a second time. One lock for the directory, not
+  one for each entry, so that the points of a wavelength scan compute one at a time
+  and at most one private model exists at once. The operating system releases the
+  lock when its holder ends, however it ends, so a killed run leaves no stale lock on
+  a local filesystem. The file records the holder's process and host for the log. The
+  wait polls the stop flag.
 - **Where locks do not hold.** The cache is under the user's cache directory, which may
   be on a network filesystem where advisory locks are unreliable. Two runs can then
   compute at once, which is today's behaviour and is harmless but for the memory. The
@@ -539,41 +684,59 @@ The recommended option in detail:
 - **A holder that leaves no entry.** An invalid result is not cached today, and a failed
   holder writes nothing. Each waiter then finds no entry when it gets the lock and
   computes in its turn, one at a time.
-- **No device context is kept.** The worker that computed the check is ended and
-  replaced by a fresh one before the run attaches, so that the run holds nothing on the
-  card while it is a client. A fresh worker costs seconds in shared mode.
+- **The model is not kept.** The worker that computed the check is ended and replaced
+  by a fresh one before the run attaches, so that the run holds no prepared model
+  while it is a client. A fresh worker costs seconds in shared mode.
 - **`check_consistency`** with an execution that names a shared plan ignores the
-  setting and checks on the installed build, whatever `device` says (§5.1). Phase 2 also
-  makes it read the cache before it prepares a model; today it prepares one even on a
-  hit.
+  setting and checks on the installed build, whatever `device` says (§5.1). It is not
+  refused on a device build: it is the step the refusal asks for, and it is run before
+  the server is started. Phase 2 also makes it read the cache before it prepares a
+  model; today it prepares one even on a hit.
 
-The manual recommends running `check_consistency` once before the server is started for
-a large scan, which makes the recommended option a fallback. The cache key keeps the
-worker's provider revision, which §6.3 requires to be the server's.
+The manual tells the user of a device build to run `check_consistency` once for each
+basis and wavelength of a scan before the server is started. The cache key keeps the
+worker's provider revision, which the provider requires to be the server's (§6.3).
 
 #### 6.5 Failures
 
-Today every exception from a call is one case. Shared mode has more, told apart by P1.
-Each stop is recorded with its cause.
+Today every exception from a call is one case. Shared mode has more, told apart by the
+provider's error classes (§3.2). Each stop is recorded with its cause.
 
-| Case | What the run does | Budget |
-|---|---|---|
-| **The run's own call**: a refused submission, a row that fails its monitors, a broken record | Today's rule: the failure is recorded and archived, the worker is ended, `BackendError` ends the run at its last accepted step | Charged, and counted as a failed call |
-| **A failed march** (`DrivenError` to every client of the round) | The adapter submits the same drive once more, and the failure is recorded. If the second march fails too, today's rule applies. The alternatives were today's rule alone, and a retry only when the provider says no submitted row caused the failure (Q10) | Charged once. A failed call is counted only if the resubmission fails |
-| **The server is lost or restarting** (cause `server`) | The adapter closes the client and attaches again, for up to `reconnect_timeout` in all for this call, then submits the same drive. The worker is kept. If the time runs out the run stops at its last accepted step, resumable. A returned server of another revision or family stops the run (§6.3) | The call was charged once, before it was first submitted. A resubmission is the same call and is not charged again. The stop is not a failed call |
-| **The client was evicted** after a stall (cause `evicted`) | The adapter attaches again and submits the same drive. The server is there, so `reconnect_timeout` does not apply; the wait for a place counts against `attach_timeout`, as below | As above |
-| **No place** at the first attachment or at a later one, or a server that refuses newcomers after a failed rebuild (cause `place`) | The run waits, up to `attach_timeout`. If the time runs out it stops, resumable, saying how long it waited | Nothing is charged at a first attachment (§6.6) |
-| **The attachment is refused** for a mismatch or a row count above the server's limit | A configuration error: no retry. The run stops with the provider's reason and solprop's names for the settings | Nothing is charged |
-| **No server at the path** at the first attachment | A configuration error, naming the path: no retry. It covers a mistyped path and a scan point started on another machine than the server's | Nothing is charged |
+| Case | The provider's signal | What the run does | Budget |
+|---|---|---|---|
+| **The run's own call**: a refused submission, a row that fails its monitors, a broken record | The `ValueError` or `TypeError` of a plan from `evaluate`, or an invalid row | Today's rule: the failure is recorded and archived, the worker is ended, `BackendError` ends the run at its last accepted step | Charged, and counted as a failed call |
+| **A failed march** (cause `march`) | `RoundFailedError` from `evaluate`; the client stays attached | The adapter submits the same drive once more on the same client, and the failure is recorded. The server has built its plan again before that round. If the second march fails too, today's rule applies | Charged once. A failed call is counted only if the resubmission fails |
+| **The server is lost or restarting** (cause `server`) | `ServerUnavailableError` from `evaluate`; the client is closed | The adapter constructs a new client, trying for up to `reconnect_timeout` in all for this call, then submits the same drive. The worker is kept. If the time runs out the run stops at its last accepted step, resumable. A returned server of another revision refuses the attachment, and one of another family stops the run (§6.3) | The call was charged once, before it was first submitted. A resubmission is the same call and is not charged again. The stop is not a failed call |
+| **The client was evicted** after a stall (cause `evicted`) | `EvictedError` from the first `evaluate` after it; the client is closed | The adapter constructs a new client and submits the same drive. The server is there, so `reconnect_timeout` does not apply; the wait for a place counts against `attach_timeout`, as below | As above |
+| **No place** at the first attachment or at a later one (cause `place`) | The constructor waits in line, and raises `TimeoutError` after `attach_timeout` | The run waits. If the time runs out it stops, resumable, saying how long it waited | Nothing is charged at a first attachment (§6.6) |
+| **The server is degraded** (cause `degraded`) | `ServerDegradedError` from the constructor, at once | The run tries again at intervals, for up to `reconnect_timeout`, and warns that the server takes no new runs after a failed plan rebuild and needs a restart. It attaches if the server is restarted or its last run leaves in that time, and otherwise stops, resumable | Nothing is charged at a first attachment. The stop is not a failed call |
+| **The attachment is refused** for a mismatch, a row count above the server's limit or another version | `SettingsMismatchError`, `RowLimitError` or `VersionMismatchError`, from the status at preparation or from the constructor | A configuration error: no retry. The run stops with the provider's reason and solprop's names for the settings in the error's `settings` | Nothing is charged |
+| **No server at the path** | `ServerUnavailableError` from the status at preparation, or from the constructor at a first attachment | A configuration error, naming the path: no retry. It covers a mistyped path and a scan point started on another machine than the server's | Nothing is charged |
+
+`ServerUnavailableError` is one class for a lost server and for a missing one. The run
+tells them apart by whether it had attached before.
+
+A degraded server is retried in two places. At a first attachment the `attach` request
+fails with the cause, and the binding logs the warning and sends the request again at
+intervals, so the user sees the reason while the run waits. Inside a call that is
+already charged, after an eviction or a restart, the adapter retries, and the reason is
+in the record and in the message of the stop. The state means that a plan rebuild
+failed on the card, so it usually ends only with a restart of the server.
 
 After a server restart the places are given again in the order the runs return, so a run
 that held a place may wait for one; that wait is the `place` case.
 
 | Option for reconnection | Trade-off |
 |---|---|
-| **In the adapter, with the provider's `reconnect_timeout` left at zero (recommended)** | The worker stays, the binding sees one long call, and the adapter counts each reattachment for the record. Needs P1 to know that the server was lost |
-| The provider's own `reconnect_timeout` | Less code; but the reattachment is invisible to solprop unless P6 reports it, and an eviction is not covered |
+| **In the adapter, with the provider's `reconnect_timeout` left at zero (recommended)** | The worker stays, the binding sees one long call, and the adapter counts and times each reattachment for the record, which the provider leaves to the consumer |
+| The provider's own `reconnect_timeout` | Less code; but the reattachment is invisible to solprop, and the provider's timeout never covers an eviction |
 | Today's rule (end the worker, fail the run) | One server restart would end every run of the scan and charge each a failed call |
+
+| Option for a degraded server | Trade-off |
+|---|---|
+| **Try again for `reconnect_timeout` (recommended)** | The remedy is the restart that a lost server needs, so the same bound serves. In a scan that starts a point as each one ends, new points wait instead of failing one after another |
+| Stop at once | Simplest; but every remaining point of such a scan is started and fails within seconds, while the earlier runs are still finishing |
+| Wait under `attach_timeout` | Its default is no limit, so a run would wait for as long as the server stays degraded |
 
 The time waited does not count against `max_atomic_calls`, which counts attempts. The
 default of 600 s covers a restart by hand of a server that has its setup cache (Q3);
@@ -586,7 +749,7 @@ place only when it is ready to step.
 
 | Option | Trade-off |
 |---|---|
-| **At the first evaluation (recommended)** | Preparation, the consistency check, the restored ledger and the opened output are all behind the run when it attaches, so its first submission follows at once. A refused attachment is then found after the output was opened; the run stops with the opened record and no plane. With P2 a mismatch is found at preparation instead, without attaching |
+| **At the first evaluation (recommended)** | Preparation, the consistency check, the restored ledger and the opened output are all behind the run when it attaches, so its first submission follows at once. A refused attachment is then found after the output was opened; the run stops with the opened record and no plane. The status query finds most refusals at preparation instead, without attaching (§6.3). Left for the attachment are a server that had no lattice at preparation, the closure refusal and a server that changed in between |
 | When the plans are built today (`build_plans`) | The refusal comes earlier, but the run holds a place while it opens its output and builds its backend, and the others wait for it |
 
 **The order inside an evaluation.** Today `evaluate` opens the archive's evaluation,
@@ -600,11 +763,13 @@ the `evaluate` request (§6.5). A resume attaches the same way, at its first eva
 
 **Waiting.** The parent's wait on the worker already polls the stop flag and the held
 signals every 0.2 s, whatever the worker waits for. The parent knows which request is
-pending, and logs the time waited at intervals: for a place while `attach` is pending,
-for the call while `evaluate` is. A call can wait for the other runs' submissions, for
+pending, and logs the time waited at intervals: to attach while `attach` is pending,
+for the call while `evaluate` is. A wait to attach is for a place, or for the server's
+first plan, which takes about two minutes with no cached kernel and does not count
+against `attach_timeout`. A call can wait for the other runs' submissions, for
 the march or for a lost server; which of these took the time is not known to the parent
-during the call and is recorded after it (P6, and the adapter's own count of
-reattachments). No message from the worker during a request is needed.
+during the call and is recorded after it (the `wait_seconds` and `march_seconds` of the
+call's `shared` record, and the adapter's own count and timing of reattachments). No message from the worker during a request is needed.
 
 **Stopping.** A stop flag, Ctrl-C and SIGTERM end the worker's process group as today.
 The closed socket detaches the run at once, and the server discards its submission. The
@@ -634,25 +799,26 @@ and more than the stall timeout suspends it. What solprop does there:
 | The save of an accepted step and the running checkpoint | Not measured against a call; phase 2 measures it | None expected |
 | A rejected trial | the next call follows at once | None |
 | The end of the run, a stop, a refused trial, an optical-side failure | the terminal records | `detach` first |
-| A slow or stalled filesystem, a suspended process | unbounded | The server suspends the run after its stall timeout and the round goes without it. Its next submission rejoins. If it was evicted meanwhile, §6.5 attaches it again. The record counts both (P6) |
+| A slow or stalled filesystem, a suspended process | unbounded | The server suspends the run after its stall timeout and the round goes without it. Its next submission rejoins. If it was evicted meanwhile, §6.5 attaches it again. The `missed_rounds` and `suspensions` of its next result count what it missed. Each suspension and each return also changes the batch of the other runs, with a rebuild each, except under `--fixed-rows` |
 
 #### 6.7 Records
 
-- **The run's `tdse` entry** gains a `shared_plan` record: the socket, the server's
-  build and instance (P8) and, with P2, its `max_rows`, `fixed_rows` and stall timeout;
-  the client's (worker's) build; the number of calls marched at each batch size; the
-  reattachments and suspensions with their positions and causes; and the time spent
-  waiting for a place and for calls. The `plans` entry holds the latest `client.info`
-  under the run's row count, and `memory_bytes` the run's own memory, with the server's
-  ledger beside it.
-- **The last call** (`last_call`) gains the call's `shared` record: the batch rows, the
-  run's first row in the batch and the round number.
+- **The run's `tdse` entry** gains a `shared_plan` record: the socket; the server's
+  build, its `instance` and, from the status, its `max_rows`, `fixed_rows` and stall
+  timeout; the client's (worker's) build; the number of calls marched at each batch
+  size; the reattachments with their positions and causes, and every change of
+  `instance`; the sums of the calls' `missed_rounds`, `suspensions`, `wait_seconds` and
+  `march_seconds`; and the time spent waiting to attach, which the adapter measures.
+  The `plans` entry holds the latest `client.info` under the run's row count, and
+  `memory_bytes` the run's own memory, with the server's ledger beside it.
+- **The last call** (`last_call`) gains the call's `shared` record, with the nine fields
+  of §3.2.
 - **The raw archive.** The archive stores only the fields its record serializers list
   (`RecordSchema` in `solprop.output.tdse_archive`), and a change of the stored fields
   raises a serializer's version. `hacc.total_current_response` and `hacc.grid_response`
   therefore go from version 1 to 2, each with one more field, `shared`, an optional
-  structured field that is `None` from a private plan; the reader accepts both
-  versions. The archive's own schema, `TDSE_ARCHIVE_SCHEMA`, does not change, because an
+  structured field of the nine values of §3.2 that is `None` from a private plan; the
+  reader accepts both versions. The archive's own schema, `TDSE_ARCHIVE_SCHEMA`, does not change, because an
   existing archive must be continued across a resume that moves between private and
   shared plans, and a session is refused on any other schema. The session's context
   names the shared plan. This is the per-call history. Without an archive the run keeps
@@ -687,8 +853,9 @@ hand.
 **The harness.** The manufactured provider gains a `SharedPlan` that speaks to a
 manufactured server over a real Unix-domain socket, because the clients live in the
 runs' worker processes. The server runs in the test's own process and follows the
-contract of §3.2: rounds, identical settings, places, stalls, rebuilds, `fixed_rows`,
-the degraded state, loss and restart. Its clock is an object the test advances, and it
+contract of §3.2: rounds, identical settings, versions, places, stalls, rebuilds,
+`fixed_rows`, the degraded state, loss and restart, with the status query, the round's
+record and the error classes under the provider's names. Its clock is an object the test advances, and it
 holds a round or a place until the test releases it, so that the order of joins,
 submissions and departures is the test's and not the scheduler's. Each run is a
 subprocess with its own worker, as in production. Sockets are created under a short
@@ -705,16 +872,17 @@ rounding.
 | T1 | Two runs share a plan | every drive the server received and every current each run got back, against the same runs on private manufactured plans; then the saved fields and the call ledgers | Drives and currents exact: with no perturbation the transport is a lossless copy (SEP 25's structural contracts). Ledgers exact. Fields within the matched-computation budget the present TDSE march tests use on each backend |
 | T2 | A run joins and leaves, in an order the test sets | the batch recorded for each call of the run that stays | Exact integers: the batch sizes before, during and after |
 | T3 | A stalled run; an evicted run; a run that ends, and one that fails on the optical side, while another waits | suspension and rejoining; reattachment after eviction with its wait for a place; the leaving run is detached before its terminal records are written, and the other's round does not wait for the stall timeout | Exact: the server's log of attachments and rounds against its clock; counts, causes and positions in the record |
-| T4 | A server restart during a call; a restarted server of another revision | the run continues within `reconnect_timeout`, charged once with no failure counted; with a zero timeout it stops resumably and resumes; the other revision stops it | Exact: the ledger and the record; drives and currents as in T1 |
+| T4 | A server restart during a call; a restarted server of another revision | the run continues within `reconnect_timeout`, charged once with no failure counted, and records the new `instance`; with a zero timeout it stops resumably and resumes; the other revision refuses the run, which stops | Exact: the ledger and the record; drives and currents as in T1 |
 | T5 | A stop during each wait (place, round, march, lost server) | the run ends within the poll interval, the client is detached, the call is recorded as `interrupted` | Time below a stated bound; exact records |
-| T6 | A refused mismatch, one setting at a time; no server at the path; a row count above the server's limit | the error names the provider's reason and solprop's settings, or the path; nothing is charged and no archive evaluation is opened | Exact |
+| T6 | A refused mismatch, one setting at a time, on a server that has its lattice and on one that gets it between the run's preparation and its first evaluation; no server at the path; a row count above the server's limit; another version | the error names the provider's reason and solprop's settings, or the path; it comes at preparation in every case but the lattice fixed in between, which comes at the attachment; nothing is charged and no archive evaluation is opened | Exact |
 | T7 | More nodes than `max_batch_rows`; an SAE response; a server on another family; a provider without `hacc.SharedPlan` | each refused by name at preparation or attachment | Exact |
-| T8 | The consistency check on a cache miss: several runs started together; a holder killed while it computes; a holder whose result is invalid | one diagnostic call between the runs; the next waiter computes after the kill; each waiter computes in turn and is refused after an invalid result; the worker that computed is not the one that attaches | Exact: the counts and the worker process identifiers |
+| T8 | The consistency check on a cache miss. On a host build: several runs started together on one entry, and on an entry each; a holder killed while it computes; a holder whose result is invalid. On a build that reports a device space: a miss, and a hit | Host: one diagnostic call between the runs of one entry, and never two private models at once across entries; the next waiter computes after the kill; each waiter computes in turn and is refused after an invalid result; the worker that computed is not the one that attaches. Device: the miss is refused at preparation naming `check_consistency`, with no model prepared; the hit runs | Exact: the counts, the worker process identifiers and the server's log |
 | T9 | A perturbed batch | two runs whose rows are perturbed additively at size $\eta$ of the row's peak when the batch changes, against private plans, with the band norm and the gate of §7.4 | At $\eta$ the difference is non-zero and passes the gate $100\,A\,\eta$, with $A$ measured as in §7.4. At $10^{3}\,\eta$ the same gate must fail |
 | T10 | The memory admission | a `memory_limit` below the run's own shared-mode total is refused, and one between that and the private-plan total is admitted; the server's ledger is recorded and not summed | Exact |
 | T11 | The archive | each call's `shared` record read back through the version 2 serializers; an archive begun on a private plan continued by a resume on a shared one, and the reverse; a version 1 record still read | Exact |
 | T12 | The closure of a custom mixed-gauge basis | the first attachment falls back to the full selection on the closure refusal; a second run attaches to the server so fixed | Exact |
-| T13 | A failed march | one resubmission, recorded, charged once; a second failure ends the run with one failed call | Exact |
+| T13 | A failed march | one resubmission on the same client, recorded, charged once; a second failure ends the run with one failed call | Exact |
+| T14 | A degraded server: at a first attachment, and at a reattachment after an eviction | the warning is logged while the run waits; the run attaches when the server's last run leaves, or the server is restarted, within `reconnect_timeout`; otherwise it stops resumably with nothing charged as a failure | Exact: the server's log against its clock, the ledger and the record |
 
 Each agreement test has a scale guard and is shown to fail on a planted defect (a
 swapped row, a dropped resubmission, a `detach` left out), as
@@ -764,28 +932,36 @@ to the band's frequency bins. Planes saved at step positions are not compared, b
 matched runs place them at positions that differ at rounding level.
 
 **The spread $\epsilon$.** The provider's measured spread for complete calls on the
-backend family of the card, as defined in §4. Its value, card and build are written in
-the phase 4 report, since the provider's own record is not public. Phase 4 also
-measures the spread itself on its card, from one complete call of the segment's first
-drive marched on a private plan and in the shared batch, and requires it within a
-hundred times the provider's figure, which is the provider's gate.
+backend family of the card, as defined in §4. It does not exist yet: the provider
+measures it in its device phase and gives the value with the card, the backend and the
+build, which are written in the phase 4 report, since the provider's own record is not
+public. No short-window figure of §4 stands in for it. Phase 4 also measures the spread
+itself on its card, from one complete call of the segment's first drive marched on a
+private plan and in the shared batch, and requires it within a hundred times the
+provider's figure, which is the provider's gate.
 
 **The amplification, on a host.** A private-plan run of the segment is repeated with an
 additive perturbation of every returned current,
 
 $$
 j_r(t_m) \;\to\; j_r(t_m) + \eta\,\max_m |j_r(t_m)|\;\xi_{k,r,m},
-\qquad \eta = 10^{-8},
 $$
 
 with $\xi$ uniform on $[-1, 1]$ from a seeded generator, so that the perturbation is
 broadband and at most $\eta$ of the row's peak, as $\epsilon$ is defined. Two patterns
 are used: independent draws for every call $k$, row $r$ and sample $m$, with five seeds;
 and one draw for every row and sample, repeated in every call, which is a bias that
-adds from call to call. Each perturbed run must make the same accept and reject
-decisions as the unperturbed one; if one does not, $\eta$ is divided by ten and the set
-repeated. $A_B$ is the largest $\Delta_B(\text{perturbed}, \text{unperturbed})/\eta$
-over the six runs.
+adds from call to call.
+
+The six runs are made at two sizes: $\eta = 10^{-8}$, and $\eta$ equal to $\epsilon$
+rounded up to a power of ten, which is expected to be $10^{-10}$. A call's response to
+a change of its drive this small need not be proportional to it (§4), so the size that
+matters is measured and not inferred from the larger one. Each perturbed run must make
+the same accept and reject decisions as the unperturbed one. If one at the larger size
+does not, that size is divided by ten and its set repeated; if one at the size of
+$\epsilon$ does not, the segment is shortened, as for the device runs. $A_B$ is the
+largest $\Delta_B(\text{perturbed}, \text{unperturbed})/\eta$ over the twelve runs,
+and the report says whether the two sizes agree.
 
 **The two criteria.** For each shared run $s$ and its private counterpart $p$:
 
@@ -814,13 +990,17 @@ device phase to have measured $\epsilon$, and device time that the maintainers a
   start the server for a preset and, from Python, for a custom basis; that the runs are
   on the server's machine and start after its socket exists; the settings every run of
   one server must share and which solprop arguments fix them; what a run does while it
-  waits; what happens when the server is restarted or a march fails; what the record
-  holds; and what is and is not reproducible, with `--fixed-rows`. The `TDSEExecution`
+  waits; what happens when the server is restarted, when a march fails and when the
+  server takes no new runs after a failed rebuild, which needs a restart; that a run
+  on a device build needs its consistency result cached before the server starts, and
+  that clients on a host build of the same revision are the safe route until the
+  provider has checked a client on each card; what the record holds; and what is and is not reproducible, with `--fixed-rows`. The `TDSEExecution`
   table gains the field.
 - **Scans.** A short example in the scan guide
   ([scans.md](../../guide/workflows/scans.md)): one socket in every point's execution
-  settings, the consistency check run once beforehand with the cache on a local disk,
-  and one server on each node for a scan over several.
+  settings, the consistency check run beforehand for every wavelength of the scan with
+  the cache on a local disk, the `--status` command to wait for the server, and one
+  server on each node for a scan over several.
 - **Docstrings** on `TDSESharedPlan` and the new field.
 - **Design pages.** [dependencies.md](../dependencies.md) (the provider's optional
   capability and how its absence is refused) and
@@ -831,7 +1011,8 @@ device phase to have measured $\epsilon$, and device time that the maintainers a
 
 - **Defaults.** None changes. `shared_plan=None` is today's behaviour, bit for bit.
 - **Public interface.** One new record and one new field. `max_batch_rows` gains a
-  refusal in shared mode only.
+  refusal in shared mode only, and so does a missing consistency result on a device
+  build.
 - **Provider.** A provider without `hacc.SharedPlan` refuses shared mode by name, as a
   provider without the haCC surface is refused today. Private plans keep working with
   any provider that works now.
@@ -846,7 +1027,8 @@ device phase to have measured $\epsilon$, and device time that the maintainers a
 - **Risks.** The provider's contract may shift before it ships; §3.2 is then corrected
   in a phase report, or the SEP returns to Draft if the change is large. Runs that step
   together go at the pace of the slowest, so one run on a slow filesystem slows a scan
-  until the server suspends it. A failed march reaches every run of the server (Q10).
+  until the server suspends it. A failed march reaches every run of the server (Q10). A plan rebuild that fails on
+  the card leaves the server taking no new runs until it is restarted (Q12).
 
 ### 10. Alternatives considered
 
@@ -866,8 +1048,8 @@ branch as SEP 0 asks. Each phase is reported in Part II.
 
 | Phase | Deliverables | Verifies |
 |---|---|---|
-| **1. The mode** | `TDSESharedPlan` and the field; the adapter's client path and its `attach` request, sent at the first evaluation before the archive and the charge; the binding's single chunk; the checks of §6.3; the records and serializer versions of §6.7; the manufactured server and its harness | T1, T2, T6, T7, T10, T11 and T12 (§7.1); §7.2 |
-| **2. Waiting and failing** | The failure classes, reattachment and resubmission of §6.5; `detach` and its calls; stops in every wait; the consistency check's private model, lock and fresh worker; `check_consistency` reading its cache first; the time between calls measured | T3, T4, T5, T8, T9 and T13 (§7.1) |
+| **1. The mode** | `TDSESharedPlan` and the field; the adapter's client path and its `attach` request, sent at the first evaluation before the archive and the charge; the binding's single chunk; the checks of §6.3, with the status query at preparation; the records and serializer versions of §6.7; the manufactured server and its harness | T1, T2, T6, T7, T10, T11 and T12 (§7.1); §7.2 |
+| **2. Waiting and failing** | The failure cases, reattachment, resubmission and the degraded server of §6.5; `detach` and its calls; stops in every wait; the consistency check by build, with its private model, lock and fresh worker on a host build and its refusal on a device build; `check_consistency` reading its cache first; the time between calls measured | T3, T4, T5, T8, T9, T13 and T14 (§7.1) |
 | **3. The real provider** | The installed-provider test on a host; corrections to §3.2 where the shipped contract differs; the manual section and design pages | §7.3 |
 | **4. The device** | The amplification on a host, the spread on the card, then the comparison; the measured times in the manual | §7.4 |
 
@@ -883,10 +1065,15 @@ says that the mode is not yet qualified on a device.
 ### 12. Open questions
 
 None is open. John Travers decided each on 2026-12-04, in every case as the section
-named recommends:
+named recommends. Q1 was decided again and Q9 amended after the provider's answers
+(§5.4), which also brought Q12.
 
-- **Q1. The consistency check on a cache miss** (§6.4): a private model in the worker
-  before attaching, one run at a time under the lock. A cached result is not required.
+- **Q1. The consistency check on a cache miss** (§6.4): by the worker's build. On a
+  host build, a private model in the worker before attaching, one run at a time under
+  one lock for the cache. On a device build the run is refused, and the user runs
+  `check_consistency` before the server is started. The first decision allowed the
+  private model on every build; the provider then confirmed that such a model on the
+  card can leave the server degraded.
 - **Q2. More nodes than `max_batch_rows`** (§6.2): the run is refused at preparation.
 - **Q3. Reconnection** (§6.5): `reconnect_timeout` is 600 s by default. Phase 3 measures
   whether that covers a real restart.
@@ -898,13 +1085,18 @@ named recommends:
 - **Q7. The setting's name and shape** (§5.1): `TDSEExecution(shared_plan=
   TDSESharedPlan(...))`, as sketched.
 - **Q8. When to start** (§11): after the provider has shipped its server and client.
-- **Q9. The gate of the device comparison** (§7.4): as written. $100\,A_B\,\epsilon$ for
-  matched sequences, the larger of the two distances from a tighter reference
-  otherwise, and at least one matched pair for each run count.
+- **Q9. The gate of the device comparison** (§7.4): $100\,A_B\,\epsilon$ for matched
+  sequences, the larger of the two distances from a tighter reference otherwise, and at
+  least one matched pair for each run count. Amended: $A_B$ is measured at the size of
+  $\epsilon$ as well as at $10^{-8}$, and is the larger of the two.
 - **Q10. A failed march** (§6.5): one resubmission of the same drive, charged once.
-  Today's rule applies if the second march fails.
-- **Q11. No server at the path** (§6.5): refused at once, naming the path. A job script
-  waits for the socket before it starts the runs.
+  Today's rule applies if the second march fails. The provider's answer removed the
+  third option: a failed march is never one row's fault.
+- **Q11. No server at the path** (§6.5): refused at once, naming the path, and with the
+  status query already at preparation. A job script waits for the server before it
+  starts the runs.
+- **Q12. A degraded server** (§6.5): the run tries again for `reconnect_timeout`, with a
+  warning that the server needs a restart, and then stops, resumable.
 
 Deferred to a phase: the optical output's schema number (phase 1, §6.7); the time
 between calls and whether the default of `reconnect_timeout` covers a real restart
@@ -937,6 +1129,15 @@ Nothing is implemented.
   review. Q10 and Q11 are new, and the requests to the provider are now P1 to P8.
 - 2026-12-04: John Travers decided the open questions Q1 to Q4 and Q6 to Q11, each as
   recommended (§12). The human review of the SEP is pending.
+- 2026-12-04: The provider's maintainers accepted the requests P1 to P8, three in
+  another form than asked, and checked §3.2 against their design. Part I was revised
+  to their answers, after the AI review below, which did not see this revision: the
+  contract of §3.2 and the figures of §4; the answers in §5.4; the status query at
+  preparation (§6.3); the failure cases by error class and the degraded server (§6.5);
+  the round's record (§6.7); T14 and the changes to T4, T6, T8 and T13 (§7.1). John
+  Travers decided Q1 again (no private model on a device build), amended Q9 (the
+  amplification at the size of the spread) and decided the new Q12 (a degraded
+  server), each as recommended.
 
 ### AI review — 2026-12-04
 
