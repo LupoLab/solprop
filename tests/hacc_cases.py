@@ -261,6 +261,42 @@ class FakeInfo:
     shadow_order: int = 0
     outputs: str = "full"
     closure_radius: float | None = None
+    kernel_cache: object = None
+
+
+@dataclass(frozen=True)
+class FakeCacheRecord:
+    """The provider's setup-cache record, as a cache directory makes it."""
+
+    kind: str
+    origin: str
+    key: str
+    path: str | None
+    build_seconds: float
+    load_seconds: float | None
+    builder: FakeBuild
+    created: str
+    same_inputs: bool
+    replaced: str | None = None
+    write_error: str | None = None
+
+
+def fake_cache_record(kind, directory, build):
+    """Return a fake record of a part built into `directory` (or None without one)."""
+    if directory is None:
+        return None
+    key = (kind[0] * 64)[:64]
+    return FakeCacheRecord(
+        kind=kind,
+        origin="built",
+        key=key,
+        path=f"{directory}/{kind}-{key}.npz",
+        build_seconds=1.5,
+        load_seconds=None,
+        builder=build,
+        created="2026-12-03T00:00:00+00:00",
+        same_inputs=True,
+    )
 
 
 @dataclass(frozen=True)
@@ -321,13 +357,20 @@ def manufactured_currents(fields, spacing, law="pointwise"):
 
 
 class FakeHaccModel:
-    def __init__(self, fake, atom, basis, gauge, cut_energy):
+    def __init__(self, fake, atom, basis, gauge, cut_energy, **options):
+        if options and not fake.cache_keyword:
+            raise TypeError("prepare() got an unexpected keyword argument 'cache'")
         self.fake = fake
         self.atom = atom
         self.basis = basis
         self.gauge = gauge
         self.cut_energy = float(cut_energy)
         fake.prepared.append((atom, basis, gauge, cut_energy))
+        fake.prepare_options.append(dict(options))
+        if fake.cache_keyword:
+            self.neutral_cache = fake_cache_record(
+                "neutral", options.get("cache"), fake.build
+            )
 
     def memory_ledger(self):
         return SimpleNamespace(
@@ -351,6 +394,8 @@ class FakeHaccModel:
 
 class FakeHaccPlan:
     def __init__(self, fake, model, **values):
+        if "cache" in values and not fake.cache_keyword:
+            raise TypeError("ResponsePlan() got an unexpected keyword argument 'cache'")
         fake.plan_arguments.append(dict(values))
         if fake.failure == "plan_driven" and values["rows"] == fake.fail_rows:
             raise FakeDrivenError("synthetic plan allocation failure")
@@ -392,6 +437,7 @@ class FakeHaccPlan:
             shadow_order=values["shadow_order"],
             outputs=values["outputs"],
             closure_radius=1e-10 if closure else None,
+            kernel_cache=fake_cache_record("kernel", values.get("cache"), fake.build),
         )
         if fake.failure == "plan_info":
             self.info = dataclasses.replace(self.info, atom=FakeHelium(2, 6))
@@ -561,9 +607,9 @@ class FakePreset:
     source: str
     fake: object = None
 
-    def prepare(self):
+    def prepare(self, **options):
         return FakeHaccModel(
-            self.fake, self.atom, self.basis, self.gauge, self.cut_energy
+            self.fake, self.atom, self.basis, self.gauge, self.cut_energy, **options
         )
 
 
@@ -640,8 +686,8 @@ class FakeHacc:
             setattr(preset, name, value)
         return preset
 
-    def prepare(self, atom, basis, *, gauge, cut_energy=None):
-        return FakeHaccModel(self.fake, atom, basis, gauge, cut_energy)
+    def prepare(self, atom, basis, *, gauge, cut_energy=None, **options):
+        return FakeHaccModel(self.fake, atom, basis, gauge, cut_energy, **options)
 
     def ResponsePlan(self, model, **values):  # noqa: N802 - the provider's class name
         return FakeHaccPlan(self.fake, model, **values)
@@ -663,10 +709,13 @@ class FakeHaccProvider:
     preset_changes: dict = field(default_factory=dict)
     model_bytes: int = 1000
     plan_bytes: int = 100
+    # Whether the provider takes the setup cache's ``cache`` keyword (newer builds).
+    cache_keyword: bool = True
     events: list = field(default_factory=list)
     calls: list = field(default_factory=list)
     responses: list = field(default_factory=list)
     prepared: list = field(default_factory=list)
+    prepare_options: list = field(default_factory=list)
     plan_arguments: list = field(default_factory=list)
     preset_requests: list = field(default_factory=list)
     variant_requests: list = field(default_factory=list)

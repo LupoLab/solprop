@@ -878,21 +878,37 @@ class _HaccView:
     preset : mapping or None
         The verified preset's records (its identity, variant, accuracy and domain), or
         None for a custom basis.
+    neutral_cache : mapping or None
+        The provider's setup-cache record of the helium neutral the latest worker
+        prepared (built or loaded, entry key, path and builder), or None without a
+        cache or from a provider that keeps none.
     """
 
     basis: HaccBasis
     outputs: str | None
     closure_known: bool | None
     preset: Mapping[str, Any] | None
+    neutral_cache: Mapping[str, Any] | None = None
 
     @classmethod
     def from_reply(cls, basis: HaccBasis, reply: Mapping[str, Any]) -> "_HaccView":
         """Return the view of the model a ``prepare`` reply describes."""
-        return cls(basis, reply["outputs"], reply["closure"], reply["preset"])
+        return cls(
+            basis,
+            reply["outputs"],
+            reply["closure"],
+            reply["preset"],
+            reply["neutral_cache"],
+        )
 
     def update(self, reply: Mapping[str, Any]) -> None:
-        """Take the output mode and closure a plan decided, from a reply's record."""
+        """Take the output mode, closure and neutral record from a reply's record.
+
+        A restarted worker prepares the model again, so its neutral record replaces
+        the last one.
+        """
         self.outputs, self.closure_known = reply["outputs"], reply["closure"]
+        self.neutral_cache = reply["neutral_cache"]
 
     @property
     def closure(self) -> bool:
@@ -919,7 +935,8 @@ class _HaccView:
         """Return the model's provenance for run metadata.
 
         - Returns: label, preset identity or custom flag, qualification, closure, the
-          preset's accuracy and domain, and the complement policy.
+          preset's accuracy and domain, the complement policy and the neutral's
+          setup-cache record (the kernel's is in each plan record's ``kernel_cache``).
         """
         preset = self.preset
         return {
@@ -934,6 +951,7 @@ class _HaccView:
             "preset_record": None
             if preset is None
             else {name: preset[name] for name in _PRESET_RECORD},
+            "neutral_cache": self.neutral_cache,
         }
 
 
@@ -1134,6 +1152,7 @@ class _ProviderBinding:
             "window_duration": descriptor.window_duration,
             "accept_removed_component": descriptor.accept_removed_component,
             "device": execution.device,
+            "hacc_cache": execution.hacc_cache,
             "memory": dict(self._memory),
             "memory_limit": execution.memory_limit,
             "defer_plans": self._defer_plans,
@@ -2400,6 +2419,7 @@ class DiagnosticSession:
                         if archive is None
                         else archive.outputs,
                         "device": execution.device,
+                        "hacc_cache": execution.hacc_cache,
                         "memory": {},
                         "memory_limit": execution.memory_limit,
                         "defer_plans": True,

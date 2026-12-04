@@ -212,6 +212,21 @@ def test_execution_refuses_invalid_limits():
     assert TDSEExecution(device="hip", max_batch_rows=33).max_batch_rows == 33
 
 
+def test_execution_holds_the_hacc_cache_directory_as_a_string(tmp_path):
+    assert TDSEExecution().hacc_cache is None
+    assert TDSEExecution(hacc_cache=tmp_path).hacc_cache == str(tmp_path)
+    assert TDSEExecution(hacc_cache="cache").hacc_cache == "cache"
+
+
+@pytest.mark.parametrize("value", ["", "  ", b"cache", 3])
+def test_execution_refuses_a_hacc_cache_that_names_no_directory(value):
+    record = TDSEExecution()
+    # Set beneath the test session's annotation checker, as a caller without one could.
+    object.__setattr__(record, "hacc_cache", value)
+    with pytest.raises(MaterialError, match="hacc_cache"):
+        record.__post_init__()
+
+
 @pytest.mark.parametrize("name", ["radial_edges", "radial_orders", "cuts"])
 def test_basis_revalidation_refuses_mutable_sequences(basis, name):
     # Rehydrated records must retain immutability without the test-only type hook.

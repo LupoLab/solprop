@@ -381,6 +381,11 @@ def _check_tdse_execution(
         raise DriverError(
             "TDSE requires explicit Multistep and tdse_execution settings"
         )
+    if settings.tdse_execution.hacc_cache is not None and not any(
+        isinstance(one, TDSEGasResponse) and one.model == "hacc"
+        for one in simulation.responses
+    ):
+        raise DriverError("TDSEExecution(hacc_cache=...) applies to haCC responses")
     if simulation.noise is not None and simulation.noise.model == "modified":
         raise DriverError("TDSE refuses noise='modified'; use 'input' or None")
     if settings.schedule is not None or settings.interpolate_planes:
