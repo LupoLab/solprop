@@ -1,0 +1,735 @@
+# SEP 54 — Sharing one haCC response plan between propagations
+
+| | |
+|---|---|
+| **SEP** | 54 |
+| **Title** | Sharing one haCC response plan between propagations |
+| **Author** | John Travers |
+| **Drafting agent** | Fable 5.2 (2026-12-04) |
+| **Status** | Draft |
+| **Review status** | Not reviewed |
+| **Reviewers** | — |
+| **Type** | Feature |
+| **Created** | 2026-12-04 |
+| **Resolution** | — |
+| **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) and [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the TDSE response and its haCC target); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the provider worker); [SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md) (agreement to an error bound); [SEP 42](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0042-tolerant-resume.md) and ADR-066 (the resume identity) |
+| **Supersedes** | — |
+| **Superseded-by** | — |
+| **Implementation** | — |
+| **Manual pages** | — |
+
+## Part I — Proposal
+
+### 1. Abstract
+
+A haCC TDSE run asks its provider, Pyroraptor, for the atomic response at a few radial
+nodes once per optical step, and on a GPU those few rows use a small part of the card.
+The provider has accepted a design, not yet built, in which one server process owns the
+device and one response plan, and several propagation processes on the same machine send
+it their rows, so that all of them are marched together. This SEP proposes solprop's side:
+an execution setting that names the server, one submission per step, the checks and
+records a run keeps when it holds no atomic model of its own, and what a run does when it
+has to wait, when the server is lost and when it is stopped. Nothing in the physics or in
+the resume identity changes. Success is judged by tests that run without a GPU against a
+manufactured server, by a comparison with the real provider on a host, and by whole short
+propagations on a device that agree with the same runs on private plans to a tolerance
+fixed before they are run.
+
+### 2. Motivation and scope
+
+**The use.** A parameter scan of a helium-filled capillary runs many haCC propagations.
+Each makes 450 to 600 atomic calls, and each call marches 6 rows (one per radial node of
+the field-scale rule) over the whole atomic window. Run as separate processes on one GPU,
+the propagations each build their own plan and compete for the card. The cost of a march
+on a device grows much more slowly than its row count, so one plan of all rows is
+cheaper. The provider's measurements on one AMD Instinct MI300X (HIP), for the fast
+haCC(1) preset on its production window of 9,593 samples and 124,696 RK4 steps per call:
+
+| Rows in the plan | Propagations served | Time per complete call |
+|---|---|---|
+| 6 | 1 | 91.7 s |
+| 24 | 4 | 133 s |
+
+On short windows of the same shape, four separate 6-row processes on the card each took
+about 1.8 times as long per step as one 24-row plan, and two took 1.6 times as long.
+The gain is expected to grow as the provider's large-batch kernels improve. Separate
+processes on an NVIDIA card, with or without its multi-process service, have not been
+measured.
+
+**Who needs it.** Anyone running several haCC propagations at once on a GPU. A single
+run gains nothing, and neither does a host: the provider's cost per row on a CPU is flat,
+so a shared plan there only moves work between processes. The shared plan runs on a host
+all the same, which is what lets solprop test it without a GPU.
+
+**In scope.**
+
+- A shared mode of `TDSEExecution`, for haCC responses, on both backends.
+- One provider call per evaluation in that mode, for all radial nodes.
+- The checks, the memory admission and the records of a run that prepares no model.
+- Waiting, stopping, a lost or restarted server, a refused attachment, a stalled run.
+- The weak-field consistency check in that mode.
+- Tests without a GPU, a qualification of whole propagations, and the manual.
+- The requests solprop makes of the provider's interface before the provider builds it
+  (§5.4).
+
+**Out of scope.**
+
+- **The server.** It is the provider's, with its protocol, its round rule and its
+  qualification of a single call. solprop writes no server, no pooling and no substitute
+  for either.
+- **Starting the server.** The user or the job script starts it (§5.3). Having the scan
+  driver start one server for each group of compatible points is tempting and is left to
+  [#962](https://github.com/LupoLab/solprop/issues/962).
+- **SAE responses.** The provider's shared plan is a haCC plan.
+- **Clients on other machines**, and runs of one server that differ in model, lattice or
+  output selection. The provider refuses them; a scan that mixes them needs one server
+  for each group.
+- **Bitwise agreement** between a shared and a private run, which SEP 25 does not ask
+  for (§4).
+
+### 3. Context
+
+#### 3.1 The haCC response today
+
+The settings are `TDSEExecution` (`solprop.nonlinear.tdse`): `device`, `memory_limit`,
+`max_batch_rows` (32), `max_atomic_calls`, `complement` and `hacc_cache`. They are
+execution settings, outside the resume identity
+(`solprop.driver.settings._EXECUTION_SETTINGS`). The manual page is
+[TDSE response](../../guide/media/tdse.md).
+
+The run's binding (`_ProviderBinding` in `solprop.driver.tdse`) keeps the provider out of
+solprop's process. It starts a worker process (`solprop.driver._source_worker`) that
+serves Pyroraptor's adapter (`solprop.driver._pyroraptor`), and both backends evaluate
+the source through that one binding (SEP 49). What matters here:
+
+- **Preparation.** The worker prepares the haCC model, which takes minutes. For a preset
+  it first compares the installed provider's preset with the record the run carries
+  (`_verified_preset`): the identity, every numeric field, and whether the preset is
+  admitted on the requested device. The plans are deferred until the consistency check
+  has run (`prepare_binding(..., defer_plans=True)` in `solprop.driver.tdse_run`).
+- **Chunks and plans.** `_row_chunks` cuts the radial nodes into contiguous chunks of at
+  most `max_batch_rows`. The worker builds one `hacc.ResponsePlan` for each distinct chunk
+  size (`_build_hacc_plans`), and an evaluation calls the plans chunk by chunk, one
+  worker request each. The 6-node runs are one chunk.
+- **The output selection.** A preset's plans ask for `outputs="total_current"`, which
+  carries the escaped-electron closure. A velocity-gauge basis asks for `"full"`. A
+  custom mixed-gauge basis tries `"total_current"` and falls back to `"full"` when the
+  provider refuses with a `ValueError` naming the closure. A full raw archive makes every
+  plan full (`_HaccModel.plan`, `_prepare_hacc`).
+- **The plan record.** Each plan's `info`, and each result's, must name the run's rows,
+  samples and spacing, shadow order 1, the output selection, the cut, the model's atom,
+  basis and gauge, and a closure flag that agrees with the selection (`check_info`, in
+  the worker for a plan and in the parent for every result).
+- **Memory.** `memory_limit` is applied to an estimate before the worker starts, to the
+  model's measured ledger, to the plans' entries that are not marked shared, and to the
+  parent's reserve for results and for the copies on the pipe (`_admit_memory`).
+- **The consistency check.** Before its first propagation call a haCC run checks the
+  model's weak-field linear response against optmat's helium (SEP 20;
+  `solprop.driver.tdse_consistency`). The result is cached under the basis identity, the
+  provider's source revision, the material, the reference wavelength and the protocol
+  version. Only on a miss does the run make a call: a temporary one-row plan on the
+  protocol lattice (1,601 samples at 25 as), which is another lattice than the
+  propagation's, charged to the run as one `diagnostic` call. `check_consistency` runs
+  the same check on its own, with a model prepared for it alone (`DiagnosticSession`).
+- **Calls in a step.** The adaptive march makes one `predictor` evaluation for each
+  trial, and a `startup` evaluation as well when its history is empty. A rejected trial
+  discards its result, and the next trial evaluates again. Between two evaluations the
+  run decides the step and, with `tdse=`, saves every accepted step and its running
+  checkpoint; SEP 49 measured everything on solprop's side of an evaluation at below
+  $10^{-3}$ of a call.
+- **The call budget.** `AtomicCallBudget` (`solprop.translate.tdse`) charges every
+  attempted provider call before it is made, never refunds a charge, and counts failed
+  calls apart. `max_atomic_calls` bounds the attempts.
+- **Failures.** Any exception from a call kills the worker, records a failed call and
+  raises `BackendError`, which ends the run at its last accepted step. A later evaluation
+  would start a fresh worker, which must report the same build and prepares the model
+  again (`_ensure_worker`).
+- **Stops.** While a reply is awaited the parent polls the stop flag and held signals
+  every 0.2 s (`Worker._wait`). A stop kills the worker's process group; the call stays
+  charged and is recorded as `interrupted`, not as a failure.
+- **Records.** The run's execution record has a `tdse` entry (`_ProviderBinding.metadata`)
+  with the execution settings, the worker's build, each plan's `info`, the chunks, the
+  call ledger, the memory, the last call and the failures. The optional raw archive
+  (`solprop.output.tdse_archive`) stores every call's drive and returned record.
+- **Scans.** `run_scan` (`solprop.driver.scan`) runs each point through
+  `Simulation.run` in its own process on the `Local`, `Pool`, `Queue` and `Slurm`
+  executors, so each TDSE point has its own worker and its own plan.
+
+#### 3.2 What the provider will offer
+
+Pyroraptor is solprop's sibling package, by the same maintainers, and is not yet public
+([#248](https://github.com/LupoLab/solprop/issues/248)). Its design for a shared plan is
+accepted and not implemented; the provider builds it after its work on large-batch
+device kernels. This section records the contract solprop relies on, so that the SEP
+stands alone. A difference found when the provider ships is recorded in a phase report.
+
+```text
+# One server per machine owns the device, the prepared model, the kernel and the plan.
+python -m pyroraptor.hacc.serve --socket PATH --preset 1 fast --cache DIR \
+    --max-rows 72 [--fixed-rows] [--stall-timeout SECONDS]
+
+# In each propagation process, in place of hacc.ResponsePlan:
+client = hacc.SharedPlan(PATH, model_spec, rows=6, spacing=..., samples=...,
+                         max_step_au=..., field="electric_field", shadow_order=1,
+                         norm_growth_limit=2.0, outputs="total_current",
+                         attach_timeout=None, reconnect_timeout=0.0)
+result = client.evaluate(electric_field)   # blocks until the round is marched
+result.shared                              # batch rows, first row, round number
+client.info, client.endpoints, client.memory_ledger(); client.close()
+```
+
+- **The client holds no model.** `model_spec` is the unprepared description: a preset,
+  or the atom, basis, gauge and cut of a custom model. The client never prepares it and
+  needs no device.
+- **One client per process, one submission per round.** A process sends all the rows it
+  needs for a step in one `evaluate`. The server refuses a second client from a process.
+- **Rounds.** A round waits for one submission from every attached client, marches once
+  and answers each client with its rows. All runs of a server therefore step together,
+  at the pace of the march plus the longest time any of them spends between two calls.
+  A client that attaches during a march joins the next round.
+- **Identical settings.** The first client fixes the model, the lattice (spacing,
+  samples, step), the field kind, the shadow order, the norm-growth limit and `outputs`,
+  until the last client has left. A later client that differs in anything but its row
+  count, or that has more rows than `--max-rows`, is refused with the reason, as the
+  `ValueError` or `TypeError` a plan would raise. The closure refusal reaches the
+  constructor in the same way.
+- **Waiting for a place.** A client whose rows do not fit beside the present ones waits,
+  in order of arrival. `attach_timeout` bounds the wait with a `TimeoutError`.
+- **Stalls.** A client silent for the stall timeout (300 s by default) after the first
+  submission of a round is suspended: the round marches without it, and it rejoins with
+  its next submission. It loses its place, and its connection is closed, after a second
+  timeout if another client is waiting, and after ten otherwise.
+- **Departures.** A client whose connection closes is detached at once and its
+  submission discarded.
+- **Membership.** When the set of active clients changes, the server rebuilds the plan
+  at the new row count from its cached kernel, in 0.5 to 0.7 s on the production window.
+  With `--fixed-rows` it keeps one plan of `--max-rows` instead and marches unused rows
+  with a zero field.
+- **Results.** A result is the type a plan returns, with the client's rows, and one new
+  field, `shared`, which is `None` from a private plan. `info` is the server plan's
+  record with `rows` set to the client's; its kernel and build fields may change when
+  the plan is rebuilt. `memory_ledger()` is the server plan's, marked shared.
+- **Failures.** A bad submission is refused for that client only, and a row that fails
+  its monitors is reported invalid to its client only. If the march fails, every client
+  of the round gets the provider's `DrivenError`. If the server is lost, `evaluate`
+  raises `DrivenError` after trying to attach again for `reconnect_timeout` seconds;
+  zero, the default, leaves reconnection to the consumer. Calls carry no state, so a
+  client that attaches to a restarted server continues where it was.
+- **Rounding.** On a host a row's result does not depend on its batch. On a device it
+  may, within the provider's device rounding allowance (§4).
+- **The socket.** A Unix-domain socket in a directory of mode 700; the server checks
+  that each peer is its own user. Clients on other machines are not served.
+
+#### 3.3 Decisions and records this SEP builds on
+
+- **SEP 12 and SEP 20:** the TDSE response, `TDSEExecution`, the call budget, the haCC
+  target, its presets, the consistency check and the raw archive.
+- **SEP 49:** the provider runs in a worker; the worker's protocol, lifetime and
+  cancellation; one binding for both backends.
+- **SEP 25:** independent computations are compared by numerical error, never by bits.
+  It names this case: "No bitwise agreement is required across backends, builds,
+  machines, thread counts, batch membership, scan execution or repeated propagation
+  runs."
+- **SEP 42 and ADR-066:** a resume continues on an exact configuration hash, which
+  holds the science and leaves the execution settings out.
+- **ADR-078:** solprop pins no provider revision and records the one it used
+  ([dependencies.md](../dependencies.md)).
+
+#### 3.4 Related issues
+
+From a search of the open issues on 2026-12-04:
+
+- **Fixed by this SEP.** None.
+- **To resolve first.** None in solprop. The provider's server and client must exist
+  before phase 3, and its measured spread before phase 4 (§11).
+- **Related.** [#247](https://github.com/LupoLab/solprop/issues/247) (the cost of a
+  TDSE run) lists ways to make one run cheaper; this SEP lowers the cost of several
+  runs on one GPU and leaves that issue's items as they are.
+  [#785](https://github.com/LupoLab/solprop/issues/785) (TDSE on native against
+  `numpy_ref` with the provider on a production GPU) asks for a device session of the
+  same kind as phase 4's, and the two can share one.
+- **Unchanged, for the record.** [#246](https://github.com/LupoLab/solprop/issues/246)
+  (qualifying the TDSE response), [#248](https://github.com/LupoLab/solprop/issues/248)
+  (publishing Pyroraptor), [#783](https://github.com/LupoLab/solprop/issues/783) (the
+  archive writer) and [#353](https://github.com/LupoLab/solprop/issues/353) (the next
+  device qualification).
+- **Scans.** None of the open scan issues is changed.
+  [#297](https://github.com/LupoLab/solprop/issues/297) (the scan queue on shared
+  filesystems) bears on where a scan of several machines would put its sockets, which
+  is out of scope here.
+
+### 4. Theory
+
+The model does not change. A call maps the field rows $E_r(t_m)$ of one window to the
+current rows $j_r(t_m)$ of the same window, each row started from the prepared ground
+state and independent of the others. A shared plan evaluates the same map; only the
+batch a row is marched in differs. The numerical consequence is rounding.
+
+**The provider's bound.** On a host build a row's result does not depend on its batch.
+On a device the kernels may take another route at another batch size, and a row's result
+may then differ within the provider's device rounding allowance. In atomic units of
+velocity, for $N$ RK4 steps, a state of dimension $d$ and an observable of scale $s$,
+
+$$
+|\delta v| \le 2 \cdot 4N \cdot 2\gamma_d \cdot 2s,
+\qquad \gamma_d = \frac{d\,u}{1 - d\,u}, \qquad u = 2^{-53}.
+$$
+
+This is the one place where the SEP leaves SI units, because the provider states its
+allowance in the units of its march. For the fast haCC(1) preset $d = 11{,}527$, so
+$\gamma_d = 1.3\times10^{-12}$; with $N = 124{,}696$ and $s = 18.5$ atomic units the bound
+is $9\times10^{-5}$ atomic units, or $3\times10^{-17}$ C m/s per atom, which is 0.4% of
+the peak current of the strongest row of the production drive. The bound is a guarantee
+against a wrong row or a wrong route. It is far above what is seen: the one measurement
+so far, between two device routes at 1 and 6 rows over a short window, differed by 1 to
+$2\times10^{-10}$ of a row's peak. The provider measures the spread between batch sizes
+over complete calls in its own device phase and then gates its later runs at a hundred
+times that measured spread. Write $\epsilon$ for the measured spread, relative to a
+row's peak.
+
+**What it does to a propagation.** A shared run differs from the same run on a private
+plan by a perturbation of relative size $\epsilon$ in every source evaluation, and the
+perturbation changes whenever the batch does. Two things follow.
+
+1. *The step sequence.* The adaptive march chooses each step from an error estimate,
+   which is a continuous function of the source. While both runs make the same accept
+   and reject decisions, their fields differ by the accumulated effect of the
+   perturbations: to first order
+   $\delta E(L) = \sum_k G_k\,\delta S_k$, where $\delta S_k$ is the perturbation of the
+   source in call $k$ and $G_k$ the linearised propagator from that call to the end.
+   Its size is $A\,\epsilon$, where the amplification $A$ is a property of the
+   propagation, of order one for a weakly nonlinear segment and larger where the
+   propagation is itself sensitive.
+2. *A changed decision.* An error estimate that lies within $\epsilon$ of the tolerance
+   can be accepted in one run and rejected in the other. The two runs then take
+   different steps, and they agree only as two adaptive solutions of the same problem
+   do: within the accuracy envelope of the tolerance. SEP 25 says so of any replay:
+   "Replay need not reproduce the original adaptive trajectory or agree with it at
+   rounding level."
+
+So a shared run is as accurate as a private one and is not a bitwise or
+rounding-level copy of it. §7.4 turns the two cases into two tolerances, both fixed
+before the device runs, and measures $A$ on a host instead of deriving it.
+
+**Reproducibility.** A shared run's result depends, at the level $A\,\epsilon$, on which
+other runs shared each of its rounds, so the run is not reproducible bit for bit against
+a private run, nor against itself in other company. This is the batch-membership case of
+SEP 25, and it needs no new rule. It does need a record: every call's batch is stored
+(§6.7), and a server started with `--fixed-rows` keeps the batch size constant for a
+whole run, at the price of idle rows, for a user who wants the rounding to be the same
+throughout.
+
+### 5. Proposed interface
+
+#### 5.1 The setting
+
+A new frozen record names the server, and a new field of `TDSEExecution` carries it:
+
+```text
+from solprop.nonlinear.tdse import TDSEExecution, TDSESharedPlan
+
+execution = TDSEExecution(
+    device="hip",
+    shared_plan=TDSESharedPlan(
+        "/scratch/hacc/plan.sock",  # the server's socket
+        attach_timeout=None,        # s to wait for a place; None waits without limit
+        reconnect_timeout=600.0,    # s to wait for a lost server; 0 stops at once
+    ),
+)
+run = prop_capillary(..., tdse=response, tdse_execution=execution)
+```
+
+| Field | Meaning |
+|---|---|
+| `socket` | Path of the server's Unix-domain socket, held as a string |
+| `attach_timeout` | Positive seconds to wait for a place on the server, or `None` for no limit (the default) |
+| `reconnect_timeout` | Non-negative seconds to wait for a lost server before the run stops; 600 by default |
+
+`TDSEExecution.shared_plan` is `None` by default, and nothing changes then. With a
+`TDSESharedPlan`:
+
+- the response must be haCC; an SAE response is refused by name;
+- `device` names the execution family the *server* must report, with no fallback as
+  today: a server on another family is refused at attachment;
+- `max_batch_rows` is the largest number of rows the run may submit. A run with more
+  radial nodes is refused at preparation, naming the setting, because the rows cannot be
+  sent in turn (§6.2);
+- `memory_limit` bounds the run's own memory; the server's is its own (§6.3);
+- `hacc_cache` is used only by the consistency check's private model (§6.4);
+- `max_atomic_calls` counts as today (§6.5).
+
+The record is an execution setting: outside the scientific identity and the resume hash,
+recorded with the run. A run may be resumed on a shared plan after it started on a
+private one, and the reverse (§4).
+
+#### 5.2 What a user sees
+
+- A run that cannot have its place yet waits, and says so in the log with the time
+  waited. A stop ends the wait at once.
+- A run whose settings differ from the server's is refused with the provider's reason
+  and the names of the solprop settings that fix it (the time grid, `TDSESampling`, the
+  atomic window, the basis and the archive's `outputs`).
+- A lost server is reported as such. The run waits `reconnect_timeout` for it, continues
+  if it returns, and otherwise stops at its last accepted step with its terminal
+  checkpoint, to be resumed.
+- The run's record says that it used a shared plan, on which server build, and what
+  batch each call was marched in.
+
+#### 5.3 Starting the server
+
+The user or the job script starts the provider's server before the runs and stops it
+after them. solprop does not start, supervise or stop a server, and a run never becomes
+one. The manual gives the command, and the settings every run of one server must share.
+
+A scan needs nothing new: every point's `TDSEExecution` names the same socket, and the
+points become clients as they start. With more points running at once than the server
+has rows for, the later ones wait for a place.
+
+#### 5.4 Requests to the provider
+
+The provider's client is not built yet, so these can still shape it. Each says what
+solprop needs and what it does without it.
+
+| | Request | Why | Without it |
+|---|---|---|---|
+| P1 | Errors that tell apart a lost server, an eviction, a refused attachment (naming the setting that differs), an attachment timeout and a failed march: subclasses of the present exceptions or a `reason` attribute | §6.5 treats each differently | solprop would parse messages, as it does today for the closure refusal, which is fragile |
+| P2 | A status query that needs no attachment: the server's fixed settings (or none yet), `max_rows`, `fixed_rows`, the stall timeout, the rows active and waiting, and its build | A mismatch can be refused before the run opens its output and before it takes a place; the record can name the server's limits | The mismatch is found at the first evaluation (§6.6), and the limits are not recorded |
+| P3 | The helium neutral's setup-cache record through the client, as the kernel's already is in `info` | The run records where the neutral came from (`neutral_cache`) | The record is `None` in shared mode |
+| P4 | A statement of whether a client and a server of different source revisions may attach, and the server's build in what the client reports before the first call | solprop requires equal revisions (§6.3) and wants to refuse before any call | solprop compares `info.build` after attachment |
+| P5 | A client process on a device build initialises no device: importing the package, reading the build record and holding a `SharedPlan` allocate nothing on the card | Otherwise every run holds a device context beside the server | The manual tells users to run clients from a host build of the same revision |
+| P6 | What happened to the client, in `result.shared` or beside it: rounds it missed while suspended, reconnections, plan rebuilds, and the seconds a call waited for its round and was marched | The run records the cost of stepping together and every change of company | Only the batch and the round number are recorded |
+
+Requests go to the provider's maintainers; solprop changes nothing in the provider.
+
+### 6. Implementation strategies
+
+#### 6.1 Layers
+
+Everything is in the driver: `TDSEExecution` and the new record in
+`solprop.nonlinear.tdse` (physics-layer records that load no native code), the binding
+in `solprop.driver.tdse` and the provider's adapter in `solprop.driver._pyroraptor`.
+The worker (`solprop.driver._source_worker`) and its protocol are unchanged, and so are
+the backends: both evaluate through the binding, so the mode runs on `numpy_ref` and on
+the native CPU build as soon as the binding has it. The kernel contract, `RunRequest`
+and the frozen tables of `tests/backends/test_driver.py` are not touched; the tables do
+not name the TDSE execution settings.
+
+#### 6.2 One submission per evaluation
+
+In shared mode the binding has one chunk of all the radial nodes, and
+`AtomicCallBudget` is built with one call per evaluation. The adapter holds one
+`hacc.SharedPlan` in place of the dictionary of plans.
+
+| Option for more nodes than `max_batch_rows` | Trade-off |
+|---|---|
+| **Refuse at preparation (recommended)** | `max_batch_rows` keeps its meaning, the largest number of rows in one provider call, and nothing is exceeded silently. The user raises it, and the server's `--max-rows` is the second, independent limit |
+| Ignore `max_batch_rows` in shared mode | One rule, the server's; but a setting the user gave is silently overridden |
+| Send the chunks in turn | Not possible: a round waits for every client, and the server admits one client per process |
+
+#### 6.3 Checks without a local model
+
+The worker prepares no model in shared mode. What each present check rests on then:
+
+| Check | Today | In shared mode |
+|---|---|---|
+| Preset identity, fields and device admission (`_verified_preset`) | on the unprepared preset the installed provider returns | Unchanged. The same unprepared preset is the client's `model_spec`; device admission is judged for the server's family |
+| A custom basis's provider objects (`_hacc_objects`) | built in the worker | Unchanged; they are the `model_spec` |
+| `device` against the build (`_build_record`) | the worker's `execution_space` | The server's, from `client.info.build`. The worker's build is recorded as the client's |
+| One provider revision | a fresh worker must report the first one's build | Also: the server's source revision must equal the worker's, at attachment and at every reattachment, or the run stops. The consistency record and the preset's source name a revision, and one run should not mix two |
+| The plan record (`check_info`) | each plan in the worker, each result in the parent | Unchanged, on `client.info` and on each result, with the run's rows. The record's kernel and build fields are not compared, as today |
+| The output selection and the closure | decided by the first plan | Decided by the first attachment, by the same sequence. A server already fixed at the other selection refuses; with P1 or P2 the run can tell that from the closure refusal and report it (§6.6) |
+| The neutral and kernel cache records | from the model and from each plan's `info` | The kernel's from `client.info`; the neutral's with P3 |
+| Memory (`_admit_memory`) | estimate, model, plans, host reserve, transport | The model and plan parts leave the run's admission: the server admitted them at `max_rows` when it took its first client. `memory_limit` bounds the host reserve, the transport copies, the archive's buffers and the private model of §6.4 while it lives. The server's ledger is recorded under its own key, as shared, and never added to the run's total |
+
+A refusal by any of these is a configuration error of the run, raised as today.
+
+#### 6.4 The consistency check
+
+The check's one-row plan is on the protocol lattice, so it cannot go through a server
+whose lattice is the propagation's. It normally makes no call at all: the result is
+cached by basis, provider revision, material and wavelength, so of the runs of a scan
+at most the first to arrive computes it.
+
+| Option on a cache miss | Trade-off |
+|---|---|
+| **A private model in the worker, before attaching, one run at a time (recommended)** | The worker prepares the model, builds the one-row plan, makes the call and closes both, then attaches. The run occupies no place on the server meanwhile, so it delays nobody. A lock file beside the cache entry lets one run compute while the others wait and then read the entry, so a scan started all at once loads one extra model beside the server, not one per run. Costs the preparation (minutes, less with `hacc_cache`) and the model's memory, on the device for a device build |
+| Require the record | A shared-mode run with no cached result is refused, with the instruction to run `check_consistency` once first. No model ever in a worker; one more step for the user, and a run that fails late in a queue for want of it |
+| Always compute on the host | A run's worker has one provider build, of one execution family. Where that is a host build (P5's fallback) the recommended option already computes on the host; where it is a device build, a second, host build would have to be installed and selected for this one call |
+| Skip the check in shared mode | Gives up SEP 20's rule that nothing rescales the haCC current unchecked |
+
+The wait for the lock polls the stop flag. The manual recommends running
+`check_consistency` once before a large scan, which makes the recommended option a
+fallback. The cache key keeps the worker's provider revision, which §6.3 requires to be
+the server's.
+
+#### 6.5 Failures
+
+Today every exception from a call is one case. Shared mode has four, told apart by P1:
+
+| Case | What the run does | Budget |
+|---|---|---|
+| **The run's own call**: a refused submission, a row that fails its monitors, a failed march (`DrivenError`), a broken record | Today's rule: the failure is recorded and archived, the worker is ended, `BackendError` ends the run at its last accepted step | Charged, and counted as a failed call |
+| **The server is lost or restarting**, or the client was evicted after a stall | The adapter closes the client and attaches again, for up to `reconnect_timeout` in all for this call, then submits the same drive. The worker is kept. If the time runs out the run stops at its last accepted step, resumable, with the cause recorded as `server` | The call was charged once, before it was first submitted. A resubmission is the same call and is not charged again. A stop after the time-out is not a failed call |
+| **The attachment is refused** | A configuration error: no retry. The run stops with the provider's reason and solprop's names for the settings | Nothing is charged before a first submission |
+| **No place within `attach_timeout`** | The run stops, resumable, saying how long it waited | As above |
+
+A failed march reaches every client of the round, so every run of the server stops on
+it. That is the provider's rule and is right: the march is the shared computation.
+
+| Option for reconnection | Trade-off |
+|---|---|
+| **In the adapter, with the provider's `reconnect_timeout` left at zero (recommended)** | The worker stays, the binding sees one long call, and the adapter counts and reports each reattachment for the record. Needs P1 to know that the server was lost |
+| The provider's own `reconnect_timeout` | Less code; but the reattachment is invisible to solprop unless P6 reports it |
+| Today's rule (end the worker, fail the run) | One server restart would end every run of the scan and charge each a failed call |
+
+The time waited does not count against `max_atomic_calls`, which counts attempts. The
+default of 600 s covers a restart by hand of a server that has its setup cache; Q3 asks
+whether it is right.
+
+#### 6.6 Attaching, waiting and stopping
+
+**When to attach.** A round waits for every attached client, so a run should take its
+place only when it is ready to step.
+
+| Option | Trade-off |
+|---|---|
+| **At the first evaluation (recommended)** | Preparation, the consistency check, the restored ledger and the opened output are all behind the run when it attaches, so its first submission follows at once. A refused attachment is then found after the output was opened; the run stops with the opened record and no plane. With P2 the mismatch is found at preparation instead, without attaching |
+| When the plans are built today (`build_plans`) | The refusal comes earlier, but the run holds a place while it opens its output and builds its backend, and the others wait for it |
+
+A resume attaches the same way: after its state is restored, at its first evaluation.
+
+**Waiting.** The parent's wait on the worker already polls the stop flag and the held
+signals every 0.2 s, whatever the worker waits for. A call in shared mode can wait for a
+place, for the other runs' submissions, for the march or for a lost server, and the same
+loop covers them all. The adapter reports the phase of a long wait to the parent, which
+logs it at intervals.
+
+**Stopping.** A stop flag, Ctrl-C and SIGTERM end the worker's process group as today.
+The closed socket detaches the run at once, and the server discards its submission. The
+call in flight stays charged and is recorded as `interrupted`. A run that ends for any
+reason closes its client before its other resources, so that the server drops its rows
+before the next round forms.
+
+**Pauses between calls.** Whatever a run does between two calls delays every other run,
+and more than the stall timeout suspends it. What solprop does there:
+
+| Between two calls | Duration | Action |
+|---|---|---|
+| The step decision, the save of an accepted step, the running checkpoint | below $10^{-3}$ of a call (SEP 49) | None |
+| A rejected trial | the next call follows at once | None |
+| The end of the run | once | Close the client first |
+| A slow or stalled filesystem, a suspended process | unbounded | The server suspends the run after its stall timeout and the round goes without it. Its next submission rejoins. If it was evicted meanwhile, §6.5 attaches it again. The record counts both (P6) |
+
+Phase 2 measures the time between calls of a production-shaped run, to confirm the
+table's first line on the route that saves most.
+
+#### 6.7 Records
+
+- **The run's `tdse` entry** gains a `shared_plan` record: the socket, the server's
+  build and, with P2, its `max_rows`, `fixed_rows` and stall timeout; the client's
+  (worker's) build; the number of calls marched at each batch size; the reattachments
+  and suspensions with their positions; and the time spent waiting for a place and for
+  rounds. The `plans` entry holds the latest `client.info` under the run's row count,
+  and `memory_bytes` the run's own memory, with the server's ledger beside it.
+- **The last call** (`last_call`) gains the call's `shared` record: the batch rows, the
+  run's first row in the batch and the round number.
+- **The raw archive** stores each call's returned record as it does now, which then
+  includes `shared`; the archive's serializer is extended to carry the field, and the
+  session's context names the shared plan. This is the per-call history. Without an
+  archive the run keeps the counts by batch size and the last call, not every call.
+- **The schema.** The additions are new keys inside existing records. Whether they need
+  the output schema's number raised is settled in phase 1 by the rule of
+  [releasing.md](../releasing.md), which allows one rise between releases.
+
+#### 6.8 Cost
+
+Shared mode adds no measurable time to a call on solprop's side: one worker request for
+all rows instead of one per chunk, and the same arrays over the pipe, plus the same
+arrays once more over the socket (0.46 MB each way for a 6-row client on the production
+window). The run's memory falls by the model and the plans.
+
+Expected size, to be compared at Final: about 600 lines of code (the record and its
+validation, the adapter's client path and reattachment, the binding's single chunk,
+failure classes and records, the cache lock), 150 of docstrings and 1,300 of tests,
+of which about 450 are the manufactured server. No new dependency: the client is the
+provider's, and the provider stays optional and undeclared.
+
+### 7. Verification and validation
+
+Pyroraptor is not installed in CI, so the tests there use a manufactured provider, as
+the present TDSE tests do (`tests/hacc_cases.py`, `tests/source_adapters.py`). The real
+provider is exercised on a host by a test that is skipped without it, and on a device by
+hand.
+
+#### 7.1 The manufactured server (CI)
+
+The manufactured provider gains a `SharedPlan` and an in-process server that follows the
+contract of §3.2: rounds, identical settings, places, stalls on a clock the test
+controls, rebuilds, `fixed_rows`, loss and restart. Its currents are the analytic
+histories the manufactured provider already returns, a different one for every row, so
+that a swapped or misplaced row cannot pass. It can perturb a row by a set amount when
+the batch changes, to stand for device rounding.
+
+| | Test | Quantity compared | Tolerance and what sets it |
+|---|---|---|---|
+| T1 | Two runs share a plan | each run's saved fields and call ledger against the same run on a private manufactured plan | Exact: with no perturbation the transport is a lossless copy (SEP 25's structural contracts) |
+| T2 | A run joins and leaves | the batch recorded for each call of the run that stays | Exact integers: the batch sizes before, during and after |
+| T3 | A stalled run | the run is suspended, the other proceeds, the stalled run rejoins; and an evicted run reattaches | Exact: counts and positions in the record; fields as in T1 |
+| T4 | A server restart during a call | the run continues within `reconnect_timeout`; the call is charged once and no failure is counted; with a zero timeout it stops resumably and resumes | Exact: the ledger; fields as in T1 |
+| T5 | A stop during each wait (place, round, march, lost server) | the run ends within the poll interval, the client is detached, the call is recorded as `interrupted` | Time below a stated bound; exact records |
+| T6 | A refused mismatch, one setting at a time | the error names the provider's reason and solprop's settings; nothing is charged | Exact |
+| T7 | More nodes than `max_batch_rows`; an SAE response; a server on another family; another provider revision | each refused by name at preparation or attachment | Exact |
+| T8 | The consistency check on a cache miss | several runs started together make one diagnostic call between them | Exact: the count |
+| T9 | A perturbed batch | two runs whose rows are perturbed at relative size $\eta$ when the batch changes, against private plans | The difference is non-zero and below $A\,\eta$ with $A$ measured as in §7.4, so the comparison of §7.4 is shown to detect what it is for |
+
+Each agreement test has a scale guard and is shown to fail on a planted defect (a
+swapped row, a dropped resubmission), as [testing.md](../testing.md) asks.
+
+#### 7.2 Both backends
+
+T1 runs on `numpy_ref` and on the native CPU build, with the
+existing parity tolerance of the TDSE march between them; the mode adds no backend code.
+
+#### 7.3 The real provider on a host
+
+Once the provider ships the client, a test skipped without it starts the provider's
+server object on a host build with the tiny custom basis the present installed-provider
+test uses, and runs two short propagations through it and on private plans. On a host a
+row does not depend on its batch, so bitwise equality of the rows is expected. The test
+asserts agreement within the rounding budget of a matched computation and reports
+whether it was exact, because kernels built with different thread layouts agree only to
+rounding.
+
+#### 7.4 Whole propagations on a device, by hand
+
+One short segment of at most ten accepted steps, in the production shape (fast haCC(1)
+preset, 6 nodes), run as 2 and as 4 simultaneous runs on a shared plan and again on
+private plans, on one card. Both tolerances are fixed before the device runs:
+
+1. **The amplification, on a host.** A private-plan run of the segment is repeated with
+   every returned current multiplied row by row by $1 + \eta\,\xi$, with $\xi$ a fixed
+   draw of unit size, new for each call, and $\eta = 10^{-8}$. The relative change of the
+   output field over the full band and over 90 to 200 nm, divided by $\eta$, is $A$ for
+   each band.
+2. **Matched sequences.** Where the shared and the private run made the same accept and
+   reject decisions, their output fields agree in each band within
+   $100\,A\,\epsilon$, with $\epsilon$ the spread the provider has measured and
+   published for complete calls by then. The factor of 100 is the provider's own margin
+   on its measured spread; it is stated beforehand and is not derived.
+3. **Unmatched sequences.** Where a decision differs, the two runs agree within the
+   accuracy envelope of the run's tolerance: no further apart than each is from a
+   reference at a tenfold tighter `rtol`.
+
+Also recorded, not gated: wall time per accepted step for the shared and the private
+runs, the time between calls, and the batch of every call. The runs need the provider's
+device phase to have published $\epsilon$, and device time that the maintainers approve.
+
+### 8. Documentation
+
+- **Manual.** A section "Sharing a GPU between runs" in
+  [TDSE response](../../guide/media/tdse.md): when it helps and when it does not, how to
+  start the server, the settings every run of one server must share and which solprop
+  arguments fix them, what a run does while it waits, what happens when the server is
+  restarted, what the record holds, and what is and is not reproducible, with
+  `--fixed-rows`. The `TDSEExecution` table gains the field.
+- **Scans.** A short example in the scan guide: one socket in every point's execution
+  settings, and the consistency check run once beforehand.
+- **Docstrings** on `TDSESharedPlan` and the new field.
+- **Design pages.** [dependencies.md](../dependencies.md) (the provider's optional
+  capability and how its absence is refused) and
+  [architecture.md](../architecture.md) (the binding's two modes).
+- No tutorial: the feature needs a provider that is not yet public.
+
+### 9. Compatibility and impact
+
+- **Defaults.** None changes. `shared_plan=None` is today's behaviour, bit for bit.
+- **Public interface.** One new record and one new field. `max_batch_rows` gains a
+  refusal in shared mode only.
+- **Provider.** A provider without `hacc.SharedPlan` refuses shared mode by name, as a
+  provider without the haCC surface is refused today. Private plans keep working with
+  any provider that works now.
+- **Output.** New keys in the `tdse` execution record and in the raw archive's records
+  (§6.7). Readers that ignore unknown keys are unaffected.
+- **Resume.** Unchanged identity. A run moves between private and shared plans across a
+  resume.
+- **Validated results.** None is affected: no existing run uses the mode. A shared run
+  differs from a private one as §4 says.
+- **Luna.jl.** No counterpart, and no difference to record.
+- **Risks.** The provider's contract may shift before it ships; §3.2 is then corrected
+  in a phase report, or the SEP returns to Draft if the change is large. Runs that step
+  together go at the pace of the slowest, so one run on a slow filesystem slows a scan
+  until the server suspends it. A failed march stops every run of the server.
+
+### 10. Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| Separate processes on the card, as today | Measured at 1.6 to 1.8 times the cost of one plan at 2 and 4 propagations on one AMD card |
+| One solprop process that steps several propagations and calls one plan | Couples the lifetimes, step control, outputs and restarts of independent runs, and every executor of a scan would have to change. The provider considered and rejected it for the same reason |
+| A pooling server in solprop | The device, the model, the kernel and the round rule are the provider's; a second implementation would have to be qualified against it |
+| The scan driver starts and owns the server | Useful, and separable: it needs this SEP's mode first. Left to [#962](https://github.com/LupoLab/solprop/issues/962) |
+| A socket named by an environment variable alone | An execution setting that changes the run's company should be in the run's record, as `hacc_cache` is, not only in its environment |
+| Three flat fields on `TDSEExecution` | The two timeouts mean nothing without the socket; one record keeps them together and validates them once |
+
+### 11. Phases
+
+Implementation starts when the provider has shipped its server and client, on one
+branch as SEP 0 asks. Each phase is reported in Part II.
+
+| Phase | Deliverables | Verifies |
+|---|---|---|
+| **1. The mode** | `TDSESharedPlan` and the field; the adapter's client path; the binding's single chunk; the checks of §6.3; the records of §6.7; the manufactured server | T1, T2, T6 and T7 (§7.1); §7.2 |
+| **2. Waiting and failing** | Attachment at the first evaluation; the failure classes and reattachment of §6.5; stops in every wait; the consistency check's private model and lock; the time between calls measured | T3, T4, T5, T8 and T9 (§7.1) |
+| **3. The real provider** | The installed-provider test on a host; corrections to §3.2 where the shipped contract differs; the manual section and design pages | §7.3 |
+| **4. The device** | The amplification on a host, then the comparison on one card; the measured times in the manual | §7.4 |
+
+Phases 1 and 2 need no provider. They wait for it all the same (Q8), so that the
+manufactured server follows a contract that exists.
+
+### 12. Open questions
+
+For the maintainers, each with the recommendation of the section named:
+
+- **Q1. The consistency check on a cache miss** (§6.4): a private model before
+  attaching, one run at a time, or a required record?
+- **Q2. More nodes than `max_batch_rows`** (§6.2): refuse, as recommended, or let the
+  server's limit stand alone?
+- **Q3. Reconnection** (§6.5): is 600 s the right default, or should a lost server stop
+  the run at once unless the user asks otherwise?
+- **Q4. `outputs` across a scan** (§3.2, §6.3): no negotiation is proposed. A scan in
+  which one run keeps a full archive must give every run of that server one. Accept?
+- **Q5. Who starts the server** (§5.3): resolved before drafting. The user starts it,
+  and scan-driver start-up goes to [#962](https://github.com/LupoLab/solprop/issues/962).
+- **Q6. When to attach** (§6.6): at the first evaluation, as recommended, or when the
+  plans are built?
+- **Q7. The setting's name and shape** (§5.1): `TDSEExecution(shared_plan=
+  TDSESharedPlan(...))`?
+- **Q8. When to start** (§11): after the provider ships, as recommended, or phases 1 and
+  2 now against the manufactured server?
+- **Q9. The gate of the device comparison** (§7.4): $100\,A\,\epsilon$ for matched
+  sequences and the accuracy envelope otherwise?
+
+Deferred to a phase: the schema number (phase 1, §6.7); whether the default of
+`reconnect_timeout` covers a real restart (phase 3).
+
+### 13. References
+
+1. [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), TDSE-driven nonlinear response for gas-filled capillaries.
+2. [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md), haCC helium TDSE target.
+3. [SEP 25](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0025-rounding-level-reproducibility.md), Rounding-level reproducibility and the performance it frees.
+4. [SEP 42](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0042-tolerant-resume.md), Resuming by what matters to the run, and ADR-066 in [decisions.md](../decisions.md).
+5. [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md), The TDSE response on native.
+6. N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed. (SIAM, 2002),
+   for the constant $\gamma_d$. doi:10.1137/1.9780898718027
+
+## Part II — Implementation record
+
+Nothing is implemented.
+
+## Part III — History
+
+- 2026-12-04: Drafted, from the provider's accepted design for a shared plan and its
+  device measurements. Before drafting, John Travers chose a server started by the user
+  (Q5). Tracking issue: [#963](https://github.com/LupoLab/solprop/issues/963). The
+  scan that starts the server itself was given back to
+  [#962](https://github.com/LupoLab/solprop/issues/962).
