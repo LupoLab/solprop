@@ -559,7 +559,7 @@ Each stop is recorded with its cause.
 | Case | What the run does | Budget |
 |---|---|---|
 | **The run's own call**: a refused submission, a row that fails its monitors, a broken record | Today's rule: the failure is recorded and archived, the worker is ended, `BackendError` ends the run at its last accepted step | Charged, and counted as a failed call |
-| **A failed march** (`DrivenError` to every client of the round) | Recommended: the adapter submits the same drive once more, and the failure is recorded. If the second march fails too, today's rule applies. Q10 asks whether this, today's rule alone, or a retry only when the provider says no submitted row caused the failure | Charged once. A failed call is counted only if the resubmission fails |
+| **A failed march** (`DrivenError` to every client of the round) | The adapter submits the same drive once more, and the failure is recorded. If the second march fails too, today's rule applies. The alternatives were today's rule alone, and a retry only when the provider says no submitted row caused the failure (Q10) | Charged once. A failed call is counted only if the resubmission fails |
 | **The server is lost or restarting** (cause `server`) | The adapter closes the client and attaches again, for up to `reconnect_timeout` in all for this call, then submits the same drive. The worker is kept. If the time runs out the run stops at its last accepted step, resumable. A returned server of another revision or family stops the run (§6.3) | The call was charged once, before it was first submitted. A resubmission is the same call and is not charged again. The stop is not a failed call |
 | **The client was evicted** after a stall (cause `evicted`) | The adapter attaches again and submits the same drive. The server is there, so `reconnect_timeout` does not apply; the wait for a place counts against `attach_timeout`, as below | As above |
 | **No place** at the first attachment or at a later one, or a server that refuses newcomers after a failed rebuild (cause `place`) | The run waits, up to `attach_timeout`. If the time runs out it stops, resumable, saying how long it waited | Nothing is charged at a first attachment (§6.6) |
@@ -576,8 +576,8 @@ that held a place may wait for one; that wait is the `place` case.
 | Today's rule (end the worker, fail the run) | One server restart would end every run of the scan and charge each a failed call |
 
 The time waited does not count against `max_atomic_calls`, which counts attempts. The
-default of 600 s covers a restart by hand of a server that has its setup cache; Q3 asks
-whether it is right.
+default of 600 s covers a restart by hand of a server that has its setup cache (Q3);
+phase 3 measures a real restart against it.
 
 #### 6.6 Attaching, waiting and stopping
 
@@ -882,33 +882,29 @@ says that the mode is not yet qualified on a device.
 
 ### 12. Open questions
 
-For the maintainers, each with the recommendation of the section named:
+None is open. John Travers decided each on 2026-12-04, in every case as the section
+named recommends:
 
-- **Q1. The consistency check on a cache miss** (§6.4): a private model before
-  attaching, one run at a time, or a required record?
-- **Q2. More nodes than `max_batch_rows`** (§6.2): refuse, as recommended, or let the
-  server's limit stand alone?
-- **Q3. Reconnection** (§6.5): is 600 s the right default, or should a lost server stop
-  the run at once unless the user asks otherwise?
-- **Q4. `outputs` across a scan** (§3.2, §6.3): no negotiation is proposed. A scan in
-  which one run keeps a full archive must give every run of that server one. Accept?
-- **Q5. Who starts the server** (§5.3): resolved before drafting. The user starts it,
-  and scan-driver start-up goes to [#962](https://github.com/LupoLab/solprop/issues/962).
-- **Q6. When to attach** (§6.6): at the first evaluation, as recommended, or when the
-  plans are built?
+- **Q1. The consistency check on a cache miss** (§6.4): a private model in the worker
+  before attaching, one run at a time under the lock. A cached result is not required.
+- **Q2. More nodes than `max_batch_rows`** (§6.2): the run is refused at preparation.
+- **Q3. Reconnection** (§6.5): `reconnect_timeout` is 600 s by default. Phase 3 measures
+  whether that covers a real restart.
+- **Q4. `outputs` across a scan** (§3.2, §6.3): no negotiation. Every run of one server
+  uses the same selection, and a run that differs is refused.
+- **Q5. Who starts the server** (§5.3): the user, decided before drafting. Scan-driver
+  start-up is [#962](https://github.com/LupoLab/solprop/issues/962).
+- **Q6. When to attach** (§6.6): at the first evaluation.
 - **Q7. The setting's name and shape** (§5.1): `TDSEExecution(shared_plan=
-  TDSESharedPlan(...))`?
-- **Q8. When to start** (§11): after the provider ships, as recommended, or phases 1 and
-  2 now against the manufactured server?
-- **Q9. The gate of the device comparison** (§7.4): $100\,A_B\,\epsilon$ for matched
-  sequences, the larger of the two distances from a tighter reference otherwise, and at
-  least one matched pair for each run count?
-- **Q10. A failed march** (§6.5): it reaches every run of the server. One resubmission
-  of the same drive, as recommended; today's rule, under which every run stops and is
-  charged a failed call; or a retry only when the provider says that no submitted row
-  caused the failure?
-- **Q11. No server at the path** (§6.5): refuse at once, as recommended, or wait
-  `reconnect_timeout` for a server that a job script is still starting?
+  TDSESharedPlan(...))`, as sketched.
+- **Q8. When to start** (§11): after the provider has shipped its server and client.
+- **Q9. The gate of the device comparison** (§7.4): as written. $100\,A_B\,\epsilon$ for
+  matched sequences, the larger of the two distances from a tighter reference
+  otherwise, and at least one matched pair for each run count.
+- **Q10. A failed march** (§6.5): one resubmission of the same drive, charged once.
+  Today's rule applies if the second march fails.
+- **Q11. No server at the path** (§6.5): refused at once, naming the path. A job script
+  waits for the socket before it starts the runs.
 
 Deferred to a phase: the optical output's schema number (phase 1, §6.7); the time
 between calls and whether the default of `reconnect_timeout` covers a real restart
@@ -939,6 +935,8 @@ Nothing is implemented.
   with its findings R1 to R16. The human review is pending.
 - 2026-12-04: Part I revised in response to the AI review; the responses follow the
   review. Q10 and Q11 are new, and the requests to the provider are now P1 to P8.
+- 2026-12-04: John Travers decided the open questions Q1 to Q4 and Q6 to Q11, each as
+  recommended (§12). The human review of the SEP is pending.
 
 ### AI review — 2026-12-04
 
