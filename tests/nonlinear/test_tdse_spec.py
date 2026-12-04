@@ -218,7 +218,7 @@ def test_execution_holds_the_hacc_cache_directory_as_a_string(tmp_path):
     assert TDSEExecution(hacc_cache="cache").hacc_cache == "cache"
 
 
-@pytest.mark.parametrize("value", ["", "  ", b"cache"])
+@pytest.mark.parametrize("value", ["", "  ", b"cache", 3])
 def test_execution_refuses_a_hacc_cache_that_names_no_directory(value):
     record = TDSEExecution()
     # Set beneath the test session's annotation checker, as a caller without one could.
