@@ -394,9 +394,8 @@ class FakeShadow:
     total_current: np.ndarray | None = None
 
     def component(self, quantity, order):
-        if quantity == "total_current":
-            if self.total_current is None:
-                raise ValueError("total_current has no orders without the closure")
+        if quantity == "total_current" and self.total_current is None:
+            raise ValueError("total_current has no orders without the closure")
         return getattr(self, quantity)[:, self.orders.index(order), :]
 
 
@@ -823,7 +822,7 @@ class FakeHaccProvider:
         return isinstance(model.gauge, FakeMixedGauge) and self.closure_admitted
 
     def route_reported(self, values):
-        """Return the shadow route a plan's info names: the one asked for, or default."""
+        """Return the shadow route a plan's info names: the one asked for by default."""
         if self.reported_route is not None:
             return self.reported_route
         return values.get("shadow_route", "kernel")

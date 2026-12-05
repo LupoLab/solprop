@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Define the provider-free host contract for the helium TDSE response.
+"""Define the provider-free host contract for the TDSE response.
 
 The seam holds immutable descriptors and owning SI arrays; the driver owns the optional
 native runtime, stable row chunks and transactional call reservations. No physical
@@ -50,6 +50,7 @@ from solprop.grid import (
 )
 from solprop.nonlinear.tdse import (
     HaccBasis,
+    TDCISBasis,
     TDSEAtomicWindow,
     TDSEBasis,
     TDSECalibration,
@@ -299,13 +300,16 @@ def resolve_atomic_window(
     )
 
 
-def _basis_from_json(values: Mapping[str, object]) -> TDSEBasis | HaccBasis:
-    """Rebuild either basis type from its primitive record."""
+def _basis_from_json(
+    values: Mapping[str, object],
+) -> TDSEBasis | HaccBasis | TDCISBasis:
+    """Rebuild a basis of any type from its primitive record."""
     basis = dict(values)
-    if basis.pop("kind", None) == "hacc_helium":
+    kind = basis.pop("kind", None)
+    if kind in _WHOLE_ATOM_KINDS:
         for name in ("radial_edges", "radial_orders"):
             basis[name] = tuple(cast("list[object]", basis[name]))
-        return HaccBasis(**cast("dict[str, Any]", basis))
+        return _WHOLE_ATOM_KINDS[kind](**cast("dict[str, Any]", basis))
     for name in ("radial_edges", "radial_orders", "cuts"):
         basis[name] = tuple(cast("list[object]", basis[name]))
     return TDSEBasis(**cast("dict[str, Any]", basis))
@@ -330,12 +334,19 @@ def _response_from_json(encoded: str) -> TDSEGasResponse:
     )
 
 
+_WHOLE_ATOM_KINDS: dict[object, type[HaccBasis] | type[TDCISBasis]] = {
+    "hacc_helium": HaccBasis,
+    "tdcis_argon": TDCISBasis,
+}
+"""The ``kind`` tag of each coupled-channel basis record."""
+
 DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v5"
 """The one TDSE descriptor schema solprop writes and reads.
 
 Its response record carries every field of the response but the consistency policy:
 ``model`` and ``atomic_window`` (``null`` for the full lattice), with a ``kind``-tagged
-haCC basis. Version 5 is SEP 26's version-4 layout without the ``source_filter`` key:
+haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis. Version 5 is SEP 26's
+version-4 layout without the ``source_filter`` key:
 the source form follows from ``kerr_model``, the native closure's source being always
 the edge-free gated one. Earlier versions are not read.
 """
@@ -348,8 +359,9 @@ def _response_record(response: TDSEGasResponse) -> dict[str, object]:
     """
     record = asdict(response)
     del record["consistency"]
-    if isinstance(response.basis, HaccBasis):
-        record["basis"] = {"kind": "hacc_helium", **record["basis"]}
+    for kind, basis in _WHOLE_ATOM_KINDS.items():
+        if isinstance(response.basis, basis):
+            record["basis"] = {"kind": kind, **record["basis"]}
     return record
 
 
@@ -470,11 +482,12 @@ class TDSEDescriptor:
         False: preparation must satisfy the provider's removed-component check.
 
     Every descriptor has the one schema :data:`DESCRIPTOR_SCHEMA`: the complete
-    response record (``model``, a ``kind``-tagged haCC basis and ``atomic_window``), the
-    exact SI collar breakpoints in ``lattice.time_collar``, ``lattice.atomic_window``
-    when a window is set (its gate replacing the collar), and, for haCC, the pinned
-    ``setup`` record of SEP 20 section 6.2. Raw atomic histories retain
-    ``tail_policy="unchanged"``. A native descriptor's source is gated and edge-free
+    response record (``model``, a ``kind``-tagged haCC or TDCIS basis and
+    ``atomic_window``), the exact SI collar breakpoints in ``lattice.time_collar``,
+    ``lattice.atomic_window`` when a window is set (its gate replacing the collar),
+    and, for haCC and TDCIS, the pinned ``setup`` record of SEP 20 section 6.2. Raw
+    atomic histories retain ``tail_policy="unchanged"``. The source of a native
+    descriptor, or of one with an atomic window, is gated and edge-free
     (:attr:`gated`); its gate is admitted by the steady-current certificate when the
     problem is validated.
     """
@@ -530,7 +543,7 @@ class TDSEDescriptor:
                 )
             expected_setup = (
                 _hacc_setup()
-                if response_spec.model == "hacc"
+                if response_spec.whole_atom
                 else _setup(
                     lattice["samples"] if window is None else window.samples,
                     lattice["spacing"],
@@ -579,10 +592,20 @@ class TDSEDescriptor:
         """Whether the source is gated and edge-free (SEP 26).
 
         True for the native closure, whose remainder current is gated by the
-        window or grid collar with the edge term removed; False for the cubic
-        replacements, whose sources are never gated.
+        window or grid collar with the edge term removed, and for a cubic replacement
+        with an atomic window (argon TDCIS with ``optmat_cubic``), whose remainder is
+        gated by the window in the same way; False for a cubic replacement on the full
+        lattice. The replacing cubic term itself is never gated.
         """
-        return self.kerr_model == "tdse_native"
+        return self.kerr_model == "tdse_native" or self.atomic_window is not None
+
+    @property
+    def whole_atom(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the model is a coupled-channel one whose current is the whole atom's.
+
+        True for haCC and TDCIS, False for SAE.
+        """
+        return self.response.whole_atom
 
     @property
     def model(self) -> TDSEModel:  # numpydoc ignore=RT01
@@ -693,7 +716,7 @@ class TDSEDescriptor:
                 "an atomic window or a gated native source requires the standard "
                 "fine response lattice"
             )
-        if response.model == "hacc":
+        if response.whole_atom:
             setup = _hacc_setup()
         else:
             setup = _setup(
