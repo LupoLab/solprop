@@ -7,6 +7,17 @@ All notable changes to solprop are recorded here. The format follows
 
 ## Unreleased
 
+### Added
+
+- `TDSEExecution(hacc_cache=...)` names Pyroraptor's haCC setup cache directory, so that a restarted or resumed haCC run loads the helium neutral and the order-one kernel instead of building them again; the run's TDSE record keeps whether each was built or loaded, with the entry's key and builder. Without it nothing is passed and the provider's `PYRORAPTOR_HACC_CACHE` environment variable still applies ([TDSE guide](docs/guide/media/tdse.md#keeping-the-hacc-setup-between-starts)).
+
+### Fixed
+
+- A TDSE run's provider worker now runs on every CPU the process may use when OpenMP binding
+  is on (`OMP_PROC_BIND`, or `OMP_PLACES` alone). It inherited the affinity of the thread that
+  started it, which the OpenMP runtime had bound to one place, so all its threads shared one
+  core: a propagation call on a 16-core host ran on one core without a warning (#970).
+
 ## [0.4.0] - 2026-11-29
 
 ### Changed (breaking)
