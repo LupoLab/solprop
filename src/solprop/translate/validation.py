@@ -479,7 +479,7 @@ def _check_tdse_assembly_route(
         )
     if density is not None:
         raise TranslationError(
-            "TDSE takes density from its helium fill; drop the density override"
+            "TDSE takes density from its gas fill; drop the density override"
         )
 
 

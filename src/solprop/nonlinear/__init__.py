@@ -74,6 +74,7 @@ from solprop.nonlinear.responses import (
 )
 from solprop.nonlinear.tdse import (
     HaccBasis,
+    TDCISBasis,
     TDSEAtomicWindow,
     TDSEBasis,
     TDSECalibration,
@@ -106,6 +107,7 @@ __all__ = [
     "SampledShape",
     "SilicaTensorResponse",
     "SpecifiedMode",
+    "TDCISBasis",
     "TDSEAtomicWindow",
     "TDSEBasis",
     "TDSECalibration",

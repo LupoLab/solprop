@@ -4,6 +4,11 @@
 
 """Check a haCC model's weak-field linear response against optmat's helium (SEP 20).
 
+The same check serves argon TDCIS, against optmat's argon. TDCIS overestimates the
+static polarisability by about 17% by construction, so with the default bounds its
+check warns and records; with the cubic replacement the model's own linear part is
+subtracted from the source, and the check is a diagnostic.
+
 Every haCC configuration is checked before propagation (SEP 20 sections 4.8, 4.9 and
 5.4): :func:`protocol_field` is the fixed synthetic weak pulse, :func:`reduce_linear`
 forms ``kappa_1 = alpha_optmat / alpha_haCC`` from the first-order current as a
@@ -49,6 +54,7 @@ from solprop.exceptions import (
 )
 from solprop.nonlinear.tdse import (
     HaccBasis,
+    TDCISBasis,
     TDSEConsistency,
     TDSEExecution,
     TDSEGasResponse,
@@ -295,31 +301,34 @@ def reduce_linear(
     )
 
 
-def _helium_reference() -> tuple[
+def _reference(
+    material: str,
+) -> tuple[
     Callable[[Float[np.ndarray, " n_band"]], Complex[np.ndarray, " n_band"]],
     tuple[float, float],
     dict[str, object],
 ]:
-    """Return optmat helium's per-atom susceptibility, its support and identity.
+    """Return an optmat gas's per-atom susceptibility, its support and identity.
 
+    - ``material``: the optmat species of the model's target, ``He`` or ``Ar``.
     - Returns: the susceptibility function of angular frequency, the supported angular
       frequency interval in rad/s, and the material identity record.
     """
-    helium = species("He")
-    susceptibility = helium.susceptibility
+    gas = species(material)
+    susceptibility = gas.susceptibility
     shortest, longest = susceptibility.wavelength_range
     support = (
         0.0 if math.isinf(longest) else 2 * math.pi * C / longest,
         2 * math.pi * C / shortest,
     )
     identity = {
-        "material": "He",
+        "material": material,
         "records": [
             {"name": record.name, "digest": record.digest}
-            for record in helium.material_records
+            for record in gas.material_records
             if record.kind == "gas_refractive"
         ],
-        "optmat_version": helium.material_records[0].optmat_version,
+        "optmat_version": gas.material_records[0].optmat_version,
     }
 
     def reference(
@@ -602,7 +611,7 @@ def _decide(deviation: float, policy: TDSEConsistency) -> Outcome:
 
 def evaluate_consistency(
     source: DiagnosticSource | None,
-    basis: HaccBasis,
+    basis: HaccBasis | TDCISBasis,
     policy: TDSEConsistency,
     *,
     reference_wavelength: float,
@@ -615,9 +624,10 @@ def evaluate_consistency(
     Parameters
     ----------
     source : object or None
-        Open haCC binding or session; None only when the check is skipped.
-    basis : HaccBasis
-        The configuration checked.
+        Open haCC or TDCIS binding or session; None only when the check is skipped.
+    basis : HaccBasis or TDCISBasis
+        The configuration checked; the reference is optmat's helium for haCC and
+        optmat's argon for TDCIS.
     policy : TDSEConsistency
         The decision bounds and switch.
     reference_wavelength : float
@@ -657,7 +667,9 @@ def evaluate_consistency(
             computed=None,
             **common,  # pyright: ignore[reportArgumentType] - typed above
         )
-    reference, support, material = _helium_reference()
+    reference, support, material = _reference(
+        "He" if isinstance(basis, HaccBasis) else "Ar"
+    )
     inputs = {
         "basis_identity": basis.identity,
         "provider_revision": provider_revision,
@@ -782,7 +794,7 @@ def apply_outcome(result: ConsistencyResult) -> None:
             "TDSEConsistency(enforce=False) skips the check"
         )
         error = TDSEConsistencyError(
-            f"haCC consistency check {result.outcome}: {describe(result)}{hint}"
+            f"weak-field consistency check {result.outcome}: {describe(result)}{hint}"
         )
         error.result = result
         raise error
@@ -818,8 +830,10 @@ def gate_run(
         The caller records it and then calls :func:`apply_outcome`.
     """
     basis = response.basis
-    if not isinstance(basis, HaccBasis):
-        raise BackendError("the consistency gate applies to haCC responses only")
+    if not isinstance(basis, HaccBasis | TDCISBasis):
+        raise BackendError(
+            "the consistency gate applies to haCC and TDCIS responses only"
+        )
     return evaluate_consistency(
         binding,
         basis,
@@ -874,8 +888,8 @@ def check_consistency(
         If the archive's path exists, or a write to it fails.
     """
     basis = response.basis
-    if not isinstance(basis, HaccBasis):
-        raise BackendError("check_consistency applies to haCC responses only")
+    if not isinstance(basis, HaccBasis | TDCISBasis):
+        raise BackendError("check_consistency applies to haCC and TDCIS responses only")
     if tdse_archive is not None and not isinstance(tdse_archive, TDSEArchive):
         raise BackendError("tdse_archive must be a TDSEArchive or None")
     session = None
@@ -917,7 +931,9 @@ def check_consistency(
 
 
 def _open_check_archive(
-    archive: TDSEArchive | None, basis: HaccBasis, execution: TDSEExecution
+    archive: TDSEArchive | None,
+    basis: HaccBasis | TDCISBasis,
+    execution: TDSEExecution,
 ) -> TDSEArchiveWriter | None:
     """Open a new archive for a standalone check, before any atomic work.
 

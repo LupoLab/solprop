@@ -576,7 +576,7 @@ def test_hacc_response_rules_of_the_section_5_1_table(response, basis):
         _hacc_response(calibration=hacc_cases.calibration(tiny_basis(ions=2)))
     # Mistyped persisted values are refused by the record's own revalidation.
     for name, value, message in (
-        ("model", "tdcis", "model must be"),
+        ("model", "mctdhf", "model must be"),
         ("atomic_window", "full", "atomic_window"),
         ("atomic_window", 60e-15, "atomic_window"),
         ("consistency", (0.1, 0.3), "TDSEConsistency"),
