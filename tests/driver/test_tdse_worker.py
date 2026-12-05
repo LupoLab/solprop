@@ -23,6 +23,7 @@ import source_channel
 from driver.test_tdse_hacc_binding import _descriptor, _fields, _protocol
 from driver.test_tdse_hacc_run import _simulation
 from hacc_cases import FakeHaccProvider, alpha_law, preset_basis
+from solprop._process import allowed_cpus
 from solprop.driver import tdse
 from solprop.exceptions import (
     BackendError,
@@ -68,6 +69,17 @@ def _bind(descriptor, execution=None, **options):
             3,
             **options,
         )
+
+
+@pytest.mark.medium
+def test_the_provider_worker_is_sent_the_cpus_this_process_may_use(workers):
+    """Issue #970: it would otherwise inherit an OpenMP-bound thread's one place."""
+    worker: Any = tdse._open_provider()
+    try:
+        assert worker.cpus == allowed_cpus()
+    finally:
+        worker.kill()
+    assert workers == [worker]
 
 
 def _evaluate_once(descriptor):
