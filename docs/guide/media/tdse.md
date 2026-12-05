@@ -336,11 +336,15 @@ the helium models, with the model's own cubic left inside the current. `"tdse_sh
 is refused.
 
 The third order is that of the closed total current, so the cubic replacement needs the
-closure: a mixed gauge with an element edge below the gauge radius. A basis without it
-is refused when the model is prepared, with a `BackendError`; the native control still
-runs there and is recorded as lacking the closure. For argon the closure sphere must
-also lie outside the 3p orbital: use a gauge radius of 24 bohr or more with 4-bohr
-elements below it. The provider computes the two orders on a record truncated at the
+closure. The provider puts the closure sphere at the largest element edge strictly below
+the gauge radius and needs at least two elements inside it, so the gauge radius must be
+the fourth edge of the axis or beyond. The velocity gauge is refused with the cubic
+replacement when the response is declared (`MaterialError`); a mixed gauge whose radius
+is too small is refused when the propagation plans are built (`BackendError`), after
+the model is prepared and the consistency check has run. The native control still runs
+in both cases and is recorded as lacking the closure. The closure takes the frozen 3s
+and 3p orbitals to lie inside its sphere, and the provider returns a bound on what that
+neglects with every call. The provider computes the two orders on a record truncated at the
 total angular momenta they involve, which the run's plan records name.
 
 The [weak-field consistency check](#the-weak-field-consistency-check) compares with

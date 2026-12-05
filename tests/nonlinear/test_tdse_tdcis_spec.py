@@ -83,6 +83,13 @@ def test_the_response_admits_the_cubic_replacement_and_the_native_control():
     # The consistency policy is admitted, as for haCC.
     policy = TDSEConsistency(warn=0.2)
     assert argon_response(consistency=policy).consistency == policy
+    # The velocity-gauge control has no closure, so it is native only.
+    velocity = tiny_argon_basis(gauge_radius=None)
+    with pytest.raises(
+        MaterialError, match="has no escaped-electron closure; use a mixed"
+    ):
+        argon_response(velocity)
+    assert argon_response(velocity, kerr_model="tdse_native").basis == velocity
     # Helium and SAE are not coupled-channel argon.
     assert hacc_response().whole_atom
     assert tdse._TARGETS == {"sae": "helium", "hacc": "helium", "tdcis": "argon"}

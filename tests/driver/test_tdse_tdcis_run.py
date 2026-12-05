@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from tests.hacc_cases import alpha_law, argon_response, install, plain
+from tests.hacc_cases import alpha_law, argon_response, cubic_current, install, plain
 
 from solprop.driver import Simulation
 from solprop.exceptions import (
@@ -115,6 +115,43 @@ def test_an_argon_run_warns_at_the_tdcis_polarisability_and_propagates(
     assert source["steady_current_certificate"] <= source["certificate_limit"]
     fields = output.fields(convention="fft")
     assert np.all(np.isfinite(fields)) and output.n_saved > 1
+
+
+def test_the_models_own_cubic_is_removed_from_a_run(fake):
+    # A law whose total is j1 + j3 + 2^-200 E^5, with j3 = eps0 c gamma d/dt E^3 and
+    # c = 1e8, about 3e-4 of j1 at this field. With j3 reported, the remainder is
+    # the fifth-order term and rounding, as for a law with no cubic at all; with j3
+    # withheld (reported as zero) the remainder carries the cubic. A wrong sign of
+    # j3 in the source would leave twice the cubic.
+    strength, gamma = 1e8, 5.21e-53
+    skip = TDSEConsistency(enforce=False)
+
+    def final(cubic, reported):
+        fake.response = alpha_law(
+            1 / 1.17, cubic=cubic, lambda5=2.0**-200, material="Ar"
+        )
+        if reported:
+            fake.third = lambda fields, spacing: cubic_current(
+                fields, spacing, strength * gamma
+            )
+        else:
+            fake.__dict__.pop("third", None)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", TDSEConsistencyWarning)
+            output = _run(_simulation(consistency=skip))
+        return np.asarray(output.fields(convention="fft"))[-1]
+
+    plain_law = final(0.0, False)
+    removed = final(strength, True)
+    withheld = final(strength, False)
+    effect = float(np.max(np.abs(withheld - plain_law)))
+    peak = float(np.max(np.abs(plain_law)))
+    # The cubic is visible: measured 1.5e-7 of the peak field over these six steps.
+    assert effect > 1e-8 * peak
+    # (j1 + j3) - j1 - j3 rounds at 2 ulp of j1, 1e-12 of the cubic, and the final
+    # field itself rounds at a few ulp, each 7e-10 of the effect (measured 2.9e-9).
+    # 1e-5 leaves three decades and is five below the error of a wrong sign.
+    assert float(np.max(np.abs(removed - plain_law))) <= 1e-5 * effect
 
 
 def test_the_bounds_decide_and_a_skipped_check_makes_no_call(fake):

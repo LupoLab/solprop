@@ -3224,9 +3224,9 @@ class Simulation(Displayed):
             ``None`` (the default) is ``MaterialSelection()``.
 
         tdse : solprop.nonlinear.tdse.TDSEGasResponse or None, optional
-            A helium TDSE response, SAE or haCC, used as the complete electronic
-            response of the fill instead of the Kerr, plasma and Raman responses
-            (SEP 20 section 5.2); ``plasma``, ``raman``, ``preionisation``,
+            A TDSE response (helium SAE or haCC, or argon TDCIS) used as the complete
+            electronic response of the fill instead of the Kerr, plasma and Raman
+            responses (SEP 20 section 5.2); ``plasma``, ``raman``, ``preionisation``,
             ``plasma_integration``, ``ionisation_field_range`` and ``thg`` must then
             be left unset and ``kerr`` true. ``backend="auto"`` resolves to
             ``"numpy_ref"``, the only backend that executes it; statistics default to

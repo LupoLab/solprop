@@ -478,9 +478,12 @@ class TDCISBasis:
     provider's exact binary step ceiling in atomic units of time.
 
     The provider has no argon preset, so every record is custom and unqualified. The
-    escaped-electron closure of the total current needs a mixed gauge whose closure
-    sphere lies outside the 3p orbital: a ``gauge_radius`` of 24 bohr or more with
-    4-bohr elements below it.
+    escaped-electron closure of the total current, which the cubic replacement
+    requires, needs a mixed gauge. The provider puts the closure sphere at the largest
+    element edge strictly below ``gauge_radius`` and needs at least two elements inside
+    that sphere, so ``gauge_radius`` must be the fourth edge or beyond. The closure
+    takes the frozen 3s and 3p orbitals to lie inside its sphere; the provider reports
+    a bound on what that neglects with every call.
 
     Attributes
     ----------
@@ -524,8 +527,8 @@ class TDCISBasis:
     >>> from solprop.nonlinear.tdse import TDCISBasis
     >>> a0 = 5.29177210544e-11
     >>> basis = TDCISBasis(
-    ...     "experimental_holes", tuple(x * a0 for x in (0.0, 1.0, 4.0, 12.0)),
-    ...     (6, 6, 6), 2, 12 * a0, 0.15, 6, 1.0 / a0, 4 * a0, 1e-16, 0.05,
+    ...     "experimental_holes", tuple(x * a0 for x in (0.0, 1.0, 2.0, 4.0, 12.0)),
+    ...     (6, 6, 6, 6), 2, 12 * a0, 0.15, 6, 1.0 / a0, 4 * a0, 1e-16, 0.05,
     ...     source="tiny unconverged basis",
     ... )
     >>> basis.label, basis.qualified
@@ -964,6 +967,13 @@ class TDSEGasResponse:
             raise MaterialError(
                 "TDCIS refuses kerr_model='tdse_shadow': use optmat_cubic (the cubic "
                 "replacement) or tdse_native"
+            )
+        if self.kerr_model == "optmat_cubic" and basis.gauge_radius is None:
+            raise MaterialError(
+                "TDCIS in the velocity gauge (gauge_radius=None) refuses "
+                "kerr_model='optmat_cubic': the cubic replacement subtracts the third "
+                "order of the closed total current, and the velocity gauge has no "
+                "escaped-electron closure; use a mixed gauge or tdse_native"
             )
         # Exactly one: the closed current already counts every electron of one atom
         # (SEP 20 section 4.2). nextafter(1.0, 2.0) is refused as well.

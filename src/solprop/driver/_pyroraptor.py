@@ -374,7 +374,11 @@ class _HaccModel:
         plan = self.hacc.ResponsePlan(self.model, outputs=self.outputs, **arguments)
         if self.closure is None:
             self.closure = bool(plan.info.total_current_qualified)
-            self._require_closure(shadow_order)
+            try:
+                self._require_closure(shadow_order)
+            except BackendError:
+                plan.close()
+                raise
         return plan
 
     def _require_closure(self, shadow_order: int) -> None:
@@ -383,8 +387,8 @@ class _HaccModel:
             raise BackendError(
                 "the cubic replacement needs the third order of the closed total "
                 "current, and this basis has no escaped-electron closure: use a "
-                "mixed gauge with an element edge below the gauge radius, or "
-                "kerr_model='tdse_native'"
+                "mixed gauge with at least three elements inside the gauge radius, "
+                "or kerr_model='tdse_native'"
             )
 
     def matches(self, info: _Native) -> bool:

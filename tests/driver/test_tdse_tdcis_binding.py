@@ -31,7 +31,11 @@ from tests.tdse_archive_cases import writer
 
 from solprop.driver import tdse, tdse_consistency
 from solprop.driver._pyroraptor import check_info
-from solprop.exceptions import BackendError, TDSEUnqualifiedModelWarning
+from solprop.exceptions import (
+    BackendError,
+    MaterialError,
+    TDSEUnqualifiedModelWarning,
+)
 from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import TDSEExecution
 from solprop.output import TDSEArchive, open_tdse_archive
@@ -203,6 +207,10 @@ def test_the_cubic_replacement_is_refused_without_the_closure(fake, tmp_path, ar
         _bind(_descriptor(), archive=session)
     if session is not None:
         session.close()
+        # The full plan was built before its record showed no closure: it is closed.
+        entered = [one[6:] for one in fake.events if one.startswith("enter-plan")]
+        closed = [one[6:] for one in fake.events if one.startswith("close-plan")]
+        assert len(closed) == len(entered) + 1
     # The native control still runs there, as a recorded research control.
     with pytest.warns(TDSEUnqualifiedModelWarning, match="escaped-electron"):
         binding = tdse.prepare_binding(
@@ -214,8 +222,10 @@ def test_the_cubic_replacement_is_refused_without_the_closure(fake, tmp_path, ar
 
 def test_the_velocity_gauge_control_is_native_only(fake):
     basis = tiny_argon_basis(gauge_radius=None)
-    with pytest.raises(BackendError, match="no escaped-electron closure"):
-        _bind(_descriptor(basis))
+    # Known from the declaration alone, so refused there and not at the plans.
+    with pytest.raises(MaterialError, match="no escaped-electron closure"):
+        _descriptor(basis)
+    assert fake.prepared == []
     binding = _bind(_descriptor(basis, kerr_model="tdse_native"), n_nodes=1)
     assert [arguments["outputs"] for arguments in fake.plan_arguments] == ["full"]
     binding.close()

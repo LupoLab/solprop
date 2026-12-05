@@ -794,7 +794,7 @@ def apply_outcome(result: ConsistencyResult) -> None:
             "TDSEConsistency(enforce=False) skips the check"
         )
         error = TDSEConsistencyError(
-            f"haCC consistency check {result.outcome}: {describe(result)}{hint}"
+            f"weak-field consistency check {result.outcome}: {describe(result)}{hint}"
         )
         error.result = result
         raise error
@@ -831,7 +831,9 @@ def gate_run(
     """
     basis = response.basis
     if not isinstance(basis, HaccBasis | TDCISBasis):
-        raise BackendError("the consistency gate applies to haCC responses only")
+        raise BackendError(
+            "the consistency gate applies to haCC and TDCIS responses only"
+        )
     return evaluate_consistency(
         binding,
         basis,
@@ -887,7 +889,7 @@ def check_consistency(
     """
     basis = response.basis
     if not isinstance(basis, HaccBasis | TDCISBasis):
-        raise BackendError("check_consistency applies to haCC responses only")
+        raise BackendError("check_consistency applies to haCC and TDCIS responses only")
     if tdse_archive is not None and not isinstance(tdse_archive, TDSEArchive):
         raise BackendError("tdse_archive must be a TDSEArchive or None")
     session = None

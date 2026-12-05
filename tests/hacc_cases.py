@@ -546,6 +546,9 @@ class FakeHaccPlan:
     def __exit__(self, *args):
         self.fake.events.append(f"close-{self.name}")
 
+    def close(self):
+        self.fake.events.append(f"close-{self.name}")
+
     def evaluate(self, fields):
         fake = self.fake
         fake.calls.append(np.array(fields, copy=True))
@@ -569,7 +572,7 @@ class FakeHaccPlan:
             third = (
                 manufactured_third(fields, fake.law)
                 if fake.response is None
-                else fake.third(fields)
+                else fake.third(fields, self.info.spacing)
             )
             shadows = np.stack([first, third], axis=1)
         rows, samples = fields.shape
@@ -833,8 +836,11 @@ class FakeHaccProvider:
             return self.reported_route
         return values.get("shadow_route", "kernel")
 
-    def third(self, fields):
-        """Return the third order beside a custom ``response`` law: zero."""
+    def third(self, fields, spacing):
+        """Return the third order beside a custom ``response`` law: zero.
+
+        A test whose law has a cubic part replaces this with that part.
+        """
         return np.zeros_like(fields)
 
     def build_info(self):
@@ -888,6 +894,16 @@ def helium_alpha(omega, material="He"):
     return np.asarray(susceptibility.susceptibility(inside), dtype=np.complex128)
 
 
+def cubic_current(fields, spacing, coefficient):
+    """Return ``eps0 coefficient d/dt E^3``, the current of a pointwise cubic dipole."""
+    from solprop.constants import EPS0  # noqa: PLC0415
+
+    samples = fields.shape[-1]
+    omega = 2 * np.pi * np.fft.rfftfreq(samples, spacing)
+    cube = np.fft.rfft(fields**3, axis=-1)
+    return np.fft.irfft(1j * omega * EPS0 * coefficient * cube, n=samples, axis=-1)
+
+
 def alpha_law(
     k1, *, phase=0.0, cubic=0.0, lambda5=0.0, leakage=0.0, gamma=None, material="He"
 ):
@@ -908,10 +924,7 @@ def alpha_law(
         total = first + leakage * first
         if cubic:
             coefficient = cubic * (5.21e-53 if gamma is None else gamma)
-            cube = np.fft.rfft(fields**3, axis=-1)
-            total = total + np.fft.irfft(
-                1j * omega * EPS0 * coefficient * cube, n=samples, axis=-1
-            )
+            total = total + cubic_current(fields, spacing, coefficient)
         if lambda5:
             total = total + lambda5 * fields**5
         return first, total
