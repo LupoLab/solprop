@@ -407,6 +407,10 @@ class Worker:
     - ``environment``: the worker's whole environment (:func:`worker_environment`).
     - ``limit``: the bound on any frame either way, bytes.
     - ``stop``: the run's flag, polled while waiting.
+    - ``cpus``: the logical CPUs the worker sets as its own affinity before it imports
+      the adapter; empty leaves the affinity it inherits. A child inherits the affinity
+      of the thread that starts it, which an OpenMP runtime with binding on has
+      narrowed to one place (:func:`solprop._process.allowed_cpus`).
     """
 
     def __init__(
@@ -416,10 +420,12 @@ class Worker:
         environment: Mapping[str, str],
         limit: int = CONTROL_LIMIT,
         stop: StopFlag | None = None,
+        cpus: Sequence[int] = (),
     ) -> None:
         self.adapter = adapter
         self.limit = limit
         self.stop = stop
+        self.cpus = tuple(cpus)
         self.identity: Mapping[str, object] = {}
         self.pid: int | None = None
         self._environment = dict(environment)
@@ -456,6 +462,7 @@ class Worker:
                 "solprop.driver._source_worker",
                 self.adapter,
                 str(self.limit),
+                ",".join(str(cpu) for cpu in self.cpus),
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -747,9 +754,11 @@ def main(argv: Sequence[str]) -> int:
     """Serve one parent: handshake, requests until ``close``, then exit.
 
     - ``argv``: the adapter, ``module`` or ``module:factory`` (``make_adapter`` by
-      default), and the frame bound in bytes.
+      default), the frame bound in bytes and, optionally, the CPUs to run on as
+      comma-separated indices (empty: the inherited affinity).
     """
     adapter_name, limit = argv[0], int(argv[1])
+    cpus = argv[2] if len(argv) > 2 else ""
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, signal.SIG_IGN)
     with _private_streams() as (inbound, outbound):
@@ -768,6 +777,10 @@ def main(argv: Sequence[str]) -> int:
             target=_watch, args=(inbound, limit, inbox), daemon=True
         ).start()
         try:
+            # Before the adapter's import starts the provider's OpenMP runtime, which
+            # places its threads on the CPUs the process has then.
+            if cpus and hasattr(os, "sched_setaffinity"):
+                os.sched_setaffinity(0, [int(cpu) for cpu in cpus.split(",")])
             module_name, _, factory = adapter_name.partition(":")
             module = importlib.import_module(module_name)
             adapter = cast("Adapter", getattr(module, factory or "make_adapter")())

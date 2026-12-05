@@ -41,7 +41,7 @@ import numpy as np
 from jaxtyping import Float
 
 from solprop import exceptions
-from solprop._process import thread_budget
+from solprop._process import allowed_cpus, thread_budget
 from solprop.constants import AU_TIME, EPS0, C
 from solprop.driver._pyroraptor import _PRESET_FIELDS, _admit_memory, check_info
 from solprop.driver._source_worker import (
@@ -172,8 +172,10 @@ def _open_provider(
 ) -> _Channel:
     """Start a worker running the provider's adapter and wait for its handshake.
 
-    The worker gets the process's whole thread budget (SEP 49 section 6.6) and the
-    parent's environment less native's own OpenMP wait settings.
+    The worker gets the process's whole thread budget (SEP 49 section 6.6), the CPUs
+    this process may run on, and the parent's environment less native's own OpenMP wait
+    settings. The CPUs are sent because the worker would otherwise inherit this thread's
+    affinity, which is one place when an OpenMP runtime has bound it.
 
     - ``stop``: the run's flag, polled while the worker is awaited.
     - ``limit``: the bound on any frame, bytes.
@@ -181,7 +183,9 @@ def _open_provider(
     environment = worker_environment(
         os.environ, {"PYRORAPTOR_THREADS": str(thread_budget().threads)}
     )
-    worker = Worker(_ADAPTER, environment=environment, limit=limit, stop=stop)
+    worker = Worker(
+        _ADAPTER, environment=environment, limit=limit, stop=stop, cpus=allowed_cpus()
+    )
     try:
         worker.start()
     except RemoteError as error:
