@@ -9,10 +9,11 @@ The one place solprop imports the optional provider, and only in the worker
 the :class:`PyroraptorAdapter`, which builds the provider's models and plans from the
 plain records the binding sends, makes its atomic calls and returns their results as
 plain records, with the provider's errors classified; :func:`check_info` requires a haCC
-plan's or result's ``info`` to describe exactly its model. Budgets, the archive,
-validation, normalisation and warnings stay in the binding (:mod:`solprop.driver.tdse`),
-in solprop's own process. Requests: ``basis_from_preset``, ``hacc_preset`` and
-``hacc_basis`` (queries); then for a run ``prepare``, ``build_plans`` and ``evaluate``;
+or TDCIS plan's or result's ``info`` to describe exactly its model. Budgets, the
+archive, validation, normalisation and warnings stay in the binding
+(:mod:`solprop.driver.tdse`), in solprop's own process. Requests:
+``basis_from_preset``, ``hacc_preset`` and ``hacc_basis`` (queries); then for a run
+``prepare``, ``build_plans`` and ``evaluate``;
 for a consistency check ``diagnostic_plan``, ``diagnostic_evaluate`` and
 ``diagnostic_close``.
 """
@@ -30,7 +31,7 @@ import numpy as np
 
 from solprop.driver._source_worker import Record
 from solprop.exceptions import BackendError, DriverError, MaterialError, SolpropError
-from solprop.nonlinear.tdse import HaccBasis, TDSEBasis
+from solprop.nonlinear.tdse import HaccBasis, TDCISBasis, TDSEBasis
 from solprop.translate.tdse import HACC_NORM_GROWTH_LIMIT
 
 __all__ = ["PyroraptorAdapter", "make_adapter"]
@@ -56,6 +57,9 @@ _HACC_SURFACE = (
 # The shadow components the binding reads, computed here where the record's own
 # ``component`` method is (section 6.5, plain-data results).
 _COMPONENTS = ("total_current", "current", "charge_dipole")
+# The provider's route for the orders of a cubic replacement: the packs marched alone
+# on the record truncated at the total angular momenta those orders involve.
+_CUBIC_ROUTE = "reduced"
 _PRESET_FIELDS = (
     "identity",
     "variant",
@@ -181,7 +185,7 @@ def _hacc_fields(  # noqa: PLR0917 - called positionally
     if _is(atom, hacc.Argon):
         raise MaterialError(
             "argon TDCIS is not representable as a HaccBasis: the haCC target is "
-            "helium only"
+            "helium only; declare a TDCISBasis"
         )
     if not _is(atom, hacc.Helium):
         raise MaterialError("a HaccBasis needs a provider hacc.Helium atom")
@@ -224,15 +228,19 @@ def _numeric_fields(basis: HaccBasis) -> dict[str, object]:
 
 
 def _hacc_objects(
-    provider: _Provider, hacc: _Native, basis: HaccBasis
+    provider: _Provider, hacc: _Native, basis: HaccBasis | TDCISBasis
 ) -> tuple[_Native, _Native, _Native]:
-    """Build the provider's atom, basis and gauge from a ``HaccBasis``."""
-    angular = (
-        hacc.AngularLimit(particle=basis.angular_order)
-        if basis.angular_limit == "particle"
-        else hacc.AngularLimit(total=basis.angular_order)
-    )
-    atom = hacc.Helium(ions=basis.ions, neutral_square=basis.neutral_square)
+    """Build the provider's atom, basis and gauge from a haCC or TDCIS basis."""
+    if isinstance(basis, TDCISBasis):
+        angular = hacc.AngularLimit(particle=basis.angular_order)
+        atom = hacc.Argon(basis.thresholds)
+    else:
+        angular = (
+            hacc.AngularLimit(particle=basis.angular_order)
+            if basis.angular_limit == "particle"
+            else hacc.AngularLimit(total=basis.angular_order)
+        )
+        atom = hacc.Helium(ions=basis.ions, neutral_square=basis.neutral_square)
     native = hacc.Basis(
         provider.RadialBasis(basis.radial_edges, basis.radial_orders),
         provider.ComplexScaling(
@@ -262,18 +270,22 @@ def check_info(
     closure: bool,
     preset: bool,
     model_match: bool,
+    shadow_order: int = 1,
 ) -> None:
-    """Require a haCC plan's or result's ``info`` to describe exactly its model.
+    """Require a haCC or TDCIS plan's or result's ``info`` to describe its model.
 
     - ``model_match``: whether ``info``'s atom, basis and gauge equal the model's, as
       the provider compares them (in the worker).
     - ``preset``: whether the model is a qualified preset, which must close.
+    - ``shadow_order``: the highest order asked for, 1 or 3; order 3 is asked for on
+      the reduced route, which ``info`` must name.
     """
     if (
         info.rows != rows
         or info.samples != samples
         or info.spacing != spacing
-        or info.shadow_order != 1
+        or info.shadow_order != shadow_order
+        or (shadow_order == 3 and getattr(info, "shadow_route", None) != _CUBIC_ROUTE)
         or info.outputs != outputs
         or not model_match
         or info.cut_energy != cut_energy
@@ -298,16 +310,17 @@ def _rebuild[T](kind: type[T], record: object) -> T:
 
 @dataclass
 class _HaccModel:
-    """One prepared haCC model and the output mode its plans use (SEP 20, C1).
+    """One prepared haCC or TDCIS model and its plans' output mode (SEP 20, C1).
 
     The model is entered into the adapter's stack first, so it closes after every plan
     built on it. ``cache`` holds the provider's ``cache`` keyword, ``{"cache": path}``
     when the run names a setup-cache directory and empty otherwise, so that a provider
-    without the keyword is never sent it.
+    without the keyword is never sent it. ``shadow_order`` is the highest order of the
+    propagation plans, 1 or 3 (a cubic replacement).
     """
 
     hacc: _Native
-    basis: HaccBasis
+    basis: HaccBasis | TDCISBasis
     atom: _Native
     native_basis: _Native
     gauge: _Native
@@ -316,15 +329,20 @@ class _HaccModel:
     outputs: Literal["full", "total_current"] | None
     closure: bool | None
     cache: Mapping[str, str]
+    shadow_order: int = 1
 
-    def plan(self, *, rows: int, spacing: float, samples: int) -> _Native:
+    def plan(
+        self, *, rows: int, spacing: float, samples: int, shadow_order: int = 1
+    ) -> _Native:
         """Construct one response plan, choosing the native output mode once.
 
         A custom mixed-gauge basis is first asked for the compact closed current; the
         provider refuses it with ``ValueError`` when the gauge radius admits no closure,
         and the full record is then used, as for the velocity gauge. For a full archive
         every plan is full, and a custom mixed-gauge basis takes its closure from the
-        first plan's ``total_current_qualified``.
+        first plan's ``total_current_qualified``. Order three is the third order of
+        the closed total current, asked for on the reduced route and refused without
+        the closure.
         """
         arguments = {
             "rows": rows,
@@ -332,10 +350,12 @@ class _HaccModel:
             "samples": samples,
             "max_step_au": float(self.basis.max_step_au),
             "field": "electric_field",
-            "shadow_order": 1,
+            "shadow_order": shadow_order,
             "norm_growth_limit": HACC_NORM_GROWTH_LIMIT,
             **self.cache,
         }
+        if shadow_order == 3:
+            arguments["shadow_route"] = _CUBIC_ROUTE
         if self.outputs is None:
             try:
                 plan = self.hacc.ResponsePlan(
@@ -350,10 +370,22 @@ class _HaccModel:
                 self.outputs = "total_current"
                 self.closure = True
                 return plan
+        self._require_closure(shadow_order)
         plan = self.hacc.ResponsePlan(self.model, outputs=self.outputs, **arguments)
         if self.closure is None:
             self.closure = bool(plan.info.total_current_qualified)
+            self._require_closure(shadow_order)
         return plan
+
+    def _require_closure(self, shadow_order: int) -> None:
+        """Refuse order three once the total current is known not to close."""
+        if shadow_order == 3 and self.closure is False:
+            raise BackendError(
+                "the cubic replacement needs the third order of the closed total "
+                "current, and this basis has no escaped-electron closure: use a "
+                "mixed gauge with an element edge below the gauge radius, or "
+                "kerr_model='tdse_native'"
+            )
 
     def matches(self, info: _Native) -> bool:
         """Whether ``info`` names this model's atom, basis and gauge."""
@@ -363,7 +395,15 @@ class _HaccModel:
             and info.gauge == self.gauge
         )
 
-    def check(self, plan: _Native, *, rows: int, samples: int, spacing: float) -> None:
+    def check(
+        self,
+        plan: _Native,
+        *,
+        rows: int,
+        samples: int,
+        spacing: float,
+        shadow_order: int = 1,
+    ) -> None:
         """Check a plan this model built."""
         check_info(
             plan.info,
@@ -375,6 +415,7 @@ class _HaccModel:
             closure=self.closure is True,
             preset=self.preset is not None,
             model_match=self.matches(plan.info),
+            shadow_order=shadow_order,
         )
 
     def record(self) -> dict[str, object]:
@@ -539,8 +580,9 @@ class PyroraptorAdapter:
         """
         self._request = request
         memory = dict(request["memory"])
-        if request["model"] == "hacc":
-            model = self._prepare_hacc(_rebuild(HaccBasis, request["basis"]))
+        if request["model"] in ("hacc", "tdcis"):
+            kind = HaccBasis if request["model"] == "hacc" else TDCISBasis
+            model = self._prepare_hacc(_rebuild(kind, request["basis"]))
             memory.update(self._model_memory(model))
             # Admit the model's measured ledger before any plan is built (C7).
             _admit_memory(memory, request["memory_limit"])
@@ -632,8 +674,8 @@ class PyroraptorAdapter:
                     memory[f"plan.{rows}.{entry.name}"] = entry.bytes
         return memory
 
-    def _prepare_hacc(self, basis: HaccBasis) -> _HaccModel:
-        """Prepare the haCC model, verifying a preset against its record."""
+    def _prepare_hacc(self, basis: HaccBasis | TDCISBasis) -> _HaccModel:
+        """Prepare the haCC or TDCIS model, verifying a preset against its record."""
         request = self._request
         if request["complement"] == "vendor_blas":
             raise BackendError(
@@ -646,9 +688,14 @@ class PyroraptorAdapter:
         # Only a named directory is passed: a provider without the keyword keeps
         # working, and without one the provider reads its own environment variable.
         directory = request["hacc_cache"]
+        if directory is not None and isinstance(basis, TDCISBasis):
+            raise BackendError(
+                "the haCC setup cache applies to helium haCC responses: argon TDCIS "
+                "has no setup cache; drop TDSEExecution(hacc_cache=...)"
+            )
         cache = {} if directory is None else {"cache": directory}
         preset: _Native = None
-        if basis.preset is not None:
+        if isinstance(basis, HaccBasis) and basis.preset is not None:
             preset = self._verified_preset(hacc, basis)
             prepared = preset.prepare(**cache)
         else:
@@ -680,6 +727,8 @@ class PyroraptorAdapter:
             outputs,
             closure,
             cache,
+            # A standalone consistency session sends no order: its plans are order one.
+            request.get("shadow_order", 1),
         )
         return self._hacc
 
@@ -725,11 +774,23 @@ class PyroraptorAdapter:
         assert model is not None
         spacing = float(request["spacing"])
         memory: dict[str, int] = {}
+        order = model.shadow_order
         for rows in request["rows"]:
             plan = self._stack.enter_context(
-                model.plan(rows=rows, spacing=spacing, samples=request["samples"])
+                model.plan(
+                    rows=rows,
+                    spacing=spacing,
+                    samples=request["samples"],
+                    shadow_order=order,
+                )
             )
-            model.check(plan, rows=rows, samples=request["samples"], spacing=spacing)
+            model.check(
+                plan,
+                rows=rows,
+                samples=request["samples"],
+                spacing=spacing,
+                shadow_order=order,
+            )
             self._plans[rows] = plan
             for entry in plan.memory_ledger().entries:
                 if not entry.shared:

@@ -619,7 +619,7 @@ class FakeHaccPlan:
         return raw
 
 
-def inject(raw, failure):  # noqa: PLR0912 - one injected malformation per branch
+def inject(raw, failure):  # noqa: PLR0912, PLR0915 - one malformation per branch
     """Apply one named malformation to a fake result and return it."""
     if failure is None:
         return raw
@@ -668,6 +668,12 @@ def inject(raw, failure):  # noqa: PLR0912 - one injected malformation per branc
         raw.shadow = None
     elif failure == "full_labels":
         raw.shadow = dataclasses.replace(raw.shadow, orders=(1, 3))
+    elif failure == "labels_one":
+        raw.shadow_orders = (1,)
+    elif failure == "extents_one":
+        raw.shadow_total_current = raw.shadow_total_current[:, :1, :]
+    elif failure == "full_labels_one":
+        raw.shadow = dataclasses.replace(raw.shadow, orders=(1,))
     return raw
 
 
@@ -865,22 +871,26 @@ def install(monkeypatch, fake=None):
     return source_channel.install(monkeypatch, fake)
 
 
-def helium_alpha(omega):
+def helium_alpha(omega, material="He"):
     """Return optmat helium's per-atom susceptibility in m^3, constant beyond support.
+
+    `material` selects another optmat gas, ``"Ar"`` for the argon TDCIS tests.
 
     The fake's manufactured responses need a value at every FFT bin; outside optmat's
     declared support the end value is held, which the band rule never compares.
     """
     from solprop.physdata import species  # noqa: PLC0415 - optional for most tests
 
-    susceptibility = species("He").susceptibility
+    susceptibility = species(material).susceptibility
     shortest = susceptibility.wavelength_range[0]
     top = 2 * np.pi * 299792458.0 / shortest
     inside = np.clip(omega, 1e12, top * (1 - 1e-12))
     return np.asarray(susceptibility.susceptibility(inside), dtype=np.complex128)
 
 
-def alpha_law(k1, *, phase=0.0, cubic=0.0, lambda5=0.0, leakage=0.0, gamma=None):
+def alpha_law(
+    k1, *, phase=0.0, cubic=0.0, lambda5=0.0, leakage=0.0, gamma=None, material="He"
+):
     """Return a fake response law whose first order has ``alpha_optmat / k1``.
 
     ``j1 = IFFT[i omega eps0 conj(alpha) e^{i phase} / k1 FFT[E]]`` is linear in E;
@@ -892,7 +902,7 @@ def alpha_law(k1, *, phase=0.0, cubic=0.0, lambda5=0.0, leakage=0.0, gamma=None)
     def law(fields, spacing):
         samples = fields.shape[-1]
         omega = 2 * np.pi * np.fft.rfftfreq(samples, spacing)
-        alpha = np.conj(helium_alpha(omega)) * np.exp(1j * phase) / k1
+        alpha = np.conj(helium_alpha(omega, material)) * np.exp(1j * phase) / k1
         spectrum = 1j * omega * EPS0 * alpha * np.fft.rfft(fields, axis=-1)
         first = np.fft.irfft(spectrum, n=samples, axis=-1)
         total = first + leakage * first

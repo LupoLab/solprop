@@ -544,13 +544,13 @@ def test_any_key_input_change_misses(monkeypatch, change):
     elif change == "wavelength":
         changes["reference_wavelength"] = 1030e-9
     elif change == "optmat":
-        original = tdse_consistency._helium_reference
+        original = tdse_consistency._reference
 
-        def other_optmat():
-            reference, support, identity = original()
+        def other_optmat(material):
+            reference, support, identity = original(material)
             return reference, support, {**identity, "optmat_version": "0.9.0"}
 
-        monkeypatch.setattr(tdse_consistency, "_helium_reference", other_optmat)
+        monkeypatch.setattr(tdse_consistency, "_reference", other_optmat)
     else:
         monkeypatch.setattr(tdse_consistency, "PROTOCOL_VERSION", 2)
     result = _check(source, basis=basis, **changes)

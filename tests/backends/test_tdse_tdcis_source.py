@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 from tests.edge_source_cases import case_from_problem
-from tests.hacc_cases import argon_response
+from tests.hacc_cases import argon_response, plain
 
 from solprop.backends.tdse_source import (
     atomic_edge_source,
@@ -144,7 +144,7 @@ def test_the_projected_source_carries_the_edge_term_and_its_diagnostic(cubic, na
         edge=edge,
     )
     assert np.all(np.isfinite(source))
-    assert diagnostics["edge"]["steady_current_certificate"] <= 1e-10
+    assert plain(diagnostics)["edge"]["steady_current_certificate"] <= 1e-10
     # The current's part is the native control's, the polarisation's part apart.
     control = _result(native, fields, first + fifth, first)
     zero, native_current = atomic_sources(
@@ -172,8 +172,8 @@ def test_the_projected_source_carries_the_edge_term_and_its_diagnostic(cubic, na
     scale = np.abs(native_source) + np.abs(only_cubic)
     assert np.all(np.abs(source - (native_source + only_cubic)) <= 4e-16 * scale)
     # The rounding floor counts the third order among the cancelled operands.
-    floor = diagnostics["remainder_source"]["roundoff_floor"]
-    assert floor > native_diagnostics["remainder_source"]["roundoff_floor"]
+    floor = plain(diagnostics)["remainder_source"]["roundoff_floor"]
+    assert floor > plain(native_diagnostics)["remainder_source"]["roundoff_floor"]
     # A gated source requires its edge array.
     with pytest.raises(BackendError, match="requires its edge array"):
         project_atomic_sources(

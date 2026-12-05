@@ -7,10 +7,12 @@
 The provider runs in a worker process of its own (``solprop.driver._source_worker``,
 with ``solprop.driver._pyroraptor`` as its adapter, SEP 49), and solprop's process never
 imports it; resource admission, call accounting, the archive's records and the
-validation of every returned record live here. Two atomic models are bound (SEP 12, SEP
-20): the single-active-electron (SAE) response plan, and the helium haCC response plan,
+validation of every returned record live here. Three atomic models are bound (SEP 12,
+SEP 20): the single-active-electron (SAE) response plan, the helium haCC response plan,
 from one of the provider's qualified presets (:func:`hacc_preset`, a
-:class:`HaccPreset`) or from a custom basis (:func:`hacc_basis`);
+:class:`HaccPreset`) or from a custom basis (:func:`hacc_basis`), and, on the same
+coupled-channel plan and at research status, argon TDCIS from a
+:class:`~solprop.nonlinear.tdse.TDCISBasis`;
 :func:`basis_from_preset` resolves a provider preset into a basis.
 :func:`prepare_binding` prepares a run's stably chunked atomic plans as its
 :class:`~solprop.translate.tdse.TDSEBinding` (sized beforehand by
@@ -63,6 +65,7 @@ from solprop.exceptions import (
 from solprop.log import StopFlag
 from solprop.nonlinear.tdse import (
     HaccBasis,
+    TDCISBasis,
     TDSEBasis,
     TDSECalibration,
     TDSEExecution,
@@ -864,11 +867,11 @@ def prepare_binding(
 
 @dataclass
 class _HaccView:
-    """The binding's record of the haCC model the worker prepared (SEP 20, C1).
+    """The binding's record of the haCC or TDCIS model the worker prepared (SEP 20).
 
     Attributes
     ----------
-    basis : HaccBasis
+    basis : HaccBasis or TDCISBasis
         The model's record.
     outputs : {'full', 'total_current'} or None
         The plans' native output mode; None for a custom mixed-gauge basis before
@@ -884,14 +887,16 @@ class _HaccView:
         cache or from a provider that keeps none.
     """
 
-    basis: HaccBasis
+    basis: HaccBasis | TDCISBasis
     outputs: str | None
     closure_known: bool | None
     preset: Mapping[str, Any] | None
     neutral_cache: Mapping[str, Any] | None = None
 
     @classmethod
-    def from_reply(cls, basis: HaccBasis, reply: Mapping[str, Any]) -> "_HaccView":
+    def from_reply(
+        cls, basis: HaccBasis | TDCISBasis, reply: Mapping[str, Any]
+    ) -> "_HaccView":
         """Return the view of the model a ``prepare`` reply describes."""
         return cls(
             basis,
@@ -915,8 +920,19 @@ class _HaccView:
         """Whether the plans carry the escaped-electron closure."""
         return self.closure_known is True
 
+    @property
+    def family(self) -> Literal["hacc", "tdcis"]:
+        """The model family of the basis, as a descriptor names it."""
+        return "hacc" if isinstance(self.basis, HaccBasis) else "tdcis"
+
     def check_info(
-        self, raw: _Native, *, rows: int, samples: int, spacing: float
+        self,
+        raw: _Native,
+        *,
+        rows: int,
+        samples: int,
+        spacing: float,
+        shadow_order: int = 1,
     ) -> None:
         """Require a result's ``info`` to describe exactly this model."""
         check_info(
@@ -929,6 +945,7 @@ class _HaccView:
             closure=self.closure,
             preset=self.preset is not None,
             model_match=_matches(raw),
+            shadow_order=shadow_order,
         )
 
     def record(self) -> dict[str, object]:
@@ -1110,7 +1127,7 @@ class _ProviderBinding:
             self._worker.request("prepare", self._prepare_request(basis)),
         )
         self._absorb(reply)
-        if isinstance(basis, HaccBasis):
+        if isinstance(basis, HaccBasis | TDCISBasis):
             self._hacc = _HaccView.from_reply(basis, reply["hacc"])
             if basis.preset is not None:
                 self._preset_domain_at_start(self._hacc)
@@ -1130,11 +1147,13 @@ class _ProviderBinding:
         self._memory["transport.solprop"] = transport
         self._memory["transport.worker"] = transport
 
-    def _prepare_request(self, basis: TDSEBasis | HaccBasis) -> dict[str, object]:
+    def _prepare_request(
+        self, basis: TDSEBasis | HaccBasis | TDCISBasis
+    ) -> dict[str, object]:
         """Return the plain records the worker builds the model and plans from."""
         descriptor, execution = self._descriptor, self._execution
         return {
-            "model": "hacc" if isinstance(basis, HaccBasis) else "sae",
+            "model": descriptor.model,
             "basis": asdict(basis),
             "rows": sorted({chunk.rows for chunk in self._chunks}),
             "samples": self._samples,
@@ -1207,8 +1226,9 @@ class _ProviderBinding:
             "source uses the in-box first order and a total that omits the "
             "momentum carried out through R0"
         )
+        kind = "haCC" if isinstance(basis, HaccBasis) else "TDCIS"
         warnings.warn(
-            f"{basis.label} is a custom haCC basis with no qualified accuracy "
+            f"{basis.label} is a custom {kind} basis with no qualified accuracy "
             f"and no preset domain; it is recorded as unqualified{missing}",
             TDSEUnqualifiedModelWarning,
             stacklevel=5,
@@ -1810,37 +1830,46 @@ class _ProviderBinding:
 
     def _hacc_currents(
         self, raw: _Native, rows: int, samples: int
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Validate a haCC result and return its total and first-order currents.
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """Validate a haCC or TDCIS result and return its currents.
 
         - ``raw``: ``hacc.TotalCurrentResponse`` or ``hacc.GridResponse``.
-        - Returns: ``j_tot`` and ``j_1`` on the retained samples, C m/s per atom.
+        - Returns: ``j_tot``, ``j_1`` and, for a cubic replacement, ``j_3`` of the
+          closed total (None otherwise), on the retained samples, C m/s per atom.
         """
         model = self._hacc
         assert model is not None
+        order = self._descriptor.shadow_order
+        orders = (1,) if order == 1 else (1, 3)
         model.check_info(
             raw,
             rows=rows,
             samples=samples,
             spacing=float(self._descriptor.spacing),
+            shadow_order=order,
         )
         if model.outputs == "total_current":
             if _kind(raw) != "hacc.total_current_response":
                 raise BackendError(
                     "TDSE compact contract returned a different result type"
                 )
-            if raw.shadow_orders != (1,) or raw.shadow_total_current is None:
+            if raw.shadow_orders != orders or raw.shadow_total_current is None:
                 raise BackendError(
                     "TDSE compact response has incorrect shadow-order labels"
                 )
-            if raw.shadow_total_current.shape != (rows, 1, samples):
+            if raw.shadow_total_current.shape != (rows, len(orders), samples):
                 raise BackendError(
                     "TDSE compact response has incorrect shadow array extents"
                 )
-            return raw.total_current, raw.shadow_total_current[:, 0, :]
+            shadows = raw.shadow_total_current
+            return (
+                raw.total_current,
+                shadows[:, 0, :],
+                shadows[:, 1, :] if order == 3 else None,
+            )
         if _kind(raw) != "hacc.grid_response" or raw.shadow is None:
             raise BackendError("haCC full output requires a response with shadows")
-        if raw.shadow.orders != (1,):
+        if raw.shadow.orders != orders:
             raise BackendError("TDSE full response has incorrect shadow-order labels")
         # With the closure the total's order one is returned; without it the
         # in-box order one is the first order of the field-impulse total, whose
@@ -1848,7 +1877,10 @@ class _ProviderBinding:
         first = _component(
             raw.shadow, "total_current" if model.closure else "current", 1
         )
-        return raw.total_current, first
+        # Order three is the closed total's: the worker builds no order-three plan
+        # without the closure (``_pyroraptor``).
+        third = _component(raw.shadow, "total_current", 3) if order == 3 else None
+        return raw.total_current, first, third
 
     def _sae_currents(
         self, raw: _Native, chunk: _Chunk
@@ -1919,9 +1951,9 @@ class _ProviderBinding:
         """Validate native labels and copy one chunk into the host seam result."""
         descriptor = self._descriptor
         if self._hacc is not None:
-            total, first = self._hacc_currents(raw, chunk.rows, self._samples)
-            third = dipole = None
-            orders: tuple[int, ...] = (1,)
+            total, first, third = self._hacc_currents(raw, chunk.rows, self._samples)
+            dipole = None
+            orders: tuple[int, ...] = (1,) if third is None else (1, 3)
         else:
             total, first, third, dipole, orders = self._sae_currents(raw, chunk)
         if len(raw.outcomes) != chunk.rows or any(
@@ -1930,8 +1962,9 @@ class _ProviderBinding:
             raise BackendError("TDSE provider reported a failed atomic row")
         if total.shape != (chunk.rows, self._samples):
             raise BackendError("TDSE provider returned incorrect current extents")
-        # A window admits tdse_native only (it requires the time collar), so no
-        # third-order product is ever padded.
+        # An SAE window admits tdse_native only, so its third-order products are
+        # never padded: the dipole of tdse_shadow has no window. A TDCIS cubic
+        # replacement's third-order current is padded as the other currents are.
         return TDSEResult(
             self._pad(total),
             self._pad(first),
@@ -1939,7 +1972,7 @@ class _ProviderBinding:
             configuration_identity=descriptor.identity,
             valid=self._pad_valid(raw.valid),
             shadow_orders=orders,
-            third_order_current=third,
+            third_order_current=None if third is None else self._pad(third),
             third_order_dipole=dipole,
             monitors_json=_encoded(self._native_record(raw, chunk)),
             outcomes_json=_encoded(
@@ -2049,7 +2082,7 @@ class _ProviderBinding:
         if self._window is not None:
             record["atomic_window"] = self._window.to_json()
         if self._hacc is not None:
-            record["model"] = "hacc"
+            record["model"] = self._hacc.family
             record["hacc"] = self._hacc.record()
             record["domain"] = {
                 "reasons": self._domain_reasons,
@@ -2253,7 +2286,7 @@ def _diagnostic_archive_begin(
             "density": None,
             "input_identity": waveform_identity(field),
             "basis_identity": model.basis.identity,
-            "model": "hacc",
+            "model": model.family,
             "descriptor_outputs": "total_current",
             "native_outputs": model.outputs,
             "archive_outputs": archive.outputs,
@@ -2286,10 +2319,13 @@ def _diagnostic_archive_result(
     archive = context.archive
     if archive is None or evaluation is None:
         return None
-    outputs = context.model.outputs
+    model = context.model
+    outputs = model.outputs
     assert outputs is not None
     try:
-        archive.write_result(evaluation, 0, raw, record_serializer("hacc", outputs))
+        archive.write_result(
+            evaluation, 0, raw, record_serializer(model.family, outputs)
+        )
     except TDSEArchiveError as error:
         return error
     return None
@@ -2374,14 +2410,14 @@ class _DiagnosticView:
 
 
 class DiagnosticSession:
-    """Prepare a haCC model alone for a standalone consistency check.
+    """Prepare a haCC or TDCIS model alone for a standalone consistency check.
 
     Used by :func:`solprop.driver.tdse_consistency.check_consistency`, which needs
     one diagnostic row and no propagation plans. Close it when done.
 
     Parameters
     ----------
-    basis : HaccBasis
+    basis : HaccBasis or TDCISBasis
         Validated preset or custom record.
     execution : TDSEExecution
         Device, memory limit and the explicit call budget of the check.
@@ -2393,7 +2429,7 @@ class DiagnosticSession:
 
     def __init__(
         self,
-        basis: HaccBasis,
+        basis: HaccBasis | TDCISBasis,
         execution: TDSEExecution,
         *,
         archive: TDSEArchiveWriter | None = None,
@@ -2411,7 +2447,7 @@ class DiagnosticSession:
                 self._worker.request(
                     "prepare",
                     {
-                        "model": "hacc",
+                        "model": "hacc" if isinstance(basis, HaccBasis) else "tdcis",
                         "basis": asdict(basis),
                         "rows": [],
                         "complement": execution.complement,
