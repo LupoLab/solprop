@@ -108,8 +108,16 @@ rows and a 60 fs atomic window. The argon basis has a box of 80 bohr and $l\le 2
 - With the default-rate source in place of the atom, the relaunch reproduces its
   parent to $4.7\times10^{-5}$ over 2 cm.
 - With a 110 nm short-wavelength limit the accepted step is 0.08 mm. With 125 nm it
-  is 0.54 to 2.0 mm, 0.88 mm on average over 19.3 mm. Section 4.4 gives the cause.
+  is 0.54 to 2.0 mm, 0.88 mm on average over 19.3 mm, with 3 steps rejected. With
+  137 nm the 2 cm take 10 steps, none rejected, of up to 3.5 mm, in 51 minutes.
+  Section 4.4 gives the cause.
 - With the native policy at 110 nm the step is 0.33 mm.
+- Over those 2 cm at 137 nm the exit field of the argon run differs from the
+  default-rate run by $1.5\times10^{-2}$ in relative norm, and the run without
+  ionisation differs from the default-rate run by $9.6\times10^{-3}$. The energy
+  between 120 and 260 nm is 0.084 µJ with the atom against 0.039 µJ with either
+  rate-model run. This shows that the atom changes the result at the size the use
+  case is about; it is not a converged number.
 
 Open issues this proposal touches: #968 (fixed by it) and #963 (SEP 54; a shared plan
 would apply to argon unchanged). A search of the open issues found no other.
@@ -214,14 +222,17 @@ $\omega_{\max}$ is the highest frequency of the grid:
 | 150 nm | 9.09 eV | 2.85 eV |
 
 When the line lies among the scored bins the step collapses: 0.08 mm at 110 nm
-against 0.88 mm on average at 125 nm on the full basis. On a small basis with the
-same lines ($l\le 3$, box 40 bohr, three rows) the steps are 12 to 30 µm at 110 nm,
-0.55 to 2.5 mm at 125 nm, and about 3 mm at 137 and 150 nm with no rejected step.
+against 0.88 mm on average at 125 nm and about 3 mm at 137 nm on the full basis. On
+a small basis with the same lines ($l\le 3$, box 40 bohr, three rows) the steps are
+12 to 30 µm at 110 nm, 0.55 to 2.5 mm at 125 nm, and about 3 mm at 137 and 150 nm
+with no rejected step.
 
 The source itself is smooth along the fibre: over 80 µm its second differences are a
 few per cent of its first. Three changes did not lengthen the step: scoring the band
-alone (`PIController(region="band")`) at 110 nm, the scalar carrier frame of
-`Multistep` at 125 nm, and a `Multistep` order capped at 2 at 125 nm. The step
+alone (`PIController(region="band")`) at 110 nm, a 15 fs taper of the window at
+110 nm, the scalar carrier frame of `Multistep` at 125 nm, and a `Multistep` order
+capped at 2 or 3 at 125 nm (the capped runs reproduce the default run, to
+$3\times10^{-11}$ and bit for bit: the integrator stays at low order here). The step
 grows with the distance of the scored bins from the line. This reads as a stability
 limit of the explicit treatment of a near-resonant part of the source that is linear
 in the field's own vacuum-ultraviolet content. That explanation is a hypothesis; it
@@ -230,7 +241,7 @@ has not been tested (Q2).
 The rule proposed is on the grid: **an argon TDCIS run needs the foot of its
 frequency window at least 1 eV below the model's first line**, which is a
 short-wavelength limit of 125 nm or longer with the measured thresholds. A longer
-limit buys longer steps.
+limit buys longer steps: 137 nm takes about a third of the calls of 125 nm.
 
 #### 4.5 The consistency check
 
