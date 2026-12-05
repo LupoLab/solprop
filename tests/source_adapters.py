@@ -87,6 +87,8 @@ class _Manufactured:
         """Serve the environment and the requests that break the protocol."""
         if kind == "environment":
             return dict(os.environ)
+        if kind == "affinity":
+            return sorted(os.sched_getaffinity(0))
         if kind == "hello_again":
             _send_out_of_turn("hello", {"protocol": _source_worker.PROTOCOL_VERSION})
             time.sleep(HANG_SECONDS)
