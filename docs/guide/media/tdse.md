@@ -303,9 +303,10 @@ necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 ```{admonition} Research status
 :class: warning
 
-Argon TDCIS is at an earlier stage than the helium models. The provider has no argon
-preset, so every basis is custom and unqualified, and no convergence with the box
-radius has been recorded at production scale. Treat a result as a model study.
+Argon TDCIS is at an earlier stage than the helium models. The provider's argon
+presets are research records of single rungs on one field, and this binding does not
+name them: every basis is custom and unqualified. The total current still changes by
+about 1% between box radii of 80 and 120 bohr. Treat a result as a model study.
 ```
 
 `model="tdcis"` with `target="argon"` and a `TDCISBasis` drives argon atoms with
@@ -383,7 +384,7 @@ argon_calibration = TDSECalibration(
     f"custom-{argon_basis.identity[:12]}",
     "research",
     argon_basis.identity,
-    (120e-9, 1.6e-6),
+    (125e-9, 1.6e-6),
     source="a custom research basis",
     limitations=(
         "no preset: custom, unqualified basis",
@@ -409,6 +410,33 @@ The response goes to the capillary entry point as for helium, with an argon fill
 (`prop_capillary(..., "Ar", ..., tdse=argon_response)`). Argon has no setup cache:
 `TDSEExecution(hacc_cache=...)` is refused for it. The archive, the call budget, the
 window and the resume rules are those of haCC.
+
+### The grid and the model's first line
+
+Use a short-wavelength limit of 125 nm or longer for an argon TDCIS run.
+
+TDCIS argon has its first bound line at 11.94 eV (the 4s ¹P level; argon's is at
+11.83 eV), and the remainder rings there for as long as the atomic window lasts. The
+step controller scores every bin the run evolves, up to 1.1 times the highest frequency
+of the grid: 12.4 eV for a 110 nm limit. With the line among those bins the step
+collapses.
+
+Measured near the compression point of a 113 µJ, 800 nm pulse in a 125 µm fibre with
+42.7 mbar of argon (`rtol=1e-3`, `Multistep()`, six rows, a 60 fs atomic window, a
+basis with a box of 80 bohr and $l\le 20$):
+
+| Short-wavelength limit | Scored bins end at | Accepted steps |
+|---|---|---|
+| 110 nm | 12.4 eV | 0.08 mm |
+| 125 nm | 10.9 eV | 0.54 to 2.0 mm (22 steps over 19.3 mm) |
+
+On a smaller basis with the same lines the steps were 12 to 30 µm at 110 nm, 0.55 to
+2.5 mm at 125 nm and about 3 mm at 137 and 150 nm. Scoring the band alone
+(`PIController(region="band")`) did not lengthen the step at 110 nm, and neither the
+carrier frame nor a `Multistep` order capped at 2 changed it at 125 nm. The source
+itself is smooth along the fibre.
+
+A source call of that run took 4.6 to 4.9 minutes on 16 cores of an AMD EPYC 9B45.
 
 ## The raw response archive
 
@@ -500,9 +528,10 @@ against an exact solution.
   exterior scaling are unqualified.
 - **The optical band** reaches 120 nm (SAE) or 90 nm (haCC) numerically; that is not a
   claim of validated ultraviolet accuracy.
-- **Argon TDCIS** is unqualified: no preset, no recorded convergence with the box
-  radius at production scale, singlet configurations without spin-orbit coupling, and a
-  linear response about 17% above argon's ([above](#argon-tdcis)).
+- **Argon TDCIS** is unqualified: custom bases only, a total current that changes by
+  about 1% between box radii of 80 and 120 bohr, singlet configurations without
+  spin-orbit coupling, and a linear response about 17% above argon's. It needs a
+  short-wavelength limit of 125 nm or longer ([above](#argon-tdcis)).
 - **Scope.** Helium, and argon at research status, one scalar HE₁₁ mode on the uncoupled modal capillary route,
   `numpy_ref` and the native CPU build (a native GPU build refuses it by name). Double ionisation, ionic
   channels beyond $n=2$, ion motion, collisions, recombination and space charge are
