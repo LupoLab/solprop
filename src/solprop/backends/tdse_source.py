@@ -515,8 +515,9 @@ def _edge_rounding(  # noqa: PLR0917 - called positionally
       ``|rho s| |g'| (|J| + |j_1|)``, never of the cancelled remainder, so shadow
       cancellation is accounted for; with the cubic replacement of a whole-atom
       model the operands are ``|J| + |j_1| + |j_3|``, here and below.
-      ``(n_nodes + 6) u`` covers the remainder's subtraction, the products by ``g'``, density and scale, the taper division and
-      the node reduction before the transform. ``sqrt(N)`` is Cauchy-Schwarz from the
+      ``(n_nodes + 6) u`` covers the remainder's subtraction, the products by ``g'``,
+      density and scale, the taper division and the node reduction before the
+      transform. ``sqrt(N)`` is Cauchy-Schwarz from the
       2-norm to one bin;
     * the evaluation of ``g'``, ``c_k sqrt(N) ||y_d||_2 / omega_lo``, with ``y_d`` the
       absolute projection of ``|rho s| delta g' (|J| + |j_1|)`` and ``delta g'`` the
