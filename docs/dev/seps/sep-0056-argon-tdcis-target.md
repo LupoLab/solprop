@@ -367,7 +367,10 @@ New in this proposal, beyond the draft implementation:
   than `stop_wavelength` do not reach it, and the weight between them is a $\cos^2$
   roll-off in frequency. `TDSEGasResponse(..., drive_band=None)` keeps today's
   behaviour. The band is part of the response's identity and is written to the
-  archive. It acts on the field handed to the atom and on nothing else: the Kerr
+  archive. It is recorded only when set, so a response without one keeps its
+  identity and its runs their resume key. It is admitted with the cubic replacement
+  only: under the native policy the model's own cubic response would come from the
+  filtered field. It acts on the field handed to the atom and on nothing else: the Kerr
   term of the cubic replacement is formed from the whole field, the source enters
   every bin, and the weak-field consistency check drives the atom inside the band.
   The name and the choice of wavelengths over photon energies are open (Q7).
@@ -428,7 +431,10 @@ Each check names its quantity and what sets its tolerance.
    gated remainder scales as $\lambda^5$. Tolerance: the seventh-order share,
    measured from a third scale.
 4. **Remainder off.** With the source of the atom replaced by zero the run equals
-   the rate-free (Kerr-only) run. Tolerance: rounding.
+   the rate-free (Kerr-only) run. Tolerance: rounding. First number, on the small
+   basis at 125 nm over 2 cm, with the atom called and its remainder replaced by
+   zero: the exit fields differ by $8\times10^{-17}$ in relative norm, with the same
+   ten steps.
 5. **Weak field.** At one hundredth of the pulse energy the argon run and the
    Kerr-only run agree. Tolerance: the controller's, since the remainder falls by
    $10^{5}$ where the cubic term falls by $10^{3}$. First number, on the small
@@ -588,5 +594,6 @@ predates this proposal and is not a phase report.
   feedback through the field near the model's first line), the drive band as the
   recommended remedy, the 120 nm and capped 125 nm runs, and first sensitivities.
 - 2026-12-06: Added the full-basis runs with a drive band at 110 and 125 nm and the
-  weak-field control. The draft branch of #969 gained the drive band of section 5
-  the same day, ahead of this proposal's review.
+  weak-field and remainder-off controls. The draft branch of #969 gained the drive
+  band of section 5 the same day, ahead of this proposal's review; there the band
+  is refused with the native policy and is recorded only when set.
