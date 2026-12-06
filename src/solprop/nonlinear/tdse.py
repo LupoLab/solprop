@@ -602,10 +602,10 @@ class TDSEAtomicWindow:
     ``-duration / 2`` and stops at the last at or before ``+duration / 2``. The drive
     and the nonlinear source are both multiplied by the same gate: a Planck taper of
     width ``taper`` inside each end, one between the tapers and zero outside. The gate
-    is the source gate of the windowed response, so a window needs the native closure,
-    whose source is gated. Dropping the field
-    outside the window is a finite-memory approximation, not a property of FFT
-    padding.
+    is the source gate of the windowed response, so a window needs a policy whose
+    source is gated: the native closure for the single-active-electron model, either
+    policy of a whole-atom model. Dropping the field outside the window is a
+    finite-memory approximation, not a property of FFT padding.
 
     Attributes
     ----------

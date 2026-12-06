@@ -336,22 +336,28 @@ certificate admits the gate. `kerr_model="tdse_native"` is the control: the sour
 the helium models, with the model's own cubic left inside the current. `"tdse_shadow"`
 is refused.
 
-The third order is that of the closed total current, so the cubic replacement needs the
-closure. The provider puts the closure sphere at the largest element edge strictly below
+The total current that the orders are taken from is the closed one, so the cubic
+replacement needs the closure. The first and third orders are those of the current
+inside the box. They equal the closed current's orders while the field has no content
+near or above the ionisation threshold; near the model's bound lines the difference
+has not been measured. The provider puts the closure sphere at the largest element edge strictly below
 the gauge radius and needs at least two elements inside it, so the gauge radius must be
 the fourth edge of the axis or beyond. The velocity gauge is refused with the cubic
 replacement when the response is declared (`MaterialError`); a mixed gauge whose radius
 is too small is refused when the propagation plans are built (`BackendError`), after
 the model is prepared and the consistency check has run. The native control still runs
 in both cases and is recorded as lacking the closure. The closure takes the frozen 3s
-and 3p orbitals to lie inside its sphere, and the provider returns a bound on what that
-neglects with every call. The provider computes the two orders on a record truncated at the
+and 3p orbitals to lie inside its sphere. The provider returns a loose estimate of what
+the closure neglects with every call (about a tenth of the peak current on the strongest
+row of the first runs); it has no term for the orbitals' tails. The provider computes the two orders on a record truncated at the
 total angular momenta they involve, which the run's plan records name.
 
 The [weak-field consistency check](#the-weak-field-consistency-check) compares with
-optmat's argon. TDCIS overestimates the static polarisability by about 17% by
-construction, so with the default bounds the check warns and records its
-$|\kappa_1-1|$ instead of refusing. With the cubic replacement the model's own linear
+optmat's argon. In the first runs its worst value is $\kappa_1=1.085$, at 500 nm:
+the model's response, taken from its current, lies 8% below optmat's. With the
+default bounds the check warns and records its $|\kappa_1-1|$ instead of refusing.
+The provider gives the model's static polarisability as 18% above argon's; the two
+numbers have not been reconciled. With the cubic replacement the model's own linear
 part is subtracted from the source, and the check is a diagnostic of the model, not a
 bound on the source.
 
@@ -414,13 +420,19 @@ window and the resume rules are those of haCC.
 ### The grid and the model's first line
 
 Give an argon TDCIS run a [drive band](#the-drive-band) that stops below the model's
-first line, or a short-wavelength limit of 137 nm or longer. A 125 nm limit without a
-drive band runs, with steps about half as long.
+first line and a short-wavelength limit of 125 nm or longer. Without a drive band, use
+a limit of 137 nm or longer; a 125 nm limit runs, with steps about half as long.
 
 TDCIS argon has its first bound line at 11.94 eV (the 4s ¹P level; argon's is at
-11.83 eV), and the remainder rings there for as long as the atomic window lasts. The
-part of the remainder that is linear in the field's own content near that line is
-large, and the explicit step that carries the source is limited by it. A run evolves
+11.83 eV), and the remainder rings there for as long as the atomic window lasts.
+With the cubic replacement, field content near that line puts the model's third
+order of a driven line into the source. Measured on a single atom at
+$7\times10^{13}$ W/cm², that term is about a hundred times the model's linear
+response there, where the strong field changes the model's whole response by about
+as much as the linear response: the series does not converge for a driven line. The
+term limits the explicit step that carries the source, and the source is not the
+model's response there. Removing that content from the atom's drive removes it. A run
+evolves
 every bin up to 1.1 times the highest frequency of the grid: 12.4 eV for a 110 nm
 limit, which includes the line.
 
@@ -475,10 +487,16 @@ banded = dataclasses.replace(argon_response, drive_band=TDSEDriveBand(137e-9, 12
 assert banded.drive_band is not None and argon_response.drive_band is None
 ```
 
-The band is an approximation. It drops the atom's response to the removed components:
-what they add to the remainder beyond third order, and the part of the remainder that
-is linear in them, which is the difference between the model's linear response near
-its line and optmat's. Choose a stop wavelength longer than that of the model's first
+The band is an approximation. It drops the atom's response to the removed components,
+of every order. Near its line the model's third order is far larger than its
+response, so a cubic replacement has no meaning for drive content there, and on a
+grid that holds the line the band is a condition for a valid source. On such a grid
+the bins near the line are still not the model's: content two pump photons below the
+line (8.84 eV at 800 nm), which this band passes, has a third order that emits at the
+line, twenty times more than the model does in the same measurement. A limit of
+125 nm or longer keeps those bins off the grid. It is also
+the part of the model furthest from argon: the line is 0.1 to 0.3 eV from argon's and
+has none of its fine structure. Choose a stop wavelength longer than that of the model's first
 line (103.8 nm for 11.94 eV), by a margin, and a pass wavelength shorter than the
 shortest wavelength whose strong-field response matters.
 
@@ -591,8 +609,10 @@ against an exact solution.
   claim of validated ultraviolet accuracy.
 - **Argon TDCIS** is unqualified: custom bases only, a total current that changes by
   about 1% between box radii of 80 and 120 bohr, singlet configurations without
-  spin-orbit coupling, and a linear response about 17% above argon's. It needs a
-  short-wavelength limit of 125 nm or longer ([above](#argon-tdcis)).
+  spin-orbit coupling, and a static polarisability 18% above argon's. With the cubic
+  replacement its source is not the model's response for drive content within about
+  1 eV of the model's first line: use a drive band and a short-wavelength limit of
+  125 nm or longer ([above](#argon-tdcis)).
 - **Scope.** Helium, and argon at research status, one scalar HE₁₁ mode on the uncoupled modal capillary route,
   `numpy_ref` and the native CPU build (a native GPU build refuses it by name). Double ionisation, ionic
   channels beyond $n=2$, ion motion, collisions, recombination and space charge are
