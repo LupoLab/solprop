@@ -36,6 +36,12 @@ response and the step collapses, which needs a limit on the band that drives the
 atom or a rule for the short-wavelength limit of the grid; and the cost of a call
 and of a metre of fibre is recorded.
 
+Section 4.7 adds a second candidate policy, proposed on 2026-12-06 and not yet
+reviewed: keep the model's own third order, as for helium, and add the part of
+optmat's Kerr term that the model lacks. It keeps the frequency dependence of the
+third order, which the cubic replacement discards and which is a factor of about 2.7
+at 170 nm (Q11).
+
 A first implementation exists as a draft pull request written before this proposal
 (section 3). This SEP is the design record it lacked. Its open questions are in
 section 12.
@@ -232,7 +238,8 @@ What this keeps and what it gives up:
 - The frequency dependence of the model's cubic response is discarded with $j_3$,
   including its enhancement near the model's lines. optmat's Kerr term is
   instantaneous. The policy therefore suits fields whose content lies well below the
-  first line.
+  first line, and even there it misses the rise of the third order with frequency
+  (section 4.7).
 - The fifth and higher orders, and ionisation, are the model's. Nothing rescales
   them: the scale is one.
 
@@ -446,8 +453,13 @@ of its own protocol field. In the runs of section 3 its worst value is
 $\kappa_1=1.085$ at 500 nm: $|\kappa_1-1|=0.085$, inside the default warning range,
 so an argon run warns. That value puts the model's response, taken from its current,
 8% below optmat's, where the static polarisability of section 4.1 is 18% above the
-reference. The two numbers have not been reconciled (Q8). One candidate is the
-gauge dependence of a model truncated at single excitations; it was not tested.
+reference. The two are different forms of the same model's response. Fitted on one
+weak-field calculation at 800 nm (section 4.7), the first order of the model's
+dipole gives a polarisability of 13.13 atomic units and the first order of its
+current gives 10.30, against about 11.2 for argon. In an exact model the current is the
+time derivative of the dipole; in a model truncated at single excitations with a
+non-local exchange term it is not. The source of this route is the current, so
+$\kappa_1=1.085$ is the number that describes it (Q8).
 
 With the cubic replacement the model's linear part never reaches the source, so the
 check is a diagnostic of the model there and not a bound on the source. With the
@@ -463,6 +475,110 @@ AMD EPYC 9B45 for six rows: 4.3 minutes. The calls of section 3 took 4.5 to
 4.9 minutes; the difference was not broken down. `Multistep` makes one call per
 accepted or rejected step. The number of calls is the fibre length over the mean step, which section 4.4
 ties to the grid.
+
+#### 4.7 The third order away from the pump, and a complement policy
+
+*Added 2026-12-06 at the maintainer's request, after the review of Part III. It has
+not been reviewed.*
+
+optmat's Kerr term is instantaneous: one coefficient at every frequency. Argon's
+third-order response is not. Its second hyperpolarisability $\gamma$ (convention
+$d=\alpha E+\gamma E^3/6$, atomic units) rises from 1167 in the static limit to about
+1250 for the optical Kerr effect at 800 nm and to about 2400 for the third harmonic
+of 488 nm, in the measurements fitted by Shelton and Rice [8] and in coupled-cluster
+calculations [9]. For the term through which an 800 nm pump acts on a weak wave at
+170 nm, the fit of [8], extrapolated beyond its measured range, gives about 3350.
+optmat's coefficient for argon is 1258 in the same units. The cubic replacement
+therefore gives that term about 2.7 times too small at 170 nm, 1.4 times at 267 nm
+and 1.13 times at 400 nm.
+
+The model has a frequency-dependent third order, but its size is wrong: 589 for the
+Kerr effect at 800 nm, 47% of optmat's. A model truncated at single excitations is
+expected to fail in this way, and the provider's manual says so. This is why the
+native policy is not usable for argon (section 4.3).
+
+**The measurement.** On a single atom, with the plan's own first and third orders
+of the current (the reduced route, which is exact in the particle angular momentum
+for these orders), a strong pulse at one of ten wavelengths between 2400 and 488 nm
+and a weak 6 fs wave at one of seven photon energies between 3.1 and 8.3 eV. Each
+third-order term (the pump's Kerr and third-harmonic terms, and the terms linear in
+the weak wave at its own frequency and at that frequency plus or minus two pump
+photons) is fitted to an instantaneous cubic in its own band. The fit residual is
+1% to 8% of the term below 9 eV. The model's value plus one constant, 668.5, chosen
+so that the Kerr value at 800 nm equals optmat's, is then compared with the fit of
+[8], $\gamma=1167\,(1+A\nu_L^2+B\nu_L^4)$ with $A=1.066\times10^{-10}$ cm²,
+$B=2.033\times10^{-20}$ cm⁴ and $\nu_L^2$ the sum of the four squared wavenumbers,
+and with the coupled-cluster table of [9].
+
+| Term | Model | Model + 668.5 | Fit of [8] | CCSD [9] |
+|---|---|---|---|---|
+| Kerr, 2400 nm | 520 | 1189 | 1176 | |
+| Kerr, 1319 nm | 539 | 1207 | 1199 | 1212 |
+| Kerr, 1064 nm | 554 | 1222 | 1215 | 1230 |
+| Kerr, 800 nm | 589 | 1258 | 1254 | |
+| Kerr, 694.3 nm | 616 | 1285 | 1288 | 1305 |
+| Kerr, 488 nm | 745 | 1414 | 1445 | 1458 |
+| Third harmonic of 1064 nm | 646 | 1315 | 1328 | 1343 |
+| Third harmonic of 800 nm | 773 | 1441 | 1484 | |
+| Third harmonic of 694.3 nm | 882 | 1551 | 1628 | 1626 |
+| Third harmonic of 488 nm | 1564 | 2233 | 2410 | 2416 |
+| 800 nm pump on a 400 nm wave | 726 | 1395 | 1419 | |
+| 800 nm pump on a 267 nm wave | 1027 | 1696 | 1787 | |
+| 800 nm pump on a 200 nm wave | 1683 | 2352 | 2497 (extrapolated) | |
+| 800 nm pump on a 169 nm wave | 2688 | 3357 | 3345 (extrapolated) | |
+| 800 nm pump on a 160 nm wave | 3411 | 4079 | 3743 (extrapolated) | |
+| 800 nm pump on a 150 nm wave | 4646 | 5314 | 4319 (extrapolated) | |
+
+With the one constant the model is within 1.1% of the fit for the Kerr effect from
+2400 to 633 nm, within 3% to the third harmonic of 800 nm, and 5% to 8% low where
+$\gamma$ has doubled (the third harmonic of 488 nm, against both references). The
+measurements behind [8] end near $\nu_L^2=3\times10^9$ cm⁻², and [9] ends at
+$5\times10^9$; the rows marked extrapolated lie beyond both, and a single curve in
+$\nu_L^2$ cannot hold near a resonance, which different processes reach at
+different $\nu_L^2$ [8]. Terms whose output lies above 9 eV rise steeply towards the
+model's line and are not in the table. The values do not change, to four figures,
+between particle $l\le4$ and $l\le14$ or between the provider's two presets, and
+the gauge radius leaves the third order unchanged to nine figures (check 12).
+The dipole form of the same orders gives 551, 750 and 2800 where the current form
+gives 589, 773 and 2688.
+
+**The policy.** Keep the model's third order and add what it lacks:
+
+$$
+J_{\rm NL}(t)=n_0(z)\,g(t)\,\bigl[j_{\rm tot}(t)-j_1(t)\bigr],\qquad
+P_{\rm NL}(t)=(1-r)\,\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t),
+\qquad r=\frac{\gamma_{\rm model}}{\gamma_{\rm optmat}},
+$$
+
+with both coefficients those of the optical Kerr effect at the reference
+wavelength: $r=0.4685$ at 800 nm. The current is the native policy's, the source of
+the helium models, for which $r$ is one within the accuracy of haCC and the added
+term vanishes. At the reference wavelength the Kerr coefficient is optmat's by
+construction. Away from it the third order has the model's frequency dependence,
+which the table tests.
+
+What this changes against the cubic replacement:
+
+- The third order is never subtracted, so the failure of section 4.4 does not
+  arise: with drive content near the line the source is the model's response, with
+  its line at 11.94 eV where argon's are at 11.62 and 11.83 eV. Whether a drive band
+  is still wanted, for the step and not for validity, is not known (check 16).
+- The provider computes one order, not two.
+- The model's errors beyond a constant stay in the source: up to 8% in the table,
+  more towards its line, and the line's position.
+- The correction is exact only at the reference wavelength. A run whose pump moves
+  far from it keeps the same constant, which the Kerr rows of the table support to
+  1.1% between 2400 and 633 nm.
+
+**A trial in a propagation.** The relaunch of section 3 from 1.2 m on the 125 nm
+grid with the drive band, 40 fs window and particle $l\le14$, once with the cubic
+replacement and once with the complement (a patched copy of the draft's source
+assembly, not an implementation). After 4 cm the two fields differ by
+$3.7\times10^{-3}$ in relative norm, and the energy of the complement run relative
+to the cubic replacement's is 4.1 between 125 and 150 nm, 1.16 between 150 and
+180 nm, 1.13 between 180 and 220 nm, 1.31 between 220 and 260 nm, 1.10 between 260
+and 400 nm and 1.00 above. Steps reached 3 mm with none rejected in both. The trial
+continues to 1.5 m (check 16).
 
 ### 5. Proposed interface
 
@@ -668,6 +784,17 @@ Each check names its quantity and what sets its tolerance.
     factor. The step record says which limits the step. Run on the small basis at
     factors of 0.1 and 0.316 (section 4.4).
 
+15. **The third order against references** (section 4.7). The model's third-order
+    terms, with the one constant of the complement, against the fit of [8] and the
+    table of [9]. Criterion proposed before a decision on Q11, and after the
+    measurement: within 3% up to the third harmonic of the reference wavelength and
+    within 10% for every term whose output lies below 9 eV and whose reference is
+    not an extrapolation. Run on 2026-12-06; the numbers of section 4.7 meet it.
+16. **The complement in a propagation.** The trial of section 4.7 to 1.5 m against
+    the cubic replacement and the rate model, by band; the same on a 110 nm grid
+    without a drive band, for the step record. No tolerance: these say what the
+    policy changes and whether it needs a band. Running.
+
 Benchmarks to record: seconds per call and calls per centimetre, with the hardware
 named by model. Tests stay on a small basis and ten steps; the full-basis numbers are
 campaign records.
@@ -696,7 +823,8 @@ route has a qualified configuration.
 - **The native policy as the default.** Simpler, and its first steps at 110 nm were
   longer than the cubic replacement's (section 3; three steps, not a steady value).
   Its Kerr response is the model's, which is not argon's, so the soliton dynamics of
-  the run would be those of a different gas.
+  the run would be those of a different gas. Section 4.7 proposes the native current
+  with the missing part of the Kerr term added.
 - **`tdse_shadow`.** It rescales a single-electron model's remainder; a whole-atom
   current has nothing to rescale.
 - **Removing the line from the source** with a notch or a low-pass on the atom's
@@ -761,9 +889,11 @@ SEP.
   acceptance.
 - **Q8. The linear response of the model.** The consistency check reports
   $\kappa_1=1.085$ at 500 nm, the model's current-based response 8% below optmat's,
-  against a static polarisability 18% above the reference (section 4.5). Which is
-  the model's linear response in this gauge, and should argon have its own warning
-  bounds? Phase 2; it does not change the source of the cubic replacement.
+  against a static polarisability 18% above the reference (section 4.5). Answered in
+  part on 2026-12-06: the two are the current form and the dipole form of one model
+  (10.30 and 13.13 atomic units at 800 nm), and the source uses the current. Still
+  open: should argon have its own warning bounds? Phase 2; it does not change the
+  source of either policy.
 - **Q9. Schema and names.** The descriptor keeps schema version 5 with a new basis
   kind and an optional key, and the material rule keeps its identifier
   `tdse-helium` for an argon run. Both avoid changing existing identities. The
@@ -772,6 +902,15 @@ SEP.
   unreleased and its REP 6 is a Draft. Proposed: the `tdse` extra's minimum rises
   only after REP 6 is accepted and a provider release carries it; until then the
   argon route needs a provider built from its main branch and says so.
+
+- **Q11. The complement policy** (section 4.7). Should it become a policy of this
+  route, and the recommended one? If so: its name; whether $r$ is measured by the
+  consistency check's diagnostic call at the reference wavelength (and cached with
+  $\kappa_1$), declared with the basis, or both with a tolerance between them;
+  whether a drive band is allowed with it, since the atom would then form its third
+  order from the low-passed field while the added Kerr term uses the whole field;
+  and whether the cubic replacement stays as a second policy. The maintainer asked
+  for this route to be pursued on 2026-12-06; the proposal has had no review.
 
 ### 13. References
 
@@ -798,6 +937,12 @@ SEP.
 7. M. Kolesik and J. V. Moloney, "Nonlinear optical pulse propagation simulation:
    From Maxwell's to unidirectional equations," *Physical Review E* **70**, 036604
    (2004). doi:10.1103/PhysRevE.70.036604.
+8. D. P. Shelton and J. E. Rice, "Measurements and calculations of the
+   hyperpolarizabilities of atoms and small molecules in the gas phase," *Chemical
+   Reviews* **94**, 3 (1994). doi:10.1021/cr00025a001. Table VII, the fit for argon.
+9. C. Hättig and P. Jørgensen, "Coupled cluster calculations of the
+   frequency-dependent second hyperpolarizabilities of Ne, Ar, N₂, and CH₄," *The
+   Journal of Chemical Physics* **109**, 2762 (1998). doi:10.1063/1.476833. Table IX.
 
 ## Part II — Implementation record
 
@@ -824,6 +969,12 @@ predates this proposal and is not a phase report.
   measured cause, the third order of a driven line, and change two proposals: the
   recommended grid with a drive band is 125 nm or longer, and Q1 proposes a refusal
   with an override.
+
+- 2026-12-06: Added section 4.7, checks 15 and 16 and Q11 after the review, at the
+  maintainer's request: the frequency dependence of the third order, measured on the
+  model against two references, and a complement policy that keeps it. Section 4.5
+  and Q8 gained the measured dipole and current forms of the polarisability. None
+  of this has been reviewed.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
