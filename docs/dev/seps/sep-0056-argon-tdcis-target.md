@@ -257,12 +257,29 @@ the small basis:
 | 110 nm | collapse, 12 to 30 µm | 16 steps, 1.4 to 1.7 mm |
 | 120 nm | collapse, 0.10 to 0.20 mm | 13 steps, about 2.0 mm |
 | 125 nm | 25 steps and 3 rejected | 11 steps, up to 3.0 mm |
-| 137 nm | 10 steps, up to 3.3 mm | not run |
+| 137 nm | 10 steps, up to 3.3 mm | 10 steps, the same |
 
 No step was rejected with the band. On the 125 nm grid the band changes the exit
 field by $2.9\times10^{-3}$ in relative norm, a fifth of the atom's whole effect
-over these 2 cm. On the 110 nm grid, moving the roll-off to end at 10.4 eV changes
-it by $1.1\times10^{-3}$ and leaves the steps as they were.
+over these 2 cm, and a narrower roll-off (9.9 to 10.4 eV) by $2.2\times10^{-3}$.
+On the 110 nm grid, moving the roll-off to end at 10.4 eV changes the exit field by
+$1.1\times10^{-3}$ and leaves the steps as they were. On the 137 nm grid, whose
+bins end where the roll-off starts, the band changes it by $3\times10^{-4}$, which
+is the noise of the comparison.
+
+The full basis confirms it (box 80 bohr, six rows, the same roll-off, 2 cm):
+
+| Short-wavelength limit | Basis and window | Without a drive band | With it |
+|---|---|---|---|
+| 110 nm | $l\le 20$, 60 fs | 0.08 mm steps | 13 steps, up to 2.2 mm, 68 min |
+| 125 nm | $l\le 20$, 60 fs | 24 steps with a 1 mm cap, 115 min | 11 steps, up to 3.0 mm, 55 min |
+| 125 nm | $l\le 14$, 40 fs | not run | 11 steps, up to 3.0 mm, 32 min |
+
+No step was rejected. At 125 nm the band changes the exit field by
+$2.8\times10^{-3}$, and the energy between 120 and 260 nm from 0.085 to 0.083 µJ
+(0.039 µJ with the default rate). At 110 nm with the band that energy is 0.085 µJ,
+and the exit field differs from the default-rate run by $1.5\times10^{-2}$, as on
+the other grids. The times are for 16 cores of an AMD EPYC 9B45.
 
 So the short steps come from the part of the remainder that is linear in the field's
 own content near the line: the response of the dressed atom to a weak
@@ -414,7 +431,9 @@ Each check names its quantity and what sets its tolerance.
    the rate-free (Kerr-only) run. Tolerance: rounding.
 5. **Weak field.** At one hundredth of the pulse energy the argon run and the
    Kerr-only run agree. Tolerance: the controller's, since the remainder falls by
-   $10^{5}$ where the cubic term falls by $10^{3}$.
+   $10^{5}$ where the cubic term falls by $10^{3}$. First number, on the small
+   basis at 125 nm over 2 cm: the exit fields differ by $2.5\times10^{-7}$ in
+   relative norm, with seven steps in each run.
 6. **Relaunch.** A default-rate relaunch reproduces its parent at the exit plane
    (measured: $4.7\times10^{-5}$ over 2 cm at `rtol=1e-3`). Tolerance: the
    controller's.
@@ -506,10 +525,10 @@ SEP.
   line itself. Decide before acceptance.
 - **Q2. What limits the step.** Answered in part: the collapse is a feedback through
   the field near the line (section 4.4), not the gate's truncation of the ringing
-  and not the integrator's order. Open: whether the full basis confirms the
-  small-basis trials with a drive band, and whether the step that remains on a wide
-  grid (1.5 mm at 110 nm against 3 mm at 125 nm) is the scoring of the atom's own
-  emission at the line. Phase 3.
+  and not the integrator's order, and the full basis confirms the small-basis
+  trials with a drive band. Open: whether the step that remains on a wide grid
+  (2.2 mm at 110 nm against 3.0 mm at 125 nm on the full basis) is the scoring of
+  the atom's own emission at the line. Phase 3.
 - **Q3. Provider presets.** Should `TDCISBasis` accept the provider's research
   presets by name, with their identities checked, while they are single rungs on
   one field? Proposed: yes, labelled research, in a later change.
@@ -568,3 +587,6 @@ predates this proposal and is not a phase report.
 - 2026-12-06: Revised after the step trials: the cause of the short steps (a
   feedback through the field near the model's first line), the drive band as the
   recommended remedy, the 120 nm and capped 125 nm runs, and first sensitivities.
+- 2026-12-06: Added the full-basis runs with a drive band at 110 and 125 nm and the
+  weak-field control. The draft branch of #969 gained the drive band of section 5
+  the same day, ahead of this proposal's review.
