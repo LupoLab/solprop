@@ -31,8 +31,9 @@ closed total current less its own first and third orders. The model's own cubic
 response stays available as a control. The route is offered at research status. It
 is judged by four things: the source in a run equals the single-atom calculation for
 the same field; the controls of section 7 hold; a propagation takes steps long enough
-to be affordable, which needs a rule for the short-wavelength limit of the grid; and
-the cost of a call and of a metre of fibre is recorded.
+to be affordable, which needs either a limit on the band that drives the atom or a
+rule for the short-wavelength limit of the grid; and the cost of a call and of a
+metre of fibre is recorded.
 
 A first implementation exists as a draft pull request written before this proposal
 (section 3). This SEP is the design record it lacked. Its open questions are in
@@ -53,8 +54,8 @@ In scope:
   and assembling the source with the cubic replacement or the native policy;
 - the atomic window with the cubic replacement;
 - the weak-field consistency check against optmat's argon, as a diagnostic;
-- a rule for the grid's short-wavelength limit, set by the model's first bound line
-  (section 4.4);
+- a limit on the band of the field that drives the atom, and a rule for the grid's
+  short-wavelength limit, both set by the model's first bound line (section 4.4);
 - tests against an installed provider on a small basis, and the controls of section 7;
 - a record of cost: seconds per call and calls per unit length.
 
@@ -108,16 +109,18 @@ rows and a 60 fs atomic window. The argon basis has a box of 80 bohr and $l\le 2
 - With the default-rate source in place of the atom, the relaunch reproduces its
   parent to $4.7\times10^{-5}$ over 2 cm.
 - With a 110 nm short-wavelength limit the accepted step is 0.08 mm. With 125 nm it
-  is 0.54 to 2.0 mm, 0.88 mm on average over 19.3 mm, with 3 steps rejected. With
-  137 nm the 2 cm take 10 steps, none rejected, of up to 3.5 mm, in 51 minutes.
+  is 0.54 to 2.0 mm, 0.88 mm on average over 19.3 mm, with 3 steps rejected; with
+  the step capped at 1.0 mm the 2 cm take 24 steps, none rejected, in 1 h 55 min.
+  With 137 nm the 2 cm take 10 steps, none rejected, of up to 3.5 mm, in 51 minutes.
   Section 4.4 gives the cause.
 - With the native policy at 110 nm the step is 0.33 mm.
-- Over those 2 cm at 137 nm the exit field of the argon run differs from the
-  default-rate run by $1.5\times10^{-2}$ in relative norm, and the run without
-  ionisation differs from the default-rate run by $9.6\times10^{-3}$. The energy
-  between 120 and 260 nm is 0.084 µJ with the atom against 0.039 µJ with either
-  rate-model run. This shows that the atom changes the result at the size the use
-  case is about; it is not a converged number.
+- Over those 2 cm the exit field of the argon run differs from the default-rate run
+  by $1.5\times10^{-2}$ in relative norm on both the 125 and the 137 nm grid, and
+  the run without ionisation differs from the default-rate run by
+  $9.6\times10^{-3}$. The energy between 120 and 260 nm is 0.084 to 0.085 µJ with
+  the atom against 0.039 µJ with either rate-model run. This shows that the atom
+  changes the result at the size the use case is about; it is not a converged
+  number.
 
 Open issues this proposal touches: #968 (fixed by it) and #963 (SEP 54; a shared plan
 would apply to argon unchanged). A search of the open issues found no other.
@@ -217,6 +220,7 @@ $\omega_{\max}$ is the highest frequency of the grid:
 | Short-wavelength limit | Scored bins end at | Below the line by |
 |---|---|---|
 | 110 nm | 12.40 eV | (above it) |
+| 120 nm | 11.37 eV | 0.57 eV |
 | 125 nm | 10.91 eV | 1.03 eV |
 | 137 nm | 9.96 eV | 1.98 eV |
 | 150 nm | 9.09 eV | 2.85 eV |
@@ -224,24 +228,47 @@ $\omega_{\max}$ is the highest frequency of the grid:
 When the line lies among the scored bins the step collapses: 0.08 mm at 110 nm
 against 0.88 mm on average at 125 nm and about 3 mm at 137 nm on the full basis. On
 a small basis with the same lines ($l\le 3$, box 40 bohr, three rows) the steps are
-12 to 30 µm at 110 nm, 0.55 to 2.5 mm at 125 nm, and about 3 mm at 137 and 150 nm
-with no rejected step.
+12 to 30 µm at 110 nm, 0.10 to 0.20 mm at 120 nm, 0.55 to 2.5 mm at 125 nm, and
+about 3 mm at 137 and 150 nm with no rejected step. The small basis reproduced the
+step behaviour of the full basis in every case where both were run.
 
 The source itself is smooth along the fibre: over 80 µm its second differences are a
-few per cent of its first. Three changes did not lengthen the step: scoring the band
-alone (`PIController(region="band")`) at 110 nm, a 15 fs taper of the window at
-110 nm, the scalar carrier frame of `Multistep` at 125 nm, and a `Multistep` order
-capped at 2 or 3 at 125 nm (the capped runs reproduce the default run, to
-$3\times10^{-11}$ and bit for bit: the integrator stays at low order here). The step
-grows with the distance of the scored bins from the line. This reads as a stability
-limit of the explicit treatment of a near-resonant part of the source that is linear
-in the field's own vacuum-ultraviolet content. That explanation is a hypothesis; it
-has not been tested (Q2).
+few per cent of its first. These changes did not lengthen the step: scoring the band
+alone (`PIController(region="band")`) at 110 nm; a 15 fs taper of the window at
+110 nm; an 80 fs window with a 25 fs taper at 125 nm; the scalar carrier frame of
+`Multistep` at 125 nm; and a `Multistep` order capped at 1, 2 or 3 at 125 nm (the
+runs capped at 2 and 3 reproduce the default run, to $3\times10^{-11}$ and bit for
+bit: the integrator stays at low order here).
 
-The rule proposed is on the grid: **an argon TDCIS run needs the foot of its
-frequency window at least 1 eV below the model's first line**, which is a
-short-wavelength limit of 125 nm or longer with the measured thresholds. A longer
-limit buys longer steps: 137 nm takes about a third of the calls of 125 nm.
+**The cause is a feedback through the field near the line.** In one trial the field
+handed to the atom was low-passed: multiplied in frequency by a $\cos^2$ roll-off
+from one at 9.9 eV to zero at 10.9 eV. Everything else was unchanged: the run evolved
+every bin of the 110 nm grid, the controller scored them all, and the atom's source
+entered them all. The 2 cm then took 17 steps of 1.3 to 1.7 mm with none rejected,
+where the same grid without the low-pass collapses to 12 to 30 µm. A roll-off from
+9.06 to 9.96 eV gives the same (16 steps). The exit field agrees with the other
+grids' (the energy between 120 and 260 nm is 0.087 to 0.088 µJ on the small basis
+in all of them).
+
+So the short steps come from the part of the remainder that is linear in the field's
+own content near the line: the response of the dressed atom to a weak
+vacuum-ultraviolet field, beyond third order in the whole field. It is large near the
+line, the explicit step treats it as a source, and the step is limited by its size.
+What the low-pass discards is that response, for field components above the cut. It
+is the part of the model that deserves least trust: the model's line is 0.1 to
+0.3 eV from argon's and has none of its fine structure.
+
+Two rules follow, and the proposal offers both:
+
+- **A drive band.** The atom is driven by the field below a stated photon energy,
+  with a roll-off that ends at least 1 eV below the model's first line. The grid may
+  then reach 110 nm. This is the recommended configuration.
+- **A grid rule.** Without a drive band, the foot of the frequency window must lie
+  at least 1 eV below the model's first line, which is a short-wavelength limit of
+  125 nm or longer with the measured thresholds. 120 nm fails.
+
+Calls for the 2 cm, small basis: 10 on a 137 nm grid, 16 to 17 on a 110 nm grid with
+a drive band, 24 to 28 on a 125 nm grid.
 
 #### 4.5 The consistency check
 
@@ -299,11 +326,23 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
 - The archive, the call budget with its terminal checkpoint, the resume rules and the
   row rules are those of haCC.
 
-New in this proposal, beyond the draft implementation, is **the band rule**. At run
-start solprop compares the foot of the frequency window with the model's first line.
-The recommended behaviour is a warning that names both energies and the limit that
-would satisfy the rule (Q1). The line energy comes from a table in solprop keyed by
-the thresholds option, until the provider reports it (Q4).
+New in this proposal, beyond the draft implementation:
+
+- **The drive band.** A frozen record on the response,
+  `TDSEDriveBand(pass_wavelength, stop_wavelength)`, both in metres: field components
+  at wavelengths longer than `pass_wavelength` reach the atom whole, those shorter
+  than `stop_wavelength` do not reach it, and the weight between them is a $\cos^2$
+  roll-off in frequency. `TDSEGasResponse(..., drive_band=None)` keeps today's
+  behaviour. The band is part of the response's identity and is written to the
+  archive. It acts on the field handed to the atom and on nothing else: the Kerr
+  term of the cubic replacement is formed from the whole field, the source enters
+  every bin, and the weak-field consistency check drives the atom inside the band.
+  The name and the choice of wavelengths over photon energies are open (Q7).
+- **The band rule.** At run start solprop compares the model's first line with the
+  stop of the drive band, or with the foot of the frequency window when there is no
+  drive band. The recommended behaviour is a warning that names both energies and
+  the limit that would satisfy the rule (Q1). The line energy comes from a table in
+  solprop keyed by the thresholds option, until the provider reports it (Q4).
 
 ### 6. Implementation strategies
 
@@ -324,6 +363,12 @@ the thresholds option, until the provider reports it (Q4).
   from extra weak rows by Richardson extrapolation: more rows per call, and an error
   that depends on the field. (c) Subtract optmat's cubic response from the native
   source: wrong by the difference between the model's cubic response and argon's.
+- **Options for the drive band.** (a) Weight the lab-frame spectrum before the
+  nodal fields of the atom are synthesised, and synthesise the whole field as well
+  for the Kerr term (recommended: one more synthesis per evaluation, which is
+  negligible beside a call). (b) Filter in time on the atomic lattice: the same
+  result with a kernel that must be built per grid. (c) Ask the provider to filter:
+  it would hide a propagation choice inside the atom.
 - **Options for the band rule.** (a) A warning from a table of line energies
   (recommended first). (b) A refusal with an override. (c) Removing the line from
   the source in solprop with a notch: this changes the source and is rejected
@@ -331,8 +376,8 @@ the thresholds option, until the provider reports it (Q4).
 - **Cost in time and memory.** Section 4.6. Peak memory of a call is 0.54 GiB with
   the provider's fast numerics; solprop adds the rows' samples.
 - **Cost in lines.** The draft implementation is 1,891 lines added and 278 removed,
-  of which about 1,100 are tests. The band rule and the installed-provider tests
-  are estimated at 100 lines of code and 350 of tests.
+  of which about 1,100 are tests. The drive band, the band rule and the
+  installed-provider tests are estimated at 250 lines of code and 600 of tests.
 - **Dependencies.** None new. The provider version that offers the orders of the
   closed current becomes the minimum of the `tdse` extra.
 
@@ -364,13 +409,21 @@ Each check names its quantity and what sets its tolerance.
    with the fake provider and on one with an installed provider. Tolerance:
    summation bounds, as for helium.
 9. **Step record.** Accepted and rejected steps at short-wavelength limits of 110,
-   120, 125, 137 and 150 nm on the small basis, and at 125 nm on the full basis,
-   recorded in Part II. No tolerance: it is a measurement that sets the rule of
-   section 4.4.
+   120, 125, 137 and 150 nm on the small basis, with and without a drive band, and
+   at 110 nm with a drive band and at 125 nm on the full basis, recorded in Part II.
+   No tolerance: it is a measurement that sets the rules of section 4.4.
 10. **Sensitivity of a propagated result** to the atomic window (60 against 90 fs),
-    the box (80 against 120 bohr) and the number of rows, at one exit plane. No
-    tolerance is set in advance: the differences are reported as the route's
-    stated accuracy.
+    the box (80 against 120 bohr), the number of rows and the stop of the drive
+    band, at one exit plane. No tolerance is set in advance: the differences are
+    reported as the route's stated accuracy. First numbers on the small basis at
+    125 nm, as the relative norm of the change of the exit field: a 40 fs window
+    $2.4\times10^{-3}$, a 30 fs window $4.0\times10^{-3}$, an 80 fs window with a
+    25 fs taper $7.9\times10^{-4}$, a step cap $4.6\times10^{-4}$ (the integration
+    noise of the comparison).
+11. **The drive band.** With a fake provider: a band that passes every bin of the
+    grid reproduces the run without a band bit for bit; the field the atom receives
+    equals the weighted spectrum's synthesis; the Kerr term is unchanged by the
+    band. Tolerance: rounding.
 
 Benchmarks to record: seconds per call and calls per centimetre, with the hardware
 named by model. Tests stay on a small basis and ten steps; the full-basis numbers are
@@ -402,10 +455,13 @@ route has a qualified configuration.
   soliton dynamics of the run would be those of a different gas.
 - **`tdse_shadow`.** It rescales a single-electron model's remainder; a whole-atom
   current has nothing to rescale.
-- **Removing the line in solprop** with a notch or a low-pass on the source. It
-  would lengthen the step at any band, and it would change the physics in a way the
-  model does not justify. A consumer who wants a band without the line can choose
-  the grid.
+- **Removing the line from the source** with a notch or a low-pass on the atom's
+  current. This discards what the atom emits near the line, which the model does
+  compute, and it was not needed: the low-pass that works is on the drive, and the
+  atom's emission stays whole.
+- **The grid rule alone.** It works from 125 nm, at one and a half times the calls of
+  a drive band on a 110 nm grid, and it gives up the band below 125 nm, where the
+  atom feeds energy.
 - **Changing the controller or the integrator for this route.** Scoring the band
   alone, a lower order and the carrier frame were measured and did not help
   (section 4.4). An integrator that treats the resonant part implicitly is a larger
@@ -417,7 +473,8 @@ route has a qualified configuration.
    SEP's branch. Verifies checks 1 and 8 (fake provider).
 2. **Installed-provider tests and controls.** Checks 2 to 7 on a small basis, and
    the minimum provider version.
-3. **The band rule.** Check 9, the rule and its warning.
+3. **The drive band and the band rule.** Checks 9 and 11, the record, the rule and
+   its warning.
 4. **Demonstration and cost record.** A full-basis segment with check 10 and the
    benchmarks, reported with its cost. The manual section is brought up to date.
 
@@ -426,13 +483,14 @@ SEP.
 
 ### 12. Open questions
 
-- **Q1. Warn or refuse.** Should a grid whose scored bins reach within 1 eV of the
-  line warn or refuse? Proposed: warn. A refusal would need an override for studies
-  of the line itself. Decide before acceptance.
-- **Q2. What limits the step.** Is it a stability limit of the explicit step on a
-  near-resonant part of the source, or the gate's truncation of the ringing?
-  Trials with a longer taper and with integrator orders 1 and 3 are the first test.
-  Phase 3.
+- **Q1. Warn or refuse.** Should a run whose atom is driven within 1 eV of the line
+  warn or refuse? Proposed: warn. A refusal would need an override for studies of the
+  line itself. Decide before acceptance.
+- **Q2. What limits the step.** Answered in part: the collapse is a feedback through
+  the field near the line (section 4.4), not the gate's truncation of the ringing
+  and not the integrator's order. Open: why a 110 nm grid with a drive band stays at
+  1.5 mm where a 137 nm grid reaches 3 mm, and whether the full basis confirms the
+  small-basis trial. Phase 3.
 - **Q3. Provider presets.** Should `TDCISBasis` accept the provider's research
   presets by name, with their identities checked, while they are single rungs on
   one field? Proposed: yes, labelled research, in a later change.
@@ -445,6 +503,11 @@ SEP.
 - **Q6. The default window.** The measurements used 60 fs with a 5 fs taper. Is
   that the recommended window for argon, given that the line rings for as long as
   the window lasts? Phase 4, with check 10.
+- **Q7. The drive band's form and default.** Wavelengths or photon energies; the
+  record's name; and whether an argon response without a drive band on a grid
+  below 125 nm should get one by default. Proposed: wavelengths, no default, and
+  the warning of Q1 names the band that would satisfy the rule. Decide before
+  acceptance.
 
 ### 13. References
 
@@ -483,3 +546,6 @@ predates this proposal and is not a phase report.
   ([#969](https://github.com/LupoLab/solprop/pull/969)) and its first propagation
   runs.
 - 2026-12-05: Tracking issue [#972](https://github.com/LupoLab/solprop/issues/972).
+- 2026-12-06: Revised after the step trials: the cause of the short steps (a
+  feedback through the field near the model's first line), the drive band as the
+  recommended remedy, the 120 nm and capped 125 nm runs, and first sensitivities.
