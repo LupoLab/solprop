@@ -16,6 +16,7 @@ subtraction, calibration or density factor is applied here.
   :class:`TDSEResult` responses and charging calls through :class:`AtomicCallBudget`
   and :class:`AtomicCallLedger`.
 - :func:`waveform_identity` hashes host waveforms for diagnostic reuse.
+- :func:`drive_band_weight` is the spectral weight of a response's drive band.
 
 The manual page is ``docs/guide/media/tdse.md``; the binding is
 ``docs/dev/kernel-contract.md`` section 6.
@@ -34,6 +35,7 @@ from jaxtyping import Bool, Float
 
 from solprop._identity import canonical_json, text_digest
 from solprop._ownership import frozen_copy, hold
+from solprop.constants import C
 from solprop.exceptions import (
     BackendError,
     ResponseBudgetError,
@@ -55,6 +57,7 @@ from solprop.nonlinear.tdse import (
     TDSEBasis,
     TDSECalibration,
     TDSEConsistency,
+    TDSEDriveBand,
     TDSEGasResponse,
     TDSEKerrModel,
     TDSEModel,
@@ -71,6 +74,7 @@ __all__ = [
     "TDSEDescriptor",
     "TDSEPurpose",
     "TDSEResult",
+    "drive_band_weight",
     "lattice_times",
     "refine_response_grid",
     "resolve_atomic_window",
@@ -322,6 +326,7 @@ def _response_from_json(encoded: str) -> TDSEGasResponse:
     for name in ("wavelength_range", "limitations"):
         calibration[name] = tuple(calibration[name])
     window = record.get("atomic_window")
+    band = record.get("drive_band")
     return TDSEGasResponse(
         **{
             **record,
@@ -329,6 +334,7 @@ def _response_from_json(encoded: str) -> TDSEGasResponse:
             "calibration": TDSECalibration(**calibration),
             "sampling": TDSESampling(**record["sampling"]),
             "atomic_window": None if window is None else TDSEAtomicWindow(**window),
+            "drive_band": None if band is None else TDSEDriveBand(**band),
             "consistency": TDSEConsistency(),
         }
     )
@@ -355,10 +361,14 @@ the edge-free gated one. Earlier versions are not read.
 def _response_record(response: TDSEGasResponse) -> dict[str, object]:
     """Return a response's primitive descriptor record.
 
-    - Returns: the response record; the consistency policy never enters it.
+    - Returns: the response record; the consistency policy never enters it, and
+      ``drive_band`` is recorded only when a band is set, so a response without one
+      keeps the identity it had before the band existed.
     """
     record = asdict(response)
     del record["consistency"]
+    if record["drive_band"] is None:
+        del record["drive_band"]
     for kind, basis in _WHOLE_ATOM_KINDS.items():
         if isinstance(response.basis, basis):
             record["basis"] = {"kind": kind, **record["basis"]}
@@ -482,8 +492,9 @@ class TDSEDescriptor:
         False: preparation must satisfy the provider's removed-component check.
 
     Every descriptor has the one schema :data:`DESCRIPTOR_SCHEMA`: the complete
-    response record (``model``, a ``kind``-tagged haCC or TDCIS basis and
-    ``atomic_window``), the exact SI collar breakpoints in ``lattice.time_collar``,
+    response record (``model``, a ``kind``-tagged haCC or TDCIS basis,
+    ``atomic_window`` and, when one is set, ``drive_band``), the exact SI collar
+    breakpoints in ``lattice.time_collar``,
     ``lattice.atomic_window`` when a window is set (its gate replacing the collar),
     and, for haCC and TDCIS, the pinned ``setup`` record of SEP 20 section 6.2. Raw
     atomic histories retain ``tail_policy="unchanged"``. The source of a native
@@ -709,6 +720,13 @@ class TDSEDescriptor:
             "full" if response.kerr_model == "tdse_shadow" else "total_current"
         )
         window = _resolved_window(response, grid.n_to, grid.dt_fine)
+        band = response.drive_band
+        if band is not None and not band.pass_wavelength < grid.reference_wavelength:
+            raise TranslationError(
+                "the drive band's pass_wavelength must be shorter than the grid's "
+                f"reference wavelength ({grid.reference_wavelength!r} m): the band "
+                "is a low-pass above the driving field"
+            )
         if (
             window is not None or response.kerr_model == "tdse_native"
         ) and not np.array_equal(grid.t_fine, lattice_times(grid.n_to, grid.dt_fine)):
@@ -863,6 +881,33 @@ def _gate_from_json(encoded: str) -> Float[np.ndarray, " n_to"] | None:
     lattice = json.loads(encoded)["lattice"]
     gate = window.gate_values(lattice_times(lattice["samples"], lattice["spacing"]))
     return hold(gate)
+
+
+def drive_band_weight(
+    band: TDSEDriveBand, omega: Float[np.ndarray, " n_omega"]
+) -> Float[np.ndarray, " n_omega"]:
+    """Return the spectral weight of a drive band on angular-frequency bins.
+
+    Parameters
+    ----------
+    band : TDSEDriveBand
+        Pass and stop wavelengths of the field that drives the atom.
+    omega : numpy.ndarray
+        Angular frequencies in rad/s; the weight depends on their magnitude.
+
+    Returns
+    -------
+    numpy.ndarray
+        Dimensionless weights in ``[0, 1]``: one up to the pass frequency, zero from
+        the stop frequency, and ``cos^2`` of a quarter period between them.
+    """
+    low = 2 * math.pi * C / band.pass_wavelength
+    high = 2 * math.pi * C / band.stop_wavelength
+    position = np.clip((np.abs(omega) - low) / (high - low), 0.0, 1.0)
+    weight: Float[np.ndarray, " n_omega"] = np.cos(0.5 * math.pi * position) ** 2
+    # cos(pi/2) is 6e-17 in floating point; the stop band is exactly zero.
+    weight[position == 1.0] = 0.0
+    return weight
 
 
 def waveform_identity(fields: Float[np.ndarray, "n_nodes n_to"]) -> str:

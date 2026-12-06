@@ -5,7 +5,8 @@
 """Assemble the TDSE response's macroscopic source at one evaluation (SEP 49).
 
 The host source both backends call: from the lab-frame modal field to the nodal fields
-the atomic binding takes (:func:`node_fields`), from the binding's unscaled microscopic
+(:func:`node_fields`) and the ones the atomic binding takes (:func:`drive_fields`, the
+same unless the response has a drive band), from the binding's unscaled microscopic
 histories to the macroscopic polarisation, current and edge arrays
 (:func:`atomic_sources`, :func:`atomic_edge_source`), and from those to the projected
 spectral source with its diagnostics (:func:`project_atomic_sources`). Each backend then
@@ -39,6 +40,7 @@ from solprop.translate.stage import StageScalars
 from solprop.translate.tdse import (
     TDSEDescriptor,
     TDSEResult,
+    drive_band_weight,
     lattice_times,
     waveform_identity,
 )
@@ -51,6 +53,7 @@ __all__ = [
     "FFT_ERROR_CONSTANT",
     "atomic_edge_source",
     "atomic_sources",
+    "drive_fields",
     "node_fields",
     "project_atomic_sources",
     "source_record",
@@ -111,6 +114,51 @@ def node_fields(
     modal_t = fourier.inverse(fine, kind="field")
     scaled = problem.transform.synthesis * bundle.taper_scale
     return np.ascontiguousarray(np.tensordot(scaled, modal_t, axes=([1], [0])))
+
+
+def drive_fields(
+    problem: PropagationProblem,
+    lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    bundle: StageScalars,
+    whole: Float[np.ndarray, "n_nodes n_to"],
+) -> Float[np.ndarray, "n_nodes n_to"]:
+    """Return the nodal fields that drive the atom at one evaluation.
+
+    Without a drive band this is ``whole`` itself. With one
+    (:class:`solprop.nonlinear.tdse.TDSEDriveBand`), the lab-frame spectrum is
+    multiplied by the band's weight before the synthesis of :func:`node_fields`, so
+    the atom sees the field below the band's stop frequency only.
+
+    Parameters
+    ----------
+    problem : PropagationProblem
+        A TDSE problem: one scalar mode on a field grid.
+    lab : numpy.ndarray
+        Lab-frame modal spectrum in the square root of watts, shape
+        ``(n_modes, 1, n_omega)``.
+    bundle : StageScalars
+        Scalars at the evaluation's position.
+    whole : numpy.ndarray
+        ``node_fields(problem, lab, bundle)``, in V/m.
+
+    Returns
+    -------
+    numpy.ndarray
+        C-contiguous float64 fields in V/m, shape ``(n_nodes, n_to)``.
+
+    Raises
+    ------
+    BackendError
+        If the problem has no TDSE descriptor.
+    """
+    descriptor = tdse_descriptor(problem.route)
+    if descriptor is None:
+        raise BackendError("atomic source assembly requires a TDSE descriptor")
+    band = descriptor.response.drive_band
+    if band is None:
+        return whole
+    weight = drive_band_weight(band, problem.grids.omega)
+    return node_fields(problem, lab * weight, bundle)
 
 
 def _project(
@@ -176,6 +224,8 @@ def atomic_sources(
     result: TDSEResult,
     problem: PropagationProblem,
     bundle: StageScalars,
+    *,
+    whole: Float[np.ndarray, "n_nodes n_to"] | None = None,
 ) -> tuple[
     Float[np.ndarray, "n_nodes 1 n_to"],
     Float[np.ndarray, "n_nodes 1 n_to"],
@@ -185,13 +235,18 @@ def atomic_sources(
     Parameters
     ----------
     fields : numpy.ndarray
-        Chronological real physical fields in V/m, shape ``(n_nodes, n_to)``.
+        Chronological real physical fields in V/m that drove the atom, shape
+        ``(n_nodes, n_to)``.
     result : TDSEResult
         Owning microscopic SI histories for these exact inputs.
     problem : PropagationProblem
         Compiled optical and atomic scientific specification.
     bundle : StageScalars
         Density and other scalars at this evaluation's absolute position.
+    whole : numpy.ndarray or None
+        The whole nodal fields in V/m, from which the Kerr term of ``optmat_cubic``
+        is formed; None when the atom was driven by the whole field. They differ
+        from ``fields`` only under a drive band.
 
     Returns
     -------
@@ -232,7 +287,9 @@ def atomic_sources(
             * result.third_order_dipole[:, None, :]
         )
     elif descriptor.kerr_model == "optmat_cubic":
-        polarisation = _cubic_polarisation(fields, problem, bundle)
+        polarisation = _cubic_polarisation(
+            fields if whole is None else whole, problem, bundle
+        )
     else:
         polarisation = np.zeros_like(current)
     # The existing in-stage field absorber remains separate. An explicit source

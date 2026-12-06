@@ -413,7 +413,9 @@ window and the resume rules are those of haCC.
 
 ### The grid and the model's first line
 
-Use a short-wavelength limit of 125 nm or longer for an argon TDCIS run.
+Give an argon TDCIS run a [drive band](#the-drive-band) that stops below the model's
+first line, or a short-wavelength limit of 137 nm or longer. A 125 nm limit without a
+drive band runs, with steps about half as long.
 
 TDCIS argon has its first bound line at 11.94 eV (the 4s ¹P level; argon's is at
 11.83 eV), and the remainder rings there for as long as the atomic window lasts. The
@@ -437,15 +439,59 @@ On a smaller basis with the same lines the steps were 12 to 30 µm at 110 nm, 0.
 0.20 mm at 120 nm, 0.55 to 2.5 mm at 125 nm and about 3 mm at 137 and 150 nm. These
 did not lengthen the step: scoring the band alone (`PIController(region="band")`), a
 longer window or taper, the carrier frame, and a `Multistep` order capped at 1, 2 or
-3. In a trial that low-passed the field handed to the atom below the line, a 110 nm
-grid took steps of 1.4 to 1.7 mm and a 125 nm grid steps of up to 3.0 mm, which
-identifies the cause. Solprop does not offer that low-pass yet.
+3. Low-passing the field handed to the atom below the line did, which identifies the
+cause and is what the drive band does.
 
 A source call of these runs took 4.5 to 4.9 minutes on 16 cores of an AMD EPYC 9B45.
 Over the 2 cm the exit field with the atom differed from the default-rate run by
 $1.5\times10^{-2}$ in relative norm on the 125 and the 137 nm grid alike. Against
 the 137 nm run, $l\le 14$ changed the exit field by $2.4\times10^{-4}$ for 16% less
-time, and a 40 fs window by $3.0\times10^{-3}$ for 31% less time.
+time, and a 40 fs window by $3.0\times10^{-3}$ for 31% less time. With the drive
+band on the 125 nm grid, the 2 cm took 55 minutes at $l\le 20$ with a 60 fs window and
+32 minutes at $l\le 14$ with a 40 fs window; the two exit fields differ by
+$2.9\times10^{-3}$.
+
+### The drive band
+
+`drive_band=TDSEDriveBand(pass_wavelength, stop_wavelength)` on an argon TDCIS response
+low-passes the field that drives the atom. Components at wavelengths longer than
+`pass_wavelength` reach the atom whole, those shorter than `stop_wavelength` do not
+reach it, and the weight between them is a $\cos^2$ roll-off in frequency. Nothing
+else is filtered: optmat's Kerr term is formed from the whole field, the linear
+response is optmat's on every bin, and the source enters every bin. The band is part
+of the response's identity; a response without one keeps the identity it had before.
+The pass wavelength must be shorter than the grid's reference wavelength.
+
+```python
+import dataclasses
+
+from solprop.nonlinear.tdse import TDSEDriveBand
+
+# Whole below 9.05 eV, nothing above 9.96 eV: the model's first line is at 11.94 eV.
+banded = dataclasses.replace(argon_response, drive_band=TDSEDriveBand(137e-9, 124.5e-9))
+assert banded.drive_band is not None and argon_response.drive_band is None
+```
+
+The band is an approximation. It drops the atom's response to the removed components:
+what they add to the remainder beyond third order, and the part of the remainder that
+is linear in them, which is the difference between the model's linear response near
+its line and optmat's. Choose the stop wavelength below the model's first line and the
+pass wavelength above the shortest wavelength whose strong-field response matters.
+
+Measured on the case of the table above, with that band, over the same 2 cm:
+
+| Short-wavelength limit | Steps | Longest step | Exit field against the run without the band |
+|---|---|---|---|
+| 110 nm | 13, none rejected | 2.2 mm | not comparable: that run held 0.08 mm steps |
+| 125 nm | 11, none rejected | 3.0 mm | $2.8\times10^{-3}$ in relative norm |
+
+The atom against the default rate is $1.5\times10^{-2}$ on the same measure, with or
+without the band. The energy between 120 and 260 nm at the exit was 0.083 µJ with the
+band and 0.085 µJ without it on the 125 nm grid (0.039 µJ with the default rate), and
+0.085 µJ with the band on the 110 nm grid. On the smaller basis a narrower roll-off
+(9.9 to 10.4 eV) changed the exit field by $2.2\times10^{-3}$, and the band changed
+nothing above the integration noise on a 137 nm grid ($3\times10^{-4}$), whose bins
+end where the roll-off starts.
 
 ## The raw response archive
 
@@ -475,7 +521,9 @@ accounting. Its layout (schema `TDSE_ARCHIVE_SCHEMA`):
                                         stored once and hard-linked where they are used
   evaluations/evaluation_NNNNNNNNN/     one logical provider evaluation: its labels as
                                         attributes, the outcome attribute last
-    prewindow_field                     the full nodal field of the evaluation, V/m
+    prewindow_field                     the nodal field that drives the atom, before
+                                        the window's gate, V/m (inside the drive band
+                                        when one is set)
     gate                                when an atomic window applies
     chunk_NNN/                          one provider call
       drive                             the exact float64 field passed, V/m

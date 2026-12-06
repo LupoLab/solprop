@@ -9,7 +9,8 @@ helium or (research status) argon, built from its atomic basis (:class:`TDSEBasi
 haCC two-electron model :class:`HaccBasis`, or the argon TDCIS model
 :class:`TDCISBasis`), its :class:`TDSECalibration`, the refinement of the response
 lattice (:class:`TDSESampling`), the runtime resources (:class:`TDSEExecution`), the
-atomic time window (:class:`TDSEAtomicWindow`) and the weak-field consistency policy
+atomic time window (:class:`TDSEAtomicWindow`), the band of the field that drives the
+atom (:class:`TDSEDriveBand`) and the weak-field consistency policy
 (:class:`TDSEConsistency`). All quantities are SI. The optional atomic package is
 imported only by the runtime adapter, never by these records. SEP 12 describes the
 linear, cubic and ionisation calibrations and the restricted first implementation, and
@@ -37,6 +38,7 @@ __all__ = [
     "TDSEBasis",
     "TDSECalibration",
     "TDSEConsistency",
+    "TDSEDriveBand",
     "TDSEExecution",
     "TDSEGasResponse",
     "TDSEKerrModel",
@@ -640,6 +642,57 @@ class TDSEAtomicWindow:
 
 
 @dataclass(frozen=True)
+class TDSEDriveBand:
+    """Low-pass the field that drives the atom, and nothing else.
+
+    Field components at wavelengths longer than ``pass_wavelength`` reach the atom
+    whole, those shorter than ``stop_wavelength`` do not reach it, and between them the
+    weight is ``cos^2(pi (omega - omega_pass) / (2 (omega_stop - omega_pass)))``. The
+    weight multiplies the lab-frame spectrum before the atom's nodal fields are
+    synthesised. The Kerr term of a cubic replacement is formed from the whole field
+    and the source enters every bin.
+
+    The band removes the part of the source that is linear in the field's own content
+    near a bound line of the atomic model, which otherwise limits the propagation step
+    when the frequency grid reaches the line. It is an approximation: the atom's
+    response to the removed components, including their linear response beyond
+    optmat's, is dropped.
+
+    Attributes
+    ----------
+    pass_wavelength : float
+        Shortest wavelength in m that reaches the atom whole, finite and positive.
+    stop_wavelength : float
+        Longest wavelength in m that does not reach the atom, finite, positive and
+        shorter than ``pass_wavelength``.
+
+    Raises
+    ------
+    MaterialError
+        If a value is non-finite, non-positive or boolean, or the stop wavelength is
+        not shorter than the pass wavelength.
+    """
+
+    pass_wavelength: float
+    stop_wavelength: float
+
+    def __post_init__(self) -> None:
+        """Validate the two wavelengths before any grid is known."""
+        for name in ("pass_wavelength", "stop_wavelength"):
+            positive(
+                getattr(self, name),
+                f"drive band {name}",
+                MaterialError,
+                reject_bool=True,
+            )
+            object.__setattr__(self, name, float(getattr(self, name)))
+        if not self.stop_wavelength < self.pass_wavelength:
+            raise MaterialError(
+                "drive band stop_wavelength must be shorter than pass_wavelength"
+            )
+
+
+@dataclass(frozen=True)
 class TDSEConsistency:
     """Set the policy of the haCC weak-field linear consistency check (SEP 20, 5.4).
 
@@ -873,6 +926,10 @@ class TDSEGasResponse:
         ``TDSEAtomicWindow()`` (the requested duration, 5 fs tapers) for haCC and
         TDCIS. An explicit ``None`` selects the full lattice for them too. SAE admits
         a window with ``tdse_native`` only.
+    drive_band : TDSEDriveBand or None
+        Low-pass of the field that drives the atom; ``None`` drives it with the whole
+        field. Argon TDCIS only. The Kerr term of ``optmat_cubic`` keeps the whole
+        field.
     consistency : TDSEConsistency
         Policy of the haCC and TDCIS weak-field linear check; only the default is
         admitted for SAE. Never part of a descriptor, identity or resume key.
@@ -889,6 +946,7 @@ class TDSEGasResponse:
     cubic_scale: float | None = None
     model: TDSEModel = "sae"
     atomic_window: TDSEAtomicWindow | Literal["auto"] | None = "auto"
+    drive_band: TDSEDriveBand | None = None
     consistency: TDSEConsistency = field(
         default=TDSEConsistency(), metadata={"record": False}
     )
@@ -916,6 +974,11 @@ class TDSEGasResponse:
             raise MaterialError("cubic_scale is available only for tdse_shadow")
         self._resolve_window()
         self._require_native_window()
+        if self.drive_band is not None:
+            if not isinstance(self.drive_band, TDSEDriveBand):
+                raise MaterialError("drive_band must be a TDSEDriveBand record or None")
+            if self.model != "tdcis":
+                raise MaterialError("a drive band is available for model='tdcis' only")
         if isinstance(self.basis, TDSEBasis):
             order = 1 if self.kerr_model == "tdse_native" else 3
             if self.basis.lmax < order:

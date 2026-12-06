@@ -18,7 +18,12 @@ from solprop import sol
 from solprop.constants import AU_TIME
 from solprop.exceptions import MaterialError
 from solprop.nonlinear import tdse
-from solprop.nonlinear.tdse import TDCISBasis, TDSEAtomicWindow, TDSEConsistency
+from solprop.nonlinear.tdse import (
+    TDCISBasis,
+    TDSEAtomicWindow,
+    TDSEConsistency,
+    TDSEDriveBand,
+)
 
 
 def test_the_basis_is_a_custom_unqualified_record_with_its_own_identity():
@@ -130,3 +135,26 @@ def test_each_model_requires_its_own_basis_and_target():
     # The calibration must document the argon basis itself.
     with pytest.raises(MaterialError, match="basis_identity"):
         argon_response(calibration=calibration(helium))
+
+
+def test_the_drive_band_is_a_validated_record_of_argon_tdcis_alone():
+    band = TDSEDriveBand(137, 125)
+    assert sol.TDSEDriveBand is TDSEDriveBand
+    assert [type(band.pass_wavelength), type(band.stop_wavelength)] == [float, float]
+    assert argon_response(drive_band=band).drive_band == band
+    assert argon_response().drive_band is None
+    for values, message in [
+        ((125e-9, 137e-9), "stop_wavelength must be shorter"),
+        ((137e-9, 137e-9), "stop_wavelength must be shorter"),
+        ((0.0, 125e-9), "drive band pass_wavelength"),
+        ((137e-9, float("inf")), "drive band stop_wavelength"),
+        ((True, 125e-9), "drive band pass_wavelength"),
+    ]:
+        with pytest.raises(MaterialError, match=message):
+            TDSEDriveBand(*values)
+    record = argon_response()
+    object.__setattr__(record, "drive_band", (137e-9, 125e-9))
+    with pytest.raises(MaterialError, match="TDSEDriveBand record or None"):
+        record.__post_init__()
+    with pytest.raises(MaterialError, match="model='tdcis' only"):
+        hacc_response(drive_band=TDSEDriveBand(60e-9, 55e-9))

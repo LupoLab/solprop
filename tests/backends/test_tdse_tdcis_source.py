@@ -22,20 +22,22 @@ from tests.hacc_cases import argon_response, plain
 from solprop.backends.tdse_source import (
     atomic_edge_source,
     atomic_sources,
+    drive_fields,
+    node_fields,
     project_atomic_sources,
     source_record,
 )
 from solprop.driver import Simulation
 from solprop.exceptions import BackendError, MaterialRangeWarning
 from solprop.grid import FieldGrid
-from solprop.nonlinear.tdse import TDSEExecution
+from solprop.nonlinear.tdse import TDSEDriveBand, TDSEExecution
 from solprop.stats import StatsSpec
 from solprop.translate.routes import tdse_descriptor
-from solprop.translate.tdse import TDSEResult, waveform_identity
+from solprop.translate.tdse import TDSEResult, drive_band_weight, waveform_identity
 
 
-def _case(kerr_model):
-    response = argon_response(kerr_model=kerr_model, atomic_window="auto")
+def _case(kerr_model, **changes):
+    response = argon_response(kerr_model=kerr_model, atomic_window="auto", **changes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
         simulation = Simulation.from_capillary(
@@ -192,3 +194,66 @@ def test_a_cubic_replacement_requires_the_third_order_current(cubic):
     other = dataclasses.replace(result, configuration_identity="0" * 64)
     with pytest.raises(BackendError, match="does not identify this configuration"):
         atomic_edge_source(other, cubic.problem, cubic.bundle)
+
+
+def _spectrum(case):
+    """Return a lab-frame spectrum with content in every bin of the grid."""
+    bins = case.problem.grids.omega.size
+    index = np.arange(bins, dtype=np.float64)
+    return ((1.0 + index % 5) * np.exp(0.7j * index)).reshape(1, 1, bins)
+
+
+def test_without_a_drive_band_the_atom_is_driven_by_the_whole_field(cubic):
+    lab = _spectrum(cubic)
+    whole = node_fields(cubic.problem, lab, cubic.bundle)
+    assert drive_fields(cubic.problem, lab, cubic.bundle, whole) is whole
+    # A band that passes every bin of the grid changes no bit of the drive.
+    passing = _case("optmat_cubic", drive_band=TDSEDriveBand(200e-9, 150e-9))
+    assert np.all(
+        drive_band_weight(TDSEDriveBand(200e-9, 150e-9), passing.problem.grids.omega)
+        == 1.0
+    )
+    same = node_fields(passing.problem, lab, passing.bundle)
+    assert_array_equal(same, whole)
+    assert_array_equal(drive_fields(passing.problem, lab, passing.bundle, same), same)
+    bare = dataclasses.replace(
+        cubic.problem, route=dataclasses.replace(cubic.problem.route, tdse=None)
+    )
+    with pytest.raises(BackendError, match="requires a TDSE descriptor"):
+        drive_fields(bare, lab, cubic.bundle, whole)
+
+
+def test_a_drive_band_cuts_the_atoms_drive_and_leaves_the_kerr_term_whole():
+    band = TDSEDriveBand(600e-9, 500e-9)
+    case = _case("optmat_cubic", drive_band=band)
+    problem, bundle = case.problem, case.bundle
+    lab = _spectrum(case)
+    weight = drive_band_weight(band, problem.grids.omega)
+    # The grid has bins in the pass band, on the roll-off and in the stop band.
+    assert np.any(weight == 1.0) and np.any(weight == 0.0)
+    assert np.any((weight > 0.0) & (weight < 1.0))
+    whole = node_fields(problem, lab, bundle)
+    drive = drive_fields(problem, lab, bundle, whole)
+    # The drive is the synthesis of the weighted spectrum, to the bit.
+    assert_array_equal(drive, node_fields(problem, lab * weight, bundle))
+    assert np.max(np.abs(drive - whole)) > 0.1 * np.max(np.abs(whole))
+    # The atom's histories belong to the drive; the Kerr term is the whole field's.
+    first, third, fifth = 2.0**-3 * drive, 2.0**-7 * drive**3, 2.0**-11 * drive**5
+    result = _result(case, drive, first + third + fifth, first, third)
+    polarisation, current = atomic_sources(drive, result, problem, bundle, whole=whole)
+    kerr = problem.responses.kerr_coefficients
+    assert kerr is not None
+    assert_array_equal(
+        polarisation[:, 0, :],
+        kerr.coefficient
+        * bundle.kerr_density
+        * whole**2
+        * whole
+        * problem.grids.t_window_fine,
+    )
+    filtered, same_current = atomic_sources(drive, result, problem, bundle)
+    assert_array_equal(current, same_current)
+    assert np.any(filtered != polarisation)
+    # A result for the whole field is not the result of this drive.
+    with pytest.raises(BackendError, match="does not identify this configuration"):
+        atomic_sources(whole, result, problem, bundle, whole=whole)

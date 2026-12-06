@@ -26,7 +26,7 @@ from solprop.exceptions import (
     TDSEConsistencyWarning,
     TDSEUnqualifiedModelWarning,
 )
-from solprop.nonlinear.tdse import TDSEConsistency, TDSEExecution
+from solprop.nonlinear.tdse import TDSEConsistency, TDSEDriveBand, TDSEExecution
 from solprop.output import MemoryOutput
 from solprop.stats import StatsSpec
 
@@ -169,3 +169,31 @@ def test_the_setup_cache_is_refused_for_argon_before_any_work(fake, tmp_path):
     with pytest.raises(DriverError, match="applies to haCC responses"):
         _run(_simulation(execution=execution))
     assert fake.prepared == []
+
+
+def test_a_drive_band_is_recorded_and_one_that_passes_every_bin_changes_nothing(fake):
+    # A fifth order large enough to act on the field: 2^-150 E^5 is 1e-9 of the
+    # linear current at about 1e6 V/m.
+    fake.response = alpha_law(1 / 1.17, lambda5=2.0**-150, material="Ar")
+    skip = TDSEConsistency(enforce=False)
+
+    def final(band):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", TDSEConsistencyWarning)
+            output = _run(_simulation(consistency=skip, drive_band=band))
+        record = json.loads(plain(output.metadata.tdse)["configuration_json"])
+        return np.asarray(output.fields(convention="fft"))[-1], record["response"]
+
+    whole, record = final(None)
+    assert "drive_band" not in record
+    # The grid ends near 400 nm, so every bin lies in this band's pass region.
+    passed, record = final(TDSEDriveBand(200e-9, 150e-9))
+    assert record["drive_band"] == {
+        "pass_wavelength": 200e-9,
+        "stop_wavelength": 150e-9,
+    }
+    np.testing.assert_array_equal(passed, whole)
+    # A band inside the grid removes part of the drive, so the source changes.
+    cut, record = final(TDSEDriveBand(700e-9, 600e-9))
+    assert record["drive_band"]["stop_wavelength"] == 600e-9
+    assert np.all(np.isfinite(cut)) and np.any(cut != whole)
