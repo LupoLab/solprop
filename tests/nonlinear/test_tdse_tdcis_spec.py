@@ -24,6 +24,7 @@ from solprop.nonlinear.tdse import (
     TDSEConsistency,
     TDSEDriveBand,
 )
+from solprop.output.serialisation import serialise
 
 
 def test_the_basis_is_a_custom_unqualified_record_with_its_own_identity():
@@ -156,5 +157,23 @@ def test_the_drive_band_is_a_validated_record_of_argon_tdcis_alone():
     object.__setattr__(record, "drive_band", (137e-9, 125e-9))
     with pytest.raises(MaterialError, match="TDSEDriveBand record or None"):
         record.__post_init__()
-    with pytest.raises(MaterialError, match="model='tdcis' only"):
-        hacc_response(drive_band=TDSEDriveBand(60e-9, 55e-9))
+    # Helium has no band, and neither has the native control, whose own cubic
+    # response would come from the filtered field.
+    for refused in (
+        lambda: hacc_response(drive_band=TDSEDriveBand(60e-9, 55e-9)),
+        lambda: argon_response(kerr_model="tdse_native", drive_band=band),
+    ):
+        with pytest.raises(MaterialError, match="kerr_model='optmat_cubic' only"):
+            refused()
+    # Run metadata records the band only when it is set, as the descriptor does.
+    unset, recorded = (
+        serialise(argon_response()),
+        serialise(argon_response(drive_band=band)),
+    )
+    assert isinstance(unset, dict) and isinstance(recorded, dict)
+    assert "drive_band" not in unset
+    assert recorded["drive_band"] == {
+        "__class__": "solprop.nonlinear.tdse.TDSEDriveBand",
+        "pass_wavelength": 137.0,
+        "stop_wavelength": 125.0,
+    }

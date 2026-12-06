@@ -5,6 +5,7 @@
 """Carry argon TDCIS across the seam: its descriptor, gate and material check."""
 
 import dataclasses
+import hashlib
 import json
 import warnings
 
@@ -158,6 +159,25 @@ def test_a_drive_band_enters_the_record_and_its_absence_leaves_none():
     for wavelength in (800e-9, 900e-9):
         with pytest.raises(TranslationError, match="shorter than the grid's reference"):
             _descriptor(drive_band=TDSEDriveBand(wavelength, 500e-9))
+
+    def rebuilt(change):
+        record = json.loads(descriptor.configuration_json)
+        change(record["response"])
+        encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        return dataclasses.replace(
+            descriptor,
+            configuration_json=encoded,
+            identity=hashlib.sha256(encoded.encode()).hexdigest(),
+        )
+
+    # A rebuilt descriptor is held to the same rule, and an unset band is absent,
+    # never null: one response has one identity.
+    with pytest.raises(TranslationError, match="shorter than the grid's reference"):
+        rebuilt(lambda response: response["drive_band"].update(pass_wavelength=9e-7))
+    with pytest.raises(TranslationError, match="only when it is set"):
+        rebuilt(lambda response: response.update(drive_band=None))
+    same = rebuilt(lambda response: None)
+    assert same.identity == descriptor.identity and same.response.drive_band == band
 
 
 def test_the_drive_band_weight_is_a_cos2_roll_off_in_frequency():

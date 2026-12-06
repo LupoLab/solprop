@@ -454,13 +454,16 @@ $2.9\times10^{-3}$.
 ### The drive band
 
 `drive_band=TDSEDriveBand(pass_wavelength, stop_wavelength)` on an argon TDCIS response
-low-passes the field that drives the atom. Components at wavelengths longer than
+with `kerr_model="optmat_cubic"` low-passes the field that drives the atom. Components at wavelengths longer than
 `pass_wavelength` reach the atom whole, those shorter than `stop_wavelength` do not
 reach it, and the weight between them is a $\cos^2$ roll-off in frequency. Nothing
 else is filtered: optmat's Kerr term is formed from the whole field, the linear
-response is optmat's on every bin, and the source enters every bin. The band is part
-of the response's identity; a response without one keeps the identity it had before.
-The pass wavelength must be shorter than the grid's reference wavelength.
+response is optmat's on every bin, and the source enters every bin. The native control
+(`"tdse_native"`) refuses a band, because its own cubic response would come from the
+filtered field. The band is part of the response's identity. A response without one
+keeps its descriptor identity, and its runs keep their resume key. The pass wavelength
+must be shorter than the grid's reference wavelength. A band whose pass wavelength is
+shorter than every wavelength of the grid changes the identity and nothing else.
 
 ```python
 import dataclasses
@@ -475,8 +478,9 @@ assert banded.drive_band is not None and argon_response.drive_band is None
 The band is an approximation. It drops the atom's response to the removed components:
 what they add to the remainder beyond third order, and the part of the remainder that
 is linear in them, which is the difference between the model's linear response near
-its line and optmat's. Choose the stop wavelength below the model's first line and the
-pass wavelength above the shortest wavelength whose strong-field response matters.
+its line and optmat's. Choose a stop wavelength longer than that of the model's first
+line (103.8 nm for 11.94 eV), by a margin, and a pass wavelength shorter than the
+shortest wavelength whose strong-field response matters.
 
 Measured on the case of the table above, with that band, over the same 2 cm:
 

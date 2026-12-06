@@ -385,6 +385,9 @@ def _validate_schema(encoded: str) -> None:
         )
     if not {"model", "atomic_window"} <= response.keys():
         raise TranslationError("TDSE descriptor records model and atomic_window")
+    if "drive_band" in response and response["drive_band"] is None:
+        # One response, one identity: an unset band is absent, never null.
+        raise TranslationError("TDSE descriptor records drive_band only when it is set")
     _validated_collar(configuration)
     if configuration["lattice"]["tail_policy"] != "unchanged":
         raise TranslationError("TDSE raw-current tail_policy must remain unchanged")
@@ -543,6 +546,7 @@ class TDSEDescriptor:
                 raise TranslationError(
                     "TDSE model requires a different order/output policy"
                 )
+            _check_drive_band(response_spec, lattice["reference_wavelength"])
             window = _resolved_window(
                 response_spec, lattice["samples"], lattice["spacing"]
             )
@@ -720,13 +724,7 @@ class TDSEDescriptor:
             "full" if response.kerr_model == "tdse_shadow" else "total_current"
         )
         window = _resolved_window(response, grid.n_to, grid.dt_fine)
-        band = response.drive_band
-        if band is not None and not band.pass_wavelength < grid.reference_wavelength:
-            raise TranslationError(
-                "the drive band's pass_wavelength must be shorter than the grid's "
-                f"reference wavelength ({grid.reference_wavelength!r} m): the band "
-                "is a low-pass above the driving field"
-            )
+        _check_drive_band(response, grid.reference_wavelength)
         if (
             window is not None or response.kerr_model == "tdse_native"
         ) and not np.array_equal(grid.t_fine, lattice_times(grid.n_to, grid.dt_fine)):
@@ -781,6 +779,20 @@ class TDSEDescriptor:
             time_origin=float(grid.t_fine[0]),
             max_atomic_step=response.max_atomic_step,
             **asdict(_setup_fields(response.model, setup)),
+        )
+
+
+def _check_drive_band(response: TDSEGasResponse, reference_wavelength: float) -> None:
+    """Require a drive band to pass the lattice's reference wavelength whole.
+
+    - ``reference_wavelength``: the response grid's reference wavelength in m.
+    """
+    band = response.drive_band
+    if band is not None and not band.pass_wavelength < reference_wavelength:
+        raise TranslationError(
+            "the drive band's pass_wavelength must be shorter than the grid's "
+            f"reference wavelength ({reference_wavelength!r} m): the band is a "
+            "low-pass above the driving field"
         )
 
 

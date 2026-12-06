@@ -928,8 +928,9 @@ class TDSEGasResponse:
         a window with ``tdse_native`` only.
     drive_band : TDSEDriveBand or None
         Low-pass of the field that drives the atom; ``None`` drives it with the whole
-        field. Argon TDCIS only. The Kerr term of ``optmat_cubic`` keeps the whole
-        field.
+        field. Argon TDCIS with ``optmat_cubic`` only, whose Kerr term keeps the
+        whole field. Recorded in a descriptor and in run metadata only when set, so
+        a response without one keeps its identity and its run's resume key.
     consistency : TDSEConsistency
         Policy of the haCC and TDCIS weak-field linear check; only the default is
         admitted for SAE. Never part of a descriptor, identity or resume key.
@@ -946,7 +947,9 @@ class TDSEGasResponse:
     cubic_scale: float | None = None
     model: TDSEModel = "sae"
     atomic_window: TDSEAtomicWindow | Literal["auto"] | None = "auto"
-    drive_band: TDSEDriveBand | None = None
+    drive_band: TDSEDriveBand | None = field(
+        default=None, metadata={"record": "when_set"}
+    )
     consistency: TDSEConsistency = field(
         default=TDSEConsistency(), metadata={"record": False}
     )
@@ -977,8 +980,12 @@ class TDSEGasResponse:
         if self.drive_band is not None:
             if not isinstance(self.drive_band, TDSEDriveBand):
                 raise MaterialError("drive_band must be a TDSEDriveBand record or None")
-            if self.model != "tdcis":
-                raise MaterialError("a drive band is available for model='tdcis' only")
+            if self.model != "tdcis" or self.kerr_model != "optmat_cubic":
+                raise MaterialError(
+                    "a drive band is available for model='tdcis' with "
+                    "kerr_model='optmat_cubic' only: the native control would take "
+                    "its own cubic response from the filtered field"
+                )
         if isinstance(self.basis, TDSEBasis):
             order = 1 if self.kerr_model == "tdse_native" else 3
             if self.basis.lmax < order:

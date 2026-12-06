@@ -52,6 +52,7 @@ def fake(monkeypatch):
 
 def _simulation(**changes):
     execution = changes.pop("execution", TDSEExecution(max_atomic_calls=1000))
+    backend = changes.pop("backend", "auto")
     response = argon_response(atomic_window="auto", **changes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
@@ -74,6 +75,7 @@ def _simulation(**changes):
             stats=StatsSpec(names=("energy",)),
             tdse=response,
             tdse_execution=execution,
+            backend=backend,
         )
 
 
@@ -171,29 +173,42 @@ def test_the_setup_cache_is_refused_for_argon_before_any_work(fake, tmp_path):
     assert fake.prepared == []
 
 
-def test_a_drive_band_is_recorded_and_one_that_passes_every_bin_changes_nothing(fake):
-    # A fifth order large enough to act on the field: 2^-150 E^5 is 1e-9 of the
-    # linear current at about 1e6 V/m.
-    fake.response = alpha_law(1 / 1.17, lambda5=2.0**-150, material="Ar")
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+def test_a_drive_band_cuts_the_atoms_drive_alone_on_each_backend(fake, backend):
     skip = TDSEConsistency(enforce=False)
 
     def final(band):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", TDSEConsistencyWarning)
-            output = _run(_simulation(consistency=skip, drive_band=band))
+            simulation = _simulation(consistency=skip, drive_band=band, backend=backend)
+            output = _run(simulation)
+        assert output.metadata.backend is not None
+        assert output.metadata.backend.name == backend
         record = json.loads(plain(output.metadata.tdse)["configuration_json"])
         return np.asarray(output.fields(convention="fft"))[-1], record["response"]
 
+    inside = TDSEDriveBand(700e-9, 600e-9)
+    # A fifth order large enough to act on the field: 2^-150 E^5 is 1e-9 of the
+    # linear current at about 1e6 V/m.
+    fake.response = alpha_law(1 / 1.17, lambda5=2.0**-150, material="Ar")
     whole, record = final(None)
     assert "drive_band" not in record
-    # The grid ends near 400 nm, so every bin lies in this band's pass region.
+    # The grid's last bin is at 267 nm, so every bin lies in this band's pass region.
     passed, record = final(TDSEDriveBand(200e-9, 150e-9))
     assert record["drive_band"] == {
         "pass_wavelength": 200e-9,
         "stop_wavelength": 150e-9,
     }
     np.testing.assert_array_equal(passed, whole)
-    # A band inside the grid removes part of the drive, so the source changes.
-    cut, record = final(TDSEDriveBand(700e-9, 600e-9))
+    # A band inside the grid removes part of the drive, so the remainder changes.
+    cut, record = final(inside)
     assert record["drive_band"]["stop_wavelength"] == 600e-9
     assert np.all(np.isfinite(cut)) and np.any(cut != whole)
+    # With an exactly linear atom the remainder is zero whatever drives it, and the
+    # source is optmat's Kerr term alone. That term keeps the whole field, so the
+    # band changes no bit; a Kerr term formed from the atom's drive would.
+    fake.response = alpha_law(1 / 1.17, material="Ar")
+    linear, _ = final(None)
+    banded, _ = final(inside)
+    np.testing.assert_array_equal(banded, linear)
+    assert np.any(linear != whole)
