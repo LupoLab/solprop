@@ -417,26 +417,35 @@ Use a short-wavelength limit of 125 nm or longer for an argon TDCIS run.
 
 TDCIS argon has its first bound line at 11.94 eV (the 4s ¹P level; argon's is at
 11.83 eV), and the remainder rings there for as long as the atomic window lasts. The
-step controller scores every bin the run evolves, up to 1.1 times the highest frequency
-of the grid: 12.4 eV for a 110 nm limit. With the line among those bins the step
-collapses.
+part of the remainder that is linear in the field's own content near that line is
+large, and the explicit step that carries the source is limited by it. A run evolves
+every bin up to 1.1 times the highest frequency of the grid: 12.4 eV for a 110 nm
+limit, which includes the line.
 
 Measured near the compression point of a 113 µJ, 800 nm pulse in a 125 µm fibre with
-42.7 mbar of argon (`rtol=1e-3`, `Multistep()`, six rows, a 60 fs atomic window, a
-basis with a box of 80 bohr and $l\le 20$):
+42.7 mbar of argon, over 2 cm (`rtol=1e-3`, `Multistep()`, six rows, a 60 fs atomic
+window, a basis with a box of 80 bohr and $l\le 20$):
 
-| Short-wavelength limit | Scored bins end at | Accepted steps |
+| Short-wavelength limit | Bins end at | Accepted steps |
 |---|---|---|
 | 110 nm | 12.4 eV | 0.08 mm |
-| 125 nm | 10.9 eV | 0.54 to 2.0 mm (22 steps over 19.3 mm) |
+| 125 nm | 10.9 eV | 0.54 to 2.0 mm; 3 of 25 rejected |
+| 125 nm, `dz_max=1e-3` | 10.9 eV | 0.54 to 1.0 mm; 24 steps, none rejected |
+| 137 nm | 10.0 eV | up to 3.5 mm; 10 steps, none rejected |
 
-On a smaller basis with the same lines the steps were 12 to 30 µm at 110 nm, 0.55 to
-2.5 mm at 125 nm and about 3 mm at 137 and 150 nm. Scoring the band alone
-(`PIController(region="band")`) did not lengthen the step at 110 nm, and neither the
-carrier frame nor a `Multistep` order capped at 2 changed it at 125 nm. The source
-itself is smooth along the fibre.
+On a smaller basis with the same lines the steps were 12 to 30 µm at 110 nm, 0.10 to
+0.20 mm at 120 nm, 0.55 to 2.5 mm at 125 nm and about 3 mm at 137 and 150 nm. These
+did not lengthen the step: scoring the band alone (`PIController(region="band")`), a
+longer window or taper, the carrier frame, and a `Multistep` order capped at 1, 2 or
+3. In a trial that low-passed the field handed to the atom below the line, a 110 nm
+grid took steps of 1.4 to 1.7 mm and a 125 nm grid steps of up to 3.0 mm, which
+identifies the cause. Solprop does not offer that low-pass yet.
 
-A source call of that run took 4.6 to 4.9 minutes on 16 cores of an AMD EPYC 9B45.
+A source call of these runs took 4.5 to 4.9 minutes on 16 cores of an AMD EPYC 9B45.
+Over the 2 cm the exit field with the atom differed from the default-rate run by
+$1.5\times10^{-2}$ in relative norm on the 125 and the 137 nm grid alike. Against
+the 137 nm run, $l\le 14$ changed the exit field by $2.4\times10^{-4}$ for 16% less
+time, and a 40 fs window by $3.0\times10^{-3}$ for 31% less time.
 
 ## The raw response archive
 
