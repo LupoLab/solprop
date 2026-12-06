@@ -245,10 +245,24 @@ handed to the atom was low-passed: multiplied in frequency by a $\cos^2$ roll-of
 from one at 9.9 eV to zero at 10.9 eV. Everything else was unchanged: the run evolved
 every bin of the 110 nm grid, the controller scored them all, and the atom's source
 entered them all. The 2 cm then took 17 steps of 1.3 to 1.7 mm with none rejected,
-where the same grid without the low-pass collapses to 12 to 30 µm. A roll-off from
-9.06 to 9.96 eV gives the same (16 steps). The exit field agrees with the other
-grids' (the energy between 120 and 260 nm is 0.087 to 0.088 µJ on the small basis
-in all of them).
+where the same grid without the low-pass collapses to 12 to 30 µm. The exit field
+agrees with the other grids' (the energy between 120 and 260 nm is 0.087 to
+0.088 µJ on the small basis in all of them).
+
+With the Kerr term kept on the whole field and a roll-off from 9.06 to 9.96 eV, on
+the small basis:
+
+| Short-wavelength limit | Without a drive band | With it |
+|---|---|---|
+| 110 nm | collapse, 12 to 30 µm | 16 steps, 1.4 to 1.7 mm |
+| 120 nm | collapse, 0.10 to 0.20 mm | 13 steps, about 2.0 mm |
+| 125 nm | 25 steps and 3 rejected | 11 steps, up to 3.0 mm |
+| 137 nm | 10 steps, up to 3.3 mm | not run |
+
+No step was rejected with the band. On the 125 nm grid the band changes the exit
+field by $2.9\times10^{-3}$ in relative norm, a fifth of the atom's whole effect
+over these 2 cm. On the 110 nm grid, moving the roll-off to end at 10.4 eV changes
+it by $1.1\times10^{-3}$ and leaves the steps as they were.
 
 So the short steps come from the part of the remainder that is linear in the field's
 own content near the line: the response of the dressed atom to a weak
@@ -265,10 +279,12 @@ Two rules follow, and the proposal offers both:
   then reach 110 nm. This is the recommended configuration.
 - **A grid rule.** Without a drive band, the foot of the frequency window must lie
   at least 1 eV below the model's first line, which is a short-wavelength limit of
-  125 nm or longer with the measured thresholds. 120 nm fails.
+  125 nm or longer with the measured thresholds. 120 nm fails. A drive band more
+  than halves the calls at 125 nm as well.
 
-Calls for the 2 cm, small basis: 10 on a 137 nm grid, 16 to 17 on a 110 nm grid with
-a drive band, 24 to 28 on a 125 nm grid.
+With a drive band the step that remains grows as the grid's limit moves away from
+the line. The atom still emits at the line, and the controller still scores those
+bins where the grid holds them.
 
 #### 4.5 The consistency check
 
@@ -415,11 +431,13 @@ Each check names its quantity and what sets its tolerance.
 10. **Sensitivity of a propagated result** to the atomic window (60 against 90 fs),
     the box (80 against 120 bohr), the number of rows and the stop of the drive
     band, at one exit plane. No tolerance is set in advance: the differences are
-    reported as the route's stated accuracy. First numbers on the small basis at
-    125 nm, as the relative norm of the change of the exit field: a 40 fs window
+    reported as the route's stated accuracy. First numbers, as the relative norm of
+    the change of the exit field. On the small basis at 125 nm: a 40 fs window
     $2.4\times10^{-3}$, a 30 fs window $4.0\times10^{-3}$, an 80 fs window with a
     25 fs taper $7.9\times10^{-4}$, a step cap $4.6\times10^{-4}$ (the integration
-    noise of the comparison).
+    noise of the comparison). On the full basis at 137 nm: a 40 fs window
+    $3.0\times10^{-3}$ for 31% less time, and $l\le 14$ in place of $l\le 20$
+    $2.4\times10^{-4}$ for 16% less time.
 11. **The drive band.** With a fake provider: a band that passes every bin of the
     grid reproduces the run without a band bit for bit; the field the atom receives
     equals the weighted spectrum's synthesis; the Kerr term is unchanged by the
@@ -459,9 +477,9 @@ route has a qualified configuration.
   current. This discards what the atom emits near the line, which the model does
   compute, and it was not needed: the low-pass that works is on the drive, and the
   atom's emission stays whole.
-- **The grid rule alone.** It works from 125 nm, at one and a half times the calls of
-  a drive band on a 110 nm grid, and it gives up the band below 125 nm, where the
-  atom feeds energy.
+- **The grid rule alone.** It works from 125 nm, at more than twice the calls of the
+  same grid with a drive band, and it gives up the band below 125 nm, where the atom
+  feeds energy.
 - **Changing the controller or the integrator for this route.** Scoring the band
   alone, a lower order and the carrier frame were measured and did not help
   (section 4.4). An integrator that treats the resonant part implicitly is a larger
@@ -488,9 +506,10 @@ SEP.
   line itself. Decide before acceptance.
 - **Q2. What limits the step.** Answered in part: the collapse is a feedback through
   the field near the line (section 4.4), not the gate's truncation of the ringing
-  and not the integrator's order. Open: why a 110 nm grid with a drive band stays at
-  1.5 mm where a 137 nm grid reaches 3 mm, and whether the full basis confirms the
-  small-basis trial. Phase 3.
+  and not the integrator's order. Open: whether the full basis confirms the
+  small-basis trials with a drive band, and whether the step that remains on a wide
+  grid (1.5 mm at 110 nm against 3 mm at 125 nm) is the scoring of the atom's own
+  emission at the line. Phase 3.
 - **Q3. Provider presets.** Should `TDCISBasis` accept the provider's research
   presets by name, with their identities checked, while they are single rungs on
   one field? Proposed: yes, labelled research, in a later change.
