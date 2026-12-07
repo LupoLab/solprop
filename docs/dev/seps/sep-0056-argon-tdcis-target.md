@@ -36,11 +36,12 @@ response and the step collapses, which needs a limit on the band that drives the
 atom or a rule for the short-wavelength limit of the grid; and the cost of a call
 and of a metre of fibre is recorded.
 
-Section 4.7 adds a second candidate policy, proposed on 2026-12-06 and not yet
-reviewed: keep the model's own third order, as for helium, and add the part of
-optmat's Kerr term that the model lacks. It keeps the frequency dependence of the
-third order, which the cubic replacement discards and which is a factor of about 2.7
-at 170 nm (Q11).
+Section 4.7 adds a second policy, proposed on 2026-12-06 and not yet reviewed: keep
+the model's own third order, as for helium, and add the part of optmat's Kerr term
+that the model lacks. It keeps the frequency dependence of the third order, which
+the cubic replacement discards and which is a factor of about 2.7 at 170 nm. The
+maintainer chose it on 2026-12-07 as the recommended policy of the route, with the
+cubic replacement kept as a second policy (Q11).
 
 A first implementation exists as a draft pull request written before this proposal
 (section 3). This SEP is the design record it lacked. Its open questions are in
@@ -479,7 +480,8 @@ ties to the grid.
 #### 4.7 The third order away from the pump, and a complement policy
 
 *Added 2026-12-06 at the maintainer's request, after the review of Part III. It has
-not been reviewed.*
+not been reviewed. The maintainer chose the policy as the route's recommended one on
+2026-12-07 (Q11).*
 
 optmat's Kerr term is instantaneous: one coefficient at every frequency. Argon's
 third-order response is not. Its second hyperpolarisability $\gamma$ (convention
@@ -597,6 +599,14 @@ in each band oscillates from plane to plane in every run, so the ranges say that
 the policy changes the vacuum ultraviolet by tens of per cent and not by how much
 it changes a dispersive wave. The trial continues beyond 1.5 m.
 
+**The implementation in a propagation.** On 2026-12-07 the same relaunch was started
+with the draft implementation ([#977](https://github.com/LupoLab/solprop/pull/977))
+and the installed provider, on 32 cores of an EPYC 7763. At the first saved plane,
+2 cm from the launch, its field agrees with the patched trial's to
+$3.3\times10^{-12}$ in relative norm, and its steps are the trial's. A provider call
+takes 114 s where the cubic replacement takes 184 s in the same configuration,
+because the provider computes one order and not two. That run is not finished.
+
 The same trial on a 110 nm grid without a drive band, from its own parent run:
 five steps of 0.84 mm, then 0.2 to 0.3 mm, and after 7 mm a step of 0.05 mm, with
 4 of 59 steps rejected in 9 mm. The cause was not measured for this policy. The
@@ -643,7 +653,8 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
   from the record alone.
 - The descriptor keeps its schema version, `solprop.tdse-descriptor.v5`, with a new
   basis kind and one optional key, so that every existing descriptor keeps its
-  identity. Whether that is right is Q9.
+  identity. Whether that is right is Q9. The complement's `cubic_ratio` (below) does
+  not follow this: it is recorded at its default, and every identity changes.
 - `TDSEExecution(hacc_cache=...)` is refused for argon.
 - The archive, the call budget with its terminal checkpoint, the resume rules and the
   row rules are those of haCC.
@@ -666,6 +677,18 @@ proposal was first written and before its review. The band rule is not implement
   atom with its own protocol field. `pass_wavelength` must be shorter than the grid's
   reference wavelength, or the declaration is refused. The name and the choice of
   wavelengths over photon energies are open (Q7).
+- **The complement.** `kerr_model="optmat_complement"` with a declared
+  `cubic_ratio` $r$, as drafted in
+  [#977](https://github.com/LupoLab/solprop/pull/977): the source of section 4.7.
+  The ratio is required for this policy, must lie strictly between 0 and 1, and is
+  refused for every other policy. The provider is asked for the first order alone, so the
+  velocity gauge is admitted, as for the native policy. A drive band is admitted.
+  By the maintainer's decision of 2026-12-07 the ratio is recorded in every TDSE
+  descriptor and run record whether set or not, as the contributor rules ask of a new
+  configuration field. Every TDSE descriptor identity and resume key therefore
+  changes with the version that adds it, helium's included, and the change is listed
+  as a break; a descriptor written earlier is still read. The drive band is recorded
+  only when set, which is now the exception (Q9). Nothing measures $r$ (Q11).
 - **The band rule.** At run start solprop compares the model's first line with the
   stop of the drive band, or with the foot of the frequency window when there is no
   drive band. With the cubic replacement the proposed behaviour is a refusal with an
@@ -867,8 +890,9 @@ route has a qualified configuration.
 ### 11. Phases
 
 1. **Declaration, binding, source and drive band.** The draft implementation as it
-   stands at b5c18712, brought onto the SEP's branch. Verifies checks 1, 8 and 11
-   (fake provider).
+   stands at b5c18712, brought onto the SEP's branch, and the complement policy
+   drafted in [#977](https://github.com/LupoLab/solprop/pull/977). Verifies
+   checks 1, 8 and 11 (fake provider).
 2. **Installed-provider tests and controls.** Checks 2 to 7 and 14 on a small basis,
    the two refusals of section 5, and the minimum provider version (Q10).
 3. **The band rule.** The rule with its refusal or warning (Q1), the line energy of
@@ -928,15 +952,17 @@ SEP.
   only after REP 6 is accepted and a provider release carries it; until then the
   argon route needs a provider built from its main branch and says so.
 
-- **Q11. The complement policy** (section 4.7). Should it become a policy of this
-  route, and the recommended one? If so: its name; whether $r$ is measured by the
+- **Q11. The complement policy** (section 4.7). Decided in part by the maintainer on
+  2026-12-07: it becomes a policy of this route and the recommended one, the drive
+  band is allowed with it, the cubic replacement stays as a second policy, and its
+  ratio is recorded whether set or not (section 5). The draft is
+  [#977](https://github.com/LupoLab/solprop/pull/977). Still open: the name
+  (`optmat_complement` in the draft); whether $r$ is measured by the
   consistency check's diagnostic call at the reference wavelength (and cached with
-  $\kappa_1$), declared with the basis, or both with a tolerance between them;
-  whether a drive band is allowed with it: the trial needed one on a grid that
-  reaches 110 nm, and with one the atom forms its third order from the low-passed
-  field while the added Kerr term uses the whole field;
-  and whether the cubic replacement stays as a second policy. The maintainer asked
-  for this route to be pursued on 2026-12-06; the proposal has had no review.
+  $\kappa_1$), declared with the basis as in the draft, or both with a tolerance
+  between them; and what the guide should say of the band, with which the atom forms
+  its third order from the low-passed field while the added Kerr term uses the whole
+  field. The proposal has had no review.
 
 ### 13. References
 
@@ -1004,6 +1030,10 @@ predates this proposal and is not a phase report.
 - 2026-12-07: Section 4.7 and check 16 gained the trial to 1.48 m by band and the
   step record of the 110 nm grid without a drive band, on which the step collapsed
   with the complement as well.
+- 2026-12-07: The maintainer chose the complement as the recommended policy and
+  chose to record its ratio at its default (Q11, section 5). Draft implementation
+  [#977](https://github.com/LupoLab/solprop/pull/977); section 4.7 gained its
+  first run with the installed provider.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
