@@ -165,13 +165,13 @@ def test_the_drive_band_is_a_validated_record_of_argon_tdcis_alone():
     ):
         with pytest.raises(MaterialError, match="kerr_model='optmat_cubic' only"):
             refused()
-    # Run metadata records the band only when it is set, as the descriptor does.
+    # Run metadata records the band whether it is set or not, as the descriptor does.
     unset, recorded = (
         serialise(argon_response()),
         serialise(argon_response(drive_band=band)),
     )
     assert isinstance(unset, dict) and isinstance(recorded, dict)
-    assert "drive_band" not in unset
+    assert unset["drive_band"] is None
     assert recorded["drive_band"] == {
         "__class__": "solprop.nonlinear.tdse.TDSEDriveBand",
         "pass_wavelength": 137.0,

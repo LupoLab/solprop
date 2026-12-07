@@ -95,11 +95,6 @@ def _serialise_dataclass(value: object) -> dict[str, JsonValue]:
     :class:`~solprop.modes.guide.ChannelSource` holds the provider object, whose
     identity the run records once beside its channels.
 
-    A field whose metadata says ``record="when_set"`` is left out while it is ``None``:
-    an option added to a record after files were written, so that a configuration
-    which does not use it keeps the hash it had (a rebuilt record reads the absent
-    field as its default).
-
     - Returns: ``{'__class__': 'module.QualName', <field>: <serialised value>, ...}``.
     """
     kind = type(value)
@@ -109,13 +104,9 @@ def _serialise_dataclass(value: object) -> dict[str, JsonValue]:
     # run time, and `fields` wants typeshed's `DataclassInstance`, which does not exist
     # there; the caller has already checked that this is a dataclass instance.
     for entry in dataclasses.fields(value):  # type: ignore[arg-type] - checked by the caller
-        policy = entry.metadata.get("record", True)
-        if not entry.init or not policy:
+        if not entry.init or not entry.metadata.get("record", True):
             continue
-        item = getattr(value, entry.name)
-        if item is None and policy == "when_set":
-            continue
-        record[entry.name] = serialise(item)
+        record[entry.name] = serialise(getattr(value, entry.name))
     return record
 
 
@@ -256,8 +247,7 @@ def serialise(value: object) -> JsonValue:
     """Return any configuration object as a JSON-safe structure, dropping nothing.
 
     Dataclasses become tagged dictionaries of their constructor fields (less a live
-    handle whose field metadata says ``record=False``, and an unset option whose
-    metadata says ``record="when_set"``), enumerations
+    handle whose field metadata says ``record=False``), enumerations
     their qualified name and value, NumPy arrays a nested list with their dtype and
     shape, or above :data:`RECORD_ARRAY_LIMIT` elements a reference to their bytes,
     cubic splines their knots, coefficients, axis and extrapolation setting,

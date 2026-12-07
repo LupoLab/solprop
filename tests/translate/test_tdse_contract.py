@@ -455,9 +455,9 @@ def _expected_descriptor_json(response, refined):
     """Encode the one descriptor layout independently of the production encoder."""
     record = dataclasses.asdict(response)
     del record["consistency"]
-    # A drive band is recorded only when one is set (argon TDCIS), so these
-    # descriptors keep the layout and identities they had before it existed.
-    assert record.pop("drive_band") is None
+    # The drive band of argon TDCIS is recorded at its default, as new
+    # configuration fields are.
+    assert record["drive_band"] is None
     record = {
         "schema": "solprop.tdse-descriptor.v5",
         "response": record,
@@ -582,9 +582,11 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
 # The identities and response-record digests of three native descriptors in the
 # version-5 layout, pinned when the source filter was removed (the record digests once
 # every field was recorded at its default), so that any later change to either layout
-# is a deliberate one. ``drive_band`` came later and is recorded only when set, so
-# neither digest changed with it.
-_PINNED = {
+# is a deliberate one. ``drive_band`` came later and is recorded at its default, so
+# both digests of every descriptor changed with it (a listed break);
+# ``_BEFORE_THE_BAND`` holds the earlier ones, which files of version 0.4.0 carry.
+_ADDED_SINCE_PINNING = ("drive_band",)
+_BEFORE_THE_BAND = {
     "sae_collar": (
         "3a269c90ad9e947093772b9a27d862edc2b5fed157e8d3597221bf6bafab3d39",
         "7b988d72152102d15b4020a211b6422aa6148f8f8821ac0e7f97cf57483dd5a5",
@@ -596,6 +598,20 @@ _PINNED = {
     "hacc_window": (
         "67bbfa21c5a26c5897afd84a763500b3fa23d2dc12a9cceee6efa88302b1d66f",
         "f711baa697c224a6bf08856abeb1e8bb14d8c18d0d5b95c0982f0fbaca9bdc07",
+    ),
+}
+_PINNED = {
+    "sae_collar": (
+        "022f1cf2210afc8642520b251b0614e3dfcbf1b8dd6c4a2b04a512b38d2da002",
+        "942fa6e56d4aab310e63f3e792306c0055caaacc01a253015a79a19cac17dd1f",
+    ),
+    "sae_window": (
+        "3c3cea2f3859310e57e9e163274a6f76934ac05384c3648a932ea817d21c850d",
+        "ed28e667a27fd7b35d298a14437237ceedad17fff689f5c5ad05ed2d83c6f21e",
+    ),
+    "hacc_window": (
+        "2dbd72ffcd620f2a564cf16fcab7f1381ea2324ce6a5b38dd8d9b7ec4e12b929",
+        "ff4792bfb881795a7c1b29e790e888d99ef63bd1cc17d53159f46861e56c11e3",
     ),
 }
 
@@ -623,11 +639,29 @@ def test_native_descriptors_keep_their_pinned_identities(grid, response, kind):
     )
     identity, response_record = _PINNED[kind]
     assert descriptor.identity == identity
+    plain = serialise(declared)
+    assert isinstance(plain, dict)
+    digest = hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
+    assert digest == response_record
+    # The same descriptor as a file of an earlier version holds it, without the
+    # fields added since: it is read with those fields unset, under the identity it
+    # had then. The identities differ, so a run does not resume across the version
+    # that added a field.
+    record = json.loads(descriptor.configuration_json)
+    for added in _ADDED_SINCE_PINNING:
+        assert record["response"].pop(added) is None and plain.pop(added) is None
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
+    older = dataclasses.replace(
+        descriptor,
+        configuration_json=encoded,
+        identity=hashlib.sha256(encoded.encode()).hexdigest(),
+    )
+    before, record_before = _BEFORE_THE_BAND[kind]
+    assert older.identity == before != descriptor.identity
+    assert older.response == descriptor.response
     assert (
-        hashlib.sha256(
-            json.dumps(serialise(declared), sort_keys=True).encode()
-        ).hexdigest()
-        == response_record
+        hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
+        == record_before
     )
 
 

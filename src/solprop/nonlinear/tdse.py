@@ -929,8 +929,9 @@ class TDSEGasResponse:
     drive_band : TDSEDriveBand or None
         Low-pass of the field that drives the atom; ``None`` drives it with the whole
         field. Argon TDCIS with ``optmat_cubic`` only, whose Kerr term keeps the
-        whole field. Recorded in a descriptor and in run metadata only when set, so
-        a response without one keeps its identity and its run's resume key.
+        whole field. Recorded in a descriptor and in run metadata whether set or
+        not, as every new configuration field is, so descriptor identities and
+        resume keys written before the field existed differ from today's.
     consistency : TDSEConsistency
         Policy of the haCC and TDCIS weak-field linear check; only the default is
         admitted for SAE. Never part of a descriptor, identity or resume key.
@@ -947,9 +948,7 @@ class TDSEGasResponse:
     cubic_scale: float | None = None
     model: TDSEModel = "sae"
     atomic_window: TDSEAtomicWindow | Literal["auto"] | None = "auto"
-    drive_band: TDSEDriveBand | None = field(
-        default=None, metadata={"record": "when_set"}
-    )
+    drive_band: TDSEDriveBand | None = None
     consistency: TDSEConsistency = field(
         default=TDSEConsistency(), metadata={"record": False}
     )

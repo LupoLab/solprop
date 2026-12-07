@@ -133,11 +133,10 @@ def test_the_fill_must_be_the_targets_gas():
         _simulation("Ar", tdse=hacc_response()).translate()
 
 
-def test_a_drive_band_enters_the_record_and_its_absence_leaves_none():
+def test_a_drive_band_enters_the_record_and_its_absence_is_recorded_as_null():
     plain_descriptor = _descriptor()
-    assert (
-        "drive_band" not in json.loads(plain_descriptor.configuration_json)["response"]
-    )
+    plain_record = json.loads(plain_descriptor.configuration_json)["response"]
+    assert plain_record["drive_band"] is None
     band = TDSEDriveBand(600e-9, 500e-9)
     descriptor = _descriptor(drive_band=band)
     record = json.loads(descriptor.configuration_json)["response"]
@@ -170,12 +169,17 @@ def test_a_drive_band_enters_the_record_and_its_absence_leaves_none():
             identity=hashlib.sha256(encoded.encode()).hexdigest(),
         )
 
-    # A rebuilt descriptor is held to the same rule, and an unset band is absent,
-    # never null: one response has one identity.
+    # A rebuilt descriptor is held to the same rule. One without the band, as null
+    # or (as files written before the field existed have it) without the key, is
+    # another response with another identity.
     with pytest.raises(TranslationError, match="shorter than the grid's reference"):
         rebuilt(lambda response: response["drive_band"].update(pass_wavelength=9e-7))
-    with pytest.raises(TranslationError, match="only when it is set"):
-        rebuilt(lambda response: response.update(drive_band=None))
+    for unset in (
+        rebuilt(lambda response: response.update(drive_band=None)),
+        rebuilt(lambda response: response.pop("drive_band")),
+    ):
+        assert unset.response.drive_band is None
+        assert unset.identity != descriptor.identity
     same = rebuilt(lambda response: None)
     assert same.identity == descriptor.identity and same.response.drive_band == band
 

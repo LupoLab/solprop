@@ -351,8 +351,10 @@ DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v5"
 
 Its response record carries every field of the response but the consistency policy:
 ``model`` and ``atomic_window`` (``null`` for the full lattice), with a ``kind``-tagged
-haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis. Version 5 is SEP 26's
-version-4 layout without the ``source_filter`` key:
+haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis, and ``drive_band``
+(``null`` without a band). A descriptor written before ``drive_band`` existed lacks
+the key and is read with no band, under the identity it was written with. Version 5
+is SEP 26's version-4 layout without the ``source_filter`` key:
 the source form follows from ``kerr_model``, the native closure's source being always
 the edge-free gated one. Earlier versions are not read.
 """
@@ -361,14 +363,11 @@ the edge-free gated one. Earlier versions are not read.
 def _response_record(response: TDSEGasResponse) -> dict[str, object]:
     """Return a response's primitive descriptor record.
 
-    - Returns: the response record; the consistency policy never enters it, and
-      ``drive_band`` is recorded only when a band is set, so a response without one
-      keeps the identity it had before the band existed.
+    - Returns: the response record with every field at its value, set or not;
+      the consistency policy never enters it.
     """
     record = asdict(response)
     del record["consistency"]
-    if record["drive_band"] is None:
-        del record["drive_band"]
     for kind, basis in _WHOLE_ATOM_KINDS.items():
         if isinstance(response.basis, basis):
             record["basis"] = {"kind": kind, **record["basis"]}
@@ -385,9 +384,6 @@ def _validate_schema(encoded: str) -> None:
         )
     if not {"model", "atomic_window"} <= response.keys():
         raise TranslationError("TDSE descriptor records model and atomic_window")
-    if "drive_band" in response and response["drive_band"] is None:
-        # One response, one identity: an unset band is absent, never null.
-        raise TranslationError("TDSE descriptor records drive_band only when it is set")
     _validated_collar(configuration)
     if configuration["lattice"]["tail_policy"] != "unchanged":
         raise TranslationError("TDSE raw-current tail_policy must remain unchanged")
