@@ -653,8 +653,10 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
   from the record alone.
 - The descriptor keeps its schema version, `solprop.tdse-descriptor.v5`, with a new
   basis kind and one optional key, so that every existing descriptor keeps its
-  identity. Whether that is right is Q9. The complement's `cubic_ratio` (below) does
-  not follow this: it is recorded at its default, and every identity changes.
+  identity. That was the first draft. By the maintainer's decisions of 2026-12-07
+  the two new response fields, `drive_band` and `cubic_ratio` (below), are recorded
+  whether set or not, and every existing identity changes with them. The schema
+  version is still 5 (Q9).
 - `TDSEExecution(hacc_cache=...)` is refused for argon.
 - The archive, the call budget with its terminal checkpoint, the resume rules and the
   row rules are those of haCC.
@@ -668,10 +670,11 @@ proposal was first written and before its review. The band rule is not implement
   than `stop_wavelength` do not reach it, and the weight between them is a $\cos^2$
   roll-off in frequency. `TDSEGasResponse(..., drive_band=None)` keeps today's
   behaviour. The band is part of the response's identity and is written to the
-  archive. It is recorded only when set, so a response without one keeps its
-  identity and its runs their resume key. It is admitted with the cubic replacement
-  only: under the native policy the model's own cubic response would come from the
-  filtered field. It acts on the field handed to the atom and on nothing else: the Kerr
+  archive. It is recorded whether set or not (the maintainer's decision of
+  2026-12-07; the first draft recorded it only when set, to keep the identities of
+  responses without one). It is admitted with the cubic replacement and the
+  complement, and not with the native policy, whose whole cubic response would come
+  from the filtered field. It acts on the field handed to the atom and on nothing else: the Kerr
   term of the cubic replacement is formed from the whole field and the source enters
   every bin. The weak-field consistency check does not apply the band; it drives the
   atom with its own protocol field. `pass_wavelength` must be shorter than the grid's
@@ -687,8 +690,8 @@ proposal was first written and before its review. The band rule is not implement
   descriptor and run record whether set or not, as the contributor rules ask of a new
   configuration field. Every TDSE descriptor identity and resume key therefore
   changes with the version that adds it, helium's included, and the change is listed
-  as a break; a descriptor written earlier is still read. The drive band is recorded
-  only when set, which is now the exception (Q9). Nothing measures $r$ (Q11).
+  as a break; a descriptor written earlier is still read. The drive band follows the
+  same rule. Nothing measures $r$ (Q11).
 - **The band rule.** At run start solprop compares the model's first line with the
   stop of the drive band, or with the foot of the frequency window when there is no
   drive band. With the cubic replacement the proposed behaviour is a refusal with an
@@ -944,9 +947,11 @@ SEP.
   open: should argon have its own warning bounds? Phase 2; it does not change the
   source of either policy.
 - **Q9. Schema and names.** The descriptor keeps schema version 5 with a new basis
-  kind and an optional key, and the material rule keeps its identifier
-  `tdse-helium` for an argon run. Both avoid changing existing identities. The
-  maintainers decide whether either should change.
+  kind and two new response fields, and the material rule keeps its identifier
+  `tdse-helium` for an argon run. Since 2026-12-07 the new fields are recorded at
+  their defaults and existing identities change (section 5), so keeping version 5
+  no longer protects them; it still lets descriptors of earlier files be read. The
+  maintainers decide whether the version or the rule name should change.
 - **Q10. The minimum provider version.** The provider's argon closure and orders are
   unreleased and its REP 6 is a Draft. Proposed: the `tdse` extra's minimum rises
   only after REP 6 is accepted and a provider release carries it; until then the
@@ -1031,7 +1036,8 @@ predates this proposal and is not a phase report.
   step record of the 110 nm grid without a drive band, on which the step collapsed
   with the complement as well.
 - 2026-12-07: The maintainer chose the complement as the recommended policy and
-  chose to record its ratio at its default (Q11, section 5). Draft implementation
+  chose to record its ratio, and then the drive band, at their defaults (Q11,
+  section 5). Draft implementation
   [#977](https://github.com/LupoLab/solprop/pull/977); section 4.7 gained its
   first run with the installed provider.
 
