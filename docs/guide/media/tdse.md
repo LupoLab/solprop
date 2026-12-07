@@ -76,7 +76,9 @@ Two research policies for SAE, `"optmat_cubic"` and `"tdse_shadow"`, instead sub
 the first and third orders and supply a separate cubic polarisation (optmat's, or a
 calibrated third-order charge dipole). For SAE they are never gated, and haCC refuses
 them. Argon TDCIS admits `"optmat_cubic"` with a gated remainder
-([below](#argon-tdcis)).
+([below](#argon-tdcis)), and a fourth research policy, `"optmat_complement"`, which
+keeps the native source and adds a declared share of optmat's cubic term
+([below](#the-cubic-complement)).
 
 ### The atomic window
 
@@ -334,7 +336,8 @@ remainder is gated because the atom is driven only inside the window; optmat's c
 term covers the whole lattice and is never gated by the window. The same steady-current
 certificate admits the gate. `kerr_model="tdse_native"` is the control: the source of
 the helium models, with the model's own cubic left inside the current. `"tdse_shadow"`
-is refused.
+is refused. A third policy, [`"optmat_complement"`](#the-cubic-complement), is a
+research proposal.
 
 The total current that the orders are taken from is the closed one, so the cubic
 replacement needs the closure. The first and third orders are those of the current
@@ -466,12 +469,13 @@ $2.9\times10^{-3}$.
 ### The drive band
 
 `drive_band=TDSEDriveBand(pass_wavelength, stop_wavelength)` on an argon TDCIS response
-with `kerr_model="optmat_cubic"` low-passes the field that drives the atom. Components at wavelengths longer than
+with `kerr_model="optmat_cubic"` or `"optmat_complement"` low-passes the field that
+drives the atom. Components at wavelengths longer than
 `pass_wavelength` reach the atom whole, those shorter than `stop_wavelength` do not
 reach it, and the weight between them is a $\cos^2$ roll-off in frequency. Nothing
 else is filtered: optmat's Kerr term is formed from the whole field, the linear
 response is optmat's on every bin, and the source enters every bin. The native control
-(`"tdse_native"`) refuses a band, because its own cubic response would come from the
+(`"tdse_native"`) refuses a band, because its whole cubic response would come from the
 filtered field. The band is part of the response's identity. A response without one
 keeps its descriptor identity, and its runs keep their resume key. The pass wavelength
 must be shorter than the grid's reference wavelength. A band whose pass wavelength is
@@ -514,6 +518,65 @@ band and 0.085 µJ without it on the 125 nm grid (0.039 µJ with the default rat
 (9.9 to 10.4 eV) changed the exit field by $2.2\times10^{-3}$, and the band changed
 nothing above the integration noise on a 137 nm grid ($3\times10^{-4}$), whose bins
 end where the roll-off starts.
+
+### The cubic complement
+
+```{admonition} Research status
+:class: warning
+
+`kerr_model="optmat_complement"` is a research policy, proposed in SEP 56,
+section 4.7. Its ratio is a declared number that solprop does not measure, and no
+propagation with it is reported here.
+```
+
+The cubic replacement uses optmat's Kerr coefficient at the grid's reference wavelength
+at every frequency, so its third order has no dispersion. The model's own third order
+is dispersive: its Kerr, third-harmonic and cross-phase coefficients rise toward the
+vacuum ultraviolet as the reference data do. It is too small by a nearly constant
+amount: at 800 nm the model's Kerr hyperpolarisability is 0.4685 of optmat's.
+`kerr_model="optmat_complement"` keeps the model's third order and adds the constant
+that the model lacks:
+
+$$
+J_{\rm NL}=n_0(z)\,g(t)\bigl[j_{\rm tot}(t)-j_1(t)\bigr],\qquad
+P_{\rm NL}=(1-r)\,\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t),
+$$
+
+with $r$ the declared `cubic_ratio`: the model's share of optmat's cubic coefficient at
+the grid's reference wavelength. The current is exactly the native source, gated and
+[edge-free](#the-edge-free-gated-source) in the same way, with the same certificate.
+The provider is asked for the first order alone, so the policy needs no closure of the
+total current and admits the velocity gauge, as the native control does. The
+polarisation is optmat's instantaneous Kerr term scaled by $1-r$. It is formed from the
+whole field under the grid's temporal collar $w$ and is never gated by the atomic
+window.
+
+`cubic_ratio` is required for this policy and must lie strictly between 0 and 1; every
+other policy refuses it. It is part of the response's identity and is recorded only
+when set, so a response of another policy keeps its descriptor identity and its runs
+keep their resume key. A [drive band](#the-drive-band) is admitted. The model's share
+of the third order then comes from the filtered field, and optmat's share from the
+whole field.
+
+```python
+complement = dataclasses.replace(
+    argon_response, kerr_model="optmat_complement", cubic_ratio=0.4685
+)
+assert complement.cubic_ratio == 0.4685 and argon_response.cubic_ratio is None
+```
+
+Measured on single atoms, for the provider's argon presets: $r=0.4685$ at 800 nm. The
+two presets, and angular limits of $l\le 4$ and $l\le 14$ for the active electron,
+agree to four figures. With that ratio, the sum of the model's third order and the
+constant is within about 1% of the reference Kerr coefficient from 2400 to 633 nm,
+within 3% for the third harmonic of 800 nm, and within a few per cent for an 800 nm
+pump acting on waves down to 169 nm. The cubic replacement's constant is about 2.7
+times too small for an 800 nm pump acting on a 170 nm wave.
+
+No propagation with this policy is reported here. The ratio above belongs to those
+presets and to a reference wavelength of 800 nm; solprop checks neither. How $r$ should
+be obtained in general, from a consistency diagnostic that measures it or as a declared
+number, is an open question for the maintainers.
 
 ## The raw response archive
 
