@@ -569,8 +569,9 @@ Measured on single atoms, for the provider's argon presets: $r=0.4685$ at 800 nm
 two presets, and angular limits of $l\le 4$ and $l\le 14$ for the active electron,
 agree to four figures. With that ratio, the sum of the model's third order and the
 constant is within about 1% of the reference Kerr coefficient from 2400 to 633 nm,
-within 3% for the third harmonic of 800 nm, and within a few per cent for an 800 nm
-pump acting on waves down to 169 nm. The cubic replacement's constant is about 2.7
+within 3% for the third harmonic of 800 nm, and within 6% for an 800 nm pump acting
+on waves from 400 to 169 nm. Below 267 nm the reference is an extrapolation of a fit
+to measurements at longer wavelengths. The cubic replacement's constant is about 2.7
 times too small for an 800 nm pump acting on a 170 nm wave.
 
 No propagation with this policy is reported here. The ratio above belongs to those
