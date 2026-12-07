@@ -559,10 +559,12 @@ which the table tests.
 
 What this changes against the cubic replacement:
 
-- The third order is never subtracted, so the failure of section 4.4 does not
-  arise: with drive content near the line the source is the model's response, with
-  its line at 11.94 eV where argon's are at 11.62 and 11.83 eV. Whether a drive band
-  is still wanted, for the step and not for validity, is not known (check 16).
+- The third order is never subtracted, so with drive content near the line the
+  source is the model's response, with its line at 11.94 eV where argon's are at
+  11.62 and 11.83 eV, and not the remainder of an expansion that fails there
+  (section 4.4). The step does not recover, though: on a 110 nm grid without a
+  drive band it collapsed as it does with the cubic replacement (the trial below).
+  The drive band, or a grid that ends at 125 nm, stays a condition of this policy.
 - The provider computes one order, not two.
 - The model's errors beyond a constant stay in the source: up to 8% in the table,
   more towards its line, and the line's position.
@@ -573,12 +575,33 @@ What this changes against the cubic replacement:
 **A trial in a propagation.** The relaunch of section 3 from 1.2 m on the 125 nm
 grid with the drive band, 40 fs window and particle $l\le14$, once with the cubic
 replacement and once with the complement (a patched copy of the draft's source
-assembly, not an implementation). After 4 cm the two fields differ by
-$3.7\times10^{-3}$ in relative norm, and the energy of the complement run relative
-to the cubic replacement's is 4.1 between 125 and 150 nm, 1.16 between 150 and
-180 nm, 1.13 between 180 and 220 nm, 1.31 between 220 and 260 nm, 1.10 between 260
-and 400 nm and 1.00 above. Steps reached 3 mm with none rejected in both. The trial
-continues to 1.5 m (check 16).
+assembly, not an implementation). Both ran to 1.48 m with steps of 2.3 to 3.5 mm
+and none rejected. The fields differ in relative norm by $3.7\times10^{-3}$ at
+1.22 m, $5.5\times10^{-3}$ at 1.30 m, $1.0\times10^{-2}$ at 1.40 m and
+$1.8\times10^{-2}$ at 1.48 m, where the cubic replacement differs from the rate
+model by $8.7\times10^{-2}$. The energy of the complement run relative to the cubic
+replacement's, over the fourteen planes from 1.22 to 1.48 m:
+
+| Band (nm) | Smallest | Largest |
+|---|---|---|
+| 125 to 150 | 1.14 | 6.3 |
+| 150 to 180 | 1.11 | 2.1 |
+| 180 to 220 | 1.07 | 1.42 |
+| 220 to 260 | 0.82 | 1.60 |
+| 260 to 400 | 1.07 | 1.15 |
+| above 400 | 1.000 | 1.001 |
+
+Between 120 and 260 nm as a whole the complement run holds 1.08 to 1.35 times the
+energy. These planes lie before the point of strongest compression, and the energy
+in each band oscillates from plane to plane in every run, so the ranges say that
+the policy changes the vacuum ultraviolet by tens of per cent and not by how much
+it changes a dispersive wave. The trial continues beyond 1.5 m.
+
+The same trial on a 110 nm grid without a drive band, from its own parent run:
+five steps of 0.84 mm, then 0.2 to 0.3 mm, and after 7 mm a step of 0.05 mm, with
+4 of 59 steps rejected in 9 mm. The cause was not measured for this policy. The
+third order of section 4.4 is the first term of the line's response to the strong
+field, and the complement keeps that response whole.
 
 ### 5. Proposed interface
 
@@ -793,7 +816,9 @@ Each check names its quantity and what sets its tolerance.
 16. **The complement in a propagation.** The trial of section 4.7 to 1.5 m against
     the cubic replacement and the rate model, by band; the same on a 110 nm grid
     without a drive band, for the step record. No tolerance: these say what the
-    policy changes and whether it needs a band. Running.
+    policy changes and whether it needs a band. Run on 2026-12-07 to 1.48 m: the
+    numbers of section 4.7. It needs the band or the 125 nm limit. The run through
+    the point of compression is not finished.
 
 Benchmarks to record: seconds per call and calls per centimetre, with the hardware
 named by model. Tests stay on a small basis and ten steps; the full-basis numbers are
@@ -907,8 +932,9 @@ SEP.
   route, and the recommended one? If so: its name; whether $r$ is measured by the
   consistency check's diagnostic call at the reference wavelength (and cached with
   $\kappa_1$), declared with the basis, or both with a tolerance between them;
-  whether a drive band is allowed with it, since the atom would then form its third
-  order from the low-passed field while the added Kerr term uses the whole field;
+  whether a drive band is allowed with it: the trial needed one on a grid that
+  reaches 110 nm, and with one the atom forms its third order from the low-passed
+  field while the added Kerr term uses the whole field;
   and whether the cubic replacement stays as a second policy. The maintainer asked
   for this route to be pursued on 2026-12-06; the proposal has had no review.
 
@@ -975,6 +1001,9 @@ predates this proposal and is not a phase report.
   model against two references, and a complement policy that keeps it. Section 4.5
   and Q8 gained the measured dipole and current forms of the polarisability. None
   of this has been reviewed.
+- 2026-12-07: Section 4.7 and check 16 gained the trial to 1.48 m by band and the
+  step record of the 110 nm grid without a drive band, on which the step collapsed
+  with the complement as well.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
