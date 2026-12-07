@@ -839,10 +839,11 @@ class PropagationProblem:
                 "TDSE current numerator differs from the physical coefficient"
             )
         cubic = self.responses.kerr_coefficients
-        if descriptor.kerr_model == "optmat_cubic":
+        if descriptor.kerr_model in ("optmat_cubic", "optmat_complement"):
             if cubic is None or cubic.cubic_form != "real" or cubic.analytic_signal:
                 raise TranslationError(
-                    "TDSE optmat_cubic requires its real full cubic coefficient"
+                    f"TDSE {descriptor.kerr_model} requires its real full cubic "
+                    "coefficient"
                 )
         elif cubic is not None:
             raise TranslationError(

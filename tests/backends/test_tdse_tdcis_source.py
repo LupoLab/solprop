@@ -2,12 +2,14 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Assemble the windowed cubic-replacement source of argon TDCIS.
+"""Assemble the windowed cubic-replacement and complement sources of argon TDCIS.
 
 The remainder ``J - j_1 - j_3`` is gated and made edge-free exactly as the native
-remainder is; optmat's cubic term is never gated. Every manufactured history is a
-dyadic polynomial of a small-integer field, so each subtraction here is exact and
-the comparisons with the native control are bitwise.
+remainder is; optmat's cubic term is never gated. The complement's current is the
+native remainder ``J - j_1`` itself, beside the share ``1 - r`` of optmat's cubic
+term. Every manufactured history is a dyadic polynomial of a small-integer field, so
+each subtraction here is exact and the comparisons with the native control are
+bitwise.
 """
 
 import dataclasses
@@ -73,6 +75,16 @@ def cubic():
 @pytest.fixture(scope="module")
 def native():
     return _case("tdse_native")
+
+
+# The model's share of optmat's cubic coefficient measured for the argon presets at
+# 800 nm; here it is only a declared number.
+_RATIO = 0.4685
+
+
+@pytest.fixture(scope="module")
+def complement():
+    return _case("optmat_complement", cubic_ratio=_RATIO)
 
 
 def _histories(case):
@@ -196,6 +208,125 @@ def test_a_cubic_replacement_requires_the_third_order_current(cubic):
         atomic_edge_source(other, cubic.problem, cubic.bundle)
 
 
+def test_the_complement_is_the_native_current_beside_a_share_of_the_cubic_term(
+    cubic, native, complement
+):
+    fields, first, third, fifth = _histories(complement)
+    total = first + third + fifth
+    # The provider is asked for the first order alone: the model's third order
+    # stays in the remainder, as it does in the native control's.
+    result = _result(complement, fields, total, first)
+    control = _result(native, fields, total, first)
+    record = source_record(complement.problem)
+    assert record["gated"] is True
+    assert record == source_record(native.problem)
+    polarisation, current = atomic_sources(
+        fields, result, complement.problem, complement.bundle
+    )
+    zero, expected = atomic_sources(fields, control, native.problem, native.bundle)
+    assert_array_equal(current, expected)
+    assert not np.any(zero) and np.any(current != 0.0)
+    edge = atomic_edge_source(result, complement.problem, complement.bundle)
+    expected_edge = atomic_edge_source(control, native.problem, native.bundle)
+    assert edge is not None and expected_edge is not None
+    assert_array_equal(edge, expected_edge)
+    # A third order the provider also returned is not subtracted.
+    offered = _result(complement, fields, total, first, third)
+    _, same = atomic_sources(fields, offered, complement.problem, complement.bundle)
+    assert_array_equal(same, current)
+    assert_array_equal(
+        atomic_edge_source(offered, complement.problem, complement.bundle), edge
+    )
+    # The polarisation is the compiled cubic of the whole lattice, never gated by
+    # the window, and its coefficient is 1 - r of the cubic replacement's.
+    kerr = complement.problem.responses.kerr_coefficients
+    whole_kerr = cubic.problem.responses.kerr_coefficients
+    assert kerr is not None and whole_kerr is not None
+    assert_array_equal(
+        polarisation[:, 0, :],
+        kerr.coefficient
+        * complement.bundle.kerr_density
+        * fields**2
+        * fields
+        * complement.problem.grids.t_window_fine,
+    )
+    descriptor = tdse_descriptor(complement.problem.route)
+    assert descriptor is not None
+    gate = descriptor.source_gate()
+    assert gate is not None
+    outside = gate == 0.0
+    assert np.any(polarisation[:, 0, outside]) and not np.any(current[:, 0, outside])
+    replaced = _result(cubic, fields, total, first, third)
+    replacement, _ = atomic_sources(fields, replaced, cubic.problem, cubic.bundle)
+    assert np.any(replacement != 0.0)
+    # (1 - r) enters before the compiler's own factors on one side and after every
+    # product on the other: five rounded products each way, half an ulp apiece.
+    share = (1.0 - _RATIO) * replacement
+    assert np.all(np.abs(polarisation - share) <= 10 * 2.0**-53 * np.abs(share))
+
+
+def test_the_complements_projected_source_is_the_native_one_plus_its_cubic_share(
+    native, complement
+):
+    fields, first, third, fifth = _histories(complement)
+    total = first + third + fifth
+    result = _result(complement, fields, total, first)
+    polarisation, current = atomic_sources(
+        fields, result, complement.problem, complement.bundle
+    )
+    edge = atomic_edge_source(result, complement.problem, complement.bundle)
+    source, diagnostics = project_atomic_sources(
+        polarisation,
+        current,
+        result,
+        complement.problem,
+        complement.bundle,
+        complement.prefactor,
+        edge=edge,
+    )
+    assert np.all(np.isfinite(source))
+    assert plain(diagnostics)["edge"]["steady_current_certificate"] <= 1e-10
+    control = _result(native, fields, total, first)
+    zero, native_current = atomic_sources(
+        fields, control, native.problem, native.bundle
+    )
+    native_source, native_diagnostics = project_atomic_sources(
+        zero,
+        native_current,
+        control,
+        native.problem,
+        native.bundle,
+        native.prefactor,
+        edge=atomic_edge_source(control, native.problem, native.bundle),
+    )
+    only_cubic, _ = project_atomic_sources(
+        polarisation,
+        np.zeros_like(current),
+        _result(complement, fields, first, first),
+        complement.problem,
+        complement.bundle,
+        complement.prefactor,
+        edge=np.zeros_like(current),
+    )
+    # One addition of the two projected parts: a few ulp of the larger part per bin.
+    scale = np.abs(native_source) + np.abs(only_cubic)
+    assert np.all(np.abs(source - (native_source + only_cubic)) <= 4e-16 * scale)
+    assert np.any(only_cubic != 0.0)
+    # The cancelled operands are the native control's: no third order among them.
+    floor = plain(diagnostics)["remainder_source"]["roundoff_floor"]
+    assert floor == plain(native_diagnostics)["remainder_source"]["roundoff_floor"]
+    # A gated source requires its edge array.
+    with pytest.raises(BackendError, match="requires its edge array"):
+        project_atomic_sources(
+            polarisation,
+            current,
+            result,
+            complement.problem,
+            complement.bundle,
+            complement.prefactor,
+        )
+
+
 def _spectrum(case):
     """Return a lab-frame spectrum with content in every bin of the grid."""
     bins = case.problem.grids.omega.size
@@ -257,3 +388,33 @@ def test_a_drive_band_cuts_the_atoms_drive_and_leaves_the_kerr_term_whole():
     # A result for the whole field is not the result of this drive.
     with pytest.raises(BackendError, match="does not identify this configuration"):
         atomic_sources(whole, result, problem, bundle, whole=whole)
+
+
+def test_a_drive_band_leaves_the_complements_cubic_share_whole():
+    band = TDSEDriveBand(600e-9, 500e-9)
+    case = _case("optmat_complement", cubic_ratio=_RATIO, drive_band=band)
+    problem, bundle = case.problem, case.bundle
+    lab = _spectrum(case)
+    whole = node_fields(problem, lab, bundle)
+    drive = drive_fields(problem, lab, bundle, whole)
+    weight = drive_band_weight(band, problem.grids.omega)
+    assert_array_equal(drive, node_fields(problem, lab * weight, bundle))
+    assert np.max(np.abs(drive - whole)) > 0.1 * np.max(np.abs(whole))
+    # The model's own third order belongs to the drive, with the rest of its
+    # remainder; optmat's share of the cubic is the whole field's.
+    first, third, fifth = 2.0**-3 * drive, 2.0**-7 * drive**3, 2.0**-11 * drive**5
+    result = _result(case, drive, first + third + fifth, first)
+    polarisation, current = atomic_sources(drive, result, problem, bundle, whole=whole)
+    kerr = problem.responses.kerr_coefficients
+    assert kerr is not None
+    assert_array_equal(
+        polarisation[:, 0, :],
+        kerr.coefficient
+        * bundle.kerr_density
+        * whole**2
+        * whole
+        * problem.grids.t_window_fine,
+    )
+    filtered, same_current = atomic_sources(drive, result, problem, bundle)
+    assert_array_equal(current, same_current)
+    assert np.any(filtered != polarisation) and np.any(current != 0.0)

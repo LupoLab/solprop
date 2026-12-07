@@ -34,6 +34,10 @@ pytestmark = pytest.mark.medium
 
 _LENGTH = 6 * 2.0**-20
 
+# A pulse energy in J at which optmat's Kerr term changes the field measurably over
+# the six steps: 4.4e-8 of the peak field on both backends.
+_KERR_ENERGY = 1e-6
+
 
 @pytest.fixture(autouse=True)
 def cache(monkeypatch, tmp_path):
@@ -53,6 +57,7 @@ def fake(monkeypatch):
 def _simulation(**changes):
     execution = changes.pop("execution", TDSEExecution(max_atomic_calls=1000))
     backend = changes.pop("backend", "auto")
+    energy = changes.pop("energy", 1e-12)
     response = argon_response(atomic_window="auto", **changes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
@@ -65,7 +70,7 @@ def _simulation(**changes):
             wavelength_limits=(400e-9, 1.6e-6),
             trange=40e-15,
             fwhm=6e-15,
-            energy=1e-12,
+            energy=energy,
             modes=1,
             radial_rule="field_scale",
             n_r=2,
@@ -85,16 +90,25 @@ def _run(simulation) -> Any:
         return simulation.run(MemoryOutput(), progress="none")
 
 
-@pytest.mark.parametrize("kerr_model", ["optmat_cubic", "tdse_native"])
-def test_an_argon_run_warns_at_the_tdcis_polarisability_and_propagates(
-    fake, kerr_model
-):
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"kerr_model": "optmat_cubic"},
+        {"kerr_model": "tdse_native"},
+        {"kerr_model": "optmat_complement", "cubic_ratio": 0.4685},
+    ],
+)
+def test_an_argon_run_warns_at_the_tdcis_polarisability_and_propagates(fake, policy):
+    kerr_model = policy["kerr_model"]
     with pytest.warns(TDSEConsistencyWarning, match="kappa_1") as seen:
-        output = _run(_simulation(kerr_model=kerr_model))
+        output = _run(_simulation(**policy))
     assert len([one for one in seen if one.category is TDSEConsistencyWarning]) == 1
     descriptor = json.loads(plain(output.metadata.tdse)["configuration_json"])
     assert descriptor["response"]["model"] == "tdcis"
     assert descriptor["response"]["basis"]["kind"] == "tdcis_argon"
+    # The run records the policy, and the complement's ratio with it.
+    assert descriptor["response"]["kerr_model"] == kerr_model
+    assert descriptor["response"].get("cubic_ratio") == policy.get("cubic_ratio")
     record = output.outcome.execution["tdse"]
     assert record["model"] == "tdcis"
     assert record["hacc"]["label"] == "argon TDCIS (custom)"
@@ -212,3 +226,54 @@ def test_a_drive_band_cuts_the_atoms_drive_alone_on_each_backend(fake, backend):
     banded, _ = final(inside)
     np.testing.assert_array_equal(banded, linear)
     assert np.any(linear != whole)
+
+
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+def test_a_complement_run_adds_its_share_of_the_kerr_term_on_each_backend(
+    fake, backend
+):
+    # An exactly linear atom has no remainder, so the native control's source is
+    # zero, the cubic replacement's is optmat's Kerr term and the complement's is
+    # the share 1 - r of that term. The manufactured atom is linear at any field.
+    skip = TDSEConsistency(enforce=False)
+    fake.response = alpha_law(1 / 1.17, material="Ar")
+
+    def final(**policy):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", TDSEConsistencyWarning)
+            simulation = _simulation(
+                consistency=skip, backend=backend, energy=_KERR_ENERGY, **policy
+            )
+            output = _run(simulation)
+        assert output.metadata.backend is not None
+        assert output.metadata.backend.name == backend
+        orders = {arguments["shadow_order"] for arguments in fake.plan_arguments}
+        fake.plan_arguments.clear()
+        return np.asarray(output.fields(convention="fft"))[-1], orders
+
+    control, orders = final(kerr_model="tdse_native")
+    assert orders == {1}
+    replaced, orders = final(kerr_model="optmat_cubic")
+    assert orders == {3}
+    share, orders = final(kerr_model="optmat_complement", cubic_ratio=0.25)
+    # The complement asks the provider for the first order alone.
+    assert orders == {1}
+    whole_effect, share_effect = replaced - control, share - control
+    peak = float(np.max(np.abs(control)))
+    size = float(np.max(np.abs(whole_effect)))
+    # The Kerr term is visible: measured 4.4e-8 of the peak field.
+    assert size > 1e-8 * peak
+    # The effect is linear in the coefficient up to its own relative size (4e-8) and
+    # the rounding of three fields (a few ulp each, 1e-8 of the effect): measured
+    # 2e-8 to 3e-8 of the effect on both backends. 1e-5 leaves over two decades and
+    # is more than four below the error of a share r in place of 1 - r (0.5).
+    deviation = float(np.max(np.abs(share_effect - 0.75 * whole_effect)))
+    assert deviation <= 1e-5 * size
+    banded, _ = final(
+        kerr_model="optmat_complement",
+        cubic_ratio=0.25,
+        drive_band=TDSEDriveBand(700e-9, 600e-9),
+    )
+    # The share keeps the whole field under a drive band, and a linear atom has no
+    # remainder whatever drives it: the band changes no bit.
+    np.testing.assert_array_equal(banded, share)

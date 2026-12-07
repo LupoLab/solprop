@@ -17,8 +17,9 @@ either backend.
 The gated, edge-free source (SEP 26) multiplies the remainder current ``S`` by its gate
 ``g`` before the transform and subtracts the edge term ``DFT[g' S] / (i omega)`` on the
 active bins, so that the current is held after the window instead of switched off.
-``S`` is the total current less its first order for the native closure, and less its
-third order too for a cubic replacement with an atomic window (argon TDCIS).
+``S`` is the total current less its first order for the native remainder
+(``tdse_native`` and ``optmat_complement``), and less its third order too for a cubic
+replacement with an atomic window (argon TDCIS).
 
 The TDSE route is one scalar mode on a field grid (``PropagationProblem._check_tdse``),
 so every transform here is the real-to-complex one and the polarisation axis has length
@@ -187,13 +188,16 @@ def _cubic_polarisation(
     problem: PropagationProblem,
     bundle: StageScalars,
 ) -> Float[np.ndarray, "n_nodes 1 n_to"]:
-    """Return the compiled Kerr polarisation that replaces the atom's third order.
+    """Return the compiled Kerr polarisation that stands beside the atom's current.
 
     ``P = eps0 chi3 rho E^3 w(t)`` in C/m², with the temporal collar ``w``: the real
-    cubic of a field grid, the only term the TDSE route admits beside the atom.
+    cubic of a field grid, the only term the TDSE route admits beside the atom. The
+    compiled ``chi3`` is optmat's for ``optmat_cubic``, where it replaces the atom's
+    third order, and ``1 - cubic_ratio`` of it for ``optmat_complement``, where it
+    adds to the atom's own.
     """
     # A validated problem (``PropagationProblem.validate``) holds this real cubic for
-    # ``optmat_cubic``, and no plasma, Raman or dispersive Kerr term beside it.
+    # both policies, and no plasma, Raman or dispersive Kerr term beside it.
     kerr = problem.responses.kerr_coefficients
     assert kerr is not None
     values = fields[:, None, :]
@@ -206,13 +210,14 @@ def _remainder(
 ) -> Float[np.ndarray, "n_nodes n_to"]:
     """Return the unscaled remainder ``S`` of one evaluation.
 
-    - Returns: ``J - j_1`` for the native closure and ``J - j_1 - j_3`` for a cubic
-      replacement, in C m/s per atom.
+    - Returns: ``J - j_1`` for the native remainder (``tdse_native`` and
+      ``optmat_complement``) and ``J - j_1 - j_3`` for a cubic replacement, in C m/s
+      per atom.
     """
     # These are the unscaled shadows of the same discrete map. Scaling either
     # before subtraction restores a large linear/cubic artifact to the residual.
     remainder = result.total_current - result.first_order_current
-    if descriptor.kerr_model != "tdse_native":
+    if not descriptor.native_remainder:
         if result.third_order_current is None or 3 not in result.shadow_orders:
             raise BackendError("cubic replacement requires the third-order current")
         remainder = remainder - result.third_order_current
@@ -244,9 +249,10 @@ def atomic_sources(
     bundle : StageScalars
         Density and other scalars at this evaluation's absolute position.
     whole : numpy.ndarray or None
-        The whole nodal fields in V/m, from which the Kerr term of ``optmat_cubic``
-        is formed; None when the atom was driven by the whole field. They differ
-        from ``fields`` only under a drive band.
+        The whole nodal fields in V/m, from which the optmat Kerr term of
+        ``optmat_cubic`` or ``optmat_complement`` is formed; None when the atom was
+        driven by the whole field. They differ from ``fields`` only under a drive
+        band.
 
     Returns
     -------
@@ -274,8 +280,8 @@ def atomic_sources(
         # spectral mask afterwards cannot undo endpoint leakage already in band.
         # The owning provider histories remain unchanged. An atomic window's gate
         # replaces the grid collar: it is the same gate that tapered the drive, so
-        # the source vanishes wherever the atom was not driven (SEP 20, 4.6). The
-        # cubic term that replaces the atom's third order is never gated.
+        # the source vanishes wherever the atom was not driven (SEP 20, 4.6). An
+        # optmat cubic term beside the atom's current is never gated.
         remainder = remainder * _source_gate(problem)
     current = bundle.density * descriptor.remainder_scale * remainder[:, None, :]
     if descriptor.kerr_model == "tdse_shadow":
@@ -286,7 +292,7 @@ def atomic_sources(
             * descriptor.cubic_scale
             * result.third_order_dipole[:, None, :]
         )
-    elif descriptor.kerr_model == "optmat_cubic":
+    elif descriptor.kerr_model in ("optmat_cubic", "optmat_complement"):
         polarisation = _cubic_polarisation(
             fields if whole is None else whole, problem, bundle
         )
@@ -305,7 +311,7 @@ def atomic_edge_source(
     """Form a gated source's edge array ``g' S``, scaled exactly as its current.
 
     ``S`` is the same unscaled remainder :func:`atomic_sources` gates (``J - j_1``
-    for the native closure, ``J - j_1 - j_3`` for a windowed cubic replacement),
+    for the native remainder, ``J - j_1 - j_3`` for a windowed cubic replacement),
     ``g'`` the analytic derivative of the same gate (SEP 26 section 4.2), and density
     and ``remainder_scale`` enter once, as for the current. Nothing here is
     differentiated numerically.
@@ -993,7 +999,7 @@ def _current_operands(
     # The absolute operands of the remainder, before the gate: the edge term's
     # bounds use them with the gate's derivative.
     raw = np.abs(result.total_current) + np.abs(result.first_order_current)
-    if descriptor.kerr_model != "tdse_native":
+    if not descriptor.native_remainder:
         if result.third_order_current is None:
             raise BackendError(
                 "TDSE cubic replacement requires third-order cancellation operands"

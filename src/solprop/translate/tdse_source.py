@@ -139,6 +139,10 @@ def admit_tdse(
 ) -> tuple[tuple[object, ...], TDSEDescriptor | None]:
     """Replace the TDSE declaration with its explicitly owned cubic coefficient.
 
+    ``optmat_cubic`` owns optmat's Kerr coefficient at the grid's reference
+    wavelength, ``optmat_complement`` the share ``1 - cubic_ratio`` of it, and the
+    other policies no cubic term.
+
     Parameters
     ----------
     responses : sequence
@@ -214,11 +218,15 @@ def admit_tdse(
     response = atomic[0]
     material = _material(mode, response.target)
     descriptor = TDSEDescriptor.from_response(response, grid)
-    if response.kerr_model != "optmat_cubic":
+    if response.kerr_model not in ("optmat_cubic", "optmat_complement"):
         return (), descriptor
     coefficient = material.kerr_coefficient(grid.reference_wavelength)
     assert coefficient is not None
-    return (KerrResponse(chi3=coefficient, thg=True),), descriptor
+    # The cubic replacement owns the whole coefficient (1 - 0 is exact). The
+    # complement keeps the model's own third order, and optmat supplies the share of
+    # its coefficient that the model lacks.
+    ratio = 0.0 if response.cubic_ratio is None else response.cubic_ratio
+    return (KerrResponse(chi3=(1.0 - ratio) * coefficient, thg=True),), descriptor
 
 
 def current_numerator(grid: TimeGrid) -> Float[np.ndarray, "1 1 n_omega"]:

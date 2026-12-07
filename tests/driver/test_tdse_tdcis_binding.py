@@ -49,6 +49,11 @@ from solprop.translate.tdse import TDSEDescriptor
 _GRID = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
 _N = _GRID.n_to
 
+# The two policies whose current is the native remainder: the control, and the
+# complement with a declared share of optmat's cubic coefficient.
+_NATIVE = {"kerr_model": "tdse_native"}
+_COMPLEMENT = {"kerr_model": "optmat_complement", "cubic_ratio": 0.4685}
+
 
 @pytest.fixture
 def fake(monkeypatch):
@@ -152,8 +157,9 @@ def test_the_cubic_replacement_asks_for_order_three_on_the_reduced_route(fake, w
     binding.close()
 
 
-def test_the_native_control_asks_for_order_one_alone(fake):
-    descriptor = _descriptor(kerr_model="tdse_native")
+@pytest.mark.parametrize("policy", [_NATIVE, _COMPLEMENT])
+def test_the_native_remainder_asks_for_order_one_alone(fake, policy):
+    descriptor = _descriptor(**policy)
     binding = _bind(descriptor)
     for arguments in fake.plan_arguments:
         assert arguments["shadow_order"] == 1 and "shadow_route" not in arguments
@@ -211,23 +217,27 @@ def test_the_cubic_replacement_is_refused_without_the_closure(fake, tmp_path, ar
         entered = [one[6:] for one in fake.events if one.startswith("enter-plan")]
         closed = [one[6:] for one in fake.events if one.startswith("close-plan")]
         assert len(closed) == len(entered) + 1
-    # The native control still runs there, as a recorded research control.
-    with pytest.warns(TDSEUnqualifiedModelWarning, match="escaped-electron"):
-        binding = tdse.prepare_binding(
-            _descriptor(kerr_model="tdse_native"), TDSEExecution(max_batch_rows=2), 1
-        )
-    assert _meta(binding)["hacc"]["closure"] is False
-    binding.close()
+    # The native control still runs there, as a recorded research control, and so
+    # does the complement, which asks for the first order alone.
+    for policy in (_NATIVE, _COMPLEMENT):
+        with pytest.warns(TDSEUnqualifiedModelWarning, match="escaped-electron"):
+            binding = tdse.prepare_binding(
+                _descriptor(**policy), TDSEExecution(max_batch_rows=2), 1
+            )
+        assert _meta(binding)["hacc"]["closure"] is False
+        binding.close()
 
 
-def test_the_velocity_gauge_control_is_native_only(fake):
+@pytest.mark.parametrize("policy", [_NATIVE, _COMPLEMENT])
+def test_the_velocity_gauge_admits_the_native_remainder_only(fake, policy):
     basis = tiny_argon_basis(gauge_radius=None)
     # Known from the declaration alone, so refused there and not at the plans.
     with pytest.raises(MaterialError, match="no escaped-electron closure"):
         _descriptor(basis)
     assert fake.prepared == []
-    binding = _bind(_descriptor(basis, kerr_model="tdse_native"), n_nodes=1)
+    binding = _bind(_descriptor(basis, **policy), n_nodes=1)
     assert [arguments["outputs"] for arguments in fake.plan_arguments] == ["full"]
+    assert [arguments["shadow_order"] for arguments in fake.plan_arguments] == [1]
     binding.close()
 
 
