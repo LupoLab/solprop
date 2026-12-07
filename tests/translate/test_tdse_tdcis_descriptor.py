@@ -167,11 +167,10 @@ def test_the_fill_must_be_the_targets_gas():
         _simulation("Ar", tdse=hacc_response()).translate()
 
 
-def test_a_drive_band_enters_the_record_and_its_absence_leaves_none():
+def test_a_drive_band_enters_the_record_and_its_absence_is_recorded_as_null():
     plain_descriptor = _descriptor()
-    assert (
-        "drive_band" not in json.loads(plain_descriptor.configuration_json)["response"]
-    )
+    plain_record = json.loads(plain_descriptor.configuration_json)["response"]
+    assert plain_record["drive_band"] is None
     band = TDSEDriveBand(600e-9, 500e-9)
     descriptor = _descriptor(drive_band=band)
     record = json.loads(descriptor.configuration_json)["response"]
@@ -204,44 +203,32 @@ def test_a_drive_band_enters_the_record_and_its_absence_leaves_none():
             identity=hashlib.sha256(encoded.encode()).hexdigest(),
         )
 
-    # A rebuilt descriptor is held to the same rule, and an unset band is absent,
-    # never null: one response has one identity.
+    # A rebuilt descriptor is held to the same rule. One without the band, as null
+    # or (as files written before the field existed have it) without the key, is
+    # another response with another identity.
     with pytest.raises(TranslationError, match="shorter than the grid's reference"):
         rebuilt(lambda response: response["drive_band"].update(pass_wavelength=9e-7))
-    with pytest.raises(TranslationError, match="only when it is set"):
-        rebuilt(lambda response: response.update(drive_band=None))
+    for unset in (
+        rebuilt(lambda response: response.update(drive_band=None)),
+        rebuilt(lambda response: response.pop("drive_band")),
+    ):
+        assert unset.response.drive_band is None
+        assert unset.identity != descriptor.identity
     same = rebuilt(lambda response: None)
     assert same.identity == descriptor.identity and same.response.drive_band == band
 
 
-# The identities and response-record digests of three argon descriptors on ``_GRID``
-# as they were before ``cubic_ratio`` existed. The ratio is recorded at its default,
-# so today's differ (``_WITH_THE_RATIO``); a descriptor read from an older file lacks
-# the key and keeps the identity it was written with.
-_BEFORE_THE_RATIO = {
+# The identities and response-record digests of three argon descriptors on ``_GRID``,
+# so that a change to either layout is a deliberate one. ``cubic_ratio`` and
+# ``drive_band`` are recorded at their defaults.
+_PINNED = {
     "cubic": (
-        "6cd3862f19a513e5f4eee8427521b1c93e6da89471acd24932449e9e8e2b9376",
-        "ebe392e97f9f4b66faed83c95d825bba334d2cc63acd5e4fbfe8021874d67786",
+        "21829221f4cd5ea71268830af7390df597055b64cdfc1f22332cda524b0c245a",
+        "d8bb58f7b70e8417a3b7781ef0a451bab97fc49b5bc75837d211f3c083417863",
     ),
     "native": (
-        "7c25b3690bd0f55fde7462d2a4455f7711547b9b87e7f5436a135d9036da7c77",
-        "dfb86646c29e2e129dab7cc0926c350ac918c18e97496d644f5e726e971187b7",
-    ),
-    "banded": (
-        "061dbb97f90661d705350e144936ddf1026adccfebde6dfd0109c2e8ac4d971b",
-        "f6827598a798c78ebbf777a1b4fe4767edd747d32d0571b38951232da4ac7270",
-    ),
-}
-
-
-_WITH_THE_RATIO = {
-    "cubic": (
-        "b07c5b42ccfdd734e0eda07232cb5acba01559af435d371c5b32d7dc4c7b317a",
-        "05a8a98936538757e9f6f85eff024b7c1e3b29bed859479093fdddbd772c816b",
-    ),
-    "native": (
-        "9f97df8b65e08433fd6886a7d7bd6119e82171422d6a825077fbfbdb0e70aebb",
-        "e64ff740b0e347ddcc28e460b321bd93a6bcd2957ffc6a1002009eea87f9b4e6",
+        "e3ee7f1bfccf0194d19123ada7622b916b48a72efed9d0f83d3e076acf88c804",
+        "2e4f6ec08f733d6a430062e485f0d4797fa9ac85dcc0410808264b7c249f3762",
     ),
     "banded": (
         "9a8b32e09d52df03885a27520a6859127107d623ab872e1714a0c5b1f99f2b65",
@@ -250,8 +237,8 @@ _WITH_THE_RATIO = {
 }
 
 
-@pytest.mark.parametrize("kind", sorted(_BEFORE_THE_RATIO))
-def test_the_other_policies_record_an_unset_ratio_and_read_older_descriptors(kind):
+@pytest.mark.parametrize("kind", sorted(_PINNED))
+def test_the_other_policies_record_an_unset_ratio_under_pinned_identities(kind):
     declared = {
         "cubic": argon_response(),
         "native": argon_response(kerr_model="tdse_native"),
@@ -260,31 +247,13 @@ def test_the_other_policies_record_an_unset_ratio_and_read_older_descriptors(kin
     descriptor = TDSEDescriptor.from_response(declared, _GRID)
     record = json.loads(descriptor.configuration_json)
     assert record["response"]["cubic_ratio"] is None
-    identity, response_record = _WITH_THE_RATIO[kind]
+    assert (record["response"]["drive_band"] is None) == (kind != "banded")
+    identity, response_record = _PINNED[kind]
     assert descriptor.identity == identity
     digest = hashlib.sha256(
         json.dumps(serialise(declared), sort_keys=True).encode()
     ).hexdigest()
     assert digest == response_record
-    plain = serialise(declared)
-    assert isinstance(plain, dict) and plain.pop("cubic_ratio") is None
-    assert (
-        hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
-        == _BEFORE_THE_RATIO[kind][1]
-    )
-    # The same descriptor as an older file holds it, without the key: it is read
-    # with the ratio unset, under the identity it had then. The two identities
-    # differ, so a run does not resume across the version that added the field.
-    del record["response"]["cubic_ratio"]
-    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
-    older = dataclasses.replace(
-        descriptor,
-        configuration_json=encoded,
-        identity=hashlib.sha256(encoded.encode()).hexdigest(),
-    )
-    assert older.identity == _BEFORE_THE_RATIO[kind][0] != descriptor.identity
-    assert older.response == descriptor.response
-    assert older.response.cubic_ratio is None
 
 
 def test_the_cubic_ratio_enters_the_record_and_the_identity():

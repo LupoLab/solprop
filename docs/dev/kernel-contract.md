@@ -1081,10 +1081,10 @@ cubic replacement's is gated only under an atomic window (argon TDCIS).
 Every descriptor has one layout, `solprop.tdse-descriptor.v5`; any other schema tag is
 refused. Its response record holds every
 response field but the consistency policy: `response.model`, a haCC basis tagged
-`kind="hacc_helium"`, `response.atomic_window` (`null` for the full lattice) and
-`response.cubic_ratio` (`null` unless the policy is `optmat_complement`, and absent
-from descriptors written before it existed), with `response.drive_band` present only
-when set; a
+`kind="hacc_helium"`, `response.atomic_window` (`null` for the full lattice),
+`response.cubic_ratio` (`null` unless the policy is `optmat_complement`) and
+`response.drive_band` (`null` without a band), the last two absent from descriptors
+written before they existed; a
 recorded `source_filter` is refused. `lattice.time_collar` records the grid collar's
 exact Planck breakpoints in seconds and `lattice.tail_policy="unchanged"` the
 untouched raw history; the seam checks the collar against the actual fine-grid gate,

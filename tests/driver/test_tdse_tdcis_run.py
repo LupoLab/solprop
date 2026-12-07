@@ -206,7 +206,7 @@ def test_a_drive_band_cuts_the_atoms_drive_alone_on_each_backend(fake, backend):
     # linear current at about 1e6 V/m.
     fake.response = alpha_law(1 / 1.17, lambda5=2.0**-150, material="Ar")
     whole, record = final(None)
-    assert "drive_band" not in record
+    assert record["drive_band"] is None
     # The grid's last bin is at 267 nm, so every bin lies in this band's pass region.
     passed, record = final(TDSEDriveBand(200e-9, 150e-9))
     assert record["drive_band"] == {

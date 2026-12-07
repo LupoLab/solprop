@@ -954,8 +954,9 @@ class TDSEGasResponse:
         field. Argon TDCIS with ``optmat_cubic`` or ``optmat_complement`` only, whose
         optmat Kerr term keeps the whole field. With ``optmat_complement`` the
         model's own share of the third order then comes from the filtered field.
-        Recorded in a descriptor and in run metadata only when set, so a response
-        without one keeps its identity and its run's resume key.
+        Recorded in a descriptor and in run metadata whether set or not, as every
+        new configuration field is, so descriptor identities and resume keys written
+        before the field existed differ from today's.
     consistency : TDSEConsistency
         Policy of the haCC and TDCIS weak-field linear check; only the default is
         admitted for SAE. Never part of a descriptor, identity or resume key.
@@ -973,9 +974,7 @@ class TDSEGasResponse:
     cubic_ratio: float | None = None
     model: TDSEModel = "sae"
     atomic_window: TDSEAtomicWindow | Literal["auto"] | None = "auto"
-    drive_band: TDSEDriveBand | None = field(
-        default=None, metadata={"record": "when_set"}
-    )
+    drive_band: TDSEDriveBand | None = None
     consistency: TDSEConsistency = field(
         default=TDSEConsistency(), metadata={"record": False}
     )
