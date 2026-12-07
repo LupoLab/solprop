@@ -566,8 +566,11 @@ the step's other work.
 | 25 ps | 24 577 | 0.99 s |
 | 40 ps | 40 961 | 1.9 s |
 
-Twelve and eighteen threads were no faster than six at 6 145 bins. At 40 961 bins the
-process held up to 51 GB, and building the guide and the record took 167 s.
+Twelve and eighteen threads were no faster than six at 6 145 bins. At 40 961 bins
+building the guide and the record took 167 s, and the run's own resource record gives a
+peak resident set size of 70.0 GB over the 392 steps it was left to take. Samples of the
+process taken from outside while it was stepping read up to 51 GB, so the peak may fall
+in the build; where it falls was not measured.
 
 A stack-sampling profile of the last row during stepping gives, of the calling thread's
 samples inside a source evaluation, the fraction in each part. It is not a division of
@@ -594,10 +597,10 @@ fourteen:
   second is a copy of the first (8);
 - the six-component coordinate dual, also at two positions (4).
 
-The unit is 3.0 GB for the two-channel run, so its record is 42 GB, against the 51 GB
+The unit is 3.0 GB for the two-channel run, so its record is 42 GB, against the 70 GB
 peak measured. For seven channels the unit is 10.6 GB and the record 148 GB; with the
-same margin the run as it stands would need about 180 GB. It fits no workstation and no
-single 80 GB device.
+same ratio of peak to record the run as it stands would need about 245 GB. It fits no
+workstation and no single 80 GB device.
 
 **The phase.** Phase 1 profiles ten-step windows at this scale on the native CPU build,
 and ranks what it finds by time and by memory. The candidates below are hypotheses to
@@ -642,7 +645,7 @@ an A/B comparison by the rules of `docs/dev/benchmarking.md`, on windows only.
 - **Building the record.** `modal_transform_tables` loops in Python over every bin
   inside the table's band, with a spline evaluation and an inverse in each, and its cost grows with
   channels and bins. The profile says how the 167 s above divide between it and the
-  provider's solves.
+  provider's solves, and where the 28 GB of the peak that is not the record is held.
 
 *Inside a declared budget.*
 
@@ -677,7 +680,7 @@ times less peak resident set size of the process over the build and the ten step
 baseline is the value measured on the same machine at the start of the phase. Every
 candidate above is either implemented or rejected with its measurement.
 
-A target only just met leaves the seven-channel use case at about 45 GB. The exact
+A target only just met leaves the seven-channel use case at about 60 GB. The exact
 candidates, if all of them hold, leave the two maps at one component, half the nodes and
 the active bins: a few gigabytes. Phase 6 records the *long* window on the fibre of §2
 with its seven channels.
@@ -706,7 +709,7 @@ performance phase is not estimated before its profile.
 | V10 | Noise | The masked draw against the unmasked one for one seed | Equal in present bins, zero in absent ones |
 | V11 | Launch | A `vector_paraxial` incident beam into a guide with limits raised by `limits`: amplitudes at bins where all channels are present against the same guide without the raised limits; amplitudes at a bin where $k$ channels are present against the same provider declared with `count` $= k$ | Rounding |
 | V12 | Walk-off | `walk_off_buckets` with a limit inside the band | Absent bins contribute no rate |
-| V13 | Identity | A resume across a change of supports; a rebuild of the reference by the processing functions | Refused by name; equal to the run's tables |
+| V13 | Identity | A resume across a change of supports; a rebuild of the reference by the processing functions; the same rebuild from a file whose stored identity lacks the new fields | Refused by name; equal to the run's tables; refused, naming the first field the file lacks |
 | V14 | Limit report | The tail fraction and Gram defect each guide reports at each limit, against direct evaluation | Rounding |
 | V15 | Parity | `numpy_ref` against native, ten steps, partial channels | The existing parity tolerance of the general route |
 | V16 | Performance | Each change of phase 1: time per evaluation and per step and resident memory on a ten-step window of the use-case benchmark, before and after | Results equal to rounding for the exact changes, inside the declared budget for a changed rule; the target of §6.2 for the phase |
@@ -760,7 +763,14 @@ recorded in Part II when it exists.
 - **Identity and resume.** The modal identity records the new fields at their defaults,
   so the configuration hash of every general modal run changes with the release that
   carries them, and a file written before it does not resume after it. That is the
-  project's rule for new configuration fields. Reading older files is unaffected.
+  project's rule for new configuration fields.
+- **Older files.** A general modal file written before that release still reads: the
+  field, the axes, the statistics and the metadata, as ADR-066 has it. It is refused by
+  the functions of `solprop.processing.modal` that rebuild the reference from a guide,
+  because they compare the rebuilt guide's identity with the stored one entry for entry
+  and the stored one lacks the new entries. No compatibility path is added: such a file
+  is processed with the release that wrote it. The author judged that there are no runs
+  of the route to keep (Part III). The release note says so.
 - **Output schema.** Unchanged.
 - **Luna.jl.** It has no general modal route, so there is no difference to record.
 
@@ -881,6 +891,21 @@ recorded in Part II when it exists.
   in `modes/protocol.py`; it is `ModalProvider` in `modes/vector.py`.
 - 2026-12-04: Tracking issue #966 opened, and the draft's pull request, on the author's
   word.
+- 2026-12-07: Corrected the memory of the two-channel run in §6.2. The 51 GB of the
+  draft, which both reviews and both responses below quote, was the largest of the
+  drafting agent's samples of the process from outside. The run's own resource record
+  gives a peak resident set size of 70.0 GB, which is the quantity the target of §6.2
+  is defined on. The seven-channel estimate moves from about 180 GB to about 245 GB,
+  and a target only just met from about 45 GB to about 60 GB. The run was stopped at
+  2.4 cm of its 10 cm, after 392 steps, and gave no sideband.
+- 2026-12-07: Corrected §9 after an automated review (Codex) on #967, which the
+  drafting agent checked against `_identity_refusal` in `processing/modal.py`. The
+  draft said that reading older files is unaffected. That holds for plain reading, and
+  not for the functions that rebuild the reference from a guide, which refuse a stored
+  identity that lacks an entry of the rebuilt one. The author decided against a
+  compatibility path that would read an identity without the new fields as full
+  support: nobody has run the route yet, and backward compatibility already costs the
+  project too much time. §9 now states the refusal and V13 tests it.
 
 
 ### AI review — 2026-12-04
