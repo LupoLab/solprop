@@ -455,9 +455,10 @@ def _expected_descriptor_json(response, refined):
     """Encode the one descriptor layout independently of the production encoder."""
     record = dataclasses.asdict(response)
     del record["consistency"]
-    # A drive band is recorded only when one is set (argon TDCIS), so these
-    # descriptors keep the layout and identities they had before it existed.
+    # A drive band and a cubic ratio are recorded only when set (argon TDCIS), so
+    # these descriptors keep the layout and identities they had before either existed.
     assert record.pop("drive_band") is None
+    assert record.pop("cubic_ratio") is None
     record = {
         "schema": "solprop.tdse-descriptor.v5",
         "response": record,
@@ -582,8 +583,8 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
 # The identities and response-record digests of three native descriptors in the
 # version-5 layout, pinned when the source filter was removed (the record digests once
 # every field was recorded at its default), so that any later change to either layout
-# is a deliberate one. ``drive_band`` came later and is recorded only when set, so
-# neither digest changed with it.
+# is a deliberate one. ``drive_band`` and ``cubic_ratio`` came later and are recorded
+# only when set, so neither digest changed with them.
 _PINNED = {
     "sae_collar": (
         "3a269c90ad9e947093772b9a27d862edc2b5fed157e8d3597221bf6bafab3d39",

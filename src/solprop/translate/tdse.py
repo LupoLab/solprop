@@ -351,24 +351,41 @@ DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v5"
 
 Its response record carries every field of the response but the consistency policy:
 ``model`` and ``atomic_window`` (``null`` for the full lattice), with a ``kind``-tagged
-haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis. Version 5 is SEP 26's
+haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis; ``drive_band`` and
+``cubic_ratio`` are present only when set. Version 5 is SEP 26's
 version-4 layout without the ``source_filter`` key:
 the source form follows from ``kerr_model``, the native closure's source being always
 the edge-free gated one. Earlier versions are not read.
 """
 
 
+_NATIVE_REMAINDER = ("tdse_native", "optmat_complement")
+"""The policies whose current source is the native remainder, of provider order one."""
+
+_WHEN_SET = ("cubic_ratio", "drive_band")
+"""Response fields a descriptor records only when set (``record="when_set"``)."""
+
+
+def _shadow_order(kerr_model: str) -> int:
+    """Return the highest shadow order a policy subtracts from the total current.
+
+    - Returns: 1 for the native remainder, 3 for a cubic replacement.
+    """
+    return 1 if kerr_model in _NATIVE_REMAINDER else 3
+
+
 def _response_record(response: TDSEGasResponse) -> dict[str, object]:
     """Return a response's primitive descriptor record.
 
     - Returns: the response record; the consistency policy never enters it, and
-      ``drive_band`` is recorded only when a band is set, so a response without one
-      keeps the identity it had before the band existed.
+      ``drive_band`` and ``cubic_ratio`` are recorded only when set, so a response
+      without them keeps the identity it had before they existed.
     """
     record = asdict(response)
     del record["consistency"]
-    if record["drive_band"] is None:
-        del record["drive_band"]
+    for name in _WHEN_SET:
+        if record[name] is None:
+            del record[name]
     for kind, basis in _WHOLE_ATOM_KINDS.items():
         if isinstance(response.basis, basis):
             record["basis"] = {"kind": kind, **record["basis"]}
@@ -385,9 +402,12 @@ def _validate_schema(encoded: str) -> None:
         )
     if not {"model", "atomic_window"} <= response.keys():
         raise TranslationError("TDSE descriptor records model and atomic_window")
-    if "drive_band" in response and response["drive_band"] is None:
-        # One response, one identity: an unset band is absent, never null.
-        raise TranslationError("TDSE descriptor records drive_band only when it is set")
+    for name in _WHEN_SET:
+        if name in response and response[name] is None:
+            # One response, one identity: an unset option is absent, never null.
+            raise TranslationError(
+                f"TDSE descriptor records {name} only when it is set"
+            )
     _validated_collar(configuration)
     if configuration["lattice"]["tail_policy"] != "unchanged":
         raise TranslationError("TDSE raw-current tail_policy must remain unchanged")
@@ -496,14 +516,14 @@ class TDSEDescriptor:
 
     Every descriptor has the one schema :data:`DESCRIPTOR_SCHEMA`: the complete
     response record (``model``, a ``kind``-tagged haCC or TDCIS basis,
-    ``atomic_window`` and, when one is set, ``drive_band``), the exact SI collar
-    breakpoints in ``lattice.time_collar``,
+    ``atomic_window`` and, when set, ``drive_band`` and ``cubic_ratio``), the exact
+    SI collar breakpoints in ``lattice.time_collar``,
     ``lattice.atomic_window`` when a window is set (its gate replacing the collar),
     and, for haCC and TDCIS, the pinned ``setup`` record of SEP 20 section 6.2. Raw
-    atomic histories retain ``tail_policy="unchanged"``. The source of a native
-    descriptor, or of one with an atomic window, is gated and edge-free
-    (:attr:`gated`); its gate is admitted by the steady-current certificate when the
-    problem is validated.
+    atomic histories retain ``tail_policy="unchanged"``. The source of a descriptor
+    with the native remainder (:attr:`native_remainder`), or of one with an atomic
+    window, is gated and edge-free (:attr:`gated`); its gate is admitted by the
+    steady-current certificate when the problem is validated.
     """
 
     configuration_json: str = field(repr=False)
@@ -538,7 +558,7 @@ class TDSEDescriptor:
             response = configuration["response"]
             lattice = configuration["lattice"]
             setup = configuration["setup"]
-            order = 1 if response_spec.kerr_model == "tdse_native" else 3
+            order = _shadow_order(response_spec.kerr_model)
             outputs = (
                 "full" if response_spec.kerr_model == "tdse_shadow" else "total_current"
             )
@@ -606,13 +626,22 @@ class TDSEDescriptor:
     def gated(self) -> bool:  # numpydoc ignore=RT01
         """Whether the source is gated and edge-free (SEP 26).
 
-        True for the native closure, whose remainder current is gated by the
-        window or grid collar with the edge term removed, and for a cubic replacement
-        with an atomic window (argon TDCIS with ``optmat_cubic``), whose remainder is
-        gated by the window in the same way; False for a cubic replacement on the full
-        lattice. The replacing cubic term itself is never gated.
+        True for the native remainder (:attr:`native_remainder`), which is gated by
+        the window or grid collar with the edge term removed, and for a cubic
+        replacement with an atomic window (argon TDCIS with ``optmat_cubic``), whose
+        remainder is gated by the window in the same way; False for a cubic
+        replacement on the full lattice. An optmat cubic term itself is never gated.
         """
-        return self.kerr_model == "tdse_native" or self.atomic_window is not None
+        return self.native_remainder or self.atomic_window is not None
+
+    @property
+    def native_remainder(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the current source is the total current less its first order alone.
+
+        True for ``tdse_native`` and ``optmat_complement``, whose provider order is
+        one; False for the policies that subtract the third order as well.
+        """
+        return self.kerr_model in _NATIVE_REMAINDER
 
     @property
     def whole_atom(self) -> bool:  # numpydoc ignore=RT01
@@ -719,14 +748,14 @@ class TDSEDescriptor:
             standard lattice.
         """
         grid.validate()
-        order = 1 if response.kerr_model == "tdse_native" else 3
+        order = _shadow_order(response.kerr_model)
         outputs: Literal["full", "total_current"] = (
             "full" if response.kerr_model == "tdse_shadow" else "total_current"
         )
         window = _resolved_window(response, grid.n_to, grid.dt_fine)
         _check_drive_band(response, grid.reference_wavelength)
         if (
-            window is not None or response.kerr_model == "tdse_native"
+            window is not None or response.kerr_model in _NATIVE_REMAINDER
         ) and not np.array_equal(grid.t_fine, lattice_times(grid.n_to, grid.dt_fine)):
             raise TranslationError(
                 "an atomic window or a gated native source requires the standard "

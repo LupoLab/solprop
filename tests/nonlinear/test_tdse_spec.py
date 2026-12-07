@@ -155,6 +155,15 @@ def test_closure_scales_are_independent_and_explicit(response):
         dataclasses.replace(response, max_atomic_step=float("inf"))
     with pytest.raises(MaterialError, match="helium"):
         dataclasses.replace(response, target="argon")
+    # The complement and its cubic ratio belong to argon TDCIS alone.
+    assert response.cubic_ratio is None and native.cubic_ratio is None
+    with pytest.raises(
+        MaterialError, match="model='sae' refuses kerr_model='optmat_complement'"
+    ):
+        dataclasses.replace(response, kerr_model="optmat_complement", cubic_ratio=0.5)
+    for other in (response, shadow, native):
+        with pytest.raises(MaterialError, match="only for optmat_complement"):
+            dataclasses.replace(other, cubic_ratio=0.5)
 
 
 @pytest.mark.parametrize("scale", [1.0, 1.47, 2.0])
