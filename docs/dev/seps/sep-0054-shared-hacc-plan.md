@@ -165,8 +165,10 @@ Pyroraptor is solprop's sibling package, by the same maintainers, and is not yet
 accepted and not implemented; the provider builds it after its work on large-batch
 device kernels. On 2026-12-04 its maintainers also accepted the additions solprop asked
 for (§5.4), and checked this section against their design. Two further requests, P9
-and P10, are not yet answered and are not part of this section. It records the
-contract solprop relies on, so that the SEP stands alone. A difference found when the
+and P10, were answered on 2026-12-07. The answers are written into the provider's
+design as additions and wait for its maintainers' decision; until then the status
+field of P9 is a proposed name. This section records the contract solprop relies on,
+those two answers included, so that the SEP stands alone. A difference found when the
 provider ships is recorded in a phase report.
 
 ```text
@@ -182,6 +184,7 @@ hacc.PlanServer(PATH, model, cache=DIR, max_rows=72, fixed_rows=False,
 python -m pyroraptor.hacc.serve --socket PATH --status [--timeout SECONDS]
 status = hacc.server_status(PATH, timeout=0.0)
 status.refusal(model_spec, rows=6, spacing=..., ...)   # the SharedPlan arguments
+status.total_current_qualified                         # the model's closure (P9)
 
 # In each propagation process, in place of hacc.ResponsePlan:
 client = hacc.SharedPlan(PATH, model_spec, rows=6, spacing=..., samples=...,
@@ -203,8 +206,20 @@ client.endpoints, client.memory_ledger(); client.close()
   Constructing the client attaches it.
 - **No device use in a client.** Importing the package, constructing a client,
   evaluating through it and reading its records do not initialise the execution
-  runtime, so a client holds nothing on a card. The provider tests this on a host build
-  and checks it on each card in its device phase.
+  runtime, so a client holds nothing on a card. The same holds for what else a client
+  process does before it attaches (P10): reading the build record (`build_info()`),
+  making a preset and reading its fields, constructing the unprepared atom, basis and
+  gauge objects of a custom model, and the status query with its `refusal`. The
+  provider tests this on a host build and checks it on each card in its device phase.
+  On 2026-12-07 it read the runtime's state on OpenMP host builds after the import,
+  the build record, every preset and each of those constructors, and none had
+  initialised it. The status query does not exist yet. No card has been checked, nor
+  whether loading a device build alone creates a device context.
+- **What initialises the runtime** is the first call that does native numerical work.
+  In the haCC interface that is preparing a model (`hacc.static_resonance` prepares
+  one), constructing a plan and `hacc.solve`. Elsewhere in the package it is
+  `check_build()`, every single-active-electron plan, a prepared field, the assembly
+  of a discretization and the evaluation of an atomic potential.
 - **One client per process, one submission per round.** A process sends all the rows it
   needs for a step in one `evaluate`. The server refuses a second client from a
   process. A client serves one thread at a time.
@@ -217,6 +232,12 @@ client.endpoints, client.memory_ledger(); client.close()
   step), the field kind, the shadow order and route, the norm-growth limit and
   `outputs`, until the last client has left. A client that differs in any of these, or
   that has more rows than `--max-rows`, is refused (the errors are below).
+- **The closure.** Whether a model has the escaped-electron closure depends on the
+  declared model alone, on its gauge and its radial axis, so every run of one server
+  gets the same answer. A plan refuses `outputs="total_current"` exactly when the
+  shadow order is above zero and the model has no closure. At shadow order zero the
+  selection is accepted for every model, and for a model without the closure it is
+  then not the closed current. A private plan behaves the same.
 - **Versions.** The server refuses a client of another protocol version or another
   source revision. Revisions compare as hashes: the mark of a modified tree is dropped,
   and two revisions are equal when one abbreviated hash is a prefix of the other. Equal
@@ -300,10 +321,14 @@ and its neutral's cache record, the state (`idle` without a lattice, `admitting`
 `collecting`, `marching` or `rebuilding`), the present plan's record with every fixed
 setting (none while idle or admitting), `max_rows`, `fixed_rows` and `stall_timeout`,
 the rows of the active, suspended and waiting clients, the round and whether the
-server is degraded. `refusal` returns the error an attachment with the given arguments
+server is degraded. With P9 it also gives `total_current_qualified`: whether the
+server's model has the closure. The field is set when the server is created, so it is
+there in every state, and it agrees with the plan record's field of that name once a
+plan exists. `refusal` returns the error an attachment with the given arguments
 would get from that state, or `None`, by the server's own comparison. It checks the
 model, the row limit and, when a plan is recorded, the settings. It does not predict
-the closure refusal or a wait for a place.
+the closure refusal, which is the plan's own `ValueError` and not an attachment
+refusal, or a wait for a place.
 
 The errors, all exported from the provider's package:
 
@@ -318,7 +343,7 @@ The errors, all exported from the provider's package:
 | `RowLimitError` | the constructor | More rows than the server's limit; `rows` and `max_rows` | — |
 | `VersionMismatchError` | the constructor and `server_status` | Another protocol version or source revision; `client` and `server` | — |
 | `TimeoutError` | the constructor | No place within `attach_timeout` | — |
-| the `ValueError` or `TypeError` of a private plan | the constructor; `evaluate` | The closure refusal, unchanged; the client's own bad submission | —; attached |
+| the `ValueError` or `TypeError` of a private plan | the constructor; `evaluate` | The closure refusal, unchanged, for the client that fixes the settings (a later client that asks for another selection than the server's gets `SettingsMismatchError`); the client's own bad submission | —; attached |
 
 The first four are subclasses of `PlanServerError`, itself a `DrivenError`: the server
 or the round failed, not this client's call. The three mismatches are subclasses of
@@ -510,10 +535,10 @@ private one, and the reverse (§4).
   preparation when the server already has its lattice, and at the first evaluation
   otherwise.
 - A custom mixed-gauge basis takes the compact or the full output selection according
-  to the server's model, with today's warning for the full one, and every run of the
-  server takes the same. This waits on the provider's answer to P9. Until then such a
-  run is refused at preparation unless it asks for the full raw archive, and the
-  refusal says so (§6.3).
+  to the server's model, with today's warning for the full one, and every such run of
+  the server takes the same. The run reads this from the server's status before it
+  attaches (P9, §6.3). If the provider ships without that field, such a run is refused
+  at preparation unless it asks for the full raw archive, and the refusal says so.
 - A run that returns to a restarted server whose places are taken waits in line for
   one, under `attach_timeout`.
 - A socket path with no server behind it is refused at preparation, naming the path.
@@ -561,7 +586,10 @@ solprop made eight requests before the provider builds its client. The provider'
 maintainers accepted all eight on 2026-12-04, three in another form than asked (P1, P2
 and P6). The answers are additions to the provider's accepted design and are not yet
 implemented; §3.2 states the contract with them. Two more requests, P9 and P10, were
-made on 2026-12-07 after the second review and are not yet answered.
+made on 2026-12-07 after the second review. The provider's drafting agent accepted
+both the same day, wrote them into the provider's design as additions and had them
+reviewed there. The provider's maintainers have not yet decided on them, and until
+they do the field name of P9 is a proposed one.
 
 | | Asked | Answer | What solprop does with it |
 |---|---|---|---|
@@ -573,8 +601,8 @@ made on 2026-12-07 after the second review and are not yet answered.
 | P6 | A record of missed rounds, reconnections, rebuilds and the seconds a call waited and was marched | Fields of `result.shared` (§3.2), with a plan serial number in place of a rebuild count. No reconnection count, since the consumer constructs the new client | Recorded with each call (§6.7). The adapter counts its own reattachments and times its own waits to attach |
 | P7 | Whether `attach_timeout` covers the admission build | It does not: it bounds only the wait in line | A short timeout cannot lose the first run of a scan to the build. The log of §6.6 names both waits |
 | P8 | An identifier of the server instance | `instance`, in the status, the client and `shared` | A restart is recorded, and a restarted server told from the one before |
-| P9 | A way for a client to learn, without attaching and whatever the server's state, whether the server's model gives the closure: whether an attachment that asks for `outputs="total_current"` would get the closure refusal. With it, whether that decision depends on anything but the model | Asked on 2026-12-07; not yet answered | The output selection of a custom mixed-gauge basis is fixed at `build_plans` (§6.3, Q4). Until the answer is in the provider that ships, shared mode refuses such a basis unless the run asks for the full raw archive. If the request is declined, the rule returns to the maintainers |
-| P10 | That the requirement of P5 also covers what solprop's worker does besides: the build record of its handshake, the unprepared preset and its fields, the unprepared atom, basis and gauge objects of a custom model, `server_status` and `refusal`; or a statement of which of them starts the execution runtime | Asked on 2026-12-07; not yet answered | Until it is answered and checked on a card, the manual keeps clients on a host build as the safe route (§6.4, §8) |
+| P9 | A way for a client to learn, without attaching and whatever the server's state, whether the server's model gives the closure: whether an attachment that asks for `outputs="total_current"` would get the closure refusal. With it, whether that decision depends on anything but the model | A status field, `total_current_qualified`, set when the server is created and present in every state. The decision depends on the model alone, on its gauge and its radial axis. `refusal` is unchanged. Accepted on 2026-12-07, subject to the provider's maintainers | A custom mixed-gauge basis reads the field at `build_plans` and takes its closure flag and its output selection from it (§6.3, Q4). solprop reads a False field as no closed current at any shadow order. If the provider ships without the field, shared mode refuses such a basis unless the run asks for the full raw archive |
+| P10 | That the requirement of P5 also covers what solprop's worker does besides: the build record of its handshake, the unprepared preset and its fields, the unprepared atom, basis and gauge objects of a custom model, `server_status` and `refusal`; or a statement of which of them starts the execution runtime | The requirement, its host-build test and its check on each card cover the whole list, and the provider names the calls that do start the runtime (§3.2). Checked on OpenMP host builds for all but the status query, which does not exist yet; no card is checked. Accepted on 2026-12-07, subject to the provider's maintainers | A shared-mode worker makes none of the calls that start the runtime, outside the private model of §6.4 (T16). Until the provider's device phase has checked a card, the manual keeps clients on a host build as the safe route (§6.4, §8) |
 
 Three points of the answers changed this design:
 
@@ -585,6 +613,11 @@ Three points of the answers changed this design:
 - **A private model on the card can make a later rebuild in the server fail**, which
   leaves the server degraded. §6.4 no longer lets a run on a device build prepare one
   (Q1).
+
+The answer to P9 names one further form, which the provider has not decided and this
+SEP does not rely on: a function of the package that decides the closure in the client
+from the unprepared model, with no server. With it a private plan could drop today's
+trial too; that is outside this SEP.
 
 The provider does not expect its names to change before it ships. A change is recorded
 in a phase report.
@@ -649,9 +682,10 @@ The worker prepares no model in shared mode. The binding's life is then:
    status that reports the server degraded is logged with the warning of §6.5, and the
    preparation goes on; the first attachment applies Q12.
 2. **`build_plans`**, after the consistency check, attaches nothing. It makes sure of a
-   live worker (`_ensure_worker`) and reads the status again. A run whose output
-   selection is not yet fixed learns it here (the table below). It then asks the status
-   for the refusal an attachment with the run's arguments would get (`refusal`), and
+   live worker (`_ensure_worker`) and reads the status again. A custom mixed-gauge
+   basis takes its closure flag from that status, and with it an output selection that
+   is not yet fixed (the table below). It then asks the same status for the refusal an
+   attachment with the run's arguments would get (`refusal`), and
    raises it: another model, more rows than the server's limit or a differing setting,
    `outputs` among them. A server that has no lattice yet, or that is admitting its
    first client, has no settings to compare; they are then compared at the attachment.
@@ -689,8 +723,8 @@ What each present check rests on:
 | `device` against the build (`_build_record`) | the worker's `execution_space`, at construction | Skipped for the worker, whose build is recorded as the client's. Applied to the server's: from the status at preparation, and from `client.info.build` at each attachment |
 | One provider revision | a fresh worker must report the first one's build | Also: the server refuses a client of another protocol version or source revision, at the status query and at every attachment, by the rule of §3.2. solprop compares nothing itself, so that the two cannot disagree on what equal means. The provider allows a revision it cannot verify (a modified tree, a build that reports none) with a warning; the run warns once as well and records it |
 | The plan record (`check_info`) | each plan in the worker, each result in the parent | Unchanged, on `client.info` at each attachment and on each result, with the run's rows. The record's kernel and build fields are not compared, as today |
-| The output selection | found by trying, for a custom mixed-gauge basis: the first plan asks for `total_current`, and for `full` after the closure refusal | Fixed before the attachment, so that every run of one server asks for the same selection whatever the order they arrive in (Q4). A preset knows it (`total_current`), and so do a velocity-gauge basis and a run that asks for the full raw archive (`full`). A custom mixed-gauge basis without that archive learns at `build_plans`, from the server, whether the server's model gives the closure, and takes `total_current` or `full`. This needs P9 (§5.4), which is asked of the provider and not yet answered; the rule until then is below. `outputs` is then compared like any other setting: a server fixed at the other selection refuses with a `SettingsMismatchError` that names `outputs`, and the refusal is final |
-| The closure flag | known beforehand for a preset (present) and for the velocity gauge (absent); for a custom mixed-gauge basis, taken from the first plan's record, also when the selection is `full` | Unchanged where it is known beforehand. For a custom mixed-gauge basis it is the server's: `total_current_qualified` of `client.info` at the first attachment, which every later record is compared with. The warning for an unqualified custom basis (`_warn_custom`), which names a missing closure, is given then for such a basis and not at the end of `build_plans`. With P9 the flag is known at `build_plans` as well, and the record at the attachment must agree with it |
+| The output selection | found by trying, for a custom mixed-gauge basis: the first plan asks for `total_current`, and for `full` after the closure refusal | Fixed before the attachment, so that every run of one server asks for the same selection whatever the order they arrive in (Q4). A preset knows it (`total_current`), and so do a velocity-gauge basis and a run that asks for the full raw archive (`full`). A custom mixed-gauge basis without that archive takes it at `build_plans` from the closure flag of the next row: `total_current` with the closure, `full` without. `outputs` is then compared like any other setting: a server fixed at the other selection refuses with a `SettingsMismatchError` that names `outputs`, and the refusal is final |
+| The closure flag | known beforehand for a preset (present) and for the velocity gauge (absent); for a custom mixed-gauge basis, taken from the first plan's record, also when the selection is `full` | Unchanged where it is known beforehand. For a custom mixed-gauge basis, with or without the full raw archive, it is the server's: the status field `total_current_qualified` (P9, §5.4), read at `build_plans` from the status whose `refusal` compares the model. The field is there in every state of the server, so the run needs no plan and no attachment to learn it. The warning for an unqualified custom basis (`_warn_custom`), which names a missing closure, is given at the end of `build_plans`, as today. The record of `client.info` at each attachment must agree with the flag (`check_info`) |
 | The neutral and kernel cache records | from the model and from each plan's `info` | The kernel's from `client.info`; the neutral's from `client.neutral_cache` |
 | Memory (`_admit_memory`) | estimate, model, plans, host reserve, transport | The model and plan parts leave the run's admission: the server admitted them at `max_rows` when it took its first client. `memory_limit` bounds the host reserve, the transport copies on the pipe and, in the worker, on the socket, the archive's buffers and the private model of §6.4 while it lives. The server's ledger is recorded under its own key, as shared, and never added to the run's total |
 
@@ -704,13 +738,20 @@ mixed-gauge basis that start together, each refused for the closure in its turn 
 one arrives with the full selection, then does not arise, and a closure refusal at an
 attachment is an error like any other.
 
-**Until P9 is answered.** P9 touches one case only: a custom mixed-gauge basis whose
-run does not ask for the full raw archive. Presets, velocity-gauge bases and runs with
-the full raw archive do not depend on it, and phase 1 is complete without it. Until the
-answer is in the provider that ships, shared mode refuses that one case at preparation,
-by name, and says that the full raw archive makes the run possible. Today's trial is
-not kept for it, since it is what Q4 rules out. If the provider declines P9, the rule
-for such a basis returns to the maintainers (Q4).
+**No closed current without the closure.** The provider accepts `total_current` at
+shadow order zero for a model without the closure, and the current is then not the
+closed one (§3.2). solprop's haCC plans use shadow order 1 alone, which `check_info`
+enforces, so the case does not arise. The rule does not rest on that: a False flag
+means no closed current and the full selection, at any order.
+
+**If the provider ships without the status field.** The field waits for the provider's
+maintainers (§5.4). Only a custom mixed-gauge basis reads it. Presets and
+velocity-gauge bases do not depend on it, and phase 1 is complete without it. Without
+the field, shared mode refuses a custom mixed-gauge basis whose run does not ask for
+the full raw archive, at preparation and by name, and says that the archive makes the
+run possible. A custom mixed-gauge run with the archive then takes its closure flag
+from `total_current_qualified` of `client.info` at the first attachment, and the
+warning is given there. Today's trial is not kept, since it is what Q4 rules out.
 
 #### 6.4 The consistency check
 
@@ -783,9 +824,13 @@ The recommended option in detail:
 The claim that a shared-mode run puts nothing on the card is about the model. On a
 device build the worker also reads the build record for its handshake, builds the
 unprepared preset or the custom model's objects, and calls the status query and
-`refusal`. Whether any of these starts the execution runtime is asked of the provider
-(P10, §5.4). Until that is answered and checked on a card, clients on a host build
-remain the safe route (§8).
+`refusal`. The provider's requirement covers each of these (P10, §3.2), and it has
+checked on host builds those that exist. Of the calls that do start the execution
+runtime, the adapter makes two for a haCC response: it prepares a model and it
+constructs a plan. In shared mode the worker makes them only for the private model of
+this section, on a host build (T16). No card has been checked yet, nor whether loading
+a device build alone creates a device context. Until the provider's device phase has
+checked that, clients on a host build remain the safe route (§8).
 
 The manual tells the user of a device build to run `check_consistency` once for each
 basis and wavelength of a scan before the server is started. The cache key keeps the
@@ -1076,10 +1121,11 @@ block of rows that crosses between them.
 | T9 | A perturbed batch | two runs whose rows are perturbed additively at size $\eta$ of the row's peak when the batch changes, against private plans, with the band norm of §7.4. $A$ is measured for this test's own pattern: a private manufactured plan perturbs the same calls in the same way | At $\eta$ the difference is non-zero and passes the gate $100\,A\,\eta$. At $10\,\eta$ it is ten times larger within a factor of two, which shows the response linear. At $10^{3}\,\eta$ the same gate must fail, which linearity gives with a factor of ten to spare |
 | T10 | The memory admission | a `memory_limit` below the run's own shared-mode total is refused, and one between that and the private-plan total is admitted; the server's ledger is recorded and not summed | Exact |
 | T11 | The archive | each call's `shared` record read back through the version 2 serializers; an archive begun on a private plan continued by a resume on a shared one, and the reverse; a version 1 record still read | Exact |
-| T12 | The output selection and the closure of a custom mixed-gauge basis. Without P9: a run that does not ask for the full raw archive; two runs that do; one of those on a host build with no cached consistency result. With P9: two runs without the archive on a server whose model gives no closure; a run without the archive on a server fixed at the full selection by a run with it | Without P9: the first is refused at preparation, naming the archive; the two attach with the full selection, take the closure flag from the server's record and warn at the attachment; the private model's own trial is not carried into the run. With P9: both runs learn the decision from the server and attach with the full selection, in either order, and neither meets a closure refusal; the run without the archive is refused, naming `outputs` | Exact |
+| T12 | The output selection and the closure of a custom mixed-gauge basis, from the status field. Two runs without the full raw archive on a server whose model gives no closure, and on one whose model gives it. On the second server, a run with the archive after a run without, and the reverse. In phase 2, a run with the archive on a host build with no cached consistency result. A plan record at the attachment that disagrees with the field. Then a provider without the field: a run without the archive, and two with it | With the field: the two runs read the flag at `build_plans`, while the server has no plan, and attach with one selection, in either order; neither meets a closure refusal, and without the closure both warn at `build_plans`. The later run of each mixed pair is refused, naming `outputs` and solprop's archive setting. The private model's own trial is not carried into the run. The disagreeing record is refused by `check_info`. Without the field: the first run is refused at preparation, naming the archive; the two attach with the full selection, take the closure flag from the server's record and warn at the attachment | Exact |
 | T13 | A failed march | one resubmission on the same client, recorded, charged once; a second failure ends the run with one failed call | Exact |
 | T14 | A degraded server: reported by the status at preparation; at a first attachment; at a reattachment after an eviction; after a lost server in the same call | the warning is logged at preparation and while the run waits; one worker serves every retry of a first attachment; the run attaches when the server's last run leaves, or the server is restarted, within `reconnect_timeout`; otherwise it stops resumably with nothing charged as a failure; the lost and the degraded time add on one clock | Exact: the server's log against its clock, the worker process identifiers, the ledger and the record |
 | T15 | The record after a failure: a call that ends in an error after a reattachment and a failed march; a refusal at an attachment | the reattachment and the failed march are in the run's record and in the archive though the worker was ended; the refusal's message names solprop's settings, and its row counts or versions | Exact |
+| T16 | No runtime in a client: the manufactured provider counts, in each worker process, the model preparations and the plan constructions, which are the calls that start the provider's execution runtime (§3.2) | none in any worker of T1 and T6; in phase 2, one model and one plan in the worker of T8 that computes the diagnostic, and none in the worker that attaches after it | Exact counts |
 
 Each agreement test has a scale guard and is shown to fail on a planted defect (a
 swapped row, a dropped resubmission, a `detach` left out), as
@@ -1262,8 +1308,8 @@ device phase to have measured $\epsilon$, and device time that the maintainers a
   together go at the pace of the slowest, so one run on a slow filesystem slows a scan
   until the server suspends it. A failed march reaches every run of the server (Q10). A
   plan rebuild that fails on the card leaves the server taking no new runs until it is
-  restarted (Q12). The output selection of a custom mixed-gauge basis waits on the
-  provider's answer to P9 (Q4).
+  restarted (Q12). The status field that fixes the output selection of a custom
+  mixed-gauge basis waits for the provider's maintainers (P9, Q4).
 
 ### 10. Alternatives considered
 
@@ -1283,16 +1329,16 @@ branch as SEP 0 asks. Each phase is reported in Part II.
 
 | Phase | Deliverables | Verifies |
 |---|---|---|
-| **1. The mode** | `TDSESharedPlan` and the field; the adapter's client path and its `attach` request, sent at the first evaluation before the archive and the charge; the binding's single chunk; the worker's hook and error records (§6.1); the checks of §6.3, with the status query at preparation and the output selection fixed at `build_plans`; the refusal of a missing consistency result on every build, until phase 2; the records and serializer versions of §6.7; the manufactured server and its harness | T1, T2, T6, T7, T10, T11 and T12 (§7.1); §7.2 |
+| **1. The mode** | `TDSESharedPlan` and the field; the adapter's client path and its `attach` request, sent at the first evaluation before the archive and the charge; the binding's single chunk; the worker's hook and error records (§6.1); the checks of §6.3, with the status query at preparation and the output selection fixed at `build_plans`; the refusal of a missing consistency result on every build, until phase 2; the records and serializer versions of §6.7; the manufactured server and its harness | T1, T2, T6, T7, T10, T11, T12 and T16 (§7.1); §7.2 |
 | **2. Waiting and failing** | The two tables and the two clocks of §6.5: reattachment, resubmission, the lost and the degraded server, the classifications; `detach` and its calls; stops in every wait; the consistency check by build, with its private model, lock and fresh worker on a host build and its refusal on a device build; `check_consistency` reading its cache first and taking the lock; the time between calls measured | T3, T4, T5, T8, T9, T13, T14 and T15 (§7.1) |
 | **3. The real provider** | The installed-provider test on a host; corrections to §3.2 where the shipped contract differs; the manual section and design pages | §7.3 |
 | **4. The device** | The amplification on a host, the spread on the card, then the comparison; the measured times in the manual | §7.4 |
 
 Phases 1 and 2 need no provider. They wait for it all the same (Q8), so that the
-manufactured server follows a contract that exists. Phase 1 is complete without the
-provider's answer to P9: it then refuses a custom mixed-gauge basis that does not ask
-for the full raw archive, and T12 runs its first half (§6.3). The rule with P9 and the
-second half of T12 are added when the answer is in the provider that ships.
+manufactured server follows a contract that exists. Phase 1 is complete if the
+provider ships without the status field of P9: it then refuses a custom mixed-gauge
+basis that does not ask for the full raw archive, and T12 runs its last part alone
+(§6.3).
 
 Phase 4 needs the provider's measured spread and approved device time. If either is
 still missing when phases 1 to 3 are complete, the maintainers may make the SEP Final
@@ -1302,11 +1348,13 @@ says that the mode is not yet qualified on a device.
 
 ### 12. Open questions
 
-One waits on the provider: the rule of Q4 for a custom mixed-gauge basis needs P9
-(§5.4). John Travers decided the others on 2026-12-04, in every case as the section
-named recommends. Q1 was decided again and Q9 amended after the provider's answers
-(§5.4), which also brought Q12. On 2026-12-07, after the second AI review, he decided
-Q4 and Q11 again, amended Q9 a second time and decided the new Q13.
+None is open. The rule of Q4 for a custom mixed-gauge basis rests on a status field
+that the provider's drafting agent accepted on 2026-12-07 and its maintainers have yet
+to decide (P9, §5.4). John Travers decided the questions on 2026-12-04, in every case
+as the section named recommends. Q1 was decided again and Q9 amended after the
+provider's first answers (§5.4), which also brought Q12. On 2026-12-07, after the
+second AI review, he decided Q4 and Q11 again, amended Q9 a second time and decided
+the new Q13.
 
 - **Q1. The consistency check on a cache miss** (§6.4): by the worker's build. On a
   host build, a private model in the worker before attaching, one run at a time under
@@ -1322,9 +1370,9 @@ Q4 and Q11 again, amended Q9 a second time and decided the new Q13.
   custom mixed-gauge basis, whose selection is found today by trying: the run learns
   from the server, before it attaches, whether the server's model gives the closure
   (P9). The SEP had recommended that such a run take the selection of a server already
-  fixed at `full`; that was not chosen. Until P9 is in the provider that ships, shared
-  mode refuses such a basis unless the run asks for the full raw archive. If the
-  provider declines P9, the question returns.
+  fixed at `full`; that was not chosen. The provider answered with a status field,
+  `total_current_qualified`, subject to its maintainers. If the provider ships without
+  it, shared mode refuses such a basis unless the run asks for the full raw archive.
 - **Q5. Who starts the server** (§5.3): the user, decided before drafting. Scan-driver
   start-up is [#962](https://github.com/LupoLab/solprop/issues/962).
 - **Q6. When to attach** (§6.6): at the first evaluation.
@@ -1400,14 +1448,24 @@ Nothing is implemented.
   earlier decisions (§12): Q4 again, by a further request to the provider where the SEP
   recommended that a run follow the server's selection; Q11 again, Q9 amended again
   and the new Q13 (the clocks of a reattachment), each as recommended. Two further
-  requests, P9 and P10, were made of the provider and are not yet answered.
+  requests, P9 and P10, were made of the provider.
 - 2026-12-07: Part I revised in response to the second AI review and to six automated
   comments on the pull request; the responses are at the end of this part. T15 is new.
-  The rule for the output selection of a custom mixed-gauge basis waits on P9. The
-  human review is pending.
+  The rule for the output selection of a custom mixed-gauge basis then waited on P9.
+  The human review is pending.
 - 2026-12-07: Third AI review (Opus 5.5), a narrow check of that revision at 35ae97d6,
   recorded at the end of this part with its findings R32 to R37 and the response. It
   found R17 and R20 resolved, and R18 as far as it can be without the provider.
+- 2026-12-07: The provider answered P9 and P10. Its drafting agent accepted both,
+  wrote them into the provider's design as additions and had them reviewed there; the
+  provider's maintainers have yet to decide on them. Part I was revised to the
+  answers: the closure rule, the status field and the calls that start the execution
+  runtime (§3.2); the answers (§5.4); the closure flag and the output selection of a
+  custom mixed-gauge basis, read from the status at `build_plans` (§6.3, Q4); the
+  worker's calls on a device build (§6.4); T12 and the new T16 (§7.1). The refusal
+  that the response to R32 gave as the rule until P9 was answered is now the rule for
+  a provider that ships without the field, and the closure flag of R33 is known at
+  `build_plans`, so its warning returns there. No AI review has seen this revision.
 
 ### AI review — 2026-12-04
 
