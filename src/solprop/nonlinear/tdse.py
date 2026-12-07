@@ -938,8 +938,9 @@ class TDSEGasResponse:
         wavelength, dimensionless, finite and strictly between 0 and 1: a declared
         number, which solprop does not measure. Required for ``optmat_complement``,
         whose optmat cubic term is scaled by ``1 - r``, and refused for every other
-        policy. Recorded in a descriptor and in run metadata only when set, so a
-        response of another policy keeps its identity and its run's resume key.
+        policy. Recorded in a descriptor and in run metadata whether set or not, as
+        every new configuration field is, so descriptor identities and resume keys
+        written before the field existed differ from today's.
     model : {'sae', 'hacc', 'tdcis'}
         Atomic model family, which must match the basis type and the target.
     atomic_window : TDSEAtomicWindow, 'auto' or None
@@ -969,7 +970,7 @@ class TDSEGasResponse:
     sampling: TDSESampling
     _: KW_ONLY
     cubic_scale: float | None = None
-    cubic_ratio: float | None = field(default=None, metadata={"record": "when_set"})
+    cubic_ratio: float | None = None
     model: TDSEModel = "sae"
     atomic_window: TDSEAtomicWindow | Literal["auto"] | None = "auto"
     drive_band: TDSEDriveBand | None = field(

@@ -214,9 +214,10 @@ def test_a_drive_band_enters_the_record_and_its_absence_leaves_none():
     assert same.identity == descriptor.identity and same.response.drive_band == band
 
 
-# The identities and response-record digests of three argon descriptors on ``_GRID``,
-# taken before ``cubic_ratio`` existed. The ratio is recorded only when set, so a
-# response of another policy keeps both and its runs keep their resume keys.
+# The identities and response-record digests of three argon descriptors on ``_GRID``
+# as they were before ``cubic_ratio`` existed. The ratio is recorded at its default,
+# so today's differ (``_WITH_THE_RATIO``); a descriptor read from an older file lacks
+# the key and keeps the identity it was written with.
 _BEFORE_THE_RATIO = {
     "cubic": (
         "6cd3862f19a513e5f4eee8427521b1c93e6da89471acd24932449e9e8e2b9376",
@@ -233,23 +234,57 @@ _BEFORE_THE_RATIO = {
 }
 
 
+_WITH_THE_RATIO = {
+    "cubic": (
+        "b07c5b42ccfdd734e0eda07232cb5acba01559af435d371c5b32d7dc4c7b317a",
+        "05a8a98936538757e9f6f85eff024b7c1e3b29bed859479093fdddbd772c816b",
+    ),
+    "native": (
+        "9f97df8b65e08433fd6886a7d7bd6119e82171422d6a825077fbfbdb0e70aebb",
+        "e64ff740b0e347ddcc28e460b321bd93a6bcd2957ffc6a1002009eea87f9b4e6",
+    ),
+    "banded": (
+        "9a8b32e09d52df03885a27520a6859127107d623ab872e1714a0c5b1f99f2b65",
+        "45261e26c08d9383bcca9a019e7742d6e115a289d2325f62dbdb0d0efc15383e",
+    ),
+}
+
+
 @pytest.mark.parametrize("kind", sorted(_BEFORE_THE_RATIO))
-def test_the_other_policies_keep_the_identities_they_had_before_the_ratio(kind):
+def test_the_other_policies_record_an_unset_ratio_and_read_older_descriptors(kind):
     declared = {
         "cubic": argon_response(),
         "native": argon_response(kerr_model="tdse_native"),
         "banded": argon_response(drive_band=TDSEDriveBand(600e-9, 500e-9)),
     }[kind]
     descriptor = TDSEDescriptor.from_response(declared, _GRID)
-    assert "cubic_ratio" not in json.loads(descriptor.configuration_json)["response"]
-    identity, response_record = _BEFORE_THE_RATIO[kind]
+    record = json.loads(descriptor.configuration_json)
+    assert record["response"]["cubic_ratio"] is None
+    identity, response_record = _WITH_THE_RATIO[kind]
     assert descriptor.identity == identity
+    digest = hashlib.sha256(
+        json.dumps(serialise(declared), sort_keys=True).encode()
+    ).hexdigest()
+    assert digest == response_record
+    plain = serialise(declared)
+    assert isinstance(plain, dict) and plain.pop("cubic_ratio") is None
     assert (
-        hashlib.sha256(
-            json.dumps(serialise(declared), sort_keys=True).encode()
-        ).hexdigest()
-        == response_record
+        hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
+        == _BEFORE_THE_RATIO[kind][1]
     )
+    # The same descriptor as an older file holds it, without the key: it is read
+    # with the ratio unset, under the identity it had then. The two identities
+    # differ, so a run does not resume across the version that added the field.
+    del record["response"]["cubic_ratio"]
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
+    older = dataclasses.replace(
+        descriptor,
+        configuration_json=encoded,
+        identity=hashlib.sha256(encoded.encode()).hexdigest(),
+    )
+    assert older.identity == _BEFORE_THE_RATIO[kind][0] != descriptor.identity
+    assert older.response == descriptor.response
+    assert older.response.cubic_ratio is None
 
 
 def test_the_cubic_ratio_enters_the_record_and_the_identity():
@@ -288,10 +323,10 @@ def test_the_cubic_ratio_enters_the_record_and_the_identity():
 
     same = rebuilt(lambda record: None)
     assert same.identity == descriptor.identity
-    # A rebuilt descriptor is held to the declaration's rules: an unset ratio is
-    # absent, never null; the ratio is a share below one; it belongs to the
-    # complement alone; and the complement's provider order is one.
-    with pytest.raises(TranslationError, match="cubic_ratio only when it is set"):
+    # A rebuilt descriptor is held to the declaration's rules: the complement has
+    # a ratio, null or absent is refused; the ratio is a share below one; it belongs
+    # to the complement alone; and the complement's provider order is one.
+    with pytest.raises(TranslationError, match="optmat_complement requires"):
         rebuilt(lambda record: record["response"].update(cubic_ratio=None))
     with pytest.raises(TranslationError, match="cubic_ratio must be less than 1"):
         rebuilt(lambda record: record["response"].update(cubic_ratio=1.5))

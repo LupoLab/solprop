@@ -108,7 +108,7 @@ def test_an_argon_run_warns_at_the_tdcis_polarisability_and_propagates(fake, pol
     assert descriptor["response"]["basis"]["kind"] == "tdcis_argon"
     # The run records the policy, and the complement's ratio with it.
     assert descriptor["response"]["kerr_model"] == kerr_model
-    assert descriptor["response"].get("cubic_ratio") == policy.get("cubic_ratio")
+    assert descriptor["response"]["cubic_ratio"] == policy.get("cubic_ratio")
     record = output.outcome.execution["tdse"]
     assert record["model"] == "tdcis"
     assert record["hacc"]["label"] == "argon TDCIS (custom)"

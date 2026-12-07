@@ -455,10 +455,10 @@ def _expected_descriptor_json(response, refined):
     """Encode the one descriptor layout independently of the production encoder."""
     record = dataclasses.asdict(response)
     del record["consistency"]
-    # A drive band and a cubic ratio are recorded only when set (argon TDCIS), so
-    # these descriptors keep the layout and identities they had before either existed.
+    # A drive band is recorded only when set (argon TDCIS). The cubic ratio of the
+    # argon complement is recorded at its default, as new configuration fields are.
     assert record.pop("drive_band") is None
-    assert record.pop("cubic_ratio") is None
+    assert record["cubic_ratio"] is None
     record = {
         "schema": "solprop.tdse-descriptor.v5",
         "response": record,
@@ -583,20 +583,21 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
 # The identities and response-record digests of three native descriptors in the
 # version-5 layout, pinned when the source filter was removed (the record digests once
 # every field was recorded at its default), so that any later change to either layout
-# is a deliberate one. ``drive_band`` and ``cubic_ratio`` came later and are recorded
-# only when set, so neither digest changed with them.
+# is a deliberate one. ``drive_band`` came later and is recorded only when set, so
+# neither digest changed with it. ``cubic_ratio`` is recorded at its default, and both
+# digests of every descriptor changed when it was added (a listed break).
 _PINNED = {
     "sae_collar": (
-        "3a269c90ad9e947093772b9a27d862edc2b5fed157e8d3597221bf6bafab3d39",
-        "7b988d72152102d15b4020a211b6422aa6148f8f8821ac0e7f97cf57483dd5a5",
+        "8591614f972845e5be27aaa550ae92e7acd502da72608e25452a05c10ff48637",
+        "035dbf8c615f165373445fee6d4574f0b0ce78029e28358abd97ae1738f98859",
     ),
     "sae_window": (
-        "d07327940d0377edaec75ed802f464a6556902d8be454624303807ec302db00c",
-        "d33f1252dd1af6759b69efdeac8221ecbc717c87659e15d9769be889a91f56c7",
+        "e999345b3aebe44901932d28b8b0f7dfda6bbfa8773c6fd2319d29d64c420683",
+        "ad2055b1f5627f6c63cbb51befcac96809b9ce62b81ccdc4b7a9793db99fd20c",
     ),
     "hacc_window": (
-        "67bbfa21c5a26c5897afd84a763500b3fa23d2dc12a9cceee6efa88302b1d66f",
-        "f711baa697c224a6bf08856abeb1e8bb14d8c18d0d5b95c0982f0fbaca9bdc07",
+        "bee2a775a02980506e7e8abee567e0b462a509b9e9b0ffe7f2628d5e05d61938",
+        "7672bda68cb977dfc56e3428d1f78696afe7548f983138093c38c1f17f74afae",
     ),
 }
 

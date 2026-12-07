@@ -351,9 +351,11 @@ DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v5"
 
 Its response record carries every field of the response but the consistency policy:
 ``model`` and ``atomic_window`` (``null`` for the full lattice), with a ``kind``-tagged
-haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis; ``drive_band`` and
-``cubic_ratio`` are present only when set. Version 5 is SEP 26's
-version-4 layout without the ``source_filter`` key:
+haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis and ``cubic_ratio``
+(``null`` unless the policy is ``optmat_complement``); ``drive_band`` is present only
+when set. A descriptor written before ``cubic_ratio`` existed lacks the key and is
+read with the ratio unset, under the identity it was written with. Version 5 is
+SEP 26's version-4 layout without the ``source_filter`` key:
 the source form follows from ``kerr_model``, the native closure's source being always
 the edge-free gated one. Earlier versions are not read.
 """
@@ -362,7 +364,7 @@ the edge-free gated one. Earlier versions are not read.
 _NATIVE_REMAINDER = ("tdse_native", "optmat_complement")
 """The policies whose current source is the native remainder, of provider order one."""
 
-_WHEN_SET = ("cubic_ratio", "drive_band")
+_WHEN_SET = ("drive_band",)
 """Response fields a descriptor records only when set (``record="when_set"``)."""
 
 
@@ -378,8 +380,8 @@ def _response_record(response: TDSEGasResponse) -> dict[str, object]:
     """Return a response's primitive descriptor record.
 
     - Returns: the response record; the consistency policy never enters it, and
-      ``drive_band`` and ``cubic_ratio`` are recorded only when set, so a response
-      without them keeps the identity it had before they existed.
+      ``drive_band`` is recorded only when set, so a response without one keeps the
+      identity it had before the band existed. ``cubic_ratio`` is always recorded.
     """
     record = asdict(response)
     del record["consistency"]
@@ -516,7 +518,7 @@ class TDSEDescriptor:
 
     Every descriptor has the one schema :data:`DESCRIPTOR_SCHEMA`: the complete
     response record (``model``, a ``kind``-tagged haCC or TDCIS basis,
-    ``atomic_window`` and, when set, ``drive_band`` and ``cubic_ratio``), the exact
+    ``atomic_window``, ``cubic_ratio`` and, when set, ``drive_band``), the exact
     SI collar breakpoints in ``lattice.time_collar``,
     ``lattice.atomic_window`` when a window is set (its gate replacing the collar),
     and, for haCC and TDCIS, the pinned ``setup`` record of SEP 20 section 6.2. Raw

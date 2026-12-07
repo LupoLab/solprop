@@ -170,13 +170,13 @@ def test_the_complement_keeps_the_native_rules_and_declares_its_cubic_ratio():
         MaterialError, match="model='hacc' refuses kerr_model='optmat_complement'"
     ):
         hacc_response(kerr_model="optmat_complement", cubic_ratio=0.5)
-    # Run metadata records the ratio only when it is set, so the records of the
-    # other policies are what they were before the field existed.
+    # Run metadata records the ratio whether it is set or not, as it records every
+    # configuration field at its default.
     recorded = serialise(complement)
     assert isinstance(recorded, dict) and recorded["cubic_ratio"] == 0.4685
     for other in (argon_response(), argon_response(kerr_model="tdse_native")):
         unset = serialise(other)
-        assert isinstance(unset, dict) and "cubic_ratio" not in unset
+        assert isinstance(unset, dict) and unset["cubic_ratio"] is None
         assert other.cubic_ratio is None
 
 

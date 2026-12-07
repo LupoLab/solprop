@@ -552,11 +552,12 @@ whole field under the grid's temporal collar $w$ and is never gated by the atomi
 window.
 
 `cubic_ratio` is required for this policy and must lie strictly between 0 and 1; every
-other policy refuses it. It is part of the response's identity and is recorded only
-when set, so a response of another policy keeps its descriptor identity and its runs
-keep their resume key. A [drive band](#the-drive-band) is admitted. The model's share
-of the third order then comes from the filtered field, and optmat's share from the
-whole field.
+other policy refuses it. It is part of the response's identity and is recorded
+whether set or not. A descriptor or run record written before the field existed
+lacks it and is read with the ratio unset, and a TDSE run started by an earlier
+version is not resumed by this one. A [drive band](#the-drive-band) is admitted. The
+model's share of the third order then comes from the filtered field, and optmat's
+share from the whole field.
 
 ```python
 complement = dataclasses.replace(
