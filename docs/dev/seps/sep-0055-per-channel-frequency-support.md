@@ -162,8 +162,8 @@ the collars and their rates. ADR-066 governs the resume identity.
   bins: the block of channels present changes with frequency, so the probe bins include
   one on each side of every limit.
 - #213 and #196: unchanged.
-- Moving guides and the step-index providers with per-channel support are left to
-  issues opened with the tracking issue.
+- Moving guides and the step-index providers with per-channel support are left to #975
+  and #976.
 
 ### 4. Theory
 
@@ -232,15 +232,20 @@ floor: a wider matching radius.
 **Below cut-off.** A guide of this provider carries one azimuthal order. Ref. [4]
 (chapter 24, worked for the step profile) distinguishes two kinds of leaky mode. For
 order zero, the case of a centred launch, there is no tunnelling region: below cut-off a
-mode becomes a refracting leaky mode, and [4] says of refracting leaky modes that even
-their smallest attenuation is relatively high, so that they disappear rapidly along the
-fibre. In a ray picture the light leaves at its first arrival at the core boundary,
-within about half a ray period, a fraction of a millimetre for the fibre of §2; that
-length is this SEP's estimate and is not taken from [4]. Absence is then a fair model,
-with one exception that [4] also states: close enough to cut-off the attenuation of a
-leaky mode can be small, and the light persists as a spatial transient. The model has
-none of that transient, and the edge report of §4.4 marks the runs in which light
-reaches it. A guide of order $l \ge 1$ has in addition tunnelling leaky modes just
+mode becomes a refracting leaky mode, and immediately below cut-off the eigenvalue
+equation has no leaky-mode solution at all. Of the refracting leaky modes of order
+$l \ge 1$, [4] says that even their smallest attenuation is relatively high, so that
+they disappear rapidly along the fibre. The passages read make no separate statement of
+the attenuation for order zero; its curves (figure 24-4(b)) were not read. In a ray
+picture the light leaves at its first arrival at the core boundary, within about half a
+ray period, a fraction of a millimetre for the fibre of §2; that length is this SEP's
+estimate and is not taken from [4]. Absence is taken as the model on that estimate and
+on [4]'s statement for refracting modes, read across to order zero. [4] also says that
+a leaky mode close enough to cut-off can have an arbitrarily small attenuation and
+persist as a spatial transient; whether that holds for order zero, with its gap below
+cut-off, the passages read do not settle. The model has no such transient, and the edge
+report of §4.4 marks the runs in which light reaches a limit, which are the runs it
+would matter in. A guide of order $l \ge 1$ has in addition tunnelling leaky modes just
 below cut-off, which can travel a considerable distance [4]; the model drops them too,
 and the manual will say that a run of such a sector whose result depends on them is
 outside it.
@@ -320,13 +325,26 @@ each partial channel has its largest defect at its own limit, and those limits l
 where light is: for the fibre of §2 with `extent=3.0`, `LP05`, `LP06` and `LP07` end
 at 1.75, 1.44 and 1.22 µm (`LP03` and `LP04`, at 3.04 and 2.23 µm, end beyond the
 declared grid; these are for 96 elements, and 64 moves them by less than 3 nm).
-The reported energy is therefore conserved to the integration error plus a term bounded
-by the Gram defect times the energy held by channels near their limits. The defect
-meant is the interpolated one: the largest $\lVert W(\omega) - I\rVert$ over a
-channel's first knot gap, which the route already measures over the whole band as its
-active-band departure. It is not the value at the knot alone. The guide reports each
-channel's tail fraction and interpolated defect at its limit, so that the bound can be
-read.
+At any position the reported energy and $N$ differ by at most
+
+$$
+B = \sum_\omega \lVert W_{\mathcal M}(\omega) - I\rVert\; a^\dagger(\omega)\, a(\omega),
+$$
+
+the defect at each bin weighted by the energy in that bin. Neither is constant: the
+Kerr term conserves $N$, and the linear part conserves the reported energy and moves
+$N$ at a rate of at most $\Delta\beta\, B$, where $\Delta\beta$ is the spread of the
+channels' propagation constants at a bin (the commutator of $W - I$ with the diagonal
+linear operator). Over a length $L$ with the collars off, the reported energy is
+therefore conserved to the integration error plus $(2 + L\,\Delta\beta)\,B$, with $B$
+and $\Delta\beta$ at their largest over the run. The bound is the drafting agent's
+derivation and is loose: the motion of $N$ is a beat, not a drift. The defect in $B$ is
+the one at the bin, from the interpolated Gram that $Q$ inverts there, and not the
+value at a knot; its largest value over the band is what the route already measures as
+its active-band departure. $B$ needs no choice of width: a channel near its limit
+enters through the bins in which it holds energy. The guide reports each channel's tail
+fraction and its largest interpolated defect over its first knot gap, so that the size
+of the term can be read before a run.
 
 Two consequences of the model follow directly.
 
@@ -403,7 +421,8 @@ run = prop_waveguide((), None, provider=guide, grid=grid, incident=beam, ...)
 set says so through a refinement of the provider protocol, in the way
 `ParameterisedMode` refines `Mode`: `PartialModalProvider(ModalProvider, Protocol)` in
 `src/solprop/modes/vector.py`, with one method, `solve_partial(omega, z, *, nodes)`. It
-returns a sample whose `valid` is false for the channels the provider cannot certify.
+returns a sample whose `valid` is false for the channels the provider cannot certify;
+§6.1 says what such a sample holds there.
 Under `"drop"` the guide calls `solve_partial` on a provider of that protocol, and
 `solve` on any other. Every other caller of `solve`, the moving-guide paths among them,
 keeps today's refusal by name without a change to its code.
@@ -413,8 +432,11 @@ only its tail certificate does, and today `GradedIndexProvider.node_rule` refuse
 every channel is bound at the rule's frequency. The usual script builds the rule at the
 lowest knot before it builds the guide, so that refusal would come before the guide
 could drop anything. `node_rule` therefore certifies the channels that are bound at its
-frequency and records which they are; it still refuses when the first channel is not
-bound. A caller that has not asked for partial sets still meets the strict `solve`, so
+frequency and records which they are, with their bounds; it still refuses when the
+first channel is not bound. `tail_bound` keeps its shape `(n_modes,)` and returns `nan`
+for a channel that is not bound at its frequency; the rule records the certified
+channels only, so no `nan` reaches a record. A caller that has not asked for partial
+sets still meets the strict `solve`, so
 the wider rule cannot let an unbound channel through. The guide takes each other
 channel's certificate at that channel's own limit and keeps the certificates per channel
 in the table. Under `"refuse"` the guide refuses a rule whose certificate does not cover
@@ -433,8 +455,10 @@ every channel, by the name used today.
 Each point of a scan builds its own guide, so a scan over the grid or the geometry
 moves the limits from point to point; that is allowed and each point records its own.
 Recipes and the front end take the keywords as they take the other guide options.
-Output files keep their schema. The modal identity records `cutoff`, `limits`,
-`cutoff_collar` and the supports, at their defaults too (§9).
+Output files keep their schema. `cutoff`, `limits`, `cutoff_collar` and the supports
+are recorded, at their defaults too, in the guide's identity (`guide_identity`, the
+`guide` block of the modal identity). That block enters the configuration hash, and it
+is one of the two that the processing functions compare with a file's (§9).
 
 ### 6. Implementation strategies
 
@@ -465,7 +489,11 @@ For Option A, by layer:
     channels bound there and record them (§5).
   - `ModalSample` admits a flux metric that is positive definite on the valid block,
     with the identity on the rest (the convention `interpolated_gram` already uses
-    outside the band). `align_modal_sample` tracks the valid block.
+    outside the band). The reciprocal Gram, which the provider forms from the metric,
+    is then nonsingular as the sample requires. At a channel that is not valid the
+    fields, the channel's row and column of the generator and its boundary residual
+    are zero. Nothing reads them: the table drops a channel's invalid knots before it
+    interpolates. `align_modal_sample` tracks the valid block.
   - `DenseModalTable` keeps one spline per channel over that channel's knots when some
     channel is partial, and the present joint spline when none is, so a guide with full
     supports takes today's code path. Its construction check and Gram gate act on the
@@ -508,10 +536,12 @@ For Option A, by layer:
   - In `numpy_ref` the sites are `absorber_term` and `apply_hard_mask`. The contract
     page, the frozen tables of `tests/backends/test_driver.py` and a release note change
     with them, in phase 3.
-  - In the native build the band mask is read in the trial sources of each march
-    (`trial_stage`, `trial_finish`, `trial_low_storage`, `trial_split_step`,
-    `trial_adams` and `trial_separable` under `native/src/general/`), in the set-up and
-    in the statistics. Phase 5 goes through each.
+  - In the native build the band mask is read in the trial sources under
+    `native/src/general/`: the stage and its finish (`trial_stage`, `trial_finish`),
+    the low-storage march (`trial_low_storage`), the multistep march (`trial_adams`)
+    and the split-step absorber (`trial_split_step`); and in the set-up and the
+    statistics. Phase 5 goes through every reader of the mask on this route.
+    `trial_separable` reads it for the free-space and planar routes and is not changed.
   - Between phases 3 and 5 the native build refuses, by name, a problem whose channel
     rows differ, as SEP 0 requires of a backend that has not yet built a feature. A
     problem whose rows are equal runs as it does today, on either backend.
@@ -568,7 +598,8 @@ the step's other work.
 
 Twelve and eighteen threads were no faster than six at 6 145 bins. At 40 961 bins
 building the guide and the record took 167 s, and the run's own resource record gives a
-peak resident set size of 70.0 GB over the 392 steps it was left to take. Samples of the
+peak resident set size of 70.0 GB (69 996 625 920 bytes; the ledger below is in the
+same decimal unit) over the 392 steps it was left to take. Samples of the
 process taken from outside while it was stepping read up to 51 GB, so the peak may fall
 in the build; where it falls was not measured.
 
@@ -599,8 +630,9 @@ fourteen:
 
 The unit is 3.0 GB for the two-channel run, so its record is 42 GB, against the 70 GB
 peak measured. For seven channels the unit is 10.6 GB and the record 148 GB; with the
-same ratio of peak to record the run as it stands would need about 245 GB. It fits no
-workstation and no single 80 GB device.
+same ratio of peak to record the run as it stands would need about 245 GB. That is
+about twice the 128 GB of the machine these were measured on, and three times a single
+80 GB device.
 
 **The phase.** Phase 1 profiles ten-step windows at this scale on the native CPU build,
 and ranks what it finds by time and by memory. The candidates below are hypotheses to
@@ -624,8 +656,10 @@ an A/B comparison by the rules of `docs/dev/benchmarking.md`, on windows only.
   field that does not depend on angle, identical values. Folding them into one node
   with the summed weight halves the nodes of such a run.
 - **Inactive coarse bins.** The 36 % of coarse bins outside the active band (27 % above
-  $1.1\,\omega_{\max}$ and 9.5 % below $\omega_{\min}/2$) are zero columns of every
-  map, stored and contracted. Maps held over the active bins only are a third smaller.
+  $1.1\,\omega_{\max}$ and 9.5 % below $\omega_{\min}/2$) carry no state, and every
+  map stores and contracts a column for each. (The columns are zero except within the
+  margin by which a guide's knots overrun the band.) Maps held over the active bins
+  only are a third smaller.
 - **Absent bins.** With per-channel support a further block of each map is zero: about
   15 % of the (channel, bin) pairs of the seven channels of §2, more for guides with
   many high-order channels.
@@ -671,8 +705,10 @@ run today, and each is a ten-step window on the native CPU build:
 
 - *long*: the two-channel run measured above (the fibre of §2, 64 elements, 768 nodes,
   40 961 bins);
-- *wide*: seven channels on the same mesh with 6 145 bins, on a guide whose core is wide
-  enough that today's route admits its seven channels (a record of 22 GB).
+- *wide*: seven channels on the same mesh with 6 145 bins (the 6 ps window), on the
+  fibre of §2 with its core radius raised to 100 µm. Today's route admits that guide's
+  seven channels down to the 4.2 µm foot of the active band; at 90 µm it refuses. The
+  record is 22 GB.
 
 The target, on both, with results equal to rounding (inside the declared budget for a
 changed rule): at least four times less wall time per accepted step, and at least four
@@ -701,18 +737,18 @@ performance phase is not estimated before its profile.
 | V2 | Limits | Each $\omega_m$ against a cut-off computed independently, and against $(V+2)/4$. The reference is a deliverable of phase 2: the layer oracle of the modal-design tests covers the TE0 and TM0 sectors at one wavelength today, and gains an `LP` residual of order $l$ ($J_l$ and $Y_l$ inside, $K_l$ outside) and a root for the cut-off $\beta = k n_2$, compared with the provider on a non-dispersive profile | $\omega_m \ge \omega^{\mathrm{c}}_m$ less the oracle's measured discretisation error; the gap does not grow over `extent` 1.5, 2, 3 at knot resolution; the estimate within one channel |
 | V3 | No ringing | A partial channel's interpolated field and $\beta$ at held-out frequencies in its first knot gaps, against fresh solves | The existing `beta_rtol` and profile-error budgets, per channel |
 | V4 | Linear propagation | A pulse in one partial channel whose spectrum straddles the limit, set as a masked state at the problem level: the part above acquires the phase $\beta_m z$ of fresh provider solves at those bins; the part below is absent | `beta_rtol` times $\beta_m z$ |
-| V5 | Absent bins | Every absent (channel, bin) of the state and of each stage derivative over ten steps of a Kerr run with light at a limit, temporal absorber on, under both absorber schemes and for each march the route offers (`RungeKutta`, low-storage, split-step, `Multistep`) | Exactly zero |
+| V5 | Absent bins | Every absent (channel, bin) of the state and of each stage derivative over ten steps of a Kerr run with light at a limit, temporal absorber on, for each march the route offers (`RungeKutta`, `LowStorageRungeKutta`, `Multistep`), each under both absorber schemes | Exactly zero |
 | V6 | First-same-as-last | The stored last stage against a fresh evaluation at the accepted state, with partial channels, for each march that reuses a stage | Rounding, as the absorber term's documentation records for the route today |
-| V7 | Conservation | (a) The rate of $N$ from one source evaluation, at a state with light at a limit. (b) The reported energy over ten steps of a Kerr run with light at a limit, collars off; photon number for the analytic form | (a) The value the same rate takes for the same state on the guide with full supports, where aliasing of the quartic on the fine axis sets it and the support does not. (b) The integration error at the run's `rtol`, plus the largest interpolated defect over the first knot gaps times the energy in channels within their edge bands |
-| V8 | Raised limits | A guide whose channels all cover the band (today's route is the reference), against the same guide with the limits of its upper channels raised into the lit band through `limits`, noise off. Observable: the relative 2-norm of the difference of the two states over the bins present in both, after ten steps, at three positions of the raised limits | The difference is first order in the dropped amplitude, so it is compared with $\sqrt{\eta}$, where $\eta$ is the fraction of the reference run's energy below the raised limits. The ratio is reported and must not grow as $\eta$ falls; with the limits below all of the reference's content the difference is at the level of that content |
+| V7 | Conservation | (a) The rate of $N$ from one source evaluation, at a state with light at a limit. (b) The reported energy over ten steps of a Kerr run with light at a limit, collars off; photon number for the analytic form | (a) The value the same rate takes for the same state on the guide with full supports, where aliasing of the quartic on the fine axis sets it and the support does not. (b) The integration error at the run's `rtol`, plus the aliasing term of (a) over the length, plus $(2 + L\,\Delta\beta)\,B$ of §4.3 with $B$ evaluated on the run's saved states. No width enters, so the check does not wait for Q4 |
+| V8 | Raised limits | A guide whose channels all cover the band (today's route is the reference), against the same guide with the limits of its upper channels raised into the lit band through `limits`, noise off. Observable: the relative 2-norm of the difference of the two states over the bins present in both, after ten steps, at three positions of the raised limits | The difference has two parts. One is first order in the dropped amplitude and is compared with $\sqrt{\eta}$, where $\eta$ is the fraction of the reference run's energy below the raised limits. The other does not fall with $\eta$: the reference's projection onto a present channel $n$ includes $(W^{-1})_{nm} S_m^\dagger w P$ for a dropped channel $m$, first order in the Gram's off-diagonal, and the raised guide has no such term. Its size $f$ is found by applying both projections to the reference run's polarisation over the bins present in both, times the length. The three positions are chosen with $\sqrt{\eta} \ge 10 f$; the ratio of the observable to $\sqrt{\eta} + f$ is reported and must not grow as $\eta$ falls. With the limits below all of the reference's content the observable is at most $2f$ |
 | V9 | Knot placement | Shift the knots so a limit moves by one gap | The change in V8's observable, reported, not gated |
 | V10 | Noise | The masked draw against the unmasked one for one seed | Equal in present bins, zero in absent ones |
 | V11 | Launch | A `vector_paraxial` incident beam into a guide with limits raised by `limits`: amplitudes at bins where all channels are present against the same guide without the raised limits; amplitudes at a bin where $k$ channels are present against the same provider declared with `count` $= k$ | Rounding |
 | V12 | Walk-off | `walk_off_buckets` with a limit inside the band | Absent bins contribute no rate |
-| V13 | Identity | A resume across a change of supports; a rebuild of the reference by the processing functions; the same rebuild from a file whose stored identity lacks the new fields | Refused by name; equal to the run's tables; refused, naming the first field the file lacks |
+| V13 | Identity | A resume across a change of supports; a rebuild of the reference by the processing functions; the same rebuild from a file whose stored identity lacks the new fields | Refused by name; equal to the run's tables; refused with `OutputError`, whichever entry it names first |
 | V14 | Limit report | The tail fraction and Gram defect each guide reports at each limit, against direct evaluation | Rounding |
 | V15 | Parity | `numpy_ref` against native, ten steps, partial channels | The existing parity tolerance of the general route |
-| V16 | Performance | Each change of phase 1: time per evaluation and per step and resident memory on a ten-step window of the use-case benchmark, before and after | Results equal to rounding for the exact changes, inside the declared budget for a changed rule; the target of §6.2 for the phase |
+| V16 | Performance | Each change of phase 1: wall time per source evaluation and per accepted step, and peak resident set size over the build and the ten steps, on the *long* and *wide* benchmarks of §6.2, before and after | Results equal to rounding for the exact changes, inside the declared budget for a changed rule; the target of §6.2 for the phase |
 | V17 | Published physics | First GPI sidebands of the fibre of §2 against 125 THz from the self-imaging period and $\beta_2$, and the 123.5 THz measured in [1] | Reported in the worked example; the formula keeps only $\beta_2$, so a few per cent |
 | V18 | Edge report | The edge statistic against a direct sum over the edge band; the run warning on each side of its threshold; the build warning for a guide that drops a channel and its absence for one that does not | Rounding; fires and does not fire |
 | V19 | Channel collar | The rate added to $D_m$ against the grid collar's conversion of the same window; its cap; its absence outside $[\omega_m, \omega_m(1+\delta)]$ and on a channel with full support | Rounding |
@@ -754,7 +790,8 @@ recorded in Part II when it exists.
   refusal.
 - **Direct callers of the provider.** `GradedIndexProvider.node_rule` and `tail_bound`
   return where today they refuse for a channel that is not bound at the rule's frequency
-  (§5). `solve` is unchanged, and so are the other providers.
+  (§5): the rule certifies the channels that are bound, and `tail_bound` returns `nan`
+  for the others. `solve` is unchanged, and so are the other providers.
 - **Kernel contract.** At least two changes, each with a release note: the general route
   gains the per-channel mask leaf, and the record's component count becomes the guide's.
   Phase 1 may add others (maps over the active bins only, one tabulated position, a
@@ -766,11 +803,15 @@ recorded in Part II when it exists.
   project's rule for new configuration fields.
 - **Older files.** A general modal file written before that release still reads: the
   field, the axes, the statistics and the metadata, as ADR-066 has it. It is refused by
-  the functions of `solprop.processing.modal` that rebuild the reference from a guide,
-  because they compare the rebuilt guide's identity with the stored one entry for entry
-  and the stored one lacks the new entries. No compatibility path is added: such a file
-  is processed with the release that wrote it. The author judged that there are no runs
-  of the route to keep (Part III). The release note says so.
+  the functions of `solprop.processing.modal` that rebuild the reference from a guide.
+  They compare the rebuilt table's identity with the stored one, and then the rebuilt
+  guide's, entry for entry. Phase 1 comes first and already brings the refusal: the
+  table's identity records the node count, the component count, the number of
+  tabulated positions and whether the dual is held, which are what its candidates
+  change. The new entries of the guide's identity (§5) would bring it on their own. No
+  compatibility path is added: such a file is processed with the release that wrote
+  it. The author judged that there are no runs of the route to keep (Part III). The
+  release note of each change says so.
 - **Output schema.** Unchanged.
 - **Luna.jl.** It has no general modal route, so there is no difference to record.
 
@@ -906,6 +947,17 @@ recorded in Part II when it exists.
   compatibility path that would read an identity without the new fields as full
   support: nobody has run the route yet, and backward compatibility already costs the
   project too much time. §9 now states the refusal and V13 tests it.
+- 2026-12-07: Follow-up issues opened on the author's word: #975 (moving guides) and
+  #976 (the step-index provider).
+- 2026-12-07: Third AI review (Opus 5.5, clean context), recorded below, of the text
+  changed since the second, and the revision that answers it. The drafting agent
+  checked each finding against the code before acting on it. It read the run's record
+  again (69 996 625 920 bytes, so the 70.0 GB is decimal and T3's suspicion does not
+  hold), confirmed the 100 µm guide of the *wide* benchmark by building its node rule
+  at the foot of the band, and read the paragraph of reference 4 on the `HE1m` modes
+  that T7 cites. The bound of §4.3 and V7 and the floor of V8 are new in this revision
+  and are the drafting agent's derivations. The changes made in answer to the third
+  review have not themselves been reviewed.
 
 
 ### AI review — 2026-12-04
@@ -1397,3 +1449,167 @@ and Q5 the resident reference.
   author's word. The author's decisions are recorded in the history above and in the
   responses to R2 and R9. Reference 4 has now been read in part; the history entry says
   which passages and what remains unread.
+
+### AI review — 2026-12-07 (third)
+
+Reviewer: Opus 5.5 (AI). I read Part I and Part III. I diffed the text as it stood before the second revision against the current text, read `fe3d19da`, and checked the changed statements against the code on this branch. I recomputed the §2 channel counts and the §4.3 limits at 64 and 96 elements, the §6.2 grids for all four windows, the memory ledger, and a wide-core seven-channel guide on the 768-node mesh. I also checked the §4.2 leaky-mode statements against the library's copy of reference 4 (whose identity is unverified). No propagation was run and nothing was edited.
+
+**T1. §9's account of why older files are refused depends on where the new fields are recorded, and phase 1 triggers the refusal first** (§5, §9, V13). Priority: medium.
+
+*Problem.* §9 says the processing functions refuse an older file because "the stored one lacks the new entries". V13 expects a refusal "naming the first field the file lacks". Both hold only under two conditions that the text does not state:
+- `cutoff`, `limits`, `cutoff_collar` and the supports must go into a block that processing compares.
+- That block must be the first one in which the two identities differ.
+
+*Evidence.*
+- `_checked_tables` compares the `tables` block first and the `guide` block only if that passes (`src/solprop/processing/modal.py:205`, `:216`). `_identity_refusal` reports a missing path before a differing value (`:151-165`, then `:166-172`).
+- `modal_identity` also writes top-level entries that processing never compares, for example `n_components` (`src/solprop/translate/general.py:1753`) beside `tables` and `guide` (`:1756`, `:1791`). §5 says only that "the modal identity records" the new fields. If they were written at that top level, the resume hash would still change but processing would not refuse at all.
+- The table identity records `n_nodes`, `n_components`, `n_z` and `has_coordinate_dual` (`src/solprop/translate/modal_tables.py:302-317`). These are exactly what phase 1's candidates change: folded nodes, the guide's component count, one tabulated position, a reference that is not resident. Phase 1 lands first. From then on, an older file is refused in the `tables` block on a differing *value* (for example "their n_components is 1 and the file records 3"), not on a missing support field.
+
+*Recommendation.*
+- State in §5 that the new fields go into `guide_identity` (for example under `sampling`).
+- Say in §9 that phase 1's record changes already make the reference rebuild refuse older files.
+- Have V13 require an `OutputError` refusal by name, without fixing which path it names, or fix the path for a stated build.
+
+**T2. V7(b)'s tolerance depends on a width that is decided one phase later, and its bound leaves out a term** (§4.3, V7, §11, Q4). Priority: medium.
+
+*Problem.*
+- V7 is verified in phase 3 (§11: "V4 to V9"). Its tolerance uses "the energy in channels within their edge bands". The edge-band width $\epsilon$ is decided in phase 4 (Q4).
+- The bound multiplies a defect taken over each channel's *first knot gap* by an energy taken over the *edge band*. These are two different widths, and nothing ties them together.
+- The reported energy and $N$ differ by $\sum a^\dagger (W-I) a$ over every bin. The term away from the limits, at most `DEFAULT_GRAM_ATOL` times the total energy, exists today and is not covered by "defect at the limit times the energy near the limit".
+
+*Evidence.* §4.3 says the defect is the largest $\lVert W-I\rVert$ "over a channel's first knot gap". §4.4 says $\epsilon$ "is fixed by the manual" (Q4, phase 4). The route already measures the whole-band term as `active_departure` (`src/solprop/translate/general.py:836`), and it only warns on it (`:828-835`).
+
+*Recommendation.* Write V7(b)'s bound with one width: either the first knot gap, or a width declared in V7 itself. Add the whole-band term, `active_departure` times the energy. Or move V7(b) to phase 4.
+
+**T3. The 70.0 GB figure probably comes from the binary-unit summary line, so the ledger arithmetic mixes GiB and GB** (§6.2, Part III 2026-12-07). Priority: medium-low.
+
+*Problem.* The run summary prints peak memory in binary units to three significant figures ("process peak memory 70.0 GiB"). The ledger (42 GB, 148 GB) is in decimal GB. If 70.0 is GiB, then:
+- the peak is 75.2 GB;
+- the part of the peak that is not the record is about 33 GB, not 28 GB;
+- the seven-channel estimate is about 263 GB (245 GiB), and a target only just met leaves about 66 GB.
+
+The conclusions stand, but the numbers carry two units. I could not find the run's record to settle it.
+
+*Evidence.* `memory_size` and `resources` (`src/solprop/driver/summary.py:260-284`, `:290-325`). `peak_rss` returns bytes from `ru_maxrss` (`src/solprop/_host.py:229-240`). The ledger: $16 \times 768 \times 3 \times 2 \times 40\,961$ B = 3.02 GB = 2.81 GiB.
+
+*Recommendation.* Quote `peak_rss_bytes` from the execution record and use one unit throughout §6.2 and the history entry.
+
+**T4. V8's gate is weakened by a term that does not shrink with $\eta$, and its last clause has no quantity** (V8, V9). Priority: medium-low.
+
+*Problem.*
+- In the full-support reference, the projection row of a present channel $n$ includes $(W^{-1})_{nm}\, S_m^\dagger w P$. This term is first order in the Gram off-diagonal and does not vanish when $a_m = 0$.
+- The raised-limit guide drops it. Its own block inverse $W_{\mathcal M}^{-1}$ differs from $(W^{-1})_{\mathcal{MM}}$ only at second order.
+- So the difference has a floor of order the defect times the nonlinear drive onto channel $m$, whatever $\eta$ is. Once $\sqrt\eta$ approaches that floor, "the ratio must not grow as $\eta$ falls" fails for a correct implementation.
+- "With the limits below all of the reference's content the difference is at the level of that content" names no quantity to compare against.
+
+*Evidence.* §4.1 defines $Q = \tfrac14 W^{-1} S^\dagger w$ and §4.3 defines $Q_{\mathcal M} = \tfrac14 W_{\mathcal M}^{-1} S_{\mathcal M}^\dagger w$. The defect is up to $10^{-4}$ (`DEFAULT_GRAM_ATOL`).
+
+*Recommendation.*
+- State the floor as the interpolated defect times the projected drive, which both runs can evaluate.
+- Choose the three limit positions so that $\sqrt\eta$ stays well above it.
+- Replace the last clause with a number derived from that floor.
+
+**T5. The native sites and the marches are partly misnamed** (§6.1, V5). Priority: low.
+
+*Problem.*
+- `trial_separable` is the stage path of the free-space and hybrid-planar geometries, not of the general modal route.
+- "split-step" is the absorber scheme `absorber_scheme="split_step"`, not a march. V5's "under both absorber schemes and for each march (`RungeKutta`, low-storage, split-step, `Multistep`)" therefore counts it twice.
+
+*Evidence.* `native/src/general/trial_separable.inc:5-7` and `native/src/general/trial.cpp:15`. `native/src/general/trial_split_step.inc:5` ("The split-step absorber"). `src/solprop/stepper/schedule.py:262`.
+
+*Recommendation.*
+- In §6.1, list `trial_stage`, `trial_finish`, `trial_low_storage`, `trial_adams`, and `trial_split_step` as the split absorber. Drop `trial_separable`, or say that the shared engine reads the mask there for other routes.
+- In V5, name the marches `RungeKutta`, `LowStorageRungeKutta` and `Multistep`, each under both absorber schemes.
+
+**T6. What a partial `ModalSample` and the relaxed `tail_bound` contain at uncertified channels is not specified** (§5, §6.1, §9). Priority: low.
+
+*Problem.*
+- §6.1 sets the flux metric to the identity on the absent block. `ModalSample` also refuses a singular `reciprocal_gram`.
+- `GradedIndexProvider` builds its reciprocal Gram as `-4 * metric`, which is consistent only if the identity convention is applied first.
+- The text does not say what `electric`, `magnetic`, `generator` and `boundary_residual` hold at an invalid channel. Zero fields and a finite placeholder $\beta$ would be enough.
+- §9 says `tail_bound` now "returns" where it refused. Its public contract is an array of shape `(n_modes,)`, and the value at a channel below cut-off (NaN, or a shorter array) is not stated.
+
+*Evidence.* `src/solprop/modes/vector.py:395-399` (rank check on `reciprocal_gram`). `src/solprop/modes/graded_index.py:966-969`. `tail_bound` at `:1075`. `node_rule` stores `tail_power_bound` as a per-channel list at a single `tail_power_bound_omega` (`:829-832`).
+
+*Recommendation.* One sentence each in §5/§6.1 and §9.
+
+**T7. §4.2 applies the near-cut-off exception to order zero, but reference 4 says more specifically that HE₁ₘ has no leaky solution just below cut-off** (§4.2, Part III). Priority: low.
+
+*Problem.* §4.2 says that "close enough to cut-off the attenuation of a leaky mode can be small", and presents this as an exception for the order-zero case. For the HE₁ₘ (LP₀ₘ) modes, ref. [4] says "immediately below cutoff, there is no leaky mode solution of the eigenvalue equation", and that below cut-off each becomes a refracting leaky mode. The "arbitrarily small attenuation near cut-off" statement on p. 513 is made of the curves of Fig. 24-4 generally. Whether it holds for order zero depends on Fig. 24-4(b), which Part III says was not read. The model is not weakened, because the edge report already covers the case, but the attribution is broader than the source supports.
+
+*Evidence.* Snyder and Love §24-19 (library copy p. 512): "Below cutoff each mode becomes a refracting leaky mode; there is no tunneling leaky-mode region as in Fig. 24-3(a)", and "immediately below cutoff, there is no leaky mode solution of the eigenvalue equation". Both quotes were checked verbatim against the library's copy, whose identity is unverified.
+
+*Recommendation.* Add the HE₁ₘ gap below cut-off to §4.2, and either read Fig. 24-4(b) or limit the exception to what the text supports.
+
+**T8. Smaller inconsistencies left by the revision.** Priority: low.
+- **V16 and the benchmarks.** V16 still speaks of "the use-case benchmark" and "resident memory". §6.2 now defines two benchmarks, *long* and *wide*, and defines memory as peak RSS over the build and ten steps. V16 should name both and use the defined quantity.
+- **The *wide* benchmark.** Its guide is "a guide whose core is wide enough", with no dimensions, so it cannot be reproduced as written. A 100 µm radius at $\Delta = 0.0088$ with the default silica law, 64 elements and `extent=3.0` gives seven channels at 4.2 µm on 768 nodes; 70, 80 and 90 µm are refused. Fix the radius and the contrast.
+- **"It fits no workstation."** This is not something the SEP can check: workstations with more than 256 GB exist. Say "no machine the project benchmarks on", or name the memory.
+- **"Zero columns of every map."** The inactive bins are zero columns only where the guide's knots stop at the active band. `grin_nonlinear` puts its knots 1 % beyond it (`benchmarks/guides.py`), so a few inactive columns of S are non-zero. The candidate is still exact, because the state is zero there.
+
+**Checked and found correct**
+- **§2 counts.** At `extent=3.0`, 64 elements give the same counts as 96: 17, 11, 7, 4, 4, 2. At `extent=1.6` with 96 elements: 17, 10, 7, 4, 3, 1.
+- **§4.3 limits.** LP03 to LP07 at 3.0428, 2.2279, 1.7487, 1.4362 and 1.2171 µm (96 elements) against 3.0419, 2.2265, 1.7468, 1.4337 and 1.2142 µm (64 elements). The largest shift is 2.9 nm, so "less than 3 nm" holds.
+- **Absent pairs.** About 15 % of the (channel, bin) pairs of the seven channels are absent (15.05 %).
+- **§6.2 grids.** 2 049, 6 145, 24 577 and 40 961 coarse bins. At 40 ps: 26 137 active bins, a realised window of 54.65 ps and 163 840 fine samples. Of the coarse bins, 9.5 % lie below the active band and 26.7 % above it.
+- **Record arrays.** They are on the coarse axis, with E, H, the backward partners and the dual allocated per position and the first row copied to the second (`src/solprop/translate/modal_tables.py:620-653`). `general_memory` counts them all (`src/solprop/backends/numpy_ref/general_modal.py:603-609`).
+- **Ledger arithmetic, taking 70.0 GB at face value.**
+  - The unit is 3.02 GB for two channels and 10.57 GB for seven. Fourteen units give 42.3 GB and 148.0 GB.
+  - The non-record part of the peak is 70 − 42.3 = 27.7 GB.
+  - The seven-channel estimate is 148 × 70/42.3 = 245 GB, and a quarter of that is 61 GB.
+  - The *wide* record is 22.2 GB.
+  - With all exact candidates, the seven-channel maps come to about 2 GB.
+  - The duplicated position saves 6 units, and the partners save 2 of the 8 that remain.
+- **Steps.** 16 260 steps per metre at a tenth of the 0.615 mm self-imaging period; 51 h per metre; 392 steps at `dz_max` is 2.4 cm.
+- **Not contracted by stepping.** The stepping passes do not read E, H or the dual. They are read at the launch (`src/solprop/translate/coupling.py:234`) and for shapes.
+- **Old files.** `_identity_refusal` walks the expected paths and refuses a stored block that lacks one (`src/solprop/processing/modal.py:130-173`). ADR-066 says reading is unchanged for files of the current output schema.
+- **Coupler.** `_vector_paraxial` → `_vector_coordinates` (two solves and `_whitened_extremes`), `_closure_item`, `_target_angular_vector`. `_probe_bins` returns at most five bins (`src/solprop/coupling/coupler.py:92`, `:2373-2388`). V11's reference (the same provider declared with `count` $= k$) gives the same per-bin solve, so the test can be written.
+- **Provider side.**
+  - `ModalProvider` is a runtime-checkable Protocol in `modes/vector.py:402-403`, and `ParameterisedMode(Mode, Protocol)` exists (`modes/protocol.py:492`).
+  - `node_rule` calls `tail_bound`, which reaches `_require_bound_channels` through `_solution` (`modes/graded_index.py:633`, `:745-837`, `:1075-1105`).
+  - `from_provider` builds the rule at the lowest knot when `nodes` is `None` (`modes/guide.py:1162-1167`).
+- **Gram gate.** `interpolated_gram` is the identity outside the band, the occupied departure is gated, and `active_departure` is the unweighted maximum over the active band and warns only (`translate/general.py:822-875`, `:1413-1458`).
+- **Masks.** The kernel contract defines `active_mask` and `norm_mask` as stated (`docs/dev/kernel-contract.md:340`, `:345`). The numpy_ref sites are `absorber_term` and `apply_hard_mask` (`backends/numpy_ref/passes/stepping.py:286-407`, `workspace.py:474`).
+- **Channel collar.** The reference length `ℓ = length / boundary_N` and the cap `α·ℓ ≤ 60` match `docs/guide/numerics/boundaries.md:61-64`, `:242`.
+- **V2's oracle.** The layer oracle is scoped to TE0/TM0, uses order-one Bessel functions and has no cut-off routine, as V2 now says (`tests/oracles/modal_design/graded_index.py`).
+- **V7(a).** With absent amplitudes zero, the rate of $N$ on the partial guide and on the full-support guide reduce to the same $\tfrac14\sum_q w_q \bar E\cdot P$. The check can be written, and its tolerance is rounding. It would help to say so, and to say that the full-support reference exists only for limits raised through `limits`.
+- **Snyder and Love.** "even the smallest attenuation coefficient has a relatively high value, so that these modes rapidly disappear along the fiber", and "can propagate for considerable distances" (library copy p. 513).
+
+**Could not check.** The measured times and thread scaling, the 167 s build, the profile shares, and the 70.0 GB itself (no run record available; see T3). Whether `Multistep` holds its accuracy at the declared `dz_max`. The window-to-pulse ratio the boundary monitor needs. Fig. 24-4(b) of reference 4, and reference 3.
+
+**Verdict.** The revision carries out S1 to S16 in Part I, and what it says about the code is right in almost every case I checked: the coupler functions, the provider interface, the native refusal between phases, the Gram gate, the ledger of fourteen units and its consequences, and the 64-element mesh. The 2026-12-07 correction is right about `processing/modal.py`, and §6.2 is arithmetically consistent apart from the probable mixing of GiB and GB (T3). None of the findings reopens a decision of the author's. T1 and T2 should be fixed before acceptance, because they decide what V13 and V7 will actually test. T3, T4 and the low items are short edits. The text is ready for the human review now. Besides those edits, acceptance needs the human review itself, which SEP 0 requires before status `Reviewed`. The open questions are all deferred to named phases, as SEP 0 allows.
+
+### Response to the third review — 2026-12-07
+
+Each finding was checked against the code on the branch before it was acted on.
+
+- **T1 (where the identity goes, and what refuses an older file).** Taken. §5 places
+  the new fields in the guide's identity, the `guide` block that the processing
+  functions compare. §9 says that phase 1's changes to the table's identity bring the
+  refusal first, and V13 asks for an `OutputError` without fixing the entry it names.
+- **T2 (V7(b)).** Taken, by a different route from the two the review offers. §4.3 now
+  bounds the difference of the reported energy and $N$ by a sum over bins, $B$, that
+  the test evaluates on the run's own states, and V7(b) uses it. No width enters, so
+  the check stays in phase 3; the whole-band term the review asks for is the same sum
+  taken away from the limits.
+- **T3 (units of the peak).** Checked, and the figure stands. The run's record holds
+  `peak_rss_bytes` 69 996 625 920, which is 70.0 GB in the decimal unit of the ledger
+  (65.2 GiB). §6.2 now quotes the bytes.
+- **T4 (V8).** Taken. V8 states the floor $f$, how it is evaluated from the two
+  projections, the choice of positions against it, and a number for its last clause.
+  The factor of two there is a margin for the second-order remainder and is to be
+  revisited when the test is written.
+- **T5 (native sites and marches).** Taken. §6.1 names the readers of the mask on this
+  route and sets `trial_separable` aside; V5 names the three marches, each under both
+  absorber schemes.
+- **T6 (what a partial sample holds).** Taken. §6.1 says what a sample holds at a
+  channel that is not valid, and §5 and §9 that `tail_bound` returns `nan` there. The
+  `nan` is a public return value and is the author's to confirm.
+- **T7 (order zero just below cut-off).** Taken. §4.2 states the gap in the leaky-mode
+  solutions of order zero, attributes the statement on strong attenuation to the order
+  it was made for, and says what the passages read do not settle. Figure 24-4(b) is
+  still not read.
+- **T8 (smaller points).** Taken, all four: V16 names both benchmarks and the defined
+  quantities; the *wide* benchmark is the fibre of §2 at a 100 µm core radius, which
+  the drafting agent confirmed and found refused at 90 µm; the memory is compared with
+  named sizes; and the inactive columns are described as they are.
