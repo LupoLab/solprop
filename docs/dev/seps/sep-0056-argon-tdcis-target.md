@@ -616,7 +616,9 @@ $$
 with both coefficients those of the optical Kerr effect at the reference
 wavelength: $r=589.2/1257.7=0.4684$ at 800 nm. The runs reported below declared
 0.4685, a rounding error of the drafting agent's, which changes the Kerr coefficient
-at 800 nm by 0.01%. The current is the native policy's, the source of the helium
+at 800 nm by 0.01%. The remaining runs of the window comparison (check 10) keep
+0.4685 so that the windows stay comparable, and later runs declare 0.4684; the
+maintainer agreed to this on 2026-12-08. The current is the native policy's, the source of the helium
 models, for which $r$ is one within the accuracy of haCC and the added term
 vanishes. At the reference wavelength the Kerr coefficient is optmat's by
 construction, if the declared $r$ is right; nothing measures it yet (check 17). Away
@@ -838,12 +840,12 @@ proposal was first written and before its review. The band rule is not implement
   drive band. With the cubic replacement the behaviour is a refusal with an
   explicit override, to which the maintainer agreed on 2026-12-07, and with the
   native policy a warning; either names both energies and the limit that would
-  satisfy the rule (Q1). For the complement the proposal is the same refusal with
-  an override. Its reason differs: the complement's source near the line is the
-  model's own response, but the step collapsed on a 110 nm grid without a band
-  (section 4.7), and the model's line is not argon's. The maintainer has not been
-  asked this for the complement (Q1). The line energy comes from a table in solprop
-  keyed by the thresholds option, until the provider reports it (Q4).
+  satisfy the rule (Q1). The complement gets the same refusal with an override, to
+  which the maintainer agreed on 2026-12-08. Its reason differs: the complement's
+  source near the line is the model's own response, but the step collapsed on a
+  110 nm grid without a band (section 4.7), and the model's line is not argon's.
+  The line energy comes from a table in solprop keyed by the thresholds option,
+  until the provider reports it (Q4).
 
 ### 6. Implementation strategies
 
@@ -1159,9 +1161,9 @@ SEP.
   not only slow. Proposed now: refuse, with an explicit override for studies of the
   line, and name in the message the drive band that satisfies the rule. With the
   native policy, which keeps the model's own response, warn. The maintainer agreed
-  to the refusal with an override on 2026-12-07. Open: whether the complement gets
-  the same refusal. Proposed in section 5: yes, for the step and because the model's
-  line is not argon's. None of it is implemented (Phase 3).
+  to the refusal with an override on 2026-12-07, and on 2026-12-08 agreed that the
+  complement gets the same refusal, for the step and because the model's line is
+  not argon's. Decided. None of it is implemented (Phase 3).
 - **Q2. What limits the step.** Answered in part. With drive content near the line
   the cubic replacement leaves the third order of the driven line in its source
   (section 4.4), and that source is then not the model's response. This is not the
@@ -1313,6 +1315,9 @@ predates this proposal and is not a phase report.
   section 4.7 was corrected, sections 4.4 and Q2 no longer give the replacement's
   third-order term as the whole cause of the short steps, and checks 17 and 18 were
   added.
+- 2026-12-08: The maintainer agreed that the complement gets the band rule's refusal
+  with an override (Q1) and that the remaining window runs keep the declared ratio
+  0.4685 (section 4.7).
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -1530,7 +1535,8 @@ Every point is answered in Part I as revised on 2026-12-08.
 - **R2. Accepted.** The abstract, the scope, the example and the policy list of
   section 5, the band rule, and sections 4.5, 6, 8, 10 and 11 name the complement
   as the recommended policy. Section 9 opens with the break. Whether the complement
-  gets the band rule's refusal is put to the maintainer in Q1.
+  gets the band rule's refusal was put to the maintainer in Q1, who agreed on
+  2026-12-08 that it does.
 - **R3. Accepted.** Section 4.7 has the corrected column, the marks and a row at
   138 nm, separates the range of the data from the extrapolation in its prose, and
   gives every row beyond the data. The abstract says that there is no measurement
