@@ -269,7 +269,11 @@ def test_the_limit_report_is_the_direct_evaluation(provider, guide):
         # interpolated Gram is smooth enough across a gap to keep it within 1 %.
         dense = np.linspace(limit.omega, float(KNOTS[limit.knot + 1]), 65)
         direct = max(
-            float(np.linalg.norm(table.flux_metric(float(one), 0.0) - np.eye(5), 2))
+            float(
+                np.linalg.norm(
+                    (table.flux_metric(float(one), 0.0) - np.eye(5))[:, channel]
+                )
+            )
             for one in dense
         )
         assert direct * (1 - 1e-2) <= limit.gram_defect <= direct * (1 + 1e-12)
@@ -384,3 +388,24 @@ def test_the_route_refuses_a_partial_guide_until_it_masks_one(guide):
     grid = FieldGrid.from_limits(1e-3, 1.0e-6, (0.7e-6, 1.6e-6), 200e-15)
     with pytest.raises(TranslationError, match="LP0,4, LP0,5 over part of its band"):
         general_modal_route(guide, grid, z_max=1e-3, omega_reference=grid.omega0)
+
+
+def test_a_limit_given_twice_is_refused(provider):
+    labels = provider.channel_labels
+    with pytest.raises(ModeError, match="given twice"):
+        ModalGuide.from_provider(
+            provider,
+            KNOTS,
+            limits={labels[4]: KNOTS[20], labels[4].display_label: KNOTS[22]},
+        )
+
+
+def test_a_present_channel_s_area_is_solved_where_a_higher_one_is_absent(guide):
+    """A partial guide's lower channel is solved with the channels present there."""
+    channels = _channels(guide)
+    below = float(KNOTS[2])
+    assert below < channels[-1].support[0]
+    area = channels[0].solved_area(below)
+    assert np.isfinite(area) and area > 0.0
+    with pytest.raises(ModeError, match="not certified"):
+        channels[-1].solved_area(below)

@@ -1391,8 +1391,8 @@ def _check_partial_rows(
     if basis is not None:
         raise ModeError(
             f"the declared basis {basis.gauge_id!r} needs every channel at every knot, "
-            "and a channel is absent from part of the band: a block with a partial "
-            "channel is not modelled"
+            "and a channel is absent from part of the band: a basis is not modelled "
+            "on a table with a partial channel"
         )
 
 

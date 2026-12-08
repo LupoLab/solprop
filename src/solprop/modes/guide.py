@@ -539,7 +539,18 @@ class ProviderChannelMode(Displayed):
         else:
             position = float(z)
             rule = path_rule(source.provider, source.nodes, position)
-        sample = source.provider.solve(float(omega), position, nodes=rule)
+        lower = self.support[0]
+        if self.path is None and isinstance(source.provider, PartialModalProvider):
+            # A channel present at `omega` is solved with the channels the provider
+            # certifies there, so a higher channel's cut-off does not refuse it.
+            sample = source.provider.solve_partial(float(omega), position, nodes=rule)
+            if not sample.valid[source.index]:
+                raise ModeError(
+                    f"{self.label.display_label} is not certified at "
+                    f"{float(omega):.6e} rad/s, below its limit {lower:.6e} rad/s"
+                )
+        else:
+            sample = source.provider.solve(float(omega), position, nodes=rule)
         if source.basis is not None:
             sample = apply_channel_basis(sample, source.basis)
         return channel_area(sample, rule, source.index)
@@ -718,10 +729,10 @@ class ChannelLimit(Displayed):
         dimensionless, from the provider's certificate there (its node rule's
         ``tail_power_bound``); ``None`` where the provider's rule declares none.
     gram_defect : float
-        The largest ``norm(W - I, 2)`` of the interpolated flux Gram over the
-        guide's first knot gap above the limit, dimensionless: how far from
-        orthonormal the basis the run's projection inverts is where the channel
-        begins.
+        The largest 2-norm of the channel's own column of ``W - I``, with W the
+        interpolated flux Gram, over the guide's first knot gap above the limit,
+        dimensionless: how far the channel is from unit power and from orthogonal
+        to the others where it begins.
     """
 
     label: str
@@ -1848,6 +1859,8 @@ def _resolved_limits(
                 f"the limit of {names[matches[0]]} must be a positive frequency in "
                 f"rad/s, got {value!r}"
             )
+        if matches[0] in resolved:
+            raise ModeError(f"the limit of {names[matches[0]]} is given twice")
         resolved[matches[0]] = frequency
     return resolved
 
@@ -1917,8 +1930,8 @@ def _check_partial(
     if degenerate_blocks or basis is not None:
         raise ModeError(
             f"{', '.join(partial)} is absent from part of the band, and the guide "
-            "declares degenerate blocks or a channel basis: a block with a partial "
-            "channel is not modelled"
+            "declares degenerate blocks or a channel basis: neither is modelled on a "
+            "guide with a partial channel"
         )
 
 
@@ -1996,9 +2009,10 @@ def _limit_report(
     - ``entrance``: the position the table is at, m.
     - Returns: one record per channel.
     """
-    certified = nodes.identity.get("certified_channels")
     tails = nodes.identity.get("tail_power_bound")
     taken = nodes.identity.get("tail_power_bound_omega")
+    # A rule that names no certified channels (a step-index rule) certifies them all.
+    certified = nodes.identity.get("certified_channels", list(labels))
     declared = isinstance(certified, list) and isinstance(tails, list)
     rules: dict[int, ModalNodeRule] = {}
     report = []
@@ -2024,8 +2038,14 @@ def _limit_report(
             else np.array([omega])
         )
         identity = np.eye(len(table.supports))
+        # The channel's own column of W - I: its departure from unit power and its
+        # overlap with every other channel, at its worst over the gap.
         defect = max(
-            float(np.linalg.norm(table.flux_metric(float(one), entrance) - identity, 2))
+            float(
+                np.linalg.norm(
+                    (table.flux_metric(float(one), entrance) - identity)[:, channel]
+                )
+            )
             for one in gap
         )
         report.append(ChannelLimit(labels[channel], start, omega, tail, defect))
