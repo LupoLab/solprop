@@ -84,6 +84,7 @@ __all__ = [
     "DEFAULT_CUTOFF_COLLAR",
     "EDGE_BAND_WIDTH",
     "EDGE_WARNING_FRACTION",
+    "LIMIT_GAP_POINTS",
     "PROVIDER_BETA_RTOL",
     "ChannelBasis",
     "ChannelLimit",

@@ -584,9 +584,9 @@ def zdw(
 
     A mode that declares a ``support``, the band ``(lower, upper)`` in rad/s it is
     tabulated over (:attr:`solprop.modes.guide.ProviderChannelMode.support`), is
-    searched only inside it, :data:`_SUPPORT_MARGIN` from its ends: a channel that is
-    absent below its limit has no dispersion there, and the search reads past its
-    window's ends.
+    searched only inside it, 2.5 % of its ends' frequency from them
+    (``_SUPPORT_MARGIN``): a channel that is absent below its limit has no dispersion
+    there, and the search reads past its window's ends.
 
     Parameters
     ----------

@@ -50,6 +50,7 @@ __all__ = [
     "DEFAULT_GRAM_ATOL",
     "MAX_GENERATOR_COUPLING",
     "MIN_OVERLAP_DOMINANCE",
+    "MIN_SUPPORT_KNOTS",
     "MIN_Z_KNOTS",
     "DenseModalTable",
     "align_modal_sample",
@@ -1283,10 +1284,12 @@ def sample_modal_table(
         :data:`DEFAULT_GRAM_ATOL`; the table refuses a basis above it.
     partial : bool, optional
         Ask a :class:`~solprop.modes.vector.PartialModalProvider` for the channels
-        it certifies at each knot (:meth:`solve_partial`) instead of the strict
-        :meth:`~solprop.modes.vector.ModalProvider.solve`, so that a channel is
-        carried over its own support. False by default, and ignored for a provider
-        that cannot report a partial set, whose strict solve refuses as before.
+        it certifies at each knot
+        (:meth:`~solprop.modes.vector.PartialModalProvider.solve_partial`) instead of
+        the strict :meth:`~solprop.modes.vector.ModalProvider.solve`, so that a
+        channel is carried over its own support. False by default, and ignored for a
+        provider that cannot report a partial set, whose strict solve refuses as
+        before.
 
     Returns
     -------

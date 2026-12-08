@@ -118,7 +118,7 @@ __all__ = [
 ]
 
 
-type AbsorberRates = (
+type _AbsorberRates = (
     Float[np.ndarray, " n_omega"] | Float[np.ndarray, "n_modes n_omega"]
 )
 """A spectral absorber rate in 1/m: one row for every mode, or one row per mode."""
@@ -880,7 +880,7 @@ def build_phi(
     *,
     z_max: float,
     n_pol: int = 1,
-    absorber_rate: AbsorberRates | None = None,
+    absorber_rate: _AbsorberRates | None = None,
     loss: LossPolicy = DEFAULT_LOSS_POLICY,
     margin: float = DEFAULT_MARGIN,
     tol: float = DEFAULT_TOL,
@@ -1033,7 +1033,7 @@ def _dispersion_phi(
     *,
     z_max: float,
     n_pol: int = 1,
-    absorber_rate: AbsorberRates | None = None,
+    absorber_rate: _AbsorberRates | None = None,
     loss: LossPolicy = DEFAULT_LOSS_POLICY,
     margin: float = DEFAULT_MARGIN,
     tol: float = DEFAULT_TOL,
@@ -1626,7 +1626,7 @@ def _phi_expansion(  # noqa: PLR0917 - called positionally
     frame: Frame,
     n_pol: int,
     loss: LossPolicy,
-    absorber_rate: AbsorberRates | None,
+    absorber_rate: _AbsorberRates | None,
     *,
     span: float,
     tol: float,
@@ -1822,7 +1822,7 @@ def _operator_sampler(  # noqa: PLR0917 - called positionally
     frame: Frame,
     n_pol: int,
     loss: LossPolicy,
-    absorber_rate: AbsorberRates | None,
+    absorber_rate: _AbsorberRates | None,
 ) -> _OperatorAt:
     """Return a callable giving ``D`` in the canonical layout at one position.
 
@@ -1858,7 +1858,7 @@ def _operator_of_parameters(  # noqa: PLR0917 - called positionally
     frame: Frame,
     n_pol: int,
     loss: LossPolicy,
-    absorber_rate: AbsorberRates | None,
+    absorber_rate: _AbsorberRates | None,
 ) -> _OperatorOf:
     """Return a callable giving ``D`` at parameter values rather than at a position.
 
@@ -1908,7 +1908,7 @@ def _operator_of_parameters(  # noqa: PLR0917 - called positionally
 
 
 def _channel_row(
-    rate: AbsorberRates | None,
+    rate: _AbsorberRates | None,
     number: int,
 ) -> Float[np.ndarray, " n_omega"] | None:
     """Return the absorber rate of one channel: the shared row, or its own.
@@ -1925,7 +1925,7 @@ def _channel_row(
 
 def channel_absorber_rates(
     modes: Sequence[Mode], grid: TimeGrid, absorber: Absorber | None
-) -> AbsorberRates | None:
+) -> _AbsorberRates | None:
     """Return the spectral absorber rate of a mode set, with each channel's collar.
 
     The grid collar's rate for every channel, plus, for a channel present from a

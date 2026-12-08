@@ -411,7 +411,8 @@ def test_the_maps_reproduce_each_sampled_snapshot_and_a_fresh_solve_between(
         total = np.zeros(
             (map_q.shape[0], representatives.size, *map_q.shape[2:]), complex
         )
-        np.add.at(total, (slice(None), classes), map_q)
+        for column, group in enumerate(classes):
+            total[:, group] += map_q[:, column]
         return total
 
     projection = tables.projection.reshape(-1, *tables.projection.shape[2:])

@@ -64,6 +64,7 @@ from solprop.translate.general import (
     interpolated_gram,
 )
 from solprop.translate.linop import walk_off_buckets
+from solprop.translate.routes import GeneralRoute
 
 Z_END = 1e-3
 """The run's length, m: ten steps of a tenth of it."""
@@ -89,6 +90,34 @@ def _provider(count, *, kerr=True):
         extent=2.0,
         core_responses=(MaterialKerr(n2=2.7e-20, at=1.03e-6),) if kerr else (),
     )
+
+
+def channel_mask_of(problem):
+    """Return a general problem's channel mask, the route narrowed."""
+    route = problem.route
+    assert isinstance(route, GeneralRoute)
+    return np.asarray(route.channel_mask)
+
+
+def sampling_of(guide):
+    """Return a guide's sampling, which every guide here declares."""
+    sampling = guide.sampling
+    assert sampling is not None
+    return sampling
+
+
+def tables_of(problem):
+    """Return a general problem's modal tables."""
+    tables = problem.transform.modal_tables
+    assert tables is not None
+    return tables
+
+
+def prefactor_of(problem):
+    """Return a problem's nonlinear prefactor."""
+    prefactor = problem.responses.prefactor
+    assert prefactor is not None
+    return prefactor
 
 
 def _guide(count, *, kerr=True, **options):
@@ -157,9 +186,9 @@ def test_the_mask_is_each_channel_s_band_from_its_limit(partial):
     grid = grin_grid()
     state = np.zeros((4, 1, grid.n_omega), dtype=complex)
     problem, _ = _problem(partial, state)
-    mask = problem.route.channel_mask
-    limit = partial.sampling.omega[partial.sampling.supports[3]]
-    assert partial.sampling.supports[:3] == (0, 0, 0)
+    mask = channel_mask_of(problem)
+    limit = sampling_of(partial).omega[sampling_of(partial).supports[3]]
+    assert sampling_of(partial).supports[:3] == (0, 0, 0)
     for channel in range(3):
         assert np.array_equal(mask[channel], grid.active_mask)
     assert np.array_equal(mask[3], grid.active_mask & (grid.omega >= limit))
@@ -172,8 +201,8 @@ def test_the_mask_is_each_channel_s_band_from_its_limit(partial):
     operator = problem.linear.phi_constant
     assert operator is not None
     assert np.all(operator[3, :, absent] == 0.0)
-    assert np.all(problem.responses.prefactor.coefficients[..., 3, :, absent] == 0.0)
-    tables = problem.transform.modal_tables
+    assert np.all(prefactor_of(problem).coefficients[..., 3, :, absent] == 0.0)
+    tables = tables_of(problem)
     assert np.all(tables.synthesis[..., 3, absent] == 0.0)
     assert np.all(tables.projection[..., 3, :, :, absent] == 0.0)
 
@@ -182,7 +211,7 @@ def test_a_mask_with_a_channel_present_nowhere_is_refused(partial):
     """A row with no bin would carry a channel nowhere: refused by name, not run."""
     grid = grin_grid()
     problem, _ = _problem(partial, np.zeros((4, 1, grid.n_omega), dtype=complex))
-    bad = problem.route.channel_mask.copy()
+    bad = channel_mask_of(problem).copy()
     bad[3] = False
     bad.flags.writeable = False
     with pytest.raises(TranslationError, match=r"holds no bin for channel\(s\) 3"):
@@ -200,7 +229,7 @@ def test_the_native_build_refuses_unequal_channel_rows_by_name(partial):
 def _spied(backend, problem):
     """Record every nonlinear evaluation's absent bins on a backend's workspace."""
     workspace = backend._workspace
-    absent = ~problem.route.channel_mask[:, None, :]
+    absent = ~channel_mask_of(problem)[:, None, :]
     seen = []
     evaluate = workspace.nonlinear
 
@@ -222,7 +251,7 @@ def _spied(backend, problem):
 def test_absent_bins_stay_exactly_zero_on_every_march(partial, integrator, scheme):
     """V5: light at LP0,4's limit, Kerr on, temporal absorber on."""
     grid = grin_grid()
-    limit = float(partial.sampling.omega[partial.sampling.supports[3]])
+    limit = float(sampling_of(partial).omega[sampling_of(partial).supports[3]])
     state = _pulse(grid, 4, limit, 0.08 * limit, 3e3)
     problem, request = _problem(
         partial,
@@ -236,12 +265,12 @@ def test_absent_bins_stay_exactly_zero_on_every_march(partial, integrator, schem
     result = session_run(backend, problem, bare(request))
     backend.close()
     final = result.fields[-1]
-    absent = ~problem.route.channel_mask
+    absent = ~channel_mask_of(problem)
     assert seen and max(seen) == 0.0
     assert np.all(final[:, 0][absent] == 0.0)
     # Light did reach the limit, and moved: the zeros are not a quiet channel's. The
     # limit lies in the grid's spectral collar, which takes most of it.
-    present = problem.route.channel_mask[3]
+    present = channel_mask_of(problem)[3]
     assert np.max(np.abs(final[3, 0, present])) > 1.0
     assert not np.allclose(final[3, 0, present], state[3, 0, present])
 
@@ -280,7 +309,7 @@ def test_supports_that_are_not_nested_keep_their_absent_bins_zero():
         3,
         limits={"LP0,2": float(grid.omega0), "LP0,3": float(np.quantile(omega, 0.3))},
     )
-    supports = guide.sampling.supports
+    supports = sampling_of(guide).supports
     assert supports[1] > supports[2] > 0
     state = _pulse(grid, 3, float(grid.omega0), 0.3 * float(grid.omega0), 3e3)
     problem, request = _problem(
@@ -291,7 +320,7 @@ def test_supports_that_are_not_nested_keep_their_absent_bins_zero():
     result = session_run(backend, problem, bare(request))
     backend.close()
     assert seen and max(seen) == 0.0
-    assert np.all(result.fields[-1][:, 0][~problem.route.channel_mask] == 0.0)
+    assert np.all(result.fields[-1][:, 0][~channel_mask_of(problem)] == 0.0)
 
 
 @pytest.mark.parametrize(
@@ -309,7 +338,7 @@ def test_nothing_reaches_an_absent_bin_for_the_hard_mask_to_remove(partial, inte
     reuses no stage; native's stored stage is phase 5's.
     """
     grid = grin_grid()
-    limit = float(partial.sampling.omega[partial.sampling.supports[3]])
+    limit = float(sampling_of(partial).omega[sampling_of(partial).supports[3]])
     state = _pulse(grid, 4, limit, 0.08 * limit, 3e3) * problem_mask(partial, grid)
     problem, request = _problem(
         partial,
@@ -320,7 +349,7 @@ def test_nothing_reaches_an_absent_bin_for_the_hard_mask_to_remove(partial, inte
     )
     backend = NumpyRefBackend(problem, request, grid=grid)
     workspace = backend._workspace
-    absent = ~problem.route.channel_mask[:, None, :]
+    absent = ~channel_mask_of(problem)[:, None, :]
     seen = []
     masked = workspace.mask
 
@@ -328,7 +357,7 @@ def test_nothing_reaches_an_absent_bin_for_the_hard_mask_to_remove(partial, inte
         seen.append(float(np.max(np.abs(values * absent))))
         return masked(values)
 
-    workspace.mask = mask
+    setattr(workspace, "mask", mask)  # noqa: B010 - a spy on a method
     session_run(backend, problem, bare(request))
     backend.close()
     assert len(seen) > 10
@@ -348,13 +377,13 @@ def test_a_pulse_across_a_limit_takes_the_fresh_solve_s_phase_above_it(raised):
     result = session_run(backend, problem, bare(request))
     backend.close()
     final = result.fields[-1]
-    present = problem.route.channel_mask[2] & (np.abs(state[2, 0]) > 1e-6)
+    present = channel_mask_of(problem)[2] & (np.abs(state[2, 0]) > 1e-6)
     assert present.sum() >= 3
-    assert np.all(final[2, 0, ~problem.route.channel_mask[2]] == 0.0)
+    assert np.all(final[2, 0, ~channel_mask_of(problem)[2]] == 0.0)
     # The frame is common to every channel, so the phase LP0,3 gains over LP0,1 at a
     # bin is -(beta_3 - beta_1) z, with both from fresh provider solves.
     provider = guide.field_provider
-    nodes = guide.sampling.nodes
+    nodes = sampling_of(guide).nodes
     for index in np.flatnonzero(present):
         omega = float(grid.omega[index])
         sample = provider.solve(omega, 0.0, nodes=nodes)
@@ -373,7 +402,7 @@ def test_absent_bins_contribute_no_walk_off(partial):
     """V12: below LP0,4's limit its bins take the slowest bucket, as inactive do."""
     grid = grin_grid()
     problem, _ = _problem(partial, np.zeros((4, 1, grid.n_omega), complex))
-    mask = problem.route.channel_mask
+    mask = channel_mask_of(problem)
     buckets, _ = walk_off_buckets(problem.linear, grid.omega, mask)
     absent = grid.active_mask & ~mask[3]
     slowest = split_rate_buckets(np.zeros(1))[0]
@@ -390,11 +419,11 @@ def test_a_full_support_guide_runs_bit_for_bit_under_either_cutoff():
     finals = []
     for cutoff in ("drop", "refuse"):
         guide = _guide(3, cutoff=cutoff)
-        assert guide.sampling.supports == (0, 0, 0)
+        assert sampling_of(guide).supports == (0, 0, 0)
         state = _pulse(grid, 3, float(grid.omega0), 0.04 * float(grid.omega0), 3e3)
         problem, request = _problem(guide, state, absorber=absorber(grid))
         assert np.array_equal(
-            problem.route.channel_mask,
+            channel_mask_of(problem),
             np.broadcast_to(grid.active_mask, (3, grid.n_omega)),
         )
         backend = NumpyRefBackend(problem, request, grid=grid)
@@ -422,7 +451,7 @@ def test_the_collar_reaches_a_partial_channel_s_operator_and_no_other():
     width = 0.05
     plain = _guide(3, limits={"LP0,3": float(grid.omega0)})
     collared = _guide(3, limits={"LP0,3": float(grid.omega0)}, cutoff_collar=width)
-    assert collared.sampling.identity["cutoff_collar"] == width
+    assert sampling_of(collared).identity["cutoff_collar"] == width
     state = np.zeros((3, 1, grid.n_omega), dtype=complex)
     boundary = absorber(grid)
     without, _ = _problem(plain, state, absorber=boundary)
@@ -430,7 +459,7 @@ def test_the_collar_reaches_a_partial_channel_s_operator_and_no_other():
     a = np.asarray(without.linear.phi_constant)
     b = np.asarray(with_collar.linear.phi_constant)
     assert np.array_equal(a[:2], b[:2])
-    limit = float(collared.sampling.omega[collared.sampling.supports[2]])
+    limit = float(sampling_of(collared).omega[sampling_of(collared).supports[2]])
     expected = -0.5 * channel_collar_rate(
         grid.omega, limit, width, boundary.reference_length
     )
@@ -529,7 +558,7 @@ def test_the_reported_energy_at_a_limit_is_conserved_to_the_sep_s_bound(
     record_property("v7b_drift_allowed", (drift / energy[0], allowed / energy[0]))
     assert drift <= allowed
     for one in result.fields:
-        assert np.all(one[:, 0][~problem.route.channel_mask] == 0.0)
+        assert np.all(one[:, 0][~channel_mask_of(problem)] == 0.0)
 
 
 def _final(guide, state):
@@ -572,8 +601,11 @@ def test_raised_limits_depart_from_the_full_guide_as_the_dropped_light_does(
         eta = float(np.sum(np.abs(reference[:, 0][dropped]) ** 2) / total)
         final, other = _final(raised, state * mask[:, None])
         # The raised guide's projection applied to the reference's polarisation.
+        assert maps is not None
+        raised_maps = other._workspace.stage_source._general
+        assert raised_maps is not None
         workspace.stage_source._general = dataclasses.replace(
-            maps, projection=other._workspace.stage_source._general.projection
+            maps, projection=raised_maps.projection
         )
         projected = workspace.lab_source(reference, 0.0)[:, 0]
         workspace.stage_source._general = maps

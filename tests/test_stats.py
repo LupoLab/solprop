@@ -6,6 +6,7 @@
 
 import re
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -908,7 +909,8 @@ def test_a_spec_refuses_edge_bands_it_cannot_use(options, message):
     elif "edge_bands" in options:
         arguments["edge_labels"] = ("LP0,1",)
     with pytest.raises(ProcessingError, match=message):
-        StatsSpec(**(arguments | {k: v for k, v in options.items() if k != "names"}))
+        given = arguments | {k: v for k, v in options.items() if k != "names"}
+        StatsSpec(**cast("dict[str, Any]", given))
 
 
 def test_edge_energy_is_each_channel_s_energy_in_its_band(field_grid):
