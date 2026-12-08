@@ -686,9 +686,9 @@ implementation, which reproduces it.
 **The implementation in a propagation.** On 2026-12-07 the same relaunch was started
 with the draft implementation
 ([#977](https://github.com/LupoLab/solprop/pull/977)) and the installed provider,
-on 32 cores of an EPYC 7763. A first run, on the draft's commit 1678a372, agreed with the patched
-trial to $3.3\times10^{-12}$ in relative norm at the first saved plane, 2 cm from
-the launch, and was cancelled. The run reported here is a second one, on the commit
+on 32 cores of an EPYC 7763. A first run, on the draft's commit 1678a372, agreed
+with the patched trial to $3.3\times10^{-12}$ in relative norm at the first saved
+plane, 2 cm from the launch, and was cancelled. The run reported here is a second one, on the commit
 6d1c97fb. It agrees with the trial to $1.2\times10^{-11}$ at its first plane and to
 at most $1.0\times10^{-10}$ at every later plane, and its steps are the trial's.
 Neither commit is the head of the draft that section 5 describes; the later commits
@@ -789,7 +789,7 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
   change. The drafting agent then proposed version 6 with no reading of earlier
   descriptors, as ADR-051 asks of a change that moves an identity, and made the
   change in the draft on 2026-12-08 after an instruction to continue. The maintainer
-  has not yet confirmed it explicitly (Q9). In the draft a record without either key
+  confirmed version 6 later that day (Q9). In the draft a record without either key
   is refused and a version-5 descriptor is not read. Results files of earlier
   versions are read as before: opening one never rebuilds a descriptor.
 - `TDSEExecution(hacc_cache=...)` is refused for argon.
@@ -819,8 +819,8 @@ proposal was first written and before its review. The band rule is not implement
 - **The complement.** `kerr_model="optmat_complement"` with a declared
   `cubic_ratio` $r$, as drafted in
   [#977](https://github.com/LupoLab/solprop/pull/977): the source of section 4.7.
-  The ratio is required for this policy, must lie strictly between 0 and 1, and is refused for
-  every other policy. The provider is asked for the first order alone, so the
+  The ratio is required for this policy, must lie strictly between 0 and 1, and is
+  refused for every other policy. The provider is asked for the first order alone, so the
   velocity gauge is admitted, as for the native policy. A drive band is admitted.
   By the maintainer's decision of 2026-12-07 the ratio is recorded in every TDSE
   descriptor and run record whether set or not, as the contributor rules ask of a
@@ -1199,8 +1199,8 @@ SEP.
 - **Q9. Schema and names.** The draft has version 6 of the descriptor schema and
   reads no earlier descriptor (section 5). The maintainer said on 2026-12-07 that
   resuming across versions is not needed and asked why the tag should not change;
-  the change was made on 2026-12-08 after an instruction to continue, and it awaits
-  the maintainer's explicit confirmation.
+  the change was made on 2026-12-08 after an instruction to continue, and the
+  maintainer confirmed it later that day. Decided.
   An earlier text of this question said that keeping version 5 let descriptors of
   earlier files be read; that was wrong, because opening a results file never
   rebuilds a descriptor. Still open: the material rule keeps its identifier
@@ -1303,7 +1303,7 @@ predates this proposal and is not a phase report.
   first run with the installed provider.
 - 2026-12-08: Recorded what the maintainer agreed on 2026-12-07 on Q1 (refuse with
   an override) and Q11 (the name; $r$ declared and measured). The draft gained
-  version 6 of the descriptor schema, which awaits the maintainer's confirmation
+  version 6 of the descriptor schema, which the maintainer confirmed the same day
   (Q9). Section 4.7 and check 16 gained the complement run to the exit, and check 10
   the 40 fs window against 60 fs over the whole relaunch.
 - 2026-12-08: Second independent AI review, of everything added since the first,
@@ -1523,8 +1523,8 @@ faithfully, and the SEP was one revision away from a maintainer's review.
 Every point is answered in Part I as revised on 2026-12-08.
 
 - **R1. Accepted.** The dates are corrected in section 5, Q1, Q11 and the history.
-  Section 5 and Q9 now say what happened on the schema and that it awaits the
-  maintainer's explicit confirmation. Q11 and section 5 say that the measured and
+  Section 5 and Q9 now say what happened on the schema. The maintainer confirmed
+  version 6 on 2026-12-08, after this review. Q11 and section 5 say that the measured and
   compared ratio is the drafting agent's proposal, to which the maintainer agreed.
 - **R2. Accepted.** The abstract, the scope, the example and the policy list of
   section 5, the band rule, and sections 4.5, 6, 8, 10 and 11 name the complement
