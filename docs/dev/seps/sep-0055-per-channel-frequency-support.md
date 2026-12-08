@@ -6,7 +6,7 @@
 | **Title** | Per-channel frequency support on the general modal route |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | Accepted |
+| **Status** | In progress |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,7 +15,7 @@
 | **Requires** | — |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
+| **Implementation** | Opus 5.5 (AI), for John Travers, on `feature/sep-0055-per-channel-frequency-support` |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -1044,6 +1044,7 @@ recorded in Part II when it exists.
   set are checked when their tests are written, and a deviation goes in the phase
   report. Reference 3 and figure 24-4(b) of reference 4 remain unread, as recorded
   above. Part I is frozen.
+- 2026-12-08: Implementation started on `feature/sep-0055-per-channel-frequency-support`.
 
 
 ### AI review — 2026-12-04
