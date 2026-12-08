@@ -102,9 +102,12 @@ provider = ModalGuide.from_step_index(
 
 **The guide must be solved over the run's whole *active* band**, which runs from *half*
 the grid's lowest declared frequency to its highest — so a grid declared over 790–890 nm
-needs a guide from 1.8 µm down. Every channel must still be bound at that long end
-(a $\mathrm{TE}_{01}$ of a 4 µm core is not, and is refused by name), and the node rule
-must resolve the fields there, where they reach furthest into the cladding. The knots
+needs a guide from 1.8 µm down. Every channel of a step-index guide must still be bound
+at that long end (a $\mathrm{TE}_{01}$ of a 4 µm core is not, and is refused by name); a
+graded-index guide carries a channel over only the part of the band where it is bound
+([channels over part of the band](general-modal.md#channels-over-part-of-the-band)). The
+node rule must resolve the fields at the long end, where they reach furthest into the
+cladding. The knots
 are the frequencies the provider is solved at; between them the fields are
 interpolated, and the route gates the interpolated basis's departure from orthonormal
 (`gram_atol`, 1e-4) where the launched spectrum is, and **warns**
@@ -242,11 +245,16 @@ print(grin_guide)
 A centred beam excites only the radially symmetric channels, so an `LP` sector of
 azimuthal order zero is the natural basis for an on-axis launch. Its fields have no
 angular dependence, so its node rule takes two angular nodes by default, which are exact
-(a `TE`/`TM` sector takes nine, a higher `LP` order more). The number of channels
-is bounded by what is still bound at the long end of the active band; a channel too near
-cutoff there is refused by name, with the fraction of its power beyond the matching
-radius. A larger core or contrast, or a grid that reaches less far into the infrared,
-admits more.
+(a `TE`/`TM` sector takes nine, a higher `LP` order more). A channel need not be bound at
+the long end of the active band: under the default `cutoff="drop"` the guide carries it
+from its limit, the lowest knot from which the provider certifies it, and warns when it
+is built ({py:class}`~solprop.exceptions.ChannelSupportWarning`); only the first channel
+must be bound across the whole band
+([channels bound over part of the band](graded-index.md#channels-that-are-bound-over-part-of-the-band)).
+With `cutoff="refuse"` the number of channels is bounded by what is still bound at the
+long end, and a channel too near cutoff there is refused by name, with the fraction of
+its power beyond the matching radius. A larger core or contrast, or a grid that reaches
+less far into the infrared, gives each channel more of the band.
 
 **A launch declared as an incident beam.** `incident=` takes a
 {class}`~solprop.pulses.SpatialPulse`, whose energy is met over the whole beam at the
@@ -375,7 +383,9 @@ the backend; the complete list, with the reason for each, is
 [declared, refused, recorded](general-modal.md#declared-refused-recorded).
 The ones a user meets first:
 
-* a guide that does not span the active band, or a channel not bound at its long end;
+* a guide whose knots do not span the active band; a channel not bound at its long end,
+  on a step-index guide or under `cutoff="refuse"`; and on a graded-index guide, a first
+  channel not bound there;
 * a node rule that truncates or under-resolves the fields (the sampled basis is further
   from orthonormal than `gram_atol`) — refine the rule (`n_r`) or widen it;
 * knots too sparse for the provider's own propagation constants between them — add

@@ -89,7 +89,10 @@ the longitudinal field at a point rather than under an integral.
 A channel above cutoff is not necessarily bound *on this domain*. If more than
 `MAX_EXTERIOR_TAIL_FRACTION` (1e-4) of a channel's power lies beyond the matching
 radius, the exact Bessel continuation rather than the discretised core is
-carrying the mode, and the provider refuses that channel by name. The floor 1e-4 is a
+carrying the mode, and `solve` refuses that channel by name. `solve_partial`, which a
+guide uses under its default `cutoff="drop"`, marks that channel and every later one
+absent at that frequency instead, so the floor, not the cut-off, sets where a channel's
+support begins ([below](#channels-that-are-bound-over-part-of-the-band)). The floor 1e-4 is a
 judgement that has not been verified: the reference cases reach 6.6e-6, a factor 15
 below it, and a channel that should be refused reads 3.2e-4, a factor 3 above, but no
 reference yet ties the fraction to the error of an observable. A refusal near the floor
@@ -256,6 +259,24 @@ the guide warns when it is built (`ChannelSupportWarning`). `cutoff="refuse"` ke
 strict guide, and `limits={"LP0,5": omega}` raises a channel's limit to the knot at or
 above `omega`.
 
+**The limit is not the cut-off.** `solve_partial` ends the certified block at the first
+channel, in eigenvalue order, that is below cut-off *or* holds more than
+`MAX_EXTERIOR_TAIL_FRACTION` of its power beyond the matching radius, so the provider's
+limits are nested and each lies above its channel's cut-off: by the band in which the
+tail exceeds the floor, and then by up to one knot gap, since a limit is a knot. Between
+cut-off and limit the fibre guides the channel and the model does not carry it. The gap
+narrows as `extent` grows: for the 52 µm fibre of SEP 55 with 96 elements, the provider
+accepts one `LP0m` channel at 4.2 µm with `extent=1.6` and two with `extent=3.0`, and
+three against four at 2.1 µm. Below cut-off the model takes the channel as absent. For a
+step profile, Snyder and Love (*Optical Waveguide Theory*, 1983, chapter 24) describe a
+mode of azimuthal order zero as becoming a refracting leaky mode there, and a mode of
+higher order as having in addition tunnelling leaky modes just below cut-off that can
+travel a considerable distance. SEP 55 reads this across to the graded profile without a
+check of its own, so a run whose result depends on light just below a cut-off, in
+particular in a sector of nonzero azimuthal order, is outside the model. Where light
+reaches a limit the run says so (the edge report, below), and the remedy is the one for
+a refusal near the floor: a wider matching radius, or denser knots.
+
 At the rule's frequency `node_rule` certifies the channels that are bound there and
 names them, as `certified_channels`, with their tails in `tail_power_bound`; it still
 refuses when the first channel is not bound, and `tail_bound` gives `nan` for a channel
@@ -290,6 +311,7 @@ supports. The collar is for a guide whose limits move, where it stands for a mod
 radiation at cut-off. On a fixed guide, keep the light above the limits: raise a
 limit only where the spectrum holds little.
 
+(channel-edge-report)=
 #### Launches, noise and the edge report
 
 A launch into a channel is cut to the channel's band. The light below its limit is
