@@ -82,6 +82,7 @@ from solprop.stepper import PIController, RungeKutta
 from solprop.translate.coupled import CoupledFlowTables, ModalMetricTables
 from solprop.translate.general import GeneralModalRoute
 from solprop.translate.modal_tables import (
+    modal_reference,
     modal_transform_tables,
     project_transverse_field,
 )
@@ -172,10 +173,10 @@ def modal_records():
     grin_guide = ModalGuide.from_provider(
         grin, np.linspace(0.99 * grin_omega, 1.01 * grin_omega, 4)
     )
-    printed_tables = modal_transform_tables(
-        dense, np.linspace(0.995 * omega, 1.005 * omega, 4), profile_error=1e-9
+    printed_reference = modal_reference(
+        dense, np.linspace(0.995 * omega, 1.005 * omega, 4)
     )
-    printed_field = printed_tables.electric[0, :, :, 0, :]
+    printed_field = printed_reference.electric[:, :, 0, :]
     printed_wall = wall_operator(
         [MarcatiliMode(125e-6, "He", 1.0, m=index + 1) for index in range(3)],
         np.array([2.30e15, 2.356e15, 2.40e15]),
@@ -221,9 +222,10 @@ def modal_records():
         "ModalTransformTables": modal_transform_tables(
             dense, np.linspace(0.995 * omega, 1.005 * omega, 4), profile_error=1e-9
         ),
+        "ModalReference": printed_reference,
         # A declared transverse field projected onto this guide's one channel: the
         # channel's own profile, so the projection captures all of it.
-        "ProjectedLaunch": project_transverse_field(printed_tables, printed_field),
+        "ProjectedLaunch": project_transverse_field(printed_reference, printed_field),
         # A coupling's account: synthetic per-bin energies, a third captured.
         "CouplingReport": CouplingReport(
             "scalar_paraxial",
@@ -532,6 +534,7 @@ NAMES = sorted(
         "ChannelBasis",
         "ProviderChannelMode",
         "ModalTransformTables",
+        "ModalReference",
         "ProjectedLaunch",
         "CouplingReport",
         "GeneralModalRoute",
@@ -926,6 +929,7 @@ def rounding(block: str) -> str:
         "ChannelBasis",
         "ProviderChannelMode",
         "ModalTransformTables",
+        "ModalReference",
         "ProjectedLaunch",
         "CouplingReport",
         "GeneralModalRoute",

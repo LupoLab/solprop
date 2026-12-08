@@ -98,8 +98,8 @@ along z instead ([varying operators](../numerics/linear-tables.md#the-table)). O
 large multimode set that table can run to gigabytes. `numpy_ref` and a native CPU build run it; a native GPU build refuses it
 ([backends](backends.md)).
 
-**A general modal guide.** Its route — the dense reference and the two execution maps,
-nearly all of a large guide's memory — is built when the simulation is *constructed*,
+**A general modal guide.** Its route — the two execution maps, nearly all of a large
+guide's memory — is built when the simulation is *constructed*,
 so a guide that doesn't fit fails in
 {py:meth}`~solprop.driver.simulation.Simulation.from_waveguide`, before `run`.
 

@@ -1023,7 +1023,7 @@ class Simulation(Displayed):
             basis=basis,
             frame=_plane_frame(problem, self.grid, self.frame),
             medium=self.medium,
-            tables=None if self.general is None else self.general.tables,
+            reference=None if self.general is None else self.general.reference(),
             z=z,
             modes=tuple(self.modes) if basis.kind == "modal" else (),
             guide=self.guide if isinstance(self.guide, ModalGuide) else None,

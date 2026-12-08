@@ -190,8 +190,9 @@ what an envelope route models, and the right choice for a like-for-like comparis
 **What it costs.** A general modal step synthesises the field at every node and
 frequency and projects it back, so it costs roughly the node count times the channel
 count times the frequency count, about a hundred times a capillary step of the same
-grid. The dense maps and the stored E/H reference are held for the whole run
-(`16 × nodes × components × channels × n_omega` bytes each): the
+grid. The two dense maps are held for the whole run
+(`16 × nodes × components × channels × n_omega` bytes each; the E/H reference they
+are built from is not kept): the
 [execution resources](../performance/resources.md#memory) says how that is estimated and budgeted before
 anything is allocated.
 

@@ -95,16 +95,20 @@ swap them.
 `ModalTransformTables`, the flat record a run's kernel problem carries as its
 `transform.modal_tables` leaf. It evaluates the table on the frequency grid a run will
 use -- which need not be the table's own knots, and in general is not -- and stores the
-fields, the reciprocal partners, the coefficient dual, the two execution maps (the
-synthesis and projection of [general modal
+two execution maps (the synthesis and projection of [general modal
 propagation](modal-projection.md#the-synthesis-and-projection-maps))
-and the node geometry as arrays, with frequency last and contiguous. Outside the
+and the node geometry as arrays, with frequency last and contiguous. It holds what a
+run reads and nothing else: the E and H the maps were built from are not kept, and
+{py:func}`~solprop.translate.modal_tables.modal_reference` evaluates them again, as a
+{py:class}`~solprop.translate.modal_tables.ModalReference`, where the launch's coupling
+and the reconstruction of a saved plane read them. Outside the
 table's band the record is explicitly zero rather than extrapolated, and a run whose
 active band leaves the guide's support is refused when the problem is assembled. The
 execution maps are built for a snapshot table only; a moving guide's maps come from
 [its path sampling](moving-modal.md#a-guide-whose-geometry-moves-along-z).
 
-`coordinate_dual` recovers amplitudes from a physical field: contracted against
+{py:meth}`ModalReference.coordinate_dual <solprop.translate.modal_tables.ModalReference.coordinate_dual>`
+recovers amplitudes from a physical field: contracted against
 the six components `(E, H)` at every node it returns the amplitude vector that
 synthesised them, because it is `W^-1` times the same Hermitian Poynting pairing
 the flux metric is built from. Its first three columns are in sqrt(W) m/V and its

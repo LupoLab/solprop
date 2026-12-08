@@ -169,7 +169,8 @@ A graded-index guide has no recorded envelope; its report says so and leaves the
 uncounted. It is *not* $Q$, the record's
 other map ([modal projection](modal-projection.md#the-synthesis-and-projection-maps)),
 which contracts a *polarisation* for a **source** term. For a field you sample yourself,
-{py:func}`~solprop.translate.modal_tables.project_transverse_field` applies the
+{py:func}`~solprop.translate.modal_tables.project_transverse_field` applies, to the
+guide's E/H reference ({py:func}`~solprop.translate.modal_tables.modal_reference`), the
 coordinate dual of the channels' own span, whose E-only closure is exact for a forward
 superposition of the channels.
 

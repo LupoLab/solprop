@@ -812,19 +812,17 @@ def modal_tables_on(problem, run_request, grid, n_nodes=4, n_modes=1, **override
         overrides.pop("z_edges", [0.0, run_request.stepper.z_end]), dtype=float
     )
     positions = len(z_edges)
-    field = np.zeros((positions, n_nodes, 3, n_modes, len(omega)), dtype=complex)
+    intervals = interval_count(positions)
     fields = {
         "omega": omega,
         "omega_fine": fine,
         "z_edges": z_edges,
-        "synthesis": None,
-        "projection": None,
-        "electric": field,
-        "magnetic": field,
-        "backward_electric": None,
-        "backward_magnetic": None,
-        "reciprocal_gram": None,
-        "coordinate_dual": None,
+        "synthesis": np.zeros(
+            (intervals, 1, n_nodes, 3, n_modes, len(omega)), dtype=complex
+        ),
+        "projection": np.zeros(
+            (intervals, 1, n_modes, n_nodes, 3, len(omega)), dtype=complex
+        ),
         "node_xy": np.tile(
             np.stack([np.arange(n_nodes) * 1e-6, np.zeros(n_nodes)], axis=1),
             (positions, 1, 1),
@@ -835,7 +833,7 @@ def modal_tables_on(problem, run_request, grid, n_nodes=4, n_modes=1, **override
         # Nothing is inside the support of an all-zero reference, which is what the
         # mask is for: a fine bin outside it is zero, not an invalid profile.
         "valid": np.zeros((positions, n_modes, len(fine)), dtype=bool),
-        "profile_error": np.zeros((interval_count(positions), len(omega))),
+        "profile_error": np.zeros((intervals, len(omega))),
         "factors": None,
         "gauge_id": "lab",
         "model_id": "hand-built-reference",

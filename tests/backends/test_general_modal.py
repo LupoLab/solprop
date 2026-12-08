@@ -828,18 +828,6 @@ def test_a_leaf_that_is_not_its_record_type_is_refused_by_type(strand, leaf):
         spoiled.validate()
 
 
-def test_the_reference_refuses_a_reference_with_no_execution_map(strand):
-    """A table sampled over a path carries no map, and is refused."""
-    tables = dataclasses.replace(strand.route.tables)
-    object.__setattr__(tables, "synthesis", None)
-    object.__setattr__(tables, "projection", None)
-    problem, run_request = spoiled_problem(
-        strand, maps=("transform", "modal_tables", tables)
-    )
-    with pytest.raises(TranslationError, match="carries neither"):
-        NumpyRefBackend(problem, run_request, grid=strand.grid)
-
-
 def test_the_reference_refuses_moving_maps_without_their_connection(strand):
     """Maps that move with no coupled flow are the adiabatic approximation, refused.
 
@@ -1080,10 +1068,8 @@ def test_the_node_tensor_is_the_susceptibility_of_each_region(strand):
 def test_the_general_chunk_and_ledger_count_the_routes_own_buffers(strand):
     """The route's chunk is its own, and every row it adds is named.
 
-    Including the record's stored reference, which this pass never reads: it is
-    resident for the whole run because the problem owns it, it is the largest group
-    on a guide with many channels, and a budget that did not see it would be wrong
-    by that much.
+    The record carries no E/H reference (SEP 55, Q5), so the ledger names no row
+    for one: the maps are the largest thing the route holds.
     """
     _, state = continuous_wave(strand, [1.0])
     problem, run_request = general_problem(strand, state)
@@ -1091,22 +1077,11 @@ def test_the_general_chunk_and_ledger_count_the_routes_own_buffers(strand):
     ledger = backend.memory_ledger()
     backend.close()
     maps = _general_maps(problem)
-    tables = strand.route.tables
     assert maps is not None
     assert ledger["general_synthesis"] == maps.synthesis.nbytes
     assert ledger["general_projection"] == maps.projection.nbytes
     assert ledger["general_tensor"] == maps.tensor.nbytes
-    for name in (
-        "electric",
-        "magnetic",
-        "backward_electric",
-        "backward_magnetic",
-        "reciprocal_gram",
-        "coordinate_dual",
-    ):
-        stored = getattr(tables, name)
-        assert stored is not None
-        assert ledger[f"general_{name}"] == stored.nbytes
+    assert not any(name.startswith("general_electric") for name in ledger)
     # The six delayed rows are zero on a guide that declares no delayed response,
     # and are named anyway.
     delayed_rows = [
@@ -1129,21 +1104,8 @@ def test_the_general_chunk_and_ledger_count_the_routes_own_buffers(strand):
         for name in _GENERAL_LEDGER_ROWS
         if name not in (*delayed_rows, "general_stage_maps")
     )
-    # A record that certifies no reciprocal basis and stores no dual reports those
-    # rows as zero rather than omitting them.
-    bare = dataclasses.replace(tables)
-    for name in (
-        "backward_electric",
-        "backward_magnetic",
-        "reciprocal_gram",
-        "coordinate_dual",
-    ):
-        object.__setattr__(bare, name, None)
-    rows = general_memory(maps, bare, strand.grid.n_to)
+    rows = general_memory(maps, strand.grid.n_to)
     assert set(rows) == set(_GENERAL_LEDGER_ROWS)
-    assert rows["general_backward_electric"] == 0
-    assert rows["general_coordinate_dual"] == 0
-    assert rows["general_electric"] == ledger["general_electric"] > 0
     # A smaller budget divides the chunk, and the chunk buffers alone with it.
     small = general_node_chunk(3, strand.grid.n_to, 129, 1 << 16)
     assert 1 <= small < maps.n_nodes
@@ -2010,7 +1972,7 @@ def test_two_regions_meet_their_own_kernels_and_only_theirs(strand):
     assert scale > 0.0
     assert_allclose(got[core], expected, rtol=0.0, atol=ROUNDING * scale)
     # The ledger's six delayed rows are non-zero once a delayed term exists.
-    rows = general_memory(maps, tables, grid.n_to)
+    rows = general_memory(maps, grid.n_to)
     delayed_rows = (
         "general_node_drive",
         "general_node_histories",

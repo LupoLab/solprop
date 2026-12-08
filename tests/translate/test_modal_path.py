@@ -453,9 +453,6 @@ def test_the_weights_are_absent_for_maps_that_do_not_move(guide):
     )
     assert transform_weights(constant, 0.5 * LENGTH) is None
     assert transform_weights(None, 0.5 * LENGTH) is None
-    bare = dataclasses.replace(constant)
-    object.__setattr__(bare, "synthesis", None)
-    assert transform_weights(bare, 0.5 * LENGTH) is None
 
 
 def test_the_section_coefficients_are_the_chebyshev_interpolant():
@@ -568,8 +565,6 @@ def test_a_path_without_reciprocal_partners_stores_none_of_them():
     )
     grid = grin_grid()
     tables = path_transform_tables(path, grid.omega, z_end=LENGTH, profile_error=0.0)
-    assert tables.reciprocal_gram is None
-    assert tables.backward_electric is None and tables.backward_magnetic is None
     assert tables.synthesis is not None and tables.synthesis.shape[:2] == (1, 2)
 
 

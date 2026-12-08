@@ -88,7 +88,6 @@ from solprop import fourier
 from solprop.constants import EPS0
 from solprop.exceptions import BackendError
 from solprop.nonlinear.responses import dispersive_cubic
-from solprop.translate.modal_tables import ModalTransformTables
 from solprop.translate.responses import (
     DispersiveKerrTerms,
     KerrForm,
@@ -552,18 +551,13 @@ def dispersive_polarisation(
     return total
 
 
-def general_memory(
-    maps: GeneralMaps, tables: ModalTransformTables, n_to: int
-) -> dict[str, int]:
+def general_memory(maps: GeneralMaps, n_to: int) -> dict[str, int]:
     """Return the bytes the general source holds, one row per named buffer.
 
-    Three groups. The **execution maps** ``S`` and ``Q`` and the per-node tensor are
-    derived once. The **reference** the record carries -- the dense E and H, their
-    reciprocal partners and the coefficient dual -- is resident for the whole run
-    because the problem owns it, and is counted here although this pass reads none of
-    it: it is on the far side of the seam, it is the largest group on a guide with
-    many channels, and a budget that did not see it would be wrong by that much. The
-    **chunk buffers** are the pass's own, and shrink with ``node_chunk``.
+    Two groups. The **execution maps** ``S`` and ``Q`` and the per-node tensor are
+    derived once; the record carries nothing else of size, its E/H reference being
+    rebuilt where it is read and not held by a run (SEP 55, Q5). The **chunk
+    buffers** are the pass's own, and shrink with ``node_chunk``.
 
     Per-stage transients are **not** counted: the doubling weights, the inverse
     transform's output beside the zero-filled buffer it replaces, the conjugated
@@ -576,8 +570,6 @@ def general_memory(
     ----------
     maps : GeneralMaps
         The derived maps of one problem.
-    tables : solprop.translate.modal_tables.ModalTransformTables
-        The record the maps came from, whose stored reference is resident.
     n_to : int
         Fine time samples of the run's grid, positive.
 
@@ -587,12 +579,9 @@ def general_memory(
         Byte counts keyed by buffer name, each counted once: ``general_synthesis``,
         ``general_projection`` -- every coefficient of a moving guide's maps --
         ``general_stage_maps``, the two maps a moving guide's stage evaluates (zero
-        otherwise), and ``general_tensor``; the resident reference
-        ``general_electric``, ``general_magnetic``, ``general_backward_electric``,
-        ``general_backward_magnetic``, ``general_reciprocal_gram`` and
-        ``general_coordinate_dual``, zero where the record leaves one empty; and the
-        chunk buffers ``general_scaled_state``, ``general_node_spectrum``,
-        ``general_node_field``, ``general_node_pair``, ``general_node_weighted``,
+        otherwise), and ``general_tensor``; and the chunk buffers
+        ``general_scaled_state``, ``general_node_spectrum``, ``general_node_field``,
+        ``general_node_pair``, ``general_node_weighted``,
         ``general_node_polarisation`` and ``general_node_source``.
     """
     item = np.dtype(np.complex128).itemsize
@@ -600,13 +589,6 @@ def general_memory(
     chunk = maps.node_chunk
     components = int(maps.synthesis.shape[1])
     n_omega = int(maps.synthesis.shape[3])
-    optional = ("backward_electric", "backward_magnetic", "reciprocal_gram")
-    resident = {
-        f"general_{name}": int(getattr(tables, name).nbytes)
-        if getattr(tables, name) is not None
-        else 0
-        for name in ("electric", "magnetic", *optional, "coordinate_dual")
-    }
     delayed = {
         # The delayed pass holds, per node of a chunk: the real drive, the six
         # stored pair histories, their doubled transform and one convolved history
@@ -640,7 +622,6 @@ def general_memory(
         if not maps.moving
         else int(maps.synthesis.nbytes + maps.projection.nbytes),
         "general_tensor": int(maps.tensor.nbytes),
-        **resident,
         "general_scaled_state": maps.n_modes * n_omega * item,
         "general_node_spectrum": chunk * components * n_omega * item,
         "general_node_field": chunk * components * n_to * item,

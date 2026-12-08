@@ -1544,7 +1544,7 @@ class PropagationProblem:
                     "selected parity partner, in n_modes and keeps n_pol = 1"
                 )
                 raise TranslationError(msg)
-            channels = int(tables.electric.shape[3])
+            channels = tables.n_modes
             if channels != n_modes:
                 msg = (
                     f"transform.modal_tables describes {channels} channel(s) and the "
@@ -1580,7 +1580,7 @@ class PropagationProblem:
                     f"declares {regions}"
                 )
                 raise TranslationError(msg)
-            components = int(tables.electric.shape[2])
+            components = tables.n_components
             if regional.n_components != components:
                 msg = (
                     f"responses.regional_responses contracts over "
@@ -2247,8 +2247,8 @@ def debug_summary(problem: PropagationProblem, stats: StatsSpec | None = None) -
         high = float(tables.omega_fine[support[-1]])
         rows.extend(
             [
-                f"  modal tables:  {int(tables.electric.shape[3])} channel(s) on "
-                f"{int(tables.electric.shape[1])} nodes, "
+                f"  modal tables:  {tables.n_modes} channel(s) on "
+                f"{tables.n_nodes} nodes, "
                 f"{tables.omega.size} coarse and {tables.omega_fine.size} fine bins",
                 f"  guide support: {2 * np.pi * C / high * 1e9:.1f} to "
                 f"{2 * np.pi * C / low * 1e9:.1f} nm, frozen rule "

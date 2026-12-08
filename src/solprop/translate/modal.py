@@ -735,7 +735,7 @@ def general_modal_transform(
         msg = "a general modal transform needs the guide's channels in state order"
         raise TranslationError(msg)
     reference = modes[0]
-    n_modes = int(tables.electric.shape[3])
+    n_modes = tables.n_modes
     aeff = tabulate(
         lambda z: np.array([reference.aeff(float(one)) for one in z]),
         0.0,
@@ -747,7 +747,7 @@ def general_modal_transform(
         "general modal transform: %d channels on %d nodes, %d fine frequencies, "
         "gauge %s",
         n_modes,
-        tables.electric.shape[1],
+        tables.n_nodes,
         tables.omega_fine.size,
         tables.gauge_id,
     )

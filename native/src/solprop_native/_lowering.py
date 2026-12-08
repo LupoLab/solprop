@@ -855,8 +855,6 @@ def _lower_general(
     tables = problem.transform.modal_tables
     if tables is None:
         return
-    assert tables.synthesis is not None
-    assert tables.projection is not None
     assert chunk is not None
     regional = problem.responses.regional_responses
     owner, delayed_tensor, delayed_spectrum = node_delayed_maps(tables, regional)
@@ -870,7 +868,7 @@ def _lower_general(
     general.map_intervals, general.map_n_deg = (
         int(one) for one in tables.synthesis.shape[:2]
     )
-    general.components = int(tables.electric.shape[2])
+    general.components = tables.n_components
     general.nodes = int(tables.region_index.size)
     general.node_chunk = chunk
     general.responses = 0 if delayed_tensor is None else delayed_tensor.shape[0]

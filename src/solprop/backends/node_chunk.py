@@ -676,7 +676,7 @@ def general_planned_chunk(problem: PropagationProblem, plan: NodeChunkPlan) -> i
         plan.requested
         if plan.requested is not None
         else general_node_chunk(
-            int(tables.electric.shape[2]),
+            tables.n_components,
             problem.grids.n_to,
             int(tables.omega_fine.size),
             plan.budget,

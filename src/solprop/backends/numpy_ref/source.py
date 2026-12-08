@@ -1068,7 +1068,6 @@ def _general_maps(
     tables = problem.transform.modal_tables
     if tables is None:
         return None
-    assert tables.synthesis is not None and tables.projection is not None
     chunk = general_planned_chunk(
         problem, plan_node_chunk(problem) if plan is None else plan
     )

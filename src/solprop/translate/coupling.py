@@ -45,7 +45,7 @@ from solprop.spatial import FluxSide, SpatialMedium
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.coupled import metric_at
 from solprop.translate.linop import LinearOperator
-from solprop.translate.modal_tables import ModalTransformTables
+from solprop.translate.modal_tables import ModalReference
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import flux_of
 from solprop.translate.spatial import axial_admittance
@@ -160,7 +160,7 @@ def input_port(
     basis: PlaneBasis,
     frame: dict[str, object] | None,
     medium: SpatialMedium | None = None,
-    tables: ModalTransformTables | None = None,
+    reference: ModalReference | None = None,
     side: FluxSide | None = None,
     z: float | None = None,
     modes: Sequence[Mode] = (),
@@ -190,9 +190,10 @@ def input_port(
         uncalibrated.
     medium : solprop.spatial.SpatialMedium or None, optional
         The bulk medium of a spatial route, for the reference index.
-    tables : solprop.translate.modal_tables.ModalTransformTables or None, optional
-        The E/H reference of a general guide; sampled into the port when the guide
-        does not move.
+    reference : solprop.translate.modal_tables.ModalReference or None, optional
+        The E/H reference of a general guide that does not move
+        (:meth:`solprop.translate.general.GeneralModalRoute.reference`), sampled
+        into the port; ``None`` for any other run, a moving guide's included.
     side : {'before', 'after'} or None, optional
         Side of a declared jump at the entrance.
     z : float or None, optional
@@ -223,20 +224,17 @@ def input_port(
     nodes = weights = electric = magnetic = None
     models: tuple[str, ...] = ("same_basis",)
     profiles = contrast = frequency = None
-    if tables is not None:
-        synthesis = tables.synthesis
-        moves = synthesis is not None and synthesis.shape[0] * synthesis.shape[1] > 1
-        if not moves:
-            nodes = tables.node_xy[0]
-            weights = tables.weights[0]
-            # Internal-convention reference, conjugated to the optics convention of
-            # a plane's samples.
-            electric = np.conj(tables.electric[0])
-            magnetic = np.conj(tables.magnetic[0])
-            if guide is not None:
-                index, contrast = guide_contrast(guide, grid)
-                frequency = step_index_frequency(guide, grid, z)
-                models = ("same_basis", "vector_paraxial")
+    if reference is not None:
+        nodes = reference.node_xy
+        weights = reference.weights
+        # Internal-convention reference, conjugated to the optics convention of a
+        # plane's samples.
+        electric = np.conj(reference.electric)
+        magnetic = np.conj(reference.magnetic)
+        if guide is not None:
+            index, contrast = guide_contrast(guide, grid)
+            frequency = step_index_frequency(guide, grid, z)
+            models = ("same_basis", "vector_paraxial")
     if route == "modal" and modes:
         try:
             profiles = ScalarModeBasis.from_modes(modes, grid, z)

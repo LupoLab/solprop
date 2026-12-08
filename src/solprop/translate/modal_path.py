@@ -25,6 +25,7 @@ from numpy.polynomial import chebyshev as chebyshev_basis
 from numpy.typing import ArrayLike
 from scipy.interpolate import CubicSpline
 
+from solprop._ownership import hold
 from solprop.exceptions import ModeError
 from solprop.modes.connection import ModalConnection, band_connection
 from solprop.modes.path import ModalPathTable
@@ -33,8 +34,8 @@ from solprop.modes.vector import ChannelBasis, ModalProvider
 from solprop.translate.chebyshev import EDGE_SLACK_FRACTION
 from solprop.translate.modal_tables import (
     ModalTransformTables,
-    coordinate_dual,
-    projection_map,
+    band_chunks,
+    band_flux,
 )
 
 __all__ = [
@@ -141,7 +142,7 @@ def transform_weights(
     >>> transform_weights(None, 0.5) is None
     True
     """
-    if tables is None or tables.synthesis is None:
+    if tables is None:
         return None
     intervals, degrees = (int(one) for one in tables.synthesis.shape[:2])
     if intervals * degrees == 1:
@@ -173,9 +174,10 @@ def path_transform_tables(
     electric profile, ``Q = W^-1 conj(e) w / 4`` with **that position's** area
     weights -- and each section's samples become Chebyshev coefficients along z
     (:func:`section_coefficients`), which is the ``(n_intervals, n_deg)`` layout the
-    record's maps have always had. The dense reference, its partners, the coordinate
-    dual, the node positions and the weights are stored at the section edges, which
-    are the record's ``z_edges``; the region index is the path's one per node.
+    record's maps have always had. The node positions and the weights are stored at
+    the section edges, which are the record's ``z_edges``; the region index is the
+    path's one per node. The E/H reference is not stored (SEP 55, Q5): the
+    processing functions solve a moving guide again at each plane.
 
     Outside the band the maps are explicitly zero, as a snapshot's are.
 
@@ -225,7 +227,6 @@ def path_transform_tables(
     reference = first.samples[0][0]
     modes = int(reference.electric.shape[2])
     nodes = int(first.nodes.weights.size)
-    inside = (first.omega[0] <= coarse) & (coarse <= first.omega[-1])
     inside_fine = (first.omega[0] <= fine) & (fine <= first.omega[-1])
     width = path.degree + 1
     synthesis = np.zeros((kept, width, nodes, 3, modes, coarse.size), np.complex128)
@@ -233,40 +234,25 @@ def path_transform_tables(
     for section in range(kept):
         for position, table in enumerate(sampled.section_tables(section)):
             weights = table.nodes.weights
-            for column in np.flatnonzero(inside):
-                sample = table.evaluate(float(coarse[column]), float(table.z[0]))
-                synthesis[section, position, :, :, :, column] = sample.electric
-                projection[section, position, :, :, :, column] = projection_map(
-                    sample, weights
+            # The snapshot record's arithmetic (modal_transform_tables) at this
+            # position, with its own area weights.
+            for columns, electric, magnetic in band_chunks(
+                table, coarse, float(table.z[0])
+            ):
+                inverse = np.linalg.inv(band_flux(electric, magnetic, weights))
+                projected = np.einsum("wmn,wqcn->wmqc", inverse, electric.conj())
+                projected *= weights[None, None, :, None] / 4
+                projection[section, position][..., columns] = np.moveaxis(
+                    projected, 0, -1
+                )
+                synthesis[section, position][..., columns] = np.moveaxis(
+                    electric, 0, -1
                 )
     synthesis = section_coefficients(synthesis)
     projection = section_coefficients(projection)
     ends = [sampled.section_tables(index)[0] for index in range(kept)]
     ends.append(sampled.section_tables(kept - 1)[-1])
-    reciprocal = reference.reciprocal_gram is not None
-    shape = (len(ends), nodes, 3, modes, coarse.size)
-    electric = np.zeros(shape, np.complex128)
-    magnetic = np.zeros(shape, np.complex128)
-    backward = [
-        np.zeros(shape, np.complex128) if reciprocal else None for _ in range(2)
-    ]
-    gram = (
-        np.zeros((len(ends), modes, modes, coarse.size), np.complex128)
-        if reciprocal
-        else None
-    )
-    dual = np.zeros((len(ends), modes, nodes, 6, coarse.size), np.complex128)
-    for row, table in enumerate(ends):
-        for column in np.flatnonzero(inside):
-            sample = table.evaluate(float(coarse[column]), float(table.z[0]))
-            electric[row, :, :, :, column] = sample.electric
-            magnetic[row, :, :, :, column] = sample.magnetic
-            dual[row, :, :, :, column] = coordinate_dual(sample, table.nodes.weights)
-            if backward[0] is not None and backward[1] is not None:
-                backward[0][row, :, :, :, column] = sample.backward_electric
-                backward[1][row, :, :, :, column] = sample.backward_magnetic
-            if gram is not None:
-                gram[row, :, :, column] = sample.reciprocal_gram
+    inside = (first.omega[0] <= coarse) & (coarse <= first.omega[-1])
     logger.debug(
         "moving modal transform tables: %d channels on %d nodes, %d section(s) at "
         "degree %d, %d of %d coarse frequencies inside the band",
@@ -281,14 +267,8 @@ def path_transform_tables(
         coarse,
         fine,
         edges[: kept + 1],
-        synthesis,
-        projection,
-        electric,
-        magnetic,
-        backward[0],
-        backward[1],
-        gram,
-        dual,
+        hold(synthesis),
+        hold(projection),
         np.stack([table.nodes.xy for table in ends]),
         np.stack([table.nodes.weights for table in ends]),
         first.nodes.region_index,

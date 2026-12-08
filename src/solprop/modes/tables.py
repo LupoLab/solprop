@@ -825,6 +825,56 @@ class DenseModalTable(Displayed):
             reciprocal_gram=reciprocal,
         )
 
+    def evaluate_band(
+        self, omega: Float[np.ndarray, " n_band"], z: float
+    ) -> tuple[
+        Complex[np.ndarray, "n_band n_nodes 3 n_modes"],
+        Complex[np.ndarray, "n_band n_nodes 3 n_modes"],
+    ]:
+        """Interpolate E and H at several frequencies at once.
+
+        The fields :meth:`evaluate` interpolates at one frequency, by the same cubic
+        and the same arithmetic, at every frequency of `omega`: a record built over
+        thousands of a run's bins evaluates them in one call rather than a sample
+        each.
+
+        Parameters
+        ----------
+        omega : numpy.ndarray
+            Angular frequencies in rad/s inside the knot interval, shape (n_band,).
+        z : float
+            Position in m inside the knot interval, or the snapshot position.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            E in V/m and H in A/m per sqrt(W), each shape (n_band, n_nodes, 3,
+            n_modes).
+
+        Raises
+        ------
+        ModeError
+            If a frequency or the position lies outside the table.
+        """
+        values = np.asarray(omega, dtype=np.float64)
+        if (
+            values.ndim != 1
+            or np.any(values < self.omega[0])
+            or np.any(values > self.omega[-1])
+            or not self.z[0] <= z <= self.z[-1]
+        ):
+            raise ModeError("modal table does not extrapolate frequency or z")
+
+        def _field(name: str) -> Complex[np.ndarray, "n_band n_nodes 3 n_modes"]:
+            along_omega = self._omega_splines[name](values)
+            return np.asarray(
+                along_omega[0]
+                if len(self.z) == 1
+                else CubicSpline(self.z, along_omega, axis=0, extrapolate=False)(z)
+            )
+
+        return _field("electric"), _field("magnetic")
+
     def flux_metric(
         self, omega: float, z: float
     ) -> Complex[np.ndarray, "n_modes n_modes"]:

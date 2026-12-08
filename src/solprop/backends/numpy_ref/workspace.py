@@ -1319,10 +1319,7 @@ class NumpyWorkspace:
         general: dict[str, int] = dict.fromkeys(_GENERAL_LEDGER_ROWS, 0)
         maps = self.stage_source.general
         if maps is not None:
-            # The route exists exactly when the tables do (`_general_maps`).
-            tables = problem.transform.modal_tables
-            assert tables is not None
-            general = general_memory(maps, tables, problem.grids.n_to)
+            general = general_memory(maps, problem.grids.n_to)
         return adams_memory(problem, self._stepper) | {
             # The rows' one definition, in `solprop.backends.memory`.
             **reference_base_memory(
@@ -1392,12 +1389,6 @@ _GENERAL_LEDGER_ROWS = (
     "general_projection",
     "general_stage_maps",
     "general_tensor",
-    "general_electric",
-    "general_magnetic",
-    "general_backward_electric",
-    "general_backward_magnetic",
-    "general_reciprocal_gram",
-    "general_coordinate_dual",
     "general_scaled_state",
     "general_node_spectrum",
     "general_node_field",

@@ -320,14 +320,6 @@ def _check_modal_route(problem: "PropagationProblem") -> None:
         )
         raise TranslationError(msg)
     _check_dense_metric(tables, metric)
-    if tables.synthesis is None or tables.projection is None:
-        msg = (
-            "solprop executes a general modal guide through the synthesis and "
-            "projection maps of transform.modal_tables, and this problem carries "
-            "neither: a reference sampled over a path of positions has no execution "
-            "map"
-        )
-        raise TranslationError(msg)
     if tables.synthesis.shape[0] != 1 or tables.synthesis.shape[1] != 1:
         _check_moving_maps(problem)
     weight = problem.linear.power_weight_constant
