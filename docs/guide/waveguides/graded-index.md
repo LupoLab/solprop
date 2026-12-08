@@ -243,3 +243,31 @@ wavelength=...)` uses it, and `prop_gnlse` passes its `wavelength`
 ([GNLSE page](gnlse.md)). Without it `from_mode` falls back to the median-knot
 surrogate, which on a graded-index guide can be tens of per cent off the area at the
 pump.
+
+### Channels that are bound over part of the band
+
+A channel of a graded-index guide is bound only above its cut-off, so on a wide band
+the higher channels are bound over its upper part alone. `GradedIndexProvider.solve`
+refuses such a channel by name; `solve_partial` returns the channels it can certify at
+that frequency and marks the rest absent, and `ModalGuide.from_provider` uses it under
+its default `cutoff="drop"`. Each channel is then carried from its **limit**, the
+lowest knot from which it is certified at every knot up to the top of the band, and
+the guide warns when it is built (`ChannelSupportWarning`). `cutoff="refuse"` keeps the
+strict guide, and `limits={"LP0,5": omega}` raises a channel's limit to the knot at or
+above `omega`.
+
+At the rule's frequency `node_rule` certifies the channels that are bound there and
+names them, as `certified_channels`, with their tails in `tail_power_bound`; it still
+refuses when the first channel is not bound, and `tail_bound` gives `nan` for a channel
+that is not. The guide takes each other channel's certificate at its own limit. Each
+channel's propagation constant is a cubic over its own knots, held to `beta_rtol` at
+the first gap above its limit as well as at the guide's usual held-out frequencies,
+and `ProviderChannelMode.support` gives its band. The printed guide reports each limit
+with the tail fraction there and the interpolated Gram defect over the first gap above
+it (`ChannelLimit`). Both are largest at the limit, where the field reaches furthest
+into the cladding. On the 52 µm fibre of SEP 55 at 193 knots the defect is 7e-5 to
+1e-3, and its floor is the tail fraction at the limit, so more knots reduce it only
+until it reaches that floor.
+
+A general modal run does not yet propagate a guide with a partial channel (SEP 55,
+phase 3) and refuses it by name.

@@ -1298,6 +1298,18 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
         ),
         _keyword("knots", _integer(4), "advanced", "Frequency knots across the band."),
         _keyword("n_r", _integer(1), "advanced", "Radial nodes per element."),
+        _keyword(
+            "cutoff",
+            _choice("drop", "refuse"),
+            "advanced",
+            "Carry a channel from its limit up, or refuse a guide that drops one.",
+        ),
+        _keyword(
+            "limits",
+            _MAPPING,
+            "advanced",
+            "Raised channel limits, rad/s, by channel label.",
+        ),
     ),
     "gamma3": _type(
         "nonlinear",

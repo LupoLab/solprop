@@ -818,6 +818,18 @@ def general_modal_route(
             "FFT order about omega_0"
         )
         raise TranslationError(msg)
+    if sampling.partial:
+        # SEP 55, phase 2: the guide carries per-channel supports; the route does
+        # not yet mask them (phase 3), and a run that ignored them would propagate
+        # the absent channels' zeros through a singular Gram.
+        absent = [limit.label for limit in sampling.limit_report if limit.knot]
+        msg = (
+            f"this guide carries {', '.join(absent)} over part of its band, and the "
+            "general modal route does not yet propagate a channel with a partial "
+            "support: build the guide with cutoff='refuse', fewer channels or a "
+            "wider matching radius"
+        )
+        raise TranslationError(msg)
     _check_active_band(sampling.omega_span, grid)
     if sampling.path is not None:
         return _moving_route(

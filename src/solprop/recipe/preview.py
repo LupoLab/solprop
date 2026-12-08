@@ -256,22 +256,27 @@ def modes(recipe: "Recipe", z: float | None = None) -> ModeSetPreview:
         except ModeError:
             zero = None
         area = aeff(mode, at)
+        # A channel present over part of the band (SEP 55) is read over its support,
+        # and the preview holds nan below its limit.
+        inside, own = _support(mode, omega, limits)
+        band = omega[inside]
         mismatch, roots = _phase_matching(
-            mode, channels[0], omega, z=at, pump=pump, pulse=pulse, limits=limits
+            mode, channels[0], band, z=at, pump=pump, pulse=pulse, limits=own
         )
+        gamma = _gamma(mode, band, area, grid.reference_wavelength, at)
         previews.append(
             ModePreview(
                 label=mode.channel_label.display_label,
-                neff_minus_one=np.real(mode.neff_minus_one(omega, at)),
-                beta=beta(mode, omega, at),
-                beta1=beta1(mode, omega, at),
-                beta2=beta2(mode, omega, at),
-                beta3=beta3(mode, omega, at),
-                alpha=alpha(mode, omega, at),
+                neff_minus_one=_spread(inside, np.real(mode.neff_minus_one(band, at))),
+                beta=_spread(inside, beta(mode, band, at)),
+                beta1=_spread(inside, beta1(mode, band, at)),
+                beta2=_spread(inside, beta2(mode, band, at)),
+                beta3=_spread(inside, beta3(mode, band, at)),
+                alpha=_spread(inside, alpha(mode, band, at)),
                 aeff=area,
                 zdw=zero,
-                gamma=_gamma(mode, omega, area, grid.reference_wavelength, at),
-                phase_mismatch=mismatch,
+                gamma=None if gamma is None else _spread(inside, gamma),
+                phase_mismatch=None if mismatch is None else _spread(inside, mismatch),
                 rdw=roots,
             )
         )
@@ -349,6 +354,44 @@ def _pump(  # noqa: PLR0911 - one return per case of the linear condition
     except ToolsError:
         return pump, {}
     return pump, pulse
+
+
+def _support(
+    mode: "Mode",
+    omega: Float[np.ndarray, " n_omega"],
+    limits: tuple[float, float],
+) -> tuple[np.ndarray, tuple[float, float]]:
+    """Return where in the band a mode is present, and its wavelength limits there.
+
+    - ``omega``: the band, rad/s, ascending.
+    - ``limits``: the band's shortest and longest wavelengths, m.
+    - Returns: a boolean mask over `omega` (all true for a mode that declares no
+      ``support``) and the limits cut to the support.
+    """
+    support = getattr(mode, "support", None)
+    if support is None:
+        return np.ones(omega.shape, dtype=bool), limits
+    lower, upper = support
+    inside = (omega >= lower) & (omega <= upper)
+    return inside, (
+        max(limits[0], 2 * np.pi * _C / upper),
+        min(limits[1], 2 * np.pi * _C / lower),
+    )
+
+
+def _spread(
+    inside: np.ndarray, values: Float[np.ndarray, " n_inside"]
+) -> Float[np.ndarray, " n_omega"]:
+    """Put values read over a mode's support back on the band, nan outside it.
+
+    - ``inside``: the mask :func:`_support` returns.
+    - Returns: the values on the whole band; `values` itself where the mode covers it.
+    """
+    if np.all(inside):
+        return np.asarray(values)
+    out = np.full(inside.shape, np.nan, dtype=np.asarray(values).dtype)
+    out[inside] = values
+    return out
 
 
 def _phase_matching(

@@ -9,11 +9,13 @@
 the symmetric variational problem with continuous linear elements on a declared radial
 domain, matched to an exact decaying exterior whose material is explicit, refining the
 truncation radius independently of the mesh. Hybrid HE/EH sectors are refused
-(TE/TM evidence cannot qualify hybrid GRIN), and a channel with more than
-:data:`MAX_EXTERIOR_TAIL_FRACTION` of its power beyond the matching radius is refused
-by name rather than masked. The core law is a :class:`RadialPermittivity`;
-:class:`PowerLawPermittivity` is the finite power-law profile. The manual page is
-``docs/guide/waveguides/graded-index.md``.
+(TE/TM evidence cannot qualify hybrid GRIN). A channel below cutoff, or with more
+than :data:`MAX_EXTERIOR_TAIL_FRACTION` of its power beyond the matching radius, is
+refused by name by :meth:`~GradedIndexProvider.solve`; the provider is a
+:class:`~solprop.modes.vector.PartialModalProvider`, and
+:meth:`~GradedIndexProvider.solve_partial` marks such a channel absent instead. The
+core law is a :class:`RadialPermittivity`; :class:`PowerLawPermittivity` is the finite
+power-law profile. The manual page is ``docs/guide/waveguides/graded-index.md``.
 """
 
 import json
@@ -301,6 +303,8 @@ class _RadialSolution:
     profiles: Float[np.ndarray, "n_radial_profiles n_modes_profiles"]
     beta: Float[np.ndarray, " n_modes_beta"]
     residual: Float[np.ndarray, " n_modes_residual"]
+    """One column, entry or element per **certified** channel: the leading block
+    of the provider's channels that a partial solve kept, or all of them."""
     norms: dict[tuple[float, float], Float[np.ndarray, " n_modes"]] = field(
         default_factory=dict, repr=False
     )
@@ -311,13 +315,16 @@ class _RadialSolution:
 class GradedIndexProvider(Displayed):
     """Solve bound radial vector sectors on an explicitly refined finite domain.
 
-    A channel too close to cutoff for the declared finite domain is refused by
-    name: more than :data:`MAX_EXTERIOR_TAIL_FRACTION` of its power beyond the
-    matching radius means the exact exterior continuation, not the discretised
-    core, carries the mode. A returned
-    :class:`~solprop.modes.vector.ModalSample` is therefore always fully valid --
-    ``valid`` is all ``True`` -- because an unsupported channel is refused rather
-    than masked.
+    A channel too close to cutoff for the declared finite domain is not certified:
+    more than :data:`MAX_EXTERIOR_TAIL_FRACTION` of its power beyond the matching
+    radius means the exact exterior continuation, not the discretised core, carries
+    the mode. :meth:`solve` refuses such a channel, or one below cutoff, by name,
+    so its sample is fully valid. :meth:`solve_partial` (the
+    :class:`~solprop.modes.vector.PartialModalProvider` refinement) solves the
+    channels in order and ends the valid block at the first that fails, which
+    keeps the supports of one sector nested: the channels are ordered by
+    eigenvalue, and a cutoff is that eigenvalue crossing the exterior's. Either
+    refuses when the first channel fails.
 
     Attributes
     ----------
@@ -605,12 +612,18 @@ class GradedIndexProvider(Displayed):
         return axis / exterior - 1
 
     @host_blas()
-    def _solution(self, omega: float, z: float) -> _RadialSolution:
+    def _solution(
+        self, omega: float, z: float, *, partial: bool = False
+    ) -> _RadialSolution:
         """Solve the variational eigenproblem with an exact exterior.
 
         - ``omega``: positive angular frequency in rad/s.
         - ``z``: position in m within the declared path.
-        - Returns: dimensionless radial mesh, profiles, beta and interface defects.
+        - ``partial``: end the certified block at the first channel below cutoff or
+          above the tail floor instead of refusing it; the first channel is refused
+          either way.
+        - Returns: dimensionless radial mesh, profiles, beta and interface defects of
+          the certified channels.
         """
         radius = self._radius(z)
         if (
@@ -649,6 +662,7 @@ class GradedIndexProvider(Displayed):
         order = self.azimuthal_order if self.family == "LP" else 1
         profiles = np.zeros((len(nodes), self.count))
         values, residual = np.zeros(self.count), np.zeros(self.count)
+        solved = self.count
         for channel in range(self.count):
             eigenindex = len(a) - channel - 1
 
@@ -681,6 +695,10 @@ class GradedIndexProvider(Displayed):
 
             margin = 64 * np.finfo(float).eps * max(abs(lower), abs(upper))
             if equation(lower + margin) <= 0:
+                if partial and channel:
+                    # Ordered by eigenvalue: every later channel is below cutoff too.
+                    solved = channel
+                    break
                 raise ModeError("requested radial channel is below cutoff")
             value = brentq(
                 equation,
@@ -697,6 +715,11 @@ class GradedIndexProvider(Displayed):
             residual[channel] = np.linalg.norm(
                 matrix @ vector - value * (b @ vector)
             ) / (np.linalg.norm(matrix) * np.linalg.norm(vector))
+        profiles, values, residual = (
+            profiles[:, :solved],
+            values[:solved],
+            residual[:solved],
+        )
         # P1 fields have a first-order derivative trace error. Report it instead
         # of mistaking the algebraic eigenpair residual for Maxwell continuity.
         residual = np.maximum(
@@ -704,14 +727,40 @@ class GradedIndexProvider(Displayed):
         )
         # Fix each scalar eigenfunction by its largest component, independently of
         # the eigensolver's arbitrary sign and of the requested evaluation nodes.
-        signs = np.sign(
-            profiles[np.argmax(abs(profiles), axis=0), np.arange(self.count)]
-        )
+        signs = np.sign(profiles[np.argmax(abs(profiles), axis=0), np.arange(solved)])
         solution = _RadialSolution(
             nodes, profiles * signs, np.sqrt(values) / radius, residual
         )
-        self._require_bound_channels(solution, omega, radius)
-        return solution
+        if not partial:
+            self._require_bound_channels(solution, omega, radius)
+            return solution
+        return self._certified(solution, omega, radius)
+
+    def _certified(
+        self, solution: _RadialSolution, omega: float, radius: float
+    ) -> _RadialSolution:
+        """Cut a solution at its first channel above the tail floor.
+
+        - ``omega``: positive angular frequency in rad/s.
+        - ``radius``: core radius in m.
+        - Returns: the leading channels the floor certifies; the first channel is
+          refused by name if it is not.
+        """
+        outside = self._tail_fraction(solution, omega, radius, self.extent * radius)
+        failing = np.flatnonzero(outside > MAX_EXTERIOR_TAIL_FRACTION)
+        if not failing.size:
+            return solution
+        if failing[0] == 0:
+            self._require_bound_channels(solution, omega, radius)
+        kept = int(failing[0])
+        key = (omega, radius)
+        return _RadialSolution(
+            solution.nodes,
+            solution.profiles[:, :kept],
+            solution.beta[:kept],
+            solution.residual[:kept],
+            {key: solution.norms[key][:kept]},
+        )
 
     def _trace_defect(
         self,
@@ -868,16 +917,22 @@ class GradedIndexProvider(Displayed):
         -------
         ModalNodeRule
             Core/exterior ownership on the declared finite domain, with the exactly
-            integrated discarded-power fraction of each channel in its identity.
+            integrated discarded-power fraction of each channel it certifies in its
+            identity: ``certified_channels`` names them, the leading channels that
+            are bound at `omega` (:meth:`solve_partial`), and ``tail_power_bound``
+            holds their fractions in that order. A guide takes each other channel's
+            certificate at that channel's own limit.
 
         Raises
         ------
         ModeError
-            If the frequency, the position or a requested channel is unusable.
+            If the frequency or the position is unusable, or the first channel is
+            not bound at `omega`.
         """
         n_r = 4 if n_r is None else n_r
         radius = self._radius(z)
-        tails = self.tail_bound(omega, z, outer_radius=self.extent * radius)
+        bounds = self.tail_bound(omega, z, outer_radius=self.extent * radius)
+        tails = bounds[np.isfinite(bounds)]
         if n_theta is None:
             n_theta = (
                 # An LP sector of azimuthal order zero is one scalar profile in a
@@ -906,6 +961,9 @@ class GradedIndexProvider(Displayed):
             {
                 **rule.identity,
                 "tail": "exact Bessel continuation beyond the matching radius",
+                "certified_channels": [
+                    label.display_label for label in self.channel_labels[: tails.size]
+                ],
                 "tail_power_bound": [float(value) for value in tails],
                 # Beside the bound: a tail bound only holds at the frequency it
                 # was taken, and a consumer should not have to infer which that is.
@@ -934,14 +992,64 @@ class GradedIndexProvider(Displayed):
             Poynting-normalised E/H; boundary_residual includes the one-sided Maxwell
             interface trace defect. Spatial discretisation and exterior truncation
             need refinement. Its ``valid`` mask is all ``True``: a channel too near
-            cutoff is refused by name, not masked.
+            cutoff is refused by name, not masked (:meth:`solve_partial` masks it).
 
         Raises
         ------
         ModeError
             If nodes, ownership or requested bound channels are invalid.
         """
-        solution = self._solution(omega, z)
+        return self._sample(self._solution(omega, z), omega, z, nodes)
+
+    @host_blas()
+    def solve_partial(
+        self, omega: float, z: float, *, nodes: ModalNodeRule
+    ) -> ModalSample:
+        """Evaluate the sector, marking the channels not certified here as absent.
+
+        The channels are solved in order, and the first below cutoff or with more
+        than :data:`MAX_EXTERIOR_TAIL_FRACTION` of its power beyond the matching
+        radius ends the valid block: it and every later channel are absent
+        (:func:`~solprop.modes.vector.masked_sample` says what an absent channel
+        holds). Where every channel is certified the sample is :meth:`solve`'s, bit
+        for bit.
+
+        Parameters
+        ----------
+        omega : float
+            Positive angular frequency in rad/s in the provider's domain.
+        z : float
+            Position in m in the declared radius path.
+        nodes : ModalNodeRule
+            Cartesian nodes within the declared finite domain.
+
+        Returns
+        -------
+        ModalSample
+            Poynting-normalised E/H of the certified channels, with ``valid`` false
+            from the first channel that is not.
+
+        Raises
+        ------
+        ModeError
+            If the nodes or their ownership are invalid, or the first channel is
+            not certified.
+        """
+        return self._sample(self._solution(omega, z, partial=True), omega, z, nodes)
+
+    def _sample(
+        self,
+        solution: _RadialSolution,
+        omega: float,
+        z: float,
+        nodes: ModalNodeRule,
+    ) -> ModalSample:
+        """Evaluate a solution's fields on a rule, the uncertified channels absent.
+
+        - ``omega``: positive angular frequency in rad/s.
+        - ``z``: position in m.
+        - Returns: the sample, with every channel past the solution's own absent.
+        """
         radius = self._radius(z)
         radial = np.hypot(nodes.xy[:, 0], nodes.xy[:, 1]) / radius
         if not np.array_equal(nodes.region_index, (radial > 1).astype(np.int32)):
@@ -992,9 +1100,10 @@ class GradedIndexProvider(Displayed):
             )
         ) / radius
         eps = self._eps(omega, radial)
+        certified = solution.beta.size
         e, h = (
-            np.zeros((len(radial), 3, self.count), complex),
-            np.zeros((len(radial), 3, self.count), complex),
+            np.zeros((len(radial), 3, certified), complex),
+            np.zeros((len(radial), 3, certified), complex),
         )
         if self.family == "TE":
             e[:, 0], e[:, 1] = (
@@ -1035,21 +1144,64 @@ class GradedIndexProvider(Displayed):
         norms = self._norms(solution, omega, radius)
         e, h = e / np.sqrt(norms), h / np.sqrt(norms)
         metric = flux_product(e, h, nodes.weights)
+        generator = -1j * np.diag(solution.beta)
+        residual = solution.residual
+        valid = np.arange(self.count) < certified
+        if certified < self.count:
+            e, h, generator, metric, residual = self._absent_padded(
+                e, h, generator, metric, residual
+            )
         return ModalSample(
             omega,
             z,
             e,
             h,
-            -1j * np.diag(solution.beta),
+            generator,
             metric,
-            solution.residual,
-            np.ones(self.count, dtype=bool),
+            residual,
+            valid,
             e.conj(),
             -h.conj(),
             -4 * metric,
             "radial-largest-component-positive",
             json.dumps(dict(self.identity), sort_keys=True, allow_nan=False),
         )
+
+    def _absent_padded(
+        self,
+        e: Complex[np.ndarray, "n_nodes 3 n_certified"],
+        h: Complex[np.ndarray, "n_nodes 3 n_certified"],
+        generator: Complex[np.ndarray, "n_certified n_certified"],
+        metric: Complex[np.ndarray, "n_certified n_certified"],
+        residual: Float[np.ndarray, " n_certified"],
+    ) -> tuple[
+        Complex[np.ndarray, "n_nodes 3 n_modes"],
+        Complex[np.ndarray, "n_nodes 3 n_modes"],
+        Complex[np.ndarray, "n_modes n_modes"],
+        Complex[np.ndarray, "n_modes n_modes"],
+        Float[np.ndarray, " n_modes"],
+    ]:
+        """Pad the certified channels' arrays with what an absent channel holds.
+
+        No fields, no generator and no residual, and the identity's rows and columns
+        of the metric (:func:`~solprop.modes.vector.masked_sample`).
+
+        - Returns: the five arrays with one entry per declared channel.
+        """
+        certified = residual.size
+        fields = []
+        for values in (e, h):
+            out = np.zeros((*values.shape[:-1], self.count), dtype=complex)
+            out[..., :certified] = values
+            fields.append(out)
+        squares = []
+        for values, fill in ((generator, 0.0), (metric, 1.0)):
+            out = np.eye(self.count, dtype=complex) * fill
+            out[:certified, :certified] = values
+            squares.append(out)
+        padded = np.zeros(self.count)
+        padded[:certified] = residual
+        return fields[0], fields[1], squares[0], squares[1], padded
 
     def _norms(
         self, solution: _RadialSolution, omega: float, radius: float
@@ -1064,7 +1216,7 @@ class GradedIndexProvider(Displayed):
         if key in solution.norms:
             return solution.norms[key]
         roots, weights = roots_legendre(8)
-        norms = np.zeros(self.count)
+        norms = np.zeros(solution.beta.size)
         angular = (
             2 * np.pi if self.family != "LP" or self.azimuthal_order == 0 else np.pi
         )
@@ -1170,19 +1322,27 @@ class GradedIndexProvider(Displayed):
         -------
         numpy.ndarray
             Per-channel discarded power fractions, shape (n_modes,). These certify
-            exterior quadrature truncation, not finite-element discretisation.
+            exterior quadrature truncation, not finite-element discretisation. A
+            channel that is not bound at `omega` -- below cutoff, or with more than
+            :data:`MAX_EXTERIOR_TAIL_FRACTION` of its power beyond the matching
+            radius, as :meth:`solve_partial` judges it -- has no fraction, and its
+            entry is ``nan``.
 
         Raises
         ------
         ModeError
-            If the requested tail begins inside the finite-element domain.
+            If the requested tail begins inside the finite-element domain, or the
+            first channel is not bound at `omega`.
         """
         radius = self._radius(z)
         if not np.isfinite(outer_radius) or outer_radius < self.extent * radius:
             raise ModeError("tail must start at or beyond the Bessel matching radius")
-        return self._tail_fraction(
-            self._solution(omega, z), omega, radius, outer_radius
+        solution = self._solution(omega, z, partial=True)
+        bounds = np.full(self.count, np.nan)
+        bounds[: solution.beta.size] = self._tail_fraction(
+            solution, omega, radius, outer_radius
         )
+        return bounds
 
     def _tail_fraction(
         self,

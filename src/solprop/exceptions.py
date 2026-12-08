@@ -24,6 +24,7 @@ __all__ = [
     "BoundaryWarning",
     "CalibrationError",
     "CalibrationNotice",
+    "ChannelSupportWarning",
     "ConvergenceError",
     "CouplingError",
     "DiluteScalingWarning",
@@ -448,6 +449,15 @@ class ApertureEdgeWarning(SolpropWarning):
 
 class GeneralModalBasisWarning(SolpropWarning):
     """A general modal basis leaves its budget somewhere the run's light can reach."""
+
+
+class ChannelSupportWarning(SolpropWarning):
+    """A modal guide carries a channel over only part of its band (SEP 55).
+
+    Issued when the guide is built, naming each channel that is absent below a limit
+    inside the sampled band and the limit, so that a declared channel count is not
+    read as that many channels over the whole band.
+    """
 
 
 class BoundaryWarning(SolpropWarning):

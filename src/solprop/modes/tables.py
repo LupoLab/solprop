@@ -12,8 +12,12 @@ applied (:func:`apply_channel_basis`), and a cubic in frequency (and in z) betwe
 them, checked against held-out solves (:func:`validate_modal_table`). One channel of a
 table read out as an :class:`~solprop.modes.tabulated.IndexTable` is
 :func:`channel_index_table` and :func:`sample_provider_table`; its surrogate area is
-:func:`channel_area`. A run's flat seam record is built from these tables in
-:mod:`solprop.translate.modal_tables`.
+:func:`channel_area`. A table sampled from
+:meth:`~solprop.modes.vector.PartialModalProvider.solve_partial` carries each channel
+over its own **support**, the knots from its limit to the top of the band
+(:func:`channel_supports`), and interpolates it over those knots alone;
+:func:`raised_supports` raises the limits from outside. A run's flat seam record is
+built from these tables in :mod:`solprop.translate.modal_tables`.
 """
 
 import logging
@@ -21,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float
 from scipy.interpolate import CubicSpline
 from scipy.linalg import svd
 from scipy.optimize import linear_sum_assignment
@@ -37,7 +41,9 @@ from solprop.modes.vector import (
     ModalNodeRule,
     ModalProvider,
     ModalSample,
+    PartialModalProvider,
     flux_product,
+    masked_sample,
 )
 
 __all__ = [
@@ -51,9 +57,11 @@ __all__ = [
     "area_knot",
     "channel_area",
     "channel_index_table",
+    "channel_supports",
     "composed_gauge",
     "cross_poynting",
     "generator_is_coupled",
+    "raised_supports",
     "sample_modal_table",
     "sample_provider_table",
     "solved_in_table_basis",
@@ -217,7 +225,7 @@ def align_modal_sample(
     if reference.physical_id != sample.physical_id:
         raise ModeError("tracking requires the same physical provider identity")
     if not np.all(reference.valid) or not np.all(sample.valid):
-        raise ModeError("tracking refuses unsupported occupied channels")
+        return _align_partial(reference, sample, nodes, degenerate_blocks)
     overlap = cross_poynting(reference, sample, nodes)
     _, order = linear_sum_assignment(-abs(overlap))
     transform = np.eye(len(order), dtype=complex)[:, order]
@@ -249,6 +257,43 @@ def align_modal_sample(
         rotation = np.eye(len(order), dtype=complex)
         rotation[np.ix_(indices, indices)] = right.conj().T @ left.conj().T
         transform = transform @ rotation
+    return transformed_sample(sample, transform, gauge_id=reference.gauge_id)
+
+
+def _align_partial(
+    reference: ModalSample,
+    sample: ModalSample,
+    nodes: ModalNodeRule,
+    degenerate_blocks: Sequence[Sequence[int]],
+) -> ModalSample:
+    """Align the channels valid in both samples; leave every other one as solved.
+
+    A channel valid in `sample` and absent from `reference` has nothing to be tracked
+    against and keeps the provider's own gauge, as the first knot of a table does.
+
+    - Returns: the aligned sample, its validity unchanged.
+    """
+    if degenerate_blocks:
+        raise ModeError(
+            "a degenerate block cannot be tracked where a channel is absent: this "
+            "guide declares degenerate blocks and a channel that is not valid at "
+            "every knot"
+        )
+    joint = np.flatnonzero(reference.valid & sample.valid)
+    overlap = cross_poynting(reference, sample, nodes)[np.ix_(joint, joint)]
+    _, order = linear_sum_assignment(-abs(overlap))
+    diagonal = overlap[np.arange(len(joint)), order]
+    weakest = float(np.min(abs(diagonal))) if joint.size else 1.0
+    if weakest <= MIN_OVERLAP_DOMINANCE:
+        raise ModeError(
+            "physical overlap is unresolved: the weakest assigned channel keeps "
+            f"only {weakest:.4g} of its unit reference overlap, at or below "
+            f"{MIN_OVERLAP_DOMINANCE}; refine the tracking mesh or the knot spacing"
+        )
+    transform = np.eye(len(sample.valid), dtype=complex)
+    block = np.zeros((len(joint), len(joint)), dtype=complex)
+    block[order, np.arange(len(joint))] = np.exp(-1j * np.angle(diagonal))
+    transform[np.ix_(joint, joint)] = block
     return transformed_sample(sample, transform, gauge_id=reference.gauge_id)
 
 
@@ -290,15 +335,35 @@ def transformed_sample(
     -------
     solprop.modes.vector.ModalSample
         The same physics in the new channel coordinates.
+
+    Raises
+    ------
+    ModeError
+        If the sample has an absent channel and `transform` is not the identity on
+        the absent channels and zero between them and the present ones: a transform
+        that mixes an absent channel into a present one has no physics to mix.
     """
     count = sample.electric.shape[2]
+    residual = np.full(count, float(np.max(sample.boundary_residual)))
+    if not np.all(sample.valid):
+        absent = ~sample.valid
+        expected = np.eye(count)
+        if np.any(transform[absent] != expected[absent]) or np.any(
+            transform[:, absent] != expected[:, absent]
+        ):
+            raise ModeError(
+                "a change of channel coordinates may not touch an absent channel: "
+                "it must be the identity on the absent channels and zero between "
+                "them and the present ones"
+            )
+        residual = np.where(absent, 0.0, residual)
     return replace(
         sample,
         electric=sample.electric @ transform,
         magnetic=sample.magnetic @ transform,
         generator=transform.conj().T @ sample.generator @ transform,
         flux_metric=transform.conj().T @ sample.flux_metric @ transform,
-        boundary_residual=np.full(count, float(np.max(sample.boundary_residual))),
+        boundary_residual=residual,
         backward_electric=None
         if sample.backward_electric is None
         else sample.backward_electric @ transform.conj(),
@@ -523,6 +588,88 @@ _INTERPOLATED = (
 )
 """Sample components a dense table interpolates, each with its own knot spline."""
 
+MIN_SUPPORT_KNOTS = 4
+"""Fewest frequency knots a channel's support may hold: a cubic needs four."""
+
+
+def channel_supports(
+    valid: Bool[np.ndarray, "n_knots n_modes"],
+    *,
+    labels: Sequence[str] | None = None,
+) -> tuple[int, ...]:
+    """Return each channel's limit: the first knot of its support.
+
+    A channel's support is the knots it is valid at, and it must be one run of
+    knots reaching the top of the band, at least :data:`MIN_SUPPORT_KNOTS` long:
+    the table interpolates each channel over its own knots, and a channel that
+    returns after a gap, or stops below the top, has no single interval to be
+    interpolated over.
+
+    Parameters
+    ----------
+    valid : numpy.ndarray
+        Each knot's validity mask, boolean, shape (n_knots, n_modes), knots
+        increasing in frequency.
+    labels : sequence of str or None, optional
+        The channels' names, for the refusals; ``None`` names them by index.
+
+    Returns
+    -------
+    tuple of int
+        Per channel, the index of the lowest knot of its support; zero for a
+        channel valid at every knot.
+
+    Raises
+    ------
+    ModeError
+        If a channel is valid at no knot, at fewer than four, or at knots that are
+        not one run reaching the top of the band, naming the channel.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.modes.tables import channel_supports
+    >>> valid = np.ones((6, 2), dtype=bool)
+    >>> valid[:2, 1] = False
+    >>> channel_supports(valid)
+    (0, 2)
+    """
+    mask = np.asarray(valid, dtype=bool)
+    starts = []
+    for channel in range(mask.shape[1]):
+        name = f"channel {channel}" if labels is None else labels[channel]
+        knots = np.flatnonzero(mask[:, channel])
+        if not knots.size:
+            raise ModeError(f"{name} is valid at no frequency knot")
+        start = int(knots[0])
+        if knots[-1] != len(mask) - 1 or knots.size != len(mask) - start:
+            raise ModeError(
+                f"{name} is valid at knots that are not one interval reaching the "
+                f"top of the band (knots {knots.tolist()} of {len(mask)}): a support "
+                "is the knots from a channel's limit to the top"
+            )
+        if knots.size < MIN_SUPPORT_KNOTS:
+            raise ModeError(
+                f"{name} is valid at only {knots.size} frequency knots, from "
+                f"knot {start}: a cubic needs {MIN_SUPPORT_KNOTS}, so its limit must "
+                "lie lower in the band, or the knots be denser"
+            )
+        starts.append(start)
+    return tuple(starts)
+
+
+@dataclass(frozen=True)
+class _SupportSpline:
+    """One cubic over the knots from `start`, for the entries supported from there.
+
+    ``entries`` indexes the trailing channel axis of a field, or the flattened channel
+    matrix of the generator.
+    """
+
+    start: int
+    entries: np.ndarray
+    spline: CubicSpline
+
 
 @dataclass(frozen=True, eq=False)
 class DenseModalTable(Displayed):
@@ -556,6 +703,13 @@ class DenseModalTable(Displayed):
         The largest ``norm(W - I, 2)`` over the knots, dimensionless: how far the
         sampled basis is from orthonormal in true power. Reported here so that a
         problem built from this table can carry it into its debug summary.
+    supports : tuple of int
+        Per channel, the index of the lowest knot of its support
+        (:func:`channel_supports`): zero for a channel valid at every knot. A
+        channel is present at and above that knot and absent below it, and the
+        table interpolates it over its own knots. A table with a partial channel
+        is a snapshot, and with every support full it interpolates as one table
+        over all its knots.
     """
 
     omega: Float[np.ndarray, " n_omega_table"]
@@ -566,7 +720,11 @@ class DenseModalTable(Displayed):
     gram_atol: float = DEFAULT_GRAM_ATOL
     basis: ChannelBasis | None = None
     gram_defect: float = field(init=False, default=0.0)
+    supports: tuple[int, ...] = field(init=False, default=())
     _omega_splines: Mapping[str, CubicSpline] = field(init=False, repr=False)
+    _support_splines: Mapping[str, tuple[_SupportSpline, ...]] = field(
+        init=False, repr=False, default_factory=dict
+    )
 
     def __repr__(self) -> str:
         """Return a one-line description: the knot counts and the sampled shape.
@@ -616,6 +774,16 @@ class DenseModalTable(Displayed):
             ("basis", "the provider's own" if self.basis is None else repr(self.basis)),
             ("gauge", reference.gauge_id),
             ("gram defect", f"{self.gram_defect:.3e} of {self.gram_atol:.3g}"),
+            (
+                "supports",
+                "every channel at every knot"
+                if not self.partial
+                else ", ".join(
+                    f"{channel}: from {self.omega[start]:.4e} rad/s"
+                    for channel, start in enumerate(self.supports)
+                    if start
+                ),
+            ),
         ]
 
     def __post_init__(self) -> None:
@@ -676,7 +844,6 @@ class DenseModalTable(Displayed):
                     or sample.z != position
                     or sample.electric.shape != shape
                     or shape[0] != len(self.nodes.xy)
-                    or not np.all(sample.valid)
                 ):
                     raise ModeError(
                         "sample domain, shape or validity disagrees with table"
@@ -684,6 +851,17 @@ class DenseModalTable(Displayed):
                 defect = float(np.linalg.norm(sample.flux_metric - identity, ord=2))
                 worst = max(worst, (defect, float(frequency), float(position)))
         self._gate_gram(*worst)
+        valid = np.array([[sample.valid for sample in row] for row in self.samples])
+        if not np.all(valid):
+            if len(self.z) != 1:
+                raise ModeError(
+                    "a table at several positions needs every channel valid at every "
+                    "knot: a support that changes along z is not modelled"
+                )
+            object.__setattr__(self, "supports", channel_supports(valid[0]))
+            self._fit_supports()
+            return
+        object.__setattr__(self, "supports", (0,) * shape[2])
         # Stack and fit once, here, rather than in every evaluate: restacking the
         # whole table and refitting two splines per component cost 24 ms for a
         # 17x5 table on 576 nodes, and that cost grew with the table while the
@@ -711,6 +889,94 @@ class DenseModalTable(Displayed):
                 if getattr(reference, name) is not None
             },
         )
+
+    @property
+    def partial(self) -> bool:  # numpydoc ignore=RT01
+        """Whether some channel is absent from part of the band."""
+        return any(self.supports)
+
+    @property
+    def limits(self) -> Float[np.ndarray, " n_modes"]:  # numpydoc ignore=RT01
+        """Each channel's limit: the frequency of its support's lowest knot, rad/s."""
+        return self.omega[list(self.supports)]
+
+    def channel_valid(
+        self, omega: Float[np.ndarray, " n_band"]
+    ) -> Bool[np.ndarray, "n_band n_modes"]:
+        """Return which channels are present at each frequency.
+
+        A channel is present at and above its limit, the lowest knot of its support,
+        and absent below it; there is no interpolation across a limit.
+
+        Parameters
+        ----------
+        omega : numpy.ndarray
+            Angular frequencies in rad/s, shape (n_band,).
+
+        Returns
+        -------
+        numpy.ndarray
+            Boolean, shape (n_band, n_modes).
+        """
+        return np.asarray(omega, dtype=np.float64)[:, None] >= self.limits[None, :]
+
+    def _fit_supports(self) -> None:
+        """Fit one cubic per support start, over that support's knots alone.
+
+        The fields' channels are grouped by the knot their support starts at; the
+        generator's entries by the later of their two channels' starts, the knots
+        where both are present.
+        """
+        starts = np.asarray(self.supports)
+        pair = np.maximum(starts[:, None], starts[None, :]).ravel()
+        reference = self.samples[0][0]
+        splines: dict[str, tuple[_SupportSpline, ...]] = {}
+        for name in _INTERPOLATED:
+            if getattr(reference, name) is None:
+                continue
+            stacked = np.array([getattr(sample, name) for sample in self.samples[0]])
+            if name == "generator":
+                stacked = stacked.reshape(len(self.omega), -1)
+                keys = pair
+            else:
+                keys = starts
+            groups = []
+            for start in np.unique(keys):
+                entries = np.flatnonzero(keys == start)
+                groups.append(
+                    _SupportSpline(
+                        int(start),
+                        entries,
+                        CubicSpline(
+                            self.omega[start:],
+                            stacked[start:, ..., entries],
+                            axis=0,
+                            extrapolate=False,
+                        ),
+                    )
+                )
+            splines[name] = tuple(groups)
+        object.__setattr__(self, "_support_splines", splines)
+
+    def _supported(
+        self, name: str, omega: Float[np.ndarray, " n_band"], derivative: int = 0
+    ) -> Complex[np.ndarray, "n_band ..."]:
+        """Evaluate a partial table's component, zero where an entry is absent.
+
+        - ``omega``: angular frequencies in rad/s inside the knots, shape (n_band,).
+        - Returns: the component at every frequency; the generator as a matrix.
+        """
+        reference = getattr(self.samples[0][0], name)
+        out = np.zeros((len(omega), *reference.shape), dtype=complex)
+        flat = out.reshape(len(omega), -1) if name == "generator" else out
+        for group in self._support_splines[name]:
+            present = np.flatnonzero(omega >= self.omega[group.start])
+            if not present.size:
+                continue
+            values = group.spline(omega[present], derivative)
+            for column, entry in enumerate(group.entries):
+                flat[present, ..., entry] = values[..., column]
+        return out
 
     def _gate_gram(self, defect: float, omega: float, z: float) -> None:
         """Record the largest sampled Gram defect and refuse one above the budget.
@@ -744,6 +1010,8 @@ class DenseModalTable(Displayed):
             or not self.z[0] <= z <= self.z[-1]
         ):
             raise ModeError("modal table does not extrapolate frequency or z")
+        if self.partial:
+            return self._supported(name, np.array([omega]), derivative)[0]
         along_omega = self._omega_splines[name](omega, derivative)
         return np.asarray(
             along_omega[0]
@@ -765,7 +1033,7 @@ class DenseModalTable(Displayed):
         for knots, value in ((self.omega, omega), (self.z, z)):
             lower = max(int(np.searchsorted(knots, value, side="right")) - 1, 0)
             cells.append((lower, min(lower + 1, len(knots) - 1)))
-        return np.max(
+        residual = np.max(
             [
                 self.samples[position][frequency].boundary_residual
                 for position in cells[1]
@@ -773,6 +1041,9 @@ class DenseModalTable(Displayed):
             ],
             axis=0,
         )
+        if self.partial:
+            residual = np.where(self.channel_valid(np.array([omega]))[0], residual, 0.0)
+        return residual
 
     def evaluate(self, omega: float, z: float) -> ModalSample:
         """Interpolate full E/H and the generator inside the table domain.
@@ -793,7 +1064,7 @@ class DenseModalTable(Displayed):
         """
         e = self._interpolate("electric", omega, z)
         h = self._interpolate("magnetic", omega, z)
-        metric = flux_product(e, h, self.nodes.weights)
+        metric = self._absent_identity(flux_product(e, h, self.nodes.weights), omega)
         reference = self.samples[0][0]
         # flux_metric() and generator() repeat this arithmetic for their one output,
         # so a caller reading only that gets this sample's bits: keep them in step.
@@ -811,6 +1082,13 @@ class DenseModalTable(Displayed):
             reciprocal = np.einsum(
                 "qmn,q->mn", cross[:, 2] - reverse[:, 2], self.nodes.weights
             )
+            if self.partial:
+                # An absent channel keeps its reciprocal diagonal, which keeps the
+                # matrix nonsingular, as the provider gave it where it was absent:
+                # below its limit, at the lowest knot.
+                absent = np.flatnonzero(~self.channel_valid(np.array([omega]))[0])
+                assert reference.reciprocal_gram is not None
+                reciprocal[absent, absent] = reference.reciprocal_gram[absent, absent]
         return replace(
             reference,
             omega=omega,
@@ -820,6 +1098,7 @@ class DenseModalTable(Displayed):
             generator=self._interpolate("generator", omega, z),
             flux_metric=metric,
             boundary_residual=self._bracketing_residual(omega, z),
+            valid=self.channel_valid(np.array([omega]))[0],
             backward_electric=backward_electric,
             backward_magnetic=backward_magnetic,
             reciprocal_gram=reciprocal,
@@ -866,6 +1145,8 @@ class DenseModalTable(Displayed):
             raise ModeError("modal table does not extrapolate frequency or z")
 
         def _field(name: str) -> Complex[np.ndarray, "n_band n_nodes 3 n_modes"]:
+            if self.partial:
+                return self._supported(name, values)
             along_omega = self._omega_splines[name](values)
             return np.asarray(
                 along_omega[0]
@@ -896,11 +1177,31 @@ class DenseModalTable(Displayed):
         numpy.ndarray
             Dimensionless Hermitian flux metric, shape (n_modes, n_modes).
         """
-        return flux_product(
-            self._interpolate("electric", omega, z),
-            self._interpolate("magnetic", omega, z),
-            self.nodes.weights,
+        return self._absent_identity(
+            flux_product(
+                self._interpolate("electric", omega, z),
+                self._interpolate("magnetic", omega, z),
+                self.nodes.weights,
+            ),
+            omega,
         )
+
+    def _absent_identity(
+        self, metric: Complex[np.ndarray, "n_modes n_modes"], omega: float
+    ) -> Complex[np.ndarray, "n_modes n_modes"]:
+        """Put the identity's diagonal on a metric's absent channels.
+
+        The interpolated fields of an absent channel are zero, so its row and column
+        of the product already are; the diagonal one keeps the metric positive
+        definite (:class:`~solprop.modes.vector.ModalSample`).
+
+        - ``omega``: angular frequency in rad/s.
+        """
+        if not self.partial:
+            return metric
+        absent = np.flatnonzero(~self.channel_valid(np.array([omega]))[0])
+        metric[absent, absent] = 1.0
+        return metric
 
     def generator(
         self, omega: float, z: float
@@ -950,6 +1251,7 @@ def sample_modal_table(
     degenerate_blocks: Sequence[Sequence[int]] = (),
     basis: ChannelBasis | None = None,
     gram_atol: float = DEFAULT_GRAM_ATOL,
+    partial: bool = False,
 ) -> DenseModalTable:
     """Build dense knots with frequency and longitudinal physical-overlap tracking.
 
@@ -979,6 +1281,12 @@ def sample_modal_table(
     gram_atol : float, optional
         Budget on each knot's sampled Gram defect, default
         :data:`DEFAULT_GRAM_ATOL`; the table refuses a basis above it.
+    partial : bool, optional
+        Ask a :class:`~solprop.modes.vector.PartialModalProvider` for the channels
+        it certifies at each knot (:meth:`solve_partial`) instead of the strict
+        :meth:`~solprop.modes.vector.ModalProvider.solve`, so that a channel is
+        carried over its own support. False by default, and ignored for a provider
+        that cannot report a partial set, whose strict solve refuses as before.
 
     Returns
     -------
@@ -1030,11 +1338,16 @@ def sample_modal_table(
                 "undeclared block would be applied on top of an ordering the "
                 "eigenvalues cannot resolve"
             )
+    solve = (
+        provider.solve_partial
+        if partial and isinstance(provider, PartialModalProvider)
+        else provider.solve
+    )
     rows: list[tuple[ModalSample, ...]] = []
     for position in z:
         row: list[ModalSample] = []
         for frequency in omega:
-            sample = provider.solve(float(frequency), float(position), nodes=nodes)
+            sample = solve(float(frequency), float(position), nodes=nodes)
             reference = row[-1] if row else rows[-1][0] if rows else None
             if reference is not None:
                 sample = align_modal_sample(
@@ -1042,11 +1355,100 @@ def sample_modal_table(
                 )
             row.append(sample)
         rows.append(tuple(row))
+    valid = np.array([[sample.valid for sample in row] for row in rows])
+    if not np.all(valid):
+        _check_partial_rows(provider, valid, basis)
     if basis is not None:
         # After the tracking, never inside it: the composed transform is
         # `T_track U`, and a run with no declared basis has the tracking alone.
         rows = [tuple(apply_channel_basis(one, basis) for one in row) for row in rows]
     return DenseModalTable(omega, z, tuple(rows), nodes, blocks, gram_atol, basis)
+
+
+def _check_partial_rows(
+    provider: ModalProvider,
+    valid: Bool[np.ndarray, "n_z n_omega n_modes"],
+    basis: ChannelBasis | None,
+) -> None:
+    """Refuse partial rows the table cannot carry, naming the provider's channels."""
+    declared = provider.identity.get("channels")
+    labels = (
+        [
+            str(one.get("display_label", index))
+            if isinstance(one, dict)
+            else str(index)
+            for index, one in enumerate(declared)
+        ]
+        if isinstance(declared, list) and len(declared) == valid.shape[2]
+        else None
+    )
+    if valid.shape[0] != 1:
+        raise ModeError(
+            "a table at several positions needs every channel valid at every knot: "
+            "a support that changes along z is not modelled"
+        )
+    channel_supports(valid[0], labels=labels)
+    if basis is not None:
+        raise ModeError(
+            f"the declared basis {basis.gauge_id!r} needs every channel at every knot, "
+            "and a channel is absent from part of the band: a block with a partial "
+            "channel is not modelled"
+        )
+
+
+def raised_supports(table: DenseModalTable, starts: Sequence[int]) -> DenseModalTable:
+    """Return a table whose channels start no lower than the knots given.
+
+    A limit imposed from outside: each channel is made absent at the knots below
+    its new start (:func:`~solprop.modes.vector.masked_sample`), and the table is
+    built again, so it interpolates each channel over its new support. A start
+    below the channel's own limit is refused rather than lowered, since the table
+    has nothing to interpolate there.
+
+    Parameters
+    ----------
+    table : DenseModalTable
+        A snapshot table.
+    starts : sequence of int
+        Per channel, the index of the lowest knot it is to be present at.
+
+    Returns
+    -------
+    DenseModalTable
+        The restricted table, or `table` itself when no start moves.
+
+    Raises
+    ------
+    ModeError
+        If a start is below the channel's own, or leaves it fewer than four knots.
+    """
+    wanted = tuple(int(one) for one in starts)
+    if len(wanted) != len(table.supports) or any(
+        new < own for new, own in zip(wanted, table.supports, strict=True)
+    ):
+        raise ModeError(
+            f"a support may only be raised: the table's channels start at knots "
+            f"{list(table.supports)} and the starts asked for are {list(wanted)}"
+        )
+    if wanted == table.supports:
+        return table
+    knots = np.arange(len(table.omega))
+    rows = tuple(
+        tuple(
+            masked_sample(sample, knot >= np.asarray(wanted))
+            for knot, sample in zip(knots, row, strict=True)
+        )
+        for row in table.samples
+    )
+    return DenseModalTable(
+        table.omega,
+        table.z,
+        rows,
+        table.nodes,
+        table.degenerate_blocks,
+        table.gram_atol,
+        table.basis,
+    )
 
 
 def validate_modal_table(
@@ -1160,8 +1562,19 @@ def solved_in_table_basis(
     Returns
     -------
     solprop.modes.vector.ModalSample
-        The fresh solve, in the table's coordinates but not yet aligned to it.
+        The fresh solve, in the table's coordinates but not yet aligned to it; for a
+        table with a partial channel, with the channels absent from the table at
+        `omega` absent from it too.
     """
+    if table.partial:
+        # The table's own supports decide which channels the comparison has: a
+        # channel absent from the table there is absent from the solve too.
+        sample = (
+            provider.solve_partial(omega, z, nodes=table.nodes)
+            if isinstance(provider, PartialModalProvider)
+            else provider.solve(omega, z, nodes=table.nodes)
+        )
+        return masked_sample(sample, table.channel_valid(np.array([omega]))[0])
     sample = provider.solve(omega, z, nodes=table.nodes)
     basis = table.basis
     return sample if basis is None else apply_channel_basis(sample, basis)
@@ -1348,8 +1761,13 @@ def channel_index_table(
             f"position, not {len(table.z)}"
         )
     z = float(table.z[0])
-    for sample in table.samples[0]:
+    start = table.supports[channel]
+    omega = table.omega[start:]
+    samples = table.samples[0][start:]
+    for sample in samples:
         generator = sample.generator
+        if not np.all(sample.valid):
+            generator = generator[np.ix_(sample.valid, sample.valid)]
         diagonal = np.diag(generator)
         coupling = float(np.linalg.norm(generator - np.diag(diagonal)))
         splitting = _channel_splitting(diagonal)
@@ -1364,13 +1782,11 @@ def channel_index_table(
     # beta is the provider's own generator, i G_cc, and the two derivatives come
     # from the dense interpolant of that generator: a provider declares no analytic
     # frequency derivative.
-    beta = np.array(
-        [1j * sample.generator[channel, channel] for sample in table.samples[0]]
-    )
+    beta = np.array([1j * sample.generator[channel, channel] for sample in samples])
     slopes = np.array(
         [
-            1j * table.generator_derivative(float(omega), z)[channel, channel]
-            for omega in table.omega
+            1j * table.generator_derivative(float(one), z)[channel, channel]
+            for one in omega
         ]
     )
     # A provider's generator is internal-convention (conventions.md section 2):
@@ -1378,10 +1794,7 @@ def channel_index_table(
     # positive real part is gain. Reading Im beta instead had the sign backwards --
     # it refused loss and admitted gain.
     real_part = np.array(
-        [
-            float(np.real(sample.generator[channel, channel]))
-            for sample in table.samples[0]
-        ]
+        [float(np.real(sample.generator[channel, channel])) for sample in samples]
     )
     if np.any(real_part > 0):
         raise ModeError(
@@ -1395,32 +1808,30 @@ def channel_index_table(
     # the conjugate; the table-to-operator site undoes this when the run is built,
     # so it is the ordinary two-site round trip of any optical table and not a
     # fourth conjugation site.
-    neff = np.conj(C * beta / table.omega)
+    neff = np.conj(C * beta / omega)
     area = (
-        np.array(
-            [channel_area(sample, table.nodes, channel) for sample in table.samples[0]]
-        )
+        np.array([channel_area(sample, table.nodes, channel) for sample in samples])
         if include_area
         else None
     )
     # A bound lossless provider has an imaginary index of exactly zero, which has
     # no logarithm and which the table's default policy refuses outright.
     return _SampledIndexTable(
-        table.omega,
+        omega,
         neff,
         area,
         "linear",
-        derivative_values=(C * np.conj(slopes) - neff) / table.omega,
+        derivative_values=(C * np.conj(slopes) - neff) / omega,
         source_identity={
             "mode_type": "solprop.modes.vector.ModalProvider",
             "mode": table.samples[0][0].physical_id,
             "channel": channel,
             "z": z,
-            "omega_domain": (float(table.omega[0]), float(table.omega[-1])),
+            "omega_domain": (float(omega[0]), float(omega[-1])),
             "area_model": "sampled-vector-surrogate" if include_area else "none",
             # Which knot a consumer that needs one scalar area must read, so that
             # the frequency the surrogate belongs to is on the record.
-            "channel_area_omega": float(table.omega[area_knot(table.omega)])
+            "channel_area_omega": float(omega[area_knot(omega)])
             if include_area
             else None,
             "derivative_model": "dense-table-interpolant",

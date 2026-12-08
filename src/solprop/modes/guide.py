@@ -12,15 +12,19 @@ ordered mode collection and the material regions a general modal run propagates.
 :class:`ModalSampling` and its :class:`~solprop.modes.path.ModalPath`. Each channel is a
 :class:`ProviderChannelMode`, carrying its sampled dispersion and the
 :class:`ChannelSource` it can be solved again from; the guide's tables are checked
-against the provider to :data:`PROVIDER_BETA_RTOL`. The basis declarations
+against the provider to :data:`PROVIDER_BETA_RTOL`. A guide built with
+``cutoff="drop"`` carries each channel over the part of the band where a
+:class:`~solprop.modes.vector.PartialModalProvider` certifies it, from its limit up,
+and reports each limit as a :class:`ChannelLimit` (SEP 55). The basis declarations
 (:class:`ChannelBasis`, :func:`circular_pair`, :func:`provider_channels`) are
 re-exported from :mod:`solprop.modes.vector`, and the path record :class:`ModalPath`
 from :mod:`solprop.modes.path`.
 """
 
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 from jaxtyping import Complex, Float
@@ -29,7 +33,7 @@ from solprop._display import Displayed, engineering, line
 from solprop._ownership import frozen_copy
 from solprop._process import host_blas
 from solprop.constants import C
-from solprop.exceptions import ModeError
+from solprop.exceptions import ChannelSupportWarning, ModeError
 from solprop.grid import TimeGrid
 from solprop.modes.collection import ModeCollection
 from solprop.modes.material import (
@@ -49,6 +53,7 @@ from solprop.modes.protocol import ChannelLabel, CrossSection, PolarisationCompo
 from solprop.modes.stepindex import StepIndexMode
 from solprop.modes.stepindex_vector import StepIndexProvider
 from solprop.modes.tables import (
+    MIN_SUPPORT_KNOTS,
     DenseModalTable,
     align_modal_sample,
     apply_channel_basis,
@@ -56,6 +61,7 @@ from solprop.modes.tables import (
     channel_area,
     channel_index_table,
     generator_is_coupled,
+    raised_supports,
     sample_modal_table,
     solved_in_table_basis,
 )
@@ -66,6 +72,7 @@ from solprop.modes.vector import (
     ModalNodeRule,
     ModalProvider,
     ModalSample,
+    PartialModalProvider,
     circular_pair,
     provider_channels,
 )
@@ -75,6 +82,7 @@ __all__ = [
     "BASIS_UNITARY_ATOL",
     "PROVIDER_BETA_RTOL",
     "ChannelBasis",
+    "ChannelLimit",
     "ChannelSource",
     "ModalGuide",
     "ModalPath",
@@ -273,6 +281,19 @@ class ProviderChannelMode(Displayed):
                 f"of its path, {count} of each, and got {len(self.path_tables)} and "
                 f"{len(self.path_areas)}"
             )
+
+    @property
+    def support(self) -> tuple[float, float]:  # numpydoc ignore=RT01
+        """Band the channel is present over, ``(lower, upper)`` in rad/s.
+
+        Its limit and the top of the guide's band: the whole band for a channel
+        with full support, from its limit up for one a guide built with
+        ``cutoff="drop"`` or ``limits`` carries over part of it. Its index is
+        tabulated over this band alone, and a caller that asks for ``beta``
+        anywhere is restricted to it (:func:`solprop.modes.base.zdw`).
+        """
+        omega = np.asarray(self.table.omega)
+        return float(omega[0]), float(omega[-1])
 
     @property
     def z_constant(self) -> bool:  # numpydoc ignore=RT01
@@ -646,24 +667,115 @@ class _SolvedPathArea:
         )
 
 
-def _profile_defect(interpolated: ModalSample, solved: ModalSample) -> float:
+def _profile_defect(
+    interpolated: ModalSample,
+    solved: ModalSample,
+    channels: Sequence[int] | None = None,
+) -> float:
     """Return the relative maximum-norm defect between two aligned samples' fields.
 
     ``solved`` is a fresh provider solve, already rotated onto the table's frequency
     interpolation by :func:`solprop.modes.tables.align_modal_sample`.
 
+    - ``channels``: the channels compared, all of them for ``None``.
     - Returns: the larger of the electric and magnetic relative defects, dimensionless
       and non-negative.
     """
+    pairs = (
+        (interpolated.electric, solved.electric),
+        (interpolated.magnetic, solved.magnetic),
+    )
+    if channels is not None:
+        index = list(channels)
+        pairs = tuple((left[..., index], right[..., index]) for left, right in pairs)
     # Neither scale can vanish: a validated sample's flux metric is positive
-    # definite, which no identically zero E or H produces.
+    # definite on its present channels, which no identically zero E or H produces.
     return max(
         float(np.max(np.abs(left - right))) / float(np.max(np.abs(right)))
-        for left, right in (
-            (interpolated.electric, solved.electric),
-            (interpolated.magnetic, solved.magnetic),
-        )
+        for left, right in pairs
     )
+
+
+@dataclass(frozen=True)
+class ChannelLimit(Displayed):
+    """Where a guide's channel begins, and what its model is worth there (SEP 55).
+
+    A channel is present from its limit, the lowest knot of its support, to the top
+    of the band. The limit is where the channel's certificate is weakest and its
+    basis furthest from orthonormal, so the two are reported here, before a run.
+
+    Attributes
+    ----------
+    label : str
+        The channel's display label.
+    knot : int
+        Index of the limit on the guide's frequency knots; zero for a channel with
+        full support.
+    omega : float
+        The limit, the frequency of that knot, rad/s.
+    tail_fraction : float or None
+        The channel's power beyond the rule's matching radius at its limit,
+        dimensionless, from the provider's certificate there (its node rule's
+        ``tail_power_bound``); ``None`` where the provider's rule declares none.
+    gram_defect : float
+        The largest ``norm(W - I, 2)`` of the interpolated flux Gram over the
+        guide's first knot gap above the limit, dimensionless: how far from
+        orthonormal the basis the run's projection inverts is where the channel
+        begins.
+    """
+
+    label: str
+    knot: int
+    omega: float
+    tail_fraction: float | None
+    gram_defect: float
+
+    def __repr__(self) -> str:
+        """Return a one-line description: the channel and its limit.
+
+        Returns
+        -------
+        str
+            For example ``ChannelLimit(LP0,5, from 1.75 um)``.
+        """
+        return line(
+            "ChannelLimit",
+            [
+                ("", self.label),
+                ("", f"from {engineering(2 * np.pi * C / self.omega, 'm')}"),
+            ],
+        )
+
+    def _describe(self) -> tuple[str, list[tuple[str, object]]]:
+        """Return the title and rows of the printed block.
+
+        - Returns: the title and ``(key, value)`` rows.
+        """
+        return f"ChannelLimit: {self.label}", [
+            ("knot", self.knot),
+            ("limit", f"{self.omega:.6e} rad/s"),
+            ("wavelength", engineering(2 * np.pi * C / self.omega, "m")),
+            (
+                "tail fraction",
+                "not declared"
+                if self.tail_fraction is None
+                else f"{self.tail_fraction:.3e}",
+            ),
+            ("gram defect", f"{self.gram_defect:.3e}"),
+        ]
+
+    @property
+    def text(self) -> str:  # numpydoc ignore=RT01
+        """The limit in one line of a guide's printed block."""
+        tail = (
+            "no tail declared"
+            if self.tail_fraction is None
+            else f"tail {self.tail_fraction:.2e}"
+        )
+        return (
+            f"from {engineering(2 * np.pi * C / self.omega, 'm')} "
+            f"(knot {self.knot}), {tail}, Gram defect {self.gram_defect:.2e}"
+        )
 
 
 @dataclass(frozen=True, eq=False)
@@ -712,12 +824,27 @@ class ModalSampling(Displayed):
         for a snapshot. With it `z` is the path's entrance
         and `nodes` the entrance rule, which the provider is asked for again at
         every sampled position.
+    cutoff : {'drop', 'refuse'}
+        What the guide did with a channel its provider could not certify at a knot:
+        carried it from its limit up (``"drop"``, the default), or refused it.
+    limits : tuple of tuple
+        The limits raised from outside, ``(label, omega)`` pairs in rad/s in the
+        guide's channel order, as declared; empty for none.
+    supports : tuple of int
+        Per channel, the index on `omega` of the lowest knot of its support: zero
+        for a channel with full support. Empty for a sampling built by hand, which
+        then says nothing about them and is read as every channel full.
+    limit_report : tuple of ChannelLimit
+        Per channel, its limit, its certificate there and the Gram defect above it;
+        empty for a sampling built by hand. A report, not part of the identity: it
+        is measured.
 
     Raises
     ------
     ModeError
         If the knots are not at least four increasing positive finite values, the
-        position is not finite, or the profile error is negative or not finite.
+        position is not finite, the profile error is negative or not finite, the
+        cutoff is not one of the two, or a support is not a knot that leaves four.
     """
 
     omega: Float[np.ndarray, " n_omega_sampling"]
@@ -727,6 +854,10 @@ class ModalSampling(Displayed):
     profile_error: float
     basis: ChannelBasis | None = None
     path: ModalPath | None = None
+    cutoff: Literal["drop", "refuse"] = "drop"
+    limits: tuple[tuple[str, float], ...] = ()
+    supports: tuple[int, ...] = ()
+    limit_report: tuple["ChannelLimit", ...] = ()
 
     def __post_init__(self) -> None:
         """Adopt a read-only knot array and check it.
@@ -755,6 +886,17 @@ class ModalSampling(Displayed):
                 "a guide's measured profile error must be non-negative and finite, "
                 f"got {self.profile_error!r}"
             )
+        _check_cutoff(self.cutoff)
+        if any(not 0 <= one <= knots.size - MIN_SUPPORT_KNOTS for one in self.supports):
+            raise ModeError(
+                f"a support starts at a knot that leaves at least {MIN_SUPPORT_KNOTS} "
+                f"of the {knots.size}, got {list(self.supports)}"
+            )
+
+    @property
+    def partial(self) -> bool:  # numpydoc ignore=RT01
+        """Whether some channel is absent from part of the band."""
+        return any(self.supports)
 
     @property
     def omega_span(self) -> tuple[float, float]:  # numpydoc ignore=RT01
@@ -808,6 +950,11 @@ class ModalSampling(Displayed):
                 [int(one) for one in block] for block in self.degenerate_blocks
             ],
             "profile_error": quantised_measurement(self.profile_error),
+            # At their defaults too (SEP 55): the supports are part of what the
+            # reference is, and a guide's cutoff and declared limits decide them.
+            "cutoff": self.cutoff,
+            "limits": {label: float(omega) for label, omega in self.limits},
+            "supports": [float(self.omega[one]) for one in self.supports],
         }
         # Present only where one is declared, so that every general modal file
         # written without a basis keeps the identity it was stamped with and
@@ -869,6 +1016,12 @@ class ModalSampling(Displayed):
             ("basis", "the provider's own" if self.basis is None else repr(self.basis)),
             ("profile error", f"{self.profile_error:.3e}"),
             ("path", "none (a snapshot)" if self.path is None else repr(self.path)),
+            ("cutoff", self.cutoff),
+            *(
+                (limit.label, limit.text)
+                for limit in self.limit_report
+                if self.partial and limit.knot
+            ),
         ]
 
 
@@ -945,6 +1098,11 @@ class ModalGuide(Displayed):
                 "none (built from constructed modes; cannot be propagated)"
                 if sampling is None
                 else repr(sampling),
+            ),
+            *(
+                ()
+                if sampling is None
+                else ((limit.label, limit.text) for limit in sampling.limit_report)
             ),
         ]
 
@@ -1035,6 +1193,8 @@ class ModalGuide(Displayed):
         *,
         knots: int,
         n_r: int,
+        cutoff: Literal["drop", "refuse"] = "drop",
+        limits: Mapping[str | ChannelLabel, float] | None = None,
     ) -> "ModalGuide":
         """Build a guide from a provider, sampled across a time grid's active band.
 
@@ -1056,6 +1216,11 @@ class ModalGuide(Displayed):
             Number of frequency knots, at least four.
         n_r : int
             Radial quadrature nodes per element of the provider's rule.
+        cutoff : {'drop', 'refuse'}, optional
+            What to do with a channel the provider cannot certify at a knot, as
+            :meth:`from_provider` takes it.
+        limits : mapping or None, optional
+            Limits raised from outside, as :meth:`from_provider` takes them.
 
         Returns
         -------
@@ -1104,6 +1269,8 @@ class ModalGuide(Displayed):
             provider,
             np.linspace(low, high, knots),
             nodes=provider.node_rule(low, n_r=n_r),
+            cutoff=cutoff,
+            limits=limits,
         )
 
     @classmethod
@@ -1120,6 +1287,8 @@ class ModalGuide(Displayed):
         beta_rtol: float = PROVIDER_BETA_RTOL,
         sections: int = 1,
         path_rtol: float | None = None,
+        cutoff: Literal["drop", "refuse"] = "drop",
+        limits: Mapping[str | ChannelLabel, float] | None = None,
     ) -> "ModalGuide":
         """Build a guide from a provider that solves its own fields.
 
@@ -1149,6 +1318,21 @@ class ModalGuide(Displayed):
         each channel carries its index and area along the path
         (:class:`ModalPath`, :attr:`ProviderChannelMode.path`). A guide whose
         geometry does not move is a **snapshot at one position**, with no path.
+
+        **A channel over part of the band** (SEP 55). Under ``cutoff="drop"`` a
+        snapshot of a :class:`~solprop.modes.vector.PartialModalProvider` is
+        sampled with
+        :meth:`~solprop.modes.vector.PartialModalProvider.solve_partial`, so a
+        channel the provider cannot certify at a knot is absent there. Its
+        **support** is the knots from its **limit** to the top of the band; it must
+        be one such run of at least four knots, the first channel, which sets the
+        run's frame, must cover the band, and the table interpolates each channel
+        over its own knots. The checks above are then taken per group of channels
+        sharing a limit, over that group's knots, and each channel's surrogate area
+        at the median knot of its own support. A guide with a partial channel warns
+        when it is built (:class:`~solprop.exceptions.ChannelSupportWarning`), and
+        reports each channel's limit (:class:`ChannelLimit`). A guide with full
+        supports is the same under either `cutoff`, bit for bit.
 
         Parameters
         ----------
@@ -1197,6 +1381,16 @@ class ModalGuide(Displayed):
             the frequency interpolation's own measured profile error, floored at
             :data:`solprop.modes.path.PATH_RTOL_FLOOR`, so that the
             sampling in z is never the coarser of the two. A snapshot refuses one.
+        cutoff : {'drop', 'refuse'}, optional
+            ``"drop"``, the default, carries a channel the provider cannot certify
+            at a knot over the knots where it can. ``"refuse"`` refuses such a
+            guide by name, as does a provider that cannot report a partial set,
+            under either value; so does a moving guide.
+        limits : mapping or None, optional
+            Raised limits, from a channel's label (its display label or the
+            :class:`~solprop.modes.protocol.ChannelLabel`) to a frequency in rad/s:
+            the channel is absent below the lowest knot at or above it. A limit
+            below the provider's own is refused, as is one on a moving guide.
 
         Returns
         -------
@@ -1212,7 +1406,11 @@ class ModalGuide(Displayed):
             disagrees with a fresh solve by more than `beta_rtol`; for a moving
             guide, if `z` is not its entrance, `nodes` is not a rule its provider
             builds, its gauge is not continuous or its path does not resolve; for a
-            snapshot, if `sections` or `path_rtol` is declared.
+            snapshot, if `sections` or `path_rtol` is declared; if a channel's
+            support is not one run of at least four knots reaching the top of the
+            band, the first channel's is not the whole band, a channel is partial on
+            a guide that declares degenerate blocks or a basis, or a limit is
+            refused.
         """
         if not np.isfinite(beta_rtol) or beta_rtol <= 0:
             raise ModeError("beta_rtol must be positive and finite")
@@ -1222,7 +1420,9 @@ class ModalGuide(Displayed):
                 "a modal guide needs a provider that names its channels; "
                 f"{type(provider).__name__} declares none"
             )
+        _check_cutoff(cutoff)
         frequencies = np.asarray(omega, dtype=float)
+        labels = tuple(label.display_label for label in provider_channels(provider))
         moving, entrance, nodes, table = _entrance_table(
             provider,
             frequencies,
@@ -1231,54 +1431,48 @@ class ModalGuide(Displayed):
             degenerate_blocks=degenerate_blocks,
             basis=basis,
             path_declared=sections != 1 or path_rtol is not None,
+            partial=cutoff == "drop",
         )
         assert isinstance(table, DenseModalTable)
-        middle = len(frequencies) // 2
-        # Between two knots, where the table interpolates as it will in a run. The
-        # first and the last gap as well as the middle one: a not-a-knot cubic is at
-        # its best in the middle of a band and worst at its ends, where the measured
-        # error is up to fifteen times the middle gap's.
-        gaps = {
-            "first held-out": (0, 1),
-            "held-out": (middle, middle + 1),
-            "last held-out": (len(frequencies) - 2, len(frequencies) - 1),
-        }
-        checks: list[tuple[str, float, ModalSample, ModalSample]] = []
-        for name, frequency in (
-            ("entrance", float(frequencies[0])),
-            *(
-                (name, float((frequencies[low] + frequencies[high]) / 2))
-                for name, (low, high) in gaps.items()
-            ),
-        ):
-            interpolated = table.evaluate(frequency, entrance)
-            checks.append(
-                (
-                    name,
-                    frequency,
-                    interpolated,
-                    align_modal_sample(
-                        interpolated,
-                        solved_in_table_basis(table, provider, frequency, entrance),
-                        nodes,
-                        degenerate_blocks=table.degenerate_blocks,
-                    ),
+        strict = (
+            cutoff == "refuse"
+            or bool(moving)
+            or not isinstance(provider, PartialModalProvider)
+        )
+        _check_rule_certificate(provider, nodes, len(labels), strict=strict)
+        requested = _resolved_limits(limits, provider_channels(provider))
+        if requested:
+            if moving:
+                raise ModeError(
+                    f"a moving guide carries every channel over the whole band, and "
+                    f"limits were declared for {[labels[one] for one in requested]}: "
+                    "a support that changes along z is not modelled"
                 )
-            )
+            table = raised_supports(table, _limit_starts(table, requested, labels))
+        if table.partial:
+            _check_partial(table, labels, degenerate_blocks, basis)
+        checks = {
+            start: _held_out_checks(table, provider, nodes, entrance, start)
+            for start in sorted(set(table.supports))
+        }
         # The same four frequencies -- the entrance knot and the three held-out
         # midpoints -- certify the profiles the run's synthesis and projection
         # maps are built from, which nothing else measures: the beta guard below
         # is a scalar statement about the operator, and a table can reproduce beta
         # to twelve digits with a visibly wrong field. The entrance knot is in it
-        # because the table's own sampling there is not exact either.
+        # because the table's own sampling there is not exact either. With a
+        # partial channel, per group of channels sharing a limit, over its knots.
         profile_error = max(
-            _profile_defect(interpolated, aligned)
-            for _, _, interpolated, aligned in checks
+            _profile_defect(
+                interpolated,
+                aligned,
+                None
+                if not table.partial
+                else [one for one, own in enumerate(table.supports) if own == start],
+            )
+            for start, group in checks.items()
+            for _, _, interpolated, aligned in group
         )
-        # The scalar surrogate area is taken at the median knot, the middle of the
-        # band the guide was sampled over, and the table's identity records which
-        # frequency that was.
-        reference_sample = table.samples[0][area_knot(frequencies)]
         modes: list[ProviderChannelMode] = []
         # The rule's own declared truncation radius where it has one, because the
         # outermost Gauss node sits inside the last panel edge; otherwise the
@@ -1326,7 +1520,8 @@ class ModalGuide(Displayed):
             index = channel_index_table(
                 table, channel, include_area=True, coupled=coupled
             )
-            for name, frequency, _, reference in checks:
+            start = table.supports[channel]
+            for name, frequency, _, reference in checks[start]:
                 expected = float(np.real(1j * reference.generator[channel, channel]))
                 measured = float(index.beta(np.array([frequency]))[0])
                 if abs(measured - expected) > beta_rtol * abs(expected):
@@ -1337,12 +1532,16 @@ class ModalGuide(Displayed):
                         f"a relative {abs(measured - expected) / abs(expected):.3g} "
                         f"above the declared {beta_rtol:.3g}; refine the knots"
                     )
+            # The scalar surrogate area is taken at the median knot of the band the
+            # channel is present over, and the table's identity records which
+            # frequency that was.
+            knot = start + area_knot(frequencies[start:])
             modes.append(
                 ProviderChannelMode(
                     index,
                     label,
                     radius,
-                    channel_area(reference_sample, nodes, channel),
+                    channel_area(table.samples[0][knot], nodes, channel),
                     source=ChannelSource(provider, channel, nodes, entrance, basis),
                 )
             )
@@ -1355,6 +1554,8 @@ class ModalGuide(Displayed):
                 sections=sections,
                 rtol=profile_error if path_rtol is None else path_rtol,
             )
+        report = _limit_report(provider, table, nodes, entrance, labels)
+        _warn_partial(report)
         return cls(
             provider,
             ModeCollection(modes),
@@ -1367,6 +1568,13 @@ class ModalGuide(Displayed):
                 profile_error,
                 basis,
                 path,
+                cutoff,
+                tuple(
+                    (labels[channel], float(value))
+                    for channel, value in sorted(requested.items())
+                ),
+                tuple(table.supports),
+                report,
             ),
         )
 
@@ -1522,6 +1730,7 @@ def _entrance_table(
     degenerate_blocks: Sequence[Sequence[int]],
     basis: ChannelBasis | None,
     path_declared: bool,
+    partial: bool = False,
 ) -> tuple[list[str], float, ModalNodeRule, object]:
     """Solve a guide's snapshot table, at its entrance when its geometry moves.
 
@@ -1529,6 +1738,8 @@ def _entrance_table(
     - ``z``: the declared snapshot position, m.
     - ``nodes``: the declared rule, or ``None`` for the provider's own at the lowest
       knot.
+    - ``partial``: sample a snapshot with the provider's partial solve, where it has
+      one; a moving guide is always sampled with the strict solve.
     - Returns: what moves (empty for a snapshot), the position the table is at, the rule
       and the table.
     """
@@ -1572,5 +1783,250 @@ def _entrance_table(
             nodes,
             degenerate_blocks=degenerate_blocks,
             basis=basis,
+            partial=partial,
         )
     return moving, entrance, nodes, table
+
+
+def _check_cutoff(cutoff: str) -> None:
+    """Refuse a cutoff that is not one of the two, by name."""
+    if cutoff not in ("drop", "refuse"):
+        raise ModeError(f"cutoff must be 'drop' or 'refuse', got {cutoff!r}")
+
+
+def _check_rule_certificate(
+    provider: ModalProvider, nodes: ModalNodeRule, count: int, *, strict: bool
+) -> None:
+    """Refuse, under the strict solve, a rule that certifies fewer than every channel.
+
+    A rule certifies the channels bound at its own frequency
+    (``certified_channels``); a guide that drops nothing must have them all, and is
+    refused by the name the provider's strict solve gives there.
+
+    - ``count``: the provider's channel count.
+    - ``strict``: whether the guide is sampled with the strict solve.
+    """
+    certified = nodes.identity.get("certified_channels")
+    if not strict or not isinstance(certified, list) or len(certified) >= count:
+        return
+    omega = nodes.identity.get("tail_power_bound_omega")
+    position = nodes.identity.get("z", 0.0)
+    if isinstance(omega, int | float) and isinstance(position, int | float):
+        # Raises the refusal by the name the provider has always given it.
+        provider.solve(float(omega), float(position), nodes=nodes)
+    raise ModeError(
+        f"this node rule certifies {len(certified)} of the {count} channels, and the "
+        "guide drops none: build it with cutoff='drop', or a rule taken where every "
+        "channel is bound"
+    )
+
+
+def _resolved_limits(
+    limits: Mapping[str | ChannelLabel, float] | None,
+    labels: Sequence[ChannelLabel],
+) -> dict[int, float]:
+    """Return the declared limits by channel index, each a positive frequency.
+
+    - Returns: ``{channel: omega}`` in rad/s.
+    """
+    resolved: dict[int, float] = {}
+    for key, value in (limits or {}).items():
+        names = [one.display_label for one in labels]
+        matches = [
+            index
+            for index, label in enumerate(labels)
+            if key in (label, label.display_label)
+        ]
+        if not matches:
+            raise ModeError(
+                f"a limit names {key!r}, which is not one of this guide's channels "
+                f"{names}"
+            )
+        frequency = float(value)
+        if not np.isfinite(frequency) or frequency <= 0.0:
+            raise ModeError(
+                f"the limit of {names[matches[0]]} must be a positive frequency in "
+                f"rad/s, got {value!r}"
+            )
+        resolved[matches[0]] = frequency
+    return resolved
+
+
+def _limit_starts(
+    table: DenseModalTable,
+    requested: Mapping[int, float],
+    labels: Sequence[str],
+) -> tuple[int, ...]:
+    """Snap each raised limit to the lowest knot at or above it.
+
+    - ``requested``: the declared limits by channel, rad/s.
+    - Returns: per channel, the first knot of its support.
+    """
+    frequencies = table.omega
+    starts = list(table.supports)
+    for channel, frequency in requested.items():
+        own = float(table.limits[channel])
+        if frequency < own:
+            raise ModeError(
+                f"the limit of {labels[channel]}, {frequency:.6e} rad/s, is below the "
+                f"provider's own, {own:.6e} rad/s: a declared limit may only raise "
+                "a channel's limit"
+            )
+        start = int(np.searchsorted(frequencies, frequency, side="left"))
+        if len(frequencies) - start < MIN_SUPPORT_KNOTS:
+            raise ModeError(
+                f"the limit of {labels[channel]}, {frequency:.6e} rad/s, leaves it "
+                f"{len(frequencies) - start} frequency knots: a cubic needs "
+                f"{MIN_SUPPORT_KNOTS}"
+            )
+        starts[channel] = start
+    return tuple(starts)
+
+
+def _warn_partial(report: Sequence[ChannelLimit]) -> None:
+    """Warn, naming each channel with its limit, when a guide drops one anywhere."""
+    dropped = [limit for limit in report if limit.knot]
+    if not dropped:
+        return
+    named = ", ".join(
+        f"{limit.label} below {engineering(2 * np.pi * C / limit.omega, 'm')}"
+        for limit in dropped
+    )
+    warnings.warn(
+        f"this guide carries {named} absent: those channels are present only from "
+        f"their limits to the top of the band (SEP 55), so fewer than the "
+        f"{len(report)} channels declared are carried below them",
+        ChannelSupportWarning,
+        stacklevel=3,
+    )
+
+
+def _check_partial(
+    table: DenseModalTable,
+    labels: Sequence[str],
+    degenerate_blocks: Sequence[Sequence[int]],
+    basis: ChannelBasis | None,
+) -> None:
+    """Refuse what a guide with a partial channel does not model, by name."""
+    partial = [labels[one] for one, start in enumerate(table.supports) if start]
+    if table.supports[0]:
+        raise ModeError(
+            f"the first channel, {labels[0]}, sets the run's frame and must cover the "
+            f"whole band, and it is absent below {table.limits[0]:.6e} rad/s"
+        )
+    if degenerate_blocks or basis is not None:
+        raise ModeError(
+            f"{', '.join(partial)} is absent from part of the band, and the guide "
+            "declares degenerate blocks or a channel basis: a block with a partial "
+            "channel is not modelled"
+        )
+
+
+def _held_out_checks(
+    table: DenseModalTable,
+    provider: ModalProvider,
+    nodes: ModalNodeRule,
+    entrance: float,
+    start: int,
+) -> list[tuple[str, float, ModalSample, ModalSample]]:
+    """Interpolate and solve at the checks of the channels supported from `start`.
+
+    The first knot of their support and the midpoints of its first, middle and last
+    knot gaps: between two knots the table interpolates as it will in a run, and a
+    not-a-knot cubic is at its best in the middle of a band and worst at its ends,
+    where the measured error is up to fifteen times the middle gap's.
+
+    - ``entrance``: the position the table is at, m.
+    - ``start``: the index of the support's first knot.
+    - Returns: per check, its name, frequency in rad/s, the interpolated sample and
+      the fresh solve aligned to it.
+    """
+    knots = table.omega[start:]
+    middle = len(knots) // 2
+    gaps = {
+        "first held-out": (0, 1),
+        "held-out": (middle, middle + 1),
+        "last held-out": (len(knots) - 2, len(knots) - 1),
+    }
+    checks: list[tuple[str, float, ModalSample, ModalSample]] = []
+    for name, frequency in (
+        ("entrance", float(knots[0])),
+        *(
+            (name, float((knots[low] + knots[high]) / 2))
+            for name, (low, high) in gaps.items()
+        ),
+    ):
+        interpolated = table.evaluate(frequency, entrance)
+        checks.append(
+            (
+                name,
+                frequency,
+                interpolated,
+                align_modal_sample(
+                    interpolated,
+                    solved_in_table_basis(table, provider, frequency, entrance),
+                    nodes,
+                    degenerate_blocks=table.degenerate_blocks,
+                ),
+            )
+        )
+    return checks
+
+
+LIMIT_GAP_POINTS = 17
+"""Frequencies, ends included, the Gram defect above a limit is sampled at.
+
+The interpolated Gram is a cubic's product, smooth across one knot gap; seventeen
+points resolve its largest value there to well under the defect's own size."""
+
+
+def _limit_report(
+    provider: ModalProvider,
+    table: DenseModalTable,
+    nodes: ModalNodeRule,
+    entrance: float,
+    labels: Sequence[str],
+) -> tuple[ChannelLimit, ...]:
+    """Report each channel's limit, its certificate there and the Gram defect above.
+
+    A channel the rule certifies, whose limit is the rule's own frequency or above,
+    takes the rule's tail; any other takes the provider's rule at its limit, as the
+    provider certifies it there. A rule that declares no tail gives none.
+
+    - ``entrance``: the position the table is at, m.
+    - Returns: one record per channel.
+    """
+    certified = nodes.identity.get("certified_channels")
+    tails = nodes.identity.get("tail_power_bound")
+    taken = nodes.identity.get("tail_power_bound_omega")
+    declared = isinstance(certified, list) and isinstance(tails, list)
+    rules: dict[int, ModalNodeRule] = {}
+    report = []
+    for channel, start in enumerate(table.supports):
+        omega = float(table.omega[start])
+        tail: float | None = None
+        if declared:
+            assert isinstance(certified, list) and isinstance(tails, list)
+            own = labels[channel] in certified and (
+                not isinstance(taken, int | float) or float(taken) <= omega
+            )
+            if own and not start:
+                tail = float(cast("float", tails[certified.index(labels[channel])]))
+            else:
+                if start not in rules:
+                    rules[start] = provider.node_rule(omega, entrance)
+                again = rules[start].identity.get("tail_power_bound")
+                if isinstance(again, list) and channel < len(again):
+                    tail = float(cast("float", again[channel]))
+        gap = (
+            np.linspace(omega, float(table.omega[start + 1]), LIMIT_GAP_POINTS)
+            if start + 1 < len(table.omega)
+            else np.array([omega])
+        )
+        identity = np.eye(len(table.supports))
+        defect = max(
+            float(np.linalg.norm(table.flux_metric(float(one), entrance) - identity, 2))
+            for one in gap
+        )
+        report.append(ChannelLimit(labels[channel], start, omega, tail, defect))
+    return tuple(report)
