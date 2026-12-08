@@ -1300,7 +1300,8 @@ Everywhere the multipliers move off the nodes, to wherever the route already hol
   column adds its products and their spectra (`backends/node_chunk.py`, `_dispersive_chunk`). The
   general modal route's chunk counts two buffers per node and component for each filtered field and
   each product of its workspace (`backends/node_chunk.py`, `general_dispersive_buffers`,
-  `general_node_chunk`).
+  `general_node_chunk`); under the default budget it holds at least `GENERAL_MIN_NODE_CHUNK`
+  (16) nodes, so that a chunk's batched transforms have rows enough to thread.
 - **Parity** (the dispersive rows of the case catalogue, `tests/capability_routes.py` and
   `tests/backends/dispersive_rows.py`): one evaluation, one step and ten replayed steps against
   `numpy_ref`, under bounds derived in `tests/backends/dispersive_cases.py` and
