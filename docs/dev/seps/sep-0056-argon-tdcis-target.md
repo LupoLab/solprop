@@ -6,12 +6,12 @@
 | **Title** | Argon TDCIS target for the TDSE response |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-05) |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | Opus 5.5 (AI); Fable 5.2 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | Opus 5.5 (AI); Fable 5.2 (AI); John Travers (human) |
 | **Type** | Feature |
 | **Created** | 2026-12-05 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-12-09 by John Travers in pull request [#973](https://github.com/LupoLab/solprop/pull/973), after the AI reviews and his own review recorded in Part III. |
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the TDSE response route and its Kerr policies); [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and the consistency check); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the gated, edge-free source) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -485,8 +485,8 @@ Two rules follow, and the proposal offers both:
   keeps the third order: with a drive band its bins near the line hold the model's
   own response, at the model's line and not argon's. The band rule of section 5
   admits the complement with a band on a grid that holds the line, but no such run
-  exists. Every complement run with a band is on the 125 nm grid, and that is the
-  configuration recommended for it too until Phase 4 has run the other.
+  exists. Every complement run with a band is on the 125 nm grid, and that is its
+  recommended configuration too (Q2).
 - **A grid rule.** Without a drive band, the foot of the frequency window must lie
   at least 1 eV below the model's first line, which is a short-wavelength limit of
   125 nm or longer with the measured thresholds. 120 nm fails. At 125 nm the atom is
@@ -521,8 +521,8 @@ With the cubic replacement and with the complement the model's linear part never
 reaches the source, so the check is a diagnostic of the model there and not a bound
 on the source. With the native policy it bounds the source as for helium. The
 complement's source does hold the model's third order, of which the check says
-nothing until it measures $r$ (check 17). Whether argon should have its own warning
-bounds is part of Q8.
+nothing until it measures $r$ (check 17). Argon has no warning bounds of its own
+(decided on 2026-12-08, Q8).
 
 #### 4.6 Cost
 
@@ -578,7 +578,7 @@ instantaneous cubic in its own band. The fit residual is 0.2% to 1% of the term 
 the Kerr rows, 0.7% to 2.5% for the third harmonics and 2% to 8% for a pump acting
 on a wave. The numbers below are from fits with an exact time derivative of the
 field's powers, made on 2026-12-08; the first fits took it by finite differences,
-which raised a coefficient by up to 1.5% in the table (the provider's REP 6,
+which raised a coefficient by up to 1.8% in the table (the provider's REP 6,
 Part II). The model's value plus one constant, 668.9, chosen so that the Kerr value
 at 800 nm equals optmat's, is then compared with two references:
 
@@ -620,7 +620,8 @@ in the table: the third harmonic of 632.8 nm, 6.0% below the fit.
 **Inside the data of [8]** the model with the one constant is within 1.1% of the
 fit for the Kerr effect from 2400 to 694.3 nm and 2.1% low at 488 nm; 0.9%, 3.1% and
 4.8% low for the third harmonics of 1064, 800 and 694.3 nm; 1.8% low for the 400 nm
-wave; and 5.6% low for the 266 nm wave, at the edge of the data. Against [9] it is
+wave; and 5.6% low for the 266 nm wave, at the edge of the data, where the third
+harmonic of 632.8 nm is 6.0% low. Against [9] it is
 0.4% to 3.1% low for the Kerr effect, 2.2% and 5.0% low for the third harmonics of
 1064 and 694.3 nm, and 8.4% low for that of 488 nm.
 
@@ -641,7 +642,8 @@ between the provider's two presets, and the gauge radius leaves the third order
 unchanged to nine figures (check 12). The dipole form of the same orders gives 551,
 750 and 2800 where the current form gives 589, 769 and 2656.
 
-**The policy.** Keep the model's third order and add what it lacks:
+**The first form (every run of this proposal).** Keep the model's third order and
+add what it lacks:
 
 $$
 J_{\rm NL}(t)=n_0(z)\,g(t)\,\bigl[j_{\rm tot}(t)-j_1(t)\bigr],\qquad
@@ -652,8 +654,8 @@ $$
 with both coefficients those of the optical Kerr effect at the reference
 wavelength: $r=588.83/1257.7=0.4682$ at 800 nm. The runs reported below declared
 0.4685. The first fit gave 589.16 and so 0.4684, and the drafting agent rounded an
-earlier figure to 0.4685. The declared value puts the Kerr coefficient at 800 nm
-0.03% of optmat's above the model's own. The remaining runs of the window comparison
+earlier figure to 0.4685. The declared value makes a run's Kerr coefficient at
+800 nm 0.03% below optmat's. The remaining runs of the window comparison
 (check 10) keep 0.4685 so that the windows stay comparable; the maintainer agreed
 to that on 2026-12-08, when the ratio was thought to be 0.4684. Later runs declare
 what the provider's function reports (REP 6, phase 6), expected at 0.4682. All
@@ -665,33 +667,48 @@ optmat's by construction, if the declared $r$ is right; nothing measures it yet
 (check 17). Away from the reference wavelength the third order has the model's
 frequency dependence, which the table tests.
 
-**The form decided on 2026-12-08** (Q11; not implemented, and every run reported
-in this proposal used the form above). The equation above adds the share $1-r$
-everywhere, while the model's share exists only where the atom is used. The two
-limits listed below follow from that: beyond the drive band and outside the atomic
-window a wave sees $1-r$ of optmat's Kerr term. The decided form keeps optmat's
-whole term on the whole field and takes the model's share out where the atom
-supplies it:
+**The policy: the form decided on 2026-12-08** (Q11; not implemented, and every
+run reported in this proposal used the first form). The first form adds the share
+$1-r$ everywhere, while the model's share exists only where the atom is used. The
+two limits listed below follow from that: beyond the drive band and outside the
+atomic window a wave sees $1-r$ of optmat's Kerr term. The decided form keeps
+optmat's whole term on the whole field and takes the model's share out where the
+atom supplies it:
 
 $$
 J_{\rm NL}(t)=n_0(z)\,g(t)\,\Bigl[j_{\rm tot}(t)-j_1(t)
 -r\,\epsilon_0\,\chi^{(3)}_{\rm optmat}\,\partial_t E_{\rm d}^3(t)\Bigr],\qquad
-P_{\rm NL}(t)=\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t),
+P_{\rm NL}(t)=\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t).
 $$
 
-where $E_{\rm d}$ is the field handed to the atom, which is $E$ after the drive
-band. The subtracted term is the Kerr response that a model with the reference's
-coefficient times $r$ would give to that field, in the instantaneous form. It is
-gated by $g$ and takes no part in the edge term, which stays that of
-$j_{\rm tot}-j_1$. With no drive band and inside the window the source is the one
-above, apart from the collar. Where the atom sees nothing, a wave's coefficient is
-optmat's, as with the cubic replacement: 1258 atomic units where the first form
-gives 669. Across the roll-off it passes from the model's value plus the constant
-to optmat's. Nothing changes for a wave inside the pass band and the window, so
-the table above stands. This form is the drafting agent's proposal of 2026-12-08
-and has had no measurement. The cubic replacement, which has the whole term outside
-the window, depends on the window as strongly as the first form does (below), so
-the change is not expected to remove that dependence.
+- **The field.** $E_{\rm d}$ is the field handed to the atom: $E$ weighted by the
+  drive band and then multiplied by the window's gate, exactly the rows passed to
+  the provider. The subtracted term is the Kerr response that a model with the
+  reference's coefficient times $r$ would give to those rows, in the instantaneous
+  form. In a taper, where the gate is $g$, the model's share and the subtracted
+  term are then the same expression and cancel as on the plateau, and a wave is
+  left with optmat's whole term. Formed from the field before the gate, the
+  subtracted term would leave $1-rg+rg^4$ of optmat's coefficient there, a dip to
+  0.78 at $g=0.63$.
+- **The gate and the edge term.** The term is subtracted from the atom's current
+  where that is formed, before the gate. The gate, the edge term of SEP 26 and
+  every later linear step act on the difference, so no code after that point
+  changes. The edge term then holds no Kerr share of the model's, to the accuracy
+  of the instantaneous form (a residual of 0.70% at 800 nm); the first form's edge
+  term holds that share.
+- **The derivative** is taken spectrally on the rows' lattice, where
+  $E_{\rm d}^3$ vanishes with the gate at both ends.
+
+With no drive band and on the window's plateau the source is the first form's,
+apart from the collar; in the tapers the two forms differ by design. Where the atom
+sees nothing, a wave's coefficient is optmat's, as with the cubic replacement: 1258
+atomic units where the first form gives 669. Across the roll-off it passes from the
+model's value plus the constant to optmat's. Nothing changes for a wave inside the
+pass band and on the plateau, so the table above stands. This form is the drafting
+agent's proposal of 2026-12-08 and has had no measurement. The cubic replacement,
+which has the whole term outside the window, depends on the window as strongly as
+the first form does (below), so the change is not expected to remove that
+dependence.
 
 What this changes against the cubic replacement:
 
@@ -702,27 +719,27 @@ What this changes against the cubic replacement:
   drive band it collapsed as it does with the cubic replacement (the trial below).
   The drive band, or a grid that ends at 125 nm, stays a condition of this policy.
 - The provider computes one order, not two.
-- The model's errors beyond a constant stay in the source: up to 5.6% against the
+- The model's errors beyond a constant stay in the source: up to 6.0% against the
   fit inside its data, 8.4% against [9] at the third harmonic of 488 nm, more
   towards the model's line, and the line's position.
 - The correction is exact only at the reference wavelength. A run whose pump moves
   far from it keeps the same constant, which the Kerr rows of the table support to
   1.1% between 2400 and 694.3 nm.
-- **With a drive band the third order is not the model's plus a constant near the
-  band's edge.** The model's share comes from the low-passed field and the added
-  share from the whole field. For a wave inside the pass band the coefficient is the
-  model's plus the constant. Across the roll-off (137 to 124.5 nm in the runs) the
-  model's share for a pump acting on that wave falls to nothing, and the coefficient
+- **In the first form, with a drive band the third order is not the model's plus a
+  constant near the band's edge.** The model's share comes from the low-passed field and
+  the added share from the whole field. For a wave inside the pass band the coefficient
+  is the model's plus the constant. Across the roll-off (137 to 124.5 nm in the runs)
+  the model's share for a pump acting on that wave falls to nothing, and the coefficient
   falls to the constant alone: 669 atomic units, 0.53 of optmat's and less than the
-  cubic replacement's 1258. Just inside the pass edge it is far above the
-  extrapolated fits: 8427 at 138 nm, against 5295 from the fit of [8] and 4866 from
-  optmat's own. Both are expected to be low there, and whether 8427 is above
-  argon's value is not known. On a 125 nm grid the bins from 125 to 137 nm
-  therefore see a coefficient that changes thirteenfold, and the lower end is not
-  argon's. The 125 to 150 nm band of the tables below spans this change. With
-  the form decided on 2026-12-08 the lower end is optmat's 1258 and the change is
-  sevenfold.
-- **Outside the atomic window the Kerr term is $(1-r)$ of optmat's.** The model's
+  cubic replacement's 1258. Just inside the pass edge it is far above the extrapolated
+  fits: 8427 at 138 nm, against 5295 from the fit of [8] and 4866 from optmat's own.
+  Both are expected to be low there, and whether 8427 is above argon's value is not
+  known. On a 125 nm grid the bins from 125 to 137 nm therefore see a coefficient that
+  changes thirteenfold, and the lower end is not argon's. The 125 to 150 nm band of the
+  tables below spans this change. With the form decided on 2026-12-08 the lower end is
+  optmat's 1258 and the change is sevenfold.
+- **In the first form, outside the atomic window the Kerr term is $(1-r)$ of
+  optmat's.** The model's
   share is gated by the window and the added share is not, so the field outside the
   window sees 0.53 of optmat's Kerr term, where the cubic replacement gives the
   whole term. The window check made with the cubic replacement (check 10) therefore
@@ -839,20 +856,22 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
                wavelength_limits=(125e-9, 4e-6))
 ```
 
-- `TDCISBasis` is a frozen record beside `HaccBasis`, with its own identity kind.
-  In the draft `preset` admits only `None`. Decided on 2026-12-08 (Q3): it also
-  admits the identity of a provider argon preset, as `HaccBasis` does for helium.
-  The binding checks the identity and the numerical fields against the provider's
-  preset. Unlike a helium preset, an argon preset does not make the record
-  qualified. Phase 7 of the provider's REP 6 is to qualify its presets for the
-  source of the complement under a drive band, within a stated validity. Once it
-  has passed and a provider release carries it, the basis record of a complement
-  run with a drive band inside that validity may carry the provider's
-  qualification. A run with the cubic replacement or without a drive band stays
-  labelled research, and so does the route itself (section 11). That phase may
-  move a preset, which then has a new identity: for the binding it is a new
-  preset, and a configuration that names the old identity is refused with a
-  message that names the new one. Not implemented (Phase 2).
+- `TDCISBasis` is a frozen record beside `HaccBasis`, with its own identity kind. In the
+  draft `preset` admits only `None`. Decided on 2026-12-08 (Q3): it also admits the
+  identity of a provider argon preset, as `HaccBasis` does for helium. The binding
+  checks the identity and the numerical fields against the provider's preset. Unlike a
+  helium preset, an argon preset does not make the record qualified. Phase 7 of the
+  provider's REP 6 is to qualify its presets for the source of the complement under a
+  drive band, within a stated validity. Once it has passed and a provider release
+  carries it, the basis record of a complement run with a drive band inside that
+  validity may carry the provider's qualification. The validity limits the march of the
+  atom to 90 fs. It takes an atomic window shorter than that as inside it by argument,
+  and no ladder of that phase runs a tapered field; check 10 compares windows in a
+  propagation. A run with the cubic replacement or without a drive band stays labelled
+  research, and so does the route itself (section 11). That phase may move a preset,
+  which then has a new identity: for the binding it is a new preset, and a configuration
+  that names the old identity is refused with a message that names the new one. Not
+  implemented (Phase 2).
 - `TDSEGasResponse` admits `model="tdcis"` with `target="argon"`. `kerr_model` is
   `"optmat_complement"` (recommended), `"optmat_cubic"` or `"tdse_native"`;
   `"tdse_shadow"` is refused. `remainder_scale` must be 1.0. An atomic window is
@@ -907,7 +926,8 @@ proposal was first written and before its review. The band rule is not implement
   weak-field consistency check does not apply the band; it drives the atom with its own
   protocol field. `pass_wavelength` must be shorter than the grid's reference
   wavelength, or the run is refused at translation, where the grid is first known.
-  The name and the choice of wavelengths over photon energies are open (Q7).
+  The name and the choice of wavelengths over photon energies were decided on
+  2026-12-08 (Q7).
 - **The complement.** `kerr_model="optmat_complement"` with a declared
   `cubic_ratio` $r$, as drafted in
   [#977](https://github.com/LupoLab/solprop/pull/977): the source of section 4.7
@@ -979,8 +999,8 @@ proposal was first written and before its review. The band rule is not implement
   result with a kernel that must be built per grid. (c) Ask the provider to filter:
   it would hide a propagation choice inside the atom.
 - **Options for the band rule.** (a) A warning from a table of line energies. (b) A
-  refusal with an override, from the same table (proposed for the cubic
-  replacement since check 12; Q1). (c) Removing the line from
+  refusal with an override, from the same table (decided for every policy on
+  2026-12-08; Q1). (c) Removing the line from
   the source in solprop with a notch: this changes the source and is rejected
   (section 10).
 - **Cost in time and memory.** Section 4.6. Peak memory of a call is 0.54 GiB with
@@ -991,16 +1011,16 @@ proposal was first written and before its review. The band rule is not implement
   The band rule, the two refusals of section 5 and the installed-provider tests are
   estimated at 150 lines of code and 500 of tests. The measured ratio (check 17)
   is not estimated.
-- **Dependencies.** None new, but the minimum provider version of the `tdse` extra
-  rises to the first release that has the argon closure and the orders on a
-  truncated record. Those are on the provider's main branch, unreleased, and its
-  REP 6 that describes them is a Draft. Q10 asks whether the minimum should wait for
-  that REP's acceptance. The measured ratio (check 17) needs a further provider
-  feature, the model's Kerr coefficient as a reported number, which is phase 6 of
-  the provider's REP 6: designed there, with its tolerance, and not built. With
-  that phase the provider renames the flag by which the binding learns that the
-  closure ran (`total_current_qualified` becomes `total_current_closed`, decided
-  there on 2026-12-08), so the binding and the minimum version change together.
+- **Dependencies.** None new, but the minimum provider version of the `tdse` extra rises
+  to the first release that has the argon closure and the orders on a truncated record.
+  Those are on the provider's main branch, unreleased, and its REP 6 describes them.
+  Decided on 2026-12-08 (Q10): the minimum is the first provider release with phase 6 of
+  that REP. The measured ratio (check 17) needs a further provider feature, the model's
+  Kerr coefficient as a reported number, which is phase 6 of the provider's REP 6:
+  designed there, with its tolerance, and not built. With that phase the provider
+  renames the flag by which the binding learns that the closure ran
+  (`total_current_qualified` becomes `total_current_closed`, decided there on
+  2026-12-08), so the binding and the minimum version change together.
 
 ### 7. Verification and validation
 
@@ -1030,9 +1050,14 @@ Each check names its quantity and what sets its tolerance.
    atom. Tolerance: rounding. First number, on the small
    basis at 125 nm over 2 cm, with the atom called and its remainder replaced by
    zero: the exit fields differ by $8\times10^{-17}$ in relative norm, with the same
-   ten steps. With the complement and the atom's current replaced by zero the run is
-   not the Kerr-only run: it equals a Kerr-only run whose coefficient is $1-r$ of
-   optmat's. Tolerance: rounding. Not run for the complement.
+   ten steps. With the complement and the atom's current $j_{\rm tot}-j_1$ replaced
+   by zero the run is not the Kerr-only run. In the first form it equals a Kerr-only
+   run whose coefficient is $1-r$ of optmat's. In the decided form the subtracted
+   term stays: for a field on the window's plateau and inside the pass band the run
+   again equals the Kerr-only run with $1-r$, and for a field outside the window it
+   equals the Kerr-only run itself. Tolerance: rounding, with the field's content
+   in the tapers and beyond the pass edge bounded in the test. Not run for the
+   complement.
 5. **Weak field.** At one hundredth of the pulse energy the argon run and the
    Kerr-only run agree. Tolerance: the controller's, since the remainder falls by
    $10^{5}$ where the cubic term falls by $10^{3}$. First number, on the small
@@ -1069,7 +1094,7 @@ Each check names its quantity and what sets its tolerance.
    energy and pressure. Criterion for Phase 4, set before its runs: a rule holds on
    a second case (another pulse energy or pressure) if no step is rejected and the
    mean step is at least half of the mean step on a 150 nm grid.
-10. **Sensitivity of a propagated result** to the atomic window (40, 60 and 90 fs),
+10. **Sensitivity of a propagated result** to the atomic window (40, 60 and 80 fs),
     the box (80 against 120 bohr), the number of rows, the stop of the drive band
     and the provider's largest numerical terms (its infinite order 16 against 24,
     its gauge radius 20 against 28 bohr, its spectral cut and step, Hartree-Fock
@@ -1181,17 +1206,29 @@ Each check names its quantity and what sets its tolerance.
     minutes on 16 cores at the start of a run, after about 20 s to prepare the
     model. The provider's side is designed in its REP 6, phase 6. Not implemented.
 18. **The complement's source against a closed form.** With a fake provider whose
-    current is a known function of the field, the assembled source equals
-    $n_0\,g\,(j_{\rm tot}-j_1)$ with its edge term, the polarisation equals $1-r$
-    of the Kerr term of the whole field, with and without a drive band, and the
-    provider is asked for one order. Tolerance: rounding of the sums, counted in the
-    test. Present in the draft, for the first form. For the form decided on
-    2026-12-08 the check becomes: the gated current equals
-    $n_0\,g\,(j_{\rm tot}-j_1-r\,\epsilon_0\chi^{(3)}\partial_tE_{\rm d}^3)$ with
-    the edge term of $j_{\rm tot}-j_1$; the polarisation is the whole Kerr term of
-    the whole field; with a gate of one and no drive band the two forms give the
-    same source; and with a drive band that passes nothing the source is the
-    cubic term of the rate route. The same tolerance. Not implemented.
+    current is a known function of the field. For the first form, present in the
+    draft: the assembled source equals $n_0\,g\,(j_{\rm tot}-j_1)$ with its edge
+    term, the polarisation equals $1-r$ of the Kerr term of the whole field, with
+    and without a drive band, and the provider is asked for one order. For the
+    form decided on 2026-12-08, which replaces it:
+    - *The closed form.* The current before the gate is
+      $j_{\rm tot}-j_1-r\,\epsilon_0\chi^{(3)}\partial_tE_{\rm d}^3$, with
+      $E_{\rm d}$ the rows passed to the provider; the gate and the edge term act
+      on that difference; the polarisation is the whole Kerr term of the whole
+      field; and the provider is asked for one order.
+    - *An instantaneous atom.* The fake provider returns $j_1$ plus
+      $r\,\epsilon_0\chi^{(3)}\partial_tx^3$ for the rows $x$ it receives, the
+      derivative taken by the test's own code. The atom's part of the source is
+      then zero and the source is the Kerr-only source. The field has content in a
+      taper of the window and across the band's roll-off, so the test fails if
+      $E_{\rm d}$ is taken before the gate or the band, or if the edge term leaves
+      the subtracted term out.
+    - *The first form recovered.* With no atomic window, no drive band and a field
+      that vanishes on the collar, the source equals the native policy's source
+      plus $1-r$ of the Kerr-only source.
+
+    Tolerance for each: rounding of the sums, counted in the test. The decided
+    form is not implemented.
 
 Benchmarks to record: seconds per call and calls per centimetre, with the hardware
 named by model. Tests stay on a small basis and ten steps; the full-basis numbers are
@@ -1268,7 +1305,7 @@ tutorial is proposed until the route has a qualified configuration.
 - **Changing the controller or the integrator for this route.** Scoring the band
   alone, a lower order and the carrier frame were measured and did not help
   (section 4.4). An integrator that treats the resonant part implicitly is a larger
-  piece of work and belongs to its own proposal if Q2 shows it is needed.
+  piece of work and belongs to its own proposal; Q2 is not pursued.
 
 ### 11. Phases
 
@@ -1342,7 +1379,8 @@ acceptance. State on 2026-12-08:
   an argon preset is labelled research. After phase 7 of the provider's REP 6 has
   qualified the presets, a complement run with a drive band inside their validity
   may carry that qualification; other runs and the route stay at research status
-  (section 5).
+  (section 5). The validity is a march of the atom of at most 90 fs, with a shorter
+  atomic window taken as inside it by argument.
 - **Q4. Where the line energy comes from.** A table in solprop, or a number the
   provider reports for the prepared model (its REP 6 asks the same question from the
   other side). Decided by the maintainer on 2026-12-08: a table in solprop, keyed
@@ -1379,11 +1417,11 @@ acceptance. State on 2026-12-08:
   rebuilds a descriptor. The material rule's identifier `tdse-helium`: decided on
   2026-12-08, it is renamed `tdse-target-gas` in Phase 2 (section 9).
 - **Q10. The minimum provider version.** The provider's argon closure and orders are
-  unreleased and its REP 6 is a Draft. Decided by the maintainer on 2026-12-08:
-  the `tdse` extra's minimum rises to the first provider release that carries
-  phase 6 of REP 6, so that the presets, the renamed flag and the Kerr coefficient
-  arrive together. Until then the argon route needs a provider built from its main
-  branch and says so. Phase 6 is designed and not built; check 17 waits for it.
+  unreleased, and its REP 6 was a Draft when this was asked. Decided by the maintainer
+  on 2026-12-08: the `tdse` extra's minimum rises to the first provider release that
+  carries phase 6 of REP 6, so that the presets, the renamed flag and the Kerr
+  coefficient arrive together. Until then the argon route needs a provider built from
+  its main branch and says so. Phase 6 is designed and not built; check 17 waits for it.
 
 - **Q11. The complement policy** (section 4.7). Decided by the maintainer on
   2026-12-07: it becomes a policy of this route and the recommended one, the drive
@@ -1403,8 +1441,8 @@ acceptance. State on 2026-12-08:
     changes so that the field sees optmat's whole term wherever the model's share
     is absent (section 4.7). It goes into #977 before the merge, with check 18,
     and the window comparison is run again in Phase 4. The guide states what
-    remains: across the roll-off the coefficient passes from the model's value to
-    optmat's, and neither end is argon's near its lines;
+    remains: across the roll-off the coefficient passes from the model's value plus
+    the constant to optmat's, and neither end is argon's near its lines;
   - a dispersive cubic replacement is not offered by this SEP
     ([#983](https://github.com/LupoLab/solprop/issues/983), section 10);
   - Phase 4 runs the complement alone; the cubic replacement stays a supported
@@ -1528,6 +1566,14 @@ predates this proposal and is not a phase report.
   context) and the response, below. Check 17's tolerance is stated as chosen, with
   its reason; section 5 says which runs may carry the provider's qualification;
   section 4.7 gives the ratio with an analytic derivative, 0.4682.
+- 2026-12-09: Final independent check (Opus 5.5, clean context) and the response,
+  below. It derived the decided form of the complement for itself and recomputed
+  the refit. The decided form now names the field of its subtracted term as the
+  rows passed to the provider and takes the term into the gate and the edge term;
+  checks 4 and 18 are restated for it; statements that the decisions had overtaken
+  are brought up to date.
+- 2026-12-09: Accepted. The maintainer's review of 2026-12-08 and the acceptance
+  are recorded below.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -1922,3 +1968,75 @@ arithmetic and took the measured numbers as stated.
 - **S5. Accepted.** Phase 6 of REP 6 is built after that REP's acceptance.
 - **S6. Accepted.** Section 5 and Q4 name the provider's issue.
 - **S7. Accepted.**
+
+### AI review — 2026-12-09 — Opus 5.5 (the final check)
+
+A separate agent in a clean context, with no part in the drafting, read Part I in
+full at eed994d1 with the history and the last review record, the changes since the
+first decisions of 8 December, and the provider's REP 6. Verdict: not ready to be
+marked Accepted until a human review is recorded (G1) and G2 to G6 are answered,
+because Phase 1 implements the decided form of the complement from this text.
+
+It derived for itself the claims of the decided form: its equality with the first
+form with a gate of one and no band, apart from the collar; optmat's coefficient
+beyond the band and outside the window; the linear passage across the roll-off; the
+units and the signs; and that the Kerr polarisation and the atom's current share
+one quadrature in the draft's code. With its own scripts on the stored records it
+recomputed the refit: every cell of the table of section 4.7 and every percentage
+quoted from it, the ratio 0.46818 and the numbers of checks 15 and 17. It read and
+did not recompute the other measured numbers, and it did not check the reference
+coefficients against their papers.
+
+- **G1 (blocking).** No human review is recorded.
+- **G2 (should fix).** $E_{\rm d}$ was glossed as the field after the drive band.
+  The atom is driven by that field times the gate. With the gloss as written the
+  Kerr coefficient would dip to 0.78 of optmat's in a taper of the window.
+- **G3 (should fix).** No reason was given for leaving the subtracted term out of
+  the edge term, and putting it in is the consistent choice.
+- **G4 (should fix).** Check 18 as written would fail on the collar, and a drive
+  band that passes nothing cannot be declared.
+- **G5 (should fix).** Check 4 described the first form.
+- **G6 (should fix).** Seven statements that the decisions now contradict, among
+  them the heading that presented the first form as the policy.
+- **G7 to G10, G12 (minor).** The bias is up to 1.8% in this table; the sentence on
+  the declared ratio was ambiguous; check 10 named a 90 fs window where the runs
+  are of 80 fs; Q11 left the constant out of the roll-off's upper end; 5.6% left
+  out the third harmonic of 632.8 nm at 6.0%.
+- **G11 (should fix).** The validity of the provider's qualification named a 90 fs
+  window, which the windows of this SEP's runs do not match.
+
+### Response to review — 2026-12-09 (the final check)
+
+- **G1.** The maintainer's review and the acceptance are recorded below.
+- **G2. Accepted.** $E_{\rm d}$ is the rows passed to the provider: the field
+  weighted by the drive band and multiplied by the gate. Section 4.7 says so and
+  gives the dip that the other reading would make.
+- **G3. Accepted, with the other choice.** The subtracted term is taken from the
+  atom's current where that is formed, so the gate and the edge term act on the
+  difference. The model's Kerr share then cancels in the tapers and in the edge
+  term as on the plateau. The maintainer decided the form on 2026-12-08 without
+  this detail, which was the drafting agent's; it is put to him with the
+  acceptance.
+- **G4. Accepted.** Check 18 has three parts for the decided form: the closed
+  form, an instantaneous atom on a field with content in a taper and across the
+  roll-off, and the first form recovered where no gate, band or collar acts.
+- **G5. Accepted.** Check 4 states the result for both forms.
+- **G6. Accepted.** Each statement now gives the decision. The first form is
+  headed as the first form and the decided form as the policy.
+- **G7 to G10, G12. Accepted.**
+- **G11. Accepted.** The provider's validity is a march of the atom of at most
+  90 fs, and it takes a shorter atomic window as inside it by argument. Section 5
+  and Q3 say so.
+
+### Human review and acceptance — 2026-12-09
+
+John Travers read the proposal at 4c889aee, with the AI reviews then recorded and
+their responses, and said on 2026-12-08 that he was content for it to be accepted
+once its open questions were decided. He decided them that day in exchanges with
+the drafting agent, which put each with its context and a recommendation; each
+decision is recorded at its question, and Q6 is carried by Phase 4. The text
+written after his reading (the recorded decisions, the decided form of the
+complement, the refit of the table of section 4.7 and the answers to the AI
+reviews of 8 and 9 December) was put to him in summary and not for a second full
+reading. He accepts the proposal with the merge of pull request
+[#973](https://github.com/LupoLab/solprop/pull/973), as the text stands there.

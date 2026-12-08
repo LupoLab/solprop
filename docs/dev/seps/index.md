@@ -36,7 +36,7 @@ Proposals that are active, in draft, accepted, in progress or deferred.
 | [32](sep-0032-raman-maxwell-bloch.md) | Raman Maxwell–Bloch dynamics | Draft | Feature |
 | [54](sep-0054-shared-hacc-plan.md) | Sharing one haCC response plan between propagations | Deferred | Feature |
 | [55](sep-0055-per-channel-frequency-support.md) | Per-channel frequency support on the general modal route | Accepted | Feature |
-| [56](sep-0056-argon-tdcis-target.md) | Argon TDCIS target for the TDSE response | Draft | Feature |
+| [56](sep-0056-argon-tdcis-target.md) | Argon TDCIS target for the TDSE response | Accepted | Feature |
 
 ## Archived
 
