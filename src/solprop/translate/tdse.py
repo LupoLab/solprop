@@ -325,7 +325,7 @@ def _response_from_json(encoded: str) -> TDSEGasResponse:
     calibration = dict(record["calibration"])
     for name in ("wavelength_range", "limitations"):
         calibration[name] = tuple(calibration[name])
-    window = record.get("atomic_window")
+    window = record["atomic_window"]
     band = record["drive_band"]
     return TDSEGasResponse(
         **{

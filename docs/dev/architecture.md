@@ -90,7 +90,11 @@ subtracts the gate's edge term `F[g' S]/(i omega)` on the active bins. The raw p
 drive and separate in-stage field absorber are unchanged. This is a recorded
 finite-window approximation, not a model of absorption, walk-off or phase mismatch.
 Cubic-replacement policies also subtract the third-order current and supply their
-separately specified polarisation; their sources are never gated.
+separately specified polarisation; their sources are gated only under an atomic
+window, which argon TDCIS alone admits with them. Argon TDCIS's complement policy is
+the third case: the native remainder, gated and edge-free as above, with a non-zero
+polarisation, optmat's cubic term scaled by one minus a declared ratio and never
+gated by the atomic window.
 
 The TDSE binding uses the shared Adams hooks and the step and plane policies of the
 optical march. Every descriptor has one layout, `solprop.tdse-descriptor.v6`, which binds

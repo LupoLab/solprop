@@ -1081,7 +1081,8 @@ cubic replacement's is gated only under an atomic window (argon TDCIS).
 Every descriptor has one layout, `solprop.tdse-descriptor.v6`; any other schema tag is
 refused. Its response record holds every
 response field but the consistency policy: `response.model`, a haCC basis tagged
-`kind="hacc_helium"`, `response.atomic_window` (`null` for the full lattice),
+`kind="hacc_helium"` or an argon TDCIS basis tagged `kind="tdcis_argon"`,
+`response.atomic_window` (`null` for the full lattice),
 `response.cubic_ratio` (`null` unless the policy is `optmat_complement`) and
 `response.drive_band` (`null` without a band). A record without `model`,
 `atomic_window`, `cubic_ratio` or `drive_band`, or with a `source_filter`, is

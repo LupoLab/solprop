@@ -938,9 +938,12 @@ class TDSEGasResponse:
         wavelength, dimensionless, finite and strictly between 0 and 1: a declared
         number, which solprop does not measure. Required for ``optmat_complement``,
         whose optmat cubic term is scaled by ``1 - r``, and refused for every other
-        policy. Recorded in a descriptor and in run metadata whether set or not, as
-        every new configuration field is; the descriptor schema that added it is
-        version 6.
+        policy. Outside the atomic window the atom is not driven, so the field there
+        sees ``1 - r`` of optmat's cubic term. In the convention of
+        ``solprop.driver.tdse_consistency.cubic_evidence``, whose ``kappa_3`` is
+        optmat's coefficient over the model's, ``r = 1 / kappa_3``. Recorded in a
+        descriptor and in run metadata whether set or not, as every new
+        configuration field is; the descriptor schema that added it is version 6.
     model : {'sae', 'hacc', 'tdcis'}
         Atomic model family, which must match the basis type and the target.
     atomic_window : TDSEAtomicWindow, 'auto' or None

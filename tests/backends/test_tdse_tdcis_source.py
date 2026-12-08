@@ -260,9 +260,11 @@ def test_the_complement_is_the_native_current_beside_a_share_of_the_cubic_term(
     replacement, _ = atomic_sources(fields, replaced, cubic.problem, cubic.bundle)
     assert np.any(replacement != 0.0)
     # (1 - r) enters before the compiler's own factors on one side and after every
-    # product on the other: five rounded products each way, half an ulp apiece.
+    # product on the other. Six rounded products each way, half an ulp apiece: the
+    # coefficient with (1 - r) or eps0, eps0 or the density, the density or E^2, E,
+    # the collar, and (1 - r) last on the other side.
     share = (1.0 - _RATIO) * replacement
-    assert np.all(np.abs(polarisation - share) <= 10 * 2.0**-53 * np.abs(share))
+    assert np.all(np.abs(polarisation - share) <= 12 * 2.0**-53 * np.abs(share))
 
 
 def test_the_complements_projected_source_is_the_native_one_plus_its_cubic_share(
