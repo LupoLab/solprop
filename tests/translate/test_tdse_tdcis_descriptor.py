@@ -203,17 +203,15 @@ def test_a_drive_band_enters_the_record_and_its_absence_is_recorded_as_null():
             identity=hashlib.sha256(encoded.encode()).hexdigest(),
         )
 
-    # A rebuilt descriptor is held to the same rule. One without the band, as null
-    # or (as files written before the field existed have it) without the key, is
-    # another response with another identity.
+    # A rebuilt descriptor is held to the same rule. One with a null band is another
+    # response with another identity; one without the key is refused.
     with pytest.raises(TranslationError, match="shorter than the grid's reference"):
         rebuilt(lambda response: response["drive_band"].update(pass_wavelength=9e-7))
-    for unset in (
-        rebuilt(lambda response: response.update(drive_band=None)),
-        rebuilt(lambda response: response.pop("drive_band")),
-    ):
-        assert unset.response.drive_band is None
-        assert unset.identity != descriptor.identity
+    with pytest.raises(TranslationError, match="cubic_ratio and drive_band"):
+        rebuilt(lambda response: response.pop("drive_band"))
+    unset = rebuilt(lambda response: response.update(drive_band=None))
+    assert unset.response.drive_band is None
+    assert unset.identity != descriptor.identity
     same = rebuilt(lambda response: None)
     assert same.identity == descriptor.identity and same.response.drive_band == band
 
@@ -223,15 +221,15 @@ def test_a_drive_band_enters_the_record_and_its_absence_is_recorded_as_null():
 # ``drive_band`` are recorded at their defaults.
 _PINNED = {
     "cubic": (
-        "21829221f4cd5ea71268830af7390df597055b64cdfc1f22332cda524b0c245a",
+        "9210a7df8c08979a66ddae49a3a0d592c03cf84f27c88645807cebd0dd424f8d",
         "d8bb58f7b70e8417a3b7781ef0a451bab97fc49b5bc75837d211f3c083417863",
     ),
     "native": (
-        "e3ee7f1bfccf0194d19123ada7622b916b48a72efed9d0f83d3e076acf88c804",
+        "e623d53cd68f2249357ab4adf7204bd16034f4e7066771afe264b2cc91849918",
         "2e4f6ec08f733d6a430062e485f0d4797fa9ac85dcc0410808264b7c249f3762",
     ),
     "banded": (
-        "9a8b32e09d52df03885a27520a6859127107d623ab872e1714a0c5b1f99f2b65",
+        "d8e262b6afc411e27510ccd9c9e88dc9f3769c2163477a545d6bbfc59fa390a8",
         "45261e26c08d9383bcca9a019e7742d6e115a289d2325f62dbdb0d0efc15383e",
     ),
 }
@@ -293,13 +291,14 @@ def test_the_cubic_ratio_enters_the_record_and_the_identity():
     same = rebuilt(lambda record: None)
     assert same.identity == descriptor.identity
     # A rebuilt descriptor is held to the declaration's rules: the complement has
-    # a ratio, null or absent is refused; the ratio is a share below one; it belongs
-    # to the complement alone; and the complement's provider order is one.
+    # a ratio, and null is refused; a record without the key is refused whatever
+    # the policy; the ratio is a share below one; it belongs to the complement
+    # alone; and the complement's provider order is one.
     with pytest.raises(TranslationError, match="optmat_complement requires"):
         rebuilt(lambda record: record["response"].update(cubic_ratio=None))
     with pytest.raises(TranslationError, match="cubic_ratio must be less than 1"):
         rebuilt(lambda record: record["response"].update(cubic_ratio=1.5))
-    with pytest.raises(TranslationError, match="optmat_complement requires"):
+    with pytest.raises(TranslationError, match="cubic_ratio and drive_band"):
         rebuilt(lambda record: record["response"].pop("cubic_ratio"))
     with pytest.raises(TranslationError, match="only for optmat_complement"):
         rebuilt(lambda record: record["response"].update(kerr_model="tdse_native"))

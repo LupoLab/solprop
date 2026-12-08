@@ -1242,7 +1242,7 @@ Withdrawn (development-process record, not a design decision).
 - **Decision:** solprop keeps no such options. Every `tdse_native` source is gated and
   edge-free, by its atomic window's gate or the grid collar, and admitted by the
   steady-current certificate alone; the cubic replacements are never gated. A TDSE
-  descriptor has one layout, `solprop.tdse-descriptor.v5`, and any other is refused. A
+  descriptor has one layout, `solprop.tdse-descriptor.v6`, and any other is refused. A
   file of another output schema is never resumed, through its resume key. A run record
   holds every field of every dataclass it serialises, at its default too: no field is
   left out to keep an earlier record's hash. Options with a scientific use stay:

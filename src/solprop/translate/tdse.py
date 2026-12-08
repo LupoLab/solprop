@@ -326,7 +326,7 @@ def _response_from_json(encoded: str) -> TDSEGasResponse:
     for name in ("wavelength_range", "limitations"):
         calibration[name] = tuple(calibration[name])
     window = record.get("atomic_window")
-    band = record.get("drive_band")
+    band = record["drive_band"]
     return TDSEGasResponse(
         **{
             **record,
@@ -346,16 +346,15 @@ _WHOLE_ATOM_KINDS: dict[object, type[HaccBasis] | type[TDCISBasis]] = {
 }
 """The ``kind`` tag of each coupled-channel basis record."""
 
-DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v5"
+DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v6"
 """The one TDSE descriptor schema solprop writes and reads.
 
 Its response record carries every field of the response but the consistency policy:
 ``model`` and ``atomic_window`` (``null`` for the full lattice), with a ``kind``-tagged
 haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis, ``cubic_ratio``
 (``null`` unless the policy is ``optmat_complement``) and ``drive_band`` (``null``
-without a band). A descriptor written before those two fields existed lacks their
-keys and is read with them unset, under the identity it was written with. Version 5
-is SEP 26's version-4 layout without the ``source_filter`` key:
+without a band). Version 6 is version 5 with ``cubic_ratio`` and ``drive_band``
+required; version 5 was SEP 26's version-4 layout without the ``source_filter`` key:
 the source form follows from ``kerr_model``, the native closure's source being always
 the edge-free gated one. Earlier versions are not read.
 """
@@ -395,8 +394,10 @@ def _validate_schema(encoded: str) -> None:
         raise TranslationError(
             f"unsupported TDSE descriptor schema; only {DESCRIPTOR_SCHEMA} is read"
         )
-    if not {"model", "atomic_window"} <= response.keys():
-        raise TranslationError("TDSE descriptor records model and atomic_window")
+    if not {"model", "atomic_window", "cubic_ratio", "drive_band"} <= response.keys():
+        raise TranslationError(
+            "TDSE descriptor records model, atomic_window, cubic_ratio and drive_band"
+        )
     _validated_collar(configuration)
     if configuration["lattice"]["tail_policy"] != "unchanged":
         raise TranslationError("TDSE raw-current tail_policy must remain unchanged")

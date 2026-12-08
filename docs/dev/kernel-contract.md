@@ -1078,14 +1078,14 @@ modified or mean-subtracted. The source of a descriptor with the native remainde
 the optmat cubic) is always gated and edge-free (SEP 26; `TDSEDescriptor.gated`); a
 cubic replacement's is gated only under an atomic window (argon TDCIS).
 
-Every descriptor has one layout, `solprop.tdse-descriptor.v5`; any other schema tag is
+Every descriptor has one layout, `solprop.tdse-descriptor.v6`; any other schema tag is
 refused. Its response record holds every
 response field but the consistency policy: `response.model`, a haCC basis tagged
 `kind="hacc_helium"`, `response.atomic_window` (`null` for the full lattice),
 `response.cubic_ratio` (`null` unless the policy is `optmat_complement`) and
-`response.drive_band` (`null` without a band), the last two absent from descriptors
-written before they existed; a
-recorded `source_filter` is refused. `lattice.time_collar` records the grid collar's
+`response.drive_band` (`null` without a band). A record without `model`,
+`atomic_window`, `cubic_ratio` or `drive_band`, or with a `source_filter`, is
+refused. `lattice.time_collar` records the grid collar's
 exact Planck breakpoints in seconds and `lattice.tail_policy="unchanged"` the
 untouched raw history; the seam checks the collar against the actual fine-grid gate,
 so a collar change changes the scientific identity. A windowed response's
