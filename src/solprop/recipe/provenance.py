@@ -57,7 +57,10 @@ def _stats_table(stats: "StatsSpec") -> dict[str, object] | None:
     """
     if stats.apertures is not None:
         return None
-    table: dict[str, object] = {"type": "StatsSpec", "names": list(stats.names)}
+    # A general guide's edge statistic and its bands are the driver's, from the guide
+    # (SEP 55): a recipe rebuilds them and records neither.
+    names = [name for name in stats.names if name != "edge_energy"]
+    table: dict[str, object] = {"type": "StatsSpec", "names": names}
     windows = np.asarray(stats.energy_windows)
     if windows.size:
         table["energy_windows"] = windows.tolist()

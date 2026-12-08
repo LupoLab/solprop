@@ -163,7 +163,11 @@ The set is keyed by name rather than widened globally because
 
 
 _UNBOUNDED_LEAVES = frozenset(
-    {"stats_spec.energy_windows", "stats_spec.spectral_regions"}
+    {
+        "stats_spec.energy_windows",
+        "stats_spec.spectral_regions",
+        "stats_spec.edge_bands",
+    }
 )
 """The leaves that may hold infinite entries, by dotted name.
 
@@ -716,8 +720,17 @@ class PropagationProblem:
                         "diagnostics"
                     )
                     raise TranslationError(msg)
-            case GeneralRoute(channel_mask=mask):
+            case GeneralRoute(channel_mask=mask) as general:
                 self._check_channel_mask(mask)
+                absent = general.absent_energy(np.asarray(self.initial.field0))
+                if np.any(absent > 0.0):
+                    named = ", ".join(str(int(one)) for one in np.flatnonzero(absent))
+                    msg = (
+                        f"the launch holds light in channel(s) {named} below their "
+                        "limits, where they are absent (SEP 55): mask it with each "
+                        "channel's band (solprop.linear.channel_band)"
+                    )
+                    raise TranslationError(msg)
             case ModalRoute():
                 pass
             case SpatialRoute(flux=flux):

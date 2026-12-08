@@ -14,8 +14,10 @@ phase index at the grid's frequencies (``_core_index``). The manual page is
 ``docs/guide/waveguides/general-modal.md``.
 """
 
+import dataclasses
 import functools
 import logging
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
@@ -41,9 +43,10 @@ from solprop.driver.settings import (
     _boundary,
     keyword_settings,
 )
-from solprop.exceptions import DriverError, TranslationError
+from solprop.exceptions import ChannelSupportWarning, DriverError, TranslationError
 from solprop.grid import TimeGrid
-from solprop.modes.guide import ModalGuide
+from solprop.linear import channel_band
+from solprop.modes.guide import EDGE_WARNING_FRACTION, ModalGuide, edge_bands
 from solprop.modes.material import MaterialRegion
 from solprop.modes.protocol import Mode
 from solprop.monitor import BoundaryCheck
@@ -249,6 +252,7 @@ def _from_general(cls: type["Simulation"], request: _GeneralRequest) -> "Simulat
             provider.mode_collection.channel_labels,
             metric=metric_at(route.metric_tables, 0.0),
         )
+    field0 = _within_supports(field0, provider, working)
     boundary, scheme = _boundary(request.absorber, request.absorber_scheme, working)
     settings = keyword_settings(
         "waveguide",
@@ -270,7 +274,11 @@ def _from_general(cls: type["Simulation"], request: _GeneralRequest) -> "Simulat
         # its own leaves: the static transverse quadrature, the component
         # selection, the density path and the index override are all refused
         # by the translation layer and are not settings of this run.
-        stats=_general_stats() if request.stats is None else request.stats,
+        stats=_with_edges(
+            _general_stats() if request.stats is None else request.stats,
+            provider,
+            working,
+        ),
         polarisation_taper=request.polarisation_taper,
         backend=request.backend,
     )
@@ -426,6 +434,36 @@ def _general_stats() -> StatsSpec:
     )
 
 
+def _with_edges(stats: StatsSpec, guide: ModalGuide, grid: TimeGrid) -> StatsSpec:
+    """Add the edge statistic of a guide with a channel over part of the band.
+
+    SEP 55, section 4.4: a run on such a guide records ``edge_energy`` in each
+    channel's edge band (:func:`solprop.modes.guide.edge_bands`, at least one of the
+    grid's bins wide) beside the
+    ``physical_energy`` it is a fraction of, and warns above
+    :data:`~solprop.modes.guide.EDGE_WARNING_FRACTION`. A guide whose channels cover
+    the band keeps its spec as it is.
+
+    - Returns: the spec, with both names and the bands where the guide is partial.
+    """
+    sampling = guide.sampling
+    if sampling is None or not sampling.partial:
+        return stats
+    added = tuple(
+        name for name in ("physical_energy", "edge_energy") if name not in stats.names
+    )
+    labels = tuple(
+        label.display_label for label in guide.mode_collection.channel_labels
+    )
+    return dataclasses.replace(
+        stats,
+        names=stats.names + added,
+        edge_bands=edge_bands(guide, resolution=grid.d_omega),
+        edge_labels=labels,
+        edge_threshold=EDGE_WARNING_FRACTION,
+    )
+
+
 def _in_channel(
     built: Complex[np.ndarray, "n_modes_in n_pol n_omega"],
     guide: ModalGuide,
@@ -467,6 +505,55 @@ def _in_channel(
     state[index] = built[0]
     logger.debug("general modal launch into channel %d (%s)", index, labels[index])
     return state
+
+
+def _within_supports(
+    field0: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    guide: ModalGuide,
+    grid: TimeGrid,
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+    """Mask a launch to each channel's band, warning of what it removes (SEP 55).
+
+    A named-channel launch and a split across channels meet their declared energy
+    before the mask; the light a channel would hold below its limit is removed,
+    reported and not restored. A channel whose whole launched spectrum lies below its
+    limit is refused, because the run would carry none of what was asked for.
+
+    - Returns: the launch, unchanged where every channel has the whole band.
+    """
+    sampling = guide.sampling
+    if sampling is None or not sampling.partial:
+        return field0
+    bands = np.stack([channel_band(one, grid) for one in guide.mode_collection])
+    # Only an active bin below a limit is absent; the inactive bins are every route's
+    # to mask and stay as the launch built them.
+    keep = (bands | ~grid.active_mask)[:, None, :]
+    energy = np.sum(np.abs(field0) ** 2, axis=(1, 2))
+    kept = np.sum(np.abs(field0) ** 2 * keep, axis=(1, 2))
+    labels = [label.display_label for label in guide.mode_collection.channel_labels]
+    inside = np.sum(np.abs(field0) ** 2 * bands[:, None, :], axis=(1, 2))
+    empty = [labels[m] for m in np.flatnonzero((energy > 0.0) & (inside == 0.0))]
+    if empty:
+        msg = (
+            f"the launch puts all of channel(s) {', '.join(empty)} below their "
+            "limits, where they are absent (SEP 55): launch into a channel present "
+            "over the pulse's band, or lower the limit"
+        )
+        raise DriverError(msg)
+    removed = float(np.sum(energy - kept))
+    if removed > 0.0:
+        lost = ", ".join(
+            f"{labels[m]} {(energy[m] - kept[m]) / energy[m]:.3g}"
+            for m in np.flatnonzero(energy > kept)
+        )
+        warnings.warn(
+            f"the launch holds {removed / float(np.sum(energy)):.3g} of its energy "
+            f"below channel limits, which the run does not carry (fraction per "
+            f"channel: {lost}); it is removed, not restored",
+            ChannelSupportWarning,
+            stacklevel=3,
+        )
+    return field0 * keep
 
 
 def _core_index(

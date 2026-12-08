@@ -696,6 +696,11 @@ def _no_regions() -> Float[np.ndarray, "n_regions 4"]:
     return np.empty((0, 4))
 
 
+def _no_edges() -> Float[np.ndarray, "n_edges 2"]:
+    """Return the empty edge-band table a spec defaults to."""
+    return np.empty((0, 2))
+
+
 _APERTURE_NAMES = frozenset(
     name for name, entry in CATALOGUE.items() if "apertures" in entry.requires
 )
@@ -740,6 +745,18 @@ class StatsSpec:
         axes, at most :data:`~solprop.stats.spec.MAX_REGIONS` rows, infinite edges
         allowed. Required by ``region_spectrum``. Empty by default, and then left out of
         the configuration record.
+    edge_bands : numpy.ndarray
+        Each channel's edge band of a general guide (SEP 55), rad/s, shape
+        ``(n_modes, 2)``, rows ``(lo, hi)``: ``[omega_m, omega_m (1 + epsilon))`` for a
+        channel absent below a limit ``omega_m``, and ``(inf, inf)``, which holds no
+        bin, for one with the whole band. Required by ``edge_energy``. Empty by
+        default, and then left out of the configuration record.
+    edge_labels : tuple
+        The channels' labels, one per row of `edge_bands`, which the run's edge
+        warning names.
+    edge_threshold : float
+        The fraction of a plane's ``physical_energy`` above which a channel's edge
+        energy is warned of, in ``(0, 1)``; read only with `edge_bands`.
 
     Raises
     ------
@@ -771,6 +788,9 @@ class StatsSpec:
     spectral_regions: Float[np.ndarray, "n_regions 4"] = field(
         default_factory=_no_regions
     )
+    edge_bands: Float[np.ndarray, "n_edges 2"] = field(default_factory=_no_edges)
+    edge_labels: tuple[str, ...] = ()
+    edge_threshold: float = 1e-3
 
     def __post_init__(self) -> None:
         """Check the names, the tables and the period, and freeze the tables.
@@ -802,6 +822,17 @@ class StatsSpec:
         _check_regions(regions)
         regions.setflags(write=False)
         object.__setattr__(self, "spectral_regions", regions)
+        edges = np.array(self.edge_bands, dtype=np.float64, copy=True)
+        _check_edges(edges, self.edge_labels, self.edge_threshold)
+        edges.setflags(write=False)
+        object.__setattr__(self, "edge_bands", edges)
+        object.__setattr__(self, "edge_labels", tuple(self.edge_labels))
+        if "edge_energy" in self.names and edges.shape[0] == 0:
+            msg = (
+                "edge_energy needs each channel's edge band: edge_bands, which a "
+                "general guide with a channel over part of the band fills (SEP 55)"
+            )
+            raise ProcessingError(msg)
         missing = (
             sorted(set(self.names) & _APERTURE_NAMES) if self.apertures is None else []
         )
@@ -882,6 +913,38 @@ def _check_windows(windows: Float[np.ndarray, "n_windows 2"]) -> None:
             f"every energy window needs lo < hi; rows {bad.tolist()} do not: "
             f"{windows[bad].tolist()}"
         )
+        raise ProcessingError(msg)
+
+
+def _check_edges(
+    edges: Float[np.ndarray, "n_edges 2"], labels: Sequence[str], threshold: float
+) -> None:
+    """Check the edge bands, their labels and the warning's threshold.
+
+    - ``edges``: band edges, shape ``(n_modes, 2)``, rad/s; ``(inf, inf)`` is empty.
+    """
+    if edges.ndim != 2 or edges.shape[1] != 2:
+        msg = f"edge_bands is one (lo, hi) row per channel, got shape {edges.shape}"
+        raise ProcessingError(msg)
+    if np.isnan(edges).any():
+        msg = "edge_bands must not hold a NaN edge"
+        raise ProcessingError(msg)
+    empty = np.isposinf(edges[:, 0]) & np.isposinf(edges[:, 1])
+    bad = np.flatnonzero(~empty & ~((edges[:, 0] < edges[:, 1]) & (edges[:, 0] > 0)))
+    if bad.size:
+        msg = (
+            f"every edge band is 0 < lo < hi, or (inf, inf) for none; rows "
+            f"{bad.tolist()} are not: {edges[bad].tolist()}"
+        )
+        raise ProcessingError(msg)
+    if len(labels) != edges.shape[0]:
+        msg = (
+            f"edge_labels names each of the {edges.shape[0]} edge bands, got "
+            f"{len(labels)} labels"
+        )
+        raise ProcessingError(msg)
+    if not 0.0 < threshold < 1.0:
+        msg = f"edge_threshold is a fraction in (0, 1), got {threshold!r}"
         raise ProcessingError(msg)
 
 

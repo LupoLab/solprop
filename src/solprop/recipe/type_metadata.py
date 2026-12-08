@@ -702,6 +702,24 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             "advanced",
             "Transverse wavevector boxes in rad/m, one row each.",
         ),
+        _keyword(
+            "edge_bands",
+            Form("array"),
+            "advanced",
+            "Each channel's edge band above its limit, rad/s, one row each.",
+        ),
+        _keyword(
+            "edge_labels",
+            Form("array"),
+            "advanced",
+            "The channels the edge bands belong to.",
+        ),
+        _keyword(
+            "edge_threshold",
+            _FRACTION,
+            "advanced",
+            "Share of a plane's energy in an edge band that warns.",
+        ),
     ),
     "BoundaryCheck": _type(
         "numerics",

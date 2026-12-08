@@ -289,3 +289,32 @@ on every width measured, that put the run further from the same guide with full
 supports. The collar is for a guide whose limits move, where it stands for a mode's
 radiation at cut-off. On a fixed guide, keep the light above the limits: raise a
 limit only where the spectrum holds little.
+
+#### Launches, noise and the edge report
+
+A launch into a channel is cut to the channel's band. The light below its limit is
+removed, not restored, and the run warns with the fraction removed from each channel
+(`ChannelSupportWarning`). A launch that has nothing left inside the band is refused.
+An input given whole, through `with_input` or a problem's initial field, is refused
+when it holds light where a channel is absent, because only the caller can say what
+that light was meant to be. A coupled beam is projected, at each bin, onto the channels
+present there, and the coupler also tests the bins on either side of every limit.
+Shot noise is drawn on the whole band, as for a guide with full supports, and then cut
+to each channel's band, so the draw is the same and a channel holds no noise below its
+limit ([shot noise](../media/noise.md)).
+
+A run on such a guide records `edge_energy`, the energy each channel holds in the band
+just above its limit, `[omega_m, omega_m (1 + 0.02))` and at least one bin wide, beside
+`physical_energy` ([the statistics catalogue](../results/statistics-catalogue.md)).
+The first saved plane where a channel's edge band holds more than 1e-3 of the
+energy brings a `ChannelEdgeWarning` that names the channel. Each channel is warned of
+at most once per run. On a test guide with two channels raised together to limits from
+0.81 to 1.02 of the carrier, under spectra of three widths, every run with an edge
+fraction above 1e-3 was at least 8e-3 from the same guide with full supports, in the
+raised channels' field, and every run below it at most 1.3e-3. Where the warning
+comes, lower the limit, or widen the band the provider certifies.
+
+A file records the supports, the limits, `cutoff` and `cutoff_collar` in its guide
+identity. A resume across a change of any of them is refused, as is a processing
+rebuild from a guide that differs. A file written before SEP 55 has none of them, so
+it is refused too and there is no compatibility path.

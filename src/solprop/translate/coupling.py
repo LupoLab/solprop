@@ -48,7 +48,7 @@ from solprop.translate.coupled import metric_at
 from solprop.translate.linop import LinearOperator
 from solprop.translate.modal_tables import ModalReference
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import flux_of
+from solprop.translate.routes import GeneralRoute, flux_of
 from solprop.translate.spatial import axial_admittance
 
 __all__ = [
@@ -241,6 +241,14 @@ def input_port(
             if profiles.family == "step_index":
                 contrast = _scalar_contrast(profiles, index)
     shape = cast("tuple[int, int, int]", tuple(int(one) for one in problem.shape))
+    # A general guide's channels may each cover part of the band (SEP 55); the port
+    # solves a launch on the channels present at each bin.
+    channel_mask = None
+    match problem.route:
+        case GeneralRoute(channel_mask=mask) if not np.all(mask == mask[0]):
+            channel_mask = mask
+        case _:
+            pass
     return InputPort(
         route,
         grid,
@@ -255,6 +263,7 @@ def input_port(
         profiles,
         contrast,
         frequency,
+        channel_mask,
     )
 
 

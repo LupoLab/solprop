@@ -82,6 +82,8 @@ from solprop.profiles import FromCallable, ZProfile, as_profile
 __all__ = [
     "BASIS_UNITARY_ATOL",
     "DEFAULT_CUTOFF_COLLAR",
+    "EDGE_BAND_WIDTH",
+    "EDGE_WARNING_FRACTION",
     "PROVIDER_BETA_RTOL",
     "ChannelBasis",
     "ChannelLimit",
@@ -91,6 +93,7 @@ __all__ = [
     "ModalSampling",
     "ProviderChannelMode",
     "circular_pair",
+    "edge_bands",
     "provider_channels",
 ]
 
@@ -103,6 +106,28 @@ the collar absorbs the light that lives just above the limit, and it lowered the
 temporal window's edge energy only by removing that light. A collar stands for the
 radiation of a mode driven to cut-off, which a guide whose limits move needs; a fixed
 guide does better without one."""
+
+EDGE_BAND_WIDTH = 0.02
+"""The relative width ``epsilon`` of the edge band ``[w_m, w_m (1 + epsilon))``.
+
+The band above a channel's limit whose energy a run records as ``edge_energy`` and
+warns of (SEP 55, section 4.4 and Q4), and never narrower than one bin. It does not
+follow the channel collar.
+
+Measured on the GRIN fixture with three channels, LP0,2 and LP0,3 raised together to
+six limits between 0.81 and 1.02 of the carrier, under Gaussian spectra of relative
+widths 0.02, 0.04 and 0.08 (18 runs of a millimetre): the edge fraction at the end
+against the raised channels' departure from the full guide. At 0.02 the two track
+each other with a log-log correlation of 0.98 (0.995 at 0.01, which is about one bin
+of that grid and so a statement about the grid; 0.94 at 0.05, which reaches into the
+light that is faithfully carried)."""
+
+EDGE_WARNING_FRACTION = 1e-3
+"""The fraction of a plane's energy in one channel's edge band above which a run warns.
+
+With :data:`EDGE_BAND_WIDTH`, it divided the runs of that measurement cleanly: every run
+above it departed from the full guide by at least 8e-3 of the raised channels' field,
+and every run below by at most 1.3e-3."""
 
 PROVIDER_BETA_RTOL = 1e-6
 """Largest relative disagreement a guide admits between its tables and its provider.
@@ -2123,3 +2148,48 @@ def _limit_report(
         )
         report.append(ChannelLimit(labels[channel], start, omega, tail, defect))
     return tuple(report)
+
+
+def edge_bands(
+    guide: ModalGuide, width: float = EDGE_BAND_WIDTH, *, resolution: float = 0.0
+) -> Float[np.ndarray, "n_modes 2"]:
+    """Return each channel's edge band, the statistics' ``edge_bands`` (SEP 55).
+
+    ``[omega_m, omega_m (1 + width))`` above the limit of a channel absent below one,
+    widened to ``omega_m + resolution`` where that is wider, and ``(inf, inf)``, which
+    holds no bin, for a channel with the guide's whole band.
+
+    Parameters
+    ----------
+    guide : ModalGuide
+        A general guide.
+    width : float, optional
+        The band's relative width, positive.
+    resolution : float, optional
+        The least width, rad/s: a run passes its bin spacing, so that every band holds
+        at least the first bin at or above its limit.
+
+    Returns
+    -------
+    numpy.ndarray
+        Band edges, rad/s, shape ``(n_modes, 2)``.
+
+    Raises
+    ------
+    ModeError
+        If the width is not positive and finite, or the resolution negative.
+    """
+    if not (math.isfinite(width) and width > 0.0):
+        msg = f"an edge band's width is positive and finite, got {width!r}"
+        raise ModeError(msg)
+    if not (math.isfinite(resolution) and resolution >= 0.0):
+        msg = (
+            f"an edge band's resolution is finite and not negative, got {resolution!r}"
+        )
+        raise ModeError(msg)
+    bands = np.full((len(guide.mode_collection), 2), np.inf)
+    for row, mode in enumerate(guide.mode_collection):
+        limit = getattr(mode, "limit", None)
+        if limit is not None:
+            bands[row] = (limit, max(limit * (1.0 + width), limit + resolution))
+    return bands

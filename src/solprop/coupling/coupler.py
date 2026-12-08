@@ -30,7 +30,7 @@ from types import MappingProxyType
 from typing import Literal, cast
 
 import numpy as np
-from jaxtyping import Complex, Float, Inexact, Int
+from jaxtyping import Bool, Complex, Float, Inexact, Int
 from scipy.special import factorial, j0, j1
 
 from solprop import fourier
@@ -713,15 +713,20 @@ def _flux_recovery(
     occupied = np.flatnonzero(_occupied(original))
     # Only the occupied bins are solved: off the guide's support its stored E/H
     # are explicit zeros, F is singular there and the plane carries nothing.
+    # A channel absent at a bin (SEP 55) holds zero there and is not solved for.
     coordinates = np.zeros(pairing.shape, dtype=np.complex128)
     for k in occupied:
-        coordinates[:, k] = np.linalg.solve(flux[k], pairing[:, k])
+        present = port.present(int(k))
+        block = np.ix_(present, present)
+        coordinates[present, k] = np.linalg.solve(flux[k][block], pairing[present, k])
     samples = coordinates[:, None, :]
     recovered = port.metric.spectral_energy(samples, port.grid)
     q_matrices = _metric_matrices(port.metric, port.shape[0], port.grid.n_omega)
     defect = 0.0
     for k in occupied:
-        low, high = _whitened_extremes(flux[k], q_matrices[k])
+        present = port.present(int(k))
+        block = np.ix_(present, present)
+        low, high = _whitened_extremes(flux[k][block], q_matrices[k][block])
         defect = max(defect, abs(low - 1.0), abs(high - 1.0))
     # The field's own flux on the common nodes, per bin (J): 1/2 Re (E x H*).z.
     cross = (
@@ -1906,7 +1911,7 @@ def _vector_paraxial(
     contrast_values = (
         np.zeros(0) if port.contrast is None else np.asarray(port.contrast)[occupied]
     )
-    probes = _probe_bins(occupied, source.norm)
+    probes = _probe_bins(occupied, source.norm, port.channel_mask)
     incident = _bin_weights(port) * source.norm
     items = [
         *source.items,
@@ -1926,7 +1931,9 @@ def _vector_paraxial(
             "model",
             "weak-guidance screen Delta over the guide's regions",
         ),
-        _closure_item(electric, magnetic, weights, admittance, probes, epsilon),
+        _closure_item(
+            electric, magnetic, weights, admittance, probes, epsilon, port.present
+        ),
         _target_angular_vector(electric, weights, port, index, probes, epsilon),
         _vector_envelope_item(port, incident),
     ]
@@ -2044,9 +2051,13 @@ def _vector_coordinates(
     gain = 0.0
     metric_defect = 0.0
     for k in np.flatnonzero(occupied):
+        # The channels present at the bin (SEP 55): the pairing and F are formed on
+        # them alone, and an absent channel's amplitude stays zero.
+        present = port.present(int(k))
+        block = np.ix_(present, present)
         # The bracket of B for a unit transverse field along x (last index 0) or y.
-        hx, hy = magnetic[:, 0, :, k], magnetic[:, 1, :, k]
-        ex, ey = electric[:, 0, :, k], electric[:, 1, :, k]
+        hx, hy = magnetic[:, 0, present, k], magnetic[:, 1, present, k]
+        ex, ey = electric[:, 0, present, k], electric[:, 1, present, k]
         bracket = np.stack(
             (
                 hy.conj() + admittance[k] * ex.conj(),
@@ -2057,7 +2068,9 @@ def _vector_coordinates(
         pairing = 0.25 * np.einsum(
             "q,qmp,qps->ms", weights, bracket, source.transfer(int(k))
         )
-        amplitudes[:, k] = np.linalg.solve(flux[k], pairing @ source.coordinates[:, k])
+        amplitudes[present, k] = np.linalg.solve(
+            flux[k][block], pairing @ source.coordinates[:, k]
+        )
         # The certificate covers the coordinates this field occupies: a column the
         # guide's node rule cannot resolve has an aliased pairing, and a field with
         # nothing in it is not mapped through it (section 4.6, a single field's
@@ -2066,11 +2079,11 @@ def _vector_coordinates(
         live = (source.native[:, k] > 0.0) & (
             energy > _OCCUPIED * float(np.max(energy))
         )
-        mapped = np.linalg.solve(flux[k], pairing[:, live])
+        mapped = np.linalg.solve(flux[k][block], pairing[:, live])
         form = (mapped / source.native[live, k][None, :]) @ mapped.conj().T
-        native_q = np.conj(target_q[k])
+        native_q = np.conj(target_q[k][block])
         gain = max(gain, _whitened_extremes(form, native_q)[1] - 1.0)
-        low, high = _whitened_extremes(flux[k], native_q)
+        low, high = _whitened_extremes(flux[k][block], native_q)
         metric_defect = max(metric_defect, abs(low - 1.0), abs(high - 1.0))
     return amplitudes, gain, metric_defect
 
@@ -2386,11 +2399,17 @@ def _window_edge_share(
 
 
 def _probe_bins(
-    occupied: np.ndarray, norm: Float[np.ndarray, " n_omega"]
+    occupied: np.ndarray,
+    norm: Float[np.ndarray, " n_omega"],
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None = None,
 ) -> np.ndarray:
     """Return up to :data:`_TARGET_BINS` occupied bins spanning the band.
 
-    - Returns: bin indices: the edges, the peak and points between.
+    With a channel mask (SEP 55), the occupied bins on each side of every channel's
+    limit are added, where the channels present change and a model defect of the
+    block that loses a channel would otherwise go unsampled.
+
+    - Returns: bin indices: the edges, the peak, points between and the limits' sides.
     """
     live = np.flatnonzero(occupied)
     if live.size == 0:
@@ -2400,7 +2419,14 @@ def _probe_bins(
         int(one)
         for one in live[np.linspace(0, live.size - 1, _TARGET_BINS).astype(int)]
     )
-    return np.array(sorted(picks))[: max(_TARGET_BINS, 3)]
+    chosen = set(sorted(picks)[: max(_TARGET_BINS, 3)])
+    if channel_mask is not None:
+        for row in channel_mask:
+            first = int(np.argmax(row))
+            if first == 0 or not row[first]:
+                continue
+            chosen.update(one for one in (first - 1, first) if occupied[one])
+    return np.array(sorted(chosen), dtype=int)
 
 
 def _closure_item(  # noqa: PLR0917 - called positionally
@@ -2410,6 +2436,7 @@ def _closure_item(  # noqa: PLR0917 - called positionally
     admittance: Float[np.ndarray, " n_omega"],
     probes: np.ndarray,
     epsilon: float,
+    present: Callable[[int], np.ndarray] | None = None,
 ) -> AdmissionItem:
     r"""Return the H-closure's energy discrepancy over the retained target subspace.
 
@@ -2419,11 +2446,13 @@ def _closure_item(  # noqa: PLR0917 - called positionally
     :math:`2\delta + \delta^2` (section 4.7).
 
     - ``electric``, ``magnetic``: basis E and H at the nodes, internal convention.
+    - ``present``: the channels present at a bin (SEP 55); every channel when None.
     """
     worst = 0.0
     for k in probes:
-        ex, ey = electric[:, 0, :, k], electric[:, 1, :, k]
-        hx, hy = magnetic[:, 0, :, k], magnetic[:, 1, :, k]
+        columns = slice(None) if present is None else present(int(k))
+        ex, ey = electric[:, 0, columns, k], electric[:, 1, columns, k]
+        hx, hy = magnetic[:, 0, columns, k], magnetic[:, 1, columns, k]
         closed_x, closed_y = -admittance[k] * ey, admittance[k] * ex
         dx, dy = hx - closed_x, hy - closed_y
         gram_d = np.einsum("q,qm,qn->mn", weights, dx.conj(), dx) + np.einsum(
@@ -2472,7 +2501,7 @@ def _target_angular_vector(  # noqa: PLR0917 - called positionally
         kx = np.outer(kappa_r, np.cos(angles)).ravel()
         ky = np.outer(kappa_r, np.sin(angles)).ravel()
         cone_w = np.repeat(area_k, 16) / (2.0 * np.pi) ** 2
-        transverse = electric[:, :2, :, k]
+        transverse = electric[:, :2, port.present(int(k)), k]
         gram = np.einsum("q,qcm,qcn->mn", weights, transverse.conj(), transverse)
         weighted = weights[:, None, None] * transverse
         cone = np.zeros_like(gram)

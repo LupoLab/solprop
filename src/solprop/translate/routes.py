@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from jaxtyping import Bool, Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop.exceptions import TranslationError
 from solprop.spatial_absorber import SpatialAbsorberDesign
@@ -256,6 +256,30 @@ class GeneralRoute:
                 f"a general modal route's channel_mask is one Boolean row per channel, "
                 f"shape ({tables.n_modes}, n_omega); got {mask.dtype} {mask.shape}"
             )
+
+    def absent_energy(
+        self, state: Complex[np.ndarray, "n_modes n_pol n_omega"]
+    ) -> Float[np.ndarray, " n_modes"]:
+        """Return the sum of ``|a|^2`` each channel holds where it is absent.
+
+        The active bins outside a channel's row of :attr:`channel_mask`, below its
+        limit, in the units of the state squared: what a launch would put where the
+        channel holds no physics (SEP 55). The first row is the whole active band,
+        and a bin outside it is every route's to mask and none of this.
+
+        Parameters
+        ----------
+        state : numpy.ndarray
+            A state on the route, shape ``(n_modes, n_pol, n_omega)``.
+
+        Returns
+        -------
+        numpy.ndarray
+            One sum per channel, float64.
+        """
+        mask = np.asarray(self.channel_mask)
+        absent = (mask[0] & ~mask)[:, None, :]
+        return np.sum(np.abs(state) ** 2 * absent, axis=(1, 2))
 
 
 @dataclass(frozen=True, eq=False)

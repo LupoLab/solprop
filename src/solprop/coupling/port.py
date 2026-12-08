@@ -30,7 +30,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop import fourier
 from solprop._identity import canonical_digest
@@ -147,6 +147,11 @@ class InputPort:
         at each bin, shape ``(n_omega,)``, zero off the active band: what the
         recorded vector envelope's range is checked against. None for every other
         port.
+    channel_mask : numpy.ndarray or None, optional
+        A general guide's channel bins, Boolean, shape ``(n_modes, n_omega)``: the
+        route's ``channel_mask`` (SEP 55). A launch is solved at each bin on the
+        channels present there and holds zero in the others. None where every channel
+        has the whole band.
 
     Raises
     ------
@@ -167,6 +172,7 @@ class InputPort:
     profiles: ScalarModeBasis | None = None
     contrast: Float[np.ndarray, " n_omega"] | None = None
     normalised_frequency: Float[np.ndarray, " n_omega"] | None = None
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None = None
 
     def __post_init__(self) -> None:
         """Check the shape, the basis and the reference index."""
@@ -207,6 +213,33 @@ class InputPort:
                 array = np.array(value, dtype=dtype, copy=True)
                 array.setflags(write=False)
                 object.__setattr__(self, name, array)
+        if self.channel_mask is not None:
+            mask = np.array(self.channel_mask, dtype=bool, copy=True)
+            if mask.shape != (shape[0], shape[2]):
+                msg = (
+                    f"a port's channel mask is (n_modes, n_omega) = "
+                    f"{shape[0::2]}, got {mask.shape}"
+                )
+                raise CouplingError(msg)
+            mask.setflags(write=False)
+            object.__setattr__(self, "channel_mask", mask)
+
+    def present(self, index: int) -> Bool[np.ndarray, " n_modes"]:
+        """Return which channels are present at one bin.
+
+        Parameters
+        ----------
+        index : int
+            The bin.
+
+        Returns
+        -------
+        numpy.ndarray
+            One flag per channel; every channel where the port has no mask.
+        """
+        if self.channel_mask is None:
+            return np.ones(self.shape[0], dtype=bool)
+        return self.channel_mask[:, index]
 
     @property
     def lattice(self) -> str:  # numpydoc ignore=RT01

@@ -492,7 +492,13 @@ def test_a_spec_refuses_a_periodic_statistic_no_backend_evaluates_between_planes
 def test_every_periodic_default_is_one_the_catalogue_allows():
     """Every name a run may put in `periodic` is one `_check_between_planes` admits."""
     allowed = {name for name, entry in CATALOGUE.items() if entry.between_planes}
-    spec = StatsSpec(names=tuple(sorted(allowed)), periodic=tuple(sorted(allowed)))
+    spec = StatsSpec(
+        names=tuple(sorted(allowed)),
+        periodic=tuple(sorted(allowed)),
+        # edge_energy reads its bands (SEP 55).
+        edge_bands=np.array([[1.0e15, 1.02e15]]),
+        edge_labels=("LP0,2",),
+    )
     assert set(spec.periodic) == allowed
 
 
@@ -872,3 +878,57 @@ def test_collect_hands_the_metric_only_to_the_statistics_that_take_one(field_gri
     for name in ("physical_energy", "analytic_flux"):
         assert_allclose(weighted[name], 0.8 * plain[name], rtol=1e-12, atol=0.0)
     assert "zdw" not in METRIC_WEIGHTED_STATISTICS
+
+
+# ------------------------------------------------------- the edge bands (SEP 55)
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"names": ("edge_energy",)}, "edge_energy needs each channel's edge band"),
+        ({"edge_bands": np.array([[np.nan, 1.0]])}, "NaN edge"),
+        ({"edge_bands": np.array([[2.0, 1.0]])}, "rows \\[0\\] are not"),
+        ({"edge_bands": np.array([[0.0, 1.0]])}, "rows \\[0\\] are not"),
+        ({"edge_bands": np.array([[np.inf, 1.0]])}, "rows \\[0\\] are not"),
+        ({"edge_labels": ()}, "names each of the 2 edge bands"),
+        ({"edge_threshold": 0.0}, "a fraction in \\(0, 1\\)"),
+        ({"edge_threshold": 1.0}, "a fraction in \\(0, 1\\)"),
+    ],
+)
+def test_a_spec_refuses_edge_bands_it_cannot_use(options, message):
+    """Each check of the edge bands, their labels and the warning's threshold."""
+    arguments = {
+        "names": ("energy", "edge_energy"),
+        "edge_bands": np.array([[np.inf, np.inf], [1.0e15, 1.02e15]]),
+        "edge_labels": ("LP0,1", "LP0,2"),
+    }
+    if options.get("names") == ("edge_energy",):
+        arguments = {"names": ("edge_energy",)}
+    elif "edge_bands" in options:
+        arguments["edge_labels"] = ("LP0,1",)
+    with pytest.raises(ProcessingError, match=message):
+        StatsSpec(**(arguments | {k: v for k, v in options.items() if k != "names"}))
+
+
+def test_edge_energy_is_each_channel_s_energy_in_its_band(field_grid):
+    """V18: the statistic against the energy of the field cut to the band, and a
+    channel with no band holding none."""
+    field = np.stack([gaussian(field_grid, energy_j=ENERGY)[0]] * 2)
+    omega = field_grid.omega
+    centre = float(field_grid.omega0)
+    bands = np.array([[np.inf, np.inf], [centre, 1.02 * centre]])
+    values = stats.edge_energy(field_grid, field, bands)
+    inside = (omega >= bands[1, 0]) & (omega < bands[1, 1])
+    cut = field[1] * inside
+    assert values.shape == (2,)
+    assert values[0] == 0.0
+    assert values[1] == pytest.approx(
+        float(np.sum(stats.energy(field_grid, cut[None])))
+    )
+    assert 0.0 < values[1] < float(np.sum(stats.energy(field_grid, field[1:2])))
+    spec = StatsSpec(
+        names=("edge_energy",), edge_bands=bands, edge_labels=("LP0,1", "LP0,2")
+    )
+    collected = collect(spec, field_grid, plane_of(field))
+    assert_allclose(collected["edge_energy"], values, rtol=0.0, atol=0.0)
