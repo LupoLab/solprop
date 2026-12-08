@@ -1407,7 +1407,11 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     # a field reaching beyond a gas's support is logged here and never refused.
     dispersive_regions(responses, grid, vector=transform.n_pol * n_pol > 1)
     noise0 = None if noise is None else noise_spectrum(noise, state.shape)
-    if noise0 is not None and channel_mask is not None:
+    if (
+        noise0 is not None
+        and channel_mask is not None
+        and not np.all(channel_mask == channel_mask[0])
+    ):
         # A channel is not a port below its limit and carries no noise there (SEP 55):
         # the floor the monitor and the processing subtract is the masked one.
         noise0 = noise0 * channel_mask[:, None, :]

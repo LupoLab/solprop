@@ -17,7 +17,7 @@ raised into the lit band through ``limits``.
 import copy
 import dataclasses
 import warnings
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -37,10 +37,12 @@ from solprop.exceptions import (
 )
 from solprop.grid import RadialGrid
 from solprop.linear import channel_band
-from solprop.modes.guide import edge_bands
+from solprop.modes.guide import EDGE_WARNING_FRACTION, edge_bands
 from solprop.output.memory import MemoryOutput
 from solprop.processing.modal import reference_tables
 from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.stats import StatsSpec
+from solprop.translate.routes import GeneralRoute
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::solprop.exceptions.GeneralModalBasisWarning"),
@@ -85,6 +87,20 @@ def _simulation(guide, **options):
         )
 
 
+def _channel_mask(problem):
+    """Return a general problem's channel mask, the route narrowed."""
+    route = problem.route
+    assert isinstance(route, GeneralRoute)
+    return np.asarray(route.channel_mask)
+
+
+def _sampling(guide):
+    """Return a guide's sampling, which every guide here declares."""
+    sampling = guide.sampling
+    assert sampling is not None
+    return sampling
+
+
 def _bands(guide, grid):
     """Each channel's bins, shape (n_modes, n_omega)."""
     return np.stack([channel_band(one, grid) for one in guide.mode_collection])
@@ -119,12 +135,22 @@ def test_the_problem_carries_the_masked_noise_floor(raised):
     problem = simulation.translate()
     noise0 = problem.initial.noise0
     assert noise0 is not None
-    assert np.all(noise0[:, 0][~problem.route.channel_mask] == 0.0)
-    assert np.any(noise0[2, 0][problem.route.channel_mask[2]] != 0.0)
+    assert np.all(noise0[:, 0][~_channel_mask(problem)] == 0.0)
+    assert np.any(noise0[2, 0][_channel_mask(problem)[2]] != 0.0)
 
 
-def test_a_named_channel_launch_is_masked_and_warned_of(raised):
-    """The pulse meets its energy first; what lies below the limit is removed."""
+def test_a_named_channel_launch_is_masked_and_warned_of(raised, monkeypatch):
+    """The pulse meets its energy first; what lies below the limit is removed, and
+    what lies above it is the launch as built, not rescaled."""
+    seen = []
+    original = general_route._within_supports
+
+    def spy(field0, guide, grid):
+        kept = original(field0, guide, grid)
+        seen.append((np.array(field0), kept))
+        return kept
+
+    monkeypatch.setattr(general_route, "_within_supports", spy)
     with pytest.warns(ChannelSupportWarning, match=r"LP0,3 0\.\d+"):
         simulation = _simulation(raised, channel="LP0,3")
     grid = grin_grid()
@@ -132,6 +158,49 @@ def test_a_named_channel_launch_is_masked_and_warned_of(raised):
     absent = grid.active_mask & ~_bands(raised, grid)[2]
     assert np.all(launch[2, 0][absent] == 0.0)
     assert np.any(launch[2, 0] != 0.0)
+    ((built, kept),) = seen
+    present = ~absent
+    assert np.array_equal(kept[2, 0][present], built[2, 0][present])
+    assert np.array_equal(kept[:2], built[:2])
+
+
+def test_a_full_guide_launches_and_draws_noise_bit_for_bit_under_either_cutoff():
+    """V1 for the driver: a guide with every channel over the band builds the same
+    launch, noise floor and statistics under ``"drop"`` and ``"refuse"``."""
+    built = {}
+    for cutoff in ("drop", "refuse"):
+        simulation = _simulation(
+            _guide(3, cutoff=cutoff), channel="LP0,2", noise="input", seed=5
+        )
+        problem = simulation.translate()
+        built[cutoff] = (
+            problem.initial.field0,
+            problem.initial.noise0,
+            simulation.run_request().observation.stats,
+        )
+    (drop_field, drop_noise, drop_stats) = built["drop"]
+    (refuse_field, refuse_noise, refuse_stats) = built["refuse"]
+    assert drop_field.tobytes() == refuse_field.tobytes()
+    assert drop_noise is not None and refuse_noise is not None
+    assert drop_noise.tobytes() == refuse_noise.tobytes()
+    assert drop_stats.names == refuse_stats.names
+    assert "edge_energy" not in drop_stats.names
+
+
+def test_noise_given_with_an_input_is_cut_to_each_band(raised):
+    """A realisation handed to with_input is cut as the build's own draw is."""
+    grid = grin_grid()
+    simulation = _simulation(raised, noise="input", seed=3)
+    state = np.zeros((3, 1, grid.n_omega), dtype=complex)
+    state[0, 0] = grid.active_mask * 1e-3
+    replaced = simulation.with_input(
+        state, noise=_shot_noise("input", grid, 7, n_modes=3)
+    )
+    problem = replaced.translate()
+    noise0 = problem.initial.noise0
+    assert noise0 is not None
+    assert np.all(noise0[:, 0][~_channel_mask(problem)] == 0.0)
+    assert np.any(noise0[2, 0][_channel_mask(problem)[2]] != 0.0)
 
 
 def test_a_launch_entirely_below_a_limit_is_refused(raised):
@@ -139,8 +208,21 @@ def test_a_launch_entirely_below_a_limit_is_refused(raised):
     grid = grin_grid()
     field0 = np.zeros((3, 1, grid.n_omega), dtype=complex)
     field0[2, 0] = grid.active_mask & ~_bands(raised, grid)[2]
-    with pytest.raises(DriverError, match="all of channel"):
+    with pytest.raises(DriverError, match=r"share kept: LP0,3 0\)"):
         general_route._within_supports(field0, raised, grid)
+
+
+def test_a_launch_that_keeps_only_its_far_tail_is_refused(raised):
+    """A pulse centred well below the limit keeps a sliver above it: refused, not
+    run on what is left."""
+    grid = grin_grid()
+    with pytest.raises(DriverError, match=r"keeps less than 0\.001"):
+        _simulation(
+            raised,
+            channel="LP0,3",
+            fwhm=400e-15,
+            wavelength=2 * np.pi * 299792458.0 / (0.7 * float(grid.omega0)),
+        )
 
 
 def test_an_input_with_light_where_a_channel_is_absent_is_refused(raised):
@@ -236,7 +318,7 @@ def test_a_beam_couples_where_the_present_channels_are_not_the_first():
     """
     grid = grin_grid()
     guide = _guide(3, limits={"LP0,2": float(grid.omega0)})
-    assert guide.sampling.supports == (0, guide.sampling.supports[1], 0)
+    assert _sampling(guide).supports == (0, _sampling(guide).supports[1], 0)
     bands = _bands(guide, grid)
     launch, port = _coupled(guide)
     full, full_port = _coupled(_guide(3))
@@ -255,7 +337,7 @@ def test_a_beam_couples_where_the_present_channels_are_not_the_first():
 
 
 def test_a_run_records_each_channel_s_edge_energy_and_warns_above_the_threshold(
-    raised, monkeypatch
+    raised,
 ):
     """V18: the statistic against a direct sum over the band; the warning on each
     side of its threshold."""
@@ -278,15 +360,42 @@ def test_a_run_records_each_channel_s_edge_energy_and_warns_above_the_threshold(
     assert recorded[:2].tolist() == [0.0, 0.0]
     assert recorded[2] == pytest.approx(direct, rel=1e-12)
     fraction = recorded[2] / float(np.asarray(plane.stats["physical_energy"]))
-    monkeypatch.setattr(
-        general_route, "EDGE_WARNING_FRACTION", min(0.999, 2 * fraction)
+    # A threshold the caller sets is the one the run warns at.
+    spec = StatsSpec(
+        names=("physical_energy",), edge_threshold=min(0.999, 2 * fraction)
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ChannelSupportWarning)
-        quiet = _simulation(raised, channel="LP0,3")
+        quiet = _simulation(raised, channel="LP0,3", stats=spec)
+    assert quiet.run_request().observation.stats.edge_threshold == spec.edge_threshold
     with warnings.catch_warnings():
         warnings.simplefilter("error", ChannelEdgeWarning)
         quiet.run(progress="none")
+
+
+def test_each_channel_is_warned_of_once_over_the_planes_of_a_run():
+    """Two channels with light at their limits over four planes: two warnings."""
+    grid = grin_grid()
+    limit = float(grid.omega0)
+    guide = _guide(3, limits={"LP0,2": limit, "LP0,3": limit})
+    bands = _bands(guide, grid)
+    state = np.zeros((3, 1, grid.n_omega), dtype=complex)
+    spectrum = np.exp(-(((grid.omega - limit) / (0.05 * limit)) ** 2))
+    for channel in (1, 2):
+        state[channel, 0] = 1e-3 * spectrum * bands[channel]
+    state[0, 0] = 1e-3 * spectrum * grid.active_mask
+    simulation = _simulation(guide, n_save=4).with_input(state)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        simulation.run(progress="none")
+    edges = [str(one.message) for one in caught if one.category is ChannelEdgeWarning]
+    assert len(edges) == 2
+    assert sorted(message.split()[1] for message in edges) == ["LP0,2", "LP0,3"]
+
+
+def test_the_default_threshold_is_the_guide_s_constant():
+    """StatsSpec's default edge_threshold is the measured EDGE_WARNING_FRACTION."""
+    assert StatsSpec().edge_threshold == EDGE_WARNING_FRACTION
 
 
 def test_a_guide_with_the_whole_band_records_no_edge_statistic():
@@ -301,7 +410,7 @@ def test_a_resume_across_a_change_of_supports_is_refused(raised, tmp_path):
     path = tmp_path / "run.h5"
     _simulation(raised).run(path, progress="none")
     other = _guide(3, limits={"LP0,3": 0.95 * float(grin_grid().omega0)})
-    assert other.sampling.supports != raised.sampling.supports
+    assert _sampling(other).supports != _sampling(raised).supports
     with pytest.raises((DriverError, OutputError), match=r"configuration|identity"):
         _simulation(other).run(path, progress="none", resume=True)
 
@@ -315,12 +424,14 @@ def test_the_processing_rebuild_is_the_run_s_tables_and_refuses_an_older_identit
     output = cast("MemoryOutput", simulation.run(progress="none"))
     rebuilt = reference_tables(output, guide=raised)
     run_tables = simulation.translate().transform.modal_tables
+    assert run_tables is not None
     assert rebuilt.tables.identity == run_tables.identity
     assert np.array_equal(rebuilt.tables.synthesis, run_tables.synthesis)
     assert np.array_equal(rebuilt.tables.projection, run_tables.projection)
     metadata = output.metadata
-    modal = dict(metadata.modal)
-    guide = dict(modal["guide"])
+    assert metadata is not None and metadata.modal is not None
+    modal: dict[str, Any] = dict(metadata.modal)
+    guide: dict[str, Any] = dict(modal["guide"])
     guide["sampling"] = {
         key: value
         for key, value in dict(guide["sampling"]).items()

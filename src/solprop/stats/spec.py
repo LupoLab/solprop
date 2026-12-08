@@ -750,13 +750,15 @@ class StatsSpec:
         ``(n_modes, 2)``, rows ``(lo, hi)``: ``[omega_m, omega_m (1 + epsilon))`` for a
         channel absent below a limit ``omega_m``, and ``(inf, inf)``, which holds no
         bin, for one with the whole band. Required by ``edge_energy``. Empty by
-        default, and then left out of the configuration record.
+        default. The general route fills it, and `edge_labels`, from a guide with a
+        channel over part of the band, replacing what was given.
     edge_labels : tuple
         The channels' labels, one per row of `edge_bands`, which the run's edge
         warning names.
     edge_threshold : float
         The fraction of a plane's ``physical_energy`` above which a channel's edge
-        energy is warned of, in ``(0, 1)``; read only with `edge_bands`.
+        energy is warned of, in ``(0, 1)``; read only with `edge_bands`. The default
+        is :data:`solprop.modes.guide.EDGE_WARNING_FRACTION`.
 
     Raises
     ------

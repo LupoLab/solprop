@@ -706,7 +706,7 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             "edge_bands",
             Form("array"),
             "advanced",
-            "Each channel's edge band above its limit, rad/s, one row each.",
+            "Each channel's edge band, rad/s; a partial guide's run sets its own.",
         ),
         _keyword(
             "edge_labels",
@@ -716,7 +716,7 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
         ),
         _keyword(
             "edge_threshold",
-            _FRACTION,
+            _number(minimum=0.0, maximum=1.0, exclusive=True),
             "advanced",
             "Share of a plane's energy in an edge band that warns.",
         ),

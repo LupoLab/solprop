@@ -294,11 +294,17 @@ limit only where the spectrum holds little.
 
 A launch into a channel is cut to the channel's band. The light below its limit is
 removed, not restored, and the run warns with the fraction removed from each channel
-(`ChannelSupportWarning`). A launch that has nothing left inside the band is refused.
+(`ChannelSupportWarning`). A launch that keeps less than 1e-3 of its energy inside the
+band is refused.
 An input given whole, through `with_input` or a problem's initial field, is refused
 when it holds light where a channel is absent, because only the caller can say what
 that light was meant to be. A coupled beam is projected, at each bin, onto the channels
 present there, and the coupler also tests the bins on either side of every limit.
+Recovering a plane in the same basis (`same_basis`) is different: such a plane is
+the run's own coordinates, so light it holds in a channel below that channel's limit,
+from a guide with lower limits, is outside the port's span and refused, not dropped.
+Cut it with `channel_band` first. A declared change of basis is not cut either, and a
+plane carrying light below a limit is refused by `with_input`.
 Shot noise is drawn on the whole band, as for a guide with full supports, and then cut
 to each channel's band, so the draw is the same and a channel holds no noise below its
 limit ([shot noise](../media/noise.md)).
@@ -308,7 +314,7 @@ just above its limit, `[omega_m, omega_m (1 + 0.02))` and at least one bin wide,
 `physical_energy` ([the statistics catalogue](../results/statistics-catalogue.md)).
 The first saved plane where a channel's edge band holds more than 1e-3 of the
 energy brings a `ChannelEdgeWarning` that names the channel. Each channel is warned of
-at most once per run. On a test guide with two channels raised together to limits from
+once per run, and once more in a run that is resumed. On a test guide with two channels raised together to limits from
 0.81 to 1.02 of the carrier, under spectra of three widths, every run with an edge
 fraction above 1e-3 was at least 8e-3 from the same guide with full supports, in the
 raised channels' field, and every run below it at most 1.3e-3. Where the warning

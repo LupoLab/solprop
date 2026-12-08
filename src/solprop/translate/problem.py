@@ -722,15 +722,24 @@ class PropagationProblem:
                     raise TranslationError(msg)
             case GeneralRoute(channel_mask=mask) as general:
                 self._check_channel_mask(mask)
-                absent = general.absent_energy(np.asarray(self.initial.field0))
-                if np.any(absent > 0.0):
-                    named = ", ".join(str(int(one)) for one in np.flatnonzero(absent))
-                    msg = (
-                        f"the launch holds light in channel(s) {named} below their "
-                        "limits, where they are absent (SEP 55): mask it with each "
-                        "channel's band (solprop.linear.channel_band)"
-                    )
-                    raise TranslationError(msg)
+                held = {
+                    "launch": self.initial.field0,
+                    "noise floor": self.initial.noise0,
+                }
+                for what, values in held.items():
+                    if values is None:
+                        continue
+                    absent = general.absent_energy(np.asarray(values))
+                    if np.any(absent > 0.0):
+                        named = ", ".join(
+                            str(int(one)) for one in np.flatnonzero(absent)
+                        )
+                        msg = (
+                            f"the {what} holds light in channel(s) {named} below "
+                            "their limits, where they are absent (SEP 55): mask it "
+                            "with each channel's band (solprop.linear.channel_band)"
+                        )
+                        raise TranslationError(msg)
             case ModalRoute():
                 pass
             case SpatialRoute(flux=flux):

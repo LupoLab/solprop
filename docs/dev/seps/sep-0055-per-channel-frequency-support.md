@@ -358,7 +358,11 @@ Two consequences of the model follow directly.
   occupied bin on the block $\mathcal{M}(\omega)$. Incident light that the absent
   channels would have taken is not launched, and the coupling report counts it with the
   light the guide misses. A named-channel launch meets its declared energy before the
-  mask is applied; what the mask removes is reported and not restored.
+  mask is applied; what the mask removes is reported and not restored. The exact
+  relaunch, `same_basis`, approximates nothing and refuses a field outside the port's
+  span, so it refuses a plane that holds light where a channel of the port is absent
+  (one from a guide with lower limits). The plane is cut with `channel_band` first.
+  The maintainer decided this in phase 4.
 
 #### 4.4 The edge of a support
 
@@ -1321,6 +1325,186 @@ recorded in Part II when it exists.
     should report the drain measured above.
   - Phase 5 reads `route.channel_mask` in every native march at the sites numpy_ref's
     `band_mask` covers, and removes the refusal in `native/src/solprop_native/backend.py`.
+
+### Phase 4 — Driver
+
+- **Scope:** phase 4 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commit 6e56bd42 and the
+  review's fixes after it (in the commit that adds this report).
+- **Delivered:**
+  - Launches (§4.3). A named-channel launch is cut to each channel's band in
+    `src/solprop/driver/routes/general.py` (`_within_supports`). The run warns with the
+    fraction removed per channel (`ChannelSupportWarning`). A channel whose launch
+    keeps less than 1e-3 of its energy inside its band is refused (`_LEAST_KEPT`). An input given whole is refused where it holds
+    light in an absent bin: `with_input` in `src/solprop/driver/inputs.py`, and a
+    problem's initial field in `src/solprop/translate/problem.py`, through
+    `GeneralRoute.absent_energy`. Only active bins below a limit count as absent; the
+    inactive bins are every route's to mask.
+  - Coupling. `InputPort.channel_mask` and `present(k)` (`src/solprop/coupling/port.py`)
+    are filled from the route when its rows differ (`src/solprop/translate/coupling.py`).
+    The flux recovery, the coordinate solve, the closure and the angular target
+    (`src/solprop/coupling/coupler.py`) solve on the block present at each bin.
+    `_probe_bins` adds the bin on each side of every limit.
+  - Noise. `_general_noise` draws on the whole band, as for a guide with full
+    supports, and then cuts the draw to each channel's band. The run stores the cut
+    draw. A realisation given through `with_input` is cut in the same way, and
+    problem validation refuses a noise floor with light in an absent bin. A guide
+    with full supports takes the unchanged path (V1).
+  - The edge report (§4.4):
+    - the `edge_energy` statistic (`src/solprop/stats/definitions.py`): each channel's
+      energy in its edge band, in J, from `fourier.energy_omega` of the cut field;
+    - `StatsSpec.edge_bands`, `edge_labels` and `edge_threshold`, checked on
+      construction, recorded in the recipe metadata, and treated by the problem as a
+      leaf that may be infinite (`(inf, inf)` is an empty band);
+    - `solprop.modes.guide.edge_bands`, from each channel's limit and at least one bin
+      wide;
+    - the general route adds `edge_energy` and `physical_energy` to the spec of a run on
+      a partial guide, with the guide's bands and labels; the caller's
+      `edge_threshold` is kept, and its default is `EDGE_WARNING_FRACTION`;
+    - `ChannelEdgeWarning` (`src/solprop/driver/session_loop.py`), at most once per
+      channel and run, at the first saved plane whose edge band holds more than the
+      threshold.
+  - Identity. The supports, limits, `cutoff` and `cutoff_collar` were already in the
+    guide identity (phase 2). Phase 4 tests the refusals: a resume across a change of
+    supports, and a processing rebuild against a stored identity without them. As the
+    maintainer decided, there is no compatibility path for older files.
+  - Pages: `docs/guide/waveguides/graded-index.md` (launches, noise and the edge
+    report), `docs/guide/media/noise.md`, `docs/guide/results/statistics.md` and
+    `statistics-catalogue.md`, and the `StatsSpec` row of `docs/dev/kernel-contract.md`.
+    Changelog fragment `sep55-channel-launch.added.md`.
+  - Tests: `tests/driver/test_channel_launch.py` (new, 12 tests), the edge checks and the
+    statistic in `tests/test_stats.py`, and the accessor count in
+    `tests/output/test_modal_resume.py`.
+- **Deviations from the proposal:**
+  - V11's first comparison (bins where all channels are present, against the same
+    guide without raised limits) agrees to 1.8e-7 of the largest amplitude, not to
+    rounding. A raised channel takes its own cubic from its limit (phase 2), so its
+    fields above the limit equal the full guide's to the held-out profile budget, not
+    to rounding. The coupler's solve carries that difference into every channel's
+    amplitude. The test holds it to 1e-6. The second comparison (two channels present,
+    against the provider declared with two) and V20's launch are to 1e-10 of the scale.
+  - Recovering a plane in the same basis (`same_basis`) into a port with absent
+    channels refuses light below a limit as outside the port's span, where §4.3 as
+    accepted dropped and reported it. The maintainer kept the refusal, since
+    `same_basis` approximates nothing, and §4.3 now says so. A declared change of
+    basis is not cut either, and `with_input` then refuses the plane. Both are
+    documented on the graded-index page.
+  - The edge band is half-open, `[omega_m, omega_m (1 + epsilon))`, and at least one
+    bin wide; §4.4 writes a closed interval and no floor. The half-open band makes
+    adjacent bands disjoint. The floor keeps a coarse grid from emptying a band.
+  - The edge statistic is a coordinate energy per channel, compared with the scalar
+    `physical_energy`. §4.4 asks for a fraction per channel, and the general basis has
+    no per-channel physical energy. Coordinate energy in one channel's band is the
+    nearest quantity, and on a basis close to orthonormal near the limit it is the same
+    to the Gram defect there (`ChannelLimit`).
+- **Decisions:**
+  - **Q4: ε = 0.02 and the warning at 1e-3** (`EDGE_BAND_WIDTH`,
+    `EDGE_WARNING_FRACTION`). The fixture was the graded-index guide with three
+    channels, LP0,2 and LP0,3 raised together, on a 400 fs window, Kerr off, temporal
+    absorber on, run over 1 mm. The limits were six knots between 0.81 and 1.02 of
+    the carrier, and the Gaussian spectra had relative widths 0.02, 0.04 and 0.08:
+    18 runs. Each run compared the largest edge fraction at the end with the raised
+    channels' departure from the same guide with full supports (V8's observable):
+
+    | ε | log-log correlation |
+    |---|---|
+    | 0.005 | 0.40 (under one bin: most bands hold none) |
+    | 0.01 | 0.995 (about one bin of this grid) |
+    | 0.02 | 0.98 |
+    | 0.05 | 0.94 (reaches into light that is carried faithfully) |
+
+    At ε = 0.02, a threshold of 1e-3 divides the runs cleanly: every run above it
+    departed by at least 8.4e-3, and every run below it by at most 1.3e-3. ε = 0.01
+    tracks slightly better here, but on this grid it is one bin, so it measures the
+    grid. ε = 0.02 is a property of the light near the limit, and the floor of one bin
+    keeps a coarse grid from emptying the band.
+  - A launch that keeps less than 1e-3 of its energy above the limit is refused
+    (§4.3 and §5 refuse a launch with nothing above it). Without a floor, a pulse
+    centred below the limit keeps its far tail, about 2e-6 in the review's case, and
+    the run goes ahead carrying nothing of what was asked for. The floor, 1e-3, is the
+    same value as the edge warning's threshold.
+  - The edge band does not follow the channel collar. This is §4.4 as written, and
+    the collar is off by default (Q1).
+  - A recipe records neither `edge_energy` nor its bands. The driver rebuilds both
+    from the guide, so a recipe replays the same run.
+- **Verification** (graded-index fixture of `tests/backends/test_channel_mask.py`, on
+  an Intel Xeon Gold 6240):
+  - V1 (driver): a guide with full supports, built under `"drop"` and under
+    `"refuse"`, has byte-identical launch and noise floor, and the same statistics,
+    with no `edge_energy`. The review also checked, against the phase's base, that a
+    full-support run's final field and a coupled launch are bit for bit unchanged.
+    The configuration hash of every run changes, because the empty edge fields of
+    `StatsSpec` enter the record. That is allowed with no backward compatibility.
+  - V10: for one seed, the cut draw equals the uncut one in present bins and is zero in
+    absent ones. The problem carries the cut floor.
+  - V11: as under Deviations. The bins where LP0,3 is absent hold exactly zero.
+  - V13:
+    - A resume across a change of supports is refused.
+    - The processing rebuild (`reference_tables`) equals the run's tables: the same
+      identity, synthesis and projection.
+    - A stored identity without the new sampling fields is refused with `OutputError`,
+      which names `sampling.cutoff`.
+  - V18:
+    - `edge_energy` equals the energy of the field cut to the band, to rounding, both
+      through `collect` and in a run's saved plane.
+    - A channel with the whole band holds exactly zero.
+    - The run warns above the threshold, naming the channel. It does not warn when
+      the caller's `edge_threshold` is above the fraction.
+    - With two channels lit at their limits over four saved planes, the run warns
+      exactly twice, once for each channel.
+    - The build warning is phase 2's and is tested there.
+  - V20 (launch): with LP0,2 raised and LP0,3 over the whole band, below LP0,2's limit
+    the launch equals `F_block^-1 (F a)_block`. That solve is formed in the test from
+    the port's own fields, and matches to 1e-10 of the scale.
+  - The refusals: a launch entirely below its limit, a launch keeping only its far
+    tail, `with_input` with light in an absent bin, and a problem with light there.
+  - A named launch is the built launch, unscaled, in present bins.
+  - A noise realisation given to `with_input` is cut to the bands.
+  - The affected suites (`tests/coupling`, `driver`, `translate`, the general and
+    driver backend modules, `modes/test_channel_supports.py`, `processing`, `output`,
+    `recipe`, `test_stats.py`): all pass.
+- **Review:** a fresh-context review of the phase's diff found no error on the main
+  path. It confirmed V1 bit for bit for a run and a coupled launch, and confirmed the
+  mask rules, the block solves, `edge_energy` against `physical_energy`, the warning
+  across planes and resume, and the recipe round trip. Its findings, each checked
+  against the code:
+  - A noise realisation given to `with_input` reached absent bins. Fixed: it is cut,
+    and validation refuses a noise floor with absent light.
+  - The driver overwrote a caller's `edge_threshold`, which the recipe metadata
+    advertised, with an inclusive range. Fixed: the caller's value is kept, the range
+    is `(0, 1)`, and a recipe records a value other than the default.
+  - The "entirely below its limit" refusal tested for exactly zero, and so in
+    practice never fired. Fixed with the floor above.
+  - `same_basis` recovery into a partial port refuses where §4.3 dropped. The
+    maintainer kept the refusal and §4.3 was amended.
+  - Tests that would pass with the feature broken: a driver-level V1, a launch that is
+    not rescaled, and the warning once per channel. Added. The per-bin block of
+    `_flux_recovery` is still not exercised on a partial port, because that path is
+    `same_basis`, which refuses.
+  - The docs said "at most once per run", but a resumed run warns again. Corrected.
+  - The noise floor of a full-support guide was masked too, flipping the signs of
+    zeros in inactive bins: no number changed. Fixed: it is masked only when rows
+    differ.
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:**
+  - Q4 was measured on one fixture: 257 bins, 17 knots, Kerr off, limits raised
+    together. The correlation is what carries over; the threshold may need revisiting
+    on the §2 fibre, which phase 6's worked example runs.
+  - The warning reads saved planes only. A run that saves few planes sees the edge
+    late.
+- **Open questions:** none new.
+- **Cost:** 4a616717..6e56bd42, raw lines:
+
+  | part | added | removed |
+  |---|---|---|
+  | `src` | 553 | 34 |
+  | `tests` | 396 | 2 |
+  | `docs` | 52 | 4 |
+  | `native/src` | 0 | 0 |
+- **Handoff:** phase 5 reads `route.channel_mask` in every native march, as numpy_ref's
+  `band_mask` does. Native does not yet admit `edge_energy` and refuses it by name; the
+  general route's refusal of unequal rows runs first. Phase 5 adds the statistic to
+  native's general statistics, or keeps the refusal and says so.
 
 ## Part III — History
 

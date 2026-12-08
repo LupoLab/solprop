@@ -20,7 +20,7 @@ import logging
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 import numpy as np
 from jaxtyping import Complex, Float
@@ -46,7 +46,7 @@ from solprop.driver.settings import (
 from solprop.exceptions import ChannelSupportWarning, DriverError, TranslationError
 from solprop.grid import TimeGrid
 from solprop.linear import channel_band
-from solprop.modes.guide import EDGE_WARNING_FRACTION, ModalGuide, edge_bands
+from solprop.modes.guide import ModalGuide, edge_bands
 from solprop.modes.material import MaterialRegion
 from solprop.modes.protocol import Mode
 from solprop.monitor import BoundaryCheck
@@ -439,10 +439,11 @@ def _with_edges(stats: StatsSpec, guide: ModalGuide, grid: TimeGrid) -> StatsSpe
 
     SEP 55, section 4.4: a run on such a guide records ``edge_energy`` in each
     channel's edge band (:func:`solprop.modes.guide.edge_bands`, at least one of the
-    grid's bins wide) beside the
-    ``physical_energy`` it is a fraction of, and warns above
-    :data:`~solprop.modes.guide.EDGE_WARNING_FRACTION`. A guide whose channels cover
-    the band keeps its spec as it is.
+    grid's bins wide) beside the ``physical_energy`` it is a fraction of, and warns
+    above the spec's ``edge_threshold``, by default
+    :data:`~solprop.modes.guide.EDGE_WARNING_FRACTION`. The bands and their labels are
+    the guide's and replace any given. A guide whose channels cover the band keeps its
+    spec as it is.
 
     - Returns: the spec, with both names and the bands where the guide is partial.
     """
@@ -460,7 +461,6 @@ def _with_edges(stats: StatsSpec, guide: ModalGuide, grid: TimeGrid) -> StatsSpe
         names=stats.names + added,
         edge_bands=edge_bands(guide, resolution=grid.d_omega),
         edge_labels=labels,
-        edge_threshold=EDGE_WARNING_FRACTION,
     )
 
 
@@ -507,6 +507,14 @@ def _in_channel(
     return state
 
 
+_LEAST_KEPT: Final = 1e-3
+"""The least share of a channel's launched energy its band must hold (SEP 55).
+
+Below it a launch is refused rather than run on what is left: a pulse whose spectrum
+lies below the limit keeps only its far tail, which the warning would report as all
+of it removed."""
+
+
 def _within_supports(
     field0: Complex[np.ndarray, "n_modes n_pol n_omega"],
     guide: ModalGuide,
@@ -516,8 +524,9 @@ def _within_supports(
 
     A named-channel launch and a split across channels meet their declared energy
     before the mask; the light a channel would hold below its limit is removed,
-    reported and not restored. A channel whose whole launched spectrum lies below its
-    limit is refused, because the run would carry none of what was asked for.
+    reported and not restored. A channel that keeps less than :data:`_LEAST_KEPT` of
+    its launched energy inside its band is refused, because the run would carry
+    almost none of what was asked for.
 
     - Returns: the launch, unchanged where every channel has the whole band.
     """
@@ -532,12 +541,15 @@ def _within_supports(
     kept = np.sum(np.abs(field0) ** 2 * keep, axis=(1, 2))
     labels = [label.display_label for label in guide.mode_collection.channel_labels]
     inside = np.sum(np.abs(field0) ** 2 * bands[:, None, :], axis=(1, 2))
-    empty = [labels[m] for m in np.flatnonzero((energy > 0.0) & (inside == 0.0))]
+    lit = np.flatnonzero(energy > 0.0)
+    empty = [m for m in lit if inside[m] < _LEAST_KEPT * energy[m]]
     if empty:
+        shares = ", ".join(f"{labels[m]} {inside[m] / energy[m]:.3g}" for m in empty)
         msg = (
-            f"the launch puts all of channel(s) {', '.join(empty)} below their "
-            "limits, where they are absent (SEP 55): launch into a channel present "
-            "over the pulse's band, or lower the limit"
+            f"the launch keeps less than {_LEAST_KEPT:g} of its energy in channel(s) "
+            f"above their limits (share kept: {shares}), and the rest is where they "
+            "are absent (SEP 55): launch into a channel present over the pulse's "
+            "band, or lower the limit"
         )
         raise DriverError(msg)
     removed = float(np.sum(energy - kept))

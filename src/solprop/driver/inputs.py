@@ -514,6 +514,13 @@ def _with_noise(
         noise0 = power_amplitude(
             noise0, power_weight_at(problem, problem.initial.z), inverse=True
         )
+    route = problem.route
+    if noise0 is not None and isinstance(route, GeneralRoute):
+        mask = np.asarray(route.channel_mask)
+        if not np.all(mask == mask[0]):
+            # Cut to each channel's band after the draw, as the build cuts its own
+            # (SEP 55): a channel carries no noise below its limit.
+            noise0 = noise0 * mask[:, None, :]
     initial = dataclasses.replace(
         problem.initial,
         noise0=noise0,
