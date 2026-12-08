@@ -182,7 +182,8 @@ def test_a_cartesian_plane_launches_what_the_radial_plane_of_the_beam_does(
         index=index,
     )
     assert cartesian.exterior == "zero"
-    assert np.max(np.hypot(*np.asarray(pair_port.nodes).T)) > 25e-6
+    assert pair_port.reference is not None
+    assert np.max(np.hypot(*pair_port.reference.node_xy.T)) > 25e-6
     first = couple(radial, pair_port, model=VECTOR)
     second = couple(cartesian, pair_port, model=VECTOR)
     scale = float(np.max(np.abs(first.launch.samples)))
@@ -230,7 +231,7 @@ def test_vector_paraxial_refuses_unqualified_pairs_by_name(grid, pair_port):
     window short of the nodes with an unknown exterior, and evanescent columns."""
     plane = step_index_plane(grid, (1.0,))
     for port in (
-        dataclasses.replace(pair_port, electric=None),
+        dataclasses.replace(pair_port, reference=None),
         dataclasses.replace(
             pair_port, route="modal", basis=PlaneBasis("modal", "0" * 64)
         ),
@@ -323,7 +324,7 @@ def test_a_general_plane_is_recovered_in_another_basis_at_common_nodes(grid, pai
     with pytest.raises(CouplingError, match="read it with source="):
         couple(field_plane(output), even, model=SAME)
     with pytest.raises(CouplingError, match="the port's E/H at fixed nodes"):
-        couple(plane, dataclasses.replace(even, magnetic=None), model=SAME)
+        couple(plane, dataclasses.replace(even, reference=None), model=SAME)
     coarse = strand(grid, n_r=20)
     with pytest.raises(CouplingError, match="common quadrature"):
         couple(plane, simulation(coarse, grid).input_port(), model=SAME)
@@ -434,3 +435,17 @@ def test_a_beam_in_another_medium_than_the_core_is_refused(grid, pair_port):
     )
     with pytest.raises(CouplingError, match="source metric"):
         couple(plane, pair_port, model=VECTOR)
+
+
+def test_a_port_holds_its_reference_as_given_and_refuses_one_of_other_columns(
+    pair_port,
+):
+    """The reference is the largest array a launch reads: the port keeps the record
+    it was given rather than a copy, and refuses one whose (modes, bins) are not its
+    shape's."""
+    reference = pair_port.reference
+    assert reference is not None
+    assert dataclasses.replace(pair_port).reference is reference
+    n_modes, n_pol, n_omega = pair_port.shape
+    with pytest.raises(CouplingError, match="port's reference holds"):
+        dataclasses.replace(pair_port, shape=(n_modes + 1, n_pol, n_omega))

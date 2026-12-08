@@ -11,3 +11,7 @@ accessor takes as `tables=`. `project_transverse_field` takes a `ModalReference`
 moving guide. The record's `electric`, `magnetic`, `backward_*`, `reciprocal_gram` and
 `coordinate_dual` fields, its `has_*` identity entries and the matching memory-ledger
 rows are gone, and a file written before this change does not resume (SEP 55).
+`InputPort` holds that `ModalReference` itself, in its internal convention and without
+a copy, as `reference`; its `nodes`, `node_weights`, `electric` and `magnetic` fields are
+gone. A vector-paraxial launch therefore reads the guide's E/H once instead of holding up
+to five copies of it, which was the build's peak memory.

@@ -222,20 +222,12 @@ def input_port(
         values = np.zeros(grid.n_omega)
         values[live] = np.real(medium.index(grid.omega[live], z))
         index = values
-    nodes = weights = electric = magnetic = None
     models: tuple[str, ...] = ("same_basis",)
     profiles = contrast = frequency = None
-    if reference is not None:
-        nodes = reference.node_xy
-        weights = reference.weights
-        # Internal-convention reference, conjugated to the optics convention of a
-        # plane's samples.
-        electric = np.conj(reference.electric)
-        magnetic = np.conj(reference.magnetic)
-        if guide is not None:
-            index, contrast = guide_contrast(guide, grid)
-            frequency = step_index_frequency(guide, grid, z)
-            models = ("same_basis", "vector_paraxial")
+    if reference is not None and guide is not None:
+        index, contrast = guide_contrast(guide, grid)
+        frequency = step_index_frequency(guide, grid, z)
+        models = ("same_basis", "vector_paraxial")
     if route == "modal" and modes:
         try:
             profiles = ScalarModeBasis.from_modes(modes, grid, z)
@@ -258,10 +250,7 @@ def input_port(
         entrance,
         port_metric(problem, grid, z),
         index,
-        nodes,
-        weights,
-        electric,
-        magnetic,
+        reference,
         models,
         profiles,
         contrast,

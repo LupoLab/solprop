@@ -305,7 +305,7 @@ def test_a_general_plane_reads_its_fields_with_its_source(general_run):
         assert np.array_equal(rebuilt, signal)
     assert plane.basis.identity == simulation.input_port().basis.identity
     port = simulation.input_port()
-    assert port.electric is not None and port.nodes is not None
+    assert port.reference is not None
     with pytest.raises(ProcessingError, match="general modal guide"):
         field_plane(output, source=capillary())
 
@@ -548,14 +548,14 @@ def test_a_general_port_admits_the_vector_model_only_with_a_fixed_reference_and_
     # Without its guide the port carries the E/H reference but no contrast, so it
     # admits only the identity model.
     assert bare.models == ("same_basis",)
-    assert bare.electric is not None and bare.contrast is None
+    assert bare.reference is reference and bare.contrast is None
     # A moving guide's route rebuilds no reference (there is no one reference to
     # sample), and with none the identity model alone is offered.
     tapered = input_port(
         problem, grid, reference=None, guide=simulation.guide, **common
     )
     assert tapered.models == ("same_basis",)
-    assert tapered.electric is None and tapered.nodes is None
+    assert tapered.reference is None
 
 
 SPACES = {

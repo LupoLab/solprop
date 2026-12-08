@@ -691,19 +691,22 @@ def _flux_recovery(
     if nodal is None or nodal.magnetic is None:
         msg = "an F^-1 B recovery needs the plane's E and H: read it with source="
         raise CouplingError(msg)
-    if port.electric is None or port.magnetic is None or port.nodes is None:
+    reference = port.reference
+    if reference is None:
         msg = "an F^-1 B recovery needs the port's E/H at fixed nodes"
         raise CouplingError(msg)
-    if nodal.nodes.shape != port.nodes.shape or not np.allclose(
+    if nodal.nodes.shape != reference.node_xy.shape or not np.allclose(
         nodal.nodes,
-        port.nodes,
+        reference.node_xy,
         rtol=0.0,
-        atol=1e-12 * float(np.max(np.abs(port.nodes))),
+        atol=1e-12 * float(np.max(np.abs(reference.node_xy))),
     ):
         msg = "the plane's nodes are not the port's: F^-1 B needs a common quadrature"
         raise CouplingError(msg)
-    weights = cast("np.ndarray", port.node_weights)
-    electric, magnetic = port.electric, port.magnetic
+    weights = reference.weights
+    # The plane's samples are in the optics convention, so the basis is conjugated
+    # to it before the pairing.
+    electric, magnetic = np.conj(reference.electric), np.conj(reference.magnetic)
     flux = _flux_matrix(electric, magnetic, weights)
     pairing = _pairing(nodal.electric, nodal.magnetic, electric, magnetic, weights)
     original = plane.spectral_energy()
@@ -760,6 +763,10 @@ def _flux_recovery(
     return samples, items
 
 
+_FLUX_CHUNK = 256
+"""Bins :func:`_flux_matrix` forms at a time."""
+
+
 def _flux_matrix(
     electric: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"],
     magnetic: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"],
@@ -775,15 +782,22 @@ def _flux_matrix(
       n_omega)``.
     - ``weights``: node area weights, m^2.
     """
-    ex, ey = electric[:, 0], electric[:, 1]
-    hx, hy = magnetic[:, 0], magnetic[:, 1]
-    first = np.einsum("q,qnw,qmw->wmn", weights, ex, hy.conj()) - np.einsum(
-        "q,qnw,qmw->wmn", weights, ey, hx.conj()
-    )
-    second = np.einsum("q,qmw,qnw->wmn", weights, ex.conj(), hy) - np.einsum(
-        "q,qmw,qnw->wmn", weights, ey.conj(), hx
-    )
-    return 0.25 * (first + second)
+    n_omega = electric.shape[-1]
+    flux = np.empty((n_omega, electric.shape[2], electric.shape[2]), np.complex128)
+    # A few hundred bins at a time: the conjugates are temporaries of the chunk, not
+    # copies of a reference that can be the largest array a launch reads.
+    for start in range(0, n_omega, _FLUX_CHUNK):
+        bins = slice(start, start + _FLUX_CHUNK)
+        ex, ey = electric[:, 0, :, bins], electric[:, 1, :, bins]
+        hx, hy = magnetic[:, 0, :, bins], magnetic[:, 1, :, bins]
+        first = np.einsum("q,qnw,qmw->wmn", weights, ex, hy.conj()) - np.einsum(
+            "q,qnw,qmw->wmn", weights, ey, hx.conj()
+        )
+        second = np.einsum("q,qmw,qnw->wmn", weights, ex.conj(), hy) - np.einsum(
+            "q,qmw,qnw->wmn", weights, ey.conj(), hx
+        )
+        flux[bins] = 0.25 * (first + second)
+    return flux
 
 
 def _pairing(
@@ -1868,10 +1882,7 @@ def _vector_paraxial(
     """
     if (
         port.route != "general_modal"
-        or port.electric is None
-        or port.magnetic is None
-        or port.nodes is None
-        or port.node_weights is None
+        or port.reference is None
         or port.reference_index is None
     ):
         msg = (
@@ -1881,9 +1892,10 @@ def _vector_paraxial(
         raise CouplingError(msg)
     epsilon = cast("float", model.model_error)
     index = np.asarray(port.reference_index)
-    weights = np.asarray(port.node_weights)
-    electric = np.conj(port.electric)
-    magnetic = np.conj(port.magnetic)
+    # The reference is in the internal convention the formulas below are written in.
+    weights = port.reference.weights
+    electric = port.reference.electric
+    magnetic = port.reference.magnetic
     admittance = index * EPS0 * C
     source = _vector_source(plane, port, index, epsilon)
     occupied = _occupied(source.norm)
@@ -2020,9 +2032,11 @@ def _vector_coordinates(
     - Returns: Internal-convention amplitudes, shape ``(n_modes, n_omega)``; the largest
       apparent gain; the largest whitened defect of F against the native Q.
     """
-    weights = np.asarray(port.node_weights)
-    electric = np.conj(cast("np.ndarray", port.electric))
-    magnetic = np.conj(cast("np.ndarray", port.magnetic))
+    reference = port.reference
+    assert reference is not None
+    weights = reference.weights
+    electric = reference.electric
+    magnetic = reference.magnetic
     n_modes = port.shape[0]
     flux = _flux_matrix(electric, magnetic, weights)
     target_q = _metric_matrices(port.metric, n_modes, port.grid.n_omega)
@@ -2101,7 +2115,8 @@ def _vector_source(
     epsilon: float,
 ) -> _Source:
     """Return how a plane's coordinates make a field at a port's nodes."""
-    nodes = cast("np.ndarray", port.nodes)
+    assert port.reference is not None
+    nodes = port.reference.node_xy
     if plane.kind in ("radial", "cartesian"):
         return _spatial_source(plane, nodes, index, epsilon)
     if plane.kind == "modal" and plane.profiles is not None:
@@ -2444,7 +2459,8 @@ def _target_angular_vector(  # noqa: PLR0917 - called positionally
 
     - ``electric``: basis E at the nodes, internal convention.
     """
-    nodes = cast("np.ndarray", port.nodes)
+    assert port.reference is not None
+    nodes = port.reference.node_xy
     extent = float(np.max(np.hypot(nodes[:, 0], nodes[:, 1])))
     star = _kappa_star(index, port.grid.omega, epsilon)
     angles = 2.0 * np.pi * np.arange(16) / 16
