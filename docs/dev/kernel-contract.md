@@ -1074,12 +1074,14 @@ weights and crop scale. It subtracts unscaled discrete shadows, then applies
 density and the declared scales once. The ordinary optmat cubic keeps its
 existing temporal source window. Raw atomic dipole/current histories are never
 modified or mean-subtracted. A native descriptor's source is always gated and
-edge-free (SEP 26; `TDSEDescriptor.gated`); a cubic replacement's never is.
+edge-free (SEP 26; `TDSEDescriptor.gated`); a cubic replacement's is gated only under
+an atomic window (argon TDCIS).
 
 Every descriptor has one layout, `solprop.tdse-descriptor.v6`; any other schema tag is
 refused. Its response record holds every
 response field but the consistency policy: `response.model`, a haCC basis tagged
-`kind="hacc_helium"`, `response.atomic_window` (`null` for the full lattice) and
+`kind="hacc_helium"` or an argon TDCIS basis tagged `kind="tdcis_argon"`,
+`response.atomic_window` (`null` for the full lattice) and
 `response.drive_band` (`null` without a band). A record without `model`,
 `atomic_window` or `drive_band`, or with a `source_filter`, is refused. `lattice.time_collar` records the grid collar's
 exact Planck breakpoints in seconds and `lattice.tail_policy="unchanged"` the
