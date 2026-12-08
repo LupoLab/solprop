@@ -647,7 +647,13 @@ wavelength: $r=589.16/1257.7=0.4684$ at 800 nm. The runs reported below declared
 0.4685, a rounding error of the drafting agent's, which changes the Kerr coefficient
 at 800 nm by 0.006%. The remaining runs of the window comparison (check 10) keep
 0.4685 so that the windows stay comparable, and later runs declare 0.4684; the
-maintainer agreed to this on 2026-12-08. The current is the native policy's, the
+maintainer agreed to this on 2026-12-08. The fit behind 589.16 took the time
+derivative of the cubed field by finite differences, which raises the coefficient
+by $5\times10^{-4}$. With the analytic derivative that the provider's function is
+to use (REP 6, phase 6) the same record gives 588.83 and $r=0.4682$, found on
+2026-12-08. The three values differ by less than a tenth of the tolerance of
+check 17, and runs made once that function exists declare what it reports. The
+current is the native policy's, the
 source of the helium models, for which $r$ is one within the accuracy of haCC and
 the added term vanishes. At the reference wavelength the Kerr coefficient is
 optmat's by construction, if the declared $r$ is right; nothing measures it yet
@@ -803,9 +809,15 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
   admits the identity of a provider argon preset, as `HaccBasis` does for helium.
   The binding checks the identity and the numerical fields against the provider's
   preset. Unlike a helium preset, an argon preset does not make the record
-  qualified: the run stays labelled research until the provider's REP 6 has
-  qualified its presets and a provider release carries that. Not implemented
-  (Phase 2).
+  qualified. Phase 7 of the provider's REP 6 is to qualify its presets for the
+  source of the complement under a drive band, within a stated validity. Once it
+  has passed and a provider release carries it, the basis record of a complement
+  run with a drive band inside that validity may carry the provider's
+  qualification. A run with the cubic replacement or without a drive band stays
+  labelled research, and so does the route itself (section 11). That phase may
+  move a preset, which then has a new identity: for the binding it is a new
+  preset, and a configuration that names the old identity is refused with a
+  message that names the new one. Not implemented (Phase 2).
 - `TDSEGasResponse` admits `model="tdcis"` with `target="argon"`. `kerr_model` is
   `"optmat_complement"` (recommended), `"optmat_cubic"` or `"tdse_native"`;
   `"tdse_shadow"` is refused. `remainder_scale` must be 1.0. An atomic window is
@@ -876,9 +888,9 @@ proposal was first written and before its review. The band rule is not implement
   the drafting agent's proposal that the provider report the model's Kerr
   coefficient and that the consistency check measure $r$ from it and compare it
   with the declared value (Q11). On 2026-12-08 the maintainer decided that the
-  provider builds this now, as phase 6 of its REP 6, and that a run whose declared
-  ratio disagrees with the measured one is refused, with an override. Not
-  implemented (check 17, Phase 3).
+  provider builds this as phase 6 of its REP 6, after that REP's acceptance, and
+  that a run whose declared ratio disagrees with the measured one is refused, with
+  an override. Not implemented (check 17, Phase 3).
 - **The band rule.** At run start solprop compares the model's first line with the
   stop of the drive band, or with the foot of the frequency window when there is no
   drive band. With the cubic replacement the behaviour is a refusal with an
@@ -891,7 +903,7 @@ proposal was first written and before its review. The band rule is not implement
   model's line is not argon's. The warning for the native policy is proposed and
   not decided.
   The line energy comes from a table in solprop keyed by the thresholds option,
-  until the provider reports it (Q4).
+  until the provider reports it (Q4; pyroraptor issue 81).
 
 ### 6. Implementation strategies
 
@@ -1115,13 +1127,20 @@ Each check names its quantity and what sets its tolerance.
 17. **The measured ratio.** At run start with the complement, the consistency check
     forms $r$ from the model's Kerr coefficient at the reference wavelength, as the
     provider reports it, and optmat's, and compares it with the declared
-    `cubic_ratio`. Tolerance: the provider's stated uncertainty of the coefficient,
-    the residual of its fit (0.2% to 1% in section 4.7), relative to $r$. The
-    coefficient is computed on the run's own basis, so no spread over bases enters.
-    A run outside the tolerance is refused, with an explicit override; the message
-    gives both ratios and the residual (decided on 2026-12-08). The call costs an
-    estimated one to three minutes at the start of a run. The provider's side is
-    designed in its REP 6, phase 6. Not implemented.
+    `cubic_ratio`. Tolerance, chosen: the `residual` that the call returns,
+    relative to $r$. The residual is the misfit of an instantaneous cubic over the
+    band of the provider's protocol, 0.71% at 800 nm in its record. It is not the
+    numerical uncertainty of the coefficient, which is near $10^{-5}$. It serves as
+    the tolerance because one coefficient describes the model's Kerr term across a
+    pulse's band no better than that. A ratio taken at another pump wavelength of
+    the provider's record is 4% or more away and is refused. A ratio inside the
+    tolerance changes the Kerr coefficient at the reference wavelength by at most
+    the residual times $r$, 0.33% of optmat's. The coefficient is computed on the
+    run's own basis, so no spread over bases enters. A run outside the tolerance
+    is refused, with an explicit override; the message gives both ratios and the
+    residual (decided on 2026-12-08). The call costs an estimated one to three
+    minutes on 16 cores at the start of a run, after about 20 s to prepare the
+    model. The provider's side is designed in its REP 6, phase 6. Not implemented.
 18. **The complement's source against a closed form.** With a fake provider whose
     current is a known function of the field, the assembled source equals
     $n_0\,g\,(j_{\rm tot}-j_1)$ with its edge term, the polarisation equals $1-r$
@@ -1268,14 +1287,16 @@ acceptance. State on 2026-12-08:
   scope. Not decided.
 - **Q3. Provider presets.** Should `TDCISBasis` accept the provider's research
   presets by name, with their identities checked, while they are single rungs on
-  one field? Decided by the maintainer on 2026-12-08: yes, now, in Phase 2. A run
-  on an argon preset is labelled research and is not qualified until the provider
-  has qualified the preset, which is phase 7 of its REP 6 (section 5).
+  one field? Decided by the maintainer on 2026-12-08: yes, in Phase 2. A run on
+  an argon preset is labelled research. After phase 7 of the provider's REP 6 has
+  qualified the presets, a complement run with a drive band inside their validity
+  may carry that qualification; other runs and the route stay at research status
+  (section 5).
 - **Q4. Where the line energy comes from.** A table in solprop, or a number the
   provider reports for the prepared model (its REP 6 asks the same question from the
   other side). Decided by the maintainer on 2026-12-08: a table in solprop, keyed
   by the thresholds option, in Phase 3. The provider's report of the line is
-  deferred there to an issue of its own, and it reports nothing per call.
+  deferred there to its issue 81, and it reports nothing per call.
 - **Q5. The draft implementation.** It was written before this proposal and on a
   branch that does not carry the SEP's name. Proposed: adopt it as Phase 1 once the
   SEP is accepted. The maintainers decide.
@@ -1319,8 +1340,9 @@ acceptance. State on 2026-12-08:
   provider is to report the model's Kerr coefficient at a wavelength (its REP 6,
   Q9), and solprop's consistency check is to form $r$ from it at the reference
   wavelength and compare it with the declared `cubic_ratio`. Decided on 2026-12-08:
-  the provider builds its part now (REP 6, phase 6), the tolerance is the
-  provider's stated residual, and a run outside it is refused, with an override
+  the provider builds its part as phase 6 of REP 6, after that REP's acceptance,
+  the tolerance is the residual its call returns, and a run outside it is refused,
+  with an override
   (check 17). None of it is implemented. The draft is
   [#977](https://github.com/LupoLab/solprop/pull/977). Still open:
   - the band, with which the coefficient for a wave falls to 0.53 of optmat's
@@ -1427,6 +1449,10 @@ predates this proposal and is not a phase report.
   the provider's side (its REP 6, phase 6), and a mismatch refuses, with an
   override (check 17). On the provider's side the maintainer also decided that the
   flag of the closure is renamed, which the binding follows (section 6).
+- 2026-12-08: Independent review of the text for those decisions (Opus 5.5, clean
+  context) and the response, below. Check 17's tolerance is stated as chosen, with
+  its reason; section 5 says which runs may carry the provider's qualification;
+  section 4.7 gives the ratio with an analytic derivative, 0.4682.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -1783,3 +1809,41 @@ The same reviewer's check of REP 6 found two points in text that this SEP shares
 and both are corrected here: the band of "the pulse's own energies" in the table
 below the line, with two cells that change in the second digit, and the difference
 of the third order from the model's response as complex spectra.
+
+### AI review — 2026-12-08 — Opus 5.5 (the decisions of 8 December)
+
+A separate agent in a clean context, with no part in the drafting, reviewed the text
+that records the maintainer's decisions on Q3, Q4 and the measured ratio, together
+with phases 6 and 7 of the provider's REP 6. Its verdict for this SEP: the decisions
+are recorded faithfully and agree with REP 6; nothing blocking; S2 and S3 to be
+fixed before acceptance. It verified the ratio 0.46844 and the band edges by its own
+arithmetic and took the measured numbers as stated.
+
+- **S1 (minor).** Section 6 still said that the measured ratio "has no design".
+- **S2 (should fix).** Check 17 called the provider's fit residual an uncertainty.
+  It is a misfit; the coefficient itself is reproducible to about $10^{-5}$. The
+  text should say that the tolerance is chosen, why, and that it is the residual
+  the call returns.
+- **S3 (should fix).** What "research" and "qualified" mean for an argon run was
+  contradictory between section 5, Q3 and section 11, and the provider's phase 7
+  would qualify the complement's source under a drive band alone.
+- **S4 (minor).** The provider's qualification may change a preset's identity.
+- **S5 (minor).** "The provider builds this now" left open whether that precedes
+  the acceptance of REP 6.
+- **S6 (minor).** The deferred report of the line should be named.
+- **S7 (minor).** The cost of check 17 lacked the core count and the preparation.
+
+### Response to review — 2026-12-08 (the decisions of 8 December)
+
+- **S1. Accepted.** The sentence is removed.
+- **S2. Accepted.** Check 17 says that the tolerance is chosen, that it is the
+  residual returned by the call, what the residual is and why it serves. In
+  answering the provider's side of the same review the drafting agent refitted the
+  800 nm record and found that the fit's finite-difference derivative had raised
+  the coefficient by $5\times10^{-4}$: section 4.7 gives both values of $r$.
+- **S3. Accepted.** Section 5 and Q3 say which runs may carry the provider's
+  qualification and that the route stays at research status.
+- **S4. Accepted.** Section 5 says that a changed identity is a new preset.
+- **S5. Accepted.** Phase 6 of REP 6 is built after that REP's acceptance.
+- **S6. Accepted.** Section 5 and Q4 name the provider's issue.
+- **S7. Accepted.**
