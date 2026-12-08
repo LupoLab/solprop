@@ -500,8 +500,10 @@ bins where the grid holds them.
 SEP 20's check compares the model's weak-field linear response with optmat's,
 $\kappa_1(\omega)=\alpha_{\rm optmat}(\omega)/\alpha_{\rm model}(\omega)$, over the band
 of its own protocol field. In the runs of section 3 its worst value is
-$\kappa_1=1.085$ at 500 nm: $|\kappa_1-1|=0.085$, inside the default warning range,
-so an argon run warns. That value puts the model's response, taken from its current,
+$\kappa_1=1.085$ at 500 nm: $|\kappa_1-1|=0.085$, below the default warning bound
+of 0.1, so an argon run passes the check, by a small margin. An earlier text of this
+section said that such a run warns; the log of a long run of section 4.7 has no
+warning. That value puts the model's response, taken from its current,
 8% below optmat's, where the static polarisability of section 4.1 is 18% above the
 reference. The two are different forms of the same model's response. Fitted on one
 weak-field calculation at 800 nm (section 4.7), the first order of the model's
