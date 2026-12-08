@@ -1517,6 +1517,125 @@ recorded in Part II when it exists.
   general route's refusal of unequal rows runs first. Phase 5 adds the statistic to
   native's general statistics, or keeps the refusal and says so.
 
+### Phase 5 — Native
+
+- **Scope:** phase 5 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commits 06e40d8f and
+  4d4babea, and the commit that adds this report.
+- **Delivered:**
+  - solprop-native lowers `route.channel_mask` (`native/src/solprop_native/_lowering.py`)
+    into `General::channel_mask` (`native/include/solprop_native/problem/problem.hpp`).
+    `checks.cpp` refuses a mask off the general route, of the wrong length, or with a
+    bin outside the active band.
+  - The one site: `ColumnMask` (`native/src/general/views.hpp`), built once at setup.
+    On the general route it holds one row per column (stride `n_omega`), and a column
+    takes the row of its channel. Elsewhere it is the shared active band (stride 0).
+    It is in the workspace's mask ledger row.
+  - Read per column where numpy_ref reads `band_mask`: the hard mask, the in-stage
+    absorber (`finish`, `finish_block`), the low-storage modal fold, the non-separable
+    split commit and the Adams exponential accept. The other `active_mask_` reads
+    stay on the shared band, because they serve other routes: the plasma field
+    assembly, the separable marches and the spatial statistics. `norm_mask` is per
+    bin, and the state is already zero in absent bins. `trial_separable.inc` is
+    unchanged.
+  - The unequal-rows refusal is removed. A channel collar needs no change: it sits in
+    each channel's rows of D, which native already holds per column.
+  - `edge_energy` joins native's general statistics (`statistics_plan`), so a default
+    run on a partial guide is admitted.
+  - The `_core` stubs are regenerated: they add `General.channel_mask`, and drop a
+    hand-written comment that nothing generates, which is why CI found them stale.
+  - Tests: `tests/backends/test_native_channel_mask.py` (new, 26 tests, six of them on
+    an accelerator build) and a ctest of malformed masks in
+    `native/tests/native/test_general_modal.cpp`.
+- **Deviations from the proposal:**
+  - V1 on native compares the lowered problem exactly, field by field, and the two
+    native runs to the class R ten-step bound, not to the bit as §7 states.
+    `docs/dev/testing.md` §3 allows no comparison of repeated runs to the bit. An
+    automated review of #967 raised this (#966). Both runs go through the new code, so
+    the test does not compare with the code before the phase. By inspection, the
+    arithmetic of a full-support run is unchanged: a full guide's rows are the active
+    band, and `ColumnMask` changes only an index (`column * stride + index`) and the
+    0/1 test.
+  - V5 on native reads the Runge–Kutta stages under the in-stage scheme and the Adams
+    history under both schemes. For the low-storage registers and the split-step
+    stages it checks the final state only. Under the in-stage scheme the low-storage
+    march writes the state in place, so a wrong mask in its fold shows in the final
+    state.
+- **Decisions:** none beyond the site list above.
+- **Verification** (graded-index fixture: ten fixed steps of 2e-5 m with light at LP0,4's
+  limit, Kerr core and temporal collar on; Intel Xeon Gold 6240):
+  - V15: native against numpy_ref, normwise, against the route's ten-step bound of
+    7.5e-14:
+
+    | march | in-stage absorber | split-step absorber |
+    |---|---|---|
+    | Runge–Kutta | 3.6e-16 | 2.5e-15 |
+    | low-storage Runge–Kutta | 3.5e-16 | 2.3e-15 |
+    | Adams (fixed order) | 1.6e-16 | 2.8e-15 |
+
+    The Kerr core moves the reference by about 1e11 times the bound, so the
+    comparison sees the source. With a channel collar, native departs by 2.6e-16 to
+    2.5e-15, and the collar moves the reference by 14 to 26 %. For the Adams march
+    under the in-stage scheme, the temporal collar is weakened 40-fold: Adams'
+    explicit limit for the collar on this grid is 7e-7 m, below the 2e-5 m step.
+  - Mutation: with the absorber read reverted to the shared mask, six tests fail,
+    with absent bins up to 5.9e10 and parity off by 3.6e-4 to 2.3e-2.
+  - V5 and V20: every Runge–Kutta stage, every Adams history row and every final
+    state is exactly zero in absent bins, including limits that are not nested.
+  - V6: the run that recycles its last stage makes 61 evaluations and a fresh run 70;
+    their final states differ by 2.7e-16, inside the class R bound.
+  - V1: every field of the lowered problem is equal under `"drop"` and `"refuse"`,
+    dtypes included, and the two native runs agree inside the class R bound.
+  - `edge_energy` on native equals the reference's to the last bit at the launch and
+    at the end.
+  - Gates: `poe check-native` (format, lint, the stub check, clang-format, tidy and
+    sanitize, all ctests) passes on the Xeon, and the native pytest suite passes but
+    for the two known local failures (a stale version string, and an OpenBLAS pool
+    test that fails only under the batch wrapper). The pyright step of the lint stage
+    needs `npx`, which rests on CI.
+  - GPU: a CUDA build on an NVIDIA A40 ran the device lane (`-m gpu`) with no failure:
+    317 tests of the package, among them V15 on every march and scheme on the device
+    (`test_a_device_build_runs_a_partial_guide_as_numpy_ref_does`), and 31 of
+    solprop-native.
+- **Review:** a fresh-context review of the diff found no correctness bug. It confirmed:
+  - the column mapping: mode-major, with a single polarisation on the general route;
+  - every remaining shared-band read;
+  - device safety: `ColumnMask` is captured by value;
+  - `edge_energy` against the reference: the half-open band, the end-bin weights and the
+    packed layout;
+  - the setup order, the ledger, and V6's first-same-as-last evaluation counts.
+
+  Its findings, each checked against the code:
+  - No test can see the per-column hard mask or the Adams accept. With the in-stage
+    absorber masked per column and D, the prefactor and the maps zero in absent bins,
+    nothing reaches an absent bin for them to remove, and translation refuses a launch
+    with light there. They are defensive, matching the reference's
+    `apply_hard_mask`, whose property phase 3's V6 test holds: what reaches the mask is
+    already zero. Recorded, not tested.
+  - V1's and V5's narrower scope: recorded under Deviations.
+  - `checks.cpp` checks the mask's length and that it lies inside the active band. It
+    does not check row 0, empty rows or the shape of an interval, which translation
+    enforces. A hand-built `_core.Problem` can bypass them, and the kernels are general
+    over any mask. A test comment that claimed a case it does not have is corrected.
+  - The edge-energy comparison at the launch cannot see a column-mapping error,
+    because the fixture puts the same spectrum in every channel. The comparison after
+    the run does: there the channels differ by 3.9e-3 of the energy.
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:** native's V15 is on the 65-bin fixture. The full-size guides run in
+  phase 6's worked example.
+- **Open questions:** none new.
+- **Cost:** 59b2c6aa..4d4babea, raw lines:
+
+  | part | added | removed |
+  |---|---|---|
+  | `native/src`, `native/include` | 149 | 41 |
+  | `native/tests` | 20 | 0 |
+  | `tests` | 464 | 9 |
+  | `docs` | 3 | 3 |
+  | `src` | 0 | 0 |
+- **Handoff:** phase 6 runs the §2 fibre with seven channels as the worked example, on
+  native (V17), and checks the edge threshold of Q4 on it.
+
 ## Part III — History
 
 - 2026-12-04: Drafted. The provider counts of §2 and the timings of §6.2 were computed
@@ -1598,6 +1717,12 @@ recorded in Part II when it exists.
 - 2026-12-08: Implementation started on `feature/sep-0055-per-channel-frequency-support`.
 - 2026-12-08: Phase 1 (performance) reported in Part II, its verdict run still queued;
   Q5 decided as ADR-082. Phase 2 (modes) reported in Part II.
+- 2026-12-08: Phase 3 (translation and the reference backend) reported in Part II, with
+  Q1 decided by measurement (no channel collar by default). Phase 4 (driver) reported,
+  with Q4 decided by measurement (ε = 0.02, warning at 1e-3). The maintainer kept the
+  `same_basis` refusal of light below a port's limit, and §4.3 was amended to say so.
+  V8's last clause gained the refitted spline in its budget after an automated review
+  of #967 (#966). Phase 5 (native) reported, with V15 on the CPU and an NVIDIA A40.
 
 
 ### AI review — 2026-12-04

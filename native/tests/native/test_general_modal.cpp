@@ -436,8 +436,7 @@ TEST(GeneralModal, MalformedDataIsRefusedBeforeAllocation) {
   EXPECT_THROW(native::GeneralState state(infinite), std::invalid_argument);
 }
 
-// solprop SEP 55: one row of bins per channel, none outside the active band, and no
-// mask off the general route.
+// solprop SEP 55: one row of bins per channel, and none outside the active band.
 TEST(GeneralModal, AMalformedChannelMaskIsRefusedBeforeAllocation) {
   auto short_mask = modal_problem(true, 2, false);
   short_mask.general.channel_mask.pop_back();
