@@ -6,7 +6,7 @@
 | **Title** | Sharing one haCC response plan between propagations |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-04) |
-| **Status** | Draft |
+| **Status** | Deferred |
 | **Review status** | In review |
 | **Reviewers** | Opus 5.5 (AI) |
 | **Type** | Feature |
@@ -19,6 +19,11 @@
 | **Manual pages** | — |
 
 ## Part I — Proposal
+
+**Deferred on 2026-12-08.** The provider has deferred its design for a shared plan, and
+this SEP is solprop's side of it, so the maintainers deferred it with that design. It
+returns to Draft when the provider takes its design up again. It is merged as a record
+of the design so far. Part III says what was settled and what was not.
 
 ### 1. Abstract
 
@@ -161,10 +166,11 @@ the source through that one binding (SEP 49). What matters here:
 #### 3.2 What the provider will offer
 
 Pyroraptor is solprop's sibling package, by the same maintainers, and is not yet public
-([#248](https://github.com/LupoLab/solprop/issues/248)). Its design for a shared plan is
-accepted and not implemented; the provider builds it after its work on large-batch
-device kernels. On 2026-12-04 its maintainers also accepted the additions solprop asked
-for (§5.4), and checked this section against their design. Two further requests, P9
+([#248](https://github.com/LupoLab/solprop/issues/248)). Its design for a shared plan
+was accepted, to be built after its work on large-batch device kernels, and was
+deferred on 2026-12-08 with nothing implemented. On 2026-12-04 its maintainers also
+accepted the additions solprop asked for (§5.4), and checked this section against
+their design. Two further requests, P9
 and P10, were answered on 2026-12-07. The answers are written into the provider's
 design as additions and wait for its maintainers' decision; until then the status
 field of P9 is a proposed name. This section records the contract solprop relies on,
@@ -1466,6 +1472,23 @@ Nothing is implemented.
   that the response to R32 gave as the rule until P9 was answered is now the rule for
   a provider that ships without the field, and the closure flag of R33 is known at
   `build_plans`, so its warning returns there. No AI review has seen this revision.
+- 2026-12-08: Deferred by John Travers. The provider deferred its design for a shared
+  plan, which this SEP depends on throughout: the client, the server and every name of
+  §3.2. Work on this SEP starts again when the provider takes that design up again, and
+  the SEP then returns to Draft. The tracking issue stays open. No work that this SEP
+  had replaced needs an issue: runs keep their private plans, and the scan that starts
+  a server stays with [#962](https://github.com/LupoLab/solprop/issues/962), which
+  waits on this SEP. State at the deferral:
+  - **Settled:** Q1 to Q13 (§12), and the three AI reviews, each answered below.
+  - **Not done:** the human review, so the SEP is not reviewed. No AI review has seen
+    the revision to the answers on P9 and P10.
+  - **For that review to confirm:** two choices of the drafting agent (response to the
+    third review, R32 and R34). A provider that ships without the status field of P9
+    has a custom mixed-gauge basis refused unless the run asks for the full raw
+    archive. A run whose server did not return ends with the status `failed`.
+  - **To check again on return:** §3.2 against the provider's design as it then
+    stands, the answers on P9 and P10 first, which its maintainers had not decided
+    when this SEP recorded them; and the code this SEP cites, last read at 79d5e5ed.
 
 ### AI review — 2026-12-04
 
