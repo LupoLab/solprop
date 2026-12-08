@@ -6,12 +6,12 @@
 | **Title** | Per-channel frequency support on the general modal route |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | Opus 5.5 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Feature |
 | **Created** | 2026-12-04 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-12-08 by John Travers in pull request [#967](https://github.com/LupoLab/solprop/pull/967), after the three AI reviews and his own review recorded in Part III. |
 | **Requires** | — |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -1036,6 +1036,14 @@ recorded in Part II when it exists.
   decided Q2: a limit snaps to a knot. §2 is brought into line with §5 on degenerate
   blocks. Issue #975 was revised to the model §6.4 describes. None of this has been
   reviewed.
+- 2026-12-08: John Travers reviewed the draft and instructed that SEP 55 be Accepted.
+  His review raised the one point recorded in the entry above, which §6.4 answers.
+  Status Accepted; review status Reviewed. What has had no AI review is accepted as it
+  stands: §6.4 and V20, and from the answer to the third review the bound of §4.3 with
+  V7(b), the floor of V8 and the `nan` that `tail_bound` returns. The tolerances those
+  set are checked when their tests are written, and a deviation goes in the phase
+  report. Reference 3 and figure 24-4(b) of reference 4 remain unread, as recorded
+  above. Part I is frozen.
 
 
 ### AI review — 2026-12-04
