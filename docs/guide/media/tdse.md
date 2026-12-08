@@ -473,9 +473,10 @@ else is filtered: optmat's Kerr term is formed from the whole field, the linear
 response is optmat's on every bin, and the source enters every bin. The native control
 (`"tdse_native"`) refuses a band, because its own cubic response would come from the
 filtered field. The band is part of the response's identity and is recorded whether
-set or not. A descriptor or run record written before the field existed lacks it and
-is read with no band, and a TDSE run started by an earlier version is not resumed by
-this one. The pass wavelength must be shorter than the grid's reference wavelength. A band whose pass wavelength is
+set or not. The descriptor layout that added it is version 6, and a descriptor of
+an earlier layout is refused: a TDSE run started by an earlier version is not resumed
+by this one. Its results file is read as before, and its run record has no
+`drive_band` key. The pass wavelength must be shorter than the grid's reference wavelength. A band whose pass wavelength is
 shorter than every wavelength of the grid changes the identity and nothing else.
 
 ```python

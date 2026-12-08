@@ -169,17 +169,15 @@ def test_a_drive_band_enters_the_record_and_its_absence_is_recorded_as_null():
             identity=hashlib.sha256(encoded.encode()).hexdigest(),
         )
 
-    # A rebuilt descriptor is held to the same rule. One without the band, as null
-    # or (as files written before the field existed have it) without the key, is
-    # another response with another identity.
+    # A rebuilt descriptor is held to the same rule. One with a null band is another
+    # response with another identity; one without the key is refused.
     with pytest.raises(TranslationError, match="shorter than the grid's reference"):
         rebuilt(lambda response: response["drive_band"].update(pass_wavelength=9e-7))
-    for unset in (
-        rebuilt(lambda response: response.update(drive_band=None)),
-        rebuilt(lambda response: response.pop("drive_band")),
-    ):
-        assert unset.response.drive_band is None
-        assert unset.identity != descriptor.identity
+    with pytest.raises(TranslationError, match="atomic_window and drive_band"):
+        rebuilt(lambda response: response.pop("drive_band"))
+    unset = rebuilt(lambda response: response.update(drive_band=None))
+    assert unset.response.drive_band is None
+    assert unset.identity != descriptor.identity
     same = rebuilt(lambda response: None)
     assert same.identity == descriptor.identity and same.response.drive_band == band
 

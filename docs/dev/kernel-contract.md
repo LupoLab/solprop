@@ -1076,11 +1076,12 @@ existing temporal source window. Raw atomic dipole/current histories are never
 modified or mean-subtracted. A native descriptor's source is always gated and
 edge-free (SEP 26; `TDSEDescriptor.gated`); a cubic replacement's never is.
 
-Every descriptor has one layout, `solprop.tdse-descriptor.v5`; any other schema tag is
+Every descriptor has one layout, `solprop.tdse-descriptor.v6`; any other schema tag is
 refused. Its response record holds every
 response field but the consistency policy: `response.model`, a haCC basis tagged
-`kind="hacc_helium"` and `response.atomic_window` (`null` for the full lattice); a
-recorded `source_filter` is refused. `lattice.time_collar` records the grid collar's
+`kind="hacc_helium"`, `response.atomic_window` (`null` for the full lattice) and
+`response.drive_band` (`null` without a band). A record without `model`,
+`atomic_window` or `drive_band`, or with a `source_filter`, is refused. `lattice.time_collar` records the grid collar's
 exact Planck breakpoints in seconds and `lattice.tail_policy="unchanged"` the
 untouched raw history; the seam checks the collar against the actual fine-grid gate,
 so a collar change changes the scientific identity. A windowed response's

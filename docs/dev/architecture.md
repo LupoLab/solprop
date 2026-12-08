@@ -93,7 +93,7 @@ Cubic-replacement policies also subtract the third-order current and supply thei
 separately specified polarisation; their sources are never gated.
 
 The TDSE binding uses the shared Adams hooks and the step and plane policies of the
-optical march. Every descriptor has one layout, `solprop.tdse-descriptor.v5`, which binds
+optical march. Every descriptor has one layout, `solprop.tdse-descriptor.v6`, which binds
 the closure, model, window and grid collar geometry into its identity. The saved output
 records the absolute launch, the TDSE identity, the outcome and any terminal checkpoint
 beside the step limits and the dense and step-plane policies. The full-band sensitivity to
