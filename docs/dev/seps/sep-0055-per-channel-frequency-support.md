@@ -966,6 +966,199 @@ recorded in Part II when it exists.
 
 ## Part II — Implementation record
 
+### Phase 1 — Performance
+
+- **Scope:** phase 1 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commits 0a5933c5 to
+  2a608ce2 (the benchmarks, then one commit per change below).
+- **Delivered:**
+  - Benchmarks: `benchmarks/guides.py` (`grin_use_case`), `benchmarks/registry.py`
+    (`grin_long`, `grin_wide`, set `sep55`), `benchmarks/worker.py` (peak RSS at
+    construction, after the backend and after stepping), `benchmarks/ab.py` (those
+    medians beside the stepping ones).
+  - The record: `src/solprop/translate/modal_tables.py` (`ModalTransformTables` holds
+    the two maps and the node rule; `ModalReference`, `modal_reference`, `band_flux`,
+    `band_chunks`, `field_components`, `node_classes`, `rule_nodes`),
+    `src/solprop/translate/modal_path.py`, `src/solprop/modes/tables.py`
+    (`DenseModalTable.evaluate_band`), `src/solprop/modes/graded_index.py`
+    (`radial_profile`).
+  - The route and its readers: `src/solprop/translate/general.py`
+    (`GeneralModalRoute.reference`, `reference_tables`, `_map_components`),
+    `src/solprop/translate/responses.py` (`RegionalResponseTables.restricted`),
+    `src/solprop/translate/problem.py`, `src/solprop/translate/coupling.py`,
+    `src/solprop/coupling/port.py` (`InputPort.reference`),
+    `src/solprop/coupling/coupler.py`, `src/solprop/processing/modal.py`
+    (`ReferenceTables`), `src/solprop/processing/planes.py`,
+    `src/solprop/driver/simulation.py` (`_port`),
+    `src/solprop/backends/node_chunk.py` (`GENERAL_MIN_NODE_CHUNK`),
+    `src/solprop/backends/numpy_ref/general_modal.py`, `native/src/bindings`,
+    `native/src/solprop_native/_lowering.py`, `native/src/solprop_native/backend.py`.
+  - Tests: `tests/driver/test_general_reduced_maps.py` (new), and the record, path,
+    route, coupling, processing, display and chunk modules updated.
+  - Pages: `docs/dev/kernel-contract.md`, `docs/dev/backends.md`,
+    `docs/dev/conventions.md`, `docs/dev/benchmarks.md`,
+    `docs/guide/waveguides/modal-tables.md`, `docs/guide/performance/resources.md`;
+    changelog fragments `sep55-modal-reference.breaking.md`,
+    `sep55-field-components.breaking.md`, `sep55-radial-profile.added.md`,
+    `sep55-general-chunk-floor.changed.md`.
+- **Deviations from the proposal:** none of physics or interface. §6.2 listed
+  candidates; two that it did not name were needed and are reported here: the launch's
+  coupling held the reference up to five times and built it twice, which became the
+  peak once the record was slimmed, and the general node chunk was too small to thread
+  on the long window. Candidates 6 (maps over active bins only), 7 (transform
+  threading) and 9 (radial rule) were not needed for the target and were not done; the
+  chunk floor took the place of 7.
+- **Decisions:**
+  - **Q5, decided:** the reference is not resident. Nothing reads E, H, the partners
+    or the dual during a run: the launch's coupling reads them before it, and the
+    processing functions rebuild them from the guide. The record keeps the maps and
+    the node rule, and `modal_reference` rebuilds the fields where they are read.
+    Recorded as ADR-082.
+  - The maps carry the leading Cartesian components the guide's E occupies, read from
+    the samples (exact zeros). A guide declaring a delayed response or a gas fill keeps
+    three, the count those channels execute on; the choice is read from the guide's
+    declarations so the processing rebuild makes it too.
+  - Nodes whose stored E is bit-identical at every knot, in one region, fold. Bits, not
+    the family, decide it; the identity counts the rule's nodes because rounding may
+    fold differently on another machine.
+  - The general chunk holds at least 16 nodes under the default budget, a fixed count
+    so that chunks and the order of the projection sums do not depend on the machine.
+- **Verification:**
+  - Each reduction against the unreduced run, four nonlinear steps of the LP guide on
+    both backends: within 1e-12 of the field's scale (components, folding). The folded
+    record against the unfolded one summed over each class: bit for bit.
+  - The affected modules on an Intel Xeon Gold 6240 (`pytest -n 8`): 4 362 passed with
+    the backend, driver and display modules, 4 048 with translation, processing,
+    modes and coupling, 22 native; `poe size-check` within budget. The gate, slow and
+    coverage lanes run in PR CI.
+  - Benchmarks (§6.2, V16): the verdict, an interleaved A/B of the base and the
+    branch on an exclusive AMD EPYC 7763 node, is queued and will be added here and to
+    `docs/dev/benchmarks.md` when it has run. Interim single probes on shared AMD EPYC
+    7763 nodes at 16 threads: `grin_wide` 1.00 to
+    0.134 s per step and 45.7 to 5.97 GB; `grin_long` 8.6 to 1.43 s and 85.2 to
+    8.66 GB. Per change: see `docs/dev/benchmarks.md`, "The general route on a long
+    window (SEP 55)".
+  - A fresh-context review of the phase's diff found no wrong physics; its four
+    findings (rule node identity, `ReferenceTables` consistency, dispersive channels
+    on fewer components, the consumed native payload) were fixed in 2a608ce2.
+  - Not run: a Raman profile of the use case (a Raman guide keeps three components and
+    takes none of the component reduction); `dz_max` work against precision, which
+    the benchmark lengths cannot show (the controller's growth sets the steps): it
+    moves to the phase-6 gallery run. GPU: not timed (§6.2).
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:** the component reduction and the fold apply to guides whose fields
+  allow them: a full-vector hybrid guide keeps three components and folds nothing, a
+  Raman or gas guide keeps three. A rule of more than two angles folds only where the
+  provider's radius rounds alike. A moving guide takes both where its fields allow at
+  every position.
+- **Open questions:** Q5 is closed above. No new ones.
+- **Cost:** 6a503845..2a608ce2, raw lines: `src` +1 248 / −652, `native/src` +14 / −9,
+  `tests` +1 139 / −290, `benchmarks` +175 / −4.
+- **Handoff:** phase 2 builds on a record that holds S, Q and the node rule only, with
+  `n_components` from 1 to 3 and possibly folded nodes; per-channel validity enters
+  `modal_transform_tables` at the same place the maps are built (`band_chunks`), and
+  the processing rebuild goes through `general.reference_tables`.
+
+### Phase 2 — Modes
+
+- **Scope:** phase 2 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commit 11bb361b and the
+  review's fixes after it (the
+  `LP` cut-off oracle and V2's tests came earlier, in a1789a07).
+- **Delivered:**
+  - The provider: `src/solprop/modes/vector.py` (`PartialModalProvider`,
+    `masked_sample`, and what an absent channel holds, checked when a `ModalSample` is
+    built); `src/solprop/modes/graded_index.py` (`solve_partial`; `node_rule`
+    certifies the bound channels and names them, as `certified_channels`;
+    `tail_bound` gives `nan` for a channel that is not bound).
+  - The table: `src/solprop/modes/tables.py` (`DenseModalTable.supports`, `limits`,
+    `partial` and `channel_valid`; a cubic per support start when any channel is
+    partial, the joint cubic otherwise; tracking over the channels valid in both
+    samples; `channel_supports`, `raised_supports`; `channel_index_table` over a
+    channel's own support).
+  - The guide: `src/solprop/modes/guide.py` (`cutoff`, `limits`, `ChannelLimit`,
+    `ModalSampling.supports` and `limit_report`, `ProviderChannelMode.support`, the
+    held-out checks per support group); `src/solprop/exceptions.py`
+    (`ChannelSupportWarning`); `src/solprop/modes/base.py` (`zdw` inside a channel's
+    support); `src/solprop/recipe/preview.py` (the preview over each channel's
+    support); `src/solprop/recipe/type_metadata.py` (`cutoff` and `limits` on
+    `ModalGuide.on_grid`).
+  - `src/solprop/translate/general.py`: the general route refuses a guide with a
+    partial channel by name until phase 3 builds the mask.
+  - Tests: `tests/modes/test_channel_supports.py` (new, 25 tests),
+    `tests/modes/test_modal_tables.py` (the tracking refusal it pinned is now a
+    refusal when the sample is built).
+  - Pages: `docs/guide/waveguides/graded-index.md` (a section on channels bound over
+    part of the band), `docs/guide/waveguides/vector-fields.md`; changelog fragments
+    `sep55-channel-supports.added.md`, `sep55-channel-supports.breaking.md`.
+- **Deviations from the proposal:**
+  - `cutoff_collar` moves to phase 3 with the collar it sets: no part of phase 2
+    reads it, and Q1 sets its default there. The identity gains it in phase 3, which
+    changes the identity again (no compatibility, as decided).
+  - None of physics or interface otherwise.
+- **Decisions:**
+  - The cubic of a partial table is fitted once per distinct support start, not per
+    channel: a generator entry `(m, n)` lives on the later of its two channels'
+    supports, so the entries group by `max(start_m, start_n)`. With every support
+    full there is one group, and the table takes today's joint fit, so V1 holds bit for
+    bit.
+  - An absent channel's flux-metric row and column are the identity's, and its
+    reciprocal Gram keeps its own diagonal. This lets every inverse over the whole
+    channel set stay defined without a special case.
+  - `limits` snaps a value to the lowest knot at or above it (Q2), and refuses one
+    below the provider's limit or above the band.
+  - The general route refuses a partial guide until phase 3; a run that ignored the
+    supports would propagate zeros through a singular Gram.
+- **Verification:**
+  - V1 (tables): a guide with full supports is identical under `"drop"` and
+    `"refuse"`, apart from `cutoff` in its identity; `solve_partial` equals `solve` bit
+    for bit where every channel is bound.
+  - V2: the provider's limits against the `LP` oracle's cut-offs (a1789a07, slow lane).
+  - V3: each partial channel's first gap is held out against a fresh solve at
+    `beta_rtol`; a too-coarse grid is refused there (at 41 knots, LP0,7's first gap
+    at 1.26e-6).
+  - V14: the limit report's tail fraction and per-channel Gram defect against direct
+    evaluation.
+  - The refusals of §5 that belong to the table and guide: a support of fewer than
+    four knots, a support that does not reach the top, the first channel partial, a
+    declared basis, a degenerate block or a moving guide with a partial channel, a
+    limit below the provider's, and a rule short of a channel under `"refuse"`.
+  - The use case (§2's fibre, seven LP0m channels, 64 elements, extent 3, 193 knots)
+    builds in 19 s at 1.0 GB. Its limits are LP0,3 at 3.04 µm, LP0,4 at 2.20 µm, LP0,5
+    at 1.74 µm, LP0,6 at 1.42 µm and LP0,7 at 1.21 µm, and LP0,1 and LP0,2 have the
+    full band. At extent 4 the first-gap check refuses LP0,4 at 1.44e-6.
+  - The affected modules on an Intel Xeon Gold 6240 (`pytest -n 8`): 2 181 in modes
+    and recipe, and 6 187 passed in translation, processing, coupling, driver, display,
+    service and the general-route backend modules. The slow lane, which holds V2, runs
+    in PR CI.
+  - A fresh-context review of the phase's diff found nothing serious. It compared the
+    full-support path with the parent commit and found it bit for bit identical, and
+    found no leak into the full channels at knots or midpoints. Of its minor findings,
+    four were fixed:
+    - a step-index rule's tail was missing from the limit report;
+    - the Gram defect was one number for the whole matrix and is now per channel;
+    - a present channel's `solved_area` was refused where a higher channel is absent;
+    - a limit named twice was accepted.
+    One is phase 4's: the processing rebuild (`guide_reference`) does not yet carry
+    raised limits.
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:** the interpolated Gram defect over a channel's first gap is 7e-5 to
+  1e-3 on the use case at 193 knots, and 5e-5 to 1.4e-4 at 385. At 97 knots the
+  guide is refused, because LP0,1's held-out β misses at 1.4e-6. The defect falls with
+  the knot spacing more slowly than a cubic's fourth power, because a finer grid moves
+  each limit nearer cut-off. Its floor is the tail fraction at the limit (LP0,3: tail
+  1.0e-4, defect 1.0e-4). Phase 3's Gram gate, taken per channel, meets this; the
+  collar (Q1) is the other lever.
+- **Open questions:** none new. Q1 is phase 3's.
+- **Cost:** 344cc866..(this phase), raw lines: `src` +1 454 / −140, `tests` +415 / −2,
+  `docs` +37 / −6.
+- **Handoff:** phase 3 reads `DenseModalTable.channel_valid(omega)` (or the bins'
+  `ModalSample.valid`) to build the per-channel mask. `transformed_sample` and
+  `masked_sample` keep the absent channels clean, and the identity already carries
+  `supports`. The route's temporary refusal in `general_modal_route` is the place to
+  start. Phase 4 also makes `guide_reference` rebuild the table with the guide's own
+  supports.
+
 ## Part III — History
 
 - 2026-12-04: Drafted. The provider counts of §2 and the timings of §6.2 were computed
@@ -1045,6 +1238,8 @@ recorded in Part II when it exists.
   report. Reference 3 and figure 24-4(b) of reference 4 remain unread, as recorded
   above. Part I is frozen.
 - 2026-12-08: Implementation started on `feature/sep-0055-per-channel-frequency-support`.
+- 2026-12-08: Phase 1 (performance) reported in Part II, its verdict run still queued;
+  Q5 decided as ADR-082. Phase 2 (modes) reported in Part II.
 
 
 ### AI review — 2026-12-04
