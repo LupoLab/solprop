@@ -50,6 +50,7 @@ from solprop.modes import (
     ModalGuide,
     PowerLawPermittivity,
 )
+from solprop.modes.guide import ProviderChannelMode
 from solprop.modes.material import MaterialKerr
 from solprop.stepper import (
     FixedSchedule,
@@ -623,3 +624,69 @@ def test_raised_limits_depart_from_the_full_guide_as_the_dropped_light_does(
     record_property("v9_change", observables[shifted] - observables[0.5])
     assert all(ratio <= 1.0 for ratio in ratios)
     assert all(later <= 1.05 * earlier for earlier, later in itertools.pairwise(ratios))
+
+
+def _beta(guide, channel, omega):
+    """Return one channel's tabulated propagation constant, 1/m."""
+    mode = guide.mode_collection[channel]
+    assert isinstance(mode, ProviderChannelMode)
+    return mode.table.beta(omega)
+
+
+def test_limits_below_the_light_depart_by_the_refitted_spline(record_property):
+    """V8's last clause, with the refitted spline in its budget.
+
+    With both limits below all of the reference's light, ``eta`` is negligible, but
+    the observable is not ``2 f``: a raised channel takes its own cubic over its
+    remaining knots (phase 2), so its propagation constant above the limit differs
+    from the full guide's by the interpolation error. The departure that carries is
+    ``r = ||(beta_raised - beta_full) z a_ref|| / ||a_ref||`` over the present bins,
+    weighted by where the light is. Measured, the observable equals ``r`` to three
+    digits, and ``r`` is two to three orders above ``2 f``. The gate is ``2 f + r``,
+    with ten per cent for the second-order terms.
+    """
+    grid = grin_grid()
+    state = _pulse(grid, 3, float(grid.omega0), 0.05 * float(grid.omega0), 1e3)
+    full = _guide(3)
+    reference, backend = _final(full, state)
+    workspace = backend._workspace
+    maps = workspace.stage_source._general
+    assert maps is not None
+    source = workspace.lab_source(reference, 0.0)[:, 0]
+    total = np.sum(np.abs(reference[:, 0]) ** 2)
+    omega = grid.omega[grid.active_mask]
+    ratios = []
+    for quantile in (0.05, 0.1):
+        limit = float(np.quantile(omega, quantile))
+        raised = _guide(3, limits={"LP0,2": limit, "LP0,3": limit})
+        mask = problem_mask(raised, grid)[:, 0]
+        dropped = grid.active_mask & ~mask
+        eta = float(np.sum(np.abs(reference[:, 0][dropped]) ** 2) / total)
+        final, other = _final(raised, state * mask[:, None])
+        raised_maps = other._workspace.stage_source._general
+        assert raised_maps is not None
+        workspace.stage_source._general = dataclasses.replace(
+            maps, projection=raised_maps.projection
+        )
+        projected = workspace.lab_source(reference, 0.0)[:, 0]
+        workspace.stage_source._general = maps
+        other.close()
+        size = np.linalg.norm(reference[:, 0][mask])
+        f = float(np.linalg.norm((source - projected)[mask]) * Z_END / size)
+        refit = 0.0
+        for channel in (1, 2):
+            present = mask[channel]
+            gap = _beta(raised, channel, grid.omega[present])
+            gap = gap - _beta(full, channel, grid.omega[present])
+            refit += float(
+                np.sum(np.abs(gap * Z_END * reference[channel, 0][present]) ** 2)
+            )
+        refit = float(np.sqrt(refit) / size)
+        observable = float(np.linalg.norm((final - reference)[:, 0][mask]) / size)
+        # Below all of the light: what is dropped is far under what is measured.
+        assert np.sqrt(eta) < 1e-2 * observable
+        assert refit > 10 * f
+        ratios.append(observable / (2 * f + refit))
+    backend.close()
+    record_property("v8_refit_ratios", ratios)
+    assert all(ratio <= 1.1 for ratio in ratios)

@@ -1217,6 +1217,17 @@ recorded in Part II when it exists.
     this test, which compared the state before and after the mask, passed with the
     mask removed and was replaced in review. The SEP's V6 proper runs on native in
     phase 5.
+  - V8's last clause ("with the limits below all of the reference's content the
+    observable is at most 2f") does not hold, and its test gates a budget that adds
+    the refitted spline. A raised channel takes its own cubic over its remaining knots
+    (§6.1), so above the limit its β differs from the full guide's by interpolation,
+    and `f` does not see that. With both limits below all of a narrow pulse's light,
+    the observable is 1e-10 to 2e-10 against `2f` of about 8e-13. It equals, to three
+    digits, `r = ||Δβ z a_ref|| / ||a_ref||` over the present bins, where Δβ is the
+    raised channels' β minus the full guide's. The test holds the observable to
+    `1.1 (2f + r)`, with measured ratios of 0.998 and 0.999. An automated review of #967
+    raised the point after the SEP was accepted. The test is
+    `test_limits_below_the_light_depart_by_the_refitted_spline`.
 - **Decisions:**
   - **Q1: the channel collar is off by default.** The measurement: the graded-index
     fixture, three LP0m channels, LP0,2 and LP0,3 raised to 1.86e15 rad/s inside the
