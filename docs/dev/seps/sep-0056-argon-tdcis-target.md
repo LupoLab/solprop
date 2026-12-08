@@ -895,15 +895,15 @@ proposal was first written and before its review. The band rule is not implement
   an override. Not implemented (check 17, Phase 3).
 - **The band rule.** At run start solprop compares the model's first line with the
   stop of the drive band, or with the foot of the frequency window when there is no
-  drive band. With the cubic replacement the behaviour is a refusal with an
-  explicit override, to which the maintainer agreed on 2026-12-07, and with the
-  native policy a warning; either names both energies and the limit that would
-  satisfy the rule (Q1). The complement gets the same refusal with an override, to
-  which the maintainer agreed on 2026-12-08. Its reason differs, and is the
-  proposal's: the complement's source near the line is the model's own response,
-  but the step collapsed on a 110 nm grid without a band (section 4.7), and the
-  model's line is not argon's. The warning for the native policy is proposed and
-  not decided.
+  drive band. With every policy the behaviour is a refusal with an explicit
+  override, and the message names both energies and the drive band that would
+  satisfy the rule (Q1). The maintainer agreed to it for the cubic replacement on
+  2026-12-07 and for the complement and the native policy on 2026-12-08. For those
+  two the reason differs, and is the proposal's: their source near the line is the
+  model's own response, but the complement's step collapsed on a 110 nm grid
+  without a band (section 4.7), the native source is the complement's without its
+  constant, and the model's line is not argon's. An earlier text proposed a warning
+  for the native policy.
   The line energy comes from a table in solprop keyed by the thresholds option,
   until the provider reports it (Q4; pyroraptor issue 81).
 
@@ -1175,8 +1175,10 @@ tutorial is proposed until the route has a qualified configuration.
   are still read. The draft lists the break in
   `changelog.d/tdse-response-fields-recorded.breaking.md`.
 - The sources of helium haCC and single-active-electron responses are not changed.
-- The material rule keeps its identifier `tdse-helium` in the draft, and its reason
-  names the target. Whether it keeps that name for an argon run is Q9.
+- The material rule has the identifier `tdse-helium` in the draft, although it now
+  admits argon with the argon model. Decided by the maintainer on 2026-12-08 (Q9):
+  it is renamed `tdse-target-gas` in Phase 2. The identifier appears in refusal
+  messages and in the capability list.
 - The archive gains a family for the TDCIS basis and reuses the haCC serialisers.
 - The minimum provider version rises (section 6).
 - No default changes. Luna.jl has no such route, so there is no difference to
@@ -1227,13 +1229,16 @@ tutorial is proposed until the route has a qualified configuration.
 
 1. **Declaration, binding, source, drive band and schema.** The draft
    implementation of #969 as it stands at 8030b597, with version 6 of the
-   descriptor schema, and the complement drafted in #977 at e8f5a32f, brought onto
-   the SEP's branch. Verifies checks 1, 8, 11 and 18 (fake provider).
+   descriptor schema, and the complement drafted in #977 at e8f5a32f. The
+   maintainer decided on 2026-12-08 that the two pull requests are adopted as
+   they are, under their own branch names (Q5). Verifies checks 1, 8, 11 and 18
+   (fake provider).
 2. **Installed-provider tests and controls.** Checks 2 to 7 and 14 on a small basis,
    for the complement and the cubic replacement, the two refusals of section 5, the
-   provider's argon presets by name (Q3), and the minimum provider version (Q10).
-3. **The band rule and the measured ratio.** The rule with its refusal or warning
-   (Q1), the line energy from a table in solprop (Q4), check 13 on a single atom,
+   provider's argon presets by name (Q3), the rule's new name (Q9), and the minimum
+   provider version (Q10).
+3. **The band rule and the measured ratio.** The rule with its refusal for every
+   policy (Q1), the line energy from a table in solprop (Q4), check 13 on a single atom,
    check 12 as a provider-side research script, and check 17 once the provider has
    built phase 6 of its REP 6 (Q10, Q11).
 4. **Demonstration and cost record.** A full-basis segment with checks 9 and 10 and
@@ -1253,13 +1258,11 @@ SEP.
 SEP 0 asks that each question be resolved or deferred to a named phase before
 acceptance. State on 2026-12-08:
 
-- decided by the maintainer: Q1 for the cubic replacement and the complement, Q3,
-  Q4, Q9 for the schema, and Q11 for the policy, its name and the measured ratio
-  with what a mismatch does;
-- carried by a phase: Q6 (Phase 4) and Q8 (Phase 2);
-- to be decided or deferred by the maintainer: Q1's warning for the native policy,
-  Q2 (a phase is proposed), Q5, Q7, Q9's rule name, Q10 and the three open items of
-  Q11.
+- decided by the maintainer: Q1, Q3, Q4, Q5, Q7, Q8, Q9, Q10, and Q11 for the
+  policy, its name and the measured ratio with what a mismatch does;
+- carried by a phase: Q6 (Phase 4);
+- to be decided or deferred by the maintainer: Q2 (a phase is proposed) and the
+  three open items of Q11.
 
 - **Q1. Warn or refuse.** Should a run with the cubic replacement whose atom is
   driven within 1 eV of the line warn or refuse? The first draft proposed a warning.
@@ -1270,9 +1273,10 @@ acceptance. State on 2026-12-08:
   native policy, which keeps the model's own response, warn. The maintainer agreed
   to the refusal with an override for the cubic replacement on 2026-12-07, and on
   2026-12-08 agreed that the complement gets the same refusal. Decided for those
-  two; the reasons section 5 gives for the complement are the proposal's. The
-  warning for the native policy is proposed and not decided. None of it is
-  implemented (Phase 3).
+  two; the reasons section 5 gives for the complement are the proposal's. On
+  2026-12-08 the maintainer also decided that the native policy gets the same
+  refusal and not a warning: one rule for every policy. None of it is implemented
+  (Phase 3).
 - **Q2. What limits the step.** Answered in part. With drive content near the line
   the cubic replacement leaves the third order of the driven line in its source
   (section 4.4), and that source is then not the model's response. This is not the
@@ -1300,23 +1304,26 @@ acceptance. State on 2026-12-08:
   by the thresholds option, in Phase 3. The provider's report of the line is
   deferred there to its issue 81, and it reports nothing per call.
 - **Q5. The draft implementation.** It was written before this proposal and on a
-  branch that does not carry the SEP's name. Proposed: adopt it as Phase 1 once the
-  SEP is accepted. The maintainers decide.
+  branch that does not carry the SEP's name. Decided by the maintainer on
+  2026-12-08: #969 is adopted as Phase 1 and #977 as the complement's part of it,
+  under their own branch names.
 - **Q6. The default window.** The measurements used 60 fs with a 5 fs taper. Is
   that the recommended window for argon, given that the line rings for as long as
   the window lasts? Phase 4, with check 10.
 - **Q7. The drive band's form and default.** Wavelengths or photon energies; the
   record's name; and whether an argon response without a drive band on a grid
-  below 125 nm should get one by default. Proposed: wavelengths, no default, and
-  the message of Q1 names the band that would satisfy the rule. Decide before
-  acceptance.
+  below 125 nm should get one by default. Decided by the maintainer on 2026-12-08,
+  as proposed: wavelengths, `TDSEDriveBand(pass_wavelength, stop_wavelength)`, no
+  default, and the message of Q1 names the band that would satisfy the rule, so
+  that the low-pass on the drive is never silent.
 - **Q8. The linear response of the model.** The consistency check reports
   $\kappa_1=1.085$ at 500 nm, the model's current-based response 8% below optmat's,
   against a static polarisability 18% above the reference (section 4.5). Answered in
   part on 2026-12-06: the two are the current form and the dipole form of one model
-  (10.30 and 13.13 atomic units at 800 nm), and the source uses the current. Still
-  open: should argon have its own warning bounds? Phase 2; it does not change the
-  source of either policy.
+  (10.30 and 13.13 atomic units at 800 nm), and the source uses the current.
+  Decided by the maintainer on 2026-12-08: argon gets no bounds of its own. With
+  the default bounds a run passes (0.085 against 0.1, section 4.5), and a basis
+  that moved it past the bound would warn, as the check intends.
 - **Q9. Schema and names.** The draft has version 6 of the descriptor schema and
   reads no earlier descriptor (section 5). The maintainer said on 2026-12-07 that
   resuming across versions is not needed and asked why the tag should not change;
@@ -1324,15 +1331,14 @@ acceptance. State on 2026-12-08:
   maintainer confirmed it later that day. Decided.
   An earlier text of this question said that keeping version 5 let descriptors of
   earlier files be read; that was wrong, because opening a results file never
-  rebuilds a descriptor. Still open: the material rule keeps its identifier
-  `tdse-helium` for an argon run.
+  rebuilds a descriptor. The material rule's identifier `tdse-helium`: decided on
+  2026-12-08, it is renamed `tdse-target-gas` in Phase 2 (section 9).
 - **Q10. The minimum provider version.** The provider's argon closure and orders are
-  unreleased and its REP 6 is a Draft. Proposed: the `tdse` extra's minimum rises
-  only after REP 6 is accepted and a provider release carries it; until then the
-  argon route needs a provider built from its main branch and says so. The measured
-  ratio of Q11 needs one more provider feature, the model's Kerr coefficient as a
-  reported number (REP 6, phase 6), which is designed and not built; check 17 waits
-  for it.
+  unreleased and its REP 6 is a Draft. Decided by the maintainer on 2026-12-08:
+  the `tdse` extra's minimum rises to the first provider release that carries
+  phase 6 of REP 6, so that the presets, the renamed flag and the Kerr coefficient
+  arrive together. Until then the argon route needs a provider built from its main
+  branch and says so. Phase 6 is designed and not built; check 17 waits for it.
 
 - **Q11. The complement policy** (section 4.7). Decided by the maintainer on
   2026-12-07: it becomes a policy of this route and the recommended one, the drive
@@ -1451,6 +1457,11 @@ predates this proposal and is not a phase report.
   the provider's side (its REP 6, phase 6), and a mismatch refuses, with an
   override (check 17). On the provider's side the maintainer also decided that the
   flag of the closure is renamed, which the binding follows (section 6).
+- 2026-12-08: The maintainer decided Q1 (one refusal for every policy), Q5 (the
+  two draft pull requests are adopted), Q7 (the drive band as drafted, no default),
+  Q8 (no bounds of argon's own; section 4.5 corrected: an argon run passes the
+  check), Q9 (the rule becomes `tdse-target-gas`) and Q10 (the minimum is the
+  release with phase 6 of REP 6).
 - 2026-12-08: Independent review of the text for those decisions (Opus 5.5, clean
   context) and the response, below. Check 17's tolerance is stated as chosen, with
   its reason; section 5 says which runs may carry the provider's qualification;
