@@ -683,10 +683,10 @@ What this changes against the cubic replacement:
   share from the whole field. For a wave inside the pass band the coefficient is the
   model's plus the constant. Across the roll-off (137 to 124.5 nm in the runs) the
   model's share for a pump acting on that wave falls to nothing, and the coefficient
-  falls to the constant alone: 668 atomic units, 0.53 of optmat's and less than the
+  falls to the constant alone: 669 atomic units, 0.53 of optmat's and less than the
   cubic replacement's 1258. Just inside the pass edge it is far above the
-  extrapolated fits: 8570 at 138 nm, against 5295 from the fit of [8] and 4866 from
-  optmat's own. Both are expected to be low there, and whether 8570 is above
+  extrapolated fits: 8427 at 138 nm, against 5295 from the fit of [8] and 4866 from
+  optmat's own. Both are expected to be low there, and whether 8427 is above
   argon's value is not known. On a 125 nm grid the bins from 125 to 137 nm
   therefore see a coefficient that changes thirteenfold, and the lower end is not
   argon's. The 125 to 150 nm band of the tables below spans this change.
