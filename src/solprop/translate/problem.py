@@ -747,6 +747,14 @@ class PropagationProblem:
         if np.any(mask & ~active):
             msg = "a general route's channel_mask holds a bin outside the active band"
             raise TranslationError(msg)
+        empty = np.flatnonzero(~np.any(mask, axis=1))
+        if empty.size:
+            msg = (
+                f"a general route's channel_mask holds no bin for channel(s) "
+                f"{', '.join(str(int(one)) for one in empty)}: a channel present "
+                "nowhere is not carried at all"
+            )
+            raise TranslationError(msg)
         if not np.array_equal(mask[0], active):
             msg = (
                 "a general route's first channel sets the frame and has the whole "

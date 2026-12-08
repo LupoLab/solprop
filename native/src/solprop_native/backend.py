@@ -1180,7 +1180,8 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
             raise BackendError(
                 "solprop-native does not yet execute a general modal guide whose "
                 "channels have different supports (solprop SEP 55, phase 5); run it "
-                "on backend='numpy_ref', or build the guide with cutoff='refuse'"
+                "on backend='numpy_ref', or build the guide with cutoff='refuse' and "
+                "no limits"
             )
         case (
             ModalRoute()

@@ -40,6 +40,7 @@ from solprop.exceptions import (
     BackendError,
     ChannelSupportWarning,
     GeneralModalBasisWarning,
+    TranslationError,
 )
 from solprop.grid import planck_taper
 from solprop.linear import channel_band
@@ -177,6 +178,17 @@ def test_the_mask_is_each_channel_s_band_from_its_limit(partial):
     assert np.all(tables.projection[..., 3, :, :, absent] == 0.0)
 
 
+def test_a_mask_with_a_channel_present_nowhere_is_refused(partial):
+    """A row with no bin would carry a channel nowhere: refused by name, not run."""
+    grid = grin_grid()
+    problem, _ = _problem(partial, np.zeros((4, 1, grid.n_omega), dtype=complex))
+    bad = problem.route.channel_mask.copy()
+    bad[3] = False
+    bad.flags.writeable = False
+    with pytest.raises(TranslationError, match=r"holds no bin for channel\(s\) 3"):
+        problem._check_channel_mask(bad)
+
+
 def test_the_native_build_refuses_unequal_channel_rows_by_name(partial):
     native = pytest.importorskip("solprop_native")
     grid = grin_grid()
@@ -282,28 +294,45 @@ def test_supports_that_are_not_nested_keep_their_absent_bins_zero():
     assert np.all(result.fields[-1][:, 0][~problem.route.channel_mask] == 0.0)
 
 
-def test_the_accepted_state_is_unchanged_by_the_hard_mask(partial):
-    """V6 on the reference: a stage taken before the mask is the one after it.
+@pytest.mark.parametrize(
+    "integrator",
+    [None, "low-storage", Multistep()],
+    ids=["rk", "low-storage", "multistep"],
+)
+def test_nothing_reaches_an_absent_bin_for_the_hard_mask_to_remove(partial, integrator):
+    """V6 on the reference: the state the hard mask receives is already masked.
 
     Reusing a step's last stage as the next one's first is sound only if nothing
-    changes the state after that stage; with the absorber term masked as the state
-    is, the hard mask leaves the accepted state bit for bit.
+    changes the state after that stage. In the nonlinear absorber scheme, with the
+    in-stage absorber masked per channel, every state handed to the hard mask must
+    already be zero where a channel is absent, so the mask changes nothing. numpy_ref
+    reuses no stage; native's stored stage is phase 5's.
     """
     grid = grin_grid()
     limit = float(partial.sampling.omega[partial.sampling.supports[3]])
     state = _pulse(grid, 4, limit, 0.08 * limit, 3e3) * problem_mask(partial, grid)
     problem, request = _problem(
-        partial, state, absorber=absorber(grid), absorber_scheme="nonlinear"
+        partial,
+        state,
+        absorber=absorber(grid),
+        absorber_scheme="nonlinear",
+        **_march(integrator, "nonlinear"),
     )
     backend = NumpyRefBackend(problem, request, grid=grid)
+    workspace = backend._workspace
+    absent = ~problem.route.channel_mask[:, None, :]
+    seen = []
+    masked = workspace.mask
+
+    def mask(values):
+        seen.append(float(np.max(np.abs(values * absent))))
+        return masked(values)
+
+    workspace.mask = mask
     session_run(backend, problem, bare(request))
-    accepted = backend._workspace.committed().copy()
-    again = backend._workspace.mask(accepted)
-    first = backend._workspace.lab_source(accepted, Z_END)
-    second = backend._workspace.lab_source(again, Z_END)
     backend.close()
-    assert np.array_equal(again, accepted)
-    assert np.array_equal(first, second)
+    assert len(seen) > 10
+    assert max(seen) == 0.0
 
 
 def test_a_pulse_across_a_limit_takes_the_fresh_solve_s_phase_above_it(raised):
