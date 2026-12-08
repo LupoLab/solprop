@@ -394,6 +394,7 @@ def test_the_maps_reproduce_each_sampled_snapshot_and_a_fresh_solve_between(
     column = int(np.argmin(abs(grid.omega - grid.omega0)))
     assert tables.synthesis is not None and tables.projection is not None
     terms = tables.synthesis.reshape(-1, *tables.synthesis.shape[2:])
+    count = tables.n_components
     projection = tables.projection.reshape(-1, *tables.projection.shape[2:])
     scale = float(np.max(abs(terms[..., column])))
     positions = path.path.positions
@@ -402,8 +403,10 @@ def test_the_maps_reproduce_each_sampled_snapshot_and_a_fresh_solve_between(
         assert weights is not None
         synthesised = np.tensordot(weights, terms[..., column], axes=1)
         sample = table.evaluate(float(grid.omega[column]), float(position))
+        # The maps keep the components the field occupies; the rest are zero.
+        assert not np.any(sample.electric[:, count:])
         assert (
-            float(np.max(abs(synthesised - sample.electric)))
+            float(np.max(abs(synthesised - sample.electric[:, :count])))
             < 64 * np.finfo(float).eps * scale * 16
         )
     held = float(0.5 * (positions[0, 1] + positions[0, 2]))
@@ -415,8 +418,11 @@ def test_the_maps_reproduce_each_sampled_snapshot_and_a_fresh_solve_between(
     synthesised = np.tensordot(weights, terms[..., column], axes=1)
     projected = np.tensordot(weights, projection[..., column], axes=1)
     budget = sampling.path.z_error + sampling.profile_error
-    assert float(np.max(abs(synthesised - sample.electric))) <= budget * scale
-    expected = projection_map(sample, rule.weights)
+    assert not np.any(sample.electric[:, count:])
+    assert (
+        float(np.max(abs(synthesised - sample.electric[:, :count]))) <= budget * scale
+    )
+    expected = projection_map(sample, rule.weights)[..., :count]
     assert float(np.max(abs(projected - expected))) <= (
         budget + fresh.gram_defect
     ) * float(np.max(abs(expected)))

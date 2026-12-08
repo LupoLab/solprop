@@ -396,7 +396,7 @@ unitary change of basis, the tables' own execution maps (at one interval of degr
 for a constant guide; any sections and degree for a moving one, below), `n_pol = 1`, the
 constant unit `power_weight` and each region's declared responses — the instantaneous
 cubic in either form, and a delayed silica tensor Raman term beside it — over the
-reference's three components. Every other combination is refused by name once, in the
+components the tables carry, three whenever a delayed term is declared. Every other combination is refused by name once, in the
 problem's own validation (`translate/admission.py`, `check_general_route`), which both
 backends run before they allocate; the per-node tensor, the form and the delayed maps are
 `translate/general.py`'s (`node_kerr_tensor`, `node_kerr_form`, `node_delayed_maps`) and
@@ -1796,7 +1796,7 @@ cross as stage scalars; z dependence alone is not a refusal.
 
 **The general modal route** is a second execution path beside the node pipeline
 (`src/response/general_modal.cpp`, `GeneralModalSource`), exactly as it is one in `numpy_ref`
-(§2). Per node chunk: the coarse-grid synthesis of the three Cartesian components from
+(§2). Per node chunk: the coarse-grid synthesis of the record's Cartesian components from
 the complex map `S`, placed into a zeroed fine spectrum; one complex inverse transform to
 the analytic signal; the rank-four contraction on the real field or on the analytic
 signal, as the record's `model_id` declares, with the component count a template

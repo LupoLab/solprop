@@ -39,6 +39,7 @@ __all__ = [
     "ProjectedLaunch",
     "band_chunks",
     "band_flux",
+    "field_components",
     "modal_reference",
     "modal_transform_tables",
     "project_transverse_field",
@@ -94,7 +95,10 @@ class ModalTransformTables(Displayed):
         reciprocal normalisation and **excluding** the separate
         ``source_frequency_factor``. The leading pair of axes is a Chebyshev
         expansion along z inside each interval, so one interval carrying a single
-        coefficient (degree zero) is a constant map. ``n_components`` is three.
+        coefficient (degree zero) is a constant map. ``n_components`` is one to
+        three: the leading Cartesian components the guide's E occupies, so that an
+        LP guide, whose field is ``E_x`` alone, carries one
+        (:func:`field_components`).
     node_xy : numpy.ndarray
         Node positions in m, shape (n_z, n_nodes, 2).
     weights : numpy.ndarray
@@ -347,12 +351,12 @@ class ModalTransformTables(Displayed):
             synthesis.ndim != 6
             or synthesis.shape[0] != intervals
             or not synthesis.shape[1]
-            or synthesis.shape[3] != MAX_N_COMPONENTS
+            or not 1 <= synthesis.shape[3] <= MAX_N_COMPONENTS
         ):
             raise ModeError(
                 f"synthesis must have shape ({intervals}, n_deg, n_nodes, "
-                f"{MAX_N_COMPONENTS}, n_modes, n_omega) with n_deg at least one, got "
-                f"{synthesis.shape}"
+                f"n_components, n_modes, n_omega) with n_deg at least one and "
+                f"n_components 1 to {MAX_N_COMPONENTS}, got {synthesis.shape}"
             )
         _, degree, nodes, components, modes, frequencies = synthesis.shape
         if frequencies != len(self.omega) or not nodes or not modes:
@@ -626,6 +630,51 @@ def band_chunks(
         yield columns, electric, magnetic
 
 
+def field_components(*tables: DenseModalTable) -> int:
+    """Return how many leading Cartesian components the tables' E occupies.
+
+    The execution maps read the electric field alone (S is E, Q is ``conj(E)``
+    weighted), so a component that is exactly zero in every channel at every knot,
+    and therefore in every cubic between them, carries nothing through either map.
+    An LP guide's field is ``E_x`` alone and occupies one; a TE or TM guide's
+    occupies three. Only trailing components are dropped, so that the components
+    the maps keep are still ``x``, ``y``, ``z`` in that order.
+
+    Parameters
+    ----------
+    *tables : solprop.modes.tables.DenseModalTable
+        The tracked references, every position of a moving guide's included.
+
+    Returns
+    -------
+    int
+        One to three.
+    """
+    occupied = np.zeros(3, dtype=bool)
+    for table in tables:
+        for row in table.samples:
+            for sample in row:
+                occupied |= np.any(sample.electric != 0, axis=(0, 2))
+    present = np.flatnonzero(occupied)
+    return int(present[-1]) + 1 if present.size else 1
+
+
+def _component_count(requested: int | None, occupied: int) -> int:
+    """Return the component count a record keeps, checked against the field's.
+
+    - ``requested``: the caller's count, or ``None`` for the field's own.
+    - ``occupied``: :func:`field_components` of the tables.
+    - Raises ``ModeError`` for a count outside 1 to 3 or below the field's.
+    """
+    count = occupied if requested is None else int(requested)
+    if not occupied <= count <= 3:
+        raise ModeError(
+            f"a record keeps 1 to 3 Cartesian components and at least the "
+            f"{occupied} the guide's field occupies, got {count}"
+        )
+    return count
+
+
 def modal_reference(
     table: DenseModalTable,
     omega: Float[np.ndarray, " n_omega"],
@@ -717,6 +766,7 @@ def modal_transform_tables(
     omega_fine: ArrayLike | None = None,
     z: ArrayLike | None = None,
     policy_id: str = "dense-knots-cubic-frequency",
+    components: int | None = None,
 ) -> ModalTransformTables:
     """Build the flat seam record of a snapshot table's maps on a run's grids.
 
@@ -764,6 +814,9 @@ def modal_transform_tables(
         Positions in m the maps cover; ``None`` uses the table's own.
     policy_id : str, optional
         Identity of the numeric policy this record was built under.
+    components : int or None, optional
+        Cartesian components the maps keep, at least the field's own; ``None``
+        keeps exactly the ones it occupies (:func:`field_components`).
 
     Returns
     -------
@@ -773,7 +826,8 @@ def modal_transform_tables(
     Raises
     ------
     ModeError
-        If the table is sampled along a path, or the record does not validate.
+        If the table is sampled along a path, the component count is not one the
+        field fits in, or the record does not validate.
     """
     if len(table.z) != 1:
         raise ModeError(
@@ -790,15 +844,14 @@ def modal_transform_tables(
     )
     weights = table.nodes.weights
     reference = table.samples[0][0]
-    nodes, components, modes = reference.electric.shape
+    nodes, _, modes = reference.electric.shape
+    kept = _component_count(components, field_components(table))
     inside_fine = (table.omega[0] <= fine) & (fine <= table.omega[-1])
     intervals = interval_count(len(positions))
     projection = np.zeros(
-        (intervals, 1, modes, nodes, components, len(coarse)), np.complex128
+        (intervals, 1, modes, nodes, kept, len(coarse)), np.complex128
     )
-    synthesis = np.zeros(
-        (intervals, 1, nodes, components, modes, len(coarse)), np.complex128
-    )
+    synthesis = np.zeros((intervals, 1, nodes, kept, modes, len(coarse)), np.complex128)
     band = 0
     for columns, electric, magnetic in band_chunks(table, coarse, float(table.z[0])):
         # Q = W^-1 conj(e) w / 4 at each bin (projection_map), and S is the stored
@@ -806,10 +859,11 @@ def modal_transform_tables(
         # run synthesises there and places the result in its fine spectrum, so a
         # column of S the coarse grid has no bin for could never be read.
         inverse = np.linalg.inv(band_flux(electric, magnetic, weights))
-        projected = np.einsum("wmn,wqcn->wmqc", inverse, electric.conj())
+        occupied = electric[:, :, :kept]
+        projected = np.einsum("wmn,wqcn->wmqc", inverse, occupied.conj())
         projected *= weights[None, None, :, None] / 4
         projection[:, 0][..., columns] = np.moveaxis(projected, 0, -1)
-        synthesis[:, 0][..., columns] = np.moveaxis(electric, 0, -1)
+        synthesis[:, 0][..., columns] = np.moveaxis(occupied, 0, -1)
         band += columns.size
     logger.debug(
         "modal transform tables: %d channels on %d nodes, %d of %d coarse and %d of "

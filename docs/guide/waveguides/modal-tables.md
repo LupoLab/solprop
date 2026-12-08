@@ -101,7 +101,13 @@ and the node geometry as arrays, with frequency last and contiguous. It holds wh
 run reads and nothing else: the E and H the maps were built from are not kept, and
 {py:func}`~solprop.translate.modal_tables.modal_reference` evaluates them again, as a
 {py:class}`~solprop.translate.modal_tables.ModalReference`, where the launch's coupling
-and the reconstruction of a saved plane read them. Outside the
+and the reconstruction of a saved plane read them. The maps keep only the Cartesian
+components the guide's electric field occupies
+({py:func}`~solprop.translate.modal_tables.field_components`): an LP guide's field is
+$E_x$ alone, so its maps, its node transforms and its cubic carry one component and
+cost a third of a hybrid guide's, which keeps all three. A guide that declares a
+delayed (Raman) response or a gas fill keeps three, since those channels execute on
+three. Outside the
 table's band the record is explicitly zero rather than extrapolated, and a run whose
 active band leaves the guide's support is refused when the problem is assembled. The
 execution maps are built for a snapshot table only; a moving guide's maps come from
@@ -139,7 +145,7 @@ radius change). Budget that floor, or rebuild the rule along the path, as
 
 A guide built by `ModalGuide.from_provider` is something to **run**, not only to
 inspect: `Simulation.from_waveguide(..., provider=guide)` and
-`prop_waveguide(..., provider=guide)` propagate its three-component fields on
+`prop_waveguide(..., provider=guide)` propagate its vector fields on
 `numpy_ref` and `native` (on the CPU and on the qualified GPU builds), and
 [the general modal page](general-modal.md) is the whole description. The guide carries
 its own {class}`~solprop.modes.guide.ModalSampling`

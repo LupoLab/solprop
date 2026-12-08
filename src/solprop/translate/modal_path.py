@@ -34,8 +34,10 @@ from solprop.modes.vector import ChannelBasis, ModalProvider
 from solprop.translate.chebyshev import EDGE_SLACK_FRACTION
 from solprop.translate.modal_tables import (
     ModalTransformTables,
+    _component_count,
     band_chunks,
     band_flux,
+    field_components,
 )
 
 __all__ = [
@@ -164,6 +166,7 @@ def path_transform_tables(
     profile_error: ArrayLike | float,
     omega_fine: ArrayLike | None = None,
     policy_id: str = "dense-knots-cubic-frequency-chebyshev-z",
+    components: int | None = None,
 ) -> ModalTransformTables:
     """Build the flat seam record of a moving guide, its maps expanded along z.
 
@@ -197,6 +200,10 @@ def path_transform_tables(
         Fine angular frequencies in rad/s; ``None`` uses the coarse grid.
     policy_id : str, optional
         Identity of the numeric policy the record was built under.
+    components : int or None, optional
+        Cartesian components the maps keep, at least the field's own at every
+        position; ``None`` keeps exactly the ones it occupies
+        (:func:`solprop.translate.modal_tables.field_components`).
 
     Returns
     -------
@@ -227,12 +234,19 @@ def path_transform_tables(
     reference = first.samples[0][0]
     modes = int(reference.electric.shape[2])
     nodes = int(first.nodes.weights.size)
+    sections = [sampled.section_tables(section) for section in range(kept)]
+    count = _component_count(
+        components,
+        field_components(*(table for tables in sections for table in tables)),
+    )
     inside_fine = (first.omega[0] <= fine) & (fine <= first.omega[-1])
     width = path.degree + 1
-    synthesis = np.zeros((kept, width, nodes, 3, modes, coarse.size), np.complex128)
-    projection = np.zeros((kept, width, modes, nodes, 3, coarse.size), np.complex128)
-    for section in range(kept):
-        for position, table in enumerate(sampled.section_tables(section)):
+    synthesis = np.zeros((kept, width, nodes, count, modes, coarse.size), np.complex128)
+    projection = np.zeros(
+        (kept, width, modes, nodes, count, coarse.size), np.complex128
+    )
+    for section, tables in enumerate(sections):
+        for position, table in enumerate(tables):
             weights = table.nodes.weights
             # The snapshot record's arithmetic (modal_transform_tables) at this
             # position, with its own area weights.
@@ -240,13 +254,14 @@ def path_transform_tables(
                 table, coarse, float(table.z[0])
             ):
                 inverse = np.linalg.inv(band_flux(electric, magnetic, weights))
-                projected = np.einsum("wmn,wqcn->wmqc", inverse, electric.conj())
+                occupied = electric[:, :, :count]
+                projected = np.einsum("wmn,wqcn->wmqc", inverse, occupied.conj())
                 projected *= weights[None, None, :, None] / 4
                 projection[section, position][..., columns] = np.moveaxis(
                     projected, 0, -1
                 )
                 synthesis[section, position][..., columns] = np.moveaxis(
-                    electric, 0, -1
+                    occupied, 0, -1
                 )
     synthesis = section_coefficients(synthesis)
     projection = section_coefficients(projection)

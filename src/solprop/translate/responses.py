@@ -1256,6 +1256,51 @@ class RegionalResponseTables(Displayed):
         """
         return int(self.response_region.size)
 
+    def restricted(self, components: int) -> "RegionalResponseTables":
+        """Return these responses on the leading `components` Cartesian components.
+
+        A field that is exactly zero in its trailing components drives nothing
+        through them and receives nothing in them, so the contraction over the
+        leading block of every tensor is the whole one, entry for entry: an LP
+        guide's ``E_x``-only field reads ``T_xxxx`` alone.
+
+        Parameters
+        ----------
+        components : int
+            The components kept, one to the record's own.
+
+        Returns
+        -------
+        RegionalResponseTables
+            The record with every tensor cut to its leading block.
+
+        Raises
+        ------
+        TranslationError
+            If `components` is not one to the record's own, or the record carries
+            delayed terms, which are executed on three components only.
+        """
+        if not 1 <= components <= self.n_components:
+            msg = (
+                f"responses on {self.n_components} components restrict to 1 to "
+                f"{self.n_components}, not {components}"
+            )
+            raise TranslationError(msg)
+        if components == self.n_components:
+            return self
+        if self.n_terms:
+            msg = (
+                f"responses with delayed terms are executed on "
+                f"{self.n_components} components and do not restrict to {components}"
+            )
+            raise TranslationError(msg)
+        block = (slice(None), *(slice(components),) * 4)
+        return replace(
+            self,
+            instantaneous_tensor=self.instantaneous_tensor[block],
+            delayed_tensor=self.delayed_tensor[(slice(None), *block)],
+        )
+
     @property
     def n_components(self) -> int:  # numpydoc ignore=RT01
         """How many Cartesian components each tensor contracts over.

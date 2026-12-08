@@ -295,7 +295,7 @@ def test_a_snapshot_is_broadcast_across_the_positions_it_is_asked_for(reference)
         ({"synthesis": np.zeros((1, 1, 432, 3, 2, 3), complex)}, "one frequency per"),
         ({"profile_error": np.full((1, 8), -1.0)}, "non-negative"),
         ({"region_index": np.full(432, -1, np.int32)}, "non-negative"),
-        ({"synthesis": np.zeros((1, 1, 1, 1, 1, 1), complex)}, "synthesis must have"),
+        ({"synthesis": np.zeros((1, 1, 1, 4, 1, 1), complex)}, "synthesis must have"),
         ({"synthesis": np.zeros((2, 1, 1, 3, 1, 1), complex)}, "synthesis must have"),
         ({"projection": np.zeros((1, 1, 1, 1, 1, 1), complex)}, "projection must have"),
     ],
@@ -309,7 +309,7 @@ def test_the_record_refuses_what_it_cannot_carry(reference, change, message):
 @pytest.mark.parametrize(
     ("name", "value", "message"),
     [
-        ("synthesis", np.zeros((1, 1, 4, 2, 2, 8), complex), "synthesis must have"),
+        ("synthesis", np.zeros((1, 1, 4, 4, 2, 8), complex), "synthesis must have"),
         ("synthesis", np.zeros((4, 3, 2, 8), complex), "synthesis must have"),
         ("valid", np.ones((1, 2, 3), bool), "valid must have shape"),
     ],

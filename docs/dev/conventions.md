@@ -384,7 +384,7 @@ Standard axis names, reused verbatim in every jaxtyping annotation and docstring
 |---|---|
 | `n_modes` | modes (1 for mode-averaged) |
 | `n_pol` | polarisation components of the kernel state (1 or 2) |
-| `n_components` | Cartesian components of a local physical field (1, 2 or 3); a general modal guide carries `n_pol = 1` and `n_components = 3` |
+| `n_components` | Cartesian components of a local physical field (1, 2 or 3); a general modal guide carries `n_pol = 1` and the `n_components` its field occupies |
 | `n_omega` | coarse spectral bins |
 | `n_omega_fine` | fine spectral bins |
 | `n_t` | coarse time samples |

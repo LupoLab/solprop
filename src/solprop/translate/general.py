@@ -874,7 +874,7 @@ def general_modal_route(
     )
     route = GeneralModalRoute(
         tables,
-        regional.responses,
+        _restricted(regional.responses, tables),
         table.gram_defect,
         occupied_departure=departure,
         active_departure=active,
@@ -893,6 +893,36 @@ def general_modal_route(
     # would be two messages about one thing.
     _warn_over_the_active_band(active, gram_atol, grid, sampled)
     return route
+
+
+def _map_components(guide: ModalGuide) -> int | None:
+    """Return the Cartesian components a guide's maps are built on.
+
+    ``None``, the components its field occupies
+    (:func:`~solprop.translate.modal_tables.field_components`), for a guide whose
+    regions declare instantaneous cubics alone; three for one with a delayed
+    (Raman) response or a gas fill, whose delayed and dispersive channels both
+    backends execute on the three Cartesian components only. Read from the guide's
+    declarations, not from its compiled responses, so that the rebuild of a saved
+    plane (:func:`reference_tables`) makes the same choice as the run.
+    """
+    # translate.problem imports this module, so the ceiling is imported here.
+    from solprop.translate.problem import (  # noqa: PLC0415 - import cycle
+        MAX_N_COMPONENTS,
+    )
+
+    plain = all(
+        (region.kerr is None or region.raman is None) and region.gas is None
+        for region in guide.regions
+    )
+    return None if plain else MAX_N_COMPONENTS
+
+
+def _restricted(
+    responses: RegionalResponseTables | None, tables: ModalTransformTables
+) -> RegionalResponseTables | None:
+    """Return a guide's compiled responses on the components its maps carry."""
+    return None if responses is None else responses.restricted(tables.n_components)
 
 
 def _snapshot_reference(
@@ -920,6 +950,7 @@ def _snapshot_reference(
         omega_fine=grid.omega_fine,
         z=[0.0, z_end],
         profile_error=sampling.profile_error,
+        components=_map_components(guide),
     )
     return table, tables
 
@@ -950,6 +981,7 @@ def _path_reference(
         omega_fine=grid.omega_fine,
         z_end=z_end,
         profile_error=max(sampling.profile_error, path.z_error),
+        components=_map_components(guide),
     )
     return sampled, tables
 
@@ -1140,7 +1172,7 @@ def _moving_route(
     )
     route = GeneralModalRoute(
         tables,
-        regional.responses,
+        _restricted(regional.responses, tables),
         max(one.gram_defect for one in used),
         occupied_departure=departure,
         active_departure=actives[worst],
@@ -2287,7 +2319,7 @@ def check_regional_responses(regional: RegionalResponseTables | None) -> None:
 
 def node_kerr_tensor(
     tables: ModalTransformTables, regional: RegionalResponseTables | None
-) -> Float[np.ndarray, "n_nodes 3 3 3 3"]:
+) -> Float[np.ndarray, "n_nodes c c c c"]:
     """Sum each node's material responses into one susceptibility tensor.
 
     A response acts in one material region and a node belongs to exactly one, so the
@@ -2310,7 +2342,8 @@ def node_kerr_tensor(
     Returns
     -------
     numpy.ndarray
-        The per-node tensor, float64, shape ``(n_nodes, 3, 3, 3, 3)``, in m²/V².
+        The per-node tensor, float64, shape ``(n_nodes, c, c, c, c)`` with ``c``
+        the record's component count, in m²/V².
 
     Raises
     ------
