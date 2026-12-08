@@ -95,7 +95,8 @@ lies inside the spectral collar, where the run holds no light.
   bin. A guide with a declared path and a channel that is not bound over the whole band
   is refused, as today.
 - An upper frequency limit per channel, and supports that are not one interval.
-- Declared bases and degenerate blocks that mix channels of different support.
+- Declared bases and degenerate blocks with a partial channel. The rule an extension
+  needs is narrower (§6.4).
 - The step-index providers; they can follow in the same form.
 - Leaky modes as channels, cladding modes, and any loss model for light below a limit
   other than its absence.
@@ -384,7 +385,9 @@ $\omega_m(1 + \delta)$, converted to a rate by the function that converts the gr
 collar, over the same reference length $\ell$ (`length / boundary_N` by default) and
 with the same cap ($\alpha\ell \le 60$), and added to $D_m$. A channel whose limit is
 the lowest knot has its full support and no collar. Whether the collar is on by default,
-and its width $\delta$, are set by measurement in phase 3 (Q1).
+and its width $\delta$, are set by measurement in phase 3 (Q1). It is built and
+verified whichever default that gives, because a moving guide would depend on it
+(§6.4).
 
 #### 4.5 Absent bins
 
@@ -409,12 +412,13 @@ run = prop_waveguide((), None, provider=guide, grid=grid, incident=beam, ...)
 - `limits`: an optional mapping from channel label to a frequency in rad/s, which
   raises that channel's limit above the provider's. A limit below the provider's is
   refused. It lets a run drop a channel where it is certified but not wanted, and gives
-  the verification a case with an exact reference (§7).
+  the verification a case with an exact reference (§7). It is also how a limit is
+  imposed on a table from outside, which a moving guide would need (§6.4).
 - `cutoff_collar`: the relative width $\delta$ of the channel collar; `0` for no collar.
   It does not change the edge band of §4.4.
 - The limit of a channel is the lowest knot from which it is valid at every knot up to
-  the top of the band (Q2). It is reported per channel by the guide and recorded in the
-  run's metadata.
+  the top of the band. It is a knot of the guide's one set and is not refined (§12).
+  It is reported per channel by the guide and recorded in the run's metadata.
 - The statistic of §4.4 is on for a guide with a partial channel.
 
 **The provider's side.** `solve` stays strict, and a provider that can report a partial
@@ -542,6 +546,9 @@ For Option A, by layer:
     and the split-step absorber (`trial_split_step`); and in the set-up and the
     statistics. Phase 5 goes through every reader of the mask on this route.
     `trial_separable` reads it for the free-space and planar routes and is not changed.
+  - On each backend the general route takes the mask from one site, which returns the
+    mask of the stage being evaluated, so that a mask that differs from one section
+    of a moving guide to the next is later a change at that site (§6.4).
   - Between phases 3 and 5 the native build refuses, by name, a problem whose channel
     rows differ, as SEP 0 requires of a backend that has not yet built a feature. A
     problem whose rows are equal runs as it does today, on either backend.
@@ -714,7 +721,9 @@ The target, on both, with results equal to rounding (inside the declared budget 
 changed rule): at least four times less wall time per accepted step, and at least four
 times less peak resident set size of the process over the build and the ten steps. The
 baseline is the value measured on the same machine at the start of the phase. Every
-candidate above is either implemented or rejected with its measurement.
+candidate above is either implemented or rejected with its measurement, and the phase
+records for each whether it applies to a full-vector provider and to a moving guide
+(§6.4).
 
 A target only just met leaves the seven-channel use case at about 60 GB. The exact
 candidates, if all of them hold, leave the two maps at one component, half the nodes and
@@ -728,6 +737,62 @@ source, 1100 of tests and 300 of documentation, most of the source in `tables.py
 performance phase is not estimated before its profile.
 
 **Dependencies.** None.
+
+#### 6.4 What the extensions need of this design
+
+The author expects the support to be extended to the step-index provider (#976) and to
+moving guides of both providers (#975). Neither is in scope (§2). The two are nearly
+independent: the first is a provider's `solve_partial`, the second a model for a limit
+that moves along $z$. A tapered step-index fibre needs both and, as far as the code was
+read, nothing more. This section records what each needs of the present design, so that
+the choices made here are made knowing it.
+
+**A moving guide.** Its maps are one Chebyshev expansion along $z$ per section
+(`translate/modal_path.py`). A channel must be present at every sampled position of a
+section to be expanded there, so a support can change only at a section edge. The model
+that follows is one limit per section and channel, a staircase along $z$, with this SEP
+holding unchanged inside a section. That model is not proposed here. What it would
+need:
+
+- *A limit imposed from outside.* Each position's table takes its section's limit,
+  which is at or above its own. `limits` does that, and stays a first-class input of the
+  table.
+- *Shared knots.* The tables of a section's positions are expanded over one set of
+  frequency knots, so a limit snaps to a knot of that set (Q2, decided).
+- *The channel collar.* On a snapshot it tapers a spectral edge. On a taper it is what
+  removes a channel's light before a limit moves past it, standing for the radiation of
+  a mode driven to cut-off. It is built and verified whatever default Q1 gives.
+- *The mask.* It would differ from one section to the next, and the kernel contract's
+  statement that the maps are continuous across a section edge would not hold for a bin
+  that a channel leaves there. That is a revision of the contract in its own right, so
+  the leaf keeps the shape `(n_modes, n_omega)` here, and each backend reads it at one
+  site (§6.1).
+- *Memory.* A moving guide stores the two maps as `degree + 1` coefficients per
+  section, five at the starting degree. For the seven channels of §2 that is about
+  11 GB per section with every exact candidate of §6.2, and about 106 GB without them
+  (estimates). The reference would have to be off the run's resident set (Q5).
+
+**The step-index provider.**
+
+- *Supports that are not nested.* Its channels are a declared list across orders and
+  kinds, so the cut-offs do not follow the channel index. Nothing downstream of a
+  provider may assume nesting (the model does not, §4.2), and V20 tests that here
+  through `limits`.
+- *Degenerate blocks.* The two orientations of a hybrid mode share one cut-off, so the
+  rule that provider needs is to refuse a block whose channels do not share one
+  support. This SEP refuses any block with a partial channel. That is stricter, and it
+  is chosen because nothing here would exercise the narrower rule. The table keeps the
+  support per channel, so the narrower rule is a later relaxation and not a redesign.
+- *The certificate.* That provider's own test is different: the cladding decay against
+  `PROFILE_MIN_W`, in place of a tail fraction on a finite domain. The guide sees only
+  `valid`, and `solve_partial` already takes $z$.
+- *Leaky modes.* For orders above zero absence is a weaker model (§4.2). Continuing a
+  channel below cut-off as a lossy one would be a lower limit with a loss in $D_m$,
+  which this design admits.
+- *Performance.* Three of the exact candidates of §6.2 are particular to a snapshot of
+  an `LP` sector of order zero: the zero components, the folded angular nodes and the
+  duplicated position. The target of §6.2 can be met by those alone, which is why
+  phase 1 records what each candidate does for the other cases.
 
 ### 7. Verification and validation
 
@@ -752,6 +817,7 @@ performance phase is not estimated before its profile.
 | V17 | Published physics | First GPI sidebands of the fibre of §2 against 125 THz from the self-imaging period and $\beta_2$, and the 123.5 THz measured in [1] | Reported in the worked example; the formula keeps only $\beta_2$, so a few per cent |
 | V18 | Edge report | The edge statistic against a direct sum over the edge band; the run warning on each side of its threshold; the build warning for a guide that drops a channel and its absence for one that does not | Rounding; fires and does not fire |
 | V19 | Channel collar | The rate added to $D_m$ against the grid collar's conversion of the same window; its cap; its absence outside $[\omega_m, \omega_m(1+\delta)]$ and on a channel with full support | Rounding |
+| V20 | Supports that are not nested | A guide in which `limits` raises a lower channel's limit above a higher channel's: the absent bins over ten steps, as in V5; and the launch at a bin where the channels present are not the first $k$ | Exactly zero; rounding against a direct solve of the flux pairing on the block present at that bin, formed in the test from the guide's fields |
 
 No test or timing runs a full-length propagation. In phase 3, before launches are
 masked, the run-level checks set masked states at the problem level and bring light to a
@@ -860,11 +926,12 @@ recorded in Part II when it exists.
    linear operator, prefactor, walk-off mask and channel collar; the per-channel mask
    leaf in the contract and in `numpy_ref`, with the frozen tables; the native build's
    refusal of unequal rows. Measures the collar of Q1. Verifies V1 (run), V4 to V9, V12
-   and V19, on states masked at the problem level.
+   and V19, and the run of V20, on states masked at the problem level.
 4. **Driver.** Noise, launches, the coupling solves, the edge statistic and warning, the
-   processing rebuild, identity and resume. Verifies V1 (run), V10, V11, V13, V18.
+   processing rebuild, identity and resume. Verifies V1 (run), V10, V11, V13, V18 and
+   the launch of V20.
 5. **Native.** The per-channel mask in every march of the native CPU build. Verifies V1
-   (run) and V15, and V5 and V6 on native.
+   (run) and V15, and V5, V6 and the run of V20 on native.
 6. **Documentation.** The manual pages of §8, the recipe metadata, the gallery example
    and the *long* benchmark window on the fibre of §2. Records V17.
 
@@ -872,8 +939,10 @@ recorded in Part II when it exists.
 
 - **Q1 (phase 3).** Channel collar on or off by default, and its width $\delta$, from
   the sensitivity of V8's observable and of the temporal window's edge energy to both.
-- **Q2 (phase 2).** Whether a limit snaps to a knot, as proposed, or the guide refines
-  it by bisection and adds a knot there.
+- Q2, whether a limit snaps to a knot or is refined by bisection with a knot added
+  there, was decided by the author on 2026-12-08: it snaps. A moving guide expands the
+  tables of several positions over one set of knots, which a knot added for one
+  position's limit would break (§6.4).
 - Q3, the provider's side of `"drop"`, was decided by the author on 2026-12-04 as §5
   states it. The other numbers are kept.
 - **Q4 (phase 4).** The width $\epsilon$ of the edge band and the default threshold of
@@ -958,6 +1027,15 @@ recorded in Part II when it exists.
   that T7 cites. The bound of §4.3 and V7 and the floor of V8 are new in this revision
   and are the drafting agent's derivations. The changes made in answer to the third
   review have not themselves been reviewed.
+- 2026-12-08: The author read the draft and asked what the likely extensions, to the
+  step-index provider and to moving guides of both providers, ask of this design. The
+  drafting agent read the moving-guide path (`modes/path.py`,
+  `translate/modal_path.py`, the contract's section rows) and the step-index provider,
+  and added §6.4, V20, the one site at which each backend reads the mask, and the
+  record phase 1 keeps of what each candidate does for the other cases. The author
+  decided Q2: a limit snaps to a knot. §2 is brought into line with §5 on degenerate
+  blocks. Issue #975 was revised to the model §6.4 describes. None of this has been
+  reviewed.
 
 
 ### AI review — 2026-12-04
