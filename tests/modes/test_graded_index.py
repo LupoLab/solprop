@@ -5,12 +5,13 @@
 """Compare variational radial modes with independently layered and analytic spectra."""
 
 import importlib
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+from scipy import special
 from witness_materials import absorbing_silica
 
 from modal_oracles import register_modal_oracles
@@ -62,37 +63,54 @@ def test_radial_modes_have_unit_power_and_exact_exterior(family):
     )
 
 
+def _oracle():
+    register_modal_oracles()
+    return importlib.import_module("modal_design.graded_index")
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("family", ["TE", "TM"])
+@pytest.mark.parametrize(
+    ("family", "azimuthal"), [("TE", 0), ("TM", 0), ("LP", 0), ("LP", 1)]
+)
 @pytest.mark.parametrize("exponent", [2.0, 4.0])
-def test_radial_layer_and_domain_refinement(family, exponent):
+def test_radial_layer_and_domain_refinement(family, azimuthal, exponent):
     # Fixed before observing: second-order P1 beta convergence, engineering
     # agreement of 1e-6 at 96 core elements, and 1e-9 for independent domain growth.
+    # The LP sectors are held to the same budgets: the same P1 assembly, and an
+    # oracle whose scalar frame (J_l/Y_l inside, K_l outside) shares nothing with it.
+    # Measured for LP01/LP11: orders 1.98 to 2.00 on both ladders, and agreement
+    # 3.4e-8/1.3e-7 (parabola) and 9.9e-9/4.9e-8 (quartic).
     relative_target = 1e-6
-    register_modal_oracles()
-    reference = importlib.import_module("modal_design.graded_index")
+    reference = _oracle()
     law = reference.Grin(quartic=0.0 if exponent == 2 else 1.0)
+
+    def sector(elements):
+        return replace(provider(family, elements, exponent), azimuthal_order=azimuthal)
+
     values = []
     for elements in (24, 48, 96):
-        p = provider(family, elements, exponent)
-        values.append(p._solution(OMEGA, 0.0).beta[0] * 25e-6)
+        values.append(sector(elements)._solution(OMEGA, 0.0).beta[0] * 25e-6)
     order = np.log2(abs((values[0] - values[1]) / (values[1] - values[2])))
     assert 1.5 <= order <= 5
     # Layer counts change while the variational reference remains fixed.
-    layers = [reference.layer_root(law, values[-1], n, family) for n in (48, 96, 192)]
+    layers = [
+        reference.layer_root(law, values[-1], n, family, order=azimuthal)
+        for n in (48, 96, 192)
+    ]
     layer_order = np.log2(abs((layers[0] - layers[1]) / (layers[1] - layers[2])))
     assert 1.5 <= layer_order <= 5
     assert abs(values[-1] / layers[-1] - 1) < relative_target
     domains = [
-        replace(provider(family, 48, exponent), extent=x)._solution(OMEGA, 0.0).beta[0]
+        replace(sector(48), extent=x)._solution(OMEGA, 0.0).beta[0]
         for x in (1.5, 2.0, 2.5)
     ]
     assert_allclose(domains, domains[-1], rtol=1e-9, atol=0)
     # Profile phase and shape are independent of a comparison of eigenvalues.
-    p = provider(family, 96, exponent)
-    solution = p._solution(OMEGA, 0.0)
+    solution = sector(96)._solution(OMEGA, 0.0)
     x = np.linspace(0.01, 1.5, 200)
-    exact = reference.layer_profile(law, layers[-1], 192, family, x).real
+    exact = reference.layer_profile(
+        law, layers[-1], 192, family, x, order=azimuthal
+    ).real
     actual = np.interp(x, solution.nodes, solution.profiles[:, 0])
     actual /= np.linalg.norm(actual)
     exact /= np.linalg.norm(exact)
@@ -141,6 +159,208 @@ def test_parabolic_mode_groups_and_lp_vector_limit():
     # the l = 0 groups produces, which is the group separation and not physics.
     assert_allclose(tm, te, rtol=1e-8, atol=0)
     assert np.max(np.abs(te / _parabolic_groups([1, 3]) - 1.0)) > 4e-4
+
+
+#: Angular frequency per unit V = k a n1 sqrt(2 Delta) for the `provider` profile.
+OMEGA_PER_V = C / (25e-6 * 1.45 * np.sqrt(2 * 0.005))
+
+
+def test_the_layer_oracle_refuses_a_sector_it_does_not_describe():
+    # The vector frames are the order-one Bessel solutions of the TE0/TM0 sectors;
+    # a family or an order they do not describe is refused, not solved as TE.
+    reference = _oracle()
+    law = reference.Grin()
+    beta = law.wave_number * 1.449
+    with pytest.raises(ValueError, match="not 'HE'"):
+        reference.layer_residual(law, beta, 8, "HE")
+    with pytest.raises(ValueError, match="order-zero"):
+        reference.layer_residual(law, beta, 8, "TE", order=1)
+    with pytest.raises(ValueError, match="non-negative"):
+        reference.layer_cutoffs(law, 1, 8, order=-1)
+
+
+def test_layer_cutoffs_of_a_step_profile_are_the_bessel_zeros():
+    """A uniform core makes the layered cut-off exact: Bessel zeros, any layer count.
+
+    With ``q = V`` in the core, ``u = J_l(V r)`` and ``u' + l u = V J_(l-1)(V)`` at
+    r = 1, so the cut-offs are the zeros of ``J_(l-1)``: ``J_1`` for l = 0 (after
+    the trivial V = 0 of LP01, which has no cut-off), ``J_0`` for l = 1 and ``J_1``
+    for l = 2: the step-index LP cut-offs, 2.405 for LP11 and 3.832 for LP02.
+    """
+    reference = _oracle()
+
+    @dataclass(frozen=True)
+    class Step(reference.Grin):
+        def permittivity(self, x):
+            inside = self.centre**2
+            return np.where(np.asarray(x) < 1, inside, inside * (1 - 2 * self.contrast))
+
+    expected = {
+        0: np.r_[0.0, special.jn_zeros(1, 3)],
+        1: special.jn_zeros(0, 3),
+        2: special.jn_zeros(1, 3),
+    }
+    for order, zeros in expected.items():
+        actual = reference.layer_cutoffs(Step(), zeros.size, 8, order=order)
+        # brentq's xtol of 1e-13 and its 4-eps rtol hold the root to about 1e-14 of
+        # V; eight transfers through well-conditioned 2x2 J/Y frames add a few
+        # hundred eps at most. Measured largest defect 1.2e-14.
+        assert_allclose(actual, zeros, rtol=1e-12, atol=0)
+
+
+def _lp_state(p, v):
+    """Return how `p` treats its last channel at normalised frequency `v`."""
+    try:
+        p._solution(v * OMEGA_PER_V, 0.0)
+    except ModeError as error:
+        if "below cutoff" in str(error):
+            return "below"
+        if "beyond the matching radius" in str(error):
+            return "tail"
+        raise
+    return "bound"
+
+
+def _boundary(p, lower, upper, state, relative):
+    """Bisect for the V where `p` stops being in `state`, starting from `lower`."""
+    while upper - lower > relative * upper:
+        middle = (lower + upper) / 2
+        lower, upper = (
+            (middle, upper) if _lp_state(p, middle) == state else (lower, middle)
+        )
+    return (lower + upper) / 2
+
+
+@pytest.mark.parametrize(
+    ("azimuthal", "channel", "accepted"),
+    [(0, 2, 1.6), (1, 1, 2.0)],
+)
+def test_the_provider_refuses_an_lp_channel_below_its_oracle_cutoff(
+    azimuthal, channel, accepted
+):
+    # 48 oracle layers put LP02 and LP11 within 1.5e-4 and 7e-5 of their converged
+    # cut-offs, and the 48-element provider's own cut-off is within 6.4e-5 for LP11
+    # (measured); 1 % below cut-off is therefore below it on either solver.
+    reference = _oracle()
+    cutoff = reference.layer_cutoffs(reference.Grin(), channel, 48, order=azimuthal)[-1]
+    p = replace(
+        provider("LP", 48), count=channel, azimuthal_order=azimuthal, extent=2.0
+    )
+    with pytest.raises(ModeError, match="below cutoff"):
+        p._solution(0.99 * cutoff * OMEGA_PER_V, 0.0)
+    # Just above cut-off the channel is guided but not bound on this domain: the
+    # exterior tail floor (or, for l = 0, the provider's own cut-off test; see the
+    # slow comparison) refuses it.
+    with pytest.raises(ModeError):
+        p._solution(1.001 * cutoff * OMEGA_PER_V, 0.0)
+    # The provider's support limit at extent 2 is 1.46 and 1.59 times the cut-off
+    # (measured); `accepted` keeps 10 % and 25 % of margin above it.
+    assert p._solution(accepted * cutoff * OMEGA_PER_V, 0.0).beta.size == channel
+
+
+@pytest.mark.slow
+def test_lp_cutoffs_converge_and_lie_within_one_channel_of_the_estimate():
+    """The parabola's LP cut-offs: second order in layers, and SEP 55's estimate.
+
+    Taking a mode as bound while ``beta > k n2`` in the unbounded parabola gives
+    ``2m + l - 1 < V/2``, so channel ``LP_lm`` is estimated to appear at
+    ``V = 2(2m + l - 1)``. The estimate counts within one channel of the truth at
+    every V exactly when each true cut-off lies between the estimates for
+    ``m - 1`` and ``m + 1``.
+    """
+    reference = _oracle()
+    law = reference.Grin()
+    cutoffs = {}
+    for azimuthal, count in ((0, 4), (1, 2)):
+        ladder = np.array(
+            [
+                reference.layer_cutoffs(law, count, n, order=azimuthal)
+                for n in (48, 96, 192)
+            ]
+        )
+        guided = slice(1, None) if azimuthal == 0 else slice(None)
+        if azimuthal == 0:
+            # LP01 has no cut-off: the root is the structural V = 0.
+            assert np.all(ladder[:, 0] == 0.0)
+        steps = np.diff(ladder[:, guided], axis=0)
+        orders = np.log2(np.abs(steps[0] / steps[1]))
+        # Midpoint layers of a smooth profile converge at second order; measured
+        # 2.000 to 2.003, and the window allows the next term of the expansion.
+        assert np.all((orders >= 1.8) & (orders <= 2.2))
+        converged = ladder[-1]
+        modes = np.arange(1, count + 1)
+        estimate = 2 * (2 * modes + azimuthal - 1)
+        assert np.all(converged >= estimate - 4)
+        assert np.all(converged <= estimate + 4)
+        cutoffs.update(zip(2 * modes + azimuthal - 1, converged, strict=True))
+    # Cut-offs rise with the group number 2m + l - 1, interleaving the two orders:
+    # LP01, LP11, LP02, LP12, LP03, LP04 (no LP13 was asked for, so group 6 is absent).
+    groups = sorted(cutoffs)
+    assert np.all(np.diff([cutoffs[g] for g in groups]) > 0)
+
+
+def _oracle_cutoff(reference, azimuthal, channel):
+    """Return the converged oracle cut-off V and its Richardson error estimate."""
+    coarse, fine = (
+        reference.layer_cutoffs(reference.Grin(), channel, n, order=azimuthal)[-1]
+        for n in (96, 192)
+    )
+    # Second-order convergence: the 192-layer value is off by (fine - coarse) / 3.
+    return fine, abs(fine - coarse) / 3
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("azimuthal", "channel"), [(0, 2), (0, 3), (1, 1), (1, 2)])
+def test_provider_support_limits_lie_above_the_oracle_cutoffs(azimuthal, channel):
+    """SEP 55, V2: each support limit against an independent cut-off.
+
+    Two provider limits are measured. Its own cut-off is where the solve stops
+    saying "below cutoff"; its support limit is where the channel first passes the
+    exterior-tail floor ``MAX_EXTERIOR_TAIL_FRACTION`` at the finite `extent`.
+    The support limit lies above the cut-off -- a channel near cut-off spreads
+    beyond any finite matching radius -- and closes towards it as `extent` grows.
+    """
+    reference = _oracle()
+    cutoff, oracle_error = _oracle_cutoff(reference, azimuthal, channel)
+    resolution = 1e-4
+    gaps = []
+    for extent in (1.5, 2.0, 3.0):
+        p = replace(
+            provider("LP", 96), count=channel, azimuthal_order=azimuthal, extent=extent
+        )
+        own = _boundary(p, 0.99 * cutoff, 1.02 * cutoff, "below", 1e-7)
+        if azimuthal > 0:
+            # P1 elements put a relative error of about (q h)^2 / 12 on an eigenvalue
+            # whose radial wavenumber is q, and at cut-off q a <= V in the core:
+            # (V / 96)^2 / 12 is 1.1e-4 for LP11 and 5.0e-4 for LP12, against a
+            # measured 2.0e-5 and 1.1e-4 (about a quarter of the values at 48
+            # elements: second order). The oracle's relative error is a few 1e-6.
+            assert abs(own / cutoff - 1) < (cutoff / 96) ** 2 / 12
+        else:
+            # The provider tests the bottom of its guided interval at a decay
+            # gamma a of order 1e-5, not zero. For l >= 1 the exterior's logarithmic
+            # derivative there is -l to O((gamma a)^2 ln), but for l = 0 it is
+            # -1/ln(2/(gamma a)), about -0.08, so the provider's l = 0 cut-off sits
+            # 0.81 % (LP02) and 0.32 % (LP03) above the true one at 96 elements;
+            # the oracle, evaluated at that decay, reproduces the 0.81 % to 6e-5. A
+            # bound channel there is refused as "below cutoff" rather than by the
+            # tail floor, which refuses it anyway (the support limit is far above).
+            assert 0 < own / cutoff - 1 < 0.01
+        assert _lp_state(p, 3 * cutoff) == "bound"
+        limit = _boundary(p, own, 3 * cutoff, "tail", resolution)
+        # Bisection to `resolution`; the oracle's own error is a few 1e-5 of V.
+        assert limit >= cutoff * (1 - resolution) - oracle_error
+        # The limit is the tail floor: just above it the last channel carries the
+        # floor's share of its power beyond the matching radius, less what a step
+        # of `resolution` in V moves it (measured 0.992 to 0.999 of the floor).
+        tail = p.tail_bound(
+            limit * (1 + resolution) * OMEGA_PER_V, outer_radius=extent * 25e-6
+        )[-1]
+        assert 0.9 * MAX_EXTERIOR_TAIL_FRACTION < tail <= MAX_EXTERIOR_TAIL_FRACTION
+        gaps.append(limit / cutoff - 1)
+    # The gap closes with extent; measured, for example, 0.77, 0.46, 0.26 for LP02
+    # and 1.00, 0.59, 0.30 for LP11 -- tenths, against a bisection resolution of 1e-4.
+    assert np.all(np.diff(gaps) < -2 * resolution)
 
 
 def test_radial_refusals():
