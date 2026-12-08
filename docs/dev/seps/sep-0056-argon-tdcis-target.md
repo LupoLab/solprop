@@ -36,7 +36,7 @@ policies are proposed.
   linear and Kerr terms stay, and the atom supplies only what lies beyond third
   order: the closed total current less its own first and third orders. Its third
   order has one coefficient at every frequency. For an 800 nm pump acting on a
-  170 nm wave that coefficient is 2.6 to 2.7 times smaller than the model's with
+  170 nm wave that coefficient is 2.6 times smaller than the model's with
   its constant and than a fit to measurements extrapolated to that wavelength; no
   measurement exists there.
 
@@ -574,7 +574,10 @@ pump's Kerr and third-harmonic terms, and the terms linear in the weak wave at i
 own frequency and at that frequency plus or minus two pump photons) is fitted to an
 instantaneous cubic in its own band. The fit residual is 0.2% to 1% of the term for
 the Kerr rows, 0.7% to 2.5% for the third harmonics and 2% to 8% for a pump acting
-on a wave. The model's value plus one constant, 668.5, chosen so that the Kerr value
+on a wave. The numbers below are from fits with an exact time derivative of the
+field's powers, made on 2026-12-08; the first fits took it by finite differences,
+which raised a coefficient by up to 1.5% in the table (the provider's REP 6,
+Part II). The model's value plus one constant, 668.9, chosen so that the Kerr value
 at 800 nm equals optmat's, is then compared with two references:
 
 - the fit of [8], $\gamma=1167\,(1+A\nu_L^2+B\nu_L^4)$ with
@@ -587,41 +590,41 @@ at 800 nm equals optmat's, is then compared with two references:
 - the coupled-cluster values of [9], from the columns of its Table IX for degenerate
   four-wave mixing (called Kerr here) and for the third harmonic.
 
-| Term | Model | Model + 668.5 | Fit of [8] | CCSD [9] |
+| Term | Model | Model + 668.9 | Fit of [8] | CCSD [9] |
 |---|---|---|---|---|
 | Kerr, 2400 nm | 520 | 1189 | 1176 | |
 | Kerr, 1319 nm | 539 | 1207 | 1197 | 1212 |
 | Kerr, 1064 nm | 554 | 1222 | 1214 | 1230 |
 | Kerr, 800 nm | 589 | 1258 | 1254 | |
 | Kerr, 694.3 nm | 616 | 1285 | 1287 | 1305 |
-| Kerr, 488 nm | 745 | 1414 | 1443 | 1458 |
-| Third harmonic of 1064 nm | 646 | 1315 | 1326 | 1343 |
-| Third harmonic of 800 nm | 773 | 1441 | 1484 | |
-| Third harmonic of 694.3 nm | 882 | 1551 | 1624 | 1626 |
-| Third harmonic of 488 nm | 1564 | 2233 | 2396 (extrapolated) | 2416 |
-| 800 nm pump on a 400 nm wave | 726 | 1395 | 1419 | |
-| 800 nm pump on a 266 nm wave | 1027 | 1696 | 1791 (edge of the data) | |
-| 800 nm pump on a 200 nm wave | 1683 | 2352 | 2498 (extrapolated) | |
-| 800 nm pump on a 170 nm wave | 2688 | 3357 | 3305 (extrapolated) | |
-| 800 nm pump on a 160 nm wave | 3411 | 4079 | 3745 (extrapolated) | |
-| 800 nm pump on a 150 nm wave | 4646 | 5314 | 4326 (extrapolated) | |
-| 800 nm pump on a 138 nm wave | 7901 | 8570 | 5295 (extrapolated) | |
+| Kerr, 488 nm | 744 | 1413 | 1443 | 1458 |
+| Third harmonic of 1064 nm | 644 | 1313 | 1326 | 1343 |
+| Third harmonic of 800 nm | 769 | 1438 | 1484 | |
+| Third harmonic of 694.3 nm | 876 | 1545 | 1624 | 1626 |
+| Third harmonic of 488 nm | 1544 | 2212 | 2396 (extrapolated) | 2416 |
+| 800 nm pump on a 400 nm wave | 724 | 1393 | 1419 | |
+| 800 nm pump on a 266 nm wave | 1022 | 1691 | 1791 (edge of the data) | |
+| 800 nm pump on a 200 nm wave | 1669 | 2338 | 2498 (extrapolated) | |
+| 800 nm pump on a 170 nm wave | 2656 | 3325 | 3305 (extrapolated) | |
+| 800 nm pump on a 160 nm wave | 3365 | 4034 | 3745 (extrapolated) | |
+| 800 nm pump on a 150 nm wave | 4574 | 5243 | 4326 (extrapolated) | |
+| 800 nm pump on a 138 nm wave | 7758 | 8427 | 5295 (extrapolated) | |
 
 The last row is from a record of check 12 (a weak pulse at 8.99 eV with particle
 $l\le14$, where the other rows are from runs with $l\le4$, which gives these orders
 exactly); its fit residual is 10%. One recorded term at the edge of the data is not
-in the table: the third harmonic of 632.8 nm, 5.6% below the fit.
+in the table: the third harmonic of 632.8 nm, 6.0% below the fit.
 
 **Inside the data of [8]** the model with the one constant is within 1.1% of the
-fit for the Kerr effect from 2400 to 694.3 nm and 2.0% low at 488 nm; 0.8%, 2.9% and
-4.5% low for the third harmonics of 1064, 800 and 694.3 nm; 1.7% low for the 400 nm
-wave; and 5.3% low for the 266 nm wave, at the edge of the data. Against [9] it is
-0.4% to 3.1% low for the Kerr effect, 2.1% and 4.6% low for the third harmonics of
-1064 and 694.3 nm, and 7.6% low for that of 488 nm.
+fit for the Kerr effect from 2400 to 694.3 nm and 2.1% low at 488 nm; 0.9%, 3.1% and
+4.8% low for the third harmonics of 1064, 800 and 694.3 nm; 1.8% low for the 400 nm
+wave; and 5.6% low for the 266 nm wave, at the edge of the data. Against [9] it is
+0.4% to 3.1% low for the Kerr effect, 2.2% and 5.0% low for the third harmonics of
+1064 and 694.3 nm, and 8.4% low for that of 488 nm.
 
 **Beyond the data** every value of the fit is an extrapolation. The model with the
-constant is 6.8% below it for the third harmonic of 488 nm and 5.8% below at 200 nm,
-then 1.6% above at 170 nm, 8.9% above at 160 nm, 23% above at 150 nm and 62% above
+constant is 7.7% below it for the third harmonic of 488 nm and 6.4% below at 200 nm,
+then 0.6% above at 170 nm, 7.7% above at 160 nm, 21% above at 150 nm and 59% above
 at 138 nm. The curves cross near 170 nm: the agreement there is a crossing and not a
 region of agreement. At 170 nm the term in $B$ is larger than the term in $A$. A
 single curve in $\nu_L^2$ cannot hold near a resonance, which different processes
@@ -629,12 +632,12 @@ reach at different $\nu_L^2$ [8]. Argon's lines at 11.62 and 11.83 eV would rais
 the true value above any polynomial, and the model's line at 11.94 eV raises the
 model's: terms whose output lies above 9 eV rise steeply towards it and are not in
 the table. The provider's REP 6 gives two sum terms just below: with the constant
-they are 6% and 14% above the extrapolated fit at outputs of 8.32 and 8.84 eV.
+they are 5% and 12% above the extrapolated fit at outputs of 8.32 and 8.84 eV.
 
 The values do not change, to four figures, between particle $l\le4$ and $l\le14$ or
 between the provider's two presets, and the gauge radius leaves the third order
 unchanged to nine figures (check 12). The dipole form of the same orders gives 551,
-750 and 2800 where the current form gives 589, 773 and 2688.
+750 and 2800 where the current form gives 589, 769 and 2656.
 
 **The policy.** Keep the model's third order and add what it lacks:
 
@@ -645,16 +648,14 @@ P_{\rm NL}(t)=(1-r)\,\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t),
 $$
 
 with both coefficients those of the optical Kerr effect at the reference
-wavelength: $r=589.16/1257.7=0.4684$ at 800 nm. The runs reported below declared
-0.4685, a rounding error of the drafting agent's, which changes the Kerr coefficient
-at 800 nm by 0.006%. The remaining runs of the window comparison (check 10) keep
-0.4685 so that the windows stay comparable, and later runs declare 0.4684; the
-maintainer agreed to this on 2026-12-08. The fit behind 589.16 took the time
-derivative of the cubed field by finite differences, which raises the coefficient
-by $5\times10^{-4}$. With the analytic derivative that the provider's function is
-to use (REP 6, phase 6) the same record gives 588.83 and $r=0.4682$, found on
-2026-12-08. The three values differ by less than a tenth of the tolerance of
-check 17, and runs made once that function exists declare what it reports. The
+wavelength: $r=588.83/1257.7=0.4682$ at 800 nm. The runs reported below declared
+0.4685. The first fit gave 589.16 and so 0.4684, and the drafting agent rounded an
+earlier figure to 0.4685. The declared value puts the Kerr coefficient at 800 nm
+0.03% of optmat's above the model's own. The remaining runs of the window comparison
+(check 10) keep 0.4685 so that the windows stay comparable; the maintainer agreed
+to that on 2026-12-08, when the ratio was thought to be 0.4684. Later runs declare
+what the provider's function reports (REP 6, phase 6), expected at 0.4682. All
+three values differ by less than a tenth of the tolerance of check 17. The
 current is the native policy's, the
 source of the helium models, for which $r$ is one within the accuracy of haCC and
 the added term vanishes. At the reference wavelength the Kerr coefficient is
@@ -671,8 +672,8 @@ What this changes against the cubic replacement:
   drive band it collapsed as it does with the cubic replacement (the trial below).
   The drive band, or a grid that ends at 125 nm, stays a condition of this policy.
 - The provider computes one order, not two.
-- The model's errors beyond a constant stay in the source: up to 5.3% against the
-  fit inside its data, 7.6% against [9] at the third harmonic of 488 nm, more
+- The model's errors beyond a constant stay in the source: up to 5.6% against the
+  fit inside its data, 8.4% against [9] at the third harmonic of 488 nm, more
   towards the model's line, and the line's position.
 - The correction is exact only at the reference wavelength. A run whose pump moves
   far from it keeps the same constant, which the Kerr rows of the table support to
@@ -800,7 +801,7 @@ basis = TDCISBasis(
 response = TDSEGasResponse(
     "argon", basis, max_atomic_step, "optmat_complement", 1.0, calibration,
     sampling, model="tdcis", atomic_window=TDSEAtomicWindow(duration=60e-15),
-    drive_band=TDSEDriveBand(137e-9, 124.5e-9), cubic_ratio=0.4684,
+    drive_band=TDSEDriveBand(137e-9, 124.5e-9), cubic_ratio=0.4682,
 )
 prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
                wavelength_limits=(125e-9, 4e-6))
@@ -1116,9 +1117,10 @@ Each check names its quantity and what sets its tolerance.
     on Q11, so it was not a test: within 3% up to the third harmonic of the
     reference wavelength and within 10% for every term whose output lies below 9 eV
     and whose reference is not an extrapolation. The single-atom runs finished in
-    the night of 6 to 7 December 2026. Against the fit of [8] the numbers of
-    section 4.7 meet it, by 0.1 of a percentage point at the third harmonic of
-    800 nm (2.9%). Against [9] they do not: the Kerr effect at 488 nm is 3.05% low.
+    the night of 6 to 7 December 2026. Against the fit of [8] the first fits met
+    it, by 0.1 of a percentage point at the third harmonic of 800 nm (2.9%). The
+    refitted numbers of section 4.7 miss it by the same 0.1 at that term (3.1%).
+    Against [9] neither meets it: the Kerr effect at 488 nm is 3.1% low.
 16. **The complement in a propagation.** The trial of section 4.7 against the cubic
     replacement, by band; the same on a 110 nm grid without a drive band, for the
     step record. No tolerance: these say what the policy changes and whether it
@@ -1131,7 +1133,7 @@ Each check names its quantity and what sets its tolerance.
     provider reports it, and optmat's, and compares it with the declared
     `cubic_ratio`. Tolerance, chosen: the `residual` that the call returns,
     relative to $r$. The residual is the misfit of an instantaneous cubic over the
-    band of the provider's protocol, 0.71% at 800 nm in its record. It is not the
+    band of the provider's protocol, 0.70% at 800 nm in its record. It is not the
     numerical uncertainty of the coefficient, which is near $10^{-5}$. It serves as
     the tolerance because one coefficient describes the model's Kerr term across a
     pulse's band no better than that. A ratio taken at another pump wavelength of
@@ -1204,7 +1206,7 @@ tutorial is proposed until the route has a qualified configuration.
   For an 800 nm pump on a 170 nm wave that is about 2200 atomic units (the fit of
   [8] with the 170 nm legs held at 215.9 nm; optmat's own polynomial was not
   evaluated there), 1.8 times this route's constant and flat below 215.9 nm,
-  against 3357 for the complement and 3305 for the extrapolated fit. It
+  against 3325 for the complement and 3305 for the extrapolated fit. It
   would still subtract the model's third order, which keeps the two orders per call
   and the source that is not the model's response near the line (section 4.4). And
   its composition with the TDSE coupling is not designed. In its favour: inside the
@@ -1462,6 +1464,13 @@ predates this proposal and is not a phase report.
   Q8 (no bounds of argon's own; section 4.5 corrected: an argon run passes the
   check), Q9 (the rule becomes `tdse-target-gas`) and Q10 (the minimum is the
   release with phase 6 of REP 6).
+- 2026-12-08: The table of section 4.7 and its percentages were refitted with an
+  exact derivative, after the review below led to the finding. The ratio is 0.4682.
+  The 170 nm wave with the constant is 0.6% above the extrapolated fit where the
+  first fit gave 1.6%; the third harmonic of 800 nm is 3.1% below where it gave
+  2.9%, which now misses the criterion that check 15 had proposed after the
+  measurement. No reviewer has read the refit. Numbers quoted in the review records
+  from before it are the first fits'.
 - 2026-12-08: Independent review of the text for those decisions (Opus 5.5, clean
   context) and the response, below. Check 17's tolerance is stated as chosen, with
   its reason; section 5 says which runs may carry the provider's qualification;
