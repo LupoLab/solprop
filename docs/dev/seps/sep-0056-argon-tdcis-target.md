@@ -205,9 +205,10 @@ amplitude beyond the closure radius $R_c$ (16 bohr on the basis of section 3) wi
 the ground state or the first-order state there. The two sets of orders therefore
 agree while the first-order state has no weight beyond $R_c$, which holds for a
 field with no content near or above the ionisation threshold. The provider's REP 6
-measured the difference of the cubic parts: $9.2\times10^{-7}$ of the peak current
-for a field below the threshold, and $1.6\times10^{-6}$, independent of the field's
-strength, for a pulse whose spectrum reaches above it (at $R_c=24$ bohr).
+measured the difference of the cubic parts: $9.2\times10^{-7}$ of the peak third
+order for a field below the threshold, and $1.6\times10^{-6}$ of it, independent of
+the field's strength, for a pulse whose spectrum reaches above it (at $R_c=24$
+bohr).
 
 The remainder
 
@@ -222,7 +223,7 @@ a weak pulse at 11.6 eV whose spectrum covers the line: the closed and the in-bo
 currents agree to $1.5\times10^{-8}$ of the linear response at $R_c=16$ bohr and to
 $3\times10^{-13}$ at 24 bohr, and the third orders at the two radii agree to nine
 digits. The orders are the model's own near the line too. What fails there is the
-series, not the closure (section 4.4).
+truncation of the series after the third order, not the closure (section 4.4).
 
 #### 4.3 The source with the cubic replacement
 
@@ -278,7 +279,7 @@ section 3 the spectrum of the gated $R$ has a norm of 4.25 (arbitrary units) ove
 native remainder $j_{\rm tot}-j_1$ has 5.47 and 8.0 in the same two ranges: near
 the line, subtracting $j_3$ doubles the content instead of reducing it. So near its
 resonances the model's response is not described by its first and third orders, and
-$R$ there is close to $-j_3$ plus a response that the series does not capture. The
+$R$ there is close to $-j_3$ plus the model's response, which those orders miss. The
 provider's record has the same sign: with a 133 nm component in a field of only
 0.004 atomic units, the remainder was 19% of the third order.
 
@@ -389,24 +390,33 @@ ringing of the line:
 | $X$ of $j_{\rm tot}$ minus $X$ of the in-box current | $1.0\times10^{-3}$ | $3.3\times10^{-7}$ |
 
 The strong field changes the atom's response to the component near the line by as
-much as that response itself, at either strength. The change is a phase. The pulse
-shifts the line while it lasts (its ponderomotive energy is 4 eV at this field), and
-the coherence that rings afterwards carries the accumulated shift, about a hundred
-radians here. The third order is the first term of the expansion of that phase. It grows
-through the pulse and then stays: after the pulse it is 130 times the amplitude of
-the ringing at 0.045 atomic units, and a tenth of that at a tenth of the intensity.
-For a driven line the series stops converging once the accumulated phase passes
-about one radian.
+much as that response itself, at either strength. It removes most of it. After the
+strong pulse the part of the closed current that is linear in the weak pulse is 1 to
+2% of the line's free ringing at 0.045 atomic units and about a quarter of it at a
+tenth of the intensity (recomputed from the records of check 12 on 2026-12-08). A
+shift of the line alone would leave the size of the ringing unchanged. The likely
+cause, which was not tested, is that the strong pulse ionises the excited state: it
+is bound by 3.8 eV, and the pulse's ponderomotive energy is 4 eV. The third order is
+the first term of the expansion of that change in the intensity. It grows through
+the pulse and then stays: after the pulse it is 130 times the amplitude of the
+ringing at 0.045 atomic units, and a tenth of that at a tenth of the intensity. For
+the discrete model the series in the field converges at any strength; what fails is
+its truncation after the third order, once that first term exceeds the response it
+corrects. Here it does so a hundredfold and tenfold.
 
 So when the drive has content near the line,
 $R=j_{\rm tot}-j_1-j_3$ is $-j_3$ there to within a per cent: a term linear in that
 content, about a hundred times the model's linear response at this field strength,
 proportional to the intensity, and lasting to the end of the window. It is produced
-by the replacement and is not a response of the model. It is consistent with the
-three observations: the step falls as the content near the line builds up, the step
-that remains grows as the intensity falls, and subtracting $j_3$ doubles the content
-of $R$ near the line. The native policy keeps the model's own $X$ there,
-which has the size of the linear response.
+by the replacement and is not a response of the model. It is consistent with two
+observations: the step falls as the content near the line builds up, and the step
+that remains grows as the intensity falls. A third, that subtracting $j_3$ doubles
+the content of $R$ near the line in the run of section 3, has the sign this
+predicts and not the size, which check 12 puts at a hundred for that field. The
+native remainder near the line also holds whatever the pump's own high orders put
+there, which needs no drive content near the line; its share in that run was not
+separated. The native policy keeps the model's own $X$ there, which has the size of
+the linear response.
 
 This term is not the whole cause of the short steps. The complement of section 4.7
 never subtracts $j_3$, and on a 110 nm grid without a drive band its step collapsed
@@ -421,18 +431,25 @@ closed current to three.
 
 **Below the line.** The same measurement with a weak pulse of 6 fs, 0.3 eV wide and
 with no content at the line, as norms of Hann-windowed spectra relative to the
-linear response of the weak pulse, at 0.045 atomic units:
+linear response of the weak pulse, at 0.045 atomic units. "The pulse's own
+energies" are $\pm0.5$ eV around its carrier:
 
 | Weak pulse at | Below the line by | $X$ of $j_{\rm tot}$, at the pulse's own energies | $X$ of $j_3$ there | $X$ of $j_{\rm tot}$ at 11.5 to 12.4 eV | $X$ of $j_3$ there |
 |---|---|---|---|---|---|
-| 7.5 eV | 4.4 eV | 0.15 | 0.11 | 0.03 | below $10^{-3}$ |
+| 7.5 eV | 4.4 eV | 0.15 | 0.10 | 0.03 | below $10^{-3}$ |
 | 9.0 eV | 2.9 eV | 0.27 | 0.24 | 0.22 | 4.5 |
-| 10.3 eV | 1.6 eV | 0.47 | 0.87 | 0.05 | below $10^{-4}$ |
+| 10.3 eV | 1.6 eV | 0.47 | 0.86 | 0.05 | below $10^{-4}$ |
 | 11.0 eV | 0.9 eV | 0.56 | 4.1 | 0.03 | 1.3 |
 
 At 9.0 eV the third order has the size of the model's response at the pulse's own
 energies, and at a tenth of the intensity it reproduces it to 15% (0.0041 of
 0.027). At 10.3 eV it is twice the model's response, and at 11.0 eV seven times.
+These are norms. As complex spectra the third order differs from $X$ of
+$j_{\rm tot}$ by 0.70, 1.05, 2.4 and 8.1 of it at the four energies, and by 0.13,
+0.15, 0.58 and 1.24 at a tenth of the intensity (the review of the provider's REP 6
+on 2026-12-08, repeated by the drafting agent). So at this field the orders above
+the third are 0.7 of the strong field's effect on a weak wave even 4.4 eV below the
+line; they are what $R$ keeps.
 The 9.0 eV row has a second effect: 9.0 eV plus two photons of the strong field is
 12.1 eV, so the third order of that content emits at the line, twenty times more
 than the model does.
@@ -456,11 +473,17 @@ Two rules follow, and the proposal offers both:
 
 - **A drive band.** The atom is driven by the field below a stated photon energy,
   with a roll-off that ends at least 1 eV below the model's first line. With it a
-  run is stable on a grid that reaches 110 nm. On such a grid the bins near the line
-  still receive the third-order term of the content two pump photons below it, so
-  they are not the model's. A short-wavelength limit of 125 nm or longer keeps those
-  bins off the grid. The recommended configuration is a drive band on a grid of
-  125 nm or longer.
+  run of the cubic replacement is stable on a grid that reaches 110 nm. On such a
+  grid the replacement's bins near the line still receive the third-order term of
+  the content two pump photons below it, so they are not the model's. A
+  short-wavelength limit of 125 nm or longer keeps those bins off the grid. For the
+  cubic replacement the recommended configuration is therefore a drive band on a
+  grid of 125 nm or longer. That reason does not apply to the complement, which
+  keeps the third order: with a drive band its bins near the line hold the model's
+  own response, at the model's line and not argon's. The band rule of section 5
+  admits the complement with a band on a grid that holds the line, but no such run
+  exists. Every complement run with a band is on the 125 nm grid, and that is the
+  configuration recommended for it too until Phase 4 has run the other.
 - **A grid rule.** Without a drive band, the foot of the frequency window must lie
   at least 1 eV below the model's first line, which is a short-wavelength limit of
   125 nm or longer with the measured thresholds. 120 nm fails. At 125 nm the atom is
@@ -508,9 +531,11 @@ step, which section 4.4 ties to the grid.
 
 #### 4.7 The third order away from the pump, and a complement policy
 
-*Added 2026-12-06 at the maintainer's request, after the first review of Part III.
-The maintainer chose the policy as the route's recommended one on 2026-12-07 (Q11).
-Reviewed on 2026-12-08 and revised (the second review of Part III).*
+*Added 2026-12-06, after the first review of Part III. The maintainer asked whether
+the model's own third order could serve in the vacuum ultraviolet. The measurement
+answers that; the policy is the drafting agent's proposal, which the maintainer
+asked to pursue and chose as the route's recommended one on 2026-12-07 (Q11).
+Reviewed twice on 2026-12-08 and revised (Part III).*
 
 The TDSE route takes one Kerr coefficient from optmat, at the grid's reference
 wavelength, and uses it at every frequency. optmat's own argon model is dispersive
@@ -579,8 +604,10 @@ at 800 nm equals optmat's, is then compared with two references:
 | 800 nm pump on a 150 nm wave | 4646 | 5314 | 4326 (extrapolated) | |
 | 800 nm pump on a 138 nm wave | 7901 | 8570 | 5295 (extrapolated) | |
 
-The last row is from a record of check 12 (a weak pulse at 8.99 eV); its fit
-residual is 10%.
+The last row is from a record of check 12 (a weak pulse at 8.99 eV with particle
+$l\le14$, where the other rows are from runs with $l\le4$, which gives these orders
+exactly); its fit residual is 10%. One recorded term at the edge of the data is not
+in the table: the third harmonic of 632.8 nm, 5.6% below the fit.
 
 **Inside the data of [8]** the model with the one constant is within 1.1% of the
 fit for the Kerr effect from 2400 to 694.3 nm and 2.0% low at 488 nm; 0.8%, 2.9% and
@@ -598,7 +625,8 @@ single curve in $\nu_L^2$ cannot hold near a resonance, which different processe
 reach at different $\nu_L^2$ [8]. Argon's lines at 11.62 and 11.83 eV would raise
 the true value above any polynomial, and the model's line at 11.94 eV raises the
 model's: terms whose output lies above 9 eV rise steeply towards it and are not in
-the table.
+the table. The provider's REP 6 gives two sum terms just below: with the constant
+they are 6% and 14% above the extrapolated fit at outputs of 8.32 and 8.84 eV.
 
 The values do not change, to four figures, between particle $l\le4$ and $l\le14$ or
 between the provider's two presets, and the gauge radius leaves the third order
@@ -614,16 +642,16 @@ P_{\rm NL}(t)=(1-r)\,\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t),
 $$
 
 with both coefficients those of the optical Kerr effect at the reference
-wavelength: $r=589.2/1257.7=0.4684$ at 800 nm. The runs reported below declared
+wavelength: $r=589.16/1257.7=0.4684$ at 800 nm. The runs reported below declared
 0.4685, a rounding error of the drafting agent's, which changes the Kerr coefficient
-at 800 nm by 0.01%. The remaining runs of the window comparison (check 10) keep
+at 800 nm by 0.006%. The remaining runs of the window comparison (check 10) keep
 0.4685 so that the windows stay comparable, and later runs declare 0.4684; the
-maintainer agreed to this on 2026-12-08. The current is the native policy's, the source of the helium
-models, for which $r$ is one within the accuracy of haCC and the added term
-vanishes. At the reference wavelength the Kerr coefficient is optmat's by
-construction, if the declared $r$ is right; nothing measures it yet (check 17). Away
-from the reference wavelength the third order has the model's frequency dependence,
-which the table tests.
+maintainer agreed to this on 2026-12-08. The current is the native policy's, the
+source of the helium models, for which $r$ is one within the accuracy of haCC and
+the added term vanishes. At the reference wavelength the Kerr coefficient is
+optmat's by construction, if the declared $r$ is right; nothing measures it yet
+(check 17). Away from the reference wavelength the third order has the model's
+frequency dependence, which the table tests.
 
 What this changes against the cubic replacement:
 
@@ -646,11 +674,12 @@ What this changes against the cubic replacement:
   model's plus the constant. Across the roll-off (137 to 124.5 nm in the runs) the
   model's share for a pump acting on that wave falls to nothing, and the coefficient
   falls to the constant alone: 668 atomic units, 0.53 of optmat's and less than the
-  cubic replacement's 1258. Just inside the pass edge it is far above any reference:
-  8570 at 138 nm, against 5295 from the extrapolated fit. On a 125 nm grid the bins
-  from 125 to 137 nm therefore see a coefficient that changes thirteenfold, and
-  neither end is argon's. The 125 to 150 nm band of the tables below spans this
-  change.
+  cubic replacement's 1258. Just inside the pass edge it is far above the
+  extrapolated fits: 8570 at 138 nm, against 5295 from the fit of [8] and 4866 from
+  optmat's own. Both are expected to be low there, and whether 8570 is above
+  argon's value is not known. On a 125 nm grid the bins from 125 to 137 nm
+  therefore see a coefficient that changes thirteenfold, and the lower end is not
+  argon's. The 125 to 150 nm band of the tables below spans this change.
 - **Outside the atomic window the Kerr term is $(1-r)$ of optmat's.** The model's
   share is gated by the window and the added share is not, so the field outside the
   window sees 0.53 of optmat's Kerr term, where the cubic replacement gives the
@@ -691,9 +720,10 @@ with the draft implementation
 ([#977](https://github.com/LupoLab/solprop/pull/977)) and the installed provider,
 on 32 cores of an EPYC 7763. A first run, on the draft's commit 1678a372, agreed
 with the patched trial to $3.3\times10^{-12}$ in relative norm at the first saved
-plane, 2 cm from the launch, and was cancelled. The run reported here is a second one, on the commit
-6d1c97fb. It agrees with the trial to $1.2\times10^{-11}$ at its first plane and to
-at most $1.0\times10^{-10}$ at every later plane, and its steps are the trial's.
+plane, 2 cm from the launch, and was cancelled. The run reported here is a second
+one, on the commit 6d1c97fb. It agrees with the trial to $1.2\times10^{-11}$ at its
+first plane and to at most $1.0\times10^{-10}$ at every later plane, and its steps
+are the trial's.
 Neither commit is the head of the draft that section 5 describes; the later commits
 change what is recorded and not the source. A provider call takes 114 s where the
 cubic replacement takes 184 s in the same configuration, because the provider
@@ -774,8 +804,12 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
   `"tdse_shadow"` is refused. `remainder_scale` must be 1.0. An atomic window is
   admitted with every policy, and the cubic replacement requires one (section 4.3).
   The draft implementation still admits a cubic replacement without a window;
-  Phase 2 adds the refusal. The complement is a policy of argon TDCIS alone: the
-  draft refuses it for `model="sae"` and `model="hacc"`.
+  Phase 2 adds the refusal. The complement does not require one: without a window
+  its current is cut by the collar alone, as the native policy's is, and the
+  question of the Kerr share outside the window (Q11) does not arise. Every run of
+  this proposal used a window, and none without one exists. The complement is a
+  policy of argon TDCIS alone: the draft refuses it for `model="sae"` and
+  `model="hacc"`.
 - The fill must be optmat's argon alone.
 - The cubic replacement needs the closure, so the velocity gauge is refused with it
   when the response is declared. A gauge radius too small for the closure is refused
@@ -823,8 +857,9 @@ proposal was first written and before its review. The band rule is not implement
   `cubic_ratio` $r$, as drafted in
   [#977](https://github.com/LupoLab/solprop/pull/977): the source of section 4.7.
   The ratio is required for this policy, must lie strictly between 0 and 1, and is
-  refused for every other policy. The provider is asked for the first order alone, so the
-  velocity gauge is admitted, as for the native policy. A drive band is admitted.
+  refused for every other policy. The provider is asked for the first order alone,
+  so the velocity gauge is admitted, as for the native policy. A drive band is
+  admitted.
   By the maintainer's decision of 2026-12-07 the ratio is recorded in every TDSE
   descriptor and run record whether set or not, as the contributor rules ask of a
   new configuration field. Every TDSE descriptor identity and resume key therefore
@@ -841,9 +876,11 @@ proposal was first written and before its review. The band rule is not implement
   explicit override, to which the maintainer agreed on 2026-12-07, and with the
   native policy a warning; either names both energies and the limit that would
   satisfy the rule (Q1). The complement gets the same refusal with an override, to
-  which the maintainer agreed on 2026-12-08. Its reason differs: the complement's
-  source near the line is the model's own response, but the step collapsed on a
-  110 nm grid without a band (section 4.7), and the model's line is not argon's.
+  which the maintainer agreed on 2026-12-08. Its reason differs, and is the
+  proposal's: the complement's source near the line is the model's own response,
+  but the step collapsed on a 110 nm grid without a band (section 4.7), and the
+  model's line is not argon's. The warning for the native policy is proposed and
+  not decided.
   The line energy comes from a table in solprop keyed by the thresholds option,
   until the provider reports it (Q4).
 
@@ -921,7 +958,10 @@ Each check names its quantity and what sets its tolerance.
    order near the line (section 4.4) and the check is expected to fail there.
    With the complement the gated current $j_{\rm tot}-j_1$ is of third order: it
    scales as $\lambda^3$, and the tolerance is its fifth-order share, measured from
-   the third scale. Not run for the complement.
+   the third scale. Without a drive band, on a grid that holds the line, this form
+   is expected to fail near the line too: there the part of the current that needs
+   the strong field does not scale with it (the table of section 4.4, 0.97 and
+   1.01 at two strengths). Not run for the complement.
 4. **Remainder off.** With the source of the atom replaced by zero the run equals
    the rate-free (Kerr-only) run. This tests the assembly and the call path, not the
    atom. Tolerance: rounding. First number, on the small
@@ -1017,8 +1057,10 @@ Each check names its quantity and what sets its tolerance.
     closed against the in-box current for the weak pulse alone, and the part of the
     closed current, of the in-box current and of $j_3$ that is linear in the weak
     pulse and needs the strong one, at two strengths of the strong pulse. Tolerance
-    for the first: the provider's measured difference above the threshold,
-    $1.6\times10^{-6}$ of the peak current. Run on the basis of section 3 with
+    for the first, on the measured quantity's own scale (the difference over the
+    linear response): $1.6\times10^{-6}$. That figure is the provider's difference
+    above the threshold, which is relative to a third order, and it is taken here
+    as a size only. Run on the basis of section 3 with
     $l\le 14$ (7.5 minutes a call of six rows on 16 cores of an AMD EPYC 7763): the
     first is $1.5\times10^{-8}$ and $3\times10^{-13}$ of the linear response; the
     second is the table of section 4.4.
@@ -1030,8 +1072,9 @@ Each check names its quantity and what sets its tolerance.
     multiplied by a real factor below one, on a grid that holds the line and without
     a drive band. A response of low order in the whole field keeps its share of the
     field under the scaling; one of fifth order falls with the fourth power of the
-    factor. The step record says which limits the step. Run on the small basis at
-    factors of 0.1 and 0.316 (section 4.4).
+    factor. The step record says which limits the step. No tolerance: a diagnostic
+    of which order limits the step. Run on the small basis at factors of 0.1 and
+    0.316 (section 4.4).
 
 15. **The third order against references** (section 4.7). The model's third-order
     terms, with the one constant of the complement, against the fit of [8] and the
@@ -1090,7 +1133,8 @@ tutorial is proposed until the route has a qualified configuration.
   are still read. The draft lists the break in
   `changelog.d/tdse-response-fields-recorded.breaking.md`.
 - The sources of helium haCC and single-active-electron responses are not changed.
-- The material rule keeps its identifier `tdse-helium`; its reason names the target.
+- The material rule keeps its identifier `tdse-helium` in the draft, and its reason
+  names the target. Whether it keeps that name for an argon run is Q9.
 - The archive gains a family for the TDCIS basis and reuses the haCC serialisers.
 - The minimum provider version rises (section 6).
 - No default changes. Luna.jl has no such route, so there is no difference to
@@ -1110,9 +1154,13 @@ tutorial is proposed until the route has a qualified configuration.
   give the replacement the dispersion of the reference data in place of the
   model's. It is not proposed here, for reasons that are the drafting agent's and
   that the maintainer has not weighed. SEP 6 puts argon's leg bound at 215.9 nm and
-  its band edge at 189.4 nm: beyond the first it gives a lower bound on $\gamma$,
-  and beyond the second it holds the response at its value at the edge and says
-  that no off-resonant model is valid, so at 170 nm it supplies no dispersion. It
+  its band edge at 189.4 nm. Beyond the first it holds each such leg at the bound,
+  which gives a lower bound on $\gamma$; beyond the second it uses the same bounded
+  evaluation, labels it best effort and says that no off-resonant model is valid.
+  For an 800 nm pump on a 170 nm wave that is about 2200 atomic units (the fit of
+  [8] with the 170 nm legs held at 215.9 nm; optmat's own polynomial was not
+  evaluated there), 1.8 times this route's constant and flat below 215.9 nm,
+  against 3357 for the complement and 3305 for the extrapolated fit. It
   would still subtract the model's third order, which keeps the two orders per call
   and the source that is not the model's response near the line (section 4.4). And
   its composition with the TDSE coupling is not designed. In its favour: inside the
@@ -1147,12 +1195,28 @@ tutorial is proposed until the route has a qualified configuration.
    provider-side research script, and check 17 once the provider reports its Kerr
    coefficient (Q10, Q11).
 4. **Demonstration and cost record.** A full-basis segment with checks 9 and 10 and
-   the benchmarks, reported with its cost. The manual section is brought up to date.
+   the benchmarks, reported with its cost, run with the complement and, while it
+   stays a supported policy, with the cubic replacement. Proposed for Q2: the step
+   record of the complement with a drive band on a grid that holds the line. The
+   manual section is brought up to date.
+
+Checks 12 and 14 to 16 were run for this proposal and are reported in sections 4.4
+and 4.7. Checks 15 and 16 belong to no phase.
 
 The route stays at research status at Final. Qualification is not a phase of this
 SEP.
 
 ### 12. Open questions
+
+SEP 0 asks that each question be resolved or deferred to a named phase before
+acceptance. State on 2026-12-08:
+
+- decided by the maintainer: Q1 for the cubic replacement and the complement, Q9
+  for the schema, and Q11 for the policy, its name and the measured ratio;
+- carried by a phase: Q6 (Phase 4) and Q8 (Phase 2);
+- to be decided or deferred by the maintainer: Q1's warning for the native policy,
+  Q2 (a phase is proposed), Q3, Q4, Q5, Q7, Q9's rule name, Q10 and the three open
+  items of Q11.
 
 - **Q1. Warn or refuse.** Should a run with the cubic replacement whose atom is
   driven within 1 eV of the line warn or refuse? The first draft proposed a warning.
@@ -1161,9 +1225,11 @@ SEP.
   not only slow. Proposed now: refuse, with an explicit override for studies of the
   line, and name in the message the drive band that satisfies the rule. With the
   native policy, which keeps the model's own response, warn. The maintainer agreed
-  to the refusal with an override on 2026-12-07, and on 2026-12-08 agreed that the
-  complement gets the same refusal, for the step and because the model's line is
-  not argon's. Decided. None of it is implemented (Phase 3).
+  to the refusal with an override for the cubic replacement on 2026-12-07, and on
+  2026-12-08 agreed that the complement gets the same refusal. Decided for those
+  two; the reasons section 5 gives for the complement are the proposal's. The
+  warning for the native policy is proposed and not decided. None of it is
+  implemented (Phase 3).
 - **Q2. What limits the step.** Answered in part. With drive content near the line
   the cubic replacement leaves the third order of the driven line in its source
   (section 4.4), and that source is then not the model's response. This is not the
@@ -1174,7 +1240,10 @@ SEP.
   order and the closure. Open: what limits the step when the atom is driven near
   its line, and whether the step that remains with a drive band on a wide grid
   (2.2 mm at 110 nm against 3.0 mm at 125 nm on the full basis) is the scoring of
-  the atom's own emission at the line. Phase 3.
+  the atom's own emission at the line. Proposed: Phase 4 records the step of the
+  complement with a drive band on a grid that holds the line, and a study of the
+  cause, if that record calls for one, gets its own issue and is not in this SEP's
+  scope. Not decided.
 - **Q3. Provider presets.** Should `TDCISBasis` accept the provider's research
   presets by name, with their identities checked, while they are single rungs on
   one field? Proposed: yes, labelled research, in a later change.
@@ -1229,7 +1298,8 @@ SEP.
   - the band, with which the coefficient for a wave falls to 0.53 of optmat's
     across the roll-off, and what the guide says of it (section 4.7);
   - whether the added share should be the whole coefficient outside the atomic
-    window, where the model's share is gated away (section 4.7);
+    window, where the model's share is gated away (section 4.7). It waits for the
+    complement runs at 60 and 80 fs of check 10, which are not finished;
   - whether a dispersive cubic replacement should be offered beside the complement
     (section 10).
 
@@ -1318,6 +1388,11 @@ predates this proposal and is not a phase report.
 - 2026-12-08: The maintainer agreed that the complement gets the band rule's refusal
   with an override (Q1) and that the remaining window runs keep the declared ratio
   0.4685 (section 4.7).
+- 2026-12-08: Independent check of that revision by a different model, and the
+  response below. Section 4.4 no longer reads the strong field's effect on the line
+  as a phase, and gives its recommendation by policy; section 10 states what SEP 6's
+  response gives at 170 nm; section 12 lists what the maintainer has still to
+  decide.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -1530,8 +1605,9 @@ Every point is answered in Part I as revised on 2026-12-08.
 
 - **R1. Accepted.** The dates are corrected in section 5, Q1, Q11 and the history.
   Section 5 and Q9 now say what happened on the schema. The maintainer confirmed
-  version 6 on 2026-12-08, after this review. Q11 and section 5 say that the measured and
-  compared ratio is the drafting agent's proposal, to which the maintainer agreed.
+  version 6 on 2026-12-08, after this review. Q11 and section 5 say that the
+  measured and compared ratio is the drafting agent's proposal, to which the
+  maintainer agreed.
 - **R2. Accepted.** The abstract, the scope, the example and the policy list of
   section 5, the band rule, and sections 4.5, 6, 8, 10 and 11 name the complement
   as the recommended policy. Section 9 opens with the break. Whether the complement
@@ -1567,3 +1643,101 @@ Every point is answered in Part I as revised on 2026-12-08.
   field of a similar name is not acted on.
 - **R11. Accepted.** The prose quotes only rows of the table, the planes are
   counted, the date is corrected and the lines are wrapped.
+
+### AI review — 2026-12-08 — Opus 5.5
+
+A separate agent in a clean context, of a different model from the drafting agent,
+checked the revision above: all of Part I and the additions to Part III, against the
+second review, SEP 0, the campaign's records and comparison tables, the draft code,
+SEP 6 and the provider's REP 6. Its verdict: ready for the maintainer's review
+towards acceptance, and not ready to be marked accepted as written. It recomputed
+the reference column and every percentage of section 4.7, the propagation numbers
+against the comparison tables, the line counts, and the single-atom arrays of
+check 12. It checked the dates of the maintainer's decisions against the drafting
+agent's record alone, and did not check the two papers, the propagation outputs
+themselves or whether the tests and the documentation build pass. Its findings:
+
+- **V1. Open questions (blocking for acceptance).** Q3, Q4, Q5, Q7, Q10, the rule
+  name in Q9 and three items of Q11 are neither resolved nor deferred to a named
+  phase, which SEP 0 requires. Q2 is sent to a phase that has no work for it, and
+  checks 15 and 16 are in no phase. A human review is required.
+- **V2. "The change is a phase" (should fix).** The records of check 12 show that
+  the strong pulse removes 98% of the coherence near the line at 0.045 atomic units
+  and about 73% at a tenth of the intensity; a phase would keep all of it. "The
+  series stops converging" is wrong for the discrete model: a truncation after the
+  third order fails.
+- **V3. SEP 6 at 170 nm (should fix).** SEP 6 holds each leg at the leg bound beyond
+  the band edge as well, which gives about 2200 atomic units at 170 nm, and not "no
+  dispersion".
+- **V4. The grid recommendation (should fix).** The reason section 4.4 gives for a
+  band on a grid of 125 nm or longer holds for the cubic replacement alone. Checks 9
+  and 10 do not say which policy Phase 4 runs.
+- **V5. Checks 3 and 14 (should fix).** The complement's form of check 3 should
+  expect to fail near the line without a band. Check 14 states no tolerance.
+- **V6. A factor of two called consistent (should fix).** Check 12 predicts a factor
+  of about a hundred for the near-line content where the run of section 3 shows two.
+- **V7. The 138 nm value (minor).** It is compared with extrapolations that the SEP
+  itself expects to be low.
+- **V8. The ratio's arithmetic (minor).** 589.2/1257.7 rounds to 0.4685; the ratio
+  is 589.16/1257.7. Its effect on the Kerr coefficient is 0.006%, not 0.01%.
+- **V9. Overstated responses (minor).** Of the response above: R11 (four lines were
+  still long), R2 (sections 4.5 and 8 describe the complement without recommending
+  it, and section 4.4 was not brought into line), R5 (the error of V3) and R6 (Q2
+  was reopened to a phase without work for it).
+- **V10. Attribution (minor).** Q1 said "Decided" for the whole question and gave
+  reasons in the maintainer's name; section 4.7 attributed the policy to the
+  maintainer's request.
+- **V11. `tdse-helium` (minor).** Section 9 states as fact what Q9 leaves open.
+- **V12. Normalisation (minor).** The closure differences are of the peak third
+  order in REP 6 and "of the peak current" here, and check 12's tolerance is on
+  another scale than its measurement.
+- **V13. Against REP 6 (minor).** REP 6 still said that the replacement's term
+  limits the step; the 138 nm row is on another basis than the rest of the table;
+  the two documents quote different terms near 9 eV.
+- **V14. The complement and the window (minor).** The SEP does not say whether the
+  complement requires an atomic window.
+
+### Response to review — 2026-12-08 (the check of the revision)
+
+- **V1. For the maintainer.** Section 12 opens with the state of every question and
+  names those that wait for a decision. Proposed, not decided: Phase 4 carries a
+  step record for Q2. Checks 15 and 16 are stated as run and outside the phases, and
+  Q11 says which runs its window item waits for. The proposal does not decide the
+  rest.
+- **V2. Accepted.** The drafting agent recomputed the surviving coherence from the
+  same records (1 to 2% and about a quarter). Section 4.4 says that the strong pulse
+  removes the coherence, gives ionisation of the excited state as the likely and
+  untested cause, and says that a truncation fails. The conclusion that $R$ is
+  $-j_3$ near the line stands. The same correction is made in REP 6. The response of
+  2026-12-06 above still carries the old reading.
+- **V3. Accepted.** Section 10 gives the value and what it is against.
+- **V4. Accepted.** Section 4.4 gives the recommendation by policy and says that no
+  complement run with a band exists on a grid that holds the line. Phase 4 names
+  its policies.
+- **V5. Accepted.** Both checks say so.
+- **V6. Accepted.** Section 4.4 calls the factor of two a sign and not a size, and
+  says what was not separated.
+- **V7. Accepted.** Section 4.7 compares with both extrapolations and says that
+  argon's value there is not known.
+- **V8. Accepted.**
+- **V9. Accepted.** The four lines are wrapped. Section 4.4 is now in line with the
+  recommended policy; sections 4.5 and 8 describe the complement and do not need to
+  recommend it. R5 and R6 are answered by V3 and V1.
+- **V10. Accepted.** Q1 says what is decided and what is proposed, and marks the
+  reasons as the proposal's. The note under section 4.7 separates the maintainer's
+  question from the drafting agent's proposal.
+- **V11. Accepted.**
+- **V12. Accepted.** Section 4.2 says "of the peak third order", and check 12 states
+  its tolerance on the scale of its measurement.
+- **V13. Accepted.** REP 6 was revised the same day and now says that one cause is
+  measured. The note under the table names the basis of the 138 nm row. Section 4.7
+  quotes REP 6's two sum terms. The coupled-cluster value at 1319 nm is from
+  Table IX of [9], which the second review compared with the paper; it is not in the
+  campaign's table of fitted rows.
+- **V14. Accepted.** Section 5 says that the complement does not require a window
+  and that no run without one exists.
+
+The same reviewer's check of REP 6 found two points in text that this SEP shares,
+and both are corrected here: the band of "the pulse's own energies" in the table
+below the line, with two cells that change in the second digit, and the difference
+of the third order from the model's response as complex spectra.
