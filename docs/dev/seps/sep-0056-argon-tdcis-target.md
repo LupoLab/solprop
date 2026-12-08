@@ -605,7 +605,33 @@ and the installed provider, on 32 cores of an EPYC 7763. At the first saved plan
 2 cm from the launch, its field agrees with the patched trial's to
 $3.3\times10^{-12}$ in relative norm, and its steps are the trial's. A provider call
 takes 114 s where the cubic replacement takes 184 s in the same configuration,
-because the provider computes one order and not two. That run is not finished.
+because the provider computes one order and not two.
+
+That run reached the exit at 2.60 m on 2026-12-08 with no rejected step. Its field
+agrees with the patched trial's to about $1\times10^{-10}$ in relative norm at
+every plane. Energy by band at the exit, against the cubic replacement in the
+same configuration and against the rate model:
+
+| Band (nm) | Complement / cubic replacement | Rate model / complement |
+|---|---|---|
+| 125 to 150 | 1.03 | 0.12 |
+| 150 to 180 | 0.74 | 1.02 |
+| 180 to 220 | 1.32 | 0.73 |
+| 220 to 260 | 0.68 | 4.5 |
+| 260 to 400 | 0.87 | 2.6 |
+| above 400 | 1.04 | 1.01 |
+
+Between 120 and 260 nm as a whole the complement run holds 1.28 times the energy of
+the cubic replacement at the exit, and the rate model 1.11 times. The ratio to the
+cubic replacement in the 180 to 220 nm band is steady between 1.29 and 1.39 from
+2.2 m to the exit. Below 180 nm and from 220 to 260 nm it swings from plane to
+plane (150 to 180 nm: 5.7 at 2.08 m, 0.27 at 2.20 m, 4.8 at 2.56 m), so the exit
+values of those bands are single samples of an oscillation. The exit fields of the
+two policies differ by 0.45 in relative norm, most of it a delay: the moduli of
+the two spectra differ by 0.072, and after the best constant phase ($-0.19$ rad)
+and delay ($-296$ as) the difference is 0.094. For scale, the complement differs
+from the rate model by 0.81 and the cubic replacement by 0.69. All of this is with
+a 40 fs window, which check 10 finds is not converged for the exit field.
 
 The same trial on a 110 nm grid without a drive band, from its own parent run:
 five steps of 0.84 mm, then 0.2 to 0.3 mm, and after 7 mm a step of 0.05 mm, with
@@ -651,12 +677,15 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
   when the plans are built, after the model is prepared and the consistency check
   has run. Phase 2 moves that refusal to the declaration if the rule can be stated
   from the record alone.
-- The descriptor keeps its schema version, `solprop.tdse-descriptor.v5`, with a new
-  basis kind and one optional key, so that every existing descriptor keeps its
-  identity. That was the first draft. By the maintainer's decisions of 2026-12-07
-  the two new response fields, `drive_band` and `cubic_ratio` (below), are recorded
-  whether set or not, and every existing identity changes with them. The schema
-  version is still 5 (Q9).
+- The descriptor's schema version rises to 6, `solprop.tdse-descriptor.v6`, with a
+  new basis kind and two new response fields, `drive_band` and `cubic_ratio`
+  (below). The first draft kept version 5 with one optional key, so that every
+  existing descriptor kept its identity. By the maintainer's decisions of
+  2026-12-07 both fields are recorded whether set or not, and every existing
+  identity changes with them; by the decision of 2026-12-08 the version changes
+  too, a record without either key is refused, and a version-5 descriptor is not
+  read, as ADR-051 asks of a change that moves an identity. Results files of
+  earlier versions are read as before: opening one never rebuilds a descriptor.
 - `TDSEExecution(hacc_cache=...)` is refused for argon.
 - The archive, the call budget with its terminal checkpoint, the resume rules and the
   row rules are those of haCC.
@@ -690,13 +719,15 @@ proposal was first written and before its review. The band rule is not implement
   descriptor and run record whether set or not, as the contributor rules ask of a new
   configuration field. Every TDSE descriptor identity and resume key therefore
   changes with the version that adds it, helium's included, and the change is listed
-  as a break; a descriptor written earlier is still read. The drive band follows the
-  same rule. Nothing measures $r$ (Q11).
+  as a break. The drive band follows the same rule. In the draft $r$ is a declared
+  number that nothing measures; by the decision of 2026-12-08 the consistency check
+  is to measure it and compare it with the declared value (Q11). That is not
+  implemented.
 - **The band rule.** At run start solprop compares the model's first line with the
   stop of the drive band, or with the foot of the frequency window when there is no
-  drive band. With the cubic replacement the proposed behaviour is a refusal with an
-  explicit override, and with the native policy a warning; either names both
-  energies and the limit that would satisfy the rule (Q1). The line energy comes from a table in
+  drive band. With the cubic replacement the behaviour is a refusal with an
+  explicit override (decided on 2026-12-08), and with the native policy a warning;
+  either names both energies and the limit that would satisfy the rule (Q1). The line energy comes from a table in
   solprop keyed by the thresholds option, until the provider reports it (Q4).
 
 ### 6. Implementation strategies
@@ -808,6 +839,21 @@ Each check names its quantity and what sets its tolerance.
     noise of the comparison). On the full basis at 137 nm: a 40 fs window
     $3.0\times10^{-3}$ for 31% less time, and $l\le 14$ in place of $l\le 20$
     $2.4\times10^{-4}$ for 16% less time.
+
+    Over the whole relaunch the window matters more. On 2026-12-08, on the full
+    basis at 125 nm with the drive band, the cubic replacement and $l\le14$, from
+    1.2 m to the exit at 2.60 m, a 40 fs window against a 60 fs window changes the
+    field by $1.4\times10^{-2}$ at 1.40 m, $9.0\times10^{-2}$ at 1.80 m, 0.19 at
+    2.20 m and 0.24 at the exit. It is not a phase or a delay: the moduli of the
+    two spectra differ by 0.16, and after the best constant phase and delay the
+    difference is still 0.23. The run differs from the default-rate run by 0.69, so
+    on the field the 40 fs window fails the criterion (one fifth is 0.14). On the
+    energy it passes: between 120 and 260 nm the two windows differ by 0.2% where
+    the run differs from the default-rate run by 11%; by band they agree within
+    0.4% above 180 nm, 3% from 150 to 180 nm and 9.5% from 125 to 150 nm. What the
+    shorter window removes was not analysed, and whether 60 fs is converged is not
+    known: runs with the complement at 60 and 80 fs were started for it and are
+    not finished.
 11. **The drive band.** With a fake provider: a band that passes every bin of the
     grid reproduces the run without a band bit for bit; the field the atom receives
     equals the weighted spectrum's synthesis; the Kerr term is unchanged by the
@@ -843,8 +889,9 @@ Each check names its quantity and what sets its tolerance.
     the cubic replacement and the rate model, by band; the same on a 110 nm grid
     without a drive band, for the step record. No tolerance: these say what the
     policy changes and whether it needs a band. Run on 2026-12-07 to 1.48 m: the
-    numbers of section 4.7. It needs the band or the 125 nm limit. The run through
-    the point of compression is not finished.
+    numbers of section 4.7. It needs the band or the 125 nm limit. Run through the
+    point of compression to the exit with the draft implementation on 2026-12-08:
+    the exit table of section 4.7.
 
 Benchmarks to record: seconds per call and calls per centimetre, with the hardware
 named by model. Tests stay on a small basis and ten steps; the full-basis numbers are
@@ -914,8 +961,9 @@ SEP.
   that is not the model's response (section 4.4), so such a run is wrong there and
   not only slow. Proposed now: refuse, with an explicit override for studies of the
   line, and name in the message the drive band that satisfies the rule. With the
-  native policy, which keeps the model's own response, warn. Decide before
-  acceptance.
+  native policy, which keeps the model's own response, warn. Decided by the
+  maintainer on 2026-12-08: the refusal with an override, as proposed. It is not
+  implemented (Phase 3).
 - **Q2. What limits the step.** Answered for the collapse: with drive content near
   the line the cubic replacement leaves the third order of the driven line in the
   source (section 4.4). It is not the gate's truncation of the ringing, the
@@ -946,12 +994,12 @@ SEP.
   (10.30 and 13.13 atomic units at 800 nm), and the source uses the current. Still
   open: should argon have its own warning bounds? Phase 2; it does not change the
   source of either policy.
-- **Q9. Schema and names.** The descriptor keeps schema version 5 with a new basis
-  kind and two new response fields, and the material rule keeps its identifier
-  `tdse-helium` for an argon run. Since 2026-12-07 the new fields are recorded at
-  their defaults and existing identities change (section 5), so keeping version 5
-  no longer protects them; it still lets descriptors of earlier files be read. The
-  maintainers decide whether the version or the rule name should change.
+- **Q9. Schema and names.** Decided for the schema by the maintainer on 2026-12-08:
+  the descriptor's version rises to 6 and no earlier descriptor is read (section 5).
+  An earlier text of this question said that keeping version 5 let descriptors of
+  earlier files be read; that was wrong, because opening a results file never
+  rebuilds a descriptor. Still open: the material rule keeps its identifier
+  `tdse-helium` for an argon run.
 - **Q10. The minimum provider version.** The provider's argon closure and orders are
   unreleased and its REP 6 is a Draft. Proposed: the `tdse` extra's minimum rises
   only after REP 6 is accepted and a provider release carries it; until then the
@@ -961,13 +1009,14 @@ SEP.
   2026-12-07: it becomes a policy of this route and the recommended one, the drive
   band is allowed with it, the cubic replacement stays as a second policy, and its
   ratio is recorded whether set or not (section 5). The draft is
-  [#977](https://github.com/LupoLab/solprop/pull/977). Still open: the name
-  (`optmat_complement` in the draft); whether $r$ is measured by the
-  consistency check's diagnostic call at the reference wavelength (and cached with
-  $\kappa_1$), declared with the basis as in the draft, or both with a tolerance
-  between them; and what the guide should say of the band, with which the atom forms
-  its third order from the low-passed field while the added Kerr term uses the whole
-  field. The proposal has had no review.
+  [#977](https://github.com/LupoLab/solprop/pull/977). Decided on 2026-12-08: the
+  name stays `optmat_complement`; and $r$ is both declared and measured. The
+  provider is to report the model's Kerr coefficient at a wavelength (its REP 6,
+  Q9), and solprop's consistency check is to form $r$ from it at the reference
+  wavelength and compare it with the declared `cubic_ratio`. The tolerance of that
+  comparison is not set, and none of it is implemented. Still open: what the guide
+  should say of the band, with which the atom forms its third order from the
+  low-passed field while the added Kerr term uses the whole field.
 
 ### 13. References
 
@@ -1040,6 +1089,10 @@ predates this proposal and is not a phase report.
   section 5). Draft implementation
   [#977](https://github.com/LupoLab/solprop/pull/977); section 4.7 gained its
   first run with the installed provider.
+- 2026-12-08: The maintainer's decisions on Q1 (refuse with an override), Q9 (schema
+  version 6, no earlier descriptor read) and Q11 (the name; $r$ declared and
+  measured). Section 4.7 and check 16 gained the complement run to the exit, and
+  check 10 the 40 fs window against 60 fs over the whole relaunch.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
