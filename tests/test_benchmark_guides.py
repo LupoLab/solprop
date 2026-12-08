@@ -9,7 +9,7 @@ import warnings
 import numpy as np
 import pytest
 from benchmarks.builders import build
-from benchmarks.guides import ScaledPermittivity, advanced, coupled
+from benchmarks.guides import GRIN_USE_CASE, ScaledPermittivity, advanced, coupled
 from benchmarks.records import SuiteError
 from benchmarks.registry import CASES, select
 
@@ -71,6 +71,21 @@ def test_advanced_selection_and_unknown_guides():
         advanced("absent", 1.0)
     with pytest.raises(SuiteError, match="not implemented"):
         coupled("absent")
+
+
+def test_the_sep55_set_is_the_use_case_s_two_windows_and_not_tracked():
+    cases = select(sets=("sep55",))
+    assert [case.name for case in cases] == ["grin_long", "grin_wide"]
+    assert not any(case.tracked for case in cases)
+    for case in cases:
+        radius, count, window, fwhm = GRIN_USE_CASE[case.name]
+        assert case.dimensions[0] == count
+        # The boundary monitor admits a launch whose window holds four FWHM.
+        assert window >= 4 * fwhm
+        # One self-imaging period, pi a / sqrt(2 Delta) for the parabolic core
+        # (Delta = 0.0088), is ten steps of a tenth of it; the realised period of the
+        # truncated profile differs by under a per cent at these radii.
+        assert case.length == pytest.approx(np.pi * radius / np.sqrt(0.0176), rel=0.02)
 
 
 def test_scaled_cladding_preserves_the_material_identity_and_domain():

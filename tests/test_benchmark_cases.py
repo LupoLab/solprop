@@ -143,8 +143,9 @@ def test_the_raman_shock_case_launches_the_published_pulse():
 
 # Building a Cartesian case allocates its whole launch (12 and 35 GB at the peak for
 # the 384- and 768-square Kerr beams), so free-space sizes are read from the builders'
-# grids; the two solved-mode guides solve their modes (5 and 8 GB) and are left out.
-SOLVED_GUIDES = ("grin_nonlinear", "moving_solid_guide")
+# grids; the solved-mode guides solve their modes (5 and 8 GB, and SEP 55's use case
+# tens of gigabytes) and are left out.
+SOLVED_GUIDES = ("grin_nonlinear", "moving_solid_guide", "grin_long", "grin_wide")
 
 
 @pytest.mark.parametrize("name", [name for name in CASES if name not in SOLVED_GUIDES])

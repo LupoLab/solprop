@@ -39,6 +39,7 @@ from benchmarks.track import BACKENDS, calibration_option, selection_options, st
 
 __all__ = [
     "ARMS",
+    "BUILD_KEYS",
     "ab",
     "ab_options",
     "arm_configuration",
@@ -148,6 +149,18 @@ def same_work(
     return baseline == candidate and len(baseline) == 1
 
 
+BUILD_KEYS = (
+    "construction_seconds",
+    "backend_seconds",
+    "peak_rss_construction_bytes",
+    "peak_rss_backend_bytes",
+    "peak_rss_bytes",
+)
+"""The worker's per-sample costs outside the timed window that the summary reports;
+the three peaks are the process's after construction, after the backend's, and at the
+end (decimal bytes)."""
+
+
 def summarise(rows: list[Record], samples: list[Record], fields: Path) -> list[Record]:
     """Pair each round's medians and summarise the candidate/baseline ratios."""
     result = []
@@ -160,8 +173,15 @@ def summarise(rows: list[Record], samples: list[Record], fields: Path) -> list[R
             arm: set() for arm in ARMS
         }
         counters: dict[str, Record | None] = dict.fromkeys(ARMS)
+        # Per arm, the samples of the build's cost: its time and the process's peak.
+        build: dict[str, dict[str, list[float]]] = {
+            arm: {key: [] for key in BUILD_KEYS} for arm in ARMS
+        }
         for item in mine:
             if item["status"] == "ok":
+                for key in BUILD_KEYS:
+                    if item.get(key) is not None:
+                        build[item["arm"]][key].append(float(item[key]))
                 if counters[item["arm"]] is None and item.get("counted"):
                     counters[item["arm"]] = item["counted"].get("counters")
                 times = [rep["seconds"] for rep in item["repetitions"]]
@@ -198,6 +218,15 @@ def summarise(rows: list[Record], samples: list[Record], fields: Path) -> list[R
                 # Each arm's structural counters, from its first counted run
                 # (--counters): what each build returned to Python for.
                 "counters": counters,
+                # Each arm's median construction and backend seconds and peak
+                # resident set sizes (``None`` where no sample recorded one).
+                "build": {
+                    arm: {
+                        key: statistics.median(values) if values else None
+                        for key, values in build[arm].items()
+                    }
+                    for arm in ARMS
+                },
             }
         )
     return result
@@ -232,6 +261,24 @@ def show_summary(summary: list[Record]) -> None:
         )
         for error in row["failures"]:
             print(f"  failed: {error}")
+        costs = row.get("build") or {}
+        for arm in ARMS:
+            found = costs.get(arm) or {}
+            if found.get("peak_rss_bytes") is not None:
+                print(
+                    f"  {arm}: construction "
+                    f"{seconds(found['construction_seconds'])} s, "
+                    f"backend {seconds(found['backend_seconds'])} s, peak RSS "
+                    + ", ".join(
+                        f"{label} {found[key] / 1e9:.2f} GB"
+                        for key, label in (
+                            ("peak_rss_construction_bytes", "built"),
+                            ("peak_rss_backend_bytes", "loaded"),
+                            ("peak_rss_bytes", "run"),
+                        )
+                        if found.get(key) is not None
+                    )
+                )
         for arm in ARMS:
             found = (row.get("counters") or {}).get(arm)
             if found:
