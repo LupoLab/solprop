@@ -38,6 +38,7 @@ from solprop.coupling import (
 )
 from solprop.exceptions import CouplingError, TranslationError
 from solprop.grid import TimeGrid
+from solprop.modes.graded_index import RadialPermittivity, radial_profile
 from solprop.modes.guide import ModalGuide
 from solprop.modes.protocol import Mode
 from solprop.modes.stepindex_vector import StepIndexProvider
@@ -357,11 +358,10 @@ def guide_contrast(guide: ModalGuide, grid: TimeGrid) -> tuple[np.ndarray, np.nd
         for region in guide.regions
     ]
     radial = getattr(guide.field_provider, "permittivity", None)
-    if radial is not None and callable(getattr(radial, "permittivity", None)):
-        fractions = np.linspace(0.0, 1.0, 33)
-        profile = np.array(
-            [np.real(radial.permittivity(float(one), fractions)) for one in omega]
-        )
+    if isinstance(radial, RadialPermittivity):
+        # One evaluation of the core's law over the band, not one per bin: on a
+        # measured material that was 64 s of a 248 s build at 3 920 active bins.
+        profile = np.real(radial_profile(radial, omega, np.linspace(0.0, 1.0, 33)))
         squares.extend([profile.min(axis=1), profile.max(axis=1)])
     reference = index[live] ** 2
     contrast = np.zeros(grid.n_omega)

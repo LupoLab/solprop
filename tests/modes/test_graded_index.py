@@ -23,9 +23,11 @@ from solprop.modes.graded_index import (
     MAX_EXTERIOR_TAIL_FRACTION,
     GradedIndexProvider,
     PowerLawPermittivity,
+    radial_profile,
 )
 from solprop.modes.material import IndexMaterial
 from solprop.modes.vector import ModalNodeRule, ModalProvider, radial_node_rule
+from solprop.physdata.glasses import fused_silica
 
 OMEGA = 2 * np.pi * C / 1.03e-6
 
@@ -592,3 +594,50 @@ def test_an_lp_sector_of_order_zero_is_exact_on_two_angular_nodes():
         rtol=0,
         atol=rounding * float(np.max(np.abs(overlap))),
     )
+
+
+def test_a_radial_profile_over_a_band_is_the_law_at_each_frequency():
+    """One evaluation of the centre law over the band, and the per-bin values.
+
+    On a measured glass, so the centre law is a real model evaluation and not a
+    constant. The protocol's scalar path evaluates it on a one-element array and the
+    band path on the whole array; the model is elementwise, and the two are held to
+    4 eps relative, the cover a vectorised and a scalar evaluation of the same
+    elementary functions can differ by. A law that is not a power law is evaluated a
+    frequency at a time, and so is the protocol's own arithmetic exactly.
+    """
+    law = PowerLawPermittivity(IndexMaterial(fused_silica()), 0.0088)
+    omega = np.linspace(0.9 * OMEGA, 1.1 * OMEGA, 7)
+    fractions = np.linspace(0.0, 1.0, 5)
+    expected = np.array([law.permittivity(float(one), fractions) for one in omega])
+    assert_allclose(
+        radial_profile(law, omega, fractions),
+        expected,
+        rtol=4 * np.finfo(float).eps,
+        atol=0.0,
+    )
+
+    @dataclass(frozen=True)
+    class Wrapped:
+        inner: PowerLawPermittivity
+
+        def permittivity(self, omega, radial_fraction):
+            return self.inner.permittivity(omega, radial_fraction)
+
+        @property
+        def material(self):
+            return self.inner.material
+
+        @property
+        def identity(self):
+            return self.inner.identity
+
+        @property
+        def omega_domain(self):
+            return self.inner.omega_domain
+
+    np.testing.assert_array_equal(
+        radial_profile(Wrapped(law), omega, fractions), expected
+    )
+    with pytest.raises(ModeError, match="radial_fraction"):
+        radial_profile(law, omega, np.array([1.5]))

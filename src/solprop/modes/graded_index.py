@@ -53,6 +53,7 @@ __all__ = [
     "GradedIndexProvider",
     "PowerLawPermittivity",
     "RadialPermittivity",
+    "radial_profile",
 ]
 
 MAX_EXTERIOR_TAIL_FRACTION = 0.0001
@@ -190,6 +191,49 @@ class PowerLawPermittivity:
             dtype=complex,
         )
 
+    def profile(
+        self,
+        omega: Float[np.ndarray, " n_omega"],
+        radial_fraction: Float[np.ndarray, " n_points"],
+    ) -> Complex[np.ndarray, "n_omega n_points"]:
+        """Evaluate the radial relative permittivity at many frequencies at once.
+
+        :meth:`permittivity` at every frequency of `omega`, with the centre law
+        evaluated once over the whole array rather than once per frequency.
+
+        Parameters
+        ----------
+        omega : numpy.ndarray
+            Positive angular frequencies in rad/s within the centre material's
+            domain, shape (n_omega,).
+        radial_fraction : numpy.ndarray
+            Dimensionless core positions in [0, 1], shape (n_points,).
+
+        Returns
+        -------
+        numpy.ndarray
+            Complex relative permittivity, shape (n_omega, n_points).
+
+        Raises
+        ------
+        ModeError
+            If a core position is non-finite or outside [0, 1].
+        """
+        if (
+            not np.all(np.isfinite(radial_fraction))
+            or np.any(radial_fraction < 0)
+            or np.any(radial_fraction > 1)
+        ):
+            raise ModeError("radial_fraction must lie in [0, 1]")
+        centre = np.asarray(
+            self.centre.permittivity(np.asarray(omega, dtype=float)), dtype=complex
+        )
+        return np.asarray(
+            centre[:, None]
+            * (1 - 2 * self.contrast * radial_fraction**self.exponent)[None, :],
+            dtype=complex,
+        )
+
     @property
     def omega_domain(self) -> tuple[float, float]:  # numpydoc ignore=RT01
         """Centre material's frequency interval ``(lower, upper)``, rad/s."""
@@ -211,6 +255,42 @@ class PowerLawPermittivity:
             "contrast": self.contrast,
             "exponent": self.exponent,
         }
+
+
+def radial_profile(
+    law: RadialPermittivity,
+    omega: Float[np.ndarray, " n_omega"],
+    radial_fraction: Float[np.ndarray, " n_points"],
+) -> Complex[np.ndarray, "n_omega n_points"]:
+    """Evaluate a radial law's permittivity at many frequencies.
+
+    The protocol evaluates one frequency at a time, which on a measured material is
+    one model evaluation per frequency: thousands of them across a run's band. A
+    :class:`PowerLawPermittivity` evaluates its centre law once over the array
+    (:meth:`PowerLawPermittivity.profile`); any other law is evaluated a frequency
+    at a time, as the protocol defines it.
+
+    Parameters
+    ----------
+    law : RadialPermittivity
+        The core's radial law.
+    omega : numpy.ndarray
+        Positive angular frequencies in rad/s, shape (n_omega,).
+    radial_fraction : numpy.ndarray
+        Dimensionless core positions in [0, 1], shape (n_points,).
+
+    Returns
+    -------
+    numpy.ndarray
+        Complex relative permittivity, shape (n_omega, n_points).
+    """
+    if isinstance(law, PowerLawPermittivity):
+        return law.profile(omega, radial_fraction)
+    values = np.asarray(omega, dtype=float)
+    profile = np.empty((values.size, np.size(radial_fraction)), dtype=complex)
+    for row, one in enumerate(values):
+        profile[row] = law.permittivity(float(one), radial_fraction)
+    return profile
 
 
 @dataclass(frozen=True, eq=False)
