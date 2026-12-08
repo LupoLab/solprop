@@ -89,10 +89,11 @@ Out of scope:
   correlation beyond single excitations. This SEP makes it usable and states what
   was measured;
 - other gases, mixtures, more than one mode and coupled-mode routes;
-- the provider's argon presets as named identities (Q3);
-- a setup cache for argon, and sharing one plan between propagations (SEP 54,
-  deferred on 2026-12-08; tracking issue
-  [#963](https://github.com/LupoLab/solprop/issues/963));
+- qualifying the provider's argon presets, which is a phase of its REP 6; this SEP
+  takes them by name at research status (Q3);
+- a setup cache for the argon model, which is the provider's and is deferred there;
+- sharing one plan between propagations (SEP 54, deferred on 2026-12-08; tracking
+  issue [#963](https://github.com/LupoLab/solprop/issues/963));
 - device (GPU) runs of the argon model;
 - changes to the step controller or the integrator (section 10).
 
@@ -798,7 +799,13 @@ prop_capillary(radius, length, "Ar", pressure, ..., tdse=response,
 ```
 
 - `TDCISBasis` is a frozen record beside `HaccBasis`, with its own identity kind.
-  `preset` admits only `None` (Q3).
+  In the draft `preset` admits only `None`. Decided on 2026-12-08 (Q3): it also
+  admits the identity of a provider argon preset, as `HaccBasis` does for helium.
+  The binding checks the identity and the numerical fields against the provider's
+  preset. Unlike a helium preset, an argon preset does not make the record
+  qualified: the run stays labelled research until the provider's REP 6 has
+  qualified its presets and a provider release carries that. Not implemented
+  (Phase 2).
 - `TDSEGasResponse` admits `model="tdcis"` with `target="argon"`. `kerr_model` is
   `"optmat_complement"` (recommended), `"optmat_cubic"` or `"tdse_native"`;
   `"tdse_shadow"` is refused. `remainder_scale` must be 1.0. An atomic window is
@@ -868,8 +875,10 @@ proposal was first written and before its review. The band rule is not implement
   a declared number that nothing measures. The maintainer agreed on 2026-12-07 to
   the drafting agent's proposal that the provider report the model's Kerr
   coefficient and that the consistency check measure $r$ from it and compare it
-  with the declared value (Q11). That is neither designed nor implemented
-  (check 17, Phase 3).
+  with the declared value (Q11). On 2026-12-08 the maintainer decided that the
+  provider builds this now, as phase 6 of its REP 6, and that a run whose declared
+  ratio disagrees with the measured one is refused, with an override. Not
+  implemented (check 17, Phase 3).
 - **The band rule.** At run start solprop compares the model's first line with the
   stop of the drive band, or with the foot of the frequency window when there is no
   drive band. With the cubic replacement the behaviour is a refusal with an
@@ -909,7 +918,8 @@ proposal was first written and before its review. The band rule is not implement
   measuring it (the draft). (b) Declared, and measured at run start by the
   consistency check from a coefficient that the provider reports, with a tolerance
   between the two (agreed on 2026-12-07; check 17). It needs a provider feature
-  that does not exist. (c) Measured and used with no declaration: the identity of
+  that is designed in the provider's REP 6, phase 6, and not built. (c) Measured
+  and used with no declaration: the identity of
   the response would then hold a computed number, and two bases would give two
   sources from one declaration.
 - **Options for the drive band.** (a) Weight the lab-frame spectrum before the
@@ -936,8 +946,8 @@ proposal was first written and before its review. The band rule is not implement
   truncated record. Those are on the provider's main branch, unreleased, and its
   REP 6 that describes them is a Draft. Q10 asks whether the minimum should wait for
   that REP's acceptance. The measured ratio (check 17) needs a further provider
-  feature, the model's Kerr coefficient as a reported number. The provider's REP 6
-  lists it as its own open question 9 and says that nothing is designed.
+  feature, the model's Kerr coefficient as a reported number, which is phase 6 of
+  the provider's REP 6: designed there, with its tolerance, and not built.
 
 ### 7. Verification and validation
 
@@ -1102,12 +1112,13 @@ Each check names its quantity and what sets its tolerance.
 17. **The measured ratio.** At run start with the complement, the consistency check
     forms $r$ from the model's Kerr coefficient at the reference wavelength, as the
     provider reports it, and optmat's, and compares it with the declared
-    `cubic_ratio`. Tolerance, to be fixed in Phase 3 before its first run: the
-    provider's stated uncertainty of the coefficient (the residual of its fit, 0.2%
-    to 1% in section 4.7) plus the spread of the coefficient over the bases a run
-    may use ($7\times10^{-6}$ between $l\le4$ and $l\le14$ in the provider's
-    record). Whether a run outside it warns or refuses is Q11. Not designed and not
-    implemented; it waits for the provider feature of Q10.
+    `cubic_ratio`. Tolerance: the provider's stated uncertainty of the coefficient,
+    the residual of its fit (0.2% to 1% in section 4.7), relative to $r$. The
+    coefficient is computed on the run's own basis, so no spread over bases enters.
+    A run outside the tolerance is refused, with an explicit override; the message
+    gives both ratios and the residual (decided on 2026-12-08). The call costs an
+    estimated one to three minutes at the start of a run. The provider's side is
+    designed in its REP 6, phase 6. Not implemented.
 18. **The complement's source against a closed form.** With a fake provider whose
     current is a known function of the field, the assembled source equals
     $n_0\,g\,(j_{\rm tot}-j_1)$ with its edge term, the polarisation equals $1-r$
@@ -1195,12 +1206,12 @@ tutorial is proposed until the route has a qualified configuration.
    descriptor schema, and the complement drafted in #977 at e8f5a32f, brought onto
    the SEP's branch. Verifies checks 1, 8, 11 and 18 (fake provider).
 2. **Installed-provider tests and controls.** Checks 2 to 7 and 14 on a small basis,
-   for the complement and the cubic replacement, the two refusals of section 5, and
-   the minimum provider version (Q10).
+   for the complement and the cubic replacement, the two refusals of section 5, the
+   provider's argon presets by name (Q3), and the minimum provider version (Q10).
 3. **The band rule and the measured ratio.** The rule with its refusal or warning
-   (Q1), the line energy of Q4, check 13 on a single atom, check 12 as a
-   provider-side research script, and check 17 once the provider reports its Kerr
-   coefficient (Q10, Q11).
+   (Q1), the line energy from a table in solprop (Q4), check 13 on a single atom,
+   check 12 as a provider-side research script, and check 17 once the provider has
+   built phase 6 of its REP 6 (Q10, Q11).
 4. **Demonstration and cost record.** A full-basis segment with checks 9 and 10 and
    the benchmarks, reported with its cost, run with the complement and, while it
    stays a supported policy, with the cubic replacement. Proposed for Q2: the step
@@ -1218,12 +1229,13 @@ SEP.
 SEP 0 asks that each question be resolved or deferred to a named phase before
 acceptance. State on 2026-12-08:
 
-- decided by the maintainer: Q1 for the cubic replacement and the complement, Q9
-  for the schema, and Q11 for the policy, its name and the measured ratio;
+- decided by the maintainer: Q1 for the cubic replacement and the complement, Q3,
+  Q4, Q9 for the schema, and Q11 for the policy, its name and the measured ratio
+  with what a mismatch does;
 - carried by a phase: Q6 (Phase 4) and Q8 (Phase 2);
 - to be decided or deferred by the maintainer: Q1's warning for the native policy,
-  Q2 (a phase is proposed), Q3, Q4, Q5, Q7, Q9's rule name, Q10 and the three open
-  items of Q11.
+  Q2 (a phase is proposed), Q5, Q7, Q9's rule name, Q10 and the three open items of
+  Q11.
 
 - **Q1. Warn or refuse.** Should a run with the cubic replacement whose atom is
   driven within 1 eV of the line warn or refuse? The first draft proposed a warning.
@@ -1253,10 +1265,14 @@ acceptance. State on 2026-12-08:
   scope. Not decided.
 - **Q3. Provider presets.** Should `TDCISBasis` accept the provider's research
   presets by name, with their identities checked, while they are single rungs on
-  one field? Proposed: yes, labelled research, in a later change.
+  one field? Decided by the maintainer on 2026-12-08: yes, now, in Phase 2. A run
+  on an argon preset is labelled research and is not qualified until the provider
+  has qualified the preset, which is phase 7 of its REP 6 (section 5).
 - **Q4. Where the line energy comes from.** A table in solprop, or a number the
   provider reports for the prepared model (its REP 6 asks the same question from the
-  other side). Proposed: a table first.
+  other side). Decided by the maintainer on 2026-12-08: a table in solprop, keyed
+  by the thresholds option, in Phase 3. The provider's report of the line is
+  deferred there to an issue of its own, and it reports nothing per call.
 - **Q5. The draft implementation.** It was written before this proposal and on a
   branch that does not carry the SEP's name. Proposed: adopt it as Phase 1 once the
   SEP is accepted. The maintainers decide.
@@ -1289,7 +1305,8 @@ acceptance. State on 2026-12-08:
   only after REP 6 is accepted and a provider release carries it; until then the
   argon route needs a provider built from its main branch and says so. The measured
   ratio of Q11 needs one more provider feature, the model's Kerr coefficient as a
-  reported number (REP 6, Q9), for which nothing is designed; check 17 waits for it.
+  reported number (REP 6, phase 6), which is designed and not built; check 17 waits
+  for it.
 
 - **Q11. The complement policy** (section 4.7). Decided by the maintainer on
   2026-12-07: it becomes a policy of this route and the recommended one, the drive
@@ -1298,9 +1315,10 @@ acceptance. State on 2026-12-08:
   `optmat_complement`. Agreed the same day, as the drafting agent proposed it: the
   provider is to report the model's Kerr coefficient at a wavelength (its REP 6,
   Q9), and solprop's consistency check is to form $r$ from it at the reference
-  wavelength and compare it with the declared `cubic_ratio`. The tolerance of that
-  comparison and what a failure does are not set (check 17), and none of it is
-  implemented. The draft is
+  wavelength and compare it with the declared `cubic_ratio`. Decided on 2026-12-08:
+  the provider builds its part now (REP 6, phase 6), the tolerance is the
+  provider's stated residual, and a run outside it is refused, with an override
+  (check 17). None of it is implemented. The draft is
   [#977](https://github.com/LupoLab/solprop/pull/977). Still open:
   - the band, with which the coefficient for a wave falls to 0.53 of optmat's
     across the roll-off, and what the guide says of it (section 4.7);
@@ -1400,6 +1418,11 @@ predates this proposal and is not a phase report.
   as a phase, and gives its recommendation by policy; section 10 states what SEP 6's
   response gives at 170 nm; section 12 lists what the maintainer has still to
   decide.
+- 2026-12-08: The maintainer read the proposal and began deciding its questions.
+  Q3: provider presets by name now, at research status (Phase 2). Q4: the line
+  energy from a table in solprop (Phase 3). Q11: the measured ratio is built now on
+  the provider's side (its REP 6, phase 6), and a mismatch refuses, with an
+  override (check 17).
 
 ### AI review — 2026-12-06 — Opus 5.5
 
