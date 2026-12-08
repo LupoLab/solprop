@@ -90,8 +90,9 @@ Out of scope:
   was measured;
 - other gases, mixtures, more than one mode and coupled-mode routes;
 - the provider's argon presets as named identities (Q3);
-- a setup cache for argon, and sharing one plan between propagations (the draft
-  SEP 54, tracking issue [#963](https://github.com/LupoLab/solprop/issues/963));
+- a setup cache for argon, and sharing one plan between propagations (SEP 54,
+  deferred on 2026-12-08; tracking issue
+  [#963](https://github.com/LupoLab/solprop/issues/963));
 - device (GPU) runs of the argon model;
 - changes to the step controller or the integrator (section 10).
 
