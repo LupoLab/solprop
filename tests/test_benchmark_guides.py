@@ -82,10 +82,10 @@ def test_the_sep55_set_is_the_use_case_s_two_windows_and_not_tracked():
         assert case.dimensions[0] == count
         # The boundary monitor admits a launch whose window holds four FWHM.
         assert window >= 4 * fwhm
-        # One self-imaging period, pi a / sqrt(2 Delta) for the parabolic core
-        # (Delta = 0.0088), is ten steps of a tenth of it; the realised period of the
-        # truncated profile differs by under a per cent at these radii.
-        assert case.length == pytest.approx(np.pi * radius / np.sqrt(0.0176), rel=0.02)
+        # A window, not a run: shorter than one self-imaging period, pi a /
+        # sqrt(2 Delta) for the parabolic core (Delta = 0.0088), whose tenth is the
+        # declared largest step.
+        assert case.length < np.pi * radius / np.sqrt(0.0176) / 10
 
 
 def test_scaled_cladding_preserves_the_material_identity_and_domain():

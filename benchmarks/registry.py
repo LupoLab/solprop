@@ -721,9 +721,11 @@ _SEP47 = (
 )
 
 # SEP 55 section 6.2: the graded-index use case at the scale its first phase is held
-# to. Each length is one self-imaging period, ten steps of the declared dz_max (a
-# tenth of the period), so a run is the ten-step window the SEP's target is measured
-# on; the grid keeps the collar of the 10 cm run (benchmarks.guides.grin_use_case).
+# to. The step controller, not the declared dz_max of a tenth of the self-imaging
+# period, sets the step here: about 3.1 um (long) and 12 um (wide) on solprop 0.4.x,
+# measured on an AMD EPYC 7763. Each length is about ten such steps, the window the
+# SEP's target is measured on; the grid keeps the collar of the 10 cm run
+# (benchmarks.guides.grin_use_case).
 _SEP55 = (
     Case(
         "grin_long",
@@ -731,7 +733,7 @@ _SEP55 = (
         ("sep55",),
         "prop_waveguide",
         "advanced",
-        6.2e-4,
+        3.1e-5,
         (2, 81920, 163840),
         "SEP 55 section 6.2 long: 26 um GRIN core, two LP0m channels, 40 ps window",
         widths=("production",),
@@ -743,7 +745,7 @@ _SEP55 = (
         ("sep55",),
         "prop_waveguide",
         "advanced",
-        2.4e-3,
+        1.2e-4,
         (7, 12288, 24576),
         "SEP 55 section 6.2 wide: 100 um GRIN core, seven LP0m channels, 6 ps window",
         widths=("production",),
