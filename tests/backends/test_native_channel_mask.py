@@ -143,6 +143,26 @@ def test_native_runs_a_partial_guide_as_numpy_ref_does(partial, march, scheme):
     launch's conditioning and nonlinear scale over the millimetre, which covers this
     shorter run, and compared normwise as those rows compare it.
     """
+    _parity(partial, march, scheme)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("scheme", ["nonlinear", "split_step"])
+@pytest.mark.parametrize("march", list(MARCHES))
+def test_a_device_build_runs_a_partial_guide_as_numpy_ref_does(partial, march, scheme):
+    """V15 on an accelerator build: the per-column mask in the device kernels.
+
+    The same comparison as on the CPU, on a CUDA or HIP build of solprop-native,
+    whose backend runs the marches on the device; skipped on a CPU build.
+    """
+    native = pytest.importorskip("solprop_native")
+    if native.build_info().device_backend == "none":
+        pytest.skip("the installed solprop-native build has no accelerator backend")
+    _parity(partial, march, scheme)
+
+
+def _parity(partial, march, scheme):
+    """Run V15's comparison of native against numpy_ref on one march and scheme."""
     native_class, _ = _native()
     grid = grin_grid()
     state = _at_limit(partial, 4)
