@@ -25,7 +25,7 @@ from jaxtyping import Bool, Complex, Float, Inexact, Int32
 from numpy.typing import ArrayLike
 
 from solprop._display import Displayed, engineering, line
-from solprop._ownership import frozen_copy
+from solprop._ownership import frozen_copy, hold
 from solprop.exceptions import ModeError
 from solprop.modes.material import JsonValue, quantised_measurement
 from solprop.modes.tables import DenseModalTable
@@ -683,6 +683,13 @@ def modal_transform_tables(
         len(positions),
         "built" if snapshot else "absent (a path)",
     )
+    # Every array above was built here and is referred to nowhere else, so it is
+    # held rather than copied by the record's validation: the record is the largest
+    # thing a general modal run builds, and a copy would hold it twice at the peak.
+    fresh = [stack, magnetic, dual, synthesis, projection, *backward, gram]
+    for array in fresh:
+        if array is not None:
+            hold(array)
     return ModalTransformTables(
         coarse,
         fine,
