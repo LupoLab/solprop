@@ -19,11 +19,17 @@ and [tuning recipes](tuning.md#recipes).
 
 ## Memory
 
-The general modal route holds dense frequency-dependent maps and the guide's stored E/H
-reference for the whole run: $16\,Q\,C\,M\,n_\omega$ bytes per map, for $Q$ nodes, $C$
-components, $M$ channels and $n_\omega$ frequency bins, up to fourteen such maps on a
-constant guide. That grows quickly: the graded-index worked example (412 nodes, four
-channels, 2049 bins) holds 2.3 GB. A coherent wall adds the flow's per-section matrices.
+The general modal route holds two dense frequency-dependent maps for the whole run,
+the synthesis and the projection: $16\,Q\,C\,M\,n_\omega$ bytes each, for $Q$ nodes, $C$
+components, $M$ channels and $n_\omega$ frequency bins. $C$ counts only the Cartesian
+components the guide's field occupies (one for an LP guide, three for a hybrid one or
+beside a Raman or gas response), and $Q$ counts nodes that see the same field once (an
+LP guide of azimuthal order zero on the default two-angle rule has half its rule's
+nodes). The guide's E and H, six times the size of both maps on such an LP guide, are built
+only while the simulation is constructed, to couple the launch, and released before it
+runs, so they set the peak of construction. On the two-channel 52 µm graded-index fibre
+with 40 961 bins (384 folded nodes), a run peaks at 8.7 GB and steps in 2.7 GB. A coherent
+wall adds the flow's per-section matrices.
 
 solprop doesn't check a run's memory before it starts. A backend allocates and first
 touches its buffers when it's constructed, so a run that doesn't fit normally fails

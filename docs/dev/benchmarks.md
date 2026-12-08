@@ -432,6 +432,34 @@ route's tensor work fell from 0.44 to 0.15 s and its FFTs from 1.00 to 0.84 s. M
 planning adds about 18 ms (general modal) and 120 ms (reduced comb-to-continuum) of
 construction.
 
+### The general route on a long window (SEP 55)
+
+`grin_long` and `grin_wide` (the `sep55` set) are SEP 55's use case: the 52 µm
+graded-index fibre pumped at 1064 nm, two channels on 40 961 bins and seven on 6 145, 384
+radial positions at two angles, `vector_paraxial` launch, `RungeKutta`. On an AMD EPYC
+7763 at 16 threads (2026-12-08; single probe runs on shared nodes, the exclusive-node
+A/B against `main` pending) the step fell from 8.6 s to 1.43 s and from 1.00 s to
+0.134 s, and the peak RSS from 85.2 GB to 8.66 GB and from 45.7 GB to 5.97 GB. In order:
+
+- the record keeps the two execution maps alone, the E/H reference rebuilt where it is
+  read (85.2 to 31.1 GB, with the build's copies removed first);
+- the maps carry the Cartesian components the field occupies, one for these LP guides
+  (`grin_wide` 1.0 to 0.31 s);
+- a launch holds the reference once instead of up to five times, and builds it once
+  (the peak, set by construction, to 8.7 GB);
+- nodes whose field is bit-identical in one region fold, the two angles of each radius
+  here (`grin_wide` to 0.14 s, `grin_long` 7.6 to 3.8 s);
+- a general chunk holds at least `GENERAL_MIN_NODE_CHUNK` nodes under the default budget.
+  At 163 840 time samples the 64 MiB budget admitted four nodes a chunk, and a chunk's
+  transforms thread by rows, so twelve of sixteen threads waited in libgomp. On an Intel
+  Xeon Gold 6240 at 16 threads, 16 nodes a chunk stepped in 0.748 s and 0.094 s against
+  1.858 s at four and 0.107 s at 28, and no chunk from 32 to 384 was faster on either.
+
+At these lengths `dz_max` does not bind: the controller's growth from its first step
+covers the run in 27 steps at every `dz_max` from a fortieth to two fifths of the
+imaging period, with bit-identical fields. `Multistep` took 71 cheaper steps in 0.65 of
+`RungeKutta`'s time, 4e-6 from it.
+
 ### General-route symmetric contraction
 
 The real cubic over its ten symmetric monomials instead of 81 + 3 dense products
