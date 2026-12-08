@@ -414,7 +414,9 @@ phase, against 0.02 % and 0.08 % at a unit's boundary. Therefore:
   merged phase.
 - Every saved plane and the end of the fibre is a unit boundary. The lattice is laid
   out between consecutive saved planes in units no longer than twice the local spacing,
-  each of two equal intervals; units need not be equal to one another.
+  each of two equal intervals. Where the profile is constant along z the units between
+  two saved planes are equal; units on either side of a saved plane, and units of a
+  profile that varies, need not be.
 - The session reads the committed state after an accepted step, as today. With a
   profile it does so only at unit boundaries: a snapshot is serviced, and a request to
   stop is accepted, at the next unit boundary and not at the next accepted step.
@@ -523,10 +525,19 @@ Four things follow for the design.
   changes. Units are of unequal length (§4.4).
 - The light a changing index reflects is bounded by the routes' adiabatic certificate
   ([energy and flux in a medium](../../guide/free-space/flux.md)), applied to the local
-  wavenumber $k + U$ on the axis and at the edge of the profile. The bound is recorded,
-  and a run beyond the certificate's budget is refused, as a pressure path is. For a
-  fibre whose index changes by $\Delta$ over its length the reflected fraction is
-  below $(\Delta/2)^2$.
+  wavenumber $k + U$ at every point of the grid: $\Lambda$ is half the total variation
+  of $\ln(k + U)$ along the path at a fixed point, and the bound takes the largest over
+  the points and the active band. The axis and the profile's edge do not suffice. Under
+  a radius taper at constant contrast the index is constant at both, and it changes at
+  every point the core's edge sweeps past. The total variation counts a path that
+  rises and falls in full, as the certificate does for a pressure path. It is enclosed
+  at translation from the variation of the profile's own paths, at the points or by a
+  bound over them. The bound is recorded, and a run beyond the certificate's budget is
+  refused, as a pressure path is. For a monotone radius taper from $a_0$ to $a_1$ at
+  constant contrast the largest is at $r = a_1$,
+  $\Lambda = \tfrac14\ln\bigl[(1 - 2\Delta a_1^2/a_0^2)/(1 - 2\Delta)\bigr]$ for
+  the parabola, and the reflected fraction is at most about $(\Delta/2)^2$,
+  $2\times10^{-5}$ for the fibre of §2.
 
 Nothing requires the taper to be slow in any other sense. A mode driven to its
 cut-off, or light that a fast taper couples out of the bound modes, goes to the
@@ -587,6 +598,12 @@ taper = PowerLawProfile(contrast=0.0088, radius=Linear(40e-6, 10e-6, 0.5))
   aperture beyond half of the grid's largest transverse wavenumber at the top of the
   active band (the one-half rule of the Cartesian page), or an outer radius inside the
   core;
+- on a `RadialGrid`, a profile that is not round about the axis: a `centre` off the
+  axis, or a `SeparableProfile` with a shape that depends on the azimuth, tested on
+  rotated points as a screen's transmission is (`_symmetric_transmission` in
+  `src/solprop/coupling/elements.py`). The order-zero Hankel representation holds a
+  round field only (#205), and such a guide belongs on a `FreeGrid`;
+- a profile whose variation along the path exceeds the adiabatic budget (§4.7);
 - `Multistep()` with a profile;
 - `interpolate_planes` and `step_planes` with a profile;
 - a plane spacing above the bound of Q1, and a fixed schedule whose steps do not land on
@@ -703,7 +720,10 @@ author's instruction.
    way (§4.5). On the radial grid, where a copy of the state is a tenth of a gigabyte,
    the phases of the two kinds of plane and the remainder's matrix are stored when the
    profile is constant along z, and formed for each plane and each interval when it is
-   not.
+   not. The phases are stored for one unit length at a time. Units are equal between
+   two saved planes (§4.4), so the length changes only at a saved plane, and the phases
+   are formed again there: what is stored does not grow with the number of saved
+   planes.
 2. **The phase of a plane is formed inside its multiplication,** one sine and cosine
    for each element, vectorised on a CPU and in the kernel on a device. With numpy it
    costs about 25 ns an element on one thread, which for 128 × 128 points and the use
@@ -751,8 +771,9 @@ transforms of a step from 14 to 31, or to 24 with the scratch array.
 
 A profile that varies along z adds, on the radial grid, the forming of each plane's
 phase (a sine and cosine for each of $n_r$ × bins elements) and the composing of the
-remainder's matrix for each interval ($n_r^3$); where the profile is constant a pair of
-phases is stored for each distinct unit length. On the Cartesian grid the phases are
+remainder's matrix for each interval ($n_r^3$); where the profile is constant one pair
+of phases is stored, for the current unit length, and formed again where the length
+changes at a saved plane (rule 1). On the Cartesian grid the phases are
 formed for each plane in either case, and a varying profile adds only the kernel's
 forming of the shape from the plane's two numbers.
 
@@ -938,7 +959,7 @@ the package.
 | V16 | Saved planes, snapshots, statistics and resume | On a fixed schedule: a run saved at several planes against one laid out on the same lattice and saved only at its end; a run with periodic statistics and snapshots against the same run without; a run asked to stop inside a unit and resumed, and one resumed from a snapshot, each against the run not interrupted; a run that fails inside a unit | Bit identity at the common planes and at the end: the lattice and the phases applied are the same. The failed run falls back as §4.4 says. With the adaptive march a resume resets the controller's memory, as today, and the comparison is to the run's tolerance |
 | V17 | Collar and noise | The collar's design check with a profile, for a launch the guide holds and for one it does not; input noise with a profile against the same draw without | The check passes and refuses as SEP 40 sets out; the draw is the same, bin for bin |
 | V18 | The red edge and loss | V3 at 2.1 µm on a grid where half the columns are evanescent; ten intervals in a medium with a complex index | The same tolerance as V3; the amplitude against the closed form of the absorption across the profile, and the exponent budget not exceeded |
-| V19 | Taper, slow | A linear taper long enough to be adiabatic, with `LP01` launched: its share at the end from `mode_amplitudes`, the beam's radius against $\sqrt{a(z)}$, the energy | One, less the measured lattice error; equation (2)'s mode size; conserved as V6 |
+| V19 | Taper, slow | A linear taper long enough to be adiabatic, with `LP01` launched: its share at the end from `mode_amplitudes`, the beam's radius against $\sqrt{a(z)}$, the energy; the recorded reflection bound of this taper, whose contrast is constant | One, less the measured lattice error; equation (2)'s mode size; conserved as V6; the closed form of §4.7, which is not zero |
 | V20 | Taper against the modal route | The manual's graded-index taper (25 µm to 22.5 µm over 1 mm, two `LP` channels, $\Delta = 0.005$) on the radial grid against the moving modal route run at 192 elements or more and a wider matching radius than the manual's example: the channel amplitudes at the end, projected at the exit's geometry | The modal route's path tolerance, and the provider's discretisation error from the scaling of #980; the converted amplitude is about a per cent, so the tolerance is on it and not on the total |
 | V21 | Taper to cut-off | A taper that drives a launched mode beyond cut-off: the energy the collar removes | The mode's energy, within the return budget |
 | V22 | Performance | The targets and the record of §6.3 | As stated there |
@@ -1183,6 +1204,18 @@ elements and not of this proposal; it is issue #980.
   measures them again and decides Q1 and Q2 on them; a deviation goes in the phase
   report. References 3, 4, 5, 8 and 9 remain unread and algorithm 4A was checked
   against a preprint of reference 6 only, as recorded above. Part I is frozen.
+- 2026-12-08: Corrected §4.4, §4.7, §5, §6.3 and V19 after an automated review (Codex)
+  on #982. Its three comments were posted on the draft's first commit, and the drafting
+  agent had not read them when the acceptance above was recorded. Each was checked and
+  is right. The certificate of §4.7 was evaluated on the axis and at the profile's
+  edge, where a radius taper at constant contrast changes nothing: it is now taken at
+  every point, on the total variation along the path. The radial phases were stored
+  for each distinct unit length, which grows with the saved planes: they are stored
+  for one length at a time. A profile that is not round was not refused on a
+  `RadialGrid`: it is. The corrections were made in the acceptance's pull request
+  before it merged and have had no further review.
+- 2026-12-08: John Travers read the three corrections of the entry above and
+  re-accepted SEP 57 with them. Status Accepted; Part I is frozen as corrected.
 
 ### AI review — 2026-12-08
 
