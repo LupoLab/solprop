@@ -121,6 +121,11 @@ class ModalTransformTables(Displayed):
         A factored representation; not implemented, so refused unless ``None``.
     gauge_id, model_id, policy_id : str
         Non-empty phase/coordinate, physical-model and numeric-policy identities.
+    rule_nodes : int or None, optional
+        The node rule's own count before folding (:func:`node_classes`), at least
+        ``n_nodes``; ``None`` for a record whose nodes are the rule's. It is the
+        count identity records: how many nodes fold depends on last-bit rounding of
+        the provider's arithmetic, which another machine may do differently.
     """
 
     omega: Float[np.ndarray, " n_omega_modal"]
@@ -146,6 +151,7 @@ class ModalTransformTables(Displayed):
     gauge_id: str
     model_id: str
     policy_id: str
+    rule_nodes: int | None = None
 
     @property
     def n_modes(self) -> int:  # numpydoc ignore=RT01
@@ -156,6 +162,11 @@ class ModalTransformTables(Displayed):
     def n_nodes(self) -> int:  # numpydoc ignore=RT01
         """Number of quadrature nodes the maps carry."""
         return int(np.shape(self.synthesis)[2])
+
+    @property
+    def n_rule_nodes(self) -> int:  # numpydoc ignore=RT01
+        """Number of nodes of the rule the maps were folded from."""
+        return self.n_nodes if self.rule_nodes is None else self.rule_nodes
 
     @property
     def n_components(self) -> int:  # numpydoc ignore=RT01
@@ -277,7 +288,9 @@ class ModalTransformTables(Displayed):
             "model_id": self.model_id,
             "policy_id": self.policy_id,
             "n_modes": self.n_modes,
-            "n_nodes": self.n_nodes,
+            # The rule's count, not the folded one: which nodes fold is decided by
+            # bits, and two machines may round a provider's field differently.
+            "n_nodes": self.n_rule_nodes,
             "n_components": self.n_components,
             "n_omega": len(self.omega),
             "n_omega_fine": len(self.omega_fine),
@@ -338,6 +351,13 @@ class ModalTransformTables(Displayed):
         if self.omega[0] < 0 or self.omega_fine[0] < 0:
             raise ModeError("frequency grids must be non-negative")
         self._validate_arrays()
+        if self.rule_nodes is not None and not (
+            isinstance(self.rule_nodes, int) and self.rule_nodes >= self.n_nodes
+        ):
+            raise ModeError(
+                f"rule_nodes counts the rule the {self.n_nodes} nodes were folded "
+                f"from, an int at least that, got {self.rule_nodes!r}"
+            )
 
     def _validate_arrays(self) -> None:
         """Copy, check and freeze every leaf against the extents the record declares."""
@@ -675,9 +695,15 @@ def node_classes(
     then one row, and their columns of Q add: the projection of a response the two
     share is the sum of their weighted columns. Folding them is exact. It is what an
     azimuthally uniform field on a full polar rule gives -- an LP sector of
-    azimuthal order zero, whose ``cos(0 theta)`` is exactly one, takes the same
+    azimuthal order zero, whose ``cos(0 theta)`` is exactly one, can take the same
     value at every angle of a radius -- and it is read from the samples, never
-    assumed from the family.
+    assumed from the family. Bits decide it, so it is as reliable as the provider's
+    arithmetic: the two angles of the default rule, at ``pi/2`` and ``3 pi/2``, put
+    the nodes on the y axis, where the radius is recovered exactly and the pair
+    folds; on a rule of more angles the radius computed back from ``r cos theta``
+    and ``r sin theta`` agrees bit for bit only at some of them, so fewer nodes
+    fold and how many may differ between machines. The record's identity therefore
+    counts the rule's nodes (``ModalTransformTables.rule_nodes``).
 
     Parameters
     ----------
@@ -983,6 +1009,7 @@ def modal_transform_tables(
         reference.gauge_id,
         reference.physical_id,
         policy_id,
+        nodes,
     )
 
 

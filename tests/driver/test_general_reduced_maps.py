@@ -241,3 +241,36 @@ def test_a_run_on_one_component_is_the_run_on_three(backend, monkeypatch):
     scale = float(np.max(np.abs(full)))
     assert scale > 0.0
     assert_allclose(reduced, full, rtol=0.0, atol=1e-12 * scale)
+
+
+def test_a_folded_record_s_identity_counts_its_rule_s_nodes():
+    """Which nodes fold is decided by bits a machine may round differently, so the
+    identity a resume or a rebuild compares counts the rule's nodes, not the folded
+    ones; the record refuses a rule smaller than its own nodes."""
+    grid = grin_grid()
+    table = route(grin_guide(grid, knots=9), grid).reference_table
+    assert table is not None
+    folded = modal_transform_tables(table, grid.omega, profile_error=0.0)
+    full = modal_transform_tables(table, grid.omega, profile_error=0.0, fold=False)
+    assert folded.n_nodes < folded.n_rule_nodes == full.n_nodes
+    assert folded.identity == full.identity
+    with pytest.raises(ModeError, match="rule_nodes counts the rule"):
+        replace(folded, rule_nodes=folded.n_nodes - 1)
+
+
+def test_reference_tables_hold_only_their_own_fields():
+    from solprop.exceptions import OutputError  # noqa: PLC0415
+    from solprop.processing.modal import ReferenceTables  # noqa: PLC0415
+
+    grid = grin_grid()
+    lp = route(grin_guide(grid, knots=9), grid)
+    fields = lp.reference()
+    assert fields is not None
+    assert ReferenceTables(lp.tables, fields).fields is fields
+    with pytest.raises(OutputError, match="held without fields"):
+        ReferenceTables(lp.tables, None)
+    other_grid = general_grid()
+    other = route(general_guide(grid=other_grid), other_grid).reference()
+    assert other is not None
+    with pytest.raises(OutputError, match="not the tables' reference"):
+        ReferenceTables(lp.tables, other)

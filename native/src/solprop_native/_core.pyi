@@ -597,6 +597,8 @@ class StatisticsPlan:
     def packed_size(self) -> int: ...
 
 class Workspace:
+    # Consumes `problem`: its arrays move into the workspace and it is left empty,
+    # so a lowered problem builds one workspace.
     def __init__(self, problem: Problem) -> None: ...
     def start(
         self, run: Mapping[str, object], host_source: object | None = None

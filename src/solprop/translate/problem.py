@@ -1463,6 +1463,14 @@ class PropagationProblem:
                 "modal route, whose channels act in the guide's node regions"
             )
         if tables is not None and leaf.regions is not None:
+            if tables.n_components != MAX_N_COMPONENTS:
+                # The backends execute the dispersive channels on the three
+                # Cartesian components; translation keeps three beside a gas fill.
+                msg = (
+                    f"responses.dispersive_kerr acts on {MAX_N_COMPONENTS} Cartesian "
+                    f"components and the modal tables carry {tables.n_components}"
+                )
+                raise TranslationError(msg)
             declared = int(np.max(tables.region_index)) + 1
             if int(np.max(leaf.regions)) >= declared:
                 msg = (

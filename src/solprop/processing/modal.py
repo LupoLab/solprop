@@ -84,10 +84,36 @@ class ReferenceTables:
     fields : solprop.translate.modal_tables.ModalReference or None
         The E/H reference at the guide's position, or ``None`` for a moving guide,
         which is solved again at each plane's own position.
+
+    Raises
+    ------
+    OutputError
+        If the fields are absent beside a fixed guide's tables or present beside a
+        moving guide's, or are not on the tables' bins, channels and gauge.
     """
 
     tables: ModalTransformTables
     fields: ModalReference | None
+
+    def __post_init__(self) -> None:
+        """Check the fields belong to the tables."""
+        tables, fields = self.tables, self.fields
+        if (fields is None) != tables.moves:
+            msg = (
+                "a moving guide's tables are held without fields, and a fixed guide's "
+                "with the reference rebuilt beside them"
+            )
+            raise OutputError(msg)
+        if fields is not None and (
+            not np.array_equal(fields.omega, tables.omega)
+            or fields.electric.shape[2] != tables.n_modes
+            or fields.gauge_id != tables.gauge_id
+        ):
+            msg = (
+                "these fields are not the tables' reference: their bins, channels or "
+                "gauge differ; rebuild both with reference_tables"
+            )
+            raise OutputError(msg)
 
 
 def _require_general(output: Output, name: str) -> RunMetadata:
@@ -360,7 +386,8 @@ def _plane_rule(
     - ``position``: the plane's own position, m.
     - Returns: node positions, shape ``(n_nodes, 2)`` in m, and weights in m^2.
     """
-    if tables.fields is not None:
+    if not tables.tables.moves:
+        assert tables.fields is not None
         return tables.fields.node_xy, tables.fields.weights
     try:
         _, rule = _moved_rule(guide, position)
@@ -389,7 +416,8 @@ def _plane_reference(
 
     - ``position``: the plane's own position, m.
     """
-    if tables.fields is not None:
+    if not tables.tables.moves:
+        assert tables.fields is not None
         return _PlaneReference(
             tables.fields.electric, tables.fields.magnetic, tables.fields.weights
         )

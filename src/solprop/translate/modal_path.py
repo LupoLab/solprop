@@ -311,6 +311,7 @@ def path_transform_tables(
         reference.gauge_id,
         reference.physical_id,
         policy_id,
+        nodes,
     )
 
 

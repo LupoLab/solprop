@@ -205,12 +205,12 @@ def test_the_coefficient_dual_recovers_the_amplitudes_it_synthesised(
 
 
 def test_a_moving_or_mismatched_reference_is_refused_by_name(tables):
-    """A moving guide has no one entrance reference, and the shapes are checked."""
-    without = ReferenceTables(tables.tables, None)
+    """A fixed guide's tables are held with their reference, a moving guide's
+    without one, and the shapes are checked."""
     shape = (tables.tables.n_nodes, 3, len(tables.tables.omega))
     zeros = np.zeros(shape, complex)
-    with pytest.raises(OutputError, match="a moving guide's"):
-        channel_amplitudes(zeros, zeros, without)
+    with pytest.raises(OutputError, match="a moving guide's tables are held"):
+        ReferenceTables(tables.tables, None)
     with pytest.raises(OutputError, match="the nodal fields have shapes"):
         channel_amplitudes(zeros[:, :, :-1], zeros[:, :, :-1], tables)
 
@@ -707,8 +707,12 @@ def test_a_reference_on_another_grid_is_refused(run, tables, guide):
         electric_field(run, tables=other, plane=-1, guide=guide)
     moved = np.array(tables.tables.omega, dtype=float)
     moved[len(moved) // 2] *= 1.0 + 1e-6
+    assert tables.fields is not None
+    # The fields move with the tables, so the pair is self-consistent and only the
+    # run's own axis can tell it is not the run's.
     shifted = ReferenceTables(
-        dataclasses.replace(tables.tables, omega=moved), tables.fields
+        dataclasses.replace(tables.tables, omega=moved),
+        dataclasses.replace(tables.fields, omega=moved),
     )
     assert dict(shifted.tables.identity) == dict(tables.tables.identity)
     with pytest.raises(OutputError, match="rebuild the route on this run"):
