@@ -105,6 +105,8 @@ native::Problem modal_problem(const bool real_form, const std::size_t chunk,
   problem.general.node_chunk = chunk;
   problem.general.pad_scale = 2.0;
   problem.general.epsilon0 = 1.0;
+  // Every channel over the whole band (solprop SEP 55).
+  problem.general.channel_mask.assign(kModes * problem.dims.n_omega, 1U);
   const auto maps = kNodes * kComponents * kModes * problem.dims.n_omega;
   for (std::size_t index = 0; index < maps; ++index) {
     problem.general.synthesis.emplace_back(fill(index, 1.0), fill(index + 97, 0.5));
@@ -432,6 +434,24 @@ TEST(GeneralModal, MalformedDataIsRefusedBeforeAllocation) {
   auto infinite = modal_problem(true, 2, false);
   infinite.general.tensor[3] = std::numeric_limits<double>::infinity();
   EXPECT_THROW(native::GeneralState state(infinite), std::invalid_argument);
+}
+
+// solprop SEP 55: one row of bins per channel, none outside the active band, and no
+// mask off the general route.
+TEST(GeneralModal, AMalformedChannelMaskIsRefusedBeforeAllocation) {
+  auto short_mask = modal_problem(true, 2, false);
+  short_mask.general.channel_mask.pop_back();
+  EXPECT_THROW(native::GeneralState state(short_mask), std::invalid_argument);
+  auto outside = modal_problem(true, 2, false);
+  outside.grid.active_mask[0] = 0U;
+  EXPECT_THROW(native::GeneralState state(outside), std::invalid_argument);
+  auto partial = modal_problem(true, 2, false);
+  partial.grid.active_mask[0] = 0U;
+  for (std::size_t mode = 0; mode < kModes; ++mode)
+    partial.general.channel_mask[mode * partial.dims.n_omega] = 0U;
+  // A channel absent from a bin the band holds is a partial support, not an error.
+  partial.general.channel_mask[partial.dims.n_omega + 1] = 0U;
+  EXPECT_NO_THROW(native::GeneralState state(partial));
 }
 
 TEST(GeneralModal, FullAndTailTransformsUseTheDedicatedPolicy) {

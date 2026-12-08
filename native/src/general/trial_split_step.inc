@@ -341,12 +341,13 @@ void GeneralWorkspace::split_step(const double dz, const ComplexView2& advanced)
         coarse(column, index) = inverse_n * advanced(column, index);
       });
   split_columns(dz);
-  const auto active = active_mask_;
+  // The product in time spreads a column across every bin: the hard mask after it.
+  const auto active = column_mask();
   launch::parallel_for(
       "solprop_native.absorber.split_commit",
       Range2(execution_space_, {0, 0}, {problem_.n_columns(), problem_.dims.n_omega}),
       KOKKOS_LAMBDA(const std::size_t column, const std::size_t index) {
         advanced(column, index) =
-            active(index) != 0U ? coarse(column, index) : Complex{};
+            active(column, index) != 0U ? coarse(column, index) : Complex{};
       });
 }

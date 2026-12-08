@@ -274,8 +274,8 @@ of the active band (`solprop.linear.channel_band`). Below its limit a channel's
 amplitude, its linear operator, its nonlinear prefactor and its rows of the maps are
 zero, and the hard mask of every march and the in-stage absorber keep them exactly
 zero, so the Kerr term conserves energy, or photon number in the analytic form, on the
-channels that are present. The reference backend runs such a guide; solprop-native
-refuses one by name until SEP 55's phase 5.
+channels that are present. Both backends run such a guide, and agree to rounding on
+every march under either absorber scheme.
 
 Where light reaches a limit, the channel's spectrum has a step there, and a step in
 frequency is a slow tail in time. The temporal collar absorbs that tail, so a channel

@@ -1172,17 +1172,6 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
                 "the TDSE response runs on the native CPU build; this build is "
                 f"{space} (solprop SEP 49)"
             )
-        case GeneralRoute(channel_mask=mask) if not np.all(
-            np.asarray(mask) == np.asarray(mask)[0]
-        ):
-            # solprop SEP 55 phase 5 builds the per-channel mask into every march;
-            # until then a problem whose channels have different bins is refused.
-            raise BackendError(
-                "solprop-native does not yet execute a general modal guide whose "
-                "channels have different supports (solprop SEP 55, phase 5); run it "
-                "on backend='numpy_ref', or build the guide with cutoff='refuse' and "
-                "no limits"
-            )
         case (
             ModalRoute()
             | GeneralRoute()

@@ -291,7 +291,10 @@ struct Problem {
       owning response plus one and zero for none. Empty otherwise. The map terms are
       map_intervals x map_n_deg Chebyshev coefficients along z, one for a constant
       guide; a moving guide's are combined per stage over
-      TrialScalars::transform_weights. */
+      TrialScalars::transform_weights. The channel mask (modes, n_omega) is each
+      channel's bins (solprop SEP 55, `route.channel_mask`): the active mask from the
+      channel's limit up, which the route's hard mask and in-stage absorber write that
+      channel through in place of the active mask. */
   struct General {
     bool enabled{};
     bool real_form{};
@@ -302,6 +305,7 @@ struct Problem {
     std::vector<Complex> synthesis, projection, frequency_factor, delayed_spectrum;
     std::vector<double> tensor, delayed_tensor;
     std::vector<std::size_t> node_response;
+    std::vector<unsigned char> channel_mask;
   };
   /** solprop's linear.coupled_flow. `slot` (n_omega) numbers the bins a section's
       generator is non-zero at 1, 2, ... in increasing frequency, zero elsewhere. With
@@ -588,7 +592,8 @@ struct Problem {
       fields::array("delayed_spectrum", &G::delayed_spectrum),
       fields::array("tensor", &G::tensor),
       fields::array("delayed_tensor", &G::delayed_tensor),
-      fields::array("node_response", &G::node_response));
+      fields::array("node_response", &G::node_response),
+      fields::array("channel_mask", &G::channel_mask));
 }
 
 [[nodiscard]] constexpr auto describe(const Problem::Flow* /*unused*/) {

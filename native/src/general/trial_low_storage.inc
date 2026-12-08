@@ -660,7 +660,7 @@ void GeneralWorkspace::low_storage_modal_pass(const std::size_t pass, const doub
           source = prefactor * terms.window(index) *
                    (terms.general ? terms.general_source(column, index)
                                   : terms.projected(column, terms.crop(index)));
-          if (terms.in_stage_absorber && terms.active(index) != 0U)
+          if (terms.in_stage_absorber && terms.active(column, index) != 0U)
             source += terms.absorber(column, terms.crop(index));
         }
         Complex flow(1.0, 0.0);

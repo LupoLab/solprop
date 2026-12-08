@@ -37,7 +37,6 @@ from solprop.boundaries import (
     split_rate_buckets,
 )
 from solprop.exceptions import (
-    BackendError,
     ChannelSupportWarning,
     GeneralModalBasisWarning,
     TranslationError,
@@ -217,14 +216,6 @@ def test_a_mask_with_a_channel_present_nowhere_is_refused(partial):
     bad.flags.writeable = False
     with pytest.raises(TranslationError, match=r"holds no bin for channel\(s\) 3"):
         problem._check_channel_mask(bad)
-
-
-def test_the_native_build_refuses_unequal_channel_rows_by_name(partial):
-    native = pytest.importorskip("solprop_native")
-    grid = grin_grid()
-    problem, request = _problem(partial, np.zeros((4, 1, grid.n_omega), complex))
-    with pytest.raises(BackendError, match="different supports"):
-        native.NativeBackend(problem, request)
 
 
 def _spied(backend, problem):

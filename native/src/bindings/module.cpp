@@ -481,6 +481,7 @@ BoundStatisticsPlan::BoundStatisticsPlan(const nb::dict values) {
     plan->n_absorbed = nb::cast<std::size_t>(values["n_absorbed"]);
     plan->root = table_from<std::complex<double>>(values["root"]);
     plan->spectral_prefactor = nb::cast<double>(values["spectral_prefactor"]);
+    plan->edges = real_vector(exact_array<RealInput>(values["edges"]));
     const auto widths = nb::cast<int>(values["widths"]);
     if (widths < 0 || widths > 4)
       throw std::invalid_argument("a statistics plan's width rule is 0 to 4");

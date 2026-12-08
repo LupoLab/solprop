@@ -5,7 +5,8 @@ up, given by the new `solprop.linear.channel_band`. On this route it replaces th
 mask in the in-stage absorber term and in the hard mask of every march, under both
 absorber schemes, and the operator, the prefactor and the maps are zero outside it. A
 guide whose channels all cover the band has the active mask in every row and runs as
-before. solprop-native refuses a problem whose rows differ, until SEP 55's phase 5.
+before. Both backends run it: solprop-native reads the mask at the same sites, per
+column, and evaluates the new `edge_energy` statistic.
 `ProviderChannelMode` gains `limit` (`None` for a channel with the guide's whole band)
 and `collar`; `ModalGuide.from_provider` and `ModalGuide.on_grid` take
 `cutoff_collar`, the relative width of an absorbing window above each channel's limit
