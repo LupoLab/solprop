@@ -6,12 +6,12 @@
 | **Title** | A transverse index profile on the free-space grids |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | Opus 5.5 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Feature |
 | **Created** | 2026-12-08 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-12-08 by John Travers in pull request [#982](https://github.com/LupoLab/solprop/pull/982), after the three AI reviews and the author's own review recorded in Part III. |
 | **Requires** | [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the flux measure); [SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md) (transverse boundaries) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -77,6 +77,11 @@ along it: a gas jet, or a thermal lens. Issue #371 names these. It is left there
 - A transverse index profile on `RadialGrid`, `FreeGrid` and `LineGrid`: one continuous,
   piecewise differentiable shape function and an index contrast $\Delta$ of at most
   0.01, on a `SpatialMedium` that is itself constant along z.
+- Both time grids the routes take, a `FieldGrid` and an `EnvelopeGrid`. Nothing in §4
+  depends on which: the profile, the planes and the remainder act frequency by
+  frequency on the grid's own bins. The author expects supercontinuum runs to be made
+  mostly on an envelope grid, whose state is smaller (§6.3). The general modal route
+  takes a field grid only, so the comparisons with it (V9, V20) are made on one.
 - The model of §4: the local-wavenumber polarisation, the lattice of phase planes and
   the in-stage remainder; with the routes' existing responses, launch, noise, energy
   statistic, transverse boundaries and output.
@@ -131,8 +136,8 @@ Where the pieces are:
 - `native/src/general/trial_separable.inc` and `separable_layout.hpp`: the same stage
   and the same element-by-element coefficients on the native CPU and device builds. A
   device has a faster path for an envelope Kerr run (`volume_kerr_` in `setup.cpp`),
-  which transforms in three dimensions at once and whose faster order an in-stage term
-  switches off.
+  which transforms in three dimensions at once (a transform of rank 3) and whose faster
+  order an in-stage term switches off.
 - `src/solprop/stepper/schedule.py`: `StepTargets` and `landing`, the positions an
   adaptive march must land on.
 
@@ -762,10 +767,14 @@ in-stage term with its half-step flow tabulated, four with it recomputed):
 | Cartesian 256 × 256, 6 145 bins | 6.4 GB | 97 GB | 26 to 32 GB |
 | Cartesian 128 × 128, 40 961 bins | 10.7 GB | 161 GB | 43 to 54 GB |
 | Cartesian 256 × 256, 40 961 bins | 43 GB | 644 GB | 172 to 215 GB |
+| Cartesian 128 × 128, envelope grid, 27 648 to 32 768 bins | 7.2 to 8.6 GB | 109 to 129 GB | 29 to 43 GB |
+| Cartesian 256 × 256, envelope grid, 27 648 to 32 768 bins | 29 to 34 GB | 435 to 515 GB | 116 to 172 GB |
 
 These are the state alone, without the buffers of the chunks. The radial row takes the
 Cartesian counts, which were not checked against the radial ledger, and leaves out the
-stored phases of rule 1, three more copies. Against the three recorded devices
+stored phases of rule 1, three more copies. The envelope rows are for the 40 ps window
+at limits of 600 nm to 2 µm and of 550 nm to 2 µm, from the grid's constructor without
+the third harmonic (the third review's figures). Against the three recorded devices
 (`docs/dev/benchmarking.md`), at the use case's time grid, a 40 ps window:
 
 | Device | 128 × 128 | 256 × 256 |
@@ -774,12 +783,22 @@ stored phases of rule 1, three more copies. Against the three recorded devices
 | NVIDIA H200, 141 GB | the low-storage march only | neither |
 | AMD Instinct MI325X, 256 GB | either march | the low-storage march, if the chunk buffers leave room |
 
-A window of 6 ps fits at 256 × 256 under either march on the two larger devices. The
-lattice makes a fixed schedule natural for the low-storage march: its steps are the
-intervals. The recorded CPU rows stop at 36 threads. The large node of this SEP is the
-recorded 2 × AMD EPYC 7763 cluster node at its full width of 128 cores, with a rented
-instance of the same width beside it where one is used; scaling over the node is
-measured there.
+A window of 6 ps fits at 256 × 256 under either march on the two larger devices. On an
+envelope grid of the 40 ps window the 141 GB device holds 128 × 128 under the
+low-storage march with room to spare, and under `RungeKutta()` only if the chunk
+buffers leave room; at 256 × 256 the low-storage march is at that device's limit. The
+A40 holds no case at the 40 ps window on the field grid and serves parity (V14) and the
+short-window benchmark. The lattice makes a fixed schedule natural for the low-storage
+march: its steps are the intervals.
+
+The recorded CPU rows stop at 36 threads. This SEP measures on two large CPU machines:
+the recorded 2 × AMD EPYC 7763 cluster node at 64 cores and at its full width of 128,
+and a rented AMD EPYC Zen 5 instance of 64 cores, the kind of machine the native step
+times below were taken on. A state of tens of gigabytes on a node of two sockets raises
+a question the small benchmarks do not. pnps advises one process for each NUMA domain
+at this size ([its clusters page](https://github.com/LupoLab/pnps/blob/v0.2.1/docs/clusters.md)), which a single run cannot follow. The
+performance phase therefore measures where the state's memory and the threads are
+placed across the sockets, and where the scaling over the node stops.
 
 **Reducing the Cartesian state** is a deliverable of the performance phase, because
 memory decides which runs are possible. Its goal: 256 × 256 at the use case's time grid
@@ -797,7 +816,8 @@ are examined:
    result.
 3. *The window.* The time window follows the walk-off over the fibre's length, 24 ps
    per metre here, so a run of 10 or 20 cm needs a fraction of 40 ps.
-4. *An envelope grid.* It removes the oversampling of the transforms in time, the
+4. *An envelope grid.* A choice of the run and not a change to the code (§2). It
+   removes the oversampling of the transforms in time, the
    larger part of a step, and it holds fewer bins: for the use case's band and window
    between 0.67 and 0.80 of the field grid's, by the two grids' own constructors. That
    saving overlaps the first candidate's and does not multiply with it.
@@ -823,13 +843,44 @@ phases are formed (59 s with the scratch array). A metre at planes every 31 µm 
 32 000 steps: that run is for a GPU or a large node, and for shorter windows first. The
 radial run is two orders of magnitude smaller.
 
-**Benchmarks and targets.** Five cases are registered in a named set, `sep57`, of
+**Step times of the native build on the Cartesian route** exist at a large state for a
+run without a profile. pnps drives this route on an envelope grid with a Kerr response
+and publishes them for `LowStorageRungeKutta(scheme="rk4ip")`, four evaluations a step
+([its performance page](https://github.com/LupoLab/pnps/blob/v0.2.1/docs/performance.md)). At 768 × 768 × 600, a state of 3.5 × 10⁸ elements and
+5.7 GB a copy: 227 ms a step on an NVIDIA H200, 1.64 s on 64 cores of an AMD EPYC Zen 5
+and 10.5 s on 16 cores of an AMD EPYC 7513. At 384 × 384 × 600: 51.6 ms, 0.38 s, and
+1.07 s on an Apple M5 Max at 18 threads. That is 0.64 ns an element a step on the
+device and 4.6 ns on the 64 cores. Its low-storage march held 4.1 copies of the state
+and its replayed `dopri5` about fifteen, the counts of §3, and a Raman response added
+about 40 % to a step on a CPU.
+
+At the same cost an element, a low-storage step at 128 × 128 on an envelope grid of
+32 768 bins (5.4 × 10⁸ elements) is about 0.35 s on that device without a profile, and a
+metre of 32 000 intervals about three hours. The numpy times above put the same four
+evaluations on the field grid at 27 s. The numpy times are therefore no guide to a
+device; they are kept for the ratios of the targets below, which are CPU ratios. The
+extrapolation is by element count from another shape and is not a measurement, and it
+is for an envelope grid: the field grid's real transforms of 163 840 samples at each
+point cost more an element, by a factor not measured. The performance phase replaces
+both with measurements.
+
+**On an envelope grid the profile is a larger share of a step.** The transforms in time
+are of the bins' own length there and no longer the larger part, and the profile adds
+only transverse transforms. By the count above, an interval of the low-storage march is
+8 transverse transforms and 8 passes in time without a profile and 19 and 8 with one:
+1.7 times if the two kinds cost alike, and 1.4 with the scratch array of Q4 (15 and 8).
+It is more beside the device's rank-3 path, which takes the plane's transforms and the
+time's at once and loses its faster order beside the remainder (§6.2).
+
+**Benchmarks and targets.** Seven cases are registered in a named set, `sep57`, of
 `benchmarks/registry.py`, each a window of ten intervals on a fixed schedule:
-`index_radial` (200 points, the use case's time grid) and `index_cartesian_128`
-(128 × 128, 6 145 bins), each beside the same run with no profile. They are measured on
-the recorded hardware of `docs/dev/benchmarking.md`, at one thread and at the
-production width, on its three devices, and on the large node at 64 and 128 cores, for
-which new hardware files are added.
+`index_radial` (200 points, the use case's time grid), `index_cartesian_128`
+(128 × 128, 6 145 bins) and `index_cartesian_128_envelope` (the same grid, window and
+limits on an envelope grid, with a Kerr response alone so that a device takes its
+rank-3 path), each beside the same run with no profile; and the taper case below. They
+are measured on the recorded hardware of `docs/dev/benchmarking.md`, at one thread and
+at the production width, on its three devices, and on the two large CPU machines named
+above, for which new hardware files are added.
 
 - Radial: the profile costs at most 1.4 times the wall time per step of the run without
   it. The bound is the operation count above (1.36 in matrix work, less overall) with a
@@ -837,6 +888,10 @@ which new hardware files are added.
 - Cartesian: at most 1.5 times, with the remainder in its own pass. The bound is the
   count above at the orientation times (66 s against 48 s, 1.39) with a margin for
   forming the phases. The scratch-array form is measured beside it.
+- Cartesian on an envelope grid: recorded on every machine and device without a
+  target. Its ratio is expected above the field grid's, about 1.7 by the count above,
+  and it is the case on which Q4's scratch array and the loss of the rank-3 order bear
+  most.
 - A taper case, `index_radial_taper`, is recorded beside `index_radial`, without a
   target.
 - A profile adds no copy of the state on the Cartesian grid in the form with its own
@@ -846,7 +901,7 @@ which new hardware files are added.
   transforms and sines and cosines cost differently there.
 - The device build agrees with the CPU build on both cases within budget rows added to
   the parity ladder for the plane and the remainder (V14).
-- Recorded, without a target: wall time per step and peak memory of the four cases on
+- Recorded, without a target: wall time per step and peak memory of the six cases on
   each machine and device; the speed-up from one thread to the production width and to
   the full width of the largest node, with the share of a step that is batched over
   points and over bins; and the largest Cartesian grid each device holds at each of the
@@ -867,18 +922,18 @@ the package.
 |---|---|---|---|
 | V1 | No profile | A run with zero contrast against the run without a profile, ten steps on the same schedule, each backend | Bit identity: the same code path |
 | V2 | Constant offset | A profile with $f \equiv 1$ against a run in the uniform medium of index $n_{\rm ref}\sqrt{1 - 2\Delta}$: the phase of each column after ten intervals | The planes commute with $\mathsf K_z$ here, so the difference is the model's, a closed form column by column: $\mathsf A U$ of §4.3 against $\sqrt{\mathsf K_z^2 + V} - \mathsf K_z$, with $\mathsf A = 1$ outside the window |
-| V3 | Mode spectrum | The phase rate of each bound radial mode of the fibre of §2, launched as its own profile, over ten intervals, at 600 nm, 1064 nm and 2.1 µm | Equation (2) for the modes that do not reach the cladding; for all, the eigenvalues of $\mathsf M^{1/2}$ formed densely in the test at one frequency; the errors of §4.2 and §4.4 as phase 1 measures them |
+| V3 | Mode spectrum | The phase rate of each bound radial mode of the fibre of §2, launched as its own profile, over ten intervals, at 600 nm, 1064 nm and 2.1 µm, on a field grid and on an envelope grid | Equation (2) for the modes that do not reach the cladding; for all, the eigenvalues of $\mathsf M^{1/2}$ formed densely in the test at one frequency; the errors of §4.2 and §4.4 as phase 1 measures them |
 | V4 | The lattice against its spacing | V3's error at four spacings, each half the last; and the composition alone on a paraxial flow | On the paraxial flow, a factor 16 for each halving. On the routes' flow, the measured table, tending to a factor 4; the second difference of the spacings within 0.1 rad/m of its true value at the default spacing |
 | V5 | Self-imaging | The on-axis intensity of a Gaussian beam over ten periods, linear | The same beam propagated by the dense exponential of $\mathsf M^{1/2}$ formed in the test at one frequency, which includes the cladding and the light that is not guided; the lattice error of V3 |
 | V6 | Energy, linear | The `energy` statistic at unit boundaries over ten units, for the 10 µm beam and for a beam narrow enough to put a per cent of its power outside the window | No drift; a variation within the measured bound for the first, and within the power outside the window for the second (§4.3) |
-| V7 | Energy and order, Kerr | The same with a Kerr response, absorbers off; and the field of a pulse after two periods at three spacings against a fourth, finer one, with a Kerr term strong enough to change the result. This is the test of §4.4's statement that the phases commute with the responses: at one frequency they do so trivially | The integration error at the run's `rtol`, as on the route without a profile; the linear case's error at each spacing, within a factor two (§4.4) |
+| V7 | Energy and order, Kerr | The same with a Kerr response, absorbers off, on a field grid and on an envelope grid; and the field of a pulse after two periods at three spacings against a fourth, finer one, with a Kerr term strong enough to change the result. This is the test of §4.4's statement that the phases commute with the responses: at one frequency they do so trivially | The integration error at the run's `rtol`, as on the route without a profile; the linear case's error at each spacing, within a factor two (§4.4) |
 | V8 | Radial against Cartesian against line | A centred beam in the same fibre on `RadialGrid` and `FreeGrid`, linear and with Kerr, ten intervals; the graded slab on `LineGrid` against the one-dimensional form of (2), $\beta_g = k\sqrt{1 - \epsilon(g + \tfrac12)}$ with $g$ the mode index from zero | The two grids' own transverse resolution errors, measured by refining each |
-| V9 | Against the modal route | The fibre of §2 on the radial grid against `GradedIndexProvider` with seven `LP0m` channels: the propagation constants, and the on-axis intensity over ten periods with Kerr at low power | The provider's discretisation error, which falls as the square of the element count and is the larger term (#980); the lattice error |
+| V9 | Against the modal route | The fibre of §2 on the radial grid and a field grid against `GradedIndexProvider` with seven `LP0m` channels: the propagation constants, and the on-axis intensity over ten periods with Kerr at low power | The provider's discretisation error, which falls as the square of the element count and is the larger term (#980); the lattice error |
 | V10 | Remainder window | V3 with the window at one, two and four times the numerical aperture | Reported; the default is the smallest that leaves V3 unchanged at its tolerance |
 | V11 | Cut-off | A beam launched at a wavelength where part of it is beyond cut-off: the energy left after the radiated light has reached the collar, against the launch's share in the bound modes from `mode_amplitudes`; the monitor's verdict | SEP 40's return budget; the projection's error (V15) |
 | V12 | Offset and tilt | A beam launched off axis on the Cartesian grid, linear: the centroid's oscillation over ten periods | The ray period of the parabola, $2z_p$; the lattice error |
 | V13 | Refusals | Each refusal of §5, in the phase that introduces it | Fires; does not fire one step inside the limit |
-| V14 | Parity | `numpy_ref` against native, and the CPU build against a device, on a fixed schedule over ten intervals, each grid, with Kerr and Raman; the same for a taper | New budget rows for the plane and the remainder beside the routes' rows in `tests/backends/free_rows.py` and the parity ladder, each derived from the operation's rounding as the existing rows are |
+| V14 | Parity | `numpy_ref` against native, and the CPU build against a device, on a fixed schedule over ten intervals, each transverse grid and both time grids, with Kerr and Raman, and on a device the envelope run with Kerr alone, which takes the rank-3 path; the same for a taper | New budget rows for the plane and the remainder beside the routes' rows in `tests/backends/free_rows.py` and the parity ladder, each derived from the operation's rounding as the existing rows are |
 | V15 | Mode projection | `mode_amplitudes` of a launched single mode | One in its own channel to the quadrature and discretisation error, measured |
 | V16 | Saved planes, snapshots, statistics and resume | On a fixed schedule: a run saved at several planes against one laid out on the same lattice and saved only at its end; a run with periodic statistics and snapshots against the same run without; a run asked to stop inside a unit and resumed, and one resumed from a snapshot, each against the run not interrupted; a run that fails inside a unit | Bit identity at the common planes and at the end: the lattice and the phases applied are the same. The failed run falls back as §4.4 says. With the adaptive march a resume resets the controller's memory, as today, and the comparison is to the run's tolerance |
 | V17 | Collar and noise | The collar's design check with a profile, for a launch the guide holds and for one it does not; input noise with a profile against the same draw without | The check passes and refuses as SEP 40 sets out; the draw is the same, bin for bin |
@@ -1031,7 +1086,8 @@ elements and not of this proposal; it is issue #980.
   multiplication, as proposed, or stored where memory allows.
 - Q7, the large CPU node, was answered by the author on 2026-12-08: nodes of 64 and 128
   cores are available, on the cluster and rented. §6.3 names the recorded 2 × AMD EPYC
-  7763 node at its full width; its memory is recorded with the measurement.
+  7763 node at 64 and 128 cores and, since the author's review, a rented AMD EPYC Zen 5
+  instance of 64 cores beside it; the memory of each is recorded with the measurement.
 - Q8, whether the gas stays in this SEP, was decided by the author on 2026-12-08: it is
   split off (§4.8).
 
@@ -1106,6 +1162,27 @@ elements and not of this proposal; it is issue #980.
   been reviewed.
 - 2026-12-08: Tracking issue #981 opened, and the draft's pull request, on the author's
   word.
+- 2026-12-08: The author read the draft and raised two points. First, that §6.3 take
+  the native step times pnps publishes for the Cartesian route, which the drafting
+  agent had found in that package's performance page: the paragraph on native step
+  times, the second CPU machine and the question of placement across sockets (Q7) are
+  that change. Second, whether both time grids are covered, since supercontinuum runs
+  are expected mostly on an envelope grid. The design does not depend on the grid, and
+  the text now says so (§2), with envelope rows in the memory table, an envelope
+  benchmark and its expected ratio (§6.3), and the envelope grid named in V3, V7, V9
+  and V14. The drafting agent read the conditions of the device's rank-3 path in
+  `native/src/general/setup.cpp` and the general route's refusal of an envelope grid in
+  `src/solprop/translate/general.py`. The step time extrapolated in §6.3 is by element
+  count and is not a measurement, and the ratio of 1.7 is a count of transforms. None
+  of this has had an AI review.
+- 2026-12-08: John Travers reviewed the draft and instructed that SEP 57 be Accepted.
+  The review raised the two points of the entry above. Status Accepted; review status
+  Reviewed. What has had no AI review is accepted as it stands: the changes that answer
+  the third review, and those of the entry above. The numbers of §4.2, §4.4 and §6.1
+  are a prototype's, at one frequency at a time outside the package, and phase 1
+  measures them again and decides Q1 and Q2 on them; a deviation goes in the phase
+  report. References 3, 4, 5, 8 and 9 remain unread and algorithm 4A was checked
+  against a preprint of reference 6 only, as recorded above. Part I is frozen.
 
 ### AI review — 2026-12-08
 
