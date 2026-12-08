@@ -983,10 +983,17 @@ Each check names its quantity and what sets its tolerance.
 6. **Relaunch.** A default-rate relaunch reproduces its parent at the exit plane
    (measured: $4.7\times10^{-5}$ over 2 cm at `rtol=1e-3`). Tolerance: the
    controller's.
-7. **No optical gain.** The work the source does on the field, per call and summed,
-   is not positive, and the pulse energy does not rise. Tolerance: the energy error
-   of the default-rate relaunch against its parent over the same distance (check 6).
-   The work is also reported for the bins within 1 eV of the line.
+7. **Source work.** The work the source does on the field, per call and summed
+   (SEP 12, section 4.9), is compared with the change of the pulse energy after the
+   linear loss, the collars and the flux out of the retained band are accounted
+   for. Tolerance: the energy error of the default-rate relaunch against its parent
+   over the same distance (check 6). The sign of the work is reported and is not a
+   criterion. With either hybrid policy the source is not the atom's whole
+   response, a reactive bound response returns energy for a time, and with a drive
+   band the atom is not driven by the whole field against which the work is
+   measured. The work is also reported for the bins within 1 eV of the line. An
+   earlier text required work that is never positive, which could reject a correct
+   source.
 8. **Backend parity.** `numpy_ref` and the native CPU build agree on a ten-step run
    with the fake provider and on one with an installed provider. Tolerance:
    summation bounds, as for helium.
@@ -1736,6 +1743,14 @@ themselves or whether the tests and the documentation build pass. Its findings:
   campaign's table of fitted rows.
 - **V14. Accepted.** Section 5 says that the complement does not require a window
   and that no run without one exists.
+
+One comment of the automated code review on the pull request, of 2026-12-06, had no
+answer: a control that requires the source's work never to be positive can reject a
+correctly assembled hybrid source (SEP 12, section 4.9). Accepted. Check 7 is now a
+balance of source work against the change of pulse energy, and the sign is reported
+and not required. Its other open comments were answered by earlier revisions: the
+definition of $\kappa_1$, the drive band recorded when unset, and the complement's
+form of check 4.
 
 The same reviewer's check of REP 6 found two points in text that this SEP shares,
 and both are corrected here: the band of "the pulse's own energies" in the table
