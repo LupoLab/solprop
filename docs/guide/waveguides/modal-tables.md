@@ -107,7 +107,10 @@ components the guide's electric field occupies
 $E_x$ alone, so its maps, its node transforms and its cubic carry one component and
 cost a third of a hybrid guide's, which keeps all three. A guide that declares a
 delayed (Raman) response or a gas fill keeps three, since those channels execute on
-three. Outside the
+three. Nodes that see the same field in the same material are also merged into one
+({py:func}`~solprop.translate.modal_tables.node_classes`), which is exact because
+every response is local: an azimuthally uniform field takes one value at every angle
+of a radius, so its run steps on one node per radius. Outside the
 table's band the record is explicitly zero rather than extrapolated, and a run whose
 active band leaves the guide's support is refused when the problem is assembled. The
 execution maps are built for a snapshot table only; a moving guide's maps come from

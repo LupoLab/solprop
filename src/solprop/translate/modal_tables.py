@@ -42,6 +42,7 @@ __all__ = [
     "field_components",
     "modal_reference",
     "modal_transform_tables",
+    "node_classes",
     "project_transverse_field",
     "projection_map",
 ]
@@ -100,9 +101,12 @@ class ModalTransformTables(Displayed):
         LP guide, whose field is ``E_x`` alone, carries one
         (:func:`field_components`).
     node_xy : numpy.ndarray
-        Node positions in m, shape (n_z, n_nodes, 2).
+        Node positions in m, shape (n_z, n_nodes, 2). A node may stand for several
+        of the rule's that see the same field in the same region
+        (:func:`node_classes`); its position is the first of them.
     weights : numpy.ndarray
-        Positive area weights in m², shape (n_z, n_nodes).
+        Positive area weights in m², shape (n_z, n_nodes): a folded node's is the
+        sum of its rule nodes'.
     region_index : numpy.ndarray
         Non-negative int32 material index per node, shape (n_nodes,).
     source_frequency_factor : numpy.ndarray
@@ -659,6 +663,72 @@ def field_components(*tables: DenseModalTable) -> int:
     return int(present[-1]) + 1 if present.size else 1
 
 
+def node_classes(
+    *tables: DenseModalTable,
+) -> tuple[Int[np.ndarray, " n_folded"], Int[np.ndarray, " n_nodes"]]:
+    """Return the nodes that stand for a rule's, and the one each node folds into.
+
+    Two nodes whose stored E is the same, bit for bit, in every channel at every
+    knot (and so in every cubic between the knots) and which lie in one material
+    region see the same field and the same material, so every response the maps
+    feed -- each local in the field -- is the same at both. Their rows of S are
+    then one row, and their columns of Q add: the projection of a response the two
+    share is the sum of their weighted columns. Folding them is exact. It is what an
+    azimuthally uniform field on a full polar rule gives -- an LP sector of
+    azimuthal order zero, whose ``cos(0 theta)`` is exactly one, takes the same
+    value at every angle of a radius -- and it is read from the samples, never
+    assumed from the family.
+
+    Parameters
+    ----------
+    *tables : solprop.modes.tables.DenseModalTable
+        The tracked references on one node rule, every position of a moving guide
+        included: a pair folds only if it agrees at all of them.
+
+    Returns
+    -------
+    representatives : numpy.ndarray
+        The first node of each class, ascending.
+    classes : numpy.ndarray
+        Each node's class, an index into `representatives`. A rule with no two
+        such nodes gives ``arange(n_nodes)`` for both.
+    """
+    first = tables[0]
+    nodes = int(first.nodes.weights.size)
+    region = np.ascontiguousarray(first.nodes.region_index, dtype=np.int64)
+    keys = [region.reshape(nodes, 1).view(np.uint8)]
+    for table in tables:
+        for row in table.samples:
+            for sample in row:
+                field = np.ascontiguousarray(sample.electric).reshape(nodes, -1)
+                keys.append(field.view(np.uint8))
+    _, firsts, inverse = np.unique(
+        np.concatenate(keys, axis=1), axis=0, return_index=True, return_inverse=True
+    )
+    # np.unique numbers classes in byte order; renumber them in node order, so
+    # that a rule with nothing to fold is returned as it is.
+    order = np.argsort(firsts)
+    rank = np.empty_like(order)
+    rank[order] = np.arange(order.size)
+    return firsts[order], rank[inverse.reshape(-1)]
+
+
+def _folded(
+    values: np.ndarray, classes: np.ndarray, count: int, axis: int
+) -> np.ndarray:
+    """Return `values` summed over each class's nodes along `axis`.
+
+    - ``classes``: each node's class (:func:`node_classes`); ``count`` classes.
+    - Returns: `values` itself when no two nodes share a class; otherwise the
+      class sums, each in node order.
+    """
+    if count == classes.size:
+        return values
+    order = np.argsort(classes, kind="stable")
+    starts = np.searchsorted(classes[order], np.arange(count))
+    return np.add.reduceat(np.take(values, order, axis=axis), starts, axis=axis)
+
+
 def _component_count(requested: int | None, occupied: int) -> int:
     """Return the component count a record keeps, checked against the field's.
 
@@ -767,6 +837,7 @@ def modal_transform_tables(
     z: ArrayLike | None = None,
     policy_id: str = "dense-knots-cubic-frequency",
     components: int | None = None,
+    fold: bool = True,
 ) -> ModalTransformTables:
     """Build the flat seam record of a snapshot table's maps on a run's grids.
 
@@ -817,6 +888,10 @@ def modal_transform_tables(
     components : int or None, optional
         Cartesian components the maps keep, at least the field's own; ``None``
         keeps exactly the ones it occupies (:func:`field_components`).
+    fold : bool, optional
+        Merge the nodes whose field and region are the same into one node with
+        their summed weight (:func:`node_classes`), which is exact; false keeps
+        every node of the rule.
 
     Returns
     -------
@@ -846,12 +921,18 @@ def modal_transform_tables(
     reference = table.samples[0][0]
     nodes, _, modes = reference.electric.shape
     kept = _component_count(components, field_components(table))
+    representatives, classes = (
+        node_classes(table) if fold else (np.arange(nodes), np.arange(nodes))
+    )
+    folded = int(representatives.size)
     inside_fine = (table.omega[0] <= fine) & (fine <= table.omega[-1])
     intervals = interval_count(len(positions))
     projection = np.zeros(
-        (intervals, 1, modes, nodes, kept, len(coarse)), np.complex128
+        (intervals, 1, modes, folded, kept, len(coarse)), np.complex128
     )
-    synthesis = np.zeros((intervals, 1, nodes, kept, modes, len(coarse)), np.complex128)
+    synthesis = np.zeros(
+        (intervals, 1, folded, kept, modes, len(coarse)), np.complex128
+    )
     band = 0
     for columns, electric, magnetic in band_chunks(table, coarse, float(table.z[0])):
         # Q = W^-1 conj(e) w / 4 at each bin (projection_map), and S is the stored
@@ -862,13 +943,15 @@ def modal_transform_tables(
         occupied = electric[:, :, :kept]
         projected = np.einsum("wmn,wqcn->wmqc", inverse, occupied.conj())
         projected *= weights[None, None, :, None] / 4
+        projected = _folded(projected, classes, folded, axis=2)
         projection[:, 0][..., columns] = np.moveaxis(projected, 0, -1)
-        synthesis[:, 0][..., columns] = np.moveaxis(occupied, 0, -1)
+        synthesis[:, 0][..., columns] = np.moveaxis(occupied[:, representatives], 0, -1)
         band += columns.size
     logger.debug(
-        "modal transform tables: %d channels on %d nodes, %d of %d coarse and %d of "
-        "%d fine frequencies inside the band, %d positions",
+        "modal transform tables: %d channels on %d of %d nodes, %d of %d coarse and "
+        "%d of %d fine frequencies inside the band, %d positions",
         modes,
+        folded,
         nodes,
         band,
         len(coarse),
@@ -885,9 +968,11 @@ def modal_transform_tables(
         positions,
         hold(synthesis),
         hold(projection),
-        np.broadcast_to(table.nodes.xy, (len(positions), *table.nodes.xy.shape)),
-        np.broadcast_to(weights, (len(positions), nodes)),
-        table.nodes.region_index,
+        np.broadcast_to(table.nodes.xy[representatives], (len(positions), folded, 2)),
+        np.broadcast_to(
+            _folded(weights, classes, folded, axis=0), (len(positions), folded)
+        ),
+        table.nodes.region_index[representatives],
         -1j * coarse,
         np.broadcast_to(inside_fine, (len(positions), modes, len(fine))),
         np.broadcast_to(

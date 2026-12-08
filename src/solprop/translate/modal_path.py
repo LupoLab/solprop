@@ -35,9 +35,11 @@ from solprop.translate.chebyshev import EDGE_SLACK_FRACTION
 from solprop.translate.modal_tables import (
     ModalTransformTables,
     _component_count,
+    _folded,
     band_chunks,
     band_flux,
     field_components,
+    node_classes,
 )
 
 __all__ = [
@@ -167,6 +169,7 @@ def path_transform_tables(
     omega_fine: ArrayLike | None = None,
     policy_id: str = "dense-knots-cubic-frequency-chebyshev-z",
     components: int | None = None,
+    fold: bool = True,
 ) -> ModalTransformTables:
     """Build the flat seam record of a moving guide, its maps expanded along z.
 
@@ -204,6 +207,11 @@ def path_transform_tables(
         Cartesian components the maps keep, at least the field's own at every
         position; ``None`` keeps exactly the ones it occupies
         (:func:`solprop.translate.modal_tables.field_components`).
+    fold : bool, optional
+        Merge the nodes whose field and region are the same at every position into
+        one node with their summed weight
+        (:func:`solprop.translate.modal_tables.node_classes`), which is exact;
+        false keeps every node of the rule.
 
     Returns
     -------
@@ -235,15 +243,19 @@ def path_transform_tables(
     modes = int(reference.electric.shape[2])
     nodes = int(first.nodes.weights.size)
     sections = [sampled.section_tables(section) for section in range(kept)]
-    count = _component_count(
-        components,
-        field_components(*(table for tables in sections for table in tables)),
+    every = [table for tables in sections for table in tables]
+    count = _component_count(components, field_components(*every))
+    representatives, classes = (
+        node_classes(*every) if fold else (np.arange(nodes), np.arange(nodes))
     )
+    folded = int(representatives.size)
     inside_fine = (first.omega[0] <= fine) & (fine <= first.omega[-1])
     width = path.degree + 1
-    synthesis = np.zeros((kept, width, nodes, count, modes, coarse.size), np.complex128)
+    synthesis = np.zeros(
+        (kept, width, folded, count, modes, coarse.size), np.complex128
+    )
     projection = np.zeros(
-        (kept, width, modes, nodes, count, coarse.size), np.complex128
+        (kept, width, modes, folded, count, coarse.size), np.complex128
     )
     for section, tables in enumerate(sections):
         for position, table in enumerate(tables):
@@ -257,11 +269,12 @@ def path_transform_tables(
                 occupied = electric[:, :, :count]
                 projected = np.einsum("wmn,wqcn->wmqc", inverse, occupied.conj())
                 projected *= weights[None, None, :, None] / 4
+                projected = _folded(projected, classes, folded, axis=2)
                 projection[section, position][..., columns] = np.moveaxis(
                     projected, 0, -1
                 )
                 synthesis[section, position][..., columns] = np.moveaxis(
-                    occupied, 0, -1
+                    occupied[:, representatives], 0, -1
                 )
     synthesis = section_coefficients(synthesis)
     projection = section_coefficients(projection)
@@ -284,9 +297,11 @@ def path_transform_tables(
         edges[: kept + 1],
         hold(synthesis),
         hold(projection),
-        np.stack([table.nodes.xy for table in ends]),
-        np.stack([table.nodes.weights for table in ends]),
-        first.nodes.region_index,
+        np.stack([table.nodes.xy[representatives] for table in ends]),
+        np.stack(
+            [_folded(table.nodes.weights, classes, folded, axis=0) for table in ends]
+        ),
+        first.nodes.region_index[representatives],
         -1j * coarse,
         np.broadcast_to(inside_fine, (len(ends), modes, fine.size)),
         np.broadcast_to(

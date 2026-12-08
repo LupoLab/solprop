@@ -2,15 +2,17 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A general guide's maps carry the Cartesian components its field occupies.
+"""A general guide's maps carry only what its field distinguishes.
 
-An LP guide's field is ``E_x`` alone, so its maps, its node transforms and its
-cubic run on one component instead of three (SEP 55, phase 1). These tests check
-the count each guide gets, the refusals, and that a run on the reduced count is the
-run on all three.
+Two exact reductions (SEP 55, phase 1). An LP guide's field is ``E_x`` alone, so its
+maps, its node transforms and its cubic run on one Cartesian component instead of
+three; and an azimuthally uniform field takes one value at every angle of a radius,
+so those nodes fold into one. These tests check the count each guide gets, the
+refusals, and that a run on the reduced maps is the run on the full ones.
 """
 
 from dataclasses import replace
+from functools import partial
 from typing import cast
 
 import numpy as np
@@ -35,7 +37,11 @@ from solprop.output.memory import MemoryOutput
 from solprop.stepper import FixedSchedule
 from solprop.translate import general
 from solprop.translate.general import general_modal_route
-from solprop.translate.modal_tables import field_components, modal_transform_tables
+from solprop.translate.modal_tables import (
+    field_components,
+    modal_transform_tables,
+    node_classes,
+)
 
 KERR = MaterialKerr(chi3=GENERAL_CHI3)
 
@@ -126,6 +132,96 @@ def test_responses_restrict_to_a_leading_block_and_no_further():
     assert responses.restricted(1) is responses
 
 
+def test_an_azimuthally_uniform_field_folds_its_angles_and_a_hybrid_one_does_not():
+    grid = grin_grid()
+    lp = route(grin_guide(grid, knots=9, kerr=KERR), grid)
+    table = lp.reference_table
+    assert table is not None
+    representatives, classes = node_classes(table)
+    # Two angles at each radius, one value at both: half the rule.
+    assert 2 * representatives.size == classes.size == table.nodes.weights.size
+    assert lp.tables.n_nodes == representatives.size
+    assert_allclose(
+        np.sum(lp.tables.weights[0]), np.sum(table.nodes.weights), rtol=1e-15
+    )
+    hybrid_grid = general_grid()
+    hybrid = route(general_guide(grid=hybrid_grid), hybrid_grid)
+    assert hybrid.reference_table is not None
+    kept, rows = node_classes(hybrid.reference_table)
+    assert np.array_equal(kept, np.arange(rows.size))
+    assert np.array_equal(rows, kept)
+    assert hybrid.tables.n_nodes == rows.size
+
+
+def test_an_unfolded_record_is_the_folded_one_summed_over_each_class():
+    grid = grin_grid()
+    table = route(grin_guide(grid, knots=9), grid).reference_table
+    assert table is not None
+    folded = modal_transform_tables(table, grid.omega, profile_error=0.0)
+    full = modal_transform_tables(table, grid.omega, profile_error=0.0, fold=False)
+    representatives, classes = node_classes(table)
+    assert np.array_equal(folded.synthesis, full.synthesis[:, :, representatives])
+    summed = np.zeros_like(folded.projection)
+    # The node axis first, as a view: the class sums land in `summed`.
+    np.add.at(np.moveaxis(summed, 3, 0), classes, np.moveaxis(full.projection, 3, 0))
+    assert np.array_equal(folded.projection, summed)
+    assert np.array_equal(folded.region_index, full.region_index[representatives])
+
+
+def lp_run(backend: str) -> np.ndarray:
+    """Return four nonlinear steps of the LP guide on a backend, field at the end."""
+    length = 1e-4
+    grid = grin_grid(length)
+    guide = grin_guide(grid, knots=9, kerr=KERR)
+    step = length / 4
+    simulation = Simulation.from_waveguide(
+        (),
+        length,
+        provider=guide,
+        grid=grid,
+        wavelength=1.03e-6,
+        fwhm=30e-15,
+        # About ten megawatts in a 25 um core: a nonlinear phase of order one over
+        # the 0.1 mm, so the cubic is exercised rather than negligible.
+        energy=3e-7,
+        noise=None,
+        dz_max=step,
+        dz_init=step,
+        schedule=FixedSchedule(np.full(4, step)),
+        save_planes=[length],
+        backend=backend,
+    )
+    # The collar's explicit stability would need sub-micrometre steps on a grid
+    # this short, and the boundary monitor watches a window the short pulse does
+    # not reach; neither is what is compared.
+    simulation.settings = replace(
+        simulation.settings, absorber=None, boundary_check=None
+    )
+    output = cast("MemoryOutput", simulation.run(progress="none"))
+    return np.asarray(output.fields("fft")[-1])
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+def test_a_run_on_folded_nodes_is_the_run_on_the_whole_rule(backend, monkeypatch):
+    """The LP guide's four steps on its folded nodes and on every node of its rule.
+
+    A folded node's response is its two rule nodes' response, and its Q column
+    their sum, so the two runs differ only in the order a projection's terms are
+    added: held to 1e-12 of the field's scale.
+    """
+    if backend == "native":
+        pytest.importorskip("solprop_native")
+    folded = lp_run(backend)
+    monkeypatch.setattr(
+        general, "modal_transform_tables", partial(modal_transform_tables, fold=False)
+    )
+    whole = lp_run(backend)
+    scale = float(np.max(np.abs(whole)))
+    assert scale > 0.0
+    assert_allclose(folded, whole, rtol=0.0, atol=1e-12 * scale)
+
+
 @pytest.mark.medium
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
 def test_a_run_on_one_component_is_the_run_on_three(backend, monkeypatch):
@@ -139,41 +235,9 @@ def test_a_run_on_one_component_is_the_run_on_three(backend, monkeypatch):
     """
     if backend == "native":
         pytest.importorskip("solprop_native")
-    length = 1e-4
-    grid = grin_grid(length)
-    guide = grin_guide(grid, knots=9, kerr=KERR)
-    step = length / 4
-
-    def run() -> np.ndarray:
-        simulation = Simulation.from_waveguide(
-            (),
-            length,
-            provider=guide,
-            grid=grid,
-            wavelength=1.03e-6,
-            fwhm=30e-15,
-            # About ten megawatts in a 25 um core: a nonlinear phase of order one
-            # over the 0.1 mm, so the cubic is exercised rather than negligible.
-            energy=3e-7,
-            noise=None,
-            dz_max=step,
-            dz_init=step,
-            schedule=FixedSchedule(np.full(4, step)),
-            save_planes=[length],
-            backend=backend,
-        )
-        # The collar's explicit stability would need sub-micrometre steps on a
-        # grid this short, and the boundary monitor watches a window the short
-        # pulse does not reach; neither is what is compared.
-        simulation.settings = replace(
-            simulation.settings, absorber=None, boundary_check=None
-        )
-        output = cast("MemoryOutput", simulation.run(progress="none"))
-        return np.asarray(output.fields("fft")[-1])
-
-    reduced = run()
+    reduced = lp_run(backend)
     monkeypatch.setattr(general, "_map_components", lambda guide: 3)
-    full = run()
+    full = lp_run(backend)
     scale = float(np.max(np.abs(full)))
     assert scale > 0.0
     assert_allclose(reduced, full, rtol=0.0, atol=1e-12 * scale)
