@@ -939,15 +939,18 @@ proposal was first written and before its review. The band rule is not implement
   8030b597, the drive band and the version-6 schema included, and #977 adds 755 and
   removes 107 at e8f5a32f; more than half of the added lines of each are tests.
   The band rule, the two refusals of section 5 and the installed-provider tests are
-  estimated at 150 lines of code and 500 of tests. The measured ratio is not
-  estimated: it has no design.
+  estimated at 150 lines of code and 500 of tests. The measured ratio (check 17)
+  is not estimated.
 - **Dependencies.** None new, but the minimum provider version of the `tdse` extra
   rises to the first release that has the argon closure and the orders on a
   truncated record. Those are on the provider's main branch, unreleased, and its
   REP 6 that describes them is a Draft. Q10 asks whether the minimum should wait for
   that REP's acceptance. The measured ratio (check 17) needs a further provider
   feature, the model's Kerr coefficient as a reported number, which is phase 6 of
-  the provider's REP 6: designed there, with its tolerance, and not built.
+  the provider's REP 6: designed there, with its tolerance, and not built. With
+  that phase the provider renames the flag by which the binding learns that the
+  closure ran (`total_current_qualified` becomes `total_current_closed`, decided
+  there on 2026-12-08), so the binding and the minimum version change together.
 
 ### 7. Verification and validation
 
@@ -1422,7 +1425,8 @@ predates this proposal and is not a phase report.
   Q3: provider presets by name now, at research status (Phase 2). Q4: the line
   energy from a table in solprop (Phase 3). Q11: the measured ratio is built now on
   the provider's side (its REP 6, phase 6), and a mismatch refuses, with an
-  override (check 17).
+  override (check 17). On the provider's side the maintainer also decided that the
+  flag of the closure is renamed, which the binding follows (section 6).
 
 ### AI review — 2026-12-06 — Opus 5.5
 
