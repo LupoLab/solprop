@@ -59,7 +59,12 @@ from solprop.modes.material import (
 )
 from solprop.modes.path import ModalPathTable, sample_modal_path
 from solprop.modes.protocol import ChannelLabel
-from solprop.modes.tables import DEFAULT_GRAM_ATOL, DenseModalTable, sample_modal_table
+from solprop.modes.tables import (
+    DEFAULT_GRAM_ATOL,
+    DenseModalTable,
+    raised_supports,
+    sample_modal_table,
+)
 from solprop.nonlinear.mixtures import electronic_response
 from solprop.nonlinear.raman import SilicaTensorResponse
 from solprop.nonlinear.responses import DispersiveKerrResponse, KerrResponse
@@ -86,7 +91,7 @@ from solprop.translate.modal_tables import (
     ModalReference,
     ModalTransformTables,
     band_chunks,
-    band_flux,
+    band_metric,
     modal_reference,
     modal_transform_tables,
 )
@@ -818,18 +823,6 @@ def general_modal_route(
             "FFT order about omega_0"
         )
         raise TranslationError(msg)
-    if sampling.partial:
-        # SEP 55, phase 2: the guide carries per-channel supports; the route does
-        # not yet mask them (phase 3), and a run that ignored them would propagate
-        # the absent channels' zeros through a singular Gram.
-        absent = [limit.label for limit in sampling.limit_report if limit.knot]
-        msg = (
-            f"this guide carries {', '.join(absent)} over part of its band, and the "
-            "general modal route does not yet propagate a channel with a partial "
-            "support: build the guide with cutoff='refuse', fewer channels or a "
-            "wider matching radius"
-        )
-        raise TranslationError(msg)
     _check_active_band(sampling.omega_span, grid)
     if sampling.path is not None:
         return _moving_route(
@@ -955,7 +948,12 @@ def _snapshot_reference(
         degenerate_blocks=sampling.degenerate_blocks,
         basis=sampling.basis,
         gram_atol=gram_atol,
+        partial=sampling.partial,
     )
+    if sampling.partial:
+        # The guide's own supports, raised limits included: the provider's alone
+        # would carry a channel the guide drops.
+        table = raised_supports(table, sampling.supports)
     tables = modal_transform_tables(
         table,
         grid.omega,
@@ -1491,7 +1489,9 @@ def interpolated_gram(
     dense metric and the identity route's occupied-support gate are measured on.
 
     **Outside the band the block is the identity**, not zero and not the last knot
-    extrapolated. The stored reference is an explicit zero there
+    extrapolated, and so is an absent channel's row and column below its limit
+    (:func:`~solprop.translate.modal_tables.band_metric`). The stored reference is an
+    explicit zero there
     (:func:`solprop.translate.modal_tables.modal_transform_tables`) and a run whose
     active band leaves the guide's support is refused where the problem is
     assembled, so no state ever lives in those bins; what the record must not do is
@@ -1518,10 +1518,9 @@ def interpolated_gram(
     sampled = np.broadcast_to(
         np.eye(modes, dtype=np.complex128)[:, :, None], (modes, modes, len(coarse))
     ).copy()
-    weights = table.nodes.weights
     for columns, electric, magnetic in band_chunks(table, coarse, float(table.z[0])):
         sampled[:, :, columns] = np.moveaxis(
-            band_flux(electric, magnetic, weights), 0, -1
+            band_metric(table, coarse[columns], electric, magnetic), 0, -1
         )
     return sampled
 

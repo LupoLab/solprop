@@ -6,6 +6,7 @@
 
 import dataclasses
 
+import numpy as np
 import pytest
 
 from modal_provider_cases import GENERAL_Z_END, general_grid, general_guide
@@ -167,7 +168,10 @@ def test_a_modal_route_refuses_general_tables():
 
 def test_a_general_route_requires_its_tables(modal_problem):
     with pytest.raises(TranslationError, match=r"carries transform\.modal_tables"):
-        GeneralRoute(transform=modal_problem.transform)
+        GeneralRoute(
+            transform=modal_problem.transform,
+            channel_mask=np.ones((1, modal_problem.grids.active_mask.size), bool),
+        )
 
 
 def test_a_spatial_route_requires_a_geometry_a_measure_and_its_own_kind(
@@ -213,13 +217,29 @@ def test_assembly_gives_each_leaf_to_the_route_that_carries_it(
     _, problem = spatial_problem
     flux = problem.route.flux
     with pytest.raises(TranslationError, match="requires its plane measure"):
-        _route(problem.transform, tdse=None, flux=None, transverse=None)
+        _route(
+            problem.transform, tdse=None, flux=None, transverse=None, channel_mask=None
+        )
     with pytest.raises(TranslationError, match="requires its plane measure"):
-        _route(modal_problem.transform, tdse=None, flux=flux, transverse=None)
+        _route(
+            modal_problem.transform,
+            tdse=None,
+            flux=flux,
+            transverse=None,
+            channel_mask=None,
+        )
     design = problem.route.transverse
     assert design is not None
     with pytest.raises(TranslationError, match="belongs to a spatial route"):
-        _route(modal_problem.transform, tdse=None, flux=None, transverse=design)
-    rebuilt = _route(problem.transform, tdse=None, flux=flux, transverse=design)
+        _route(
+            modal_problem.transform,
+            tdse=None,
+            flux=None,
+            transverse=design,
+            channel_mask=None,
+        )
+    rebuilt = _route(
+        problem.transform, tdse=None, flux=flux, transverse=design, channel_mask=None
+    )
     assert isinstance(rebuilt, SpatialRoute)
     assert rebuilt.transverse is design

@@ -39,6 +39,7 @@ __all__ = [
     "ProjectedLaunch",
     "band_chunks",
     "band_flux",
+    "band_metric",
     "field_components",
     "modal_reference",
     "modal_transform_tables",
@@ -607,6 +608,44 @@ def band_flux(
     return (cross + np.swapaxes(cross.conj(), 1, 2)) / 4
 
 
+def band_metric(
+    table: DenseModalTable,
+    omega: Float[np.ndarray, " n_band"],
+    electric: Complex[np.ndarray, "n_band n_nodes 3 n_modes"],
+    magnetic: Complex[np.ndarray, "n_band n_nodes 3 n_modes"],
+) -> Complex[np.ndarray, "n_band n_modes n_modes"]:
+    """Return the flux Gram of a table's interpolated fields, the identity where absent.
+
+    :func:`band_flux` on the table's node rule, with each channel absent at a bin
+    (below its limit, :meth:`~solprop.modes.tables.DenseModalTable.channel_valid`)
+    given the identity's row and column there: its fields are zero, so its row and
+    column of the flux Gram are, and the identity keeps the matrix invertible with
+    the present block unchanged and an absent channel's projection zero (SEP 55).
+    On a table whose every channel covers its band this is :func:`band_flux` itself.
+
+    Parameters
+    ----------
+    table : solprop.modes.tables.DenseModalTable
+        The table the fields were interpolated from.
+    omega : numpy.ndarray
+        The bins, rad/s, shape (n_band,).
+    electric : numpy.ndarray
+        E in V/m per sqrt(W) at those bins, shape (n_band, n_nodes, 3, n_modes).
+    magnetic : numpy.ndarray
+        H in A/m per sqrt(W), same shape.
+
+    Returns
+    -------
+    numpy.ndarray
+        Dimensionless Hermitian metrics, shape (n_band, n_modes, n_modes).
+    """
+    gram = band_flux(electric, magnetic, table.nodes.weights)
+    if table.partial:
+        channels = np.arange(gram.shape[-1])
+        gram[:, channels, channels] += ~table.channel_valid(omega)
+    return gram
+
+
 BAND_CHUNK_BYTES = 1 << 28
 """Size in bytes of one interpolated field over the bins a record evaluates at once:
 the build's working set beyond the record itself is a few of these."""
@@ -877,7 +916,10 @@ def modal_transform_tables(
     (:func:`band_chunks`), the same arithmetic as one bin at a time.
 
     **Outside the table's band the record is explicitly zero**, and the fine grid's
-    ``valid`` mask is false there. A canonical field grid starts
+    ``valid`` mask is false there. So is a channel's row and column below its limit,
+    on a table that carries a channel over part of its band (SEP 55): its fields are
+    zero there, and Q inverts the Gram of the channels present (:func:`band_metric`).
+    A canonical field grid starts
     at zero and runs past any guide's support, so a leaf tabulated on it
     necessarily leaves the band; what must not happen is an *evaluated* profile
     there, which extrapolates a mode past the frequencies it was solved at. A zero
@@ -952,6 +994,8 @@ def modal_transform_tables(
     )
     folded = int(representatives.size)
     inside_fine = (table.omega[0] <= fine) & (fine <= table.omega[-1])
+    # Per channel: the band, from the channel's own limit up (SEP 55).
+    valid = inside_fine[None, :] & table.channel_valid(fine).T
     intervals = interval_count(len(positions))
     projection = np.zeros(
         (intervals, 1, modes, folded, kept, len(coarse)), np.complex128
@@ -965,7 +1009,9 @@ def modal_transform_tables(
         # electric profile itself, on the same coarse grid the state lives on: the
         # run synthesises there and places the result in its fine spectrum, so a
         # column of S the coarse grid has no bin for could never be read.
-        inverse = np.linalg.inv(band_flux(electric, magnetic, weights))
+        # An absent channel's fields are zero and its metric row the identity's
+        # (band_metric), so its row of Q is zero and its column of S is.
+        inverse = np.linalg.inv(band_metric(table, coarse[columns], electric, magnetic))
         occupied = electric[:, :, :kept]
         projected = np.einsum("wmn,wqcn->wmqc", inverse, occupied.conj())
         projected *= weights[None, None, :, None] / 4
@@ -1000,7 +1046,7 @@ def modal_transform_tables(
         ),
         table.nodes.region_index[representatives],
         -1j * coarse,
-        np.broadcast_to(inside_fine, (len(positions), modes, len(fine))),
+        np.broadcast_to(valid, (len(positions), modes, len(fine))),
         np.broadcast_to(
             np.asarray(profile_error, dtype=np.float64),
             (intervals, len(coarse)),

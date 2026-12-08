@@ -181,7 +181,9 @@ def replaced_group(problem, group_name, group):
     if group_name != "transform":
         return dataclasses.replace(problem, **{group_name: group})
     if problem.transform.modal_tables is None and group.modal_tables is not None:
-        return dataclasses.replace(problem, route=GeneralRoute(group))
+        rows = (group.modal_tables.n_modes, problem.grids.active_mask.size)
+        mask = frozen(np.broadcast_to(problem.grids.active_mask, rows))
+        return dataclasses.replace(problem, route=GeneralRoute(group, mask))
     route = copy.copy(problem.route)
     object.__setattr__(route, "transform", group)
     return dataclasses.replace(problem, route=route)

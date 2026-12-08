@@ -1310,6 +1310,12 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             "advanced",
             "Raised channel limits, rad/s, by channel label.",
         ),
+        _keyword(
+            "cutoff_collar",
+            _number(minimum=0.0),
+            "advanced",
+            "Relative width of the absorbing window above a channel's limit.",
+        ),
     ),
     "gamma3": _type(
         "nonlinear",

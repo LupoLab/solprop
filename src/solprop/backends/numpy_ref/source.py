@@ -44,7 +44,11 @@ from solprop.backends.numpy_ref.passes.responses import (
     raman_spectrum,
     tensor_raman_spectrum,
 )
-from solprop.backends.numpy_ref.passes.stepping import absorber_term, stage_output
+from solprop.backends.numpy_ref.passes.stepping import (
+    absorber_term,
+    band_mask,
+    stage_output,
+)
 from solprop.backends.numpy_ref.passes.transforms import (
     project,
     synthesise,
@@ -885,7 +889,7 @@ class StageSource:
             rate if in_stage else None,
             radial,
             grids.crop_index,
-            grids.active_mask,
+            band_mask(self._problem),
             kind=self._kind,
         )
 

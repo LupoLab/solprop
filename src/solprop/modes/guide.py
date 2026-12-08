@@ -21,6 +21,7 @@ re-exported from :mod:`solprop.modes.vector`, and the path record :class:`ModalP
 from :mod:`solprop.modes.path`.
 """
 
+import math
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -80,6 +81,7 @@ from solprop.profiles import FromCallable, ZProfile, as_profile
 
 __all__ = [
     "BASIS_UNITARY_ATOL",
+    "DEFAULT_CUTOFF_COLLAR",
     "PROVIDER_BETA_RTOL",
     "ChannelBasis",
     "ChannelLimit",
@@ -91,6 +93,16 @@ __all__ = [
     "circular_pair",
     "provider_channels",
 ]
+
+DEFAULT_CUTOFF_COLLAR = 0.0
+"""The channel collar's relative width a guide takes by default: none (SEP 55, Q1).
+
+Measured on a graded-index guide with light across a raised limit: every width tried
+(0.01 to 0.1) moved the run further from the same guide with full supports, because
+the collar absorbs the light that lives just above the limit, and it lowered the
+temporal window's edge energy only by removing that light. A collar stands for the
+radiation of a mode driven to cut-off, which a guide whose limits move needs; a fixed
+guide does better without one."""
 
 PROVIDER_BETA_RTOL = 1e-6
 """Largest relative disagreement a guide admits between its tables and its provider.
@@ -213,6 +225,15 @@ class ProviderChannelMode(Displayed):
     path_areas : tuple of float
         Its surrogate area at every position of `path`, in m², same order; empty
         for a snapshot.
+    limit : float or None
+        The channel's limit in rad/s when it is absent from the lower part of its
+        guide's band, the first frequency of `table` (SEP 55); ``None`` for a
+        channel with the guide's whole band. A run carries the channel over the
+        bins from its limit up only (:func:`solprop.linear.channel_band`).
+    collar : float
+        The relative width of the channel collar above its limit (SEP 55 §4.4,
+        :func:`solprop.boundaries.channel_collar_rate`); zero for none, and zero on
+        a channel with no limit.
     source : ChannelSource or None
         The provider, index and rule the channel can be solved again from, set by
         :meth:`ModalGuide.from_provider`; ``None`` for a channel built by hand,
@@ -228,6 +249,8 @@ class ProviderChannelMode(Displayed):
     path: ModalPath | None = None
     path_tables: tuple[IndexTable, ...] = ()
     path_areas: tuple[float, ...] = ()
+    limit: float | None = None
+    collar: float = 0.0
     source: ChannelSource | None = field(default=None, metadata={"record": False})
 
     def __repr__(self) -> str:
@@ -265,7 +288,8 @@ class ProviderChannelMode(Displayed):
         Raises
         ------
         ModeError
-            If the domain radius or the effective area is not positive and finite.
+            If the domain radius or the effective area is not positive and finite,
+            or a limit is not the first frequency of the channel's table.
         """
         for name, value in (
             ("outer_radius", self.outer_radius),
@@ -274,6 +298,25 @@ class ProviderChannelMode(Displayed):
         ):
             if not np.isfinite(value) or value <= 0:
                 raise ModeError(f"{name} must be positive and finite, got {value!r}")
+        if self.limit is not None and (
+            self.path is not None
+            or self.limit != float(np.asarray(self.table.omega)[0])
+        ):
+            raise ModeError(
+                f"a channel's limit is the first frequency of its own table, "
+                f"{float(np.asarray(self.table.omega)[0]):.6e} rad/s, on a guide that "
+                f"does not move; got {self.limit!r}"
+            )
+        if (
+            not math.isfinite(self.collar)
+            or self.collar < 0.0
+            or (self.collar and self.limit is None)
+        ):
+            raise ModeError(
+                "a channel collar's width is non-negative and finite, and a channel "
+                f"has one only above a limit; got {self.collar!r} with limit "
+                f"{self.limit!r}"
+            )
         count = 0 if self.path is None else self.path.positions.size
         if len(self.path_tables) != count or len(self.path_areas) != count:
             raise ModeError(
@@ -841,6 +884,8 @@ class ModalSampling(Displayed):
     limits : tuple of tuple
         The limits raised from outside, ``(label, omega)`` pairs in rad/s in the
         guide's channel order, as declared; empty for none.
+    cutoff_collar : float
+        The relative width of the channel collar above each limit; zero for none.
     supports : tuple of int
         Per channel, the index on `omega` of the lowest knot of its support: zero
         for a channel with full support. Empty for a sampling built by hand, which
@@ -867,6 +912,7 @@ class ModalSampling(Displayed):
     path: ModalPath | None = None
     cutoff: Literal["drop", "refuse"] = "drop"
     limits: tuple[tuple[str, float], ...] = ()
+    cutoff_collar: float = 0.0
     supports: tuple[int, ...] = ()
     limit_report: tuple["ChannelLimit", ...] = ()
 
@@ -898,6 +944,7 @@ class ModalSampling(Displayed):
                 f"got {self.profile_error!r}"
             )
         _check_cutoff(self.cutoff)
+        _check_collar(self.cutoff_collar)
         if any(not 0 <= one <= knots.size - MIN_SUPPORT_KNOTS for one in self.supports):
             raise ModeError(
                 f"a support starts at a knot that leaves at least {MIN_SUPPORT_KNOTS} "
@@ -965,6 +1012,7 @@ class ModalSampling(Displayed):
             # reference is, and a guide's cutoff and declared limits decide them.
             "cutoff": self.cutoff,
             "limits": {label: float(omega) for label, omega in self.limits},
+            "cutoff_collar": float(self.cutoff_collar),
             "supports": [float(self.omega[one]) for one in self.supports],
         }
         # Present only where one is declared, so that every general modal file
@@ -1028,6 +1076,7 @@ class ModalSampling(Displayed):
             ("profile error", f"{self.profile_error:.3e}"),
             ("path", "none (a snapshot)" if self.path is None else repr(self.path)),
             ("cutoff", self.cutoff),
+            ("cutoff collar", f"{self.cutoff_collar:g}"),
             *(
                 (limit.label, limit.text)
                 for limit in self.limit_report
@@ -1206,6 +1255,7 @@ class ModalGuide(Displayed):
         n_r: int,
         cutoff: Literal["drop", "refuse"] = "drop",
         limits: Mapping[str | ChannelLabel, float] | None = None,
+        cutoff_collar: float = DEFAULT_CUTOFF_COLLAR,
     ) -> "ModalGuide":
         """Build a guide from a provider, sampled across a time grid's active band.
 
@@ -1232,6 +1282,8 @@ class ModalGuide(Displayed):
             :meth:`from_provider` takes it.
         limits : mapping or None, optional
             Limits raised from outside, as :meth:`from_provider` takes them.
+        cutoff_collar : float, optional
+            The channel collar's relative width, as :meth:`from_provider` takes it.
 
         Returns
         -------
@@ -1282,6 +1334,7 @@ class ModalGuide(Displayed):
             nodes=provider.node_rule(low, n_r=n_r),
             cutoff=cutoff,
             limits=limits,
+            cutoff_collar=cutoff_collar,
         )
 
     @classmethod
@@ -1300,6 +1353,7 @@ class ModalGuide(Displayed):
         path_rtol: float | None = None,
         cutoff: Literal["drop", "refuse"] = "drop",
         limits: Mapping[str | ChannelLabel, float] | None = None,
+        cutoff_collar: float = DEFAULT_CUTOFF_COLLAR,
     ) -> "ModalGuide":
         """Build a guide from a provider that solves its own fields.
 
@@ -1402,6 +1456,13 @@ class ModalGuide(Displayed):
             :class:`~solprop.modes.protocol.ChannelLabel`) to a frequency in rad/s:
             the channel is absent below the lowest knot at or above it. A limit
             below the provider's own is refused, as is one on a moving guide.
+        cutoff_collar : float, optional
+            The relative width ``delta`` of the channel collar: a channel present
+            from a limit ``omega_m`` up is damped over ``[omega_m, omega_m (1 +
+            delta)]`` by a Planck window turned into a rate, as the grid's band
+            edges are (:func:`solprop.boundaries.channel_collar_rate`). Zero for
+            none; :data:`DEFAULT_CUTOFF_COLLAR` by default. A channel with the whole
+            band has none.
 
         Returns
         -------
@@ -1432,6 +1493,7 @@ class ModalGuide(Displayed):
                 f"{type(provider).__name__} declares none"
             )
         _check_cutoff(cutoff)
+        _check_collar(cutoff_collar)
         frequencies = np.asarray(omega, dtype=float)
         labels = tuple(label.display_label for label in provider_channels(provider))
         moving, entrance, nodes, table = _entrance_table(
@@ -1553,6 +1615,8 @@ class ModalGuide(Displayed):
                     label,
                     radius,
                     channel_area(table.samples[0][knot], nodes, channel),
+                    limit=float(table.omega[start]) if start else None,
+                    collar=float(cutoff_collar) if start else 0.0,
                     source=ChannelSource(provider, channel, nodes, entrance, basis),
                 )
             )
@@ -1584,6 +1648,7 @@ class ModalGuide(Displayed):
                     (labels[channel], float(value))
                     for channel, value in sorted(requested.items())
                 ),
+                float(cutoff_collar),
                 tuple(table.supports),
                 report,
             ),
@@ -1726,7 +1791,7 @@ def _sampled_path(
                     channel_area(one.samples[0][knot], one.nodes, channel)
                     for one in sampled.tables
                 ),
-                mode.source,
+                source=mode.source,
             )
         )
     return path, moved
@@ -1797,6 +1862,14 @@ def _entrance_table(
             partial=partial,
         )
     return moving, entrance, nodes, table
+
+
+def _check_collar(width: float) -> None:
+    """Refuse a channel collar width that is negative or not finite, by name."""
+    if not math.isfinite(width) or width < 0.0:
+        raise ModeError(
+            f"cutoff_collar is a non-negative relative width, got {width!r}"
+        )
 
 
 def _check_cutoff(cutoff: str) -> None:

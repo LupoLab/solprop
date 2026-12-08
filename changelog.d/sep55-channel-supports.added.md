@@ -11,5 +11,4 @@ a guide that drops a channel warns when it is built (`ChannelSupportWarning`) an
 reports each limit with its tail fraction and the Gram defect above it
 (`ChannelLimit`, in `ModalSampling.limit_report` and the printed guide). `masked_sample`
 makes channels of a sample absent. Recipes take `cutoff` and `limits` on
-`ModalGuide.on_grid`. A run on a guide with a partial channel is not yet supported:
-the general modal route takes per-channel supports in a later phase.
+`ModalGuide.on_grid`.

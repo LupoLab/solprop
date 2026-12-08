@@ -39,7 +39,7 @@ from decimal import ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 
 import numpy as np
-from jaxtyping import Complex, Float, Num
+from jaxtyping import Bool, Complex, Float, Num
 
 from solprop._ownership import frozen_copy, is_held
 from solprop.boundaries import (
@@ -716,7 +716,9 @@ class PropagationProblem:
                         "diagnostics"
                     )
                     raise TranslationError(msg)
-            case ModalRoute() | GeneralRoute():
+            case GeneralRoute(channel_mask=mask):
+                self._check_channel_mask(mask)
+            case ModalRoute():
                 pass
             case SpatialRoute(flux=flux):
                 if not np.array_equal(flux.base.active, self.grids.active_mask):
@@ -725,6 +727,44 @@ class PropagationProblem:
             case _:  # pragma: no cover - the union is closed and every variant is above
                 msg = f"a problem carries a route of type {type(self.route).__name__}"
                 raise TranslationError(msg)
+
+    def _check_channel_mask(self, mask: Bool[np.ndarray, "n_modes n_omega"]) -> None:
+        """Refuse a general route's channel mask that is not inside the active band.
+
+        Each row is the active band from a channel's limit up (SEP 55): it covers the
+        state's frequency axis, holds no bin outside the active band, and has no gap,
+        so that it is one interval reaching the top of the band; the first channel,
+        which sets the frame, has the whole band.
+        """
+        active = self.grids.active_mask
+        if mask.shape != (self.shape[0], active.size):
+            msg = (
+                f"a general route's channel_mask is ({self.shape[0]}, "
+                f"{active.size}), one row per channel over the state's bins; got "
+                f"{mask.shape}"
+            )
+            raise TranslationError(msg)
+        if np.any(mask & ~active):
+            msg = "a general route's channel_mask holds a bin outside the active band"
+            raise TranslationError(msg)
+        if not np.array_equal(mask[0], active):
+            msg = (
+                "a general route's first channel sets the frame and has the whole "
+                "active band, and its channel_mask row does not"
+            )
+            raise TranslationError(msg)
+        # A row is the active band above one frequency: once a bin is present, every
+        # active bin above it is.
+        order = np.argsort(self.grids.omega)
+        rows = mask[:, order]
+        seen = np.maximum.accumulate(rows, axis=1)
+        if np.any(seen & active[order] & ~rows):
+            msg = (
+                "a general route's channel_mask row is not the active band from one "
+                "limit up: a channel present at a bin is present at every active bin "
+                "above it"
+            )
+            raise TranslationError(msg)
 
     def _check_integrator(self, stepper: StepperSettings) -> None:
         """Refuse what the low-storage march does not step, by name (SEP 24 section 5).
@@ -2250,7 +2290,10 @@ def debug_summary(problem: PropagationProblem, stats: StatsSpec | None = None) -
             f"{metric.certificate_id}"
         )
     if tables is not None:
-        support = np.flatnonzero(np.any(np.all(tables.valid, axis=1), axis=0))
+        # The union of the channels' supports; a channel from a limit up is listed
+        # beneath (SEP 55).
+        present = np.all(tables.valid, axis=0)
+        support = np.flatnonzero(np.any(present, axis=0))
         low = float(tables.omega_fine[support[0]])
         high = float(tables.omega_fine[support[-1]])
         rows.extend(
@@ -2261,6 +2304,12 @@ def debug_summary(problem: PropagationProblem, stats: StatsSpec | None = None) -
                 f"  guide support: {2 * np.pi * C / high * 1e9:.1f} to "
                 f"{2 * np.pi * C / low * 1e9:.1f} nm, frozen rule "
                 f"{tables.frozen_rule}",
+                *(
+                    f"  channel {channel}:     from "
+                    f"{2 * np.pi * C / float(tables.omega_fine[first]) * 1e9:.1f} nm"
+                    for channel, first in enumerate(np.argmax(present, axis=1))
+                    if first > support[0]
+                ),
                 f"  profile error: {float(np.max(tables.profile_error)):.3e}",
                 f"  gauge:         {tables.gauge_id}, policy {tables.policy_id}",
                 # The physical model identity is the provider's whole serialised

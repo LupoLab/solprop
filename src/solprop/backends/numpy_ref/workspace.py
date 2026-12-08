@@ -57,6 +57,7 @@ from solprop.backends.numpy_ref.general_modal import (
 from solprop.backends.numpy_ref.passes.stepping import (
     apply_hard_mask,
     apply_temporal_rate,
+    band_mask,
     error_norm,
 )
 from solprop.backends.numpy_ref.source import StageSource
@@ -158,6 +159,8 @@ class NumpyWorkspace:
         """Gather the problem's tables; no state is loaded yet."""
         self.name = name
         self._problem = problem
+        # The mask every hard mask of a march writes through (band_mask).
+        self._band_mask = band_mask(problem)
         self._stepper = request.stepper
         self._chunk_plan = chunk_plan
         self._propagator_mode = propagator_mode
@@ -471,7 +474,7 @@ class NumpyWorkspace:
         numpy.ndarray
             A new masked array.
         """
-        return apply_hard_mask(state, self._problem.grids.active_mask)
+        return apply_hard_mask(state, self._band_mask)
 
     def committed(self) -> _State:
         """Return the committed state, refusing an unloaded workspace.

@@ -880,7 +880,11 @@ def with_leaves(problem, **leaves):
         # The transform is the route's. A general modal reference makes the route a
         # general one; any other change is set on a copy, past the route's own check.
         if transform.modal_tables is not None and transform.geometry is None:
-            changed["route"] = GeneralRoute(transform)
+            rows = (transform.modal_tables.n_modes, problem.grids.active_mask.size)
+            changed["route"] = GeneralRoute(
+                transform,
+                _frozen_rows(problem.grids.active_mask, rows),
+            )
         else:
             route = copy.copy(problem.route)
             object.__setattr__(route, "transform", transform)
@@ -1158,3 +1162,10 @@ def test_metric_at_evaluates_the_stored_block_and_passes_the_identity_through():
 def test_metric_at_refuses_a_diagonal_metric_by_name():
     with pytest.raises(TranslationError, match="no executed statistics path"):
         metric_at(diagonal_metric(n_modes=2), 0.0)
+
+
+def _frozen_rows(mask, rows):
+    """Return the active mask repeated over a route's channels, read-only."""
+    copied = np.array(np.broadcast_to(mask, rows))
+    copied.setflags(write=False)
+    return copied

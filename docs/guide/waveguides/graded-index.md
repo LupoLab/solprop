@@ -269,5 +269,23 @@ into the cladding. On the 52 µm fibre of SEP 55 at 193 knots the defect is 7e-5
 1e-3, and its floor is the tail fraction at the limit, so more knots reduce it only
 until it reaches that floor.
 
-A general modal run does not yet propagate a guide with a partial channel (SEP 55,
-phase 3) and refuses it by name.
+A general modal run carries each channel over its own band: from its limit to the top
+of the active band (`solprop.linear.channel_band`). Below its limit a channel's
+amplitude, its linear operator, its nonlinear prefactor and its rows of the maps are
+zero, and the hard mask of every march and the in-stage absorber keep them exactly
+zero, so the Kerr term conserves energy, or photon number in the analytic form, on the
+channels that are present. The reference backend runs such a guide; solprop-native
+refuses one by name until SEP 55's phase 5.
+
+Where light reaches a limit, the channel's spectrum has a step there, and a step in
+frequency is a slow tail in time. The temporal collar absorbs that tail, so a channel
+loses light just above its limit at a rate set by the collar, not by the step size: on
+a test guide with half of a channel's light below a raised limit, it lost a further
+16 to 22 % over a millimetre. `cutoff_collar=delta` adds a channel collar instead, a
+Planck window from the limit to `limit * (1 + delta)` turned into an absorption rate
+over the temporal collar's reference length and capped as the grid's collar is. It
+removes the light that would have formed the step, and it is off by default because,
+on every width measured, that put the run further from the same guide with full
+supports. The collar is for a guide whose limits move, where it stands for a mode's
+radiation at cut-off. On a fixed guide, keep the light above the limits: raise a
+limit only where the spectrum holds little.

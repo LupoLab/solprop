@@ -379,17 +379,6 @@ def test_the_zero_dispersion_search_stays_inside_a_channel_s_support(guide):
     assert lower <= 2 * np.pi * C / found <= upper
 
 
-def test_the_route_refuses_a_partial_guide_until_it_masks_one(guide):
-    """SEP 0: a feature not yet built is refused by name (phase 3 builds it)."""
-    from solprop.exceptions import TranslationError  # noqa: PLC0415
-    from solprop.grid import FieldGrid  # noqa: PLC0415
-    from solprop.translate.general import general_modal_route  # noqa: PLC0415
-
-    grid = FieldGrid.from_limits(1e-3, 1.0e-6, (0.7e-6, 1.6e-6), 200e-15)
-    with pytest.raises(TranslationError, match="LP0,4, LP0,5 over part of its band"):
-        general_modal_route(guide, grid, z_max=1e-3, omega_reference=grid.omega0)
-
-
 def test_a_limit_given_twice_is_refused(provider):
     labels = provider.channel_labels
     with pytest.raises(ModeError, match="given twice"):
