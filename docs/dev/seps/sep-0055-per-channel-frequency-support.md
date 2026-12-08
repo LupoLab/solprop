@@ -1159,6 +1159,169 @@ recorded in Part II when it exists.
   start. Phase 4 also makes `guide_reference` rebuild the table with the guide's own
   supports.
 
+### Phase 3 — Translation and the reference backend
+
+- **Scope:** phase 3 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commits 464a3001 and 4a616717
+  (the review's fixes).
+- **Delivered:**
+  - The contract: `GeneralRoute.channel_mask`, a Boolean `(n_modes, n_omega)` leaf
+    (`src/solprop/translate/routes.py`), checked in `src/solprop/translate/problem.py`.
+    The checks are its shape, that no bin lies outside the active band, that row 0 is
+    the active band, that no row is empty, and that each row is one interval reaching
+    the top. The debug
+    summary gives each partial channel's limit. Documented in
+    `docs/dev/kernel-contract.md`.
+  - The one site for a channel's bins, `solprop.linear.channel_band`. It is read by
+    `dispersion_operator` (D is zero outside it), by assembly (the leaf,
+    `_general_prefactor` zero outside it, and the noise floor cut to it before the
+    initial power is formed) and by `walk_off_buckets` (a 2-D mask; an
+    absent bin takes the slowest bucket, as an inactive one does).
+  - The reference arrays: `band_metric` in `src/solprop/translate/modal_tables.py`
+    inverts the flux Gram with the identity on an absent channel's row and column, for
+    Q and for `interpolated_gram`. `valid` is per channel. The route's checks read the
+    union of the supports (`src/solprop/translate/validation.py`). The phase-2 refusal
+    of a partial guide is removed.
+  - numpy_ref: `band_mask(problem)` (`passes/stepping.py`) is the one site. It is the
+    leaf on the general route and the active mask elsewhere, read by the workspace's
+    hard mask and the source's in-stage absorber term, so both absorber schemes and
+    every march see it.
+  - The channel collar: `solprop.boundaries.channel_collar_rate`, a Planck window from
+    `omega_m` to `omega_m (1 + delta)` converted by `collar_rate` over the absorber's
+    reference length and capped as the grid collar is. It is zero outside the window.
+    `channel_absorber_rates` (`src/solprop/translate/linop.py`) makes the absorber rate
+    per channel only when some channel has a collar, so a guide without one takes the
+    shared rate unchanged. `ProviderChannelMode` gains `limit` (`None` for a full
+    support) and `collar`, and `ModalGuide.from_provider` and `on_grid` gain
+    `cutoff_collar` (`DEFAULT_CUTOFF_COLLAR = 0.0`), which is recorded in the identity.
+  - solprop-native refuses unequal rows by name until phase 5.
+  - Tests: `tests/backends/test_channel_mask.py` (new, 21 tests). The constructions of
+    `GeneralRoute`, the frozen route union in `tests/backends/test_driver.py` and the
+    recipe metadata are updated. Two native tests that read a lowered problem after a
+    workspace had taken its arrays (phase 1, 0eebc89e) now read it first. They failed in
+    CI from that commit on.
+  - Pages: `docs/guide/waveguides/graded-index.md` (running a partial guide, the hard
+    edge and the collar); changelog fragment `sep55-channel-mask.breaking.md`.
+- **Deviations from the proposal:** none of physics or interface.
+  - V6 (first-same-as-last) is phase 5's. numpy_ref does not reuse a stage
+    (`numpy_ref/engines.py`), so it has no stored last stage to compare. What phase 3
+    tests instead is the property that reuse rests on: on every march under the
+    nonlinear absorber scheme, the state reaching the hard mask is already zero in
+    every absent bin, so the mask removes nothing and the last stage's source is the
+    accepted state's. The test spies on the workspace's mask. With the in-stage
+    absorber's mask made shared rather than per channel, it fails; the first form of
+    this test, which compared the state before and after the mask, passed with the
+    mask removed and was replaced in review. The SEP's V6 proper runs on native in
+    phase 5.
+- **Decisions:**
+  - **Q1: the channel collar is off by default.** The measurement: the graded-index
+    fixture, three LP0m channels, LP0,2 and LP0,3 raised to 1.86e15 rad/s inside the
+    lit band, a 400 fs window (257 bins), a 1 mm run, temporal absorber on. Against the
+    same guide with full supports:
+
+    | δ | V8 observable | raised channels' light kept | edge energy |
+    |---|---|---|---|
+    | 0 | 0.18 | 0.78 | 4.3e-5 |
+    | 0.01 | 0.35 | 0.35 | 3.0e-5 |
+    | 0.03 | 0.44 | 0.014 | 1.5e-6 |
+    | 0.1 | 0.45 | 0 | 8.5e-10 |
+
+    The edge energy is the fraction in the outer tenth of the window at each end, and
+    0.9e-9 on the reference. These figures are for the in-stage scheme. Split-step
+    gives 0.84 kept at δ = 0 over ten steps and 0.80 over forty, approaching the
+    in-stage value. Every width moves the run further from the reference, because the
+    collar absorbs the light that lives just above the limit. It lowers the edge energy
+    only by removing that light.
+  - **The hard edge drains light near a limit.** With no collar, the step at a limit
+    is a slow tail in time, and the temporal collar absorbs it. In the case above the
+    raised channels lost 22 % of their remaining light over 1 mm. The drain is a rate
+    in z, set by the temporal collar and not by the step count: in the in-stage scheme
+    10 and 40 steps agree to all digits. This is §4.4's step, measured. The user page
+    says to keep the light above the limits. Phase 4's edge statistic (Q4) is what
+    reports it on a run.
+  - The absorber rate becomes per channel only when a collar is present, so the path of
+    a guide without one does not change (V1).
+  - `channel_band` uses `omega >= limit`, the same test as
+    `DenseModalTable.channel_valid`, so the mask and the table's own support cannot
+    disagree at a knot.
+- **Verification** (`tests/backends/test_channel_mask.py`, the cheap graded-index
+  fixture: 32 elements, 17 knots, the 65-bin grid of `grin_grid`):
+  - V1 (run): a guide with full supports runs bit for bit the same under `"drop"` and
+    `"refuse"`, with the active band in every row of the mask.
+  - V4: a linear pulse across LP0,3's raised limit. Above it, the phase relative to
+    LP0,1 equals −(β₃ − β₁)z from fresh provider solves to `beta_rtol`, with modulus 1 to
+    1e-9. Below it, the bins are exactly zero.
+  - V5: with light at LP0,4's limit, the Kerr term on and the temporal absorber on, the
+    absent bins of every nonlinear evaluation and of the final state are exactly zero.
+    This holds for `RungeKutta`, `LowStorageRungeKutta` and `Multistep`, each under
+    both absorber schemes.
+  - V6 (the property it rests on; see Deviations), for `RungeKutta`,
+    `LowStorageRungeKutta` and `Multistep`.
+  - V7(a): the energy rate `Re Σ a^H W N` at a state with light at a limit equals the
+    full guide's to 64 ε of its scale. Both are the quartic's aliasing at rounding, and
+    the photon rate agrees as well.
+  - V7(b): over ten steps of a Kerr run with light at a limit, collars off, the
+    reported energy moved by 1.9e-9 of itself, against the bound's 1.8e-5. The bound is
+    `10 rtol`, plus `(2 + L Δβ) B` with `B` on the saved states.
+  - V8: limits of LP0,2 and LP0,3 at three positions, with η from 3.6e-3 to 3.9e-2 and
+    `f` about 6e-9. The ratio of the observable to `sqrt(eta) + f` is 0.030, 0.023 and
+    0.021, falling as η falls. `f` is found by running the raised guide's projection on
+    the reference's own polarisation through the backend's source.
+  - V9: moving the middle limit up one knot gap changes the observable by 2.5e-3
+    (reported, not gated), most of it the larger η.
+  - V12: an absent bin takes the slowest bucket, and the full channels' buckets are
+    unchanged.
+  - V19: the rate equals `collar_rate` of the same window to 1e-15. It is the cap at
+    the limit, zero outside the window and zero for δ = 0. Through the route, it reaches
+    only the collared channel's `D`, as `-rate/2`.
+  - V20: limits that are not nested (LP0,2 above LP0,3) keep the absent bins exactly
+    zero over a run.
+  - The native refusal of unequal rows, and the refusal of a row with no bin.
+  - The affected modules on an Intel Xeon Gold 6240 (`pytest -n 8`):
+    - translation, the general-route and driver backend modules, driver, modes,
+      boundaries, linear, processing, coupling and recipe: 7 509 passed, then the nine
+      the leaf broke, fixed;
+    - solprop-native's suite: 706 passed. The one remaining failure,
+      `test_public_surface_is_exact`, compares the installed extension's version with
+      the checkout's, which a local rebuild settles.
+- **Review:** a fresh-context review of the phase's diff found no error of physics and
+  confirmed V1 bit for bit against the phase's base. Its findings, each checked
+  against the code:
+  - The noise floor was not cut to the bands, so an absent bin held noise. Fixed
+    (4a616717); the masked draw is phase 4's.
+  - V6's first form did not test the mask (above). Replaced.
+  - An empty row of the mask passed the checks. Now refused.
+  - The native refusal did not say how to get a guide it runs. It now names
+    `cutoff="refuse"` and no limits.
+  - Latent, not fixed: a channel collar built by `walls.py` is dropped on the coupled
+    and moving routes, which do not yet take a per-channel rate. A moving guide cannot
+    be partial, because its paths call the strict `solve` (§5), and the collar is off
+    by default. A collared guide with a declared channel basis on the coupled route is
+    the case left; phase 6 records it as an issue.
+  - The two native test fixes for phase 1's payload change belong in a commit of their
+    own; they are in 464a3001.
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:**
+  - The Q1 measurement is on a 3-channel, 257-bin fixture with 17 knots. There, one bin
+    is 1.6e13 rad/s, so a collar under δ ≈ 0.01 covers at most one bin.
+  - The drain at a hard edge grows with the light at the limit. The guide gives no
+    warning of it yet; phase 4's edge report will.
+- **Open questions:** none new. Q4 is phase 4's.
+- **Cost:** cc895a0c..464a3001, raw lines:
+
+  | part | added | removed |
+  |---|---|---|
+  | `src` | 561 | 74 |
+  | `tests` | 630 | 41 |
+  | `docs` | 22 | 3 |
+  | `native/src` | 10 | 0 |
+- **Handoff:**
+  - Phase 4 masks the noise draw by `channel_band`, after it is made. It solves
+    launches on the present block at each bin, and adds the edge statistic, which
+    should report the drain measured above.
+  - Phase 5 reads `route.channel_mask` in every native march at the sites numpy_ref's
+    `band_mask` covers, and removes the refusal in `native/src/solprop_native/backend.py`.
+
 ## Part III — History
 
 - 2026-12-04: Drafted. The provider counts of §2 and the timings of §6.2 were computed

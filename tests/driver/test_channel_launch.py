@@ -197,7 +197,7 @@ def test_a_beam_couples_on_the_channels_present_at_each_bin(raised, record_prope
     Where all are present the agreement is to interpolation, not rounding: a raised
     channel takes its own cubic from its limit (phase 2), so its fields above the
     limit are the full guide's to the held-out profile budget, and F carries that into
-    every channel's amplitude. Measured: 4e-7 of the largest amplitude.
+    every channel's amplitude. Measured: 1.8e-7 of the largest amplitude.
     """
     grid = grin_grid()
     bands = _bands(raised, grid)
