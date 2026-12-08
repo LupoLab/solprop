@@ -162,7 +162,7 @@ def _section_tables(
             },
             "flow_residual": residual,
         }
-    if maps is not None and maps.synthesis is not None:
+    if maps is not None:
         edges = np.asarray(maps.z_edges, dtype=np.float64)
         out["transform"] = {
             "edges": edges.tolist(),
