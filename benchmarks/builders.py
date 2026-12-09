@@ -643,7 +643,7 @@ def build(configuration: Record) -> Simulation:
         del observed["fields"], observed["field_planes"]
     chosen = integrator(configuration["stepper"])
     options = variant(configuration)
-    if case.builder in ("kerr", "spatial"):
+    if case.builder in ("kerr", "spatial", "guide"):
         settings = SimulationSettings(
             dz_max=case.length,
             dz_init=case.length * 1e-4,
@@ -671,11 +671,16 @@ def build(configuration: Record) -> Simulation:
             replay["schedule"] = FixedSchedule(
                 np.diff(np.linspace(0.0, stop, max(1, round(stop / case.step)) + 1))
             )
-        whole = (
-            kerr(case.name, settings, options["fft_size"])
-            if case.builder == "kerr"
-            else spatial(case.name, settings, options)
-        )
+        if case.builder == "guide":
+            from benchmarks.index_profiles import guide  # noqa: PLC0415
+
+            whole = guide(case.name, settings)
+        else:
+            whole = (
+                kerr(case.name, settings, options["fft_size"])
+                if case.builder == "kerr"
+                else spatial(case.name, settings, options)
+            )
         return window(whole, stop, save_planes=itinerary, **replay)
     if case.builder == "exercise":
         from benchmarks.exercises import exercise  # noqa: PLC0415

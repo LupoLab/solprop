@@ -39,6 +39,7 @@ SETS = (
     "backend-exercise",
     "sep47",
     "sep55",
+    "sep57",
 )
 TRACKING = "tracking"
 STEPPERS = ("default", "multistep", "multistep-interaction", "rk")
@@ -753,9 +754,62 @@ _SEP55 = (
     ),
 )
 
+# SEP 57 section 6.3: a graded-index fibre on a free-space grid, each case beside its
+# twin without the profile on the same fixed schedule of ten intervals of z_p / 20
+# (30.8 um), the use case's beam and time grids (benchmarks.index_profiles).
+_SEP57_STEP = 3.0784839315733195e-05
+_SEP57_SHAPES = {
+    "index_radial": (200, 81920, 163840),
+    "index_cartesian_128": (128, 128, 12288, 24576),
+    "index_cartesian_128_envelope": (128, 128, 27648, 27648),
+    "index_cartesian_128_envelope_raman": (128, 128, 27648, 27648),
+}
+_SEP57 = (
+    *(
+        Case(
+            f"{name}{twin}",
+            1,
+            ("sep57",),
+            "prop_free",
+            "guide",
+            10 * _SEP57_STEP,
+            shape,
+            "SEP 57 section 6.3: the fibre of section 2, ten intervals"
+            + (", no profile" if twin else ""),
+            planes=1,
+            step=_SEP57_STEP,
+            fields="planes",
+        )
+        for name, shape in _SEP57_SHAPES.items()
+        for twin in ("", "_plain")
+    ),
+    Case(
+        "index_radial_taper",
+        1,
+        ("sep57",),
+        "prop_free",
+        "guide",
+        10 * _SEP57_STEP,
+        (200, 81920, 163840),
+        "SEP 57 section 6.3: the radial case on a radius taper",
+        planes=1,
+        step=_SEP57_STEP,
+        fields="planes",
+    ),
+)
+
 CASES = {
     case.name: case
-    for case in (*_TRACKED, *_MODAL, *_FREE, *_ADVANCED, *_EXERCISES, *_SEP47, *_SEP55)
+    for case in (
+        *_TRACKED,
+        *_MODAL,
+        *_FREE,
+        *_ADVANCED,
+        *_EXERCISES,
+        *_SEP47,
+        *_SEP55,
+        *_SEP57,
+    )
 }
 CASES["smoke"] = Case(
     "smoke",
