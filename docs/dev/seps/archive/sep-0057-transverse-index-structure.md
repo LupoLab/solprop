@@ -15,7 +15,7 @@
 | **Requires** | [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the flux measure); [SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md) (transverse boundaries) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0057-transverse-index-structure` ([#987](https://github.com/LupoLab/solprop/pull/987)); started 2026-12-09, complete 2026-12-09; the device builds run on an NVIDIA A40 and an AMD Instinct MI325X; left over: [#990](https://github.com/LupoLab/solprop/issues/990), [#991](https://github.com/LupoLab/solprop/issues/991), [#992](https://github.com/LupoLab/solprop/issues/992), [#988](https://github.com/LupoLab/solprop/issues/988) |
+| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0057-transverse-index-structure` ([#987](https://github.com/LupoLab/solprop/pull/987)); started 2026-12-09, complete 2026-12-09; the device builds run on an NVIDIA A40 and an AMD Instinct MI325X; left over: [#991](https://github.com/LupoLab/solprop/issues/991), [#988](https://github.com/LupoLab/solprop/issues/988) |
 | **Manual pages** | [Guides on a free-space grid](../../../guide/free-space/guides.md), [The free-space model](../../../guide/free-space/model.md#a-transverse-index-profile), [Spatial decompositions](../../../guide/setup/spatial-decompositions.md#a-guide-on-a-free-space-grid), [Choosing a stepper](../../../guide/numerics/choosing-a-stepper.md), [Execution resources](../../../guide/performance/resources.md) and the gallery examples `plot_13_graded_index_fibre`, `plot_14_graded_index_offset_launch` and `plot_15_graded_index_taper`; developer pages [Kernel contract](../../kernel-contract.md) and [Benchmarks](../../benchmarks.md) |
 
 ## Part I — Proposal
@@ -1617,7 +1617,9 @@ elements and not of this proposal; it is issue #980.
 - **Scope:** phase 6 of §11, 2026-12-09. Opus 5.5 (AI) for John Travers on
   `feature/sep-0057-transverse-index-structure`, commits ba39fb6e, 31958c9a, 69b52ece,
   3121778a, 8c92f5d9 and b7431c0b (which reverts the scratch's a39d8ee6 and e4314909),
-  and the commit that adds this report. The
+  the commit that adds this report, and, after the review asked for them, 363c35f8 and
+  2e1d2dd5 (the radial grid's chunk budget and its projection on the retained bins)
+  with the one-thread rows and the precisions' transform times. The
   native half of phase 5 (a taper on native CPU, 31958c9a, merged in 1f5fb88c) is
   reported here too.
 - **Delivered:**
@@ -1631,21 +1633,35 @@ elements and not of this proposal; it is issue #980.
   - The profile's ledger rows shared between the backends and the memory estimate
     (`backends/memory.py::index_profile_memory`).
   - Device builds run a profile: the refusal by name is gone.
+  - A radial run takes the free-space chunk budget, 1 GiB of node buffers, where it had
+    taken the modal routes' 64 MiB and so run each response pass in many small chunks
+    (363c35f8). It is the same change with or without a profile, so the ratios below
+    are unchanged by it; `index_radial_plain` on an Apple M5 Max at six threads went
+    from 25–36 s to 11.6 s.
+  - The radial projection works on the retained bins, as the synthesis already did
+    (2e1d2dd5, rule 3's reordering): each chunk transforms its nodes' polarisation
+    forward, keeps the retained bins and accumulates the projection on them, so the
+    modes' fine time rows and their own transform go. `index_radial_plain` on the
+    M5 Max at six threads: 11.6 s to 9.3 s, peak memory 6.49 to 6.39 GB.
 - **Deviations from the proposal:**
   - *The large CPU machine is a rented AMD EPYC Zen 5 of 64 cores alone* (AWS
     c8a.16xlarge, EPYC 9R45), at 16 and 64 threads. The cluster's 2 × EPYC 7763 node
-    was not free for an exclusive run that day, so its rows at 64 and 128 cores, the
-    placement across its sockets and the scaling to its full width are not measured
-    (#990).
-  - *No one-thread rows*, and the recorded hardware of `docs/dev/benchmarking.md` was
-    not run as a set: the ratios were measured on the Zen 5, the Xeon (Q4) and two
-    devices.
+    was not free for an exclusive run that day or the next (the queue put it two days
+    out), so its rows at 64 and 128 cores, the placement across its sockets and the
+    scaling to its full width are not measured.
+  - *The one-thread rows are the Xeon's alone,* and the recorded hardware of
+    `docs/dev/benchmarking.md` was not run as a set: the ratios were measured on the
+    Zen 5, the Xeon and two devices.
   - *The H200 was not available* at DigitalOcean that day (no region offered it). The
     devices are an NVIDIA A40 on the cluster (qualification, V14) and an AMD Instinct
-    MI325X, rented (timing and V14 again).
-  - *The single- and double-precision transform times were not recorded,* and the
-    radial stage's reordering on the bins (rule 3) was not measured (#992).
-  - *Q3's candidate was not taken up,* so V24 does not apply (#993).
+    MI325X, rented (timing and V14 again); an NVIDIA H100, rented, took the
+    precisions' transform times.
+  - *The precisions' transform times are of the kernels alone,* timed with standalone
+    libraries on the production shapes rather than inside solprop, which computes in
+    double only (ADR-077): they are the record a later proposal on single precision
+    for free-space runs would start from, not a measurement of one.
+  - *Q3's candidate was not taken up,* so V24 does not apply; it was not judged worth
+    pursuing (#993, closed).
   - *No reduction of the Cartesian state was made* (Q5, below; #991).
 - **Decisions:**
   - **Q4: the remainder keeps its own pass,** as proposed. The scratch-array form was
@@ -1706,6 +1722,43 @@ elements and not of this proposal; it is issue #980.
     On the device the radial profile costs more than on a CPU (1.51 against 1.07);
     its small products on the bins were not profiled there. The device is 4 to 19
     times faster than the Zen 5 at 64 threads.
+  - **One thread** (Intel Xeon Gold 6240, exclusive node, CI wheel of 3121778a, so
+    before the radial chunk budget and projection; one run each):
+
+    | Case | Profile | Without | Ratio |
+    |---|---:|---:|---:|
+    | `index_radial` | 109.2 s | 90.7 s | 1.20 |
+    | `index_cartesian_128` | 869.9 s | 538.4 s | 1.62 |
+    | `index_cartesian_128_envelope` | 3 556 s | 1 758 s | 2.02 |
+    | `…_envelope_raman` | 4 005 s | 2 048 s | 1.96 |
+    | `index_radial_taper` | 123.7 s | | 1.36 |
+
+    One thread shows the count's operations without the threads' overheads: the
+    radial profile costs 1.20, the Cartesian field-grid one 1.62 and the envelope case
+    2.0, above the count's 1.7 for the reason given above. The threaded runs meet the
+    radial target everywhere and the Cartesian one from 64 threads.
+  - **Single against double precision,** the record §11 asks for: the time of each
+    kernel of a stage in double divided by its time in single, on the production
+    shapes (Cartesian 128² and 256² on the envelope grid of 27 648 bins and on the
+    field grid of 6 145 bins and 24 576 samples; radial 200 points on 40 961 bins and
+    163 840 samples), each the median of five repeats in chunks of one memory budget.
+    CPU: FFTW through pyFFTW, OpenBLAS and the phase multiplication in torch; devices:
+    torch on cuFFT or rocFFT and cuBLAS or rocBLAS.
+
+    | Machine | Transverse transform pair | Temporal transform pair | Phase multiplication | Radial products |
+    |---|---:|---:|---:|---:|
+    | Xeon Gold 6240, 18 and 36 threads | 1.75–2.41 | 1.50–2.20 | 2.14–2.22 | 1.32–2.17 |
+    | AMD Instinct MI325X | 1.84–1.97 | 1.66–2.10 | 2.37–2.70 | 1.28–1.72 |
+    | NVIDIA H100 | 1.96–2.01 | 1.54–2.16 | 1.74–1.88 | 0.94–1.11 |
+    | NVIDIA A40 | 3.23–4.11 | 3.31–4.93 | 2.91–2.96 | 35.6–38.0 |
+
+    Single precision halves the state (7.2 to 3.6 GB at 128², 29 to 14.5 GB at 256²
+    on the envelope grid) and about halves the time of the transforms and phases on
+    the CPU and the data-centre devices; on the A40, whose double rate is a
+    sixty-fourth of its single, it is three to five times faster and its radial
+    products 36 times. Where double ran in more chunks than single the ratio flatters
+    single slightly. The accuracy of single precision over the lattice's planes and
+    its speed inside solprop are not measured.
   - **V14 on a device:** on the A40 (CUDA 12.8, `AMPERE86`, the own pass) the
     profile's native tests (the plane, the remainder, the lattice's traces and the
     taper, against `numpy_ref` within the ladder's rows) ran with no
@@ -1713,13 +1766,13 @@ elements and not of this proposal; it is issue #980.
     passed (317 and 31 tests); the one failure was the scratch's ledger test, whose
     assumption the rank-3 path broke; the scratch is gone with it.
 - **Sources checked:** none new.
-- **Limitations:** the 2 × EPYC 7763 node, one-thread rows, the H200, the precisions'
-  transform times and the radial reordering are not measured; the Cartesian state is
-  not reduced. A unit's closing plane and the next unit's opening plane are two
-  transform pairs at one position where one would do when no read falls between them
-  (#994).
+- **Limitations:** the 2 × EPYC 7763 node and the H200 are not measured; the Cartesian
+  state is not reduced (#991). A unit's closing plane and the next unit's opening plane
+  are two transform pairs at one position where one would do when no read falls
+  between them; at one and a half planes an interval against the stages' work this
+  was judged not worth the bookkeeping (#994, closed).
 - **Open questions:** none new. Q4 to Q6 are decided above; Q3's candidate stays a
-  candidate (#993).
+  candidate.
 - **Cost:** source +317 (native and Python), tests +129, benchmarks +181.
 - **Handoff:** phase 7 records V23 and closes the SEP.
 
@@ -1758,7 +1811,11 @@ elements and not of this proposal; it is issue #980.
     123.5 THz reported, rather than 125 THz, which keeps only $\beta_2$.
   - *The examples are in `docs/tutorials/free_space/`*, the gallery's free-space folder;
     `docs/examples/` has none.
-  - *No new figure* for `setup/spatial-decompositions.md`; its section is text.
+  - *Recipes hold no profile.* `SimulationSettings`'s `index_planes` is in recipe
+    format 1, but `SpatialMedium`'s `profile` is left out of it, as its
+    `susceptibility` is, so a run with a profile is built in Python and the GUI does
+    not offer one; the three examples are listed as having no recipe. A table form for
+    `PowerLawProfile` would be additive to the format.
   - *The example runs ten times the experiment's power over 5 cm* so that the sidebands
     grow within the gallery's budget; it says so.
 - **Decisions:** none beyond the examples' parameters.
@@ -1800,12 +1857,30 @@ elements and not of this proposal; it is issue #980.
   - A y gradient that is not a number was refused only by the problem's generic array
     check, not by the profile's own (the review expected it to reach the phases); the
     profile's check now covers it, with its message.
+
+  A fourth round made one more, which held: a power law centred off y = 0 on a line
+  grid kept that offset, so both backends evaluated $\rho = \sqrt{(x - x_0)^2 +
+  y_0^2}$ instead of the slab's $|x - x_0|$. A line grid now refuses it.
+
+  The pull request's full checks, first run to the end on the review's fixes, found
+  what the earlier, cancelled runs had not reached: the recipe metadata had no entry
+  for `profile` and `index_planes` (the recipe deviation above), `solprop.sol` did not
+  export `mode_amplitudes`, the spatial contract's frozen fields and the layers figure
+  lacked the new field and modules, the spatial-decompositions page's new section had
+  no figure (it has one now, `guide_on_grid.svg`), and the benchmark cases' size test
+  built the SEP's full launches, which ran Windows runners out of memory (it reads
+  their grids now). V10's check of the window's doubling held LP07 to 0.01 rad/m,
+  but LP07's rate is measured over 0.8 $z_p$ only to a few hundredths (0.02 apart
+  between Linux and macOS at one window); LP01–LP06 keep 0.01 and LP07 is held to
+  0.05.
 - **Sources checked:** none new.
 - **Limitations:** the comparison with [1] at the experiment's power and length is a
   user's run (§7), as for SEP 55.
-- **Open questions:** none. Q1 to Q6 are decided; what this SEP did not measure or make
-  is in #990 to #992, and #980 and #988 stay open; #993 and #994 were closed as not
-  worth doing, and #995 was fixed in review.
+- **Open questions:** none. Q1 to Q6 are decided; the Cartesian state's reduction is
+  #991, and #980 and #988 stay open. #990 (the node study, the one-thread rows and the
+  precisions' times) and #992 (the radial projection) were done in review, the node
+  study excepted; #993 and #994 were closed as not worth doing, and #995 was fixed in
+  review.
 - **Cost:** compared with §6.4's estimates (750 lines of Python source, 950 native,
   1 700 of tests, 450 of documentation), the SEP added about 3 190 lines of Python
   source and 1 430 native (2.7 times the source estimate, docstrings included), 4 110
@@ -1895,6 +1970,10 @@ elements and not of this proposal; it is issue #980.
 - 2026-12-09: Phase 6 reported in Part II; Q4 to Q6 decided, issues #990 to #994
   opened for what it did not measure or make.
 - 2026-12-09: Phase 7 reported; Final; archived.
+- 2026-12-10: Phase 6's report gains the one-thread rows, the precisions' transform
+  times, the radial chunk budget and projection (#990 and #992 done in review, the
+  node study excepted); the automated review's fourth round and the pull request's
+  checks recorded in phase 7's.
 
 ### AI review — 2026-12-08
 
