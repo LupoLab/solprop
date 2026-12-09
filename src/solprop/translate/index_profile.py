@@ -43,9 +43,11 @@ from solprop.transverse_profile import (
 __all__ = [
     "DEFAULT_PLANES_PER_PERIOD",
     "LARGEST_PLANES_PER_PERIOD",
+    "REMAINDER_STEP_LIMIT",
     "WINDOW_MULTIPLE",
     "WINDOW_ROLLOFF",
     "IndexProfile",
+    "check_remainder_step",
     "default_plane_spacing",
     "gradient_term",
     "largest_plane_spacing",
@@ -53,6 +55,7 @@ __all__ = [
     "lower_profile",
     "obliquity",
     "profile_lattice",
+    "remainder_rate_bound",
 ]
 
 WINDOW_MULTIPLE = 2.0
@@ -184,6 +187,65 @@ class IndexProfile:
         x, y = coordinates[:, 0], coordinates[:, 1]
         gx, gy = law.contrast_gradient(x, y)
         return law.contrast_shape(x, y), gx * gx + gy * gy
+
+
+REMAINDER_STEP_LIMIT = 1.0
+"""The largest ``h max|R|`` admitted for the remainder in the stages, dimensionless.
+
+The remainder is a phase rate, an imaginary eigenvalue of the stage operator, which an
+explicit march integrates stably to ``h |R|`` of about 2.8 (classical RK4) or 3.3
+(DOPRI5); one keeps it well inside both, where its error is small too.
+"""
+
+
+def remainder_rate_bound(profile: IndexProfile) -> float:
+    """Bound the remainder's rate ``max |W (k/K_z - 1) k u|`` over columns and bins.
+
+    The obliquity factor is largest at the window's edge, ``k_perp = s A k`` with ``s``
+    the window multiple and ``A`` the aperture, where it is ``q / (sqrt(1 - q)
+    (sqrt(1 - q) + 1))`` with ``q = (s A)^2``; ``|u|`` is largest where ``Delta f`` is.
+
+    Parameters
+    ----------
+    profile : IndexProfile
+        The lowered profile.
+
+    Returns
+    -------
+    float
+        The bound in rad/m.
+    """
+    q = min((profile.window_multiple * profile.aperture) ** 2, 1.0 - 1e-12)
+    root = math.sqrt(1 - q)
+    factor = q / (root * (root + 1))
+    u = float(abs(local_shape(np.array([profile.contrast]))[0]))
+    return factor * float(np.max(np.abs(profile.wavenumber))) * u
+
+
+def check_remainder_step(profile: IndexProfile, longest: float) -> None:
+    """Refuse a step at which the remainder would be integrated near its stability edge.
+
+    Parameters
+    ----------
+    profile : IndexProfile
+        The lowered profile.
+    longest : float
+        The longest step the run may take, m: the lattice's interval at most.
+
+    Raises
+    ------
+    TranslationError
+        If ``longest * remainder_rate_bound(profile)`` exceeds
+        :data:`REMAINDER_STEP_LIMIT`.
+    """
+    rate = remainder_rate_bound(profile)
+    if longest * rate > REMAINDER_STEP_LIMIT:
+        msg = (
+            f"the profile's remainder reaches {rate:.4g} rad/m, and a step of "
+            f"{longest:.4g} m integrates it near the march's stability limit: set "
+            f"index_planes (or dz_max) to at most {REMAINDER_STEP_LIMIT / rate:.4g} m"
+        )
+        raise TranslationError(msg)
 
 
 def local_shape(contrast: Float[np.ndarray, " n"]) -> Float[np.ndarray, " n"]:
@@ -345,6 +407,8 @@ def lower_profile(
         gradient=gradient,
         wavenumber=wavenumber,
         aperture=aperture,
+        window_multiple=WINDOW_MULTIPLE,
+        window_rolloff=WINDOW_ROLLOFF,
     )
 
 
@@ -566,7 +630,12 @@ def profile_lattice(
     """
     largest = largest_plane_spacing(profile, space)
     chosen = default_plane_spacing(profile, space) if spacing is None else spacing
-    if chosen > largest:
+    if not math.isfinite(chosen):
+        # A profile with no gradient guides nothing and has no ray period: its planes
+        # commute with the flow, and one unit between saved planes is exact.
+        chosen = float(np.max(save_planes)) - z_start
+    # The bound itself is admitted, to the rounding of the period's closed form.
+    if chosen > largest * (1 + 1e-12):
         msg = (
             f"index_planes={chosen:.4g} m is above the largest spacing the guide "
             f"admits, {largest:.4g} m (a twentieth of its shortest ray period): the "

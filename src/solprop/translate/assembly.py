@@ -76,6 +76,7 @@ from solprop.translate.free import free_operators, free_transform
 from solprop.translate.general import GeneralModalRoute
 from solprop.translate.index_profile import (
     IndexProfile,
+    check_remainder_step,
     lower_profile,
     profile_lattice,
 )
@@ -213,16 +214,16 @@ def _spatial_assembly(
             medium, grid, frame, evanescent_rate=build.evanescent_rate
         )
     )
-    reuse = build.reuse
-    design = _transverse_design(spatial_grid, dispersion, build)
-    ramp = None if design is None else design.ramp_rate
-    collar_rate = None if design is None else design.collar_rate
     if isinstance(spatial_grid, PlanarGrid) and medium.profile is not None:
         msg = (
             "a transverse index profile acts on the radial, Cartesian and line grids; "
             "a planar grid already resolves its guide in x through slab modes"
         )
         raise TranslationError(msg)
+    reuse = build.reuse
+    design = _transverse_design(spatial_grid, dispersion, build)
+    ramp = None if design is None else design.ramp_rate
+    collar_rate = None if design is None else design.collar_rate
     if isinstance(spatial_grid, PlanarGrid):
         if build.has_noise:
             msg = (
@@ -1505,6 +1506,10 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
         # (SEP 57 section 6.2), read off the lattice's integer layout.
         dz_max = min(dz_max, lattice.longest_interval)
         dz_init = min(dz_init, dz_max)
+        profile = transform.geometry.profile if transform.geometry else None
+        assert profile is not None
+        longest = dz_max if schedule is None else min(dz_max, schedule.max_step)
+        check_remainder_step(profile, longest)
         if schedule is None and isinstance(integrator, LowStorageRungeKutta):
             schedule = FixedSchedule.from_edges(lattice.edges())
     settings = _stepper_settings(

@@ -224,7 +224,9 @@ class RungeKuttaMarch:
                     record = engine.accept(stop.dz)
                     state.z = end
                     if lattice is not None:
-                        lattice.committed(end, 0.0)
+                        # A step capped a few ulps short of a plane has reached it:
+                        # the landing rule would skip it as passed (LANDING_ULPS).
+                        lattice.committed(end, LANDING_ULPS * math.ulp(policy.z_end))
                 host.absorb(record)
                 state.norms.append(equivalent)
                 if policy.auto_init and len(state.norms) == 1:

@@ -1,0 +1,256 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Lowering a transverse index profile, its lattice and its refusals (SEP 57, V13)."""
+
+import math
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
+from solprop.backends.numpy_ref.planes import IndexPlanes, plane_weights
+from solprop.driver import SimulationSettings
+from solprop.driver.simulation import Simulation
+from solprop.exceptions import BackendError, TranslationError
+from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.spatial import SpatialMedium
+from solprop.stepper import FixedSchedule, LowStorageRungeKutta, Multistep
+from solprop.stepper.lattice import PlaneKind
+from solprop.translate.index_profile import (
+    default_plane_spacing,
+    gradient_term,
+    local_shape,
+    obliquity,
+)
+from solprop.transverse_profile import PowerLawProfile, ProfileShape, SeparableProfile
+
+FIBRE = PowerLawProfile(0.0088, 26e-6)
+Z_P = math.pi * 26e-6 / math.sqrt(2 * 0.0088)
+LENGTH = 0.31e-3
+GRID = EnvelopeGrid.from_limits(LENGTH, 1064e-9, (1000e-9, 1130e-9), 1e-12)
+
+
+def _simulation(space=None, medium=None, **settings):
+    space = RadialGrid(78e-6, 100) if space is None else space
+    medium = SpatialMedium(1.45, profile=FIBRE) if medium is None else medium
+    field = np.zeros((space.n_columns, 1, GRID.n_omega), dtype=complex)
+    field[0, 0, 0] = 1.0
+    chosen = SimulationSettings(
+        save_planes=[LENGTH], backend="numpy_ref", boundary_check=None, **settings
+    )
+    return Simulation.from_free(
+        GRID, space, medium, [], field, settings=chosen, noise=None, absorber=False
+    )
+
+
+def test_profile_lowers_to_its_parameters_and_its_lattice():
+    simulation = _simulation()
+    problem, request = simulation.translate(), simulation.run_request()
+    profile = problem.transform.geometry.profile
+    assert profile.form == "power_law"
+    assert (profile.radius, profile.contrast, profile.exponent) == (26e-6, 0.0088, 2.0)
+    assert profile.aperture == pytest.approx(math.sqrt(2 * 0.0088), rel=1e-15)
+    # Zero off the active band, so an envelope grid's far bins never touch the law.
+    assert np.all(profile.wavenumber[~GRID.active_mask] == 0)
+    lattice = request.lattice
+    assert lattice.z_end == LENGTH
+    # The default spacing, z_p / 20, caps the interval and the step.
+    assert lattice.longest_interval <= Z_P / 20
+    assert request.stepper.dz_max <= lattice.longest_interval
+    assert type(simulation.settings.integrator).__name__ == "RungeKutta"
+
+
+def test_low_storage_takes_the_lattice_as_its_schedule():
+    simulation = _simulation(integrator=LowStorageRungeKutta())
+    request = simulation.run_request()
+    assert np.array_equal(request.stepper.schedule.edges, request.lattice.edges())
+
+
+def test_default_spacing_is_a_twentieth_of_the_self_imaging_period():
+    assert default_plane_spacing(FIBRE, RadialGrid(78e-6, 100)) == pytest.approx(
+        Z_P / 20, rel=1e-14
+    )
+
+
+def test_local_shape_and_gradient_term_are_the_closed_forms():
+    contrast = np.array([0.0, 0.001, 0.0088, 0.01])
+    assert_allclose(local_shape(contrast), np.sqrt(1 - 2 * contrast) - 1, rtol=1e-13)
+    assert_allclose(gradient_term(contrast, np.ones(4)), 1 / (1 - 2 * contrast))
+
+
+def test_obliquity_is_the_windowed_factor_and_zero_beyond_the_window():
+    simulation = _simulation()
+    profile = simulation.translate().transform.geometry.profile
+    k = np.real(profile.wavenumber[profile.active])
+    k_perp = np.linspace(0, 0.9, 400) * k[0]
+    factor = obliquity(profile, k_perp**2)[:, profile.active][:, 0]
+    exact = k[0] / np.sqrt(k[0] ** 2 - k_perp**2) - 1
+    edge = 2 * profile.aperture * k[0]
+    inside = k_perp < math.sqrt(0.7) * edge
+    # k/K_z - 1 written without cancellation agrees with the plain form to rounding
+    # of the plain form's subtraction, about eps k / (k - K_z).
+    assert_allclose(factor[inside], exact[inside], rtol=1e-9)
+    assert np.all(factor[k_perp >= edge] == 0)
+
+
+def test_a_constant_phase_plane_is_exactly_a_constant_radially():
+    simulation = _simulation()
+    problem = simulation.translate()
+    shape = ProfileShape(
+        lambda x, y: np.ones_like(x),
+        lambda x, y: (np.zeros_like(x), np.zeros_like(x)),
+        "constant",
+    )
+    flat = _simulation(
+        medium=SpatialMedium(1.45, profile=SeparableProfile((shape,), (0.0088,))),
+    ).translate()
+    planes = IndexPlanes(flat, 16)
+    rng = np.random.default_rng(5)
+    state = rng.normal(size=problem.shape) + 1j * rng.normal(size=problem.shape)
+    after = planes.apply(state, PlaneKind.MIDDLE, 31e-6)
+    profile = flat.transform.geometry.profile
+    weight, _ = plane_weights(PlaneKind.MIDDLE, 31e-6)
+    phase = np.exp(
+        -1j * weight * local_shape(np.array([0.0088]))[0] * profile.wavenumber
+    )
+    phase[~profile.active] = 1
+    # F diag(c) F^-1 with F the projection and F^-1 its inverse is c I up to the
+    # rounding of the inverse: a few ulp of the 64-point transform's condition.
+    assert_allclose(after, state * phase, rtol=0, atol=1e-12 * np.max(np.abs(state)))
+
+
+# --- refusals (V13) -----------------------------------------------------------------
+
+
+def _jump():
+    return ProfileShape(
+        lambda x, y: np.where(np.hypot(x, y) < 26e-6, 0.0, 1.0),
+        lambda x, y: (np.zeros_like(x), np.zeros_like(x)),
+        "step",
+    )
+
+
+def _azimuthal():
+    return ProfileShape(
+        lambda x, y: np.clip(((x / 26e-6) ** 2 + 0.5 * (y / 26e-6) ** 2), 0, 1),
+        lambda x, y: (2 * x / 26e-6**2, y / 26e-6**2),
+        "elliptic",
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "match"),
+    [
+        (
+            # The aperture reaches 1.33e6 rad/m at the band's top; 64 points over
+            # 78 um reach 2.57e6, short of twice it, and 67 points 2.69e6.
+            lambda: _simulation(space=RadialGrid(78e-6, 64)),
+            "does not resolve the guide",
+        ),
+        (
+            lambda: _simulation(space=RadialGrid(25e-6, 100)),
+            "lies inside the core",
+        ),
+        (
+            lambda: _simulation(
+                medium=SpatialMedium(
+                    1.45, profile=PowerLawProfile(0.0088, 26e-6, centre=(5e-6, 0.0))
+                )
+            ),
+            "round about its axis",
+        ),
+        (
+            lambda: _simulation(
+                medium=SpatialMedium(
+                    1.45, profile=SeparableProfile((_azimuthal(),), (0.0088,))
+                )
+            ),
+            "round about its axis",
+        ),
+        (
+            lambda: _simulation(
+                medium=SpatialMedium(
+                    1.45, profile=SeparableProfile((_jump(),), (0.0088,))
+                )
+            ),
+            "continuous",
+        ),
+        (lambda: _simulation(integrator=Multistep()), "Multistep"),
+        (lambda: _simulation(step_planes=2), "step_planes"),
+        (lambda: _simulation(index_planes=Z_P / 9), "largest spacing"),
+        (
+            lambda: _simulation(
+                integrator=LowStorageRungeKutta(),
+                schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / 7),
+                dz_max=LENGTH / 7,
+            ),
+            "does not land on the phase plane",
+        ),
+    ],
+)
+def test_translation_refuses_what_a_profile_cannot_carry(build, match):
+    with pytest.raises(TranslationError, match=match):
+        build().translate()
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _simulation(space=RadialGrid(78e-6, 67)),
+        lambda: _simulation(space=RadialGrid(27e-6, 100)),
+        lambda: _simulation(index_planes=Z_P / 11),
+    ],
+)
+def test_translation_admits_one_step_inside_each_limit(build):
+    build().translate()
+
+
+def test_a_planar_grid_takes_no_profile():
+    # from_planar takes no medium, so only a hand-built simulation reaches this.
+    from backend_corpus_cases import planar  # noqa: PLC0415
+
+    simulation = planar("numpy_ref", None)
+    # The attribute is fixed once a simulation is built; this one is built by hand.
+    object.__setattr__(simulation, "_medium", SpatialMedium(1.45, profile=FIBRE))
+    with pytest.raises(TranslationError, match="planar grid"):
+        simulation.translate()
+
+
+def test_line_and_cartesian_grids_lower_the_profile():
+    line = _simulation(space=LineGrid(40e-6, 72)).translate()
+    plane = _simulation(space=FreeGrid(40e-6, 72, 40e-6, 72)).translate()
+    for problem in (line, plane):
+        assert problem.transform.geometry.profile is not None
+
+
+def test_native_refuses_a_profile_by_name():
+    native = pytest.importorskip("solprop_native")
+    del native
+    simulation = _simulation()
+    from solprop_native.backend import NativeBackend  # noqa: PLC0415
+
+    with pytest.raises(BackendError, match="transverse index profile"):
+        NativeBackend(simulation.translate(), simulation.run_request())
+
+
+def test_remainder_bound_is_the_window_edge_factor_and_refuses_a_long_step():
+    from solprop.translate.index_profile import (  # noqa: PLC0415
+        check_remainder_step,
+        remainder_rate_bound,
+    )
+
+    profile = _simulation().translate().transform.geometry.profile
+    k = np.real(profile.wavenumber[profile.active])
+    factor = obliquity(profile, np.linspace(0, 0.5, 2000) ** 2 * k[-1] ** 2)
+    u = abs(local_shape(np.array([0.0088]))[0])
+    # The bound is above every sampled factor times k |u|; it takes the window as one
+    # up to the edge, where the factor is largest, so it is above the largest sampled
+    # product (inside the roll-off) by under half.
+    largest = float(np.max(factor * np.abs(profile.wavenumber))) * u
+    bound = remainder_rate_bound(profile)
+    assert largest <= bound < 1.5 * largest
+    check_remainder_step(profile, 0.99 / bound)
+    with pytest.raises(TranslationError, match="stability limit"):
+        check_remainder_step(profile, 1.01 / bound)

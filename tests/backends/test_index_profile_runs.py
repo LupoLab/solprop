@@ -22,6 +22,7 @@ from index_profile_cases import (
     INDEX,
     RADIUS,
     SPACE,
+    Z_P,
     guided_run,
     lattice_rates,
     measured_rates,
@@ -67,6 +68,7 @@ def _bins(grid, count):
 
 
 @pytest.mark.parametrize("name", list(GRIDS))
+@pytest.mark.medium
 def test_mode_spectrum_matches_the_dense_lattice_and_the_one_way_operator(name):
     """V3: each bound radial mode's phase rate over ten intervals."""
     grid, count = GRIDS[name]
@@ -93,6 +95,7 @@ def test_mode_spectrum_matches_the_dense_lattice_and_the_one_way_operator(name):
     assert np.all(np.abs(run - k) > 1e3)
 
 
+@pytest.mark.medium
 def test_ladder_holds_for_the_modes_inside_the_core():
     """V3: equation (2), independent of the witness, for LP01-LP04 at 1064 nm."""
     grid, _ = GRIDS["envelope 1064 nm"]
@@ -109,6 +112,7 @@ def test_ladder_holds_for_the_modes_inside_the_core():
     assert_allclose(run, ladder, rtol=0, atol=0.25)
 
 
+@pytest.mark.medium
 def test_zero_contrast_lowers_to_the_run_without_a_profile():
     """V1: a profile of zero contrast is the run without one, the same problem."""
     grid, _ = GRIDS["envelope 1064 nm"]
@@ -144,6 +148,7 @@ def test_zero_contrast_lowers_to_the_run_without_a_profile():
     np.testing.assert_array_equal(runs[0], runs[1])
 
 
+@pytest.mark.medium
 def test_constant_offset_is_the_closed_form_column_by_column():
     """V2: ``Delta f = Delta`` everywhere against the closed form of section 4.3."""
     grid, _ = GRIDS["envelope 1064 nm"]
@@ -180,6 +185,7 @@ def test_constant_offset_is_the_closed_form_column_by_column():
     del hankel
 
 
+@pytest.mark.medium
 def test_energy_does_not_drift_over_ten_units():
     """V6: the axial flux of a 10 um beam at unit boundaries."""
     grid, _ = GRIDS["envelope 1064 nm"]
@@ -215,3 +221,94 @@ def test_energy_does_not_drift_over_ten_units():
     variation = np.abs(energies / energies[0] - 1)
     assert np.max(variation) < 2e-8
     assert variation[-1] < 2e-9
+
+
+def _spectrum_errors(wavelength, half_band, count, spacing, length):
+    grid = EnvelopeGrid.from_limits(
+        length, wavelength, (wavelength - half_band, wavelength + half_band), 1e-12
+    )
+    bins = _bins(grid, count)
+    orders = list(range(count))
+    field, guides = mode_launch(grid, bins, orders)
+    _, output = guided_run(grid, field, spacing=spacing)
+    run = measured_rates(output, bins, guides, orders, length)
+    exact = np.array(
+        [beta[order] for (_, beta, _), order in zip(guides, orders, strict=True)]
+    )
+    return run - exact
+
+
+@pytest.mark.slow
+def test_lattice_error_falls_with_the_spacing_to_the_model_floor():
+    """V4: V3's error at four spacings, each half the last, at 1064 nm."""
+    length = 0.8 * Z_P
+    errors = {
+        divisor: _spectrum_errors(1064e-9, 60e-9, 6, Z_P / divisor, length)
+        for divisor in (10, 20, 40, 80)
+    }
+    # The measured table (phase 1 of SEP 57, within 0.02 of section 4.4's prototype
+    # for LP01-LP05): under 0.8 rad/m at z_p/10, 0.45 at z_p/20 and 0.15 at z_p/40 for
+    # LP01-LP06; at z_p/80 the error is the model's own (section 4.2), under 0.12.
+    for divisor, bound in ((10, 0.8), (20, 0.45), (40, 0.15), (80, 0.12)):
+        assert np.max(np.abs(errors[divisor])) < bound, divisor
+    # The second difference of the spacings, which sets how long the self-imaging
+    # stays sharp, moves by under 0.1 rad/m at the default spacing against -12.2.
+    assert np.max(np.abs(np.diff(errors[20], 2))) < 0.1
+
+
+@pytest.mark.slow
+def test_window_at_twice_the_aperture_is_the_smallest_that_leaves_the_spectrum(
+    monkeypatch,
+):
+    """V10: the remainder's window at one, two and four times the aperture."""
+    from solprop.translate import index_profile  # noqa: PLC0415
+
+    length = 0.8 * Z_P
+    errors = {}
+    for multiple in (1.0, 2.0, 4.0):
+        monkeypatch.setattr(index_profile, "WINDOW_MULTIPLE", multiple)
+        errors[multiple] = _spectrum_errors(1064e-9, 60e-9, 7, Z_P / 20, length)
+    # Doubling the default changes nothing at V3's tolerance (measured 0.002 rad/m on
+    # LP06); halving it leaves the modes near the cladding without their obliquity
+    # (measured 0.28, 1.36 and 0.97 rad/m on LP05-LP07).
+    assert np.max(np.abs(errors[4.0] - errors[2.0])) < 0.01
+    assert np.max(np.abs(errors[1.0] - errors[2.0])) > 0.25
+
+
+@pytest.mark.medium
+def test_a_lossy_medium_changes_the_amplitude_by_the_absorption_across_the_profile():
+    """V18: a complex index, against the closed form of the constant offset."""
+    grid, _ = GRIDS["envelope 1064 nm"]
+    bins = _bins(grid, 3)
+    index = INDEX + 2e-5j
+    shape = ProfileShape(
+        lambda x, y: np.ones_like(x),
+        lambda x, y: (np.zeros_like(x), np.zeros_like(x)),
+        "constant",
+    )
+    medium = SpatialMedium(index, profile=SeparableProfile((shape,), (CONTRAST,)))
+    field = np.zeros((SPACE.n_r, 1, grid.n_omega), dtype=complex)
+    field[:, 0, bins] = np.exp(-((SPACE.k_r / 4e5) ** 2))[:, None]
+    _, output = guided_run(grid, field, spacing=SPACING, medium=medium, rtol=1e-12)
+    start = output.plane_field(0, convention="fft")[:, 0, bins]
+    end = output.plane_field(-1, convention="fft")[:, 0, bins]
+    root = np.sqrt((index * grid.omega[bins] / C) ** 2 - SPACE.k_r[:, None] ** 2)
+    kappa = np.conj(np.sqrt((index * grid.omega[bins] / C) ** 2))
+    k = kappa.real
+    u0 = math.sqrt(1 - 2 * CONTRAST) - 1
+    weights = window(SPACE.k_r[:, None], k[None, :], aperture=math.sqrt(2 * CONTRAST))
+    kz = np.sqrt(np.maximum(k**2 - SPACE.k_r[:, None] ** 2, 0.0))
+    obliquity = np.zeros_like(weights)
+    live = weights > 0
+    obliquity[live] = (weights * SPACE.k_r[:, None] ** 2 / (kz * (kz + k)))[live]
+    # The route advances a column by exp(-i conj(root) z) (loss: Im root > 0); the
+    # planes and the remainder add (1 + C) kappa u0, whose imaginary part is the
+    # absorption the cladding lacks relative to the axis (section 4.3).
+    rate = np.conj(root) + (1 + obliquity) * kappa * u0
+    expected = np.exp(-1j * rate * LENGTH) * start
+    scale = np.max(np.abs(start))
+    assert_allclose(end, expected, rtol=1e-7, atol=1e-12 * scale)
+    # Non-vacuity: the profile's share of the absorption changes the amplitude by
+    # far more than the tolerance over the run.
+    change = np.abs(np.exp(-1j * (1 + obliquity) * kappa * u0 * LENGTH)) - 1
+    assert np.max(np.abs(change)) > 1e-5
