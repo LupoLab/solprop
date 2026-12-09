@@ -134,8 +134,9 @@ def test_an_argon_fill_is_admitted_with_optmat_argons_cubic():
     control = argon_response(kerr_model="tdse_native", atomic_window="auto")
     native = _simulation(tdse=control).translate()
     assert native.responses.kerr_coefficients is None
-    # The complement compiles the share of optmat's coefficient the model lacks,
-    # as the same real cubic: one multiplication by 1 - r before the compiler's own.
+    # The complement compiles optmat's whole coefficient as the same real cubic:
+    # its ratio is not in the coefficient, and the source assembly takes the
+    # model's share out of the atom's current.
     declared = argon_response(**_COMPLEMENT, atomic_window="auto")
     complement = _simulation(tdse=declared).translate()
     descriptor = tdse_descriptor(complement.route)
@@ -144,8 +145,8 @@ def test_an_argon_fill_is_admitted_with_optmat_argons_cubic():
     share = complement.responses.kerr_coefficients
     assert share is not None and share.cubic_form == "real"
     assert not share.analytic_signal
-    assert share.coefficient == EPS0 * ((1.0 - _RATIO) * expected)
-    assert 0.0 < share.coefficient < cubic.coefficient
+    assert share.coefficient == cubic.coefficient
+    assert descriptor.response.cubic_ratio == _RATIO
     # A complement problem without its compiled cubic is refused, as the cubic
     # replacement's is.
     bare = dataclasses.replace(

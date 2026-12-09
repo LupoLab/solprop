@@ -5,14 +5,19 @@
 """Assemble the windowed cubic-replacement and complement sources of argon TDCIS.
 
 The remainder ``J - j_1 - j_3`` is gated and made edge-free exactly as the native
-remainder is; optmat's cubic term is never gated. The complement's current is the
-native remainder ``J - j_1`` itself, beside the share ``1 - r`` of optmat's cubic
-term. Every manufactured history is a dyadic polynomial of a small-integer field, so
-each subtraction here is exact and the comparisons with the native control are
-bitwise.
+remainder is; optmat's cubic term is never gated. Every manufactured history of the
+cubic replacement is a dyadic polynomial of a small-integer field, so each
+subtraction there is exact and the comparisons with the native control are bitwise.
+
+The complement (SEP 56 section 4.7, check 18) keeps optmat's whole cubic term on the
+whole field and takes the model's share ``r`` of it out of the atom's current before
+the gate: ``rho (J - j_1) - rho r eps0 chi3 d/dt E_d^3``, with ``E_d`` the rows the
+provider received. Its tests compare with this module's own spectral derivative, so
+their tolerances are the rounding of two derivatives, counted below.
 """
 
 import dataclasses
+import math
 import warnings
 
 import numpy as np
@@ -22,6 +27,7 @@ from tests.edge_source_cases import case_from_problem
 from tests.hacc_cases import argon_response, plain
 
 from solprop.backends.tdse_source import (
+    FFT_ERROR_CONSTANT,
     atomic_edge_source,
     atomic_sources,
     drive_fields,
@@ -35,11 +41,17 @@ from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import TDSEDriveBand, TDSEExecution
 from solprop.stats import StatsSpec
 from solprop.translate.routes import tdse_descriptor
-from solprop.translate.tdse import TDSEResult, drive_band_weight, waveform_identity
+from solprop.translate.tdse import (
+    TDSEResult,
+    drive_band_weight,
+    lattice_times,
+    waveform_identity,
+)
 
 
 def _case(kerr_model, **changes):
-    response = argon_response(kerr_model=kerr_model, atomic_window="auto", **changes)
+    changes.setdefault("atomic_window", "auto")
+    response = argon_response(kerr_model=kerr_model, **changes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
         simulation = Simulation.from_capillary(
@@ -208,86 +220,238 @@ def test_a_cubic_replacement_requires_the_third_order_current(cubic):
         atomic_edge_source(other, cubic.problem, cubic.bundle)
 
 
-def test_the_complement_is_the_native_current_beside_a_share_of_the_cubic_term(
+_EPS = float(np.finfo(float).eps)
+
+
+def _derivative(values, spacing):
+    """Return this module's own spectral derivative on the values' lattice, per s."""
+    samples = values.shape[-1]
+    omega = 2 * np.pi * np.fft.rfftfreq(samples, spacing)
+    spectrum = 1j * omega * np.fft.rfft(values, axis=-1)
+    return np.fft.irfft(spectrum, n=samples, axis=-1)
+
+
+def _derivative_rounding(cube, derivative, spacing):
+    """Bound the rounding of one spectral derivative, per row.
+
+    Higham's normwise bound with ``FFT_ERROR_CONSTANT`` per transform: the forward
+    transform's error is multiplied by at most the Nyquist frequency, and the
+    inverse one's is relative to the derivative. A sample's error is at most the
+    2-norm of its row's.
+    """
+    samples = cube.shape[-1]
+    eta = FFT_ERROR_CONSTANT * _EPS * math.ceil(math.log2(samples))
+    return eta * (
+        math.pi / spacing * np.linalg.norm(cube, axis=-1)
+        + np.linalg.norm(derivative, axis=-1)
+    )
+
+
+def _model_share(case, rows, span):
+    """Return ``rho r eps0 chi3 d/dt rows^3`` on the full lattice and its tolerance.
+
+    - ``rows``: the rows the provider received, on the samples ``span``.
+    - Returns: the term in A/m², zero outside ``span``, and the rounding of two
+      derivatives (the source's and this module's) in the same units, per row.
+    """
+    descriptor = tdse_descriptor(case.problem.route)
+    kerr = case.problem.responses.kerr_coefficients
+    assert descriptor is not None and kerr is not None
+    cube = rows**2 * rows
+    derivative = _derivative(cube, descriptor.spacing)
+    scale = _RATIO * kerr.coefficient * case.bundle.kerr_density
+    term = np.zeros((rows.shape[0], descriptor.samples))
+    term[:, span] = scale * derivative
+    rounding = 2 * scale * _derivative_rounding(cube, derivative, descriptor.spacing)
+    return term, rounding[:, None]
+
+
+def _window(case):
+    """Return a windowed case's gate on the lattice and its span of samples."""
+    descriptor = tdse_descriptor(case.problem.route)
+    assert descriptor is not None
+    gate, window = descriptor.source_gate(), descriptor.atomic_window
+    assert gate is not None and window is not None
+    return gate, slice(window.first, window.last + 1)
+
+
+def test_the_complement_takes_the_models_kerr_share_out_before_the_gate(
     cubic, native, complement
 ):
+    problem, bundle = complement.problem, complement.bundle
     fields, first, third, fifth = _histories(complement)
+    # The same dyadic histories, small enough that the atom's remainder and the
+    # subtracted Kerr current have comparable sizes; every sum is still exact.
+    first, third, fifth = (2.0**-140 * order for order in (first, third, fifth))
     total = first + third + fifth
-    # The provider is asked for the first order alone: the model's third order
-    # stays in the remainder, as it does in the native control's.
+    assert_array_equal(total - first, third + fifth)
+    # The provider is asked for the first order alone.
     result = _result(complement, fields, total, first)
-    control = _result(native, fields, total, first)
-    record = source_record(complement.problem)
+    record = source_record(problem)
     assert record["gated"] is True
     assert record == source_record(native.problem)
-    polarisation, current = atomic_sources(
-        fields, result, complement.problem, complement.bundle
+    polarisation, current = atomic_sources(fields, result, problem, bundle)
+    edge = atomic_edge_source(result, problem, bundle, fields=fields)
+    assert edge is not None
+    descriptor = tdse_descriptor(problem.route)
+    assert descriptor is not None
+    gate, span = _window(complement)
+    slope = descriptor.source_gate_derivative()
+    # E_d is the rows the provider received: the drive times the window's gate.
+    share, rounding = _model_share(complement, fields[:, span] * gate[span], span)
+    atom = bundle.density * (total - first)
+    held = atom - share
+    # Two derivatives, then the density's product, the subtraction and the gate's
+    # product: half an ulp each of the larger operand, counted as 4 eps of both.
+    allowed = rounding + 4 * _EPS * (np.abs(atom) + np.abs(share))
+    assert np.all(np.abs(current[:, 0, :] - held * gate) <= allowed * gate)
+    assert np.all(np.abs(edge[:, 0, :] - held * slope) <= allowed * np.abs(slope))
+    # The subtracted term is visible against that tolerance, and so is the gate
+    # inside it: a term formed from the ungated drive misses by far more.
+    assert np.max(np.abs(share * gate)) > 1e6 * np.max(allowed * gate)
+    ungated, _ = _model_share(complement, fields[:, span], span)
+    assert np.max(np.abs((ungated - share) * gate)) > 1e6 * np.max(allowed * gate)
+    # The native control's current is the atom's part alone.
+    control = _result(native, fields, total, first)
+    zero, native_current = atomic_sources(
+        fields, control, native.problem, native.bundle
     )
-    zero, expected = atomic_sources(fields, control, native.problem, native.bundle)
-    assert_array_equal(current, expected)
-    assert not np.any(zero) and np.any(current != 0.0)
-    edge = atomic_edge_source(result, complement.problem, complement.bundle)
-    expected_edge = atomic_edge_source(control, native.problem, native.bundle)
-    assert edge is not None and expected_edge is not None
-    assert_array_equal(edge, expected_edge)
+    assert not np.any(zero)
+    assert_array_equal(
+        native_current[:, 0, :], native.bundle.density * ((total - first) * gate)
+    )
     # A third order the provider also returned is not subtracted.
     offered = _result(complement, fields, total, first, third)
-    _, same = atomic_sources(fields, offered, complement.problem, complement.bundle)
+    _, same = atomic_sources(fields, offered, problem, bundle)
     assert_array_equal(same, current)
     assert_array_equal(
-        atomic_edge_source(offered, complement.problem, complement.bundle), edge
+        atomic_edge_source(offered, problem, bundle, fields=fields), edge
     )
-    # The polarisation is the compiled cubic of the whole lattice, never gated by
-    # the window, and its coefficient is 1 - r of the cubic replacement's.
-    kerr = complement.problem.responses.kerr_coefficients
+    # The polarisation is optmat's whole cubic term of the whole lattice, never
+    # gated by the window: bit for bit the cubic replacement's.
+    kerr = problem.responses.kerr_coefficients
     whole_kerr = cubic.problem.responses.kerr_coefficients
     assert kerr is not None and whole_kerr is not None
-    assert_array_equal(
-        polarisation[:, 0, :],
-        kerr.coefficient
-        * complement.bundle.kerr_density
-        * fields**2
-        * fields
-        * complement.problem.grids.t_window_fine,
-    )
-    descriptor = tdse_descriptor(complement.problem.route)
-    assert descriptor is not None
-    gate = descriptor.source_gate()
-    assert gate is not None
-    outside = gate == 0.0
-    assert np.any(polarisation[:, 0, outside]) and not np.any(current[:, 0, outside])
+    assert kerr.coefficient == whole_kerr.coefficient
     replaced = _result(cubic, fields, total, first, third)
     replacement, _ = atomic_sources(fields, replaced, cubic.problem, cubic.bundle)
-    assert np.any(replacement != 0.0)
-    # (1 - r) enters before the compiler's own factors on one side and after every
-    # product on the other. Six rounded products each way, half an ulp apiece: the
-    # coefficient with (1 - r) or eps0, eps0 or the density, the density or E^2, E,
-    # the collar, and (1 - r) last on the other side.
-    share = (1.0 - _RATIO) * replacement
-    assert np.all(np.abs(polarisation - share) <= 12 * 2.0**-53 * np.abs(share))
+    assert_array_equal(polarisation, replacement)
+    outside = gate == 0.0
+    assert np.any(polarisation[:, 0, outside]) and not np.any(current[:, 0, outside])
+    assert not np.any(edge[:, 0, outside])
 
 
-def test_the_complements_projected_source_is_the_native_one_plus_its_cubic_share(
+def test_the_complements_projection_counts_the_subtracted_term_in_its_floors(
     native, complement
 ):
+    problem, bundle = complement.problem, complement.bundle
     fields, first, third, fifth = _histories(complement)
+    first, third, fifth = (2.0**-140 * order for order in (first, third, fifth))
     total = first + third + fifth
     result = _result(complement, fields, total, first)
-    polarisation, current = atomic_sources(
-        fields, result, complement.problem, complement.bundle
-    )
-    edge = atomic_edge_source(result, complement.problem, complement.bundle)
+    polarisation, current = atomic_sources(fields, result, problem, bundle)
+    edge = atomic_edge_source(result, problem, bundle, fields=fields)
     source, diagnostics = project_atomic_sources(
         polarisation,
         current,
         result,
-        complement.problem,
-        complement.bundle,
+        problem,
+        bundle,
         complement.prefactor,
         edge=edge,
+        fields=fields,
     )
     assert np.all(np.isfinite(source))
-    assert plain(diagnostics)["edge"]["steady_current_certificate"] <= 1e-10
+    record = plain(diagnostics)
+    assert record["edge"]["steady_current_certificate"] <= 1e-10
+    # The leading taper's ratio is taken on the difference the gate acts on.
+    assert 0.0 < record["edge"]["leading_taper"]["ratio"] <= 1.0
+    control = _result(native, fields, total, first)
+    zero, native_current = atomic_sources(
+        fields, control, native.problem, native.bundle
+    )
+    _, native_diagnostics = project_atomic_sources(
+        zero,
+        native_current,
+        control,
+        native.problem,
+        native.bundle,
+        native.prefactor,
+        edge=atomic_edge_source(control, native.problem, native.bundle),
+    )
+    # The subtracted Kerr current is one more cancelled operand, with the
+    # allowance of its derivative: the floors rise above the native control's.
+    native_record = plain(native_diagnostics)
+    floor = record["remainder_source"]["roundoff_floor"]
+    assert floor > native_record["remainder_source"]["roundoff_floor"]
+    for band in ("active", "inband"):
+        assert (
+            record["edge"]["bands"][band]["edge_floor"]
+            > native_record["edge"]["bands"][band]["edge_floor"]
+        )
+    # A gated source requires its edge array, and the complement the fields that
+    # drove the atom, on the response lattice.
+    with pytest.raises(BackendError, match="requires its edge array"):
+        project_atomic_sources(
+            polarisation,
+            current,
+            result,
+            problem,
+            bundle,
+            complement.prefactor,
+            fields=fields,
+        )
+    with pytest.raises(BackendError, match="requires the fields that drove the atom"):
+        project_atomic_sources(
+            polarisation,
+            current,
+            result,
+            problem,
+            bundle,
+            complement.prefactor,
+            edge=edge,
+        )
+    with pytest.raises(BackendError, match="requires the fields that drove the atom"):
+        atomic_edge_source(result, problem, bundle)
+    with pytest.raises(BackendError, match="on the response lattice"):
+        atomic_edge_source(result, problem, bundle, fields=fields[:, :-1])
+
+
+def test_without_a_window_or_a_band_the_complement_is_the_first_form():
+    # SEP 56 check 18, the first form recovered: with no atomic window and no
+    # drive band, on a field that vanishes on the collar, the source is the native
+    # policy's plus the share 1 - r of the Kerr-only source. It ties the sign and
+    # size of the subtracted current to the polarisation's own path.
+    complement = _case("optmat_complement", cubic_ratio=_RATIO, atomic_window=None)
+    native = _case("tdse_native", atomic_window=None)
+    problem, bundle = complement.problem, complement.bundle
+    descriptor = tdse_descriptor(problem.route)
+    assert descriptor is not None and descriptor.atomic_window is None
+    times = lattice_times(descriptor.samples, descriptor.spacing)
+    row = 1.0 + np.arange(problem.transform.n_nodes)[:, None]
+    carrier = np.cos(2 * np.pi * 3.75e14 * times)
+    fields = np.ascontiguousarray(row * 4.0 * np.exp(-((times / 3e-15) ** 2)) * carrier)
+    # The collar is the gate here; the field is below 2^-60 of its peak on it, so
+    # its cube and that cube's derivative are nothing there.
+    collar = problem.grids.t_window_fine < 1.0
+    assert np.any(collar)
+    assert np.max(np.abs(fields[:, collar])) < 2.0**-60 * np.max(np.abs(fields))
+    # Both policies are given the same histories, whose remainder has the size of
+    # the Kerr current.
+    first = 2.0**-150 * fields
+    total = first + 2.0**-160 * fields**5
+    result = _result(complement, fields, total, first)
+    polarisation, current = atomic_sources(fields, result, problem, bundle)
+    source, diagnostics = project_atomic_sources(
+        polarisation,
+        current,
+        result,
+        problem,
+        bundle,
+        complement.prefactor,
+        edge=atomic_edge_source(result, problem, bundle, fields=fields),
+        fields=fields,
+    )
     control = _result(native, fields, total, first)
     zero, native_current = atomic_sources(
         fields, control, native.problem, native.bundle
@@ -301,32 +465,32 @@ def test_the_complements_projected_source_is_the_native_one_plus_its_cubic_share
         native.prefactor,
         edge=atomic_edge_source(control, native.problem, native.bundle),
     )
-    only_cubic, _ = project_atomic_sources(
+    kerr_only, _ = project_atomic_sources(
         polarisation,
         np.zeros_like(current),
         _result(complement, fields, first, first),
-        complement.problem,
-        complement.bundle,
+        problem,
+        bundle,
         complement.prefactor,
         edge=np.zeros_like(current),
+        fields=fields,
     )
-    # One addition of the two projected parts: a few ulp of the larger part per bin.
-    scale = np.abs(native_source) + np.abs(only_cubic)
-    assert np.all(np.abs(source - (native_source + only_cubic)) <= 4e-16 * scale)
-    assert np.any(only_cubic != 0.0)
-    # The cancelled operands are the native control's: no third order among them.
-    floor = plain(diagnostics)["remainder_source"]["roundoff_floor"]
-    assert floor == plain(native_diagnostics)["remainder_source"]["roundoff_floor"]
-    # A gated source requires its edge array.
-    with pytest.raises(BackendError, match="requires its edge array"):
-        project_atomic_sources(
-            polarisation,
-            current,
-            result,
-            complement.problem,
-            complement.bundle,
-            complement.prefactor,
-        )
+    collar_weight = problem.grids.omega_window
+    expected = native_source + (1.0 - _RATIO) * kerr_only
+    residual = float(np.linalg.norm((source - expected) * collar_weight))
+    # Tolerance: the two sources' own rounding floors, which hold the derivative's
+    # allowance. Measured 9e-38 against a floor of 1.2e-31.
+    floor = (
+        plain(diagnostics)["complete_source"]["roundoff_floor"]
+        + plain(native_diagnostics)["complete_source"]["roundoff_floor"]
+    )
+    assert residual <= floor
+    # The floor is nine decades below the share the model's term removes, and a
+    # term of the wrong sign would miss by twice that share.
+    share = float(np.linalg.norm(_RATIO * kerr_only * collar_weight))
+    assert floor < 1e-8 * share
+    wrong = native_source + (1.0 + _RATIO) * kerr_only
+    assert np.linalg.norm((source - wrong) * collar_weight) > 1.9 * share
 
 
 def _spectrum(case):
@@ -392,21 +556,53 @@ def test_a_drive_band_cuts_the_atoms_drive_and_leaves_the_kerr_term_whole():
         atomic_sources(whole, result, problem, bundle, whole=whole)
 
 
-def test_a_drive_band_leaves_the_complements_cubic_share_whole():
+def test_an_instantaneous_atom_leaves_the_kerr_term_alone_under_a_window_and_band():
+    # SEP 56 check 18, an instantaneous atom: one whose remainder is r of optmat's
+    # Kerr current for the rows it receives. Its part of the source is then zero
+    # and the source is the Kerr-only source of the whole field.
     band = TDSEDriveBand(600e-9, 500e-9)
     case = _case("optmat_complement", cubic_ratio=_RATIO, drive_band=band)
     problem, bundle = case.problem, case.bundle
+    descriptor = tdse_descriptor(problem.route)
+    assert descriptor is not None
     lab = _spectrum(case)
     whole = node_fields(problem, lab, bundle)
     drive = drive_fields(problem, lab, bundle, whole)
     weight = drive_band_weight(band, problem.grids.omega)
     assert_array_equal(drive, node_fields(problem, lab * weight, bundle))
+    # The drive has content across the band's roll-off and in the window's tapers.
+    assert np.any((weight > 0.0) & (weight < 1.0))
     assert np.max(np.abs(drive - whole)) > 0.1 * np.max(np.abs(whole))
-    # The model's own third order belongs to the drive, with the rest of its
-    # remainder; optmat's share of the cubic is the whole field's.
-    first, third, fifth = 2.0**-3 * drive, 2.0**-7 * drive**3, 2.0**-11 * drive**5
-    result = _result(case, drive, first + third + fifth, first)
+    gate, span = _window(case)
+    taper = (gate > 0.0) & (gate < 1.0)
+    assert np.max(np.abs(drive[:, taper])) > 0.1 * np.max(np.abs(drive))
+    # One component: the Kerr leaf's density is the response's, so the atom's
+    # per-atom Kerr current is the macroscopic one over the density.
+    assert bundle.kerr_density == bundle.density
+
+    def atom(rows):
+        """Return the fake atom's histories for the rows it is given."""
+        share, _ = _model_share(case, rows, span)
+        first = np.zeros_like(drive)
+        first[:, span] = 2.0**-170 * rows
+        return first, first + share / bundle.density
+
+    rows = drive[:, span] * gate[span]
+    first, total = atom(rows)
+    result = _result(case, drive, total, first)
     polarisation, current = atomic_sources(drive, result, problem, bundle, whole=whole)
+    edge = atomic_edge_source(result, problem, bundle, fields=drive)
+    assert edge is not None
+    # Tolerance: two derivatives; the atom's own sum and subtraction of its first
+    # order, the division and product by the density, the source's subtraction and
+    # the gate's product, 8 eps of the Kerr current together.
+    share, rounding = _model_share(case, rows, span)
+    allowed = rounding + 8 * _EPS * np.abs(share)
+    slope = np.abs(descriptor.source_gate_derivative())
+    assert np.all(np.abs(current[:, 0, :]) <= allowed * gate)
+    assert np.all(np.abs(edge[:, 0, :]) <= allowed * slope)
+    assert np.max(np.abs(share * gate)) > 1e6 * np.max(allowed * gate)
+    # The polarisation is the whole cubic term of the whole field.
     kerr = problem.responses.kerr_coefficients
     assert kerr is not None
     assert_array_equal(
@@ -419,4 +615,38 @@ def test_a_drive_band_leaves_the_complements_cubic_share_whole():
     )
     filtered, same_current = atomic_sources(drive, result, problem, bundle)
     assert_array_equal(current, same_current)
-    assert np.any(filtered != polarisation) and np.any(current != 0.0)
+    assert np.any(filtered != polarisation)
+    # The projected source is the Kerr-only one, within the source's own floor,
+    # which is twelve decades below it.
+    source, diagnostics = project_atomic_sources(
+        polarisation,
+        current,
+        result,
+        problem,
+        bundle,
+        case.prefactor,
+        edge=edge,
+        fields=drive,
+    )
+    kerr_only, _ = project_atomic_sources(
+        polarisation,
+        np.zeros_like(current),
+        _result(case, drive, first, first),
+        problem,
+        bundle,
+        case.prefactor,
+        edge=np.zeros_like(current),
+        fields=drive,
+    )
+    collar = problem.grids.omega_window
+    floor = plain(diagnostics)["remainder_source"]["roundoff_floor"]
+    assert np.linalg.norm((source - kerr_only) * collar) <= floor
+    assert floor < 1e-10 * np.linalg.norm(kerr_only * collar)
+    # The test fails for an E_d taken before the gate or before the band: an atom
+    # that returned the Kerr current of those rows leaves a current far above the
+    # tolerance.
+    for other in (drive[:, span], whole[:, span] * gate[span]):
+        first, total = atom(other)
+        mismatch = _result(case, drive, total, first)
+        _, left = atomic_sources(drive, mismatch, problem, bundle, whole=whole)
+        assert np.max(np.abs(left)) > 1e6 * np.max(allowed * gate)

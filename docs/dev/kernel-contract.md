@@ -1074,8 +1074,9 @@ weights and crop scale. It subtracts unscaled discrete shadows, then applies
 density and the declared scales once. The ordinary optmat cubic keeps its
 existing temporal source window. Raw atomic dipole/current histories are never
 modified or mean-subtracted. The source of a descriptor with the native remainder
-(`tdse_native`, and argon TDCIS's `optmat_complement`, which adds a declared share of
-the optmat cubic) is always gated and edge-free (SEP 26; `TDSEDescriptor.gated`); a
+(`tdse_native`, and argon TDCIS's `optmat_complement`, which keeps the whole optmat
+cubic and takes a declared share of it out of the atom's current before the gate) is
+always gated and edge-free (SEP 26; `TDSEDescriptor.gated`); a
 cubic replacement's is gated only under an atomic window (argon TDCIS).
 
 Every descriptor has one layout, `solprop.tdse-descriptor.v6`; any other schema tag is

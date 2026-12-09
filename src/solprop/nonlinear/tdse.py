@@ -52,7 +52,9 @@ TDSEKerrModel = Literal[
 """The explicit cubic retention or replacement policies.
 
 The three of SEP 12, and ``optmat_complement`` (argon TDCIS, research status): the
-native source plus the declared share of optmat's cubic term that the model lacks.
+model keeps its own third order, optmat's whole cubic term acts on the whole field,
+and the declared share of that term that the model already holds is taken out of the
+atom's current (SEP 56).
 """
 
 TDSEModel = Literal["sae", "hacc", "tdcis"]
@@ -911,14 +913,17 @@ class TDSEGasResponse:
         orders) is gated and made edge-free exactly as the native remainder is, with
         the same certificate; optmat's cubic term itself is never gated.
         ``optmat_complement`` (argon TDCIS only, research status) keeps the model's
-        own third order: its current source is exactly the native remainder, the
-        total current less its first order, gated and edge-free as for
-        ``tdse_native``, and it adds the instantaneous polarisation ``(1 -
-        cubic_ratio) eps0 chi3 n0 E^3`` with optmat's cubic coefficient at the grid's
-        reference wavelength, formed from the whole field and never gated. The model
-        supplies its third order with its own dispersion and optmat the constant
-        part that the model lacks. The provider is asked for the first order only,
-        so the velocity gauge is admitted as for ``tdse_native``.
+        own third order. Its polarisation is optmat's whole instantaneous term
+        ``eps0 chi3 n0 E^3``, with the cubic coefficient at the grid's reference
+        wavelength, formed from the whole field and never gated. Its current is
+        ``n0 [j_tot - j_1 - cubic_ratio eps0 chi3 d/dt E_d^3]``, gated and edge-free
+        as for ``tdse_native``: the total current less its first order and less the
+        share of optmat's term that the model already holds, for the field ``E_d``
+        the atom received (the drive after the drive band and the atomic window's
+        gate). The model supplies its third order with its own dispersion and
+        optmat the constant part that the model lacks; where the atom is not driven
+        the field sees optmat's whole term. The provider is asked for the first
+        order only, so the velocity gauge is admitted as for ``tdse_native``.
     remainder_scale : float
         Positive finite dimensionless current-remainder scale. Applied after
         subtracting the raw first-order current for ``tdse_native``, or the raw
@@ -937,9 +942,11 @@ class TDSEGasResponse:
         The model's share ``r`` of optmat's cubic coefficient at the grid's reference
         wavelength, dimensionless, finite and strictly between 0 and 1: a declared
         number, which solprop does not measure. Required for ``optmat_complement``,
-        whose optmat cubic term is scaled by ``1 - r``, and refused for every other
-        policy. Outside the atomic window the atom is not driven, so the field there
-        sees ``1 - r`` of optmat's cubic term. In the convention of
+        which subtracts ``r`` times optmat's instantaneous cubic current of the
+        field the atom received from the atom's current, and refused for every other
+        policy. Outside the atomic window the atom is not driven and nothing is
+        subtracted, so the field there sees optmat's whole cubic term. In the
+        convention of
         ``solprop.driver.tdse_consistency.cubic_evidence``, whose ``kappa_3`` is
         optmat's coefficient over the model's, ``r = 1 / kappa_3``. Recorded in a
         descriptor and in run metadata whether set or not, as every new

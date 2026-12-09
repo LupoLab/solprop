@@ -77,7 +77,8 @@ the first and third orders and supply a separate cubic polarisation (optmat's, o
 calibrated third-order charge dipole). For SAE they are never gated, and haCC refuses
 them. Argon TDCIS admits `"optmat_cubic"` with a gated remainder
 ([below](#argon-tdcis)), and a fourth research policy, `"optmat_complement"`, which
-keeps the native source and adds a declared share of optmat's cubic term
+keeps the model's own third order beside optmat's cubic term and takes a declared
+share of that term out of the atom's current
 ([below](#the-cubic-complement)).
 
 ### The atomic window
@@ -528,56 +529,68 @@ end where the roll-off starts.
 ```{admonition} Research status
 :class: warning
 
-`kerr_model="optmat_complement"` is a research policy. Its design record is SEP 56,
-section 4.7, a draft that is not yet part of this manual. Its ratio is a declared
-number that solprop does not measure, and no propagation with it is reported here.
+`kerr_model="optmat_complement"` is a research policy. Its design is SEP 56,
+section 4.7. Its ratio is a declared number that solprop does not measure, and no
+propagation with it is reported here.
 ```
 
 The cubic replacement uses optmat's Kerr coefficient at the grid's reference wavelength
 at every frequency, so its third order has no dispersion. The model's own third order
 is dispersive: its Kerr, third-harmonic and cross-phase coefficients rise toward the
 vacuum ultraviolet as the reference data do. Its Kerr coefficient is too small by a
-nearly constant amount: at 800 nm the model's Kerr hyperpolarisability is 0.4684 of
+nearly constant amount: at 800 nm the model's Kerr hyperpolarisability is 0.4682 of
 optmat's. For the other processes the difference grows slowly with frequency.
-`kerr_model="optmat_complement"` keeps the model's third order and adds the constant
-that the model lacks:
+`kerr_model="optmat_complement"` keeps the model's third order and optmat's whole
+Kerr term, and takes out of the atom's current the part of that term which the model
+already holds:
 
 $$
-J_{\rm NL}=n_0(z)\,g(t)\bigl[j_{\rm tot}(t)-j_1(t)\bigr],\qquad
-P_{\rm NL}=(1-r)\,\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t),
+J_{\rm NL}=n_0(z)\,g(t)\Bigl[j_{\rm tot}(t)-j_1(t)
+-r\,\epsilon_0\,\chi^{(3)}_{\rm optmat}\,\partial_t E_{\rm d}^3(t)\Bigr],\qquad
+P_{\rm NL}=\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t),
 $$
 
 with $r$ the declared `cubic_ratio`: the model's share of optmat's cubic coefficient at
-the grid's reference wavelength. The current is exactly the native source, gated and
-[edge-free](#the-edge-free-gated-source) in the same way, with the same certificate.
+the grid's reference wavelength. $E_{\rm d}$ is the field the atom received: the
+field after the [drive band](#the-drive-band), multiplied by the atomic window's gate
+$g$. The subtracted term is the Kerr current that an instantaneous model with $r$ times
+optmat's coefficient would return for that field. It is taken from the atom's current
+before the gate, so the current is gated and made
+[edge-free](#the-edge-free-gated-source) as the native source is, with the same
+certificate, and the edge term acts on the difference. Its time derivative is taken
+spectrally on the samples the atom received.
+
+The polarisation is optmat's whole instantaneous Kerr term. It is formed from the
+whole field under the grid's temporal collar $w$ and is never gated by the atomic
+window. Where the atom is driven by the field, on the plateau of the window and inside
+the pass band, the third order is the model's plus the share $1-r$ of optmat's
+constant. Where the atom is not driven, outside the window and beyond the drive band's
+stop, nothing is subtracted and the field sees optmat's whole Kerr term, as with the
+cubic replacement. In the window's tapers the model's share and the subtracted term
+are the same expression of the gated field and cancel as on the plateau. Across the
+band's roll-off the coefficient passes from the model's value plus the constant to
+optmat's.
+
 The provider is asked for the first order alone, so the policy admits the velocity
 gauge, as the native control does; without the escaped-electron closure the run warns
-and is recorded as lacking it. The polarisation is optmat's instantaneous Kerr term
-scaled by $1-r$. It is formed from the whole field under the grid's temporal collar $w$
-and is never gated by the atomic window. Outside the atomic window the atom is not
-driven, so the model's share is absent there and the field sees $1-r$ of optmat's Kerr
-term, about 53%, where the cubic replacement gives the whole term. The policy's
-sensitivity to the window therefore has a third-order part that the cubic
-replacement's has not.
+and is recorded as lacking it.
 
 `cubic_ratio` is required for this policy and must lie strictly between 0 and 1; every
 other policy refuses it. It is part of the response's identity and is recorded
 whether set or not, in the version-6 descriptor layout, as the drive band is: a TDSE
-run started by an earlier version is not resumed by this one. A [drive band](#the-drive-band) is admitted. The
-model's share of the third order then comes from the filtered field, and optmat's
-share from the whole field.
+run started by an earlier version is not resumed by this one.
 
 ```python
-# 0.4684 is the ratio of the provider's argon presets at 800 nm. This small basis has
+# 0.4682 is the ratio of the provider's argon presets at 800 nm. This small basis has
 # its own, which was not measured.
 complement = dataclasses.replace(
-    argon_response, kerr_model="optmat_complement", cubic_ratio=0.4684
+    argon_response, kerr_model="optmat_complement", cubic_ratio=0.4682
 )
-assert complement.cubic_ratio == 0.4684 and argon_response.cubic_ratio is None
+assert complement.cubic_ratio == 0.4682 and argon_response.cubic_ratio is None
 ```
 
-Measured on single atoms, for the provider's argon presets: $r=0.4684$ at 800 nm
-(589.2 of optmat's 1257.7 atomic units). The two presets, and angular limits of
+Measured on single atoms, for the provider's argon presets: $r=0.4682$ at 800 nm
+(588.8 of optmat's 1257.7 atomic units). The two presets, and angular limits of
 $l\le 4$ and $l\le 14$ for the active electron, agree to four figures. At other
 frequencies the sum of the model's third order and the constant is compared with the
 fit of Shelton and Rice to measured second-harmonic coefficients (Chem. Rev. 94, 3
@@ -586,11 +599,11 @@ applied to the other processes through the sum of their squared wavenumbers. The
 of the fit end near an 800 nm pump acting on a 266 nm wave; beyond that it is an
 extrapolation.
 
-- **Inside the data:** within about 1% for the Kerr coefficient from 2400 to 633 nm
-  and 2% at 488 nm; 3% low for the third harmonic of 800 nm and 5% low for that of
-  694 nm; 5% low for an 800 nm pump acting on a 266 nm wave.
+- **Inside the data:** within about 1% for the Kerr coefficient from 2400 to 694 nm
+  and 2% low at 488 nm; 3% low for the third harmonic of 800 nm and 5% low for that of
+  694 nm; 6% low for an 800 nm pump acting on a 266 nm wave.
 - **Against the extrapolation,** for an 800 nm pump acting on a wave: 6% low at 200 nm,
-  2% high at 170 nm, 9% high at 160 nm and 23% high at 150 nm. The curves cross near
+  1% high at 170 nm, 8% high at 160 nm and 21% high at 150 nm. The curves cross near
   170 nm, and the model rises faster below it, toward its first line at 11.94 eV.
   Against the same extrapolation the cubic replacement's constant is 2.6 times too
   small at 170 nm.

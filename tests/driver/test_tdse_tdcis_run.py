@@ -16,8 +16,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from tests.bounds import UNIT_ROUNDOFF, assert_within, fft_bound, step_budget
 from tests.hacc_cases import alpha_law, argon_response, cubic_current, install, plain
 
+from solprop.constants import EPS0
 from solprop.driver import Simulation
 from solprop.exceptions import (
     DriverError,
@@ -213,7 +215,14 @@ def test_a_drive_band_cuts_the_atoms_drive_alone_on_each_backend(fake, backend):
         "pass_wavelength": 200e-9,
         "stop_wavelength": 150e-9,
     }
-    np.testing.assert_array_equal(passed, whole)
+    # A matched computation on one prescribed schedule (SEP 25, class R; SEP 56
+    # check 11): six fixed steps, and in each at most eight evaluations whose drive
+    # passes once more through the weighted synthesis, one FFT round trip with its
+    # pointwise work apiece. The bound is fixed from those counts; the weight is
+    # exactly one, so the measured departure is zero.
+    samples = _simulation(consistency=skip, backend=backend).grid.n_to
+    bound = step_budget(8 * fft_bound(samples) / UNIT_ROUNDOFF, steps=6)
+    assert_within(passed, whole, bound, what="an all-pass drive band")
     # A band inside the grid removes part of the drive, so the remainder changes.
     cut, record = final(inside)
     assert record["drive_band"]["stop_wavelength"] == 600e-9
@@ -229,14 +238,14 @@ def test_a_drive_band_cuts_the_atoms_drive_alone_on_each_backend(fake, backend):
 
 
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
-def test_a_complement_run_adds_its_share_of_the_kerr_term_on_each_backend(
-    fake, backend
-):
-    # An exactly linear atom has no remainder, so the native control's source is
-    # zero, the cubic replacement's is optmat's Kerr term and the complement's is
-    # the share 1 - r of that term. The manufactured atom is linear at any field.
+def test_a_complement_run_keeps_the_whole_kerr_term_on_each_backend(fake, backend):
+    # SEP 56 checks 4 and 18 through the binding and a whole run. The complement
+    # keeps optmat's whole Kerr term and takes the share r of it out of the atom's
+    # current for the rows the atom received.
     skip = TDSEConsistency(enforce=False)
-    fake.response = alpha_law(1 / 1.17, material="Ar")
+    ratio = 0.25
+    band = TDSEDriveBand(700e-9, 600e-9)
+    linear = alpha_law(1 / 1.17, material="Ar")
 
     def final(**policy):
         with warnings.catch_warnings():
@@ -251,29 +260,67 @@ def test_a_complement_run_adds_its_share_of_the_kerr_term_on_each_backend(
         fake.plan_arguments.clear()
         return np.asarray(output.fields(convention="fft"))[-1], orders
 
+    # An exactly linear atom has no remainder: the native control's source is zero
+    # and the cubic replacement's is optmat's Kerr term alone.
+    fake.response = linear
     control, orders = final(kerr_model="tdse_native")
     assert orders == {1}
-    replaced, orders = final(kerr_model="optmat_cubic")
+    kerr_only, orders = final(kerr_model="optmat_cubic")
     assert orders == {3}
-    share, orders = final(kerr_model="optmat_complement", cubic_ratio=0.25)
-    # The complement asks the provider for the first order alone.
-    assert orders == {1}
-    whole_effect, share_effect = replaced - control, share - control
+    whole_effect = kerr_only - control
     peak = float(np.max(np.abs(control)))
     size = float(np.max(np.abs(whole_effect)))
     # The Kerr term is visible: measured 4.4e-8 of the peak field.
     assert size > 1e-8 * peak
-    # The effect is linear in the coefficient up to its own relative size (4e-8) and
-    # the rounding of three fields (a few ulp each, 1e-8 of the effect): measured
-    # 2e-8 to 3e-8 of the effect on both backends. 1e-5 leaves over two decades and
-    # is more than four below the error of a share r in place of 1 - r (0.5).
-    deviation = float(np.max(np.abs(share_effect - 0.75 * whole_effect)))
+
+    # Check 4. With the linear atom the complement's source is the whole Kerr term
+    # less r of the Kerr current of the rows the atom received. The 6 fs pulse
+    # lies on the plateau of the window, so that is the share 1 - r of the term.
+    share, orders = final(kerr_model="optmat_complement", cubic_ratio=ratio)
+    # The complement asks the provider for the first order alone.
+    assert orders == {1}
+    # The effect is linear in the coefficient up to its own relative size (4e-8),
+    # the rounding of three fields (a few ulp each, 1e-8 of the effect) and the
+    # pulse's content in the window's tapers: measured 2.8e-8 of the effect.
+    # 1e-5 is more than four decades below the error of a share r in place of
+    # 1 - r (0.5).
+    deviation = float(np.max(np.abs(share - control - (1 - ratio) * whole_effect)))
     assert deviation <= 1e-5 * size
+    # A drive band takes part of the pulse away from the atom, and with it part of
+    # what is subtracted: the source is no longer one share of the term
+    # (measured 2e-2 of the effect).
     banded, _ = final(
-        kerr_model="optmat_complement",
-        cubic_ratio=0.25,
-        drive_band=TDSEDriveBand(700e-9, 600e-9),
+        kerr_model="optmat_complement", cubic_ratio=ratio, drive_band=band
     )
-    # The share keeps the whole field under a drive band, and a linear atom has no
-    # remainder whatever drives it: the band changes no bit.
-    np.testing.assert_array_equal(banded, share)
+    assert np.all(np.isfinite(banded))
+    assert float(np.max(np.abs(banded - share))) > 1e-3 * size
+
+    # Check 18, an instantaneous atom: its remainder is r of optmat's Kerr current
+    # of the rows it receives, differentiated by the fake's own code. The atom's
+    # part of the source is then zero and the run is the Kerr-only run, with and
+    # without a drive band.
+    cubic = _simulation(
+        consistency=skip, backend=backend, energy=_KERR_ENERGY
+    ).translate()
+    coefficient = cubic.responses.kerr_coefficients
+    assert coefficient is not None
+    fake.response = alpha_law(
+        1 / 1.17, cubic=ratio, gamma=coefficient.coefficient / EPS0, material="Ar"
+    )
+    for policy in ({}, {"drive_band": band}):
+        instantaneous, orders = final(
+            kerr_model="optmat_complement", cubic_ratio=ratio, **policy
+        )
+        assert orders == {1}
+        # (j1 + c) - j1 in the atom rounds at 2 ulp of j1, the two derivatives at
+        # 1e-13 of the Kerr current, and two final fields at a few ulp each, 1e-8
+        # of the effect: measured 5e-9 to 1.3e-8 of the effect. 1e-5 is more than
+        # four decades below the share r that the term would leave if it were not
+        # subtracted, and two below the 2e-2 that the band alone moves above.
+        left = float(np.max(np.abs(instantaneous - kerr_only)))
+        assert left <= 1e-5 * size
+    # With the native policy the same atom keeps its own Kerr current, which
+    # nothing subtracts: its run differs from the linear control by the share r
+    # (measured 0.25 of the effect).
+    kept, _ = final(kerr_model="tdse_native")
+    assert float(np.max(np.abs(kept - control))) > 0.2 * size
