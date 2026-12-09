@@ -19,7 +19,8 @@
 //   traversal.hpp         cartesian_for, crossing_tiles, crossing_for, PropagatorTile,
 //                         tiled_crossing, tiled_update
 //   separable_layout.hpp  TransverseLayout, PhysicalSpectrum, RegisterIndex,
-//                         TransverseChunk, SpatialCoefficients
+//                         TransverseChunk, SpatialCoefficients, SeparableTerm,
+//                         Obliquity
 //   exponentials.hpp      exponential, cosine_sine, propagator_exp, entry_exponential
 //   ionisation.hpp        the ionised fractions and the rate table, band_loss_scale
 //   uploads.hpp           upload_span, copy_vector

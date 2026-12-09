@@ -454,6 +454,7 @@ def _lower(
     _lower_general(native, problem, general_chunk)
     _lower_flow(native, plan.flow)
     _lower_dispersive(native, problem)
+    _lower_profile(native, problem)
     _lower_flux(native, problem, request.observation.stats)
     if plan.setup is not None:
         # The set-once data, each part read through its record's table (SEP 52).
@@ -461,6 +462,45 @@ def _lower(
         for name, value in plan.setup.items():
             setattr(held, name, value)
     return native
+
+
+def _lower_profile(native: _core.Problem, problem: PropagationProblem) -> None:
+    """Fill a transverse index profile (solprop SEP 57), its lowered form as solprop's
+    reference reads it (``IndexPlanes``): the power law's parameters or the separable
+    arrays, the nodes' coordinates, the wavenumber and window, each column's
+    ``k_perp^2`` and, radially, the inverse of the projection, formed once."""
+    geometry = problem.transform.geometry
+    profile = None if geometry is None else geometry.profile
+    if geometry is None or profile is None:
+        return
+    out = native.profile
+    out.enabled = True
+    out.power_law = profile.form == "power_law"
+    # The remainder's own in-stage flag, beside the absorber's: it adds a term to every
+    # stage and to the low-storage march's passes.
+    out.remainder_in_stage = True
+    out.centre_x, out.centre_y = (float(value) for value in profile.centre)
+    out.exponent = float(profile.exponent)
+    out.radius = float(profile.radius)
+    out.contrast = float(profile.contrast)
+    out.aperture = float(profile.aperture)
+    out.window_multiple = float(profile.window_multiple)
+    out.window_rolloff = float(profile.window_rolloff)
+    out.coordinates = np.ascontiguousarray(geometry.coordinates, dtype=np.float64)
+    if profile.form == "separable":
+        out.shape = np.ascontiguousarray(profile.shape, dtype=np.float64)
+        out.gradient = np.ascontiguousarray(profile.gradient, dtype=np.float64)
+    out.wavenumber = np.ascontiguousarray(profile.wavenumber, dtype=np.complex128)
+    if geometry.kind == "radial":
+        out.kperp_sq = np.ascontiguousarray(geometry.spectral_axes[0] ** 2)
+        # The quasi-discrete Hankel pair is only approximately self-inverse: real space
+        # is the inverse of the projection, so that a constant phase stays a constant.
+        out.projection_inverse = np.ascontiguousarray(
+            np.linalg.inv(np.asarray(problem.transform.projection, dtype=np.float64))
+        )
+    else:
+        k_x, k_y = geometry.spectral_axes
+        out.kperp_sq = np.ascontiguousarray(np.add.outer(k_y**2, k_x**2).reshape(-1))
 
 
 def _lower_linear(

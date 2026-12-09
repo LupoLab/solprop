@@ -17,6 +17,8 @@
 //   trial_response.inc     response dispatch, band plasma, Raman, envelope plasma
 //   trial_finish.inc       transforms, projection, absorber, finishes, quadrature, mask
 //   trial_split_step.inc   the split-step absorber
+//   trial_plane.inc        a transverse index profile's phase plane and remainder
+//                          passes (solprop SEP 57)
 
 #include "general_workspace.hpp"
 
@@ -753,6 +755,7 @@ void GeneralWorkspace::adopt(const std::vector<Complex>& field, const double dz)
 #include "trial_response.inc"
 #include "trial_finish.inc"
 #include "trial_split_step.inc"
+#include "trial_plane.inc"
 // clang-format on
 
 } // namespace solprop_native

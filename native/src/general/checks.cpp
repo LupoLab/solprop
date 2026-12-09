@@ -9,7 +9,8 @@
 // separable and planar geometries (require_spatial), the windows, transforms,
 // operator, tableau and absorbers (require_operator), the plasma and Raman component
 // tables (require_components), the plasma column (require_plasma) and the Raman terms
-// and kernel (require_raman). GeneralWorkspace::require_trial_scalars checks a
+// and kernel (require_raman), and a transverse index profile (require_profile).
+// GeneralWorkspace::require_trial_scalars checks a
 // trial's TrialScalars against the bound problem.
 
 #include "general_workspace.hpp"
@@ -507,6 +508,79 @@ void require_raman(const Problem& problem, const std::size_t effective_node_pol)
   }
 }
 
+// solprop SEP 57's transverse index profile: one of its two lowered forms on a radial,
+// Cartesian or line grid, its per-bin wavenumber and columns, a radial grid's inverse
+// projection, and its remainder's own in-stage flag; nothing of it on any other route.
+void require_profile(const Problem& problem) {
+  const auto& profile = problem.profile;
+  if (!profile.enabled) {
+    if (profile.remainder_in_stage || !profile.coordinates.empty() ||
+        !profile.shape.empty() || !profile.gradient.empty() ||
+        !profile.wavenumber.empty() || !profile.kperp_sq.empty() ||
+        !profile.projection_inverse.empty())
+      throw std::invalid_argument(
+          "transverse index profile data were supplied while the profile is disabled");
+    return;
+  }
+  const bool radial = !problem.separable_geometry() &&
+                      !problem.spatial.spectral_weights.empty() &&
+                      problem.dims.n_modes == problem.dims.n_nodes;
+  if (!(radial || problem.free_geometry()) || problem.general.enabled ||
+      problem.flow.enabled || problem.dims.n_pol_transform != 1)
+    throw std::invalid_argument(
+        "a transverse index profile runs on a radial, Cartesian "
+        "or line grid with a scalar transform only");
+  if (!profile.remainder_in_stage)
+    throw std::invalid_argument(
+        "a transverse index profile carries its remainder in the stages");
+  const auto nodes = problem.dims.n_nodes;
+  require_extent(profile.wavenumber.size(), problem.dims.n_omega, "profile wavenumber");
+  require_extent(profile.kperp_sq.size(), problem.dims.n_modes, "profile kperp_sq");
+  require_extent(profile.coordinates.size(), checked_product(nodes, 2, "coordinates"),
+                 "profile coordinates");
+  if (profile.power_law) {
+    if (!profile.shape.empty() || !profile.gradient.empty())
+      throw std::invalid_argument(
+          "a power-law profile carries its shape as parameters, not arrays");
+    if (!(profile.radius > 0.0) || !std::isfinite(profile.radius) ||
+        !(profile.exponent >= 2.0) || !std::isfinite(profile.exponent) ||
+        !(profile.contrast > 0.0 && profile.contrast <= 0.01) ||
+        !std::isfinite(profile.centre_x) || !std::isfinite(profile.centre_y))
+      throw std::invalid_argument("a power-law profile needs a positive radius, an "
+                                  "exponent of at least 2 and a contrast in (0, 0.01]");
+  } else {
+    require_extent(profile.shape.size(), nodes, "profile shape");
+    require_extent(profile.gradient.size(), checked_product(nodes, 2, "gradient"),
+                   "profile gradient");
+    if (!std::ranges::all_of(
+            profile.shape, [](double value) { return value >= 0.0 && value <= 0.01; }))
+      throw std::invalid_argument(
+          "a separable profile's Delta f lies in [0, 0.01] at every node");
+  }
+  if (!std::ranges::all_of(profile.gradient,
+                           [](double value) { return std::isfinite(value); }) ||
+      !std::ranges::all_of(profile.coordinates,
+                           [](double value) { return std::isfinite(value); }) ||
+      !std::ranges::all_of(profile.kperp_sq,
+                           [](double value) { return value >= 0.0; }) ||
+      !std::ranges::all_of(profile.wavenumber, [](const Complex& value) {
+        return std::isfinite(value.real()) && std::isfinite(value.imag());
+      }))
+    throw std::invalid_argument("a transverse index profile's arrays must be finite");
+  if (!(profile.aperture > 0.0) || !std::isfinite(profile.aperture) ||
+      !(profile.window_multiple > 0.0) || !(profile.window_rolloff > 0.0) ||
+      !(profile.window_rolloff <= 1.0))
+    throw std::invalid_argument(
+        "a transverse index profile's aperture and window must be positive");
+  if (radial)
+    require_extent(profile.projection_inverse.size(),
+                   checked_product(nodes, problem.dims.n_modes, "inverse projection"),
+                   "profile projection_inverse");
+  else if (!profile.projection_inverse.empty())
+    throw std::invalid_argument(
+        "only a radial profile carries the inverse of its projection");
+}
+
 } // namespace
 
 void require_general_problem(const Problem& problem) {
@@ -520,6 +594,7 @@ void require_general_problem(const Problem& problem) {
   require_components(problem);
   require_plasma(problem);
   require_raman(problem, extents.effective_node_pol);
+  require_profile(problem);
 }
 
 void GeneralWorkspace::require_trial_scalars(const TrialScalars& scalars) const {

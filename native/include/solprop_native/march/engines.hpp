@@ -110,6 +110,9 @@ public:
                               const std::vector<double>& weights);
   void accept(double dz) override;
   std::vector<double> reading() override;
+  /** A phase plane (solprop SEP 57): the state's multiplication, then the reused stage
+      dropped, after the accept's finish. */
+  void plane(march::PlaneKind kind, double delta) override;
   /** Hold the accepted trial as a dense extension (a native session's dense output,
       `engines::RungeKuttaDense::hold`); refused without one. */
   void extend(double z, double dz) override;
@@ -185,10 +188,14 @@ private:
   std::size_t next_ = 0;
 };
 
-/** One trial a scripted Runge-Kutta march made: its start and its step. */
+/** One trial a scripted Runge-Kutta march made: its start and its step; or, with
+    `plane` set, a phase plane it applied (solprop SEP 57): its kind in `plane_kind`
+    and its interval in `dz`, at the committed position `z`. */
 struct ScriptedTrial {
   double z = 0.0;
   double dz = 0.0;
+  bool plane = false;
+  int plane_kind = 0;
 };
 
 /** The scripted Runge-Kutta engine (SEP 45 phase 3): each trial returns its script's
@@ -201,6 +208,7 @@ public:
   double trial(double z, double dz) override;
   void accept(double dz) override;
   std::vector<double> reading() override;
+  void plane(march::PlaneKind kind, double delta) override;
 
 private:
   const std::vector<double>& norms_;

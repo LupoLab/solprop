@@ -195,6 +195,7 @@ class NativeBackend:
         check_build()
         stepper = request.stepper
         _refuse_unsupported(problem, stepper)
+        refuse_profile_path(request)
         _refuse_tdse(problem, tdse_binding)
         validate_run(problem, request)
         stats = request.observation.stats
@@ -1158,6 +1159,29 @@ def _refuse_unknown_method(stepper: StepperSettings) -> None:
         )
 
 
+def refuse_profile_path(request: RunRequest) -> None:
+    """Refuse a transverse index profile that varies along z (solprop SEP 57).
+
+    Native forms a constant profile's planes and remainder only, so a taper's numbers
+    would be ignored.
+
+    Parameters
+    ----------
+    request : solprop.translate.run_request.RunRequest
+        The run's request.
+
+    Raises
+    ------
+    solprop.exceptions.BackendError
+        If the request carries a ``profile_path``.
+    """
+    if request.profile_path is not None:
+        raise BackendError(
+            "solprop-native does not yet execute a transverse index profile that "
+            "varies along z (SEP 57); run it with backend='numpy_ref'"
+        )
+
+
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:
     _refuse_unknown_method(stepper)
     # The route by its variant (solprop SEP 47 section 6.2), refused by name before
@@ -1183,11 +1207,35 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
                 f"solprop-native does not execute the {type(route).__name__} route"
             )
     geometry = problem.transform.geometry
-    if geometry is not None and geometry.profile is not None:
-        # solprop SEP 57: phase 3 brings the planes and the remainder to native.
+    if geometry is not None and geometry.profile is not None and _on_device():
+        # solprop SEP 57: the planes and the remainder on CPU builds; device builds
+        # wait for their qualification (its phase 6).
+        space = str(_build_facts().info["device_backend"]).upper()
         raise BackendError(
-            "solprop-native does not yet execute a transverse index profile "
-            "(SEP 57); run it with backend='numpy_ref'"
+            "a transverse index profile runs on the native CPU build; this build is "
+            f"{space} (solprop SEP 57)"
+        )
+    if (
+        geometry is not None
+        and geometry.profile is not None
+        and geometry.kind == "free"
+        and isinstance(stepper.integrator, LowStorageRungeKutta)
+        and len(problem.responses.response_order) > 0
+        and (
+            bool(np.any(geometry.absorber_rate))
+            or (
+                problem.responses.temporal_absorber_fine is not None
+                and problem.responses.absorber_scheme == "nonlinear"
+            )
+        )
+    ):
+        # A separable pass re-forms its input once, at its exchange (SEP 24 section
+        # 4.3): it folds two in-stage terms, and these are three (SEP 57).
+        raise BackendError(
+            "solprop-native's low-storage march on a Cartesian or line grid folds at "
+            "most two in-stage terms, and a response, an in-stage absorber and a "
+            "transverse index profile's remainder are three: run it with "
+            "RungeKutta(), or with backend='numpy_ref'"
         )
     # solprop SEP 35 phase 3: the scalar carrier shift on CPU builds; device builds
     # wait for their qualification.

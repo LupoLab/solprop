@@ -137,6 +137,8 @@ public:
                                           const std::vector<double>& windows,
                                           double intensity_factor, bool spectral);
   void finish(double dz);
+  // solprop SEP 57: one phase plane (`trial_plane.inc`).
+  void phase_plane(int kind, double delta);
   void promote_fsal();
   void clear_fsal();
   // The boundary monitor found the temporal collar quiet (solprop SEP 21).
@@ -393,6 +395,21 @@ public:
   void seed_modal_wisdom();
   void seed_stream_wisdom();
   void separable_core(std::size_t stage, bool material);
+  // solprop SEP 57's remainder, from the stage's input in the transverse scratch: the
+  // transverse pair alone around `-i kappa u` at each node and bin (`trial_plane.inc`).
+  void separable_remainder_core();
+  // The radial remainder's `F diag(u) F^-1` on the bins of the stage's input, gathered
+  // from the fine spectrum before the stage's transforms consume it.
+  void remainder_gather();
+  void allocate_profile();
+  void form_profile();
+  [[nodiscard]] bool remainder() const noexcept {
+    return problem_.profile.remainder_in_stage;
+  }
+  [[nodiscard]] Obliquity obliquity() const noexcept {
+    const double edge = problem_.profile.window_multiple * problem_.profile.aperture;
+    return {.edge = edge * edge, .rolloff = problem_.profile.window_rolloff};
+  }
   void separable_spatial_core();
   void separable_volume_core(std::size_t stage);
   void separable_stage_input(std::size_t stage, double dz);
@@ -400,7 +417,7 @@ public:
   void separable_pack_chunk(const TransverseChunk& chunk, bool material);
   void separable_nodes(const TransverseChunk& chunk);
   void slab_project(const TransverseChunk& chunk, const EnvelopeStream* stream);
-  void separable_finish_transform(std::size_t stage, bool material);
+  void separable_finish_transform(std::size_t stage, SeparableTerm term);
   void separable_time_statistics(std::size_t axis_peak, std::size_t peak, bool fluence,
                                  double intensity_factor);
   void separable_fluence(double intensity_factor);
@@ -1095,6 +1112,20 @@ public:
   }
   // solprop's linear.coupled_flow; null otherwise.
   std::unique_ptr<CoupledFlowAction> flow_;
+  // solprop SEP 57: a transverse index profile's `u = sqrt(1 - 2 Delta f) - 1` and
+  // gradient term `g = |grad u|^2` at the nodes, a power law's node coordinates
+  // `(n_nodes, 2)` they are formed from, the medium's wavenumber on the bins and each
+  // column's `k_perp^2`. On a radial grid also its forward and inverse transforms `F`
+  // and `F^-1`, the remainder's `F diag(u) F^-1`, its column factor `-i kappa C`
+  // per state column with the stage input's scale undone `(columns, n_omega)`, and two
+  // state-sized buffers: the stage input's gathered bins (a plane's real-space state)
+  // and the remainder's mixed bins. Empty without a profile; nothing of the state's
+  // size on the Cartesian and line grids (SEP 57 section 6.3, rule 1).
+  RealView profile_u_, profile_g_, profile_kperp_sq_;
+  RealView2 profile_coordinates_;
+  ComplexView profile_wavenumber_;
+  RealView2 profile_forward_, profile_inverse_, profile_matrix_;
+  ComplexView2 profile_factor_, profile_input_, profile_mixed_;
   // solprop SEP 6's dispersive electronic response on the fused node path, and on the
   // Cartesian free-space, line and planar routes; null otherwise. The general modal
   // route's is its source's.

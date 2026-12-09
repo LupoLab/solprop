@@ -111,10 +111,22 @@ void GeneralWorkspace::allocate() {
   // The exchange fold of an in-stage absorber re-forms its input from the stage
   // register, and a separable fold applies one flow volume, a constant operator's
   // table (solprop SEP 24 section 4.3): neither has a meaning to fall back on.
-  if (problem_.stepper.low_storage && problem_.absorber.in_stage &&
+  if (problem_.stepper.low_storage &&
+      (problem_.absorber.in_stage || problem_.profile.remainder_in_stage) &&
       !problem_.stepper.low_storage_stage_register)
     throw std::invalid_argument("the low-storage march cannot elide its stage register "
-                                "beside an in-stage absorber");
+                                "beside an in-stage absorber or a transverse index "
+                                "profile's remainder");
+  // A separable pass re-forms its input once, at its exchange (solprop SEP 24 section
+  // 4.3): it folds two in-stage terms, not three (solprop SEP 57's phase 3).
+  if (problem_.stepper.low_storage && problem_.separable_geometry() &&
+      problem_.profile.remainder_in_stage && problem_.absorber.in_stage &&
+      (problem_.kerr.nonlinear || problem_.plasma.enabled || problem_.raman.enabled ||
+       problem_.dispersive.enabled))
+    throw BackendRefusal(
+        "the low-storage march on a Cartesian or line grid folds at most two in-stage "
+        "terms, and a response, an in-stage absorber and a transverse index profile's "
+        "remainder are three: run it with RungeKutta()");
   if (problem_.stepper.low_storage && problem_.separable_geometry() &&
       problem_.stepper.low_storage_flows > 1)
     throw std::invalid_argument(
@@ -244,6 +256,131 @@ void GeneralWorkspace::allocate() {
   allocate_plasma(chunk_rows);
   allocate_split(n, temporal_columns);
   allocate_parts();
+  allocate_profile();
+}
+
+// solprop SEP 57: a transverse index profile's fields and wavenumber, and on a radial
+// grid its matrices, column factor and two state-sized buffers.
+void GeneralWorkspace::allocate_profile() {
+  const auto& profile = problem_.profile;
+  if (!profile.enabled)
+    return;
+  const auto nodes = problem_.dims.n_nodes;
+  const auto modes = problem_.dims.n_modes;
+  const auto n = problem_.dims.n_omega;
+  profile_u_ = RealView("solprop_native.profile.u", nodes);
+  profile_g_ = RealView("solprop_native.profile.g", nodes);
+  profile_kperp_sq_ = RealView("solprop_native.profile.kperp_sq", modes);
+  profile_wavenumber_ = ComplexView("solprop_native.profile.wavenumber", n);
+  if (profile.power_law)
+    profile_coordinates_ =
+        RealView2("solprop_native.profile.coordinates", nodes, std::size_t{2});
+  if (problem_.separable_geometry())
+    return;
+  const auto columns = problem_.n_columns();
+  profile_forward_ = RealView2("solprop_native.profile.forward", modes, nodes);
+  profile_inverse_ = RealView2("solprop_native.profile.inverse", nodes, modes);
+  profile_matrix_ = RealView2("solprop_native.profile.remainder_matrix", modes, modes);
+  profile_factor_ = ComplexView2("solprop_native.profile.column_factor", columns, n);
+  profile_input_ = ComplexView2("solprop_native.profile.input", columns, n);
+  profile_mixed_ = ComplexView2("solprop_native.profile.mixed", columns, n);
+}
+
+// The profile's `u = -2 Delta f / (1 + sqrt(1 - 2 Delta f))` and `g = |grad(Delta
+// f)|^2 / (1 - 2 Delta f)` at the nodes (`translate.index_profile.local_shape` and
+// `gradient_term`): a power law's formed in a kernel from the nodes' coordinates
+// (`PowerLawProfile.contrast_shape` and `contrast_gradient`), a separable profile's
+// from its arrays; then, radially, `F diag(u) F^-1` and the remainder's column factor
+// `-i kappa C`, scaled by the inverse of the stage input's `analytic / n_to` so that it
+// applies to the fine spectrum's gathered bins (`remainder_gather`).
+void GeneralWorkspace::form_profile() {
+  const auto& profile = problem_.profile;
+  if (!profile.enabled)
+    return;
+  const auto nodes = problem_.dims.n_nodes;
+  copy_vector(execution_space_, profile_kperp_sq_, profile.kperp_sq);
+  copy_vector(execution_space_, profile_wavenumber_, profile.wavenumber);
+  const auto u = profile_u_;
+  const auto g = profile_g_;
+  if (profile.power_law) {
+    copy_vector(execution_space_, profile_coordinates_, profile.coordinates);
+    const auto coordinates = profile_coordinates_;
+    const double x0 = profile.centre_x;
+    const double y0 = profile.centre_y;
+    const double radius = profile.radius;
+    const double exponent = profile.exponent;
+    const double contrast = profile.contrast;
+    launch::parallel_for(
+        "solprop_native.profile.power_law",
+        Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, nodes),
+        KOKKOS_LAMBDA(const std::size_t node) {
+          const double dx = coordinates(node, 0) - x0;
+          const double dy = coordinates(node, 1) - y0;
+          const double rho = Kokkos::hypot(dx, dy);
+          const double scaled = rho / radius;
+          const double power = Kokkos::pow(scaled, exponent);
+          const double shape = contrast * (power < 1.0 ? power : 1.0);
+          // d f / dx = p rho^(p-2) dx / a^p inside the core, finite on the axis.
+          const double radial =
+              scaled < 1.0
+                  ? exponent * Kokkos::pow(scaled, exponent - 2.0) / (radius * radius)
+                  : 0.0;
+          const double gx = contrast * radial * dx;
+          const double gy = contrast * radial * dy;
+          const double twice = 2.0 * shape;
+          u(node) = -twice / (1.0 + Kokkos::sqrt(1.0 - twice));
+          g(node) = (gx * gx + gy * gy) / (1.0 - twice);
+        });
+  } else {
+    std::vector<double> shape(nodes);
+    std::vector<double> term(nodes);
+    for (std::size_t node = 0; node < nodes; ++node) {
+      const double value = profile.shape[node];
+      const double gx = profile.gradient[node];
+      const double gy = profile.gradient[nodes + node];
+      shape[node] = -2.0 * value / (1.0 + std::sqrt(1.0 - 2.0 * value));
+      term[node] = (gx * gx + gy * gy) / (1.0 - 2.0 * value);
+    }
+    copy_vector(execution_space_, u, shape);
+    copy_vector(execution_space_, g, term);
+  }
+  if (problem_.separable_geometry()) {
+    execution_space_.fence("solprop_native profile fields");
+    return;
+  }
+  const auto modes = problem_.dims.n_modes;
+  copy_vector(execution_space_, profile_forward_, problem_.transform.projection_matrix);
+  copy_vector(execution_space_, profile_inverse_, profile.projection_inverse);
+  // `F diag(u) F^-1`, its scaled rows formed in a construction-time buffer.
+  const RealView2 scaled("solprop_native.profile.scaled_inverse", nodes, modes);
+  const auto inverse = profile_inverse_;
+  cartesian_for(
+      "solprop_native.profile.scale_inverse", execution_space_, nodes, modes,
+      KOKKOS_LAMBDA(const std::size_t node, const std::size_t mode) {
+        scaled(node, mode) = u(node) * inverse(node, mode);
+      });
+  engine_gemm(execution_space_, profile_forward_, scaled, profile_matrix_, 0.0);
+  // The column factor on the host, once: `-i C kappa` (`IndexPlanes`'s), times
+  // `n_to / analytic` where the stage input is `analytic / n_to` of the lab field.
+  const auto n = problem_.dims.n_omega;
+  const auto n_pol = problem_.dims.n_pol_state;
+  const auto n_to = problem_.dims.n_to;
+  const bool analytic = problem_.dims.family == FieldFamily::field_analytic;
+  const Obliquity factor = obliquity();
+  std::vector<Complex> column_factor(problem_.n_columns() * n);
+  for (std::size_t column = 0; column < problem_.n_columns(); ++column)
+    for (std::size_t index = 0; index < n; ++index) {
+      const Complex kappa = profile.wavenumber[index];
+      const double c = factor(profile.kperp_sq[column / n_pol], kappa.real());
+      const double doubled =
+          analytic && index > 0 && 2 * problem_.grid.crop_index[index] < n_to ? 2.0
+                                                                              : 1.0;
+      const double undo = static_cast<double>(n_to) / doubled;
+      column_factor[column * n + index] =
+          Complex(c * kappa.imag() * undo, -(c * kappa.real()) * undo);
+    }
+  copy_vector(execution_space_, profile_factor_, column_factor);
+  execution_space_.fence("solprop_native profile matrices");
 }
 
 // A separable geometry's transverse scratch, gaps and statistics geometry.
@@ -1192,6 +1329,7 @@ void GeneralWorkspace::upload() {
     copy_vector(execution_space_, raman_tensor_weights_, problem_.raman.tensor_weights);
     graph::deep_copy(execution_space_, node_raman_drive_, 0.0);
   }
+  form_profile();
 }
 
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
@@ -1533,7 +1671,10 @@ void GeneralWorkspace::plan_transverse() {
     // At 768 x 768 x 600 on an NVIDIA H200, cuFFT's `{N,N,T}` takes 14.7 ms a transform
     // against 17.6 ms for `{T,N,N}` (solprop #365). An in-stage absorber evaluates its
     // term from the same input in the scratch's order, so it keeps that order.
-    volume_order_ = volume_kerr_ && !problem_.absorber.in_stage;
+    // A transverse index profile's remainder does the same (solprop SEP 57): the
+    // rank-3 envelope Kerr path is kept, only its faster order is lost.
+    volume_order_ = volume_kerr_ && !problem_.absorber.in_stage &&
+                    !problem_.profile.remainder_in_stage;
 #endif
     if (volume_order_)
       volume_scratch_ = ComplexView3(transverse_.data(), problem_.spatial.n_y,
@@ -1749,6 +1890,15 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       {"envelope_status",
        bytes(envelope_failures_, envelope_status_, envelope_host_status_)},
       {"radial_blas_buffers", bytes(radial_blas_input_, radial_blas_output_)},
+      // solprop SEP 57: a transverse index profile's node fields, wavenumber and
+      // columns; radially its F, F^-1 and F diag(u) F^-1, its column factor and its
+      // gathered and mixed bins.
+      {"index_profile_fields", bytes(profile_u_, profile_g_, profile_kperp_sq_,
+                                     profile_coordinates_, profile_wavenumber_)},
+      {"index_profile_matrices",
+       bytes(profile_forward_, profile_inverse_, profile_matrix_)},
+      {"index_profile_column_factor", bytes(profile_factor_)},
+      {"index_profile_buffers", bytes(profile_input_, profile_mixed_)},
       {"state", field},
       {"advanced", bytes(advanced_)},
       {"stages", bytes(stages_)},

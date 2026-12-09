@@ -266,7 +266,7 @@ double collar_reentry(const Policy& policy, const double proposal,
 }
 
 Landing landing(const Policy& policy, const double z, const double dz,
-                const double z_end) {
+                const double z_end, const std::optional<double> plane) {
   if (!(dz > 0.0) || !std::isfinite(dz))
     refuse("dz must be finite and positive, got ", dz);
   const auto& edges = policy.breakpoints;
@@ -310,6 +310,9 @@ Landing landing(const Policy& policy, const double z, const double dz,
     }
   };
   const double from = z + tolerance;
+  // A lattice's next plane (solprop SEP 57), a set of one, as the run's end is.
+  if (plane && !(*plane < from))
+    consider(Target::phase_plane, *plane);
   if (const auto k = bisect_left(policy.hard_kinks, from); k < policy.hard_kinks.size())
     consider(Target::hard_kink, policy.hard_kinks[k]);
   if (const auto p = bisect_left(policy.save_planes, from);
@@ -322,6 +325,104 @@ Landing landing(const Policy& policy, const double z, const double dz,
   if (land.dz <= py_min(policy.stretch * cap.dz, policy.dz_max))
     return {.dz = land.dz, .target = land.target, .landed = true, .z_target = land.at};
   return {.dz = cap.dz, .target = cap.target, .landed = false, .z_target = 0.0};
+}
+
+void prepare(Lattice& lattice) {
+  const std::size_t n = lattice.starts.size();
+  if (n == 0 || lattice.ends.size() != n || lattice.half_lengths.size() != n ||
+      lattice.units.size() != n)
+    refuse("a lattice needs one start, end, interval and unit count a segment");
+  lattice.offsets.assign(n, 0);
+  std::uint64_t planes = 0;
+  for (std::size_t segment = 0; segment < n; ++segment) {
+    const double start = lattice.starts[segment];
+    const double end = lattice.ends[segment];
+    if (!std::isfinite(start) || !std::isfinite(end) || !(end > start) ||
+        (segment > 0 && start != lattice.ends[segment - 1]))
+      refuse("the lattice's segments must tile the run, each starting where the last "
+             "ended and ending after it starts");
+    if (lattice.units[segment] < 1 || !(lattice.half_lengths[segment] > 0.0))
+      refuse("every segment of the lattice holds at least one unit of positive length");
+    lattice.offsets[segment] = planes;
+    planes += 2 * lattice.units[segment];
+  }
+  lattice.n_planes = planes + 1;
+}
+
+namespace {
+
+/** `PlaneLattice._segment`: the segment whose planes hold `plane`, a shared end the
+    later's. */
+std::size_t lattice_segment(const Lattice& lattice, const std::uint64_t plane) {
+  if (plane >= lattice.n_planes)
+    refuse("plane ", plane, " is outside the lattice's 0..", lattice.n_planes - 1);
+  const auto found = std::ranges::upper_bound(lattice.offsets, plane);
+  const auto index = static_cast<std::size_t>(found - lattice.offsets.begin()) - 1;
+  return std::min(index, lattice.offsets.size() - 1);
+}
+
+} // namespace
+
+double position(const Lattice& lattice, const std::uint64_t plane) {
+  const std::size_t segment = lattice_segment(lattice, plane);
+  const std::uint64_t offset = plane - lattice.offsets[segment];
+  if (offset == 0)
+    return lattice.starts[segment];
+  if (offset == 2 * lattice.units[segment])
+    return lattice.ends[segment];
+  // `starts + offset * half_lengths`, each rounded on its own (strict unit).
+  const double step = static_cast<double>(offset) * lattice.half_lengths[segment];
+  return lattice.starts[segment] + step;
+}
+
+double interval_before(const Lattice& lattice, const std::uint64_t plane) {
+  if (plane < 1)
+    refuse("the first plane closes no interval");
+  return lattice.half_lengths[lattice_segment(lattice, plane - 1)];
+}
+
+double interval_after(const Lattice& lattice, const std::uint64_t plane) {
+  if (plane + 1 >= lattice.n_planes)
+    refuse("the last plane opens no interval");
+  return lattice.half_lengths[lattice_segment(lattice, plane)];
+}
+
+std::optional<std::uint64_t> index_at(const Lattice& lattice, const double z,
+                                      const double tolerance) {
+  if (!std::isfinite(z))
+    return std::nullopt;
+  const std::size_t found = bisect_right(lattice.starts, z);
+  const std::size_t segment =
+      std::min(found == 0 ? std::size_t{0} : found - 1, lattice.starts.size() - 1);
+  std::optional<std::uint64_t> best;
+  double nearest = std::numeric_limits<double>::infinity();
+  for (const std::size_t s : {segment == 0 ? std::size_t{0} : segment - 1, segment}) {
+    const double count =
+        std::nearbyint((z - lattice.starts[s]) / lattice.half_lengths[s]);
+    const auto top = static_cast<double>(2 * lattice.units[s]);
+    const auto steps = static_cast<std::uint64_t>(py_min(py_max(count, 0.0), top));
+    const std::uint64_t candidate = lattice.offsets[s] + steps;
+    const double distance = std::fabs(position(lattice, candidate) - z);
+    if (distance < nearest) {
+      nearest = distance;
+      best = candidate;
+    }
+  }
+  if (best && nearest <= tolerance)
+    return best;
+  return std::nullopt;
+}
+
+void snap_edges(const Lattice& lattice, Schedule& schedule, const double slack) {
+  std::uint64_t plane = 0;
+  for (double& edge : schedule.edges) {
+    while (plane < lattice.n_planes && position(lattice, plane) < edge - slack)
+      ++plane;
+    if (plane < lattice.n_planes && std::fabs(position(lattice, plane) - edge) <= slack)
+      edge = position(lattice, plane);
+  }
+  if (!std::ranges::is_sorted(schedule.edges))
+    refuse("a schedule's edges snapped to the lattice's planes no longer increase");
 }
 
 bool next_landing(const Policy& policy, const double z, const double target,
