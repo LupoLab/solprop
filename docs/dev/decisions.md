@@ -2595,3 +2595,30 @@ Withdrawn (development-process record, not a design decision).
   closed-form sums per bin, streamed over a plane's columns. Its limits are the
   reference's, as recorded in SEP 31's phase 5 report: no field in the wall, and only
   the modulus of a lossy wall's complex `nu_n`.
+
+## ADR-082 — A general modal run does not hold its E/H reference
+
+- **Status:** accepted (implementer, under SEP 55's Q5, which the SEP leaves to phase
+  1), 2026-12-08, on `feature/sep-0055-per-channel-frequency-support`.
+- **Context:** a general modal run's record held, besides the two execution maps S and
+  Q, the reference the maps were built from: E, H, their reciprocal partners and the
+  six-component coordinate dual, each at two positions of which the second was a copy.
+  In units of `16 × nodes × 3 × channels × n_omega` bytes that was twelve of the
+  record's fourteen. On the two-channel use case of SEP 55 the record was 42 GB. Nothing
+  reads the reference during a run. The launch's coupling reads it before the run
+  starts, and the processing functions rebuild it from the guide.
+- **Decision:** `ModalTransformTables` holds S, Q and the node geometry only.
+  `modal_reference` rebuilds the fields from the guide's table where they are read: the
+  launch builds them once and the input port holds that one copy, and
+  `solprop.translate.general.reference_tables` gives processing the same rebuild. The
+  record's identity names the maps, the component count and the rule's own node count,
+  so a reference rebuilt elsewhere is checked against the record it belongs to.
+- **Why:** memory is what kept the use case from running (SEP 55 §6.2), and holding the
+  reference costs six times the maps for a quantity the run never contracts. A rebuild
+  is a cubic evaluation per bin, a small part of building the guide.
+- **Consequences:** the record is two units, and with the component and node
+  reductions of the same phase it is a few gigabytes on the use case. A file written
+  before this change does not resume (the identity differs). A consumer that wants E
+  and H calls `modal_reference` or `reference_tables`, and does not read them from the
+  record. A moving guide's sections rebuild their reference per position in the same
+  way.

@@ -57,6 +57,7 @@ from solprop.backends.numpy_ref.general_modal import (
 from solprop.backends.numpy_ref.passes.stepping import (
     apply_hard_mask,
     apply_temporal_rate,
+    band_mask,
     error_norm,
 )
 from solprop.backends.numpy_ref.source import StageSource
@@ -158,6 +159,8 @@ class NumpyWorkspace:
         """Gather the problem's tables; no state is loaded yet."""
         self.name = name
         self._problem = problem
+        # The mask every hard mask of a march writes through (band_mask).
+        self._band_mask = band_mask(problem)
         self._stepper = request.stepper
         self._chunk_plan = chunk_plan
         self._propagator_mode = propagator_mode
@@ -471,7 +474,7 @@ class NumpyWorkspace:
         numpy.ndarray
             A new masked array.
         """
-        return apply_hard_mask(state, self._problem.grids.active_mask)
+        return apply_hard_mask(state, self._band_mask)
 
     def committed(self) -> _State:
         """Return the committed state, refusing an unloaded workspace.
@@ -1319,10 +1322,7 @@ class NumpyWorkspace:
         general: dict[str, int] = dict.fromkeys(_GENERAL_LEDGER_ROWS, 0)
         maps = self.stage_source.general
         if maps is not None:
-            # The route exists exactly when the tables do (`_general_maps`).
-            tables = problem.transform.modal_tables
-            assert tables is not None
-            general = general_memory(maps, tables, problem.grids.n_to)
+            general = general_memory(maps, problem.grids.n_to)
         return adams_memory(problem, self._stepper) | {
             # The rows' one definition, in `solprop.backends.memory`.
             **reference_base_memory(
@@ -1392,12 +1392,6 @@ _GENERAL_LEDGER_ROWS = (
     "general_projection",
     "general_stage_maps",
     "general_tensor",
-    "general_electric",
-    "general_magnetic",
-    "general_backward_electric",
-    "general_backward_magnetic",
-    "general_reciprocal_gram",
-    "general_coordinate_dual",
     "general_scaled_state",
     "general_node_spectrum",
     "general_node_field",

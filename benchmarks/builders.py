@@ -688,11 +688,11 @@ def build(configuration: Record) -> Simulation:
         if chosen is not None:
             options["integrator"] = chosen
         simulation = advanced(case.name, case.length, options)
-        if case.name == "grin_nonlinear":
+        if case.name in ("grin_nonlinear", "grin_long", "grin_wide"):
             # Translated at construction (its launch is coupled): only the backend
             # and the field retention may still change, so it runs whole.
             if stop < case.length:
-                msg = "grin_nonlinear couples its launch at construction; run it whole"
+                msg = f"{case.name} couples its launch at construction; run it whole"
                 raise SuiteError(msg)
             simulation.settings = dataclasses.replace(
                 simulation.settings,

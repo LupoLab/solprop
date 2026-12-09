@@ -51,6 +51,7 @@ from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.linop import (
     LinearOperator,
     build_phi,
+    channel_absorber_rates,
     delta_phi,
     with_power_weight,
 )
@@ -97,7 +98,7 @@ def _coupled_assembly(
         frame,
         z_max=build.z_max,
         n_pol=build.n_pol,
-        absorber_rate=None if build.absorber is None else build.absorber.spectral_rate,
+        absorber_rate=channel_absorber_rates(carried, grid, build.absorber),
         loss=build.loss,
         margin=build.margin,
         tol=build.tol,

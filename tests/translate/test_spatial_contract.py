@@ -19,7 +19,13 @@ from solprop.spatial import SpatialDispersion, SpatialMedium
 from solprop.stepper import PIController
 from solprop.translate.assembly import assemble
 from solprop.translate.free import free_transform
-from solprop.translate.linop import constant_phi, delta_phi, tabulate, unitary_phase
+from solprop.translate.linop import (
+    constant_phi,
+    delta_phi,
+    tabulate,
+    unitary_phase,
+    walk_off_buckets,
+)
 from solprop.translate.problem import validate_run
 from solprop.translate.radial import radial_transform
 from solprop.translate.responses import compile_responses, prefactor_at
@@ -425,6 +431,16 @@ def test_separable_prefactor_compiles_and_reports_shared_data(free_contract, cap
         )
     assert compiled.separable is problem.linear.separable
     assert "no coefficient volume" in caplog.text
+
+
+def test_separable_walk_off_is_read_over_one_band_and_not_a_mask_per_channel(
+    free_contract,
+):
+    """A separable operator has no channels: a band per channel is refused."""
+    grids = free_contract.grids
+    rows = np.broadcast_to(grids.active_mask, (2, grids.active_mask.size))
+    with pytest.raises(TranslationError, match="walk-off is read over one active band"):
+        walk_off_buckets(free_contract.linear, grids.omega, rows)
 
 
 def test_spatial_contract_checks_geometry_before_spatial_execution(

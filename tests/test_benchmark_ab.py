@@ -73,6 +73,32 @@ def test_summary_pairs_rounds_and_reports_spread_and_fields(tmp_path):
     json.dumps(second, allow_nan=False)
 
 
+def test_summary_reports_each_arm_s_build_cost_and_peaks(tmp_path, capsys):
+    rows = [{"id": "a", "configuration": {"case": "x", "stepper": "rk", "threads": 1}}]
+    samples = []
+    for round_index, peak in enumerate((4e9, 6e9, 5e9)):
+        for arm in ab.ARMS:
+            sample = receipt("a", arm, round_index, [1.0])
+            sample.update(
+                construction_seconds=2.0,
+                backend_seconds=0.5,
+                peak_rss_construction_bytes=1e9,
+                peak_rss_backend_bytes=2e9,
+                peak_rss_bytes=peak if arm == "baseline" else peak / 4,
+            )
+            samples.append(sample)
+    # A sample from an older worker records only the final peak.
+    samples.append(receipt("a", "baseline", 3, [1.0]) | {"peak_rss_bytes": 7e9})
+    (row,) = ab.summarise(rows, samples, tmp_path)
+    assert row["build"]["baseline"]["peak_rss_bytes"] == pytest.approx(5.5e9)
+    assert row["build"]["candidate"]["peak_rss_bytes"] == pytest.approx(1.25e9)
+    assert row["build"]["candidate"]["peak_rss_backend_bytes"] == pytest.approx(2e9)
+    ab.show_summary([row])
+    text = capsys.readouterr().out
+    assert "candidate: construction 2.000 s, backend 0.500 s" in text
+    assert "built 1.00 GB, loaded 2.00 GB, run 1.25 GB" in text
+
+
 def test_field_difference_without_fields_or_with_a_zero_reference(tmp_path):
     assert ab.field_difference(tmp_path / "a.npy", tmp_path / "b.npy") is None
     np.save(tmp_path / "a.npy", np.zeros(3))

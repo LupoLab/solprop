@@ -39,7 +39,7 @@ from decimal import ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 
 import numpy as np
-from jaxtyping import Complex, Float, Num
+from jaxtyping import Bool, Complex, Float, Num
 
 from solprop._ownership import frozen_copy, is_held
 from solprop.boundaries import (
@@ -163,7 +163,11 @@ The set is keyed by name rather than widened globally because
 
 
 _UNBOUNDED_LEAVES = frozenset(
-    {"stats_spec.energy_windows", "stats_spec.spectral_regions"}
+    {
+        "stats_spec.energy_windows",
+        "stats_spec.spectral_regions",
+        "stats_spec.edge_bands",
+    }
 )
 """The leaves that may hold infinite entries, by dotted name.
 
@@ -716,7 +720,27 @@ class PropagationProblem:
                         "diagnostics"
                     )
                     raise TranslationError(msg)
-            case ModalRoute() | GeneralRoute():
+            case GeneralRoute(channel_mask=mask) as general:
+                self._check_channel_mask(mask)
+                held = {
+                    "launch": self.initial.field0,
+                    "noise floor": self.initial.noise0,
+                }
+                for what, values in held.items():
+                    if values is None:
+                        continue
+                    absent = general.absent_energy(np.asarray(values))
+                    if np.any(absent > 0.0):
+                        named = ", ".join(
+                            str(int(one)) for one in np.flatnonzero(absent)
+                        )
+                        msg = (
+                            f"the {what} holds light in channel(s) {named} below "
+                            "their limits, where they are absent (SEP 55): mask it "
+                            "with each channel's band (solprop.linear.channel_band)"
+                        )
+                        raise TranslationError(msg)
+            case ModalRoute():
                 pass
             case SpatialRoute(flux=flux):
                 if not np.array_equal(flux.base.active, self.grids.active_mask):
@@ -725,6 +749,52 @@ class PropagationProblem:
             case _:  # pragma: no cover - the union is closed and every variant is above
                 msg = f"a problem carries a route of type {type(self.route).__name__}"
                 raise TranslationError(msg)
+
+    def _check_channel_mask(self, mask: Bool[np.ndarray, "n_modes n_omega"]) -> None:
+        """Refuse a general route's channel mask that is not inside the active band.
+
+        Each row is the active band from a channel's limit up (SEP 55): it covers the
+        state's frequency axis, holds no bin outside the active band, and has no gap,
+        so that it is one interval reaching the top of the band; the first channel,
+        which sets the frame, has the whole band.
+        """
+        active = self.grids.active_mask
+        if mask.shape != (self.shape[0], active.size):
+            msg = (
+                f"a general route's channel_mask is ({self.shape[0]}, "
+                f"{active.size}), one row per channel over the state's bins; got "
+                f"{mask.shape}"
+            )
+            raise TranslationError(msg)
+        if np.any(mask & ~active):
+            msg = "a general route's channel_mask holds a bin outside the active band"
+            raise TranslationError(msg)
+        empty = np.flatnonzero(~np.any(mask, axis=1))
+        if empty.size:
+            msg = (
+                f"a general route's channel_mask holds no bin for channel(s) "
+                f"{', '.join(str(int(one)) for one in empty)}: a channel present "
+                "nowhere is not carried at all"
+            )
+            raise TranslationError(msg)
+        if not np.array_equal(mask[0], active):
+            msg = (
+                "a general route's first channel sets the frame and has the whole "
+                "active band, and its channel_mask row does not"
+            )
+            raise TranslationError(msg)
+        # A row is the active band above one frequency: once a bin is present, every
+        # active bin above it is.
+        order = np.argsort(self.grids.omega)
+        rows = mask[:, order]
+        seen = np.maximum.accumulate(rows, axis=1)
+        if np.any(seen & active[order] & ~rows):
+            msg = (
+                "a general route's channel_mask row is not the active band from one "
+                "limit up: a channel present at a bin is present at every active bin "
+                "above it"
+            )
+            raise TranslationError(msg)
 
     def _check_integrator(self, stepper: StepperSettings) -> None:
         """Refuse what the low-storage march does not step, by name (SEP 24 section 5).
@@ -1463,6 +1533,14 @@ class PropagationProblem:
                 "modal route, whose channels act in the guide's node regions"
             )
         if tables is not None and leaf.regions is not None:
+            if tables.n_components != MAX_N_COMPONENTS:
+                # The backends execute the dispersive channels on the three
+                # Cartesian components; translation keeps three beside a gas fill.
+                msg = (
+                    f"responses.dispersive_kerr acts on {MAX_N_COMPONENTS} Cartesian "
+                    f"components and the modal tables carry {tables.n_components}"
+                )
+                raise TranslationError(msg)
             declared = int(np.max(tables.region_index)) + 1
             if int(np.max(leaf.regions)) >= declared:
                 msg = (
@@ -1544,7 +1622,7 @@ class PropagationProblem:
                     "selected parity partner, in n_modes and keeps n_pol = 1"
                 )
                 raise TranslationError(msg)
-            channels = int(tables.electric.shape[3])
+            channels = tables.n_modes
             if channels != n_modes:
                 msg = (
                     f"transform.modal_tables describes {channels} channel(s) and the "
@@ -1580,7 +1658,7 @@ class PropagationProblem:
                     f"declares {regions}"
                 )
                 raise TranslationError(msg)
-            components = int(tables.electric.shape[2])
+            components = tables.n_components
             if regional.n_components != components:
                 msg = (
                     f"responses.regional_responses contracts over "
@@ -2242,17 +2320,26 @@ def debug_summary(problem: PropagationProblem, stats: StatsSpec | None = None) -
             f"{metric.certificate_id}"
         )
     if tables is not None:
-        support = np.flatnonzero(np.any(np.all(tables.valid, axis=1), axis=0))
+        # The union of the channels' supports; a channel from a limit up is listed
+        # beneath (SEP 55).
+        present = np.all(tables.valid, axis=0)
+        support = np.flatnonzero(np.any(present, axis=0))
         low = float(tables.omega_fine[support[0]])
         high = float(tables.omega_fine[support[-1]])
         rows.extend(
             [
-                f"  modal tables:  {int(tables.electric.shape[3])} channel(s) on "
-                f"{int(tables.electric.shape[1])} nodes, "
+                f"  modal tables:  {tables.n_modes} channel(s) on "
+                f"{tables.n_nodes} nodes, "
                 f"{tables.omega.size} coarse and {tables.omega_fine.size} fine bins",
                 f"  guide support: {2 * np.pi * C / high * 1e9:.1f} to "
                 f"{2 * np.pi * C / low * 1e9:.1f} nm, frozen rule "
                 f"{tables.frozen_rule}",
+                *(
+                    f"  channel {channel}:     from "
+                    f"{2 * np.pi * C / float(tables.omega_fine[first]) * 1e9:.1f} nm"
+                    for channel, first in enumerate(np.argmax(present, axis=1))
+                    if first > support[0]
+                ),
                 f"  profile error: {float(np.max(tables.profile_error)):.3e}",
                 f"  gauge:         {tables.gauge_id}, policy {tables.policy_id}",
                 # The physical model identity is the provider's whole serialised

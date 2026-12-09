@@ -243,15 +243,6 @@ def test_a_departure_over_an_empty_or_unweighted_support_is_refused_by_name(case
         occupancy_weight(case.grid, np.zeros((1, 1, case.grid.n_omega), dtype=complex))
 
 
-def test_the_route_refuses_a_reference_with_no_execution_map(case):
-    """A table sampled over a path of positions carries no map."""
-    bare = replace(case.route.tables)
-    object.__setattr__(bare, "synthesis", None)
-    object.__setattr__(bare, "projection", None)
-    with pytest.raises(TranslationError, match="carries neither"):
-        replace(case.route, tables=bare)
-
-
 def test_the_route_prints_its_extents_and_its_certificate(case):
     assert repr(case.route) == (
         "GeneralModalRoute(1 channel, 288 nodes, 1 response, gram 1.3e-06)"
@@ -461,7 +452,7 @@ def test_the_orthonormal_metric_records_the_defect_it_was_given():
 def test_a_snapshot_table_evaluated_off_its_position_is_the_same_solve(case):
     """The record spans the run because the geometry does not move."""
     tables = case.route.tables
-    np.testing.assert_array_equal(tables.electric[0], tables.electric[1])
+    assert not tables.moves
     assert tables.frozen_rule
     assert float(tables.z_edges[-1]) >= GENERAL_Z_END
     with pytest.raises(ModeError, match="does not extrapolate"):

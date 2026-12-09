@@ -123,6 +123,23 @@ planar compressor.
     </div>
 
 
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="A graded-index fibre&#x27;s mode count grows with frequency. The 52 um fibre of Krupa et al. (Phys. Rev. Lett. 116, 183901 (2016), doi:10.1103/PhysRevLett.116.183901) binds seven radially symmetric LP_0m modes at its 1064 nm pump, but only two at 4.2 um. A grid that holds the first pair of geometric parametric instability (GPI) sidebands, which in this model lie near 690 nm and 2.25 um, has an active band that reaches down to 4.2 um.">
+
+.. only:: html
+
+  .. image:: /auto_examples/waveguides/images/thumb/sphx_glr_plot_07_graded_index_channel_limits_thumb.png
+    :alt:
+
+  :doc:`/auto_examples/waveguides/plot_07_graded_index_channel_limits`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">Seven channels, each over its own band, in a graded-index fibre</div>
+    </div>
+
+
 .. thumbnail-parent-div-close
 
 .. raw:: html
@@ -139,4 +156,5 @@ planar compressor.
    /auto_examples/waveguides/plot_04_graded_index_multimode
    /auto_examples/waveguides/plot_05_moving_solid_guide
    /auto_examples/waveguides/plot_06_planar_compressor
+   /auto_examples/waveguides/plot_07_graded_index_channel_limits
 

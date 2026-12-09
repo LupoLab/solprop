@@ -1075,13 +1075,15 @@ void GeneralWorkspace::clear_fsal() {
   stash_is_current_ = false;
 }
 
+// The hard mask: each column outside its bins (`column_mask`), the active band or, on
+// the general modal route, its channel's.
 void GeneralWorkspace::mask(const ComplexView2& values) {
-  const auto active = active_mask_;
+  const auto active = column_mask();
   launch::parallel_for(
       "solprop_native.mask.accepted",
       Range2(execution_space_, {0, 0}, {problem_.n_columns(), problem_.dims.n_omega}),
       KOKKOS_LAMBDA(const std::size_t column, const std::size_t index) {
-        if (active(index) == 0U)
+        if (active(column, index) == 0U)
           values(column, index) = Complex{};
       });
 }

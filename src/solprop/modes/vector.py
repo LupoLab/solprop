@@ -8,16 +8,19 @@ The records every vector modal provider and table shares: :class:`ModalNodeRule`
 (Cartesian nodes, area weights and material regions; :func:`radial_node_rule` builds
 the interface-split polar one), :class:`ModalSample` (one
 frequency and position's E/H, generator and flux metric), the
-:class:`ModalProvider` protocol that produces them, and :func:`flux_product`, the
-Hermitian Poynting product. :class:`ChannelBasis` declares a unitary change of a
-guide's degenerate channel coordinates (:func:`circular_pair`, read against
-:func:`provider_channels`), unitary to ``BASIS_UNITARY_ATOL``. These physics
-records do not extend the propagation kernel contract. Bound, lossless modes use
-the Hermitian Poynting product and true-power amplitudes.
+:class:`ModalProvider` protocol that produces them, its refinement
+:class:`PartialModalProvider` for a provider that can report a partial set
+(:func:`masked_sample` is what an absent channel of a sample holds), and
+:func:`flux_product`, the Hermitian Poynting product. :class:`ChannelBasis`
+declares a unitary change of a guide's degenerate channel coordinates
+(:func:`circular_pair`, read against :func:`provider_channels`), unitary to
+``BASIS_UNITARY_ATOL``. These physics records do not extend the propagation kernel
+contract. Bound, lossless modes use the Hermitian Poynting product and true-power
+amplitudes.
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
 import numpy as np
@@ -35,8 +38,10 @@ __all__ = [
     "ModalNodeRule",
     "ModalProvider",
     "ModalSample",
+    "PartialModalProvider",
     "circular_pair",
     "flux_product",
+    "masked_sample",
     "provider_channels",
     "radial_node_rule",
 ]
@@ -239,11 +244,16 @@ class ModalSample(Displayed):
     boundary_residual : numpy.ndarray
         Non-negative scaled boundary defects, shape (n_modes_boundary_residual,).
     valid : numpy.ndarray
-        Validity mask, shape (n_modes_valid,). Every provider in this package
-        refuses an unsupported channel by name rather than masking it, so a
-        returned sample has this mask all ``True``; tracking refuses a sample
-        that does not. The field exists so that a future provider which can
-        genuinely return a partial set has somewhere to say so.
+        Validity mask, shape (n_modes_valid,): the channels the provider certifies
+        at this frequency and position. :meth:`ModalProvider.solve` refuses an
+        unsupported channel by name, so its sample has the mask all ``True``; only
+        :meth:`PartialModalProvider.solve_partial` returns one partly ``False``. At
+        a channel that is not valid the sample holds no physics: its E, H and
+        backward fields, its row and column of the generator and its boundary
+        residual are zero, and its row and column of the flux metric are those of
+        the identity, so that the metric stays positive definite and the
+        reciprocal Gram nonsingular (:func:`masked_sample`). Construction refuses
+        a sample that holds anything else there.
     backward_electric : numpy.ndarray or None
         Reciprocal E, shape (n_nodes_backward_electric, 3, n_modes_backward_electric).
     backward_magnetic : numpy.ndarray or None
@@ -380,7 +390,33 @@ class ModalSample(Displayed):
             object.__setattr__(self, name, array)
         if np.any(self.boundary_residual < 0):
             raise ModeError("boundary residuals must be non-negative")
+        if not np.all(self.valid):
+            self._validate_absent()
         self._validate_flux(modes)
+
+    def _validate_absent(self) -> None:
+        """Require an absent channel to hold zeros and the metric's identity."""
+        absent = ~self.valid
+        fields = [self.electric, self.magnetic]
+        fields += [
+            one
+            for one in (self.backward_electric, self.backward_magnetic)
+            if one is not None
+        ]
+        identity = np.eye(len(absent))
+        if (
+            any(np.any(one[:, :, absent]) for one in fields)
+            or np.any(self.generator[absent])
+            or np.any(self.generator[:, absent])
+            or np.any(self.boundary_residual[absent])
+            or np.any(self.flux_metric[absent] != identity[absent])
+            or np.any(self.flux_metric[:, absent] != identity[:, absent])
+        ):
+            raise ModeError(
+                "a channel that is not valid holds no physics: its fields, generator "
+                "row and column and residual must be zero and its flux-metric row "
+                "and column the identity's"
+            )
 
     def _validate_flux(self, modes: int) -> None:
         """Require positive Hermitian flux and a nonsingular reciprocal pairing.
@@ -494,6 +530,129 @@ class ModalProvider(Protocol):
     def identity(self) -> Mapping[str, JsonValue]:  # numpydoc ignore=RT01
         """Physical identity, including ``spectral_convention='internal'``."""
         ...
+
+
+@runtime_checkable
+class PartialModalProvider(ModalProvider, Protocol):
+    """A modal provider that can report the channels it certifies at a frequency.
+
+    :meth:`ModalProvider.solve` stays strict: it refuses, by name, any channel it
+    cannot certify. A provider of this refinement also answers
+    :meth:`solve_partial`, which returns the same sample with ``valid`` false for
+    the channels it cannot certify there instead of refusing them, so that a guide
+    built with ``cutoff="drop"`` (:meth:`solprop.modes.guide.ModalGuide.from_provider`)
+    can carry each channel over the part of the band where it is bound. Every other
+    caller keeps the strict solve.
+    """
+
+    def solve_partial(
+        self, omega: float, z: float, *, nodes: ModalNodeRule
+    ) -> ModalSample:
+        """Evaluate the modes, marking the channels not certified here as absent.
+
+        Parameters
+        ----------
+        omega : float
+            Positive angular frequency in rad/s within omega_domain.
+        z : float
+            Longitudinal coordinate in m within z_domain.
+        nodes : ModalNodeRule
+            Physical quadrature with declared region ownership.
+
+        Returns
+        -------
+        ModalSample
+            The sample :meth:`ModalProvider.solve` returns where every channel is
+            certified, bit for bit; elsewhere ``valid`` is false at the channels
+            that are not, which hold what :func:`masked_sample` puts there.
+        """
+        ...
+
+
+def masked_sample(
+    sample: ModalSample, valid: Bool[np.ndarray, " n_modes"]
+) -> ModalSample:
+    """Return a sample with the channels outside `valid` made absent.
+
+    An absent channel holds no physics (:attr:`ModalSample.valid`): its fields, its
+    generator row and column and its residual are zero, and its flux-metric row and
+    column are the identity's. The reciprocal Gram keeps its absent rows and columns
+    only on the diagonal, where they keep it nonsingular. The channels inside
+    `valid` are returned unchanged, bit for bit.
+
+    Parameters
+    ----------
+    sample : ModalSample
+        The sample to restrict.
+    valid : numpy.ndarray
+        The channels to keep, boolean, shape (n_modes,); a channel the sample
+        already marks absent stays absent.
+
+    Returns
+    -------
+    ModalSample
+        The restricted sample, or `sample` itself when nothing is removed.
+
+    Raises
+    ------
+    ModeError
+        If the mask has the wrong shape or type.
+    """
+    keep = np.asarray(valid)
+    if keep.dtype != np.bool_ or keep.shape != sample.valid.shape:
+        raise ModeError(
+            f"a channel mask must be boolean with shape {sample.valid.shape}"
+        )
+    keep = keep & sample.valid
+    if np.all(keep == sample.valid):
+        return sample
+    absent = ~keep
+
+    def _cleared(
+        field: Complex[np.ndarray, "n_nodes 3 n_modes"] | None,
+    ) -> Complex[np.ndarray, "n_nodes 3 n_modes"] | None:
+        """Return a copy of a field with the absent channels zeroed.
+
+        - ``field``: E or H per sqrt(W), or ``None``.
+        - Returns: the copy, or ``None``.
+        """
+        if field is None:
+            return None
+        out = np.array(field)
+        out[:, :, absent] = 0.0
+        return out
+
+    def _square(
+        matrix: Complex[np.ndarray, "n_modes n_modes"],
+        diagonal: Complex[np.ndarray, " n_modes"],
+    ) -> Complex[np.ndarray, "n_modes n_modes"]:
+        """Return a copy with the absent rows and columns cleared to `diagonal`.
+
+        - ``matrix``: a channel matrix, shape (n_modes, n_modes).
+        - ``diagonal``: what the absent diagonal entries become, shape (n_modes,).
+        - Returns: the copy.
+        """
+        out = np.array(matrix)
+        out[absent] = 0.0
+        out[:, absent] = 0.0
+        out[absent, absent] = diagonal[absent]
+        return out
+
+    reciprocal = sample.reciprocal_gram
+    return replace(
+        sample,
+        electric=_cleared(sample.electric),
+        magnetic=_cleared(sample.magnetic),
+        generator=_square(sample.generator, np.zeros(len(keep), complex)),
+        flux_metric=_square(sample.flux_metric, np.ones(len(keep), complex)),
+        boundary_residual=np.where(absent, 0.0, sample.boundary_residual),
+        valid=keep,
+        backward_electric=_cleared(sample.backward_electric),
+        backward_magnetic=_cleared(sample.backward_magnetic),
+        reciprocal_gram=None
+        if reciprocal is None
+        else _square(reciprocal, np.diag(reciprocal)),
+    )
 
 
 def flux_product(

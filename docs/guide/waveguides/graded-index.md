@@ -89,7 +89,10 @@ the longitudinal field at a point rather than under an integral.
 A channel above cutoff is not necessarily bound *on this domain*. If more than
 `MAX_EXTERIOR_TAIL_FRACTION` (1e-4) of a channel's power lies beyond the matching
 radius, the exact Bessel continuation rather than the discretised core is
-carrying the mode, and the provider refuses that channel by name. The floor 1e-4 is a
+carrying the mode, and `solve` refuses that channel by name. `solve_partial`, which a
+guide uses under its default `cutoff="drop"`, marks that channel and every later one
+absent at that frequency instead, so the floor, not the cut-off, sets where a channel's
+support begins ([below](#channels-that-are-bound-over-part-of-the-band)). The floor 1e-4 is a
 judgement that has not been verified: the reference cases reach 6.6e-6, a factor 15
 below it, and a channel that should be refused reads 3.2e-4, a factor 3 above, but no
 reference yet ties the fraction to the error of an observable. A refusal near the floor
@@ -243,3 +246,106 @@ wavelength=...)` uses it, and `prop_gnlse` passes its `wavelength`
 ([GNLSE page](gnlse.md)). Without it `from_mode` falls back to the median-knot
 surrogate, which on a graded-index guide can be tens of per cent off the area at the
 pump.
+
+### Channels that are bound over part of the band
+
+A channel of a graded-index guide is bound only above its cut-off, so on a wide band
+the higher channels are bound over its upper part alone. `GradedIndexProvider.solve`
+refuses such a channel by name; `solve_partial` returns the channels it can certify at
+that frequency and marks the rest absent, and `ModalGuide.from_provider` uses it under
+its default `cutoff="drop"`. Each channel is then carried from its **limit**, the
+lowest knot from which it is certified at every knot up to the top of the band, and
+the guide warns when it is built (`ChannelSupportWarning`). `cutoff="refuse"` keeps the
+strict guide, and `limits={"LP0,5": omega}` raises a channel's limit to the knot at or
+above `omega`.
+
+**The limit is not the cut-off.** `solve_partial` ends the certified block at the first
+channel, in eigenvalue order, that is below cut-off *or* holds more than
+`MAX_EXTERIOR_TAIL_FRACTION` of its power beyond the matching radius, so the provider's
+limits are nested and each lies above its channel's cut-off: by the band in which the
+tail exceeds the floor, and then by up to one knot gap, since a limit is a knot. Between
+cut-off and limit the fibre guides the channel and the model does not carry it. The gap
+narrows as `extent` grows: for the 52 µm fibre of SEP 55 with 96 elements, the provider
+accepts one `LP0m` channel at 4.2 µm with `extent=1.6` and two with `extent=3.0`, and
+three against four at 2.1 µm. Below cut-off the model takes the channel as absent. For a
+step profile, Snyder and Love (*Optical Waveguide Theory*, 1983, chapter 24) describe a
+mode of azimuthal order zero as becoming a refracting leaky mode there, and a mode of
+higher order as having in addition tunnelling leaky modes just below cut-off that can
+travel a considerable distance. SEP 55 reads this across to the graded profile without a
+check of its own, so a run whose result depends on light just below a cut-off, in
+particular in a sector of nonzero azimuthal order, is outside the model. Where light
+reaches a limit the run says so (the edge report, below), and the remedy is the one for
+a refusal near the floor: a wider matching radius, or denser knots.
+
+At the rule's frequency `node_rule` certifies the channels that are bound there and
+names them, as `certified_channels`, with their tails in `tail_power_bound`; it still
+refuses when the first channel is not bound, and `tail_bound` gives `nan` for a channel
+that is not. The guide takes each other channel's certificate at its own limit. Each
+channel's propagation constant is a cubic over its own knots, held to `beta_rtol` at
+the first gap above its limit as well as at the guide's usual held-out frequencies,
+and `ProviderChannelMode.support` gives its band. The printed guide reports each limit
+with the tail fraction there and the interpolated Gram defect over the first gap above
+it (`ChannelLimit`). Both are largest at the limit, where the field reaches furthest
+into the cladding. On the 52 µm fibre of SEP 55 at 193 knots the defect is 7e-5 to
+1e-3, and its floor is the tail fraction at the limit, so more knots reduce it only
+until it reaches that floor.
+
+A general modal run carries each channel over its own band: from its limit to the top
+of the active band (`solprop.linear.channel_band`). Below its limit a channel's
+amplitude, its linear operator, its nonlinear prefactor and its rows of the maps are
+zero, and the hard mask of every march and the in-stage absorber keep them exactly
+zero, so the Kerr term conserves energy, or photon number in the analytic form, on the
+channels that are present. Both backends run such a guide, and agree to rounding on
+every march under either absorber scheme.
+
+Where light reaches a limit, the channel's spectrum has a step there, and a step in
+frequency is a slow tail in time. The temporal collar absorbs that tail, so a channel
+loses light just above its limit at a rate set by the collar, not by the step size: on
+a test guide with half of a channel's light below a raised limit, it lost a further
+16 to 22 % over a millimetre. `cutoff_collar=delta` adds a channel collar instead, a
+Planck window from the limit to `limit * (1 + delta)` turned into an absorption rate
+over the temporal collar's reference length and capped as the grid's collar is. It
+removes the light that would have formed the step, and it is off by default because,
+on every width measured, that put the run further from the same guide with full
+supports. The collar is for a guide whose limits move, where it stands for a mode's
+radiation at cut-off. On a fixed guide, keep the light above the limits: raise a
+limit only where the spectrum holds little.
+
+(channel-edge-report)=
+#### Launches, noise and the edge report
+
+A launch into a channel is cut to the channel's band. The light below its limit is
+removed, not restored, and the run warns with the fraction removed from each channel
+(`ChannelSupportWarning`). A launch that keeps less than 1e-3 of its energy inside the
+band is refused.
+An input given whole, through `with_input` or a problem's initial field, is refused
+when it holds light where a channel is absent, because only the caller can say what
+that light was meant to be. A coupled beam is projected, at each bin, onto the channels
+present there, and the coupler also tests the bins on either side of every limit.
+Recovering a plane in the same basis (`same_basis`) is different: such a plane is
+the run's own coordinates, so light it holds in a channel below that channel's limit,
+from a guide with lower limits, is outside the port's span and refused, not dropped.
+Cut it with `channel_band` first. A declared change of basis is not cut either, and a
+plane carrying light below a limit is refused by `with_input`.
+Shot noise is drawn on the whole band, as for a guide with full supports, and then cut
+to each channel's band, so the draw is the same and a channel holds no noise below its
+limit ([shot noise](../media/noise.md)).
+
+A run on such a guide records `edge_energy`, the energy each channel holds in the band
+just above its limit, `[omega_m, omega_m (1 + 0.02))` and at least one bin wide, beside
+`physical_energy` ([the statistics catalogue](../results/statistics-catalogue.md)).
+The first saved plane where a channel's edge band holds more than 1e-3 of the
+energy brings a `ChannelEdgeWarning` that names the channel. Each channel is warned of
+once per run, and once more in a run that is resumed. On a test guide with two channels raised together to limits from
+0.81 to 1.02 of the carrier, under spectra of three widths, every run with an edge
+fraction above 1e-3 was at least 8e-3 from the same guide with full supports, in the
+raised channels' field, and every run below it at most 1.3e-3. Where the warning
+comes, lower the limit, or widen the band the provider certifies.
+
+A file records the supports, the limits, `cutoff` and `cutoff_collar` in its guide
+identity. A resume across a change of any of them is refused, as is a processing
+rebuild from a guide that differs. A file written before SEP 55 has none of them, so
+it is refused too and there is no compatibility path.
+
+Per-channel frequency support was designed in
+[SEP 55](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0055-per-channel-frequency-support.md).

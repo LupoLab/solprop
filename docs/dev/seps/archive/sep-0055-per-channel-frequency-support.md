@@ -6,7 +6,7 @@
 | **Title** | Per-channel frequency support on the general modal route |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | Accepted |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | — |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
-| **Manual pages** | — |
+| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0055-per-channel-frequency-support` ([#978](https://github.com/LupoLab/solprop/pull/978)); started 2026-12-08, complete 2026-12-09; the device build run on an NVIDIA A40; V17 outside its tolerance (Part II, phase 6); left over: [#984](https://github.com/LupoLab/solprop/issues/984), [#985](https://github.com/LupoLab/solprop/issues/985) |
+| **Manual pages** | [General modal guides](../../../guide/waveguides/general-modal.md#channels-over-part-of-the-band), [Graded-index fibres](../../../guide/waveguides/graded-index.md), [Modal tables](../../../guide/waveguides/modal-tables.md), [Radial quadrature](../../../guide/waveguides/radial-quadrature.md), [Solid fibres](../../../guide/waveguides/solid-fibres.md), [Noise](../../../guide/media/noise.md), [The linear operator](../../../guide/numerics/linear-operator.md), [Resources](../../../guide/performance/resources.md) and the gallery example `plot_07_graded_index_channel_limits`; developer pages [Kernel contract](../../kernel-contract.md), [Benchmarks](../../benchmarks.md) and [ADR-082](../../decisions.md) |
 
 ## Part I — Proposal
 
@@ -358,7 +358,11 @@ Two consequences of the model follow directly.
   occupied bin on the block $\mathcal{M}(\omega)$. Incident light that the absent
   channels would have taken is not launched, and the coupling report counts it with the
   light the guide misses. A named-channel launch meets its declared energy before the
-  mask is applied; what the mask removes is reported and not restored.
+  mask is applied; what the mask removes is reported and not restored. The exact
+  relaunch, `same_basis`, approximates nothing and refuses a field outside the port's
+  span, so it refuses a plane that holds light where a channel of the port is absent
+  (one from a guide with lower limits). The plane is cut with `channel_band` first.
+  The maintainer decided this in phase 4.
 
 #### 4.4 The edge of a support
 
@@ -966,6 +970,821 @@ recorded in Part II when it exists.
 
 ## Part II — Implementation record
 
+### Phase 1 — Performance
+
+- **Scope:** phase 1 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commits 0a5933c5 to
+  2a608ce2 (the benchmarks, then one commit per change below).
+- **Delivered:**
+  - Benchmarks: `benchmarks/guides.py` (`grin_use_case`), `benchmarks/registry.py`
+    (`grin_long`, `grin_wide`, set `sep55`), `benchmarks/worker.py` (peak RSS at
+    construction, after the backend and after stepping), `benchmarks/ab.py` (those
+    medians beside the stepping ones).
+  - The record: `src/solprop/translate/modal_tables.py` (`ModalTransformTables` holds
+    the two maps and the node rule; `ModalReference`, `modal_reference`, `band_flux`,
+    `band_chunks`, `field_components`, `node_classes`, `rule_nodes`),
+    `src/solprop/translate/modal_path.py`, `src/solprop/modes/tables.py`
+    (`DenseModalTable.evaluate_band`), `src/solprop/modes/graded_index.py`
+    (`radial_profile`).
+  - The route and its readers: `src/solprop/translate/general.py`
+    (`GeneralModalRoute.reference`, `reference_tables`, `_map_components`),
+    `src/solprop/translate/responses.py` (`RegionalResponseTables.restricted`),
+    `src/solprop/translate/problem.py`, `src/solprop/translate/coupling.py`,
+    `src/solprop/coupling/port.py` (`InputPort.reference`),
+    `src/solprop/coupling/coupler.py`, `src/solprop/processing/modal.py`
+    (`ReferenceTables`), `src/solprop/processing/planes.py`,
+    `src/solprop/driver/simulation.py` (`_port`),
+    `src/solprop/backends/node_chunk.py` (`GENERAL_MIN_NODE_CHUNK`),
+    `src/solprop/backends/numpy_ref/general_modal.py`, `native/src/bindings`,
+    `native/src/solprop_native/_lowering.py`, `native/src/solprop_native/backend.py`.
+  - Tests: `tests/driver/test_general_reduced_maps.py` (new), and the record, path,
+    route, coupling, processing, display and chunk modules updated.
+  - Pages: `docs/dev/kernel-contract.md`, `docs/dev/backends.md`,
+    `docs/dev/conventions.md`, `docs/dev/benchmarks.md`,
+    `docs/guide/waveguides/modal-tables.md`, `docs/guide/performance/resources.md`;
+    changelog fragments `sep55-modal-reference.breaking.md`,
+    `sep55-field-components.breaking.md`, `sep55-radial-profile.added.md`,
+    `sep55-general-chunk-floor.changed.md`.
+- **Deviations from the proposal:** none of physics or interface. §6.2 listed
+  candidates; two that it did not name were needed and are reported here: the launch's
+  coupling held the reference up to five times and built it twice, which became the
+  peak once the record was slimmed, and the general node chunk was too small to thread
+  on the long window. Candidates 6 (maps over active bins only), 7 (transform
+  threading) and 9 (radial rule) were not needed for the target and were not done; the
+  chunk floor took the place of 7.
+- **Decisions:**
+  - **Q5, decided:** the reference is not resident. Nothing reads E, H, the partners
+    or the dual during a run: the launch's coupling reads them before it, and the
+    processing functions rebuild them from the guide. The record keeps the maps and
+    the node rule, and `modal_reference` rebuilds the fields where they are read.
+    Recorded as ADR-082.
+  - The maps carry the leading Cartesian components the guide's E occupies, read from
+    the samples (exact zeros). A guide declaring a delayed response or a gas fill keeps
+    three, the count those channels execute on; the choice is read from the guide's
+    declarations so the processing rebuild makes it too.
+  - Nodes whose stored E is bit-identical at every knot, in one region, fold. Bits, not
+    the family, decide it; the identity counts the rule's nodes because rounding may
+    fold differently on another machine.
+  - The general chunk holds at least 16 nodes under the default budget, a fixed count
+    so that chunks and the order of the projection sums do not depend on the machine.
+- **Verification:**
+  - Each reduction against the unreduced run, four nonlinear steps of the LP guide on
+    both backends: within 1e-12 of the field's scale (components, folding). The folded
+    record against the unfolded one summed over each class: bit for bit.
+  - The affected modules on an Intel Xeon Gold 6240 (`pytest -n 8`): 4 362 passed with
+    the backend, driver and display modules, 4 048 with translation, processing,
+    modes and coupling, 22 native; `poe size-check` within budget. The gate, slow and
+    coverage lanes run in PR CI.
+  - Benchmarks (§6.2, V16), the verdict: an interleaved A/B of `main` (6a503845)
+    against the phase's last commit (7b296092), three rounds, on an exclusive AMD EPYC
+    7763 node at 16 threads, 2026-12-08. Both arms took the same 27 accepted steps, and
+    the fields agree to 6e-19 (`grin_long`) and 5e-18 (`grin_wide`) of their scale.
+    - `grin_long`: stepping 221.0 to 26.3 s (8.19 to 0.97 s per step, ratio 0.119,
+      rounds 0.118–0.120); peak RSS 85.2 to 8.66 GB; construction 509 to 47 s.
+    - `grin_wide`: stepping 26.4 to 3.40 s (0.98 to 0.126 s per step, ratio 0.128,
+      rounds 0.128–0.129); peak RSS 45.7 to 5.97 GB; construction 175 to 92 s.
+    - Against the ≥4× target: 8.4× and 7.8× in time per step, 9.8× and 7.7× in
+      peak RSS. Met on both benchmarks. Per change: see `docs/dev/benchmarks.md`,
+      "The general route on a long window (SEP 55)".
+  - A fresh-context review of the phase's diff found no wrong physics; its four
+    findings (rule node identity, `ReferenceTables` consistency, dispersive channels
+    on fewer components, the consumed native payload) were fixed in 2a608ce2.
+  - Not run: a Raman profile of the use case (a Raman guide keeps three components and
+    takes none of the component reduction); `dz_max` work against precision, which
+    the benchmark lengths cannot show (the controller's growth sets the steps): it
+    moves to the phase-6 gallery run. GPU: not timed (§6.2).
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:** the component reduction and the fold apply to guides whose fields
+  allow them: a full-vector hybrid guide keeps three components and folds nothing, a
+  Raman or gas guide keeps three. A rule of more than two angles folds only where the
+  provider's radius rounds alike. A moving guide takes both where its fields allow at
+  every position.
+- **Open questions:** Q5 is closed above. No new ones.
+- **Cost:** 6a503845..2a608ce2, raw lines: `src` +1 248 / −652, `native/src` +14 / −9,
+  `tests` +1 139 / −290, `benchmarks` +175 / −4.
+- **Handoff:** phase 2 builds on a record that holds S, Q and the node rule only, with
+  `n_components` from 1 to 3 and possibly folded nodes; per-channel validity enters
+  `modal_transform_tables` at the same place the maps are built (`band_chunks`), and
+  the processing rebuild goes through `general.reference_tables`.
+
+### Phase 2 — Modes
+
+- **Scope:** phase 2 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commit 11bb361b and the
+  review's fixes after it (the
+  `LP` cut-off oracle and V2's tests came earlier, in a1789a07).
+- **Delivered:**
+  - The provider: `src/solprop/modes/vector.py` (`PartialModalProvider`,
+    `masked_sample`, and what an absent channel holds, checked when a `ModalSample` is
+    built); `src/solprop/modes/graded_index.py` (`solve_partial`; `node_rule`
+    certifies the bound channels and names them, as `certified_channels`;
+    `tail_bound` gives `nan` for a channel that is not bound).
+  - The table: `src/solprop/modes/tables.py` (`DenseModalTable.supports`, `limits`,
+    `partial` and `channel_valid`; a cubic per support start when any channel is
+    partial, the joint cubic otherwise; tracking over the channels valid in both
+    samples; `channel_supports`, `raised_supports`; `channel_index_table` over a
+    channel's own support).
+  - The guide: `src/solprop/modes/guide.py` (`cutoff`, `limits`, `ChannelLimit`,
+    `ModalSampling.supports` and `limit_report`, `ProviderChannelMode.support`, the
+    held-out checks per support group); `src/solprop/exceptions.py`
+    (`ChannelSupportWarning`); `src/solprop/modes/base.py` (`zdw` inside a channel's
+    support); `src/solprop/recipe/preview.py` (the preview over each channel's
+    support); `src/solprop/recipe/type_metadata.py` (`cutoff` and `limits` on
+    `ModalGuide.on_grid`).
+  - `src/solprop/translate/general.py`: the general route refuses a guide with a
+    partial channel by name until phase 3 builds the mask.
+  - Tests: `tests/modes/test_channel_supports.py` (new, 25 tests),
+    `tests/modes/test_modal_tables.py` (the tracking refusal it pinned is now a
+    refusal when the sample is built).
+  - Pages: `docs/guide/waveguides/graded-index.md` (a section on channels bound over
+    part of the band), `docs/guide/waveguides/vector-fields.md`; changelog fragments
+    `sep55-channel-supports.added.md`, `sep55-channel-supports.breaking.md`.
+- **Deviations from the proposal:**
+  - `cutoff_collar` moves to phase 3 with the collar it sets: no part of phase 2
+    reads it, and Q1 sets its default there. The identity gains it in phase 3, which
+    changes the identity again (no compatibility, as decided).
+  - None of physics or interface otherwise.
+- **Decisions:**
+  - The cubic of a partial table is fitted once per distinct support start, not per
+    channel: a generator entry `(m, n)` lives on the later of its two channels'
+    supports, so the entries group by `max(start_m, start_n)`. With every support
+    full there is one group, and the table takes today's joint fit, so V1 holds bit for
+    bit.
+  - An absent channel's flux-metric row and column are the identity's, and its
+    reciprocal Gram keeps its own diagonal. This lets every inverse over the whole
+    channel set stay defined without a special case.
+  - `limits` snaps a value to the lowest knot at or above it (Q2), and refuses one
+    below the provider's limit or above the band.
+  - The general route refuses a partial guide until phase 3; a run that ignored the
+    supports would propagate zeros through a singular Gram.
+- **Verification:**
+  - V1 (tables): a guide with full supports is identical under `"drop"` and
+    `"refuse"`, apart from `cutoff` in its identity; `solve_partial` equals `solve` bit
+    for bit where every channel is bound.
+  - V2: the provider's limits against the `LP` oracle's cut-offs (a1789a07, slow lane).
+  - V3: each partial channel's first gap is held out against a fresh solve at
+    `beta_rtol`; a too-coarse grid is refused there (at 41 knots, LP0,7's first gap
+    at 1.26e-6).
+  - V14: the limit report's tail fraction and per-channel Gram defect against direct
+    evaluation.
+  - The refusals of §5 that belong to the table and guide: a support of fewer than
+    four knots, a support that does not reach the top, the first channel partial, a
+    declared basis, a degenerate block or a moving guide with a partial channel, a
+    limit below the provider's, and a rule short of a channel under `"refuse"`.
+  - The use case (§2's fibre, seven LP0m channels, 64 elements, extent 3, 193 knots)
+    builds in 19 s at 1.0 GB. Its limits are LP0,3 at 3.04 µm, LP0,4 at 2.20 µm, LP0,5
+    at 1.74 µm, LP0,6 at 1.42 µm and LP0,7 at 1.21 µm, and LP0,1 and LP0,2 have the
+    full band. At extent 4 the first-gap check refuses LP0,4 at 1.44e-6.
+  - The affected modules on an Intel Xeon Gold 6240 (`pytest -n 8`): 2 181 in modes
+    and recipe, and 6 187 passed in translation, processing, coupling, driver, display,
+    service and the general-route backend modules. The slow lane, which holds V2, runs
+    in PR CI.
+  - A fresh-context review of the phase's diff found nothing serious. It compared the
+    full-support path with the parent commit and found it bit for bit identical, and
+    found no leak into the full channels at knots or midpoints. Of its minor findings,
+    four were fixed:
+    - a step-index rule's tail was missing from the limit report;
+    - the Gram defect was one number for the whole matrix and is now per channel;
+    - a present channel's `solved_area` was refused where a higher channel is absent;
+    - a limit named twice was accepted.
+    One is phase 4's: the processing rebuild (`guide_reference`) does not yet carry
+    raised limits.
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:** the interpolated Gram defect over a channel's first gap is 7e-5 to
+  1e-3 on the use case at 193 knots, and 5e-5 to 1.4e-4 at 385. At 97 knots the
+  guide is refused, because LP0,1's held-out β misses at 1.4e-6. The defect falls with
+  the knot spacing more slowly than a cubic's fourth power, because a finer grid moves
+  each limit nearer cut-off. Its floor is the tail fraction at the limit (LP0,3: tail
+  1.0e-4, defect 1.0e-4). Phase 3's Gram gate, taken per channel, meets this; the
+  collar (Q1) is the other lever.
+- **Open questions:** none new. Q1 is phase 3's.
+- **Cost:** 344cc866..(this phase), raw lines: `src` +1 454 / −140, `tests` +415 / −2,
+  `docs` +37 / −6.
+- **Handoff:** phase 3 reads `DenseModalTable.channel_valid(omega)` (or the bins'
+  `ModalSample.valid`) to build the per-channel mask. `transformed_sample` and
+  `masked_sample` keep the absent channels clean, and the identity already carries
+  `supports`. The route's temporary refusal in `general_modal_route` is the place to
+  start. Phase 4 also makes `guide_reference` rebuild the table with the guide's own
+  supports.
+
+### Phase 3 — Translation and the reference backend
+
+- **Scope:** phase 3 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commits 464a3001 and 4a616717
+  (the review's fixes).
+- **Delivered:**
+  - The contract: `GeneralRoute.channel_mask`, a Boolean `(n_modes, n_omega)` leaf
+    (`src/solprop/translate/routes.py`), checked in `src/solprop/translate/problem.py`.
+    The checks are its shape, that no bin lies outside the active band, that row 0 is
+    the active band, that no row is empty, and that each row is one interval reaching
+    the top. The debug
+    summary gives each partial channel's limit. Documented in
+    `docs/dev/kernel-contract.md`.
+  - The one site for a channel's bins, `solprop.linear.channel_band`. It is read by
+    `dispersion_operator` (D is zero outside it), by assembly (the leaf,
+    `_general_prefactor` zero outside it, and the noise floor cut to it before the
+    initial power is formed) and by `walk_off_buckets` (a 2-D mask; an
+    absent bin takes the slowest bucket, as an inactive one does).
+  - The reference arrays: `band_metric` in `src/solprop/translate/modal_tables.py`
+    inverts the flux Gram with the identity on an absent channel's row and column, for
+    Q and for `interpolated_gram`. `valid` is per channel. The route's checks read the
+    union of the supports (`src/solprop/translate/validation.py`). The phase-2 refusal
+    of a partial guide is removed.
+  - numpy_ref: `band_mask(problem)` (`passes/stepping.py`) is the one site. It is the
+    leaf on the general route and the active mask elsewhere, read by the workspace's
+    hard mask and the source's in-stage absorber term, so both absorber schemes and
+    every march see it.
+  - The channel collar: `solprop.boundaries.channel_collar_rate`, a Planck window from
+    `omega_m` to `omega_m (1 + delta)` converted by `collar_rate` over the absorber's
+    reference length and capped as the grid collar is. It is zero outside the window.
+    `channel_absorber_rates` (`src/solprop/translate/linop.py`) makes the absorber rate
+    per channel only when some channel has a collar, so a guide without one takes the
+    shared rate unchanged. `ProviderChannelMode` gains `limit` (`None` for a full
+    support) and `collar`, and `ModalGuide.from_provider` and `on_grid` gain
+    `cutoff_collar` (`DEFAULT_CUTOFF_COLLAR = 0.0`), which is recorded in the identity.
+  - solprop-native refuses unequal rows by name until phase 5.
+  - Tests: `tests/backends/test_channel_mask.py` (new, 21 tests). The constructions of
+    `GeneralRoute`, the frozen route union in `tests/backends/test_driver.py` and the
+    recipe metadata are updated. Two native tests that read a lowered problem after a
+    workspace had taken its arrays (phase 1, 0eebc89e) now read it first. They failed in
+    CI from that commit on.
+  - Pages: `docs/guide/waveguides/graded-index.md` (running a partial guide, the hard
+    edge and the collar); changelog fragment `sep55-channel-mask.breaking.md`.
+- **Deviations from the proposal:** none of physics or interface.
+  - V6 (first-same-as-last) is phase 5's. numpy_ref does not reuse a stage
+    (`numpy_ref/engines.py`), so it has no stored last stage to compare. What phase 3
+    tests instead is the property that reuse rests on: on every march under the
+    nonlinear absorber scheme, the state reaching the hard mask is already zero in
+    every absent bin, so the mask removes nothing and the last stage's source is the
+    accepted state's. The test spies on the workspace's mask. With the in-stage
+    absorber's mask made shared rather than per channel, it fails; the first form of
+    this test, which compared the state before and after the mask, passed with the
+    mask removed and was replaced in review. The SEP's V6 proper runs on native in
+    phase 5.
+  - V8's last clause ("with the limits below all of the reference's content the
+    observable is at most 2f") does not hold, and its test gates a budget that adds
+    the refitted spline. A raised channel takes its own cubic over its remaining knots
+    (§6.1), so above the limit its β differs from the full guide's by interpolation,
+    and `f` does not see that. With both limits below all of a narrow pulse's light,
+    the observable is 1e-10 to 2e-10 against `2f` of about 8e-13. It equals, to three
+    digits, `r = ||Δβ z a_ref|| / ||a_ref||` over the present bins, where Δβ is the
+    raised channels' β minus the full guide's. The test holds the observable to
+    `1.1 (2f + r)`, with measured ratios of 0.998 and 0.999. An automated review of #967
+    raised the point after the SEP was accepted. The test is
+    `test_limits_below_the_light_depart_by_the_refitted_spline`.
+- **Decisions:**
+  - **Q1: the channel collar is off by default.** The measurement: the graded-index
+    fixture, three LP0m channels, LP0,2 and LP0,3 raised to 1.86e15 rad/s inside the
+    lit band, a 400 fs window (257 bins), a 1 mm run, temporal absorber on. Against the
+    same guide with full supports:
+
+    | δ | V8 observable | raised channels' light kept | edge energy |
+    |---|---|---|---|
+    | 0 | 0.18 | 0.78 | 4.3e-5 |
+    | 0.01 | 0.35 | 0.35 | 3.0e-5 |
+    | 0.03 | 0.44 | 0.014 | 1.5e-6 |
+    | 0.1 | 0.45 | 0 | 8.5e-10 |
+
+    The edge energy is the fraction in the outer tenth of the window at each end, and
+    0.9e-9 on the reference. These figures are for the in-stage scheme. Split-step
+    gives 0.84 kept at δ = 0 over ten steps and 0.80 over forty, approaching the
+    in-stage value. Every width moves the run further from the reference, because the
+    collar absorbs the light that lives just above the limit. It lowers the edge energy
+    only by removing that light.
+  - **The hard edge drains light near a limit.** With no collar, the step at a limit
+    is a slow tail in time, and the temporal collar absorbs it. In the case above the
+    raised channels lost 22 % of their remaining light over 1 mm. The drain is a rate
+    in z, set by the temporal collar and not by the step count: in the in-stage scheme
+    10 and 40 steps agree to all digits. This is §4.4's step, measured. The user page
+    says to keep the light above the limits. Phase 4's edge statistic (Q4) is what
+    reports it on a run.
+  - The absorber rate becomes per channel only when a collar is present, so the path of
+    a guide without one does not change (V1).
+  - `channel_band` uses `omega >= limit`, the same test as
+    `DenseModalTable.channel_valid`, so the mask and the table's own support cannot
+    disagree at a knot.
+- **Verification** (`tests/backends/test_channel_mask.py`, the cheap graded-index
+  fixture: 32 elements, 17 knots, the 65-bin grid of `grin_grid`):
+  - V1 (run): a guide with full supports runs bit for bit the same under `"drop"` and
+    `"refuse"`, with the active band in every row of the mask.
+  - V4: a linear pulse across LP0,3's raised limit. Above it, the phase relative to
+    LP0,1 equals −(β₃ − β₁)z from fresh provider solves to `beta_rtol`, with modulus 1 to
+    1e-9. Below it, the bins are exactly zero.
+  - V5: with light at LP0,4's limit, the Kerr term on and the temporal absorber on, the
+    absent bins of every nonlinear evaluation and of the final state are exactly zero.
+    This holds for `RungeKutta`, `LowStorageRungeKutta` and `Multistep`, each under
+    both absorber schemes.
+  - V6 (the property it rests on; see Deviations), for `RungeKutta`,
+    `LowStorageRungeKutta` and `Multistep`.
+  - V7(a): the energy rate `Re Σ a^H W N` at a state with light at a limit equals the
+    full guide's to 64 ε of its scale. Both are the quartic's aliasing at rounding, and
+    the photon rate agrees as well.
+  - V7(b): over ten steps of a Kerr run with light at a limit, collars off, the
+    reported energy moved by 1.9e-9 of itself, against the bound's 1.8e-5. The bound is
+    `10 rtol`, plus `(2 + L Δβ) B` with `B` on the saved states.
+  - V8: limits of LP0,2 and LP0,3 at three positions, with η from 3.6e-3 to 3.9e-2 and
+    `f` about 6e-9. The ratio of the observable to `sqrt(eta) + f` is 0.030, 0.023 and
+    0.021, falling as η falls. `f` is found by running the raised guide's projection on
+    the reference's own polarisation through the backend's source.
+  - V9: moving the middle limit up one knot gap changes the observable by 2.5e-3
+    (reported, not gated), most of it the larger η.
+  - V12: an absent bin takes the slowest bucket, and the full channels' buckets are
+    unchanged.
+  - V19: the rate equals `collar_rate` of the same window to 1e-15. It is the cap at
+    the limit, zero outside the window and zero for δ = 0. Through the route, it reaches
+    only the collared channel's `D`, as `-rate/2`.
+  - V20: limits that are not nested (LP0,2 above LP0,3) keep the absent bins exactly
+    zero over a run.
+  - The native refusal of unequal rows, and the refusal of a row with no bin.
+  - The affected modules on an Intel Xeon Gold 6240 (`pytest -n 8`):
+    - translation, the general-route and driver backend modules, driver, modes,
+      boundaries, linear, processing, coupling and recipe: 7 509 passed, then the nine
+      the leaf broke, fixed;
+    - solprop-native's suite: 706 passed. The one remaining failure,
+      `test_public_surface_is_exact`, compares the installed extension's version with
+      the checkout's, which a local rebuild settles.
+- **Review:** a fresh-context review of the phase's diff found no error of physics and
+  confirmed V1 bit for bit against the phase's base. Its findings, each checked
+  against the code:
+  - The noise floor was not cut to the bands, so an absent bin held noise. Fixed
+    (4a616717); the masked draw is phase 4's.
+  - V6's first form did not test the mask (above). Replaced.
+  - An empty row of the mask passed the checks. Now refused.
+  - The native refusal did not say how to get a guide it runs. It now names
+    `cutoff="refuse"` and no limits.
+  - Latent, not fixed: a channel collar built by `walls.py` is dropped on the coupled
+    and moving routes, which do not yet take a per-channel rate. A moving guide cannot
+    be partial, because its paths call the strict `solve` (§5), and the collar is off
+    by default. A collared guide with a declared channel basis on the coupled route is
+    the case left; phase 6 records it as an issue.
+  - The two native test fixes for phase 1's payload change belong in a commit of their
+    own; they are in 464a3001.
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:**
+  - The Q1 measurement is on a 3-channel, 257-bin fixture with 17 knots. There, one bin
+    is 1.6e13 rad/s, so a collar under δ ≈ 0.01 covers at most one bin.
+  - The drain at a hard edge grows with the light at the limit. The guide gives no
+    warning of it yet; phase 4's edge report will.
+- **Open questions:** none new. Q4 is phase 4's.
+- **Cost:** cc895a0c..464a3001, raw lines:
+
+  | part | added | removed |
+  |---|---|---|
+  | `src` | 561 | 74 |
+  | `tests` | 630 | 41 |
+  | `docs` | 22 | 3 |
+  | `native/src` | 10 | 0 |
+- **Handoff:**
+  - Phase 4 masks the noise draw by `channel_band`, after it is made. It solves
+    launches on the present block at each bin, and adds the edge statistic, which
+    should report the drain measured above.
+  - Phase 5 reads `route.channel_mask` in every native march at the sites numpy_ref's
+    `band_mask` covers, and removes the refusal in `native/src/solprop_native/backend.py`.
+
+### Phase 4 — Driver
+
+- **Scope:** phase 4 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commit 6e56bd42 and the
+  review's fixes after it (in the commit that adds this report).
+- **Delivered:**
+  - Launches (§4.3). A named-channel launch is cut to each channel's band in
+    `src/solprop/driver/routes/general.py` (`_within_supports`). The run warns with the
+    fraction removed per channel (`ChannelSupportWarning`). A channel whose launch
+    keeps less than 1e-3 of its energy inside its band is refused (`_LEAST_KEPT`). An input given whole is refused where it holds
+    light in an absent bin: `with_input` in `src/solprop/driver/inputs.py`, and a
+    problem's initial field in `src/solprop/translate/problem.py`, through
+    `GeneralRoute.absent_energy`. Only active bins below a limit count as absent; the
+    inactive bins are every route's to mask.
+  - Coupling. `InputPort.channel_mask` and `present(k)` (`src/solprop/coupling/port.py`)
+    are filled from the route when its rows differ (`src/solprop/translate/coupling.py`).
+    The flux recovery, the coordinate solve, the closure and the angular target
+    (`src/solprop/coupling/coupler.py`) solve on the block present at each bin.
+    `_probe_bins` adds the bin on each side of every limit.
+  - Noise. `_general_noise` draws on the whole band, as for a guide with full
+    supports, and then cuts the draw to each channel's band. The run stores the cut
+    draw. A realisation given through `with_input` is cut in the same way, and
+    problem validation refuses a noise floor with light in an absent bin. A guide
+    with full supports takes the unchanged path (V1).
+  - The edge report (§4.4):
+    - the `edge_energy` statistic (`src/solprop/stats/definitions.py`): each channel's
+      energy in its edge band, in J, from `fourier.energy_omega` of the cut field;
+    - `StatsSpec.edge_bands`, `edge_labels` and `edge_threshold`, checked on
+      construction, recorded in the recipe metadata, and treated by the problem as a
+      leaf that may be infinite (`(inf, inf)` is an empty band);
+    - `solprop.modes.guide.edge_bands`, from each channel's limit and at least one bin
+      wide;
+    - the general route adds `edge_energy` and `physical_energy` to the spec of a run on
+      a partial guide, with the guide's bands and labels; the caller's
+      `edge_threshold` is kept, and its default is `EDGE_WARNING_FRACTION`;
+    - `ChannelEdgeWarning` (`src/solprop/driver/session_loop.py`), at most once per
+      channel and run, at the first saved plane whose edge band holds more than the
+      threshold.
+  - Identity. The supports, limits, `cutoff` and `cutoff_collar` were already in the
+    guide identity (phase 2). Phase 4 tests the refusals: a resume across a change of
+    supports, and a processing rebuild against a stored identity without them. As the
+    maintainer decided, there is no compatibility path for older files.
+  - Pages: `docs/guide/waveguides/graded-index.md` (launches, noise and the edge
+    report), `docs/guide/media/noise.md`, `docs/guide/results/statistics.md` and
+    `statistics-catalogue.md`, and the `StatsSpec` row of `docs/dev/kernel-contract.md`.
+    Changelog fragment `sep55-channel-launch.added.md`.
+  - Tests: `tests/driver/test_channel_launch.py` (new, 12 tests), the edge checks and the
+    statistic in `tests/test_stats.py`, and the accessor count in
+    `tests/output/test_modal_resume.py`.
+- **Deviations from the proposal:**
+  - V11's first comparison (bins where all channels are present, against the same
+    guide without raised limits) agrees to 1.8e-7 of the largest amplitude, not to
+    rounding. A raised channel takes its own cubic from its limit (phase 2), so its
+    fields above the limit equal the full guide's to the held-out profile budget, not
+    to rounding. The coupler's solve carries that difference into every channel's
+    amplitude. The test holds it to 1e-6. The second comparison (two channels present,
+    against the provider declared with two) and V20's launch are to 1e-10 of the scale.
+  - Recovering a plane in the same basis (`same_basis`) into a port with absent
+    channels refuses light below a limit as outside the port's span, where §4.3 as
+    accepted dropped and reported it. The maintainer kept the refusal, since
+    `same_basis` approximates nothing, and §4.3 now says so. A declared change of
+    basis is not cut either, and `with_input` then refuses the plane. Both are
+    documented on the graded-index page.
+  - The edge band is half-open, `[omega_m, omega_m (1 + epsilon))`, and at least one
+    bin wide; §4.4 writes a closed interval and no floor. The half-open band makes
+    adjacent bands disjoint. The floor keeps a coarse grid from emptying a band.
+  - The edge statistic is a coordinate energy per channel, compared with the scalar
+    `physical_energy`. §4.4 asks for a fraction per channel, and the general basis has
+    no per-channel physical energy. Coordinate energy in one channel's band is the
+    nearest quantity, and on a basis close to orthonormal near the limit it is the same
+    to the Gram defect there (`ChannelLimit`).
+- **Decisions:**
+  - **Q4: ε = 0.02 and the warning at 1e-3** (`EDGE_BAND_WIDTH`,
+    `EDGE_WARNING_FRACTION`). The fixture was the graded-index guide with three
+    channels, LP0,2 and LP0,3 raised together, on a 400 fs window, Kerr off, temporal
+    absorber on, run over 1 mm. The limits were six knots between 0.81 and 1.02 of
+    the carrier, and the Gaussian spectra had relative widths 0.02, 0.04 and 0.08:
+    18 runs. Each run compared the largest edge fraction at the end with the raised
+    channels' departure from the same guide with full supports (V8's observable):
+
+    | ε | log-log correlation |
+    |---|---|
+    | 0.005 | 0.40 (under one bin: most bands hold none) |
+    | 0.01 | 0.995 (about one bin of this grid) |
+    | 0.02 | 0.98 |
+    | 0.05 | 0.94 (reaches into light that is carried faithfully) |
+
+    At ε = 0.02, a threshold of 1e-3 divides the runs cleanly: every run above it
+    departed by at least 8.4e-3, and every run below it by at most 1.3e-3. ε = 0.01
+    tracks slightly better here, but on this grid it is one bin, so it measures the
+    grid. ε = 0.02 is a property of the light near the limit, and the floor of one bin
+    keeps a coarse grid from emptying the band.
+  - A launch that keeps less than 1e-3 of its energy above the limit is refused
+    (§4.3 and §5 refuse a launch with nothing above it). Without a floor, a pulse
+    centred below the limit keeps its far tail, about 2e-6 in the review's case, and
+    the run goes ahead carrying nothing of what was asked for. The floor, 1e-3, is the
+    same value as the edge warning's threshold.
+  - The edge band does not follow the channel collar. This is §4.4 as written, and
+    the collar is off by default (Q1).
+  - A recipe records neither `edge_energy` nor its bands. The driver rebuilds both
+    from the guide, so a recipe replays the same run.
+- **Verification** (graded-index fixture of `tests/backends/test_channel_mask.py`, on
+  an Intel Xeon Gold 6240):
+  - V1 (driver): a guide with full supports, built under `"drop"` and under
+    `"refuse"`, has byte-identical launch and noise floor, and the same statistics,
+    with no `edge_energy`. The review also checked, against the phase's base, that a
+    full-support run's final field and a coupled launch are bit for bit unchanged.
+    The configuration hash of every run changes, because the empty edge fields of
+    `StatsSpec` enter the record. That is allowed with no backward compatibility.
+  - V10: for one seed, the cut draw equals the uncut one in present bins and is zero in
+    absent ones. The problem carries the cut floor.
+  - V11: as under Deviations. The bins where LP0,3 is absent hold exactly zero.
+  - V13:
+    - A resume across a change of supports is refused.
+    - The processing rebuild (`reference_tables`) equals the run's tables: the same
+      identity, synthesis and projection.
+    - A stored identity without the new sampling fields is refused with `OutputError`,
+      which names `sampling.cutoff`.
+  - V18:
+    - `edge_energy` equals the energy of the field cut to the band, to rounding, both
+      through `collect` and in a run's saved plane.
+    - A channel with the whole band holds exactly zero.
+    - The run warns above the threshold, naming the channel. It does not warn when
+      the caller's `edge_threshold` is above the fraction.
+    - With two channels lit at their limits over four saved planes, the run warns
+      exactly twice, once for each channel.
+    - The build warning is phase 2's and is tested there.
+  - V20 (launch): with LP0,2 raised and LP0,3 over the whole band, below LP0,2's limit
+    the launch equals `F_block^-1 (F a)_block`. That solve is formed in the test from
+    the port's own fields, and matches to 1e-10 of the scale.
+  - The refusals: a launch entirely below its limit, a launch keeping only its far
+    tail, `with_input` with light in an absent bin, and a problem with light there.
+  - A named launch is the built launch, unscaled, in present bins.
+  - A noise realisation given to `with_input` is cut to the bands.
+  - The affected suites (`tests/coupling`, `driver`, `translate`, the general and
+    driver backend modules, `modes/test_channel_supports.py`, `processing`, `output`,
+    `recipe`, `test_stats.py`): all pass.
+- **Review:** a fresh-context review of the phase's diff found no error on the main
+  path. It confirmed V1 bit for bit for a run and a coupled launch, and confirmed the
+  mask rules, the block solves, `edge_energy` against `physical_energy`, the warning
+  across planes and resume, and the recipe round trip. Its findings, each checked
+  against the code:
+  - A noise realisation given to `with_input` reached absent bins. Fixed: it is cut,
+    and validation refuses a noise floor with absent light.
+  - The driver overwrote a caller's `edge_threshold`, which the recipe metadata
+    advertised, with an inclusive range. Fixed: the caller's value is kept, the range
+    is `(0, 1)`, and a recipe records a value other than the default.
+  - The "entirely below its limit" refusal tested for exactly zero, and so in
+    practice never fired. Fixed with the floor above.
+  - `same_basis` recovery into a partial port refuses where §4.3 dropped. The
+    maintainer kept the refusal and §4.3 was amended.
+  - Tests that would pass with the feature broken: a driver-level V1, a launch that is
+    not rescaled, and the warning once per channel. Added. The per-bin block of
+    `_flux_recovery` is still not exercised on a partial port, because that path is
+    `same_basis`, which refuses.
+  - The docs said "at most once per run", but a resumed run warns again. Corrected.
+  - The noise floor of a full-support guide was masked too, flipping the signs of
+    zeros in inactive bins: no number changed. Fixed: it is masked only when rows
+    differ.
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:**
+  - Q4 was measured on one fixture: 257 bins, 17 knots, Kerr off, limits raised
+    together. The correlation is what carries over; the threshold may need revisiting
+    on the §2 fibre, which phase 6's worked example runs.
+  - The warning reads saved planes only. A run that saves few planes sees the edge
+    late.
+- **Open questions:** none new.
+- **Cost:** 4a616717..6e56bd42, raw lines:
+
+  | part | added | removed |
+  |---|---|---|
+  | `src` | 553 | 34 |
+  | `tests` | 396 | 2 |
+  | `docs` | 52 | 4 |
+  | `native/src` | 0 | 0 |
+- **Handoff:** phase 5 reads `route.channel_mask` in every native march, as numpy_ref's
+  `band_mask` does. Native does not yet admit `edge_energy` and refuses it by name; the
+  general route's refusal of unequal rows runs first. Phase 5 adds the statistic to
+  native's general statistics, or keeps the refusal and says so.
+
+### Phase 5 — Native
+
+- **Scope:** phase 5 of §11, 2026-12-08. Implemented by Claude Opus 5.5 for John
+  Travers on `feature/sep-0055-per-channel-frequency-support`, commits 06e40d8f and
+  4d4babea, and the commit that adds this report.
+- **Delivered:**
+  - solprop-native lowers `route.channel_mask` (`native/src/solprop_native/_lowering.py`)
+    into `General::channel_mask` (`native/include/solprop_native/problem/problem.hpp`).
+    `checks.cpp` refuses a mask off the general route, of the wrong length, or with a
+    bin outside the active band.
+  - The one site: `ColumnMask` (`native/src/general/views.hpp`), built once at setup.
+    On the general route it holds one row per column (stride `n_omega`), and a column
+    takes the row of its channel. Elsewhere it is the shared active band (stride 0).
+    It is in the workspace's mask ledger row.
+  - Read per column where numpy_ref reads `band_mask`: the hard mask, the in-stage
+    absorber (`finish`, `finish_block`), the low-storage modal fold, the non-separable
+    split commit and the Adams exponential accept. The other `active_mask_` reads
+    stay on the shared band, because they serve other routes: the plasma field
+    assembly, the separable marches and the spatial statistics. `norm_mask` is per
+    bin, and the state is already zero in absent bins. `trial_separable.inc` is
+    unchanged.
+  - The unequal-rows refusal is removed. A channel collar needs no change: it sits in
+    each channel's rows of D, which native already holds per column.
+  - `edge_energy` joins native's general statistics (`statistics_plan`), so a default
+    run on a partial guide is admitted.
+  - The `_core` stubs are regenerated: they add `General.channel_mask`, and drop a
+    hand-written comment that nothing generates, which is why CI found them stale.
+  - Tests: `tests/backends/test_native_channel_mask.py` (new, 26 tests, six of them on
+    an accelerator build) and a ctest of malformed masks in
+    `native/tests/native/test_general_modal.cpp`.
+- **Deviations from the proposal:**
+  - V1 on native compares the lowered problem exactly, field by field, and the two
+    native runs to the class R ten-step bound, not to the bit as §7 states.
+    `docs/dev/testing.md` §3 allows no comparison of repeated runs to the bit. An
+    automated review of #967 raised this (#966). Both runs go through the new code, so
+    the test does not compare with the code before the phase. By inspection, the
+    arithmetic of a full-support run is unchanged: a full guide's rows are the active
+    band, and `ColumnMask` changes only an index (`column * stride + index`) and the
+    0/1 test.
+  - V5 on native reads the Runge–Kutta stages under the in-stage scheme and the Adams
+    history under both schemes. For the low-storage registers and the split-step
+    stages it checks the final state only. Under the in-stage scheme the low-storage
+    march writes the state in place, so a wrong mask in its fold shows in the final
+    state.
+- **Decisions:** none beyond the site list above.
+- **Verification** (graded-index fixture: ten fixed steps of 2e-5 m with light at LP0,4's
+  limit, Kerr core and temporal collar on; Intel Xeon Gold 6240):
+  - V15: native against numpy_ref, normwise, against the route's ten-step bound of
+    7.5e-14:
+
+    | march | in-stage absorber | split-step absorber |
+    |---|---|---|
+    | Runge–Kutta | 3.6e-16 | 2.5e-15 |
+    | low-storage Runge–Kutta | 3.5e-16 | 2.3e-15 |
+    | Adams (fixed order) | 1.6e-16 | 2.8e-15 |
+
+    The Kerr core moves the reference by about 1e11 times the bound, so the
+    comparison sees the source. With a channel collar, native departs by 2.6e-16 to
+    2.5e-15, and the collar moves the reference by 14 to 26 %. For the Adams march
+    under the in-stage scheme, the temporal collar is weakened 40-fold: Adams'
+    explicit limit for the collar on this grid is 7e-7 m, below the 2e-5 m step.
+  - Mutation: with the absorber read reverted to the shared mask, six tests fail,
+    with absent bins up to 5.9e10 and parity off by 3.6e-4 to 2.3e-2.
+  - V5 and V20: every Runge–Kutta stage, every Adams history row and every final
+    state is exactly zero in absent bins, including limits that are not nested.
+  - V6: the run that recycles its last stage makes 61 evaluations and a fresh run 70;
+    their final states differ by 2.7e-16, inside the class R bound.
+  - V1: every field of the lowered problem is equal under `"drop"` and `"refuse"`,
+    dtypes included, and the two native runs agree inside the class R bound.
+  - `edge_energy` on native equals the reference's to the last bit at the launch and
+    at the end.
+  - Gates: `poe check-native` (format, lint, the stub check, clang-format, tidy and
+    sanitize, all ctests) passes on the Xeon, and the native pytest suite passes but
+    for the two known local failures (a stale version string, and an OpenBLAS pool
+    test that fails only under the batch wrapper). The pyright step of the lint stage
+    needs `npx`, which rests on CI.
+  - GPU: a CUDA build on an NVIDIA A40 ran the device lane (`-m gpu`) with no failure:
+    317 tests of the package, among them V15 on every march and scheme on the device
+    (`test_a_device_build_runs_a_partial_guide_as_numpy_ref_does`), and 31 of
+    solprop-native.
+- **Review:** a fresh-context review of the diff found no correctness bug. It confirmed:
+  - the column mapping: mode-major, with a single polarisation on the general route;
+  - every remaining shared-band read;
+  - device safety: `ColumnMask` is captured by value;
+  - `edge_energy` against the reference: the half-open band, the end-bin weights and the
+    packed layout;
+  - the setup order, the ledger, and V6's first-same-as-last evaluation counts.
+
+  Its findings, each checked against the code:
+  - No test can see the per-column hard mask or the Adams accept. With the in-stage
+    absorber masked per column and D, the prefactor and the maps zero in absent bins,
+    nothing reaches an absent bin for them to remove, and translation refuses a launch
+    with light there. They are defensive, matching the reference's
+    `apply_hard_mask`, whose property phase 3's V6 test holds: what reaches the mask is
+    already zero. Recorded, not tested.
+  - V1's and V5's narrower scope: recorded under Deviations.
+  - `checks.cpp` checks the mask's length and that it lies inside the active band. It
+    does not check row 0, empty rows or the shape of an interval, which translation
+    enforces. A hand-built `_core.Problem` can bypass them, and the kernels are general
+    over any mask. A test comment that claimed a case it does not have is corrected.
+  - The edge-energy comparison at the launch cannot see a column-mapping error,
+    because the fixture puts the same spectrum in every channel. The comparison after
+    the run does: there the channels differ by 3.9e-3 of the energy.
+- **Sources checked:** none; the phase adds no physical constants.
+- **Limitations:** native's V15 is on the 65-bin fixture. The full-size guides run in
+  phase 6's worked example.
+- **Open questions:** none new.
+- **Cost:** 59b2c6aa..4d4babea, raw lines:
+
+  | part | added | removed |
+  |---|---|---|
+  | `native/src`, `native/include` | 149 | 41 |
+  | `native/tests` | 20 | 0 |
+  | `tests` | 464 | 9 |
+  | `docs` | 3 | 3 |
+  | `src` | 0 | 0 |
+- **Handoff:** phase 6 runs the §2 fibre with seven channels as the worked example, on
+  native (V17), and checks the edge threshold of Q4 on it.
+
+### Phase 6 — Documentation
+
+- **Scope:** phase 6 of §11, 2026-12-08 to 2026-12-09. Implemented by Claude Opus 5.5
+  for John Travers on `feature/sep-0055-per-channel-frequency-support`, commits
+  c9bf05e4 and d348ab17, and the commits that add the worked example and this report.
+- **Delivered:**
+  - The manual pages of §8. `general-modal.md` gains "Channels over part of the band":
+    the default `cutoff="drop"`, `limits`, `cutoff_collar`, what a channel holds below
+    its limit, launches, noise and the edge report; its list of what the route does not
+    do is rewritten. `graded-index.md` gains "The limit is not the cut-off" and the
+    edge report's label. `modal-tables.md` describes valid samples and the Gram gate
+    per channel. `radial-quadrature.md` describes phase 1's folded nodes on the general
+    route. `solid-fibres.md` keeps the long-end bound for the step-index providers and
+    for `cutoff="refuse"`. `linear-operator.md` says D is zero below a channel's limit.
+    `noise.md`, `kernel-contract.md`, the recipe metadata and the first part of
+    `resources.md` and `benchmarks.md` were updated in phases 1 to 4.
+  - `resources.md` gains the seven-channel run on the long window, and `benchmarks.md`
+    and Part II phase 1 the verdict of V16.
+  - The worked example, `docs/examples/waveguides/plot_07_graded_index_channel_limits.py`,
+    with its output committed: the fibre of §2 with all seven `LP_0m` channels, each
+    over its own band (V17, first part).
+  - `docs/tutorials/waveguides/plot_06_graded_index.py` read the E field from the
+    modal tables, which phase 1 moved to `route.reference()`; it reads the reference
+    now, and its output is regenerated.
+  - Meta-checks left stale by earlier phases (d348ab17): the stage figure names the
+    per-channel `band_mask`; the layering allowances follow the moved imports; the
+    display and record fixtures gain `edge_threshold` and `edge_bands`.
+- **The worked example** (Intel Xeon Gold 6240, native at 16 threads, 386 s with the
+  guide's build): a 3 ps, 500 kW pulse at 1064 nm in a 10 µm beam, over 5 cm, on a 12 ps
+  grid of 12 289 bins and 768 nodes, guide on 385 knots.
+  - The limits: `LP_0,1` and `LP_0,2` over the whole band (to 4.24 µm), then 3.040,
+    2.215, 1.740, 1.426 and 1.208 µm. Every channel holds exactly zero below its limit
+    at the exit (V5 at full size). The largest edge fraction is 3.9e-5 (`LP_0,4`),
+    below the warning's 1e-3 (Q4). Physical energy 1596.700 nJ in, 1596.687 out.
+  - The first GPI pair peaks at 691 nm (152.3 THz) and 2251 nm (148.6 THz). Its Stokes
+    sideband lies below the limits of `LP_0,4` to `LP_0,7` and is carried by the first
+    three channels.
+- **Deviations from the proposal:**
+  - **V17 misses its tolerance.** The sidebands sit 23 % further from the pump than the
+    123.5 THz measured in [1] and 21 % further than the 125.7 THz of the formula
+    ($\beta_2$ = 16.50 fs²/mm, $z_p$ = 0.6106 mm from the guide's spacings), against
+    the "few per cent" of §7. The cause is the dispersion the model is given, not the
+    support: on the guide's own `LP_0,1`, the mismatch
+    $\beta(\omega_0+\Omega)+\beta(\omega_0-\Omega)-2\beta(\omega_0)$ is 0.75 of
+    $\beta_2\Omega^2$ at 125.7 THz, never reaches $2\pi/z_p$ on the default silica law,
+    and comes closest at its maximum, 8 648 1/m at 149.1 THz against 10 290 1/m, a
+    pair at 696 and 2259 nm, where both sidebands peak. With
+    Malitson's fit in its place, the same mismatch crosses $2\pi/z_p$ at 148.7 THz.
+    The formula's error from the dropped higher orders is therefore about 20 %, not a
+    few per cent. Why [1] measured a shift near the formula's is not settled here:
+    its core is doped glass and its pulses were far longer at lower power. The example
+    says so and plots the mismatch.
+  - The example's pulse is 3 ps, not "about a picosecond". At 1 ps the sideband walks
+    off the pump in about 6 cm (about 16 ps/m between 691 nm and 1064 nm). At 500 kW
+    over 10 cm it grew only to 2e-7 of the photons, and over 20 cm it cascaded into
+    continua before a clean pair formed. At 10 ps a pair grows from noise to 1e-2 by
+    4.8 cm, on a 40 ps grid too large for the gallery (below).
+  - The guide uses 385 knots, not the 193 of the full-support guides. At 193,
+    `LP_0,4`'s spline failed the held-out check just above its limit (2.0e-6 against
+    1e-6), where its propagation constant bends towards cut-off.
+  - The example declares `model_error=0.15`. The vector paraxial closure at the bins
+    beside the limits is 1.7e-2 on the 12 ps grid, above the 1.625e-2 that 0.13 admits.
+- **The long window** (V17, second part, and the *long* benchmark of §6.2 on seven
+  channels): the same fibre with 10 ps at 500 kW over 10 cm on the 40 ps grid (40 961
+  bins), native at 16 threads on a shared AMD EPYC 7763 node.
+  - Peak RSS 27.7 GB, against about 245 GB estimated before phase 1 for this case.
+    The run took 1 h 58 min.
+  - The anti-Stokes band grows first, from about 2.4 cm, peaking at 691 nm (152 THz);
+    by 6 cm the sidebands cascade, each band holding a few per cent of the energy.
+  - Physical energy fell from 5322 nJ to 4832 nJ, most of it after the cascade. The
+    edge fractions stay at or below 7.1e-4 (`LP_0,4`), so the loss is not at the
+    limits. The likely sink is the absorber above the band's 600 nm top, which the
+    second-order anti-Stokes (near 520 nm) reaches; this was not traced further.
+  - The comparison with [1] at the experiment's power remains a user's run (§7).
+- **Decisions:** the example's parameters, above.
+- **Verification:** `poe docs-examples` ran the example and the tutorial, and the
+  build passed under `-W -n`. On the Xeon (`pytest -n 8`), `test_channel_mask.py`,
+  `test_layers.py`, `test_display.py`, `test_mixture_baseline.py` and `test_seps.py`:
+  911 passed. The record-skeleton test failed in that order and passes alone (the
+  order dependence filed below). Ruff and codespell on the changed files. The gate,
+  slow and coverage lanes, and the docs build, run in PR CI.
+- **Review:** a fresh-context review of the phase's diff checked every statement of
+  the changed pages and the example against the code: keywords and defaults, the
+  refusals, the edge report, absent bins in noise and launches, cross-references, the
+  example's APIs, and the physics (recomputing the channel counts, $z_p$, $\beta_2$,
+  $\Omega_1$ and the full mismatch with the provider). It found nothing wrong in them.
+  Its findings, each checked:
+  - The example's gallery output was not yet committed: it is now.
+  - The 27.7 GB of `resources.md` had no record: it is the long window's measurement
+    below (27 050 484 KiB under GNU time; a shorter probe gave 27 015 968 KiB).
+  - `test_channel_mask.py` had also narrowed an `rtol` when stating its `atol`: the
+    `rtol` is restored, with a comment.
+  - The long sideband lies in the grid's spectral collar, whose window is 0.998 at
+    2.25 µm: the example says so. The core is 52 µm, not 50.
+  - The SEP 55 links in the manual point to the archive, which this SEP reaches when it
+    is `Final` (the last commit).
+- **Coverage:** CI's coverage report, first complete on this phase, found about 45
+  lines and branches of the branch's code unreached, nearly all refusals. Tests now
+  reach each of them, asserting the refusal and its message. Two source changes come
+  with them, neither changing behaviour: a check in `ModalGuide.from_provider` that
+  `provider_channels` already makes became an assertion, and `evaluate_band`'s range
+  check moved below a nested function whose test-lane decorator hid its passing branch
+  from coverage. The tests found one bug: `Recipe.modes()` raised for any channel with
+  a limit, because the difference stencils of `beta2` and `beta3` reached below the
+  support at its first bins. The preview now starts where the lowest stencil point is
+  at the limit.
+- **Automated review** (Codex, on the pull request once marked ready) found three
+  problems, now fixed:
+  - `ModalReference.coordinate_dual` inverted the flux Gram over every channel, so
+    `channel_amplitudes` and a declared-field launch failed on a partial guide. The
+    reference now records which channels are present, and the dual takes the
+    identity's row and column for an absent one, as the record's maps do.
+  - The preview's first fix started one relative step above the limit, `(1 + h)`,
+    where the stencil needs `1 / (1 - h)`.
+  - The reconstruction accessors refused a general modal file written by 0.4.0 by its
+    identity's entries, an unnamed break of the guarantee that files of the current
+    output schema still read. The maintainer chose to keep the break and refuse such a
+    file by name, naming solprop 0.4.x, and the release note says so.
+- **Sources checked:** the measured 123.5 THz and the fibre's parameters of [1]
+  (§2 and the AI review); the silica dispersion from the package's default law and from
+  Malitson's fit.
+- **Limitations:** one noise seed; Raman left out of the example and the long run.
+- **Open questions moved to issues:**
+  - #984: the coupled and moving routes drop the per-channel collar. No guide
+    from `ModalGuide.from_provider` reaches this (the collar is set only on partial
+    channels, and a partial channel beside a basis is refused), so only a hand-built
+    `ProviderChannelMode` does.
+  - #985: the run-record skeleton hash of `tests/test_display.py` depends on which
+    test ran before it on a worker, through the helium species' CoolProp-backed digests.
+    Not caused by this SEP.
+- **Cost against §6.3's estimate** (800 lines of source, 1100 of tests, 300 of
+  documentation, the performance phase not estimated). For the whole SEP, 6a503845 to
+  this report, phase 1 included:
+  - source (`poe size`): 2 980 lines, of which 1 584 code, most in `modes` (878 code
+    lines) and `translate` (305);
+  - native: 146 lines net;
+  - tests: 2 963 lines net;
+  - documentation: about 880 lines net besides this SEP, the example included.
+
+  Split at phase 1's last commit (7b296092), in raw lines net (docstrings included):
+  phase 1 is 532 lines of source and 779 of tests; the support (phases 2 to 6) is
+  2 440 of source and 2 162 of tests, three times and twice the estimate. The largest
+  part, about 1 030 lines, is in `guide.py` and `tables.py`: per-channel splines,
+  held-out checks, the limit report and the refusals of §5, each with its message.
+
 ## Part III — History
 
 - 2026-12-04: Drafted. The provider counts of §2 and the timings of §6.2 were computed
@@ -1044,6 +1863,22 @@ recorded in Part II when it exists.
   set are checked when their tests are written, and a deviation goes in the phase
   report. Reference 3 and figure 24-4(b) of reference 4 remain unread, as recorded
   above. Part I is frozen.
+- 2026-12-08: Implementation started on `feature/sep-0055-per-channel-frequency-support`.
+- 2026-12-08: Phase 1 (performance) reported in Part II, its verdict run still queued;
+  Q5 decided as ADR-082. Phase 2 (modes) reported in Part II.
+- 2026-12-08: Phase 3 (translation and the reference backend) reported in Part II, with
+  Q1 decided by measurement (no channel collar by default). Phase 4 (driver) reported,
+  with Q4 decided by measurement (ε = 0.02, warning at 1e-3). The maintainer kept the
+  `same_basis` refusal of light below a port's limit, and §4.3 was amended to say so.
+  V8's last clause gained the refitted spline in its budget after an automated review
+  of #967 (#966). Phase 5 (native) reported, with V15 on the CPU and an NVIDIA A40.
+- 2026-12-09: Phase 1's verdict run added: the target met on both benchmarks.
+- 2026-12-09: Phase 6 (documentation) reported in Part II, with the worked example;
+  V17 misses its tolerance, recorded as a deviation.
+- 2026-12-09: Three findings of the automated review on the pull request fixed and
+  reported in Part II; a 0.4.0 general modal file is refused by name where its fields
+  are reconstructed, as the maintainer decided.
+- 2026-12-09: Final; archived.
 
 
 ### AI review — 2026-12-04

@@ -27,6 +27,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import time
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, cast
@@ -62,6 +63,7 @@ from solprop.driver.run import (
 )
 from solprop.driver.summary import resources, run_summary
 from solprop.exceptions import (
+    ChannelEdgeWarning,
     OutputError,
     ResponseBudgetError,
     RunTerminated,
@@ -95,6 +97,7 @@ from solprop.output.store import (
     RetainingOutput,
 )
 from solprop.output.tdse_archive import TDSEArchiveWriter
+from solprop.stats import StatsSpec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.translate.problem import PropagationProblem
@@ -452,6 +455,8 @@ def serve(  # noqa: PLR0912, PLR0915 - the commit sequence of SEP 47 section 5.3
     problem, reporter = context.problem, context.reporter
     backend = _facts(session)
     planes = context.request.observation.save_planes
+    # The channels already warned of light at their limits, once each per run.
+    edge_warned: set[int] = set()
     started = time.perf_counter()
     clock = RunClock.start()
     checkpoint_output = open_run(
@@ -575,6 +580,7 @@ def serve(  # noqa: PLR0912, PLR0915 - the commit sequence of SEP 47 section 5.3
                     terminal_rows = attempts
                     if event.kind is not ObservationKind.LAUNCH:
                         _warn_coarse(event, planes)
+                    _warn_edges(event, context.request.observation.stats, edge_warned)
                     keep = context.retention.keeps(output.n_saved)
                     pending, stored = _prepare_plane(
                         event, output, exports, attempts, shape, keep=keep
@@ -706,6 +712,41 @@ def _warn_coarse(event: ObservationReady, planes: np.ndarray) -> None:
         planes.size,
         summary.max_norm,
     )
+
+
+def _warn_edges(event: ObservationReady, spec: StatsSpec, warned: set[int]) -> None:
+    """Warn, once per channel, of a plane whose edge band holds much of the run.
+
+    A general guide's channel absent below a limit (SEP 55) is least faithful just
+    above it, in its edge band. When a plane's ``edge_energy`` for a channel exceeds
+    the spec's ``edge_threshold`` of its ``physical_energy``, the run warns, naming
+    the channel, the plane and the fraction.
+
+    - ``warned``: the channels already warned of, which this adds to.
+    """
+    edges = event.stats.get("edge_energy")
+    total = event.stats.get("physical_energy")
+    if edges is None or total is None or not spec.edge_labels:
+        return
+    energy = float(np.asarray(total))
+    if not energy > 0.0:
+        return
+    fractions = np.asarray(edges, dtype=np.float64) / energy
+    for channel in np.flatnonzero(fractions > spec.edge_threshold):
+        if int(channel) in warned:
+            continue
+        warned.add(int(channel))
+        warnings.warn(
+            f"channel {spec.edge_labels[channel]} holds {fractions[channel]:.3g} of "
+            f"the run's energy just above its limit at z = {event.z:.6e} m (its edge "
+            f"band, [{spec.edge_bands[channel, 0]:.6e}, "
+            f"{spec.edge_bands[channel, 1]:.6e}) rad/s), above the "
+            f"{spec.edge_threshold:g} the run warns at: light there is least "
+            "faithfully modelled, and some of it is lost to the temporal collar "
+            "(docs/guide/waveguides/graded-index.md)",
+            ChannelEdgeWarning,
+            stacklevel=2,
+        )
 
 
 def _service_snapshot(  # noqa: PLR0917 - the snapshot transaction's context

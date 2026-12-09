@@ -70,6 +70,12 @@ The random phase, by contrast, is drawn over the *whole* spectral axis and the a
 is masked afterwards. That way the random stream does not shift when the band moves, and
 a seed keeps meaning one realisation on a given grid size.
 
+A general modal guide whose channels are present over part of the band (SEP 55) cuts
+the draw once more, to each channel's band from its limit up
+({py:func}`~solprop.linear.channel_band`), after it is made. The draw is the one a
+guide with full supports would make, and a channel holds no photon below its limit,
+where it is not a mode of the guide. The run stores the cut draw.
+
 ## Two models
 
 ```{eval-rst}

@@ -5,14 +5,23 @@
 """Previews: the mode set and the input pulse, before the run (SEP 41, S18)."""
 
 import warnings
+from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
 
 from solprop.exceptions import ToolsError
-from solprop.modes.base import beta1, beta2, beta3, zdw
+from solprop.modes.base import (
+    BETA2_RELATIVE_STEP,
+    BETA3_RELATIVE_STEP,
+    beta1,
+    beta2,
+    beta3,
+    zdw,
+)
 from solprop.recipe import Recipe, RecipeError
-from solprop.recipe.preview import _phase_matching, _pump
+from solprop.recipe.preview import _phase_matching, _pump, _spread, _support
 from solprop.stats.evaluation import _zdw_or_nan
 from solprop.tools import (
     lambda_rdw_all,
@@ -300,3 +309,57 @@ def test_the_nonlinear_term_is_taken_at_the_preview_s_position():
     )
     assert preview.nonlinear
     assert preview.modes[0].phase_mismatch == pytest.approx(expected, rel=1e-6)
+
+
+def test_a_channel_with_a_support_is_read_over_it_and_nan_outside():
+    """SEP 55: a mode declaring a ``support`` is read over the bins inside it, the
+    wavelength limits cut to it; the values are put back on the band, nan outside.
+    A mode over the whole band keeps its values as they are."""
+    c = 299_792_458.0
+    omega = np.linspace(1.0e15, 2.0e15, 11)
+    limits = (2 * np.pi * c / 2.0e15, 2 * np.pi * c / 1.0e15)
+    mode = cast("Any", SimpleNamespace(support=(1.25e15, 1.75e15)))
+    inside, own = _support(mode, omega, limits)
+    assert inside.tolist() == [False] * 3 + [True] * 5 + [False] * 3
+    # The window starts where the lowest stencil point of beta3, the larger step, is
+    # at the limit.
+    assert own == (2 * np.pi * c / 1.75e15, 2 * np.pi * c / (1.25e15 / (1 - 0.004)))
+    spread = _spread(inside, np.arange(5.0))
+    assert np.all(np.isnan(spread[~inside]))
+    assert spread[inside].tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
+    whole, same = _support(cast("Any", SimpleNamespace()), omega, limits)
+    values = np.arange(11.0)
+    assert np.all(whole) and same == limits
+    assert _spread(whole, values) is values
+
+
+def test_the_preview_of_a_channel_with_a_limit_stays_inside_its_support():
+    """SEP 55: previewing a guide whose channel has a limit inside the band reads
+    beta2 and beta3 only where their stencils stay above the limit; it does not
+    raise at the first bins above it, and holds nan below."""
+    recipe = Recipe.example("graded_index_fibre")
+    recipe.set("provider.limits", {"LP0,2": 1.75e15})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        preview = recipe.modes()
+    second = preview.modes[1]
+    # The limit snaps up to a knot, so the support starts at or above 1.75e15; the
+    # preview is nan below one bin and finite from it on, a difference step above.
+    for values in (second.beta2, second.beta3):
+        finite = np.isfinite(values)
+        first = int(np.argmax(finite))
+        assert first > 0 and np.all(finite[first:]) and not np.any(finite[:first])
+        assert preview.omega[first] * (1 - 0.004) >= 1.75e15
+    assert np.all(np.isfinite(preview.modes[0].beta2))
+
+
+def test_a_bin_whose_stencil_would_reach_below_a_limit_is_left_out():
+    """The lowest point of the beta2 and beta3 stencils is omega (1 - h): a bin at
+    limit (1 + h) would put it below the limit, one at limit / (1 - h) does not."""
+    limit = 1.75e15
+    step = max(BETA2_RELATIVE_STEP, BETA3_RELATIVE_STEP)
+    omega = np.array([limit * (1.0 + step), limit / (1.0 - step)])
+    mode = cast("Any", SimpleNamespace(support=(limit, 3e15)))
+    inside, _ = _support(mode, omega, (500e-9, 2e-6))
+    assert inside.tolist() == [False, True]
+    assert omega[1] * (1.0 - step) >= limit

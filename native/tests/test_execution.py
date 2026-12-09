@@ -227,8 +227,11 @@ def test_a_state_reads_back_the_record_it_was_built_with(
         **{f"{name}_threshold": 1 << 40 for name in ("stage", "copy", "adams")},
         **{f"{name}_full": 1 << 40 for name in ("stage", "copy", "adams")},
     )
+    # A workspace takes its problem's arrays and leaves it empty, so the second
+    # problem is copied out before the first workspace is built.
+    changed = _with_record(payload, serial.native())
     first = _core.Workspace(payload)
-    second = _core.Workspace(_with_record(payload, serial.native()))
+    second = _core.Workspace(changed)
     try:
         # Two live workspaces hold their own records (solprop SEP 46 section 7 item 7).
         assert first.diagnostics()["cpu_execution"] == native.BUILTIN_EXECUTION.native()

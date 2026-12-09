@@ -544,10 +544,34 @@ void spatial(GeneralState& state, const Plan& plan, const double z,
   cursor.finish();
 }
 
+/** Each channel's energy in its own edge band (solprop SEP 55,
+    `solprop.stats.definitions.edge_energy`), of the state itself: the windowed energy
+    of every column in every mode's band, of which a mode keeps its own band's, summed
+    over its polarisations. */
+void edge_energy(GeneralState& state, const Plan& plan, Results& results) {
+  const auto packed = state.statistics(temporal_energy_window, plan.edges, {}, 0.0, 1.0,
+                                       0.0, plan.intensity_factor);
+  const std::size_t columns = plan.n_modes * plan.n_pol;
+  Cursor cursor(packed);
+  const auto energies = cursor.take(plan.n_modes * columns);
+  cursor.finish();
+  std::vector<double> values(plan.n_modes);
+  for (std::size_t mode = 0; mode < plan.n_modes; ++mode) {
+    double sum = 0.0;
+    for (std::size_t pol = 0; pol < plan.n_pol; ++pol)
+      sum += energies[mode * columns + mode * plan.n_pol + pol];
+    values[mode] = sum;
+  }
+  put(results, Stat::edge_energy, std::move(values));
+}
+
 /** A general modal basis's statistics: the temporal ones of the whitened columns
-    `c = W^(1/2) a` (`solprop.stats.definitions._whitened`). */
+    `c = W^(1/2) a` (`solprop.stats.definitions._whitened`), and the channels' edge
+    energy. */
 void general(GeneralState& state, const Plan& plan, const double z,
              const Wanted& wanted, Results& results) {
+  if (wanted(Stat::edge_energy))
+    edge_energy(state, plan, results);
   std::uint64_t flags = 0;
   if (wanted(Stat::omega0))
     flags |= temporal_omega0;
@@ -725,6 +749,10 @@ void Plan::validate() const {
     check(std::isfinite(pad_scale) && pad_scale > 0.0,
           "has a pad scale that is not positive");
   }
+  check(edges.empty() || edges.size() == 2 * n_modes, "has one edge band a mode");
+  if (wanted(Stat::edge_energy))
+    check(route == Route::general && edges.size() == 2 * n_modes,
+          "asks for the edge energy without a general guide's edge bands");
   if (wanted(Stat::zdw))
     check(zdw.size() == n_modes && std::ranges::all_of(zdw,
                                                        [](const RealTable& table) {
@@ -781,6 +809,7 @@ std::size_t Plan::width(const Stat stat) const {
     return n_windows * columns;
   case Stat::peak_power:
   case Stat::zdw:
+  case Stat::edge_energy:
     return n_modes;
   case Stat::peak_power_window:
     return n_windows * n_modes;

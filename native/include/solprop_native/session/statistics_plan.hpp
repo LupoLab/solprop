@@ -91,10 +91,11 @@ enum class Stat : int {
   on_axis_peak_ionisation_rate = 37,
   on_axis_species_electron_density = 38,
   on_axis_species_peak_ionisation_rate = 39,
+  edge_energy = 40,
 };
 
 /** The number of `Stat` values. */
-inline constexpr int stat_count = 40;
+inline constexpr int stat_count = 41;
 
 /** A piecewise Chebyshev table of z: on interval `k` of `edges`, `coefficients[(k *
     n_terms + i) * n_values + j]` is value `j`'s coefficient of degree `i`. A position
@@ -209,6 +210,10 @@ struct Plan {
   // prefactor, s^2.
   ComplexTable root;
   double spectral_prefactor = 0.0;
+  // A general guide's channels over part of the band (solprop SEP 55): each mode's
+  // edge band `[lo, hi)`, rad/s, pairs in mode order, which `edge_energy` reads on
+  // the state itself, not whitened; `(inf, inf)` holds no bin. Empty otherwise.
+  std::vector<double> edges;
   // A spatial route's fluence widths: the rule; its axis, the radii, x, or a slab's y;
   // a plane's y; the transverse weights of a radial or slab profile; a slab's
   // `(n_x, n_y)`; the fluence's term count, `n_pol n_t + n_modes`, which fixes its

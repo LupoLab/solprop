@@ -139,6 +139,17 @@ def test_a_statistics_selection_is_written_as_the_table_that_builds_it():
     assert provenance._stats_table(StatsSpec(("energy",), apertures=apertures)) is None
 
 
+def test_an_edge_threshold_is_written_only_where_it_is_not_the_default():
+    """SEP 55: a caller's edge_threshold round-trips through the table; the
+    default is left to the rules."""
+    table = provenance._stats_table(StatsSpec(("energy",), edge_threshold=0.05))
+    assert table is not None and table["edge_threshold"] == 0.05
+    built = build_object(table, BuildContext(), "stats")
+    assert isinstance(built, StatsSpec) and built.edge_threshold == 0.05
+    default = provenance._stats_table(StatsSpec(("energy",)))
+    assert default is not None and "edge_threshold" not in default
+
+
 def test_settings_without_a_controller_or_statistics_leave_them_to_the_rules():
     # Settings made without a route carry neither; every recipe route sets both.
     recipe = Recipe.example("soliton")

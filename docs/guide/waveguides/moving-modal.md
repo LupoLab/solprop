@@ -262,8 +262,8 @@ held-out accuracy. On the kinked graded-index taper the plane 0.6 mm in reconstr
 rounding, what a constant guide of the radius there reconstructs from the same
 amplitudes (the entrance modes differ from it by 3.7 %), and the time integral of its
 reconstructed flux is the run's `physical_energy` to 1.6e-8, inside the plane's own
-Gram departure of 6.4e-5. `channel_amplitudes`, by contrast, recovers amplitudes on the
-entrance reference only.
+Gram departure of 6.4e-5. `channel_amplitudes`, by contrast, recovers amplitudes on a
+guide that does not move, and refuses a moving one by name.
 
 The [tapered graded-index worked example](../../auto_examples/waveguides/plot_05_moving_solid_guide.rst)
 runs the route at full size: the $\mathrm{LP}_{01}\to\mathrm{LP}_{02}$ conversion of

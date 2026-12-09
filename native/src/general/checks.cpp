@@ -4,7 +4,8 @@
 
 // What the general workspace refuses before it allocates, and a trial's scalars.
 // require_general_problem checks a Problem in groups, each refusing by name: the
-// extents and their size arithmetic (require_extents), the spatial measure and the
+// extents and their size arithmetic (require_extents), a general modal route's
+// channel mask (require_channel_mask), the spatial measure and the
 // separable and planar geometries (require_spatial), the windows, transforms,
 // operator, tableau and absorbers (require_operator), the plasma and Raman component
 // tables (require_components), the plasma column (require_plasma) and the Raman terms
@@ -100,6 +101,24 @@ Extents require_extents(const Problem& problem) {
     require_extent(problem.grid.omega.size(), problem.dims.n_omega, "omega");
   return {
       .effective_node_pol = effective_node_pol, .field = field, .transform = transform};
+}
+
+// A general modal route's channel mask (solprop SEP 55): one row of bins per channel,
+// none outside the active band. Any other route carries none.
+void require_channel_mask(const Problem& problem) {
+  const auto& mask = problem.general.channel_mask;
+  if (!problem.general.enabled) {
+    if (!mask.empty())
+      throw std::invalid_argument("a channel mask requires general_modal");
+    return;
+  }
+  const auto n = problem.dims.n_omega;
+  require_extent(mask.size(), checked_product(problem.dims.n_modes, n, "channel mask"),
+                 "channel_mask");
+  for (std::size_t index = 0; index < mask.size(); ++index)
+    if (mask[index] != 0U && problem.grid.active_mask[index % n] == 0U)
+      throw std::invalid_argument(
+          "the channel mask holds a bin outside the active band");
 }
 
 // The spatial measure's and the separable and planar geometries' data.
@@ -495,6 +514,7 @@ void require_general_problem(const Problem& problem) {
   require_coupled_flow(problem);
   require_dispersive(problem);
   const auto extents = require_extents(problem);
+  require_channel_mask(problem);
   require_spatial(problem);
   require_operator(problem, extents);
   require_components(problem);

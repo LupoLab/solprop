@@ -176,15 +176,18 @@ print(f"predicted from the spacing {predicted:.3e} rad")
 
 # %%
 # A launch declared as a **field** rather than as a channel. The route projects
-# it onto the channels through the record's coordinate dual and reports what the
-# bound channels did not capture, so a profile the guide cannot carry says so
-# instead of being quietly rescaled.
+# it onto the channels through the coordinate dual of the guide's E/H reference
+# and reports what the bound channels did not capture, so a profile the guide
+# cannot carry says so instead of being quietly rescaled. A run does not hold that
+# reference; the route rebuilds it from the guide's table when asked.
 route = general_modal_route(
     guide, grid, z_max=length, omega_reference=float(grid.omega0)
 )
+reference = route.reference()
+assert reference is not None  # a guide that does not move
 weights = np.array([1.0, 0.5])
-declared = np.einsum("qcmw,m->qcw", route.tables.electric[0], weights)
-projected = project_transverse_field(route.tables, declared)
+declared = np.einsum("qcmw,m->qcw", reference.electric, weights)
+projected = project_transverse_field(reference, declared)
 print(projected)
 ratio = projected.amplitudes[1, centre] / projected.amplitudes[0, centre]
 declared_ratio = weights[1] / weights[0]
@@ -196,7 +199,7 @@ print(f"amplitude ratio {abs(ratio):.4f} against the declared {declared_ratio}")
 # on every other node, which is no combination of the two channels at all.
 spoiled = declared.copy()
 spoiled[::2] *= -1.0
-missed = project_transverse_field(route.tables, spoiled).residual_share
+missed = project_transverse_field(reference, spoiled).residual_share
 print(f"missed share {missed:.3f}")
 
 # %%
@@ -207,9 +210,8 @@ print(f"missed share {missed:.3f}")
 # guide's nodes, not radiated power: the energy account of an incident beam is
 # what ``incident=`` records (:doc:`/guide/waveguides/general-modal`).
 held = np.zeros_like(declared)
-support = np.any(np.abs(route.tables.electric[0]) > 0.0, axis=(0, 1, 2))
-held[:, :, support] = declared[:, :, centre][:, :, None]
-held_share = project_transverse_field(route.tables, held).residual_share
+held[:, :, reference.inside] = declared[:, :, centre][:, :, None]
+held_share = project_transverse_field(reference, held).residual_share
 print(f"held-profile missed share {held_share:.4f}")
 
 # %%

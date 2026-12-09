@@ -445,7 +445,10 @@ def _check_general(
         )
         raise TranslationError(msg)
     check_noise_basis(route.metric, has_noise=refusals.has_noise)
-    support = np.all(route.tables.valid, axis=1)[:, grid.crop_index]
+    # The union of the channels' supports must cover the band: a channel absent
+    # below its limit is carried from there up, and the first, which sets the frame,
+    # has the whole band (SEP 55).
+    support = np.any(route.tables.valid, axis=1)[:, grid.crop_index]
     outside = grid.active_mask[None, :] & ~support
     if np.any(outside):
         first = float(grid.omega[np.flatnonzero(np.any(outside, axis=0))[0]])

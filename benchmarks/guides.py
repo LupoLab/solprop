@@ -50,6 +50,7 @@ __all__ = [
     "advanced",
     "coupled",
     "grin",
+    "grin_use_case",
     "moving",
     "step_index",
     "taper_flow",
@@ -348,6 +349,87 @@ def grin(
     )
 
 
+GRIN_USE_CASE = {
+    "grin_long": (26e-6, 2, 40e-12, 10e-12),
+    "grin_wide": (100e-6, 7, 6e-12, 1.5e-12),
+}
+"""Core radius in m, LP0m channels, declared time window and pulse FWHM in s, of SEP
+55's two benchmarks. The wide window holds four FWHM, as the boundary monitor asks."""
+
+
+def grin_use_case(
+    name: str, length: float, options: Mapping[str, Any] = MappingProxyType({})
+) -> Simulation:
+    """Build a ten-step window of SEP 55's graded-index use case (section 6.2).
+
+    The fibre is that of Krupa et al., doi:10.1103/PhysRevLett.116.183901: index
+    contrast 0.0088 on fused silica, pumped at 1064 nm with a centred Gaussian beam of
+    10 um waist at 50 kW, on a 600 nm to 2.1 um grid. ``grin_long`` is the 26 um core
+    with two channels in a 40 ps window; ``grin_wide`` the core raised to 100 um, so
+    that today's route admits seven channels down to the foot of the active band, in a
+    6 ps window. The default silica law's transparent approximation covers that foot
+    (4.2 um), which Malitson's fit does not. 64 elements, ``extent=3.0``, 193 knots and
+    two radial and two angular nodes per element, as the SEP measured. The grid keeps
+    the collar of the 10 cm run the SEP timed, while the run stops at `length`.
+    """
+    radius, count, window, fwhm = GRIN_USE_CASE[name]
+    contrast, wavelength, power = 0.0088, 1.064e-6, 50e3
+    silica = IndexMaterial(fused_silica())
+    provider = GradedIndexProvider(
+        permittivity=PowerLawPermittivity(silica, contrast),
+        exterior=ScaledPermittivity(silica, 1 - 2 * contrast),
+        radius=radius,
+        family="LP",
+        count=count,
+        elements=64,
+        extent=3.0,
+        core_responses=(MaterialKerr(n2=2.7e-20, at=wavelength),),
+    )
+    whole = FieldGrid.from_limits(0.1, wavelength, (600e-9, 2.1e-6), window)
+    grid = dataclasses.replace(whole, length=length)
+    active = grid.omega[grid.active_mask]
+    low, high = 0.99 * float(active[0]), 1.01 * float(active[-1])
+    guide = ModalGuide.from_provider(
+        provider,
+        np.geomspace(low, high, 193),
+        nodes=provider.node_rule(low, n_r=2, n_theta=2),
+    )
+    centre = int(np.argmin(np.abs(grid.omega - grid.omega0)))
+    beta = (
+        np.array(
+            [
+                mode.neff(grid.omega[centre : centre + 1])[0].real
+                for mode in guide.mode_collection.modes
+            ]
+        )
+        * float(grid.omega[centre])
+        / C
+    )
+    period = 2 * np.pi / float(np.mean(-np.diff(beta)))
+    beam = SpatialPulse(
+        GaussianPulse(
+            wavelength=wavelength,
+            fwhm=fwhm,
+            energy=power * fwhm * np.sqrt(np.pi / (4 * np.log(2))),
+        ),
+        10e-6,
+    )
+    return Simulation.from_waveguide(
+        (),
+        length,
+        provider=guide,
+        grid=grid,
+        absorber=default_collar(whole),
+        incident=beam,
+        coupling=CouplingModel("vector_paraxial", model_error=0.13),
+        wavelength=wavelength,
+        noise="input",
+        seed=41,
+        dz_max=period / 10,
+        **options,
+    )
+
+
 def moving() -> Simulation:
     """Keep the moving-solid example's nonlinear taper, waist and two channels."""
     length, wavelength, contrast = 15e-3, 1.03e-6, 0.0095
@@ -391,7 +473,8 @@ def advanced(
     """Select a declared guide before applying the suite's measurement settings.
 
     `length` is the registered guide length and `options` the run's save planes and
-    integrator; only the nonlinear GRIN guide, translated at construction, takes them.
+    integrator; only the GRIN guides with an incident beam, translated at
+    construction, take them.
     """
     if name in ("scalar_wall", "vector_wall", "taper", "taper_wall"):
         return coupled(name)
@@ -403,6 +486,8 @@ def advanced(
             if name == "grin_nonlinear"
             else grin(nonlinear=False)
         )
+    if name in GRIN_USE_CASE:
+        return grin_use_case(name, length, options)
     if name == "moving_solid_guide":
         return moving()
     if name in ("taper_flow_4", "taper_flow_17"):
