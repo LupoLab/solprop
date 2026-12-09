@@ -125,7 +125,8 @@ routes' [adiabatic certificate](flux.md#the-adiabatic-certificate) applied to th
 wavenumber at every point of the grid: for a monotone radius taper from $a_0$ to $a_1$
 at constant contrast it is
 $\Lambda = \tfrac14 \ln[(1 - 2\Delta a_1^2/a_0^2)/(1 - 2\Delta)]$, 2.3e-3 for the taper
-above, and the reflected fraction is at most $\tanh^2\Lambda$. A taper beyond
+above, and the reflected fraction is at most $\tanh^2\Lambda$. The run records its
+$\Lambda$ as `run.metadata.spatial["index_variation"]`; a taper beyond
 `adiabatic_accuracy` is refused. Nothing else requires a taper to be slow: light it
 couples out of the bound modes goes to the cladding and the collar.
 

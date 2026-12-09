@@ -292,6 +292,10 @@ def metadata_for(
             "index_lattice": None
             if request.lattice is None
             else request.lattice.record(),
+            # A taper's adiabatic certificate, Lambda (SEP 57 section 4.7).
+            "index_variation": None
+            if request.profile_path is None
+            else request.profile_path.variation,
             "flux_model": "scalar-axial-admittance",
             "flux_plan": flux_record(flux_of(problem.route)),
         }
