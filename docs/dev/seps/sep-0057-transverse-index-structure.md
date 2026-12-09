@@ -1404,6 +1404,212 @@ elements and not of this proposal; it is issue #980.
   expose `inside_unit` on its session for the fallback's message, and leave
   `FixedSchedule`'s field table as it is.
 
+### Phase 3 — Native CPU
+
+- **Scope:** phase 3 of §11, 2026-12-09. Opus 5.5 (AI), as a second agent of the same
+  session, for John Travers, on `feature/sep-0057-native` merged into
+  `feature/sep-0057-transverse-index-structure`: commits efa8fe05, 4cd8e538, 5d0c0dd2,
+  ddf684da, e136f548, 2d10ce7f, 08c6e1a4, 3ad46aa0, 5c4ee14d and 6a61fbb1.
+- **Delivered:**
+  - `native/src/general/trial_plane.inc` (new): the phase plane (`phase_plane`), the
+    remainder's gather on the radial grid and the separable grids' own remainder pass
+    (`separable_remainder_core`).
+  - The march: the lattice (`march::Lattice`: starts, ends, half lengths and units),
+    a plane target `Target::PHASE_PLANE` between the interval cap and the hard kink,
+    the cursor (`rk::State.lattice`, an optional `march::Cursor{plane, opened}`) and
+    the planes applied in the commits (`rk_march`, `low_storage`, `engines`, the
+    session and the workspace); stops, halts and `at_endpoint` at a unit boundary only;
+    periodic rows counted in units (`Bounds::host_units`, `Result::units`).
+  - The problem and its checks (`problem.hpp`, `checks.cpp`), the setup (`setup.cpp`),
+    the stage terms (`stage_terms.hpp`), the lowering (`_lowering.py`, `_load.py`), the
+    backend and the session (`backend.py`, `session.py`: `inside_unit`), and the stubs,
+    regenerated. solprop's `backends/memory.py` and `backends/ledger.py` count a profile
+    as an in-stage term.
+  - Tests: `tests/backends/test_native_index_profile.py` (new: native against
+    numpy_ref, V1, V3, V14, V16), `tests/backends/test_native_lattice_traces.py` (new:
+    the march's decisions against the reference's), `tests/index_profile_parity.py`
+    (new), six rows in `tests/backends/free_rows.py`; ctests in `test_rk_march.cpp` and
+    `test_general_state.cpp`.
+  - `docs/dev/kernel-contract.md`; `changelog.d/sep57-native.added.md`.
+- **Deviations from the proposal:**
+  - *Three in-stage terms on the low-storage separable march are refused.* Its fold
+    re-forms its input once, at the exchange, so it folds two terms; a response, an
+    in-stage collar and the remainder together are refused by name, pointing to
+    `RungeKutta()`. Folding three needs another register of the state's size, which is
+    Q4's question. This is a real limitation for production: Kerr, a real-space collar
+    and a profile on the low-storage Cartesian march is a likely configuration. It goes
+    to phase 6.
+  - *A taper is refused on native* (`RunRequest.profile_path`), and so is a device
+    build with a profile: both are phase 6's (the device builds) and a follow-up of
+    phase 5 (native's per-plane numbers).
+  - *V1 on native* compares the lowered problem exactly and the two runs to the class
+    R bound, as SEP 55 did; `docs/dev/testing.md` §3 admits no bit identity of repeated
+    native runs.
+  - *The schedule's edges.* Native's `FixedSchedule` record accumulates its steps; it
+    snaps a replayed edge within the replay slack to the plane's integer position.
+- **Decisions:**
+  - The lattice reaches native in the run's start (`RunStart.lattice`), not in
+    solprop's `RunRecords`, so the records stay as they were; the cursor is optional in
+    `rk::State`, so earlier state dictionaries still load, and `Workspace::start`
+    refuses a position that is not a unit boundary.
+  - Plane order as numpy_ref's: the open phase before an attempt where no unit is open;
+    at an accept, `promote_fsal`, `finish`, the plane, `clear_fsal` (Runge–Kutta) or
+    `finish`, `promote_fsal`, the plane, `clear_fsal` (low-storage). A failure inside a
+    unit is poisoned: no ticket, the unit's start and length in the event.
+  - The radial remainder gathers the stage input's bins from `fine_spectrum_` before
+    the stage's c2r transform, multiplies by `F diag(u) F⁻¹` (formed once at setup,
+    `F⁻¹ = inv(projection)` from the adapter) and by a column factor that folds in
+    `-iκC`, and adds it in the finish beside the absorber, independent of the quiet
+    collar. Two buffers of the state's size (one doubles as the plane's real-space
+    scratch) and the factor, in four new ledger rows. Nothing of the state's size on
+    the Cartesian and line grids. `u` and `g` are formed once at setup, a power law's by
+    a kernel from the coordinates.
+- **Verification** (Apple M5 Max, CPU build; targeted modules, ctest, clang-tidy on
+  every changed unit):
+  - V14 on the CPU build, ten intervals, native against numpy_ref, normwise: 1.3e-15 to
+    2.6e-15 against class R bounds of 1.3e-11 to 1.2e-10, radial (128 points) and line
+    (256), envelope and field grids, Runge–Kutta and low-storage, linear and Kerr. The
+    bounds, derived from the operation counts before the runs, sit about 1e4 above; the
+    profile switched off and the Kerr term each move the result by more than 1e3 bounds.
+  - Parity rows: the radial remainder's derivative agrees exactly (both backends go
+    through the same Accelerate GEMM here; switched off, native gives exactly zero), the
+    line remainder's to 4.5e-14 against 4.3e-11, and four ten-interval rows to 1e-15 to
+    3.3e-15 against 2.3e-9 to 2e-8.
+  - V3 on native: 8.5e-7 rad/m against the dense lattice (the reference's tolerance,
+    1e-4). V1 as above. V16 on native: saved planes, rows counted in units, a stop and a
+    resume, and a failure inside a unit, as numpy_ref. The lattice's decision traces
+    match the reference's, trial for trial and plane for plane, on three scripts of
+    norms with rejections inside units.
+  - Not run: the device builds (the `device-compile` CI jobs are the first check), the
+    full `poe check-native`, timings.
+- **Sources checked:** none new.
+- **Limitations:** as above: the three-term low-storage separable march, tapers and
+  device builds are refused by name on native.
+- **Open questions:** Q4 now also decides the three-term fold.
+- **Cost:** source (C++ and Python) +1 698 / −91, tests +790.
+- **Handoff:** native's plane hook does not yet pass the plane's number, which a taper
+  needs; native's memory estimate in `backends/memory.py` does not count the radial
+  profile's buffers.
+
+### Phase 4 — The modal reference
+
+- **Scope:** phase 4 of §11, 2026-12-09. Opus 5.5 (AI) for John Travers on
+  `feature/sep-0057-transverse-index-structure`, commits f8afe9ab, 0ff7f1bd (V9),
+  012e3551 and 4c86d681 (V11's test), and the commit that adds this report.
+- **Delivered:** `solprop.processing.mode_amplitudes` (`processing/modal.py`) and
+  `PowerLawProfile.from_provider` (`transverse_profile.py`); tests in
+  `tests/processing/test_mode_amplitudes.py` (V15, V9, V11).
+- **Deviations from the proposal:**
+  - *The projection pairs the electric field alone.* `ModalReference.coordinate_dual`
+    pairs E and H through the Poynting product; a free-space run holds no magnetic
+    field of the guide's modes, and one formed from the uniform medium's admittance
+    errs by the contrast, about a per cent of the amplitude. The modes of the scalar
+    guide are orthogonal under the plain area weights, so `mode_amplitudes` projects
+    each polarisation onto the channels' dominant transverse electric component with
+    their own Gram matrix, `a = G⁻¹C`; an absent channel takes the identity's row and
+    column, as the dual does (SEP 55).
+  - *V9's on-axis comparison over ten periods with the modal route was not run.* V9
+    compares the propagation constants with the provider's, extrapolated in `1/N²`
+    from 192 and 384 elements (#980), which is the comparison the on-axis intensity of
+    a few-mode beam reduces to at low power, and V20 (phase 5) compares a run's
+    channel amplitudes with the moving modal route's directly.
+  - *V11 is measured on a wide grid without a collar.* The collar's design check
+    refused every collar tried for the radiating launches (it returned 6e-8 to 1e-7
+    against the budget of 4e-8, or was inconclusive), so the energy is read inside
+    three core radii on a grid wide enough for the radiated light not to return. The
+    boundary monitor's verdict is therefore not part of the test.
+- **Decisions:** the field is evaluated at the guide's nodes from the state's own
+  Bessel (radial) or Fourier (Cartesian, line) series, as the brief suggested, so the
+  tolerance has no interpolation term. The guide's E/H are sampled again from its
+  sampling at the output's own frequencies, as the general route's reconstruction
+  samples them, so an envelope run is projected bin by bin.
+- **Verification** (Apple M5 Max, `numpy_ref`):
+  - V15: a witness mode launched on the grid projects onto its own channel of a
+    48-element `GradedIndexProvider` guide, before and after ten intervals, to within
+    3e-7 (`LP01`) to 6.5e-5 (`LP03`) of its power off the diagonal; nothing is projected
+    off the active band.
+  - V9: the grid's spacings from `LP01` against the provider's, extrapolated: 0,
+    −0.024, −0.091, −0.195 and −0.330 rad/m for `LP01`–`LP05`, which is the lattice's
+    error at 31 µm against `M^{1/2}` (V3); the extrapolation's residual is at most 0.05
+    rad/m. The provider at 96 elements alone is off by up to 71 rad/m.
+  - V11: a 20 µm launch at 2.1 µm, where the guide holds four radial modes: the
+    launch's bound share is 0.98721 (the witness's bound modes); after 2 mm the energy
+    within three core radii is 0.98873 and falling; the four channels' powers from
+    `mode_amplitudes` stay to 0.5 % (`LP04`, nearest its cut-off).
+- **Sources checked:** none new.
+- **Limitations:** `mode_amplitudes` takes a guide that does not move; a taper's exit is
+  projected with a guide of the exit's geometry. The width statistics refuse the
+  radiated tails' signed flux in a run with a profile (issue #988, opened in this
+  phase): such a run gives its statistics explicitly.
+- **Open questions:** none new.
+- **Cost:** source +190, tests +330.
+- **Handoff:** none.
+
+### Phase 5 — A profile that varies along z
+
+- **Scope:** phase 5 of §11, 2026-12-09. Opus 5.5 (AI) for John Travers on
+  `feature/sep-0057-transverse-index-structure`, commits 63f4b897, 51555a8b, the
+  collar's march, 4c86d681 and c15b93eb, and the commit that adds this report; the
+  native half continues on `feature/sep-0057-native`.
+- **Delivered:**
+  - `PowerLawProfile`'s `radius` and `contrast` take a `ZProfile`
+    (`transverse_profile.py`: `varies`, `at`, `radius_at`, `contrast_at`, `samples`,
+    the extremes over the path).
+  - `translate/index_profile.py`: the taper's lattice (`_taper_lattice`), `ProfilePath`
+    and `profile_path`, with the adiabatic certificate; `RunRequest.profile_path` (the
+    fourth seam addition, frozen table and release note).
+  - `numpy_ref`: each plane's phase formed from the profile at its plane, the remainder
+    at the centre of its interval, composed again radially when the interval changes
+    (`backends/numpy_ref/planes.py`); the cursor passes the plane's number.
+  - The collar's design check marches along a taper (`translate/collar_check.py`).
+  - Tests: `tests/backends/test_index_taper.py` (new: V19, V20, V21 and the refusals),
+    the collar's march in `tests/translate/test_index_profile.py`.
+- **Deviations from the proposal:**
+  - *A separable profile does not vary along z* in this release; §5 lets each of its
+    contrasts be a `ZProfile`. It is constant, and says so.
+  - *V14 for a taper on the CPU build is not in this phase:* native refuses a taper by
+    name until its own work, which continues on its branch.
+  - *V21 is measured without a collar*, for the reason V11 is (phase 4): the energy the
+    collar would remove is read as the light that leaves the bound modes.
+  - *The radial phases are formed for every plane in `numpy_ref`.* The storage rule of
+    §6.3 (rule 1) is native's; the reference forms what it needs.
+- **Decisions:**
+  - The taper's lattice is cut into segments of at most a quarter of the shortest ray
+    period along the run, beside the saved planes and the paths' breakpoints (a cut
+    within a hundredth of a segment of one is dropped); each segment takes the
+    shortest local spacing inside it, a fortieth of the local ray period and of the
+    length over which the radius or the contrast changes (`1/|d ln a/dz|`). A given
+    `index_planes` is refused where it exceeds a twentieth of the local period.
+  - The certificate is taken at the grid's points and at the radii the core's edge
+    sweeps through, so a monotone taper's worst point is among them; `k` cancels for a
+    contrast constant in frequency. The budgets are the run's `adiabatic_accuracy`.
+  - The window stays at the largest aperture along the path.
+- **Verification** (Apple M5 Max, `numpy_ref`):
+  - V19: `LP01` through a linear taper from 26 to 18 µm over 5 mm ends with 0.99998 of
+    its power in the exit's `LP01` (1.000000 over 20 mm); its radius goes as
+    `sqrt(a)`, 0.8294 against 0.8321; the flux moves by 9e-7, against V6's 8e-9 for a
+    constant profile. The recorded `Λ` is the closed form of §4.7, 2.3214e-3, which
+    this phase derived again: at the radius the narrow core's edge reaches, `f` goes
+    from `(a₁/a₀)²` to 1, so `Λ = ¼ ln[(1 − 2Δa₁²/a₀²)/(1 − 2Δ)]`.
+  - V20: the manual's graded-index taper (25 to 22.5 µm over 1 mm, `Δ = 0.005`): the
+    general modal route at 192 elements and three core radii of matching radius
+    converts 1.09919e-2 of `LP01`'s amplitude into `LP02`, the grid 1.09904e-2, the same
+    to 1.4e-4 of the converted amplitude.
+  - V21: `LP02` through a taper from 26 to 4 µm, past its cut-off near 5.3 µm: it keeps
+    0.9996 of its power in its own channel while bound (8.4 µm, three radial modes) and
+    none of it is bound at the exit, where 0.64 of its energy is still within three
+    core radii and leaving.
+  - V13: a taper beyond the adiabatic budget, and a spacing above the local bound, are
+    refused, and one step inside each is admitted. The radial march of a taper's collar
+    check returns what the exponential does for a profile that does not vary, to 10 %.
+- **Sources checked:** §4.7's closed form, derived again (above).
+- **Limitations:** native refuses a taper (in progress); a separable profile is
+  constant along z.
+- **Open questions:** none new.
+- **Cost:** source +420, tests +520.
+- **Handoff:** native's per-plane numbers and V14 for a taper are being implemented on
+  `feature/sep-0057-native`.
+
 ## Part III — History
 
 - 2026-12-08: Drafted. The measurements of §4.2, §4.4, §6.1 and §7 were made the same
@@ -1481,6 +1687,8 @@ elements and not of this proposal; it is issue #980.
 - 2026-12-09: Phase 1 reported in Part II: Q1 and Q2 decided as proposed, on
   measurements inside solprop.
 - 2026-12-09: Phase 2 reported in Part II.
+- 2026-12-09: Phases 3, 4 and 5 reported in Part II; native's half of phase 5
+  continues.
 
 ### AI review — 2026-12-08
 
