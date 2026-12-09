@@ -88,6 +88,9 @@ struct StageTerms {
   std::size_t n = 0, n_phi = 0, n_stages = 0, n_prefactor = 0, n_to = 0;
   double inverse_n_to = 0.0, general_pad = 0.0;
   bool add_noise = false, analytic = false, general = false, flow = false;
+  // The general route's channel spectra take the analytic doubling on a field grid's
+  // one-sided spectrum, and none on an envelope grid's (`general_doubling`).
+  bool general_one_sided = true;
   bool carried = false, keep_lab = false, zero_response = false;
   bool in_stage_absorber = false;
   bool hosted = false;
@@ -294,7 +297,8 @@ struct StageTerms {
     // analytic doubling go on the channel spectra, the 1/n_to on its transform.
     if (general)
       general_scaled(column, index) =
-          value * (general_pad * general_doubling(crop(index), n_to));
+          value *
+          (general_pad * general_doubling(crop(index), n_to, general_one_sided));
     if (zero_response && flow) {
       flow_drive(column, index) = Complex{};
     } else if (zero_response) {

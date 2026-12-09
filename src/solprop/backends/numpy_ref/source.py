@@ -409,6 +409,7 @@ class StageSource:
                 grids.crop_index,
                 n_to=grids.n_to,
                 pad_scale=grids.pad_scale,
+                kind=self._kind,
                 transform_weights=bundle.transform_weights,
                 dispersive_densities=bundle.dispersive_kerr_densities,
             )

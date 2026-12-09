@@ -307,9 +307,8 @@ What applies it, and what does not:
   $J_0(u_m r/a)$ shape. A set the connection is not derived for (a tube lattice, a
   sparse or mixed set, tabulated modes) stays adiabatic and warns
   ({class}`~solprop.exceptions.AdiabaticTaperWarning`).
-* **What it refuses**, by name and naming the opt-out: an envelope grid (no coupled
-  flow is built on its frequency axis), the `modified` noise model (the default `input`
-  draw is admitted), a second field component, and a
+* **What it refuses**, by name and naming the opt-out: the `modified` noise model (the
+  default `input` draw is admitted), a second field component, and a
   radius profile without an analytic slope (the connection is $a'/a$). Beside a `wall`,
   `taper_coupling=False` is refused: the wall carries the connection.
 * **The step.** As with a wall, the interaction picture inverts the flow over each

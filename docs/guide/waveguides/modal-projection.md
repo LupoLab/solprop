@@ -54,7 +54,11 @@ where the map does, and a map tabulated there would carry columns no state can r
 The one-sided spectrum is doubled away from its zero and Nyquist bins, which is exactly
 {func}`solprop.fourier.analytic_signal`'s convention, so one inverse transform per node
 and component gives the analytic field $\mathbf E_a(t)$ whose real part is the physical
-field. This reconstructed field is in V/m; its squared modulus is not a power
+field. On an envelope grid the state is already the analytic signal's spectrum about the
+carrier, so nothing is doubled: the spectrum is placed in the fine spectrum's leading and
+trailing bins, in FFT order, and one complex inverse transform gives the complex envelope,
+whose product with the carrier is $\mathbf E_a(t)$.
+This reconstructed field is in V/m; its squared modulus is not a power
 in watts. Physical power uses the electric and magnetic fields through the
 Poynting pairing described in [power and intensity](../results/power-and-intensity.md).
 
@@ -105,8 +109,9 @@ $n_2$. A declared $n_2$ is converted with
 $\chi^{(3)} = 4\varepsilon_0 c\,n_0^2 n_2/3$ against the region's **own** linear index,
 and is then constant across the band.
 
-**The route's cubic is the real one.** `kerr_form="real"`, the default, evaluates the
-real-field cubic the field-grid routes elsewhere in this manual evaluate,
+**On a field grid the route's cubic is the real one.** `kerr_form="real"`, the default
+there, evaluates the real-field cubic the field-grid routes elsewhere in this manual
+evaluate,
 
 $$\mathbf P = \varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\,\mathbf E ,
   \qquad \mathbf E = \operatorname{Re}\mathbf E_a ,$$
@@ -119,6 +124,10 @@ $$\mathbf P = \frac{\varepsilon_0\chi^{(3)}}{4}
 
 which carries the fundamental band alone — what an envelope route models, and therefore
 what a like-for-like comparison with {func}`~solprop.driver.interface.prop_gnlse` wants.
+It is the default, and the only form, on an envelope grid. There $\mathbf E$ is the
+complex envelope, whose carrier cancels from the form, and the polarisation is
+transformed back without taking its real part
+([on an envelope grid](general-modal.md#on-an-envelope-grid)).
 The terms with two unconjugated factors and one conjugated factor in the real
 cubic sum to $\operatorname{Re}$ of the analytic-signal polarisation above.
 This identifies the fundamental contribution when it is spectrally separated
@@ -140,7 +149,8 @@ one a run used is in its record, as the `model_id` `isotropic-kerr-real` or
 The real cubic needs room for its harmonic: the source is evaluated on the fine grid and
 cropped back, so the folded harmonic must land outside the coarse band, which it does
 exactly when $n_{to} \ge 2 n_t$ — `FieldGrid`'s default `ffac=6`. A narrower grid is
-**refused by name** rather than aliased into.
+**refused by name** rather than aliased into, and so is an envelope grid, which holds no
+harmonic band.
 
 **The delayed response: the silica tensor Raman model.** A region may declare
 {class}`~solprop.nonlinear.raman.SilicaTensorResponse` beside its `MaterialKerr`, and

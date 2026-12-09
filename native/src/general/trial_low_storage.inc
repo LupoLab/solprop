@@ -741,7 +741,8 @@ void GeneralWorkspace::low_storage_modal_input(const std::size_t pass) {
         if (terms.general)
           terms.general_scaled(column, index) =
               value *
-              (terms.general_pad * general_doubling(terms.crop(index), terms.n_to));
+              (terms.general_pad * general_doubling(terms.crop(index), terms.n_to,
+                                                    terms.general_one_sided));
         for (std::size_t gap = index; gap < gaps; gap += n)
           terms.zero_gaps(column, gap, gap + 1);
       });

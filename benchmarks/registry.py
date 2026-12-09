@@ -40,6 +40,7 @@ SETS = (
     "sep47",
     "sep55",
     "sep57",
+    "general-envelope",
 )
 TRACKING = "tracking"
 STEPPERS = ("default", "multistep", "multistep-interaction", "rk")
@@ -798,6 +799,34 @@ _SEP57 = (
     ),
 )
 
+# #208: each SEP 55 case on its envelope grid, and the field grid's like-for-like twin
+# with the same analytic-signal cubic at the smallest oversampling (ffac 2.2), over the
+# same length (benchmarks.guides.GRIN_TWINS).
+_TWIN_LABELS = {
+    "envelope": "envelope grid, analytic cubic",
+    "analytic": "field grid at ffac 2.2, analytic cubic",
+}
+_TWIN_SIZES = {
+    "grin_long": {"envelope": (27648, 27648), "analytic": (55296, 55296)},
+    "grin_wide": {"envelope": (4096, 4096), "analytic": (9216, 9216)},
+}
+_SEP55_TWINS = tuple(
+    Case(
+        f"{case.name}_{twin}",
+        1,
+        ("general-envelope",),
+        case.interface,
+        case.builder,
+        case.length,
+        (case.dimensions[0], *sizes),
+        f"{case.source}; {_TWIN_LABELS[twin]}",
+        widths=case.widths,
+        planes=case.planes,
+    )
+    for case in _SEP55
+    for twin, sizes in _TWIN_SIZES[case.name].items()
+)
+
 CASES = {
     case.name: case
     for case in (
@@ -809,6 +838,7 @@ CASES = {
         *_SEP47,
         *_SEP55,
         *_SEP57,
+        *_SEP55_TWINS,
     )
 }
 CASES["smoke"] = Case(

@@ -747,14 +747,14 @@ def _lower_dispersive(native: _core.Problem, problem: PropagationProblem) -> Non
     rebuilt natively at every stage whose densities change, from its channels' ``g^4``
     (``mixture_filter``'s arithmetic); the first species' stand until then. On the
     general modal route each group's key is its region and every node's region is
-    packed beside them; the route's grid is a field grid.
+    packed beside them, on either grid kind.
     """
     leaf = problem.responses.dispersive_kerr
     if leaf is None:
         return
     tables = problem.transform.modal_tables
     general = tables is not None
-    kind = "field" if general else problem.grid_kind
+    kind = problem.grid_kind
     form = (
         ("real" if leaf.sector == "full" else "conserving")
         if kind == "field"

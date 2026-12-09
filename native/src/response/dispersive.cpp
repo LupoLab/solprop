@@ -593,11 +593,14 @@ void require_dispersive(const Problem& problem) {
     throw std::invalid_argument("dispersive_form must be 0, 1 or 2");
   const auto form = static_cast<DispersiveForm>(problem.dispersive.form);
   const bool general = problem.general.enabled;
-  // The general route synthesises its own analytic signal on the real field family;
-  // elsewhere the family follows the sector.
+  // The general route synthesises its own analytic signal on a field grid's real
+  // family, and takes an envelope grid's envelope family with the conserving sector
+  // alone; elsewhere the family follows the sector.
   const bool family_fits =
-      general ? problem.dims.family == FieldFamily::field_real &&
-                    form != DispersiveForm::harmonic
+      general ? (problem.dims.family == FieldFamily::field_real &&
+                 form != DispersiveForm::harmonic) ||
+                    (problem.dims.family == FieldFamily::envelope &&
+                     form == DispersiveForm::conserving)
               : (problem.dims.family == FieldFamily::field_real &&
                  form == DispersiveForm::real) ||
                     (problem.dims.family == FieldFamily::field_analytic &&
@@ -609,8 +612,8 @@ void require_dispersive(const Problem& problem) {
         "the dispersive form does not fit the field family: a field grid's full cubic "
         "takes the real family, its number-conserving sector the analytic one (the "
         "general modal route's both the real one), and an envelope's both sectors the "
-        "envelope family");
-  const std::size_t bins = problem.dims.family == FieldFamily::envelope && !general
+        "envelope family (the general modal route's its conserving sector alone)");
+  const std::size_t bins = problem.dims.family == FieldFamily::envelope
                                ? problem.dims.n_to
                                : problem.dims.n_to / 2 + 1;
   const std::size_t channels = problem.dispersive.coefficients.size();
@@ -1654,7 +1657,10 @@ GeneralDispersive::GeneralDispersive(const Problem& problem, CpuExecutionPool& p
         "the general dispersive response runs on the general modal route");
   require_size(stage_.spectrum.extent(0), rows_, "chunk rows");
   spectrum_bins_ = real_ ? n_to_ / 2 + 1 : n_to_;
-  shifted_ = !real_ && !weights_.symmetric();
+  // A field grid's analytic signal has its zero-frequency bin at fine bin zero; an
+  // envelope grid's fine bin zero is the carrier, and nothing is shifted there.
+  shifted_ =
+      !real_ && !weights_.symmetric() && problem.dims.family != FieldFamily::envelope;
   const auto fields = weights_.fields() * rows_;
   const auto products = weights_.products() * rows_;
   kernels_ = pool.get(CpuOperation::stage, products * n_to_);

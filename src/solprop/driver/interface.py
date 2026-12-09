@@ -515,7 +515,7 @@ def prop_waveguide(  # numpydoc ignore=PR01
     channel: int | str | None = None,
     incident: SpatialPulse | None = None,
     coupling: CouplingModel | None = None,
-    kerr_form: KerrForm = "real",
+    kerr_form: KerrForm | None = None,
     pressure_floor: float | None = None,
     vacuum_end: VacuumEnd | None = None,
     wavelength: float,

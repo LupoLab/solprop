@@ -39,6 +39,7 @@ from scipy.special import j0
 
 from solprop import fourier, stats
 from solprop.exceptions import ModeError, OutputError, TranslationError
+from solprop.grid import TimeGrid
 from solprop.modes.guide import ModalGuide
 from solprop.modes.path import path_rule, path_snapshot
 from solprop.modes.protocol import ChannelLabel
@@ -505,9 +506,9 @@ def _spectra(
     if not np.array_equal(grid.omega, omega):
         msg = (
             f"the reference is tabulated on {omega.size} frequencies from "
-            f"{omega[0]:.6e} to {omega[-1]:.6e} rad/s and the file's "
-            f"grid carries {grid.omega.size} from {grid.omega[0]:.6e} to "
-            f"{grid.omega[-1]:.6e}: rebuild the route on this run's own grid"
+            f"{np.min(omega):.6e} to {np.max(omega):.6e} rad/s and the file's "
+            f"grid carries {grid.omega.size} from {np.min(grid.omega):.6e} to "
+            f"{np.max(grid.omega):.6e}: rebuild the route on this run's own grid"
         )
         raise OutputError(msg)
     reference = _plane_reference(tables, guide, _plane_position(output, index))
@@ -620,6 +621,24 @@ def reference_tables(output: Output, *, guide: ModalGuide) -> ReferenceTables:
     return _reference(output, "electric_field", guide, None)
 
 
+def _carried(
+    grid: TimeGrid, spectrum: Complex[np.ndarray, "*batch n_omega"]
+) -> Complex[np.ndarray, "*batch n_t"]:
+    """Return the analytic signal of a stored spectrum with its carrier, internal sign.
+
+    :func:`solprop.stats.analytic_field` returns an envelope grid's carrier-free
+    envelope ``A``, which serves every power and every cycle-averaged product, where the
+    carrier cancels; a real field is ``Re E_a`` with ``E_a = A exp(i omega0 t)`` in the
+    internal convention, at the grid's own samples. Those are the real field's exact
+    values at those instants, and a narrow envelope grid's step may not resolve the
+    carrier between them (:func:`solprop.processing.fields.real_field_oversampling`).
+    """
+    signal = stats.analytic_field(grid, spectrum)
+    if grid.kind == "envelope":
+        signal = signal * np.exp(1j * grid.omega0 * grid.t)
+    return signal
+
+
 def electric_field(
     output: Output,
     *,
@@ -658,7 +677,9 @@ def electric_field(
     analytic : bool, optional
         Return the complex analytic signal instead of the real physical field. The
         real field is ``numpy.real`` of it, and the two flux accessors differ in
-        exactly this choice.
+        exactly this choice. On an envelope grid both carry the carrier the stored
+        envelope removed, sampled at the grid's own instants, which a narrow band's
+        step may not resolve between them.
     convention : {'optics', 'fft'}, optional
         Sign convention of the analytic signal, as every other accessor of
         :mod:`solprop.processing` takes it and with the same default: the optics
@@ -682,7 +703,7 @@ def electric_field(
     """
     index = _plane_index(output, plane, z)
     spectrum, _, _ = _spectra(output, index, "electric_field", guide, tables)
-    signal = stats.analytic_field(grid_of(output), spectrum)
+    signal = _carried(grid_of(output), spectrum)
     return _in_convention(signal, convention) if analytic else np.real(signal)
 
 
@@ -743,7 +764,7 @@ def magnetic_field(
     """
     index = _plane_index(output, plane, z)
     _, spectrum, _ = _spectra(output, index, "magnetic_field", guide, tables)
-    signal = stats.analytic_field(grid_of(output), spectrum)
+    signal = _carried(grid_of(output), spectrum)
     return _in_convention(signal, convention) if analytic else np.real(signal)
 
 
@@ -922,8 +943,8 @@ def instantaneous_flux(
     )
     grid = grid_of(output)
     flux = _longitudinal(
-        np.real(stats.analytic_field(grid, electric)),
-        np.real(stats.analytic_field(grid, magnetic)),
+        np.real(_carried(grid, electric)),
+        np.real(_carried(grid, magnetic)),
         cycle_averaged=False,
     )
     return flux if density else np.einsum("q,qt->t", weights, flux)

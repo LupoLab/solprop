@@ -118,14 +118,7 @@ def general_guide(
     one of ``blocks``.
     """
     grid = general_grid() if grid is None else grid
-    lo, hi = (
-        band
-        if band is not None
-        else (
-            float(grid.omega[grid.active_mask][0]),
-            float(grid.omega[grid.active_mask][-1]),
-        )
-    )
+    lo, hi = band if band is not None else grid.active_band
     provider = make_provider(
         radius=radius,
         descriptors=descriptors,
@@ -201,11 +194,13 @@ def grin_provider(*, elements=64, count=2, kerr=None):
     )
 
 
-def grin_guide(grid=None, *, elements=64, knots=5, n_r=2, kerr=None):
-    """Build the graded-index guide over a grid's whole active band."""
+def grin_guide(grid=None, *, elements=64, knots=5, n_r=2, kerr=None, band=None):
+    """Build the graded-index guide over a grid's whole active band.
+
+    ``band`` supplies that interval directly, in rad/s, as :func:`general_guide`'s.
+    """
     grid = grin_grid() if grid is None else grid
-    active = grid.omega[grid.active_mask]
-    lo, hi = float(active[0]), float(active[-1])
+    lo, hi = band if band is not None else grid.active_band
     provider = grin_provider(elements=elements, kerr=kerr)
     return ModalGuide.from_provider(
         provider,

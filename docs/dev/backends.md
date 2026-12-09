@@ -390,8 +390,14 @@ which synthesises a three-component analytic field at the guide's own quadrature
 the *frequency* domain — a general guide's profile is complex and frequency dependent, so
 a real static matrix in the time domain cannot carry it — evaluates the material's own
 response there and projects the real polarisation back with the record's reciprocal map,
-chunked over nodes by a ledger of its own. It is admitted in exactly one combination — a
-field grid, a certified identity `linear.modal_metric` or the dense metric of a declared
+chunked over nodes by a ledger of its own. On an envelope grid the state is already the
+analytic signal's spectrum about the carrier: the synthesised spectrum is placed at the
+envelope's two FFT-order runs without doubling, the analytic cubic (the only form there)
+is evaluated on the complex envelope, whose carrier cancels from it, and the complex
+polarisation is transformed forward without its real part; a delayed term's drive
+`Re(E_k E_l*)/2` is the same, multiplied by the complex envelope. It is admitted in
+exactly one combination — a field grid or an envelope grid with the analytic cubic, a
+certified identity `linear.modal_metric` or the dense metric of a declared
 unitary change of basis, the tables' own execution maps (at one interval of degree zero
 for a constant guide; any sections and degree for a moving one, below), `n_pol = 1`, the
 constant unit `power_weight` and each region's declared responses — the instantaneous
@@ -1080,7 +1086,9 @@ frequency-dependent map of three Cartesian components.
   too, so the two backends cannot read a record differently: the per-node `chi3 T`, the form from `model_id`, and the delayed response's
   owners, tensors and weighted kernel spectra.
 - **Plans.** Per node chunk, a complex inverse of the doubled one-sided spectrum (the analytic
-  signal) and a real forward of the polarisation; on the host the real form reads its field
+  signal) and a real forward of the polarisation, or on an envelope grid a complex inverse of
+  the undoubled envelope spectrum and a complex forward of the complex polarisation into an
+  `n_to`-wide source; on the host the real form reads its field
   from a complex-to-real inverse with the doubled bins halved, half the inverse transform's
   work. With a delayed response, a real pair on the doubled axis over the six stored pair
   histories. A partial last chunk has its own plans on views of the same buffers. Built once;
@@ -1093,8 +1101,11 @@ frequency-dependent map of three Cartesian components.
   sample (a matrix-vector product per bin), not a GEMM, so the loops run the bin innermost over
   contiguous rows, and the projection reduces per output bin, so the result does not depend on
   the thread count on the host (tested against the stage's rounding bound; a device's summation
-  order is §4's). The pad scale and the analytic doubling go on the channel spectra, and the
-  inverse transform's `1/n_to` on the transform.
+  order is §4's). The pad scale and the analytic doubling (none on an envelope grid) go on the
+  channel spectra, and the inverse transform's `1/n_to` on the transform. The synthesis and
+  the projection reach the fine spectrum through `general_fine_bin`: a field grid's crop is
+  one run, an envelope grid's two, and a host projection block that straddles the split takes
+  two vector loops.
 - **The stage** combines the state onto the coarse grid once, evaluates the source, and
   finishes through the same crop, prefactor, window, frame and accumulation kernel as every
   other route; a guide with no responding region skips the contraction and its transform, as
@@ -1260,7 +1271,8 @@ Everywhere the multipliers move off the nodes, to wherever the route already hol
   depends on frequency, so the input multipliers act *in synthesis*: on each node chunk's
   synthesised spectrum, one batched inverse transform giving the filtered analytic signals. The
   products are formed on the real field (the full sector, `kerr_form="real"`) or on the analytic
-  signals (the conserving one) through the three-component isotropic contraction, at the nodes of
+  signals (the conserving one, and on an envelope grid the only one, on its complex envelopes,
+  with nothing shifted) through the three-component isotropic contraction, at the nodes of
   each channel's region and zero elsewhere, and their spectra are added to the chunk's polarisation
   spectrum before the projection. The route has no collar. A guide whose only nonlinear region is a
   gas carries no regional tensor; its identically zero contraction and transform are skipped and
@@ -1814,7 +1826,8 @@ signal, as the record's `model_id` declares, with the component count a template
 parameter -- on the real field the reference's symmetric contraction (each node's
 coefficients formed once per team), on the analytic signal the dense one; the six symmetric pair histories on the doubled axis through the engine's Raman
 FFT provider (vDSP on macOS) and their two delayed tensors; one real forward transform of
-the real polarisation; and the projection with `Q`, accumulated over chunks, times
+the real polarisation (on an envelope grid, one complex forward transform of the complex
+polarisation, with no doubling on the way in); and the projection with `Q`, accumulated over chunks, times
 `-i omega`. The synthesis, the instantaneous contraction and the projection are team
 kernels over contiguous samples and bins, every sum in the reference's order. On a device
 the projection is its own kernel — whole teams, the rows split across threads and their

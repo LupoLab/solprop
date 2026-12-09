@@ -508,6 +508,19 @@ against 328.2 s in its own pass (medians of three, 2026-12-09), so the remainder
 its own pass and the profile adds no state there beyond `LowStorageRungeKutta()`'s stage
 register.
 
+### The general route on an envelope grid (#208)
+
+The `general-envelope` set runs each SEP 55 window twice more: `grin_long_envelope` and
+`grin_wide_envelope` on the envelope grid of the same limits and window (the analytic
+cubic, 27 648 and 4 096 samples), and `grin_long_analytic` and `grin_wide_analytic` on the
+field grid at its smallest `ffac` of 2.2 with the same cubic (55 296 and 9 216 samples), so
+that the like-for-like comparison isolates the grid. On an AMD EPYC 7763 at 16 threads
+(2026-12-09, a shared node, noise off, two timed runs each) the 27 steps of `grin_long`
+took 8.15 s on the envelope grid, 11.63 s on its field twin and 42.06 s on the default
+field run, and those of `grin_wide` 2.73 s, 2.83 s and 3.94 s. The like-for-like gain is
+small where per-bin work dominates: the two grids have about the same number of active
+bins.
+
 ### General-route symmetric contraction
 
 The real cubic over its ten symmetric monomials instead of 81 + 3 dense products

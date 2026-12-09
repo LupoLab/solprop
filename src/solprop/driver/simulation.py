@@ -3301,7 +3301,7 @@ class Simulation(Displayed):
         channel: int | str | None = None,
         incident: SpatialPulse | None = None,
         coupling: CouplingModel | None = None,
-        kerr_form: KerrForm = "real",
+        kerr_form: KerrForm | None = None,
         pressure_floor: float | None = None,
         vacuum_end: VacuumEnd | None = None,
         wavelength: float,
@@ -3452,18 +3452,19 @@ class Simulation(Displayed):
             ``CouplingModel("vector_paraxial", model_error=...)``, whose budget the
             guide's contrast, closure and angular content must fit (SEP 31, section
             4.3); a strongly guiding core is refused. Requires `incident`.
-        kerr_form : {'real', 'analytic'}, optional
+        kerr_form : {'real', 'analytic'} or None, optional
             Which instantaneous cubic a general modal run's material regions respond
-            with. ``"real"``, the default, is the real-field cubic
-            ``P = eps0 chi3 (E.E) E`` the channel field route evaluates, third harmonic
-            included; ``"analytic"`` is the analytic-signal form
-            ``eps0 chi3 (2 |E|^2 E + (E.E) E*) / 4``, which carries the fundamental
-            band alone and is what a comparison with an envelope route wants. The real
-            form needs a grid with ``n_to >= 2 n_t``, which is ``FieldGrid``'s default
-            ``ffac=6``, and is refused on a narrower one. Under one of SEP 6's
-            dispersive electronic policies a region's gas fill takes the dispersive
-            cubic in the matching sector: ``"real"`` its full cubic, ``"analytic"``
-            its number-conserving sector. Requires `provider`.
+            with. ``"real"`` is the real-field cubic ``P = eps0 chi3 (E.E) E`` the
+            channel field route evaluates, third harmonic included; ``"analytic"`` is
+            the analytic-signal form ``eps0 chi3 (2 |E|^2 E + (E.E) E*) / 4``, which
+            carries the fundamental band alone. ``None``, the default, follows the
+            grid: ``"real"`` on a field grid and ``"analytic"`` on an envelope grid
+            (`envelope`, or an ``EnvelopeGrid`` as `grid`), where the real form is
+            refused. The real form needs a field grid with ``n_to >= 2 n_t``, which
+            is ``FieldGrid``'s default ``ffac=6``, and is refused on a narrower one.
+            Under one of SEP 6's dispersive electronic policies a region's gas fill
+            takes the dispersive cubic in the matching sector: ``"real"`` its full
+            cubic, ``"analytic"`` its number-conserving sector. Requires `provider`.
         pressure_floor : float or None, optional
             Lowest pressure the fill is allowed to reach, bar; ``None`` takes
             :data:`solprop.profiles.DEFAULT_PRESSURE_FLOOR_FRACTION` of the highest
@@ -3500,6 +3501,8 @@ class Simulation(Displayed):
         envelope : bool, optional
             Propagate an envelope. Plasma is off by default; explicit ``plasma=True``
             selects cycle averaging of instantaneous rates. Plasma forbids THG.
+            Beside `provider`, the general modal route propagates on the envelope
+            grid with the analytic-signal cubic (`kerr_form`).
         fwhm : float or None, optional
             Pulse duration at half maximum, s.
         width : float or None, optional
@@ -3738,7 +3741,7 @@ class Simulation(Displayed):
             ("channel", channel),
             ("incident", incident),
             ("coupling", coupling),
-            ("kerr_form", None if kerr_form == "real" else kerr_form),
+            ("kerr_form", kerr_form),
         ):
             if value is not None:
                 msg = (

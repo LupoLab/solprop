@@ -1361,7 +1361,7 @@ class NumpyWorkspace:
         general: dict[str, int] = dict.fromkeys(_GENERAL_LEDGER_ROWS, 0)
         maps = self.stage_source.general
         if maps is not None:
-            general = general_memory(maps, problem.grids.n_to)
+            general = general_memory(maps, problem.grids.n_to, problem.grid_kind)
         return adams_memory(problem, self._stepper) | {
             # The rows' one definition, in `solprop.backends.memory`.
             **reference_base_memory(

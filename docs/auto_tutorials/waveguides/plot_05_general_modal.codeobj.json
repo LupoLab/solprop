@@ -785,57 +785,48 @@
    "name": "EnvelopeGrid"
   }
  ],
- "envelope_grid.active_mask": [
+ "envelope_grid.active_band": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop.grid",
    "module_short": "solprop.grid",
-   "name": "EnvelopeGrid.active_mask"
+   "name": "EnvelopeGrid.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop",
    "module_short": "solprop",
-   "name": "EnvelopeGrid.active_mask"
+   "name": "EnvelopeGrid.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop.grid",
    "module_short": "solprop.grid",
-   "name": "TimeGrid.active_mask"
+   "name": "TimeGrid.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop",
    "module_short": "solprop",
-   "name": "TimeGrid.active_mask"
+   "name": "TimeGrid.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop._display",
    "module_short": "solprop._display",
-   "name": "Displayed.active_mask"
+   "name": "Displayed.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop",
    "module_short": "solprop",
-   "name": "Displayed.active_mask"
-  }
- ],
- "envelope_grid.omega": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
+   "name": "Displayed.active_band"
   }
  ],
  "field": [
@@ -929,57 +920,48 @@
    "name": "FieldGrid"
   }
  ],
- "grid.active_mask": [
+ "grid.active_band": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop.grid",
    "module_short": "solprop.grid",
-   "name": "FieldGrid.active_mask"
+   "name": "FieldGrid.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop",
    "module_short": "solprop",
-   "name": "FieldGrid.active_mask"
+   "name": "FieldGrid.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop.grid",
    "module_short": "solprop.grid",
-   "name": "TimeGrid.active_mask"
+   "name": "TimeGrid.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop",
    "module_short": "solprop",
-   "name": "TimeGrid.active_mask"
+   "name": "TimeGrid.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop._display",
    "module_short": "solprop._display",
-   "name": "Displayed.active_mask"
+   "name": "Displayed.active_band"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop",
    "module_short": "solprop",
-   "name": "Displayed.active_mask"
-  }
- ],
- "grid.omega": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
+   "name": "Displayed.active_band"
   }
  ],
  "grid.omega0": [

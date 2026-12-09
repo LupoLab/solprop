@@ -24,8 +24,8 @@ It is reached through the waveguide entry points, with one extra argument:
 {func}`~solprop.driver.interface.prop_waveguide` take a `provider=` in place of a gas
 fill. What the route supports, and what it refuses rather than approximates, is set out
 in the last two sections of this page; read them before planning a run. In short: the route
-runs on **a field grid, for a guide of constant geometry or a solid guide whose geometry
-moves along z**, on `numpy_ref` and the native backend (its CPU build and
+runs on **a field grid or an envelope grid, for a guide of constant geometry or a solid
+guide whose geometry moves along z**, on `numpy_ref` and the native backend (its CPU build and
 its CUDA and HIP device builds alike); a coupled flow runs on all of them too. A general
 modal run writes, reads back and resumes an HDF5 file, and a scan point writes one. A
 declared basis over a block that is
@@ -74,11 +74,11 @@ strand = ModalGuide.from_step_index(
 
 # 2. The guide: the provider, solved on its own node rule at its own knots, over
 #    the run's whole ACTIVE band -- twice the declared one, see below.
-active = grid.omega[grid.active_mask]
+low, high = grid.active_band
 guide = ModalGuide.from_provider(
     strand,
-    np.linspace(0.99 * active[0], 1.01 * active[-1], 13),
-    nodes=strand.node_rule(0.99 * float(active[0]), n_r=24),
+    np.linspace(0.99 * low, 1.01 * high, 13),
+    nodes=strand.node_rule(0.99 * low, n_r=24),
 )
 
 # 3. The run. The guide supplies its own channels, so `modes` is empty.
@@ -224,9 +224,9 @@ so the `FieldGrid` above, declared over 790–890 nm, has an active band of
 it, at the low end of which a weakly bound mode reaches furthest into the cladding and a
 truncating node rule discards most of it. Outside the table's own knots the stored
 reference is an explicit zero, and a run that reaches there is refused with both bands
-in the message rather than propagated against zeros. An `EnvelopeGrid` of the same
-window has a slightly wider active band, so a guide meant to serve a comparison against
-{func}`~solprop.driver.interface.prop_gnlse` has to cover the union of the two. The
+in the message rather than propagated against zeros. `grid.active_band` gives the band's
+two ends on either grid kind. An `EnvelopeGrid` of the same window has a slightly wider
+active band, so a guide meant to serve both grids has to cover the union of the two. The
 *knots* must span the active band; whether every *channel* must be bound across it
 depends on the provider ([channels over part of the band](#channels-over-part-of-the-band)).
 
@@ -336,6 +336,51 @@ A guide whose geometry moves, and a guide that declares a channel basis or degen
 blocks, cannot have a partial channel; each is refused by name
 ([declared, refused, recorded](#declared-refused-recorded)).
 
+## On an envelope grid
+
+The route runs on an {py:class}`~solprop.grid.EnvelopeGrid` as it does on a field grid,
+with the same guide, the same launch and the same statistics. Only the instantaneous
+cubic's analytic form is carried there, because an envelope grid holds the fundamental
+band and not its third harmonic:
+
+* `kerr_form` defaults to `None`, which takes the grid's own form: `"real"` on a field
+  grid and `"analytic"` on an envelope grid. An explicit `"real"` on an envelope grid is
+  refused by name.
+* The silica tensor Raman model, a gas region's electronic response and SEP 6's
+  dispersive cubic (its number-conserving sector) are carried as on a field grid.
+* A moving guide, a declared basis, a split block's coupled flow and channels over part
+  of the band are all admitted. So are the capillary's coherent wall and its taper
+  coupling ([the coherent wall](coherent-wall.md#the-coherent-wall)).
+
+The cubic is evaluated on the envelope's own time axis, with no carrier, so it needs no
+real-signal oversampling. A field grid has to sample the carrier, and on a broad band it
+needs far more samples per step than an envelope grid. These are the fine time samples
+per node and component for a 6 ps window from 600 to 2100 nm about 1064 nm, as for a
+graded-index fibre with seven channels on a 100 µm core:
+
+| grid | fine time samples | spectral bins |
+|---|---|---|
+| `FieldGrid`, default oversampling, real cubic | 24 576 | 6 145 |
+| `FieldGrid`, `ffac=2.2` (the least), analytic cubic | 9 216 | 4 609 |
+| `EnvelopeGrid`, analytic cubic | 4 096 | 4 096 |
+
+How much of that saving reaches the step depends on the backend. The node transforms are
+only part of a step: the per-node cubic, the synthesis and the projection scale with the
+spectral bins and the channels, and an envelope grid has almost as many active bins as
+the field grid.
+
+An envelope grid at its default oversampling keeps the product of three envelopes'
+spectra inside the window, but not entirely clear of its edges. On the window above,
+for that fibre at 50 kW over 0.12 mm, doubling the envelope grid's oversampling moved the output by
+$1\times10^{-7}$ of its peak, a part in $3\times10^{4}$ of the nonlinear phase. Make
+the same check on your own window before relying on the default.
+
+An envelope run agrees with the field run on the bins the two grids share, to the
+rounding of the two runs, when the field run takes the analytic cubic and the two
+grids' bins coincide. The test suite checks this for a step-index pair, a split block, a
+graded-index guide, a moving guide, a Raman region and a gas region, and for the wall and
+the taper.
+
 ## Noise, statistics and what comes back
 
 Because the basis is orthonormal in true power, **one photon per channel per bin already
@@ -437,7 +482,7 @@ it.
 |---|---|---|
 | the guide: a provider, its material regions and their responses, solved on its own node rule at knots spanning the run's **active** band | `ModalGuide.from_provider(provider, omega, nodes=...)` | [running one](#running-one), [the three objects](modal-projection.md#the-three-objects) |
 | each region's response: the instantaneous cubic by `chi3=`, or by `n2=` with the wavelength `at=` it was measured at, and the silica tensor Raman model beside it; or a gas fill, whose law the run's electronic policy sets | `MaterialRegion(..., (MaterialKerr(...), SilicaTensorResponse(...)))`, `MaterialRegion(..., (GasKerr(mixture),))` | [the response at a node](modal-projection.md#the-response-at-a-node) |
-| the cubic's form | `kerr_form="real"` (the default, third harmonic included) or `"analytic"` | [the response at a node](modal-projection.md#the-response-at-a-node) |
+| the cubic's form | `kerr_form="real"` (third harmonic included) or `"analytic"`; the default follows the grid: real on a field grid, analytic on an envelope grid | [the response at a node](modal-projection.md#the-response-at-a-node) |
 | the launch | `channel=` (an index or a label) or `incident=` (a `SpatialPulse` coupled under `coupling=`, of which the captured share enters) | [running one](#running-one) |
 | how a channel that is not bound across the band is treated: carried from its limit (the default), refused, or carried from a raised limit, with or without a channel collar | `cutoff=`, `limits=` and `cutoff_collar=` on `from_provider` and `on_grid` | [channels over part of the band](#channels-over-part-of-the-band) |
 | a unitary change of basis — of an exactly degenerate block, which stays diagonal, or of a split one, which becomes a coupled flow | `basis=` and `degenerate_blocks=` on `from_provider` | [declaring a circular basis](modal-bases.md#declaring-a-circular-basis), [a split block](modal-bases.md#a-declared-basis-of-a-block-that-is-only-nearly-degenerate) |
@@ -461,7 +506,8 @@ at the translation layer and in the backend.
   and a resume across a change of supports
   ([channels over part of the band](#channels-over-part-of-the-band)).
 * An `n2` with no `at=` whose conversion to $\chi^{(3)}$ moves by more than one per cent
-  across the band, and the real cubic on a grid with no room for its harmonic.
+  across the band; the real cubic on a field grid with no room for its harmonic, and on
+  any envelope grid ([on an envelope grid](#on-an-envelope-grid)).
 * A nonunitary basis, or one acting outside a declared block; and beside a split block,
   the `modified` noise model (its kept-apart draw's transport through a coupled flow is
   not measured; the `input` draw is part of the launch and is admitted) and a block
@@ -507,9 +553,11 @@ CPU build and its CUDA and HIP device builds:
   `prop_waveguide(..., provider=guide)`, with the launch, the noise draw, the statistics
   above, in-memory results and an HDF5 file that reads back and resumes;
 * the three-component nonlinear source, chunked over nodes with its own memory ledger;
-* the instantaneous cubic in two declared forms, `kerr_form="real"` (the default, third
-  harmonic included) and `"analytic"`, and the silica tensor Raman model as a region's
-  declared delayed response;
+* the instantaneous cubic in two declared forms, `kerr_form="real"` (third harmonic
+  included; the default on a field grid) and `"analytic"` (the default, and the only
+  form, on an envelope grid), and the silica tensor Raman model as a region's declared
+  delayed response;
+* a **field** or an **envelope** grid ([on an envelope grid](#on-an-envelope-grid));
 * a region's gas fill under the run's electronic policy, the dispersive cubic of SEP 6
   on every backend;
 * a declared **unitary change of basis**, with its circular-pair constructor, its dense
@@ -533,7 +581,8 @@ CPU build and its CUDA and HIP device builds:
   of the active band, with launches and noise cut to it and the edge report
   ([channels over part of the band](#channels-over-part-of-the-band)).
 
-The route admits one combination and no other: a **field** grid; an identity metric
+The route admits one combination and no other: a **field** grid, or an **envelope**
+grid with the analytic cubic; an identity metric
 whose certified defect is inside the route's budget, or the dense metric of a declared
 unitary change of basis of one; a constant geometry (one Chebyshev interval of degree
 zero along z) or a moving solid guide's sectioned maps beside the frozen-residual flow
