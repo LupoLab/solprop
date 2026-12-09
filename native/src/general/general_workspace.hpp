@@ -137,8 +137,17 @@ public:
                                           const std::vector<double>& windows,
                                           double intensity_factor, bool spectral);
   void finish(double dz);
-  // solprop SEP 57: one phase plane (`trial_plane.inc`).
-  void phase_plane(int kind, double delta);
+  // solprop SEP 57: one phase plane (`trial_plane.inc`), at a taper's numbers.
+  void phase_plane(int kind, double delta, std::span<const double> taper,
+                   std::uint64_t interval);
+  // A power law's `u` and `g` at the nodes for one cross-section, `g` skipped when
+  // empty (`IndexPlanes._fields`).
+  void form_power_law(const RealView& u, const RealView& g, double radius,
+                      double contrast);
+  // The radial remainder's `F diag(u) F^-1` from the remainder's `u`.
+  void compose_remainder();
+  // The remainder back at the profile's entrance, as a fresh load starts it.
+  void reset_remainder();
   void promote_fsal();
   void clear_fsal();
   // The boundary monitor found the temporal collar quiet (solprop SEP 21).
@@ -1122,6 +1131,14 @@ public:
   // and the remainder's mixed bins. Empty without a profile; nothing of the state's
   // size on the Cartesian and line grids (SEP 57 section 6.3, rule 1).
   RealView profile_u_, profile_g_, profile_kperp_sq_;
+  // A taper's (solprop SEP 57 section 4.7): the plane's `u` and `g`, formed for each
+  // plane from its two numbers, the remainder's `u` at its interval's centre, the
+  // interval it was formed for (none at the entrance), and radially the scaled
+  // inverse `diag(u) F^-1` the remainder's matrix is composed from. A power law's
+  // only; `n_nodes` (and `n_r^2`) each, nothing of the state's size.
+  RealView profile_plane_u_, profile_plane_g_, profile_remainder_u_;
+  RealView2 profile_scaled_;
+  std::optional<std::uint64_t> profile_interval_;
   RealView2 profile_coordinates_;
   ComplexView profile_wavenumber_;
   RealView2 profile_forward_, profile_inverse_, profile_matrix_;

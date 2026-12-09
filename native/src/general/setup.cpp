@@ -272,11 +272,17 @@ void GeneralWorkspace::allocate_profile() {
   profile_g_ = RealView("solprop_native.profile.g", nodes);
   profile_kperp_sq_ = RealView("solprop_native.profile.kperp_sq", modes);
   profile_wavenumber_ = ComplexView("solprop_native.profile.wavenumber", n);
-  if (profile.power_law)
+  profile_remainder_u_ = RealView("solprop_native.profile.remainder_u", nodes);
+  if (profile.power_law) {
     profile_coordinates_ =
         RealView2("solprop_native.profile.coordinates", nodes, std::size_t{2});
+    // A taper's plane fields, formed for each plane (solprop SEP 57 section 4.7).
+    profile_plane_u_ = RealView("solprop_native.profile.plane_u", nodes);
+    profile_plane_g_ = RealView("solprop_native.profile.plane_g", nodes);
+  }
   if (problem_.separable_geometry())
     return;
+  profile_scaled_ = RealView2("solprop_native.profile.scaled_inverse", nodes, modes);
   const auto columns = problem_.n_columns();
   profile_forward_ = RealView2("solprop_native.profile.forward", modes, nodes);
   profile_inverse_ = RealView2("solprop_native.profile.inverse", nodes, modes);
@@ -289,8 +295,8 @@ void GeneralWorkspace::allocate_profile() {
 // The profile's `u = -2 Delta f / (1 + sqrt(1 - 2 Delta f))` and `g = |grad(Delta
 // f)|^2 / (1 - 2 Delta f)` at the nodes (`translate.index_profile.local_shape` and
 // `gradient_term`): a power law's formed in a kernel from the nodes' coordinates
-// (`PowerLawProfile.contrast_shape` and `contrast_gradient`), a separable profile's
-// from its arrays; then, radially, `F diag(u) F^-1` and the remainder's column factor
+// (`form_power_law`), a separable profile's from its arrays; the remainder at the
+// entrance (`reset_remainder`); then, radially, the remainder's column factor
 // `-i kappa C`, scaled by the inverse of the stage input's `analytic / n_to` so that it
 // applies to the fine spectrum's gathered bins (`remainder_gather`).
 void GeneralWorkspace::form_profile() {
@@ -300,37 +306,9 @@ void GeneralWorkspace::form_profile() {
   const auto nodes = problem_.dims.n_nodes;
   copy_vector(execution_space_, profile_kperp_sq_, profile.kperp_sq);
   copy_vector(execution_space_, profile_wavenumber_, profile.wavenumber);
-  const auto u = profile_u_;
-  const auto g = profile_g_;
   if (profile.power_law) {
     copy_vector(execution_space_, profile_coordinates_, profile.coordinates);
-    const auto coordinates = profile_coordinates_;
-    const double x0 = profile.centre_x;
-    const double y0 = profile.centre_y;
-    const double radius = profile.radius;
-    const double exponent = profile.exponent;
-    const double contrast = profile.contrast;
-    launch::parallel_for(
-        "solprop_native.profile.power_law",
-        Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, nodes),
-        KOKKOS_LAMBDA(const std::size_t node) {
-          const double dx = coordinates(node, 0) - x0;
-          const double dy = coordinates(node, 1) - y0;
-          const double rho = Kokkos::hypot(dx, dy);
-          const double scaled = rho / radius;
-          const double power = Kokkos::pow(scaled, exponent);
-          const double shape = contrast * (power < 1.0 ? power : 1.0);
-          // d f / dx = p rho^(p-2) dx / a^p inside the core, finite on the axis.
-          const double radial =
-              scaled < 1.0
-                  ? exponent * Kokkos::pow(scaled, exponent - 2.0) / (radius * radius)
-                  : 0.0;
-          const double gx = contrast * radial * dx;
-          const double gy = contrast * radial * dy;
-          const double twice = 2.0 * shape;
-          u(node) = -twice / (1.0 + Kokkos::sqrt(1.0 - twice));
-          g(node) = (gx * gx + gy * gy) / (1.0 - twice);
-        });
+    form_power_law(profile_u_, profile_g_, profile.radius, profile.contrast);
   } else {
     std::vector<double> shape(nodes);
     std::vector<double> term(nodes);
@@ -341,25 +319,20 @@ void GeneralWorkspace::form_profile() {
       shape[node] = -2.0 * value / (1.0 + std::sqrt(1.0 - 2.0 * value));
       term[node] = (gx * gx + gy * gy) / (1.0 - 2.0 * value);
     }
-    copy_vector(execution_space_, u, shape);
-    copy_vector(execution_space_, g, term);
+    copy_vector(execution_space_, profile_u_, shape);
+    copy_vector(execution_space_, profile_g_, term);
   }
+  if (!problem_.separable_geometry()) {
+    copy_vector(execution_space_, profile_forward_,
+                problem_.transform.projection_matrix);
+    copy_vector(execution_space_, profile_inverse_, profile.projection_inverse);
+  }
+  // The remainder at the entrance: `u` itself, and radially `F diag(u) F^-1`.
+  reset_remainder();
   if (problem_.separable_geometry()) {
     execution_space_.fence("solprop_native profile fields");
     return;
   }
-  const auto modes = problem_.dims.n_modes;
-  copy_vector(execution_space_, profile_forward_, problem_.transform.projection_matrix);
-  copy_vector(execution_space_, profile_inverse_, profile.projection_inverse);
-  // `F diag(u) F^-1`, its scaled rows formed in a construction-time buffer.
-  const RealView2 scaled("solprop_native.profile.scaled_inverse", nodes, modes);
-  const auto inverse = profile_inverse_;
-  cartesian_for(
-      "solprop_native.profile.scale_inverse", execution_space_, nodes, modes,
-      KOKKOS_LAMBDA(const std::size_t node, const std::size_t mode) {
-        scaled(node, mode) = u(node) * inverse(node, mode);
-      });
-  engine_gemm(execution_space_, profile_forward_, scaled, profile_matrix_, 0.0);
   // The column factor on the host, once: `-i C kappa` (`IndexPlanes`'s), times
   // `n_to / analytic` where the stage input is `analytic / n_to` of the lab field.
   const auto n = problem_.dims.n_omega;
@@ -1893,10 +1866,12 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       // solprop SEP 57: a transverse index profile's node fields, wavenumber and
       // columns; radially its F, F^-1 and F diag(u) F^-1, its column factor and its
       // gathered and mixed bins.
-      {"index_profile_fields", bytes(profile_u_, profile_g_, profile_kperp_sq_,
-                                     profile_coordinates_, profile_wavenumber_)},
+      {"index_profile_fields",
+       bytes(profile_u_, profile_g_, profile_kperp_sq_, profile_coordinates_,
+             profile_wavenumber_, profile_plane_u_, profile_plane_g_,
+             profile_remainder_u_)},
       {"index_profile_matrices",
-       bytes(profile_forward_, profile_inverse_, profile_matrix_)},
+       bytes(profile_forward_, profile_inverse_, profile_matrix_, profile_scaled_)},
       {"index_profile_column_factor", bytes(profile_factor_)},
       {"index_profile_buffers", bytes(profile_input_, profile_mixed_)},
       {"state", field},

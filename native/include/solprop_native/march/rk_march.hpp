@@ -135,8 +135,10 @@ public:
   }
   /** Multiply the committed state by one phase plane of a transverse index profile,
       a unit's interval `delta` m, then mask it and drop the stage kept for
-      first-same-as-last (solprop SEP 57 section 4.4). */
-  virtual void plane(march::PlaneKind /*kind*/, double /*delta*/) {
+      first-same-as-last (solprop SEP 57 section 4.4); on a taper, at the plane's own
+      numbers, entering the remainder's interval (section 4.7). */
+  virtual void plane(march::PlaneKind /*kind*/, double /*delta*/,
+                     const std::optional<march::PlaneTaper>& /*taper*/) {
     throw std::logic_error("this engine applies no phase planes");
   }
   /** Whether a step that overwrites the state in place was left partway: the committed

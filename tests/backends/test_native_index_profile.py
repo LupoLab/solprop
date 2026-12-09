@@ -46,6 +46,7 @@ from index_profile_parity import (
     LENGTH,
     SPACES,
     SPACING,
+    TAPER,
     class_r_bound,
     simulation,
 )
@@ -57,7 +58,6 @@ from solprop.exceptions import BackendError
 from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.log import NullReporter
 from solprop.output.hdf5 import open_file
-from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
@@ -248,14 +248,55 @@ def test_native_refuses_three_in_stage_terms_on_a_low_storage_line():
         run.run(progress="none")
 
 
-def test_native_refuses_a_profile_that_varies_along_z():
-    """A taper's numbers would be ignored: refused by name until its native phase."""
-    space, grid = SPACES["radial"], GRIDS["envelope"]
-    taper = PowerLawProfile(0.0088, Linear(26e-6, 24e-6, LENGTH))
-    run = simulation(space, grid, march="low-storage", profile=taper)
-    assert run.run_request().profile_path is not None
-    with pytest.raises(BackendError, match="varies along z"):
-        run.run(progress="none")
+TAPER_CASES = [
+    (space, march, kerr)
+    for space in SPACES
+    for march in ("rk", "low-storage")
+    for kerr in (False, True)
+]
+
+
+@pytest.mark.parametrize(
+    ("space", "march", "kerr"),
+    TAPER_CASES,
+    ids=[
+        f"{space}-{march}-{'kerr' if kerr else 'linear'}"
+        for space, march, kerr in TAPER_CASES
+    ],
+)
+def test_a_taper_on_the_lattice_is_the_references(space, march, kerr):
+    """V14 for a taper on the CPU build (SEP 57 section 4.7).
+
+    Each plane's phase at its own radius and contrast, and the remainder at its
+    interval's centre, composed again where the interval changes; both backends on the
+    taper's lattice, which follows its local ray period.
+    """
+    chosen, grid = SPACES[space], GRIDS["envelope"]
+    runs = {
+        backend: simulation(
+            chosen, grid, march=march, kerr=kerr, backend=backend, profile=TAPER
+        )
+        for backend in ("numpy_ref", "native")
+    }
+    request = runs["native"].run_request()
+    assert request.profile_path is not None
+    assert request.lattice is not None
+    intervals = request.lattice.n_planes - 1
+    outputs = {backend: run.run(progress="none") for backend, run in runs.items()}
+    reference = outputs["numpy_ref"].plane_field(-1, convention="fft")
+    native = outputs["native"].plane_field(-1, convention="fft")
+    for output in outputs.values():
+        assert int(np.count_nonzero(output["step_history/accepted"])) == intervals
+    bound = class_r_bound(
+        chosen, grid, march=march, kerr=kerr, intervals=intervals, taper=True
+    )
+    assert_within(native, reference, bound, what=f"taper {space} {march}")
+    # The guard: the constant entrance profile, on its own lattice, moves the end by
+    # far more than the bound, so the taper's numbers are what is compared.
+    entrance = simulation(chosen, grid, march=march, kerr=kerr, backend="numpy_ref")
+    constant = entrance.run(progress="none").plane_field(-1, convention="fft")
+    moved = np.linalg.norm(constant - reference)
+    assert moved > 1e3 * bound * np.linalg.norm(reference)
 
 
 def test_native_carries_each_bound_mode_as_the_dense_lattice():

@@ -249,13 +249,16 @@ public:
   }
   void accept(double /*dz*/) override {}
   std::vector<double> reading() override { return {}; }
-  void plane(const march::PlaneKind kind, const double delta) override {
+  void plane(const march::PlaneKind kind, const double delta,
+             const std::optional<march::PlaneTaper>& taper) override {
     kinds.push_back(kind);
     deltas.push_back(delta);
+    tapers.push_back(taper);
   }
   int trials = 0;
   std::vector<march::PlaneKind> kinds;
   std::vector<double> deltas;
+  std::vector<std::optional<march::PlaneTaper>> tapers;
 
 private:
   std::atomic<bool>& stop_;
@@ -392,4 +395,54 @@ TEST(RungeKuttaMarch, AReplayOnALatticeAppliesThePlanesAtItsEdges) {
   EXPECT_EQ(engine.kinds.size(), 15U);
   EXPECT_EQ(state.z, 0.1);
   EXPECT_FALSE(state.lattice->opened);
+}
+
+TEST(RungeKuttaMarch, ATapersPlanesCarryTheirOwnNumbers) {
+  std::atomic<bool> stop{false};
+  rk::State state;
+  state.proposal = 1e-2;
+  state.lattice = march::Cursor{};
+  auto policy = lattice_controller();
+  auto& lattice = policy.lattice.value();
+  // Plane j's radius is 1 + j, its interval's centre's 1.5 + j; contrasts likewise.
+  std::vector<double> radius;
+  std::vector<double> contrast;
+  std::vector<double> centre_radius;
+  std::vector<double> centre_contrast;
+  for (std::uint64_t plane = 0; plane < lattice.n_planes; ++plane) {
+    radius.push_back(1.0 + static_cast<double>(plane));
+    contrast.push_back(1e-4 * static_cast<double>(plane));
+    if (plane + 1 < lattice.n_planes) {
+      centre_radius.push_back(1.5 + static_cast<double>(plane));
+      centre_contrast.push_back(1e-4 * (static_cast<double>(plane) + 0.5));
+    }
+  }
+  lattice.radius = radius;
+  lattice.contrast = contrast;
+  lattice.centre_radius = centre_radius;
+  lattice.centre_contrast = centre_contrast;
+  march::prepare(lattice);
+  Planes engine(stop);
+  auto bounds = stopping_bounds(stop);
+  bounds.target = 0.1;
+  const auto result = rk::run(policy, state, engine, bounds);
+  ASSERT_EQ(result.march.reason, march::Reason::reached);
+  ASSERT_EQ(engine.tapers.size(), 15U);
+  // The first unit: open at plane 0, middle at 1 (each entering its interval), close
+  // at 2 (entering none).
+  ASSERT_TRUE(engine.tapers[0] && engine.tapers[1] && engine.tapers[2]);
+  EXPECT_EQ(engine.tapers[0].value().radius, 1.0);
+  EXPECT_TRUE(engine.tapers[0].value().enter);
+  EXPECT_EQ(engine.tapers[0].value().interval, 0U);
+  EXPECT_EQ(engine.tapers[0].value().centre_radius, 1.5);
+  EXPECT_EQ(engine.tapers[1].value().radius, 2.0);
+  EXPECT_EQ(engine.tapers[1].value().interval, 1U);
+  EXPECT_EQ(engine.tapers[2].value().radius, 3.0);
+  EXPECT_FALSE(engine.tapers[2].value().enter);
+  // The second unit opens at plane 2 again, entering interval 2.
+  EXPECT_EQ(engine.tapers[3].value().radius, 3.0);
+  EXPECT_EQ(engine.tapers[3].value().interval, 2U);
+  auto short_path = lattice;
+  short_path.centre_radius.value().pop_back();
+  EXPECT_THROW(march::prepare(short_path), std::invalid_argument);
 }

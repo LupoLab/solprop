@@ -147,7 +147,8 @@ public:
     auto& cursor = state_.lattice.value();
     try {
       engine_.plane(march::PlaneKind::open,
-                    march::interval_after(*lattice_, cursor.plane));
+                    march::interval_after(*lattice_, cursor.plane),
+                    march::taper_at(*lattice_, cursor.plane, march::PlaneKind::open));
     } catch (const std::exception& error) {
       fail(result_, march::Stage::accept, error);
       return true;
@@ -167,8 +168,9 @@ public:
     auto& cursor = state_.lattice.value();
     ++cursor.plane;
     const bool boundary = cursor.plane % 2 == 0;
-    engine_.plane(boundary ? march::PlaneKind::close : march::PlaneKind::middle,
-                  march::interval_before(*lattice_, cursor.plane));
+    const auto kind = boundary ? march::PlaneKind::close : march::PlaneKind::middle;
+    engine_.plane(kind, march::interval_before(*lattice_, cursor.plane),
+                  march::taper_at(*lattice_, cursor.plane, kind));
     if (boundary) {
       cursor.opened = false;
       ++result_.units;

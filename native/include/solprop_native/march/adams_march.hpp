@@ -240,8 +240,28 @@ struct Lattice {
   std::vector<double> ends;
   std::vector<double> half_lengths;
   std::vector<std::uint64_t> units;
+  /** A taper's numbers (solprop's `translate.index_profile.ProfilePath`, SEP 57
+      section 4.7): a power law's radius, m, and contrast at each plane, which that
+      plane's phase reads, and at each interval's centre, which the remainder reads
+      while the march is in that interval; none for a profile constant along z. */
+  std::optional<std::vector<double>> radius;
+  std::optional<std::vector<double>> contrast;
+  std::optional<std::vector<double>> centre_radius;
+  std::optional<std::vector<double>> centre_contrast;
   std::vector<std::uint64_t> offsets;
   std::uint64_t n_planes = 0;
+};
+
+/** One plane's numbers on a taper (SEP 57 section 4.7): the power law's radius and
+    contrast at the plane, and, for an open or a middle plane, the interval it opens
+    or divides, which becomes the remainder's, with its centre's numbers. */
+struct PlaneTaper {
+  double radius = 0.0;
+  double contrast = 0.0;
+  bool enter = false;
+  std::uint64_t interval = 0;
+  double centre_radius = 0.0;
+  double centre_contrast = 0.0;
 };
 
 /** Where a march stands on its lattice: the last plane reached, and whether the unit
@@ -258,14 +278,22 @@ struct Cursor {
       "march.Lattice", fields::array("starts", &L::starts, E::of("n_segments")),
       fields::array("ends", &L::ends, E::of("n_segments")),
       fields::array("half_lengths", &L::half_lengths, E::of("n_segments")),
-      fields::array("units", &L::units, E::of("n_segments")));
+      fields::array("units", &L::units, E::of("n_segments")),
+      fields::array("radius", &L::radius, E::of("n_planes")),
+      fields::array("contrast", &L::contrast, E::of("n_planes")),
+      fields::array("centre_radius", &L::centre_radius, E::of("n_intervals")),
+      fields::array("centre_contrast", &L::centre_contrast, E::of("n_intervals")));
 }
 [[nodiscard]] constexpr auto describe(const Cursor* /*unused*/) {
   return fields::table<Cursor>("march.Cursor", fields::value("plane", &Cursor::plane),
                                fields::value("opened", &Cursor::opened));
 }
 
-/** Validate a lattice's tiling and derive its offsets and plane count. */
+/** A taper's numbers at plane `plane` of kind `kind` (none for a constant profile). */
+[[nodiscard]] std::optional<PlaneTaper> taper_at(const Lattice& lattice,
+                                                 std::uint64_t plane, PlaneKind kind);
+/** Validate a lattice's tiling and a taper's lengths, and derive its offsets and plane
+    count. */
 void prepare(Lattice& lattice);
 /** `PlaneLattice.position`: plane `plane`'s position, m; a segment's ends exactly. */
 [[nodiscard]] double position(const Lattice& lattice, std::uint64_t plane);

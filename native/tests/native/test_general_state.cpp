@@ -1895,8 +1895,9 @@ TEST(GeneralState, APhasePlaneOfAConstantProfileIsItsPhase) {
   // / 3` at its middle (the gradient term is zero).
   const auto problem = profiled_radial();
   native::GeneralState state(problem);
+  // F, F^-1, F diag(u) F^-1 and a taper's scaled inverse, each 3 x 3.
   EXPECT_EQ(state.memory_ledger().at("index_profile_matrices"),
-            std::size_t{3} * 9 * sizeof(double));
+            std::size_t{4} * 9 * sizeof(double));
   std::vector<Complex> initial(problem.n_columns() * problem.dims.n_omega);
   for (std::size_t index = 0; index < initial.size(); ++index)
     initial[index] = Complex(0.25 + 0.01 * static_cast<double>(index), -0.125);
@@ -1929,6 +1930,41 @@ TEST(GeneralState, APhasePlaneOfAConstantProfileIsItsPhase) {
   native::GeneralState plain(general_problem(native::FieldFamily::envelope));
   plain.set_initial(std::vector<Complex>(4), {});
   EXPECT_THROW(plain.phase_plane(0, delta), std::logic_error);
+}
+
+TEST(GeneralState, ATapersPlaneAtTheEntrancesNumbersIsTheConstantPlane) {
+  // A power law on the three radial nodes: a taper's plane at the entrance's radius
+  // and contrast forms the same fields by the same kernel, so it is the constant
+  // profile's plane (class P: the same arithmetic); another contrast moves it.
+  auto problem = profiled_radial();
+  auto& profile = problem.profile;
+  profile.power_law = true;
+  profile.shape.clear();
+  profile.gradient.clear();
+  profile.radius = 0.8;
+  profile.exponent = 2.0;
+  profile.contrast = 0.005;
+  native::GeneralState state(problem);
+  std::vector<Complex> initial(problem.n_columns() * problem.dims.n_omega);
+  for (std::size_t index = 0; index < initial.size(); ++index)
+    initial[index] = Complex(0.25 + 0.01 * static_cast<double>(index), -0.125);
+  const double delta = 1e-3;
+  const auto plane = [&](const std::vector<double>& taper) {
+    state.set_initial(initial, {});
+    state.phase_plane(1, delta, taper, 0);
+    return state.field_to_host();
+  };
+  const auto constant = plane({});
+  EXPECT_EQ(plane({0.8, 0.005, 0.8, 0.005}), constant);
+  EXPECT_NE(plane({0.8, 0.004, 0.8, 0.004}), constant);
+  EXPECT_THROW(state.phase_plane(0, delta, std::vector<double>{0.8, 0.005}, 0),
+               std::invalid_argument);
+  // A separable profile does not vary along z.
+  native::GeneralState separable(profiled_radial());
+  separable.set_initial(initial, {});
+  EXPECT_THROW(
+      separable.phase_plane(0, delta, std::vector<double>{1, 0.005, 1, 0.005}, 0),
+      std::invalid_argument);
 }
 
 } // namespace
