@@ -225,14 +225,26 @@ def test_line_and_cartesian_grids_lower_the_profile():
         assert problem.transform.geometry.profile is not None
 
 
-def test_native_refuses_a_profile_by_name():
+def test_native_holds_a_profile_on_a_cpu_build_and_a_device_build_refuses_it():
     native = pytest.importorskip("solprop_native")
     del native
     simulation = _simulation()
+    from solprop_native._device import _on_device  # noqa: PLC0415
     from solprop_native.backend import NativeBackend  # noqa: PLC0415
 
-    with pytest.raises(BackendError, match="transverse index profile"):
-        NativeBackend(simulation.translate(), simulation.run_request())
+    if _on_device():
+        with pytest.raises(BackendError, match="transverse index profile"):
+            NativeBackend(simulation.translate(), simulation.run_request())
+        return
+    backend = NativeBackend(simulation.translate(), simulation.run_request())
+    try:
+        ledger = backend.memory_ledger()
+    finally:
+        backend.close()
+    # The radial profile's F, F^-1 and F diag(u) F^-1, each n_r x n_r (SEP 57 phase 3).
+    n_r = simulation.translate().shape[0]
+    assert ledger["index_profile_matrices"] == 3 * n_r * n_r * 8
+    assert ledger["index_profile_buffers"] > 0
 
 
 def test_remainder_bound_is_the_window_edge_factor_and_refuses_a_long_step():
