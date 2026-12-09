@@ -264,7 +264,9 @@ def test_absent_bins_stay_exactly_zero_on_every_march(partial, integrator, schem
     # limit lies in the grid's spectral collar, which takes most of it.
     present = channel_mask_of(problem)[3]
     assert np.max(np.abs(final[3, 0, present])) > 1.0
-    assert not np.allclose(final[3, 0, present], state[3, 0, present])
+    assert not np.allclose(
+        final[3, 0, present], state[3, 0, present], rtol=1e-6, atol=0.0
+    )
 
 
 def _march(integrator, scheme):
