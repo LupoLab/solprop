@@ -127,7 +127,8 @@ def test_a_profile_of_zero_contrast_is_the_run_without_one_on_native():
         space, grid, profile=None, schedule=FixedSchedule.uniform(0.0, LENGTH, SPACING)
     )
     # Structural (class P): a zero contrast lowers to no profile and no lattice.
-    assert zero.translate().transform.geometry.profile is None
+    geometry = zero.translate().transform.geometry
+    assert geometry is not None and geometry.profile is None
     assert zero.run_request().lattice is None
     assert plain.run_request().lattice is None
     ours = zero.run(progress="none").plane_field(-1, convention="fft")
@@ -227,6 +228,7 @@ def test_native_refuses_three_in_stage_terms_on_a_low_storage_line():
         kerr=True,
         spatial_absorber=SpatialAbsorber(real_space=True),
     )
-    assert np.any(run.translate().transform.geometry.absorber_rate)
+    geometry = run.translate().transform.geometry
+    assert geometry is not None and np.any(geometry.absorber_rate)
     with pytest.raises(BackendError, match="at most two in-stage terms"):
         run.run(progress="none")

@@ -966,21 +966,24 @@ def remainder_bound(built: Built) -> float:
     """
     problem = built.problem
     planes = IndexPlanes(problem, problem.shape[0])
-    profile = problem.transform.geometry.profile
+    geometry = problem.transform.geometry
+    assert geometry is not None and geometry.profile is not None
+    profile = geometry.profile
     launch = np.asarray(masked_launch(problem))
     active = profile.active
     eps = float(np.finfo(float).eps)
-    if problem.transform.geometry.kind == "radial":
+    if geometry.kind == "radial":
         n_r = problem.shape[0]
         rows = np.abs(launch[..., active]).reshape(n_r, -1)
         summands = np.abs(planes._forward) @ (
             np.abs(planes._u)[:, None] * (np.abs(planes._inverse) @ rows)
         )
+        assert planes._column_factor is not None
         factor = np.abs(planes._column_factor)
         absolute = summands.reshape(n_r, launch.shape[1], -1) * factor[:, None, :]
         bound = (4 * gamma(n_r) + 32 * eps) * float(np.max(absolute))
     else:
-        n_x, n_y = problem.transform.geometry.shape
+        n_x, n_y = geometry.shape
         physical = np.fft.ifft2(
             launch.reshape(n_y, n_x, *launch.shape[1:]), axes=(0, 1)
         ).reshape(launch.shape)
