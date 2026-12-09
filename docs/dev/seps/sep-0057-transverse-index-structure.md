@@ -50,7 +50,7 @@ modes in each polarisation. The flattest visible spectra reported come from fibr
 tapered along their length.
 
 solprop reaches this fibre today through the general modal route, and
-[SEP 55](sep-0055-per-channel-frequency-support.md) removes the rule that limited it to
+[SEP 55](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0055-per-channel-frequency-support.md) removes the rule that limited it to
 two channels. That route stays the right one for a few channels whose dispersion must be
 exact. It does not reach the experiment's launch:
 
