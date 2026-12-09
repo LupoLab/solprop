@@ -16,7 +16,7 @@ radial or Cartesian free space. The manual is under ``docs/guide/`` and the desi
   :mod:`~solprop.boundaries` and :mod:`~solprop.noise`.
 - **The physics**: :mod:`~solprop.modes`, :mod:`~solprop.nonlinear`,
   :mod:`~solprop.physdata`, :mod:`~solprop.linear`, :mod:`~solprop.spatial`,
-  :mod:`~solprop.spatial_absorber`, :mod:`~solprop.adiabatic`,
+  :mod:`~solprop.transverse_profile`, :mod:`~solprop.spatial_absorber`, :mod:`~solprop.adiabatic`,
   :mod:`~solprop.polarisation`, :mod:`~solprop.fourier`, :mod:`~solprop.hankel` and
   :mod:`~solprop.constants`.
 - **Results**: :mod:`~solprop.output`, :mod:`~solprop.processing`,
@@ -89,6 +89,7 @@ _SUBMODULES: Final = (
     "tools",
     "translate",
     "transverse_monitor",
+    "transverse_profile",
 )
 """The submodules reachable as attributes; a test keeps it equal to what is on disk."""
 

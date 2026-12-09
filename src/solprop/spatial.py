@@ -60,6 +60,11 @@ from solprop.physdata.mixtures import Mixture
 from solprop.physdata.sellmeier import GasSusceptibility
 from solprop.physdata.species import fill_species
 from solprop.profiles import Constant, DensityPath, Sum, ZProfile, as_profile
+from solprop.transverse_profile import (
+    PowerLawProfile,
+    SeparableProfile,
+    TransverseProfile,
+)
 
 if TYPE_CHECKING:
     from solprop.translate.spatial import SeparableOperator
@@ -126,6 +131,25 @@ absorption coefficient. Propagating material loss and gain are not clamped by it
 """
 
 
+def _check_profile(material: object, profile: object) -> None:
+    """Refuse a profile that is not one of the two forms, or beside a gas."""
+    if not isinstance(profile, PowerLawProfile | SeparableProfile):
+        msg = (
+            "profile must be a PowerLawProfile or a SeparableProfile, got "
+            f"{type(profile).__name__}"
+        )
+        raise MaterialError(msg, parameter="profile")
+    if isinstance(material, str | Gas | Mixture):
+        # SEP 57 section 4.8: a gas whose density varies needs the responses scaled
+        # by the density at each point, which is issue #371's and not this profile's.
+        msg = (
+            "a transverse index profile is admitted beside a glass or a constant "
+            "index only: a gas whose density varies across the beam is not modelled "
+            "(issue #371)"
+        )
+        raise MaterialError(msg, parameter="profile")
+
+
 @dataclass(frozen=True, eq=False)
 class SpatialMedium:
     """Describe a gas, a glass or a constant complex bulk refractive index.
@@ -152,6 +176,12 @@ class SpatialMedium:
         Per-particle gas susceptibility; None selects the built-in gas's, optmat's
         (``solprop.physdata.species.default_species``). Not accepted for a glass or
         constant-index medium.
+    profile : solprop.transverse_profile.PowerLawProfile or SeparableProfile or None
+        A weak transverse index profile, ``eps = eps_ref (1 - 2 Delta f)`` with this
+        medium's index the reference ``eps_ref``, the value on a fibre's axis; ``None``
+        (the default) is a medium uniform across the beam (SEP 57). A glass or a
+        constant index only: a gas whose density varies across the beam is not
+        modelled.
     density : solprop.profiles.ZProfile
         Gas number density in m^-3; dimensionless 1 for nongas media whose nonlinear
         susceptibilities are absolute. Derived from optmat's equation of state of
@@ -167,11 +197,14 @@ class SpatialMedium:
     pressure: float | ZProfile | None = None
     temperature: float | None = None
     susceptibility: GasSusceptibility | None = None
+    profile: TransverseProfile | None = None
     density: ZProfile = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Resolve the material and its scalar density path."""
         self._resolve_temperature()
+        if self.profile is not None:
+            _check_profile(self.material, self.profile)
         given = self.pressure is not None and self.pressure != 1.0
         if not isinstance(self.material, str | Gas):
             # No gas, so no pressure applies; the field holds a placeholder 1, which

@@ -591,6 +591,7 @@ MODULES = {
         Module("grid.py"),
         Module("hankel.py"),
         Module("spatial.py"),
+        Module("transverse_profile.py"),
         Module("profiles.py"),
         Module("adiabatic.py"),
         Module("gasflow.py"),
