@@ -28,6 +28,7 @@ from solprop.translate.general import (
     MAX_DENSE_METRIC_DEPARTURE,
     check_regional_responses,
     metric_departure,
+    node_kerr_form,
 )
 from solprop.translate.linop import LinearOperator
 from solprop.translate.modal_tables import ModalTransformTables
@@ -47,10 +48,9 @@ def check_general_route(problem: "PropagationProblem") -> None:
     execution maps, an identity metric or the dense metric of a declared unitary change
     of basis of one, the constant unit power weight, no channel response beside the
     route's own, per-region responses of a known model, and moving maps only beside the
-    flow that carries their connection. Its field grid is the leaves' own structure's to
-    require: a leaf's increasing frequency axis is ``grids.omega``, which an envelope
-    grid's FFT-ordered axis is not. A problem carrying none of the general-modal leaves
-    passes untouched.
+    flow that carries their connection. Either grid kind runs it, the real cubic on a
+    field grid only. A problem carrying none of the general-modal leaves passes
+    untouched.
 
     Parameters
     ----------
@@ -277,8 +277,8 @@ def _mode_independent(linear: LinearOperator) -> bool:
 def _check_modal_route(problem: "PropagationProblem") -> None:
     """Refuse every general modal problem solprop does not execute.
 
-    The route is one combination: a field grid (which the leaves' frequency axes
-    already require), the tables' own execution maps, an
+    The route is one combination on either grid kind: the tables' own execution
+    maps, an
     **identity** metric -- the Poynting-normalised orthogonal basis the Gram gate
     certifies -- or the dense metric of a declared unitary change of basis of one, the
     constant unit power weight of a true-power amplitude, and the route's own
@@ -332,7 +332,16 @@ def _check_modal_route(problem: "PropagationProblem") -> None:
         )
         raise TranslationError(msg)
     _check_channel_responses(problem)
-    check_regional_responses(problem.responses.regional_responses)
+    regional = problem.responses.regional_responses
+    check_regional_responses(regional)
+    if problem.grid_kind != "field" and node_kerr_form(regional) == "real":
+        msg = (
+            "responses.regional_responses declares the real cubic, which radiates "
+            "the third harmonic of a carrier-resolved field, and this problem is on "
+            f"an {problem.grid_kind} grid: solprop executes the analytic-signal "
+            "form alone there"
+        )
+        raise TranslationError(msg)
 
 
 def _check_dense_metric(

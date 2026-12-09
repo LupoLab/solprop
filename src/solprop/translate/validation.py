@@ -431,13 +431,6 @@ def _check_general(
             "frozen-frequency form"
         )
         raise TranslationError(msg)
-    if grid.kind != "field":
-        msg = (
-            "a general modal route is a field-grid route: its leaves are tabulated "
-            "on the canonical coarse grid, and an envelope grid's axis is in FFT "
-            "order about omega_0 and is not the increasing axis a leaf declares"
-        )
-        raise TranslationError(msg)
     if refusals.n_pol != 1:
         msg = (
             f"a general modal route puts every physical channel in n_modes and "
@@ -451,7 +444,8 @@ def _check_general(
     support = np.any(route.tables.valid, axis=1)[:, grid.crop_index]
     outside = grid.active_mask[None, :] & ~support
     if np.any(outside):
-        first = float(grid.omega[np.flatnonzero(np.any(outside, axis=0))[0]])
+        # The lowest such bin, not the first: an envelope grid's axis is in FFT order.
+        first = float(np.min(grid.omega[np.any(outside, axis=0)]))
         msg = (
             f"the run's active band reaches {first:.6e} rad/s, where the guide's "
             "reference is not defined: outside its support every stored profile is "

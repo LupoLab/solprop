@@ -13,7 +13,8 @@ The pipeline of one stage, for a chunk of quadrature nodes:
 
 1. **Scale.** Multiply the coarse channel spectra by the pad scale ``n_to / n_t``,
    which keeps the two time-domain signals equal at coincident samples
-   (``conventions.md`` section 3), and by the analytic-signal doubling. Both are
+   (``conventions.md`` section 3), and on a field grid by the analytic-signal
+   doubling; an envelope state is already the analytic signal's spectrum. Both are
    applied here and not folded into ``S``, because ``S`` is the declared physical
    profile in V/(m sqrt(W)) that the guide's provider declares.
 2. **Synthesise.** ``E(q, c, w) = sum_m S(q, c, m, w) a(m, w)`` at the chunk's nodes,
@@ -41,10 +42,23 @@ The pipeline of one stage, for a chunk of quadrature nodes:
    each monomial's orderings (:func:`symmetric_kerr_coefficients`), formed once per
    node and evaluation. That is exact for any tensor, and it is the reduction order
    every backend runs.
-4. **Project.** The physical polarisation is ``Re P_a``, so its one-sided spectrum --
-   the same real forward transform every other route takes -- is what drives the
-   one-sided state. Contract it with ``Q`` on the coarse grid and multiply by the
-   record's ``source_frequency_factor``, ``-i omega``.
+4. **Project.** On a field grid the physical polarisation is ``Re P_a``, so its
+   one-sided spectrum -- the same real forward transform every other route takes --
+   is what drives the one-sided state. Contract it with ``Q`` on the coarse grid and
+   multiply by the record's ``source_frequency_factor``, ``-i omega``.
+
+**On an envelope grid** the state is the analytic signal's spectrum without its
+carrier, in FFT order about ``omega0``, and ``crop_index`` places it in two runs. The
+pass is the same with three changes: no doubling in step 1, the inverse transform in
+step 2 yields the envelope ``A`` with ``E_a = A exp(-i omega0 t)``, and step 4
+projects the complex polarisation itself through the complex forward transform. Only
+the analytic form runs there: it is homogeneous of degree two in ``E_a`` and one in
+its conjugate, so the carrier's phase cancels from ``P`` and the contraction is the
+field grid's, sample for sample. The delayed response's drive ``Re(E_k conj(E_l))/2``
+carries no carrier either, and multiplies the complex envelope; a dispersive channel
+takes the envelope with ``kind="envelope"``. The real cubic radiates the third
+harmonic, which an envelope grid of the fundamental band cannot hold, and the
+translation refuses it there.
 
 The crop scale ``n_t / n_to`` stays in ``responses.prefactor``, where it is on every
 route, and the spectral collar
@@ -446,7 +460,9 @@ def delayed_polarisation(
     pair: Float[np.ndarray, "n_nodes 3 3 n_to"],
     maps: GeneralMaps,
     owner: Int32[np.ndarray, " n_nodes"],
-) -> Float[np.ndarray, "n_nodes 3 n_to"]:
+    *,
+    envelope: bool = False,
+) -> Num[np.ndarray, "n_nodes 3 n_to"]:
     """Return one chunk's delayed polarisation, in C/m^2, from its pair history.
 
     Six real symmetric histories per node, convolved with each response's own
@@ -462,24 +478,30 @@ def delayed_polarisation(
     ----------
     field : numpy.ndarray
         The local field at the chunk's nodes, shape ``(n_nodes, 3, n_to)``, V/m:
-        the real field for the real cubic and the analytic signal otherwise. Only
-        its real part is read: the delayed term multiplies the real field.
+        the real field for the real cubic and the analytic signal otherwise. On a
+        field grid only its real part is read, because the delayed term multiplies
+        the real field; on an envelope grid the term multiplies the envelope itself.
     pair : numpy.ndarray
         The **real** drive ``Q_kl``, shape ``(n_nodes, 3, 3, n_to)``, V²/m².
     maps : GeneralMaps
         The problem's maps, carrying the delayed tensors and kernel spectra.
     owner : numpy.ndarray
         Which response owns each node of the chunk, ``-1`` for none.
+    envelope : bool, optional
+        Whether `field` is an envelope grid's carrier-free analytic signal, whose
+        delayed polarisation is the complex analytic one.
 
     Returns
     -------
     numpy.ndarray
-        The delayed polarisation, shape ``(n_nodes, 3, n_to)``, C/m².
+        The delayed polarisation, shape ``(n_nodes, 3, n_to)``, C/m²: real on a
+        field grid, complex on an envelope grid.
     """
     tensors, spectra = maps.delayed_tensor, maps.delayed_spectrum
     assert tensors is not None and spectra is not None
     n_to = int(pair.shape[-1])
-    total = np.zeros(field.shape, dtype=np.float64)
+    local = field if envelope else np.real(field)
+    total = np.zeros(field.shape, dtype=local.dtype)
     for response in range(int(tensors.shape[0])):
         rows = owner == response
         if not rows.any() or not np.any(spectra[response]):
@@ -496,17 +518,19 @@ def delayed_polarisation(
                 "ijkl,qklt,qjt->qit",
                 tensors[response, term],
                 history,
-                np.real(field[rows]),
+                local[rows],
             )
     return EPS0 * total
 
 
 def dispersive_polarisation(
-    field: Float[np.ndarray, "n_nodes n_components n_to"],
+    field: Num[np.ndarray, "n_nodes n_components n_to"],
     terms: DispersiveKerrTerms,
     node_region: Int32[np.ndarray, " n_nodes"],
     densities: Sequence[float],
-) -> Float[np.ndarray, "n_nodes n_components n_to"]:
+    *,
+    kind: fourier.GridKind = "field",
+) -> Num[np.ndarray, "n_nodes n_components n_to"]:
     """Return one chunk's dispersive polarisation, in C/m^2, region by region.
 
     Each channel of SEP 6's dispersive cubic -- one species of one region's gas fill
@@ -518,40 +542,47 @@ def dispersive_polarisation(
     reference :meth:`~solprop.nonlinear.responses.DispersiveKerrResponse.evaluate`,
     whose isotropic Kleinman contraction is the real cubic's tensor (SEP 6, decision
     Q3). The sector is the leaf's: the full cubic beside ``kerr_form="real"``, the
-    number-conserving one beside ``"analytic"``, and both are real polarisations,
-    which the projection takes as it takes ``Re P_a``.
+    number-conserving one beside ``"analytic"``, and both are real polarisations on
+    a field grid, which the projection takes as it takes ``Re P_a``. On an envelope
+    grid the number-conserving sector is the complex envelope polarisation.
 
     Parameters
     ----------
     field : numpy.ndarray
-        The real field at the chunk's nodes, ``Re E_a``, shape
-        ``(n_nodes, n_components, n_to)``, in V/m.
+        The field at the chunk's nodes, shape ``(n_nodes, n_components, n_to)``, in
+        V/m: the real field ``Re E_a`` on a field grid, the complex envelope on an
+        envelope grid.
     terms : solprop.translate.responses.DispersiveKerrTerms
         The compiled channels, carrying their node regions.
     node_region : numpy.ndarray
         Each node's material region.
     densities : sequence of float
         Each channel's number density, m^-3.
+    kind : {'field', 'envelope'}, optional
+        The grid's spectral layout.
 
     Returns
     -------
     numpy.ndarray
         The polarisation, shape ``(n_nodes, n_components, n_to)``, C/m^2; zero at a
-        node whose region has no channel.
+        node whose region has no channel. Real on a field grid, complex on an
+        envelope grid.
     """
     assert terms.regions is not None
-    total = np.zeros(field.shape)
+    total = np.zeros(field.shape, dtype=field.dtype)
     for channel, factor, weights in terms.evaluations(densities):
         nodes = node_region == terms.regions[channel]
         if not nodes.any():
             continue
         total[nodes] += factor * dispersive_cubic(
-            field[nodes], weights, kind="field", sector=terms.sector
+            field[nodes], weights, kind=kind, sector=terms.sector
         )
     return total
 
 
-def general_memory(maps: GeneralMaps, n_to: int) -> dict[str, int]:
+def general_memory(
+    maps: GeneralMaps, n_to: int, kind: fourier.GridKind = "field"
+) -> dict[str, int]:
     """Return the bytes the general source holds, one row per named buffer.
 
     Two groups. The **execution maps** ``S`` and ``Q`` and the per-node tensor are
@@ -572,6 +603,9 @@ def general_memory(maps: GeneralMaps, n_to: int) -> dict[str, int]:
         The derived maps of one problem.
     n_to : int
         Fine time samples of the run's grid, positive.
+    kind : {'field', 'envelope'}, optional
+        The run's grid kind: on an envelope grid the delayed polarisation multiplies
+        the complex envelope, so its per-node total is complex.
 
     Returns
     -------
@@ -597,7 +631,10 @@ def general_memory(maps: GeneralMaps, n_to: int) -> dict[str, int]:
         "general_node_drive": chunk * components**2 * n_to * real,
         "general_node_histories": chunk * PAIR_HISTORIES * n_to * real,
         "general_node_drive_spectrum": chunk * PAIR_HISTORIES * (n_to + 1) * item,
-        "general_node_delayed": chunk * components * n_to * real,
+        "general_node_delayed": chunk
+        * components
+        * n_to
+        * (item if kind == "envelope" else real),
         "general_delayed_tensor": 0
         if maps.delayed_tensor is None
         else int(maps.delayed_tensor.nbytes),
@@ -640,6 +677,7 @@ def general_source(
     *,
     n_to: int,
     pad_scale: float,
+    kind: fourier.GridKind = "field",
     transform_weights: Float[np.ndarray, " n_map_weights"] | None = None,
     dispersive_densities: Sequence[float] = (),
 ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
@@ -670,6 +708,10 @@ def general_source(
         Fine time samples, positive and even.
     pad_scale : float
         ``n_to / n_t``, the oversampling scale of ``conventions.md`` section 3.
+    kind : {'field', 'envelope'}, optional
+        The grid's spectral layout. An envelope state is already the analytic
+        signal without its carrier, so it is neither doubled nor projected through
+        its real part; it carries the analytic form alone (``maps.form``).
     transform_weights : numpy.ndarray or None, optional
         The stage bundle's weights of a moving guide's maps (:meth:`GeneralMaps.at`);
         ``None`` for maps that do not move.
@@ -696,16 +738,28 @@ def general_source(
             f"stage {len(dispersive_densities)} densities"
         )
         raise BackendError(msg)
-    n_fine = fourier.n_omega_for(n_to, "field")
-    # The analytic signal keeps the zero and Nyquist bins of the **fine** spectrum and
-    # doubles the rest (`fourier.analytic_signal`), so forming it here costs one
-    # weighting of a spectrum the pass builds anyway instead of a Hilbert transform per
-    # node. Which coarse bins those are is `crop_index`'s to say: a field grid's coarse
-    # Nyquist is an interior bin of the fine spectrum and is doubled like any other.
-    doubling = np.full(n_fine, 2.0)
-    doubling[0] = 1.0
-    doubling[-1] = 1.0
-    scaled = state[:, 0, :] * (pad_scale * doubling[crop_index])
+    envelope = kind == "envelope"
+    if envelope and maps.form == "real":
+        # The translation refuses this; a hand-built map must not reach a wrong sum.
+        msg = "the general route's real cubic is not executed on an envelope grid"
+        raise BackendError(msg)
+    if envelope:
+        # An envelope state is the spectrum of the analytic signal with its carrier
+        # removed (`conventions.md` section 4): the doubling is already in it, and the
+        # cubic's carrier phases, two of E against one of E*, cancel.
+        scaled = state[:, 0, :] * pad_scale
+    else:
+        n_fine = fourier.n_omega_for(n_to, "field")
+        # The analytic signal keeps the zero and Nyquist bins of the **fine** spectrum
+        # and doubles the rest (`fourier.analytic_signal`), so forming it here costs
+        # one weighting of a spectrum the pass builds anyway instead of a Hilbert
+        # transform per node. Which coarse bins those are is `crop_index`'s to say: a
+        # field grid's coarse Nyquist is an interior bin of the fine spectrum and is
+        # doubled like any other.
+        doubling = np.full(n_fine, 2.0)
+        doubling[0] = 1.0
+        doubling[-1] = 1.0
+        scaled = state[:, 0, :] * (pad_scale * doubling[crop_index])
     source = np.zeros((maps.n_modes, len(crop_index)), dtype=np.complex128)
     for first in range(0, maps.n_nodes, maps.node_chunk):
         rows = slice(first, first + maps.node_chunk)
@@ -745,23 +799,26 @@ def general_source(
             # `raman_drive`'s two field-grid choices, per component pair.
             drive = np.real(pair) if maps.form == "real" else 0.5 * np.real(pair)
             polarisation = polarisation + delayed_polarisation(
-                field, drive, maps, maps.node_response[rows]
+                field, drive, maps, maps.node_response[rows], envelope=envelope
             )
         if maps.dispersive is not None:
             assert maps.node_region is not None
             polarisation = polarisation + dispersive_polarisation(
-                np.real(analytic),
+                analytic if envelope else np.real(analytic),
                 maps.dispersive,
                 maps.node_region[rows],
                 dispersive_densities,
+                kind=kind,
             )
-        # The state is the one-sided spectrum of a real field, so what drives it is
-        # the one-sided spectrum of the real polarisation. In the analytic form that
-        # is `Re P_a`, which is half the analytic polarisation away from the zero
-        # and Nyquist bins; in the real form the polarisation is already the real
-        # one and `real` is a no-op that keeps one code path.
-        projected = fourier.forward(np.real(polarisation), kind="field")[
-            ..., crop_index
-        ]
+        # A field state is the one-sided spectrum of a real field, so what drives it
+        # is the one-sided spectrum of the real polarisation. In the analytic form
+        # that is `Re P_a`, which is half the analytic polarisation away from the zero
+        # and Nyquist bins; in the real form the polarisation is already the real one
+        # and `real` is a no-op that keeps one code path. An envelope state is the
+        # analytic signal's own spectrum, twice the one-sided one, so it is driven by
+        # the analytic polarisation itself.
+        projected = fourier.forward(
+            polarisation if envelope else np.real(polarisation), kind=kind
+        )[..., crop_index]
         source += np.einsum("mqcw,qcw->mw", maps.projection[:, rows], projected)
     return (source * maps.frequency_factor)[:, None, :]
