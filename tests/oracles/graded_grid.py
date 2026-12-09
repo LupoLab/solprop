@@ -77,6 +77,7 @@ class Guide:
     n_points: int = 200
     extent: float = 3.0
     exponent: float = 2.0
+    evanescent_rate: float | None = None
     points: np.ndarray = field(init=False, repr=False)
     k_perp: np.ndarray = field(init=False, repr=False)
     basis: np.ndarray = field(init=False, repr=False)
@@ -157,8 +158,18 @@ class Guide:
 
     @property
     def longitudinal(self):
-        """``K_z`` per column, ``sqrt(k^2 - k_perp^2)``; ``Im <= 0`` if evanescent."""
-        return np.conj(np.sqrt((self.wavenumber**2 - self.k_perp**2).astype(complex)))
+        """``K_z`` per column, ``sqrt(k^2 - k_perp^2)``; ``Im <= 0`` if evanescent.
+
+        With ``evanescent_rate`` an evanescent column decays at most at that rate, in
+        1/m, and advances no phase: the routes' declared model of the nonpropagating
+        band (``solprop.spatial.EVANESCENT_RATE``).
+        """
+        kz = np.conj(np.sqrt((self.wavenumber**2 - self.k_perp**2).astype(complex)))
+        if self.evanescent_rate is None:
+            return kz
+        evanescent = self.k_perp > self.wavenumber
+        capped = -1j * np.minimum(np.abs(kz.imag), self.evanescent_rate)
+        return np.where(evanescent, capped, kz)
 
     def one_way(self):
         """``M^(1/2)`` restricted to its propagating part, a real-space matrix."""
@@ -273,11 +284,14 @@ def constant_offset(k, k_perp, contrast, weights):
     Returns the model's rate ``K_z + A u0`` and the exact ``sqrt(K_z^2 + V)``, both
     in rad/m, with ``u0 = k (sqrt(1 - 2 Delta) - 1)`` and ``V = -2 Delta k^2``.
     """
-    kz = np.sqrt(k**2 - np.asarray(k_perp) ** 2 + 0j)
+    k, k_perp, weights = np.broadcast_arrays(
+        np.asarray(k, dtype=float), np.asarray(k_perp, dtype=float), weights
+    )
+    kz = np.sqrt(k**2 - k_perp**2 + 0j)
     u0 = k * (math.sqrt(1 - 2 * contrast) - 1)
     a = np.ones_like(kz)
     live = weights > 0
-    a[live] = 1 + weights[live] * (k / kz[live] - 1)
+    a[live] = 1 + weights[live] * (k[live] / kz[live] - 1)
     exact = np.sqrt(kz**2 - 2 * contrast * k**2 + 0j)
     return kz + a * u0, exact
 

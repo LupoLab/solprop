@@ -1294,8 +1294,12 @@ class HostSession:
         return stop
 
     def _halted_short(self, z: float, target: float) -> bool:
-        """Return whether a halt -- a snapshot or a yield -- stops the march at `z`."""
-        if reached(z, target):
+        """Return whether a halt -- a snapshot or a yield -- stops the march at `z`.
+
+        Inside a unit of an index profile's lattice the state is not the field, so a
+        halt waits for the unit's boundary (SEP 57 section 4.4).
+        """
+        if reached(z, target) or not self._at_unit_boundary():
             return False
         check = self._halt_check
         if check is not None and not self._halt_requested and check():
@@ -1308,7 +1312,11 @@ class HostSession:
         """Return whether the state stands at an accepted endpoint of this session."""
         # The starting position is no accepted endpoint of this session: an Adams
         # march holds no history there to snapshot.
-        return self._stepped and not self._observed
+        return self._stepped and not self._observed and self._at_unit_boundary()
+
+    def _at_unit_boundary(self) -> bool:
+        """Return whether the committed state is the field: no lattice unit is open."""
+        return getattr(self._march, "open_unit", None) is None
 
     def _here(self) -> float:
         """Return the observed position: a held dense plane's, else the march's."""
@@ -1423,7 +1431,9 @@ class HostSession:
             else:
                 monitor.skip(self._march.state.z)
             yield from self._read_transverse(monitor, plane=False)
-        if self._row_spec is not None:
+        if self._row_spec is not None and self._at_unit_boundary():
+            # With an index profile the periodic rows are counted in units of its
+            # lattice, read where the state is the field (SEP 57 section 4.4).
             self._accepted_steps += 1
             if self._accepted_steps % self._row_period == 0:
                 # The attempt this row belongs to is the one just recorded, counted in
