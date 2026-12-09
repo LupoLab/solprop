@@ -701,17 +701,19 @@ def _taper_lattice(
     local = _local_spacing(profile, probe)
     shortest = float(np.min(local)) * DEFAULT_PLANES_PER_PERIOD
     chunk = shortest / TAPER_CHUNKS_PER_PERIOD
-    cuts = [z_start, z_end]
-    cuts += [float(p) for p in save_planes if z_start < p < z_end]
+    # The saved planes and the paths' breakpoints are cuts as given; the uniform
+    # cuts between them are dropped within a hundredth of a chunk of one, so that no
+    # segment is a sliver.
+    fixed = [z_start, z_end]
+    fixed += [float(p) for p in save_planes if z_start < p < z_end]
     for path in (profile.radius, profile.contrast):
         if isinstance(path, ZProfile):
-            cuts += [float(b) for b in path.breakpoints if z_start < b < z_end]
+            fixed += [float(b) for b in path.breakpoints if z_start < b < z_end]
+    fixed_edges = np.unique(np.asarray(fixed, dtype=np.float64))
     count = max(1, math.ceil((z_end - z_start) / chunk))
-    cuts += list(np.linspace(z_start, z_end, count + 1)[1:-1])
-    edges = np.unique(np.asarray(cuts, dtype=np.float64))
-    # Saved planes are copied as given, never re-derived from a sum.
-    for plane in save_planes:
-        edges[np.argmin(np.abs(edges - plane))] = plane
+    uniform = np.linspace(z_start, z_end, count + 1)[1:-1]
+    nearest = np.min(np.abs(uniform[:, None] - fixed_edges[None, :]), axis=1)
+    edges = np.unique(np.concatenate([fixed_edges, uniform[nearest > 0.01 * chunk]]))
     starts, ends = edges[:-1], edges[1:]
     units = []
     for start, end in zip(starts, ends, strict=True):
@@ -844,6 +846,12 @@ def profile_path(
     samples = samples[(samples >= lattice.z_start) & (samples <= lattice.z_end)]
     coordinates = _coordinates(space)
     x, y = coordinates[:, 0], coordinates[:, 1]
+    # A power law's index at a point changes most where the core's edge passes it:
+    # the radii the edge sweeps through are taken as points too, on a ray from the
+    # centre, so that a monotone taper's worst point is among them (section 4.7).
+    swept = np.unique([profile.radius_at(float(z)) for z in samples])
+    x = np.concatenate([x, profile.centre[0] + swept])
+    y = np.concatenate([y, np.full(swept.size, profile.centre[1])])
     logs = np.stack(
         [0.5 * np.log1p(-2 * profile.contrast_shape(x, y, float(z))) for z in samples]
     )
