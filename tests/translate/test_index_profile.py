@@ -15,6 +15,7 @@ from solprop.driver import SimulationSettings
 from solprop.driver.simulation import Simulation
 from solprop.exceptions import TranslationError
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
 from solprop.stepper import FixedSchedule, LowStorageRungeKutta, Multistep
 from solprop.stepper.lattice import PlaneKind
@@ -23,6 +24,7 @@ from solprop.translate.index_profile import (
     gradient_term,
     local_shape,
     obliquity,
+    profile_lattice,
 )
 from solprop.transverse_profile import PowerLawProfile, ProfileShape, SeparableProfile
 
@@ -341,6 +343,27 @@ def test_input_noise_is_the_same_draw_with_a_profile():
         draws.append(simulation.translate().initial.noise0)
     assert draws[0] is not None
     np.testing.assert_array_equal(draws[0], draws[1])
+
+
+def test_a_profile_that_turns_on_from_zero_lays_out_a_modest_lattice():
+    """A contrast from zero changes against a tenth of its largest, not against itself.
+
+    The relative rate ``|d ln Delta / dz|`` is singular where the contrast vanishes:
+    measured so, the turn-on below laid out 750 584 units over its millimetre. Against
+    the floor it takes the order of the half-contrast taper's units, which the floor
+    leaves as they were.
+    """
+    space, ends = RadialGrid(78e-6, 64), np.array([1e-3])
+
+    def units(start):
+        profile = PowerLawProfile(Linear(start, 0.0088, 1e-3), 26e-6)
+        lattice = profile_lattice(
+            profile, space, z_start=0.0, save_planes=ends, spacing=None
+        )
+        return int(np.sum(lattice.units))
+
+    assert units(0.0044) == 18
+    assert 18 < units(0.0) < 200
 
 
 def test_the_collar_check_marches_along_a_taper():

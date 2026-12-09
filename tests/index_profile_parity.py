@@ -105,7 +105,7 @@ def simulation(
     chosen = SimulationSettings(
         save_planes=planes,
         backend=backend,
-        index_planes=SPACING,
+        index_planes=settings.pop("index_planes", SPACING),
         boundary_check=None,
         stats=stats,
         **settings,

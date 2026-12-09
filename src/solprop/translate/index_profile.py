@@ -679,16 +679,25 @@ def _local_spacing(profile: PowerLawProfile, z: Float[np.ndarray, " n"]) -> np.n
     """Return the default interval at each position, a fortieth of the ray period.
 
     Also a fortieth of the length over which the profile changes, ``1 / |d ln a / dz|``
-    and ``1 / |d ln Delta / dz|``, estimated by differences on the samples.
+    and ``1 / |d Delta / dz| / max(Delta, Delta_max / 10)``, estimated by differences
+    on the samples. A contrast below a tenth of its largest along the path changes
+    against that tenth, not against itself: near zero contrast the medium is nearly
+    uniform and its phase small, and the relative rate, singular where the contrast
+    vanishes, would make the planes of a profile that turns on from zero arbitrarily
+    dense.
     """
     periods = np.array([profile.at(float(one)).shortest_ray_period for one in z])
     spacing = periods / DEFAULT_PLANES_PER_PERIOD
     if z.size > 1:
-        for path in (profile.radius, profile.contrast):
+        for path, floor in (
+            (profile.radius, 0.0),
+            (profile.contrast, 0.1 * profile.max_contrast),
+        ):
             if not isinstance(path, ZProfile):
                 continue
             values = np.asarray(path(z), dtype=np.float64)
-            rate = np.abs(np.gradient(np.log(np.maximum(values, 1e-300)), z))
+            scale = np.maximum(values, floor)
+            rate = np.abs(np.gradient(values, z)) / scale
             with np.errstate(divide="ignore"):
                 spacing = np.minimum(spacing, np.where(rate > 0, 1 / rate, np.inf) / 40)
     return spacing
@@ -729,7 +738,7 @@ def _taper_lattice(
             msg = (
                 f"index_planes={spacing:.4g} m is above the largest spacing the taper "
                 f"admits at z = {start:.4g} m, {2 * allowed:.4g} m (a twentieth of "
-                "its local ray period)"
+                "its local ray period, or of the length over which it changes)"
             )
             raise TranslationError(msg)
         units.append(max(1, math.ceil((end - start) / (2 * chosen) * (1 - 1e-12))))

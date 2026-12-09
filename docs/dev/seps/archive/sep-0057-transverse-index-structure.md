@@ -15,7 +15,7 @@
 | **Requires** | [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the flux measure); [SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md) (transverse boundaries) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0057-transverse-index-structure` ([#987](https://github.com/LupoLab/solprop/pull/987)); started 2026-12-09, complete 2026-12-09; the device builds run on an NVIDIA A40 and an AMD Instinct MI325X; left over: [#990](https://github.com/LupoLab/solprop/issues/990), [#991](https://github.com/LupoLab/solprop/issues/991), [#992](https://github.com/LupoLab/solprop/issues/992), [#993](https://github.com/LupoLab/solprop/issues/993), [#994](https://github.com/LupoLab/solprop/issues/994), [#988](https://github.com/LupoLab/solprop/issues/988), [#995](https://github.com/LupoLab/solprop/issues/995) |
+| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0057-transverse-index-structure` ([#987](https://github.com/LupoLab/solprop/pull/987)); started 2026-12-09, complete 2026-12-09; the device builds run on an NVIDIA A40 and an AMD Instinct MI325X; left over: [#990](https://github.com/LupoLab/solprop/issues/990), [#991](https://github.com/LupoLab/solprop/issues/991), [#992](https://github.com/LupoLab/solprop/issues/992), [#988](https://github.com/LupoLab/solprop/issues/988) |
 | **Manual pages** | [Guides on a free-space grid](../../../guide/free-space/guides.md), [The free-space model](../../../guide/free-space/model.md#a-transverse-index-profile), [Spatial decompositions](../../../guide/setup/spatial-decompositions.md#a-guide-on-a-free-space-grid), [Choosing a stepper](../../../guide/numerics/choosing-a-stepper.md), [Execution resources](../../../guide/performance/resources.md) and the gallery examples `plot_13_graded_index_fibre`, `plot_14_graded_index_offset_launch` and `plot_15_graded_index_taper`; developer pages [Kernel contract](../../kernel-contract.md) and [Benchmarks](../../benchmarks.md) |
 
 ## Part I — Proposal
@@ -1578,8 +1578,10 @@ elements and not of this proposal; it is issue #980.
     period along the run, beside the saved planes and the paths' breakpoints (a cut
     within a hundredth of a segment of one is dropped); each segment takes the
     shortest local spacing inside it, a fortieth of the local ray period and of the
-    length over which the radius or the contrast changes (`1/|d ln a/dz|`). A given
-    `index_planes` is refused where it exceeds a twentieth of the local period.
+    length over which the radius or the contrast changes (`1/|d ln a/dz|`; for the
+    contrast `Δ_max/10/|dΔ/dz|` where the contrast is below a tenth of its largest, so
+    that a profile turning on from zero is not singular, see phase 7). A given
+    `index_planes` is refused where it exceeds twice that local spacing.
   - The certificate is taken at the grid's points and at the radii the core's edge
     sweeps through, so a monotone taper's worst point is among them; `k` cancels for a
     contrast constant in frequency. The budgets are the run's `adiabatic_accuracy`.
@@ -1772,17 +1774,27 @@ elements and not of this proposal; it is issue #980.
     add a point a plane, so its memory grew as the square of the planes (gigabytes
     for a metre). It now sums the variation one sample at a time.
   - Native refused a plane of zero contrast, which the public profile admits; it now
-    takes `[0, 0.01]`. Such a taper is still refused on both backends by the lattice,
-    whose spacing follows the contrast's relative rate (#995).
+    takes `[0, 0.01]`.
   - Native counted a linear run's accumulation stage as a response and refused a
     low-storage line or Cartesian run with an in-stage absorber beside the remainder,
     two terms it folds. It now counts the material stages only, and a test runs that
     case against `numpy_ref`.
+
+  A second round, on the fixes, made two more findings; both held:
+  - A taper whose contrast starts at zero laid out 750 584 units over a millimetre,
+    in 90 s of translation: the relative rate `|d ln Δ/dz|` is singular where the
+    contrast vanishes. Below a tenth of its largest along the path, the contrast's
+    change is now measured against that tenth. The turn-on takes 83 units, every
+    taper above the tenth keeps its lattice, and a test runs a turn-on against
+    `numpy_ref` on both backends (it closes #995).
+  - Native's memory ledger counted the profile's views but not the host copies its
+    problem keeps, F⁻¹'s `n_r²` among them. They are now in `host_problem_arrays`.
 - **Sources checked:** none new.
 - **Limitations:** the comparison with [1] at the experiment's power and length is a
   user's run (§7), as for SEP 55.
 - **Open questions:** none. Q1 to Q6 are decided; what this SEP did not measure or make
-  is in #990 to #995, and #980 and #988 stay open.
+  is in #990 to #992, and #980 and #988 stay open; #993 and #994 were closed as not
+  worth doing, and #995 was fixed in review.
 - **Cost:** compared with §6.4's estimates (750 lines of Python source, 950 native,
   1 700 of tests, 450 of documentation), the SEP added about 3 190 lines of Python
   source and 1 430 native (2.7 times the source estimate, docstrings included), 4 110

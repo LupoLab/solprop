@@ -1927,6 +1927,11 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
                     problem_.stepper.solution_weights, problem_.stepper.error_weights) +
            reserved(problem_.linear.phi_terms, problem_.linear.prefactor_terms) +
            reserved(problem_.absorber.fine, problem_.absorber.coarse) +
+           // solprop SEP 57: the profile's lowered fields, kept beside its views;
+           // radially its F^-1 alone is n_r squared.
+           reserved(problem_.profile.coordinates, problem_.profile.shape,
+                    problem_.profile.gradient, problem_.profile.wavenumber,
+                    problem_.profile.kperp_sq, problem_.profile.projection_inverse) +
            reserved(problem_.transform.synthesis_matrix,
                     problem_.transform.projection_matrix,
                     problem_.transform.projection_coarse_matrix) +

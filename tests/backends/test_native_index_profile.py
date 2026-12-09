@@ -59,6 +59,7 @@ from solprop.exceptions import BackendError
 from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.log import NullReporter
 from solprop.output.hdf5 import open_file
+from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
@@ -322,6 +323,41 @@ def test_a_taper_on_the_lattice_is_the_references(space, march, kerr):
     assert moved > 1e3 * bound * np.linalg.norm(reference)
 
 
+def test_a_profile_that_turns_on_from_zero_is_the_references():
+    """A contrast from zero along the run: native's planes of zero contrast, too.
+
+    The entrance plane is the uniform medium; the lattice measures the contrast's
+    change against a tenth of its largest, so it stays of the order of the radius
+    taper's, and both backends take it.
+    """
+    space, grid = SPACES["radial"], GRIDS["envelope"]
+    turn_on = PowerLawProfile(Linear(0.0, 0.0088, LENGTH), 26e-6)
+    runs = {
+        backend: simulation(
+            space,
+            grid,
+            march="low-storage",
+            backend=backend,
+            profile=turn_on,
+            index_planes=None,
+        )
+        for backend in ("numpy_ref", "native")
+    }
+    request = runs["native"].run_request()
+    assert request.profile_path is not None and request.lattice is not None
+    assert request.profile_path.contrast[0] == 0.0
+    intervals = request.lattice.n_planes - 1
+    assert intervals < 400
+    fields = {
+        backend: run.run(progress="none").plane_field(-1, convention="fft")
+        for backend, run in runs.items()
+    }
+    bound = class_r_bound(
+        space, grid, march="low-storage", kerr=False, intervals=intervals, taper=True
+    )
+    assert_within(fields["native"], fields["numpy_ref"], bound, what="turn-on")
+
+
 def test_native_carries_each_bound_mode_as_the_dense_lattice():
     """V3 on native: each bound radial mode's phase rate over ten intervals.
 
@@ -391,3 +427,16 @@ def test_the_profiles_ledger_rows_are_the_shared_estimates(space):
     assert planes.matrix_bytes == sum(reference[row] for row in rows)
     buffers = index_profile_memory(problem, "native")["index_profile_buffers"]
     assert (buffers > 0) == (space == "radial")
+    # Native's problem keeps host copies of the lowered profile too: its
+    # host_problem_arrays row grows by them, radially by F^-1's n_r squared at least.
+    host = {}
+    for profile in (FIBRE, None):
+        bare = simulation(SPACES[space], GRIDS["envelope"], profile=profile)
+        backend = NativeBackend(bare.translate(), bare.run_request(), grid=bare.grid)
+        try:
+            host[profile is None] = backend.memory_ledger()["host_problem_arrays"]
+        finally:
+            backend.close()
+    n_nodes = problem.shape[0]
+    retained = 8 * n_nodes**2 if space == "radial" else 8 * n_nodes
+    assert host[False] - host[True] >= retained
