@@ -555,6 +555,14 @@ def _fibre_or_capillary(
     raise SuiteError(f"unknown builder {builder}")
 
 
+def _grin_use_case(name: str) -> bool:
+    """Return whether `name` is a SEP 55 benchmark or one of its #208 twins."""
+    from benchmarks.guides import GRIN_TWINS, GRIN_USE_CASE  # noqa: PLC0415
+
+    base, _, twin = name.rpartition("_")
+    return name in GRIN_USE_CASE or (base in GRIN_USE_CASE and twin in GRIN_TWINS)
+
+
 def window(simulation: Simulation, stop: float, **settings: Any) -> Simulation:
     """Return a case run to `stop`, m, with `settings` replaced.
 
@@ -688,7 +696,7 @@ def build(configuration: Record) -> Simulation:
         if chosen is not None:
             options["integrator"] = chosen
         simulation = advanced(case.name, case.length, options)
-        if case.name in ("grin_nonlinear", "grin_long", "grin_wide"):
+        if case.name == "grin_nonlinear" or _grin_use_case(case.name):
             # Translated at construction (its launch is coupled): only the backend
             # and the field retention may still change, so it runs whole.
             if stop < case.length:

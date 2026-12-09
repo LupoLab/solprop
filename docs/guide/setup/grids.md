@@ -24,7 +24,9 @@ reduce the required number of samples. Both share one energy functional, so a
 narrowband problem run both ways gives the same answer; the tests compare the two.
 
 The envelope description is not restricted to the GNLSE. solprop also supports
-envelope propagation in modal and free-space problems, envelope third-harmonic
+envelope propagation in modal and free-space problems (including the
+[general modal route](../waveguides/general-modal.md#on-an-envelope-grid), the
+capillary's coherent wall and its taper coupling), envelope third-harmonic
 terms where supported, and a separately derived
 [cycle-averaged plasma model](../media/envelope-plasma.md). The last has different
 physical assumptions from carrier-resolved ionisation; envelope plasma combined

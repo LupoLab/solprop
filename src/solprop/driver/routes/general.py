@@ -99,7 +99,8 @@ class _GeneralRequest:
     channel: int | str | None
     incident: SpatialPulse | None
     coupling: CouplingModel | None
-    kerr_form: KerrForm
+    kerr_form: KerrForm | None
+    envelope: bool
     wavelength: float
     wavelength_limits: tuple[float, float] | None
     trange: float | None
@@ -155,17 +156,9 @@ def _from_general(cls: type["Simulation"], request: _GeneralRequest) -> "Simulat
         request.wavelength,
         request.wavelength_limits,
         request.trange,
-        envelope=False,
+        envelope=request.envelope,
         thg=False,
     )
-    if working.kind != "field":
-        msg = (
-            f"a general modal guide propagates on a field grid and this run is "
-            f"on an {working.kind} grid: its leaves are tabulated on the "
-            "canonical increasing coarse axis, and its source is the "
-            "analytic-signal polarisation of a carrier-resolved field"
-        )
-        raise DriverError(msg)
     channels = tuple(provider.mode_collection.modes)
     if tuple(request.modes) not in ((), channels):
         msg = (
@@ -329,14 +322,13 @@ GAS_KEYWORD_DEFAULTS: Mapping[str, object] = {
     "n_theta": None,
     "radial_rule": "gauss_kronrod",
     "ionisation_field_range": None,
-    "envelope": False,
     "node_budget": None,
     "taper_coupling": True,
 }
 """Every gas-filled `from_waveguide` keyword, with the value that means "not given".
 
-A general modal guide owns its materials, its responses, its transverse rule and
-its grid kind, so each of these is refused by name when it departs from the value
+A general modal guide owns its materials, its responses and its transverse rule,
+so each of these is refused by name when it departs from the value
 here; a keyword silently ignored would let a caller believe a fill, a response or
 a resolution was applied.
 """
@@ -371,8 +363,6 @@ _GAS_KEYWORD_REASONS: Mapping[str, str] = {
     "taper_coupling": "a guide that moves along z carries its own connection in the "
     "general route's flow; the opt-out is the capillary route's",
     "ionisation_field_range": "a general guide carries no ionisation table",
-    "envelope": "the general route synthesises an analytic field from a "
-    "carrier-resolved spectrum and propagates on a field grid",
     "node_budget": "the general route sizes its node chunk from its own memory "
     "ledger, which counts different buffers",
 }

@@ -1686,15 +1686,6 @@ class PropagationProblem:
         - ``run``: the run's stepper section and statistics, whose last plane the leaves
           must reach; ``None`` checks the axes alone.
         """
-        if self.transform.modal_tables is not None and self.grid_kind != "field":
-            # Named first: every leaf below is tabulated on the increasing coarse axis
-            # of a field grid, so on another grid its axis checks would misname this.
-            msg = (
-                "solprop executes a general modal guide (transform.modal_tables) on a "
-                "field grid, whose canonical axis is increasing, and this problem is "
-                f"{self.grid_kind}"
-            )
-            raise TranslationError(msg)
         omega = self.grids.omega
         z_end = None if run is None else run.stepper.z_end
         for name, leaf in (
@@ -1708,10 +1699,9 @@ class PropagationProblem:
                 msg = (
                     f"{name}.omega is not grids.omega: it carries "
                     f"{leaf.omega.size} frequencies and the canonical coarse grid "
-                    f"has {omega.size}, and the values must agree bin for bin. A "
-                    "general-modal leaf is tabulated on the state's own grid, zero "
-                    "outside its active support; an envelope grid's FFT-ordered "
-                    "axis is not increasing and cannot carry one"
+                    f"has {omega.size}, and the values must agree bin for bin, in "
+                    "the grid's own order. A general-modal leaf is tabulated on the "
+                    "state's own grid, zero outside its active support"
                 )
                 raise TranslationError(msg)
             low, high = float(leaf.z_edges[0]), float(leaf.z_edges[-1])

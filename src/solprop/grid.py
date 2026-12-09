@@ -1369,6 +1369,17 @@ class TimeGrid(Displayed):
         )
 
     @property
+    def active_band(self) -> tuple[float, float]:  # numpydoc ignore=RT01
+        """The lowest and highest active coarse frequencies, rad/s.
+
+        The extremes of ``omega[active_mask]``, which are not its first and last
+        entries on an envelope grid, whose axis is in FFT order about ``omega0``. A
+        guide that covers this band covers every bin a run can occupy.
+        """
+        active = self.omega[self.active_mask]
+        return float(np.min(active)), float(np.max(active))
+
+    @property
     def inband_mask(self) -> Bool[np.ndarray, " n_omega"]:  # numpydoc ignore=RT01
         """The bins inside the requested wavelength limits.
 

@@ -184,11 +184,13 @@ print(raman_core)
 ```
 
 **Which cubic.** The `kerr_form=` keyword of `prop_waveguide` chooses how the Kerr
-response is evaluated. `kerr_form="real"`, the default, is the real-field cubic, which
-radiates the third harmonic and needs the grid's room for it (`FieldGrid`'s default
-oversampling has it); `kerr_form="analytic"` carries the fundamental band alone —
-what an envelope route models, and the right choice for a like-for-like comparison with
-`prop_gnlse`. The two agree on the fundamental to rounding.
+response is evaluated. `kerr_form="real"`, the default on a field grid, is the
+real-field cubic, which radiates the third harmonic and needs the grid's room for it
+(`FieldGrid`'s default oversampling has it); `kerr_form="analytic"` carries the
+fundamental band alone — what an envelope route models, and the right choice for a
+like-for-like comparison with `prop_gnlse`. The two agree on the fundamental to
+rounding. On an `EnvelopeGrid` the analytic form is the default and the only one
+([on an envelope grid](general-modal.md#on-an-envelope-grid)).
 
 **What it costs.** A general modal step synthesises the field at every node and
 frequency and projects it back, so it costs roughly the node count times the channel
