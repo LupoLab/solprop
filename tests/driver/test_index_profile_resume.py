@@ -112,8 +112,8 @@ def test_a_failure_inside_a_unit_falls_back_to_the_last_saved_plane(
     class ScriptedError(RuntimeError):
         pass
 
-    def failing(self, kind, delta):
-        original(self, kind, delta)
+    def failing(self, kind, delta, plane=0):
+        original(self, kind, delta, plane)
         applied.append(kind)
         # The middle plane of the fifth unit, which starts at the second saved plane.
         if len(applied) == 14:

@@ -1152,14 +1152,14 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
         continuous extension or the Adams march's polynomial -- rather than landed on
         (SEP 14 phase 3). Refused beside a coupled flow, the per-step temporal collar
         and the ``modified`` noise model.
+    step_planes : int, optional
+        Also save the end of every `step_planes`-th accepted step (SEP 14 phase 3);
+        ``0``, the default, saves the requested planes only.
     index_planes : float or None, optional
         The interval between the phase planes of a medium's transverse index profile,
         m; ``None`` takes the profile's default (SEP 57,
         :func:`~solprop.translate.index_profile.default_plane_spacing`). Read only
         beside a profile.
-    step_planes : int, optional
-        Also save the end of every `step_planes`-th accepted step (SEP 14 phase 3);
-        ``0``, the default, saves the requested planes only.
     propagator_mode : {'auto', 'tabulate', 'recompute'}, optional
         Whether the backend tabulates the stage propagators.
     stats_spec : solprop.stats.StatsSpec or None, optional

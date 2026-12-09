@@ -10,4 +10,4 @@ of the guide's shortest ray period. A run with a profile steps with `RungeKutta(
 default on every grid (the new `"radial guide"` and `"free guide"` rows of the defaults
 table), refuses `Multistep()`, `interpolate_planes` and `step_planes`, and gives
 `LowStorageRungeKutta()` the lattice's intervals as its schedule when none is given.
-`numpy_ref` runs it; solprop-native refuses it by name until its own phase.
+Both backends run it on the CPU.

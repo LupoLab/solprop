@@ -868,12 +868,12 @@ def profile_path(
         )
         raise TranslationError(msg)
 
-    def at(z: Float[np.ndarray, " n"]) -> tuple[np.ndarray, np.ndarray]:
+    def _at(z: Float[np.ndarray, " n"]) -> tuple[np.ndarray, np.ndarray]:
         return (
             np.array([profile.radius_at(float(one)) for one in z]),
             np.array([profile.contrast_at(float(one)) for one in z]),
         )
 
-    radius, contrast = at(planes)
-    centre_radius, centre_contrast = at(centres)
+    radius, contrast = _at(planes)
+    centre_radius, centre_contrast = _at(centres)
     return ProfilePath(radius, contrast, centre_radius, centre_contrast, variation)
