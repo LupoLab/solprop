@@ -149,6 +149,7 @@ def test_a_gated_descriptor_round_trips_each_kind(grid, kind):
         "missing_model",
         "missing_window",
         "missing_band",
+        "missing_ratio",
         "bad_collar",
     ],
 )
@@ -167,6 +168,8 @@ def test_a_gated_descriptor_refuses_every_other_combination(grid, mutation):
         del record["response"]["atomic_window"]
     elif mutation == "missing_band":
         del record["response"]["drive_band"]
+    elif mutation == "missing_ratio":
+        del record["response"]["cubic_ratio"]
     else:
         collar = record["lattice"]["time_collar"]
         collar["one_high"] = collar["zero_high"]

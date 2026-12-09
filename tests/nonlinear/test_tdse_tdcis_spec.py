@@ -4,6 +4,8 @@
 
 """Declare argon TDCIS: the basis record and the response rules that admit it."""
 
+import dataclasses
+
 import pytest
 from tests.hacc_cases import (
     A0,
@@ -110,6 +112,16 @@ def test_the_response_admits_the_cubic_replacement_and_the_native_control():
         ({"target": "helium"}, "model='tdcis' requires target='argon'"),
         ({"model": "hacc"}, "model='hacc' requires target='helium'"),
         ({"cubic_scale": 1.0}, "cubic_scale is available only for tdse_shadow"),
+        ({"cubic_ratio": 0.5}, "cubic_ratio is available only for optmat_complement"),
+        (
+            {"kerr_model": "tdse_native", "cubic_ratio": 0.5},
+            "cubic_ratio is available only for optmat_complement",
+        ),
+        ({"kerr_model": "optmat_complement"}, "optmat_complement requires cubic_ratio"),
+        (
+            {"kerr_model": "optmat_complement", "cubic_ratio": 0.5, "cubic_scale": 1.0},
+            "cubic_scale is available only for tdse_shadow",
+        ),
     ],
 )
 def test_the_response_refuses_what_tdcis_does_not_admit(changes, message):
@@ -138,6 +150,60 @@ def test_each_model_requires_its_own_basis_and_target():
         argon_response(calibration=calibration(helium))
 
 
+def test_the_complement_keeps_the_native_rules_and_declares_its_cubic_ratio():
+    complement = argon_response(kerr_model="optmat_complement", cubic_ratio=0.4685)
+    assert complement.kerr_model == "optmat_complement"
+    assert complement.cubic_ratio == 0.4685 and complement.cubic_scale is None
+    assert complement.whole_atom and complement.remainder_scale == 1.0
+    # The remainder is the native one, so the window is admitted in each form.
+    assert complement.atomic_window == TDSEAtomicWindow(duration=8e-15, taper=1e-15)
+    for window, resolved in (("auto", TDSEAtomicWindow()), (None, None)):
+        changed = dataclasses.replace(complement, atomic_window=window)
+        assert changed.atomic_window == resolved
+    # No third order is asked for, so the velocity gauge is admitted as it is for
+    # the native control.
+    velocity = tiny_argon_basis(gauge_radius=None)
+    declared = argon_response(velocity, kerr_model="optmat_complement", cubic_ratio=0.5)
+    assert declared.basis == velocity and declared.cubic_ratio == 0.5
+    # Helium has no complement: haCC by name, here; SAE in its own module.
+    with pytest.raises(
+        MaterialError, match="model='hacc' refuses kerr_model='optmat_complement'"
+    ):
+        hacc_response(kerr_model="optmat_complement", cubic_ratio=0.5)
+    # Run metadata records the ratio whether it is set or not, as it records every
+    # configuration field at its default.
+    recorded = serialise(complement)
+    assert isinstance(recorded, dict) and recorded["cubic_ratio"] == 0.4685
+    for other in (argon_response(), argon_response(kerr_model="tdse_native")):
+        unset = serialise(other)
+        assert isinstance(unset, dict) and unset["cubic_ratio"] is None
+        assert other.cubic_ratio is None
+
+
+@pytest.mark.parametrize(
+    ("ratio", "message"),
+    [
+        (0.0, "cubic_ratio must be finite and positive"),
+        (-0.25, "cubic_ratio must be finite and positive"),
+        (float("nan"), "cubic_ratio must be finite and positive"),
+        (float("inf"), "cubic_ratio must be finite and positive"),
+        (True, "cubic_ratio must be finite and positive"),
+        (False, "cubic_ratio must be finite and positive"),
+        (1.0, "cubic_ratio must be less than 1"),
+        (1.5, "cubic_ratio must be less than 1"),
+    ],
+)
+def test_the_cubic_ratio_is_a_share_strictly_between_zero_and_one(ratio, message):
+    record = argon_response(kerr_model="optmat_complement", cubic_ratio=0.5)
+    object.__setattr__(record, "cubic_ratio", ratio)
+    with pytest.raises(MaterialError, match=message):
+        record.__post_init__()
+    # The open interval's ends are refused and everything inside it is admitted.
+    for inside in (5e-324, 0.4685, 1.0 - 2.0**-53):
+        admitted = argon_response(kerr_model="optmat_complement", cubic_ratio=inside)
+        assert admitted.cubic_ratio == inside
+
+
 def test_the_drive_band_is_a_validated_record_of_argon_tdcis_alone():
     band = TDSEDriveBand(137, 125)
     assert sol.TDSEDriveBand is TDSEDriveBand
@@ -157,14 +223,22 @@ def test_the_drive_band_is_a_validated_record_of_argon_tdcis_alone():
     object.__setattr__(record, "drive_band", (137e-9, 125e-9))
     with pytest.raises(MaterialError, match="TDSEDriveBand record or None"):
         record.__post_init__()
-    # Helium has no band, and neither has the native control, whose own cubic
+    # Helium has no band, and neither has the native control, whose whole cubic
     # response would come from the filtered field.
     for refused in (
         lambda: hacc_response(drive_band=TDSEDriveBand(60e-9, 55e-9)),
         lambda: argon_response(kerr_model="tdse_native", drive_band=band),
     ):
-        with pytest.raises(MaterialError, match="kerr_model='optmat_cubic' only"):
+        with pytest.raises(
+            MaterialError,
+            match="kerr_model='optmat_cubic' or 'optmat_complement' only",
+        ):
             refused()
+    # The complement admits one: optmat's Kerr term keeps the whole field.
+    complement = argon_response(
+        kerr_model="optmat_complement", cubic_ratio=0.4685, drive_band=band
+    )
+    assert complement.drive_band == band
     # Run metadata records the band whether it is set or not, as the descriptor does.
     unset, recorded = (
         serialise(argon_response()),

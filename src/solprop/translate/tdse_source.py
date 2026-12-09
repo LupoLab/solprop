@@ -139,6 +139,12 @@ def admit_tdse(
 ) -> tuple[tuple[object, ...], TDSEDescriptor | None]:
     """Replace the TDSE declaration with its explicitly owned cubic coefficient.
 
+    ``optmat_cubic`` and ``optmat_complement`` own optmat's Kerr coefficient at the
+    grid's reference wavelength, whole, and the other policies no cubic term. The
+    complement's ``cubic_ratio`` is not in the coefficient: the source assembly
+    takes the model's share out of the atom's current
+    (:mod:`solprop.backends.tdse_source`).
+
     Parameters
     ----------
     responses : sequence
@@ -214,7 +220,7 @@ def admit_tdse(
     response = atomic[0]
     material = _material(mode, response.target)
     descriptor = TDSEDescriptor.from_response(response, grid)
-    if response.kerr_model != "optmat_cubic":
+    if response.kerr_model not in ("optmat_cubic", "optmat_complement"):
         return (), descriptor
     coefficient = material.kerr_coefficient(grid.reference_wavelength)
     assert coefficient is not None

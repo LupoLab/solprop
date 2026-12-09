@@ -1074,17 +1074,21 @@ The backend independently projects macroscopic P and J with the existing modal
 weights and crop scale. It subtracts unscaled discrete shadows, then applies
 density and the declared scales once. The ordinary optmat cubic keeps its
 existing temporal source window. Raw atomic dipole/current histories are never
-modified or mean-subtracted. A native descriptor's source is always gated and
-edge-free (SEP 26; `TDSEDescriptor.gated`); a cubic replacement's is gated only under
-an atomic window (argon TDCIS).
+modified or mean-subtracted. The source of a descriptor with the native remainder
+(`tdse_native`, and argon TDCIS's `optmat_complement`, which keeps the whole optmat
+cubic and takes a declared share of it out of the atom's current before the gate) is
+always gated and edge-free (SEP 26; `TDSEDescriptor.gated`); a
+cubic replacement's is gated only under an atomic window (argon TDCIS).
 
 Every descriptor has one layout, `solprop.tdse-descriptor.v6`; any other schema tag is
 refused. Its response record holds every
 response field but the consistency policy: `response.model`, a haCC basis tagged
 `kind="hacc_helium"` or an argon TDCIS basis tagged `kind="tdcis_argon"`,
-`response.atomic_window` (`null` for the full lattice) and
+`response.atomic_window` (`null` for the full lattice),
+`response.cubic_ratio` (`null` unless the policy is `optmat_complement`) and
 `response.drive_band` (`null` without a band). A record without `model`,
-`atomic_window` or `drive_band`, or with a `source_filter`, is refused. `lattice.time_collar` records the grid collar's
+`atomic_window`, `cubic_ratio` or `drive_band`, or with a `source_filter`, is
+refused. `lattice.time_collar` records the grid collar's
 exact Planck breakpoints in seconds and `lattice.tail_policy="unchanged"` the
 untouched raw history; the seam checks the collar against the actual fine-grid gate,
 so a collar change changes the scientific identity. A windowed response's

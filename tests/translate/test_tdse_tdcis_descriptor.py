@@ -19,6 +19,7 @@ from solprop.driver import Simulation
 from solprop.exceptions import MaterialRangeWarning, TranslationError
 from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import TDSEConsistency, TDSEDriveBand, TDSEExecution
+from solprop.output.serialisation import serialise
 from solprop.physdata import species
 from solprop.stats import StatsSpec
 from solprop.translate.routes import tdse_descriptor
@@ -29,6 +30,11 @@ from solprop.translate.tdse import (
 )
 
 _GRID = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
+
+# The model's share of optmat's cubic coefficient measured for the argon presets at
+# 800 nm; here it is only a declared number.
+_RATIO = 0.4685
+_COMPLEMENT = {"kerr_model": "optmat_complement", "cubic_ratio": _RATIO}
 
 
 def _descriptor(**changes):
@@ -42,12 +48,16 @@ def _descriptor(**changes):
         ("optmat_cubic", None, 3, False),
         ("tdse_native", "window", 1, True),
         ("tdse_native", None, 1, True),
+        ("optmat_complement", "window", 1, True),
+        ("optmat_complement", None, 1, True),
     ],
 )
 def test_the_descriptor_records_the_model_and_gates_a_windowed_remainder(
     kerr_model, window, order, gated
 ):
     changes = {"kerr_model": kerr_model}
+    if kerr_model == "optmat_complement":
+        changes["cubic_ratio"] = _RATIO
     if window is None:
         changes["atomic_window"] = None
     descriptor = _descriptor(**changes)
@@ -62,6 +72,8 @@ def test_the_descriptor_records_the_model_and_gates_a_windowed_remainder(
     assert (descriptor.shadow_order, descriptor.outputs) == (order, "total_current")
     assert descriptor.model == "tdcis" and descriptor.whole_atom
     assert descriptor.gated is gated
+    # The native remainder is the one whose provider order is one.
+    assert descriptor.native_remainder is (order == 1)
     assert (descriptor.source_gate() is None) is (window is None)
     # The record rebuilds the declared response, its policy apart.
     assert descriptor.response == argon_response(**changes)
@@ -122,6 +134,29 @@ def test_an_argon_fill_is_admitted_with_optmat_argons_cubic():
     control = argon_response(kerr_model="tdse_native", atomic_window="auto")
     native = _simulation(tdse=control).translate()
     assert native.responses.kerr_coefficients is None
+    # The complement compiles optmat's whole coefficient as the same real cubic:
+    # its ratio is not in the coefficient, and the source assembly takes the
+    # model's share out of the atom's current.
+    declared = argon_response(**_COMPLEMENT, atomic_window="auto")
+    complement = _simulation(tdse=declared).translate()
+    descriptor = tdse_descriptor(complement.route)
+    assert descriptor is not None and descriptor.kerr_model == "optmat_complement"
+    assert descriptor.gated and descriptor.shadow_order == 1
+    share = complement.responses.kerr_coefficients
+    assert share is not None and share.cubic_form == "real"
+    assert not share.analytic_signal
+    assert share.coefficient == cubic.coefficient
+    assert descriptor.response.cubic_ratio == _RATIO
+    # A complement problem without its compiled cubic is refused, as the cubic
+    # replacement's is.
+    bare = dataclasses.replace(
+        complement,
+        responses=dataclasses.replace(complement.responses, kerr_coefficients=None),
+    )
+    with pytest.raises(
+        TranslationError, match="TDSE optmat_complement requires its real full cubic"
+    ):
+        bare.validate()
 
 
 def test_the_fill_must_be_the_targets_gas():
@@ -173,13 +208,105 @@ def test_a_drive_band_enters_the_record_and_its_absence_is_recorded_as_null():
     # response with another identity; one without the key is refused.
     with pytest.raises(TranslationError, match="shorter than the grid's reference"):
         rebuilt(lambda response: response["drive_band"].update(pass_wavelength=9e-7))
-    with pytest.raises(TranslationError, match="atomic_window and drive_band"):
+    with pytest.raises(TranslationError, match="cubic_ratio and drive_band"):
         rebuilt(lambda response: response.pop("drive_band"))
     unset = rebuilt(lambda response: response.update(drive_band=None))
     assert unset.response.drive_band is None
     assert unset.identity != descriptor.identity
     same = rebuilt(lambda response: None)
     assert same.identity == descriptor.identity and same.response.drive_band == band
+
+
+# The identities and response-record digests of three argon descriptors on ``_GRID``,
+# so that a change to either layout is a deliberate one. ``cubic_ratio`` and
+# ``drive_band`` are recorded at their defaults.
+_PINNED = {
+    "cubic": (
+        "9210a7df8c08979a66ddae49a3a0d592c03cf84f27c88645807cebd0dd424f8d",
+        "d8bb58f7b70e8417a3b7781ef0a451bab97fc49b5bc75837d211f3c083417863",
+    ),
+    "native": (
+        "e623d53cd68f2249357ab4adf7204bd16034f4e7066771afe264b2cc91849918",
+        "2e4f6ec08f733d6a430062e485f0d4797fa9ac85dcc0410808264b7c249f3762",
+    ),
+    "banded": (
+        "d8e262b6afc411e27510ccd9c9e88dc9f3769c2163477a545d6bbfc59fa390a8",
+        "45261e26c08d9383bcca9a019e7742d6e115a289d2325f62dbdb0d0efc15383e",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_PINNED))
+def test_the_other_policies_record_an_unset_ratio_under_pinned_identities(kind):
+    declared = {
+        "cubic": argon_response(),
+        "native": argon_response(kerr_model="tdse_native"),
+        "banded": argon_response(drive_band=TDSEDriveBand(600e-9, 500e-9)),
+    }[kind]
+    descriptor = TDSEDescriptor.from_response(declared, _GRID)
+    record = json.loads(descriptor.configuration_json)
+    assert record["response"]["cubic_ratio"] is None
+    assert (record["response"]["drive_band"] is None) == (kind != "banded")
+    identity, response_record = _PINNED[kind]
+    assert descriptor.identity == identity
+    digest = hashlib.sha256(
+        json.dumps(serialise(declared), sort_keys=True).encode()
+    ).hexdigest()
+    assert digest == response_record
+
+
+def test_the_cubic_ratio_enters_the_record_and_the_identity():
+    descriptor = _descriptor(**_COMPLEMENT)
+    record = json.loads(descriptor.configuration_json)
+    assert record["response"]["cubic_ratio"] == _RATIO
+    assert record["response"]["kerr_model"] == "optmat_complement"
+    assert (record["shadow_order"], record["outputs"]) == (1, "total_current")
+    assert descriptor.response == argon_response(**_COMPLEMENT)
+    assert descriptor.response.cubic_ratio == _RATIO
+    assert TDSEDescriptor(**dataclasses.asdict(descriptor)) == descriptor
+    # The ratio is science: it changes the identity, which is neither the native
+    # control's nor the cubic replacement's, and a drive band changes it again.
+    band = TDSEDriveBand(600e-9, 500e-9)
+    identities = {
+        descriptor.identity,
+        _descriptor(kerr_model="optmat_complement", cubic_ratio=0.5).identity,
+        _descriptor(**_COMPLEMENT, drive_band=band).identity,
+        _descriptor(kerr_model="tdse_native").identity,
+        _descriptor().identity,
+    }
+    assert len(identities) == 5
+    banded = _descriptor(**_COMPLEMENT, drive_band=band)
+    assert banded.response.drive_band == band and banded.gated
+
+    def rebuilt(change, **fields):
+        record = json.loads(descriptor.configuration_json)
+        change(record)
+        encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        return dataclasses.replace(
+            descriptor,
+            configuration_json=encoded,
+            identity=hashlib.sha256(encoded.encode()).hexdigest(),
+            **fields,
+        )
+
+    same = rebuilt(lambda record: None)
+    assert same.identity == descriptor.identity
+    # A rebuilt descriptor is held to the declaration's rules: the complement has
+    # a ratio, and null is refused; a record without the key is refused whatever
+    # the policy; the ratio is a share below one; it belongs to the complement
+    # alone; and the complement's provider order is one.
+    with pytest.raises(TranslationError, match="optmat_complement requires"):
+        rebuilt(lambda record: record["response"].update(cubic_ratio=None))
+    with pytest.raises(TranslationError, match="cubic_ratio must be less than 1"):
+        rebuilt(lambda record: record["response"].update(cubic_ratio=1.5))
+    with pytest.raises(TranslationError, match="cubic_ratio and drive_band"):
+        rebuilt(lambda record: record["response"].pop("cubic_ratio"))
+    with pytest.raises(TranslationError, match="only for optmat_complement"):
+        rebuilt(lambda record: record["response"].update(kerr_model="tdse_native"))
+    with pytest.raises(TranslationError, match="order/output policy"):
+        rebuilt(lambda record: record.update(shadow_order=3), shadow_order=3)
+    with pytest.raises(TranslationError, match="order/output policy"):
+        dataclasses.replace(descriptor, shadow_order=3)
 
 
 def test_the_drive_band_weight_is_a_cos2_roll_off_in_frequency():
