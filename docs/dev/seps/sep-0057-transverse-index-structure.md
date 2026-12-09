@@ -1610,6 +1610,117 @@ elements and not of this proposal; it is issue #980.
 - **Handoff:** native's per-plane numbers and V14 for a taper are being implemented on
   `feature/sep-0057-native`.
 
+### Phase 6 — Performance on CPU nodes and devices
+
+- **Scope:** phase 6 of §11, 2026-12-09. Opus 5.5 (AI) for John Travers on
+  `feature/sep-0057-transverse-index-structure`, commits ba39fb6e, 31958c9a, 69b52ece,
+  3121778a, 8c92f5d9 and b7431c0b (which reverts the scratch's a39d8ee6 and e4314909),
+  and the commit that adds this report. The
+  native half of phase 5 (a taper on native CPU, 31958c9a, merged in 1f5fb88c) is
+  reported here too.
+- **Delivered:**
+  - The `sep57` set (`benchmarks/registry.py`, `benchmarks/index_profiles.py`): the
+    seven cases of §6.3 and a Raman twin of the envelope case with its own no-profile
+    twin, nine in all, each ten intervals of $z_p/20$ replayed by
+    `LowStorageRungeKutta(scheme="rk4ip")` on a fixed schedule; the taper takes its
+    lattice's own intervals.
+  - A taper on native CPU: each plane forms its phase from its two numbers, the
+    remainder takes its interval's centre profile, V14's ladder row for a taper.
+  - The profile's ledger rows shared between the backends and the memory estimate
+    (`backends/memory.py::index_profile_memory`).
+  - Device builds run a profile: the refusal by name is gone.
+- **Deviations from the proposal:**
+  - *The large CPU machine is a rented AMD EPYC Zen 5 of 64 cores alone* (AWS
+    c8a.16xlarge, EPYC 9R45), at 16 and 64 threads. The cluster's 2 × EPYC 7763 node
+    was not free for an exclusive run that day, so its rows at 64 and 128 cores, the
+    placement across its sockets and the scaling to its full width are not measured
+    (#990).
+  - *No one-thread rows*, and the recorded hardware of `docs/dev/benchmarking.md` was
+    not run as a set: the ratios were measured on the Zen 5, the Xeon (Q4) and two
+    devices.
+  - *The H200 was not available* at DigitalOcean that day (no region offered it). The
+    devices are an NVIDIA A40 on the cluster (qualification, V14) and an AMD Instinct
+    MI325X, rented (timing and V14 again).
+  - *The single- and double-precision transform times were not recorded,* and the
+    radial stage's reordering on the bins (rule 3) was not measured (#992).
+  - *Q3's candidate was not taken up,* so V24 does not apply (#993).
+  - *No reduction of the Cartesian state was made* (Q5, below; #991).
+- **Decisions:**
+  - **Q4: the remainder keeps its own pass,** as proposed. The scratch-array form was
+    made and measured (a39d8ee6): the material pass already takes the stage's input to
+    real space, so the remainder's product $-i\kappa u E$ was captured there into a
+    scratch of one state and taken back by one forward transform instead of its own
+    inverse and forward pair, the same arithmetic element for element. On an Intel
+    Xeon Gold 6240 at 18 threads (exclusive node, CI wheels of 3121778a and a39d8ee6)
+    ten intervals of `index_cartesian_128_envelope` took 328.2 s in the own pass and
+    339.8 s with the scratch (medians of three; ranges 323–330 s and 331–341 s): the
+    saved transform does not pay for filling the scratch and copying it back, two more
+    passes over the state, and the scratch is one more state. It was reverted
+    (b7431c0b).
+  - **Q5: none of the reductions of the Cartesian state is adopted in this release.**
+    The envelope grid (candidate 4) is the production case's own choice and needs no
+    code. The active bins and the mirror symmetry each change the layout of every
+    Cartesian run and are made as changes of their own (#991). The goal of
+    256 × 256 at the use case's time grid on one device of 141 GB is therefore not met
+    in this release. On the envelope grid the MI325X held 128 × 128 with the profile in
+    72 GiB, about ten states of 6.75 GiB once the transform plans' work areas and the
+    chunk buffers are counted, against §6.3's five; scaled with the points, 256 × 256
+    would need about 290 GiB and fits neither device.
+  - **Q6: the phases are formed in the multiplication,** as proposed: storing the
+    three kinds of plane on the Cartesian grid would be three states (21.7 GB at
+    128 × 128 on 27 648 bins), against rule 1, for one sine and cosine an element
+    that SLEEF vectorises on a CPU and the kernel computes on a device.
+- **Verification:**
+  - **V22**, the wall time of ten intervals, profile against the same run without it.
+    Zen 5 (AWS c8a.16xlarge, AMD EPYC 9R45, CI wheel of 1f5fb88c, `x86-64-v3`):
+
+    | Case | 16 threads | ratio | 64 threads | ratio |
+    |---|---:|---:|---:|---:|
+    | `index_radial` | 5.31 s / 4.83 s | 1.10 | 5.16 s / 4.82 s | 1.07 |
+    | `index_cartesian_128` | 36.16 s / 23.62 s | 1.53 | 30.87 s / 25.73 s | 1.20 |
+    | `index_cartesian_128_envelope` | 129.35 s / 63.87 s | 2.03 | 76.66 s / 43.10 s | 1.78 |
+    | `…_envelope_raman` | 168.66 s / 102.28 s | 1.65 | 98.36 s / 66.48 s | 1.48 |
+    | `index_radial_taper` | 6.37 s | 1.20 | 6.16 s | 1.19 |
+
+    The radial target (1.4) is met. The Cartesian target (1.5) is missed by 2 % at 16
+    threads and met at 64. The envelope case, without a target, is above the count's
+    1.7 at 16 threads: a set of its transverse transforms, which the profile adds,
+    costs about 0.59 s on its 7.2 GB state at 16 threads, more than the count's
+    assumption that transforms in time and in the plane cost alike.
+
+    AMD Instinct MI325X (DigitalOcean, HIP 7.15, gfx942, commit 8c92f5d9, three
+    repeats, medians; device memory in brackets). That commit carried Q4's scratch,
+    which the field-grid case and the Raman case took; the envelope case with Kerr
+    alone takes the device's rank-3 path, which never had it:
+
+    | Case | Profile | Without | Ratio |
+    |---|---:|---:|---:|
+    | `index_radial` | 1.335 s (6.6 GiB) | 0.883 s (6.2 GiB) | 1.51 |
+    | `index_cartesian_128` | 1.667 s (32.4 GiB) | 1.212 s (29.4 GiB) | 1.38 |
+    | `index_cartesian_128_envelope` | 7.028 s (72.1 GiB) | 4.424 s (62.0 GiB) | 1.59 |
+    | `…_envelope_raman` | 7.880 s (84.5 GiB) | 5.586 s (71.0 GiB) | 1.41 |
+    | `index_radial_taper` | 1.585 s (6.6 GiB) | | 1.19 |
+
+    On the device the radial profile costs more than on a CPU (1.51 against 1.07);
+    its small products on the bins were not profiled there. The device is 4 to 19
+    times faster than the Zen 5 at 64 threads.
+  - **V14 on a device:** on the A40 (CUDA 12.8, `AMPERE86`, the own pass) the
+    profile's native tests (the plane, the remainder, the lattice's traces and the
+    taper, against `numpy_ref` within the ladder's rows) ran with no
+    skip and the public GPU lane passed. On the MI325X 66 of 67 passed and the GPU lane
+    passed (317 and 31 tests); the one failure was the scratch's ledger test, whose
+    assumption the rank-3 path broke; the scratch is gone with it.
+- **Sources checked:** none new.
+- **Limitations:** the 2 × EPYC 7763 node, one-thread rows, the H200, the precisions'
+  transform times and the radial reordering are not measured; the Cartesian state is
+  not reduced. A unit's closing plane and the next unit's opening plane are two
+  transform pairs at one position where one would do when no read falls between them
+  (#994).
+- **Open questions:** none new. Q4 to Q6 are decided above; Q3's candidate stays a
+  candidate (#993).
+- **Cost:** source +317 (native and Python), tests +129, benchmarks +181.
+- **Handoff:** phase 7 records V23 and closes the SEP.
+
 ## Part III — History
 
 - 2026-12-08: Drafted. The measurements of §4.2, §4.4, §6.1 and §7 were made the same
@@ -1689,6 +1800,8 @@ elements and not of this proposal; it is issue #980.
 - 2026-12-09: Phase 2 reported in Part II.
 - 2026-12-09: Phases 3, 4 and 5 reported in Part II; native's half of phase 5
   continues.
+- 2026-12-09: Phase 6 reported in Part II; Q4 to Q6 decided, issues #990 to #994
+  opened for what it did not measure or make.
 
 ### AI review — 2026-12-08
 
