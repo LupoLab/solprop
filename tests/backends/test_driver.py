@@ -1040,6 +1040,7 @@ RUN_REQUEST_FIELDS = (
     "history",
     "snapshots",
     "lattice",
+    "profile_path",
 )
 """The fields of the run request a backend is built with, in order."""
 

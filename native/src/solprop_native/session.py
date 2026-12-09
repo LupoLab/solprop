@@ -161,7 +161,7 @@ from ._statistics import (
     metric_refusal,
     translated,
 )
-from .backend import NativeBackend
+from .backend import NativeBackend, refuse_profile_path
 
 _LOG = logging.getLogger(__name__)
 # A march failure a host source raised (`march::Category::host`, solprop SEP 49).
@@ -477,6 +477,8 @@ class NativeSession:
                 raise BackendError(msg)
             grid, modes, profiles = adopted._grid, adopted._modes, adopted._profiles
         self._problem = problem
+        # A run's own request may carry a taper the backend's did not (SEP 57).
+        refuse_profile_path(request)
         self._request = request
         # The stepping policy as one record (`RunRequest.stepper`).
         self._stepper = request.stepper

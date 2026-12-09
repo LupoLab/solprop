@@ -34,8 +34,9 @@ class LatticeCursor:
     lattice : solprop.stepper.lattice.PlaneLattice
         The run's planes.
     apply : callable
-        ``apply(kind, delta)`` multiplies the committed state by one plane's phase and
-        masks it; the march calls it inside the commit it belongs to.
+        ``apply(kind, delta, plane)`` multiplies the committed state by one plane's
+        phase and masks it; ``plane`` is the plane's number, which a taper's numbers
+        are read at. The march calls it inside the commit it belongs to.
 
     Attributes
     ----------
@@ -47,7 +48,7 @@ class LatticeCursor:
     """
 
     def __init__(
-        self, lattice: PlaneLattice, apply: Callable[[PlaneKind, float], None]
+        self, lattice: PlaneLattice, apply: Callable[[PlaneKind, float, int], None]
     ) -> None:
         """Stand at the lattice's first plane, before its first unit opens."""
         self._lattice = lattice
@@ -122,7 +123,9 @@ class LatticeCursor:
         """Apply the next unit's ``OPEN`` phase if it has not been applied."""
         if self.opened:
             return
-        self._apply(PlaneKind.OPEN, self._lattice.interval_after(self.plane))
+        self._apply(
+            PlaneKind.OPEN, self._lattice.interval_after(self.plane), self.plane
+        )
         self.opened = True
 
     def committed(self, end: float, tolerance: float) -> PlaneKind | None:
@@ -153,7 +156,7 @@ class LatticeCursor:
         self.plane += 1
         boundary = PlaneLattice.is_boundary(self.plane)
         kind = PlaneKind.CLOSE if boundary else PlaneKind.MIDDLE
-        self._apply(kind, self._lattice.interval_before(self.plane))
+        self._apply(kind, self._lattice.interval_before(self.plane), self.plane)
         if kind is PlaneKind.CLOSE:
             self.opened = False
         return kind

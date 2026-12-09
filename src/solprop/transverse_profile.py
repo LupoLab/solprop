@@ -32,6 +32,7 @@ from jaxtyping import Float
 from scipy.special import gamma
 
 from solprop.exceptions import MaterialError
+from solprop.profiles import ZProfile
 
 __all__ = [
     "MAX_CONTRAST",
@@ -75,6 +76,45 @@ def _contrast(name: str, value: object) -> float:
     return number
 
 
+_PATH_SAMPLES = 513
+"""Uniform samples of a path's span beside its breakpoints, for its extremes."""
+
+
+def _checked(name: str, value: object) -> float:
+    if name == "contrast":
+        return _contrast(name, value)
+    radius = _finite(name, value)
+    if radius <= 0:
+        raise MaterialError("radius must be positive", parameter=name)
+    return radius
+
+
+def _path_samples(path: ZProfile) -> Float[np.ndarray, " n"]:
+    start, end = path.z_span
+    breaks = np.asarray(path.breakpoints, dtype=np.float64)
+    finite = [v for v in (start, end) if math.isfinite(v)]
+    uniform = (
+        np.linspace(start, end, _PATH_SAMPLES)
+        if math.isfinite(start) and math.isfinite(end)
+        else np.asarray(finite, dtype=np.float64)
+    )
+    return np.unique(np.concatenate([breaks, uniform, [0.0]]))
+
+
+def _value(value: float | ZProfile, z: float) -> float:
+    if isinstance(value, ZProfile):
+        return float(value(np.array([z]))[0])
+    return float(value)
+
+
+def _values(
+    value: float | ZProfile, z: Float[np.ndarray, " n"]
+) -> Float[np.ndarray, " n"]:
+    if isinstance(value, ZProfile):
+        return np.asarray(value(z), dtype=np.float64)
+    return np.full(z.shape, float(value))
+
+
 @dataclass(frozen=True)
 class PowerLawProfile:
     """Describe a power-law graded-index core with a uniform cladding.
@@ -85,11 +125,12 @@ class PowerLawProfile:
 
     Attributes
     ----------
-    contrast : float
-        ``Delta``, dimensionless, in ``[0, 0.01]``. Zero is admitted and gives the run
-        without a profile.
-    radius : float
-        Core radius ``a`` in m, finite and positive.
+    contrast : float or solprop.profiles.ZProfile
+        ``Delta``, dimensionless, in ``[0, 0.01]`` everywhere along the path. Zero is
+        admitted and gives the run without a profile. A path makes a taper.
+    radius : float or solprop.profiles.ZProfile
+        Core radius ``a`` in m, finite and positive everywhere along the path. A path
+        makes a taper (SEP 57 section 4.7).
     exponent : float, optional
         ``p``, finite and at least 2, so that ``f`` has a continuous gradient on the
         axis. Default 2, the parabola.
@@ -112,18 +153,25 @@ class PowerLawProfile:
     1.231
     """
 
-    contrast: float
-    radius: float
+    contrast: float | ZProfile
+    radius: float | ZProfile
     exponent: float = 2.0
     centre: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
-        """Check the fields once, at the public boundary."""
-        object.__setattr__(self, "contrast", _contrast("contrast", self.contrast))
-        radius = _finite("radius", self.radius)
-        if radius <= 0:
-            raise MaterialError("radius must be positive", parameter="radius")
-        object.__setattr__(self, "radius", radius)
+        """Check the fields once, at the public boundary, along the whole path."""
+        for name in ("contrast", "radius"):
+            value = getattr(self, name)
+            if isinstance(value, ZProfile):
+                if value.is_constant:
+                    value = float(value(np.array([value.z_span[0]]))[0])
+                else:
+                    samples = value(_path_samples(value))
+                    for sample in samples:
+                        _checked(name, float(sample))
+                    object.__setattr__(self, name, value)
+                    continue
+            object.__setattr__(self, name, _checked(name, value))
         exponent = _finite("exponent", self.exponent)
         if exponent < 2:
             msg = (
@@ -142,19 +190,158 @@ class PowerLawProfile:
         )
 
     @property
+    def varies(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the radius or the contrast follows a path along z: a taper."""
+        return isinstance(self.contrast, ZProfile) or isinstance(self.radius, ZProfile)
+
+    def at(self, z: float) -> "PowerLawProfile":
+        """Return the profile at one position, its radius and contrast numbers.
+
+        Parameters
+        ----------
+        z : float
+            Position in m; a path's endpoint continuation applies.
+
+        Returns
+        -------
+        PowerLawProfile
+            The profile of that cross-section; this one if nothing varies.
+        """
+        if not self.varies:
+            return self
+        return PowerLawProfile(
+            _value(self.contrast, z), _value(self.radius, z), self.exponent, self.centre
+        )
+
+    def radius_at(self, z: float) -> float:
+        """Return the core radius at a position, m.
+
+        Parameters
+        ----------
+        z : float
+            Position in m.
+
+        Returns
+        -------
+        float
+            The radius.
+        """
+        return _value(self.radius, z)
+
+    def contrast_at(self, z: float) -> float:
+        """Return the contrast ``Delta`` at a position, dimensionless.
+
+        Parameters
+        ----------
+        z : float
+            Position in m.
+
+        Returns
+        -------
+        float
+            The contrast.
+        """
+        return _value(self.contrast, z)
+
+    def samples(self) -> Float[np.ndarray, " n_samples"]:
+        """Return the positions in m the path's extremes are read at.
+
+        Returns
+        -------
+        numpy.ndarray
+            Every breakpoint of either path and a dense uniform sampling of their
+            spans; ``[0]`` when nothing varies.
+        """
+        paths = [p for p in (self.contrast, self.radius) if isinstance(p, ZProfile)]
+        if not paths:
+            return np.zeros(1)
+        return np.unique(np.concatenate([_path_samples(p) for p in paths]))
+
+    def _sampled(self) -> tuple[Float[np.ndarray, " n"], Float[np.ndarray, " n"]]:
+        z = self.samples()
+        contrast = np.broadcast_to(_values(self.contrast, z), z.shape)
+        radius = np.broadcast_to(_values(self.radius, z), z.shape)
+        return contrast, radius
+
+    @property
     def max_contrast(self) -> float:  # numpydoc ignore=RT01
-        """The largest ``Delta f``, dimensionless: the contrast itself."""
-        return self.contrast
+        """The largest ``Delta f`` along the path, dimensionless."""
+        return float(np.max(self._sampled()[0]))
 
     @property
     def vanishes(self) -> bool:  # numpydoc ignore=RT01
         """Whether the profile is identically zero: the run without a profile."""
-        return self.contrast == 0
+        return self.max_contrast == 0
+
+    @classmethod
+    def from_provider(
+        cls,
+        provider: object,
+        omega: Float[np.ndarray, " n_omega"],
+        *,
+        rtol: float = 1e-9,
+    ) -> "PowerLawProfile":
+        """Return the profile of a graded-index provider's fibre (SEP 57 section 5).
+
+        A run on a grid and a run on the general modal route then declare one fibre,
+        provided the grid's medium is the provider's axis material. The provider must
+        be a :class:`~solprop.modes.GradedIndexProvider` of a
+        :class:`~solprop.modes.graded_index.PowerLawPermittivity`, whose exterior law
+        is its axis law times ``1 - 2 Delta``: the fibre this profile describes.
+
+        Parameters
+        ----------
+        provider : solprop.modes.GradedIndexProvider
+            The provider; a radius path is phase 5's of SEP 57.
+        omega : numpy.ndarray
+            Angular frequencies in rad/s, positive, over which the exterior is checked.
+        rtol : float, optional
+            The relative agreement required of the exterior law.
+
+        Returns
+        -------
+        PowerLawProfile
+            The profile, centred on the axis.
+
+        Raises
+        ------
+        MaterialError
+            If the provider is not of that form, or its exterior is not the axis law
+            times ``1 - 2 Delta`` over `omega`.
+        """
+        from solprop.modes.graded_index import (  # noqa: PLC0415 - modes import P
+            GradedIndexProvider,
+            PowerLawPermittivity,
+        )
+
+        if not isinstance(provider, GradedIndexProvider) or not isinstance(
+            provider.permittivity, PowerLawPermittivity
+        ):
+            msg = "from_provider takes a GradedIndexProvider of a PowerLawPermittivity"
+            raise MaterialError(msg, parameter="provider")
+        law = provider.permittivity
+        radius = provider.radius
+        if not isinstance(radius, int | float):
+            msg = "a provider whose radius varies along z is phase 5's of SEP 57"
+            raise MaterialError(msg, parameter="provider")
+        frequencies = np.asarray(omega, dtype=np.float64)
+        axis = np.asarray(law.centre.permittivity(frequencies))
+        exterior = np.asarray(provider.exterior.permittivity(frequencies))
+        expected = axis * (1 - 2 * law.contrast)
+        if not np.allclose(exterior, expected, rtol=rtol, atol=0.0):
+            worst = float(np.max(np.abs(exterior / expected - 1)))
+            msg = (
+                "the provider's exterior is not its axis law times 1 - 2 Delta over "
+                f"the band (it departs by {worst:.3g}): not the fibre a "
+                "PowerLawProfile describes"
+            )
+            raise MaterialError(msg, parameter="provider")
+        return cls(law.contrast, float(radius), law.exponent)
 
     @property
     def numerical_aperture(self) -> float:  # numpydoc ignore=RT01
-        """``NA / n_ref = sqrt(2 Delta)``, the guide's largest ray angle in rad."""
-        return math.sqrt(2 * self.contrast)
+        """``NA / n_ref = sqrt(2 Delta)``, the largest ray angle along the path, rad."""
+        return math.sqrt(2 * self.max_contrast)
 
     @property
     def shortest_ray_period(self) -> float:  # numpydoc ignore=RT01
@@ -166,13 +353,18 @@ class PowerLawProfile:
         shortest is at the core's edge. For the parabola, ``I_2 = pi/2`` and it is
         ``2 pi a / sqrt(2 Delta)``: twice the self-imaging period.
         """
-        if self.contrast == 0:
+        contrast, radius = self._sampled()
+        live = contrast > 0
+        if not np.any(live):
             return math.inf
         p = self.exponent
         integral = math.sqrt(math.pi) * gamma(1 + 1 / p) / gamma(0.5 + 1 / p)
-        return 4 * self.radius * float(integral) / self.numerical_aperture
+        periods = 4 * radius[live] * float(integral) / np.sqrt(2 * contrast[live])
+        return float(np.min(periods))
 
-    def contrast_shape(self, x: Coordinates, y: Coordinates) -> Coordinates:
+    def contrast_shape(
+        self, x: Coordinates, y: Coordinates, z: float = 0.0
+    ) -> Coordinates:
         """Evaluate ``Delta f`` at transverse points.
 
         Parameters
@@ -180,17 +372,20 @@ class PowerLawProfile:
         x, y : numpy.ndarray
             Coordinates in m, shape ``(n_points,)``. A radial grid passes its radii as
             ``x`` and zeros as ``y``; a line grid passes zeros as ``y``.
+        z : float, optional
+            Position in m, read where the radius or the contrast varies.
 
         Returns
         -------
         numpy.ndarray
             ``Delta f``, dimensionless, shape ``(n_points,)``.
         """
-        rho = np.hypot(x - self.centre[0], y - self.centre[1]) / self.radius
-        return self.contrast * np.minimum(rho**self.exponent, 1.0)
+        contrast, radius = _value(self.contrast, z), _value(self.radius, z)
+        rho = np.hypot(x - self.centre[0], y - self.centre[1]) / radius
+        return contrast * np.minimum(rho**self.exponent, 1.0)
 
     def contrast_gradient(
-        self, x: Coordinates, y: Coordinates
+        self, x: Coordinates, y: Coordinates, z: float = 0.0
     ) -> tuple[Coordinates, Coordinates]:
         """Evaluate the gradient of ``Delta f`` at transverse points.
 
@@ -198,6 +393,8 @@ class PowerLawProfile:
         ----------
         x, y : numpy.ndarray
             Coordinates in m, shape ``(n_points,)``.
+        z : float, optional
+            Position in m, read where the radius or the contrast varies.
 
         Returns
         -------
@@ -205,18 +402,19 @@ class PowerLawProfile:
             ``(d/dx, d/dy)`` of ``Delta f`` in 1/m, each shape ``(n_points,)``; zero in
             the cladding, and on the axis.
         """
+        contrast, radius = _value(self.contrast, z), _value(self.radius, z)
         dx = x - self.centre[0]
         dy = y - self.centre[1]
         rho = np.hypot(dx, dy)
-        scaled = rho / self.radius
+        scaled = rho / radius
         # d f / d rho = p rho^(p-1) / a^p inside the core; times the unit vector,
         # d f / dx = p rho^(p-2) dx / a^p, which is finite on the axis for p >= 2.
         radial = np.where(
             scaled < 1,
-            self.exponent * scaled ** (self.exponent - 2) / self.radius**2,
+            self.exponent * scaled ** (self.exponent - 2) / radius**2,
             0.0,
         )
-        return self.contrast * radial * dx, self.contrast * radial * dy
+        return contrast * radial * dx, contrast * radial * dy
 
 
 @dataclass(frozen=True)

@@ -45,6 +45,7 @@ from solprop.exceptions import BackendError
 from solprop.grid import LineGrid
 from solprop.log import NullReporter
 from solprop.output.hdf5 import open_file
+from solprop.profiles import Linear
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
 from solprop.transverse_profile import PowerLawProfile
@@ -231,4 +232,14 @@ def test_native_refuses_three_in_stage_terms_on_a_low_storage_line():
     geometry = run.translate().transform.geometry
     assert geometry is not None and np.any(geometry.absorber_rate)
     with pytest.raises(BackendError, match="at most two in-stage terms"):
+        run.run(progress="none")
+
+
+def test_native_refuses_a_profile_that_varies_along_z():
+    """A taper's numbers would be ignored: refused by name until its native phase."""
+    space, grid = SPACES["radial"], GRIDS["envelope"]
+    taper = PowerLawProfile(0.0088, Linear(26e-6, 24e-6, LENGTH))
+    run = simulation(space, grid, march="low-storage", profile=taper)
+    assert run.run_request().profile_path is not None
+    with pytest.raises(BackendError, match="varies along z"):
         run.run(progress="none")

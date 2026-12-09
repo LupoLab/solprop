@@ -399,7 +399,7 @@ std::optional<std::uint64_t> index_at(const Lattice& lattice, const double z,
   for (const std::size_t s : {segment == 0 ? std::size_t{0} : segment - 1, segment}) {
     const double count =
         std::nearbyint((z - lattice.starts[s]) / lattice.half_lengths[s]);
-    const double top = static_cast<double>(2 * lattice.units[s]);
+    const auto top = static_cast<double>(2 * lattice.units[s]);
     const auto steps = static_cast<std::uint64_t>(py_min(py_max(count, 0.0), top));
     const std::uint64_t candidate = lattice.offsets[s] + steps;
     const double distance = std::fabs(position(lattice, candidate) - z);

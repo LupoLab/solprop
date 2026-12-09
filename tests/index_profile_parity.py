@@ -29,7 +29,7 @@ from solprop.spatial import SpatialMedium
 from solprop.stepper import FixedSchedule, LowStorageRungeKutta, PIController
 from solprop.translate.index_profile import profile_lattice
 from solprop.translate.problem import PropagationProblem
-from solprop.transverse_profile import PowerLawProfile
+from solprop.transverse_profile import TransverseProfile
 
 SPACING = 25e-6
 """The lattice's interval, m: inside the fibre's largest, ``z_p / 10``."""
@@ -78,7 +78,7 @@ def simulation(
     march="rk",
     kerr=False,
     backend="native",
-    profile: PowerLawProfile | None = FIBRE,
+    profile: TransverseProfile | None = FIBRE,
     save_planes=None,
     stats=None,
     **settings,

@@ -1310,6 +1310,100 @@ elements and not of this proposal; it is issue #980.
   - The radial remainder needs `F diag(u) F⁻¹` on the bins before the stage's c2r
     transform; the Cartesian one a pass of its own (Q4).
 
+### Phase 2 — Runs in `numpy_ref`
+
+- **Scope:** phase 2 of §11, 2026-12-09. Opus 5.5 (AI) for John Travers on
+  `feature/sep-0057-transverse-index-structure`, commits 20f9507d, 20b2a3bf, 9672679c
+  and 23630618, and the commit that adds this report.
+- **Delivered:**
+  - The collar's design check carries the profile (`translate/collar_check.py`):
+    radially the dense generator takes `F diag(i k u) F⁻¹` on the design grid and on
+    the bare grid (`_guided_carry`); on the Cartesian and line grids the Strang march
+    takes the phase as a multiplication in real space, and the bare grid is marched
+    the same way rather than exactly (`_periodic_guides`).
+  - A run that fails inside a unit falls back as an abandoned low-storage step does,
+    with its own message (`driver/session_loop.py`, `SessionFacts.inside_unit` in
+    `driver/run.py`, `HostSession.inside_unit`).
+  - `FixedSchedule.from_edges` keeps its edges in a private attribute rather than a
+    field, so a schedule's record and the native field tables are a plain
+    schedule's (found when native refused every scheduled run with the field).
+  - Tests: `tests/backends/test_index_planes.py` (new: the marches' plane events over
+    a scripted engine and host), `tests/driver/test_index_profile_resume.py` (new:
+    V16), V7, V8, V12 and the production configuration in
+    `tests/backends/test_index_profile_runs.py`, V17 in
+    `tests/translate/test_index_profile.py`.
+- **Deviations from the proposal:**
+  - *V16's bit identity* is to rounding where the two runs' lattices differ (a run
+    saved at several planes cuts its lattice there, and a segment's interval is
+    rounded from its own ends): the ends agree to 1e-13 of the field. Where the same
+    lattice and arithmetic run twice (statistics on and off), the fields are equal.
+  - *The design check leaves the remainder out* of its linear propagation: it is
+    second order in the contrast, and the check estimates a return of order 1e-8.
+  - *A stop is tested at a saved plane* in the file-level test, and inside a unit at
+    the march level (the scripted host raises the flag after the middle plane, and
+    the march stops at the unit's end, closed); a run stopped by the service at a
+    unit boundary that is not a saved plane writes a running checkpoint there, as
+    any stop does.
+- **Decisions:**
+  - The default integrator of a profile run stays `RungeKutta()`; the low-storage march
+    on the lattice is the production choice for memory. Measured at the use case's
+    power (50 kW, a 10 µm beam, Kerr) and ten times it, on the fibre of §2 at
+    `z_p/20`: the adaptive march, once its start has grown from `dz_init`, takes one
+    step per interval with an error estimate of about 1e-2 of its default
+    tolerance, seven evaluations; the low-storage march takes one, four evaluations.
+    Against DOPRI5 at rtol 1e-11 over ten intervals the low-storage march errs by
+    1.1e-7 of the field from the remainder alone, 5.3e-7 with Kerr at 50 kW and
+    9.1e-6 at 500 kW. Accumulated linearly over a metre (3 200 times as many
+    intervals) that is about 2e-3 of the field at the use case's power: enough for
+    a first look, and a number for the manual's page (phase 7).
+  - The adaptive march's start: from `dz_init`, a ten-thousandth of the length, it
+    takes about eighteen steps to reach the interval. Not changed: it costs a run
+    once, and after a resume.
+- **Verification** (Apple M5 Max, `numpy_ref`; ruff, basedpyright and the modules
+  named above):
+  - V7: the energy with a Kerr response and the absorbers off moves by under 1e-7
+    over ten units on an envelope grid and on a field grid. With a Kerr term that
+    changes the field by 1.24 of its norm over two self-imaging periods (a 300 fs,
+    1 µJ pulse in a 10 µm beam), the lattice's error against `z_p/80` is 1.16,
+    1.98 and 1.90 times the linear run's at `z_p/10`, `/20` and `/40`: the phases
+    commute with the response to the accuracy §4.4 claims (the test allows 2.5 for
+    the reference's own error).
+  - V8: a centred 8 µm beam on the radial grid and on a Cartesian grid agree on the
+    axis to 2.6e-6 of its intensity at 128 × 128 points over 20 intervals, the same at
+    160 and 192 (converged); the test uses 72 × 72, linear and with Kerr, to 1e-4.
+    The radial axis is read through the geometry's exact axis weights; the first
+    node, at 0.3 µm, differs from the axis by 5e-3 at a focus. The graded slab on a
+    `LineGrid` is phase 1's.
+  - V12: a beam launched 6 µm off axis on a 72 × 72 grid follows the parabola's ray,
+    `x₀ cos(π z / z_p)`, to 2 % of the offset over one ray period.
+  - V16: saved planes on the lattice against one end plane (to 1e-13); periodic
+    statistics counted in units, a row every second unit at its boundary, and the
+    run unchanged; a stop at a saved plane resumed to the run not interrupted (to
+    1e-13); a failure inside a unit falls back to the last saved plane, which is the
+    unit's start, with the new message. At the march level: OPEN, MIDDLE and CLOSE on
+    every unit, each with its own unit's interval across a saved plane; a rejected
+    trial does not open its unit again; a load inside a unit is refused and one at a
+    boundary opens once; a replay applies the planes at its edges; a step never
+    crosses a plane.
+  - V17: a 10 µm launch, which the guide holds, passes a narrow strong collar (it
+    returns 5.7e-9 against the budget of 4e-8) that the same launch without the guide
+    fails (8.2e-4); a 1 µm launch, which spreads beyond the guide's aperture, is
+    refused (4e-2). The input noise is the same draw with and without a profile, bin
+    for bin.
+  - The production configuration (an envelope grid, Kerr and a Raman oscillator,
+    `LowStorageRungeKutta()` on the lattice's own schedule) runs one step per
+    interval; against DOPRI5 at rtol 1e-8 on the same lattice, as above.
+  - Not run: the full gate, slow and coverage lanes (CI on the pull request); native.
+- **Sources checked:** none new.
+- **Limitations:** the exponent budget is still not extended to a complex `U` (phase 1's
+  limitation); a stop requested by the service inside a unit is tested at the march
+  level, not through a file.
+- **Open questions:** none new.
+- **Cost:** source +147 / −22, tests +666.
+- **Handoff:** native (phase 3, in progress beside this phase on its own branch) must
+  expose `inside_unit` on its session for the fallback's message, and leave
+  `FixedSchedule`'s field table as it is.
+
 ## Part III — History
 
 - 2026-12-08: Drafted. The measurements of §4.2, §4.4, §6.1 and §7 were made the same
@@ -1386,6 +1480,7 @@ elements and not of this proposal; it is issue #980.
 - 2026-12-09: Implementation started on `feature/sep-0057-transverse-index-structure`.
 - 2026-12-09: Phase 1 reported in Part II: Q1 and Q2 decided as proposed, on
   measurements inside solprop.
+- 2026-12-09: Phase 2 reported in Part II.
 
 ### AI review — 2026-12-08
 

@@ -58,7 +58,8 @@ def _reference(norms):
             events.append(("trial", z, dz))
             return super().trial(z, dz) * (dz / H0) ** POWER
 
-    def apply(kind, delta):
+    def apply(kind, delta, plane):
+        del plane
         events.append(("plane", int(kind), delta))
 
     march = RungeKuttaMarch(

@@ -509,8 +509,8 @@ void Session::terminal(Batch& batch, const Outcome outcome, Failure failure) {
   if (outcome != Outcome::completed && inside_unit()) {
     // The open unit, which the caller falls back over (`LatticeCursor.open_unit`).
     const auto& runge_kutta = std::get<RungeKuttaMethod>(method_);
-    const auto& lattice = *runge_kutta.policy.lattice;
-    const auto plane = runge_kutta.state.lattice->plane;
+    const auto& lattice = runge_kutta.policy.lattice.value();
+    const auto plane = runge_kutta.state.lattice.value().plane;
     const auto start = plane - plane % 2;
     const double z = march::position(lattice, start);
     event.failure.inside_unit = true;

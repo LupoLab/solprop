@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -33,6 +34,7 @@ from solprop.grid import FreeGrid, LineGrid, RadialGrid
 from solprop.hankel import QDHT
 from solprop.modes.slab import PlanarGrid
 from solprop.spatial import SpatialDispersion
+from solprop.translate.index_profile import local_shape
 
 __all__ = [
     "BUDGET",
@@ -59,6 +61,9 @@ _LARGEST = 8.0
 """The bare grid may hold at most this many times the design's samples per axis."""
 
 Status = Literal["passed", "refused", "inconclusive", "pending"]
+
+_Shape = Callable[[np.ndarray, np.ndarray], np.ndarray]
+"""A transverse index profile's ``u(x, y) = sqrt(1 - 2 Delta f) - 1`` at points."""
 
 
 @dataclass(frozen=True)
@@ -176,6 +181,7 @@ def _radial_return(  # noqa: PLR0917 - called positionally
     k: float,
     planes: np.ndarray,
     half_size: float,
+    shape: _Shape | None = None,
 ) -> tuple[np.ndarray, float]:
     """Return one frequency's aperture difference energy at each plane, radially.
 
@@ -183,6 +189,9 @@ def _radial_return(  # noqa: PLR0917 - called positionally
     - ``k``: the medium's wavenumber, rad/m.
     - ``planes``: positions, m.
     - ``half_size``: the bare grid's outer radius, m.
+    - ``shape``: a transverse index profile's ``u(x, y)`` (SEP 57), whose phase ``k u``
+      joins both grids' generators, so that a guided launch stays guided; ``None``
+      for none. Its remainder, second order in the contrast, is left out.
     - Returns: the difference energy per plane, and the launch energy, in one unit.
     """
     hankel = space.hankel
@@ -192,6 +201,12 @@ def _radial_return(  # noqa: PLR0917 - called positionally
     k_r = np.asarray(space.k_r)
     phase = np.sqrt(k * k - k_r * k_r + 0j) - k
     generator = np.diag(1j * phase) + forward @ np.diag(-0.5 * rate) @ inverse
+    if shape is not None:
+        # The profile's local wavenumber difference, a multiplication in real space.
+        # The pair is inverted exactly, so a guide's phase is not the round trip's.
+        exact = np.linalg.inv(forward)
+        local = shape(np.asarray(space.r), np.zeros(space.n_r))
+        generator = generator + forward @ np.diag(1j * k * local) @ exact
     values, vectors = np.linalg.eig(generator)
     start = np.linalg.solve(vectors, launch)
     r = np.asarray(space.r)
@@ -216,12 +231,36 @@ def _radial_return(  # noqa: PLR0917 - called positionally
     evaluate = j0(np.outer(r[aperture], k_large)) * (
         np.asarray(large.spectral_weights) / (2 * np.pi)
     )
+    carry = (
+        (lambda z: np.exp(1j * large_phase * z) * columns)
+        if shape is None
+        else _guided_carry(large, large_phase, shape, k, columns)
+    )
     differences = np.empty(planes.size)
     for index, z in enumerate(planes):
         collar = (inverse @ (vectors @ (np.exp(values * z) * start)))[aperture]
-        bare = evaluate @ (np.exp(1j * large_phase * z) * columns)
+        bare = evaluate @ carry(z)
         differences[index] = float(np.sum(weights * np.abs(collar - bare) ** 2))
     return differences, energy
+
+
+def _guided_carry(
+    large: QDHT,
+    phase: np.ndarray,
+    shape: _Shape,
+    k: float,
+    columns: np.ndarray,
+) -> Callable[[float], np.ndarray]:
+    """Return ``z -> columns at z`` on the bare radial grid carrying the same guide."""
+    diagonal = large.j1[:, None] / large.j1[None, :]
+    forward = large.forward_scale * diagonal * large.matrix
+    local = shape(np.asarray(large.r), np.zeros(large.n_r))
+    generator = np.diag(1j * phase) + forward @ np.diag(1j * k * local) @ np.linalg.inv(
+        forward
+    )
+    values, vectors = np.linalg.eig(generator)
+    start = np.linalg.solve(vectors, columns)
+    return lambda z: vectors @ (np.exp(values * z) * start)
 
 
 def _periodic_return(  # noqa: PLR0917 - one frequency's comparison
@@ -233,6 +272,7 @@ def _periodic_return(  # noqa: PLR0917 - one frequency's comparison
     planes: np.ndarray,
     step: float,
     half_sizes: tuple[float, ...],
+    profile: _Shape | None = None,
 ) -> tuple[np.ndarray, float]:
     """Return one frequency's aperture difference energy at each plane, periodically.
 
@@ -247,6 +287,9 @@ def _periodic_return(  # noqa: PLR0917 - one frequency's comparison
     - ``planes``: positions, m.
     - ``step``: the march's longest step, m.
     - ``half_sizes``: the bare grid's half-sizes, m.
+    - ``profile``: a transverse index profile's ``u(x, y)`` (SEP 57); its phase ``k u``
+      joins both grids' marches as a multiplication in real space, and the bare grid
+      is then marched as the design's is, rather than exactly; ``None`` for none.
     - Returns: the difference energy per plane, and the launch energy, in one unit.
     """
     shape = tuple(axis.size for axis in reversed(axes))
@@ -286,20 +329,82 @@ def _periodic_return(  # noqa: PLR0917 - one frequency's comparison
     )
     big_phase = np.sqrt(k * k - sum(part * part for part in big_kappa) + 0j) - k
     big_spectrum = np.fft.fftn(big)
+    guide, big_guide = _periodic_guides(
+        profile, k, grids, big_shape, shape, spacing, axes
+    )
     differences = np.empty(planes.size)
     position = 0.0
     state = field
+    marched = big
     for index, z in enumerate(planes):
         while position < z - 1e-15 * max(z, 1.0):
             h = min(step, z - position)
             half = np.exp(0.5j * phase * h)
             state = np.fft.ifftn(half * np.fft.fftn(state))
-            state = state * np.exp(-0.5 * loss * h)
+            if guide is None:
+                state = state * np.exp(-0.5 * loss * h)
+            else:
+                state = state * np.exp((guide - 0.5 * loss) * h)
+                big_half = np.exp(0.5j * big_phase * h)
+                marched = np.fft.ifftn(big_half * np.fft.fftn(marched))
+                assert big_guide is not None
+                marched = marched * np.exp(big_guide * h)
+                marched = np.fft.ifftn(big_half * np.fft.fftn(marched))
             state = np.fft.ifftn(half * np.fft.fftn(state))
             position += h
-        bare = np.fft.ifftn(np.exp(1j * big_phase * z) * big_spectrum)[window]
+        if guide is None:
+            bare = np.fft.ifftn(np.exp(1j * big_phase * z) * big_spectrum)[window]
+        else:
+            bare = marched[window]
         differences[index] = float(np.sum(np.abs(state - bare)[aperture] ** 2))
     return differences, energy
+
+
+def _profile_shape(
+    dispersion: SpatialDispersion, space: RadialGrid | FreeGrid | PlanarGrid
+) -> _Shape | None:
+    """Return the medium's transverse profile as ``u(x, y)``, or ``None`` (SEP 57)."""
+    profile = dispersion.medium.profile
+    if profile is None or profile.vanishes or isinstance(space, PlanarGrid):
+        return None
+
+    def _shape(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        return local_shape(profile.contrast_shape(x, y))
+
+    return _shape
+
+
+def _periodic_guides(  # noqa: PLR0917 - the periodic return's own geometry
+    profile: _Shape | None,
+    k: float,
+    grids: list[np.ndarray] | tuple[np.ndarray, ...],
+    big_shape: tuple[int, ...],
+    shape: tuple[int, ...],
+    spacing: tuple[float, ...],
+    axes: tuple[np.ndarray, ...],
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Return a profile's phase rate ``i k u`` on the design's and the bare grid."""
+    if profile is None:
+        return None, None
+    big_axes = [
+        (np.arange(n) - (n - s) // 2) * d + axis[0]
+        for n, s, d, axis in zip(
+            big_shape, shape, reversed(spacing), reversed(axes), strict=True
+        )
+    ]
+    return (
+        1j * k * _sampled(profile, grids),
+        1j * k * _sampled(profile, np.meshgrid(*big_axes, indexing="ij")),
+    )
+
+
+def _sampled(
+    profile: _Shape, grids: list[np.ndarray] | tuple[np.ndarray, ...]
+) -> np.ndarray:
+    """Evaluate ``u`` on meshgrid arrays ordered ``(y, x)`` or ``(x,)``."""
+    x = grids[-1]
+    y = grids[0] if len(grids) == 2 else np.zeros_like(x)
+    return profile(x.ravel(), y.ravel()).reshape(x.shape)
 
 
 def _estimate(  # noqa: PLR0915, PLR0917 - one estimate at one resolution; called positionally
@@ -322,6 +427,8 @@ def _estimate(  # noqa: PLR0915, PLR0917 - one estimate at one resolution; calle
     - Returns: ``U_ret``, the nodes in rad/s and the planes compared.
     """
     grid = dispersion.grid
+    shape = _profile_shape(dispersion, space)
+
     band = np.nonzero(grid.inband_mask & grid.active_mask)[0]
     weights = np.asarray(space.spectral_weights)
     power = np.sum(weights[:, None, None] * np.abs(launch[..., band]) ** 2, axis=(0, 1))
@@ -379,7 +486,7 @@ def _estimate(  # noqa: PLR0915, PLR0917 - one estimate at one resolution; calle
                 outgrown |= half > _LARGEST * space.outer_radius
                 half = min(half, _LARGEST * space.outer_radius)
                 difference, energy = _radial_return(
-                    space, rate, columns, k, positions, half
+                    space, rate, columns, k, positions, half, shape
                 )
             elif isinstance(space, PlanarGrid):
                 # One y line per slab mode, with its own beta_p in place of k.
@@ -451,6 +558,7 @@ def _estimate(  # noqa: PLR0915, PLR0917 - one estimate at one resolution; calle
                     positions,
                     _step(positions, z_max),
                     halves,
+                    shape,
                 )
             node_difference += difference
             node_energy += energy

@@ -266,3 +266,71 @@ def test_remainder_bound_is_the_window_edge_factor_and_refuses_a_long_step():
     check_remainder_step(profile, 0.99 / bound)
     with pytest.raises(TranslationError, match="stability limit"):
         check_remainder_step(profile, 1.01 / bound)
+
+
+def _collar_return(waist, shape):
+    from solprop.translate.collar_check import _radial_return  # noqa: PLC0415
+
+    # A narrow, strong collar, which returns much of what reaches it.
+    space = RadialGrid(52e-6, 135, collar_fraction=0.3)
+    rate = 3e4 * (1 - np.asarray(space.window))
+    hankel = space.hankel
+    forward = (
+        hankel.forward_scale * (hankel.j1[:, None] / hankel.j1[None, :]) * hankel.matrix
+    )
+    launch = (forward @ np.exp(-((np.asarray(space.r) / waist) ** 2))).astype(complex)
+    difference, energy = _radial_return(
+        space,
+        rate,
+        launch,
+        2 * math.pi * 1.45 / 1064e-9,
+        np.linspace(0, 2e-3, 9)[1:],
+        4 * space.outer_radius,
+        shape,
+    )
+    return float(np.max(difference)) / energy
+
+
+def test_the_collar_check_carries_the_guide():
+    """V17: the design check propagates the launch through the guide (SEP 57 4.6)."""
+
+    def shape(x, y):
+        return local_shape(FIBRE.contrast_shape(x, y))
+
+    from solprop.translate.collar_check import BUDGET  # noqa: PLC0415
+
+    # A 10 um beam is held by the guide and never reaches the collar: the check passes
+    # it (measured 5.7e-9). Without the guide it diffracts into the collar over 2 mm
+    # (its Rayleigh length is 0.43 mm), and the same design is refused (8.2e-4).
+    assert _collar_return(10e-6, shape) < BUDGET < _collar_return(10e-6, None)
+    # A 1 um beam spreads at 0.23 rad, beyond the guide's aperture of 0.13: the light
+    # the guide does not hold reaches the collar, and the design is refused (4e-2).
+    assert _collar_return(1e-6, shape) > 100 * BUDGET
+
+
+def test_input_noise_is_the_same_draw_with_a_profile():
+    """V17: the shot noise is the reference medium's, bin for bin."""
+    from solprop.noise import NoiseModel  # noqa: PLC0415
+
+    del NoiseModel
+    draws = []
+    for medium in (SpatialMedium(1.45), SpatialMedium(1.45, profile=FIBRE)):
+        field = np.zeros((100, 1, GRID.n_omega), dtype=complex)
+        field[0, 0, 0] = 1.0
+        settings = SimulationSettings(
+            save_planes=[LENGTH], backend="numpy_ref", boundary_check=None
+        )
+        simulation = Simulation.from_free(
+            GRID,
+            RadialGrid(78e-6, 100),
+            medium,
+            [],
+            field,
+            settings=settings,
+            noise="input",
+            seed=7,
+            absorber=False,
+        )
+        draws.append(simulation.translate().initial.noise0)
+    assert draws[0] is not None
+    np.testing.assert_array_equal(draws[0], draws[1])

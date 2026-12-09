@@ -113,6 +113,75 @@ void fail(march::Result& result, const march::Stage stage,
     result.category = march::Category::backend;
 }
 
+/** A march's lattice of phase planes (solprop SEP 57 section 4.4): the cursor the
+    session started at a unit boundary, the open phase before an attempt where no unit
+    is open (`LatticeCursor.open`), and the plane a committed step landed on, applied
+    inside its commit (`LatticeCursor.committed`). Inert without a lattice. */
+class Planes {
+public:
+  Planes(const Policy& policy, State& state, Engine& engine, march::Result& result)
+      : lattice_(policy.lattice ? &*policy.lattice : nullptr), state_(state),
+        engine_(engine), result_(result) {
+    if (lattice_ != nullptr && !state_.lattice)
+      throw std::invalid_argument(
+          "a march on a lattice of phase planes needs its cursor");
+  }
+  /** Whether the committed state is the field: no unit of the lattice is open. */
+  [[nodiscard]] bool at_boundary() const {
+    return lattice_ == nullptr || !state_.lattice.value().opened;
+  }
+  /** The next plane's position, the landing rule's `phase_plane`; none past the last.
+   */
+  [[nodiscard]] std::optional<double> next() const {
+    if (lattice_ == nullptr)
+      return std::nullopt;
+    const auto following = state_.lattice.value().plane + 1;
+    if (following >= lattice_->n_planes)
+      return std::nullopt;
+    return march::position(*lattice_, following);
+  }
+  /** The next unit's open phase where none is open; true when it failed. */
+  bool open() {
+    if (lattice_ == nullptr || !at_boundary())
+      return false;
+    auto& cursor = state_.lattice.value();
+    try {
+      engine_.plane(march::PlaneKind::open,
+                    march::interval_after(*lattice_, cursor.plane));
+    } catch (const std::exception& error) {
+      fail(result_, march::Stage::accept, error);
+      return true;
+    }
+    cursor.opened = true;
+    return false;
+  }
+  /** The plane a step ending at `end` reached, within `tolerance`, applied; a step
+      past it is refused. */
+  void committed(const double end, const double tolerance) {
+    const auto ahead = next();
+    if (!ahead || end < *ahead - tolerance)
+      return;
+    if (end > *ahead + tolerance)
+      refuse("a step ended at z = ", end, " m, past the index profile's plane at ",
+             *ahead, " m: a step never crosses a plane");
+    auto& cursor = state_.lattice.value();
+    ++cursor.plane;
+    const bool boundary = cursor.plane % 2 == 0;
+    engine_.plane(boundary ? march::PlaneKind::close : march::PlaneKind::middle,
+                  march::interval_before(*lattice_, cursor.plane));
+    if (boundary) {
+      cursor.opened = false;
+      ++result_.units;
+    }
+  }
+
+private:
+  const march::Lattice* lattice_;
+  State& state_;
+  Engine& engine_;
+  march::Result& result_;
+};
+
 } // namespace
 
 double equivalent(const Policy& policy, const double norm, const double dz_taken,
@@ -246,53 +315,10 @@ Result run(const Policy& policy, State& state, Engine& engine,
     result.verdict = verdict;
     return true;
   };
-  // A transverse index profile's lattice (solprop SEP 57 section 4.4): the cursor the
-  // session started at a unit boundary, the open phase before an attempt where no unit
-  // is open, and the plane a committed step landed on, applied inside its commit.
-  const march::Lattice* const lattice = policy.lattice ? &*policy.lattice : nullptr;
-  if (lattice != nullptr && !state.lattice)
-    throw std::invalid_argument(
-        "a march on a lattice of phase planes needs its cursor");
-  // Whether the committed state is the field: no unit of the lattice is open.
-  const auto at_boundary = [&] { return lattice == nullptr || !state.lattice->opened; };
-  const auto next_plane = [&]() -> std::optional<double> {
-    if (lattice == nullptr || state.lattice->plane + 1 >= lattice->n_planes)
-      return std::nullopt;
-    return march::position(*lattice, state.lattice->plane + 1);
-  };
-  // `LatticeCursor.open`; true when the call returns with its failure.
-  const auto open = [&] {
-    if (at_boundary() && lattice != nullptr) {
-      try {
-        engine.plane(march::PlaneKind::open,
-                     march::interval_after(*lattice, state.lattice->plane));
-      } catch (const std::exception& error) {
-        fail(result, march::Stage::accept, error);
-        return true;
-      }
-      state.lattice->opened = true;
-    }
-    return false;
-  };
-  // `LatticeCursor.committed`: the plane a step ending at `end` reached, within
-  // `tolerance`, applied; a step past it is refused. Called inside the accept's commit.
-  const auto committed = [&](const double end, const double tolerance) {
-    const auto ahead = next_plane();
-    if (!ahead || end < *ahead - tolerance)
-      return;
-    if (end > *ahead + tolerance)
-      refuse("a step ended at z = ", end, " m, past the index profile's plane at ",
-             *ahead, " m: a step never crosses a plane");
-    auto& cursor = *state.lattice;
-    ++cursor.plane;
-    const bool boundary = cursor.plane % 2 == 0;
-    engine.plane(boundary ? march::PlaneKind::close : march::PlaneKind::middle,
-                 march::interval_before(*lattice, cursor.plane));
-    if (boundary) {
-      cursor.opened = false;
-      ++result.units;
-    }
-  };
+  // A transverse index profile's lattice (solprop SEP 57 section 4.4).
+  Planes planes(policy, state, engine, result);
+  const auto at_boundary = [&planes] { return planes.at_boundary(); };
+  const auto open = [&planes] { return planes.open(); };
   // The host's events after a committed step, the next step being `ahead`; true when
   // the call returns.
   const auto host_event = [&](const double ahead) {
@@ -382,7 +408,7 @@ Result run(const Policy& policy, State& state, Engine& engine,
         engine.accept(dz);
         ++state.cursor;
         state.z = end;
-        committed(end, bounds.slack);
+        planes.committed(end, bounds.slack);
       } catch (const std::exception& error) {
         fail(result, march::Stage::accept, error);
         return out;
@@ -431,7 +457,7 @@ Result run(const Policy& policy, State& state, Engine& engine,
     march::Landing stop;
     double norm = 0.0;
     try {
-      stop = march::landing(policy.landings, state.z, candidate, z_end, next_plane());
+      stop = march::landing(policy.landings, state.z, candidate, z_end, planes.next());
       norm = engine.trial(state.z, stop.dz);
     } catch (const std::exception& error) {
       fail(result, march::Stage::trial, error);
@@ -471,7 +497,7 @@ Result run(const Policy& policy, State& state, Engine& engine,
       try {
         engine.accept(stop.dz);
         state.z = end;
-        committed(end, plane_slack);
+        planes.committed(end, plane_slack);
       } catch (const std::exception& error) {
         fail(result, march::Stage::accept, error);
         return out;

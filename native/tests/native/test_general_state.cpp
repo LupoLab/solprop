@@ -1895,7 +1895,8 @@ TEST(GeneralState, APhasePlaneOfAConstantProfileIsItsPhase) {
   // / 3` at its middle (the gradient term is zero).
   const auto problem = profiled_radial();
   native::GeneralState state(problem);
-  EXPECT_EQ(state.memory_ledger().at("index_profile_matrices"), 3 * 9 * sizeof(double));
+  EXPECT_EQ(state.memory_ledger().at("index_profile_matrices"),
+            std::size_t{3} * 9 * sizeof(double));
   std::vector<Complex> initial(problem.n_columns() * problem.dims.n_omega);
   for (std::size_t index = 0; index < initial.size(); ++index)
     initial[index] = Complex(0.25 + 0.01 * static_cast<double>(index), -0.125);

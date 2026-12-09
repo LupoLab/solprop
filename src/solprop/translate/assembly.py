@@ -79,6 +79,7 @@ from solprop.translate.index_profile import (
     check_remainder_step,
     lower_profile,
     profile_lattice,
+    profile_path,
 )
 from solprop.translate.linop import (
     DEFAULT_MARGIN,
@@ -1558,7 +1559,17 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
     )
 
     statistics = StatsSpec() if stats_spec is None else stats_spec
-    request = describe_run(settings, stats=statistics)
+    path = (
+        None
+        if lattice is None or medium is None or medium.profile is None
+        else profile_path(
+            medium.profile,
+            cast("RadialGrid | FreeGrid", spatial_grid),
+            lattice,
+            AdiabaticAccuracy() if adiabatic_accuracy is None else adiabatic_accuracy,
+        )
+    )
+    request = describe_run(settings, stats=statistics, profile_path=path)
     _validated(problem, request)
     # After validation: a schedule the stability or transverse checks refuse names them.
     _refuse_split_crossing(crossing, schedule)

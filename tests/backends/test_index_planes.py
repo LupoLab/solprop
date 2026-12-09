@@ -92,7 +92,7 @@ def _policy():
 
 
 def _cursor(events, host=None, stop_after=None):
-    def apply(kind, delta):
+    def apply(kind, delta, plane):
         events.append((kind, delta))
         if host is not None and stop_after is not None and len(events) == stop_after:
             host.stop = True
