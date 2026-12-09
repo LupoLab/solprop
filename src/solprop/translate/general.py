@@ -59,7 +59,12 @@ from solprop.modes.material import (
 )
 from solprop.modes.path import ModalPathTable, sample_modal_path
 from solprop.modes.protocol import ChannelLabel
-from solprop.modes.tables import DEFAULT_GRAM_ATOL, DenseModalTable, sample_modal_table
+from solprop.modes.tables import (
+    DEFAULT_GRAM_ATOL,
+    DenseModalTable,
+    raised_supports,
+    sample_modal_table,
+)
 from solprop.nonlinear.mixtures import electronic_response
 from solprop.nonlinear.raman import SilicaTensorResponse
 from solprop.nonlinear.responses import DispersiveKerrResponse, KerrResponse
@@ -82,7 +87,14 @@ from solprop.translate.modal_path import (
     path_transform_tables,
     section_coefficients,
 )
-from solprop.translate.modal_tables import ModalTransformTables, modal_transform_tables
+from solprop.translate.modal_tables import (
+    ModalReference,
+    ModalTransformTables,
+    band_chunks,
+    band_metric,
+    modal_reference,
+    modal_transform_tables,
+)
 from solprop.translate.responses import (
     DELAYED_MODEL_ID,
     KERR_MODEL_FORMS,
@@ -311,6 +323,10 @@ class GeneralModalRoute(Displayed):
         present its ``gauge_id`` is the tables' composed one and its grids are the
         tables' own, both checked here: a metric written on another basis or another
         grid than the reference it describes is not a metric of this run.
+    reference_table : solprop.modes.tables.DenseModalTable or None
+        The dense table a guide that does not move was sampled into, from which
+        :meth:`reference` rebuilds the E/H reference the launch's coupling reads;
+        ``None`` for a moving guide, whose port carries no reference.
 
     Raises
     ------
@@ -330,6 +346,7 @@ class GeneralModalRoute(Displayed):
     gram_atol: float = DEFAULT_GRAM_ATOL
     guide_identity: Mapping[str, JsonValue] | None = None
     metric_tables: ModalMetricTables | None = None
+    reference_table: DenseModalTable | None = None
     coupled_generator: (
         Complex[
             np.ndarray,
@@ -413,15 +430,6 @@ class GeneralModalRoute(Displayed):
         if not self.certificate_id:
             msg = "a general modal route's certificate_id must be non-empty"
             raise TranslationError(msg)
-        if self.tables.synthesis is None or self.tables.projection is None:
-            msg = (
-                "a general modal route executes through the synthesis and "
-                "projection maps of its tables, and this record carries neither: a "
-                "reference sampled over a path of positions has no execution map "
-                "of its own: build a moving guide through general_modal_route, "
-                "which expands its maps along z"
-            )
-            raise TranslationError(msg)
         self._check_coupled()
         self._check_moving()
         self._check_metric()
@@ -456,7 +464,6 @@ class GeneralModalRoute(Displayed):
             )
             raise TranslationError(msg)
         synthesis = self.tables.synthesis
-        assert synthesis is not None
         shape = (
             int(synthesis.shape[0]),
             int(synthesis.shape[1]),
@@ -589,7 +596,24 @@ class GeneralModalRoute(Displayed):
 
         The channel axis of the stored reference.
         """
-        return int(self.tables.electric.shape[3])
+        return self.tables.n_modes
+
+    def reference(self) -> ModalReference | None:
+        """Rebuild the E/H reference of a guide that does not move.
+
+        The fields the maps were built from, at the run's coarse bins, evaluated
+        again from :attr:`reference_table` each time they are asked for: a run
+        holds its maps and not this reference (SEP 55, Q5), which only the launch's
+        coupling reads, before the run.
+
+        Returns
+        -------
+        solprop.translate.modal_tables.ModalReference or None
+            The reference at the guide's position, or ``None`` for a moving guide.
+        """
+        if self.reference_table is None:
+            return None
+        return modal_reference(self.reference_table, self.tables.omega)
 
     @property
     def metric(self) -> ModalMetricTables:  # numpydoc ignore=RT01
@@ -623,7 +647,7 @@ class GeneralModalRoute(Displayed):
             "GeneralModalRoute",
             [
                 ("", f"{self.n_modes} channel{'' if self.n_modes == 1 else 's'}"),
-                ("", f"{int(self.tables.electric.shape[1])} nodes"),
+                ("", f"{self.tables.n_nodes} nodes"),
                 ("", f"{responses} response{'' if responses == 1 else 's'}"),
                 ("", f"gram {self.gram_defect:.1e}"),
             ],
@@ -637,7 +661,7 @@ class GeneralModalRoute(Displayed):
         responses = self.responses
         return "GeneralModalRoute: the seam leaves of one general modal guide", [
             ("channels", self.n_modes),
-            ("nodes", int(self.tables.electric.shape[1])),
+            ("nodes", self.tables.n_nodes),
             (
                 "frequencies",
                 f"{len(self.tables.omega)} coarse, {len(self.tables.omega_fine)} fine",
@@ -855,7 +879,7 @@ def general_modal_route(
     )
     route = GeneralModalRoute(
         tables,
-        regional.responses,
+        _restricted(regional.responses, tables),
         table.gram_defect,
         occupied_departure=departure,
         active_departure=active,
@@ -867,12 +891,43 @@ def general_modal_route(
         coupled_generator=coupled_block(table, grid),
         dispersive=regional.dispersive,
         electronic=regional.electronic,
+        reference_table=table,
     )
     # After the route is assembled and not before: a guide the gate refuses is
     # refused, and a refusal that arrived with a warning about the same basis
     # would be two messages about one thing.
     _warn_over_the_active_band(active, gram_atol, grid, sampled)
     return route
+
+
+def _map_components(guide: ModalGuide) -> int | None:
+    """Return the Cartesian components a guide's maps are built on.
+
+    ``None``, the components its field occupies
+    (:func:`~solprop.translate.modal_tables.field_components`), for a guide whose
+    regions declare instantaneous cubics alone; three for one with a delayed
+    (Raman) response or a gas fill, whose delayed and dispersive channels both
+    backends execute on the three Cartesian components only. Read from the guide's
+    declarations, not from its compiled responses, so that the rebuild of a saved
+    plane (:func:`reference_tables`) makes the same choice as the run.
+    """
+    # translate.problem imports this module, so the ceiling is imported here.
+    from solprop.translate.problem import (  # noqa: PLC0415 - import cycle
+        MAX_N_COMPONENTS,
+    )
+
+    plain = all(
+        (region.kerr is None or region.raman is None) and region.gas is None
+        for region in guide.regions
+    )
+    return None if plain else MAX_N_COMPONENTS
+
+
+def _restricted(
+    responses: RegionalResponseTables | None, tables: ModalTransformTables
+) -> RegionalResponseTables | None:
+    """Return a guide's compiled responses on the components its maps carry."""
+    return None if responses is None else responses.restricted(tables.n_components)
 
 
 def _snapshot_reference(
@@ -893,13 +948,19 @@ def _snapshot_reference(
         degenerate_blocks=sampling.degenerate_blocks,
         basis=sampling.basis,
         gram_atol=gram_atol,
+        partial=sampling.partial,
     )
+    if sampling.partial:
+        # The guide's own supports, raised limits included: the provider's alone
+        # would carry a channel the guide drops.
+        table = raised_supports(table, sampling.supports)
     tables = modal_transform_tables(
         table,
         grid.omega,
         omega_fine=grid.omega_fine,
         z=[0.0, z_end],
         profile_error=sampling.profile_error,
+        components=_map_components(guide),
     )
     return table, tables
 
@@ -930,6 +991,7 @@ def _path_reference(
         omega_fine=grid.omega_fine,
         z_end=z_end,
         profile_error=max(sampling.profile_error, path.z_error),
+        components=_map_components(guide),
     )
     return sampled, tables
 
@@ -940,11 +1002,12 @@ def reference_tables(
     *,
     z_end: float,
     gram_atol: float = DEFAULT_GRAM_ATOL,
-) -> ModalTransformTables:
-    """Rebuild the E/H reference tables a general modal run was executed against.
+) -> tuple[ModalTransformTables, ModalReference | None]:
+    """Rebuild the tables a general modal run was executed against, and its E/H.
 
     The tables alone, as :func:`general_modal_route` builds them, without the route's
-    responses and certificates: what a reconstruction of a saved plane reads
+    responses and certificates, and the E/H reference the run does not hold, from
+    the same sampling: what a reconstruction of a saved plane reads
     (:mod:`solprop.processing.modal`). A file records the tables' identity, whose
     ``z_span`` end is the `z_end` that rebuilds the same extent.
 
@@ -963,8 +1026,12 @@ def reference_tables(
 
     Returns
     -------
-    solprop.translate.modal_tables.ModalTransformTables
-        The tables, equal in identity to the run's own.
+    tuple
+        The :class:`~solprop.translate.modal_tables.ModalTransformTables`, equal in
+        identity to the run's own, and the
+        :class:`~solprop.translate.modal_tables.ModalReference` at the guide's
+        position, or ``None`` for a moving guide, whose reference is solved again
+        at each plane.
 
     Raises
     ------
@@ -984,8 +1051,9 @@ def reference_tables(
         raise TranslationError(msg)
     _check_active_band(sampling.omega_span, grid)
     if sampling.path is not None:
-        return _path_reference(guide, grid, z_end=z_end, gram_atol=gram_atol)[1]
-    return _snapshot_reference(guide, grid, z_end=z_end, gram_atol=gram_atol)[1]
+        return _path_reference(guide, grid, z_end=z_end, gram_atol=gram_atol)[1], None
+    table, tables = _snapshot_reference(guide, grid, z_end=z_end, gram_atol=gram_atol)
+    return tables, modal_reference(table, tables.omega)
 
 
 def _moving_route(
@@ -1048,7 +1116,7 @@ def _moving_route(
         n_r=int(cast("int", identity["n_r"])),
         n_theta=int(cast("int", identity["n_theta"])),
     )
-    modes = int(tables.electric.shape[3])
+    modes = tables.n_modes
     active = grid.active_mask
     entrance = used[0]
     reference = np.array(
@@ -1114,7 +1182,7 @@ def _moving_route(
     )
     route = GeneralModalRoute(
         tables,
-        regional.responses,
+        _restricted(regional.responses, tables),
         max(one.gram_defect for one in used),
         occupied_departure=departure,
         active_departure=actives[worst],
@@ -1283,7 +1351,7 @@ def _sampled_metric(
     logger.debug(
         "dense modal metric: %d channels on %d coarse bins, largest departure from "
         "the identity %.3e (the table's knot Gram defect is %.3e)",
-        int(tables.electric.shape[3]),
+        tables.n_modes,
         len(coarse),
         metric_departure(sampled),
         table.gram_defect,
@@ -1421,7 +1489,9 @@ def interpolated_gram(
     dense metric and the identity route's occupied-support gate are measured on.
 
     **Outside the band the block is the identity**, not zero and not the last knot
-    extrapolated. The stored reference is an explicit zero there
+    extrapolated, and so is an absent channel's row and column below its limit
+    (:func:`~solprop.translate.modal_tables.band_metric`). The stored reference is an
+    explicit zero there
     (:func:`solprop.translate.modal_tables.modal_transform_tables`) and a run whose
     active band leaves the guide's support is refused where the problem is
     assembled, so no state ever lives in those bins; what the record must not do is
@@ -1444,14 +1514,13 @@ def interpolated_gram(
         dimensionless.
     """
     coarse = tables.omega
-    modes = int(tables.electric.shape[3])
+    modes = tables.n_modes
     sampled = np.broadcast_to(
         np.eye(modes, dtype=np.complex128)[:, :, None], (modes, modes, len(coarse))
     ).copy()
-    inside = np.flatnonzero((table.omega[0] <= coarse) & (coarse <= table.omega[-1]))
-    for column in inside:
-        sampled[:, :, column] = table.flux_metric(
-            float(coarse[column]), float(table.z[0])
+    for columns, electric, magnetic in band_chunks(table, coarse, float(table.z[0])):
+        sampled[:, :, columns] = np.moveaxis(
+            band_metric(table, coarse[columns], electric, magnetic), 0, -1
         )
     return sampled
 
@@ -1750,7 +1819,7 @@ def modal_identity(
     responses = route.responses
     record: dict[str, JsonValue] = {
         "basis": "general_modal",
-        "n_components": int(route.tables.electric.shape[2]),
+        "n_components": route.tables.n_components,
         "n_channels": int(route.n_modes),
         "channels": [dict(label.as_mapping()) for label in channels],
         "tables": dict(route.tables.identity),
@@ -2261,7 +2330,7 @@ def check_regional_responses(regional: RegionalResponseTables | None) -> None:
 
 def node_kerr_tensor(
     tables: ModalTransformTables, regional: RegionalResponseTables | None
-) -> Float[np.ndarray, "n_nodes 3 3 3 3"]:
+) -> Float[np.ndarray, "n_nodes c c c c"]:
     """Sum each node's material responses into one susceptibility tensor.
 
     A response acts in one material region and a node belongs to exactly one, so the
@@ -2284,7 +2353,8 @@ def node_kerr_tensor(
     Returns
     -------
     numpy.ndarray
-        The per-node tensor, float64, shape ``(n_nodes, 3, 3, 3, 3)``, in m²/V².
+        The per-node tensor, float64, shape ``(n_nodes, c, c, c, c)`` with ``c``
+        the record's component count, in m²/V².
 
     Raises
     ------
@@ -2293,7 +2363,7 @@ def node_kerr_tensor(
     """
     check_regional_responses(regional)
     nodes = int(tables.region_index.size)
-    components = int(tables.electric.shape[2])
+    components = tables.n_components
     summed = np.zeros((nodes, *(components,) * 4))
     if regional is None:
         return summed

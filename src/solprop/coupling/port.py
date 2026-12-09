@@ -27,10 +27,10 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop import fourier
 from solprop._identity import canonical_digest
@@ -45,6 +45,10 @@ from solprop.coupling.plane import (
 )
 from solprop.exceptions import CouplingError
 from solprop.grid import TimeGrid
+
+if TYPE_CHECKING:
+    # translate imports this module through translate.coupling.
+    from solprop.translate.modal_tables import ModalReference
 
 __all__ = [
     "ENTRANCE_TOLERANCE",
@@ -119,17 +123,12 @@ class InputPort:
     reference_index : numpy.ndarray or None, optional
         Real phase index of the entrance medium at each bin, shape
         ``(n_omega,)``, where the route defines one (a spatial medium).
-    nodes : numpy.ndarray or None, optional
-        Transverse nodes ``(x, y)`` the target basis is sampled at, m, shape
-        ``(n_nodes, 2)``; None where phase 2 samples no profiles.
-    node_weights : numpy.ndarray or None, optional
-        Their area weights, m^2, shape ``(n_nodes,)``.
-    electric : numpy.ndarray or None, optional
-        The target basis's electric field at the nodes, optics convention, in
-        V/(m sqrt(W)), shape ``(n_nodes, 3, n_modes, n_omega)``: a general guide's
-        E reference at its entrance.
-    magnetic : numpy.ndarray or None, optional
-        Its magnetic field in A/(m sqrt(W)), the same shape.
+    reference : solprop.translate.modal_tables.ModalReference or None, optional
+        A general guide's E/H at its entrance nodes over the port's bins, in the
+        **internal** convention the reference is built in, with the nodes and their
+        area weights. Held as given, not copied: it is the largest array a launch
+        reads, and a frozen record already. None where no basis is sampled at
+        nodes.
     models : tuple of str, optional
         The coupling models of :class:`~solprop.coupling.models.CouplingModel` the
         port admits; ``same_basis`` always.
@@ -148,6 +147,11 @@ class InputPort:
         at each bin, shape ``(n_omega,)``, zero off the active band: what the
         recorded vector envelope's range is checked against. None for every other
         port.
+    channel_mask : numpy.ndarray or None, optional
+        A general guide's channel bins, Boolean, shape ``(n_modes, n_omega)``: the
+        route's ``channel_mask`` (SEP 55). A launch is solved at each bin on the
+        channels present there and holds zero in the others. None where every channel
+        has the whole band.
 
     Raises
     ------
@@ -163,14 +167,12 @@ class InputPort:
     frame: PlaneReference
     metric: PlaneMetric
     reference_index: Float[np.ndarray, " n_omega"] | None = None
-    nodes: Float[np.ndarray, "n_nodes 2"] | None = None
-    node_weights: Float[np.ndarray, " n_nodes"] | None = None
-    electric: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"] | None = None
-    magnetic: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"] | None = None
+    reference: "ModalReference | None" = None
     models: tuple[str, ...] = ("same_basis",)
     profiles: ScalarModeBasis | None = None
     contrast: Float[np.ndarray, " n_omega"] | None = None
     normalised_frequency: Float[np.ndarray, " n_omega"] | None = None
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None = None
 
     def __post_init__(self) -> None:
         """Check the shape, the basis and the reference index."""
@@ -193,11 +195,16 @@ class InputPort:
         if self.profiles is not None and self.profiles.n_modes != shape[0]:
             msg = "a port's scalar profiles describe its columns, one per mode"
             raise CouplingError(msg)
+        if self.reference is not None and self.reference.electric.shape[2:] != (
+            shape[0],
+            shape[2],
+        ):
+            msg = (
+                f"a port's reference holds (n_modes, n_omega) = "
+                f"{self.reference.electric.shape[2:]} columns, not {shape[0::2]}"
+            )
+            raise CouplingError(msg)
         for name, dtype in (
-            ("nodes", np.float64),
-            ("node_weights", np.float64),
-            ("electric", np.complex128),
-            ("magnetic", np.complex128),
             ("contrast", np.float64),
             ("normalised_frequency", np.float64),
         ):
@@ -206,6 +213,33 @@ class InputPort:
                 array = np.array(value, dtype=dtype, copy=True)
                 array.setflags(write=False)
                 object.__setattr__(self, name, array)
+        if self.channel_mask is not None:
+            mask = np.array(self.channel_mask, dtype=bool, copy=True)
+            if mask.shape != (shape[0], shape[2]):
+                msg = (
+                    f"a port's channel mask is (n_modes, n_omega) = "
+                    f"{shape[0::2]}, got {mask.shape}"
+                )
+                raise CouplingError(msg)
+            mask.setflags(write=False)
+            object.__setattr__(self, "channel_mask", mask)
+
+    def present(self, index: int) -> Bool[np.ndarray, " n_modes"]:
+        """Return which channels are present at one bin.
+
+        Parameters
+        ----------
+        index : int
+            The bin.
+
+        Returns
+        -------
+        numpy.ndarray
+            One flag per channel; every channel where the port has no mask.
+        """
+        if self.channel_mask is None:
+            return np.ones(self.shape[0], dtype=bool)
+        return self.channel_mask[:, index]
 
     @property
     def lattice(self) -> str:  # numpydoc ignore=RT01

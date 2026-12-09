@@ -538,8 +538,10 @@ def test_tracking_refuses_invalid_counts_validity_and_rank():
         )
     with pytest.raises(ModeError, match="physical provider identity"):
         align_modal_sample(s, replace(s, physical_id="different-material"), nodes)
-    with pytest.raises(ModeError, match="occupied"):
-        align_modal_sample(s, replace(s, valid=np.zeros(2, bool)), nodes)
+    # A sample cannot mark a channel absent and still hold its fields: an absent
+    # channel holds no physics, so the claim is refused before any tracking.
+    with pytest.raises(ModeError, match="holds no physics"):
+        replace(s, valid=np.zeros(2, bool))
     with pytest.raises(ModeError, match="unresolved"):
         align_modal_sample(
             s, replace(s, electric=0 * s.electric, magnetic=0 * s.magnetic), nodes

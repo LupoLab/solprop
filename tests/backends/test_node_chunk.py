@@ -32,6 +32,7 @@ from solprop.backends.node_chunk import (
     BUFFERS_PER_NODE,
     DEFAULT_NODE_BUDGET,
     DEFAULT_SPATIAL_NODE_BUDGET,
+    GENERAL_MIN_NODE_CHUNK,
     NodeChunkPlan,
     _even_chunk,
     default_node_budget,
@@ -572,6 +573,24 @@ def test_a_general_guide_takes_the_plan_s_budget(native_lowering):
         ).general.node_chunk
         == whole.node_chunk
     )
+
+
+def test_a_general_chunk_under_the_default_budget_holds_the_minimum_nodes():
+    """A default budget too small for the floor is raised to it; an explicit one is
+    not, since an explicit budget is authoritative."""
+    from backends.dispersive_route_cases import (  # noqa: PLC0415
+        ARGON_FILL,
+        general_problem,
+        strand,
+    )
+
+    problem, _, _ = general_problem(strand(ARGON_FILL), "symmetric", "real")
+    tables = problem.transform.modal_tables
+    assert tables is not None
+    floor = min(GENERAL_MIN_NODE_CHUNK, tables.n_nodes)
+    assert floor > 1
+    assert general_planned_chunk(problem, NodeChunkPlan(1, 1, "default")) == floor
+    assert general_planned_chunk(problem, NodeChunkPlan(1, 1, "explicit")) == 1
 
 
 def test_an_unset_budget_is_the_automatic_choice():

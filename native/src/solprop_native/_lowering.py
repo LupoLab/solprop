@@ -48,7 +48,7 @@ from solprop.translate.general import (
 )
 from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import flux_of
+from solprop.translate.routes import GeneralRoute, flux_of
 from solprop.translate.run_request import RunRequest
 from solprop.translate.stage import StageTerms
 from solprop.transverse_monitor import TransverseEdge
@@ -162,7 +162,7 @@ def _section_tables(
             },
             "flow_residual": residual,
         }
-    if maps is not None and maps.synthesis is not None:
+    if maps is not None:
         edges = np.asarray(maps.z_edges, dtype=np.float64)
         out["transform"] = {
             "edges": edges.tolist(),
@@ -850,14 +850,16 @@ def _lower_general(
     derivations (``solprop.translate.general``), so both backends execute the same
     arrays; the chunk is the route's own at the same budget
     (:func:`solprop.backends.node_chunk.general_planned_chunk`), given as `chunk`.
-    Nothing is filled for a problem without ``transform.modal_tables``.
+    Nothing is filled for a problem without ``transform.modal_tables``. The route's
+    ``channel_mask`` (SEP 55) crosses as it is: the workspace gives each column its
+    channel's row.
     """
     tables = problem.transform.modal_tables
     if tables is None:
         return
-    assert tables.synthesis is not None
-    assert tables.projection is not None
     assert chunk is not None
+    route = problem.route
+    assert isinstance(route, GeneralRoute)
     regional = problem.responses.regional_responses
     owner, delayed_tensor, delayed_spectrum = node_delayed_maps(tables, regional)
     terms = 0 if delayed_tensor is None else int(delayed_tensor.shape[1])
@@ -870,7 +872,7 @@ def _lower_general(
     general.map_intervals, general.map_n_deg = (
         int(one) for one in tables.synthesis.shape[:2]
     )
-    general.components = int(tables.electric.shape[2])
+    general.components = tables.n_components
     general.nodes = int(tables.region_index.size)
     general.node_chunk = chunk
     general.responses = 0 if delayed_tensor is None else delayed_tensor.shape[0]
@@ -883,6 +885,7 @@ def _lower_general(
     general.frequency_factor = np.ascontiguousarray(
         tables.source_frequency_factor, dtype=np.complex128
     )
+    general.channel_mask = np.ascontiguousarray(route.channel_mask, dtype=np.bool_)
     if delayed_tensor is not None:
         general.delayed_tensor = np.ascontiguousarray(delayed_tensor)
     if delayed_spectrum is not None:

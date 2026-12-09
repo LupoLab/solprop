@@ -602,6 +602,13 @@ public:
   void separable_to_frequency(const TransverseChunk& chunk);
   void separable_split_step(double dz, const ComplexView2& advanced);
   void mask(const ComplexView2& values);
+  // The mask each column's spectrum is written through (`ColumnMask`): the hard mask's
+  // and the in-stage absorber's on every march.
+  [[nodiscard]] ColumnMask column_mask() const noexcept {
+    return problem_.general.enabled
+               ? ColumnMask{.bins = column_mask_, .stride = problem_.dims.n_omega}
+               : ColumnMask{.bins = active_mask_, .stride = 0};
+  }
   bool use_packed_radial_blas() const noexcept;
   // A square radial analytic map synthesises the retained spectrum, before padding,
   // and transforms each node (`retained_synthesis`).
@@ -915,6 +922,9 @@ public:
   RealView envelope_drude_factor_;
   ComplexView envelope_loss_factor_;
   ByteView active_mask_, norm_mask_;
+  // solprop SEP 55: a general modal route's channel mask, one row per state column,
+  // `(columns * n_omega)`; empty on every other route (`column_mask`).
+  ByteView column_mask_;
   // solprop SEP 16 phase 3b: the resident Adams history and its trial's scratch.
   ComplexView3 adams_store_, adams_slopes_, adams_moments_;
   ComplexView2 adams_source_, adams_propagator_, adams_exponent_, adams_saved_;

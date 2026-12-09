@@ -481,6 +481,7 @@ BoundStatisticsPlan::BoundStatisticsPlan(const nb::dict values) {
     plan->n_absorbed = nb::cast<std::size_t>(values["n_absorbed"]);
     plan->root = table_from<std::complex<double>>(values["root"]);
     plan->spectral_prefactor = nb::cast<double>(values["spectral_prefactor"]);
+    plan->edges = real_vector(exact_array<RealInput>(values["edges"]));
     const auto widths = nb::cast<int>(values["widths"]);
     if (widths < 0 || widths > 4)
       throw std::invalid_argument("a statistics plan's width rule is 0 to 4");
@@ -825,7 +826,16 @@ NB_MODULE(_core, module_) {
       .def_prop_ro("closed", &BoundProbe::closed)
       .def("close", &BoundProbe::close, nb::call_guard<nb::gil_scoped_release>());
   nb::class_<BoundWorkspace>(module_, "Workspace")
-      .def(nb::init<const native::Problem&>(), "problem"_a)
+      // The workspace takes the problem's arrays rather than a copy of them: the
+      // lowered problem is built for this call alone, and a general modal guide's
+      // maps are the largest arrays a run carries, so a copy would hold them twice
+      // at the build's peak. The problem passed is left empty.
+      .def(
+          "__init__",
+          [](BoundWorkspace* self, native::Problem& problem) {
+            new (self) BoundWorkspace(std::move(problem));
+          },
+          "problem"_a, nb::sig("def __init__(self, problem: Problem) -> None"))
       .def("start", &BoundWorkspace::start, "run"_a,
            "host_source"_a.none() = nb::none(), nb::keep_alive<0, 1>(),
            nb::sig("def start(self, run: collections.abc.Mapping[str, object], "

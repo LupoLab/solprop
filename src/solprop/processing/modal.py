@@ -6,10 +6,12 @@
 
 A general modal file stores channel amplitudes on a coordinate axis, not a physical
 field, and records the guide's identity rather than its E/H reference arrays. This
-module is the way back: :func:`reference_tables` rebuilds the run's reference tables
-from the guide (``guide=`` is **required** everywhere; ``tables=`` reuses one rebuild),
-checking the tables, the guide's sampling and its regions against the stored identity
-path by path, and refusing the first entry that disagrees.
+module is the way back: :func:`reference_tables` rebuilds the run's tables and its
+E/H reference from the guide, a :class:`ReferenceTables` (``guide=`` is **required**
+everywhere; ``tables=`` reuses one rebuild), checking the tables, the guide's sampling
+and its regions against the stored identity path by path, and refusing the first
+entry that disagrees. A run does not hold the E/H reference (SEP 55), so a rebuild is
+the only way to it.
 
 - Fields: :func:`electric_field` and :func:`magnetic_field` (V/m, A/m at the guide's
   nodes), :func:`plane_nodes` (where those nodes are, with their area weights) and
@@ -47,9 +49,10 @@ from solprop.output.store import Output
 from solprop.processing.axes import _plane_field, _plane_index, grid_of
 from solprop.translate import general
 from solprop.translate.chebyshev import EDGE_SLACK_FRACTION
-from solprop.translate.modal_tables import ModalTransformTables
+from solprop.translate.modal_tables import ModalReference, ModalTransformTables
 
 __all__ = [
+    "ReferenceTables",
     "channel_amplitudes",
     "channel_labels",
     "coordinate_intensity",
@@ -63,6 +66,54 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, eq=False)
+class ReferenceTables:
+    """Hold a general modal run's rebuilt tables and E/H reference.
+
+    What :func:`reference_tables` returns and every reconstruction accessor here
+    takes as ``tables=``: the tables, whose identity is the file's, and the E/H
+    reference the run read none of and so did not hold, rebuilt from the same
+    sampling of the guide.
+
+    Attributes
+    ----------
+    tables : solprop.translate.modal_tables.ModalTransformTables
+        The run's tables, rebuilt from the guide.
+    fields : solprop.translate.modal_tables.ModalReference or None
+        The E/H reference at the guide's position, or ``None`` for a moving guide,
+        which is solved again at each plane's own position.
+
+    Raises
+    ------
+    OutputError
+        If the fields are absent beside a fixed guide's tables or present beside a
+        moving guide's, or are not on the tables' bins, channels and gauge.
+    """
+
+    tables: ModalTransformTables
+    fields: ModalReference | None
+
+    def __post_init__(self) -> None:
+        """Check the fields belong to the tables."""
+        tables, fields = self.tables, self.fields
+        if (fields is None) != tables.moves:
+            msg = (
+                "a moving guide's tables are held without fields, and a fixed guide's "
+                "with the reference rebuilt beside them"
+            )
+            raise OutputError(msg)
+        if fields is not None and (
+            not np.array_equal(fields.omega, tables.omega)
+            or fields.electric.shape[2] != tables.n_modes
+            or fields.gauge_id != tables.gauge_id
+        ):
+            msg = (
+                "these fields are not the tables' reference: their bins, channels or "
+                "gauge differ; rebuild both with reference_tables"
+            )
+            raise OutputError(msg)
 
 
 def _require_general(output: Output, name: str) -> RunMetadata:
@@ -202,7 +253,20 @@ def _checked_tables(
     """
     modal = metadata.modal
     assert modal is not None
-    refusal = _identity_refusal("tables", tables.identity, modal["tables"])
+    stored = modal["tables"]
+    if isinstance(stored, Mapping) and "has_synthesis" in stored:
+        # A general modal record written by solprop 0.4 or earlier held its guide's
+        # E/H reference and said so in `has_*` entries. This build rebuilds the
+        # reference from the guide (SEP 55) and refuses the older record by name
+        # rather than reading two layouts.
+        msg = (
+            "this file's general modal record was written by solprop 0.4 or "
+            "earlier, which stored the guide's E/H reference with it; this build "
+            "rebuilds the reference from the guide and does not read that record "
+            "(SEP 55): reconstruct this file's fields with solprop 0.4.x"
+        )
+        raise OutputError(msg)
+    refusal = _identity_refusal("tables", tables.identity, stored)
     if refusal is None:
         try:
             expected = general.guide_identity(guide)
@@ -241,16 +305,17 @@ def _reference(
     output: Output,
     name: str,
     guide: ModalGuide,
-    tables: ModalTransformTables | None,
-) -> ModalTransformTables:
-    """Return the run's reference tables, rebuilt from the guide unless given, checked.
+    tables: ReferenceTables | None,
+) -> ReferenceTables:
+    """Return the run's tables and reference, rebuilt from the guide unless given.
 
     The record keeps the tables' identity and not their arrays (the module's notes);
     the end of its ``z_span`` and the basis budget are what rebuild the same extent
     and gate (:func:`solprop.translate.general.reference_tables`).
 
     - ``name``: the accessor asking, for its refusal on another basis.
-    - Returns: tables whose identity, and whose guide's, are the file's.
+    - Returns: tables whose identity, and whose guide's, are the file's, with their
+      E/H reference.
     """
     metadata = _require_general(output, name)
     if tables is None:
@@ -261,23 +326,25 @@ def _reference(
         if not isinstance(span, Sequence) or len(span) != 2:
             msg = (
                 "this file's modal.tables identity records no z_span, so the extent "
-                "its reference was tabulated over is unknown: pass the run's own "
-                "tables= instead"
+                "its reference was tabulated over is unknown"
             )
             raise OutputError(msg)
         metric = modal.get("metric")
         budget = metric.get("budget") if isinstance(metric, Mapping) else None
         try:
-            tables = general.reference_tables(
-                guide,
-                grid_of(output),
-                z_end=float(span[1]),
-                gram_atol=DEFAULT_GRAM_ATOL if budget is None else float(budget),
+            tables = ReferenceTables(
+                *general.reference_tables(
+                    guide,
+                    grid_of(output),
+                    z_end=float(span[1]),
+                    gram_atol=DEFAULT_GRAM_ATOL if budget is None else float(budget),
+                )
             )
         except (TranslationError, ModeError) as refused:
             msg = f"the reference cannot be rebuilt from this guide: {refused}"
             raise OutputError(msg) from refused
-    return _checked_tables(metadata, tables, guide)
+    _checked_tables(metadata, tables.tables, guide)
+    return tables
 
 
 @dataclass(frozen=True, eq=False)
@@ -297,15 +364,6 @@ class _PlaneReference:
     electric: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"]
     magnetic: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"]
     weights: Float[np.ndarray, " n_nodes"]
-
-
-def _moves(tables: ModalTransformTables) -> bool:
-    """Return whether a reference's maps are expanded along z (a moving guide).
-
-    - Returns: True when the synthesis has more than one interval or coefficient in z.
-    """
-    synthesis = tables.synthesis
-    return synthesis is not None and synthesis.shape[0] * synthesis.shape[1] > 1
 
 
 def _moved_rule(guide: ModalGuide, position: float) -> tuple[float, ModalNodeRule]:
@@ -334,15 +392,16 @@ def _moved_rule(guide: ModalGuide, position: float) -> tuple[float, ModalNodeRul
 
 
 def _plane_rule(
-    tables: ModalTransformTables, guide: ModalGuide, position: float
+    tables: ReferenceTables, guide: ModalGuide, position: float
 ) -> tuple[Float[np.ndarray, "n_nodes 2"], Float[np.ndarray, " n_nodes"]]:
     """Return the nodes and area weights a plane at `position` is reconstructed on.
 
     - ``position``: the plane's own position, m.
     - Returns: node positions, shape ``(n_nodes, 2)`` in m, and weights in m^2.
     """
-    if not _moves(tables):
-        return tables.node_xy[0], tables.weights[0]
+    if not tables.tables.moves:
+        assert tables.fields is not None
+        return tables.fields.node_xy, tables.fields.weights
     try:
         _, rule = _moved_rule(guide, position)
     except ModeError as refused:
@@ -352,11 +411,11 @@ def _plane_rule(
 
 
 def _plane_reference(
-    tables: ModalTransformTables, guide: ModalGuide, position: float
+    tables: ReferenceTables, guide: ModalGuide, position: float
 ) -> _PlaneReference:
     """Return the reference a plane at `position` is reconstructed on.
 
-    A guide whose geometry does not move has one reference, the tables' own. A
+    A guide whose geometry does not move has one reference, rebuilt with the tables. A
     moving guide's saved amplitudes are coefficients of **that plane's** modes, on
     the rule that has moved with the interfaces to that plane (node ``q`` is the point
     ``x_q(z)``), so the guide is solved again there exactly as
@@ -370,9 +429,10 @@ def _plane_reference(
 
     - ``position``: the plane's own position, m.
     """
-    if not _moves(tables):
+    if not tables.tables.moves:
+        assert tables.fields is not None
         return _PlaneReference(
-            tables.electric[0], tables.magnetic[0], tables.weights[0]
+            tables.fields.electric, tables.fields.magnetic, tables.fields.weights
         )
     sampling = guide.sampling
     try:
@@ -389,13 +449,14 @@ def _plane_reference(
     except ModeError as refused:
         msg = f"the plane at z = {position:.6g} m cannot be solved again: {refused}"
         raise OutputError(msg) from refused
-    shape = (rule.weights.size, 3, tables.electric.shape[3], tables.omega.size)
+    omega = tables.tables.omega
+    shape = (rule.weights.size, 3, tables.tables.n_modes, omega.size)
     electric = np.zeros(shape, np.complex128)
     magnetic = np.zeros(shape, np.complex128)
     # Outside the solved band the maps are explicit zeros, as the run's are.
-    inside = (sampling.omega[0] <= tables.omega) & (tables.omega <= sampling.omega[-1])
+    inside = (sampling.omega[0] <= omega) & (omega <= sampling.omega[-1])
     for column in np.flatnonzero(inside):
-        sample = snapshot.evaluate(float(tables.omega[column]), position)
+        sample = snapshot.evaluate(float(omega[column]), position)
         electric[..., column] = sample.electric
         magnetic[..., column] = sample.magnetic
     logger.debug(
@@ -411,7 +472,7 @@ def _spectra(
     index: int,
     name: str,
     guide: ModalGuide,
-    tables: ModalTransformTables | None,
+    tables: ReferenceTables | None,
 ) -> tuple[
     Complex[np.ndarray, "n_nodes 3 n_omega"],
     Complex[np.ndarray, "n_nodes 3 n_omega"],
@@ -429,10 +490,11 @@ def _spectra(
     tables = _reference(output, name, guide, tables)
     field = _amplitudes(output, index)
     grid = grid_of(output)
-    if not np.array_equal(grid.omega, tables.omega):
+    omega = tables.tables.omega
+    if not np.array_equal(grid.omega, omega):
         msg = (
-            f"the reference is tabulated on {tables.omega.size} frequencies from "
-            f"{tables.omega[0]:.6e} to {tables.omega[-1]:.6e} rad/s and the file's "
+            f"the reference is tabulated on {omega.size} frequencies from "
+            f"{omega[0]:.6e} to {omega[-1]:.6e} rad/s and the file's "
             f"grid carries {grid.omega.size} from {grid.omega[0]:.6e} to "
             f"{grid.omega[-1]:.6e}: rebuild the route on this run's own grid"
         )
@@ -496,8 +558,8 @@ def channel_labels(output: Output) -> tuple[ChannelLabel, ...]:
     )
 
 
-def reference_tables(output: Output, *, guide: ModalGuide) -> ModalTransformTables:
-    """Rebuild a general modal run's E/H reference tables from its guide.
+def reference_tables(output: Output, *, guide: ModalGuide) -> ReferenceTables:
+    """Rebuild a general modal run's tables and E/H reference from its guide.
 
     What every reconstruction accessor here does when it is not given ``tables=``,
     done once: a loop over many planes passes the result to each call rather than
@@ -514,8 +576,8 @@ def reference_tables(output: Output, *, guide: ModalGuide) -> ModalTransformTabl
 
     Returns
     -------
-    solprop.translate.modal_tables.ModalTransformTables
-        The run's own reference tables.
+    ReferenceTables
+        The run's own tables, with the E/H reference they were built from.
 
     Raises
     ------
@@ -551,7 +613,7 @@ def electric_field(
     output: Output,
     *,
     guide: ModalGuide,
-    tables: ModalTransformTables | None = None,
+    tables: ReferenceTables | None = None,
     plane: int | None = None,
     z: float | None = None,
     analytic: bool = False,
@@ -573,10 +635,10 @@ def electric_field(
         The guide the run was made with. The reference is rebuilt from it when
         `tables` is not given, and its sampling and regions are checked against the
         file's own guide identity, which the tables' identity cannot see. Required.
-    tables : solprop.translate.modal_tables.ModalTransformTables or None, optional
-        The run's reference tables, rebuilt from `guide` by default; pass them to
-        reuse one rebuild across many calls. Their identity is checked against the
-        file's either way.
+    tables : ReferenceTables or None, optional
+        The run's tables and reference (:func:`reference_tables`), rebuilt from
+        `guide` by default; pass them to reuse one rebuild across many calls. Their
+        identity is checked against the file's either way.
     plane : int or None, optional
         Index of the plane wanted, negative from the end; the last by default.
     z : float or None, optional
@@ -617,7 +679,7 @@ def magnetic_field(
     output: Output,
     *,
     guide: ModalGuide,
-    tables: ModalTransformTables | None = None,
+    tables: ReferenceTables | None = None,
     plane: int | None = None,
     z: float | None = None,
     analytic: bool = False,
@@ -639,10 +701,10 @@ def magnetic_field(
         The guide the run was made with. The reference is rebuilt from it when
         `tables` is not given, and its sampling and regions are checked against the
         file's own guide identity, which the tables' identity cannot see. Required.
-    tables : solprop.translate.modal_tables.ModalTransformTables or None, optional
-        The run's reference tables, rebuilt from `guide` by default; pass them to
-        reuse one rebuild across many calls. Their identity is checked against the
-        file's either way.
+    tables : ReferenceTables or None, optional
+        The run's tables and reference (:func:`reference_tables`), rebuilt from
+        `guide` by default; pass them to reuse one rebuild across many calls. Their
+        identity is checked against the file's either way.
     plane : int or None, optional
         Index of the plane wanted, negative from the end; the last by default.
     z : float or None, optional
@@ -697,7 +759,7 @@ def reconstructed_flux(
     output: Output,
     *,
     guide: ModalGuide,
-    tables: ModalTransformTables | None = None,
+    tables: ReferenceTables | None = None,
     plane: int | None = None,
     z: float | None = None,
     density: bool = False,
@@ -730,10 +792,10 @@ def reconstructed_flux(
         The guide the run was made with. The reference is rebuilt from it when
         `tables` is not given, and its sampling and regions are checked against the
         file's own guide identity, which the tables' identity cannot see. Required.
-    tables : solprop.translate.modal_tables.ModalTransformTables or None, optional
-        The run's reference tables, rebuilt from `guide` by default; pass them to
-        reuse one rebuild across many calls. Their identity is checked against the
-        file's either way.
+    tables : ReferenceTables or None, optional
+        The run's tables and reference (:func:`reference_tables`), rebuilt from
+        `guide` by default; pass them to reuse one rebuild across many calls. Their
+        identity is checked against the file's either way.
     plane : int or None, optional
         Index of the plane wanted, negative from the end; the last by default.
     z : float or None, optional
@@ -775,7 +837,7 @@ def instantaneous_flux(
     output: Output,
     *,
     guide: ModalGuide,
-    tables: ModalTransformTables | None = None,
+    tables: ReferenceTables | None = None,
     plane: int | None = None,
     z: float | None = None,
     density: bool = False,
@@ -815,10 +877,10 @@ def instantaneous_flux(
         The guide the run was made with. The reference is rebuilt from it when
         `tables` is not given, and its sampling and regions are checked against the
         file's own guide identity, which the tables' identity cannot see. Required.
-    tables : solprop.translate.modal_tables.ModalTransformTables or None, optional
-        The run's reference tables, rebuilt from `guide` by default; pass them to
-        reuse one rebuild across many calls. Their identity is checked against the
-        file's either way.
+    tables : ReferenceTables or None, optional
+        The run's tables and reference (:func:`reference_tables`), rebuilt from
+        `guide` by default; pass them to reuse one rebuild across many calls. Their
+        identity is checked against the file's either way.
     plane : int or None, optional
         Index of the plane wanted, negative from the end; the last by default.
     z : float or None, optional
@@ -860,7 +922,7 @@ def coordinate_intensity(
     output: Output,
     *,
     guide: ModalGuide,
-    tables: ModalTransformTables | None = None,
+    tables: ReferenceTables | None = None,
     plane: int | None = None,
     z: float | None = None,
 ) -> Float[np.ndarray, "n_modes n_nodes n_t"]:
@@ -885,10 +947,10 @@ def coordinate_intensity(
         The guide the run was made with. The reference is rebuilt from it when
         `tables` is not given, and its sampling and regions are checked against the
         file's own guide identity, which the tables' identity cannot see. Required.
-    tables : solprop.translate.modal_tables.ModalTransformTables or None, optional
-        The run's reference tables, rebuilt from `guide` by default; pass them to
-        reuse one rebuild across many calls. Their identity is checked against the
-        file's either way.
+    tables : ReferenceTables or None, optional
+        The run's tables and reference (:func:`reference_tables`), rebuilt from
+        `guide` by default; pass them to reuse one rebuild across many calls. Their
+        identity is checked against the file's either way.
     plane : int or None, optional
         Index of the plane wanted, negative from the end; the last by default.
     z : float or None, optional
@@ -930,7 +992,7 @@ def plane_nodes(
     output: Output,
     *,
     guide: ModalGuide,
-    tables: ModalTransformTables | None = None,
+    tables: ReferenceTables | None = None,
     plane: int | None = None,
     z: float | None = None,
 ) -> tuple[Float[np.ndarray, "n_nodes 2"], Float[np.ndarray, " n_nodes"]]:
@@ -955,10 +1017,10 @@ def plane_nodes(
         The guide the run was made with. The reference is rebuilt from it when
         `tables` is not given, and its sampling and regions are checked against the
         file's own guide identity, which the tables' identity cannot see. Required.
-    tables : solprop.translate.modal_tables.ModalTransformTables or None, optional
-        The run's reference tables, rebuilt from `guide` by default; pass them to
-        reuse one rebuild across many calls. Their identity is checked against the
-        file's either way.
+    tables : ReferenceTables or None, optional
+        The run's tables and reference (:func:`reference_tables`), rebuilt from
+        `guide` by default; pass them to reuse one rebuild across many calls. Their
+        identity is checked against the file's either way.
     plane : int or None, optional
         Index of the plane wanted, negative from the end; the last by default.
     z : float or None, optional
@@ -1098,13 +1160,13 @@ def _require_identity_metric(metadata: RunMetadata) -> None:
 def channel_amplitudes(
     electric: Complex[np.ndarray, "n_nodes 3 n_omega"],
     magnetic: Complex[np.ndarray, "n_nodes 3 n_omega"],
-    tables: ModalTransformTables,
+    tables: ReferenceTables,
 ) -> Complex[np.ndarray, "n_modes n_omega"]:
     """Recover channel amplitudes from a nodal E/H pair, in the square root of watts.
 
     The inverse of the synthesis :func:`electric_field` and :func:`magnetic_field`
-    perform, through the coefficient dual of
-    :class:`~solprop.translate.modal_tables.ModalTransformTables`:
+    perform, through the coefficient dual of the reference
+    (:meth:`solprop.translate.modal_tables.ModalReference.coordinate_dual`):
     ``a_m = sum_q w_q [W^-1]_mn (E x conj(h_n) + conj(e_n) x H)_z / 4``, the same
     Hermitian pairing the flux metric is built from. It is amplitude recovery and
     **not** source projection, which carries the separate ``-i omega`` factor.
@@ -1119,9 +1181,9 @@ def channel_amplitudes(
         convention.
     magnetic : numpy.ndarray
         Nodal magnetic spectrum, same shape, A/m.
-    tables : solprop.translate.modal_tables.ModalTransformTables
-        The reference the fields were synthesised from, carrying its
-        ``coordinate_dual``.
+    tables : ReferenceTables
+        The run's tables and reference (:func:`reference_tables`), the reference
+        the fields were synthesised from.
 
     Returns
     -------
@@ -1131,24 +1193,24 @@ def channel_amplitudes(
     Raises
     ------
     solprop.exceptions.OutputError
-        If the record carries no coefficient dual, or the fields do not match its
-        node and frequency extents.
+        If the guide moves, so that there is no one entrance reference, or the
+        fields do not match the reference's node and frequency extents.
     """
-    dual = tables.coordinate_dual
-    if dual is None:
+    reference = tables.fields
+    if reference is None:
         msg = (
-            "these tables carry no coordinate_dual, so an amplitude cannot be "
-            "recovered from a physical field: build the reference with "
-            "solprop.translate.modal_tables.modal_transform_tables, which fills it"
+            "these tables are a moving guide's, whose reference is solved again at "
+            "each plane: an amplitude is recovered on a guide that does not move"
         )
         raise OutputError(msg)
-    expected = (dual.shape[2], 3, dual.shape[4])
+    nodes, _, _, frequencies = reference.electric.shape
+    expected = (nodes, 3, frequencies)
     if electric.shape != expected or magnetic.shape != expected:
         msg = (
             f"the nodal fields have shapes {electric.shape} and {magnetic.shape} "
-            f"and this reference's dual expects {expected} (nodes, components, "
+            f"and this reference expects {expected} (nodes, components, "
             "frequencies)"
         )
         raise OutputError(msg)
     stacked = np.concatenate([electric, magnetic], axis=1)
-    return np.einsum("mqcw,qcw->mw", dual[0], stacked)
+    return np.einsum("mqcw,qcw->mw", reference.coordinate_dual(), stacked)

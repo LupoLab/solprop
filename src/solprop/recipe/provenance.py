@@ -45,6 +45,9 @@ __all__ = ["EMBED_LIMIT", "record", "resolved_document"]
 EMBED_LIMIT: Final = 16 * 2**20
 """Bytes of data files a run's recipe embeds; beyond, each is kept by path and hash."""
 
+_DEFAULT_EDGE_THRESHOLD: Final = 1e-3
+"""``StatsSpec.edge_threshold`` unless set, which a recipe leaves out."""
+
 _PLAIN: Final = (bool, int, float, str)
 """The scalar values a default written back may be."""
 
@@ -57,7 +60,10 @@ def _stats_table(stats: "StatsSpec") -> dict[str, object] | None:
     """
     if stats.apertures is not None:
         return None
-    table: dict[str, object] = {"type": "StatsSpec", "names": list(stats.names)}
+    # A general guide's edge statistic and its bands are the driver's, from the guide
+    # (SEP 55): a recipe rebuilds them and records neither.
+    names = [name for name in stats.names if name != "edge_energy"]
+    table: dict[str, object] = {"type": "StatsSpec", "names": names}
     windows = np.asarray(stats.energy_windows)
     if windows.size:
         table["energy_windows"] = windows.tolist()
@@ -67,6 +73,8 @@ def _stats_table(stats: "StatsSpec") -> dict[str, object] | None:
     regions = np.asarray(stats.spectral_regions)
     if regions.size:
         table["spectral_regions"] = regions.tolist()
+    if stats.edge_threshold != _DEFAULT_EDGE_THRESHOLD:
+        table["edge_threshold"] = float(stats.edge_threshold)
     return table
 
 

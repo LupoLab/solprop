@@ -38,6 +38,7 @@ SETS = (
     "advanced",
     "backend-exercise",
     "sep47",
+    "sep55",
 )
 TRACKING = "tracking"
 STEPPERS = ("default", "multistep", "multistep-interaction", "rk")
@@ -719,9 +720,42 @@ _SEP47 = (
     ),
 )
 
+# SEP 55 section 6.2: the graded-index use case at the scale its first phase is held
+# to. The step controller, not the declared dz_max of a tenth of the self-imaging
+# period, sets the step here: about 3.1 um (long) and 12 um (wide) on solprop 0.4.x,
+# measured on an AMD EPYC 7763. Each length is about ten such steps, the window the
+# SEP's target is measured on; the grid keeps the collar of the 10 cm run
+# (benchmarks.guides.grin_use_case).
+_SEP55 = (
+    Case(
+        "grin_long",
+        1,
+        ("sep55",),
+        "prop_waveguide",
+        "advanced",
+        3.1e-5,
+        (2, 81920, 163840),
+        "SEP 55 section 6.2 long: 26 um GRIN core, two LP0m channels, 40 ps window",
+        widths=("production",),
+        planes=2,
+    ),
+    Case(
+        "grin_wide",
+        1,
+        ("sep55",),
+        "prop_waveguide",
+        "advanced",
+        1.2e-4,
+        (7, 12288, 24576),
+        "SEP 55 section 6.2 wide: 100 um GRIN core, seven LP0m channels, 6 ps window",
+        widths=("production",),
+        planes=2,
+    ),
+)
+
 CASES = {
     case.name: case
-    for case in (*_TRACKED, *_MODAL, *_FREE, *_ADVANCED, *_EXERCISES, *_SEP47)
+    for case in (*_TRACKED, *_MODAL, *_FREE, *_ADVANCED, *_EXERCISES, *_SEP47, *_SEP55)
 }
 CASES["smoke"] = Case(
     "smoke",

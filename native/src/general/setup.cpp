@@ -164,6 +164,8 @@ void GeneralWorkspace::allocate() {
   crop_index_ = IndexView("solprop_native.transform.crop_index", n);
   active_mask_ = ByteView("solprop_native.mask.active", n);
   norm_mask_ = ByteView("solprop_native.mask.norm", n);
+  if (problem_.general.enabled)
+    column_mask_ = ByteView("solprop_native.mask.columns", columns * n);
   omega_window_ = RealView("solprop_native.window.omega", n);
   omega_ = RealView("solprop_native.statistics.omega", problem_.grid.omega.size());
   time_window_ = RealView("solprop_native.window.time", problem_.dims.n_to);
@@ -1133,6 +1135,17 @@ void GeneralWorkspace::upload() {
   }
   copy_vector(execution_space_, active_mask_, problem_.grid.active_mask);
   copy_vector(execution_space_, norm_mask_, problem_.grid.norm_mask);
+  if (problem_.general.enabled) {
+    // Each column takes its channel's row: column c is channel c / n_pol.
+    const auto n = problem_.dims.n_omega;
+    const auto n_pol = problem_.dims.n_pol_state;
+    std::vector<unsigned char> rows(problem_.n_columns() * n);
+    for (std::size_t column = 0; column < problem_.n_columns(); ++column)
+      std::copy_n(problem_.general.channel_mask.begin() +
+                      static_cast<std::ptrdiff_t>(column / n_pol * n),
+                  n, rows.begin() + static_cast<std::ptrdiff_t>(column * n));
+    copy_vector(execution_space_, column_mask_, rows);
+  }
   copy_vector(execution_space_, omega_window_, problem_.grid.omega_window);
   copy_vector(execution_space_, omega_, problem_.grid.omega);
   copy_vector(execution_space_, time_window_, problem_.grid.time_window);
@@ -1863,7 +1876,7 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
        bytes(adams_norms_) +
            (pinned_partials_.data() == partials_.data() ? 0 : bytes(pinned_partials_))},
       {"crop_index", bytes(crop_index_)},
-      {"masks", bytes(active_mask_, norm_mask_)},
+      {"masks", bytes(active_mask_, norm_mask_, column_mask_)},
       {"windows", bytes(omega_window_, time_window_)},
       {"spatial_statistics_geometry",
        bytes(spatial_spectral_weights_, spatial_on_axis_)},

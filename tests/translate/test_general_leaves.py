@@ -686,6 +686,21 @@ def test_a_delayed_regional_term_is_carried_with_its_kernel_and_support():
         )
 
 
+def test_a_regional_record_with_delayed_terms_does_not_restrict():
+    """Delayed terms are executed on three components; only a Kerr record is cut."""
+    assert kerr_regions().restricted(1).instantaneous_tensor.shape == (1, 1, 1, 1, 1)
+    record = kerr_regions(
+        delayed_tensor=np.zeros((1, 2, 3, 3, 3, 3)),
+        delayed_kernel=np.zeros((1, 1, 1, 2, 16)),
+        kernel_valid_samples=np.zeros((1, 2), dtype=np.int32),
+    )
+    assert record.restricted(3) is record
+    with pytest.raises(
+        TranslationError, match="executed on 3 components and do not restrict to 1"
+    ):
+        record.restricted(1)
+
+
 @pytest.mark.parametrize("chi3", [np.zeros((0, 1, 1)), np.zeros((1, 1, 4))])
 def test_a_regional_susceptibility_is_checked_against_the_responses(chi3):
     with pytest.raises(TranslationError, match="chi3 must have"):
@@ -812,19 +827,17 @@ def modal_tables_on(problem, run_request, grid, n_nodes=4, n_modes=1, **override
         overrides.pop("z_edges", [0.0, run_request.stepper.z_end]), dtype=float
     )
     positions = len(z_edges)
-    field = np.zeros((positions, n_nodes, 3, n_modes, len(omega)), dtype=complex)
+    intervals = interval_count(positions)
     fields = {
         "omega": omega,
         "omega_fine": fine,
         "z_edges": z_edges,
-        "synthesis": None,
-        "projection": None,
-        "electric": field,
-        "magnetic": field,
-        "backward_electric": None,
-        "backward_magnetic": None,
-        "reciprocal_gram": None,
-        "coordinate_dual": None,
+        "synthesis": np.zeros(
+            (intervals, 1, n_nodes, 3, n_modes, len(omega)), dtype=complex
+        ),
+        "projection": np.zeros(
+            (intervals, 1, n_modes, n_nodes, 3, len(omega)), dtype=complex
+        ),
         "node_xy": np.tile(
             np.stack([np.arange(n_nodes) * 1e-6, np.zeros(n_nodes)], axis=1),
             (positions, 1, 1),
@@ -835,7 +848,7 @@ def modal_tables_on(problem, run_request, grid, n_nodes=4, n_modes=1, **override
         # Nothing is inside the support of an all-zero reference, which is what the
         # mask is for: a fine bin outside it is zero, not an invalid profile.
         "valid": np.zeros((positions, n_modes, len(fine)), dtype=bool),
-        "profile_error": np.zeros((interval_count(positions), len(omega))),
+        "profile_error": np.zeros((intervals, len(omega))),
         "factors": None,
         "gauge_id": "lab",
         "model_id": "hand-built-reference",
@@ -882,7 +895,11 @@ def with_leaves(problem, **leaves):
         # The transform is the route's. A general modal reference makes the route a
         # general one; any other change is set on a copy, past the route's own check.
         if transform.modal_tables is not None and transform.geometry is None:
-            changed["route"] = GeneralRoute(transform)
+            rows = (transform.modal_tables.n_modes, problem.grids.active_mask.size)
+            changed["route"] = GeneralRoute(
+                transform,
+                _frozen_rows(problem.grids.active_mask, rows),
+            )
         else:
             route = copy.copy(problem.route)
             object.__setattr__(route, "transform", transform)
@@ -1160,3 +1177,10 @@ def test_metric_at_evaluates_the_stored_block_and_passes_the_identity_through():
 def test_metric_at_refuses_a_diagonal_metric_by_name():
     with pytest.raises(TranslationError, match="no executed statistics path"):
         metric_at(diagonal_metric(n_modes=2), 0.0)
+
+
+def _frozen_rows(mask, rows):
+    """Return the active mask repeated over a route's channels, read-only."""
+    copied = np.array(np.broadcast_to(mask, rows))
+    copied.setflags(write=False)
+    return copied

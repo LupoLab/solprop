@@ -21,7 +21,7 @@ from types import MappingProxyType
 from typing import Any, cast
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop._ownership import hold
 from solprop._process import host_blas
@@ -32,7 +32,7 @@ from solprop.boundaries import (
 )
 from solprop.exceptions import TranslationError
 from solprop.grid import FreeGrid, RadialGrid, TimeGrid
-from solprop.linear import DEFAULT_LOSS_POLICY, Frame, LossPolicy
+from solprop.linear import DEFAULT_LOSS_POLICY, Frame, LossPolicy, channel_band
 from solprop.modes.capillary import shared_sampling
 from solprop.modes.protocol import (
     ChannelLabel,
@@ -347,10 +347,11 @@ def _crossing_clamped(
     return dz_max, min(dz_init, dz_max)
 
 
-def _split_crossing(
+def _split_crossing(  # noqa: PLR0917 - called positionally
     compiled: CompiledResponses,
     linear: LinearOperator,
     grid: TimeGrid,
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None,
     launch: Complex[np.ndarray, "n_modes n_pol n_omega"],
     columns: Float[np.ndarray, " n_modes"] | None,
 ) -> SplitCrossing | None:
@@ -368,6 +369,7 @@ def _split_crossing(
     then by the boundary monitor from the state at every check. The in-stage scheme,
     and a run without a temporal collar, have no such limit.
 
+    - ``channel_mask``: a general route's channel bins, or ``None`` for the band.
     - ``columns``: the modes' quadrature weights, as the boundary monitor weighs them,
       or ``None`` for unit weights.
     - Returns: the limit, or ``None`` when none applies.
@@ -376,7 +378,9 @@ def _split_crossing(
         return None
     # A nonzero temporal rate lies in a collar of nonzero width.
     width = min(grid.t_collar.width_low, grid.t_collar.width_high)
-    buckets, fastest = walk_off_buckets(linear, grid.omega, grid.active_mask)
+    buckets, fastest = walk_off_buckets(
+        linear, grid.omega, grid.active_mask if channel_mask is None else channel_mask
+    )
     crossing = SplitCrossing(buckets, width, fastest=fastest)
     return replace(
         crossing,
@@ -438,12 +442,13 @@ def _transverse_design(
     return checked_design(design, spatial_grid, dispersion, build.launch, build.z_max)
 
 
-def _general_assembly(
+def _general_assembly(  # noqa: PLR0917 - called positionally
     route: GeneralModalRoute,
     grid: TimeGrid,
     modes: Sequence[Mode],
     frame: Frame,
     build: _Assembly,
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"],
 ) -> tuple[LinearOperator, Transform, PiecewiseChebyshev]:
     """Assemble the operator, the transform and the prefactor of a general guide.
 
@@ -466,6 +471,7 @@ def _general_assembly(
     :func:`solprop.translate.coupled.constant_schur_flow` itself: there is no wall
     vector, no validity ratio and no Marcatili mode in it.
 
+    - ``channel_mask``: each channel's bins (:func:`solprop.linear.channel_band`).
     - Returns: the operator carrying the identity metric and the unit power weight, the
       transform carrying the tables, and the prefactor row.
     """
@@ -499,7 +505,7 @@ def _general_assembly(
         margin=build.margin,
         tol=build.tol,
     )
-    prefactor = _general_prefactor(grid, linear, n_pol=build.n_pol)
+    prefactor = _general_prefactor(grid, linear, channel_mask, n_pol=build.n_pol)
     logger.debug(
         "general modal route: %d channels, Gram defect %.3e, %d response region(s), "
         "power weight 1, prefactor the crop scale %.6g",
@@ -847,7 +853,11 @@ def _modal_linear(
 
 
 def _general_prefactor(
-    grid: TimeGrid, linear: LinearOperator, *, n_pol: int
+    grid: TimeGrid,
+    linear: LinearOperator,
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"],
+    *,
+    n_pol: int,
 ) -> PiecewiseChebyshev:
     """Return the general modal route's prefactor row: the crop scale alone.
 
@@ -858,16 +868,18 @@ def _general_prefactor(
     ``n_t / n_to`` -- which stays here, as on every other route, because the
     projection is frequency dependent and folding a grid convention into it would
     hide it. It is real, and it is exactly zero outside the
-    active band as every other route's prefactor is, so no unnormalised
+    active band as every other route's prefactor is, and below a channel's limit
+    (SEP 55), so no unnormalised
     polarisation survives there for the stages or the error estimate to see.
 
     - ``linear``: the assembled operator, whose z span every other table must share.
+    - ``channel_mask``: each channel's bins, shape ``(n_modes, n_omega)``.
     - Returns: one interval of degree zero with value shape ``(n_modes, n_pol,
       n_omega)``.
     """
     n_modes = linear.value_shape[0]
     values = np.zeros((1, 1, n_modes, n_pol, grid.n_omega), dtype=np.complex128)
-    values[:, :, :, :, grid.active_mask] = grid.crop_scale
+    values[...] = np.where(channel_mask[:, None, :], grid.crop_scale, 0.0)
     return PiecewiseChebyshev(
         hold(values),
         hold(np.array(linear.z_span, dtype=np.float64)),
@@ -1321,9 +1333,17 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         translated_prefactor = None
         flux = None
         design = None
+        # Each channel's bins, from its limit up (SEP 55): the leaf the backends mask
+        # with, and what the prefactor and the walk-off read.
+        channel_mask = (
+            None
+            if general is None
+            else np.stack([channel_band(mode, grid) for mode in mode_set])
+        )
         if general is not None:
+            assert channel_mask is not None
             linear, transform, translated_prefactor = _general_assembly(
-                general, grid, mode_set, working_frame, build
+                general, grid, mode_set, working_frame, build, channel_mask
             )
         elif spatial_grid is not None and medium is not None:
             linear, transform, translated_prefactor, flux, design = _spatial_assembly(
@@ -1386,10 +1406,19 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     # SEP 6, section 4.10: classified once, at translation, on the whole active band;
     # a field reaching beyond a gas's support is logged here and never refused.
     dispersive_regions(responses, grid, vector=transform.n_pol * n_pol > 1)
+    noise0 = None if noise is None else noise_spectrum(noise, state.shape)
+    if (
+        noise0 is not None
+        and channel_mask is not None
+        and not np.all(channel_mask == channel_mask[0])
+    ):
+        # A channel is not a port below its limit and carries no noise there (SEP 55):
+        # the floor the monitor and the processing subtract is the masked one.
+        noise0 = noise0 * channel_mask[:, None, :]
     initial = _power_initial(
         Initial(
             field0=state,
-            noise0=None if noise is None else noise_spectrum(noise, state.shape),
+            noise0=noise0,
             noise_model="none" if noise is None else noise.model,
             z=initial_z,
         ),
@@ -1403,6 +1432,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         compiled,
         linear,
         grid,
+        channel_mask,
         initial.field0,
         None
         if geometry is None or geometry.kind != "radial"
@@ -1443,6 +1473,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         initial=initial,
         route=_route(
             transform,
+            channel_mask=channel_mask,
             tdse=None
             if tdse is None
             else TDSESource(descriptor=tdse, current_numerator=current_numerator(grid)),
@@ -1476,6 +1507,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
 def _route(
     transform: Transform,
     *,
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None,
     tdse: TDSESource | None,
     flux: FluxPlan | None,
     transverse: SpatialAbsorberDesign | None,
@@ -1507,7 +1539,8 @@ def _route(
     if transverse is not None:
         raise TranslationError("a transverse boundary belongs to a spatial route")
     if transform.modal_tables is not None:
-        return GeneralRoute(transform=transform)
+        assert channel_mask is not None
+        return GeneralRoute(transform=transform, channel_mask=hold(channel_mask))
     return ModalRoute(transform=transform, tdse=tdse)
 
 

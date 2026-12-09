@@ -169,35 +169,35 @@ def test_the_far_field_payload_belongs_to_free_space(
 def test_free_native_ledger_retains_one_transverse_volume_and_chunked_time(
     free_payload: _core.Problem,
 ) -> None:
+    # A workspace takes its problem's arrays and leaves it empty, so what the ledger
+    # is checked against is read first.
+    omega, time = free_payload.dims.n_omega, free_payload.dims.n_to
+    expected = sum(
+        _field(free_payload, name).nbytes
+        for name in (
+            "spatial_k_squared",
+            "spatial_k_squared_low",
+            "spatial_numerator",
+            "spatial_clamped",
+            "spatial_frame",
+            "spatial_spectral_rate",
+            "spatial_user_rate",
+            "spatial_kperp_sq",
+            "spatial_kperp_sq_low",
+            "spatial_absorber_rate",
+            "spatial_kperp_rate",
+        )
+    )
+    assert expected > 0
     state = _core.Workspace(free_payload)
     try:
         ledger = state.diagnostics()["memory_ledger"]
-        omega, time = (
-            free_payload.dims.n_omega,
-            free_payload.dims.n_to,
-        )
         assert ledger["transverse_scratch"] == 24 * omega * 16
         assert ledger["modal_time"] == 5 * time * 16
         assert ledger["fine_spectrum"] == 5 * time * 16
         assert ledger["projected_spectrum"] == 5 * time * 16
         assert ledger["fixed_phi_terms"] == ledger["fixed_prefactor_terms"] == 0
         assert ledger["transform_matrices"] == 0
-        expected = sum(
-            _field(free_payload, name).nbytes
-            for name in (
-                "spatial_k_squared",
-                "spatial_k_squared_low",
-                "spatial_numerator",
-                "spatial_clamped",
-                "spatial_frame",
-                "spatial_spectral_rate",
-                "spatial_user_rate",
-                "spatial_kperp_sq",
-                "spatial_kperp_sq_low",
-                "spatial_absorber_rate",
-                "spatial_kperp_rate",
-            )
-        )
         assert ledger["spatial_coefficients"] == expected
     finally:
         state.close()

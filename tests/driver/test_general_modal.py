@@ -389,13 +389,16 @@ def test_a_pulse_enters_the_channel_it_is_told_to(pair_guide, grid):
 
 
 def projected_tables(pair_guide, grid):
-    """Return the pair guide's reference tables on this grid."""
-    return general_modal_route(
+    """Return the pair guide's tables and its rebuilt E/H reference on this grid."""
+    route = general_modal_route(
         pair_guide,
         grid,
         z_max=GENERAL_Z_END,
         omega_reference=float(grid.omega0),
-    ).tables
+    )
+    reference = route.reference()
+    assert reference is not None
+    return route.tables, reference
 
 
 def test_a_declared_field_comes_back_as_the_amplitudes_it_was_built_from(
@@ -412,10 +415,10 @@ def test_a_declared_field_comes_back_as_the_amplitudes_it_was_built_from(
     whatever ``W`` is. The captured flux is ``a.H W a``, so it departs from
     ``sum|a|^2`` by the basis's own interpolated departure and by no more.
     """
-    tables = projected_tables(pair_guide, grid)
+    tables, reference = projected_tables(pair_guide, grid)
     amplitudes = np.array([1.0, 0.3 - 0.7j])[:, None] * np.ones(grid.n_omega)
-    field = np.einsum("qcmw,mw->qcw", tables.electric[0], amplitudes)
-    launched = project_transverse_field(tables, field)
+    field = np.einsum("qcmw,mw->qcw", reference.electric, amplitudes)
+    launched = project_transverse_field(reference, field)
     # Inside the guide's support: outside it the stored reference is an explicit
     # zero, so the synthesised field is zero there and so is what comes back.
     support = np.any(np.abs(field) > 0.0, axis=(0, 1))
@@ -462,11 +465,11 @@ def test_a_declared_field_the_channels_do_not_span_names_its_remainder(
     and neither orthogonal to them -- leaves a residual, and the projection says
     how much of the declared field's own quadrature norm it is.
     """
-    tables = projected_tables(pair_guide, grid)
+    _, reference = projected_tables(pair_guide, grid)
     amplitudes = np.array([1.0, 0.0])[:, None] * np.ones(grid.n_omega)
-    spoiled = np.einsum("qcmw,mw->qcw", tables.electric[0], amplitudes)
+    spoiled = np.einsum("qcmw,mw->qcw", reference.electric, amplitudes)
     spoiled[::2] *= -1.0
-    launched = project_transverse_field(tables, spoiled)
+    launched = project_transverse_field(reference, spoiled)
     # Exactly one: the sign-flipped pattern is orthogonal to both channels, so
     # the projection is zero and the whole declared field is the residual. The
     # share is **not** clipped at one -- on a basis that is not orthonormal the
@@ -478,7 +481,7 @@ def test_a_declared_field_the_channels_do_not_span_names_its_remainder(
     assert launched.residual_share < 1.0
     # The residual is a share of the declared field and is `nan` where nothing was
     # declared, rather than a zero that would read as "perfectly captured".
-    empty = np.einsum("q,qcw->w", tables.weights[0], np.abs(spoiled) ** 2) <= 0.0
+    empty = np.einsum("q,qcw->w", reference.weights, np.abs(spoiled) ** 2) <= 0.0
     assert np.all(np.isnan(launched.residual[empty]))
     assert np.all(launched.residual[~empty] >= 0.0)
 
@@ -659,7 +662,7 @@ def test_a_beam_the_channels_cannot_see_is_a_valid_zero_launch(incident_guide, g
     simulation.settings = dataclasses.replace(simulation.settings, boundary_check=None)
     report = account(simulation)
     assert simulation.general is not None
-    nodes = int(simulation.general.tables.electric.shape[1])
+    nodes = simulation.general.tables.n_nodes
     bound = (nodes * np.finfo(float).eps) ** 2
     assert 0.0 <= report.launched_energy < bound * report.incident_energy
     output = cast("MemoryOutput", simulation.run(progress="none"))

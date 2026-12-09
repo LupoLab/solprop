@@ -1044,7 +1044,7 @@ RUN_REQUEST_FIELDS = (
 
 ROUTE_VARIANT_FIELDS = {
     "ModalRoute": ("transform", "tdse"),
-    "GeneralRoute": ("transform",),
+    "GeneralRoute": ("transform", "channel_mask"),
     "SpatialRoute": ("kind", "transform", "flux", "transverse"),
 }
 """The closed route union: each variant and its fields, in order.

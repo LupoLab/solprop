@@ -19,7 +19,9 @@ from solprop.modes.stepindex_vector import StepIndexProvider
 from solprop.modes.tables import DenseModalTable, sample_modal_table
 from solprop.profiles import Linear
 from solprop.translate.modal_tables import (
+    ModalReference,
     ModalTransformTables,
+    modal_reference,
     modal_transform_tables,
     project_transverse_field,
 )
@@ -40,21 +42,36 @@ def reference():
     return table, coarse, modal_transform_tables(table, coarse, profile_error=1e-9)
 
 
-def test_the_record_is_the_table_evaluated_on_the_run_grid(reference):
+@pytest.fixture(scope="module")
+def fields(reference):
+    """Return the E/H reference the record's maps were built from."""
+    table, coarse, _ = reference
+    return modal_reference(table, coarse)
+
+
+def test_the_record_and_its_reference_are_the_table_evaluated_on_the_run_grid(
+    reference, fields
+):
     table, coarse, record = reference
-    # Every stored frequency is between two knots: the record is a resampling of
-    # the table, and stores exactly what evaluate returns there (a structural
-    # contract: the record holds those results, it computes no others).
+    # Every stored frequency is between two knots: the record and the reference
+    # are a resampling of the table, evaluated a block of bins at a time, and store
+    # exactly what evaluate returns at each bin (a structural contract: the same
+    # spline arithmetic, so the same bits).
     assert not set(coarse.tolist()) & set(table.omega.tolist())
     for index, frequency in enumerate(coarse):
         sample = table.evaluate(float(frequency), 0.0)
-        for name in ("electric", "magnetic", "backward_electric", "backward_magnetic"):
+        for name in ("electric", "magnetic"):
             np.testing.assert_array_equal(
-                getattr(record, name)[0, :, :, :, index], getattr(sample, name)
+                getattr(fields, name)[:, :, :, index], getattr(sample, name)
             )
         np.testing.assert_array_equal(
-            record.reciprocal_gram[0, :, :, index], sample.reciprocal_gram
+            record.synthesis[0, 0, :, :, :, index], sample.electric
         )
+    np.testing.assert_array_equal(fields.omega, coarse)
+    np.testing.assert_array_equal(fields.weights, table.nodes.weights)
+    np.testing.assert_array_equal(fields.node_xy, table.nodes.xy)
+    assert fields.z == 0.0 and np.all(fields.inside)
+    assert fields.gauge_id == record.gauge_id
     np.testing.assert_array_equal(record.source_frequency_factor, -1j * coarse)
     np.testing.assert_array_equal(record.omega, coarse)
     np.testing.assert_array_equal(record.omega_fine, coarse)
@@ -68,8 +85,8 @@ def test_the_record_is_the_table_evaluated_on_the_run_grid(reference):
     assert record.policy_id == "dense-knots-cubic-frequency"
 
 
-def test_the_stored_grid_carries_the_tables_own_frequency_behaviour(reference):
-    table, coarse, record = reference
+def test_the_stored_grid_carries_the_tables_own_frequency_behaviour(reference, fields):
+    table, coarse, _ = reference
     # A spline through the record's seven stored frequencies, evaluated where it
     # stored nothing, against the table's own interpolant there. Predeclared 1e-6
     # relative: the record resamples a five-knot cubic on a denser grid over the
@@ -78,7 +95,7 @@ def test_the_stored_grid_carries_the_tables_own_frequency_behaviour(reference):
     middle = float((coarse[3] + coarse[4]) / 2)
     weight = np.sqrt(table.nodes.weights)[:, None, None]
     for name in ("electric", "magnetic"):
-        stored = np.moveaxis(getattr(record, name)[0], -1, 0)
+        stored = np.moveaxis(getattr(fields, name), -1, 0)
         predicted = CubicSpline(coarse, stored, axis=0)(middle)
         direct = getattr(table.evaluate(middle, 0.0), name)
         assert_allclose(
@@ -90,8 +107,8 @@ def test_the_stored_grid_carries_the_tables_own_frequency_behaviour(reference):
         )
 
 
-def test_the_coefficient_dual_recovers_the_amplitudes_it_synthesised(reference):
-    _, coarse, record = reference
+def test_the_coefficient_dual_recovers_the_amplitudes_it_synthesised(reference, fields):
+    _, coarse, _ = reference
     # The dual is the inverse of the synthesis it is built beside: push a declared
     # amplitude vector through the stored E and H, contract the dual against the
     # six physical components, and the vector comes back. Predeclared 1e-12
@@ -99,30 +116,31 @@ def test_the_coefficient_dual_recovers_the_amplitudes_it_synthesised(reference):
     # condition and two quadrature sums.
     bound = 1e-12
     amplitudes = np.array([0.3 + 0.4j, -0.2 + 0.1j])
+    dual = fields.coordinate_dual()
+    assert dual.shape == (2, 432, 6, len(coarse))
     for index in range(len(coarse)):
         field = np.concatenate(
             [
-                record.electric[0, :, :, :, index] @ amplitudes,
-                record.magnetic[0, :, :, :, index] @ amplitudes,
+                fields.electric[:, :, :, index] @ amplitudes,
+                fields.magnetic[:, :, :, index] @ amplitudes,
             ],
             axis=1,
         )
-        recovered = np.einsum(
-            "mqc,qc->m", record.coordinate_dual[0, :, :, :, index], field
-        )
+        recovered = np.einsum("mqc,qc->m", dual[:, :, :, index], field)
         assert_allclose(recovered, amplitudes, rtol=0, atol=bound)
     # It pairs with E and H, in that order, and the longitudinal columns are zero:
     # only the transverse components carry longitudinal flux.
-    assert np.all(record.coordinate_dual[:, :, :, 2] == 0)
-    assert np.all(record.coordinate_dual[:, :, :, 5] == 0)
+    assert np.all(dual[:, :, 2] == 0)
+    assert np.all(dual[:, :, 5] == 0)
 
 
-def test_the_record_prints_and_names_its_extents(reference):
+def test_the_record_prints_and_names_its_extents(reference, fields):
     _, _, record = reference
     assert repr(record) == (
         "ModalTransformTables(2 channels, 432 nodes, 8 frequencies, 1 z)"
     )
-    assert "dense reference" in str(record)
+    assert "constant along z" in str(record)
+    assert repr(fields) == "ModalReference(2 channels, 432 nodes, 8 frequencies)"
 
 
 def test_a_fine_grid_is_marked_valid_only_where_the_table_reaches(reference):
@@ -145,11 +163,11 @@ def test_a_fine_grid_is_marked_valid_only_where_the_table_reaches(reference):
     assert record.projection.shape[-1] == len(coarse)
 
 
-def test_a_record_without_reciprocal_partners_leaves_those_leaves_empty(reference):
-    # A provider that certifies no reciprocal basis leaves the three optional
-    # leaves empty together, and the record is still complete: a nonlinear
-    # translation may need them, but the reference itself stands.
-    table, coarse, _ = reference
+def test_a_record_reads_no_reciprocal_partner(reference):
+    # A provider that certifies no reciprocal basis builds the same maps: S is the
+    # electric field and Q its Hermitian flux inverse, and neither reads the
+    # backward fields or their Gram, which the record does not carry.
+    table, coarse, full = reference
     bare = DenseModalTable(
         table.omega,
         table.z,
@@ -169,11 +187,9 @@ def test_a_record_without_reciprocal_partners_leaves_those_leaves_empty(referenc
         table.degenerate_blocks,
     )
     record = modal_transform_tables(bare, coarse, profile_error=1e-9)
-    assert record.backward_electric is None
-    assert record.backward_magnetic is None
-    assert record.reciprocal_gram is None
-    assert record.coordinate_dual is not None
-    assert "reciprocal:    no" in str(record)
+    np.testing.assert_array_equal(record.synthesis, full.synthesis)
+    np.testing.assert_array_equal(record.projection, full.projection)
+    assert record.identity == full.identity
 
 
 def test_a_grid_outside_the_table_is_stored_as_an_explicit_zero(reference):
@@ -187,20 +203,37 @@ def test_a_grid_outside_the_table_is_stored_as_an_explicit_zero(reference):
     table, _, _ = reference
     wide = np.linspace(0.9 * OMEGA, 1.1 * OMEGA, 9)
     record = modal_transform_tables(table, wide, profile_error=1e-9)
+    rebuilt = modal_reference(table, wide)
     inside = (table.omega[0] <= wide) & (wide <= table.omega[-1])
     assert inside.any() and not inside.all()
-    for name in ("electric", "magnetic", "coordinate_dual", "reciprocal_gram"):
-        stored = getattr(record, name)
+    for stored in (
+        record.synthesis,
+        record.projection,
+        rebuilt.electric,
+        rebuilt.magnetic,
+        rebuilt.coordinate_dual(),
+    ):
         assert np.all(stored[..., ~inside] == 0.0)
         assert np.any(stored[..., inside] != 0.0)
-    assert record.projection is not None and record.synthesis is not None
-    assert np.all(record.projection[..., ~inside] == 0.0)
-    assert np.all(record.synthesis[..., ~inside] == 0.0)
     np.testing.assert_array_equal(record.valid[0, 0], inside)
+    np.testing.assert_array_equal(rebuilt.inside, inside)
     # Inside the band it is still the table's own evaluation, stored exactly.
     column = int(np.flatnonzero(inside)[0])
     sample = table.evaluate(float(wide[column]), 0.0)
-    np.testing.assert_array_equal(record.electric[0, :, :, :, column], sample.electric)
+    np.testing.assert_array_equal(
+        record.synthesis[0, 0, :, :, :, column], sample.electric
+    )
+
+
+def test_a_reference_wholly_outside_the_band_has_a_zero_dual(reference):
+    """With no bin inside the band there is no flux metric to invert: all zero."""
+    table, _, _ = reference
+    above = np.linspace(1.05 * OMEGA, 1.1 * OMEGA, 3)
+    rebuilt = modal_reference(table, above)
+    assert not np.any(rebuilt.inside)
+    dual = rebuilt.coordinate_dual()
+    assert dual.shape == (2, len(rebuilt.weights), 6, 3)
+    assert not np.any(dual)
 
 
 def test_the_maps_are_the_reference_fields_and_the_reciprocal_projection(reference):
@@ -255,7 +288,7 @@ def test_a_snapshot_is_broadcast_across_the_positions_it_is_asked_for(reference)
     assert record.synthesis is not None and record.projection is not None
     assert record.synthesis.shape[:2] == (2, 1)
     assert record.frozen_rule
-    np.testing.assert_array_equal(record.electric[0], record.electric[2])
+    np.testing.assert_array_equal(record.synthesis[0], record.synthesis[1])
     np.testing.assert_array_equal(record.projection[0], record.projection[1])
     np.testing.assert_array_equal(record.z_edges, [0.0, 1e-3, 2e-3])
 
@@ -270,17 +303,11 @@ def test_a_snapshot_is_broadcast_across_the_positions_it_is_asked_for(reference)
         ({"omega": np.array([2e15, 1e15, 3e15, 4e15])}, "increasing vector"),
         ({"z_edges": np.array([])}, "increasing vector"),
         ({"omega_fine": np.array([-1.0, 1e15, 2e15])}, "must be non-negative"),
-        ({"electric": np.zeros((1, 4, 3, 2, 3), complex)}, "one frequency per"),
-        (
-            {"magnetic": np.zeros((1, 4, 3, 2, 8), complex)},
-            "magnetic must have shape",
-        ),
-        ({"reciprocal_gram": None}, "supplied together"),
+        ({"synthesis": np.zeros((1, 1, 432, 3, 2, 3), complex)}, "one frequency per"),
         ({"profile_error": np.full((1, 8), -1.0)}, "non-negative"),
         ({"region_index": np.full(432, -1, np.int32)}, "non-negative"),
-        ({"synthesis": None}, "supplied together"),
-        ({"synthesis": np.zeros((1, 1, 1, 1, 1, 1), complex)}, "synthesis must have"),
-        ({"synthesis": np.zeros((2, 1, 1, 1, 1, 1), complex)}, "must carry 1 interval"),
+        ({"synthesis": np.zeros((1, 1, 1, 4, 1, 1), complex)}, "synthesis must have"),
+        ({"synthesis": np.zeros((2, 1, 1, 3, 1, 1), complex)}, "synthesis must have"),
         ({"projection": np.zeros((1, 1, 1, 1, 1, 1), complex)}, "projection must have"),
     ],
 )
@@ -293,8 +320,8 @@ def test_the_record_refuses_what_it_cannot_carry(reference, change, message):
 @pytest.mark.parametrize(
     ("name", "value", "message"),
     [
-        ("electric", np.zeros((1, 4, 2, 2, 8), complex), "electric must have shape"),
-        ("electric", np.zeros((4, 3, 2, 8), complex), "electric must have shape"),
+        ("synthesis", np.zeros((1, 1, 4, 4, 2, 8), complex), "synthesis must have"),
+        ("synthesis", np.zeros((4, 3, 2, 8), complex), "synthesis must have"),
         ("valid", np.ones((1, 2, 3), bool), "valid must have shape"),
     ],
 )
@@ -347,9 +374,10 @@ def test_a_snapshot_declares_one_interval_and_a_path_declares_its_own(reference)
 
 
 @pytest.mark.medium
-def test_a_record_over_a_path_stores_every_position_it_was_asked_for():
-    # An interval per pair of stored positions once there is a path, while the
-    # dense arrays stay indexed by the positions themselves.
+def test_a_table_sampled_along_a_path_is_refused():
+    # S and Q are one Chebyshev coefficient per interval here, exact only when the
+    # map does not vary along z; a moving guide's sections, each with its own node
+    # rule, are built by solprop.translate.modal_path.
     original = make_provider(radius=250e-9)
     path = Linear(250e-9, 250.0025e-9, 1.0)
     provider = StepIndexProvider(
@@ -361,24 +389,17 @@ def test_a_record_over_a_path_stores_every_position_it_was_asked_for():
     )
     nodes = provider.node_rule(OMEGA, n_r=24)
     knots = np.linspace(0.99 * OMEGA, 1.01 * OMEGA, 4)
-    positions = np.array([0.0, 0.25, 0.5, 1.0])
-    table = sample_modal_table(provider, knots, positions, nodes)
+    table = sample_modal_table(provider, knots, np.array([0.0, 0.25, 0.5, 1.0]), nodes)
     coarse = np.linspace(0.995 * OMEGA, 1.004 * OMEGA, 4)
-    stored = np.array([0.1, 0.6, 0.9])
-    record = modal_transform_tables(
-        table, coarse, profile_error=1e-6, z=stored, policy_id="tapered"
+    with pytest.raises(ModeError, match="builds a snapshot's maps"):
+        modal_transform_tables(table, coarse, profile_error=1e-6)
+    # The reference is still evaluated at any position inside the path, by the
+    # table's own interpolation.
+    rebuilt = modal_reference(table, coarse, z=0.25)
+    sample = table.evaluate(float(coarse[2]), 0.25)
+    np.testing.assert_allclose(
+        rebuilt.electric[:, :, :, 2], sample.electric, rtol=0, atol=0
     )
-    np.testing.assert_array_equal(record.z_edges, stored)
-    assert record.electric.shape[0] == len(stored)
-    assert record.profile_error.shape == (len(stored) - 1, len(coarse))
-    assert record.policy_id == "tapered"
-    for index, position in enumerate(stored):
-        sample = table.evaluate(float(coarse[2]), float(position))
-        np.testing.assert_array_equal(
-            record.electric[index, :, :, :, 2], sample.electric
-        )
-        np.testing.assert_array_equal(record.node_xy[index], table.nodes.xy)
-    assert "3," in str(record)
 
 
 def test_the_records_identity_is_scalars_and_tags_and_no_array(reference):
@@ -396,10 +417,8 @@ def test_the_records_identity_is_scalars_and_tags_and_no_array(reference):
     assert identity["n_regions"] == int(np.max(record.region_index)) + 1
     assert identity["omega_span"] == [float(coarse[0]), float(coarse[-1])]
     assert identity["z_span"] == [0.0, 0.0]
-    assert identity["has_synthesis"] is True
-    assert identity["has_projection"] is True
-    assert identity["has_reciprocal"] is True
-    assert identity["has_coordinate_dual"] is True
+    assert identity["n_nodes"] == 432
+    assert identity["reference"] == "rebuilt"
     assert identity["factors_kind"] is None
     assert identity["frozen_rule"] is True
     assert identity["profile_error_max"] == 1e-9
@@ -429,12 +448,6 @@ def test_one_rule_broadcast_across_positions_is_the_frozen_rule_case(reference):
     stacked = replace(
         record,
         z_edges=positions,
-        electric=np.repeat(record.electric, 2, axis=0),
-        magnetic=np.repeat(record.magnetic, 2, axis=0),
-        backward_electric=np.repeat(record.backward_electric, 2, axis=0),
-        backward_magnetic=np.repeat(record.backward_magnetic, 2, axis=0),
-        reciprocal_gram=np.repeat(record.reciprocal_gram, 2, axis=0),
-        coordinate_dual=np.repeat(record.coordinate_dual, 2, axis=0),
         node_xy=np.repeat(record.node_xy, 2, axis=0),
         weights=np.repeat(record.weights, 2, axis=0),
         valid=np.repeat(record.valid, 2, axis=0),
@@ -449,16 +462,15 @@ def test_one_rule_broadcast_across_positions_is_the_frozen_rule_case(reference):
     assert not replace(stacked, weights=moved_weights).frozen_rule
 
 
-def test_a_projected_launch_refuses_what_it_cannot_describe(reference):
+def test_a_projected_launch_refuses_what_it_cannot_describe(fields):
     """The record binds its three arrays to one projection, and its share to [0, inf).
 
     A record assembled by hand with a captured flux or a residual of another length
     would describe two projections at once, and a negative or non-finite share would
     describe none.
     """
-    _, _, record = reference
     good = project_transverse_field(
-        record, np.einsum("qcmw,m->qcw", record.electric[0], np.array([1.0, 0.0]))
+        fields, np.einsum("qcmw,m->qcw", fields.electric, np.array([1.0, 0.0]))
     )
     for name in ("captured", "residual"):
         with pytest.raises(ModeError, match=f"{name} covers its own frequency axis"):
@@ -471,29 +483,41 @@ def test_a_projected_launch_refuses_what_it_cannot_describe(reference):
     assert replace(good, residual_share=1.5).residual_share == 1.5
 
 
-def test_projecting_a_field_refuses_a_record_or_a_shape_it_cannot_use(reference):
-    """The map needs the dual, and the field must lie on the guide's own nodes."""
-    _, _, record = reference
-    nodes, components = record.electric.shape[1], record.electric.shape[2]
-    bins = record.omega.size
+def test_projecting_a_field_refuses_a_shape_it_cannot_use(fields):
+    """The field must lie on the guide's own nodes, components and frequencies."""
+    nodes, components = fields.electric.shape[0], fields.electric.shape[1]
+    bins = fields.omega.size
     # The right **rank** and the right dtype, so the runtime type hook admits it
     # and the library's own check -- the one that stays reachable in production --
     # is what refuses it.
     with pytest.raises(ModeError, match="lies on this guide's nodes"):
         project_transverse_field(
-            record, np.zeros((nodes, components, bins - 1), dtype=complex)
-        )
-    bare = replace(record)
-    object.__setattr__(bare, "coordinate_dual", None)
-    with pytest.raises(ModeError, match="carry no coordinate_dual"):
-        project_transverse_field(
-            bare, np.zeros((nodes, components, bins), dtype=complex)
+            fields, np.zeros((nodes, components, bins - 1), dtype=complex)
         )
     # A field that is identically zero is not an error: it declares nothing, so
     # nothing is captured and nothing is missed, and every residual is undefined.
     empty = project_transverse_field(
-        record, np.zeros((nodes, components, bins), dtype=complex)
+        fields, np.zeros((nodes, components, bins), dtype=complex)
     )
     assert empty.residual_share == 0.0
     assert np.all(np.isnan(empty.residual))
     assert not np.any(empty.amplitudes)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("omega", np.linspace(1.0, 2.0, 7), "electric field must have shape"),
+        ("magnetic", np.zeros((432, 3, 2, 7), complex), "magnetic must be finite"),
+        ("weights", np.full(432, np.nan), "weights must be finite"),
+    ],
+)
+def test_a_reference_refuses_what_it_cannot_describe(fields, name, value, message):
+    # The fields, the band mask and the rule must describe one reference. Set past
+    # the constructor, as above: the runtime hook refuses a mismatched extent first,
+    # and the check has to stay reachable where no hook runs.
+    assert isinstance(fields, ModalReference)
+    copy = replace(fields)
+    object.__setattr__(copy, name, value)
+    with pytest.raises(ModeError, match=message):
+        copy.__post_init__()

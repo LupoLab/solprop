@@ -30,7 +30,7 @@ from types import MappingProxyType
 from typing import Literal, cast
 
 import numpy as np
-from jaxtyping import Complex, Float, Inexact, Int
+from jaxtyping import Bool, Complex, Float, Inexact, Int
 from scipy.special import factorial, j0, j1
 
 from solprop import fourier
@@ -691,34 +691,42 @@ def _flux_recovery(
     if nodal is None or nodal.magnetic is None:
         msg = "an F^-1 B recovery needs the plane's E and H: read it with source="
         raise CouplingError(msg)
-    if port.electric is None or port.magnetic is None or port.nodes is None:
+    reference = port.reference
+    if reference is None:
         msg = "an F^-1 B recovery needs the port's E/H at fixed nodes"
         raise CouplingError(msg)
-    if nodal.nodes.shape != port.nodes.shape or not np.allclose(
+    if nodal.nodes.shape != reference.node_xy.shape or not np.allclose(
         nodal.nodes,
-        port.nodes,
+        reference.node_xy,
         rtol=0.0,
-        atol=1e-12 * float(np.max(np.abs(port.nodes))),
+        atol=1e-12 * float(np.max(np.abs(reference.node_xy))),
     ):
         msg = "the plane's nodes are not the port's: F^-1 B needs a common quadrature"
         raise CouplingError(msg)
-    weights = cast("np.ndarray", port.node_weights)
-    electric, magnetic = port.electric, port.magnetic
+    weights = reference.weights
+    # The plane's samples are in the optics convention, so the basis is conjugated
+    # to it before the pairing.
+    electric, magnetic = np.conj(reference.electric), np.conj(reference.magnetic)
     flux = _flux_matrix(electric, magnetic, weights)
     pairing = _pairing(nodal.electric, nodal.magnetic, electric, magnetic, weights)
     original = plane.spectral_energy()
     occupied = np.flatnonzero(_occupied(original))
     # Only the occupied bins are solved: off the guide's support its stored E/H
     # are explicit zeros, F is singular there and the plane carries nothing.
+    # A channel absent at a bin (SEP 55) holds zero there and is not solved for.
     coordinates = np.zeros(pairing.shape, dtype=np.complex128)
     for k in occupied:
-        coordinates[:, k] = np.linalg.solve(flux[k], pairing[:, k])
+        present = port.present(int(k))
+        block = np.ix_(present, present)
+        coordinates[present, k] = np.linalg.solve(flux[k][block], pairing[present, k])
     samples = coordinates[:, None, :]
     recovered = port.metric.spectral_energy(samples, port.grid)
     q_matrices = _metric_matrices(port.metric, port.shape[0], port.grid.n_omega)
     defect = 0.0
     for k in occupied:
-        low, high = _whitened_extremes(flux[k], q_matrices[k])
+        present = port.present(int(k))
+        block = np.ix_(present, present)
+        low, high = _whitened_extremes(flux[k][block], q_matrices[k][block])
         defect = max(defect, abs(low - 1.0), abs(high - 1.0))
     # The field's own flux on the common nodes, per bin (J): 1/2 Re (E x H*).z.
     cross = (
@@ -760,6 +768,10 @@ def _flux_recovery(
     return samples, items
 
 
+_FLUX_CHUNK = 256
+"""Bins :func:`_flux_matrix` forms at a time."""
+
+
 def _flux_matrix(
     electric: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"],
     magnetic: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"],
@@ -775,15 +787,22 @@ def _flux_matrix(
       n_omega)``.
     - ``weights``: node area weights, m^2.
     """
-    ex, ey = electric[:, 0], electric[:, 1]
-    hx, hy = magnetic[:, 0], magnetic[:, 1]
-    first = np.einsum("q,qnw,qmw->wmn", weights, ex, hy.conj()) - np.einsum(
-        "q,qnw,qmw->wmn", weights, ey, hx.conj()
-    )
-    second = np.einsum("q,qmw,qnw->wmn", weights, ex.conj(), hy) - np.einsum(
-        "q,qmw,qnw->wmn", weights, ey.conj(), hx
-    )
-    return 0.25 * (first + second)
+    n_omega = electric.shape[-1]
+    flux = np.empty((n_omega, electric.shape[2], electric.shape[2]), np.complex128)
+    # A few hundred bins at a time: the conjugates are temporaries of the chunk, not
+    # copies of a reference that can be the largest array a launch reads.
+    for start in range(0, n_omega, _FLUX_CHUNK):
+        bins = slice(start, start + _FLUX_CHUNK)
+        ex, ey = electric[:, 0, :, bins], electric[:, 1, :, bins]
+        hx, hy = magnetic[:, 0, :, bins], magnetic[:, 1, :, bins]
+        first = np.einsum("q,qnw,qmw->wmn", weights, ex, hy.conj()) - np.einsum(
+            "q,qnw,qmw->wmn", weights, ey, hx.conj()
+        )
+        second = np.einsum("q,qmw,qnw->wmn", weights, ex.conj(), hy) - np.einsum(
+            "q,qmw,qnw->wmn", weights, ey.conj(), hx
+        )
+        flux[bins] = 0.25 * (first + second)
+    return flux
 
 
 def _pairing(
@@ -1868,10 +1887,7 @@ def _vector_paraxial(
     """
     if (
         port.route != "general_modal"
-        or port.electric is None
-        or port.magnetic is None
-        or port.nodes is None
-        or port.node_weights is None
+        or port.reference is None
         or port.reference_index is None
     ):
         msg = (
@@ -1881,9 +1897,10 @@ def _vector_paraxial(
         raise CouplingError(msg)
     epsilon = cast("float", model.model_error)
     index = np.asarray(port.reference_index)
-    weights = np.asarray(port.node_weights)
-    electric = np.conj(port.electric)
-    magnetic = np.conj(port.magnetic)
+    # The reference is in the internal convention the formulas below are written in.
+    weights = port.reference.weights
+    electric = port.reference.electric
+    magnetic = port.reference.magnetic
     admittance = index * EPS0 * C
     source = _vector_source(plane, port, index, epsilon)
     occupied = _occupied(source.norm)
@@ -1894,7 +1911,7 @@ def _vector_paraxial(
     contrast_values = (
         np.zeros(0) if port.contrast is None else np.asarray(port.contrast)[occupied]
     )
-    probes = _probe_bins(occupied, source.norm)
+    probes = _probe_bins(occupied, source.norm, port.channel_mask)
     incident = _bin_weights(port) * source.norm
     items = [
         *source.items,
@@ -1914,7 +1931,9 @@ def _vector_paraxial(
             "model",
             "weak-guidance screen Delta over the guide's regions",
         ),
-        _closure_item(electric, magnetic, weights, admittance, probes, epsilon),
+        _closure_item(
+            electric, magnetic, weights, admittance, probes, epsilon, port.present
+        ),
         _target_angular_vector(electric, weights, port, index, probes, epsilon),
         _vector_envelope_item(port, incident),
     ]
@@ -2020,9 +2039,11 @@ def _vector_coordinates(
     - Returns: Internal-convention amplitudes, shape ``(n_modes, n_omega)``; the largest
       apparent gain; the largest whitened defect of F against the native Q.
     """
-    weights = np.asarray(port.node_weights)
-    electric = np.conj(cast("np.ndarray", port.electric))
-    magnetic = np.conj(cast("np.ndarray", port.magnetic))
+    reference = port.reference
+    assert reference is not None
+    weights = reference.weights
+    electric = reference.electric
+    magnetic = reference.magnetic
     n_modes = port.shape[0]
     flux = _flux_matrix(electric, magnetic, weights)
     target_q = _metric_matrices(port.metric, n_modes, port.grid.n_omega)
@@ -2030,9 +2051,13 @@ def _vector_coordinates(
     gain = 0.0
     metric_defect = 0.0
     for k in np.flatnonzero(occupied):
+        # The channels present at the bin (SEP 55): the pairing and F are formed on
+        # them alone, and an absent channel's amplitude stays zero.
+        present = port.present(int(k))
+        block = np.ix_(present, present)
         # The bracket of B for a unit transverse field along x (last index 0) or y.
-        hx, hy = magnetic[:, 0, :, k], magnetic[:, 1, :, k]
-        ex, ey = electric[:, 0, :, k], electric[:, 1, :, k]
+        hx, hy = magnetic[:, 0, present, k], magnetic[:, 1, present, k]
+        ex, ey = electric[:, 0, present, k], electric[:, 1, present, k]
         bracket = np.stack(
             (
                 hy.conj() + admittance[k] * ex.conj(),
@@ -2043,7 +2068,9 @@ def _vector_coordinates(
         pairing = 0.25 * np.einsum(
             "q,qmp,qps->ms", weights, bracket, source.transfer(int(k))
         )
-        amplitudes[:, k] = np.linalg.solve(flux[k], pairing @ source.coordinates[:, k])
+        amplitudes[present, k] = np.linalg.solve(
+            flux[k][block], pairing @ source.coordinates[:, k]
+        )
         # The certificate covers the coordinates this field occupies: a column the
         # guide's node rule cannot resolve has an aliased pairing, and a field with
         # nothing in it is not mapped through it (section 4.6, a single field's
@@ -2052,11 +2079,11 @@ def _vector_coordinates(
         live = (source.native[:, k] > 0.0) & (
             energy > _OCCUPIED * float(np.max(energy))
         )
-        mapped = np.linalg.solve(flux[k], pairing[:, live])
+        mapped = np.linalg.solve(flux[k][block], pairing[:, live])
         form = (mapped / source.native[live, k][None, :]) @ mapped.conj().T
-        native_q = np.conj(target_q[k])
+        native_q = np.conj(target_q[k][block])
         gain = max(gain, _whitened_extremes(form, native_q)[1] - 1.0)
-        low, high = _whitened_extremes(flux[k], native_q)
+        low, high = _whitened_extremes(flux[k][block], native_q)
         metric_defect = max(metric_defect, abs(low - 1.0), abs(high - 1.0))
     return amplitudes, gain, metric_defect
 
@@ -2101,7 +2128,8 @@ def _vector_source(
     epsilon: float,
 ) -> _Source:
     """Return how a plane's coordinates make a field at a port's nodes."""
-    nodes = cast("np.ndarray", port.nodes)
+    assert port.reference is not None
+    nodes = port.reference.node_xy
     if plane.kind in ("radial", "cartesian"):
         return _spatial_source(plane, nodes, index, epsilon)
     if plane.kind == "modal" and plane.profiles is not None:
@@ -2371,11 +2399,17 @@ def _window_edge_share(
 
 
 def _probe_bins(
-    occupied: np.ndarray, norm: Float[np.ndarray, " n_omega"]
+    occupied: np.ndarray,
+    norm: Float[np.ndarray, " n_omega"],
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None = None,
 ) -> np.ndarray:
     """Return up to :data:`_TARGET_BINS` occupied bins spanning the band.
 
-    - Returns: bin indices: the edges, the peak and points between.
+    With a channel mask (SEP 55), the occupied bins on each side of every channel's
+    limit are added, where the channels present change and a model defect of the
+    block that loses a channel would otherwise go unsampled.
+
+    - Returns: bin indices: the edges, the peak, points between and the limits' sides.
     """
     live = np.flatnonzero(occupied)
     if live.size == 0:
@@ -2385,7 +2419,14 @@ def _probe_bins(
         int(one)
         for one in live[np.linspace(0, live.size - 1, _TARGET_BINS).astype(int)]
     )
-    return np.array(sorted(picks))[: max(_TARGET_BINS, 3)]
+    chosen = set(sorted(picks)[: max(_TARGET_BINS, 3)])
+    if channel_mask is not None:
+        for row in channel_mask:
+            first = int(np.argmax(row))
+            if first == 0 or not row[first]:
+                continue
+            chosen.update(one for one in (first - 1, first) if occupied[one])
+    return np.array(sorted(chosen), dtype=int)
 
 
 def _closure_item(  # noqa: PLR0917 - called positionally
@@ -2395,6 +2436,7 @@ def _closure_item(  # noqa: PLR0917 - called positionally
     admittance: Float[np.ndarray, " n_omega"],
     probes: np.ndarray,
     epsilon: float,
+    present: Callable[[int], np.ndarray] | None = None,
 ) -> AdmissionItem:
     r"""Return the H-closure's energy discrepancy over the retained target subspace.
 
@@ -2404,11 +2446,13 @@ def _closure_item(  # noqa: PLR0917 - called positionally
     :math:`2\delta + \delta^2` (section 4.7).
 
     - ``electric``, ``magnetic``: basis E and H at the nodes, internal convention.
+    - ``present``: the channels present at a bin (SEP 55); every channel when None.
     """
     worst = 0.0
     for k in probes:
-        ex, ey = electric[:, 0, :, k], electric[:, 1, :, k]
-        hx, hy = magnetic[:, 0, :, k], magnetic[:, 1, :, k]
+        columns = slice(None) if present is None else present(int(k))
+        ex, ey = electric[:, 0, columns, k], electric[:, 1, columns, k]
+        hx, hy = magnetic[:, 0, columns, k], magnetic[:, 1, columns, k]
         closed_x, closed_y = -admittance[k] * ey, admittance[k] * ex
         dx, dy = hx - closed_x, hy - closed_y
         gram_d = np.einsum("q,qm,qn->mn", weights, dx.conj(), dx) + np.einsum(
@@ -2444,7 +2488,8 @@ def _target_angular_vector(  # noqa: PLR0917 - called positionally
 
     - ``electric``: basis E at the nodes, internal convention.
     """
-    nodes = cast("np.ndarray", port.nodes)
+    assert port.reference is not None
+    nodes = port.reference.node_xy
     extent = float(np.max(np.hypot(nodes[:, 0], nodes[:, 1])))
     star = _kappa_star(index, port.grid.omega, epsilon)
     angles = 2.0 * np.pi * np.arange(16) / 16
@@ -2456,7 +2501,7 @@ def _target_angular_vector(  # noqa: PLR0917 - called positionally
         kx = np.outer(kappa_r, np.cos(angles)).ravel()
         ky = np.outer(kappa_r, np.sin(angles)).ravel()
         cone_w = np.repeat(area_k, 16) / (2.0 * np.pi) ** 2
-        transverse = electric[:, :2, :, k]
+        transverse = electric[:, :2, port.present(int(k)), k]
         gram = np.einsum("q,qcm,qcn->mn", weights, transverse.conj(), transverse)
         weighted = weights[:, None, None] * transverse
         cone = np.zeros_like(gram)

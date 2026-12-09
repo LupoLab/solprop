@@ -74,16 +74,32 @@ knot whose $\lVert W-I\rVert_2$ exceeds `gram_atol`, whose default
 legitimately produce, since the radial provider admits up to
 `MAX_EXTERIOR_TAIL_FRACTION` of a channel's power beyond its matching radius and
 the sampled Gram is short by exactly the power the rule discards. The largest
-defect over the knots stays on the record as `gram_defect`. On the 250 nm strand
+defect over the knots stays on the record as `gram_defect`. On a table with a
+partial channel the gate measures, at each knot, the channels valid there, since an
+absent channel's row and column are the identity's; the guide reports each partial
+channel's own column of $W-I$ over its first knot gap as well (`ChannelLimit`). On
+the 250 nm strand
 it is 0.31, 2.41e-4, 1.24e-5, 2.92e-8 and 2.03e-14 at radial orders 3, 12, 16, 24
 and 48; the six-channel 1.5 um guide is at rounding (1.33e-15) from order 24, and
 a parabolic GRIN sector is at 4.2e-14 on its own element rule.
 
 The **cutoff policy of a table** is the providers' own, applied when the table is
-built: a band in which a channel is below cutoff, or too near it for the frozen
-profile to be resolved, is refused by name at construction, and a table never
-extrapolates past its knots into a band it does not carry. Nothing is masked and
-no channel is silently dropped.
+built, and a table never extrapolates past its knots into a band it does not carry.
+By default (`partial=False`) the provider's strict `solve` is called, and a band in
+which a channel is below cutoff, or too near it for the frozen profile to be resolved,
+is refused by name at construction. With `partial=True`, which a guide asks for under
+its default `cutoff="drop"`, a provider that can report a partial set
+({py:class}`~solprop.modes.vector.PartialModalProvider`) is called through
+`solve_partial` instead, and a channel it cannot certify at a knot comes back with
+`valid` false there: its fields, generator row and column and residual are zero, and its
+flux-metric row and column are the identity's. The table then carries each channel over
+its **support**, the knots from its first valid one to the top
+(`DenseModalTable.supports`, `limits` and `channel_valid`), and interpolates it over
+those knots alone. It refuses a channel valid at fewer than four knots or at knots that
+are not one run reaching the top, a partial table at more than one position, and a
+partial table with a declared basis. Every other provider is solved strictly under
+either value. No channel is dropped silently: a guide built on such a table warns, by
+channel, and reports each limit ([graded-index fibres](graded-index.md#channels-that-are-bound-over-part-of-the-band)).
 
 Tracking follows the **physical channel through a crossing**: the assignment is
 by the overlap of the fields, so two channels whose propagation constants exchange
@@ -95,16 +111,32 @@ swap them.
 `ModalTransformTables`, the flat record a run's kernel problem carries as its
 `transform.modal_tables` leaf. It evaluates the table on the frequency grid a run will
 use -- which need not be the table's own knots, and in general is not -- and stores the
-fields, the reciprocal partners, the coefficient dual, the two execution maps (the
-synthesis and projection of [general modal
+two execution maps (the synthesis and projection of [general modal
 propagation](modal-projection.md#the-synthesis-and-projection-maps))
-and the node geometry as arrays, with frequency last and contiguous. Outside the
-table's band the record is explicitly zero rather than extrapolated, and a run whose
-active band leaves the guide's support is refused when the problem is assembled. The
+and the node geometry as arrays, with frequency last and contiguous. It holds what a
+run reads and nothing else: the E and H the maps were built from are not kept, and
+{py:func}`~solprop.translate.modal_tables.modal_reference` evaluates them again, as a
+{py:class}`~solprop.translate.modal_tables.ModalReference`, where the launch's coupling
+and the reconstruction of a saved plane read them. The maps keep only the Cartesian
+components the guide's electric field occupies
+({py:func}`~solprop.translate.modal_tables.field_components`): an LP guide's field is
+$E_x$ alone, so its maps, its node transforms and its cubic carry one component and
+cost a third of a hybrid guide's, which keeps all three. A guide that declares a
+delayed (Raman) response or a gas fill keeps three, since those channels execute on
+three. Nodes that see the same field in the same material are also merged into one
+({py:func}`~solprop.translate.modal_tables.node_classes`), which is exact because
+every response is local: an azimuthally uniform field can take one value at every angle
+of a radius, and on the default two-angle rule of an `LP` sector of order zero its run
+steps on one node per radius ([folded nodes](radial-quadrature.md#folded-nodes-on-the-general-modal-route)).
+Outside the table's band the record is explicitly zero rather than extrapolated, and a
+run whose active band leaves the guide's knots is refused when the problem is assembled.
+Inside it, a channel's rows of S and Q are zero below its limit, and Q inverts the flux
+Gram of the channels present at each bin. The
 execution maps are built for a snapshot table only; a moving guide's maps come from
 [its path sampling](moving-modal.md#a-guide-whose-geometry-moves-along-z).
 
-`coordinate_dual` recovers amplitudes from a physical field: contracted against
+{py:meth}`ModalReference.coordinate_dual <solprop.translate.modal_tables.ModalReference.coordinate_dual>`
+recovers amplitudes from a physical field: contracted against
 the six components `(E, H)` at every node it returns the amplitude vector that
 synthesised them, because it is `W^-1` times the same Hermitian Poynting pairing
 the flux metric is built from. Its first three columns are in sqrt(W) m/V and its
@@ -135,7 +167,7 @@ radius change). Budget that floor, or rebuild the rule along the path, as
 
 A guide built by `ModalGuide.from_provider` is something to **run**, not only to
 inspect: `Simulation.from_waveguide(..., provider=guide)` and
-`prop_waveguide(..., provider=guide)` propagate its three-component fields on
+`prop_waveguide(..., provider=guide)` propagate its vector fields on
 `numpy_ref` and `native` (on the CPU and on the qualified GPU builds), and
 [the general modal page](general-modal.md) is the whole description. The guide carries
 its own {class}`~solprop.modes.guide.ModalSampling`
@@ -150,3 +182,6 @@ and so takes its core's responses as `core_responses=(...)`; its exterior is alw
 linear, because a bound radial sector's exterior is the exact Bessel continuation and
 holds at most {py:data}`~solprop.modes.graded_index.MAX_EXTERIOR_TAIL_FRACTION` of the
 power, at nodes the rule barely resolves.
+
+Per-channel frequency support was designed in
+[SEP 55](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0055-per-channel-frequency-support.md).

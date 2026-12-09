@@ -186,7 +186,10 @@ The mode is evaluated on the grid's **active band**,
 $\omega_\text{min}/2 < \omega < 1.1\,\omega_\text{max}$, and `D` is zero
 outside it. That is not laziness: an effective index is $c\beta/\omega$ and has no value
 at zero frequency, which a field grid contains, and the state outside the active band is
-removed each step by the hard band mask ([absorbing boundaries](boundaries.md)).
+removed each step by the hard band mask ([absorbing boundaries](boundaries.md)). On the
+[general modal route](../waveguides/general-modal.md#channels-over-part-of-the-band) a
+channel carried over part of the band has `D` zero below its limit as well
+({py:func}`~solprop.linear.channel_band`).
 
 The **spectral absorber**, in contrast, is added over the whole axis. With the collar
 expressed as a rate rather than a per-step window, out-of-band bins have to carry it:

@@ -10,6 +10,100 @@ All notable changes to solprop are recorded here. The format follows
 ### Added
 
 - `TDSEExecution(hacc_cache=...)` names Pyroraptor's haCC setup cache directory, so that a restarted or resumed haCC run loads the helium neutral and the order-one kernel instead of building them again; the run's TDSE record keeps whether each was built or loaded, with the entry's key and builder. Without it nothing is passed and the provider's `PYRORAPTOR_HACC_CACHE` environment variable still applies ([TDSE guide](docs/guide/media/tdse.md#keeping-the-hacc-setup-between-starts)).
+- A run on a general guide with channels present over part of the band (SEP 55) cuts a
+  named-channel launch to each channel's band and warns of what it removed
+  (`ChannelSupportWarning`), refusing a launch with nothing left. It refuses an input
+  (`with_input`, or a problem's initial field) that holds light where a channel is
+  absent, projects a coupled beam onto the channels present at each bin, and cuts its
+  shot-noise draw to the bands after drawing. It records the new `edge_energy` statistic,
+  each channel's energy in its edge band (`StatsSpec.edge_bands`, `edge_labels` and
+  `edge_threshold`; `solprop.modes.guide.edge_bands`, `EDGE_BAND_WIDTH`,
+  `EDGE_WARNING_FRACTION`), and warns once per channel with `ChannelEdgeWarning` when the
+  band holds more than 1e-3 of a plane's energy.
+- A general modal guide can carry each channel over only the part of the band where its
+  provider certifies it (SEP 55). `ModalGuide.from_provider` and `ModalGuide.on_grid` take
+  `cutoff="drop"` (the default) or `"refuse"`, and `limits=`, a mapping from a channel's
+  label to a frequency in rad/s that raises its limit. A provider that can report a
+  partial set is a `PartialModalProvider`; `GradedIndexProvider.solve_partial` ends the
+  valid block at the first channel below cutoff or above the tail floor, where `solve`
+  still refuses it. A table interpolates each channel over its own knots
+  (`DenseModalTable.supports`, `limits` and `channel_valid`, `channel_supports`,
+  `raised_supports`), each channel reports its band as `ProviderChannelMode.support`, and
+  a guide that drops a channel warns when it is built (`ChannelSupportWarning`) and
+  reports each limit with its tail fraction and the Gram defect above it
+  (`ChannelLimit`, in `ModalSampling.limit_report` and the printed guide). `masked_sample`
+  makes channels of a sample absent. Recipes take `cutoff` and `limits` on
+  `ModalGuide.on_grid`.
+- `solprop.modes.graded_index.radial_profile` and `PowerLawPermittivity.profile` evaluate a
+  radial law over many frequencies at once. A general modal input port uses them for its
+  weak-guidance contrast. On a measured glass, building a 3 920-bin graded-index guide
+  is 64 s of 248 s faster on an Intel Xeon Gold 6240 (SEP 55).
+
+### Changed
+
+- A general modal run under the default node budget now holds at least 16 nodes in each
+  chunk (`GENERAL_MIN_NODE_CHUNK`). On a long window the 64 MiB budget admitted only a few
+  nodes, and a chunk's batched transforms then left most threads waiting: the
+  two-channel 52 µm graded-index fibre on 40 961 bins steps 2.5 times faster at 16
+  threads. An explicit `node_budget` is still authoritative (SEP 55).
+
+### Changed (breaking)
+
+- A general modal run now propagates a guide whose channels cover different parts of the
+  band (SEP 55). `GeneralRoute` carries a new leaf, `channel_mask`, a Boolean
+  `(n_modes, n_omega)` array holding each channel's bins: the active band from its limit
+  up, given by the new `solprop.linear.channel_band`. On this route it replaces the active
+  mask in the in-stage absorber term and in the hard mask of every march, under both
+  absorber schemes, and the operator, the prefactor and the maps are zero outside it. A
+  guide whose channels all cover the band has the active mask in every row and runs as
+  before. Both backends run it: solprop-native reads the mask at the same sites, per
+  column, and evaluates the new `edge_energy` statistic.
+  `ProviderChannelMode` gains `limit` (`None` for a channel with the guide's whole band)
+  and `collar`; `ModalGuide.from_provider` and `ModalGuide.on_grid` take
+  `cutoff_collar`, the relative width of an absorbing window above each channel's limit
+  (`DEFAULT_CUTOFF_COLLAR`, none), which `solprop.boundaries.channel_collar_rate` turns
+  into a rate. A guide's identity records `cutoff_collar`, so a file written before this
+  change does not resume. Recipes take `cutoff_collar` on `ModalGuide.on_grid`.
+- `GradedIndexProvider.node_rule` now certifies the channels bound at its frequency and
+  names them (`certified_channels`, with `tail_power_bound` holding theirs alone) instead
+  of refusing the rule when a later channel is not bound; it still refuses when the first
+  is not. `GradedIndexProvider.tail_bound` returns `nan` for a channel that is not bound.
+  A `ModalSample` with a channel marked not valid must hold zeros there and the identity's
+  row and column of the flux metric, and is refused otherwise; tracking now aligns the
+  channels valid in both samples instead of refusing a partial one. A guide's identity
+  records `cutoff`, `limits` and `supports` at their defaults too, so a file written
+  before this change does not resume (SEP 55).
+- A general modal run now carries only the Cartesian field components its guide's
+  electric field occupies. An LP guide's field is `E_x` alone, so its synthesis and
+  projection maps, its per-node transforms and its cubic run on one component instead of
+  three, a third of the record and of the per-node work. A TE sector carries two, and a
+  hybrid guide, or any guide with a delayed (Raman) response or a gas fill, keeps three.
+  `ModalTransformTables.n_components` is now 1 to 3, `modal_transform_tables` and
+  `path_transform_tables` take `components=`, `field_components` reports the count, and
+  `RegionalResponseTables.restricted` cuts a record's tensors to it. Nodes that see the
+  same field in the same region are merged into one with their summed weight
+  (`node_classes`, and `fold=` on both builders), which halves an azimuthally uniform
+  guide's nodes. The record's identity names both counts, so a file written before this
+  change does not resume (SEP 55).
+- A general modal run no longer holds its guide's E/H reference. `ModalTransformTables`
+  now carries the synthesis and projection maps and the node rule only, so a run's peak
+  memory drops by the reference's size: on a two-channel 52 µm graded-index fibre with
+  40 961 bins, that is about six sevenths of the record. The fields come back where they are
+  read. `modal_reference` builds a `ModalReference` from the guide's dense table, which
+  has the E and H and their `coordinate_dual()`. `GeneralModalRoute.reference()` and
+  `solprop.processing.modal.reference_tables` rebuild it for a run, and the latter now
+  returns a `ReferenceTables` (the tables with their fields) that every reconstruction
+  accessor takes as `tables=`. `project_transverse_field` takes a `ModalReference`.
+  `input_port` takes `reference=` in place of `tables=`. `channel_amplitudes` refuses a
+  moving guide. The record's `electric`, `magnetic`, `backward_*`, `reciprocal_gram` and
+  `coordinate_dual` fields, its `has_*` identity entries and the matching memory-ledger
+  rows are gone, and a file written before this change does not resume (SEP 55). The
+  fields of a general modal file written by 0.4.0 or earlier are not reconstructed either:
+  the reconstruction accessors refuse its record by name, and solprop 0.4.x reads it.
+  `InputPort` holds that `ModalReference` itself, in its internal convention and without
+  a copy, as `reference`; its `nodes`, `node_weights`, `electric` and `magnetic` fields are
+  gone. A vector-paraxial launch therefore reads the guide's E/H once instead of holding up
+  to five copies of it, which was the build's peak memory.
 
 ### Fixed
 
