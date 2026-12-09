@@ -36,7 +36,7 @@ from solprop.driver import SimulationSettings
 from solprop.driver.simulation import Simulation
 from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.spatial import SpatialMedium
-from solprop.stepper import PIController
+from solprop.stepper import LowStorageRungeKutta, PIController
 from solprop.transverse_profile import PowerLawProfile, ProfileShape, SeparableProfile
 
 SPACING = 31e-6
@@ -427,3 +427,135 @@ def test_self_imaging_over_ten_periods_matches_the_dense_exponential():
     assert np.max(np.abs(run_axis - dense_axis)) < 3e-3 * np.max(dense_axis)
     # Non-vacuity: the beam does image itself; the sampled axis swings fourfold.
     assert np.max(dense_axis) > 4 * np.min(dense_axis)
+
+
+@pytest.mark.slow
+def test_an_offset_beam_oscillates_at_the_ray_period():
+    """V12: the centroid of a beam launched off axis on the Cartesian grid, linear."""
+    from solprop.grid import FreeGrid  # noqa: PLC0415
+
+    length = 2 * Z_P
+    grid = EnvelopeGrid.from_limits(length, 1064e-9, (1050e-9, 1080e-9), 1e-12)
+    space = FreeGrid(40e-6, 72, 40e-6, 72)
+    offset, waist = 6e-6, 8e-6
+    x, y = np.asarray(space.x), np.asarray(space.y)
+    beam = np.exp(-(((x[None, :] - offset) ** 2) + y[:, None] ** 2) / waist**2)
+    field = np.zeros((space.n_columns, 1, grid.n_omega), dtype=complex)
+    field[:, 0, 0] = np.fft.fft2(beam).ravel()
+    planes = list(np.linspace(length / 16, length, 16))
+    settings = SimulationSettings(
+        save_planes=planes,
+        backend="numpy_ref",
+        index_planes=Z_P / 20,
+        integrator=LowStorageRungeKutta(),
+        boundary_check=None,
+    )
+    simulation = Simulation.from_free(
+        grid,
+        space,
+        SpatialMedium(INDEX, profile=FIBRE),
+        [],
+        field,
+        settings=settings,
+        noise=None,
+        absorber=False,
+        frame=unframed(grid),
+    )
+    output = simulation.run()
+    centroids = []
+    for plane in range(len(planes) + 1):
+        values = output.plane_field(plane, convention="fft")[:, 0, 0]
+        intensity = np.abs(np.fft.ifft2(values.reshape(72, 72))) ** 2
+        centroids.append(float(np.sum(intensity * x[None, :]) / np.sum(intensity)))
+    z = np.concatenate(([0.0], planes))
+    # The paraxial ray of the parabola: x0 cos(2 pi z / (2 z_p)). A 10 um beam fills
+    # modes whose spacings depart from the ladder's by under a part in 1e3 (section
+    # 4.1), and the lattice adds under 0.2 rad/m: the centroid follows the ray to
+    # 2 % of the offset over one period.
+    ray = offset * np.cos(np.pi * z / Z_P)
+    assert np.max(np.abs(np.array(centroids) - ray)) < 0.02 * offset
+
+
+def _kerr_run(grid, spacing, *, kerr, rtol, energy=1e-6, planes=None):
+    from solprop.nonlinear.responses import KerrResponse  # noqa: PLC0415
+    from solprop.physdata.nonlinear_data import chi3_from_n2  # noqa: PLC0415
+    from solprop.pulses import GaussianPulse, SpatialPulse  # noqa: PLC0415
+
+    # Fused silica's n2, 2.6e-20 m^2/W; a 300 fs pulse of 1 uJ in a 10 um beam has a
+    # Kerr phase rate of about 1e3 rad/m on its axis, tens of times the use case's.
+    responses = [KerrResponse(chi3_from_n2(2.6e-20, INDEX), thg=False)] if kerr else []
+    pulse = SpatialPulse(
+        GaussianPulse(wavelength=1064e-9, fwhm=300e-15, energy=energy), 10e-6
+    )
+    settings = SimulationSettings(
+        save_planes=[grid.length] if planes is None else planes,
+        backend="numpy_ref",
+        index_planes=spacing,
+        controller=PIController(rtol=rtol, atol=0.0),
+        boundary_check=None,
+    )
+    simulation = Simulation.from_free(
+        grid,
+        SPACE,
+        SpatialMedium(INDEX, profile=FIBRE),
+        responses,
+        pulse,
+        settings=settings,
+        noise=None,
+        absorber=False,
+    )
+    return simulation.run()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("envelope", marks=pytest.mark.medium),
+        # The field grid's 0.8 to 1.5 um band takes 50 s on the reference.
+        pytest.param("field", marks=pytest.mark.slow),
+    ],
+)
+def test_kerr_conserves_the_energy_over_ten_units(kind):
+    """V7: the energy statistic with a Kerr response and the absorbers off."""
+    length = 10 * SPACING
+    planes = list(np.linspace(2 * SPACING, length, 5))
+    if kind == "envelope":
+        grid = EnvelopeGrid.from_limits(length, 1064e-9, (1000e-9, 1130e-9), 1.5e-12)
+    else:
+        grid = FieldGrid.from_limits(length, 1064e-9, (800e-9, 1500e-9), 1.5e-12)
+    output = _kerr_run(grid, SPACING, kerr=True, rtol=1e-9, planes=planes)
+    energy = output["stats/energy"]
+    # The Kerr term conserves the axial flux as the route without a profile does
+    # (section 4.3), and the 10 um beam keeps its power inside the window: the energy
+    # moves by the integration error at rtol 1e-9 over ten units, measured at under
+    # 1e-8, and the linear model's own oscillation of 8e-9 (V6).
+    assert np.max(np.abs(energy / energy[0] - 1)) < 1e-7
+
+
+@pytest.mark.slow
+def test_kerr_leaves_the_lattice_error_of_the_linear_run():
+    """V7: a pulse's field after two periods at three spacings against a fourth."""
+    length = 2 * Z_P
+    grid = EnvelopeGrid.from_limits(length, 1064e-9, (1000e-9, 1130e-9), 2e-12)
+    errors = {}
+    for kerr in (False, True):
+        reference = _kerr_run(grid, Z_P / 80, kerr=kerr, rtol=1e-9).plane_field(-1)
+        errors[kerr] = [
+            np.linalg.norm(
+                _kerr_run(grid, Z_P / d, kerr=kerr, rtol=1e-9).plane_field(-1)
+                - reference
+            )
+            / np.linalg.norm(reference)
+            for d in (10, 20, 40)
+        ]
+    nonlinear = _kerr_run(grid, Z_P / 20, kerr=True, rtol=1e-9).plane_field(-1)
+    linear = _kerr_run(grid, Z_P / 20, kerr=False, rtol=1e-9).plane_field(-1)
+    # Non-vacuity: the Kerr term changes the field by more than its norm (measured
+    # 1.24), so a composition that did not commute with it would show.
+    assert np.linalg.norm(nonlinear - linear) > 0.5 * np.linalg.norm(linear)
+    # Section 4.4: the phases commute with the response, so the lattice's error with
+    # it is the linear run's within a factor two (measured 1.16, 1.98 and 1.90 at
+    # z_p/10, /20 and /40 against z_p/80, which itself errs by about half the z_p/40
+    # figure); 2.5 holds that reference's share.
+    for nonlinear_error, linear_error in zip(errors[True], errors[False], strict=True):
+        assert nonlinear_error < 2.5 * linear_error
