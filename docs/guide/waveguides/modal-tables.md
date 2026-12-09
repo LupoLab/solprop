@@ -182,3 +182,6 @@ and so takes its core's responses as `core_responses=(...)`; its exterior is alw
 linear, because a bound radial sector's exterior is the exact Bessel continuation and
 holds at most {py:data}`~solprop.modes.graded_index.MAX_EXTERIOR_TAIL_FRACTION` of the
 power, at nodes the rule barely resolves.
+
+Per-channel frequency support was designed in
+[SEP 55](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0055-per-channel-frequency-support.md).

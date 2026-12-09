@@ -346,3 +346,6 @@ A file records the supports, the limits, `cutoff` and `cutoff_collar` in its gui
 identity. A resume across a change of any of them is refused, as is a processing
 rebuild from a guide that differs. A file written before SEP 55 has none of them, so
 it is refused too and there is no compatibility path.
+
+Per-channel frequency support was designed in
+[SEP 55](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0055-per-channel-frequency-support.md).
