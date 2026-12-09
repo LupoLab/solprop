@@ -291,6 +291,10 @@ The long form is [SEP 0](docs/dev/seps/sep-0000-process.md); the index is
   keep one agent's work in one pull request, stack only on another agent's open one when
   your work needs it, and push in batches. Before opening an issue or a pull request, follow
   [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **Marking a pull request ready starts its automated review** (Codex), whose comments
+  arrive some minutes later. Wait for them, check each against the code, and fix it or
+  answer why not before the pull request is merged; on a SEP's pull request, `Final` is
+  set again by the last commit after the fixes.
 - **Coding agents:** merge, push, tag or release only when asked; never run a destructive
   or history-rewriting command (`git reset --hard`, `git checkout .`, `git restore` over
   uncommitted changes, `git clean`, `git commit --amend`, `git rebase`,
