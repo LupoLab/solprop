@@ -26,6 +26,10 @@ to one rounding, which the formation term already covers. The frame is read off 
 two problems' cumulative operators per bin, so that neither arm's table rounding is
 counted twice, and must be one constant over the shared bins to a tolerance far below
 any frame that is wrong.
+
+**On native**, each case also runs on an oversampled envelope grid, whose crop wraps,
+against the reference within the same bound. Before #208 translation refused a flow on
+any envelope grid, so no problem reached that crop.
 """
 
 import numpy as np
@@ -45,6 +49,7 @@ from coupled_flow_cases import (
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.registry import available
 from solprop.boundaries import absorber
+from solprop.grid import EnvelopeGrid
 from solprop.modes import CoherentWall
 from solprop.stepper import FixedSchedule, RungeKutta
 from solprop.translate.linop import delta_phi
@@ -130,14 +135,29 @@ def test_a_coupled_flow_on_an_envelope_grid_equals_its_field_twin(name, request)
     assert difference <= bound
 
 
+def envelope_grid(crop):
+    """Return the envelope grid of the twins, or the oversampled one whose crop wraps.
+
+    Without the third harmonic's room an envelope grid is not oversampled, and its
+    crop is every bin in FFT order. With it, ``n_to`` is twice ``n_omega`` and the
+    crop is two runs, the negative offsets wrapped to the top of the fine axis: the
+    layout the flow's finish and the source's synthesis and projection must place.
+    """
+    if crop == "contiguous":
+        return matched_grids(LENGTH, 800e-9, (400e-9, 1.6e-6), WINDOW)[1]
+    grid = EnvelopeGrid.from_limits(LENGTH, 800e-9, (400e-9, 1.6e-6), WINDOW, thg=True)
+    assert np.any(np.diff(np.asarray(grid.crop_index)) != 1)
+    return grid
+
+
 @pytest.mark.medium
 @pytest.mark.skipif("native" not in available(), reason="native is not installed")
+@pytest.mark.parametrize("crop", ["contiguous", "wrapped"])
 @pytest.mark.parametrize("name", ["wall", "taper"])
 def test_a_coupled_flow_on_an_envelope_grid_runs_natively_as_the_reference(
-    name, request
+    name, crop, request
 ):
-    _, envelope, _ = matched_grids(LENGTH, 800e-9, (400e-9, 1.6e-6), WINDOW)
-    case = twin(name, envelope)
+    case = twin(name, envelope_grid(crop))
     expected = propagate(case, NumpyRefBackend)
     linear = 1e3 * propagate(case, NumpyRefBackend, case.problem.initial.field0 * 1e-3)
     bound = parity_bound(case, expected, linear)
