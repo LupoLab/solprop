@@ -28,8 +28,9 @@ LP guide of azimuthal order zero on the default two-angle rule has half its rule
 nodes). The guide's E and H, six times the size of both maps on such an LP guide, are built
 only while the simulation is constructed, to couple the launch, and released before it
 runs, so they set the peak of construction. On the two-channel 52 µm graded-index fibre
-with 40 961 bins (384 folded nodes), a run peaks at 8.7 GB and steps in 2.7 GB. A coherent
-wall adds the flow's per-section matrices.
+with 40 961 bins (384 folded nodes), a run peaks at 8.7 GB and steps in 2.7 GB. With
+all seven of its channels carried over their own bands (SEP 55), on the same bins and
+nodes, it peaks at 27.7 GB. A coherent wall adds the flow's per-section matrices.
 
 solprop doesn't check a run's memory before it starts. A backend allocates and first
 touches its buffers when it's constructed, so a run that doesn't fit normally fails
