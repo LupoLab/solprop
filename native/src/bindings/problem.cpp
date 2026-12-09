@@ -325,6 +325,7 @@ void bind_problem(nb::module_& module_) {
   bind_group<P::General>(problem, "General", "general");
   bind_group<P::Flow>(problem, "Flow", "flow");
   bind_group<P::Dispersive>(problem, "Dispersive", "dispersive");
+  bind_group<P::Profile>(problem, "Profile", "profile");
   // solprop SEP 52 section 5.3: the set-once data a workspace applies, each part a
   // record read through its table.
   bind_setup(problem, "stage_tables", &native::Setup::stage_tables,
@@ -359,6 +360,7 @@ void bind_problem(nb::module_& module_) {
       .def_rw("general", &P::general)
       .def_rw("flow", &P::flow)
       .def_rw("dispersive", &P::dispersive)
+      .def_rw("profile", &P::profile)
       // solprop SEP 46: the CPU execution record and the FFT planning cross as the
       // records solprop_native's `_execution` and `_wisdom` write.
       .def_prop_rw(

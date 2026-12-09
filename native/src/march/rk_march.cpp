@@ -18,6 +18,7 @@
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 // As in adams_march.cpp (solprop #135): the optimize attribute this pragma gives every
@@ -245,6 +246,53 @@ Result run(const Policy& policy, State& state, Engine& engine,
     result.verdict = verdict;
     return true;
   };
+  // A transverse index profile's lattice (solprop SEP 57 section 4.4): the cursor the
+  // session started at a unit boundary, the open phase before an attempt where no unit
+  // is open, and the plane a committed step landed on, applied inside its commit.
+  const march::Lattice* const lattice = policy.lattice ? &*policy.lattice : nullptr;
+  if (lattice != nullptr && !state.lattice)
+    throw std::invalid_argument(
+        "a march on a lattice of phase planes needs its cursor");
+  // Whether the committed state is the field: no unit of the lattice is open.
+  const auto at_boundary = [&] { return lattice == nullptr || !state.lattice->opened; };
+  const auto next_plane = [&]() -> std::optional<double> {
+    if (lattice == nullptr || state.lattice->plane + 1 >= lattice->n_planes)
+      return std::nullopt;
+    return march::position(*lattice, state.lattice->plane + 1);
+  };
+  // `LatticeCursor.open`; true when the call returns with its failure.
+  const auto open = [&] {
+    if (at_boundary() && lattice != nullptr) {
+      try {
+        engine.plane(march::PlaneKind::open,
+                     march::interval_after(*lattice, state.lattice->plane));
+      } catch (const std::exception& error) {
+        fail(result, march::Stage::accept, error);
+        return true;
+      }
+      state.lattice->opened = true;
+    }
+    return false;
+  };
+  // `LatticeCursor.committed`: the plane a step ending at `end` reached, within
+  // `tolerance`, applied; a step past it is refused. Called inside the accept's commit.
+  const auto committed = [&](const double end, const double tolerance) {
+    const auto ahead = next_plane();
+    if (!ahead || end < *ahead - tolerance)
+      return;
+    if (end > *ahead + tolerance)
+      refuse("a step ended at z = ", end, " m, past the index profile's plane at ",
+             *ahead, " m: a step never crosses a plane");
+    auto& cursor = *state.lattice;
+    ++cursor.plane;
+    const bool boundary = cursor.plane % 2 == 0;
+    engine.plane(boundary ? march::PlaneKind::close : march::PlaneKind::middle,
+                 march::interval_before(*lattice, cursor.plane));
+    if (boundary) {
+      cursor.opened = false;
+      ++result.units;
+    }
+  };
   // The host's events after a committed step, the next step being `ahead`; true when
   // the call returns.
   const auto host_event = [&](const double ahead) {
@@ -253,7 +301,11 @@ Result run(const Policy& policy, State& state, Engine& engine,
     const bool read_due =
         bounds.has_read_at &&
         state.z + ahead >= bounds.read_at - 1e-12 * py_max(std::abs(state.z), 1.0);
-    if ((bounds.host_step > 0 && accepted == bounds.host_step) || read_due) {
+    // The periodic statistics on a lattice are counted in units (SEP 57 section 4.4).
+    const bool unit_due =
+        bounds.host_units > 0 && at_boundary() && result.units == bounds.host_units;
+    if ((bounds.host_step > 0 && accepted == bounds.host_step) || read_due ||
+        unit_due) {
       result.reason = march::Reason::host_step;
       return true;
     }
@@ -264,8 +316,9 @@ Result run(const Policy& policy, State& state, Engine& engine,
       result.reason = march::Reason::monitor;
       return true;
     }
-    // A halt, at this accepted endpoint (SEP 47 section 5.5).
-    if (march::halt_requested(bounds)) {
+    // A halt, at this accepted endpoint (SEP 47 section 5.5), where the state is the
+    // field: on a lattice, at a unit boundary only (SEP 57 section 4.4).
+    if (at_boundary() && march::halt_requested(bounds)) {
       result.reason = march::Reason::halted;
       return true;
     }
@@ -274,7 +327,7 @@ Result run(const Policy& policy, State& state, Engine& engine,
   // A stop, after the attempt's commit and accounting (SEP 47 section 5.5), the
   // call's own bound, and the readings' buffer; true when the call returns.
   const auto bounded = [&] {
-    if (march::stop_requested(bounds)) {
+    if (at_boundary() && march::stop_requested(bounds)) {
       result.reason = march::Reason::stopped;
       return true;
     }
@@ -302,11 +355,13 @@ Result run(const Policy& policy, State& state, Engine& engine,
       return state.cursor < n_steps && state.z < target - bounds.slack;
     };
     // A stop already requested ends the call before its first attempt.
-    if (running() && march::stop_requested(bounds)) {
+    if (running() && at_boundary() && march::stop_requested(bounds)) {
       result.reason = march::Reason::stopped;
       return out;
     }
     while (running()) {
+      if (open())
+        return out;
       const double dz = schedule.steps[state.cursor];
       double norm = 0.0;
       try {
@@ -325,12 +380,13 @@ Result run(const Policy& policy, State& state, Engine& engine,
       }
       try {
         engine.accept(dz);
+        ++state.cursor;
+        state.z = end;
+        committed(end, bounds.slack);
       } catch (const std::exception& error) {
         fail(result, march::Stage::accept, error);
         return out;
       }
-      ++state.cursor;
-      state.z = end;
       record(end, dz, norm, true);
       remember(norm);
       ++accepted;
@@ -353,11 +409,17 @@ Result run(const Policy& policy, State& state, Engine& engine,
   const bool dense = policy.landings.interpolate;
   const double z_end = dense ? policy.landings.z_end : target;
   // A stop already requested ends the call before its first attempt.
-  if (!march::reached(state.z, target, ulps) && march::stop_requested(bounds)) {
+  if (!march::reached(state.z, target, ulps) && at_boundary() &&
+      march::stop_requested(bounds)) {
     result.reason = march::Reason::stopped;
     return out;
   }
+  // `RungeKuttaMarch`'s commit tolerance for a plane: a step capped a few ulps short of
+  // it has reached it (`LANDING_ULPS`).
+  const double plane_slack = ulps * march::ulp(policy.landings.z_end);
   while (!march::reached(state.z, target, ulps)) {
+    if (open())
+      return out;
     // The landing candidate: the proposal capped by the quiet collar's interval, the
     // transverse edge's ceiling and the split collar's cap, in that order; the
     // proposal itself is unchanged.
@@ -369,7 +431,7 @@ Result run(const Policy& policy, State& state, Engine& engine,
     march::Landing stop;
     double norm = 0.0;
     try {
-      stop = march::landing(policy.landings, state.z, candidate, z_end);
+      stop = march::landing(policy.landings, state.z, candidate, z_end, next_plane());
       norm = engine.trial(state.z, stop.dz);
     } catch (const std::exception& error) {
       fail(result, march::Stage::trial, error);
@@ -408,11 +470,12 @@ Result run(const Policy& policy, State& state, Engine& engine,
       }
       try {
         engine.accept(stop.dz);
+        state.z = end;
+        committed(end, plane_slack);
       } catch (const std::exception& error) {
         fail(result, march::Stage::accept, error);
         return out;
       }
-      state.z = end;
       remember(equivalent_norm);
       double held = proposal;
       if (policy.auto_init && state.norms.size() == 1) {

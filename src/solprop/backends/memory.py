@@ -338,9 +338,14 @@ def low_storage_stage_register(problem: PropagationProblem, backend: str) -> boo
     )
     if backend != "native" or not free or geometry is None:
         return True
-    in_stage = bool(np.any(geometry.absorber_rate)) or (
-        responses.temporal_absorber_fine is not None
-        and responses.absorber_scheme == "nonlinear"
+    # A transverse index profile's remainder is a term of every stage (SEP 57).
+    in_stage = (
+        bool(np.any(geometry.absorber_rate))
+        or (
+            responses.temporal_absorber_fine is not None
+            and responses.absorber_scheme == "nonlinear"
+        )
+        or geometry.profile is not None
     )
     return in_stage or len(responses.response_order) <= 1
 

@@ -278,9 +278,22 @@ bool Session::snapshot_latched() const noexcept {
 
 bool Session::poisoned() const noexcept {
   // An in-place step abandoned partway (solprop SEP 47 section 5.5): no state stands.
+  // Inside a unit of a lattice the state is not the field either (SEP 57).
   const auto* runge_kutta = std::get_if<RungeKuttaMethod>(&method_);
-  return runge_kutta != nullptr && runge_kutta->engine &&
-         runge_kutta->engine->in_flight();
+  return runge_kutta != nullptr &&
+         ((runge_kutta->engine && runge_kutta->engine->in_flight()) || inside_unit());
+}
+
+bool Session::on_lattice() const noexcept {
+  const auto* runge_kutta = std::get_if<RungeKuttaMethod>(&method_);
+  return runge_kutta != nullptr && runge_kutta->policy.lattice.has_value();
+}
+
+bool Session::inside_unit() const noexcept {
+  const auto* runge_kutta = std::get_if<RungeKuttaMethod>(&method_);
+  return runge_kutta != nullptr && runge_kutta->state.lattice &&
+         runge_kutta->state.lattice->opened &&
+         !(runge_kutta->engine && runge_kutta->engine->in_flight());
 }
 
 std::uint64_t Session::host_step() const {
@@ -291,7 +304,8 @@ std::uint64_t Session::host_step() const {
   const auto take = [&steps](const std::uint64_t value) {
     steps = steps == 0 ? value : std::min(steps, value);
   };
-  if (plan_.period > 0)
+  // On a lattice the rows are counted in units (`host_units`, SEP 57 section 4.4).
+  if (plan_.period > 0 && !on_lattice())
     take(steps_to_next(plan_.period, accepted_steps_));
   if (plan_.step_planes > 0)
     take(steps_to_next(plan_.step_planes, natural_count_));
@@ -307,7 +321,7 @@ bool Session::at_endpoint() const {
   // past. A dense observation holds the state between endpoints: a latched snapshot
   // waits for the next endpoint, every plane its step crossed observed first (SEP 47
   // section 5.5).
-  return stepped_ && last_accepted_ && !observed_;
+  return stepped_ && last_accepted_ && !observed_ && !inside_unit();
 }
 
 std::size_t Session::chunk_attempts() const noexcept {
@@ -326,6 +340,8 @@ march::Result Session::call(const double target, const double slack,
   march::Bounds bounds;
   bounds.target = target;
   bounds.host_step = host_step();
+  if (plan_.period > 0 && on_lattice())
+    bounds.host_units = steps_to_next(plan_.period, accepted_steps_);
   // The session's own monitor takes each committed step's check in the march, its cap
   // the split collar's. The transverse edge's spacing caps every adaptive step, and the
   // march returns to the session at the committed position from which the next step
@@ -490,6 +506,17 @@ void Session::terminal(Batch& batch, const Outcome outcome, Failure failure) {
   // flight poisoned it (`HostSession._terminal`).
   event.ticket = outcome != Outcome::completed && !poisoned();
   event.generation = generation_;
+  if (outcome != Outcome::completed && inside_unit()) {
+    // The open unit, which the caller falls back over (`LatticeCursor.open_unit`).
+    const auto& runge_kutta = std::get<RungeKuttaMethod>(method_);
+    const auto& lattice = *runge_kutta.policy.lattice;
+    const auto plane = runge_kutta.state.lattice->plane;
+    const auto start = plane - plane % 2;
+    const double z = march::position(lattice, start);
+    event.failure.inside_unit = true;
+    event.failure.unit_start = z;
+    event.failure.unit_length = march::position(lattice, start + 2) - z;
+  }
   drain(batch);
   batch.event = std::move(event);
 }
@@ -529,7 +556,8 @@ void Session::warning(Batch& batch, const Notice& notice) {
   Event event;
   event.kind = EventKind::warning;
   event.z = here();
-  event.ticket = true;
+  // Inside a unit of a lattice the state is not the field: no checkpoint (SEP 57).
+  event.ticket = !inside_unit();
   event.generation = generation_;
   event.notice = notice;
   drain(batch);
@@ -626,7 +654,8 @@ bool Session::endpoint(Batch& batch, const double target, const bool edge) {
   // (`HostSession._account_step`, `_natural_stop`).
   if (edge && edge_ && edge_endpoint(batch))
     return true;
-  if (plan_.period > 0) {
+  // On a lattice a row counts units and is read at a unit boundary (SEP 57 4.4).
+  if (plan_.period > 0 && !inside_unit()) {
     ++accepted_steps_;
     if (accepted_steps_ % plan_.period == 0)
       take_row();
@@ -643,7 +672,8 @@ bool Session::endpoint(Batch& batch, const double target, const bool edge) {
     // planes it crossed are (`_natural_stop`).
     if (dense_ != nullptr)
       natural_due_ = !march::reached(target, z, landing_ulps_);
-  } else if (!march::reached(z, target, landing_ulps_) && snapshot_latched()) {
+  } else if (!march::reached(z, target, landing_ulps_) && snapshot_latched() &&
+             !inside_unit()) {
     // `_halted_short`: the latch halts the march at this endpoint.
     snapshot(batch);
     return true;
@@ -834,7 +864,9 @@ Batch Session::advance(const std::size_t work_limit, const double deadline) {
       return !march::reached(z, target, landing_ulps_);
     };
     while (running()) {
-      if (stop_.load(std::memory_order_acquire)) {
+      // A stop is accepted where the state is the field: on a lattice, at a unit
+      // boundary, which the march returns at (SEP 57 section 4.4).
+      if (stop_.load(std::memory_order_acquire) && !inside_unit()) {
         terminal(batch, Outcome::stopped, Failure{});
         return issue(std::move(batch), Outcome::stopped);
       }
@@ -860,17 +892,23 @@ Batch Session::advance(const std::size_t work_limit, const double deadline) {
       // Every accepted step but an event's last is accounted where it falls: rows
       // and natural stops count it, each once (`_account_step`).
       const std::size_t n_rows = result.rows.size() / march::row_columns;
+      bool final_closed = false;
       for (std::size_t row = 0; row < n_rows; ++row) {
         const bool accepted =
             result.rows[row * march::row_columns + march::accepted_column] != 0.0;
         const bool final =
             row + 1 == n_rows && (event || reason == march::Reason::floor);
         if (accepted && !final) {
-          if (plan_.period > 0)
+          if (plan_.period > 0 && !on_lattice())
             ++accepted_steps_;
           ++natural_count_;
         }
+        final_closed = final && accepted && !inside_unit();
       }
+      // On a lattice the rows count the units the call closed, the event step's at its
+      // endpoint (SEP 57 section 4.4).
+      if (plan_.period > 0 && on_lattice())
+        accepted_steps_ += result.units - (final_closed && result.units > 0 ? 1 : 0);
       if (monitor_) {
         // The monitor checked each committed step in the march: the stages follow its
         // quiet verdict, and its stop or first warning acts at the step it checked,

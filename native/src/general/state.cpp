@@ -361,6 +361,9 @@ void GeneralState::bind_occupancy(const std::vector<unsigned char>& buckets,
                                   const std::size_t count) {
   with_team(&GeneralWorkspace::bind_occupancy, buckets, count);
 }
+void GeneralState::phase_plane(const int kind, const double delta) {
+  with_team(&GeneralWorkspace::phase_plane, kind, delta);
+}
 void GeneralState::promote_fsal() { with_team(&GeneralWorkspace::promote_fsal); }
 void GeneralState::clear_fsal() { with_team(&GeneralWorkspace::clear_fsal); }
 void GeneralState::set_absorber_quiet(const bool quiet) {
@@ -453,6 +456,9 @@ std::size_t GeneralState::raman_kernel_transforms() const noexcept {
 }
 bool GeneralState::fsal_ready() const noexcept {
   return workspace_ && workspace_->fsal_ready();
+}
+bool GeneralState::profiled() const noexcept {
+  return workspace_ && workspace_->problem_.profile.enabled;
 }
 std::size_t GeneralState::rk_source_evaluations() const noexcept {
   return workspace_ ? workspace_->rk_source_evaluations() : 0;

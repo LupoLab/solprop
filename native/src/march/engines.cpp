@@ -219,6 +219,13 @@ void ResidentRungeKutta::accept(const double dz) {
 
 std::vector<double> ResidentRungeKutta::reading() { return state_.monitor_reading(); }
 
+void ResidentRungeKutta::plane(const march::PlaneKind kind, const double delta) {
+  // After the accept's promotion and finish (`promote_fsal`, `finish`): the plane
+  // changes the state, so the stage kept for first-same-as-last is not the next one's.
+  state_.phase_plane(static_cast<int>(kind), delta);
+  state_.clear_fsal();
+}
+
 void ResidentRungeKutta::extend(const double z, const double dz) {
   if (!extension_)
     throw std::logic_error("this Runge-Kutta engine holds no dense extension");
@@ -357,6 +364,11 @@ double ScriptedRungeKutta::trial(const double z, const double dz) {
 }
 
 void ScriptedRungeKutta::accept(double /*dz*/) {}
+
+void ScriptedRungeKutta::plane(const march::PlaneKind kind, const double delta) {
+  log_.push_back(ScriptedTrial{
+      .z = 0.0, .dz = delta, .plane = true, .plane_kind = static_cast<int>(kind)});
+}
 
 std::vector<double> ScriptedRungeKutta::reading() {
   throw std::logic_error("a scripted march takes no boundary readings");
