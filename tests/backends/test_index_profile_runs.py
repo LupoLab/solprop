@@ -559,3 +559,121 @@ def test_kerr_leaves_the_lattice_error_of_the_linear_run():
     # figure); 2.5 holds that reference's share.
     for nonlinear_error, linear_error in zip(errors[True], errors[False], strict=True):
         assert nonlinear_error < 2.5 * linear_error
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("kerr", [False, True])
+def test_radial_and_cartesian_grids_agree_on_a_centred_beam(kerr):
+    """V8: the same centred beam in the same fibre on RadialGrid and FreeGrid."""
+    from solprop.grid import FreeGrid  # noqa: PLC0415
+    from solprop.nonlinear.responses import KerrResponse  # noqa: PLC0415
+    from solprop.physdata.nonlinear_data import chi3_from_n2  # noqa: PLC0415
+
+    grid = EnvelopeGrid.from_limits(LENGTH, 1064e-9, (1050e-9, 1080e-9), 1e-12)
+    responses = [KerrResponse(chi3_from_n2(2.6e-20, INDEX), thg=False)] if kerr else []
+    waist = 8e-6
+    radial = np.zeros((SPACE.n_r, 1, grid.n_omega), dtype=complex)
+    profile = np.exp(-((SPACE.r / waist) ** 2))
+    # A field of 1e9 V/m on the axis in every bin: a Kerr phase of tens of rad/m.
+    radial[:, 0, :] = (1e9 * SPACE.hankel.forward(profile))[:, None] * grid.active_mask
+    space = FreeGrid(40e-6, 72, 40e-6, 72)
+    x, y = np.asarray(space.x), np.asarray(space.y)
+    beam = np.exp(-(x[None, :] ** 2 + y[:, None] ** 2) / waist**2)
+    cartesian = np.zeros((space.n_columns, 1, grid.n_omega), dtype=complex)
+    cartesian[:, 0, :] = (1e9 * np.fft.fft2(beam).ravel())[:, None] * grid.active_mask
+    axes = []
+    for transverse, field in ((SPACE, radial), (space, cartesian)):
+        settings = SimulationSettings(
+            save_planes=[LENGTH],
+            backend="numpy_ref",
+            index_planes=SPACING,
+            integrator=LowStorageRungeKutta(),
+            boundary_check=None,
+        )
+        output = Simulation.from_free(
+            grid,
+            transverse,
+            SpatialMedium(INDEX, profile=FIBRE),
+            responses,
+            field,
+            settings=settings,
+            noise=None,
+            absorber=False,
+            frame=unframed(grid),
+        ).run()
+        end = output.plane_field(-1, convention="fft")[:, 0, :]
+        if transverse is SPACE:
+            axes.append(SPACE.spectral_weights / (2 * np.pi) @ end)
+        else:
+            plane = np.fft.ifft2(end.reshape(72, 72, -1), axes=(0, 1))
+            axes.append(plane[36, 36])
+    # The on-axis field at the end, every bin: the radial grid read through its exact
+    # axis weights. The two grids' own transverse resolution sets the difference,
+    # measured at 2.6e-6 of the axis intensity with 128 x 128 points (converged with
+    # 160 and 192) and a few 1e-5 with 72 x 72.
+    scale = np.max(np.abs(axes[0]))
+    assert np.max(np.abs(axes[0] - axes[1])) < 1e-4 * scale
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(("power", "bound"), [(5e4, 3e-6), (5e5, 3e-5)])
+def test_the_production_configuration_runs_and_its_two_marches_agree(power, bound):
+    """Kerr and Raman on an envelope grid, low-storage on the lattice's own schedule.
+
+    The configuration the use case runs: the low-storage march takes one step per
+    interval, four evaluations, where the adaptive march takes seven once its start
+    has grown to the interval, whose error estimate there is about 1e-2 of its
+    default tolerance: the lattice sets the step.
+    """
+    from solprop.nonlinear.raman import (  # noqa: PLC0415
+        DampedOscillator,
+        RamanResponse,
+        undamped_dephasing,
+    )
+    from solprop.nonlinear.responses import KerrResponse  # noqa: PLC0415
+    from solprop.physdata.nonlinear_data import chi3_from_n2  # noqa: PLC0415
+    from solprop.pulses import GaussianPulse, SpatialPulse  # noqa: PLC0415
+
+    grid = EnvelopeGrid.from_limits(LENGTH, 1064e-9, (1000e-9, 1130e-9), 3e-12)
+    # Silica's n2 and a single damped oscillator for the delayed share, its shift
+    # silica's 13 THz: what matters here is a Raman term the stages integrate.
+    responses = [
+        KerrResponse(0.82 * chi3_from_n2(2.6e-20, INDEX), thg=False),
+        RamanResponse(
+            (DampedOscillator(4e-23, 2 * np.pi * 13e12, undamped_dephasing()),),
+            thg=False,
+        ),
+    ]
+    pulse = SpatialPulse(
+        GaussianPulse(wavelength=1064e-9, fwhm=500e-15, energy=power * 500e-15 * 1.064),
+        10e-6,
+    )
+    ends = []
+    for integrator in (LowStorageRungeKutta(), None):
+        settings = SimulationSettings(
+            save_planes=[LENGTH],
+            backend="numpy_ref",
+            integrator=integrator,
+            boundary_check=None,
+            controller=PIController(rtol=1e-8, atol=0.0),
+        )
+        simulation = Simulation.from_free(
+            grid,
+            SPACE,
+            SpatialMedium(INDEX, profile=FIBRE),
+            responses,
+            pulse,
+            settings=settings,
+            noise=None,
+        )
+        output = simulation.run()
+        ends.append(output.plane_field(-1))
+        if integrator is not None:
+            intervals = 2 * int(np.sum(simulation.run_request().lattice.units))
+            assert int(np.sum(output["step_history/counts"])) == intervals
+    # RK4 against DOPRI5 at rtol 1e-8 on the same lattice: their difference is RK4's
+    # error at one interval a step (DOPRI5's own, against rtol 1e-11, is 1e-8). Over
+    # ten intervals, measured: 1.1e-7 of the field from the remainder alone, 5.3e-7
+    # with Kerr at 50 kW (the use case's power) and 9.1e-6 at 500 kW.
+    scale = np.max(np.abs(ends[1]))
+    assert np.max(np.abs(ends[0] - ends[1])) < bound * scale
