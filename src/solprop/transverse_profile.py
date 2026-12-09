@@ -151,6 +151,71 @@ class PowerLawProfile:
         """Whether the profile is identically zero: the run without a profile."""
         return self.contrast == 0
 
+    @classmethod
+    def from_provider(
+        cls,
+        provider: object,
+        omega: Float[np.ndarray, " n_omega"],
+        *,
+        rtol: float = 1e-9,
+    ) -> "PowerLawProfile":
+        """Return the profile of a graded-index provider's fibre (SEP 57 section 5).
+
+        A run on a grid and a run on the general modal route then declare one fibre,
+        provided the grid's medium is the provider's axis material. The provider must
+        be a :class:`~solprop.modes.GradedIndexProvider` of a
+        :class:`~solprop.modes.graded_index.PowerLawPermittivity`, whose exterior law
+        is its axis law times ``1 - 2 Delta``: the fibre this profile describes.
+
+        Parameters
+        ----------
+        provider : solprop.modes.GradedIndexProvider
+            The provider; a radius path is phase 5's of SEP 57.
+        omega : numpy.ndarray
+            Angular frequencies in rad/s, positive, over which the exterior is checked.
+        rtol : float, optional
+            The relative agreement required of the exterior law.
+
+        Returns
+        -------
+        PowerLawProfile
+            The profile, centred on the axis.
+
+        Raises
+        ------
+        MaterialError
+            If the provider is not of that form, or its exterior is not the axis law
+            times ``1 - 2 Delta`` over `omega`.
+        """
+        from solprop.modes.graded_index import (  # noqa: PLC0415 - modes import P
+            GradedIndexProvider,
+            PowerLawPermittivity,
+        )
+
+        if not isinstance(provider, GradedIndexProvider) or not isinstance(
+            provider.permittivity, PowerLawPermittivity
+        ):
+            msg = "from_provider takes a GradedIndexProvider of a PowerLawPermittivity"
+            raise MaterialError(msg, parameter="provider")
+        law = provider.permittivity
+        radius = provider.radius
+        if not isinstance(radius, int | float):
+            msg = "a provider whose radius varies along z is phase 5's of SEP 57"
+            raise MaterialError(msg, parameter="provider")
+        frequencies = np.asarray(omega, dtype=np.float64)
+        axis = np.asarray(law.centre.permittivity(frequencies))
+        exterior = np.asarray(provider.exterior.permittivity(frequencies))
+        expected = axis * (1 - 2 * law.contrast)
+        if not np.allclose(exterior, expected, rtol=rtol, atol=0.0):
+            worst = float(np.max(np.abs(exterior / expected - 1)))
+            msg = (
+                "the provider's exterior is not its axis law times 1 - 2 Delta over "
+                f"the band (it departs by {worst:.3g}): not the fibre a "
+                "PowerLawProfile describes"
+            )
+            raise MaterialError(msg, parameter="provider")
+        return cls(law.contrast, float(radius), law.exponent)
+
     @property
     def numerical_aperture(self) -> float:  # numpydoc ignore=RT01
         """``NA / n_ref = sqrt(2 Delta)``, the guide's largest ray angle in rad."""
