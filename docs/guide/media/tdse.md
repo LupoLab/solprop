@@ -422,6 +422,17 @@ The response goes to the capillary entry point as for helium, with an argon fill
 `TDSEExecution(hacc_cache=...)` is refused for it. The archive, the call budget, the
 window and the resume rules are those of haCC.
 
+With the provider installed, {func}`~solprop.driver.tdse.tdcis_preset` returns one of
+the provider's two argon presets, `tdcis_preset()` or `tdcis_preset("fast")`, as a
+`TDCISBasis` that carries the preset's identity, with its atomic step and the
+provider's recorded sensitivities. A run with such a basis compares the identity and
+every numerical field with the installed provider's preset and refuses a difference,
+naming both identities: a provider that has changed a preset gives it a new identity,
+so the record is made again. The presets have research status. Their sensitivities are
+single changes of each numerical parameter on one field, not a qualification, so
+`basis.qualified` is false, and the run gives the `TDSEUnqualifiedModelWarning` of a
+custom basis and flags a drive beyond the preset's field with a `TDSEDomainWarning`.
+
 ### The grid and the model's first line
 
 Give an argon TDCIS run a [drive band](#the-drive-band) that stops below the model's
@@ -710,7 +721,8 @@ against an exact solution.
   exterior scaling are unqualified.
 - **The optical band** reaches 120 nm (SAE) or 90 nm (haCC) numerically; that is not a
   claim of validated ultraviolet accuracy.
-- **Argon TDCIS** is unqualified: custom bases only, a total current that changes by
+- **Argon TDCIS** is unqualified, with a custom basis or with one of the provider's
+  research presets: a total current that changes by
   about 1% between box radii of 80 and 120 bohr, singlet configurations without
   spin-orbit coupling, and a static polarisability 18% above argon's. With the cubic
   replacement its source is not the model's response for drive content within about

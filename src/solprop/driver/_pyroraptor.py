@@ -220,8 +220,48 @@ def _hacc_fields(  # noqa: PLR0917 - called positionally
     }
 
 
-def _numeric_fields(basis: HaccBasis) -> dict[str, object]:
-    """Return a ``HaccBasis``'s fields without its provenance and preset identity."""
+def _tdcis_fields(  # noqa: PLR0917 - called positionally
+    hacc: _Native,
+    atom: _Native,
+    basis: _Native,
+    gauge: _Native,
+    cut_energy: float,
+    max_step_au: float,
+) -> dict[str, object]:
+    """Convert a provider argon preset's objects into the fields of a ``TDCISBasis``.
+
+    - ``atom``, ``basis``, ``gauge``: the preset's provider objects.
+    - ``cut_energy``: spectral cut in J.
+    - ``max_step_au``: RK4 step ceiling in atomic units of time.
+    - Returns: every ``TDCISBasis`` field but ``source`` and ``preset``.
+    """
+    if not _is(atom, hacc.Argon):
+        raise BackendError(
+            "provider contract violation: an argon preset's atom is not hacc.Argon"
+        )
+    angular, scaling = basis.angular, basis.scaling
+    if angular.particle is None or not _is(gauge, hacc.MixedGauge):
+        raise BackendError(
+            "provider contract violation: an argon preset needs a particle limit "
+            "and a mixed gauge"
+        )
+    return {
+        "thresholds": atom.thresholds,
+        "radial_edges": tuple(float(edge) for edge in basis.radial.edges),
+        "radial_orders": tuple(basis.radial.orders),
+        "angular_order": angular.particle,
+        "scaling_radius": float(scaling.radius),
+        "scaling_angle": float(scaling.angle),
+        "infinite_order": scaling.infinite_order,
+        "decay": float(scaling.decay),
+        "gauge_radius": float(gauge.radius),
+        "cut_energy": float(cut_energy),
+        "max_step_au": float(max_step_au),
+    }
+
+
+def _numeric_fields(basis: HaccBasis | TDCISBasis) -> dict[str, object]:
+    """Return a basis record's fields without its provenance and preset identity."""
     record = asdict(basis)
     del record["source"], record["preset"]
     return record
@@ -257,6 +297,17 @@ def _hacc_objects(
         else hacc.MixedGauge(basis.gauge_radius)
     )
     return atom, native, gauge
+
+
+def _argon_preset(hacc: _Native, variant: str | None) -> _Native:
+    """Return the provider's argon preset, or refuse a provider without one."""
+    factory = getattr(hacc, "argon_preset", None)
+    if factory is None:
+        raise BackendError(
+            "the installed Pyroraptor has no argon TDCIS preset; give the basis in "
+            "full or install a provider that has hacc.argon_preset"
+        )
+    return factory(variant)
 
 
 def check_info(
@@ -505,6 +556,7 @@ class PyroraptorAdapter:
         handlers: dict[str, Callable[[Mapping[str, Any]], object]] = {
             "basis_from_preset": self._basis_from_preset,
             "hacc_preset": self._hacc_preset,
+            "tdcis_preset": self._tdcis_preset,
             "hacc_basis": self._hacc_basis,
             "prepare": self._prepare,
             "build_plans": self._build_plans,
@@ -560,6 +612,25 @@ class PyroraptorAdapter:
                 preset.max_step_au,
             ),
             "preset": {name: getattr(preset, name) for name in _PRESET_FIELDS},
+        }
+
+    def _tdcis_preset(self, request: Mapping[str, Any]) -> object:
+        """Return a research argon TDCIS preset's basis fields and its records."""
+        hacc = _hacc_surface(self._provider)
+        preset = _argon_preset(hacc, request["variant"])
+        return {
+            "fields": _tdcis_fields(
+                hacc,
+                preset.atom,
+                preset.basis,
+                preset.gauge,
+                preset.cut_energy,
+                preset.max_step_au,
+            ),
+            "preset": {
+                name: getattr(preset, name)
+                for name in (*_PRESET_FIELDS, "remainder_accuracy")
+            },
         }
 
     def _hacc_basis(self, request: Mapping[str, Any]) -> object:
@@ -699,7 +770,7 @@ class PyroraptorAdapter:
             )
         cache = {} if directory is None else {"cache": directory}
         preset: _Native = None
-        if isinstance(basis, HaccBasis) and basis.preset is not None:
+        if basis.preset is not None:
             preset = self._verified_preset(hacc, basis)
             prepared = preset.prepare(**cache)
         else:
@@ -736,15 +807,20 @@ class PyroraptorAdapter:
         )
         return self._hacc
 
-    def _verified_preset(self, hacc: _Native, basis: HaccBasis) -> _Native:
+    def _verified_preset(self, hacc: _Native, basis: HaccBasis | TDCISBasis) -> _Native:
         """Refuse a preset the installed provider does not reproduce."""
-        preset = hacc.helium_preset(basis.ions, basis.variant)
+        if isinstance(basis, TDCISBasis):
+            kind, fields = "argon TDCIS", _tdcis_fields
+            preset = _argon_preset(hacc, basis.variant)
+        else:
+            kind, fields = "haCC", _hacc_fields
+            preset = hacc.helium_preset(basis.ions, basis.variant)
         if preset.identity != basis.preset:
             raise BackendError(
-                f"the installed provider's haCC preset is {preset.identity!r}, not "
+                f"the installed provider's {kind} preset is {preset.identity!r}, not "
                 f"the expected {basis.preset!r}; regenerate the record"
             )
-        found = _hacc_fields(
+        found = fields(
             hacc,
             preset.atom,
             preset.basis,
@@ -759,7 +835,7 @@ class PyroraptorAdapter:
             )
         if self._request["device"] != "cpu" and not preset.device_admissible:
             raise BackendError(
-                f"the haCC preset {preset.identity!r} is not admitted on the "
+                f"the {kind} preset {preset.identity!r} is not admitted on the "
                 f"{self._request['device']} device route"
             )
         return preset

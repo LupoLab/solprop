@@ -9,6 +9,7 @@ import dataclasses
 import pytest
 from tests.hacc_cases import (
     A0,
+    argon_preset_basis,
     argon_response,
     calibration,
     hacc_response,
@@ -52,6 +53,20 @@ def test_the_basis_is_a_custom_unqualified_record_with_its_own_identity():
 
 
 @pytest.mark.parametrize(
+    ("variant", "label"),
+    [("standard", "argon TDCIS"), ("fast", "argon TDCIS fast")],
+)
+def test_a_provider_preset_is_named_and_stays_unqualified(variant, label):
+    basis = argon_preset_basis(variant)
+    assert (basis.label, basis.variant, basis.qualified) == (label, variant, False)
+    assert tiny_argon_basis().variant is None
+    # The identity is a field: a custom copy of the preset's numbers is another basis.
+    custom = dataclasses.replace(basis, preset=None)
+    assert custom.identity != basis.identity
+    assert custom.label == "argon TDCIS (custom)"
+
+
+@pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({"thresholds": "koopmans"}, "thresholds must be"),
@@ -65,7 +80,13 @@ def test_the_basis_is_a_custom_unqualified_record_with_its_own_identity():
         ({"cut_energy": 0.0}, "cut_energy"),
         ({"max_step_au": -1.0}, "max_step_au"),
         ({"source": " "}, "basis source"),
-        ({"preset": "tdcis-argon-v1-0123456789abcdef"}, "preset=None only"),
+        ({"preset": "tdcis-argon-v0-0123456789abcdef"}, "provider identity"),
+        ({"preset": "hacc-helium-1-v1-28f0eae146b1d665"}, "provider identity"),
+        ({"preset": 7}, "provider identity"),
+        (
+            {"preset": "tdcis-argon-v1-0123456789abcdef", "gauge_radius": None},
+            "requires a gauge radius",
+        ),
     ],
 )
 def test_the_basis_refuses_an_invalid_field(changes, message):

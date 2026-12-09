@@ -79,6 +79,11 @@ _MAX_NEUTRAL_SQUARE = 7
 _PRESET_IDENTITY = re.compile(
     r"hacc-helium-([15])(?:-(fast))?-v([1-9][0-9]*)-([0-9a-f]{16})"
 )
+# The provider's argon presets: ``tdcis-argon-v<n>-<digest>`` and
+# ``tdcis-argon-fast-v<n>-<digest>``, with the same two numerics variants.
+_TDCIS_PRESET_IDENTITY = re.compile(
+    r"tdcis-argon(?:-(fast))?-v([1-9][0-9]*)-([0-9a-f]{16})"
+)
 
 
 def _count(value: int, name: str, minimum: int = 1) -> None:
@@ -487,7 +492,9 @@ class TDCISBasis:
     except ``max_step_au``, an explicitly named exception that preserves the
     provider's exact binary step ceiling in atomic units of time.
 
-    The provider has no argon preset, so every record is custom and unqualified. The
+    No record is qualified. A record is custom, or it names one of the provider's argon
+    presets, which have research status: their numerical sensitivities are recorded as
+    single rungs and they carry no qualification. The
     escaped-electron closure of the total current, which the cubic replacement
     requires, needs a mixed gauge. The provider puts the closure sphere at the largest
     element edge strictly below ``gauge_radius`` and needs at least two elements inside
@@ -523,9 +530,13 @@ class TDCISBasis:
     max_step_au : float
         Positive largest RK4 step in atomic units of time.
     source : str
-        Provenance: the user's reasons for this basis.
+        Provenance: the preset's evidence, or the user's reasons for a custom basis.
     preset : str or None
-        Reserved for a provider preset identity; only ``None`` is admitted.
+        The provider's argon preset identity, ``tdcis-argon-v<version>-<16 hex>`` for
+        the standard numerics and ``tdcis-argon-fast-v<version>-<16 hex>`` for the
+        fast variant, or ``None`` for a custom basis. The binding refuses a record
+        whose identity or numerical fields the installed provider's preset does not
+        reproduce. Build one with :func:`solprop.driver.tdse.tdcis_preset`.
 
     Raises
     ------
@@ -561,7 +572,7 @@ class TDCISBasis:
     preset: str | None = None
 
     def __post_init__(self) -> None:
-        """Validate the thresholds, axis, absorber, gauge and absent preset."""
+        """Validate the thresholds, axis, absorber, gauge and preset identity."""
         if self.thresholds not in ("experimental_holes", "hf"):
             raise MaterialError(
                 "TDCISBasis thresholds must be experimental_holes or hf"
@@ -572,9 +583,15 @@ class TDCISBasis:
             raise MaterialError("angular_order must be <= 120")
         _absorber_and_gauge(self)
         if self.preset is not None:
-            raise MaterialError(
-                "TDCISBasis admits preset=None only: the provider has no argon preset"
-            )
+            if not isinstance(self.preset, str) or not _TDCIS_PRESET_IDENTITY.fullmatch(
+                self.preset
+            ):
+                raise MaterialError(
+                    "preset must be a provider identity "
+                    "tdcis-argon[-fast]-v<version>-<16 hex digits> or None"
+                )
+            if self.gauge_radius is None:
+                raise MaterialError("a preset TDCIS basis requires a gauge radius")
         _coerce_floats(self)
 
     @property
@@ -589,15 +606,32 @@ class TDCISBasis:
     def label(self) -> str:  # numpydoc ignore=RT01
         """The model's name, with ``(custom)`` for a non-preset basis.
 
-        ``argon TDCIS (custom)``: every record is custom.
+        ``argon TDCIS``, followed by `` fast`` for the fast preset variant and by
+        `` (custom)`` when ``preset`` is ``None``.
         """
-        return "argon TDCIS (custom)"
+        if self.preset is None:
+            return "argon TDCIS (custom)"
+        return "argon TDCIS fast" if self.variant == "fast" else "argon TDCIS"
+
+    @property
+    def variant(self) -> Literal["standard", "fast"] | None:  # numpydoc ignore=RT01
+        """The preset's numerics variant, read from its identity.
+
+        ``'fast'`` for a ``tdcis-argon-fast-...`` identity, ``'standard'`` for any
+        other preset, ``None`` for a custom basis.
+        """
+        if self.preset is None:
+            return None
+        match = _TDCIS_PRESET_IDENTITY.fullmatch(self.preset)
+        assert match is not None
+        return "fast" if match.group(1) else "standard"
 
     @property
     def qualified(self) -> bool:  # numpydoc ignore=RT01
         """Whether the record claims a provider preset's qualification.
 
-        Always False: the provider has no argon preset.
+        Always False: the provider's argon presets have research status, so naming
+        one does not qualify the record.
         """
         return False
 

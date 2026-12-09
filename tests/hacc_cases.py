@@ -52,6 +52,22 @@ FAST_DELTA = 1.5e-4
 
 PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 21)))
 
+ARGON_PRESET_IDENTITIES = {
+    "standard": "tdcis-argon-v1-ce69001107a990e2",
+    "fast": "tdcis-argon-fast-v1-2925f269fae1d064",
+}
+"""The provider's version-1 argon TDCIS preset identities."""
+
+ARGON_EDGES_BOHR = (
+    0.0,
+    *(2.0**k for k in range(-5, 3)),
+    *(4.0 * k for k in range(2, 21)),
+)
+"""The argon presets' axis: eight short elements at the core, then 4 bohr each."""
+
+ARGON_FAST_DELTA = 2.7e-6
+"""The fast argon variant's addition to the standard records."""
+
 
 def tiny_basis(**changes: object) -> HaccBasis:
     """Return the provider's tiny unconverged custom haCC(1) basis.
@@ -118,6 +134,36 @@ def preset_basis(ions: int = 1, variant: str = "standard") -> HaccBasis:
         preset=(PRESET_IDENTITIES if variant == "standard" else FAST_PRESET_IDENTITIES)[
             ions
         ],
+    )
+
+
+def argon_preset_basis(variant: str = "standard") -> TDCISBasis:
+    """Return a record equal to the provider's argon TDCIS preset at version 1.
+
+    Parameters
+    ----------
+    variant : {'standard', 'fast'}
+        The provider's numerics variant.
+
+    Returns
+    -------
+    TDCISBasis
+        Preset record with the provider's identity.
+    """
+    return TDCISBasis(
+        "experimental_holes",
+        tuple(x * A0 for x in ARGON_EDGES_BOHR),
+        (6,) * 8 + (10,) * (len(ARGON_EDGES_BOHR) - 9),
+        20,
+        80.0 * A0,
+        0.15,
+        16,
+        1.0 / A0,
+        20.0 * A0,
+        PRESET_NUMERICS[variant][0] * AU_ENERGY,
+        PRESET_NUMERICS[variant][1],
+        source="provider preset evidence (contract test copy)",
+        preset=ARGON_PRESET_IDENTITIES[variant],
     )
 
 
@@ -701,6 +747,7 @@ class FakePreset:
     device_admissible: bool
     source: str
     fake: object = None
+    remainder_accuracy: float = 0.0
 
     def prepare(self, **options):
         return FakeHaccModel(
@@ -778,6 +825,37 @@ class FakeHacc:
             device_admissible=self.fake.device_admissible,
             source="synthetic preset evidence",
             fake=self.fake,
+        )
+        for name, value in self.fake.preset_changes.items():
+            setattr(preset, name, value)
+        return preset
+
+    def argon_preset(self, variant="standard"):
+        self.fake.variant_requests.append(variant)
+        record = argon_preset_basis(variant)
+        atom, native, gauge = fake_objects(record)
+        delta = 0.0 if variant == "standard" else ARGON_FAST_DELTA
+        preset = FakePreset(
+            name="argon TDCIS",
+            variant=variant,
+            step_margin=PRESET_NUMERICS[variant][2],
+            identity=ARGON_PRESET_IDENTITIES[variant],
+            atom=atom,
+            basis=native,
+            gauge=gauge,
+            cut_energy=record.cut_energy,
+            max_step_au=record.max_step_au,
+            accuracy=0.0115 + delta,
+            box_sensitivity=0.0108 + delta,
+            gauge_sensitivity=0.00033 + delta,
+            max_peak_intensity=1.5e18,
+            wavelength=800e-9,
+            window=90e-15,
+            inner_nodes=212,
+            device_admissible=self.fake.device_admissible,
+            source="synthetic argon preset evidence",
+            fake=self.fake,
+            remainder_accuracy=0.0029,
         )
         for name, value in self.fake.preset_changes.items():
             setattr(preset, name, value)

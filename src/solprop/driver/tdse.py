@@ -91,12 +91,14 @@ from solprop.translate.tdse import (
 __all__ = [
     "DiagnosticSession",
     "HaccPreset",
+    "TDCISPreset",
     "basis_from_preset",
     "estimate_binding_memory",
     "hacc_basis",
     "hacc_preset",
     "prepare_binding",
     "provider_revision",
+    "tdcis_preset",
 ]
 
 _Preset = Literal["production", "high_accuracy", "strong_field"]
@@ -468,6 +470,133 @@ def hacc_preset(ions: Literal[1, 2], variant: _HaccVariant = "standard") -> Hacc
         step_margin=float(preset["step_margin"]),
         max_atomic_step=basis.max_step_au * AU_TIME,
         accuracy=float(preset["accuracy"]),
+        box_sensitivity=float(preset["box_sensitivity"]),
+        gauge_sensitivity=float(preset["gauge_sensitivity"]),
+        max_peak_intensity=float(preset["max_peak_intensity"]),
+        wavelength=float(preset["wavelength"]),
+        window=float(preset["window"]),
+        device_admissible=bool(preset["device_admissible"]),
+        identity=preset["identity"],
+        source=source,
+    )
+
+
+@dataclass(frozen=True)
+class TDCISPreset:
+    """Hold one of the provider's argon TDCIS presets as solprop records.
+
+    Research status: the numbers state how far the model's current moved across
+    single rungs of its numerical parameters on one field. They are not a
+    qualification and say nothing about how well TDCIS describes the atom.
+
+    Attributes
+    ----------
+    basis : TDCISBasis
+        Frozen copy of the preset's model and basis, with its provider identity.
+    variant : {'standard', 'fast'}
+        The provider's numerics variant: ``'standard'`` (cut 200 hartree, RK4 step
+        at most 0.0088 au) or ``'fast'`` (cut 125 hartree, step at most 0.02045 au,
+        about 2.3 times fewer RK4 steps per call), each with its own identity.
+    step_margin : float
+        The step ceiling over the RK4 stability limit at the preset's cut.
+    max_atomic_step : float
+        Largest RK4 step in s, ``basis.max_step_au`` converted with solprop's atomic
+        unit of time; pass it as ``TDSEGasResponse.max_atomic_step``.
+    accuracy : float
+        Largest relative change of the closed total current, ``max_t |dJ| / max_t
+        |J|``, across single rungs of the numerical parameters on the provider's
+        field.
+    remainder_accuracy : float
+        The same rungs for ``J - j1 - j3``, the atom's part of the source under a
+        cubic replacement: its change between 0.4 and 11.3 eV over its size there.
+    box_sensitivity : float
+        The change of the closed total current across one rung of R0.
+    gauge_sensitivity : float
+        The same across one rung of Rg.
+    max_peak_intensity : float
+        Peak intensity of the provider's field in W/m^2.
+    wavelength : float
+        Carrier wavelength of that field in m.
+    window : float
+        Duration of that field in s.
+    device_admissible : bool
+        Whether the provider's device route admits the preset's lattice.
+    identity : str
+        The provider's preset identity, equal to ``basis.preset``.
+    source : str
+        The provider's evidence record.
+    """
+
+    basis: TDCISBasis
+    variant: _HaccVariant
+    step_margin: float
+    max_atomic_step: float
+    accuracy: float
+    remainder_accuracy: float
+    box_sensitivity: float
+    gauge_sensitivity: float
+    max_peak_intensity: float
+    wavelength: float
+    window: float
+    device_admissible: bool
+    identity: str
+    source: str
+
+
+def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
+    """Resolve one of the provider's research argon TDCIS presets.
+
+    Parameters
+    ----------
+    variant : {'standard', 'fast'}, optional
+        The provider's numerics variant (``hacc.argon_preset(variant)``). ``'fast'``
+        lowers the cut to 125 hartree and raises the RK4 step ceiling to 0.02045 au
+        on the same axis, absorber and gauge.
+
+    Returns
+    -------
+    TDCISPreset
+        SI records of the preset's model and of the provider's single-rung
+        sensitivities. No model is prepared. The record is not qualified: a run
+        with it warns and is recorded as unqualified, as a custom basis is.
+
+    Raises
+    ------
+    MaterialError
+        If ``variant`` is not ``'standard'`` or ``'fast'``.
+    BackendError
+        If the optional provider is missing, has no haCC surface or no argon
+        preset, or its preset's variant disagrees with the request.
+
+    Examples
+    --------
+    >>> from solprop.driver.tdse import tdcis_preset
+    >>> preset = tdcis_preset("fast")  # doctest: +SKIP
+    >>> preset.basis.label, preset.basis.qualified  # doctest: +SKIP
+    ('argon TDCIS fast', False)
+    """
+    if not isinstance(variant, str) or variant not in ("standard", "fast"):
+        raise MaterialError("tdcis_preset needs variant='standard' or variant='fast'")
+    reply, revision = _query("tdcis_preset", {"variant": variant})
+    preset = cast("Mapping[str, Any]", reply["preset"])
+    source = f"pyroraptor@{revision}: {preset['source']}"
+    basis = TDCISBasis(
+        **cast("dict[str, Any]", reply["fields"]),
+        source=source,
+        preset=preset["identity"],
+    )
+    if preset["variant"] != variant or basis.variant != variant:
+        raise BackendError(
+            f"the provider returned the {preset['variant']!r} argon preset "
+            f"{preset['identity']!r} for the {variant!r} variant"
+        )
+    return TDCISPreset(
+        basis=basis,
+        variant=variant,
+        step_margin=float(preset["step_margin"]),
+        max_atomic_step=basis.max_step_au * AU_TIME,
+        accuracy=float(preset["accuracy"]),
+        remainder_accuracy=float(preset["remainder_accuracy"]),
         box_sensitivity=float(preset["box_sensitivity"]),
         gauge_sensitivity=float(preset["gauge_sensitivity"]),
         max_peak_intensity=float(preset["max_peak_intensity"]),
@@ -1217,11 +1346,19 @@ class _ProviderBinding:
             self._hacc.update(reply["hacc"])
 
     def _warn_custom(self) -> None:
-        """Warn that a custom basis is unqualified, once its plans know the closure."""
+        """Warn of an unqualified basis, once its plans know the closure."""
         model = self._hacc
         assert model is not None
         basis = model.basis
         if basis.preset is not None:
+            if not basis.qualified:
+                warnings.warn(
+                    f"{basis.label} is a provider preset at research status: its "
+                    "sensitivities are single rungs on one field and it has no "
+                    "qualified accuracy; it is recorded as unqualified",
+                    TDSEUnqualifiedModelWarning,
+                    stacklevel=5,
+                )
             return
         missing = (
             ""

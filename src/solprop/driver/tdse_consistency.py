@@ -652,7 +652,7 @@ def evaluate_consistency(
         "refuse": policy.refuse,
         "enforce": policy.enforce,
         "cubic_evidence": None
-        if basis.preset is None
+        if basis.preset is None or not isinstance(basis, HaccBasis)
         else {
             "preset": basis.preset,
             "kappa_3": "SEP 20 validation level L3 (reported, not gated)",
