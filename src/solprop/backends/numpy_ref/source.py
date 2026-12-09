@@ -320,12 +320,13 @@ class StageSource:
         binding = self._tdse_binding
         assert binding is not None and tdse_of(problem.route) is not None
         modal_t = to_time(lab, grids.crop_index, grids.n_to, kind="field")
-        fields = tdse_source.node_fields(problem, lab, bundle)
+        whole = tdse_source.node_fields(problem, lab, bundle)
+        fields = tdse_source.drive_fields(problem, lab, bundle, whole)
         result = binding.evaluate(
             fields, z=bundle.z1, purpose=purpose, density=bundle.density
         )
         polarisation, current = tdse_source.atomic_sources(
-            fields, result, problem, bundle
+            fields, result, problem, bundle, whole=whole
         )
         source, projection = tdse_source.project_atomic_sources(
             polarisation,

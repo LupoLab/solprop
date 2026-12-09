@@ -9,6 +9,7 @@ All notable changes to solprop are recorded here. The format follows
 
 ### Added
 
+- `TDSEGasResponse` admits argon TDCIS at research status: `model="tdcis"` with `target="argon"` and the new `TDCISBasis` record. `kerr_model="optmat_cubic"` builds the source from the model's total current less its own first and third orders, gated by the atomic window and made edge-free as the native remainder is, plus optmat's linear and Kerr terms; `"tdse_native"` is the control. The consistency check compares with optmat's argon and, with the default bounds, warns at the model's known overestimate of the polarisability. With `optmat_cubic`, `drive_band=TDSEDriveBand(pass_wavelength, stop_wavelength)` low-passes the field that drives the atom, which removes the step limit set by the model's first bound line when the grid reaches it; the Kerr term and the source keep the whole grid. It needs a Pyroraptor build that returns the third order of the closed total current ([TDSE guide](docs/guide/media/tdse.md#argon-tdcis)).
 - `TDSEExecution(hacc_cache=...)` names Pyroraptor's haCC setup cache directory, so that a restarted or resumed haCC run loads the helium neutral and the order-one kernel instead of building them again; the run's TDSE record keeps whether each was built or loaded, with the entry's key and builder. Without it nothing is passed and the provider's `PYRORAPTOR_HACC_CACHE` environment variable still applies ([TDSE guide](docs/guide/media/tdse.md#keeping-the-hacc-setup-between-starts)).
 - A run on a general guide with channels present over part of the band (SEP 55) cuts a
   named-channel launch to each channel's band and warns of what it removed
@@ -104,6 +105,7 @@ All notable changes to solprop are recorded here. The format follows
   a copy, as `reference`; its `nodes`, `node_weights`, `electric` and `magnetic` fields are
   gone. A vector-paraxial launch therefore reads the guide's E/H once instead of holding up
   to five copies of it, which was the build's peak memory.
+- Every TDSE response records the new field `drive_band` (`null` without a band), so the descriptor identity and the resume key of every TDSE run differ from those of earlier versions. The descriptor layout is now `solprop.tdse-descriptor.v6`, and a version-5 descriptor is refused. A TDSE run started by an earlier version is not resumed by this one: finish it with the version that started it, or run it again. Results files of earlier versions are read as before, and runs without a TDSE response are unaffected.
 
 ### Fixed
 

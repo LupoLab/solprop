@@ -893,7 +893,7 @@ class PropagationProblem:
             )
             if not certificate <= STEADY_CURRENT_CERTIFICATE_LIMIT:
                 raise TranslationError(
-                    "the gated native TDSE source is not certified on this "
+                    "the gated TDSE source is not certified on this "
                     "lattice and band: its steady-current certificate "
                     f"{certificate:.3g} exceeds {STEADY_CURRENT_CERTIFICATE_LIMIT:g}: "
                     "the sampled tapers do not resolve the gate; widen the tapers or "

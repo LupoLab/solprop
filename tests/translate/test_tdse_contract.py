@@ -455,8 +455,11 @@ def _expected_descriptor_json(response, refined):
     """Encode the one descriptor layout independently of the production encoder."""
     record = dataclasses.asdict(response)
     del record["consistency"]
+    # The drive band of argon TDCIS is recorded at its default, as new
+    # configuration fields are.
+    assert record["drive_band"] is None
     record = {
-        "schema": "solprop.tdse-descriptor.v5",
+        "schema": "solprop.tdse-descriptor.v6",
         "response": record,
         "setup": {
             "initial_l": 0,
@@ -533,9 +536,11 @@ def test_native_identity_tracks_temporal_collar_geometry(grid, response):
         "schema_v2",
         "schema_v3",
         "schema_v4",
+        "schema_v5",
         "a_source_filter",
         "missing_model",
         "missing_window",
+        "missing_band",
         "wrong_closure",
         "raw_tail_policy",
         "bad_collar",
@@ -556,11 +561,13 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
         "schema_v2": lambda: record.update(schema="solprop.tdse-descriptor.v2"),
         "schema_v3": lambda: record.update(schema="solprop.tdse-descriptor.v3"),
         "schema_v4": lambda: record.update(schema="solprop.tdse-descriptor.v4"),
+        "schema_v5": lambda: record.update(schema="solprop.tdse-descriptor.v5"),
         "a_source_filter": lambda: record["response"].update(
             source_filter="gated_derivative"
         ),
         "missing_model": lambda: record["response"].pop("model"),
         "missing_window": lambda: record["response"].pop("atomic_window"),
+        "missing_band": lambda: record["response"].pop("drive_band"),
         "wrong_closure": lambda: record["response"].update(kerr_model="optmat_cubic"),
         "raw_tail_policy": lambda: record["lattice"].update(tail_policy="gated"),
         "bad_collar": lambda: collar.update(one_high=collar["zero_high"]),
@@ -577,21 +584,21 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
 
 
 # The identities and response-record digests of three native descriptors in the
-# version-5 layout, pinned when the source filter was removed (the record digests once
-# every field was recorded at its default), so that any later change to either layout
-# is a deliberate one.
+# version-6 layout, pinned so that any later change to either layout is a deliberate
+# one. Version 6 added ``drive_band``, recorded at its default, so both digests of
+# every descriptor changed with it (a listed break).
 _PINNED = {
     "sae_collar": (
-        "3a269c90ad9e947093772b9a27d862edc2b5fed157e8d3597221bf6bafab3d39",
-        "7b988d72152102d15b4020a211b6422aa6148f8f8821ac0e7f97cf57483dd5a5",
+        "9b0cc2c02749224ebe67657a209027c54a8e603320250cba84453ad5b0de4824",
+        "942fa6e56d4aab310e63f3e792306c0055caaacc01a253015a79a19cac17dd1f",
     ),
     "sae_window": (
-        "d07327940d0377edaec75ed802f464a6556902d8be454624303807ec302db00c",
-        "d33f1252dd1af6759b69efdeac8221ecbc717c87659e15d9769be889a91f56c7",
+        "a6097135cb6b1ee07315983f7b07f4eecf18c9d69d9602b5be58f0c28b853f60",
+        "ed28e667a27fd7b35d298a14437237ceedad17fff689f5c5ad05ed2d83c6f21e",
     ),
     "hacc_window": (
-        "67bbfa21c5a26c5897afd84a763500b3fa23d2dc12a9cceee6efa88302b1d66f",
-        "f711baa697c224a6bf08856abeb1e8bb14d8c18d0d5b95c0982f0fbaca9bdc07",
+        "ba551f317c564023a8d33d65b1b2270b827aa94ac29f05b590e641283a5e79e3",
+        "ff4792bfb881795a7c1b29e790e888d99ef63bd1cc17d53159f46861e56c11e3",
     ),
 }
 
@@ -619,12 +626,10 @@ def test_native_descriptors_keep_their_pinned_identities(grid, response, kind):
     )
     identity, response_record = _PINNED[kind]
     assert descriptor.identity == identity
-    assert (
-        hashlib.sha256(
-            json.dumps(serialise(declared), sort_keys=True).encode()
-        ).hexdigest()
-        == response_record
-    )
+    plain = serialise(declared)
+    assert isinstance(plain, dict)
+    digest = hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
+    assert digest == response_record
 
 
 def _hacc_descriptor(grid, **changes):
@@ -646,7 +651,7 @@ def test_a_windowed_descriptor_round_trips_each_response_kind(grid, response, ki
         )
     descriptor = TDSEDescriptor.from_response(declared, grid)
     record = json.loads(descriptor.configuration_json)
-    assert record["schema"] == "solprop.tdse-descriptor.v5"
+    assert record["schema"] == "solprop.tdse-descriptor.v6"
     assert descriptor.gated
     assert _response_from_json(descriptor.configuration_json) == declared
     assert descriptor.response == declared
@@ -682,7 +687,7 @@ def test_a_windowed_descriptor_round_trips_each_response_kind(grid, response, ki
 def test_unwindowed_hacc_descriptor_keeps_the_grid_collar_as_its_gate(grid):
     descriptor = _hacc_descriptor(grid, atomic_window=None)
     record = json.loads(descriptor.configuration_json)
-    assert record["schema"] == "solprop.tdse-descriptor.v5"
+    assert record["schema"] == "solprop.tdse-descriptor.v6"
     assert descriptor.gated
     assert descriptor.atomic_window is None and descriptor.source_gate() is None
     assert "atomic_window" not in record["lattice"]

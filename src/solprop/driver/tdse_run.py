@@ -114,7 +114,7 @@ def _prepare_atomic(
             descriptor,
             execution,
             problem.transform.n_nodes,
-            defer_plans=descriptor.model == "hacc",
+            defer_plans=descriptor.whole_atom,
             archive=archive,
             stop=stop,
         )
@@ -162,7 +162,7 @@ def _consistency_gate(  # noqa: PLR0917 - called positionally
     - ``binding``: the run's open atomic binding; None for a run without one.
     """
     descriptor = tdse_descriptor(problem.route)
-    if binding is None or descriptor is None or descriptor.model != "hacc":
+    if binding is None or descriptor is None or not descriptor.whole_atom:
         return
     declared = next(
         one for one in simulation.responses if isinstance(one, TDSEGasResponse)

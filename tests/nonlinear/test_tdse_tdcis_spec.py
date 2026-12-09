@@ -1,0 +1,179 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Declare argon TDCIS: the basis record and the response rules that admit it."""
+
+import pytest
+from tests.hacc_cases import (
+    A0,
+    argon_response,
+    calibration,
+    hacc_response,
+    tiny_argon_basis,
+    tiny_basis,
+)
+
+from solprop import sol
+from solprop.constants import AU_TIME
+from solprop.exceptions import MaterialError
+from solprop.nonlinear import tdse
+from solprop.nonlinear.tdse import (
+    TDCISBasis,
+    TDSEAtomicWindow,
+    TDSEConsistency,
+    TDSEDriveBand,
+)
+from solprop.output.serialisation import serialise
+
+
+def test_the_basis_is_a_custom_unqualified_record_with_its_own_identity():
+    basis = tiny_argon_basis()
+    assert sol.TDCISBasis is TDCISBasis
+    assert basis.label == "argon TDCIS (custom)"
+    assert basis.qualified is False and basis.preset is None
+    # Integers given for real fields are stored as floats, as for a haCC basis.
+    whole = tiny_argon_basis(scaling_angle=1, cut_energy=2, max_step_au=1)
+    assert [type(whole.scaling_angle), type(whole.cut_energy)] == [float, float]
+    assert type(whole.max_step_au) is float
+    # Every field enters the identity, and the kind tag keeps it apart from haCC's.
+    others = {
+        basis.identity,
+        tiny_argon_basis(thresholds="hf").identity,
+        tiny_argon_basis(angular_order=3).identity,
+        tiny_argon_basis(gauge_radius=None).identity,
+        tiny_argon_basis(source="another reason").identity,
+        tiny_basis().identity,
+    }
+    assert len(others) == 6
+    assert tiny_argon_basis().identity == basis.identity
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"thresholds": "koopmans"}, "thresholds must be"),
+        ({"radial_orders": (6,) * 5}, "radial"),
+        ({"angular_order": 0}, "angular_order"),
+        ({"angular_order": 121}, "angular_order must be <= 120"),
+        ({"scaling_radius": 11 * A0}, "scaling_radius must exactly equal"),
+        ({"scaling_angle": 2.0}, "angle < pi/2"),
+        ({"gauge_radius": 12 * A0}, "strictly inside scaling_radius"),
+        ({"gauge_radius": 3 * A0}, "gauge_radius must be a radial edge"),
+        ({"cut_energy": 0.0}, "cut_energy"),
+        ({"max_step_au": -1.0}, "max_step_au"),
+        ({"source": " "}, "basis source"),
+        ({"preset": "tdcis-argon-v1-0123456789abcdef"}, "preset=None only"),
+    ],
+)
+def test_the_basis_refuses_an_invalid_field(changes, message):
+    # Revalidate in place, as persisted data would be: the test session's annotation
+    # checker would otherwise refuse a mistyped value before the record's own rules.
+    record = tiny_argon_basis()
+    for name, value in changes.items():
+        object.__setattr__(record, name, value)
+    with pytest.raises(MaterialError, match=message):
+        record.__post_init__()
+
+
+def test_the_response_admits_the_cubic_replacement_and_the_native_control():
+    cubic = argon_response()
+    assert cubic.whole_atom and cubic.model == "tdcis" and cubic.target == "argon"
+    assert cubic.kerr_model == "optmat_cubic"
+    # The window is admitted with the cubic replacement: its remainder is gated.
+    assert cubic.atomic_window == TDSEAtomicWindow(duration=8e-15, taper=1e-15)
+    assert argon_response(atomic_window="auto").atomic_window == TDSEAtomicWindow()
+    assert argon_response(atomic_window=None).atomic_window is None
+    native = argon_response(kerr_model="tdse_native")
+    assert native.kerr_model == "tdse_native"
+    # The consistency policy is admitted, as for haCC.
+    policy = TDSEConsistency(warn=0.2)
+    assert argon_response(consistency=policy).consistency == policy
+    # The velocity-gauge control has no closure, so it is native only.
+    velocity = tiny_argon_basis(gauge_radius=None)
+    with pytest.raises(
+        MaterialError, match="has no escaped-electron closure; use a mixed"
+    ):
+        argon_response(velocity)
+    assert argon_response(velocity, kerr_model="tdse_native").basis == velocity
+    # Helium and SAE are not coupled-channel argon.
+    assert hacc_response().whole_atom
+    assert tdse._TARGETS == {"sae": "helium", "hacc": "helium", "tdcis": "argon"}
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"kerr_model": "tdse_shadow", "cubic_scale": 1.0}, "TDCIS refuses"),
+        ({"remainder_scale": 2.0}, "TDCIS requires remainder_scale == 1.0"),
+        ({"max_atomic_step": 0.04 * AU_TIME}, "TDCIS max_atomic_step"),
+        ({"target": "helium"}, "model='tdcis' requires target='argon'"),
+        ({"model": "hacc"}, "model='hacc' requires target='helium'"),
+        ({"cubic_scale": 1.0}, "cubic_scale is available only for tdse_shadow"),
+    ],
+)
+def test_the_response_refuses_what_tdcis_does_not_admit(changes, message):
+    record = argon_response()
+    for name, value in changes.items():
+        object.__setattr__(record, name, value)
+    with pytest.raises(MaterialError, match=message):
+        record.__post_init__()
+
+
+def test_each_model_requires_its_own_basis_and_target():
+    argon, helium = tiny_argon_basis(), tiny_basis()
+    with pytest.raises(MaterialError, match="requires a TDCISBasis, not a HaccBasis"):
+        argon_response(basis=helium, calibration=calibration(helium))  # pyright: ignore[reportArgumentType]
+    with pytest.raises(MaterialError, match="requires a HaccBasis, not a TDCISBasis"):
+        hacc_response(basis=argon, calibration=calibration(argon))  # pyright: ignore[reportArgumentType]
+    with pytest.raises(MaterialError, match="model='hacc' requires target='helium'"):
+        hacc_response(target="argon")
+    # Helium haCC keeps its native-only rule, and an SAE window its native closure.
+    with pytest.raises(MaterialError, match="haCC refuses kerr_model='optmat_cubic'"):
+        hacc_response(kerr_model="optmat_cubic")
+    with pytest.raises(MaterialError, match="haCC refuses kerr_model='tdse_shadow'"):
+        hacc_response(kerr_model="tdse_shadow", cubic_scale=1.0)
+    # The calibration must document the argon basis itself.
+    with pytest.raises(MaterialError, match="basis_identity"):
+        argon_response(calibration=calibration(helium))
+
+
+def test_the_drive_band_is_a_validated_record_of_argon_tdcis_alone():
+    band = TDSEDriveBand(137, 125)
+    assert sol.TDSEDriveBand is TDSEDriveBand
+    assert [type(band.pass_wavelength), type(band.stop_wavelength)] == [float, float]
+    assert argon_response(drive_band=band).drive_band == band
+    assert argon_response().drive_band is None
+    for values, message in [
+        ((125e-9, 137e-9), "stop_wavelength must be shorter"),
+        ((137e-9, 137e-9), "stop_wavelength must be shorter"),
+        ((0.0, 125e-9), "drive band pass_wavelength"),
+        ((137e-9, float("inf")), "drive band stop_wavelength"),
+        ((True, 125e-9), "drive band pass_wavelength"),
+    ]:
+        with pytest.raises(MaterialError, match=message):
+            TDSEDriveBand(*values)
+    record = argon_response()
+    object.__setattr__(record, "drive_band", (137e-9, 125e-9))
+    with pytest.raises(MaterialError, match="TDSEDriveBand record or None"):
+        record.__post_init__()
+    # Helium has no band, and neither has the native control, whose own cubic
+    # response would come from the filtered field.
+    for refused in (
+        lambda: hacc_response(drive_band=TDSEDriveBand(60e-9, 55e-9)),
+        lambda: argon_response(kerr_model="tdse_native", drive_band=band),
+    ):
+        with pytest.raises(MaterialError, match="kerr_model='optmat_cubic' only"):
+            refused()
+    # Run metadata records the band whether it is set or not, as the descriptor does.
+    unset, recorded = (
+        serialise(argon_response()),
+        serialise(argon_response(drive_band=band)),
+    )
+    assert isinstance(unset, dict) and isinstance(recorded, dict)
+    assert unset["drive_band"] is None
+    assert recorded["drive_band"] == {
+        "__class__": "solprop.nonlinear.tdse.TDSEDriveBand",
+        "pass_wavelength": 137.0,
+        "stop_wavelength": 125.0,
+    }
