@@ -1164,14 +1164,18 @@ Each check names its quantity and what sets its tolerance.
 11. **The drive band.** With a fake provider: a band that passes every bin of the
     grid reproduces the run without a band; the field the atom receives equals the
     weighted spectrum's synthesis; the Kerr term is unchanged by the band.
-    Tolerance: a rounding bound, fixed before the comparison from the transform
-    length and the number of steps, with both runs on one prescribed schedule (a
-    matched computation, SEP 25). Agreement of bits is not required of a band that
-    is set: an earlier text asked for it. A response with no drive band is the
-    feature left off, and that the atom then receives the whole field unchanged is
-    exact. The draft tests of #969 compare an all-pass band by bits, which holds
-    there because a weight of one is an exact multiplication on the same path;
-    Phase 1 brings the run comparison to the bound.
+    Tolerance for one evaluation: a rounding bound, fixed before the comparison
+    from the transform length (a matched computation, SEP 25). Tolerance for whole
+    runs: an accuracy envelope. A TDSE run is adaptive and refuses a prescribed
+    schedule, so two runs are not a matched computation; the run with the band is
+    held to the envelope of the run without, set from a run at a hundredth of the
+    tolerance, and a band that removes part of the drive must leave it by decades.
+    Agreement of bits is not required of a band that is set: an earlier text asked
+    for it. A response with no drive band is the feature left off, and that the
+    atom then receives the whole field unchanged is exact. The draft tests of #969
+    compare an all-pass band by bits, which holds there because a weight of one is
+    an exact multiplication on the same path; Phase 1 brings both comparisons to
+    these tolerances.
 12. **Orders near the line.** On a single atom, for a strong 800 nm pulse plus a
     weak pulse at the model's first line, at gauge radii of 20, 28 and 36 bohr: the
     closed against the in-box current for the weak pulse alone, and the part of the
@@ -1339,8 +1343,8 @@ tutorial is proposed until the route has a qualified configuration.
    descriptor schema, and the complement drafted in #977 at e8f5a32f. The
    maintainer decided on 2026-12-08 that the two pull requests are adopted under
    their own branch names (Q5). #977 takes the complement's decided form (Q11,
-   section 4.7) before it is merged, and brings the all-pass comparison of
-   check 11 to its rounding bound. Verifies checks 1, 8, 11 and 18 (fake
+   section 4.7) before it is merged, and brings the all-pass comparisons of
+   check 11 to their tolerances. Verifies checks 1, 8, 11 and 18 (fake
    provider).
 2. **Installed-provider tests and controls.** Checks 2 to 7 and 14 on a small basis,
    for the complement and the cubic replacement, the two refusals of section 5, the
@@ -1603,6 +1607,14 @@ predates this proposal and is not a phase report.
 - 2026-12-09: The automated comments on the pull request are answered, below.
   Checks 3 and 11 changed; neither had been run as a phase check. Merged with
   the main branch, where SEP 57 had been added to the index.
+- 2026-12-09: Check 11 corrected. The text of that morning asked for a rounding
+  bound on two runs "on one prescribed schedule". A TDSE run refuses a prescribed
+  schedule, so no such comparison of runs can be made. An independent review of
+  the implementation of the decided form (Opus 5.5, of
+  [#977](https://github.com/LupoLab/solprop/pull/977)) found that the test's
+  bound had been counted from six steps where the run takes 234. Check 11 now
+  asks for the rounding bound on one evaluation and an accuracy envelope on
+  whole runs. The correction awaits the maintainer's confirmation.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -2088,6 +2100,8 @@ on the pull request until 2026-12-09.
   Accepted. Check 11 takes a rounding bound on a prescribed schedule, as SEP 25
   requires of matched computations; only the band left off is exact. The draft
   tests of #969 compare by bits and are brought to the bound in Phase 1.
+  Corrected later that day (see the history): the rounding bound is that of one
+  evaluation, and whole runs, which are adaptive, take an accuracy envelope.
 
 ### Human review and acceptance — 2026-12-09
 
@@ -2099,5 +2113,7 @@ at its question, and Q6 is carried by Phase 4. The text written after his readin
 recorded decisions, the decided form of the complement, the refit of the table of
 section 4.7, the answers to the AI reviews of 8 and 9 December and the two checks
 changed for the automated comments) was put to him in summary and not for a second full
-reading. He accepts the proposal with the merge of pull request
-[#973](https://github.com/LupoLab/solprop/pull/973), as the text stands there.
+reading. Check 11 was corrected once more after his reply of 9 December (see the
+history); that correction awaits his confirmation. He accepts the proposal with the
+merge of pull request [#973](https://github.com/LupoLab/solprop/pull/973), as the text
+stands there.
