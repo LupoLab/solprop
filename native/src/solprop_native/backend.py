@@ -1183,14 +1183,6 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
                 f"solprop-native does not execute the {type(route).__name__} route"
             )
     geometry = problem.transform.geometry
-    if geometry is not None and geometry.profile is not None and _on_device():
-        # solprop SEP 57: the planes and the remainder on CPU builds; device builds
-        # wait for their qualification (its phase 6).
-        space = str(_build_facts().info["device_backend"]).upper()
-        raise BackendError(
-            "a transverse index profile runs on the native CPU build; this build is "
-            f"{space} (solprop SEP 57)"
-        )
     if (
         geometry is not None
         and geometry.profile is not None
