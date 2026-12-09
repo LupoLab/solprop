@@ -1614,7 +1614,7 @@ predates this proposal and is not a phase report.
   [#977](https://github.com/LupoLab/solprop/pull/977)) found that the test's
   bound had been counted from six steps where the run takes 234. Check 11 now
   asks for the rounding bound on one evaluation and an accuracy envelope on
-  whole runs. The correction awaits the maintainer's confirmation.
+  whole runs. The maintainer accepted the correction the same day.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -2114,6 +2114,6 @@ recorded decisions, the decided form of the complement, the refit of the table o
 section 4.7, the answers to the AI reviews of 8 and 9 December and the two checks
 changed for the automated comments) was put to him in summary and not for a second full
 reading. Check 11 was corrected once more after his reply of 9 December (see the
-history); that correction awaits his confirmation. He accepts the proposal with the
-merge of pull request [#973](https://github.com/LupoLab/solprop/pull/973), as the text
-stands there.
+history), and he accepted that correction the same day. He accepts the proposal with
+the merge of pull request [#973](https://github.com/LupoLab/solprop/pull/973), as the
+text stands there.
