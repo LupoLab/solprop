@@ -26,14 +26,15 @@ The general modal route propagates a guide's own three-component E and H
 step-index
 fibre, propagates twenty microns of it with ``prop_waveguide(provider=...)``, and
 compares the self-phase modulation it accumulates with the calibrated GNLSE route
-at the matched Poynting coefficient.
+at the matched Poynting coefficient. It runs the general route twice, on a field
+grid and on an envelope grid.
 
 The comparison is only meaningful because the fibre *is* weakly guiding: the
 vector coefficient, which carries the longitudinal field and the
 ``|E.E|^2`` term, agrees with the scalar ``n2 omega / (c A_eff)`` to a fraction of
 a per cent here. On a sub-micron strand the two differ by a quarter.
 
-.. GENERATED FROM PYTHON SOURCE LINES 21-65
+.. GENERATED FROM PYTHON SOURCE LINES 22-66
 
 .. code-block:: Python
 
@@ -94,13 +95,13 @@ a per cent here. On a sub-micron strand the two differ by a quarter.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 66-69
+.. GENERATED FROM PYTHON SOURCE LINES 67-70
 
 The guide: a 4 um core at a 0.01 index step, with the Kerr response declared on
 the core region and nothing on the cladding, which is how a linear cladding is
 said to be linear.
 
-.. GENERATED FROM PYTHON SOURCE LINES 69-100
+.. GENERATED FROM PYTHON SOURCE LINES 70-95
 
 .. code-block:: Python
 
@@ -117,18 +118,12 @@ said to be linear.
 
     # The knots must span the run's whole *active* band, which starts at half the
     # lowest declared frequency; the envelope grid below reaches further still, and one
-    # guide serves both routes.
+    # guide serves both grids. ``active_band`` is the band's two ends on either kind.
     envelope_grid = EnvelopeGrid.from_limits(
         WINDOW_LENGTH, 835e-9, (790e-9, 890e-9), 200e-15
     )
-    low = min(
-        float(grid.omega[grid.active_mask].min()),
-        float(envelope_grid.omega[envelope_grid.active_mask].min()),
-    )
-    high = max(
-        float(grid.omega[grid.active_mask].max()),
-        float(envelope_grid.omega[envelope_grid.active_mask].max()),
-    )
+    low = min(grid.active_band[0], envelope_grid.active_band[0])
+    high = max(grid.active_band[1], envelope_grid.active_band[1])
     nodes = strand.node_rule(0.99 * low, n_r=24)
     guide = ModalGuide.from_provider(
         strand, np.linspace(0.99 * low, 1.01 * high, 13), nodes=nodes
@@ -153,17 +148,19 @@ said to be linear.
       basis:         the provider's own
       profile error: 3.970e-05
       path:          none (a snapshot)
+      cutoff:        drop
+      cutoff collar: 0
 
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 101-104
+.. GENERATED FROM PYTHON SOURCE LINES 96-99
 
 The vector coefficient, and the scalar one the GNLSE would use. ``metric=`` is
 the channel's own sampled Poynting flux -- the metric the route's projection
 map contracts with -- so the coefficient is the same statement that map makes.
 
-.. GENERATED FROM PYTHON SOURCE LINES 104-119
+.. GENERATED FROM PYTHON SOURCE LINES 99-114
 
 .. code-block:: Python
 
@@ -196,23 +193,25 @@ map contracts with -- so the coefficient is the same statement that map makes.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 120-133
+.. GENERATED FROM PYTHON SOURCE LINES 115-130
 
 A short run through each route, and each one's own dispersion-only
 reference: a guide whose regions declare no response, and gamma = 0.
 
-The general route's default cubic is the **real** one, ``kerr_form="real"``,
-which radiates a third harmonic. That is the physical model a field-grid run
-wants, but it is not what an envelope route carries: ``prop_gnlse`` has no room
-for ``3 omega`` at all. The like-for-like comparison below therefore asks for
-``kerr_form="analytic"``, the analytic-signal form, which carries the
-fundamental band alone. The two are one model in two representations and agree
+On a field grid the general route's default cubic is the **real** one,
+``kerr_form="real"``, which radiates a third harmonic. That is the physical model
+a field-grid run wants, but it is not what an envelope route carries:
+``prop_gnlse`` has no room for ``3 omega`` at all. The like-for-like comparison
+below therefore asks for ``kerr_form="analytic"``, the analytic-signal form,
+which carries the fundamental band alone. On an envelope grid the analytic form
+is the general route's default, and its only form, so the third run needs no
+``kerr_form``. The two are one model in two representations and agree
 for the matched narrowband approximation, up to representation and numerical error —
 the
 general modal manual page says why — so what the
 comparison measures is the two routes and not the choice of form.
 
-.. GENERATED FROM PYTHON SOURCE LINES 133-193
+.. GENERATED FROM PYTHON SOURCE LINES 130-196
 
 .. code-block:: Python
 
@@ -259,6 +258,12 @@ comparison measures is the two routes and not the choice of form.
         "general, linear": prop_waveguide(
             (), LENGTH, provider=linear_guide, kerr_form="analytic", **field, **common
         ),
+        "general, envelope": prop_waveguide(
+            (), LENGTH, provider=guide, **envelope, **common
+        ),
+        "general, envelope, linear": prop_waveguide(
+            (), LENGTH, provider=linear_guide, **envelope, **common
+        ),
         "gnlse": prop_gnlse(gamma, LENGTH, fibre=channel, shock=True, **envelope, **common),
         "gnlse, linear": prop_gnlse(
             0.0, LENGTH, fibre=channel, shock=True, **envelope, **common
@@ -286,24 +291,31 @@ comparison measures is the two routes and not the choice of form.
 
     GeneralModalBasisWarning: this general modal guide's interpolated basis is 0.0001135 from orthonormal at 1723.6 nm, above the gram_atol of 0.0001, and that bin is inside the run's active band. The gate this route applies is weighted by the launched spectrum, which discounts that bin to nothing, so it certifies the launch and not the run: a run that broadens into it pays about this much of its physical_energy, because the route declares linear.modal_metric = identity there. The departure is an interpolation error and falls with the knot spacing, so the fix is more knots in the guide's sampling
     GeneralModalBasisWarning: this general modal guide's interpolated basis is 0.0001135 from orthonormal at 1723.6 nm, above the gram_atol of 0.0001, and that bin is inside the run's active band. The gate this route applies is weighted by the launched spectrum, which discounts that bin to nothing, so it certifies the launch and not the run: a run that broadens into it pays about this much of its physical_energy, because the route declares linear.modal_metric = identity there. The departure is an interpolation error and falls with the knot spacing, so the fix is more knots in the guide's sampling
+    GeneralModalBasisWarning: this general modal guide's interpolated basis is 0.0001085 from orthonormal at 1739.0 nm, above the gram_atol of 0.0001, and that bin is inside the run's active band. The gate this route applies is weighted by the launched spectrum, which discounts that bin to nothing, so it certifies the launch and not the run: a run that broadens into it pays about this much of its physical_energy, because the route declares linear.modal_metric = identity there. The departure is an interpolation error and falls with the knot spacing, so the fix is more knots in the guide's sampling
+    GeneralModalBasisWarning: this general modal guide's interpolated basis is 0.0001085 from orthonormal at 1739.0 nm, above the gram_atol of 0.0001, and that bin is inside the run's active band. The gate this route applies is weighted by the launched spectrum, which discounts that bin to nothing, so it certifies the launch and not the run: a run that broadens into it pays about this much of its physical_energy, because the route declares linear.modal_metric = identity there. The departure is an interpolation error and falls with the knot spacing, so the fix is more knots in the guide's sampling
 
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 194-198
+.. GENERATED FROM PYTHON SOURCE LINES 197-201
 
-In the internal FFT convention both routes turn by ``-gamma P(t) L``
+In the internal FFT convention every run turns by ``-gamma P(t) L``
 (the public optics-convention phase has the opposite sign), plotted against the
 local power
 so that the two grids' different time samples fall on one curve.
 
-.. GENERATED FROM PYTHON SOURCE LINES 198-223
+.. GENERATED FROM PYTHON SOURCE LINES 201-231
 
 .. code-block:: Python
 
     fig, ax = plt.subplots(figsize=(6, 3.5), constrained_layout=True)
     for name, kind, style in (
         ("general", "field", {"marker": "o", "linestyle": "none", "markersize": 3}),
+        (
+            "general, envelope",
+            "envelope",
+            {"marker": "x", "linestyle": "none", "markersize": 4},
+        ),
         ("gnlse", "envelope", {"linewidth": 1.5}),
     ):
         _, phase, power = nonlinear_phase(runs[name], runs[f"{name}, linear"], kind)
@@ -338,7 +350,7 @@ so that the two grids' different time samples fall on one curve.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 224-231
+.. GENERATED FROM PYTHON SOURCE LINES 232-239
 
 Related reading
 ---------------
@@ -351,7 +363,7 @@ For a paced propagation lesson, return to
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 4.562 seconds)
+   **Total running time of the script:** (0 minutes 11.498 seconds)
 
 
 .. _sphx_glr_download_auto_tutorials_waveguides_plot_05_general_modal.py:

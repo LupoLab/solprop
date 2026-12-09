@@ -247,10 +247,7 @@ def example_general_output(n_z: int = 3) -> MemoryOutput:
             },
             "frame": "shared co-moving",
             "power_weight": "constant",
-            "active_band": [
-                float(grid.omega[grid.active_mask][0]),
-                float(grid.omega[grid.active_mask][-1]),
-            ],
+            "active_band": list(grid.active_band),
             "noise_reference_basis": None,
             "accessors": sorted(GENERAL_MODAL_ACCESSORS),
         },
@@ -304,8 +301,8 @@ def example_general_run() -> tuple[MemoryOutput, ReferenceTables, ModalGuide]:
         extent=2.0,
         core_responses=(MaterialKerr(n2=2.7e-20, at=wavelength),),
     )
-    active = grid.omega[grid.active_mask]
-    knots = np.linspace(0.99 * float(active[0]), 1.01 * float(active[-1]), 9)
+    low, high = grid.active_band
+    knots = np.linspace(0.99 * low, 1.01 * high, 9)
     guide = ModalGuide.from_provider(
         provider,
         knots,
