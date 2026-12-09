@@ -16,7 +16,7 @@ planes, so they differ by rounding alone (class R, ``docs/dev/testing.md`` secti
 Then on native: a profile of zero contrast is the run without one (V1, the lowered
 problem compared exactly and the runs to the class R bound); saved planes, periodic
 statistics counted in units, a stop resumed, and a run that fails inside a unit (V16);
-and the refusals native adds.
+and the refusals native adds. The cases are ``index_profile_parity``'s.
 """
 
 import importlib.util
@@ -27,21 +27,26 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from bounds import UNIT_ROUNDOFF, assert_within, propagation_growth
-from index_profile_cases import FIBRE, INDEX, RADIUS, unframed
+from bounds import assert_within
+from index_profile_cases import RADIUS
+from index_profile_parity import (
+    ENERGY,
+    GRIDS,
+    INTERVALS,
+    KERR_PHASE,
+    LENGTH,
+    SPACES,
+    SPACING,
+    class_r_bound,
+    simulation,
+)
 from solprop.boundaries import SpatialAbsorber
-from solprop.driver import SimulationSettings
-from solprop.driver.simulation import Simulation
 from solprop.exceptions import BackendError
-from solprop.grid import EnvelopeGrid, FieldGrid, LineGrid, RadialGrid
+from solprop.grid import LineGrid
 from solprop.log import NullReporter
-from solprop.nonlinear.responses import KerrResponse
 from solprop.output.hdf5 import open_file
-from solprop.pulses import GaussianPulse, SpatialPulse
-from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
-from solprop.stepper import FixedSchedule, LowStorageRungeKutta, PIController
-from solprop.translate.index_profile import profile_lattice
+from solprop.stepper import FixedSchedule, PIController
 from solprop.transverse_profile import PowerLawProfile
 
 pytestmark = [
@@ -51,129 +56,6 @@ pytestmark = [
     ),
     pytest.mark.medium,
 ]
-
-SPACING = 25e-6
-"""The lattice's interval, m: inside the fibre's largest, ``z_p / 10``."""
-
-INTERVALS = 10
-LENGTH = INTERVALS * SPACING
-
-SPACES = {
-    # The smallest grids that resolve the guide's aperture at the band's top.
-    "radial": RadialGrid(3 * RADIUS, 128, collar_fraction=0.0),
-    "line": LineGrid(3 * RADIUS, 256, collar_fraction=0.0),
-}
-
-GRIDS = {
-    "envelope": EnvelopeGrid.from_limits(
-        LENGTH, 1064e-9, (1000e-9, 1150e-9), 0.3e-12, thg=False
-    ),
-    "field": FieldGrid.from_limits(LENGTH, 1064e-9, (1000e-9, 1150e-9), 0.3e-12),
-}
-
-KERR = 2.5e-22
-"""The Kerr response's chi3, m^2/V^2."""
-
-ENERGY = {False: 1e-12, True: 2e-8}
-"""The launch's energy, J: a linear beam, and one whose Kerr term changes the field by
-a tenth to a third of its norm over the run (measured by the test's guard)."""
-
-KERR_PHASE = 1.0
-"""The Kerr runs' nonlinear phase over the run, rad, at most: the case's stated
-Lipschitz assumption (``bounds.propagation_growth``)."""
-
-MARGIN = 4.0
-"""The safety factor of the class R bound, fixed before the runs."""
-
-
-def _lattice(space, length=LENGTH):
-    return profile_lattice(
-        FIBRE, space, z_start=0.0, save_planes=np.array([length]), spacing=SPACING
-    )
-
-
-def _simulation(
-    space,
-    grid,
-    *,
-    march="rk",
-    kerr=False,
-    backend="native",
-    profile=FIBRE,
-    save_planes=None,
-    stats=None,
-    **settings,
-):
-    """A ten-interval run of the 10 um beam through the fibre, on the lattice."""
-    planes = [LENGTH] if save_planes is None else save_planes
-    if march == "rk":
-        # The lattice's own positions, as the low-storage march takes them.
-        settings.setdefault(
-            "schedule", FixedSchedule.from_edges(_lattice(space).edges())
-        )
-    else:
-        settings.setdefault("integrator", LowStorageRungeKutta())
-    pulse = SpatialPulse(
-        GaussianPulse(wavelength=1064e-9, fwhm=100e-15, energy=ENERGY[kerr]), 10e-6
-    )
-    settings.setdefault("controller", PIController(rtol=1e-8, atol=0.0))
-    chosen = SimulationSettings(
-        save_planes=planes,
-        backend=backend,
-        index_planes=SPACING,
-        boundary_check=None,
-        stats=stats,
-        **settings,
-    )
-    return Simulation.from_free(
-        grid,
-        space,
-        SpatialMedium(INDEX, profile=profile),
-        [KerrResponse(KERR, thg=False)] if kerr else [],
-        pulse,
-        settings=chosen,
-        noise=None,
-        absorber=False,
-        frame=unframed(grid),
-    )
-
-
-def class_r_bound(space, grid, *, march, kerr):
-    """The relative normwise budget of two runs of one march on the lattice.
-
-    Both runs' roundings, per interval, relative to the state (``march_bounds``):
-
-    - the linear half, ``32 u``;
-    - each evaluation (seven a ``RungeKutta()`` step, four a low-storage one): the
-      remainder, which reaches the step scaled by ``dz |R| <= 1``
-      (:data:`~solprop.translate.index_profile.REMAINDER_STEP_LIMIT`): radially a
-      gather, an ``n_r``-term product and the column factor, ``2 (2 n_r + 16) u``; on
-      the line the transverse pair at Higham's ``eta = 7`` per level and the factor,
-      ``2 (4 eta d + 16) u``, ``d`` the transverse depth. A Kerr evaluation adds its
-      temporal round trip and the tensor's 30 roundings, ``2 (2 eta ceil(log2 n_to)
-      + 30) u``, and on the line its transverse pair;
-    - at most two planes an interval, each the radial pair of ``n_r``-term products,
-      ``2 (4 n_r + 16) u``, or the transverse pair, and the phase's ``sin``, ``cos``
-      and ``exp`` (16 roundings);
-    - the Kerr runs carry an early departure by at most ``exp(Phi)``
-      (:data:`KERR_PHASE`); :data:`MARGIN` over all.
-    """
-    eta = 7
-    evaluations = 7 if march == "rk" else 4
-    if isinstance(space, RadialGrid):
-        remainder = 2 * (2 * space.n_r + 16)
-        plane = 2 * (4 * space.n_r + 16)
-        transverse = 0
-    else:
-        depth = math.ceil(math.log2(space.x.size)) + math.ceil(math.log2(space.y.size))
-        transverse = 4 * eta * depth
-        remainder = 2 * (transverse + 16)
-        plane = 2 * (transverse + 16)
-    source = 2 * (2 * eta * math.ceil(math.log2(grid.n_to)) + 30 + transverse)
-    per_interval = 32 + evaluations * (remainder + (source if kerr else 0)) + 2 * plane
-    growth = propagation_growth(KERR_PHASE / LENGTH, LENGTH) if kerr else 1.0
-    return MARGIN * growth * INTERVALS * per_interval * UNIT_ROUNDOFF
-
 
 CASES = [
     (space, grid, march, kerr)
@@ -196,9 +78,9 @@ def test_ten_intervals_on_the_lattice_are_the_references(space, grid, march, ker
     """V14 on the CPU build: the planes and the remainder, with and without Kerr."""
     chosen, times = SPACES[space], GRIDS[grid]
     outputs = {
-        backend: _simulation(
-            chosen, times, march=march, kerr=kerr, backend=backend
-        ).run(progress="none")
+        backend: simulation(chosen, times, march=march, kerr=kerr, backend=backend).run(
+            progress="none"
+        )
         for backend in ("numpy_ref", "native")
     }
     reference = outputs["numpy_ref"].plane_field(-1, convention="fft")
@@ -209,7 +91,7 @@ def test_ten_intervals_on_the_lattice_are_the_references(space, grid, march, ker
     margin = assert_within(native, reference, bound, what=f"{space} {grid} {march}")
     # The profile moves the run by far more than the bound: the planes and the
     # remainder are what is compared, not a beam that ignores them.
-    plain = _simulation(
+    plain = simulation(
         chosen, times, march="rk", kerr=kerr, profile=None, schedule=None
     ).run(progress="none")
     moved = np.linalg.norm(plain.plane_field(-1, convention="fft") - reference)
@@ -221,8 +103,8 @@ def test_the_kerr_runs_are_nonlinear():
     """The guard of the Kerr rows: the response moves the run by far more than the
     bound (and its phase stays inside the stated :data:`KERR_PHASE`)."""
     space, grid = SPACES["line"], GRIDS["envelope"]
-    linear = _simulation(space, grid, kerr=False).run(progress="none")
-    nonlinear = _simulation(space, grid, kerr=True).run(progress="none")
+    linear = simulation(space, grid, kerr=False).run(progress="none")
+    nonlinear = simulation(space, grid, kerr=True).run(progress="none")
     scale = math.sqrt(ENERGY[True] / ENERGY[False])
     reference = nonlinear.plane_field(-1, convention="fft")
     change = np.linalg.norm(
@@ -235,13 +117,13 @@ def test_the_kerr_runs_are_nonlinear():
 def test_a_profile_of_zero_contrast_is_the_run_without_one_on_native():
     """V1 on native: the same lowered problem, and the runs to the class R bound."""
     space, grid = SPACES["radial"], GRIDS["envelope"]
-    zero = _simulation(
+    zero = simulation(
         space,
         grid,
         profile=PowerLawProfile(0.0, RADIUS),
         schedule=FixedSchedule.uniform(0.0, LENGTH, SPACING),
     )
-    plain = _simulation(
+    plain = simulation(
         space, grid, profile=None, schedule=FixedSchedule.uniform(0.0, LENGTH, SPACING)
     )
     # Structural (class P): a zero contrast lowers to no profile and no lattice.
@@ -255,7 +137,7 @@ def test_a_profile_of_zero_contrast_is_the_run_without_one_on_native():
 
 def _replay(save_planes, *, stats=None, backend="native"):
     space, grid = SPACES["radial"], GRIDS["envelope"]
-    return _simulation(
+    return simulation(
         space,
         grid,
         march="low-storage",
@@ -317,7 +199,7 @@ def test_a_failure_inside_a_unit_on_native_leaves_no_checkpoint(tmp_path):
     """
     path = tmp_path / "run.h5"
     space, grid = SPACES["radial"], GRIDS["envelope"]
-    simulation = _simulation(
+    run = simulation(
         space,
         grid,
         schedule=None,
@@ -326,7 +208,7 @@ def test_a_failure_inside_a_unit_on_native_leaves_no_checkpoint(tmp_path):
         dz_init=SPACING,
     )
     with pytest.raises(Exception) as caught:
-        simulation.run(path, progress="none")
+        run.run(path, progress="none")
     notes = " ".join(getattr(caught.value, "__notes__", []))
     assert "inside the unit of the index profile's lattice from z = 0 m" in notes
     with open_file(path) as stored:
@@ -338,13 +220,13 @@ def test_native_refuses_three_in_stage_terms_on_a_low_storage_line():
     """A response, a real-space collar and the remainder on the low-storage line."""
     grid = GRIDS["envelope"]
     space = LineGrid(8 * RADIUS, 1024, collar_fraction=0.55)
-    simulation = _simulation(
+    run = simulation(
         space,
         grid,
         march="low-storage",
         kerr=True,
         spatial_absorber=SpatialAbsorber(real_space=True),
     )
-    assert np.any(simulation.translate().transform.geometry.absorber_rate)
+    assert np.any(run.translate().transform.geometry.absorber_rate)
     with pytest.raises(BackendError, match="at most two in-stage terms"):
-        simulation.run(progress="none")
+        run.run(progress="none")

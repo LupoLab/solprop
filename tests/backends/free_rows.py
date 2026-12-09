@@ -20,7 +20,10 @@ oscillator), on the cases the retired ladders built:
 - the Cartesian plane carrying SEP 40's safety ramp over ten steps
   (:func:`ramped_case`, once ``test_kperp_collar.py``'s);
 - the radial collar's in-stage term beside a temporal rate ramped across the samples
-  (:func:`ramped_rate_case`).
+  (:func:`ramped_rate_case`);
+- a transverse index profile (SEP 57) on the radial and line grids
+  (:func:`profile_case`): its remainder alone in one evaluation, and ten intervals of
+  its lattice, the phase planes with it, on both marches, linear and with Kerr.
 
 A ladder compares one nonlinear evaluation (``derivative``), the statistics the
 session observes at the launch (``launch``, each statistic one by one), one step over
@@ -45,7 +48,10 @@ each bin (:func:`ramped_rate_bound`), relative to the reference's peak.
 coefficient, every plasma population's density or every Raman leaf's rows zeroed
 (``optmat_rows.without_kerr``, ``without_plasma``, ``without_raman``), the safety
 ramp's rate (:func:`without_ramp`) or the ramped temporal rate
-(:func:`without_ramped_rate`). Each guarded rung's reference must then move by more
+(:func:`without_ramped_rate`), or the index profile's wavenumber
+(``index_profile_parity.without_profile``, which leaves no active bin, so that every
+plane is the identity and the remainder zero). Each guarded rung's reference must then
+move by more
 than ``parity_ladder.DETECTION`` (a thousand) of that rung's bounds. The statistics at
 the launch read the launch, which no term has touched, so a row's ``launch`` rung is
 unguarded and its field rungs carry the guard.
@@ -94,10 +100,14 @@ from backends.optmat_rows import without_kerr, without_plasma, without_raman
 from backends.radial_absorber_cases import problem_for, radial_absorber_case
 from backends.spatial_cases import CHI3, LENGTH, QuadraticRate, make_problem
 from bounds import gamma, ladder_bound
+from index_profile_parity import GRIDS as PROFILE_GRIDS
+from index_profile_parity import SPACES as PROFILE_SPACES
+from index_profile_parity import class_r_bound, simulation, without_profile
 from legacy_geometry import LEGACY_GRID, bare_absorber
-from parity_ladder import Built, Reading, Row, Statistic, reference
+from parity_ladder import Built, Reading, Row, Statistic, masked_launch, reference
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.passes.transforms import to_time
+from solprop.backends.numpy_ref.planes import IndexPlanes
 from solprop.backends.session import ExecutionOptions
 from solprop.boundaries import SpatialAbsorber
 from solprop.driver import Simulation, SimulationSettings
@@ -911,7 +921,148 @@ def ramp_rows() -> list[Row]:
     return rows
 
 
+# --- a transverse index profile (SEP 57) -------------------------------------------
+
+
+def profile_case(route: str, march: str, *, kerr: bool) -> Built:
+    """Return the fibre on `route` over ten intervals of its lattice, on an envelope.
+
+    ``index_profile_parity``'s case: the 10 um beam on the smallest grid that resolves
+    the guide, ``RungeKutta()`` replaying the lattice's positions or the low-storage
+    march taking them; linear, or with its Kerr response.
+    """
+    grid = PROFILE_GRIDS["envelope"]
+    run = simulation(PROFILE_SPACES[route], grid, march=march, kerr=kerr)
+    return Built(run.translate(), run.run_request(), grid)
+
+
+def profile_steps_bound(route: str, march: str, kerr: bool, built: Built) -> float:
+    """Bound ten intervals of the lattice (``index_profile_parity.class_r_bound``).
+
+    The class R budget of the two runs, relative and normwise, which bounds the peak
+    departure relative to the peak no better than by the field's crest factor: the
+    budget is taken per element of the peak, times the square root of the elements.
+    """
+    budget = class_r_bound(PROFILE_SPACES[route], built.grid, march=march, kerr=kerr)
+    return ladder_bound(
+        "native",
+        budget * math.sqrt(built.problem.initial.field0.size),
+        built.grid.n_to,
+        1,
+    )
+
+
+def remainder_bound(built: Built) -> float:
+    """Bound the remainder's one evaluation at the launch, relative to its peak.
+
+    Radially ``C F diag(u) F^-1 E``: each backend forms ``F diag(u) F^-1`` with
+    ``n_r``-term products and applies it with another, so an element differs by at
+    most ``4 gamma(n_r)`` of its absolute summands ``|F| |u| |F^-1| |E|``, times the
+    column factor ``|kappa C|``, whose window, root and quotient add ``32 eps`` of it.
+    On the line, ``C fft2(-i kappa u ifft2 E)``: the transverse pair at Higham's
+    ``eta = 7`` per level, ``28 d eps`` with ``d`` the transverse depth, of the bins'
+    absolute sum ``N max |kappa u ifft2 E|``, times ``max C``, and the same ``32 eps``.
+    Divided by the peak of the reference's evaluation.
+    """
+    problem = built.problem
+    planes = IndexPlanes(problem, problem.shape[0])
+    profile = problem.transform.geometry.profile
+    launch = np.asarray(masked_launch(problem))
+    active = profile.active
+    eps = float(np.finfo(float).eps)
+    if problem.transform.geometry.kind == "radial":
+        n_r = problem.shape[0]
+        rows = np.abs(launch[..., active]).reshape(n_r, -1)
+        summands = np.abs(planes._forward) @ (
+            np.abs(planes._u)[:, None] * (np.abs(planes._inverse) @ rows)
+        )
+        factor = np.abs(planes._column_factor)
+        absolute = summands.reshape(n_r, launch.shape[1], -1) * factor[:, None, :]
+        bound = (4 * gamma(n_r) + 32 * eps) * float(np.max(absolute))
+    else:
+        n_x, n_y = problem.transform.geometry.shape
+        physical = np.fft.ifft2(
+            launch.reshape(n_y, n_x, *launch.shape[1:]), axes=(0, 1)
+        ).reshape(launch.shape)
+        weighted = np.abs(physical[..., active]) * np.abs(planes._u)[:, None, None]
+        weighted = weighted * np.abs(profile.wavenumber[active])
+        depth = math.ceil(math.log2(n_x)) + math.ceil(math.log2(n_y))
+        largest = float(np.max(obliquity_of(profile, planes)))
+        bound = (
+            (28 * depth * eps + 32 * eps)
+            * launch.shape[0]
+            * float(np.max(weighted))
+            * largest
+        )
+    return bound / float(np.max(np.abs(reference(built, "derivative"))))
+
+
+def obliquity_of(profile: Any, planes: IndexPlanes) -> np.ndarray:
+    """Return the line's column factor ``C`` on the active bins, ``(columns, bins)``."""
+    from solprop.translate.index_profile import obliquity  # noqa: PLC0415
+
+    return obliquity(profile, planes._kperp_sq)[:, profile.active]
+
+
+PROFILE_WHY = (
+    "a transverse index profile's phase planes, applied by the march at the lattice's "
+    "planes, and its remainder in every stage, are the reference's"
+)
+
+
+def profile_rows() -> list[Row]:
+    """Return the index profile's rows: the remainder alone, and ten intervals."""
+    rows = [
+        free_row(
+            name=f"{route} index profile remainder",
+            route=route,
+            response="none",
+            features="SEP 57 transverse index profile: its remainder in one evaluation",
+            why=f"On the {route} grid a transverse index profile's remainder, the "
+            "windowed obliquity term in the stage, is the reference's.",
+            bound_note="The remainder's products or transverse pair and its column "
+            "factor, of their absolute summands, relative to the reference's peak "
+            "(remainder_bound).",
+            build=partial(profile_case, route, "rk", kerr=False),
+            switch_off=without_profile,
+            rungs={"derivative": remainder_bound},
+        )
+        for route in ("radial", "line")
+    ]
+    for route, march, kerr in (
+        ("radial", "rk", False),
+        ("radial", "low-storage", True),
+        ("line", "rk", True),
+        ("line", "low-storage", False),
+    ):
+        response = "kerr" if kerr else "none"
+        rows.append(
+            free_row(
+                name=f"{route} index profile {march} {response} ten intervals",
+                route=route,
+                stepper="rk" if march == "rk" else "low storage",
+                response=response,
+                features="SEP 57 transverse index profile: the phase planes and the "
+                "remainder over ten intervals of the lattice",
+                why=f"On the {route} grid, {PROFILE_WHY}: ten intervals of the "
+                f"{march} march on the lattice's schedule.",
+                bound_note="The class R budget of the two runs "
+                "(index_profile_parity.class_r_bound), per element of the peak.",
+                build=partial(profile_case, route, march, kerr=kerr),
+                switch_off=without_profile,
+                rungs={"steps": partial(profile_steps_bound, route, march, kerr)},
+            )
+        )
+    return rows
+
+
 @functools.cache
 def rows() -> tuple[Row, ...]:
     """Return every row of the free-space ladders."""
-    return (*cartesian_rows(), *line_rows(), *radial_rows(), *ramp_rows())
+    return (
+        *cartesian_rows(),
+        *line_rows(),
+        *radial_rows(),
+        *ramp_rows(),
+        *profile_rows(),
+    )
