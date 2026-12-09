@@ -120,10 +120,8 @@ def _meta(binding):
     return json.loads(json.dumps(binding.metadata(), allow_nan=False))
 
 
-@pytest.mark.parametrize("window", ["window", None])
-def test_the_cubic_replacement_asks_for_order_three_on_the_reduced_route(fake, window):
-    changes = {} if window else {"atomic_window": None}
-    descriptor = _descriptor(**changes)
+def test_the_cubic_replacement_asks_for_order_three_on_the_reduced_route(fake):
+    descriptor = _descriptor()
     with pytest.warns(TDSEUnqualifiedModelWarning, match="custom TDCIS basis") as seen:
         binding = tdse.prepare_binding(descriptor, TDSEExecution(max_batch_rows=2), 3)
     assert len(seen) == 1 and "escaped-electron" not in str(seen[0].message)
@@ -133,13 +131,13 @@ def test_the_cubic_replacement_asks_for_order_three_on_the_reduced_route(fake, w
     assert fake.prepared == [(atom, native, gauge, tiny_argon_basis().cut_energy)]
     assert fake.prepare_options == [{}]
     atomic = descriptor.atomic_window
-    samples = _N if atomic is None else atomic.samples
+    assert atomic is not None
     assert [arguments["rows"] for arguments in fake.plan_arguments] == [1, 2]
     for arguments in fake.plan_arguments:
         assert arguments == {
             "rows": arguments["rows"],
             "spacing": descriptor.spacing,
-            "samples": samples,
+            "samples": atomic.samples,
             "max_step_au": 0.05,
             "field": "electric_field",
             "shadow_order": 3,

@@ -42,18 +42,17 @@ def _descriptor(**changes):
 
 
 @pytest.mark.parametrize(
-    ("kerr_model", "window", "order", "gated"),
+    ("kerr_model", "window", "order"),
     [
-        ("optmat_cubic", "window", 3, True),
-        ("optmat_cubic", None, 3, False),
-        ("tdse_native", "window", 1, True),
-        ("tdse_native", None, 1, True),
-        ("optmat_complement", "window", 1, True),
-        ("optmat_complement", None, 1, True),
+        ("optmat_cubic", "window", 3),
+        ("tdse_native", "window", 1),
+        ("tdse_native", None, 1),
+        ("optmat_complement", "window", 1),
+        ("optmat_complement", None, 1),
     ],
 )
-def test_the_descriptor_records_the_model_and_gates_a_windowed_remainder(
-    kerr_model, window, order, gated
+def test_the_descriptor_records_the_model_and_gates_the_remainder(
+    kerr_model, window, order
 ):
     changes = {"kerr_model": kerr_model}
     if kerr_model == "optmat_complement":
@@ -71,7 +70,8 @@ def test_the_descriptor_records_the_model_and_gates_a_windowed_remainder(
     assert record["setup"]["restart"] == "every_evaluation"
     assert (descriptor.shadow_order, descriptor.outputs) == (order, "total_current")
     assert descriptor.model == "tdcis" and descriptor.whole_atom
-    assert descriptor.gated is gated
+    # The cubic replacement always has a window, so every argon remainder is gated.
+    assert descriptor.gated
     # The native remainder is the one whose provider order is one.
     assert descriptor.native_remainder is (order == 1)
     assert (descriptor.source_gate() is None) is (window is None)

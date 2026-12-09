@@ -1050,6 +1050,7 @@ class TDSEGasResponse:
         self._validate_cubic_ratio()
         self._resolve_window()
         self._require_native_window()
+        self._require_cubic_window_and_sphere()
         if self.drive_band is not None:
             if not isinstance(self.drive_band, TDSEDriveBand):
                 raise MaterialError("drive_band must be a TDSEDriveBand record or None")
@@ -1194,6 +1195,30 @@ class TDSEGasResponse:
             raise MaterialError(
                 "an atomic window requires kerr_model='tdse_native': the window's "
                 "gate is the gate of the native source"
+            )
+
+    def _require_cubic_window_and_sphere(self) -> None:
+        """Require the window and the closure sphere of an argon cubic replacement."""
+        basis = self.basis
+        if not isinstance(basis, TDCISBasis) or self.kerr_model != "optmat_cubic":
+            return
+        if self.atomic_window is None:
+            raise MaterialError(
+                "TDCIS with kerr_model='optmat_cubic' requires an atomic window: "
+                "without one the remainder is ungated and has no edge term, and a "
+                "current that still rings at the end of the lattice is cut by the "
+                "collar alone; leave atomic_window='auto' or give a TDSEAtomicWindow"
+            )
+        # The provider's rule for the closure sphere, stated on the record: the
+        # largest element edge strictly below the gauge radius, with two elements
+        # inside it. The velocity gauge is refused before this.
+        assert basis.gauge_radius is not None
+        if basis.radial_edges.index(basis.gauge_radius) < 3:
+            raise MaterialError(
+                "TDCIS with kerr_model='optmat_cubic' needs the escaped-electron "
+                "closure, whose sphere is the largest element edge below "
+                "gauge_radius with two elements inside it: gauge_radius must be "
+                "the fourth radial edge or beyond"
             )
 
     @property

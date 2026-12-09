@@ -106,9 +106,20 @@ def test_the_response_admits_the_cubic_replacement_and_the_native_control():
     # The window is admitted with the cubic replacement: its remainder is gated.
     assert cubic.atomic_window == TDSEAtomicWindow(duration=8e-15, taper=1e-15)
     assert argon_response(atomic_window="auto").atomic_window == TDSEAtomicWindow()
-    assert argon_response(atomic_window=None).atomic_window is None
+    # It is required with it: without one the remainder would be ungated.
+    with pytest.raises(MaterialError, match="requires an atomic window"):
+        argon_response(atomic_window=None)
     native = argon_response(kerr_model="tdse_native")
     assert native.kerr_model == "tdse_native"
+    whole = argon_response(kerr_model="tdse_native", atomic_window=None)
+    assert whole.atomic_window is None
+    # The closure's sphere needs two elements inside it: a gauge radius at the third
+    # edge has none, which the cubic replacement refuses and the control admits.
+    inner = tiny_argon_basis(gauge_radius=1.0 * A0)
+    with pytest.raises(MaterialError, match="the fourth radial edge or beyond"):
+        argon_response(inner)
+    assert argon_response(inner, kerr_model="tdse_native").basis == inner
+    assert argon_response(tiny_argon_basis(gauge_radius=2.0 * A0)).basis.gauge_radius
     # The consistency policy is admitted, as for haCC.
     policy = TDSEConsistency(warn=0.2)
     assert argon_response(consistency=policy).consistency == policy

@@ -347,11 +347,13 @@ inside the box. They equal the closed current's orders while the field has no co
 near or above the ionisation threshold; near the model's bound lines the difference
 has not been measured. The provider puts the closure sphere at the largest element edge strictly below
 the gauge radius and needs at least two elements inside it, so the gauge radius must be
-the fourth edge of the axis or beyond. The velocity gauge is refused with the cubic
-replacement when the response is declared (`MaterialError`); a mixed gauge whose radius
-is too small is refused when the propagation plans are built (`BackendError`), after
-the model is prepared and the consistency check has run. The native control still runs
-in both cases and is recorded as lacking the closure. The closure takes the frozen 3s
+the fourth edge of the axis or beyond. The velocity gauge and a mixed gauge whose
+radius is too small are both refused with the cubic replacement when the response is
+declared (`MaterialError`). The native control still runs in both cases and is recorded
+as lacking the closure. The cubic replacement also needs an
+[atomic window](#the-atomic-window), which is the default: without one its remainder
+would have no gate, and a current that still rings at the end of the lattice would be
+cut by the grid's collar alone. The closure takes the frozen 3s
 and 3p orbitals to lie inside its sphere. The provider returns a loose estimate of what
 the closure neglects with every call (about a tenth of the peak current on the strongest
 row of the first runs); it has no term for the orbitals' tails. The provider computes the two orders on a record truncated at the
