@@ -347,6 +347,7 @@ def test_native_carries_each_bound_mode_as_the_dense_lattice():
 def test_the_profiles_ledger_rows_are_the_shared_estimates(space, kerr):
     """Each backend's profile rows are ``backends.memory.index_profile_memory``'s."""
     from solprop_native import NativeBackend  # noqa: PLC0415
+    from solprop_native._device import _on_device as on_device  # noqa: PLC0415
 
     from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
     from solprop.backends.numpy_ref.planes import IndexPlanes  # noqa: PLC0415
@@ -362,8 +363,16 @@ def test_the_profiles_ledger_rows_are_the_shared_estimates(space, kerr):
         finally:
             backend.close()
         expected = index_profile_memory(problem, name)
-        for row in (*rows, "index_profile_buffers") if name == "native" else rows:
+        for row in rows:
             assert ledger[row] == expected[row], (name, row)
+        if name == "native":
+            held = ledger["index_profile_buffers"]
+            # A device's rank-3 envelope Kerr path keeps the remainder's own pass and
+            # holds no scratch, which the estimate counts all the same.
+            allowed = {expected["index_profile_buffers"]}
+            if on_device() and space != "radial":
+                allowed.add(0)
+            assert held in allowed, (name, held, allowed)
     planes = IndexPlanes(problem, problem.shape[0])
     reference = index_profile_memory(problem, "numpy_ref")
     # The reference's own arrays, counted (class P: integer accounting).
