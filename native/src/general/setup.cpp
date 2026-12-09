@@ -592,7 +592,10 @@ void GeneralWorkspace::allocate_transforms(const std::size_t columns,
                                     tail_transform_rows, problem_.dims.n_modes);
     }
   }
-  if (use_chunked_blas_for_projection()) {
+  // A retained projection packs its chunks' columns on every build
+  // (`chunk_projection`).
+  if (use_chunked_blas_for_projection() ||
+      (problem_.dims.node_chunk < problem_.dims.n_nodes && retained_projection())) {
     const bool stacked = !problem_.transform.projection_coarse_matrix.empty();
     const auto projection_rows =
         stacked ? 2 * problem_.dims.n_modes : problem_.dims.n_modes;
@@ -735,6 +738,15 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
       retained_node_ = ComplexView2("solprop_native.transform.retained_node",
                                     chunk_rows, problem_.dims.n_omega);
     }
+    retained_projection_ = retained_synthesis_ && retained_projection();
+    if (retained_projection_) {
+      retained_projected_ = ComplexView2("solprop_native.transform.retained_projected",
+                                         temporal_columns, problem_.dims.n_omega);
+      // The node rows' forward spectra, `n_to / 2 + 1 <= n_to` bins a row, in the
+      // node field buffer (an unmanaged view of its leading elements).
+      retained_spectra_ =
+          ComplexView2(node_complex_.data(), chunk_rows, projected_spectrum_size());
+    }
   }
   if (problem_.dims.family == FieldFamily::envelope) {
     projected_complex_ = ComplexView2("solprop_native.response.projected_complex",
@@ -751,12 +763,14 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
     absorber_complex_ = ComplexView2("solprop_native.absorber.fine_complex",
                                      temporal_columns, problem_.dims.n_to);
   } else {
-    projected_real_ =
-        pack ? RealView2(Kokkos::subview(forward_pack_,
-                                         pack_slice(absorber_rows, temporal_columns),
-                                         Kokkos::ALL))
-             : RealView2("solprop_native.response.projected_real", temporal_columns,
-                         problem_.dims.n_to);
+    // A retained projection forms the projected spectrum without the modes' time rows.
+    if (!retained_projection_)
+      projected_real_ =
+          pack ? RealView2(Kokkos::subview(forward_pack_,
+                                           pack_slice(absorber_rows, temporal_columns),
+                                           Kokkos::ALL))
+               : RealView2("solprop_native.response.projected_real", temporal_columns,
+                           problem_.dims.n_to);
     polarisation_real_ = separable_aliased_
                              ? projected_real_
                              : RealView2("solprop_native.response.polarisation_real",
@@ -1344,7 +1358,7 @@ void GeneralWorkspace::seed_modal_wisdom() {
     seed_row_fft_wisdom(fft_space_for_rows(projected_complex_), projected_complex_,
                         projected_spectrum_, KokkosFFT::Direction::forward);
     graph::deep_copy(execution_space_, projected_complex_, Complex{});
-  } else {
+  } else if (!retained_projection_) {
     seed_row_fft_wisdom(fft_space_for_rows(projected_real_), projected_real_,
                         projected_spectrum_, KokkosFFT::Direction::forward);
     graph::deep_copy(execution_space_, projected_real_, 0.0);
@@ -1513,6 +1527,29 @@ void GeneralWorkspace::plan() {
     if (const auto tail = problem_.dims.n_nodes % problem_.dims.node_chunk; tail != 0)
       retained_tail_inverse_plan_ = plan_rows(tail);
   }
+  if (retained_projection_) {
+    const auto plan_rows = [&](const std::size_t count) {
+      const auto rows = std::make_pair(std::size_t{0}, count);
+      const RealView2 polarisation =
+          Kokkos::subview(polarisation_real_, rows, Kokkos::ALL());
+      const ComplexView2 spectra =
+          Kokkos::subview(retained_spectra_, rows, Kokkos::ALL());
+      const auto& space = fft_space_for_rows(polarisation);
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+      seed_row_fft_wisdom(space, polarisation, spectra, KokkosFFT::Direction::forward);
+#endif
+      auto plan = std::make_unique<ForwardRealPlan>(
+          space, polarisation, spectra, KokkosFFT::Direction::forward, axis);
+      graph::deep_copy(execution_space_, polarisation, 0.0);
+      graph::deep_copy(execution_space_, spectra, Complex{});
+      return plan;
+    };
+    retained_forward_plan_ = plan_rows(problem_.dims.node_chunk);
+    if (const auto tail = problem_.dims.n_nodes % problem_.dims.node_chunk; tail != 0)
+      retained_tail_forward_plan_ = plan_rows(tail);
+    // Only the retained bins are written from here on (`project_retained`).
+    graph::deep_copy(execution_space_, projected_spectrum_, Complex{});
+  }
   if (problem_.dims.family == FieldFamily::envelope) {
     forward_complex_plan_ = std::make_unique<ComplexPlan>(
         fft_space_for_rows(projected_complex_), projected_complex_, projected_spectrum_,
@@ -1525,9 +1562,10 @@ void GeneralWorkspace::plan() {
           fft_space_for_rows(projected_coarse_complex_), projected_coarse_complex_,
           projected_coarse_spectrum_, KokkosFFT::Direction::forward, axis);
   } else {
-    forward_real_plan_ = std::make_unique<ForwardRealPlan>(
-        fft_space_for_rows(projected_real_), projected_real_, projected_spectrum_,
-        KokkosFFT::Direction::forward, axis);
+    if (!retained_projection_)
+      forward_real_plan_ = std::make_unique<ForwardRealPlan>(
+          fft_space_for_rows(projected_real_), projected_real_, projected_spectrum_,
+          KokkosFFT::Direction::forward, axis);
     absorber_real_plan_ = std::make_unique<ForwardRealPlan>(
         fft_space_for_rows(absorber_real_), absorber_real_, absorber_spectrum_,
         KokkosFFT::Direction::forward, axis);
@@ -1893,6 +1931,8 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       {"stage_inverse", bytes(stage_inverse_)},
       {"fine_spectrum", bytes(fine_spectrum_)},
       {"retained_synthesis", bytes(retained_modal_, retained_node_)},
+      // Its forward spectra alias the node field (`node_field`).
+      {"retained_projection", bytes(retained_projected_)},
       {"fine_gaps", bytes(fine_gaps_, separable_gaps_)},
       {"modal_time", modal},
       {"node_field", node},

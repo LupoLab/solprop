@@ -76,6 +76,9 @@ void GeneralWorkspace::stage_to_host(const std::size_t stage,
       destination[column * problem_.dims.n_omega + index] = host(column, index);
 }
 
+// The whole projected spectrum, every fine bin. The stage reads only the retained ones
+// (at `crop_index_`); where a radial route projects after cropping (the held plasma's
+// currents, a retained projection) the others are zero.
 std::vector<Complex> GeneralWorkspace::projected_to_host(const bool coarse) {
   if (!stages_ready_)
     throw std::logic_error("no trial stages have been evaluated");

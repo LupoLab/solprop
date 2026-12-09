@@ -640,6 +640,14 @@ public:
   // and transforms each node (`retained_synthesis`).
   bool retained_synthesis() const noexcept;
   void synthesise_retained(std::size_t first_node, std::size_t node_count);
+  // Its mirror: each node's response transformed, its retained bins projected and
+  // accumulated over the chunks (`retained_projection`).
+  bool retained_projection() const noexcept;
+  void project_retained(std::size_t first_node, std::size_t node_count,
+                        bool first_chunk);
+  // The scaled projection's columns of one chunk, packed where they are not the whole
+  // matrix.
+  RealView2 chunk_projection(std::size_t first_node, std::size_t node_count);
   void packed_radial_gemm(const RealView2& matrix, const ComplexView2& source,
                           const ComplexView2& destination);
   bool use_blas_for_synthesis() const noexcept;
@@ -825,6 +833,12 @@ public:
   // The retained synthesis's coarse modal and node spectra.
   ComplexView2 retained_modal_, retained_node_;
   bool retained_synthesis_ = false;
+  // The retained projection's modal accumulator, `(n_modes, n_omega)`, and its node
+  // rows' forward spectra, `(node_chunk, n_to / 2 + 1)`, which alias the node field
+  // buffer: its rows are dead between the response, which reads them, and the next
+  // chunk's synthesis, which writes them.
+  ComplexView2 retained_projected_, retained_spectra_;
+  bool retained_projection_ = false;
   RealView2 modal_real_, node_real_, polarisation_real_, projected_real_;
   RealView2 projected_coarse_real_, projected_stacked_real_, absorber_real_;
   RealView2 coarse_time_real_;
@@ -1056,6 +1070,9 @@ public:
   // The retained synthesis's node transforms, full and tail chunks: from the leading
   // rows of the modal time buffer, which then holds node spectra, to the node field.
   std::unique_ptr<ComplexPlan> retained_inverse_plan_, retained_tail_inverse_plan_;
+  // The retained projection's node transforms, full and tail chunks: from the node
+  // polarisation to the forward spectra in the node field buffer.
+  std::unique_ptr<ForwardRealPlan> retained_forward_plan_, retained_tail_forward_plan_;
   // solprop's general modal route; null on every other route.
   std::unique_ptr<GeneralModalSource> general_;
   bool absorber_quiet_ = false;

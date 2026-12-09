@@ -417,6 +417,15 @@ spectrum only: `radial_filament_256` 0.928 at one thread, 0.954 at 16; the Raman
 over three-mode `ctc`'s modal products rather than its node drives: 0.884 at 16, at the cost
 of more FFT plans (a `ctc` worker's wall time, construction included, 16.3 → 17.7 s).
 
+The projection's mirror, on an Apple M5 Max at six threads (2026-12-09, `index_radial_plain`
+of the `sep57` set: 200 radial nodes in two chunks of 100, 40 961 bins, 163 840 fine
+samples, ten intervals; two interleaved runs a side on a shared machine): 11.6 → 9.3 s
+(0.80). Under the Kokkos region timer the projection and the modes' forward transform took
+4.59 + 0.81 s and the projection, its node transforms included, now 3.07 s; the projection
+GEMM about halves (2 `n_omega` interleaved columns against `n_to` real samples), and the
+crop, the scatter and the extra transform rows cost about 0.1 s. Peak RSS 6.49 → 6.39 GB:
+the modes' fine time rows (262 MB) go, a modal accumulator on the bins (131 MB) comes.
+
 ### Radial analytic chunk dispatch
 
 Partial radial node chunks through the interleaved real GEMM, instead of a scalar
