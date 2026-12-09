@@ -149,4 +149,4 @@ grid's mode spacings and the provider's, extrapolated to infinite resolution, ag
 lattice's error; the provider at its default 64 elements is low by an amount that grows
 as the square of the mode order (issue #980).
 
-This page describes [SEP 57](../../dev/seps/sep-0057-transverse-index-structure.md).
+This page describes [SEP 57](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0057-transverse-index-structure.md).

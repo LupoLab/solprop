@@ -6,7 +6,7 @@
 | **Title** | A transverse index profile on the free-space grids |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the flux measure); [SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md) (transverse boundaries) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Opus 5.5 (AI), for John Travers, on `feature/sep-0057-transverse-index-structure` |
-| **Manual pages** | — |
+| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0057-transverse-index-structure` ([#987](https://github.com/LupoLab/solprop/pull/987)); started 2026-12-09, complete 2026-12-09; the device builds run on an NVIDIA A40 and an AMD Instinct MI325X; left over: [#990](https://github.com/LupoLab/solprop/issues/990), [#991](https://github.com/LupoLab/solprop/issues/991), [#992](https://github.com/LupoLab/solprop/issues/992), [#993](https://github.com/LupoLab/solprop/issues/993), [#994](https://github.com/LupoLab/solprop/issues/994), [#988](https://github.com/LupoLab/solprop/issues/988) |
+| **Manual pages** | [Guides on a free-space grid](../../../guide/free-space/guides.md), [The free-space model](../../../guide/free-space/model.md#a-transverse-index-profile), [Spatial decompositions](../../../guide/setup/spatial-decompositions.md#a-guide-on-a-free-space-grid), [Choosing a stepper](../../../guide/numerics/choosing-a-stepper.md), [Execution resources](../../../guide/performance/resources.md) and the gallery examples `plot_13_graded_index_fibre`, `plot_14_graded_index_offset_launch` and `plot_15_graded_index_taper`; developer pages [Kernel contract](../../kernel-contract.md) and [Benchmarks](../../benchmarks.md) |
 
 ## Part I — Proposal
 
@@ -108,17 +108,17 @@ along it: a gas jet, or a thermal lens. Issue #371 names these. It is left there
 
 ### 3. Context
 
-**The free-space routes** ([the free-space model](../../guide/free-space/model.md)).
+**The free-space routes** ([the free-space model](../../../guide/free-space/model.md)).
 The state is the field in transverse spatial frequencies: Hankel columns $k_r$ on a
 `RadialGrid`, Fourier columns on a `FreeGrid` or a `LineGrid`. The linear operator is
 exact and diagonal there, $D = -i(k_z - \text{frame})$ with
 $k_z = \sqrt{k^2 - k_\perp^2}$ and $k = n(\omega)\,\omega/c$ the same at every point.
 The interaction-picture marches take it as an exponential
-([the solver](../../guide/numerics/solver.md)). The nonlinear polarisation is evaluated
+([the solver](../../../guide/numerics/solver.md)). The nonlinear polarisation is evaluated
 pointwise in real space and returned with the prefactor
 $-i\omega^2/(2\varepsilon_0 c^2 k_z)$ of each column. Energy is the axial flux, with the
 admittance $\varepsilon_0 c^2 k_z/\omega$ of each column
-([energy and flux in a medium](../../guide/free-space/flux.md)).
+([energy and flux in a medium](../../../guide/free-space/flux.md)).
 
 Where the pieces are:
 
@@ -164,7 +164,7 @@ frequency. It does not scale to a matrix over the points of a grid, as #371 note
 **State copies.** On a Cartesian grid `RungeKutta()` holds 13 copies of the state on
 `numpy_ref` and 15 on native, and `LowStorageRungeKutta()` four or five; native holds
 one fewer only without an in-stage term
-([choosing a stepper](../../guide/numerics/choosing-a-stepper.md)).
+([choosing a stepper](../../../guide/numerics/choosing-a-stepper.md)).
 
 **Issues.**
 
@@ -189,7 +189,7 @@ one fewer only without an in-stage term
 ### 4. Theory
 
 Fields are in the frequency domain, in the internal convention of
-[conventions](../conventions.md) §2: the one the routes' operator $D$ is written in, with
+[conventions](../../conventions.md) §2: the one the routes' operator $D$ is written in, with
 a forward wave $e^{-i k_z z}$. In the optics convention of the manual every $i$ below
 changes sign. $\mathbf r$ is the transverse position, and $B$ and $F$ are the inverse
 and forward transverse transforms of the grid.
@@ -524,7 +524,7 @@ Four things follow for the design.
   which shortens as the core narrows, and of the length over which the profile
   changes. Units are of unequal length (§4.4).
 - The light a changing index reflects is bounded by the routes' adiabatic certificate
-  ([energy and flux in a medium](../../guide/free-space/flux.md)), applied to the local
+  ([energy and flux in a medium](../../../guide/free-space/flux.md)), applied to the local
   wavenumber $k + U$ at every point of the grid: $\Lambda$ is half the total variation
   of $\ln(k + U)$ along the path at a fixed point, and the bound takes the largest over
   the points and the active band. The axis and the profile's edge do not suffice. Under
@@ -1519,8 +1519,8 @@ elements and not of this proposal; it is issue #980.
     three core radii on a grid wide enough for the radiated light not to return. The
     boundary monitor's verdict is therefore not part of the test.
 - **Decisions:** the field is evaluated at the guide's nodes from the state's own
-  Bessel (radial) or Fourier (Cartesian, line) series, as the brief suggested, so the
-  tolerance has no interpolation term. The guide's E/H are sampled again from its
+  Bessel (radial) or Fourier (Cartesian, line) series, so the tolerance has no
+  interpolation term. The guide's E/H are sampled again from its
   sampling at the output's own frequencies, as the general route's reconstruction
   samples them, so an envelope run is projected bin by bin.
 - **Verification** (Apple M5 Max, `numpy_ref`):
@@ -1721,6 +1721,60 @@ elements and not of this proposal; it is issue #980.
 - **Cost:** source +317 (native and Python), tests +129, benchmarks +181.
 - **Handoff:** phase 7 records V23 and closes the SEP.
 
+### Phase 7 — Documentation
+
+- **Scope:** phase 7 of §11, 2026-12-09. Opus 5.5 (AI) for John Travers on
+  `feature/sep-0057-transverse-index-structure`, commits 012e3551 (the manual's pages,
+  with phase 4), c218bd81 (the worked examples and the profile's memory), e291df04 (the
+  benchmarks page, with phase 6) and the commit that adds this report and sets `Final`.
+- **Delivered:**
+  - The pages of §8: a new page, `docs/guide/free-space/guides.md` (the profile, the
+    lattice, the remainder, the refusals, tapers and the adiabatic certificate,
+    `mode_amplitudes`), ending with a link to this SEP; a section of
+    `free-space/model.md`; a section of `setup/spatial-decompositions.md`; the defaults
+    row and the rule on defaults in `numerics/choosing-a-stepper.md`; the profile's
+    memory in `performance/resources.md`; `docs/dev/kernel-contract.md` (phases 1, 3
+    and 5) and `docs/dev/benchmarks.md` (phase 6).
+  - Three worked examples in the gallery, `docs/tutorials/free_space/`, with their
+    output committed: `plot_13_graded_index_fibre` (self-imaging and the first
+    sidebands of geometric parametric instability, V23),
+    `plot_14_graded_index_offset_launch` (an offset launch on a Cartesian grid, its
+    centroid swinging with period $2z_p$) and `plot_15_graded_index_taper` (`LP01`
+    through a linear taper, its waist following $\sqrt a$).
+- **V23** (`plot_13`, the fibre of §2 on 200 radial points, 1 ps at 500 kW over 5 cm,
+  limits 600 nm to 2.4 µm, `fused_silica()`): the anti-Stokes line stands at 690 nm,
+  153.0 THz from the pump. The full mismatch of the fundamental mode comes nearest to
+  $2\pi/z_p$ at 149.0 THz (it never reaches it on this silica law), the general modal
+  route puts the line at 152.3 THz for the same fibre, and the formula with $\beta_2$
+  alone at 125 THz. The grid is 24 % from the 123.5 THz measured in [1], as the modal
+  route is (SEP 55, its V17): the gap is the silica law's higher orders, not the
+  grid. The Stokes light is a broad band from about 1.95 to 2.25 µm, carried in every
+  radial mode. The grid's active band reaches 4.8 µm, where the silica law is
+  extrapolated as transparent and warns; the run puts no light there.
+- **Deviations from the proposal:**
+  - *V23's reference* is the full mismatch and the modal route, with the distance from
+    123.5 THz reported, rather than 125 THz, which keeps only $\beta_2$.
+  - *The examples are in `docs/tutorials/free_space/`*, the gallery's free-space folder;
+    `docs/examples/` has none.
+  - *No new figure* for `setup/spatial-decompositions.md`; its section is text.
+  - *The example runs ten times the experiment's power over 5 cm* so that the sidebands
+    grow within the gallery's budget; it says so.
+- **Decisions:** none beyond the examples' parameters.
+- **Verification:** `poe docs-examples` ran the three examples; the documentation build
+  under `-W -n` passes in CI on the pull request. `tests/test_seps.py`, codespell and
+  `git diff --check` on this file.
+- **Sources checked:** none new.
+- **Limitations:** the comparison with [1] at the experiment's power and length is a
+  user's run (§7), as for SEP 55.
+- **Open questions:** none. Q1 to Q6 are decided; what this SEP did not measure or make
+  is in #990 to #994, and #980 and #988 stay open.
+- **Cost:** compared with §6.4's estimates (750 lines of Python source, 950 native,
+  1 700 of tests, 450 of documentation), the SEP added about 3 190 lines of Python
+  source and 1 430 native (2.7 times the source estimate, docstrings included), 4 110
+  of tests (2.4 times) and 670 of manual pages and examples, beside the benchmarks'
+  181.
+- **Handoff:** none; the SEP is `Final`.
+
 ## Part III — History
 
 - 2026-12-08: Drafted. The measurements of §4.2, §4.4, §6.1 and §7 were made the same
@@ -1802,6 +1856,7 @@ elements and not of this proposal; it is issue #980.
   continues.
 - 2026-12-09: Phase 6 reported in Part II; Q4 to Q6 decided, issues #990 to #994
   opened for what it did not measure or make.
+- 2026-12-09: Phase 7 reported; Final; archived.
 
 ### AI review — 2026-12-08
 
