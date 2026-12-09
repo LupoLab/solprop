@@ -7,9 +7,10 @@
 Skipped unless Pyroraptor is importable. The check runs in a subprocess with one
 OpenMP thread, as the helium one does. It resolves the provider's two argon presets
 through ``tdcis_preset`` and compares them with the records the fake-provider tests
-use, and it evaluates one cubic-replacement call of the tiny argon basis through the
-binding and again directly on the provider, with the rows and the plan the binding
-asked for. It qualifies nothing about the atomic physics.
+use, and it evaluates one call of the tiny argon basis through the binding and again
+directly on the provider, with the rows and the plan the binding asked for, for the
+cubic replacement and for the complement. It qualifies nothing about the atomic
+physics.
 """
 
 import json
@@ -53,62 +54,66 @@ for variant in ("standard", "fast"):
     }
 grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
 basis = tiny_argon_basis()
-response = argon_response(basis, atomic_window=TDSEAtomicWindow(8e-15, 1e-15))
-descriptor = TDSEDescriptor.from_response(response, grid)
-with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter("always")
-    binding = tdse.prepare_binding(descriptor, TDSEExecution(max_batch_rows=2), 2)
-report["warnings"] = sorted({one.category.__name__ for one in caught})
 t = grid.t_fine
 field = 2e9 * np.exp(-((t / 3e-15) ** 2)) * np.cos(2.35e15 * t)
 fields = np.stack([field, 0.5 * field])
-binding.reserve(1)
-result = binding.evaluate(fields, z=0.0, purpose="startup")
-metadata = binding.metadata()
-plans = metadata["plans"]
-binding.close()
-
-# The same rows on the provider itself: the gated drive inside the window, on a plan
-# with the arguments the binding's plans record.
-window = descriptor.atomic_window
-span = slice(window.first, window.last + 1)
-drive = np.ascontiguousarray(fields[:, span] * descriptor.source_gate()[span])
 provider = _pyroraptor._load_provider()
 atom, native, gauge = _pyroraptor._hacc_objects(provider, hacc, basis)
-with hacc.prepare(atom, native, gauge=gauge, cut_energy=basis.cut_energy) as model:
-    with hacc.ResponsePlan(
-        model, rows=2, spacing=descriptor.spacing, samples=window.samples,
-        max_step_au=basis.max_step_au, shadow_order=3, shadow_route="reduced",
-        outputs="total_current",
-    ) as plan:
-        direct = plan.evaluate(drive)
-orders = direct.shadow_total_current
-inside = (
-    result.total_current[:, span],
-    result.first_order_current[:, span],
-    result.third_order_current[:, span],
-)
-outside = np.ones(fields.shape[1], dtype=bool)
-outside[span] = False
-report.update(
-    shape=list(result.total_current.shape),
-    shadow_orders=list(result.shadow_orders),
-    closure=metadata["hacc"]["closure"],
-    closed=[plan["total_current_closed"] for plan in plans.values()],
-    routes=sorted({plan["shadow_route"] for plan in plans.values()}),
-    peak=float(np.max(np.abs(result.total_current))),
-    third=float(np.max(np.abs(result.third_order_current))),
-    outside=float(
-        max(
-            np.max(np.abs(result.total_current[:, outside])),
-            np.max(np.abs(result.first_order_current[:, outside])),
-            np.max(np.abs(result.third_order_current[:, outside])),
-        )
-    ),
-    same_total=bool(np.array_equal(inside[0], direct.total_current)),
-    same_first=bool(np.array_equal(inside[1], orders[:, 0])),
-    same_third=bool(np.array_equal(inside[2], orders[:, 1])),
-)
+
+
+def call(order, **changes):
+    # One call of the binding and the same rows on the provider itself.
+    response = argon_response(
+        basis, atomic_window=TDSEAtomicWindow(8e-15, 1e-15), **changes
+    )
+    descriptor = TDSEDescriptor.from_response(response, grid)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        binding = tdse.prepare_binding(descriptor, TDSEExecution(max_batch_rows=2), 2)
+    binding.reserve(1)
+    result = binding.evaluate(fields, z=0.0, purpose="startup")
+    metadata = binding.metadata()
+    plans = metadata["plans"]
+    binding.close()
+    # The gated drive inside the window, on a plan with the arguments the binding's
+    # plans record.
+    window = descriptor.atomic_window
+    span = slice(window.first, window.last + 1)
+    drive = np.ascontiguousarray(fields[:, span] * descriptor.source_gate()[span])
+    route = {"shadow_route": "reduced"} if order == 3 else {}
+    with hacc.prepare(atom, native, gauge=gauge, cut_energy=basis.cut_energy) as model:
+        with hacc.ResponsePlan(
+            model, rows=2, spacing=descriptor.spacing, samples=window.samples,
+            max_step_au=basis.max_step_au, shadow_order=order,
+            outputs="total_current", **route,
+        ) as plan:
+            direct = plan.evaluate(drive)
+    orders = direct.shadow_total_current
+    currents = [result.total_current, result.first_order_current]
+    same = [
+        np.array_equal(currents[0][:, span], direct.total_current),
+        np.array_equal(currents[1][:, span], orders[:, 0]),
+    ]
+    if order == 3:
+        currents.append(result.third_order_current)
+        same.append(np.array_equal(currents[2][:, span], orders[:, 1]))
+    outside = np.ones(fields.shape[1], dtype=bool)
+    outside[span] = False
+    return {
+        "warnings": sorted({one.category.__name__ for one in caught}),
+        "shape": list(result.total_current.shape),
+        "shadow_orders": list(result.shadow_orders),
+        "closure": metadata["hacc"]["closure"],
+        "closed": [one["total_current_closed"] for one in plans.values()],
+        "routes": sorted({str(one.get("shadow_route")) for one in plans.values()}),
+        "peaks": [float(np.max(np.abs(one))) for one in currents],
+        "outside": float(max(np.max(np.abs(one[:, outside])) for one in currents)),
+        "same": [bool(one) for one in same],
+    }
+
+
+report["cubic"] = call(3)
+report["complement"] = call(1, kerr_model="optmat_complement", cubic_ratio=0.4685)
 print(json.dumps(report))
 """
 
@@ -117,7 +122,7 @@ print(json.dumps(report))
     not _provider_installed(),
     reason="Pyroraptor is not installed",
 )
-def test_installed_provider_serves_argon_presets_and_a_cubic_replacement_call():
+def test_installed_provider_serves_argon_presets_and_both_policies_calls():
     completed = subprocess.run(
         [sys.executable, "-W", "ignore::UserWarning", "-c", _SCRIPT],
         capture_output=True,
@@ -137,11 +142,15 @@ def test_installed_provider_serves_argon_presets_and_a_cubic_replacement_call():
         assert all(0 < value < 0.1 for value in record["sensitivities"])
     assert presets["standard"]["label"] == "argon TDCIS"
     assert presets["fast"]["label"] == "argon TDCIS fast"
-    assert report["warnings"] == ["TDSEUnqualifiedModelWarning"]
-    assert report["shape"] == [2, 64] and report["shadow_orders"] == [1, 3]
-    assert report["closure"] is True and report["closed"] and all(report["closed"])
-    assert report["routes"] == ["reduced"]
-    assert report["peak"] > 0 and report["third"] > 0 and report["outside"] == 0.0
-    # The binding hands the provider the gated rows of the window and returns what
-    # the provider returns: the path is the same, so the comparison is of bits.
-    assert report["same_total"] and report["same_first"] and report["same_third"]
+    for name, order in (("cubic", 3), ("complement", 1)):
+        record = report[name]
+        assert record["warnings"] == ["TDSEUnqualifiedModelWarning"]
+        assert record["shape"] == [2, 64]
+        assert record["shadow_orders"] == ([1, 3] if order == 3 else [1])
+        assert record["closure"] is True and record["closed"] and all(record["closed"])
+        assert all(peak > 0 for peak in record["peaks"]) and record["outside"] == 0.0
+        # The binding hands the provider the gated rows of the window and returns
+        # what the provider returns: the path is the same, so the comparison is of
+        # bits.
+        assert all(record["same"]) and len(record["same"]) == (3 if order == 3 else 2)
+    assert report["cubic"]["routes"] == ["reduced"]
