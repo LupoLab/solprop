@@ -1682,6 +1682,14 @@ class HostSession:
         self._workspace.committed()
         self._refuse_in_flight()
 
+    @property
+    def inside_unit(self) -> bool:  # numpydoc ignore=RT01
+        """Whether :attr:`in_flight` is an open unit of an index profile's lattice."""
+        return (
+            self._march.in_flight is None
+            and getattr(self._march, "open_unit", None) is not None
+        )
+
     def _refuse_in_flight(self) -> None:
         """Refuse every read or advance of a state left between two steps (SEP 24).
 

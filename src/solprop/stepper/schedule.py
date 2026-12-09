@@ -121,7 +121,6 @@ class FixedSchedule:  # numpydoc ignore=PR02
 
     steps: Float[np.ndarray, " n_steps"]
     z_start: float = 0.0
-    knots: Float[np.ndarray, " n_edges"] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """Validate the steps and adopt a read-only copy."""
@@ -134,19 +133,9 @@ class FixedSchedule:  # numpydoc ignore=PR02
             raise StepperError(f"z_start must be finite, got {self.z_start}")
         steps.setflags(write=False)
         object.__setattr__(self, "steps", steps)
-        if self.knots is not None:
-            knots = np.array(self.knots, dtype=np.float64)
-            if (
-                knots.shape != (steps.size + 1,)
-                or knots[0] != self.z_start
-                or np.any(np.diff(knots) != steps)
-            ):
-                raise StepperError(
-                    "knots must be the schedule's edges: z_start, then one end a step, "
-                    "each step their difference"
-                )
-            knots.setflags(write=False)
-            object.__setattr__(self, "knots", knots)
+        # The given edges of `from_edges`; not a field, so the schedule's record and
+        # the backends' field tables are a plain schedule's (its steps and start).
+        object.__setattr__(self, "_knots", None)
 
     @classmethod
     def from_edges(cls, edges: Float[np.ndarray, " n_edges"]) -> "FixedSchedule":
@@ -183,7 +172,10 @@ class FixedSchedule:  # numpydoc ignore=PR02
         knots = np.array(edges, dtype=np.float64)
         if knots.ndim != 1 or knots.size < 2:
             raise StepperError("a schedule needs at least two edges")
-        return cls(np.diff(knots), float(knots[0]), knots)
+        schedule = cls(np.diff(knots), float(knots[0]))
+        knots.setflags(write=False)
+        object.__setattr__(schedule, "_knots", knots)
+        return schedule
 
     @classmethod
     def uniform(
@@ -393,8 +385,9 @@ class FixedSchedule:  # numpydoc ignore=PR02
         accumulated in step order so that they match what a driver marching the
         schedule would reach.
         """
-        if self.knots is not None:
-            return self.knots
+        knots: np.ndarray | None = getattr(self, "_knots", None)
+        if knots is not None:
+            return knots
         return self.z_start + np.concatenate(([0.0], np.cumsum(self.steps)))
 
     @property

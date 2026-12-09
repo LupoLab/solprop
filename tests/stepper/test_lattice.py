@@ -107,9 +107,7 @@ def test_schedule_from_edges_keeps_the_lattice_positions():
     assert schedule.z_end == 1.0
 
 
-def test_schedule_refuses_knots_that_are_not_its_edges():
-    with pytest.raises(StepperError):
-        FixedSchedule(np.array([0.5, 0.5]), 0.0, np.array([0.0, 0.5, 1.5]))
+def test_schedule_from_edges_refuses_too_few_edges():
     with pytest.raises(StepperError):
         FixedSchedule.from_edges(np.array([0.0]))
 
