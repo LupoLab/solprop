@@ -162,8 +162,8 @@ def test_an_argon_fill_is_admitted_with_optmat_argons_cubic():
 def test_the_fill_must_be_the_targets_gas():
     with pytest.raises(TranslationError, match="optmat argon material") as refused:
         _simulation("He").translate()
-    assert refused.value.rule == "tdse-helium"
-    assert "argon alone" in RULES["tdse-helium"].reason
+    assert refused.value.rule == "tdse-target-gas"
+    assert "argon alone" in RULES["tdse-target-gas"].reason
     with pytest.raises(TranslationError, match="optmat helium material"):
         _simulation("Ar", tdse=hacc_response()).translate()
 

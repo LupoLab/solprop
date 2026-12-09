@@ -86,9 +86,9 @@ def test_a_route_holds_the_rules_its_builder_enforces(name: str) -> None:
 
 
 def test_the_tdse_rules_are_the_capillary_route_s_alone() -> None:
-    assert "tdse-helium" in {rule.id for rule in route("capillary").rules}
-    assert "tdse-helium" not in {rule.id for rule in route("gnlse").rules}
-    assert RULES["tdse-helium"].species_condition == "helium or argon alone"
+    assert "tdse-target-gas" in {rule.id for rule in route("capillary").rules}
+    assert "tdse-target-gas" not in {rule.id for rule in route("gnlse").rules}
+    assert RULES["tdse-target-gas"].species_condition == "helium or argon alone"
 
 
 @pytest.mark.parametrize("rule", RULES.values(), ids=list(RULES))
@@ -308,8 +308,8 @@ BROKEN = [
         _argon_tdse,
         TranslationError,
         ("tdse", "gas"),
-        "tdse-helium",
-        id="tdse-helium",
+        "tdse-target-gas",
+        id="tdse-target-gas",
     ),
 ]
 
