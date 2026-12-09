@@ -1616,6 +1616,165 @@ acceptance. State on 2026-12-08:
   cannot be mistaken for a decided-form run rests on its commit: both forms have
   the same version-6 descriptor.
 
+### Phase 2 — Installed-provider tests and controls
+
+- **Scope:** phase 2 of §11, 2026-12-08 to 2026-12-09, on
+  `feature/sep-0056-argon-tdcis-target`
+  ([#986](https://github.com/LupoLab/solprop/pull/986)). Implemented by Claude
+  Fable 5.2 for John Travers. The provider is Pyroraptor built from the branch of
+  phase 6 of its REP 6, which no release carries yet.
+- **Delivered:**
+  - The provider's closure flag is read by its new name, `total_current_closed`
+    (`src/solprop/driver/_pyroraptor.py`).
+  - The rule `tdse-helium` is now `tdse-target-gas` (Q9).
+  - The provider's argon presets by name (Q3):
+    `solprop.driver.tdse.tdcis_preset()` and `tdcis_preset("fast")` return a
+    `TDCISBasis` that carries the preset's identity, its atomic step and the
+    provider's recorded sensitivities. A run compares the identity and every
+    numerical field with the installed preset and refuses a difference.
+    `basis.qualified` stays false.
+  - The second refusal of section 5: the cubic replacement of a whole-atom model
+    needs an atomic window and a closure sphere.
+  - `tests/driver/test_tdse_tdcis_installed.py`, which is skipped without a
+    provider: the presets by name, and one call of each policy against a direct
+    call of the provider (check 2).
+  - The guide's argon section: the presets, their status after the provider's
+    test of them, and the provider build the route needs.
+- **Deviations from the proposal:**
+  - *Check 8 with an installed provider is not run.* Phase 1 moved it here. The
+    controls below ran on one backend.
+  - *Check 14 is not run for the complement.* Its two runs with the cubic
+    replacement predate the proposal and are in section 4.4.
+  - *The minimum provider version has no number* (Q10): no provider release
+    carries phase 6. The guide says the route needs a provider built from its main
+    branch. What a provider older than that reports was not tested.
+  - *Check 5 for the complement does not meet its criterion* in the narrow-band
+    form, because of the third harmonic (below). It is run in two forms. The
+    broadband form, on the case of section 3 at a hundredth of the energy, shows
+    the difference the proposal expects from the model's dispersion. The
+    narrow-band form is the scored one, with a criterion that also carries the
+    fifth-order share of the atom's current, which the proposal's tolerance
+    leaves out.
+  - *Check 4's linear run is a Kerr-only run at a thousandth of the amplitude,*
+    scaled back: the driver refuses a capillary run with neither Kerr nor plasma.
+- **Verification.** The controls ran on 16 cores of an AMD EPYC 7763 with the
+  installed provider. "Small basis" is that of section 3 with particle
+  $l\le 3$ and a 40 bohr box. Tolerances and criteria were written down before
+  each run.
+  - *Tests.* In an environment with the provider, the installed-provider tests
+    of argon and of helium haCC pass together with the argon tests of the
+    declaration, the translation, the binding, the source and the run (220
+    tests). The installed-provider test of the complement's call was added after
+    that run and passed on its own. CI has no provider and skips the
+    installed-provider tests: its result on this branch is in the pull request.
+  - *Check 2,* both policies: the source the binding returns on the gated rows of
+    the window equals a direct call of the provider's plan, bit for bit.
+  - *Check 3.* One call through the binding on rows that are one two-colour
+    waveform (800 nm with 0.3 of its third harmonic, 6 fs) at peak fields halved
+    from 0.005 atomic units, on a grid to 95 nm so that the fifth order reaches
+    the line. A triplet of scales is scored where the next order's share is below
+    a tenth and the weakest is above ten floors of the subtraction, and passes
+    when its departure from the power law is no larger than that share.
+
+    | Current | Bins | Peak (a.u.) | Exponent | Departure | Share | |
+    |---|---|---|---|---|---|---|
+    | complement, $j_{\rm tot}-j_1$ | whole band | 0.0025 | 3.019 | $3.2\times10^{-2}$ | $4.7\times10^{-2}$ | pass |
+    | complement | within 1 eV of the line | 0.0025 | 3.033 | $5.3\times10^{-2}$ | $7.7\times10^{-2}$ | pass |
+    | cubic replacement, $j_{\rm tot}-j_1-j_3$ | within 1 eV of the line | 0.00125 | 4.973 | $2.3\times10^{-2}$ | $3.1\times10^{-2}$ | pass |
+    | cubic replacement | whole band | none scored | 4.68, 4.90, 4.95 | | | not scored |
+
+    The cubic replacement's remainder over the whole band is not scored at any
+    scale: at 0.005 the next order's share is 0.46, and from 0.0025 down the
+    weakest scale is within ten floors (2.5 and 0.44 floors). Its exponents
+    approach five and are reported only. The results with and without the drive
+    band are identical, since this waveform has nothing above the band's pass edge.
+  - *The ratio on the small basis.* The model's Kerr coefficient is 588.83329
+    atomic units on the small basis and 588.83329 on the fast preset (they differ
+    in the tenth digit), so $r=0.4684$ serves both.
+  - *Check 5, broadband form.* The measured pulse of section 3 at a hundredth of
+    its energy, 2 cm, 125 nm, seven steps in each run: the complement run against
+    the Kerr-only run $2.2\times10^{-5}$ at the exit, where the cubic replacement
+    gave $2.5\times10^{-7}$. A default-rate relaunch equals the Kerr-only run to
+    $2\times10^{-17}$ at this energy.
+  - *Checks 4 and 5, narrow-band form.* Small basis, a 25 fs Gaussian pulse at
+    800 nm with 28 µJ (a peak field of about 0.011 atomic units), 2 cm from the
+    entrance, 125 nm, the drive band from 137 to 124.5 nm, a 90 fs window,
+    `rtol=1e-6`; 129 to 131 steps a run, 8,100 to 10,000 s for a run with the atom.
+    Runs: Kerr only ($K$), the complement ($C$), the complement with the atom's
+    current replaced by zero ($C_0$), and the linear exit $L$. The unit is the Kerr
+    effect $|K-L|$ at the exit, which is $3.2\times10^{-3}$ of the field.
+  - *Check 5 does not meet its criterion.* Written before the run:
+    $|C-K|/|K-L|\le 7\times10^{-3}$ (the residual of the fit that gives $r$) plus
+    the fifth-order share of the atom's current plus the relaunch error. Measured:
+    $0.106$. The fifth-order term was to come from check 3 and is not usable from
+    it: that waveform's share extrapolates to 0.9 at this field. With the
+    provider's own measurement of the share for an 800 nm pulse, about
+    $1.6\times10^{-2}$ at this field, the criterion allows $2.3\times10^{-2}$.
+    The relaunch error is $3\times10^{-13}$.
+
+    Split after the run, which is a diagnosis and not a pass: 99.5% of $|C-K|^2$
+    lies around the third harmonic (214 to 380 nm), where $C-K$ is $0.158$ of the
+    Kerr effect there and in phase with it. Within 40 bins of the pump (674 to
+    984 nm) it is $7\times10^{-3}$ of the Kerr effect there. So the complement
+    reproduces optmat's Kerr term at the pump to the fit's residual, and
+    generates 16% more third harmonic. That is the size the model's dispersion
+    gives: its Kerr coefficient, fitted at 1600, 800 and 400 nm, is 530, 589 and
+    895 atomic units. The proposal's statement that at the reference wavelength
+    "the complement's third order is optmat's if $r$ is right" holds for the term
+    at the pump and not for the third harmonic, and the criterion took it for
+    both. The third harmonic is 44% of $|K-L|^2$ in this case. Whether the
+    criterion is restated for the pump's band is for the maintainers; nothing was
+    changed to make the check pass.
+  - *Check 4 passes.* Written before the run:
+    $|(C_0-L)-(1-r)(K-L)|/|K-L|\le|K-L|/|L|+2\times10^{-3}$ (the second order
+    in the Kerr coefficient, and the pulse's content in the tapers) plus the
+    relaunch error. Measured: $2.2\times10^{-3}$ against $5.2\times10^{-3}$.
+    The effect of the run without the atom's current is 0.5318 of the Kerr effect
+    and $1-r$ is 0.5316.
+  - *Check 6.* Small basis, 125 nm, the drive band from 137 to 124.5 nm, 2 cm
+    from 1.5 m at full energy, `rtol=1e-3`: the default-rate relaunch against its
+    parent is $4.8\times10^{-5}$ in the exit field and $4.9\times10^{-6}$ in the
+    pulse energy.
+  - *Check 7,* same case. The source's work is summed over the calls, by the
+    left rule and by the trapezoid rule over the call positions, and compared with
+    the change of the exit energy against the Kerr-only run, which has the same
+    linear loss. Tolerance, written before the run: check 6's energy error plus
+    the difference of the two sums.
+
+    | Policy | Work, left | Work, trapezoid | Energy change | Difference | Tolerance |
+    |---|---|---|---|---|---|
+    | cubic replacement | $-4.770\times10^{-3}$ | $-4.710\times10^{-3}$ | $-4.696\times10^{-3}$ | $1.4\times10^{-5}$ | $6.0\times10^{-5}$ |
+    | complement | $-4.614\times10^{-3}$ | $-4.542\times10^{-3}$ | $-4.535\times10^{-3}$ | $6.8\times10^{-6}$ | $7.2\times10^{-5}$ |
+
+    Both pass. The work is negative: the source absorbs 0.47% and 0.45% of the
+    pulse energy in 2 cm. The atom's part of the source does all of it: with the
+    polarisation set to zero the work is the same to seven digits. Twelve calls,
+    eleven steps, none rejected; 1,189 s and 612 s. A 125 nm grid has no bin
+    within 1 eV of the line, so that part of the check has nothing to report.
+    At the exit the default-rate run differs from the cubic replacement by
+    $1.5\times10^{-2}$ and from the complement by $1.9\times10^{-2}$, and the two
+    policies differ by $4.3\times10^{-3}$.
+  - *Independent review:* none of this phase's code or report yet.
+- **Sources checked:** none in this phase.
+- **Limitations:**
+  - Research status. The provider tested its presets on five fields and they did
+    not qualify (phase 7 of its REP 6): for pulses of about 10 fs the source's
+    current changed by 1.7% to 4.4% at one step of the largest angular momentum
+    or of the gauge radius.
+  - The controls are one case each, on the small basis, on one backend.
+  - With the complement the third harmonic of an 800 nm pulse is 16% larger in
+    field than optmat's Kerr term gives (check 5). It is the model's dispersion
+    and it is not compared with a reference for third-harmonic generation.
+  - Nothing compares the declared $r$ with the model in a run (check 17, Phase 3),
+    and the band rule is not enforced (Phase 3).
+- **Open questions:** none new.
+- **Cost:** 20 files, 769 lines added and 68 removed before this report: 318 and
+  30 under `src`, 427 and 30 under `tests`, 24 and 8 in pages and fragments.
+- **Handoff:** Phase 3 has a draft of the band rule on a branch from this one,
+  with the model's first line measured on the provider: 11.94 eV with measured
+  thresholds and 12.21 eV with Hartree-Fock ones. Check 8 with an installed
+  provider and check 14 for the complement are carried to it.
+
 ## Part III — History
 
 - 2026-12-05: Drafted, after a first implementation
@@ -1718,6 +1877,13 @@ acceptance. State on 2026-12-08:
   whole runs. The maintainer accepted the correction the same day.
 - 2026-12-09: Accepted with the merge of #973. Phase 1 reported in Part II, after
   the merge of #969 and #977; status In progress.
+- 2026-12-09: Phase 2 implemented
+  ([#986](https://github.com/LupoLab/solprop/pull/986)): the presets by name,
+  the rule's new name, the renamed closure flag, the second refusal, and the
+  controls with an installed provider. Checks 2, 3, 4, 6 and 7 pass; check 5
+  for the complement does not meet its criterion, because the model generates
+  16% more third harmonic than optmat's Kerr term; checks 8 and 14 were not
+  run. No independent review of the phase yet.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
