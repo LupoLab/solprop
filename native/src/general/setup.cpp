@@ -1679,14 +1679,6 @@ void GeneralWorkspace::plan_transverse() {
       }
     }
 #endif
-    // solprop SEP 57, Q4: the remainder folded into the material's pass.
-    const bool material = problem_.kerr.nonlinear || problem_.plasma.enabled ||
-                          problem_.raman.enabled || separable_dispersive_ != nullptr;
-    remainder_folded_ = remainder() && material && !volume_kerr_;
-    if (remainder_folded_)
-      profile_scratch_ = ComplexView3(
-          Kokkos::view_alloc("solprop_native.profile.scratch", Kokkos::WithoutInitializing),
-          transverse_.extent(0), transverse_.extent(1), transverse_.extent(2));
   }
 }
 
@@ -1881,7 +1873,7 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       {"index_profile_matrices",
        bytes(profile_forward_, profile_inverse_, profile_matrix_, profile_scaled_)},
       {"index_profile_column_factor", bytes(profile_factor_)},
-      {"index_profile_buffers", bytes(profile_input_, profile_mixed_, profile_scratch_)},
+      {"index_profile_buffers", bytes(profile_input_, profile_mixed_)},
       {"state", field},
       {"advanced", bytes(advanced_)},
       {"stages", bytes(stages_)},

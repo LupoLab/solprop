@@ -7,5 +7,3 @@ its two numbers, and the remainder takes its interval's centre profile. Snapshot
 and the periodic statistics wait for a unit's boundary, and a run that fails inside a
 unit writes no checkpoint there. The low-storage march on a Cartesian or line grid
 refuses a response, an in-stage absorber and a profile together (three in-stage terms).
-On the Cartesian and line grids beside a response, the remainder is folded into the
-response's pass at the cost of one more state of memory.

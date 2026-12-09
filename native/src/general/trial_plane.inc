@@ -298,35 +298,6 @@ void GeneralWorkspace::remainder_gather() {
   engine_gemm(execution_space_, profile_matrix_, source, mixed, 0.0);
 }
 
-void GeneralWorkspace::capture_remainder() {
-  // `-i kappa u E` from the material's inverse transform, at each node and active bin,
-  // into the folded remainder's scratch; zero off the band. The arithmetic of
-  // `separable_remainder_core`, on the same transform of the same input.
-  const auto index = register_index();
-  const auto scratch = transverse_;
-  const auto kept = profile_scratch_;
-  const auto u = profile_remainder_u_;
-  const auto kappa = profile_wavenumber_;
-  cartesian_for(
-      "solprop_native.free.remainder_capture", execution_space_, problem_.n_columns(),
-      problem_.dims.n_omega,
-      KOKKOS_LAMBDA(const std::size_t column, const std::size_t omega) {
-        const Complex wave = kappa(omega);
-        const double shape = u(index.mode(column));
-        const std::size_t cell = index.cell(column, omega);
-        kept.data()[cell] =
-            wave == Complex{}
-                ? Complex{}
-                : scratch.data()[cell] * Complex(shape * wave.imag(), -(shape * wave.real()));
-      });
-}
-
-void GeneralWorkspace::folded_remainder() {
-  const Kokkos::Profiling::ScopedRegion region("solprop_native.free.remainder_folded");
-  graph::deep_copy(execution_space_, transverse_, profile_scratch_);
-  transverse_forward();
-}
-
 void GeneralWorkspace::separable_remainder_core() {
   // `-i kappa u E` at each node and active bin, between the transverse pair; zero off
   // the band. The column factor and the return to the interaction picture are the

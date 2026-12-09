@@ -342,17 +342,15 @@ def test_native_carries_each_bound_mode_as_the_dense_lattice():
     assert np.all(np.abs(rates - k) > 1e3)
 
 
-@pytest.mark.parametrize("kerr", [False, True], ids=["linear", "kerr"])
 @pytest.mark.parametrize("space", list(SPACES))
-def test_the_profiles_ledger_rows_are_the_shared_estimates(space, kerr):
+def test_the_profiles_ledger_rows_are_the_shared_estimates(space):
     """Each backend's profile rows are ``backends.memory.index_profile_memory``'s."""
     from solprop_native import NativeBackend  # noqa: PLC0415
-    from solprop_native._device import _on_device as on_device  # noqa: PLC0415
 
     from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
     from solprop.backends.numpy_ref.planes import IndexPlanes  # noqa: PLC0415
 
-    run = simulation(SPACES[space], GRIDS["envelope"], kerr=kerr)
+    run = simulation(SPACES[space], GRIDS["envelope"])
     problem, request = run.translate(), run.run_request()
     rows = ("index_profile_matrices", "index_profile_column_factor")
     backends = ((NativeBackend, "native"), (NumpyRefBackend, "numpy_ref"))
@@ -363,25 +361,11 @@ def test_the_profiles_ledger_rows_are_the_shared_estimates(space, kerr):
         finally:
             backend.close()
         expected = index_profile_memory(problem, name)
-        for row in rows:
+        for row in (*rows, "index_profile_buffers") if name == "native" else rows:
             assert ledger[row] == expected[row], (name, row)
-        if name == "native":
-            held = ledger["index_profile_buffers"]
-            # A device's rank-3 envelope Kerr path keeps the remainder's own pass and
-            # holds no scratch, which the estimate counts all the same.
-            allowed = {expected["index_profile_buffers"]}
-            if on_device() and space != "radial":
-                allowed.add(0)
-            assert held in allowed, (name, held, allowed)
     planes = IndexPlanes(problem, problem.shape[0])
     reference = index_profile_memory(problem, "numpy_ref")
     # The reference's own arrays, counted (class P: integer accounting).
     assert planes.matrix_bytes == sum(reference[row] for row in rows)
     buffers = index_profile_memory(problem, "native")["index_profile_buffers"]
-    # The radial gathered and mixed bins; on the Cartesian and line grids the folded
-    # remainder's scratch, one state, beside a response alone: a linear run has no
-    # material pass to fold the remainder into.
-    if space == "radial":
-        assert buffers > 0
-    else:
-        assert buffers == (int(np.prod(problem.shape)) * 16 if kerr else 0)
+    assert (buffers > 0) == (space == "radial")
