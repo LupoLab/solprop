@@ -47,8 +47,8 @@ MAX_CONTRAST = 0.01
 """The largest index contrast ``Delta f`` a profile may reach, dimensionless.
 
 The model neglects the vector term of a guide, as the ``LP`` family of
-:class:`~solprop.modes.graded_index.GradedIndexProvider` does; the limit is taken from there
-(SEP 57 section 2).
+:class:`~solprop.modes.graded_index.GradedIndexProvider` does; the limit is taken from
+there (SEP 57 section 2).
 """
 
 Coordinates = Float[np.ndarray, " n_points"]

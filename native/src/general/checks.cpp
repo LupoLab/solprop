@@ -544,10 +544,10 @@ void require_profile(const Problem& problem) {
           "a power-law profile carries its shape as parameters, not arrays");
     if (!(profile.radius > 0.0) || !std::isfinite(profile.radius) ||
         !(profile.exponent >= 2.0) || !std::isfinite(profile.exponent) ||
-        !(profile.contrast > 0.0 && profile.contrast <= 0.01) ||
+        !(profile.contrast >= 0.0 && profile.contrast <= 0.01) ||
         !std::isfinite(profile.centre_x) || !std::isfinite(profile.centre_y))
       throw std::invalid_argument("a power-law profile needs a positive radius, an "
-                                  "exponent of at least 2 and a contrast in (0, 0.01]");
+                                  "exponent of at least 2 and a contrast in [0, 0.01]");
   } else {
     require_extent(profile.shape.size(), nodes, "profile shape");
     require_extent(profile.gradient.size(), checked_product(nodes, 2, "gradient"),

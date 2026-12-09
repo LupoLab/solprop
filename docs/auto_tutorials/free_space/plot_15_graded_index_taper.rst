@@ -31,10 +31,10 @@ The fundamental mode is launched at the wide end. The taper is slow beside the b
 length between the first two radial modes, so the mode follows it adiabatically: its
 radius goes as the square root of the core's, and its power stays in the fundamental of
 the narrow end, read by projecting the exit onto the modes of a guide of the exit's
-geometry with :func:`~solprop.processing.modal.mode_amplitudes`. The light a changing index
-reflects is bounded by the adiabatic certificate on the local wavenumber; for this taper
-:math:`\Lambda = \tfrac14\ln[(1 - 2\Delta a_1^2/a_0^2)/(1 - 2\Delta)]`, recorded with
-the run.
+geometry with :func:`~solprop.processing.modal.mode_amplitudes`. The light a changing
+index reflects is bounded by the adiabatic certificate on the local wavenumber; for this
+taper :math:`\Lambda = \tfrac14\ln[(1 - 2\Delta a_1^2/a_0^2)/(1 - 2\Delta)]`,
+recorded with the run.
 
 **What is approximate.** Linear and nearly monochromatic, so the run takes seconds. The
 launch is the parabola's Gaussian, which the grid's discretisation of the wide end's
@@ -147,7 +147,7 @@ entrance. The projection below says how much of it the guide's fundamental holds
       statistics:      energy
       between planes:  none
       run:             RunMetadata(radial, envelope grid of 384, 0 modes, native,
-                       2026-12-09T13:47:33.287073+00:00)
+                       2026-12-09T17:14:17.979387+00:00)
     lattice: 108 units in 24 segments
 
 
@@ -229,7 +229,7 @@ The modes at either end
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 2.801 seconds)
+   **Total running time of the script:** (0 minutes 2.591 seconds)
 
 
 .. _sphx_glr_download_auto_tutorials_free_space_plot_15_graded_index_taper.py:

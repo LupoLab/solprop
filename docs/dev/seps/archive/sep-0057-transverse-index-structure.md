@@ -15,7 +15,7 @@
 | **Requires** | [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the flux measure); [SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md) (transverse boundaries) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0057-transverse-index-structure` ([#987](https://github.com/LupoLab/solprop/pull/987)); started 2026-12-09, complete 2026-12-09; the device builds run on an NVIDIA A40 and an AMD Instinct MI325X; left over: [#990](https://github.com/LupoLab/solprop/issues/990), [#991](https://github.com/LupoLab/solprop/issues/991), [#992](https://github.com/LupoLab/solprop/issues/992), [#993](https://github.com/LupoLab/solprop/issues/993), [#994](https://github.com/LupoLab/solprop/issues/994), [#988](https://github.com/LupoLab/solprop/issues/988) |
+| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0057-transverse-index-structure` ([#987](https://github.com/LupoLab/solprop/pull/987)); started 2026-12-09, complete 2026-12-09; the device builds run on an NVIDIA A40 and an AMD Instinct MI325X; left over: [#990](https://github.com/LupoLab/solprop/issues/990), [#991](https://github.com/LupoLab/solprop/issues/991), [#992](https://github.com/LupoLab/solprop/issues/992), [#993](https://github.com/LupoLab/solprop/issues/993), [#994](https://github.com/LupoLab/solprop/issues/994), [#988](https://github.com/LupoLab/solprop/issues/988), [#995](https://github.com/LupoLab/solprop/issues/995) |
 | **Manual pages** | [Guides on a free-space grid](../../../guide/free-space/guides.md), [The free-space model](../../../guide/free-space/model.md#a-transverse-index-profile), [Spatial decompositions](../../../guide/setup/spatial-decompositions.md#a-guide-on-a-free-space-grid), [Choosing a stepper](../../../guide/numerics/choosing-a-stepper.md), [Execution resources](../../../guide/performance/resources.md) and the gallery examples `plot_13_graded_index_fibre`, `plot_14_graded_index_offset_launch` and `plot_15_graded_index_taper`; developer pages [Kernel contract](../../kernel-contract.md) and [Benchmarks](../../benchmarks.md) |
 
 ## Part I — Proposal
@@ -1763,11 +1763,26 @@ elements and not of this proposal; it is issue #980.
 - **Verification:** `poe docs-examples` ran the three examples; the documentation build
   under `-W -n` passes in CI on the pull request. `tests/test_seps.py`, codespell and
   `git diff --check` on this file.
+- **Automated review** (Codex, on the pull request once marked ready) made four
+  findings, each checked against the code; all four held:
+  - A profile centred off the axis of a Cartesian or line grid was checked against the
+    grid's far edge, so a core crossing the near edge passed and met its periodic
+    image. The check now takes the nearer edge of each axis.
+  - The taper's certificate stacked every sample at every point, and the swept radii
+    add a point a plane, so its memory grew as the square of the planes (gigabytes
+    for a metre). It now sums the variation one sample at a time.
+  - Native refused a plane of zero contrast, which the public profile admits; it now
+    takes `[0, 0.01]`. Such a taper is still refused on both backends by the lattice,
+    whose spacing follows the contrast's relative rate (#995).
+  - Native counted a linear run's accumulation stage as a response and refused a
+    low-storage line or Cartesian run with an in-stage absorber beside the remainder,
+    two terms it folds. It now counts the material stages only, and a test runs that
+    case against `numpy_ref`.
 - **Sources checked:** none new.
 - **Limitations:** the comparison with [1] at the experiment's power and length is a
   user's run (§7), as for SEP 55.
 - **Open questions:** none. Q1 to Q6 are decided; what this SEP did not measure or make
-  is in #990 to #994, and #980 and #988 stay open.
+  is in #990 to #995, and #980 and #988 stay open.
 - **Cost:** compared with §6.4's estimates (750 lines of Python source, 950 native,
   1 700 of tests, 450 of documentation), the SEP added about 3 190 lines of Python
   source and 1 430 native (2.7 times the source estimate, docstrings included), 4 110

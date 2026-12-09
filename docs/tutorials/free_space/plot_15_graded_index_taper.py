@@ -16,10 +16,10 @@ The fundamental mode is launched at the wide end. The taper is slow beside the b
 length between the first two radial modes, so the mode follows it adiabatically: its
 radius goes as the square root of the core's, and its power stays in the fundamental of
 the narrow end, read by projecting the exit onto the modes of a guide of the exit's
-geometry with :func:`~solprop.processing.modal.mode_amplitudes`. The light a changing index
-reflects is bounded by the adiabatic certificate on the local wavenumber; for this taper
-:math:`\Lambda = \tfrac14\ln[(1 - 2\Delta a_1^2/a_0^2)/(1 - 2\Delta)]`, recorded with
-the run.
+geometry with :func:`~solprop.processing.modal.mode_amplitudes`. The light a changing
+index reflects is bounded by the adiabatic certificate on the local wavenumber; for this
+taper :math:`\Lambda = \tfrac14\ln[(1 - 2\Delta a_1^2/a_0^2)/(1 - 2\Delta)]`,
+recorded with the run.
 
 **What is approximate.** Linear and nearly monochromatic, so the run takes seconds. The
 launch is the parabola's Gaussian, which the grid's discretisation of the wide end's

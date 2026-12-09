@@ -66,6 +66,7 @@ from solprop.translate.linop import (
 )
 from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.problem import PropagationProblem, validate_run
+from solprop.translate.responses import ResponseStage
 from solprop.translate.routes import (
     GeneralRoute,
     ModalRoute,
@@ -1188,7 +1189,10 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
         and geometry.profile is not None
         and geometry.kind == "free"
         and isinstance(stepper.integrator, LowStorageRungeKutta)
-        and len(problem.responses.response_order) > 0
+        and any(
+            stage is not ResponseStage.ACCUMULATE
+            for stage in problem.responses.response_order
+        )
         and (
             bool(np.any(geometry.absorber_rate))
             or (

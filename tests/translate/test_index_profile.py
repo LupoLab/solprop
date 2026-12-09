@@ -154,6 +154,17 @@ def _azimuthal():
             "lies inside the core",
         ),
         (
+            # Centred 40 um off the axis of a grid 60 um either side: 100 um of
+            # cladding on the far side, 20 um on the near one, inside the 26 um core.
+            lambda: _simulation(
+                space=FreeGrid(60e-6, 108, 60e-6, 108),
+                medium=SpatialMedium(
+                    1.45, profile=PowerLawProfile(0.0088, 26e-6, centre=(40e-6, 0.0))
+                ),
+            ),
+            "nearest edge",
+        ),
+        (
             lambda: _simulation(
                 medium=SpatialMedium(
                     1.45, profile=PowerLawProfile(0.0088, 26e-6, centre=(5e-6, 0.0))

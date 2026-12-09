@@ -249,6 +249,28 @@ def test_native_refuses_three_in_stage_terms_on_a_low_storage_line():
         run.run(progress="none")
 
 
+def test_a_linear_low_storage_line_runs_the_collar_beside_the_remainder():
+    """Two in-stage terms, the real-space collar and the remainder, as the reference.
+
+    A linear run's compiled responses still end with their accumulation, which is no
+    response: the low-storage line folds the collar and the remainder, as `numpy_ref`.
+    """
+    grid = GRIDS["envelope"]
+    space = LineGrid(8 * RADIUS, 1024, collar_fraction=0.55)
+    fields = {}
+    for backend in ("numpy_ref", "native"):
+        run = simulation(
+            space,
+            grid,
+            march="low-storage",
+            backend=backend,
+            spatial_absorber=SpatialAbsorber(real_space=True),
+        )
+        fields[backend] = run.run(progress="none").plane_field(-1, convention="fft")
+    bound = class_r_bound(space, grid, march="low-storage", kerr=False)
+    assert_within(fields["native"], fields["numpy_ref"], bound, what="collar, linear")
+
+
 TAPER_CASES = [
     (space, march, kerr)
     for space in SPACES

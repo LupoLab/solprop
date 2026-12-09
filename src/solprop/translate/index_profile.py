@@ -476,16 +476,20 @@ def _check_power_law(profile: PowerLawProfile, space: RadialGrid | FreeGrid) -> 
             )
             raise TranslationError(msg)
         return
-    reach = [
-        float(np.max(np.abs(space.x - profile.centre[0]))),
-    ]
+    # The nearer edge of each resolved axis: the transforms repeat the grid, so a core
+    # that crosses either edge meets its own image there.
+    axes = [(space.x, profile.centre[0])]
     if not isinstance(space, LineGrid):
-        reach.append(float(np.max(np.abs(space.y - profile.centre[1]))))
-    if min(reach) <= widest:
+        axes.append((space.y, profile.centre[1]))
+    reach = min(
+        min(centre - float(np.min(points)), float(np.max(points)) - centre)
+        for points, centre in axes
+    )
+    if reach <= widest:
         msg = (
-            f"the grid's half-width about the profile's centre, {min(reach):.4g} m, "
-            f"lies inside the core of radius {widest:.4g} m: the cladding must be on "
-            "the grid"
+            f"the profile's centre lies {reach:.4g} m from the grid's nearest edge, "
+            f"inside the core of radius {widest:.4g} m: the cladding must be on the "
+            "grid on every side"
         )
         raise TranslationError(msg)
 
@@ -853,10 +857,20 @@ def profile_path(
     swept = np.unique([profile.radius_at(float(z)) for z in samples])
     x = np.concatenate([x, profile.centre[0] + swept])
     y = np.concatenate([y, np.full(swept.size, profile.centre[1])])
-    logs = np.stack(
-        [0.5 * np.log1p(-2 * profile.contrast_shape(x, y, float(z))) for z in samples]
-    )
-    variation = 0.5 * float(np.max(np.sum(np.abs(np.diff(logs, axis=0)), axis=0)))
+
+    # The total variation at each point, summed one sample at a time: the points grow
+    # with the planes, so a stack of every sample at every point would grow as their
+    # square (a metre's 30 000 planes would hold gigabytes).
+    def log_index(z: float) -> Float[np.ndarray, " n_points"]:
+        return 0.5 * np.log1p(-2 * profile.contrast_shape(x, y, z))
+
+    previous = log_index(float(samples[0]))
+    total = np.zeros_like(previous)
+    for z in samples[1:]:
+        current = log_index(float(z))
+        total += np.abs(current - previous)
+        previous = current
+    variation = 0.5 * float(np.max(total))
     reflection = float(reflection_bound(variation))
     error = float(field_error_bound(variation))
     if reflection > accuracy.reflected_energy or error > accuracy.field_error:

@@ -17,9 +17,9 @@ from solprop.physdata import fused_silica
 from solprop.spatial import SpatialMedium
 from solprop.transverse_profile import PowerLawProfile
 
-fibre = PowerLawProfile(contrast=0.0088, radius=26e-6)   # exponent 2: the parabola
-medium = SpatialMedium(fused_silica(), profile=fibre)   # the axis index is the medium's
-space = RadialGrid(78e-6, 200)                          # or FreeGrid(...), LineGrid(...)
+fibre = PowerLawProfile(contrast=0.0088, radius=26e-6)  # exponent 2: the parabola
+medium = SpatialMedium(fused_silica(), profile=fibre)  # the axis index is the medium's
+space = RadialGrid(78e-6, 200)  # or FreeGrid(...), LineGrid(...)
 ```
 
 The permittivity is $\varepsilon = \varepsilon_{\rm ref}(1 - 2\Delta f)$ with the
