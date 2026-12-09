@@ -1143,6 +1143,173 @@ elements and not of this proposal; it is issue #980.
 
 ## Part II — Implementation record
 
+### Phase 1 — The linear model in `numpy_ref`
+
+- **Scope:** phase 1 of §11, 2026-12-09. Implemented by Opus 5.5 (AI) for John Travers
+  on `feature/sep-0057-transverse-index-structure`, commits 156d74a0, 160bd222,
+  1125568b, f4520de1, 58613d9e and 8e1e0de8, and the commit that adds this report.
+- **Delivered:**
+  - Physics: `src/solprop/transverse_profile.py` (new): `PowerLawProfile`,
+    `SeparableProfile`, `ProfileShape`, `MAX_CONTRAST`, `ray_period_bound`;
+    `SpatialMedium(..., profile=)` in `src/solprop/spatial.py`, refused beside a gas.
+  - Stepper: `src/solprop/stepper/lattice.py` (new): `PlaneLattice`, `PlaneKind`,
+    `layout_lattice`; `LandingTarget.PHASE_PLANE` and `landing(..., plane=)`;
+    `FixedSchedule.knots` and `FixedSchedule.from_edges`; `StepperSettings.lattice`
+    and its refusals (`src/solprop/stepper/settings.py`).
+  - Translation: `src/solprop/translate/index_profile.py` (new): `IndexProfile`,
+    `lower_profile` and its refusals, `local_shape`, `gradient_term`, `obliquity`,
+    `profile_lattice`, `default_plane_spacing`, `largest_plane_spacing`,
+    `remainder_rate_bound`, `check_remainder_step`; `SpatialGeometry.profile`;
+    `RunRequest.lattice`; `assemble(..., index_planes=)`, which lowers the profile onto
+    the radial and free transforms, lays out the lattice, caps `dz_max` at its
+    interval and gives `LowStorageRungeKutta()` the lattice as its schedule.
+  - Driver: `SimulationSettings.index_planes`; the `"radial guide"` and
+    `"free guide"` rows of `ROUTE_DEFAULTS`; the run's spatial record carries
+    `index_profile` and `index_lattice`, so a resume with another profile or spacing is
+    refused.
+  - `numpy_ref`: `backends/numpy_ref/planes.py` (new, `IndexPlanes`: the phase plane
+    and the remainder), `backends/numpy_ref/marches/lattice.py` (new, `LatticeCursor`),
+    the Runge–Kutta and low-storage marches, `NumpyWorkspace.phase_plane`, the stage
+    source's remainder, and the session's unit-boundary gate on halts, snapshots and
+    periodic rows. solprop-native refuses a profile by name
+    (`native/src/solprop_native/backend.py`).
+  - Tests: `tests/oracles/graded_grid.py` (new: the dense one-frequency witness),
+    `tests/test_graded_grid_oracle.py`, `tests/test_transverse_profile.py`,
+    `tests/stepper/test_lattice.py`, `tests/translate/test_index_profile.py`,
+    `tests/index_profile_cases.py`, `tests/backends/test_index_profile_runs.py`; the
+    frozen `RUN_REQUEST_FIELDS` of `tests/backends/test_driver.py`; the defaults table
+    test; the low-storage settings test.
+  - Pages: `docs/dev/kernel-contract.md` (`lattice`, `SpatialGeometry.profile`),
+    `docs/dev/architecture.md`, `docs/api/index.md`. Release notes
+    `changelog.d/sep57-index-profile.added.md` and
+    `changelog.d/sep57-run-request-lattice.breaking.md`.
+- **Deviations from the proposal:**
+  - *The window is per bin.* §6.2 calls the window "a vector over the columns". It is
+    `W(c, ω) = w(k_⊥ / (s Re k(ω)))`, formed from two numbers (the multiple `s` and the
+    roll-off). A window fixed in `k_⊥` at twice the aperture at the top of the use
+    case's band reaches about `0.9 k` at its bottom, where `R` is no longer small. This
+    is the window of §4.3 and of the prototype (in `k_r²/k²`); only §6.2's wording
+    differed.
+  - *The radial transform to real space is the inverse of the projection,* not the
+    synthesis, for both the planes and the remainder. The quasi-discrete Hankel pair
+    is only approximately self-inverse (`solprop.hankel.QDHT`), and a metre is tens of
+    thousands of planes. With `F⁻¹ = inv(projection)`, formed once, a constant phase is
+    exactly a constant and a plane's eigenvalues are its phases.
+  - *V1* compares the lowered problems (no profile, no lattice) and the two
+    `numpy_ref` runs exactly: the same code path by construction, a structural
+    comparison. Native's V1 is phase 3's, to the class R bound (as SEP 55 found).
+  - *`LowStorageRungeKutta()` without a schedule* is refused when a route adopts the
+    settings, not when `SimulationSettings` is built, so that a profile run can take
+    its lattice's intervals. The same refusal, rule and message as before for every
+    other route; recorded in the release note.
+  - *Snapshots, halts and periodic statistics* are gated to unit boundaries in
+    `numpy_ref` already, rather than refused until phase 2; V16 (phase 2) tests them.
+  - *The profile classes are in a new module*, `solprop.transverse_profile`, beside
+    `SpatialMedium`: `spatial.py` is at 3 900 of its 4 000-line cap.
+  - *Planar grids.* `Simulation.from_planar` takes no medium, so a profile cannot reach
+    a `PlanarGrid` through the interface; translation refuses it defensively.
+  - *A profile with no gradient* (a constant offset) has no ray period; its planes
+    commute with the flow and the lattice takes one unit between saved planes.
+- **Decisions:**
+  - **Q1.** Algorithm 4A as proposed. The default interval is a fortieth of the
+    guide's shortest ray period, `z_p / 20` for the parabola (30.8 µm for the fibre of
+    §2), and the largest admitted is a twentieth (`z_p / 10`), refused beyond. The
+    shortest ray period of the power law is `4 a I_p / sqrt(2Δ)` with
+    `I_p = sqrt(π) Γ(1 + 1/p) / Γ(1/2 + 1/p)` (the ray at the core's edge, derived for
+    this phase); a separable profile's is bounded by the secant
+    `max |∇(Δf)| / d` from its axis on the grid's points, exact for a parabola and
+    conservative for a steeper core, and unaffected by the kink at a core's edge.
+    Measured inside solprop (below).
+  - **Q2.** The window's edge at twice the aperture, `sqrt(2Δ)`, with a squared-cosine
+    roll-off over the last 0.3 of the squared edge, as proposed. Measured (below):
+    four times changes nothing at V3's tolerance, once moves `LP05`–`LP07` by up to
+    1.8 rad/m.
+  - The lattice is laid out between consecutive saved planes in the fewest equal units
+    whose interval is at most the spacing; plane `m` of a segment is `z_s + m δ_s`, and
+    its last plane is the saved plane itself, copied. A schedule of the lattice keeps
+    those positions (`FixedSchedule.from_edges`).
+  - The boundary phase is two multiplications: the `OPEN` phase of a unit at the start
+    of the step that begins it, inside the commit, and its `CLOSE` phase at the end of
+    the step that lands on its end. A plane is recognised by its position within the
+    landing rule's own tolerance (a step capped a few ulps short of a plane has reached
+    it), never by a search.
+  - The remainder's rate is bounded at the window's edge, `q k|u| / (sqrt(1-q)
+    (sqrt(1-q)+1))` with `q = (2A)²`, and a step with `h max|R| > 1` is refused, well
+    inside the imaginary stability interval of RK4 (2.8) and DOPRI5 (3.3); the
+    collar's real-axis check does not cover a phase rate.
+  - A profile of zero contrast lowers to no profile at all, before the defaults, the
+    lattice and the refusals; it is not a "guide" route.
+- **Verification** (Apple M5 Max, `numpy_ref`; ruff, basedpyright and the modules
+  named above; the fibre of §2 in a medium of constant index 1.45 on a 200-point
+  radial grid of outer radius `3a`; a launch puts one bound mode of the witness's
+  dense `M` on each frequency bin):
+  - V3: the run carries each launch as the witness's dense 4A units do, to 2e-5 rad/m,
+    at 600 nm, 1064 nm and 2.1 µm, on an envelope grid and at 1064 nm on a field grid;
+    at 2.1 µm nearly half the columns are evanescent, and the witness models the
+    routes' capped decay (`EVANESCENT_RATE`). Equation (2) holds for `LP01`–`LP04` to
+    0.25 rad/m (the lattice's error at 31 µm).
+  - V4 and Q1, the run against `M^{1/2}`, rad/m, `LP01` onwards, over `0.8 z_p`:
+
+    | | spacing | | | | | | | |
+    |---|---|---:|---:|---:|---:|---:|---:|---:|
+    | 600 nm | `z_p/10` | 0.17 | 0.43 | 0.59 | 0.63 | 0.57 | | |
+    | | `z_p/20` | 0.007 | 0.003 | −0.027 | −0.082 | −0.158 | | |
+    | | `z_p/40` | 0.000 | −0.005 | −0.014 | −0.026 | −0.039 | | |
+    | 1064 nm | `z_p/10` | 0.155 | 0.333 | 0.318 | 0.101 | −0.27 | −0.57 | 0.77 |
+    | | `z_p/20` | 0.003 | −0.021 | −0.087 | −0.193 | −0.322 | −0.417 | −0.007 |
+    | | `z_p/40` | −0.001 | −0.009 | −0.022 | −0.033 | −0.038 | −0.019 | 0.134 |
+    | | `z_p/80` | 0.000 | 0.000 | 0.005 | 0.021 | 0.052 | 0.107 | 0.219 |
+    | 2.1 µm | `z_p/10` | 0.123 | 0.116 | 0.150 | 2.50 | | | |
+    | | `z_p/20` | −0.004 | −0.068 | −0.085 | 0.632 | | | |
+
+    At 1064 nm and `z_p/20` this is §4.4's table for `LP01`–`LP05` to 0.02 rad/m;
+    `LP06` and `LP07`, which reach the kink, are smaller here, where the gradient
+    term is analytic and not a finite difference across it. At `z_p/80` the error is
+    the model's own (§4.2). The second difference of the spacings moves by at most
+    0.04 rad/m at `z_p/20`, against the physical −12.2 (V4's bound is 0.1). The paraxial
+    composition's error falls by 16.0 to 16.3 for each halving (the witness's test).
+  - V10 and Q2, at 1064 nm and `z_p/20`: the window at twice and four times the
+    aperture agree to 0.002 rad/m; at once the aperture `LP05`–`LP07` move by 0.28,
+    1.36 and 0.97 rad/m.
+  - V1: equal lowered problems and equal runs. V2: a constant offset against the closed
+    form of its model, column by column, to 1e-7 (and 1e-12 of the beam far down its
+    spectrum). V6: the energy of a 10 µm beam at unit boundaries over ten units
+    oscillates by 7.7e-9 with the self-imaging and returns, no drift; §4.4's
+    prototype measured 9e-9. V5: the on-axis intensity of the same beam over ten
+    periods against the dense exponential of `M^{1/2}`, to 1.3e-3 of its peak,
+    largest at the refocusing planes (the lattice's and the model's phase errors and
+    the factor `e^G` of §4.2). V18: a medium of index `1.45 + 2e-5 i` against the
+    closed form of the constant offset, amplitude and phase, to 1e-7. V13: each
+    refusal of this phase fires, and does not fire one step inside its limit. The
+    graded slab on a `LineGrid` carries its modes as the witness does, and the modes
+    inside the core sit on the slab ladder to 0.3 rad/m.
+  - Not run: the full gate, slow and coverage lanes (on the pull request's CI); any
+    native run; the Cartesian grid beyond its lowering (phase 2).
+- **Sources checked:** the coefficients and the sign of algorithm 4A against its fourth
+  order on a paraxial flow (16.0–16.3 per halving), which is the check the first review
+  made; the gradient term `|∇U|²/k = k Δ²|∇f|²/(1 − 2Δf)` and `u = −2Δf/(1 + sqrt(1 −
+  2Δf))` derived again; the ray period integral derived. References 3, 4, 5, 8 and 9
+  remain unread.
+- **Limitations:** the Cartesian grid, responses beside a profile, the collar's design
+  check with a profile and input noise are phase 2's; the exponent budget is not yet
+  extended to a complex `U` (a lossy medium is checked by V18; a gain medium's planes
+  are not bounded); native refuses a profile.
+- **Open questions:** none new. Q3 to Q6 stay with phase 6.
+- **Cost:** source (Python and the native refusal) +2 245 / −31 lines with docstrings,
+  tests +1 528, documentation +47.
+- **Handoff:**
+  - The planes reach a march only through `LatticeCursor`: `open()` before an attempt
+    where the unit is not open, inside `committing()`; `committed(end, tolerance)`
+    inside the accept's commit. `MarchState` is unchanged; the cursor holds the plane
+    count. Native needs the same in `rk_march.cpp` and the low-storage march, with
+    `Target::PHASE_PLANE` between the interval cap and the hard kink.
+  - The session reads `open_unit` from the march: `in_flight` reports an open unit, so
+    a run that fails inside one is not checkpointed there; `_refuse_in_flight` reads
+    only the engine's. The fallback's message in `driver/session_loop.py`
+    (`_record_abandoned_step`) still speaks of a low-storage step; phase 2 rewords it.
+  - The radial remainder needs `F diag(u) F⁻¹` on the bins before the stage's c2r
+    transform; the Cartesian one a pass of its own (Q4).
+
 ## Part III — History
 
 - 2026-12-08: Drafted. The measurements of §4.2, §4.4, §6.1 and §7 were made the same
@@ -1217,6 +1384,8 @@ elements and not of this proposal; it is issue #980.
 - 2026-12-08: John Travers read the three corrections of the entry above and
   re-accepted SEP 57 with them. Status Accepted; Part I is frozen as corrected.
 - 2026-12-09: Implementation started on `feature/sep-0057-transverse-index-structure`.
+- 2026-12-09: Phase 1 reported in Part II: Q1 and Q2 decided as proposed, on
+  measurements inside solprop.
 
 ### AI review — 2026-12-08
 
