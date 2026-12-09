@@ -14,11 +14,21 @@ import pytest
 from tests.hacc_cases import argon_response, hacc_response, tiny_argon_basis
 
 from solprop.capabilities import RULES
-from solprop.constants import EPS0, C
+from solprop.constants import E_CHARGE, EPS0, C
 from solprop.driver import Simulation
-from solprop.exceptions import MaterialRangeWarning, TranslationError
+from solprop.exceptions import (
+    MaterialRangeWarning,
+    TDSEConsistencyWarning,
+    TranslationError,
+)
 from solprop.grid import FieldGrid
-from solprop.nonlinear.tdse import TDSEConsistency, TDSEDriveBand, TDSEExecution
+from solprop.nonlinear.tdse import (
+    TDCIS_FIRST_LINE,
+    TDCIS_LINE_MARGIN,
+    TDSEConsistency,
+    TDSEDriveBand,
+    TDSEExecution,
+)
 from solprop.output.serialisation import serialise
 from solprop.physdata import species
 from solprop.stats import StatsSpec
@@ -322,3 +332,79 @@ def test_the_drive_band_weight_is_a_cos2_roll_off_in_frequency():
     np.testing.assert_array_equal(drive_band_weight(band, -omega), weight)
     fine = drive_band_weight(band, np.linspace(0.0, 2 * high, 4001))
     assert np.all(np.diff(fine) <= 0.0) and np.all((fine >= 0.0) & (fine <= 1.0))
+
+
+def _reaching(short):
+    """A grid whose short-wavelength limit is ``short``: its window ends 10% above."""
+    return FieldGrid.from_limits(1e-3, 800e-9, (short, 1600e-9), 10e-15)
+
+
+def test_the_first_line_of_the_model_is_tabulated_by_thresholds_option():
+    assert set(TDCIS_FIRST_LINE) == {"experimental_holes", "hf"}
+    assert TDCIS_FIRST_LINE["experimental_holes"] == 11.94 * E_CHARGE
+    assert TDCIS_FIRST_LINE["hf"] == 12.21 * E_CHARGE
+    assert TDCIS_LINE_MARGIN == E_CHARGE
+    basis = tiny_argon_basis()
+    assert basis.first_line == TDCIS_FIRST_LINE["experimental_holes"]
+    hartree_fock = dataclasses.replace(basis, thresholds="hf")
+    assert hartree_fock.first_line == TDCIS_FIRST_LINE["hf"]
+
+
+@pytest.mark.parametrize(
+    "policy", [{}, {"kerr_model": "tdse_native"}, _COMPLEMENT], ids=str
+)
+def test_a_window_foot_within_the_margin_of_the_line_is_refused(policy):
+    response = argon_response(**policy)
+    # 125 nm: the window ends at 10.91 eV, below 11.94 - 1 eV. 120 nm: at 11.37 eV.
+    TDSEDescriptor.from_response(response, _reaching(125e-9))
+    with pytest.raises(TranslationError) as refusal:
+        TDSEDescriptor.from_response(response, _reaching(120e-9))
+    message = str(refusal.value)
+    assert "up to 11.37 eV (the foot of the frequency window)" in message
+    assert "within 1 eV of the model's first line at 11.94 eV" in message
+    assert "stop_wavelength is 113.4 nm or longer" in message
+    assert "TDSEDriveBand(1.235e-07, 1.134e-07)" in message
+    assert "TDSEConsistency(band_rule=False)" in message
+
+
+@pytest.mark.parametrize("policy", [{}, _COMPLEMENT], ids=str)
+def test_a_drive_band_is_held_to_the_rule_at_its_stop(policy):
+    # The band the refusal names keeps the rule on a grid that holds the line, and
+    # so does the band of the runs.
+    for band in (TDSEDriveBand(1.235e-07, 1.134e-07), TDSEDriveBand(137e-9, 124.5e-9)):
+        response = argon_response(drive_band=band, **policy)
+        TDSEDescriptor.from_response(response, _reaching(100e-9))
+    # 113.3 nm is 10.943 eV, three thousandths of an electronvolt inside the margin,
+    # whatever the grid.
+    close = argon_response(drive_band=TDSEDriveBand(137e-9, 113.3e-9), **policy)
+    for grid in (_GRID, _reaching(100e-9)):
+        with pytest.raises(
+            TranslationError, match=r"up to 10\.94 eV \(the stop of the drive band\)"
+        ):
+            TDSEDescriptor.from_response(close, grid)
+
+
+def test_the_band_rule_is_overridden_with_a_warning_and_changes_no_identity():
+    kept = TDSEDescriptor.from_response(argon_response(), _reaching(125e-9))
+    study = argon_response(consistency=TDSEConsistency(band_rule=False))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        same = TDSEDescriptor.from_response(study, _reaching(125e-9))
+    assert same.identity == kept.identity
+    with pytest.warns(
+        TDSEConsistencyWarning, match="admitted because band_rule is False"
+    ) as caught:
+        TDSEDescriptor.from_response(study, _reaching(120e-9))
+    assert "first line at 11.94 eV" in str(caught[0].message)
+
+
+def test_the_band_rule_uses_the_line_of_the_thresholds_option():
+    hartree_fock = dataclasses.replace(tiny_argon_basis(), thresholds="hf")
+    response = argon_response(hartree_fock)
+    line = TDCIS_FIRST_LINE["hf"] / E_CHARGE
+    with pytest.raises(TranslationError, match=f"first line at {line:.2f} eV"):
+        TDSEDescriptor.from_response(response, _reaching(110e-9))
+
+
+def test_the_band_rule_is_argons_alone():
+    TDSEDescriptor.from_response(hacc_response(), _reaching(100e-9))

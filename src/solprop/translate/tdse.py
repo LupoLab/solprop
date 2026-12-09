@@ -26,6 +26,7 @@ import functools
 import hashlib
 import json
 import math
+import warnings
 from collections.abc import Mapping
 from dataclasses import KW_ONLY, asdict, dataclass, field, replace
 from typing import Any, Literal, Protocol, cast, runtime_checkable
@@ -35,11 +36,12 @@ from jaxtyping import Bool, Float
 
 from solprop._identity import canonical_json, text_digest
 from solprop._ownership import frozen_copy, hold
-from solprop.constants import C
+from solprop.constants import E_CHARGE, HBAR, C
 from solprop.exceptions import (
     BackendError,
     ResponseBudgetError,
     SolpropError,
+    TDSEConsistencyWarning,
     TranslationError,
 )
 from solprop.grid import (
@@ -51,6 +53,7 @@ from solprop.grid import (
     planck_taper_derivative_error,
 )
 from solprop.nonlinear.tdse import (
+    TDCIS_LINE_MARGIN,
     HaccBasis,
     TDCISBasis,
     TDSEAtomicWindow,
@@ -744,6 +747,7 @@ class TDSEDescriptor:
         )
         window = _resolved_window(response, grid.n_to, grid.dt_fine)
         _check_drive_band(response, grid.reference_wavelength)
+        _check_band_rule(response, grid.omega_max_window)
         if (
             window is not None or response.kerr_model in _NATIVE_REMAINDER
         ) and not np.array_equal(grid.t_fine, lattice_times(grid.n_to, grid.dt_fine)):
@@ -912,6 +916,61 @@ def _gate_from_json(encoded: str) -> Float[np.ndarray, " n_to"] | None:
     lattice = json.loads(encoded)["lattice"]
     gate = window.gate_values(lattice_times(lattice["samples"], lattice["spacing"]))
     return hold(gate)
+
+
+def _tenth_above(wavelength: float) -> float:
+    """Return a wavelength in m rounded up to a tenth of a nanometre."""
+    return math.ceil(wavelength * 1e10) / 1e10
+
+
+def _check_band_rule(response: TDSEGasResponse, window_foot: float) -> None:
+    """Keep the drive of an argon TDCIS atom below the model's first line (SEP 56).
+
+    The atom is driven up to the stop of the drive band, or up to the foot of the
+    frequency window when the response has no band. That photon energy must lie at
+    least ``TDCIS_LINE_MARGIN`` below the model's first line, for every Kerr policy.
+    A response that breaks the rule is refused; with
+    ``TDSEConsistency(band_rule=False)`` it is admitted with a warning.
+
+    - ``window_foot``: the upper edge of the grid's apodised frequency window in
+      rad/s, where the spectral collar reaches zero.
+    """
+    basis = response.basis
+    if not isinstance(basis, TDCISBasis):
+        return
+    band = response.drive_band
+    if band is None:
+        reach, what = HBAR * window_foot, "the foot of the frequency window"
+    else:
+        reach = 2 * math.pi * HBAR * C / band.stop_wavelength
+        what = "the stop of the drive band"
+    limit = basis.first_line - TDCIS_LINE_MARGIN
+    if reach <= limit:
+        return
+    # Wavelengths rounded up to a tenth of a nanometre, so that the band the message
+    # names keeps the rule as printed. The roll-off is 0.9 eV wide, as in the runs
+    # of SEP 56.
+    stop = _tenth_above(2 * math.pi * HBAR * C / limit)
+    pass_ = _tenth_above(2 * math.pi * HBAR * C / (limit - 0.9 * E_CHARGE))
+    example = TDSEDriveBand(pass_, stop)
+    message = (
+        f"argon TDCIS drives the atom up to {reach / E_CHARGE:.2f} eV ({what}), "
+        f"within {TDCIS_LINE_MARGIN / E_CHARGE:g} eV of the model's first line at "
+        f"{basis.first_line / E_CHARGE:.2f} eV, where its source is not valid. A "
+        f"drive band whose stop_wavelength is {stop * 1e9:.1f} nm or longer keeps "
+        f"the rule, for example TDSEDriveBand({example.pass_wavelength:.4g}, "
+        f"{example.stop_wavelength:.4g})"
+    )
+    if response.consistency.band_rule:
+        raise TranslationError(
+            f"{message}. TDSEConsistency(band_rule=False) admits the run as it is, "
+            "for a study of the line"
+        )
+    warnings.warn(
+        f"{message}. The run is admitted because band_rule is False",
+        TDSEConsistencyWarning,
+        stacklevel=2,
+    )
 
 
 def drive_band_weight(

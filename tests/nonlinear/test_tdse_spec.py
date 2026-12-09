@@ -638,6 +638,7 @@ def test_atomic_window_defaults_and_normalisation():
         ({"warn": 0.4, "refuse": 0.3}, "exceed"),
         ({"enforce": 0}, "enforce"),
         ({"enforce": "no"}, "enforce"),
+        ({"band_rule": 1}, "band_rule"),
     ],
 )
 def test_consistency_policy_validation(values, message):
@@ -651,5 +652,7 @@ def test_consistency_policy_validation(values, message):
 def test_consistency_policy_defaults_and_equal_bounds():
     policy = tdse.TDSEConsistency()
     assert (policy.warn, policy.refuse, policy.enforce) == (0.1, 0.3, True)
+    assert policy.band_rule is True
+    assert tdse.TDSEConsistency(band_rule=False).band_rule is False
     assert tdse.TDSEConsistency(warn=0.2, refuse=0.2).refuse == 0.2
     assert _hacc_response(consistency=tdse.TDSEConsistency(enforce=False))
