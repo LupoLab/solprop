@@ -147,6 +147,11 @@ class PowerLawProfile:
         return self.contrast
 
     @property
+    def vanishes(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the profile is identically zero: the run without a profile."""
+        return self.contrast == 0
+
+    @property
     def numerical_aperture(self) -> float:  # numpydoc ignore=RT01
         """``NA / n_ref = sqrt(2 Delta)``, the guide's largest ray angle in rad."""
         return math.sqrt(2 * self.contrast)
@@ -274,6 +279,11 @@ class SeparableProfile:
             raise MaterialError("shapes must be ProfileShape", parameter="shapes")
         object.__setattr__(self, "shapes", shapes)
         object.__setattr__(self, "contrasts", contrasts)
+
+    @property
+    def vanishes(self) -> bool:  # numpydoc ignore=RT01
+        """Whether every contrast is zero: the run without a profile."""
+        return all(contrast == 0 for contrast in self.contrasts)
 
     def contrast_shape(self, x: Coordinates, y: Coordinates) -> Coordinates:
         """Evaluate ``Delta f`` at transverse points.

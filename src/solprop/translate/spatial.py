@@ -41,6 +41,7 @@ from solprop.spatial import (
 from solprop.stats import StatsSpec
 from solprop.stats.spec import far_field_tables
 from solprop.translate.chebyshev import PiecewiseChebyshev
+from solprop.translate.index_profile import IndexProfile
 from solprop.translate.masks import Grids
 
 __all__ = [
@@ -104,6 +105,10 @@ class SpatialGeometry:
     inverse_scale : float
         Common transverse inverse scaling; m^-2 radially, dimensionless for the FFT
         (``1/n_y`` for the slab's y transform).
+    profile : solprop.translate.index_profile.IndexProfile or None
+        A transverse index profile (SEP 57), its phase planes on the run's lattice
+        and its remainder in the stages; ``None`` (the default) for a medium uniform
+        across the beam. Radial and Cartesian kinds only.
 
     Raises
     ------
@@ -123,6 +128,7 @@ class SpatialGeometry:
     on_axis: Complex[np.ndarray, " n_axis_columns"]
     forward_scale: float
     inverse_scale: float
+    profile: IndexProfile | None = None
 
     def __post_init__(self) -> None:
         """Own immutable arrays and check their common spatial shape."""
@@ -182,6 +188,9 @@ class SpatialGeometry:
             for value in (self.forward_scale, self.inverse_scale)
         ):
             msg = "spatial transform scalings must be finite and positive"
+            raise TranslationError(msg)
+        if self.profile is not None and self.kind == "slab":
+            msg = "a transverse index profile acts on the radial and Cartesian kinds"
             raise TranslationError(msg)
 
     def _adopt_vectors(self) -> None:

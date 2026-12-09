@@ -44,6 +44,7 @@ from solprop.monitor import BoundaryMonitor
 from solprop.output.store import FieldRetention
 from solprop.stats import StatsSpec
 from solprop.stepper.controller import PIController
+from solprop.stepper.lattice import PlaneLattice
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
@@ -275,6 +276,9 @@ class RunRequest:
         Method-history retention for a resume.
     snapshots : bool
         Whether snapshot requests may arrive during the run.
+    lattice : solprop.stepper.lattice.PlaneLattice or None
+        The phase planes of a transverse index profile (SEP 57 section 4.4), every one
+        a landing of the march, applied inside it; ``None`` without a profile.
     """
 
     integration: IntegrationSpec
@@ -284,6 +288,7 @@ class RunRequest:
     boundary: BoundaryRequest
     history: HistoryPolicy
     snapshots: bool = False
+    lattice: PlaneLattice | None = None
 
     @functools.cached_property
     def stepper(self) -> StepperSettings:  # numpydoc ignore=RT01
@@ -324,6 +329,7 @@ class RunRequest:
             auto_init=control.auto_init,
             interpolate_planes=observation.dense,
             step_planes=observation.step_planes,
+            lattice=self.lattice,
         )
 
     def with_stepper(self, stepper: StepperSettings) -> RunRequest:
@@ -560,4 +566,5 @@ def describe_run(
         boundary=BoundaryRequest(monitor),
         history=HistoryPolicy() if history is None else history,
         snapshots=snapshots,
+        lattice=settings.lattice,
     )

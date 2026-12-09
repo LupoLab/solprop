@@ -60,6 +60,7 @@ from solprop.backends.numpy_ref.passes.stepping import (
     band_mask,
     error_norm,
 )
+from solprop.backends.numpy_ref.planes import IndexPlanes
 from solprop.backends.numpy_ref.source import StageSource
 from solprop.backends.numpy_ref.statistics import ReferenceStatistics
 from solprop.backends.spatial import (
@@ -77,6 +78,7 @@ from solprop.profiles import ZProfile
 from solprop.stats import (
     StatsSpec,
 )
+from solprop.stepper.lattice import PlaneKind
 from solprop.stepper.settings import PropagatorMode, StepperSettings
 from solprop.translate.linop import delta_phi, unitary_phase
 from solprop.translate.masks import noise_spectrum
@@ -195,11 +197,21 @@ class NumpyWorkspace:
         self._wants_launch = holds_launch(request.observation.stats)
         self._launch: _State | None = None
         self._launch_z = 0.0
+        geometry = problem.transform.geometry
+        # A transverse index profile's planes and remainder (SEP 57), or None.
+        self.index_planes = (
+            IndexPlanes(problem, chunk_plan.chunk)
+            if geometry is not None and geometry.profile is not None
+            else None
+        )
         self.stage_source = StageSource(
             problem,
             chunk_plan=chunk_plan,
             prefactor=self.prefactor,
             tdse_binding=tdse_binding,
+            remainder=None
+            if self.index_planes is None
+            else self.index_planes.remainder,
         )
         # The coupled flow's factors, the residual's kept actions, and the one step's
         # forward and inverse actions held for the section and length last seen.
@@ -342,6 +354,25 @@ class NumpyWorkspace:
             raise BackendError(msg)
         self._launch = self.committed().copy()
         self._launch_z = z
+
+    def phase_plane(self, kind: PlaneKind, delta: float) -> None:
+        """Multiply the committed state by one phase plane of the profile, and mask it.
+
+        Parameters
+        ----------
+        kind : solprop.stepper.lattice.PlaneKind
+            Which plane of a unit (SEP 57 section 4.4).
+        delta : float
+            The unit's interval, m.
+
+        Raises
+        ------
+        BackendError
+            If the problem carries no profile.
+        """
+        if self.index_planes is None:
+            raise BackendError("the problem carries no transverse index profile")
+        self._state = self.mask(self.index_planes.apply(self.committed(), kind, delta))
 
     def install(self, state: _State) -> None:
         """Make an array the committed state, as it is.

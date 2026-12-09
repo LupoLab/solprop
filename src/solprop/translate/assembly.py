@@ -55,6 +55,7 @@ from solprop.spatial_absorber import (
 )
 from solprop.stats import StatsSpec
 from solprop.stepper.controller import PIController, default_dz_min
+from solprop.stepper.lattice import PlaneLattice
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
@@ -73,6 +74,11 @@ from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.flux import flux_plan
 from solprop.translate.free import free_operators, free_transform
 from solprop.translate.general import GeneralModalRoute
+from solprop.translate.index_profile import (
+    IndexProfile,
+    lower_profile,
+    profile_lattice,
+)
 from solprop.translate.linop import (
     DEFAULT_MARGIN,
     LinearOperator,
@@ -211,6 +217,12 @@ def _spatial_assembly(
     design = _transverse_design(spatial_grid, dispersion, build)
     ramp = None if design is None else design.ramp_rate
     collar_rate = None if design is None else design.collar_rate
+    if isinstance(spatial_grid, PlanarGrid) and medium.profile is not None:
+        msg = (
+            "a transverse index profile acts on the radial, Cartesian and line grids; "
+            "a planar grid already resolves its guide in x through slab modes"
+        )
+        raise TranslationError(msg)
     if isinstance(spatial_grid, PlanarGrid):
         if build.has_noise:
             msg = (
@@ -256,7 +268,7 @@ def _spatial_assembly(
             margin=build.margin,
             transverse_rate=ramp,
         )
-        transform = (
+        transform = _with_profile(
             reuse.transform
             if reuse is not None
             else free_transform(
@@ -265,7 +277,8 @@ def _spatial_assembly(
                 n_pol=build.n_pol,
                 collar_rate=collar_rate,
                 margin=build.margin,
-            )
+            ),
+            lower_profile(medium, spatial_grid, grid, dispersion.shared_values()[0]),
         )
         return (
             linear,
@@ -301,7 +314,7 @@ def _spatial_assembly(
         reuse_linear=None if reuse is None else reuse.phi_expansion,
         reuse_prefactor=None if reuse is None else reuse.prefactor_expansion,
     )
-    transform = (
+    transform = _with_profile(
         reuse.transform
         if reuse is not None
         else radial_transform(
@@ -310,7 +323,8 @@ def _spatial_assembly(
             z_max=build.z_max,
             collar_rate=collar_rate,
             margin=build.margin,
-        )
+        ),
+        lower_profile(medium, spatial_grid, grid, dispersion.shared_values()[0]),
     )
     return (
         linear,
@@ -318,6 +332,38 @@ def _spatial_assembly(
         prefactor,
         flux_plan(spatial_grid, dispersion, linear, tol=build.tol, admission=admission),
         design,
+    )
+
+
+def _with_profile(transform: Transform, profile: IndexProfile | None) -> Transform:
+    """Return the transform with a lowered transverse index profile on its geometry."""
+    geometry = transform.geometry
+    if geometry is None or geometry.profile is profile:
+        return transform
+    return replace(transform, geometry=replace(geometry, profile=profile))
+
+
+def _lattice_settings(
+    medium: SpatialMedium | None,
+    spatial_grid: RadialGrid | FreeGrid | PlanarGrid | None,
+    transform: Transform,
+    *,
+    initial_z: float,
+    planes: Float[np.ndarray, " n_z"],
+    index_planes: float | None,
+) -> PlaneLattice | None:
+    """Lay out the planes of a run whose geometry carries a profile (SEP 57)."""
+    geometry = transform.geometry
+    if geometry is None or geometry.profile is None:
+        return None
+    assert medium is not None and medium.profile is not None
+    assert isinstance(spatial_grid, RadialGrid | FreeGrid)
+    return profile_lattice(
+        medium.profile,
+        spatial_grid,
+        z_start=initial_z,
+        save_planes=planes,
+        spacing=index_planes,
     )
 
 
@@ -962,7 +1008,7 @@ def _stepper_settings(
 
 
 @host_blas()
-def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
+def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a run
     grid: TimeGrid,
     modes: Mode | Sequence[Mode] | None,
     responses: Sequence[object],
@@ -989,6 +1035,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     auto_init: bool = False,
     interpolate_planes: bool = False,
     step_planes: int = 0,
+    index_planes: float | None = None,
     propagator_mode: PropagatorMode = "auto",
     stats_spec: StatsSpec | None = None,
     shock: bool = True,
@@ -1103,6 +1150,11 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         continuous extension or the Adams march's polynomial -- rather than landed on
         (SEP 14 phase 3). Refused beside a coupled flow, the per-step temporal collar
         and the ``modified`` noise model.
+    index_planes : float or None, optional
+        The interval between the phase planes of a medium's transverse index profile,
+        m; ``None`` takes the profile's default (SEP 57,
+        :func:`~solprop.translate.index_profile.default_plane_spacing`). Read only
+        beside a profile.
     step_planes : int, optional
         Also save the end of every `step_planes`-th accepted step (SEP 14 phase 3);
         ``0``, the default, saves the requested planes only.
@@ -1439,6 +1491,22 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         else np.asarray(geometry.spectral_weights, dtype=np.float64),
     )
     dz_max, dz_init = _split_clamped(crossing, schedule, dz_max, dz_init)
+    lattice = _lattice_settings(
+        medium,
+        spatial_grid,
+        transform,
+        initial_z=initial_z,
+        planes=planes,
+        index_planes=index_planes,
+    )
+    if lattice is not None:
+        # Every step lands on a plane: no step is longer than an interval, and the
+        # low-storage march replays the intervals themselves unless given a schedule
+        # (SEP 57 section 6.2), read off the lattice's integer layout.
+        dz_max = min(dz_max, lattice.longest_interval)
+        dz_init = min(dz_init, dz_max)
+        if schedule is None and isinstance(integrator, LowStorageRungeKutta):
+            schedule = FixedSchedule.from_edges(lattice.edges())
     settings = _stepper_settings(
         linear,
         tableau=tableau,
@@ -1455,6 +1523,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         auto_init=auto_init,
         interpolate_planes=interpolate_planes,
         step_planes=step_planes,
+        lattice=lattice,
     )
     problem = PropagationProblem(
         grid_kind=grid.kind,

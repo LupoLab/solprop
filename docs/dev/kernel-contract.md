@@ -676,6 +676,22 @@ modal routes).
   axis from the transverse spectrum. Temporal oversampling is not included.
 - `forward_scale`, `inverse_scale`: positive finite common transverse scalings;
   m^2 and m^-2 for the radial pair, dimensionless for Cartesian transforms.
+- `profile`: a transverse index profile, `translate.index_profile.IndexProfile`, or
+  `None` (radial and Cartesian kinds only; [SEP 57](seps/sep-0057-transverse-index-structure.md)).
+  It holds `Delta f` in one of two forms, a power law's centre, exponent, radius and
+  contrast, from which a kernel forms the shape and its gradient at `coordinates`,
+  or `Delta f` and its gradient as arrays over the nodes; the medium's wavenumber
+  `kappa = conj(sqrt(k^2))` on the active bins and zero elsewhere; and the guide's
+  aperture `sqrt(2 max Delta f)` with the remainder window's edge (in apertures) and
+  roll-off. With `u = sqrt(1 - 2 Delta f) - 1` and `g = |grad u|^2`, a phase plane
+  multiplies the field in real space by `exp(-i kappa (a u + b g))` on the active
+  bins (`a = delta/3, b = 0` at a unit's ends, `a = 4 delta/3, b = delta^3/9` at its
+  middle, `delta` the unit's interval, `stepper.lattice.PlaneLattice`), and every
+  stage adds the remainder `C F(-i kappa u B E)`, with `C = W k_perp^2 / (K_z (K_z +
+  k))` the windowed obliquity factor of each column on the active bins
+  (`translate.index_profile.obliquity`; `W` falls to zero before the evanescent
+  columns). The radial transform to real space for both is the inverse of
+  `projection`, not `synthesis`, so a plane's eigenvalues are its phases exactly.
 
 The spectral weights define spatial energy and noise normalisation. The physical
 weights, coordinates and on-axis reconstruction support fluence-based spatial
@@ -1168,6 +1184,7 @@ launch's remaining planes).
 | `auto_init` | bool | whether the start-up rule takes the step after the first from the first step's own scaled norm (`PIController.start_factor`, at most 100 times `dz_init`). Set by the convenience interfaces when no `dz_init` is given; off for a coupled flow or a reject-free controller ([SEP 14](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0014-stepper-efficiency.md) §4.2) |
 | `interpolate_planes` | bool | steps across the save planes and observes each inside its accepted step, through DOPRI5's continuous extension or, with an `integrator`, the Adams march's own polynomial (ADR-039); the end of the run and the hard kinks are still landed on. Refused with a schedule, a Runge-Kutta tableau without an extension, the per-step collar, a coupled flow and the `modified` noise |
 | `step_planes` | int | a positive `k` also saves the end of every `k`-th accepted step since the load: the march returns to its session there, short of its target, and the session observes the plane and marches on to the target (ADR-039). `0` never stops short |
+| `lattice` | `stepper.lattice.PlaneLattice` or `None` | the phase planes of a transverse index profile ([SEP 57](seps/sep-0057-transverse-index-structure.md)): segments between the saved planes, each of equal units of two intervals, every position laid out from integers (a segment's ends are the saved planes themselves). Every step lands on the next plane, which the march finds from its own integer cursor, and a schedule has every plane as an edge; the low-storage march replays the planes themselves when given no schedule. The march applies the planes inside its commits: a unit's `OPEN` phase at the start of the step that begins it, its `MIDDLE` and `CLOSE` phases at the end of the steps that land on them, each followed by the hard mask, so the committed state is the field only at a unit's boundary. A stop is accepted only there. Refused beside an Adams method, `interpolate_planes` and `step_planes`. `None` without a profile, and on every route but the radial, Cartesian and line ones |
 
 **The finish's input is on the band.** Under the split-step absorber scheme the reference
 masks before and after the temporal absorber, and native masks only after it. With content

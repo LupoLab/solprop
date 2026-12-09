@@ -45,7 +45,7 @@ def window(k_perp, k, *, aperture, multiple=2.0, rolloff=0.3):
     edge = (multiple * aperture) ** 2
     ratio = (np.asarray(k_perp) / k) ** 2
     t = np.clip((ratio - (1 - rolloff) * edge) / (rolloff * edge), 0.0, 1.0)
-    return np.cos(0.5 * np.pi * t) ** 2
+    return np.where(t < 1, np.cos(0.5 * np.pi * t) ** 2, 0.0)
 
 
 @dataclass(frozen=True)

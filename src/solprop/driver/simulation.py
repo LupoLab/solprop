@@ -875,6 +875,7 @@ class Simulation(Displayed):
                     interval_cap=settings.interval_cap,
                     interpolate_planes=settings.interpolate_planes,
                     step_planes=settings.step_planes,
+                    index_planes=settings.index_planes,
                     # The contract carries the Runge-Kutta march as its tableau and
                     # no integrator; an Adams method or the low-storage march as the
                     # integrator, beside an unused DOPRI5.

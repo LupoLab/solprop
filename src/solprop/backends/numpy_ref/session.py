@@ -599,9 +599,15 @@ class HostSession:
     def in_flight(self) -> tuple[float, float] | None:  # numpydoc ignore=RT01
         """Low-storage step a failure abandoned in flight, or ``None``.
 
-        Its start and length, m, while the state is neither of its ends.
+        Its start and length, m, while the state is neither of its ends. Inside a unit
+        of a transverse index profile's lattice the state is not the field either, and
+        the unit is reported (SEP 57 section 4.4): a run that fails there is not
+        checkpointed there, but falls back as for a step abandoned in flight.
         """
-        return self._march.in_flight
+        pending = self._march.in_flight
+        if pending is not None:
+            return pending
+        return getattr(self._march, "open_unit", None)
 
     def status(self) -> SessionStatus:
         """Return a read-only summary of the session.
@@ -1667,8 +1673,12 @@ class HostSession:
         self._refuse_in_flight()
 
     def _refuse_in_flight(self) -> None:
-        """Refuse every read or advance of a state left between two steps (SEP 24)."""
-        pending = self.in_flight
+        """Refuse every read or advance of a state left between two steps (SEP 24).
+
+        An open unit of an index profile's lattice is no such state: the march reads
+        and advances it, and only the run's observations wait for its boundary.
+        """
+        pending = self._march.in_flight
         if pending is not None:
             raise BackendError(in_flight_refusal(self._name, *pending))
 

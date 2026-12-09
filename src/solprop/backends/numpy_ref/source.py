@@ -101,6 +101,9 @@ class StageSource:
         (:meth:`~solprop.backends.numpy_ref.workspace.NumpyWorkspace.prefactor`).
     tdse_binding : solprop.translate.tdse.TDSEBinding or None
         The host response binding a TDSE problem declares; ``None`` otherwise.
+    remainder : callable or None, optional
+        ``remainder(lab)``, a transverse index profile's in-stage term ``-i R E`` in
+        the lab frame (SEP 57), added to every stage; ``None`` without a profile.
 
     Attributes
     ----------
@@ -116,8 +119,10 @@ class StageSource:
         chunk_plan: NodeChunkPlan,
         prefactor: Callable[[StageScalars], _State],
         tdse_binding: TDSEBinding | None,
+        remainder: Callable[[_State], _State] | None = None,
     ) -> None:
         """Gather the tables and caches the stages read."""
+        self._remainder = remainder
         self._problem = problem
         self._node_chunk = chunk_plan.chunk
         self._prefactor = prefactor
@@ -238,6 +243,22 @@ class StageSource:
         numpy.ndarray
             The stage derivative in the anchor's frame.
         """
+        derivative = self._evaluate(lab, bundle, inverse_propagator, purpose)
+        if self._remainder is None:
+            return derivative
+        # A transverse index profile's remainder (SEP 57 section 4.4): a linear term of
+        # its own, beside whatever the responses and the absorbers contribute, and
+        # carried back to the anchor by the same factor.
+        return derivative + inverse_propagator * self._remainder(lab)
+
+    def _evaluate(
+        self,
+        lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
+        bundle: StageScalars,
+        inverse_propagator: Complex[np.ndarray, "n_modes n_pol n_omega"],
+        purpose: TDSEPurpose,
+    ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+        """Evaluate the responses' and the absorbers' share of a stage derivative."""
         responses = self._problem.responses
         grids = self._problem.grids
         if self._tdse_binding is not None:

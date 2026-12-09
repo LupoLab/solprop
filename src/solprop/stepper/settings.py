@@ -25,6 +25,7 @@ from jaxtyping import Float
 from solprop._ownership import frozen_copy
 from solprop.exceptions import TranslationError
 from solprop.stepper.controller import PIController
+from solprop.stepper.lattice import PlaneLattice
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
@@ -131,6 +132,10 @@ class StepperSettings:
         A positive ``k`` also saves the end of every ``k``-th accepted step: the
         march returns to its session there, short of its target, and marches on
         (SEP 14 phase 3). ``0`` saves the requested planes only.
+    lattice : solprop.stepper.lattice.PlaneLattice or None
+        The phase planes of a transverse index profile (SEP 57): every step lands on
+        each, and a schedule has every one as an edge. ``None`` without a profile.
+        Not with an Adams method, interpolated planes or step planes.
 
     Raises
     ------
@@ -164,6 +169,7 @@ class StepperSettings:
     auto_init: bool = False
     interpolate_planes: bool = False
     step_planes: int = 0
+    lattice: PlaneLattice | None = None
 
     def __post_init__(self) -> None:
         """Adopt a read-only plane array and check the caps.
@@ -193,6 +199,8 @@ class StepperSettings:
         if self.step_planes < 0:
             msg = f"step_planes must be 0 (off) or a positive count: {self.step_planes}"
             raise TranslationError(msg)
+        if self.lattice is not None:
+            self._check_lattice(self.lattice)
         if isinstance(self.integrator, LowStorageRungeKutta):
             self._check_low_storage(self.integrator)
         if isinstance(self.integrator, Multistep):
@@ -207,6 +215,43 @@ class StepperSettings:
         ):
             msg = f"{self.tableau.name} has no continuous extension; use DOPRI5"
             raise TranslationError(msg)
+
+    def _check_lattice(self, lattice: PlaneLattice) -> None:
+        """Refuse what cannot march on a lattice of phase planes (SEP 57 section 4.4).
+
+        A plane is a jump in the state: an Adams history would be extrapolated across
+        it, and a plane observed inside a step, or a step's own end saved, is not a
+        unit boundary, where alone the state is the field.
+        """
+        if isinstance(self.integrator, Multistep):
+            msg = (
+                "Multistep() steps through a history of source samples, which a "
+                "phase plane of a transverse index profile would cut: integrate a "
+                "profile run with RungeKutta() or LowStorageRungeKutta()"
+            )
+            raise TranslationError(msg)
+        if self.interpolate_planes or self.step_planes:
+            msg = (
+                "a run with a transverse index profile saves at the boundaries of its "
+                "lattice's units only: drop interpolate_planes and step_planes"
+            )
+            raise TranslationError(msg)
+        if self.schedule is not None:
+            edges = self.schedule.edges
+            planes = lattice.edges()
+            slack = 1e-9 * (lattice.z_end - lattice.z_start)
+            found = np.clip(np.searchsorted(edges, planes), 1, edges.size - 1)
+            nearest = np.minimum(
+                np.abs(edges[found] - planes), np.abs(edges[found - 1] - planes)
+            )
+            if np.any(nearest > slack):
+                miss = float(planes[int(np.argmax(nearest > slack))])
+                msg = (
+                    f"the schedule does not land on the phase plane at z = {miss:.9g} "
+                    "m of the transverse index profile's lattice: leave schedule "
+                    "unset, and the low-storage march takes the lattice's intervals"
+                )
+                raise TranslationError(msg)
 
     def _check_low_storage(self, method: LowStorageRungeKutta) -> None:
         """Refuse what the low-storage march cannot replay, before any allocation.
