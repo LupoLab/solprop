@@ -180,7 +180,8 @@ void GeneralWorkspace::project_retained(const std::size_t first_node,
   const bool tail = node_count != problem_.dims.node_chunk;
   const auto rows = std::make_pair(std::size_t{0}, node_count);
   // As the plan's own view types: a device build's row plan takes no other.
-  const RealView2 polarisation = Kokkos::subview(polarisation_real_, rows, Kokkos::ALL());
+  const RealView2 polarisation =
+      Kokkos::subview(polarisation_real_, rows, Kokkos::ALL());
   const ComplexView2 forward = Kokkos::subview(retained_spectra_, rows, Kokkos::ALL());
   graph::execute(tail ? *retained_tail_forward_plan_ : *retained_forward_plan_,
                  polarisation, forward, KokkosFFT::Normalization::none);

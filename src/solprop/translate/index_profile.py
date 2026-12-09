@@ -376,7 +376,8 @@ def lower_profile(
     TranslationError
         If the grid does not resolve the guide's aperture at the top of the band, its
         outer edge lies inside the core, a radial grid is given a profile that is not
-        round, or a separable shape is not continuous on the grid.
+        round, a line grid a power law centred off y = 0, or a separable shape is not
+        continuous on the grid.
     """
     profile = medium.profile
     if profile is None:
@@ -480,6 +481,14 @@ def _check_power_law(profile: PowerLawProfile, space: RadialGrid | FreeGrid) -> 
             )
             raise TranslationError(msg)
         return
+    if isinstance(space, LineGrid) and profile.centre[1] != 0.0:
+        # A line grid is a slab, the same along y, whose guide is |x - x0|: a centre
+        # off y = 0 would make its section a weaker guide that no slab describes.
+        msg = (
+            "a LineGrid resolves x only, so its guide is a slab about x = centre[0]: "
+            f"a profile centred at {profile.centre} must have centre[1] = 0"
+        )
+        raise TranslationError(msg)
     # The nearer edge of each resolved axis: the transforms repeat the grid, so a core
     # that crosses either edge meets its own image there.
     axes = [(space.x, profile.centre[0])]

@@ -778,6 +778,14 @@ execute it, native within derived bounds of `numpy_ref`.
 
 ## A guide on a free-space grid
 
+```{figure} ../figures/guide_on_grid.svg
+:width: 100%
+:alt: A radial grid of 24 nodes with a graded-index core of radius a marked; beneath, the index profile and a beam on the nodes.
+
+A parabolic core on the radial grid's own nodes: no mode table, and light beyond the
+guide's aperture reaches the grid's edge as in uniform free space.
+```
+
 A radial, Cartesian or line grid carries a weak, continuous transverse index profile on
 its medium (`SpatialMedium(..., profile=)`): a graded-index fibre or slab, or a taper of
 one. The state stays the grid's own columns, so every mode the grid resolves propagates,

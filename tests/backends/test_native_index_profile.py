@@ -403,7 +403,7 @@ def test_native_carries_each_bound_mode_as_the_dense_lattice():
 @pytest.mark.parametrize("space", list(SPACES))
 def test_the_profiles_ledger_rows_are_the_shared_estimates(space):
     """Each backend's profile rows are ``backends.memory.index_profile_memory``'s."""
-    from solprop_native import NativeBackend  # noqa: PLC0415
+    NativeBackend = pytest.importorskip("solprop_native.backend").NativeBackend  # noqa: N806
 
     from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
     from solprop.backends.numpy_ref.planes import IndexPlanes  # noqa: PLC0415

@@ -24,8 +24,6 @@ from solprop.processing import mode_amplitudes
 from solprop.spatial import SpatialMedium
 from solprop.transverse_profile import PowerLawProfile
 
-pytestmark = pytest.mark.medium
-
 RADIUS, CONTRAST = 26e-6, 0.0088
 SPACE = RadialGrid(3 * RADIUS, 200)
 GRID = EnvelopeGrid.from_limits(0.31e-3, 1064e-9, (1040e-9, 1090e-9), 1e-12)
@@ -67,6 +65,7 @@ def _launch(bins, orders):
     return field
 
 
+@pytest.mark.medium
 def test_a_launched_mode_projects_onto_its_own_channel(guide):
     """V15: one in its own channel, nothing in the others."""
     provider, modal = guide
@@ -106,6 +105,7 @@ def test_a_launched_mode_projects_onto_its_own_channel(guide):
     assert np.all(amplitudes[..., ~GRID.active_mask] == 0)
 
 
+@pytest.mark.medium
 def test_from_provider_refuses_an_exterior_that_is_not_the_scaled_axis():
     provider = GradedIndexProvider(
         permittivity=PowerLawPermittivity(SILICA, CONTRAST),
@@ -134,6 +134,7 @@ def test_from_provider_refuses_an_exterior_that_is_not_the_scaled_axis():
     assert math.isfinite(profile.shortest_ray_period)
 
 
+@pytest.mark.medium
 def test_mode_amplitudes_refuses_a_modal_run(guide):
     from solprop.output.memory import MemoryOutput  # noqa: PLC0415
 
@@ -141,6 +142,7 @@ def test_mode_amplitudes_refuses_a_modal_run(guide):
         mode_amplitudes(MemoryOutput(), guide[1])
 
 
+@pytest.mark.medium
 def test_propagation_constants_agree_with_the_modal_route_s_provider():
     """V9: the grid's mode constants against GradedIndexProvider, extrapolated.
 

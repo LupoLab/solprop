@@ -270,10 +270,15 @@ def test_window_at_twice_the_aperture_is_the_smallest_that_leaves_the_spectrum(
     for multiple in (1.0, 2.0, 4.0):
         monkeypatch.setattr(index_profile, "WINDOW_MULTIPLE", multiple)
         errors[multiple] = _spectrum_errors(1064e-9, 60e-9, 7, Z_P / 20, length)
-    # Doubling the default changes nothing at V3's tolerance (measured 0.002 rad/m on
-    # LP06); halving it leaves the modes near the cladding without their obliquity
-    # (measured 0.28, 1.36 and 0.97 rad/m on LP05-LP07).
-    assert np.max(np.abs(errors[4.0] - errors[2.0])) < 0.01
+    # Doubling the default changes nothing at V3's tolerance on LP01-LP06 (measured
+    # 0.002 rad/m on LP06); halving it leaves the modes near the cladding without
+    # their obliquity (measured 0.28, 1.36 and 0.97 rad/m on LP05-LP07). LP07, the
+    # mode nearest the cladding, has its rate measured over 0.8 z_p only to a few
+    # hundredths of a rad/m: at one window it differs by 0.02 between platforms' FFT
+    # libraries, so its doubling is held to that measurement's own reach.
+    doubled = np.abs(errors[4.0] - errors[2.0])
+    assert np.max(doubled[:6]) < 0.01
+    assert doubled[6] < 0.05
     assert np.max(np.abs(errors[1.0] - errors[2.0])) > 0.25
 
 

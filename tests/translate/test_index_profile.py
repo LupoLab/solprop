@@ -244,6 +244,15 @@ def _azimuthal():
             ),
             "separable profile must be finite",
         ),
+        (
+            lambda: _simulation(
+                space=LineGrid(80e-6, 144),
+                medium=SpatialMedium(
+                    1.45, profile=PowerLawProfile(0.0088, 26e-6, centre=(0.0, 26e-6))
+                ),
+            ),
+            "resolves x only",
+        ),
         (lambda: _simulation(integrator=Multistep()), "Multistep"),
         (lambda: _simulation(step_planes=2), "step_planes"),
         (lambda: _simulation(index_planes=Z_P / 9), "largest spacing"),
@@ -316,10 +325,8 @@ def test_line_and_cartesian_grids_lower_the_profile():
 
 
 def test_native_holds_a_profile():
-    native = pytest.importorskip("solprop_native")
-    del native
+    NativeBackend = pytest.importorskip("solprop_native.backend").NativeBackend  # noqa: N806
     simulation = _simulation()
-    from solprop_native.backend import NativeBackend  # noqa: PLC0415
 
     backend = NativeBackend(simulation.translate(), simulation.run_request())
     try:

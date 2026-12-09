@@ -397,7 +397,7 @@ REGISTRY: Final[Mapping[str, Factory]] = {
             "SpatialMedium",
             SpatialMedium,
             {"pressure": "bar", "temperature": "K"},
-            omitted=("susceptibility",),
+            omitted=("susceptibility", "profile"),
         ),
         Factory("KerrResponse", KerrResponse),
         Factory("gamma3", gamma3, {"wavelength": "m"}),
@@ -424,6 +424,7 @@ REGISTRY: Final[Mapping[str, Factory]] = {
                 "dz_init": "m",
                 "dz_min": "m",
                 "evanescent_rate": "m^-1",
+                "index_planes": "m",
             },
             omitted=_SETTINGS_OMITTED,
         ),
@@ -457,7 +458,8 @@ form.
 
 The free-space routes register their grids (``RadialGrid``, ``FreeGrid``,
 ``LineGrid``, ``PlanarGrid``), the medium (``SpatialMedium``, without a supplied
-susceptibility), the responses the free-space guide uses (``KerrResponse``, with
+susceptibility or a transverse index profile), the responses the free-space guide uses
+(``KerrResponse``, with
 ``gamma3`` for optmat's coefficient of a gas, ``EnvelopePlasmaResponse``,
 ``PlasmaResponse`` and ``OptmatRate``), the beams (``SpatialPulse``,
 ``SpatialPulseSum``, ``PlanarPulse``), their settings (``SimulationSettings`` without

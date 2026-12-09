@@ -40,7 +40,8 @@ from solprop.translate.stage import terms
 
 def test_spatial_schema_fifteen_freezes_complete_field_names():
     # Schema 5 froze the geometry and separable fields; schema 15 appended the slab
-    # channels' wall term, kappa_sq, and schema 31 the transverse collar's rate.
+    # channels' wall term, kappa_sq, schema 31 the transverse collar's rate, and the
+    # transverse index profile (SEP 57) appended its lowered form.
     assert tuple(one.name for one in dataclasses.fields(SpatialGeometry)) == (
         "kind",
         "shape",
@@ -54,6 +55,7 @@ def test_spatial_schema_fifteen_freezes_complete_field_names():
         "on_axis",
         "forward_scale",
         "inverse_scale",
+        "profile",
     )
     assert tuple(one.name for one in dataclasses.fields(SeparableOperator)) == (
         "k_squared",

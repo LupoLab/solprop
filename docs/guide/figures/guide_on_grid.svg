@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="560" height="500" viewBox="0 0 560 500">
+<defs>
+</defs>
+<style>
+svg {
+    --ground: #fbfbfd;
+    --ink: #1b1f24;
+    --dim: #5b6673;
+    --rule: #c9d0da;
+    --gas-fill: #e9f1fb;
+    --gas-edge: #2f5eb0;
+    --glass-fill: #d5e9dc;
+    --glass-edge: #2c7a55;
+    --metal-fill: #e4e0d6;
+    --metal-edge: #7a6848;
+    --core-fill: #cfe0f4;
+    --core-edge: #2f5eb0;
+    --collar-fill: #f8e8d2;
+    --collar-edge: #a96a15;
+    --curve-a: #b8334f;
+    --curve-b: #6f45a6;
+    --curve-c: #a96a15;
+    --pol: #b8334f;
+}
+@media (prefers-color-scheme: dark) {
+  svg {
+    --ground: #171a1f;
+    --ink: #e7eaef;
+    --dim: #9aa5b3;
+    --rule: #3a424e;
+    --gas-fill: #18222f;
+    --gas-edge: #7ba6e8;
+    --glass-fill: #173528;
+    --glass-edge: #5cb98a;
+    --metal-fill: #35302a;
+    --metal-edge: #c9b48c;
+    --core-fill: #1d3150;
+    --core-edge: #7ba6e8;
+    --collar-fill: #3a2b15;
+    --collar-edge: #e0a44f;
+    --curve-a: #ee8ca0;
+    --curve-b: #b99ae6;
+    --curve-c: #e0a44f;
+    --pol: #ee8ca0;
+  }
+}
+.ground { fill: var(--ground); stroke: none; }
+.card { fill: var(--ground); stroke: var(--rule); stroke-width: 1.4; }
+.outline { fill: none; stroke: var(--ink); stroke-width: 1.4; }
+.boundary { fill: none; stroke: var(--curve-a); stroke-width: 1.4;
+  stroke-dasharray: 5 3; }
+.guide { fill: none; stroke: var(--dim); stroke-width: 1.4;
+  stroke-dasharray: 2 3; }
+.ring { fill: none; stroke: var(--rule); stroke-width: 1.4; }
+.leader { fill: none; stroke: var(--dim); stroke-width: 1.4; }
+.axis { fill: none; stroke: var(--dim); stroke-width: 1.4; }
+.head { fill: var(--dim); stroke: none; }
+.node { fill: var(--ink); stroke: none; }
+.node-dim { fill: var(--dim); stroke: none; }
+.pol { fill: none; stroke: var(--pol); stroke-width: 2.8;
+  stroke-linecap: round; }
+.pol-head { fill: var(--pol); stroke: none; }
+text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill: var(--ink); white-space: pre; }
+.dim { fill: var(--dim); }
+.mid { text-anchor: middle; }
+.end { text-anchor: end; }
+.bold { font-weight: 600; }
+.ink-pol { fill: var(--pol); }
+.gas { fill: var(--gas-fill); stroke: var(--gas-edge); stroke-width: 1.4; }
+.glass { fill: var(--glass-fill); stroke: var(--glass-edge); stroke-width: 1.4; }
+.metal { fill: var(--metal-fill); stroke: var(--metal-edge); stroke-width: 1.4; }
+.core { fill: var(--core-fill); stroke: var(--core-edge); stroke-width: 1.4; }
+.collar { fill: var(--collar-fill); stroke: var(--collar-edge); stroke-width: 1.4; }
+.curve-a { fill: none; stroke: var(--curve-a); stroke-width: 2.8; stroke-linejoin: round; stroke-linecap: round; }
+.ink-curve-a { fill: var(--curve-a); }
+.dot-curve-a { fill: var(--curve-a); stroke: none; }
+.curve-b { fill: none; stroke: var(--curve-b); stroke-width: 2.8; stroke-linejoin: round; stroke-linecap: round; }
+.ink-curve-b { fill: var(--curve-b); }
+.dot-curve-b { fill: var(--curve-b); stroke: none; }
+.curve-c { fill: none; stroke: var(--curve-c); stroke-width: 2.8; stroke-linejoin: round; stroke-linecap: round; }
+.ink-curve-c { fill: var(--curve-c); }
+.dot-curve-c { fill: var(--curve-c); stroke: none; }
+</style>
+<rect x="0" y="0" width="560" height="500" class="ground" />
+<text x="20.0" y="26.0" font-size="15" class="bold">A guide on a free-space grid</text>
+<text x="20.0" y="44.0" font-size="11" class="dim">RadialGrid(R, 24) with SpatialMedium(..., profile=PowerLawProfile(Δ, a)): the grid's own</text>
+<text x="20.0" y="58.0" font-size="11" class="dim">QDHT samples carry every mode they resolve; the profile is a phase in real space, not a basis.</text>
+<circle cx="170.0" cy="210.0" r="107.27" class="gas" />
+<path d="M288.0,210.0 A118.0,118.0,0,1,0,52.0,210.0 A118.0,118.0,0,1,0,288.0,210.0 Z M277.27,210.0 A107.27,107.27,0,1,0,62.73,210.0 A107.27,107.27,0,1,0,277.27,210.0 Z" class="collar" fill-rule="evenodd" />
+<circle cx="170.0" cy="210.0" r="3.65" class="ring" />
+<circle cx="170.0" cy="210.0" r="8.38" class="ring" />
+<circle cx="170.0" cy="210.0" r="13.13" class="ring" />
+<circle cx="170.0" cy="210.0" r="17.89" class="ring" />
+<circle cx="170.0" cy="210.0" r="22.66" class="ring" />
+<circle cx="170.0" cy="210.0" r="27.42" class="ring" />
+<circle cx="170.0" cy="210.0" r="32.19" class="ring" />
+<circle cx="170.0" cy="210.0" r="36.96" class="ring" />
+<circle cx="170.0" cy="210.0" r="41.72" class="ring" />
+<circle cx="170.0" cy="210.0" r="46.49" class="ring" />
+<circle cx="170.0" cy="210.0" r="51.26" class="ring" />
+<circle cx="170.0" cy="210.0" r="56.02" class="ring" />
+<circle cx="170.0" cy="210.0" r="60.79" class="ring" />
+<circle cx="170.0" cy="210.0" r="65.56" class="ring" />
+<circle cx="170.0" cy="210.0" r="70.33" class="ring" />
+<circle cx="170.0" cy="210.0" r="75.09" class="ring" />
+<circle cx="170.0" cy="210.0" r="79.86" class="ring" />
+<circle cx="170.0" cy="210.0" r="84.63" class="ring" />
+<circle cx="170.0" cy="210.0" r="89.4" class="ring" />
+<circle cx="170.0" cy="210.0" r="94.16" class="ring" />
+<circle cx="170.0" cy="210.0" r="98.93" class="ring" />
+<circle cx="170.0" cy="210.0" r="103.7" class="ring" />
+<circle cx="170.0" cy="210.0" r="108.47" class="ring" />
+<circle cx="170.0" cy="210.0" r="113.23" class="ring" />
+<circle cx="173.65" cy="210.0" r="1.9" class="node" />
+<circle cx="178.38" cy="210.0" r="1.9" class="node" />
+<circle cx="183.13" cy="210.0" r="1.9" class="node" />
+<circle cx="187.89" cy="210.0" r="1.9" class="node" />
+<circle cx="192.66" cy="210.0" r="1.9" class="node" />
+<circle cx="197.42" cy="210.0" r="1.9" class="node" />
+<circle cx="202.19" cy="210.0" r="1.9" class="node" />
+<circle cx="206.96" cy="210.0" r="1.9" class="node" />
+<circle cx="211.72" cy="210.0" r="1.9" class="node" />
+<circle cx="216.49" cy="210.0" r="1.9" class="node" />
+<circle cx="221.26" cy="210.0" r="1.9" class="node" />
+<circle cx="226.02" cy="210.0" r="1.9" class="node" />
+<circle cx="230.79" cy="210.0" r="1.9" class="node" />
+<circle cx="235.56" cy="210.0" r="1.9" class="node" />
+<circle cx="240.33" cy="210.0" r="1.9" class="node" />
+<circle cx="245.09" cy="210.0" r="1.9" class="node" />
+<circle cx="249.86" cy="210.0" r="1.9" class="node" />
+<circle cx="254.63" cy="210.0" r="1.9" class="node" />
+<circle cx="259.4" cy="210.0" r="1.9" class="node" />
+<circle cx="264.16" cy="210.0" r="1.9" class="node" />
+<circle cx="268.93" cy="210.0" r="1.9" class="node" />
+<circle cx="273.7" cy="210.0" r="1.9" class="node" />
+<circle cx="278.47" cy="210.0" r="1.9" class="node" />
+<circle cx="283.23" cy="210.0" r="1.9" class="node" />
+<circle cx="170.0" cy="210.0" r="53.1" class="guide" />
+<circle cx="170.0" cy="210.0" r="118.0" class="boundary" />
+<path d="M28.0,132.0 L58.0,132.0" class="axis" />
+<path d="M58.0,132.0 L49.0,135.6 L49.0,128.4 Z" class="head" />
+<path d="M28.0,132.0 L28.0,102.0" class="axis" />
+<path d="M28.0,102.0 L31.6,111.0 L24.4,111.0 Z" class="head" />
+<text x="62.0" y="136.0" font-size="11" class="dim">x</text>
+<text x="28.0" y="97.0" font-size="11" class="dim mid">y</text>
+<circle cx="207.55" cy="172.45" r="2.2" class="node-dim" />
+<path d="M207.55,172.45 L325.0,88.0" class="leader" />
+<text x="330.0" y="92.0" font-size="12.5" class="">core radius a: n² = n₀² [1 − 2Δ f(r)],</text>
+<text x="330.0" y="106.0" font-size="11" class="dim">f = (r/a)² inside, 1 outside;</text>
+<text x="330.0" y="120.0" font-size="11" class="dim">Δ at most 0.01, f continuous</text>
+<text x="330.0" y="160.0" font-size="12.5" class="">U = k(√(1 − 2Δf) − 1) applied in real</text>
+<text x="330.0" y="174.0" font-size="11" class="dim">space at planes a twentieth of the</text>
+<text x="330.0" y="188.0" font-size="11" class="dim">ray period apart, a small windowed</text>
+<text x="330.0" y="202.0" font-size="11" class="dim">remainder carried in the stages</text>
+<path d="M116.9,212.0 L116.9,470.0" class="guide" />
+<path d="M223.1,212.0 L223.1,470.0" class="guide" />
+<path d="M52.0,470.0 L300.0,470.0" class="axis" />
+<path d="M300.0,470.0 L291.0,473.6 L291.0,466.4 Z" class="head" />
+<path d="M52.0,470.0 L52.0,372.0" class="axis" />
+<text x="300.0" y="485.0" font-size="11" class="dim end">x</text>
+<text x="288.0" y="368.0" font-size="11" class="dim end">on the nodes</text>
+<path d="M56.77,465.74 L61.53,465.74 L66.3,465.74 L71.07,465.74 L75.84,465.74 L80.6,465.74 L85.37,465.74 L90.14,465.74 L94.91,465.74 L99.67,465.74 L104.44,465.74 L109.21,465.74 L113.98,465.74 L118.74,459.93 L123.51,445.84 L128.28,433.13 L133.04,421.8 L137.81,411.84 L142.58,403.25 L147.34,396.04 L152.11,390.2 L156.87,385.73 L161.62,382.64 L166.35,380.92 L173.65,380.92 L178.38,382.64 L183.13,385.73 L187.89,390.2 L192.66,396.04 L197.42,403.25 L202.19,411.84 L206.96,421.8 L211.72,433.13 L216.49,445.84 L221.26,459.93 L226.02,465.74 L230.79,465.74 L235.56,465.74 L240.33,465.74 L245.09,465.74 L249.86,465.74 L254.63,465.74 L259.4,465.74 L264.16,465.74 L268.93,465.74 L273.7,465.74 L278.47,465.74 L283.23,465.74" class="curve-c" />
+<path d="M56.77,465.74 L61.53,465.74 L66.3,465.74 L71.07,465.74 L75.84,465.74 L80.6,465.74 L85.37,465.74 L90.14,465.74 L94.91,465.74 L99.67,465.74 L104.44,465.73 L109.21,465.72 L113.98,465.66 L118.74,465.49 L123.51,465.03 L128.28,463.94 L133.04,461.61 L137.81,457.17 L142.58,449.65 L147.34,438.43 L152.11,423.83 L156.87,407.6 L161.62,392.8 L166.35,383.0 L173.65,383.0 L178.38,392.8 L183.13,407.6 L187.89,423.83 L192.66,438.43 L197.42,449.65 L202.19,457.17 L206.96,461.61 L211.72,463.94 L216.49,465.03 L221.26,465.49 L226.02,465.66 L230.79,465.72 L235.56,465.73 L240.33,465.74 L245.09,465.74 L249.86,465.74 L254.63,465.74 L259.4,465.74 L264.16,465.74 L268.93,465.74 L273.7,465.74 L278.47,465.74 L283.23,465.74" class="curve-a" />
+<circle cx="56.77" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="61.53" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="66.3" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="71.07" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="75.84" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="80.6" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="85.37" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="90.14" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="94.91" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="99.67" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="104.44" cy="465.73" r="1.9" class="dot-curve-a" />
+<circle cx="109.21" cy="465.72" r="1.9" class="dot-curve-a" />
+<circle cx="113.98" cy="465.66" r="1.9" class="dot-curve-a" />
+<circle cx="118.74" cy="465.49" r="1.9" class="dot-curve-a" />
+<circle cx="123.51" cy="465.03" r="1.9" class="dot-curve-a" />
+<circle cx="128.28" cy="463.94" r="1.9" class="dot-curve-a" />
+<circle cx="133.04" cy="461.61" r="1.9" class="dot-curve-a" />
+<circle cx="137.81" cy="457.17" r="1.9" class="dot-curve-a" />
+<circle cx="142.58" cy="449.65" r="1.9" class="dot-curve-a" />
+<circle cx="147.34" cy="438.43" r="1.9" class="dot-curve-a" />
+<circle cx="152.11" cy="423.83" r="1.9" class="dot-curve-a" />
+<circle cx="156.87" cy="407.6" r="1.9" class="dot-curve-a" />
+<circle cx="161.62" cy="392.8" r="1.9" class="dot-curve-a" />
+<circle cx="166.35" cy="383.0" r="1.9" class="dot-curve-a" />
+<circle cx="173.65" cy="383.0" r="1.9" class="dot-curve-a" />
+<circle cx="178.38" cy="392.8" r="1.9" class="dot-curve-a" />
+<circle cx="183.13" cy="407.6" r="1.9" class="dot-curve-a" />
+<circle cx="187.89" cy="423.83" r="1.9" class="dot-curve-a" />
+<circle cx="192.66" cy="438.43" r="1.9" class="dot-curve-a" />
+<circle cx="197.42" cy="449.65" r="1.9" class="dot-curve-a" />
+<circle cx="202.19" cy="457.17" r="1.9" class="dot-curve-a" />
+<circle cx="206.96" cy="461.61" r="1.9" class="dot-curve-a" />
+<circle cx="211.72" cy="463.94" r="1.9" class="dot-curve-a" />
+<circle cx="216.49" cy="465.03" r="1.9" class="dot-curve-a" />
+<circle cx="221.26" cy="465.49" r="1.9" class="dot-curve-a" />
+<circle cx="226.02" cy="465.66" r="1.9" class="dot-curve-a" />
+<circle cx="230.79" cy="465.72" r="1.9" class="dot-curve-a" />
+<circle cx="235.56" cy="465.73" r="1.9" class="dot-curve-a" />
+<circle cx="240.33" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="245.09" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="249.86" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="254.63" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="259.4" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="264.16" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="268.93" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="273.7" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="278.47" cy="465.74" r="1.9" class="dot-curve-a" />
+<circle cx="283.23" cy="465.74" r="1.9" class="dot-curve-a" />
+<path d="M330.0,388.0 L348.0,388.0" class="curve-a" />
+<text x="354.0" y="392.0" font-size="11" class="">beam on the nodes</text>
+<path d="M330.0,402.0 L348.0,402.0" class="curve-c" />
+<text x="354.0" y="406.0" font-size="11" class="">index, 1 − f(r)</text>
+<text x="330.0" y="432.0" font-size="12.5" class="">light beyond the guide's aperture</text>
+<text x="330.0" y="446.0" font-size="11" class="dim">spreads to the edge as in free space</text>
+</svg>

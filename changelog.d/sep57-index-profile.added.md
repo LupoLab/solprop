@@ -10,4 +10,6 @@ of the guide's shortest ray period. A run with a profile steps with `RungeKutta(
 default on every grid (the new `"radial guide"` and `"free guide"` rows of the defaults
 table), refuses `Multistep()`, `interpolate_planes` and `step_planes`, and gives
 `LowStorageRungeKutta()` the lattice's intervals as its schedule when none is given.
-Both backends run it on the CPU.
+Both backends run it on the CPU. A recipe may give `index_planes`; recipe format 1 holds no
+profile, so a run with one is built in Python. A line grid takes a power law centred on
+y = 0 only, and a separable profile's section there.
