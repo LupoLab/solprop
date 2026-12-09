@@ -46,8 +46,16 @@ __all__ = [
     "TDSESampling",
 ]
 
-TDSEKerrModel = Literal["optmat_cubic", "tdse_shadow", "tdse_native"]
-"""The three explicit cubic retention or replacement policies of SEP 12."""
+TDSEKerrModel = Literal[
+    "optmat_cubic", "tdse_shadow", "tdse_native", "optmat_complement"
+]
+"""The explicit cubic retention or replacement policies.
+
+The three of SEP 12, and ``optmat_complement`` (argon TDCIS, research status): the
+model keeps its own third order, optmat's whole cubic term acts on the whole field,
+and the declared share of that term that the model already holds is taken out of the
+atom's current (SEP 56).
+"""
 
 TDSEModel = Literal["sae", "hacc", "tdcis"]
 """The atomic model family.
@@ -603,8 +611,8 @@ class TDSEAtomicWindow:
     and the nonlinear source are both multiplied by the same gate: a Planck taper of
     width ``taper`` inside each end, one between the tapers and zero outside. The gate
     is the source gate of the windowed response, so a window needs a policy whose
-    source is gated: the native closure for the single-active-electron model, either
-    policy of a whole-atom model. Dropping the field outside the window is a
+    source is gated: the native closure for the single-active-electron model, any
+    admitted policy of a whole-atom model. Dropping the field outside the window is a
     finite-memory approximation, not a property of FFT padding.
 
     Attributes
@@ -649,8 +657,10 @@ class TDSEDriveBand:
     whole, those shorter than ``stop_wavelength`` do not reach it, and between them the
     weight is ``cos^2(pi (omega - omega_pass) / (2 (omega_stop - omega_pass)))``. The
     weight multiplies the lab-frame spectrum before the atom's nodal fields are
-    synthesised. The Kerr term of a cubic replacement is formed from the whole field
-    and the source enters every bin.
+    synthesised. The optmat Kerr term of ``optmat_cubic`` or ``optmat_complement`` is
+    formed from the whole field and the source enters every bin. The share of that
+    term which ``optmat_complement`` subtracts from the atom's current is formed from
+    the filtered field, as the atom's response is.
 
     The band removes the part of the source that is linear in the field's own content
     near a bound line of the atomic model, which otherwise limits the propagation step
@@ -887,7 +897,7 @@ class TDSEGasResponse:
         Positive maximum internal atomic step in s; actual subdivision is recorded.
         For haCC and TDCIS it must equal ``basis.max_step_au`` in seconds within two
         units in the last place; the provider receives ``basis.max_step_au`` itself.
-    kerr_model : {'optmat_cubic', 'tdse_shadow', 'tdse_native'}
+    kerr_model : {'optmat_cubic', 'tdse_shadow', 'tdse_native', 'optmat_complement'}
         Cubic replacement policy. The native option retains the complete native
         nonlinear current after first-order subtraction, with explicit scaling, and
         its source is always gated and edge-free (SEP 26): the remainder ``S`` is
@@ -904,6 +914,18 @@ class TDSEGasResponse:
         TDCIS ``optmat_cubic`` remainder (the total current less its first and third
         orders) is gated and made edge-free exactly as the native remainder is, with
         the same certificate; optmat's cubic term itself is never gated.
+        ``optmat_complement`` (argon TDCIS only, research status) keeps the model's
+        own third order. Its polarisation is optmat's whole instantaneous term
+        ``eps0 chi3 n0 E^3``, with the cubic coefficient at the grid's reference
+        wavelength, formed from the whole field and never gated. Its current is
+        ``n0 [j_tot - j_1 - cubic_ratio eps0 chi3 d/dt E_d^3]``, gated and edge-free
+        as for ``tdse_native``: the total current less its first order and less the
+        share of optmat's term that the model already holds, for the field ``E_d``
+        the atom received (the drive after the drive band and the atomic window's
+        gate). The model supplies its third order with its own dispersion and
+        optmat the constant part that the model lacks; where the atom is not driven
+        the field sees optmat's whole term. The provider is asked for the first
+        order only, so the velocity gauge is admitted as for ``tdse_native``.
     remainder_scale : float
         Positive finite dimensionless current-remainder scale. Applied after
         subtracting the raw first-order current for ``tdse_native``, or the raw
@@ -918,6 +940,19 @@ class TDSEGasResponse:
     cubic_scale : float or None
         Positive finite dimensionless third-order dipole scale, required only for
         ``tdse_shadow``. It is independent of ``remainder_scale``.
+    cubic_ratio : float or None
+        The model's share ``r`` of optmat's cubic coefficient at the grid's reference
+        wavelength, dimensionless, finite and strictly between 0 and 1: a declared
+        number, which solprop does not measure. Required for ``optmat_complement``,
+        which subtracts ``r`` times optmat's instantaneous cubic current of the
+        field the atom received from the atom's current, and refused for every other
+        policy. Outside the atomic window the atom is not driven and nothing is
+        subtracted, so the field there sees optmat's whole cubic term. In the
+        convention of
+        ``solprop.driver.tdse_consistency.cubic_evidence``, whose ``kappa_3`` is
+        optmat's coefficient over the model's, ``r = 1 / kappa_3``. Recorded in a
+        descriptor and in run metadata whether set or not, as every new
+        configuration field is; the descriptor schema that added it is version 6.
     model : {'sae', 'hacc', 'tdcis'}
         Atomic model family, which must match the basis type and the target.
     atomic_window : TDSEAtomicWindow, 'auto' or None
@@ -928,10 +963,14 @@ class TDSEGasResponse:
         a window with ``tdse_native`` only.
     drive_band : TDSEDriveBand or None
         Low-pass of the field that drives the atom; ``None`` drives it with the whole
-        field. Argon TDCIS with ``optmat_cubic`` only, whose Kerr term keeps the
-        whole field. Recorded in a descriptor and in run metadata whether set or
-        not, as every new configuration field is; the descriptor schema that
-        added it is version 6.
+        field. Argon TDCIS with ``optmat_cubic`` or ``optmat_complement`` only, whose
+        optmat Kerr term keeps the whole field. With ``optmat_complement`` the
+        model's own share of the third order and the share subtracted for it both
+        come from the filtered field, so a component beyond the stop sees optmat's
+        whole Kerr term.
+        Recorded in a descriptor and in run metadata whether set or not, as every
+        new configuration field is; the descriptor schema that added it is
+        version 6.
     consistency : TDSEConsistency
         Policy of the haCC and TDCIS weak-field linear check; only the default is
         admitted for SAE. Never part of a descriptor, identity or resume key.
@@ -946,6 +985,7 @@ class TDSEGasResponse:
     sampling: TDSESampling
     _: KW_ONLY
     cubic_scale: float | None = None
+    cubic_ratio: float | None = None
     model: TDSEModel = "sae"
     atomic_window: TDSEAtomicWindow | Literal["auto"] | None = "auto"
     drive_band: TDSEDriveBand | None = None
@@ -962,8 +1002,7 @@ class TDSEGasResponse:
         positive(
             self.remainder_scale, "remainder_scale", MaterialError, reject_bool=True
         )
-        if self.kerr_model not in ("optmat_cubic", "tdse_shadow", "tdse_native"):
-            raise MaterialError("unknown TDSE Kerr model")
+        self._validate_policy()
         if isinstance(self.basis, HaccBasis | TDCISBasis):
             self._validate_whole_atom(self.basis)
         elif self.consistency != TDSEConsistency():
@@ -974,16 +1013,21 @@ class TDSEGasResponse:
             positive(self.cubic_scale, "cubic_scale", MaterialError, reject_bool=True)
         elif self.cubic_scale is not None:
             raise MaterialError("cubic_scale is available only for tdse_shadow")
+        self._validate_cubic_ratio()
         self._resolve_window()
         self._require_native_window()
         if self.drive_band is not None:
             if not isinstance(self.drive_band, TDSEDriveBand):
                 raise MaterialError("drive_band must be a TDSEDriveBand record or None")
-            if self.model != "tdcis" or self.kerr_model != "optmat_cubic":
+            if self.model != "tdcis" or self.kerr_model not in (
+                "optmat_cubic",
+                "optmat_complement",
+            ):
                 raise MaterialError(
                     "a drive band is available for model='tdcis' with "
-                    "kerr_model='optmat_cubic' only: the native control would take "
-                    "its own cubic response from the filtered field"
+                    "kerr_model='optmat_cubic' or 'optmat_complement' only: the "
+                    "native control would take its whole cubic response from the "
+                    "filtered field"
                 )
         if isinstance(self.basis, TDSEBasis):
             order = 1 if self.kerr_model == "tdse_native" else 3
@@ -1023,6 +1067,39 @@ class TDSEGasResponse:
             raise MaterialError("TDSEGasResponse requires a sampling record")
         if not isinstance(self.consistency, TDSEConsistency):
             raise MaterialError("consistency must be a TDSEConsistency record")
+
+    def _validate_policy(self) -> None:
+        """Require a known Kerr policy, and argon TDCIS for the complement."""
+        if self.kerr_model not in (
+            "optmat_cubic",
+            "tdse_shadow",
+            "tdse_native",
+            "optmat_complement",
+        ):
+            raise MaterialError("unknown TDSE Kerr model")
+        if self.kerr_model == "optmat_complement" and self.model != "tdcis":
+            raise MaterialError(
+                f"model={self.model!r} refuses kerr_model='optmat_complement': the "
+                "complement of the model's own third order is available for "
+                "model='tdcis' only"
+            )
+
+    def _validate_cubic_ratio(self) -> None:
+        """Require the declared cubic share of ``optmat_complement``, and only there."""
+        if self.kerr_model != "optmat_complement":
+            if self.cubic_ratio is not None:
+                raise MaterialError(
+                    "cubic_ratio is available only for optmat_complement"
+                )
+            return
+        if self.cubic_ratio is None:
+            raise MaterialError("optmat_complement requires cubic_ratio")
+        positive(self.cubic_ratio, "cubic_ratio", MaterialError, reject_bool=True)
+        if not self.cubic_ratio < 1:
+            raise MaterialError(
+                "cubic_ratio must be less than 1: it is the model's share of optmat's "
+                f"cubic coefficient, got {self.cubic_ratio!r}"
+            )
 
     def _validate_whole_atom(self, basis: HaccBasis | TDCISBasis) -> None:
         """Apply the whole-atom rules of SEP 20 section 5.1 to a haCC or TDCIS model."""

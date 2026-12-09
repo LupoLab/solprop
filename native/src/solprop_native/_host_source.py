@@ -95,7 +95,10 @@ class TDSEHostSource:
                 problem,
                 bundle,
                 self._prefactor(bundle),
-                edge=tdse_source.atomic_edge_source(result, problem, bundle),
+                edge=tdse_source.atomic_edge_source(
+                    result, problem, bundle, fields=fields
+                ),
+                fields=fields,
             )
             out[:] = source.reshape(-1)
             self.last = {"purpose": purpose, "z": bundle.z1, "projection": projection}

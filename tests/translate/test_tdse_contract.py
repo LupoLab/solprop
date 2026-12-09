@@ -455,9 +455,10 @@ def _expected_descriptor_json(response, refined):
     """Encode the one descriptor layout independently of the production encoder."""
     record = dataclasses.asdict(response)
     del record["consistency"]
-    # The drive band of argon TDCIS is recorded at its default, as new
-    # configuration fields are.
+    # The drive band of argon TDCIS and the cubic ratio of its complement are
+    # recorded at their defaults, as new configuration fields are.
     assert record["drive_band"] is None
+    assert record["cubic_ratio"] is None
     record = {
         "schema": "solprop.tdse-descriptor.v6",
         "response": record,
@@ -541,6 +542,7 @@ def test_native_identity_tracks_temporal_collar_geometry(grid, response):
         "missing_model",
         "missing_window",
         "missing_band",
+        "missing_ratio",
         "wrong_closure",
         "raw_tail_policy",
         "bad_collar",
@@ -568,6 +570,7 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
         "missing_model": lambda: record["response"].pop("model"),
         "missing_window": lambda: record["response"].pop("atomic_window"),
         "missing_band": lambda: record["response"].pop("drive_band"),
+        "missing_ratio": lambda: record["response"].pop("cubic_ratio"),
         "wrong_closure": lambda: record["response"].update(kerr_model="optmat_cubic"),
         "raw_tail_policy": lambda: record["lattice"].update(tail_policy="gated"),
         "bad_collar": lambda: collar.update(one_high=collar["zero_high"]),
@@ -585,20 +588,20 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
 
 # The identities and response-record digests of three native descriptors in the
 # version-6 layout, pinned so that any later change to either layout is a deliberate
-# one. Version 6 added ``drive_band``, recorded at its default, so both digests of
-# every descriptor changed with it (a listed break).
+# one. Version 6 added ``drive_band`` and ``cubic_ratio``, recorded at their defaults,
+# so both digests of every descriptor changed with them (a listed break).
 _PINNED = {
     "sae_collar": (
-        "9b0cc2c02749224ebe67657a209027c54a8e603320250cba84453ad5b0de4824",
-        "942fa6e56d4aab310e63f3e792306c0055caaacc01a253015a79a19cac17dd1f",
+        "94bc62f4bbe14a36364d842264bac4e5642a0ec51929f44e069329c58a55d421",
+        "259a0bf73fbe422163eea472f2c5b431b59bef6f0eb1f5984d529092539c9231",
     ),
     "sae_window": (
-        "a6097135cb6b1ee07315983f7b07f4eecf18c9d69d9602b5be58f0c28b853f60",
-        "ed28e667a27fd7b35d298a14437237ceedad17fff689f5c5ad05ed2d83c6f21e",
+        "3563b3129c8ed1d42ee623d322835272485ad6969b5e11f46a6de9fbfd2e34db",
+        "324eb0e326843de602473d8ec1cf02a2d7f5f00b33b5b2cc70cab88fe3c92742",
     ),
     "hacc_window": (
-        "ba551f317c564023a8d33d65b1b2270b827aa94ac29f05b590e641283a5e79e3",
-        "ff4792bfb881795a7c1b29e790e888d99ef63bd1cc17d53159f46861e56c11e3",
+        "aa41ca0869621564cb7bf56da56c6acc1bedaa19b2533ca3c677a34bc68efbe6",
+        "3e1da8aad916f2e0d443ccc9f25ca1d0ebe4fd6496bffc8006501b70ae0a6ccd",
     ),
 }
 
