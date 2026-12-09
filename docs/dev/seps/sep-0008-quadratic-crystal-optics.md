@@ -5,7 +5,7 @@
 | **SEP** | 8 |
 | **Title** | Second-order nonlinearity and birefringent crystal optics |
 | **Author** | John Travers |
-| **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route) |
+| **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route); Fable 5.2 (2026-12-09 focused-beam verification case) |
 | **Status** | Draft |
 | **Review status** | In review |
 | **Reviewers** | Fable 5.2 (AI); GPT-6 (AI) |
@@ -479,6 +479,68 @@ $-d_{\rm eff}^2/\Delta k$; it emerges from the propagated harmonic and is never 
 fitted $n_2$. (The drafting agent re-derived the SHG and OPA expressions from the
 coupled-wave equations on 2026-12-01.) These limits qualify signs and constants; the
 general anisotropic coupling is the projection of §4.3, not this scalar coefficient.
+
+**Focused beams.** The limits above are plane waves. For a Gaussian fundamental with its
+waist $w_0$ at $z=0$, confocal parameter $b=k_1w_0^2$ and $\zeta=2z/b$,
+
+$$
+A_1(r,z)=\frac{\mathcal A_1}{1+i\zeta}\,e^{-r^2/[w_0^2(1+i\zeta)]},
+$$
+
+in a medium where both waves diffract isotropically and without walk-off, the undepleted
+paraxial harmonic is a Gaussian beam of the same $b$ [5, §2.10.3, eqs 2.10.10–2.10.11]:
+
+$$
+A_2(r,z)=\frac{\mathcal A_2(z)}{1+i\zeta}\,e^{-2r^2/[w_0^2(1+i\zeta)]},\qquad
+\mathcal A_2(z)=i\frac{\omega_2d_{\rm eff}}{2n_2c}\,\mathcal A_1^2\,J(z),\qquad
+J(z)=\int_{z_0}^{z}\frac{e^{-i\Delta kz'}}{1+2iz'/b}\,dz',
+$$
+
+with $z_0$ the entrance plane. This is Boyd's result converted to this section's amplitude
+convention and to its sign of the mismatch, $\Delta k=k_2-2k_1$; Boyd's is $2k_1-k_2$. With
+$P_j$ the beam powers,
+
+$$
+P_2=\frac{2\omega_1^2d_{\rm eff}^2}{\pi w_0^2\,n_1^2n_2\varepsilon_0c^3}\,P_1^2\,|J|^2 .
+$$
+
+On the line geometry the beam factors are $(1+i\zeta)^{-1/2}$, the integrand of $J$ is
+$e^{-i\Delta kz'}(1+2iz'/b)^{-1/2}$, and with powers per width
+$P_2'=2\omega_1^2d_{\rm eff}^2P_1'^2|J|^2/(\sqrt\pi\,w_0n_1^2n_2\varepsilon_0c^3)$; Boyd does
+not give this case, and the drafting agent derived it by the same substitution. Three
+properties make $J$ a sharper check than the sinc² law:
+
+- For $b\gg L$ it reduces to $|J|^2=L^2{\rm sinc}^2(\Delta kL/2)$ [5, eq. 2.10.12], and
+  $P_2$ to the plane-wave law integrated over the beam.
+- It is not even in $\Delta k$: the Gouy phase of the driving polarisation is twice that
+  of a free harmonic, so conversion favours $\Delta k<0$ (in this section's sign). For a
+  focus deep inside the medium, $J\to\pi b\,e^{b\Delta k/2}$ for $\Delta k<0$ and $J\to0$
+  for $\Delta k>0$ [5, eq. 2.10.13b with $q=2$]. A sign error between the diffraction
+  phase and the mismatch phase, which sinc² cannot show, reverses this asymmetry.
+- With the waist at the centre of a crystal of length $L$, $|J|^2/(bL)$ has its maximum
+  1.068 at $L/b=2.84$ and $|\Delta k|L=3.2$, the optimum of Boyd and Kleinman as quoted
+  in [5, eq. 2.10.14].
+
+The second-harmonic integrand falls only as $1/z'$, so a finite crystal approaches the
+deep-focus limit slowly ($|J|$ is still 7% from it at $L/b=10$ and $b\Delta k=-2$) and $J\to\pi b/2$,
+not zero, at $\Delta k=0$; a test therefore evaluates $J$ over the crystal's own length by
+quadrature. Boyd's solution also takes $k_2=2k_1$ in the harmonic's diffraction, an error
+of order $\Delta k/k_1$. (The drafting agent checked these statements on 2026-12-09:
+quadrature gives the maximum 1.0677 at $L/b=2.838$, $|\Delta k|L=3.255$, and 1.0675 at
+the quoted point; a direct integration of the paraxial undepleted equations on one and
+two transverse dimensions agrees with both power formulas and with the complex on-axis
+amplitude to $3\times10^{-4}$ at $|\Delta k|L=3.2$, where $\Delta k/k_1=8\times10^{-5}$,
+and to rounding at $\Delta k=0$.)
+
+A crystal meets Boyd's assumptions only in part. In a uniaxial crystal with propagation
+normal to the optic axis ($\theta=90°$), o + o → e has no walk-off. The extraordinary wave
+then obeys $k_z^2=n_e^2\omega^2/c^2-q_a^2-(n_e^2/n_o^2)q_c^2$, with $q_c$ the transverse
+wavevector along the optic axis and $q_a$ the one normal to it: its diffraction is
+isotropic in the plane normal to the axis and scaled by $n_e^2/n_o^2$ along it. The line
+geometry with its transverse axis normal to the optic axis therefore reproduces the line
+integral up to paraxial terms, and the Cartesian geometry reproduces $J$ up to a
+departure of order $n_e^2/n_o^2-1$ at the harmonic, small only for a weakly birefringent
+medium. Critical phase matching, with walk-off, is outside these expressions.
 
 #### 4.6 Envelopes, frames and resolution
 
@@ -999,6 +1061,7 @@ material record describes a crystal (data validation, mostly optmat's).
 | Energy identity | $\partial_z\tfrac{\varepsilon_0c}2\sum|a_j|^2$ against $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.8) | Rounding |
 | Mask | Content placed off the mask is not driven and decays; the diagnostic's shares against a direct sum | Exact; rounding |
 | Undepleted SHG, SFG | sinc² law and the SFG solution, versus length and mismatch | Complex amplitude; envelope and depletion bounded separately |
+| Focused SHG | The Gaussian-beam integral $J$ of §4.5 [5], by quadrature over the crystal's own length: o + o → e at $\theta=90°$ in a synthetic, weakly birefringent uniaxial medium, undepleted, with a pulse long enough that the harmonic power follows $P_1(t)^2$; line geometry with the transverse axis normal to the optic axis, and Cartesian; mismatch of both signs, and $L/b$ from the plane-wave limit through the optimum at 2.84 | Harmonic energy, and the complex on-axis amplitude with its Gouy phase; the asymmetry in the sign of $\Delta k$ fixes the sign of diffraction against that of the mismatch in the kernel convention (§6.2). Tolerance from the paraxial terms $(\lambda/\pi w_0)^2$, $\Delta k/k_1$, the pulse's bandwidth and group-delay mismatch, and on Cartesian the harmonic's diffraction anisotropy $n_e^2/n_o^2-1$ |
 | Depletion | High-accuracy coupled-wave ODE [1] | Amplitudes, phases and Manley–Rowe invariants; ODE tolerance below the tested error |
 | OPA | Analytic gain with mismatch; phase-sensitive degenerate case | Signal gain, idler phase |
 | Cascading | Large-mismatch asymptotic phase, both signs | Phase and its $1/\Delta k$ scaling |
@@ -1136,7 +1199,7 @@ kernel's convention, the backends' free-geometry tests, the one-column plane-wav
 geometry; plane wave, line and Cartesian; launch, frame and output; the statistics, absorbers and monitor of §6.3; the
 phase-matching helper; native refusal by name. The forward-approximation bounds (Q3), the
 weak-band controller measurement (Q9) and the measured step counts (§6.5), all of which
-need the propagator. The tensor, mode, identity, mask, walk-off, SHG, SFG, depletion, OPA,
+need the propagator. The tensor, mode, identity, mask, walk-off, SHG, SFG, focused-SHG, depletion, OPA,
 cascading, mixed-process, energy, gauge, geometry, round-trip, frame and statistics rows of
 §7.
 The manual page and the SHG tutorial.
@@ -1313,6 +1376,9 @@ examples; this proposal transcribes none of their numbers.
   longitudinal-feedback limitation, degeneracies found in closed form, tangential
   phase-matching roots, the polarisation taper refused, and `absorbed_power`'s entries
   mapped with a new `absorbed_energy`. Drafting agent Opus 5.5.
+- 2026-12-09: Added the focused-Gaussian SHG integral of Boyd's §2.10 as an analytic limit
+  (§4.5) and a verification row (§7, Phase 1), at the request of the contributor revising
+  this SEP. None of the reviews below covers this addition. Drafting agent Fable 5.2.
 
 ### AI review — 2026-12-01
 
