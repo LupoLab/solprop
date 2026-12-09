@@ -203,3 +203,93 @@ def test_a_taper_drives_a_mode_beyond_cut_off_into_the_cladding():
     inside = np.asarray(space.r) < 3 * narrow
     weights = space.radial_weights
     assert np.sum((weights * end)[inside]) / np.sum(weights * end) < 0.8
+
+
+@pytest.mark.slow
+def test_a_taper_converts_what_the_moving_modal_route_converts():
+    """V20: the manual's graded-index taper against the moving general modal route.
+
+    25 to 22.5 um over a millimetre at Delta = 0.005, two LP channels. The modal route
+    runs at 192 elements with a matching radius of three core radii (issue #980); the
+    grid launches LP01 at the carrier and projects the exit onto the exit's modes. The
+    converted amplitude is about a per cent, so the comparison is on it, not on the
+    total. Measured: 1.09919e-2 (modal) and 1.09904e-2 (grid).
+    """
+    from solprop.grid import FieldGrid, RadialGrid  # noqa: PLC0415
+    from solprop.modes import GradedIndexProvider, PowerLawPermittivity  # noqa: PLC0415
+    from solprop.modes.guide import ModalGuide  # noqa: PLC0415
+    from solprop.modes.material import IndexMaterial  # noqa: PLC0415
+    from solprop.stats import StatsSpec  # noqa: PLC0415
+
+    length, wide, narrow, contrast, index = 1e-3, 25e-6, 22.5e-6, 0.005, 1.45
+    grid = FieldGrid.from_limits(length, 1.03e-6, (1.0e-6, 1.065e-6), 0.4e-12)
+    centre = int(np.argmin(np.abs(grid.omega - grid.omega0)))
+    provider = GradedIndexProvider(
+        permittivity=PowerLawPermittivity(IndexMaterial(index), contrast),
+        exterior=IndexMaterial(index * math.sqrt(1 - 2 * contrast)),
+        radius=Linear(wide, narrow, length),
+        family="LP",
+        count=2,
+        elements=192,
+        extent=3.0,
+    )
+    active = grid.omega[grid.active_mask]
+    knots = np.linspace(0.99 * active[0], 1.01 * active[-1], 25)
+    guide = ModalGuide.from_provider(
+        provider, knots, nodes=provider.node_rule(knots[0], 0.0, n_r=2)
+    )
+    modal = Simulation.from_waveguide(
+        (),
+        length,
+        provider=guide,
+        grid=grid,
+        wavelength=1.03e-6,
+        fwhm=60e-15,
+        energy=1e-12,
+        save_planes=[length],
+        noise=None,
+        backend="numpy_ref",
+    ).run()
+    amplitudes = modal.plane_field(-1, convention="fft")[:, 0, centre]
+    modal_ratio = abs(amplitudes[1] / amplitudes[0])
+    space = RadialGrid(3 * wide, 200)
+    hankel = space.hankel
+    j1 = hankel.j1
+    projection = hankel.forward_scale * (j1[:, None] / j1[None, :]) * hankel.matrix
+    k = index * grid.omega[centre] / C
+    _, entrance = Guide("radial", k, wide, contrast, n_points=200).bound(1)
+    field = np.zeros((space.n_r, 1, grid.n_omega), dtype=complex)
+    field[:, 0, centre] = projection @ (entrance[:, 0] * j1)
+    settings = SimulationSettings(
+        save_planes=[length],
+        backend="numpy_ref",
+        boundary_check=None,
+        stats=StatsSpec(names=()),
+    )
+    output = Simulation.from_free(
+        grid,
+        space,
+        SpatialMedium(
+            index, profile=PowerLawProfile(contrast, Linear(wide, narrow, length))
+        ),
+        [],
+        field,
+        settings=settings,
+        noise=None,
+        absorber=False,
+        frame=unframed(grid),
+    ).run()
+    end = (
+        np.linalg.inv(projection)
+        @ output.plane_field(-1, convention="fft")[:, 0, centre]
+    ) / j1
+    _, exit_modes = Guide(
+        "radial", k, narrow, contrast, n_points=200, extent=3 * wide / narrow
+    ).bound(2)
+    overlaps = exit_modes.T @ end
+    grid_ratio = abs(overlaps[1] / overlaps[0])
+    # The modal route's path tolerance and the provider's discretisation at 192
+    # elements, and the lattice's error over 32 units: a few parts in 1e4 of the
+    # converted amplitude between the two; 2e-3 holds them.
+    assert grid_ratio == pytest.approx(modal_ratio, rel=2e-3)
+    assert 5e-3 < grid_ratio < 2e-2
