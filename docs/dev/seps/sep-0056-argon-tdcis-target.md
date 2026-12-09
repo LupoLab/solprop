@@ -1033,18 +1033,36 @@ Each check names its quantity and what sets its tolerance.
 2. **Source against the single-atom calculation.** With an installed provider and a
    small basis, the rows a run requests, evaluated directly, reproduce the source of
    the run. Tolerance: rounding, since the path is the same.
-3. **Order of the remainder.** For two field scales $\lambda$ and $\lambda/2$ the
-   gated remainder scales as $\lambda^5$, on the whole band and, separately, on the
-   bins within 1 eV of the model's first line, with and without a drive band.
-   Tolerance: the seventh-order share, measured from a third scale. Without a
-   drive band, on a grid that holds the line, the remainder has a share of third
-   order near the line (section 4.4) and the check is expected to fail there.
+3. **Order of the remainder.** The whole field is multiplied by one factor, at
+   three scales $\lambda$, $\lambda/2$ and $\lambda/4$. The gated remainder scales
+   as $\lambda^5$, on the whole band and, separately, on the bins within 1 eV of
+   the model's first line, with and without a drive band. Tolerance: the
+   seventh-order share, measured from the third scale. The scales are chosen weak
+   enough that this share is below one tenth on both sets of bins (a chosen bound:
+   it keeps the fifth order the leading term of what is measured). There is a
+   floor. The total current is the closed one and $j_1$ and $j_3$ are in-box
+   orders, so the remainder keeps their differences, which scale as $\lambda$ and
+   $\lambda^3$ (for the first order near the line, $1.5\times10^{-8}$ of $j_1$,
+   check 12), and the rounding of the subtraction. A set of bins on which the
+   remainder at the smallest scale is within ten times that floor is reported and
+   not scored. If no scale meets both conditions near the line, the check is made
+   on the whole band and that is reported.
+
+   The remainder has no term of third order at any field: the series converges
+   for the discrete model (section 4.4), and under one factor for the whole field
+   what is left after the first and third orders begins at the fifth. Section 4.4
+   measures something else near the line: a weak pulse held fixed and the strong
+   pulse varied, at the working field, where the truncation after the third order
+   fails. That is a statement about the size of the field. At the working field,
+   without a drive band on a grid that holds the line, the remainder near the
+   line is therefore not expected to scale as $\lambda^5$; check 12 reports it,
+   and it is not a failure of this check, which is made at weak scales. An
+   earlier text called it a share of third order and an expected failure.
+
    With the complement the gated current $j_{\rm tot}-j_1$ is of third order: it
    scales as $\lambda^3$, and the tolerance is its fifth-order share, measured from
-   the third scale. Without a drive band, on a grid that holds the line, this form
-   is expected to fail near the line too: there the part of the current that needs
-   the strong field does not scale with it (the table of section 4.4, 0.97 and
-   1.01 at two strengths). Not run for the complement.
+   the third scale, with the same rule for the scales and the first-order
+   difference as the floor. Not run for either policy.
 4. **Remainder off.** With the source of the atom replaced by zero the run equals
    the rate-free (Kerr-only) run. This tests the assembly and the call path, not the
    atom. Tolerance: rounding. First number, on the small
@@ -1144,9 +1162,16 @@ Each check names its quantity and what sets its tolerance.
     the complement at 60 and 80 fs were started for it and are not finished. To
     2.04 m the complement's 40 and 60 fs windows differ by 0.137.
 11. **The drive band.** With a fake provider: a band that passes every bin of the
-    grid reproduces the run without a band bit for bit; the field the atom receives
-    equals the weighted spectrum's synthesis; the Kerr term is unchanged by the
-    band. Tolerance: rounding.
+    grid reproduces the run without a band; the field the atom receives equals the
+    weighted spectrum's synthesis; the Kerr term is unchanged by the band.
+    Tolerance: a rounding bound, fixed before the comparison from the transform
+    length and the number of steps, with both runs on one prescribed schedule (a
+    matched computation, SEP 25). Agreement of bits is not required of a band that
+    is set: an earlier text asked for it. A response with no drive band is the
+    feature left off, and that the atom then receives the whole field unchanged is
+    exact. The draft tests of #969 compare an all-pass band by bits, which holds
+    there because a weight of one is an exact multiplication on the same path;
+    Phase 1 brings the run comparison to the bound.
 12. **Orders near the line.** On a single atom, for a strong 800 nm pulse plus a
     weak pulse at the model's first line, at gauge radii of 20, 28 and 36 bohr: the
     closed against the in-box current for the weak pulse alone, and the part of the
@@ -1314,7 +1339,8 @@ tutorial is proposed until the route has a qualified configuration.
    descriptor schema, and the complement drafted in #977 at e8f5a32f. The
    maintainer decided on 2026-12-08 that the two pull requests are adopted under
    their own branch names (Q5). #977 takes the complement's decided form (Q11,
-   section 4.7) before it is merged. Verifies checks 1, 8, 11 and 18 (fake
+   section 4.7) before it is merged, and brings the all-pass comparison of
+   check 11 to its rounding bound. Verifies checks 1, 8, 11 and 18 (fake
    provider).
 2. **Installed-provider tests and controls.** Checks 2 to 7 and 14 on a small basis,
    for the complement and the cubic replacement, the two refusals of section 5, the
@@ -1574,6 +1600,9 @@ predates this proposal and is not a phase report.
   are brought up to date.
 - 2026-12-09: Accepted. The maintainer's review of 2026-12-08 and the acceptance
   are recorded below.
+- 2026-12-09: The automated comments on the pull request are answered, below.
+  Checks 3 and 11 changed; neither had been run as a phase check. Merged with
+  the main branch, where SEP 57 had been added to the index.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -2028,15 +2057,47 @@ coefficients against their papers.
   90 fs, and it takes a shorter atomic window as inside it by argument. Section 5
   and Q3 say so.
 
+### Automated comments on the pull request — 2026-12-06 to 2026-12-08
+
+The repository's automated reviewer (Codex, version not stated) left six comments
+on pull request 973, on the commits of 6 to 8 December. They are not the
+independent AI review that SEP 0 asks for and are answered here because two of
+them change Part I. Four had been met by earlier revisions and were not answered
+on the pull request until 2026-12-09.
+
+- **C1. The consistency ratio was inverted** (6 December). Met on 2026-12-06 with
+  R4 of the first review: section 4.5 defines
+  $\kappa_1=\alpha_{\rm optmat}/\alpha_{\rm model}$, as SEP 20 and the code do.
+- **C2. A test of no gain could reject a correct source** (6 December). Met on
+  2026-12-08: check 7 is a balance of the source's work against the change of the
+  pulse energy, and the sign is reported and is not a criterion.
+- **C3. The drive band must be recorded when unset** (6 December). Met by the
+  maintainer's decision of 2026-12-07 (section 5): `drive_band` and `cubic_ratio`
+  are recorded for every TDSE response, and every identity and resume key changes.
+- **C4. The remainder-off control must depend on the policy** (7 December). Met
+  on 2026-12-09 with G5: check 4 gives the result for the cubic replacement and
+  for both forms of the complement.
+- **C5. One factor for the whole field is not the scaling of section 4.4**
+  (8 December). Accepted. Under one factor the remainder begins at the fifth
+  order at any field, and the measurements near the line vary the strong pulse
+  alone. Check 3 now names its scales, the rule that chooses them and its floor,
+  and no longer expects a failure near the line; what fails there at the working
+  field is the truncation after the third order, which check 12 reports. The
+  complement's form of the check is changed in the same way.
+- **C6. An all-pass drive band must not be compared by bits** (8 December).
+  Accepted. Check 11 takes a rounding bound on a prescribed schedule, as SEP 25
+  requires of matched computations; only the band left off is exact. The draft
+  tests of #969 compare by bits and are brought to the bound in Phase 1.
+
 ### Human review and acceptance — 2026-12-09
 
-John Travers read the proposal at 4c889aee, with the AI reviews then recorded and
-their responses, and said on 2026-12-08 that he was content for it to be accepted
-once its open questions were decided. He decided them that day in exchanges with
-the drafting agent, which put each with its context and a recommendation; each
-decision is recorded at its question, and Q6 is carried by Phase 4. The text
-written after his reading (the recorded decisions, the decided form of the
-complement, the refit of the table of section 4.7 and the answers to the AI
-reviews of 8 and 9 December) was put to him in summary and not for a second full
+John Travers read the proposal at 4c889aee, with the AI reviews then recorded and their
+responses, and said on 2026-12-08 that he was content for it to be accepted once its
+open questions were decided. He decided them that day in exchanges with the drafting
+agent, which put each with its context and a recommendation; each decision is recorded
+at its question, and Q6 is carried by Phase 4. The text written after his reading (the
+recorded decisions, the decided form of the complement, the refit of the table of
+section 4.7, the answers to the AI reviews of 8 and 9 December and the two checks
+changed for the automated comments) was put to him in summary and not for a second full
 reading. He accepts the proposal with the merge of pull request
 [#973](https://github.com/LupoLab/solprop/pull/973), as the text stands there.
