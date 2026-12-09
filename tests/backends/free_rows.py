@@ -100,9 +100,15 @@ from backends.optmat_rows import without_kerr, without_plasma, without_raman
 from backends.radial_absorber_cases import problem_for, radial_absorber_case
 from backends.spatial_cases import CHI3, LENGTH, QuadraticRate, make_problem
 from bounds import gamma, ladder_bound
+from index_profile_cases import FIBRE
 from index_profile_parity import GRIDS as PROFILE_GRIDS
 from index_profile_parity import SPACES as PROFILE_SPACES
-from index_profile_parity import class_r_bound, simulation, without_profile
+from index_profile_parity import (
+    TAPER,
+    class_r_bound,
+    simulation,
+    without_profile,
+)
 from legacy_geometry import LEGACY_GRID, bare_absorber
 from parity_ladder import Built, Reading, Row, Statistic, masked_launch, reference
 from solprop.backends.numpy_ref import NumpyRefBackend
@@ -924,26 +930,45 @@ def ramp_rows() -> list[Row]:
 # --- a transverse index profile (SEP 57) -------------------------------------------
 
 
-def profile_case(route: str, march: str, *, kerr: bool) -> Built:
+def profile_case(route: str, march: str, *, kerr: bool, taper: bool = False) -> Built:
     """Return the fibre on `route` over ten intervals of its lattice, on an envelope.
 
     ``index_profile_parity``'s case: the 10 um beam on the smallest grid that resolves
     the guide, ``RungeKutta()`` replaying the lattice's positions or the low-storage
-    march taking them; linear, or with its Kerr response.
+    march taking them; linear, or with its Kerr response; the constant fibre, or its
+    linear radius taper (``index_profile_parity.TAPER``).
     """
     grid = PROFILE_GRIDS["envelope"]
-    run = simulation(PROFILE_SPACES[route], grid, march=march, kerr=kerr)
+    run = simulation(
+        PROFILE_SPACES[route],
+        grid,
+        march=march,
+        kerr=kerr,
+        profile=TAPER if taper else FIBRE,
+    )
     return Built(run.translate(), run.run_request(), grid)
 
 
-def profile_steps_bound(route: str, march: str, kerr: bool, built: Built) -> float:
+def profile_steps_bound(
+    route: str, march: str, kerr: bool, built: Built, *, taper: bool = False
+) -> float:
     """Bound ten intervals of the lattice (``index_profile_parity.class_r_bound``).
 
     The class R budget of the two runs, relative and normwise, which bounds the peak
     departure relative to the peak no better than by the field's crest factor: the
     budget is taken per element of the peak, times the square root of the elements.
     """
-    budget = class_r_bound(PROFILE_SPACES[route], built.grid, march=march, kerr=kerr)
+    lattice = built.run_request.lattice
+    assert lattice is not None
+    budget = class_r_bound(
+        PROFILE_SPACES[route],
+        built.grid,
+        march=march,
+        kerr=kerr,
+        intervals=lattice.n_planes - 1,
+        taper=taper,
+    )
+
     return ladder_bound(
         "native",
         budget * math.sqrt(built.problem.initial.field0.size),
@@ -1056,6 +1081,26 @@ def profile_rows() -> list[Row]:
                 rungs={"steps": partial(profile_steps_bound, route, march, kerr)},
             )
         )
+    rows.append(
+        free_row(
+            name="radial index profile taper rk none",
+            route="radial",
+            stepper="rk",
+            response="none",
+            features="SEP 57 transverse index profile: a linear radius taper, each "
+            "plane at its own numbers and the remainder at its interval's centre",
+            why="On the radial grid a taper's phase planes, each at its own radius "
+            "and contrast, and its remainder, composed again at each interval, are "
+            "the reference's over its lattice.",
+            bound_note="The class R budget of the two runs over the taper's "
+            "intervals (index_profile_parity.class_r_bound), per element of the peak.",
+            build=partial(profile_case, "radial", "rk", kerr=False, taper=True),
+            switch_off=without_profile,
+            rungs={
+                "steps": partial(profile_steps_bound, "radial", "rk", False, taper=True)
+            },
+        )
+    )
     return rows
 
 

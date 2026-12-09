@@ -347,6 +347,48 @@ void prepare(Lattice& lattice) {
     planes += 2 * lattice.units[segment];
   }
   lattice.n_planes = planes + 1;
+  const bool tapered = lattice.radius.has_value();
+  if (lattice.contrast.has_value() != tapered ||
+      lattice.centre_radius.has_value() != tapered ||
+      lattice.centre_contrast.has_value() != tapered)
+    refuse("a taper gives its radius and contrast at the planes and the centres");
+  if (!tapered)
+    return;
+  const auto positive = [](const std::vector<double>& values) {
+    return std::ranges::all_of(values, [](const double v) { return v > 0.0; });
+  };
+  const auto contrasts = [](const std::vector<double>& values) {
+    return std::ranges::all_of(values,
+                               [](const double v) { return v >= 0.0 && v <= 0.01; });
+  };
+  const auto& radius = lattice.radius.value();
+  const auto& contrast = lattice.contrast.value();
+  const auto& centre_radius = lattice.centre_radius.value();
+  const auto& centre_contrast = lattice.centre_contrast.value();
+  if (radius.size() != lattice.n_planes || contrast.size() != lattice.n_planes ||
+      centre_radius.size() + 1 != lattice.n_planes ||
+      centre_contrast.size() + 1 != lattice.n_planes || !positive(radius) ||
+      !positive(centre_radius) || !contrasts(contrast) || !contrasts(centre_contrast))
+    refuse("a taper takes one positive radius and one contrast in [0, 0.01] a plane, "
+           "and one an interval");
+}
+
+std::optional<PlaneTaper> taper_at(const Lattice& lattice, const std::uint64_t plane,
+                                   const PlaneKind kind) {
+  if (!lattice.radius || !lattice.contrast || !lattice.centre_radius ||
+      !lattice.centre_contrast)
+    return std::nullopt;
+  PlaneTaper taper;
+  taper.radius = lattice.radius->at(plane);
+  taper.contrast = lattice.contrast->at(plane);
+  // `IndexPlanes.apply`: an open or a middle plane makes its interval the remainder's.
+  taper.enter = kind != PlaneKind::close;
+  if (taper.enter) {
+    taper.interval = plane;
+    taper.centre_radius = lattice.centre_radius->at(plane);
+    taper.centre_contrast = lattice.centre_contrast->at(plane);
+  }
+  return taper;
 }
 
 namespace {

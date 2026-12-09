@@ -241,9 +241,10 @@ def test_native_holds_a_profile_on_a_cpu_build_and_a_device_build_refuses_it():
         ledger = backend.memory_ledger()
     finally:
         backend.close()
-    # The radial profile's F, F^-1 and F diag(u) F^-1, each n_r x n_r (SEP 57 phase 3).
+    # The radial profile's F, F^-1, F diag(u) F^-1 and a taper's scaled inverse, each
+    # n_r x n_r (SEP 57 phases 3 and 5).
     n_r = simulation.translate().shape[0]
-    assert ledger["index_profile_matrices"] == 3 * n_r * n_r * 8
+    assert ledger["index_profile_matrices"] == 4 * n_r * n_r * 8
     assert ledger["index_profile_buffers"] > 0
 
 

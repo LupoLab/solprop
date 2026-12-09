@@ -46,9 +46,11 @@ from index_profile_parity import (
     LENGTH,
     SPACES,
     SPACING,
+    TAPER,
     class_r_bound,
     simulation,
 )
+from solprop.backends.memory import index_profile_memory
 from solprop.boundaries import SpatialAbsorber
 from solprop.constants import C
 from solprop.driver import SimulationSettings
@@ -57,7 +59,6 @@ from solprop.exceptions import BackendError
 from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.log import NullReporter
 from solprop.output.hdf5 import open_file
-from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
@@ -248,14 +249,55 @@ def test_native_refuses_three_in_stage_terms_on_a_low_storage_line():
         run.run(progress="none")
 
 
-def test_native_refuses_a_profile_that_varies_along_z():
-    """A taper's numbers would be ignored: refused by name until its native phase."""
-    space, grid = SPACES["radial"], GRIDS["envelope"]
-    taper = PowerLawProfile(0.0088, Linear(26e-6, 24e-6, LENGTH))
-    run = simulation(space, grid, march="low-storage", profile=taper)
-    assert run.run_request().profile_path is not None
-    with pytest.raises(BackendError, match="varies along z"):
-        run.run(progress="none")
+TAPER_CASES = [
+    (space, march, kerr)
+    for space in SPACES
+    for march in ("rk", "low-storage")
+    for kerr in (False, True)
+]
+
+
+@pytest.mark.parametrize(
+    ("space", "march", "kerr"),
+    TAPER_CASES,
+    ids=[
+        f"{space}-{march}-{'kerr' if kerr else 'linear'}"
+        for space, march, kerr in TAPER_CASES
+    ],
+)
+def test_a_taper_on_the_lattice_is_the_references(space, march, kerr):
+    """V14 for a taper on the CPU build (SEP 57 section 4.7).
+
+    Each plane's phase at its own radius and contrast, and the remainder at its
+    interval's centre, composed again where the interval changes; both backends on the
+    taper's lattice, which follows its local ray period.
+    """
+    chosen, grid = SPACES[space], GRIDS["envelope"]
+    runs = {
+        backend: simulation(
+            chosen, grid, march=march, kerr=kerr, backend=backend, profile=TAPER
+        )
+        for backend in ("numpy_ref", "native")
+    }
+    request = runs["native"].run_request()
+    assert request.profile_path is not None
+    assert request.lattice is not None
+    intervals = request.lattice.n_planes - 1
+    outputs = {backend: run.run(progress="none") for backend, run in runs.items()}
+    reference = outputs["numpy_ref"].plane_field(-1, convention="fft")
+    native = outputs["native"].plane_field(-1, convention="fft")
+    for output in outputs.values():
+        assert int(np.count_nonzero(output["step_history/accepted"])) == intervals
+    bound = class_r_bound(
+        chosen, grid, march=march, kerr=kerr, intervals=intervals, taper=True
+    )
+    assert_within(native, reference, bound, what=f"taper {space} {march}")
+    # The guard: the constant entrance profile, on its own lattice, moves the end by
+    # far more than the bound, so the taper's numbers are what is compared.
+    entrance = simulation(chosen, grid, march=march, kerr=kerr, backend="numpy_ref")
+    constant = entrance.run(progress="none").plane_field(-1, convention="fft")
+    moved = np.linalg.norm(constant - reference)
+    assert moved > 1e3 * bound * np.linalg.norm(reference)
 
 
 def test_native_carries_each_bound_mode_as_the_dense_lattice():
@@ -298,3 +340,32 @@ def test_native_carries_each_bound_mode_as_the_dense_lattice():
     # The profile moves each mode by thousands of rad/m from k.
     k = INDEX * grid.omega[bins] / C
     assert np.all(np.abs(rates - k) > 1e3)
+
+
+@pytest.mark.parametrize("space", list(SPACES))
+def test_the_profiles_ledger_rows_are_the_shared_estimates(space):
+    """Each backend's profile rows are ``backends.memory.index_profile_memory``'s."""
+    from solprop_native import NativeBackend  # noqa: PLC0415
+
+    from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
+    from solprop.backends.numpy_ref.planes import IndexPlanes  # noqa: PLC0415
+
+    run = simulation(SPACES[space], GRIDS["envelope"])
+    problem, request = run.translate(), run.run_request()
+    rows = ("index_profile_matrices", "index_profile_column_factor")
+    backends = ((NativeBackend, "native"), (NumpyRefBackend, "numpy_ref"))
+    for backend_class, name in backends:
+        backend = backend_class(problem, request, grid=run.grid)
+        try:
+            ledger = backend.memory_ledger()
+        finally:
+            backend.close()
+        expected = index_profile_memory(problem, name)
+        for row in (*rows, "index_profile_buffers") if name == "native" else rows:
+            assert ledger[row] == expected[row], (name, row)
+    planes = IndexPlanes(problem, problem.shape[0])
+    reference = index_profile_memory(problem, "numpy_ref")
+    # The reference's own arrays, counted (class P: integer accounting).
+    assert planes.matrix_bytes == sum(reference[row] for row in rows)
+    buffers = index_profile_memory(problem, "native")["index_profile_buffers"]
+    assert (buffers > 0) == (space == "radial")

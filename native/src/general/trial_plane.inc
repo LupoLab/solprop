@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // solprop SEP 57's transverse index profile in the march: the phase plane, an event
-// the march applies to the committed state (phase_plane), and the remainder's passes
+// the march applies to the committed state (phase_plane), a taper's fields formed for
+// each plane and interval (form_power_law, compose_remainder), and the remainder's
+// passes
 // in a stage (separable_remainder_core on the Cartesian and line grids,
 // remainder_gather on the radial grid), as solprop's reference forms them
 // (`numpy_ref.planes.IndexPlanes`).
@@ -67,17 +69,92 @@ void plane_factors(const double* x, const double* real, const double* imag,
 
 } // namespace
 
-void GeneralWorkspace::phase_plane(const int kind, const double delta) {
+void GeneralWorkspace::form_power_law(const RealView& u, const RealView& g,
+                                      const double radius, const double contrast) {
+  // `PowerLawProfile.contrast_shape` and `contrast_gradient` at the nodes, then
+  // `local_shape` and `gradient_term`.
+  const auto coordinates = profile_coordinates_;
+  const double x0 = problem_.profile.centre_x;
+  const double y0 = problem_.profile.centre_y;
+  const double exponent = problem_.profile.exponent;
+  const bool gradient = !g.empty();
+  launch::parallel_for(
+      "solprop_native.profile.power_law",
+      Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, problem_.dims.n_nodes),
+      KOKKOS_LAMBDA(const std::size_t node) {
+        const double dx = coordinates(node, 0) - x0;
+        const double dy = coordinates(node, 1) - y0;
+        const double rho = Kokkos::hypot(dx, dy);
+        const double scaled = rho / radius;
+        const double power = Kokkos::pow(scaled, exponent);
+        const double shape = contrast * (power < 1.0 ? power : 1.0);
+        const double twice = 2.0 * shape;
+        u(node) = -twice / (1.0 + Kokkos::sqrt(1.0 - twice));
+        if (gradient) {
+          // d f / dx = p rho^(p-2) dx / a^p inside the core, finite on the axis.
+          const double radial =
+              scaled < 1.0
+                  ? exponent * Kokkos::pow(scaled, exponent - 2.0) / (radius * radius)
+                  : 0.0;
+          const double gx = contrast * radial * dx;
+          const double gy = contrast * radial * dy;
+          g(node) = (gx * gx + gy * gy) / (1.0 - twice);
+        }
+      });
+}
+
+void GeneralWorkspace::compose_remainder() {
+  // `F (diag(u) F^-1)` (`IndexPlanes._enter`), the scaled rows in their own buffer:
+  // n_r^3 operations, no allocation.
+  const auto u = profile_remainder_u_;
+  const auto inverse = profile_inverse_;
+  const auto scaled = profile_scaled_;
+  cartesian_for(
+      "solprop_native.profile.scale_inverse", execution_space_, problem_.dims.n_nodes,
+      problem_.dims.n_modes,
+      KOKKOS_LAMBDA(const std::size_t node, const std::size_t mode) {
+        scaled(node, mode) = u(node) * inverse(node, mode);
+      });
+  engine_gemm(execution_space_, profile_forward_, scaled, profile_matrix_, 0.0);
+}
+
+void GeneralWorkspace::reset_remainder() {
+  graph::deep_copy(execution_space_, profile_remainder_u_, profile_u_);
+  if (!problem_.separable_geometry())
+    compose_remainder();
+  profile_interval_.reset();
+}
+
+void GeneralWorkspace::phase_plane(const int kind, const double delta,
+                                   const std::span<const double> taper,
+                                   const std::uint64_t interval) {
   if (!problem_.profile.enabled)
     throw std::logic_error("this native state carries no transverse index profile");
   if (!initialized_)
     throw std::logic_error("no initial field has been loaded");
   if (kind < 0 || kind > 2 || !(delta > 0.0) || !std::isfinite(delta))
     throw std::invalid_argument("a phase plane needs its kind and a positive interval");
+  if (!taper.empty() && (taper.size() != 4 || !problem_.profile.power_law))
+    throw std::invalid_argument(
+        "a taper's plane takes four numbers, and only a power law varies along z");
   const Kokkos::Profiling::ScopedRegion region("solprop_native.profile.plane");
   const auto [weight, gradient] = plane_weights(kind, delta);
-  const auto u = profile_u_;
-  const auto g = profile_g_;
+  // A taper's plane at its own numbers, and the interval an open or middle plane
+  // enters, whose remainder the stages take (`IndexPlanes.apply`, SEP 57 4.7).
+  const bool tapered = !taper.empty();
+  if (tapered) {
+    form_power_law(profile_plane_u_, profile_plane_g_, taper[0], taper[1]);
+    // `march::PlaneKind::close`.
+    constexpr int close = 2;
+    if (kind != close && profile_interval_ != interval) {
+      form_power_law(profile_remainder_u_, RealView(), taper[2], taper[3]);
+      if (!problem_.separable_geometry())
+        compose_remainder();
+      profile_interval_ = interval;
+    }
+  }
+  const auto u = tapered ? profile_plane_u_ : profile_u_;
+  const auto g = tapered ? profile_plane_g_ : profile_g_;
   const auto kappa = profile_wavenumber_;
   const auto n = problem_.dims.n_omega;
   const auto n_pol = problem_.dims.n_pol_state;
@@ -229,7 +306,7 @@ void GeneralWorkspace::separable_remainder_core() {
   transverse_inverse();
   const auto index = register_index();
   const auto scratch = transverse_;
-  const auto u = profile_u_;
+  const auto u = profile_remainder_u_;
   const auto kappa = profile_wavenumber_;
   cartesian_for(
       "solprop_native.free.remainder_spectrum", execution_space_, problem_.n_columns(),

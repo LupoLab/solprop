@@ -361,8 +361,10 @@ void GeneralState::bind_occupancy(const std::vector<unsigned char>& buckets,
                                   const std::size_t count) {
   with_team(&GeneralWorkspace::bind_occupancy, buckets, count);
 }
-void GeneralState::phase_plane(const int kind, const double delta) {
-  with_team(&GeneralWorkspace::phase_plane, kind, delta);
+void GeneralState::phase_plane(const int kind, const double delta,
+                               const std::span<const double> taper,
+                               const std::uint64_t interval) {
+  with_team(&GeneralWorkspace::phase_plane, kind, delta, taper, interval);
 }
 void GeneralState::promote_fsal() { with_team(&GeneralWorkspace::promote_fsal); }
 void GeneralState::clear_fsal() { with_team(&GeneralWorkspace::clear_fsal); }

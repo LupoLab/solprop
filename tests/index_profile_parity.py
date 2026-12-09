@@ -24,12 +24,13 @@ from solprop.driver import SimulationSettings
 from solprop.driver.simulation import Simulation
 from solprop.grid import EnvelopeGrid, FieldGrid, LineGrid, RadialGrid
 from solprop.nonlinear.responses import KerrResponse
+from solprop.profiles import Linear
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stepper import FixedSchedule, LowStorageRungeKutta, PIController
 from solprop.translate.index_profile import profile_lattice
 from solprop.translate.problem import PropagationProblem
-from solprop.transverse_profile import TransverseProfile
+from solprop.transverse_profile import PowerLawProfile, TransverseProfile
 
 SPACING = 25e-6
 """The lattice's interval, m: inside the fibre's largest, ``z_p / 10``."""
@@ -65,9 +66,11 @@ MARGIN = 4.0
 """The safety factor of the class R bound, fixed before the runs."""
 
 
-def lattice(space, length=LENGTH):
+def lattice(space, length=LENGTH, profile: TransverseProfile = FIBRE):
+    """Return the run's lattice: a constant profile's at :data:`SPACING`, a taper's
+    following its local ray period (``translate.index_profile.profile_lattice``)."""
     return profile_lattice(
-        FIBRE, space, z_start=0.0, save_planes=np.array([length]), spacing=SPACING
+        profile, space, z_start=0.0, save_planes=np.array([length]), spacing=SPACING
     )
 
 
@@ -88,7 +91,10 @@ def simulation(
     if march == "rk":
         # The lattice's own positions, as the low-storage march takes them.
         settings.setdefault(
-            "schedule", FixedSchedule.from_edges(lattice(space).edges())
+            "schedule",
+            FixedSchedule.from_edges(
+                lattice(space, profile=FIBRE if profile is None else profile).edges()
+            ),
         )
     else:
         settings.setdefault("integrator", LowStorageRungeKutta())
@@ -117,7 +123,7 @@ def simulation(
     )
 
 
-def class_r_bound(space, grid, *, march, kerr):
+def class_r_bound(space, grid, *, march, kerr, intervals=INTERVALS, taper=False):
     """The relative normwise budget of two runs of one march on the lattice.
 
     Both runs' roundings, per interval, relative to the state (``march_bounds``):
@@ -134,8 +140,11 @@ def class_r_bound(space, grid, *, march, kerr):
     - at most two planes an interval, each the radial pair of ``n_r``-term products,
       ``2 (4 n_r + 16) u``, or the transverse pair, and the phase's ``sin``, ``cos``
       and ``exp`` (16 roundings);
+    - on a taper, each plane's fields formed from its two numbers (the power, the
+      root and the quotients, 16 more roundings), and the remainder's re-formed at
+      each interval, which the remainder's count above already holds;
     - the Kerr runs carry an early departure by at most ``exp(Phi)``
-      (:data:`KERR_PHASE`); :data:`MARGIN` over all.
+      (:data:`KERR_PHASE`); :data:`MARGIN` over all, over `intervals`.
     """
     eta = 7
     evaluations = 7 if march == "rk" else 4
@@ -148,10 +157,12 @@ def class_r_bound(space, grid, *, march, kerr):
         transverse = 4 * eta * depth
         remainder = 2 * (transverse + 16)
         plane = 2 * (transverse + 16)
+    if taper:
+        plane += 2 * 16
     source = 2 * (2 * eta * math.ceil(math.log2(grid.n_to)) + 30 + transverse)
     per_interval = 32 + evaluations * (remainder + (source if kerr else 0)) + 2 * plane
     growth = propagation_growth(KERR_PHASE / LENGTH, LENGTH) if kerr else 1.0
-    return MARGIN * growth * INTERVALS * per_interval * UNIT_ROUNDOFF
+    return MARGIN * growth * intervals * per_interval * UNIT_ROUNDOFF
 
 
 def without_profile(problem: PropagationProblem) -> PropagationProblem:
@@ -171,3 +182,9 @@ def without_profile(problem: PropagationProblem) -> PropagationProblem:
     return dataclasses.replace(
         problem, route=dataclasses.replace(problem.route, transform=transform)
     )
+
+
+TAPER = PowerLawProfile(0.0088, Linear(26e-6, 18e-6, LENGTH))
+"""A linear radius taper of the fibre, 26 um to 18 um over the run, at its contrast:
+the radius changes by a third over the run, so that every plane and interval reads
+numbers of its own."""

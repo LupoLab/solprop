@@ -222,8 +222,9 @@ void ResidentLowStorage::accept(const double dz) {
 
 std::vector<double> ResidentLowStorage::reading() { return state_.monitor_reading(); }
 
-void ResidentLowStorage::plane(const march::PlaneKind kind, const double delta) {
-  state_.phase_plane(static_cast<int>(kind), delta);
+void ResidentLowStorage::plane(const march::PlaneKind kind, const double delta,
+                               const std::optional<march::PlaneTaper>& taper) {
+  phase_plane(state_, kind, delta, taper);
   state_.clear_fsal();
 }
 

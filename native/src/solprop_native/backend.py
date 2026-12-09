@@ -195,7 +195,6 @@ class NativeBackend:
         check_build()
         stepper = request.stepper
         _refuse_unsupported(problem, stepper)
-        refuse_profile_path(request)
         _refuse_tdse(problem, tdse_binding)
         validate_run(problem, request)
         stats = request.observation.stats
@@ -1156,29 +1155,6 @@ def _refuse_unknown_method(stepper: StepperSettings) -> None:
         raise BackendError(
             f"solprop-native does not step the method {type(integrator).__name__}; "
             "use Multistep(), LowStorageRungeKutta() or a Runge-Kutta tableau"
-        )
-
-
-def refuse_profile_path(request: RunRequest) -> None:
-    """Refuse a transverse index profile that varies along z (solprop SEP 57).
-
-    Native forms a constant profile's planes and remainder only, so a taper's numbers
-    would be ignored.
-
-    Parameters
-    ----------
-    request : solprop.translate.run_request.RunRequest
-        The run's request.
-
-    Raises
-    ------
-    solprop.exceptions.BackendError
-        If the request carries a ``profile_path``.
-    """
-    if request.profile_path is not None:
-        raise BackendError(
-            "solprop-native does not yet execute a transverse index profile that "
-            "varies along z (SEP 57); run it with backend='numpy_ref'"
         )
 
 

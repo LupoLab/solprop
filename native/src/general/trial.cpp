@@ -388,6 +388,10 @@ void GeneralWorkspace::set_initial(const std::span<const Complex> field,
   quadrature_stale_ = false;
   graph::deep_copy(execution_space_, quadrature_scores_,
                    Kokkos::Experimental::quiet_NaN_v<double>);
+  // A taper's remainder back at the entrance (solprop SEP 57): the first plane of the
+  // run enters its own interval.
+  if (profile_interval_)
+    reset_remainder();
   clear_fsal();
 }
 

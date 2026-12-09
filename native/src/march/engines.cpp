@@ -23,6 +23,21 @@
 
 namespace solprop_native::engines {
 
+void phase_plane(GeneralState& state, const march::PlaneKind kind, const double delta,
+                 const std::optional<march::PlaneTaper>& taper) {
+  std::array<double, 4> numbers{};
+  std::uint64_t interval = 0;
+  std::size_t count = 0;
+  if (taper) {
+    numbers = {taper->radius, taper->contrast, taper->centre_radius,
+               taper->centre_contrast};
+    interval = taper->interval;
+    count = numbers.size();
+  }
+  state.phase_plane(static_cast<int>(kind), delta,
+                    std::span<const double>(numbers.data(), count), interval);
+}
+
 void carrier_frame(ExponentialWeights& weights, const std::vector<double>& values,
                    const std::size_t rows) {
   if (values.empty())
@@ -219,10 +234,11 @@ void ResidentRungeKutta::accept(const double dz) {
 
 std::vector<double> ResidentRungeKutta::reading() { return state_.monitor_reading(); }
 
-void ResidentRungeKutta::plane(const march::PlaneKind kind, const double delta) {
+void ResidentRungeKutta::plane(const march::PlaneKind kind, const double delta,
+                               const std::optional<march::PlaneTaper>& taper) {
   // After the accept's promotion and finish (`promote_fsal`, `finish`): the plane
   // changes the state, so the stage kept for first-same-as-last is not the next one's.
-  state_.phase_plane(static_cast<int>(kind), delta);
+  phase_plane(state_, kind, delta, taper);
   state_.clear_fsal();
 }
 
@@ -365,7 +381,9 @@ double ScriptedRungeKutta::trial(const double z, const double dz) {
 
 void ScriptedRungeKutta::accept(double /*dz*/) {}
 
-void ScriptedRungeKutta::plane(const march::PlaneKind kind, const double delta) {
+void ScriptedRungeKutta::plane(const march::PlaneKind kind, const double delta,
+                               const std::optional<march::PlaneTaper>& taper) {
+  static_cast<void>(taper);
   log_.push_back(ScriptedTrial{
       .z = 0.0, .dz = delta, .plane = true, .plane_kind = static_cast<int>(kind)});
 }
