@@ -136,7 +136,7 @@ def test_preset_preparation_passes_the_exact_provider_arguments(fake):
     assert metadata["hacc"]["closure"] is True
     assert metadata["hacc"]["complement"] == "not_applicable"
     assert metadata["atomic_window"] == window.to_json()
-    assert metadata["plans"]["2"]["total_current_qualified"] is True
+    assert metadata["plans"]["2"]["total_current_closed"] is True
 
 
 @pytest.mark.parametrize("ions", [1, 2])

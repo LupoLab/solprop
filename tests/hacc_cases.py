@@ -322,7 +322,7 @@ class FakeInfo:
     dimension: int
     monitor_interval: int
     norm_growth_limit: float
-    total_current_qualified: bool
+    total_current_closed: bool
     build: FakeBuild
     shadow_order: int = 0
     outputs: str = "full"
@@ -504,7 +504,7 @@ class FakeHaccPlan:
             dimension=10,
             monitor_interval=1,
             norm_growth_limit=values["norm_growth_limit"],
-            total_current_qualified=closure,
+            total_current_closed=closure,
             build=fake.build,
             shadow_order=values["shadow_order"],
             outputs=values["outputs"],
@@ -518,7 +518,7 @@ class FakeHaccPlan:
         if fake.failure == "plan_info":
             self.info = dataclasses.replace(self.info, atom=FakeHelium(2, 6))
         elif fake.failure == "plan_unqualified":
-            self.info = dataclasses.replace(self.info, total_current_qualified=False)
+            self.info = dataclasses.replace(self.info, total_current_closed=False)
         self.name = f"plan-{values['rows']}-{values['samples']}"
 
     def memory_ledger(self):

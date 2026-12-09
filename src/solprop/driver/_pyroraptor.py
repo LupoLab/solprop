@@ -293,7 +293,7 @@ def check_info(
         raise BackendError(
             "haCC plan metadata disagree with the prepared model or contract"
         )
-    if bool(info.total_current_qualified) != closure:
+    if bool(info.total_current_closed) != closure:
         if preset:
             raise BackendError(
                 "provider contract violation: a haCC preset reports no "
@@ -340,7 +340,7 @@ class _HaccModel:
         provider refuses it with ``ValueError`` when the gauge radius admits no closure,
         and the full record is then used, as for the velocity gauge. For a full archive
         every plan is full, and a custom mixed-gauge basis takes its closure from the
-        first plan's ``total_current_qualified``. Order three is the third order of
+        first plan's ``total_current_closed``. Order three is the third order of
         the closed total current, asked for on the reduced route and refused without
         the closure.
         """
@@ -373,7 +373,7 @@ class _HaccModel:
         self._require_closure(shadow_order)
         plan = self.hacc.ResponsePlan(self.model, outputs=self.outputs, **arguments)
         if self.closure is None:
-            self.closure = bool(plan.info.total_current_qualified)
+            self.closure = bool(plan.info.total_current_closed)
             try:
                 self._require_closure(shadow_order)
             except BackendError:
