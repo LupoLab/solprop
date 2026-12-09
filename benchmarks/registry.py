@@ -769,7 +769,7 @@ _SEP55_TWINS = tuple(
     Case(
         f"{case.name}_{twin}",
         1,
-        ("sep55", "general-envelope"),
+        ("general-envelope",),
         case.interface,
         case.builder,
         case.length,
