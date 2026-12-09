@@ -47,7 +47,7 @@ MAX_CONTRAST = 0.01
 """The largest index contrast ``Delta f`` a profile may reach, dimensionless.
 
 The model neglects the vector term of a guide, as the ``LP`` family of
-:class:`~solprop.modes.GradedIndexProvider` does; the limit is taken from there
+:class:`~solprop.modes.graded_index.GradedIndexProvider` does; the limit is taken from there
 (SEP 57 section 2).
 """
 
@@ -285,13 +285,13 @@ class PowerLawProfile:
 
         A run on a grid and a run on the general modal route then declare one fibre,
         provided the grid's medium is the provider's axis material. The provider must
-        be a :class:`~solprop.modes.GradedIndexProvider` of a
+        be a :class:`~solprop.modes.graded_index.GradedIndexProvider` of a
         :class:`~solprop.modes.graded_index.PowerLawPermittivity`, whose exterior law
         is its axis law times ``1 - 2 Delta``: the fibre this profile describes.
 
         Parameters
         ----------
-        provider : solprop.modes.GradedIndexProvider
+        provider : solprop.modes.graded_index.GradedIndexProvider
             The provider; a radius path is phase 5's of SEP 57.
         omega : numpy.ndarray
             Angular frequencies in rad/s, positive, over which the exterior is checked.

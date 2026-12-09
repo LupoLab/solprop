@@ -29,7 +29,7 @@ $f = \min((\rho/a)^p, 1)$ about its centre; on a
 {py:class}`~solprop.grid.LineGrid` $\rho = |x - x_0|$ and the guide is a graded slab. A
 {py:class}`~solprop.transverse_profile.SeparableProfile` is a sum of a few continuous
 shapes, each with its gradient. The contrast $\Delta f$ may reach 0.01: the model is
-scalar, as the `LP` family of {py:class}`~solprop.modes.GradedIndexProvider` is. A
+scalar, as the `LP` family of {py:class}`~solprop.modes.graded_index.GradedIndexProvider` is. A
 profile of zero contrast is the run without a profile, the same problem.
 
 `PowerLawProfile.from_provider(provider, omega)` takes the profile of a
@@ -132,8 +132,8 @@ couples out of the bound modes goes to the cladding and the collar.
 
 ## Reading the modes
 
-{py:func}`solprop.processing.mode_amplitudes` projects saved planes onto the channels of
-a {py:class}`~solprop.modes.ModalGuide` built with `ModalGuide.from_provider`, on the
+{py:func}`~solprop.processing.modal.mode_amplitudes` projects saved planes onto the channels of
+a {py:class}`~solprop.modes.guide.ModalGuide` built with `ModalGuide.from_provider`, on the
 guide's own quadrature and at the output's own frequencies, so an envelope run is read
 directly. A channel absent at a frequency (below its limit) has zero amplitude there.
 Between a mode's true cut-off and its limit the grid holds a weakly bound mode the guide
