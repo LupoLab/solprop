@@ -135,3 +135,71 @@ def test_a_taper_s_lattice_follows_its_ray_period():
     assert NARROW / WIDE * 0.9 < ratio < 0.85
     with pytest.raises(TranslationError, match="largest spacing the taper"):
         _taper_run(5e-3, spacing=50e-6)[1].translate()
+
+
+@pytest.mark.medium
+def test_a_taper_drives_a_mode_beyond_cut_off_into_the_cladding():
+    """V21: LP02 through a taper from 26 to 4 um, past its cut-off near 5.3 um.
+
+    Adiabatic while bound, the mode keeps its own channel (measured 0.9996 at 8.4 um);
+    at the exit, where only LP01 is bound, nothing of it is bound, and it is leaving
+    the core (0.64 of its energy within three core radii at the exit, falling).
+    """
+    from solprop.grid import RadialGrid  # noqa: PLC0415
+    from solprop.stats import StatsSpec  # noqa: PLC0415
+
+    narrow, length = 4e-6, 10e-3
+    space = RadialGrid(150e-6, 400)
+    grid = EnvelopeGrid.from_limits(length, 1064e-9, (1050e-9, 1080e-9), 1e-12)
+    hankel = space.hankel
+    j1 = hankel.j1
+    projection = hankel.forward_scale * (j1[:, None] / j1[None, :]) * hankel.matrix
+    inverse = np.linalg.inv(projection)
+    k = INDEX * grid.omega[0] / C
+    _, entrance = Guide(
+        "radial", k, WIDE, CONTRAST, n_points=400, extent=150 / 26
+    ).bound(2)
+    field = np.zeros((space.n_r, 1, grid.n_omega), dtype=complex)
+    field[:, 0, 0] = projection @ (entrance[:, 1] * j1)
+    settings = SimulationSettings(
+        save_planes=list(np.linspace(length / 5, length, 5)),
+        backend="numpy_ref",
+        integrator=LowStorageRungeKutta(),
+        boundary_check=None,
+        stats=StatsSpec(names=()),
+    )
+    output = Simulation.from_free(
+        grid,
+        space,
+        SpatialMedium(
+            INDEX, profile=PowerLawProfile(CONTRAST, Linear(WIDE, narrow, length))
+        ),
+        [],
+        field,
+        settings=settings,
+        noise=None,
+        absorber=False,
+        frame=unframed(grid),
+    ).run()
+
+    def bound_shares(plane, radius):
+        values = (inverse @ output.plane_field(plane, convention="fft")[:, 0, 0]) / j1
+        guide = Guide(
+            "radial", k, radius, CONTRAST, n_points=400, extent=150e-6 / radius
+        )
+        eigenvalues, vectors = guide.one_way()
+        bound = eigenvalues > k**2 * (1 - 2 * CONTRAST)
+        order = np.argsort(eigenvalues[bound])[::-1]
+        overlaps = np.abs(vectors[:, bound][:, order].T @ values) ** 2
+        return overlaps / np.vdot(values, values).real
+
+    # At 8 mm the core is 8.4 um and holds three radial modes: still LP02.
+    assert bound_shares(4, 8.4e-6)[1] > 0.999
+    # At the exit only LP01 is bound, and none of the light is in it.
+    exit_shares = bound_shares(5, narrow)
+    assert exit_shares.size == 1
+    assert exit_shares[0] < 1e-3
+    end = np.abs(inverse @ output.plane_field(-1, convention="fft")[:, 0, 0]) ** 2
+    inside = np.asarray(space.r) < 3 * narrow
+    weights = space.radial_weights
+    assert np.sum((weights * end)[inside]) / np.sum(weights * end) < 0.8

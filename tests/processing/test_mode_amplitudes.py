@@ -216,6 +216,9 @@ def test_propagation_constants_agree_with_the_modal_route_s_provider():
 # The grid's active band reaches 4.3 um, where silica absorbs and the lossless solve
 # warns; the run's light is at 2.1 um, where the law is transparent.
 @pytest.mark.filterwarnings("ignore::solprop.exceptions.MaterialRangeWarning")
+# LP0,3 and LP0,4 end at their limits inside the band, as cutoff="drop" carries them;
+# the launch's 2.1 um is above both.
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.ChannelSupportWarning")
 def test_light_beyond_cut_off_leaves_and_the_bound_share_stays():
     """V11: a wide launch at 2.1 um, where the guide holds four radial modes.
 
