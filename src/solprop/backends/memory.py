@@ -200,7 +200,11 @@ def index_profile_memory(problem: PropagationProblem, backend: str) -> dict[str,
     active bins, ``(n_r, n_active)``, native on every bin of every state column with
     the stage input's scale folded in, ``(columns, n_omega)``. Native also holds two
     state-sized buffers, the stage input's gathered bins and the remainder's mixed
-    bins. The Cartesian and line grids hold nothing of the state's size for it.
+    bins. On the Cartesian and line grids native folds the remainder into the
+    material response's pass, beside a response, and keeps its ``-i kappa u E`` in one
+    state-sized scratch (SEP 57, Q4); ``numpy_ref`` holds nothing of the state's size
+    for it there. A device's rank-3 envelope Kerr path does not fold, and the estimate
+    counts the scratch for it all the same.
 
     Parameters
     ----------
@@ -240,7 +244,19 @@ def index_profile_memory(problem: PropagationProblem, backend: str) -> dict[str,
         "index_profile_column_factor": 0,
         "index_profile_buffers": 0,
     }
-    if geometry is None or geometry.profile is None or geometry.kind != "radial":
+    if geometry is None or geometry.profile is None:
+        return rows
+    if geometry.kind != "radial":
+        responses = problem.responses
+        material = (
+            responses.kerr_coefficients is not None
+            or bool(responses.raman_terms)
+            or bool(responses.plasma_channels)
+            or responses.dispersive_kerr is not None
+            or responses.envelope_plasma is not None
+        )
+        if backend == "native" and material:
+            rows["index_profile_buffers"] = int(np.prod(problem.shape)) * 16
         return rows
     n_modes, n_pol, n_omega = problem.shape
     square = n_modes * n_modes * 8

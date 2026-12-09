@@ -342,15 +342,16 @@ def test_native_carries_each_bound_mode_as_the_dense_lattice():
     assert np.all(np.abs(rates - k) > 1e3)
 
 
+@pytest.mark.parametrize("kerr", [False, True], ids=["linear", "kerr"])
 @pytest.mark.parametrize("space", list(SPACES))
-def test_the_profiles_ledger_rows_are_the_shared_estimates(space):
+def test_the_profiles_ledger_rows_are_the_shared_estimates(space, kerr):
     """Each backend's profile rows are ``backends.memory.index_profile_memory``'s."""
     from solprop_native import NativeBackend  # noqa: PLC0415
 
     from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
     from solprop.backends.numpy_ref.planes import IndexPlanes  # noqa: PLC0415
 
-    run = simulation(SPACES[space], GRIDS["envelope"])
+    run = simulation(SPACES[space], GRIDS["envelope"], kerr=kerr)
     problem, request = run.translate(), run.run_request()
     rows = ("index_profile_matrices", "index_profile_column_factor")
     backends = ((NativeBackend, "native"), (NumpyRefBackend, "numpy_ref"))
@@ -368,4 +369,10 @@ def test_the_profiles_ledger_rows_are_the_shared_estimates(space):
     # The reference's own arrays, counted (class P: integer accounting).
     assert planes.matrix_bytes == sum(reference[row] for row in rows)
     buffers = index_profile_memory(problem, "native")["index_profile_buffers"]
-    assert (buffers > 0) == (space == "radial")
+    # The radial gathered and mixed bins; on the Cartesian and line grids the folded
+    # remainder's scratch, one state, beside a response alone: a linear run has no
+    # material pass to fold the remainder into.
+    if space == "radial":
+        assert buffers > 0
+    else:
+        assert buffers == (int(np.prod(problem.shape)) * 16 if kerr else 0)

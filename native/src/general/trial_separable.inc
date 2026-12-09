@@ -352,10 +352,13 @@ void GeneralWorkspace::evaluate_separable_stage(const std::size_t stage,
                                                            : remainder();
     if (!present)
       continue;
-    if (!formed)
+    const bool folded = term == SeparableTerm::remainder && remainder_folded_;
+    if (!formed && !folded)
       separable_stage_input(stage, dz);
     formed = false;
-    if (term == SeparableTerm::remainder)
+    if (folded)
+      folded_remainder();
+    else if (term == SeparableTerm::remainder)
       separable_remainder_core();
     else
       separable_core(stage, term == SeparableTerm::material);
@@ -529,6 +532,8 @@ void GeneralWorkspace::separable_core(const std::size_t stage, const bool materi
   Kokkos::Profiling::pushRegion("solprop_native.free.transverse_inverse");
   transverse_inverse();
   Kokkos::Profiling::popRegion();
+  if (material && remainder_folded_)
+    capture_remainder();
   for (std::size_t unit = 0; unit < transverse_units();
        unit += transverse_units_per_chunk()) {
     const auto chunk = transverse_chunk(unit);

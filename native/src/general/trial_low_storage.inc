@@ -367,7 +367,9 @@ void GeneralWorkspace::low_storage_separable_pass(const std::size_t pass,
   if (count > 0 && (pass == 0 || !elided))
     low_storage_separable_input(pass);
   const auto evaluate = [&](const int term) {
-    if (term == term_remainder)
+    if (term == term_remainder && remainder_folded_)
+      folded_remainder();
+    else if (term == term_remainder)
       separable_remainder_core();
     else
       separable_core(row, term == term_material);

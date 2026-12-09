@@ -407,6 +407,12 @@ public:
   // solprop SEP 57's remainder, from the stage's input in the transverse scratch: the
   // transverse pair alone around `-i kappa u` at each node and bin (`trial_plane.inc`).
   void separable_remainder_core();
+  // The same remainder folded into the material's pass (solprop SEP 57, Q4): its
+  // `-i kappa u E` kept from the material's inverse transform (`capture_remainder`),
+  // then brought back into the transverse scratch and forward transformed
+  // (`folded_remainder`), one transverse transform fewer for a state's memory.
+  void capture_remainder();
+  void folded_remainder();
   // The radial remainder's `F diag(u) F^-1` on the bins of the stage's input, gathered
   // from the fine spectrum before the stage's transforms consume it.
   void remainder_gather();
@@ -1143,6 +1149,12 @@ public:
   ComplexView profile_wavenumber_;
   RealView2 profile_forward_, profile_inverse_, profile_matrix_;
   ComplexView2 profile_factor_, profile_input_, profile_mixed_;
+  // The folded remainder's state-sized scratch (`capture_remainder`); empty when the
+  // remainder takes a pass of its own: with no material response, on the radial
+  // grid, and on a device's rank-3 envelope Kerr path, which never holds the field in
+  // real space at its own frequencies.
+  ComplexView3 profile_scratch_;
+  bool remainder_folded_ = false;
   // solprop SEP 6's dispersive electronic response on the fused node path, and on the
   // Cartesian free-space, line and planar routes; null otherwise. The general modal
   // route's is its source's.
