@@ -658,7 +658,9 @@ class TDSEDriveBand:
     weight is ``cos^2(pi (omega - omega_pass) / (2 (omega_stop - omega_pass)))``. The
     weight multiplies the lab-frame spectrum before the atom's nodal fields are
     synthesised. The optmat Kerr term of ``optmat_cubic`` or ``optmat_complement`` is
-    formed from the whole field and the source enters every bin.
+    formed from the whole field and the source enters every bin. The share of that
+    term which ``optmat_complement`` subtracts from the atom's current is formed from
+    the filtered field, as the atom's response is.
 
     The band removes the part of the source that is linear in the field's own content
     near a bound line of the atomic model, which otherwise limits the propagation step
@@ -963,7 +965,9 @@ class TDSEGasResponse:
         Low-pass of the field that drives the atom; ``None`` drives it with the whole
         field. Argon TDCIS with ``optmat_cubic`` or ``optmat_complement`` only, whose
         optmat Kerr term keeps the whole field. With ``optmat_complement`` the
-        model's own share of the third order then comes from the filtered field.
+        model's own share of the third order and the share subtracted for it both
+        come from the filtered field, so a component beyond the stop sees optmat's
+        whole Kerr term.
         Recorded in a descriptor and in run metadata whether set or not, as every
         new configuration field is; the descriptor schema that added it is
         version 6.

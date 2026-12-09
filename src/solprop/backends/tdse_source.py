@@ -217,8 +217,10 @@ class _ModelCubic:
     current : numpy.ndarray
         ``rho r eps0 chi3 d/dt E_d^3`` in A/m², zero outside an atomic window.
     magnitude : numpy.ndarray
-        Its absolute value plus the rounding allowance of the spectral derivative, in
-        A/m²: an operand of the rounding floors.
+        An operand of the rounding floors, in A/m²: the current's absolute value plus
+        the bound on the rounding error of its spectral derivative divided by
+        ``eps``. A floor multiplies its operands by ``eps`` and its own count, so it
+        then counts that error whole, at every sample.
     """
 
     current: Float[np.ndarray, "n_nodes n_to"]
@@ -227,6 +229,7 @@ class _ModelCubic:
 
 def _model_cubic(
     fields: Float[np.ndarray, "n_nodes n_to"] | None,
+    result: TDSEResult,
     problem: PropagationProblem,
     bundle: StageScalars,
 ) -> _ModelCubic | None:
@@ -238,13 +241,16 @@ def _model_cubic(
     current ``rho r eps0 chi3 d/dt E_d^3`` of the rows ``E_d`` the provider received,
     which are the drive fields multiplied by the atomic window's gate on the window's
     samples, or the drive fields themselves without a window (SEP 56 section 4.7).
-    The derivative is spectral on those rows' own lattice.
+    The derivative is spectral on those rows' own lattice: with a window the cube
+    vanishes at both of its ends, and without one the drive is periodic on the
+    lattice, so in neither case does the periodic derivative meet a step.
 
     - ``fields``: the fields that drove the atom, in V/m, as :func:`atomic_sources`
       takes them; None only where a caller of another policy has none to give.
+    - ``result``: the atom's result for those fields; its input identity is checked.
     - Returns: the current and its rounding operand, or None for every other policy.
-    - Raises: ``BackendError`` if the complement is given no fields, or fields of
-      another shape than the lattice.
+    - Raises: ``BackendError`` if the complement is given no fields, fields of
+      another shape than the lattice, or other fields than the result's.
     """
     descriptor = tdse_descriptor(problem.route)
     assert descriptor is not None
@@ -255,6 +261,10 @@ def _model_cubic(
         raise BackendError(
             "optmat_complement requires the fields that drove the atom, on the "
             "response lattice"
+        )
+    if result.input_identity != waveform_identity(fields):
+        raise BackendError(
+            "optmat_complement was given other fields than the ones that drove the atom"
         )
     ratio = descriptor.response.cubic_ratio
     kerr = problem.responses.kerr_coefficients
@@ -273,19 +283,19 @@ def _model_cubic(
     # odd lattice has no such bin and keeps its last one.
     omega[-1] *= samples % 2
     derivative = _fft.irfft(1j * omega * _fft.rfft(cube, axis=-1), n=samples, axis=-1)
-    # Rounding of the two transforms (Higham, Theorem 24.2, as FFT_ERROR_CONSTANT):
-    # the forward one's error is multiplied by at most the Nyquist frequency and the
-    # inverse one's is relative to the derivative. Spread evenly over the samples,
-    # the allowance bounds both the summed and the root-sum-square error.
-    depth = 2 * FFT_ERROR_CONSTANT * math.ceil(math.log2(samples))
-    allowance = (
-        depth
-        * (
-            math.pi / descriptor.spacing * np.linalg.norm(cube, axis=-1)
-            + np.linalg.norm(derivative, axis=-1)
-        )
-        / math.sqrt(samples)
-    )
+    # Rounding of the derivative, over eps. The forward transform's error is at most
+    # ``c_F eps log2 N ||cube||_2`` (FFT_ERROR_CONSTANT) and the multiplication
+    # carries it by at most the Nyquist frequency; the inverse transform's and the
+    # multiplication's own are relative to the derivative. Their sum bounds the
+    # 2-norm of the error along the row, and so the error at every sample. Held at
+    # every sample it bounds a sum of the error under any weights (the gate, its
+    # derivative), whose 1-norm is at least their 2-norm. A length that is not
+    # 2-, 3- and 5-smooth is outside the constant's assumption, and the diagnostic
+    # says so (:func:`_edge_diagnostic`).
+    depth = FFT_ERROR_CONSTANT * math.ceil(math.log2(samples))
+    allowance = depth * math.pi / descriptor.spacing * np.linalg.norm(cube, axis=-1) + (
+        depth + 1
+    ) * np.linalg.norm(derivative, axis=-1)
     scale = ratio * kerr.coefficient * bundle.kerr_density
     current = np.zeros(shape)
     magnitude = np.zeros(shape)
@@ -381,7 +391,7 @@ def atomic_sources(
         or result.total_current.shape != fields.shape
     ):
         raise BackendError("TDSE result does not identify this configuration and field")
-    cubic = _model_cubic(fields, problem, bundle)
+    cubic = _model_cubic(fields, result, problem, bundle)
     if cubic is not None:
         # The complement: the model's Kerr share leaves the atom's current before
         # the gate, which then acts on the difference.
@@ -474,7 +484,7 @@ def atomic_edge_source(
         or result.total_current.shape[-1] != descriptor.samples
     ):
         raise BackendError("TDSE result does not identify this configuration")
-    cubic = _model_cubic(fields, problem, bundle)
+    cubic = _model_cubic(fields, result, problem, bundle)
     if cubic is not None:
         held = _held(result, descriptor, bundle, cubic)
         edge = (held * descriptor.source_gate_derivative())[:, None, :]
@@ -861,7 +871,7 @@ def _leading_taper(
     problem: PropagationProblem,
     bundle: StageScalars,
     band_weights: dict[str, Float[np.ndarray, "n_modes 1 n_omega"]],
-    fields: Float[np.ndarray, "n_nodes n_to"] | None,
+    cubic: _ModelCubic | None,
 ) -> dict[str, object]:
     r"""Record the leading taper's remainder ratio and its band bound (SEP 26, 4.3).
 
@@ -878,14 +888,13 @@ def _leading_taper(
 
     - ``band_weights``: ``c_k / omega_k`` on each band's bins, zero elsewhere, by band
       name.
-    - ``fields``: the fields that drove the atom, for the complement.
+    - ``cubic``: the Kerr current the complement subtracts, None for another policy.
     - Returns: ``ratio`` and its ``reason`` (``"zero remainder"`` when ``max |S| = 0``,
       or ``"empty leading taper"``), the sampled weight ``W_- / dt`` and the bound per
       band.
     """
     descriptor = tdse_descriptor(problem.route)
     assert descriptor is not None
-    cubic = _model_cubic(fields, problem, bundle)
     if cubic is None:
         remainder = np.abs(_remainder(result, descriptor))
         scale = abs(bundle.density * descriptor.remainder_scale)
@@ -935,7 +944,7 @@ def _edge_diagnostic(  # noqa: PLR0917 - called positionally
     result: TDSEResult,
     problem: PropagationProblem,
     bundle: StageScalars,
-    fields: Float[np.ndarray, "n_nodes n_to"] | None,
+    cubic: _ModelCubic | None,
 ) -> dict[str, object]:
     """Describe the last evaluation's edge term on the active and in-band bins.
 
@@ -943,7 +952,8 @@ def _edge_diagnostic(  # noqa: PLR0917 - called positionally
       omega)`` of the edge array, before the current factor.
     - ``bounds``: Per-bin rounding bounds, after the factor and collar, of ``c X``, of
       the edge term and of the division and subtraction.
-    - ``fields``: the fields that drove the atom, for the complement's leading taper.
+    - ``cubic``: the Kerr current the complement subtracts, for its leading taper and
+      for the length of its own transform; None for another policy.
     - Returns: the JSON-compatible record of SEP 26 section 5; a diagnostic, never a
       gate.
     """
@@ -961,13 +971,25 @@ def _edge_diagnostic(  # noqa: PLR0917 - called positionally
     return {
         "units": "raw FFT modal current derivative after the spectral collar",
         "steady_current_certificate": certificate,
-        "fft_constant_qualified": _smooth(grids.n_to),
+        "fft_constant_qualified": _smooth(grids.n_to)
+        and (cubic is None or _smooth(_driven_samples(descriptor))),
         "bands": {
             name: _band_entry((weight * truncating, weight * divided), bounds, mask)
             for name, mask in bands.items()
         },
-        "leading_taper": _leading_taper(result, problem, bundle, band_weights, fields),
+        "leading_taper": _leading_taper(result, problem, bundle, band_weights, cubic),
     }
+
+
+def _driven_samples(descriptor: TDSEDescriptor) -> int:
+    """Return the number of lattice samples the atom is driven on.
+
+    - Returns: the atomic window's samples, or the whole lattice's without a window.
+    """
+    window = descriptor.atomic_window
+    if window is None:
+        return descriptor.samples
+    return window.last - window.first + 1
 
 
 def _smooth(samples: int) -> bool:
@@ -1062,7 +1084,7 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
         )
     if not np.all(np.isfinite(polarisation)) or not np.all(np.isfinite(current)):
         raise BackendError("TDSE nodal sources must be finite")
-    cubic = _model_cubic(fields, problem, bundle)
+    cubic = _model_cubic(fields, result, problem, bundle)
     operands = _current_operands(current, edge, result, problem, bundle, cubic)
     fine_p = prefactor * _project_spectrum(
         polarisation, transform.projection, problem, bundle
@@ -1122,7 +1144,7 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
             result,
             problem,
             bundle,
-            fields,
+            cubic,
         )
     return source, diagnostics
 

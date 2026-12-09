@@ -234,7 +234,7 @@ def test_the_drive_band_is_a_validated_record_of_argon_tdcis_alone():
             match="kerr_model='optmat_cubic' or 'optmat_complement' only",
         ):
             refused()
-    # The complement admits one: optmat's share of the cubic keeps the whole field.
+    # The complement admits one: optmat's Kerr term keeps the whole field.
     complement = argon_response(
         kerr_model="optmat_complement", cubic_ratio=0.4685, drive_band=band
     )

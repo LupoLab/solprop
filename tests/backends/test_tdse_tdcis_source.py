@@ -23,6 +23,7 @@ import warnings
 import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
+from tests.bounds import assert_within, fft_bound
 from tests.edge_source_cases import case_from_problem
 from tests.hacc_cases import argon_response, plain
 
@@ -236,15 +237,17 @@ def _derivative_rounding(cube, derivative, spacing):
 
     Higham's normwise bound with ``FFT_ERROR_CONSTANT`` per transform: the forward
     transform's error is multiplied by at most the Nyquist frequency, and the
-    inverse one's is relative to the derivative. A sample's error is at most the
-    2-norm of its row's.
+    inverse one's and the multiplication's are relative to the derivative. A
+    sample's error is at most the 2-norm of its row's. The window's length here is
+    not one the constant is qualified for (the diagnostic says so, and a test below
+    holds it to that); the two derivatives measured against this bound agree to a
+    few hundredths of it.
     """
     samples = cube.shape[-1]
     eta = FFT_ERROR_CONSTANT * _EPS * math.ceil(math.log2(samples))
-    return eta * (
-        math.pi / spacing * np.linalg.norm(cube, axis=-1)
-        + np.linalg.norm(derivative, axis=-1)
-    )
+    return eta * math.pi / spacing * np.linalg.norm(cube, axis=-1) + (
+        eta + _EPS
+    ) * np.linalg.norm(derivative, axis=-1)
 
 
 def _model_share(case, rows, span):
@@ -382,6 +385,13 @@ def test_the_complements_projection_counts_the_subtracted_term_in_its_floors(
     # The subtracted Kerr current is one more cancelled operand, with the
     # allowance of its derivative: the floors rise above the native control's.
     native_record = plain(native_diagnostics)
+    # That derivative is a transform of the window's own length, which here has a
+    # prime factor above 5: the diagnostic says the FFT constant is not qualified
+    # for it. The native control transforms the lattice alone, a power of two.
+    _, span = _window(complement)
+    assert not _smooth(span.stop - span.start) and _smooth(complement.grid.n_to)
+    assert record["edge"]["fft_constant_qualified"] is False
+    assert native_record["edge"]["fft_constant_qualified"] is True
     floor = record["remainder_source"]["roundoff_floor"]
     assert floor > native_record["remainder_source"]["roundoff_floor"]
     for band in ("active", "inband"):
@@ -415,6 +425,52 @@ def test_the_complements_projection_counts_the_subtracted_term_in_its_floors(
         atomic_edge_source(result, problem, bundle)
     with pytest.raises(BackendError, match="on the response lattice"):
         atomic_edge_source(result, problem, bundle, fields=fields[:, :-1])
+    # Fields of the right shape that are not the ones the result was computed from
+    # (the whole field in place of the drive, say) are refused by their identity.
+    other = np.nextafter(fields, np.inf)
+    with pytest.raises(BackendError, match="other fields than the ones that drove"):
+        atomic_edge_source(result, problem, bundle, fields=other)
+    with pytest.raises(BackendError, match="other fields than the ones that drove"):
+        project_atomic_sources(
+            polarisation,
+            current,
+            result,
+            problem,
+            bundle,
+            complement.prefactor,
+            edge=edge,
+            fields=other,
+        )
+
+
+def test_a_field_outside_the_window_keeps_the_whole_kerr_term(cubic, complement):
+    # SEP 56 check 4, second case: a linear atom and a field with no sample inside
+    # the atomic window. The atom receives rows of zeros, so nothing is subtracted:
+    # the current and its edge array are zero as a structure, not to rounding, and
+    # the source is the Kerr-only source.
+    problem, bundle = complement.problem, complement.bundle
+    _, span = _window(complement)
+    fields, first, _, _ = _histories(complement)
+    fields[:, span] = 0.0
+    first[:, span] = 0.0
+    assert np.any(fields != 0.0)
+    result = _result(complement, fields, first, first)
+    polarisation, current = atomic_sources(fields, result, problem, bundle)
+    assert not np.any(current)
+    assert not np.any(atomic_edge_source(result, problem, bundle, fields=fields))
+    replaced = _result(cubic, fields, first, first, np.zeros_like(first))
+    kerr_only, zero = atomic_sources(fields, replaced, cubic.problem, cubic.bundle)
+    assert not np.any(zero)
+    # One product of the same operands in two problems: two roundings at most.
+    assert_within(polarisation, kerr_only, 2 * _EPS, what="the whole Kerr term")
+
+
+def _smooth(samples):
+    """Return whether a length has no prime factor above 5."""
+    for prime in (2, 3, 5):
+        while samples % prime == 0:
+            samples //= prime
+    return samples == 1
 
 
 def test_without_a_window_or_a_band_the_complement_is_the_first_form():
@@ -504,15 +560,21 @@ def test_without_a_drive_band_the_atom_is_driven_by_the_whole_field(cubic):
     lab = _spectrum(cubic)
     whole = node_fields(cubic.problem, lab, cubic.bundle)
     assert drive_fields(cubic.problem, lab, cubic.bundle, whole) is whole
-    # A band that passes every bin of the grid changes no bit of the drive.
+    # A band that passes every bin of the grid leaves the drive as it was: its
+    # weights are exactly one, and the drive is one more synthesis of the same
+    # spectrum. A matched computation (SEP 25, class R; SEP 56 check 11): the two
+    # roundings of one transform of the lattice's length.
     passing = _case("optmat_cubic", drive_band=TDSEDriveBand(200e-9, 150e-9))
     assert np.all(
         drive_band_weight(TDSEDriveBand(200e-9, 150e-9), passing.problem.grids.omega)
         == 1.0
     )
     same = node_fields(passing.problem, lab, passing.bundle)
-    assert_array_equal(same, whole)
-    assert_array_equal(drive_fields(passing.problem, lab, passing.bundle, same), same)
+    bound = 2 * fft_bound(passing.grid.n_to)
+    assert_within(same, whole, bound, what="the whole field under an all-pass band")
+    drive = drive_fields(passing.problem, lab, passing.bundle, same)
+    assert drive is not same
+    assert_within(drive, same, bound, what="an all-pass drive band's drive")
     bare = dataclasses.replace(
         cubic.problem, route=dataclasses.replace(cubic.problem.route, tdse=None)
     )

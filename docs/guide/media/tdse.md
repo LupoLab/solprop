@@ -474,9 +474,12 @@ $2.9\times10^{-3}$.
 with `kerr_model="optmat_cubic"` or `"optmat_complement"` low-passes the field that
 drives the atom. Components at wavelengths longer than
 `pass_wavelength` reach the atom whole, those shorter than `stop_wavelength` do not
-reach it, and the weight between them is a $\cos^2$ roll-off in frequency. Nothing
-else is filtered: optmat's Kerr term is formed from the whole field, the linear
-response is optmat's on every bin, and the source enters every bin. The native control
+reach it, and the weight between them is a $\cos^2$ roll-off in frequency. Optmat's
+Kerr term is formed from the whole field, the linear response is optmat's on every bin,
+and the source enters every bin. With `"optmat_complement"` the share of the Kerr term
+that is subtracted from the atom's current is formed from the filtered field, as the
+atom's own response is, so components beyond the stop see optmat's whole Kerr term.
+The native control
 (`"tdse_native"`) refuses a band, because its whole cubic response would come from the
 filtered field. The band is part of the response's identity and is recorded whether
 set or not. The descriptor layout that added it is version 6, and a descriptor of
