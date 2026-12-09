@@ -366,9 +366,9 @@ def _support(
     - ``omega``: the band, rad/s, ascending.
     - ``limits``: the band's shortest and longest wavelengths, m.
     - Returns: a boolean mask over `omega` (all true for a mode that declares no
-      ``support``) and the limits cut to the support. Above a limit the mask starts one
-      difference step in, so that the stencils of ``beta2`` and ``beta3`` stay inside
-      the support.
+      ``support``) and the limits cut to the support. Above a limit the mask starts
+      where the lowest point of the ``beta2`` and ``beta3`` stencils, ``omega (1 - h)``
+      for their relative step ``h``, is still inside the support.
     """
     from solprop.modes.base import (  # noqa: PLC0415 - heavy
         BETA2_RELATIVE_STEP,
@@ -379,7 +379,7 @@ def _support(
     if support is None:
         return np.ones(omega.shape, dtype=bool), limits
     lower, upper = support
-    lower *= 1.0 + max(BETA2_RELATIVE_STEP, BETA3_RELATIVE_STEP)
+    lower /= 1.0 - max(BETA2_RELATIVE_STEP, BETA3_RELATIVE_STEP)
     inside = (omega >= lower) & (omega <= upper)
     return inside, (
         max(limits[0], 2 * np.pi * _C / upper),

@@ -440,6 +440,10 @@ class ModalReference(Displayed):
         (n_nodes, 3, n_modes, n_omega); zero outside the guide's band.
     inside : numpy.ndarray
         Whether each coarse bin lies inside the guide's band, shape (n_omega,).
+    present : numpy.ndarray
+        Whether each channel is present at each coarse bin, shape
+        (n_modes, n_omega): inside the band and at or above the channel's limit. An
+        absent channel's fields are zero (SEP 55).
     node_xy : numpy.ndarray
         Node positions in m, shape (n_nodes, 2).
     weights : numpy.ndarray
@@ -457,6 +461,7 @@ class ModalReference(Displayed):
         np.ndarray, "n_nodes_reference 3 n_modes_reference n_omega_reference"
     ]
     inside: Bool[np.ndarray, " n_omega_reference"]
+    present: Bool[np.ndarray, "n_modes_reference n_omega_reference"]
     node_xy: Float[np.ndarray, "n_nodes_reference 2"]
     weights: Float[np.ndarray, " n_nodes_reference"]
     gauge_id: str
@@ -477,6 +482,7 @@ class ModalReference(Displayed):
         shapes = {
             "magnetic": ((nodes, components, modes, frequencies), np.complex128),
             "inside": ((frequencies,), np.bool_),
+            "present": ((modes, frequencies), np.bool_),
             "node_xy": ((nodes, 2), np.float64),
             "weights": ((nodes,), np.float64),
         }
@@ -537,7 +543,10 @@ class ModalReference(Displayed):
         synthesising a declared amplitude vector and contracting this against it
         returns that vector. Only the transverse components enter the longitudinal
         flux, so the two longitudinal columns are zero. Outside the guide's band,
-        where the reference is zero, the dual is zero too. It is for amplitude
+        where the reference is zero, the dual is zero too, and so is a channel's
+        row at a bin where it is absent: its fields are zero there, so ``W`` takes
+        the identity's row and column for it, as :func:`band_metric` gives the
+        record's maps (SEP 55). It is for amplitude
         recovery, not for nonlinear projection, which carries the separate
         ``-i omega`` factor.
 
@@ -556,7 +565,10 @@ class ModalReference(Displayed):
             return pairing
         electric = np.moveaxis(self.electric[..., inside], -1, 0)
         magnetic = np.moveaxis(self.magnetic[..., inside], -1, 0)
-        inverse = np.linalg.inv(band_flux(electric, magnetic, self.weights))
+        gram = band_flux(electric, magnetic, self.weights)
+        channels = np.arange(modes)
+        gram[:, channels, channels] += ~self.present[:, inside].T
+        inverse = np.linalg.inv(gram)
         conjugates = {"E": electric.conj(), "H": magnetic.conj()}
         scale = self.weights[None, :, None] / 4
         # B_m pairs E with h_m* through (E_x h_y* - E_y h_x*) and H with e_m*
@@ -853,6 +865,7 @@ def modal_reference(
         hold(electric),
         hold(magnetic),
         hold(inside),
+        hold(table.channel_valid(coarse).T & inside),
         table.nodes.xy,
         table.nodes.weights,
         reference.gauge_id,

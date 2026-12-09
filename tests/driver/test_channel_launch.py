@@ -39,9 +39,10 @@ from solprop.grid import RadialGrid
 from solprop.linear import channel_band
 from solprop.modes.guide import EDGE_WARNING_FRACTION, edge_bands
 from solprop.output.memory import MemoryOutput
-from solprop.processing.modal import reference_tables
+from solprop.processing.modal import channel_amplitudes, reference_tables
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec
+from solprop.translate.modal_tables import project_transverse_field
 from solprop.translate.routes import GeneralRoute
 
 pytestmark = [
@@ -476,3 +477,52 @@ def test_the_processing_rebuild_is_the_run_s_tables_and_refuses_an_older_identit
     older._metadata = dataclasses.replace(metadata, modal=modal)
     with pytest.raises(OutputError, match=r"guide identity .*sampling\.cutoff"):
         reference_tables(older, guide=raised)
+
+
+def test_a_0_4_record_is_refused_by_name_where_its_fields_are_reconstructed(raised):
+    """A general modal file written by solprop 0.4 records `has_*` entries for the
+    reference it held; the reconstruction refuses it by name, naming 0.4.x."""
+    output = cast("MemoryOutput", _simulation(raised).run(progress="none"))
+    metadata = output.metadata
+    assert metadata is not None and metadata.modal is not None
+    modal: dict[str, Any] = dict(metadata.modal)
+    stored = dict(modal["tables"])
+    del stored["reference"]
+    modal["tables"] = stored | {
+        "has_synthesis": True,
+        "has_projection": True,
+        "has_reciprocal": True,
+        "has_coordinate_dual": True,
+    }
+    older = copy.copy(output)
+    older._metadata = dataclasses.replace(metadata, modal=modal)
+    with pytest.raises(OutputError, match=r"solprop 0\.4 or earlier.*0\.4\.x"):
+        reference_tables(older, guide=raised)
+
+
+def test_amplitudes_are_recovered_where_a_channel_is_absent(raised):
+    """The coordinate dual of a partial guide: a channel absent at a bin has zero
+    fields there, so its flux Gram row and column are zero and the dual inverts the
+    present block alone, giving the absent channel zero. Amplitude recovery and a
+    declared-field launch both read it."""
+    output = cast("MemoryOutput", _simulation(raised).run(progress="none"))
+    rebuilt = reference_tables(output, guide=raised)
+    reference = rebuilt.fields
+    assert reference is not None
+    bands = _bands(raised, grin_grid())
+    assert np.array_equal(reference.present, bands & reference.inside)
+    absent = reference.inside & ~reference.present[2]
+    assert np.any(absent)
+    rng = np.random.default_rng(55)
+    shape = reference.present.shape
+    amplitudes = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)) * (
+        reference.present
+    )
+    electric = np.einsum("qcmw,mw->qcw", reference.electric, amplitudes)
+    magnetic = np.einsum("qcmw,mw->qcw", reference.magnetic, amplitudes)
+    recovered = channel_amplitudes(electric, magnetic, rebuilt)
+    np.testing.assert_allclose(recovered, amplitudes, rtol=0.0, atol=1e-9)
+    assert np.all(recovered[2, absent] == 0.0)
+    launch = project_transverse_field(reference, electric)
+    assert np.all(np.isfinite(launch.amplitudes))
+    assert np.all(launch.amplitudes[2, absent] == 0.0)

@@ -253,7 +253,20 @@ def _checked_tables(
     """
     modal = metadata.modal
     assert modal is not None
-    refusal = _identity_refusal("tables", tables.identity, modal["tables"])
+    stored = modal["tables"]
+    if isinstance(stored, Mapping) and "has_synthesis" in stored:
+        # A general modal record written by solprop 0.4 or earlier held its guide's
+        # E/H reference and said so in `has_*` entries. This build rebuilds the
+        # reference from the guide (SEP 55) and refuses the older record by name
+        # rather than reading two layouts.
+        msg = (
+            "this file's general modal record was written by solprop 0.4 or "
+            "earlier, which stored the guide's E/H reference with it; this build "
+            "rebuilds the reference from the guide and does not read that record "
+            "(SEP 55): reconstruct this file's fields with solprop 0.4.x"
+        )
+        raise OutputError(msg)
+    refusal = _identity_refusal("tables", tables.identity, stored)
     if refusal is None:
         try:
             expected = general.guide_identity(guide)

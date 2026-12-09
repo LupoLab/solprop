@@ -1744,7 +1744,20 @@ recorded in Part II when it exists.
   check moved below a nested function whose test-lane decorator hid its passing branch
   from coverage. The tests found one bug: `Recipe.modes()` raised for any channel with
   a limit, because the difference stencils of `beta2` and `beta3` reached below the
-  support at its first bins. The preview now starts one stencil step above a limit.
+  support at its first bins. The preview now starts where the lowest stencil point is
+  at the limit.
+- **Automated review** (Codex, on the pull request once marked ready) found three
+  problems, now fixed:
+  - `ModalReference.coordinate_dual` inverted the flux Gram over every channel, so
+    `channel_amplitudes` and a declared-field launch failed on a partial guide. The
+    reference now records which channels are present, and the dual takes the
+    identity's row and column for an absent one, as the record's maps do.
+  - The preview's first fix started one relative step above the limit, `(1 + h)`,
+    where the stencil needs `1 / (1 - h)`.
+  - The reconstruction accessors refused a general modal file written by 0.4.0 by its
+    identity's entries, an unnamed break of the guarantee that files of the current
+    output schema still read. The maintainer chose to keep the break and refuse such a
+    file by name, naming solprop 0.4.x, and the release note says so.
 - **Sources checked:** the measured 123.5 THz and the fibre's parameters of [1]
   (§2 and the AI review); the silica dispersion from the package's default law and from
   Malitson's fit.
@@ -1862,6 +1875,9 @@ recorded in Part II when it exists.
 - 2026-12-09: Phase 1's verdict run added: the target met on both benchmarks.
 - 2026-12-09: Phase 6 (documentation) reported in Part II, with the worked example;
   V17 misses its tolerance, recorded as a deviation.
+- 2026-12-09: Three findings of the automated review on the pull request fixed and
+  reported in Part II; a 0.4.0 general modal file is refused by name where its fields
+  are reconstructed, as the maintainer decided.
 
 
 ### AI review — 2026-12-04

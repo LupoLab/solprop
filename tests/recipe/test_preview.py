@@ -12,7 +12,14 @@ import numpy as np
 import pytest
 
 from solprop.exceptions import ToolsError
-from solprop.modes.base import beta1, beta2, beta3, zdw
+from solprop.modes.base import (
+    BETA2_RELATIVE_STEP,
+    BETA3_RELATIVE_STEP,
+    beta1,
+    beta2,
+    beta3,
+    zdw,
+)
 from solprop.recipe import Recipe, RecipeError
 from solprop.recipe.preview import _phase_matching, _pump, _spread, _support
 from solprop.stats.evaluation import _zdw_or_nan
@@ -314,8 +321,9 @@ def test_a_channel_with_a_support_is_read_over_it_and_nan_outside():
     mode = cast("Any", SimpleNamespace(support=(1.25e15, 1.75e15)))
     inside, own = _support(mode, omega, limits)
     assert inside.tolist() == [False] * 3 + [True] * 5 + [False] * 3
-    # The window starts one difference step above the limit (beta3's, the larger).
-    assert own == (2 * np.pi * c / 1.75e15, 2 * np.pi * c / (1.25e15 * 1.004))
+    # The window starts where the lowest stencil point of beta3, the larger step, is
+    # at the limit.
+    assert own == (2 * np.pi * c / 1.75e15, 2 * np.pi * c / (1.25e15 / (1 - 0.004)))
     spread = _spread(inside, np.arange(5.0))
     assert np.all(np.isnan(spread[~inside]))
     assert spread[inside].tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
@@ -341,5 +349,17 @@ def test_the_preview_of_a_channel_with_a_limit_stays_inside_its_support():
         finite = np.isfinite(values)
         first = int(np.argmax(finite))
         assert first > 0 and np.all(finite[first:]) and not np.any(finite[:first])
-        assert preview.omega[first] >= 1.75e15 * 1.004
+        assert preview.omega[first] * (1 - 0.004) >= 1.75e15
     assert np.all(np.isfinite(preview.modes[0].beta2))
+
+
+def test_a_bin_whose_stencil_would_reach_below_a_limit_is_left_out():
+    """The lowest point of the beta2 and beta3 stencils is omega (1 - h): a bin at
+    limit (1 + h) would put it below the limit, one at limit / (1 - h) does not."""
+    limit = 1.75e15
+    step = max(BETA2_RELATIVE_STEP, BETA3_RELATIVE_STEP)
+    omega = np.array([limit * (1.0 + step), limit / (1.0 - step)])
+    mode = cast("Any", SimpleNamespace(support=(limit, 3e15)))
+    inside, _ = _support(mode, omega, (500e-9, 2e-6))
+    assert inside.tolist() == [False, True]
+    assert omega[1] * (1.0 - step) >= limit
