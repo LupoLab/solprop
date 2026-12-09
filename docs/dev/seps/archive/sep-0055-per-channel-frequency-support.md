@@ -6,7 +6,7 @@
 | **Title** | Per-channel frequency support on the general modal route |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | — |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Opus 5.5 (AI), for John Travers, on `feature/sep-0055-per-channel-frequency-support` |
-| **Manual pages** | — |
+| **Implementation** | Opus 5.5 (AI) for John Travers, branch `feature/sep-0055-per-channel-frequency-support` ([#978](https://github.com/LupoLab/solprop/pull/978)); started 2026-12-08, complete 2026-12-09; the device build run on an NVIDIA A40; V17 outside its tolerance (Part II, phase 6); left over: [#984](https://github.com/LupoLab/solprop/issues/984), [#985](https://github.com/LupoLab/solprop/issues/985) |
+| **Manual pages** | [General modal guides](../../../guide/waveguides/general-modal.md#channels-over-part-of-the-band), [Graded-index fibres](../../../guide/waveguides/graded-index.md), [Modal tables](../../../guide/waveguides/modal-tables.md), [Radial quadrature](../../../guide/waveguides/radial-quadrature.md), [Solid fibres](../../../guide/waveguides/solid-fibres.md), [Noise](../../../guide/media/noise.md), [The linear operator](../../../guide/numerics/linear-operator.md), [Resources](../../../guide/performance/resources.md) and the gallery example `plot_07_graded_index_channel_limits`; developer pages [Kernel contract](../../kernel-contract.md), [Benchmarks](../../benchmarks.md) and [ADR-082](../../decisions.md) |
 
 ## Part I — Proposal
 
@@ -1878,6 +1878,7 @@ recorded in Part II when it exists.
 - 2026-12-09: Three findings of the automated review on the pull request fixed and
   reported in Part II; a 0.4.0 general modal file is refused by name where its fields
   are reconstructed, as the maintainer decided.
+- 2026-12-09: Final; archived.
 
 
 ### AI review — 2026-12-04
