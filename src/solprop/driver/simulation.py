@@ -988,6 +988,15 @@ class Simulation(Displayed):
             For a hybrid planar run, whose slab columns are not exchanged in this
             release, or an interior entrance outside the run.
         """
+        return self._port(z, sampled=True)
+
+    def _port(self, z: float | None, *, sampled: bool) -> InputPort:
+        """Return the input port, with or without the fields its models sample.
+
+        - ``sampled``: false leaves out a general guide's E/H reference, which is
+          the largest array a launch reads and which :meth:`InputPort.accepts`
+          never compares: the port then admits the identity model alone.
+        """
         problem = self.translate()
         geometry = problem.transform.geometry
         kind = "multimode" if geometry is None else geometry.kind
@@ -1023,7 +1032,11 @@ class Simulation(Displayed):
             basis=basis,
             frame=_plane_frame(problem, self.grid, self.frame),
             medium=self.medium,
-            tables=None if self.general is None else self.general.tables,
+            reference=(
+                None
+                if self.general is None or not sampled
+                else self.general.reference()
+            ),
             z=z,
             modes=tuple(self.modes) if basis.kind == "modal" else (),
             guide=self.guide if isinstance(self.guide, ModalGuide) else None,
@@ -1246,7 +1259,9 @@ class Simulation(Displayed):
             raise DriverError(msg)
         entrance = launch.port.geometry.z
         interior = None if entrance == self.initial_z else entrance
-        refusal = self.input_port(interior).accepts(launch.port)
+        # The launch's own port already holds the fields; this side needs only
+        # what accepts compares.
+        refusal = self._port(interior, sampled=False).accepts(launch.port)
         if refusal is not None:
             msg = f"this launch was computed for another input port: {refusal}"
             raise DriverError(msg)

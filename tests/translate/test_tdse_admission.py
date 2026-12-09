@@ -481,4 +481,4 @@ def test_the_tdse_source_is_the_modal_route_s_alone(admitted):
     general = copy.copy(admitted.transform)
     object.__setattr__(general, "modal_tables", object())
     with pytest.raises(TranslationError, match="scalar resolved modal Adams"):
-        _route(general, tdse=source, flux=None, transverse=None)
+        _route(general, tdse=source, flux=None, transverse=None, channel_mask=None)

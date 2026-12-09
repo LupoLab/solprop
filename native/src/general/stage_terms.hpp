@@ -78,7 +78,8 @@ struct StageTerms {
   ComplexView3 stages, phi_terms, prefactor_terms;
   RealView tableau, phi_delta, phi_at, prefactor_weights, window;
   IndexView crop, gaps;
-  ByteView active;
+  // The bins each column's in-stage absorber term is written to.
+  ColumnMask active;
   std::size_t gap_ranges = 0;
   std::size_t n = 0, n_phi = 0, n_stages = 0, n_prefactor = 0, n_to = 0;
   double inverse_n_to = 0.0, general_pad = 0.0;
@@ -345,7 +346,7 @@ struct StageTerms {
           prefactor * window(index) *
           (general ? general_source(column, index) : projected(column, crop(index)));
     }
-    if (in_stage_absorber && active(index) != 0U)
+    if (in_stage_absorber && active(column, index) != 0U)
       value += absorber(column, crop(index));
     value *= stage_inverse(column, index);
     if (flow) {
@@ -419,7 +420,7 @@ struct StageTerms {
     }
     if (in_stage_absorber) {
       gather(&absorber(column, 0));
-      const unsigned char* band = &active(first);
+      const unsigned char* band = active.row(column) + first;
       for (std::size_t bin = 0; bin < count; ++bin) {
         const bool inside = band[bin] != 0U;
         real[bin] = inside ? real[bin] + source_real[bin] : real[bin];

@@ -63,6 +63,7 @@ __all__ = [
     "DEFAULT_NODE_BUDGET",
     "DEFAULT_SPATIAL_NODE_BUDGET",
     "FREE_COLUMN_BUFFERS",
+    "GENERAL_MIN_NODE_CHUNK",
     "PAIR_BUFFERS_PER_GENERAL_NODE",
     "ChunkSource",
     "NodeChunkPlan",
@@ -84,6 +85,21 @@ time samples, six modes, Raman) while leaving a small problem un-chunked. It is 
 estimate until the benchmark suite measures the crossover.
 
 The free-space, line and planar grids default to :data:`DEFAULT_SPATIAL_NODE_BUDGET`.
+"""
+
+GENERAL_MIN_NODE_CHUNK = 16
+"""Nodes a general modal chunk holds at least under the default budget (SEP 55).
+
+Each chunk transforms its rows -- a node and component each -- as one batch, and a
+batch threads by its rows: a chunk of four nodes at 163840 time samples, which is all
+the default budget admits there, left twelve of sixteen threads waiting. Measured on the
+52 um graded-index cases (``grin_long``: 163840 samples, ``grin_wide``: 24576; 384
+folded nodes, one component; Intel Xeon Gold 6240, 16 threads), the step took 0.748 s
+and 0.094 s at 16 nodes a chunk, against 1.858 s at the long case's budgeted 4 and 0.107
+s at the wide case's 28, and no larger chunk up to 192 was faster than 16 on either. The
+floor is a fixed count, not the thread count, so that a run's chunks, and the order of
+its projection sums, do not depend on the machine; it costs the long case 250 MB of
+chunk buffers, a quarter of its maps. An explicit budget is not raised by it.
 """
 
 DEFAULT_SPATIAL_NODE_BUDGET = 2**30
@@ -653,9 +669,10 @@ def general_planned_chunk(problem: PropagationProblem, plan: NodeChunkPlan) -> i
     """Return the general route's node chunk under a backend's node-chunk plan.
 
     The route's own rule (:func:`general_node_chunk`) within the plan's budget -- the
-    explicit one, or :data:`~solprop.backends.node_chunk.DEFAULT_NODE_BUDGET` -- or
-    the plan's exact chunk when one was forced, bounded by the node count. Both
-    compiled backends take it, so that they execute the same chunks.
+    explicit one, or :data:`~solprop.backends.node_chunk.DEFAULT_NODE_BUDGET` raised
+    to at least :data:`GENERAL_MIN_NODE_CHUNK` nodes -- or the plan's exact chunk when
+    one was forced, bounded by the node count. Both compiled backends take it, so that
+    they execute the same chunks.
 
     Parameters
     ----------
@@ -676,11 +693,13 @@ def general_planned_chunk(problem: PropagationProblem, plan: NodeChunkPlan) -> i
         plan.requested
         if plan.requested is not None
         else general_node_chunk(
-            int(tables.electric.shape[2]),
+            tables.n_components,
             problem.grids.n_to,
             int(tables.omega_fine.size),
             plan.budget,
             dispersive=general_dispersive_buffers(problem.responses.dispersive_kerr),
         )
     )
+    if plan.source == "default":
+        chunk = max(chunk, GENERAL_MIN_NODE_CHUNK)
     return min(chunk, nodes)

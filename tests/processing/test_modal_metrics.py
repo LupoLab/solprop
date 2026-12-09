@@ -55,6 +55,7 @@ from solprop.processing import time as per_channel
 from solprop.processing._examples import example_general_output, example_output
 from solprop.processing.axes import grid_of
 from solprop.processing.modal import (
+    ReferenceTables,
     channel_amplitudes,
     channel_labels,
     coordinate_intensity,
@@ -140,10 +141,15 @@ def route_for(guide, grid):
     )
 
 
+def bundled(route):
+    """Return a route's tables with its rebuilt E/H, as the accessors take them."""
+    return ReferenceTables(route.tables, route.reference())
+
+
 @pytest.fixture(scope="module")
 def tables(guide, grid):
-    """The run's own reference, as `general_modal_route` builds it."""
-    return route_for(guide, grid).tables
+    """The run's own tables and reference, as `general_modal_route` builds them."""
+    return bundled(route_for(guide, grid))
 
 
 @pytest.fixture(scope="module")
@@ -164,7 +170,7 @@ def test_the_reconstruction_carries_si_units_and_three_components(
     """E in V/m and H in A/m at every node, with a longitudinal component."""
     electric = electric_field(run, tables=tables, plane=-1, guide=guide)
     magnetic = magnetic_field(run, tables=tables, plane=-1, guide=guide)
-    assert electric.shape == (tables.node_xy.shape[1], 3, grid.n_t)
+    assert electric.shape == (tables.fields.node_xy.shape[0], 3, grid.n_t)
     assert magnetic.shape == electric.shape
     assert np.all(np.isfinite(electric)) and np.all(np.isfinite(magnetic))
     # A bound HE11 mode of a strand is mostly transverse, and its longitudinal
@@ -185,8 +191,8 @@ def test_the_coefficient_dual_recovers_the_amplitudes_it_synthesised(
 ):
     """The coefficient dual inverts the synthesis, to the rounding budget above."""
     stored = np.sum(run.fields("fft")[-1], axis=1)
-    reference = tables.electric[0]
-    magnetic = tables.magnetic[0]
+    reference = tables.fields.electric
+    magnetic = tables.fields.magnetic
     electric = np.einsum("qcmw,mw->qcw", reference, stored)
     fields = np.einsum("qcmw,mw->qcw", magnetic, stored)
     recovered = channel_amplitudes(electric, fields, tables)
@@ -195,18 +201,32 @@ def test_the_coefficient_dual_recovers_the_amplitudes_it_synthesised(
     record_property("dual_round_trip", residual)
     assert residual < ROUNDING
     # And it is the frequency axis of the run, not of the guide's knots.
-    assert recovered.shape == (tables.electric.shape[3], grid.n_omega)
+    assert recovered.shape == (tables.tables.n_modes, grid.n_omega)
 
 
-def test_a_dual_that_is_absent_or_mismatched_is_refused_by_name(tables):
-    """Defence in depth: the dual is optional on the record and is checked."""
-    without = dataclasses.replace(tables, coordinate_dual=None)
-    shape = (tables.node_xy.shape[1], 3, len(tables.omega))
+def test_a_moving_or_mismatched_reference_is_refused_by_name(tables):
+    """A fixed guide's tables are held with their reference, a moving guide's
+    without one, and the shapes are checked."""
+    shape = (tables.tables.n_nodes, 3, len(tables.tables.omega))
     zeros = np.zeros(shape, complex)
-    with pytest.raises(OutputError, match="carry no coordinate_dual"):
-        channel_amplitudes(zeros, zeros, without)
+    with pytest.raises(OutputError, match="a moving guide's tables are held"):
+        ReferenceTables(tables.tables, None)
     with pytest.raises(OutputError, match="the nodal fields have shapes"):
         channel_amplitudes(zeros[:, :, :-1], zeros[:, :, :-1], tables)
+    # Maps expanded along z, as a moving guide's are: held without a reference, so
+    # there is no one entrance reference to recover an amplitude against.
+    fixed = tables.tables
+    moving = ReferenceTables(
+        dataclasses.replace(
+            fixed,
+            synthesis=np.concatenate([fixed.synthesis] * 2, axis=1),
+            projection=np.concatenate([fixed.projection] * 2, axis=1),
+        ),
+        None,
+    )
+    assert moving.tables.moves
+    with pytest.raises(OutputError, match="an amplitude is recovered on a guide that"):
+        channel_amplitudes(zeros, zeros, moving)
 
 
 # -------------------------------------------------------- energy, flux, intensity
@@ -229,8 +249,8 @@ def _cross_frequency_bound(run, tables):
     ----------
     run : solprop.output.memory.MemoryOutput
         The run, whose last plane's amplitudes and statistic are read.
-    tables : solprop.translate.modal_tables.ModalTransformTables
-        The guide's stored reference.
+    tables : solprop.processing.modal.ReferenceTables
+        The guide's tables and rebuilt reference.
 
     Returns
     -------
@@ -239,9 +259,9 @@ def _cross_frequency_bound(run, tables):
     """
     grid = grid_of(run)
     amplitudes = np.sum(run.fields("fft")[-1], axis=1)[0]
-    electric = tables.electric[0, :, :, 0, :]
-    magnetic = tables.magnetic[0, :, :, 0, :]
-    weights = tables.weights[0]
+    electric = tables.fields.electric[:, :, 0, :]
+    magnetic = tables.fields.magnetic[:, :, 0, :]
+    weights = tables.fields.weights
     kernel = 0.5 * (
         np.einsum("q,qi,qj->ij", weights, electric[:, 0], np.conj(magnetic[:, 1]))
         - np.einsum("q,qi,qj->ij", weights, electric[:, 1], np.conj(magnetic[:, 0]))
@@ -311,8 +331,8 @@ def test_a_plane_s_nodes_are_where_the_accessors_return_their_values(
     reduction over the node axis.
     """
     xy, weights = plane_nodes(run, tables=tables, plane=-1, guide=guide)
-    np.testing.assert_array_equal(xy, tables.node_xy[0])
-    np.testing.assert_array_equal(weights, tables.weights[0])
+    np.testing.assert_array_equal(xy, tables.fields.node_xy)
+    np.testing.assert_array_equal(weights, tables.fields.weights)
     assert xy.shape == (weights.size, 2)
     first, _ = plane_nodes(run, tables=tables, plane=0, guide=guide)
     np.testing.assert_array_equal(first, xy)
@@ -392,10 +412,10 @@ def test_a_coordinate_intensity_is_not_the_physical_one(pair_guide, grid):
     state[1] = built[0] / np.sqrt(2.0)
     output = cast("MemoryOutput", simulation.with_input(state).run(progress="none"))
     per_channel = coordinate_intensity(
-        output, tables=route.tables, plane=-1, guide=pair_guide
+        output, tables=bundled(route), plane=-1, guide=pair_guide
     )
     total = reconstructed_flux(
-        output, tables=route.tables, plane=-1, density=True, guide=pair_guide
+        output, tables=bundled(route), plane=-1, density=True, guide=pair_guide
     )
     assert per_channel.shape == (2, *total.shape)
     scale = float(np.max(np.abs(total)))
@@ -520,8 +540,8 @@ def test_the_wrong_guides_tables_are_refused_by_the_field_that_disagrees(
     run, grid, tables, guide
 ):
     """A 1.5 and a 1.6 um strand differ in `model_id` and in nothing a shape names."""
-    other = route_for(general_guide(grid=grid, radius=1.6e-6), grid).tables
-    assert other.identity["n_nodes"] == tables.identity["n_nodes"]
+    other = bundled(route_for(general_guide(grid=grid, radius=1.6e-6), grid))
+    assert other.tables.identity["n_nodes"] == tables.tables.identity["n_nodes"]
     with pytest.raises(OutputError, match=r"their modal\.tables\.model_id is"):
         electric_field(run, tables=other, plane=-1, guide=guide)
 
@@ -695,14 +715,20 @@ def test_a_reference_on_another_grid_is_refused(run, tables, guide):
     narrow = FieldGrid.from_limits(
         GENERAL_Z_END, 835e-9, (815e-9, 860e-9), 30e-15, **LEGACY_GRID
     )
-    assert narrow.n_omega != len(tables.omega)
-    other = route_for(general_guide(grid=narrow), narrow).tables
+    assert narrow.n_omega != len(tables.tables.omega)
+    other = bundled(route_for(general_guide(grid=narrow), narrow))
     with pytest.raises(OutputError, match=r"their modal\.tables\.n_omega is"):
         electric_field(run, tables=other, plane=-1, guide=guide)
-    moved = np.array(tables.omega, dtype=float)
+    moved = np.array(tables.tables.omega, dtype=float)
     moved[len(moved) // 2] *= 1.0 + 1e-6
-    shifted = dataclasses.replace(tables, omega=moved)
-    assert dict(shifted.identity) == dict(tables.identity)
+    assert tables.fields is not None
+    # The fields move with the tables, so the pair is self-consistent and only the
+    # run's own axis can tell it is not the run's.
+    shifted = ReferenceTables(
+        dataclasses.replace(tables.tables, omega=moved),
+        dataclasses.replace(tables.fields, omega=moved),
+    )
+    assert dict(shifted.tables.identity) == dict(tables.tables.identity)
     with pytest.raises(OutputError, match="rebuild the route on this run"):
         electric_field(run, tables=shifted, plane=-1, guide=guide)
 

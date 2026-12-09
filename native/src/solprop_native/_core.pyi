@@ -353,6 +353,8 @@ class Problem:
 
         node_response: npt.NDArray[np.uint64]
 
+        channel_mask: npt.NDArray[np.bool_]
+
     class Flow:
         def __init__(self) -> None: ...
 

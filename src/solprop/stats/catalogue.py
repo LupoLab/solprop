@@ -21,6 +21,7 @@ import numpy as np
 
 from solprop.stats.definitions import (
     analytic_flux,
+    edge_energy,
     energy,
     energy_window,
     fwhm_t,
@@ -62,7 +63,8 @@ class StatDefinition:
         SI units of the value.
     requires : tuple
         What :func:`~solprop.stats.collect` must be given for this statistic:
-        ``'windows'``, ``'modes'``, the name of a z-profile, ``'spatial_geometry'``, the
+        ``'windows'``, ``'edges'`` (a general guide's edge bands, SEP 55),
+        ``'modes'``, the name of a z-profile, ``'spatial_geometry'``, the
         far-field tables ``'apertures'`` and ``'regions'`` of the spec, or
         ``'separable_operator'``, the run's linear operator, which only a backend holds.
     backend : bool
@@ -222,6 +224,17 @@ def _catalogue() -> dict[str, StatDefinition]:
             between_planes=True,
             evaluate=physical_energy,
             metric=True,
+            weight="unit",
+            general="admitted",
+        ),
+        StatDefinition(
+            name="edge_energy",
+            summary="Energy each channel holds just above its limit (SEP 55).",
+            shape="(n_modes,)",
+            units="J",
+            requires=("edges",),
+            between_planes=True,
+            evaluate=edge_energy,
             weight="unit",
             general="admitted",
         ),

@@ -355,7 +355,8 @@ def test_the_published_accessor_list_is_recorded_and_hashed(written):
     assert stored.modal is not None
     published = at(stored.modal, "accessors")
     assert published == sorted(GENERAL_MODAL_ACCESSORS)
-    assert len(published) == 14
+    assert len(published) == 15
+    assert "edge_energy" in published
     assert "spectral_flux" in published
     assert "plane_nodes" in published
     assert "reconstructed_flux" in published

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from jaxtyping import Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop.exceptions import TranslationError
 from solprop.spatial_absorber import SpatialAbsorberDesign
@@ -207,14 +207,23 @@ class GeneralRoute:
     ----------
     transform : solprop.translate.modal.Transform
         A modal transform with ``modal_tables``.
+    channel_mask : numpy.ndarray
+        Boolean, shape ``(n_modes, n_omega)``: the bins each channel is carried
+        over, the grid's active band from the channel's limit up (SEP 55,
+        :func:`solprop.linear.channel_band`). On this route it takes the place of
+        ``grids.active_mask`` wherever a channel's spectrum is written: the in-stage
+        absorber term and the hard mask of every march. A channel with the guide's
+        whole band has the active band as its row.
 
     Raises
     ------
     TranslationError
-        If the transform carries no general modal tables.
+        If the transform carries no general modal tables, or the mask is not one
+        Boolean row per channel.
     """
 
     transform: Transform
+    channel_mask: Bool[np.ndarray, "n_modes_mask n_omega_mask"]
 
     def __post_init__(self) -> None:
         """Check the record on construction (:meth:`validate`).
@@ -232,13 +241,45 @@ class GeneralRoute:
         Raises
         ------
         TranslationError
-            If ``transform.modal_tables`` is absent.
+            If ``transform.modal_tables`` is absent, or the mask is not one Boolean
+            row per channel of the tables.
         """
-        if self.transform.modal_tables is None:
+        tables = self.transform.modal_tables
+        if tables is None:
             raise TranslationError(
                 "a general modal route carries transform.modal_tables, and this "
                 "transform has none"
             )
+        mask = np.asarray(self.channel_mask)
+        if mask.dtype != np.bool_ or mask.ndim != 2 or mask.shape[0] != tables.n_modes:
+            raise TranslationError(
+                f"a general modal route's channel_mask is one Boolean row per channel, "
+                f"shape ({tables.n_modes}, n_omega); got {mask.dtype} {mask.shape}"
+            )
+
+    def absent_energy(
+        self, state: Complex[np.ndarray, "n_modes n_pol n_omega"]
+    ) -> Float[np.ndarray, " n_modes"]:
+        """Return the sum of ``|a|^2`` each channel holds where it is absent.
+
+        The active bins outside a channel's row of :attr:`channel_mask`, below its
+        limit, in the units of the state squared: what a launch would put where the
+        channel holds no physics (SEP 55). The first row is the whole active band,
+        and a bin outside it is every route's to mask and none of this.
+
+        Parameters
+        ----------
+        state : numpy.ndarray
+            A state on the route, shape ``(n_modes, n_pol, n_omega)``.
+
+        Returns
+        -------
+        numpy.ndarray
+            One sum per channel, float64.
+        """
+        mask = np.asarray(self.channel_mask)
+        absent = (mask[0] & ~mask)[:, None, :]
+        return np.sum(np.abs(state) ** 2 * absent, axis=(1, 2))
 
 
 @dataclass(frozen=True, eq=False)

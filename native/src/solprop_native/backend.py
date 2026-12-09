@@ -241,11 +241,7 @@ class NativeBackend:
         self._z_tables = None if problem.device_ready else _ZTables(problem, stepper)
         self._flow = _host_flow(problem)
         tables = problem.transform.modal_tables
-        self._moving_maps = (
-            tables is not None
-            and tables.synthesis is not None
-            and tables.synthesis.shape[0] * tables.synthesis.shape[1] > 1
-        )
+        self._moving_maps = tables is not None and tables.moves
         # solprop SEP 23: the far-field tables are formed once, which refuses a
         # geometry the far-field statistics do not admit before anything is built.
         self._far_field = (

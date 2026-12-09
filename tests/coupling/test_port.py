@@ -170,9 +170,8 @@ def test_ports_and_launches_refuse_malformed_parts():
         port_of(shape=(1, 1, 3))
     with pytest.raises(CouplingError, match="reference index"):
         port_of(reference_index=np.ones(3))
-    port = port_of(reference_index=np.ones(grid.n_omega), nodes=np.zeros((2, 2)))
+    port = port_of(reference_index=np.ones(grid.n_omega))
     assert port.reference_index is not None and not port.reference_index.flags.writeable
-    assert port.nodes is not None and not port.nodes.flags.writeable
     with pytest.raises(CouplingError, match="port's shape"):
         CouplingLaunch(
             port, np.zeros((2, 1, grid.n_omega), complex), PlaneReference(), "x", {}
@@ -193,6 +192,20 @@ def test_a_port_s_profiles_describe_its_columns():
     # Two profiles for a port of one column.
     with pytest.raises(CouplingError, match="one per mode"):
         port_of(profiles=profiles)
+
+
+def test_a_port_s_channel_mask_is_its_columns_and_bins():
+    """SEP 55: the mask is held read-only and read per bin; another shape is
+    refused."""
+    grid = grid_of()
+    mask = np.zeros((1, grid.n_omega), dtype=bool)
+    mask[0, grid.n_omega // 2 :] = True
+    port = port_of(channel_mask=mask)
+    assert port.channel_mask is not None and not port.channel_mask.flags.writeable
+    assert port.present(0).tolist() == [False]
+    assert port.present(grid.n_omega - 1).tolist() == [True]
+    with pytest.raises(CouplingError, match=r"channel mask is \(n_modes, n_omega\)"):
+        port_of(channel_mask=np.ones((2, grid.n_omega), dtype=bool))
 
 
 def test_a_launch_of_unknown_metric_cannot_be_checked_for_its_medium():

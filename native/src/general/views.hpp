@@ -5,13 +5,13 @@
 #pragma once
 
 // The general workspace's view and plan types: the view aliases (ComplexView2/3,
-// RealView2/3, ByteView, IndexView), the FFT plan aliases (the real row, Raman,
-// complex, transverse, volume, slab and strip plans; a device's differ), and the
-// plasma current streams that own their views and plans (EnvelopeStream,
-// FieldCurrentStream). Two small helpers sit among them, in kernels.hpp's order:
-// capture_anchor, which names the views a kernel lambda captures, and
-// write_raman_drive, a node's Raman drive rows from its field. A part of kernels.hpp,
-// included through it.
+// RealView2/3, ByteView, IndexView), a state column's mask (ColumnMask), the FFT
+// plan aliases (the real row, Raman, complex, transverse, volume, slab and strip
+// plans; a device's differ), and the plasma current streams that own their views and
+// plans (EnvelopeStream, FieldCurrentStream). Two small helpers sit among them, in
+// kernels.hpp's order: capture_anchor, which names the views a kernel lambda
+// captures, and write_raman_drive, a node's Raman drive rows from its field. A part of
+// kernels.hpp, included through it.
 #ifdef SOLPROP_NATIVE_STRICT_TU
 #error "a strict translation unit must not include general/views.hpp"
 #endif
@@ -58,6 +58,24 @@ write_raman_drive(const RealView2& drive, const std::size_t node,
 }
 using ByteView = Kokkos::View<unsigned char*, Layout, MemorySpace>;
 using IndexView = Kokkos::View<std::size_t*, Layout, MemorySpace>;
+
+// The bins a state column's spectrum is written through, by column and bin: on
+// solprop's general modal route each channel's own (`route.channel_mask`, SEP 55), a
+// row per column (`stride` the bin count); on every other route the active band, the
+// one row every column reads (`stride` zero).
+struct ColumnMask {
+  ByteView bins;
+  std::size_t stride = 0;
+
+  KOKKOS_INLINE_FUNCTION unsigned char operator()(const std::size_t column,
+                                                  const std::size_t index) const {
+    return bins(column * stride + index);
+  }
+  // A column's row, for a host loop over its bins.
+  [[nodiscard]] const unsigned char* row(const std::size_t column) const {
+    return bins.data() + column * stride;
+  }
+};
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
 // A device splits a few long real rows over its multiprocessors (`RealRowPlan`).
 using InverseRealPlan = RealRowPlan<ExecutionSpace, ComplexView2, RealView2>;

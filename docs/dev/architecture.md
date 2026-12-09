@@ -212,7 +212,7 @@ other upward edge and on an allowance no longer used:
 - **X → T**, below.
 
 **The X → T edges.** `solprop.processing.modal` imports
-`solprop.translate.modal_tables.ModalTransformTables` and
+`solprop.translate.modal_tables.ModalTransformTables` and `ModalReference` and
 `solprop.translate.general.guide_identity` and `reference_tables`, and that is inherent
 to the output schema rather than incidental. A general modal file records what its E/H
 reference **is** -- the table identity, the guide identity -- and not the reference's

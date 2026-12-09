@@ -7,3 +7,4 @@ DenseModalTable: full E/H knots in one tracked gauge
   basis:       the provider's own
   gauge:       analytic-real-transverse
   gram defect: 3.151e-01 of 1
+  supports:    every channel at every knot

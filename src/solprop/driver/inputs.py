@@ -37,6 +37,7 @@ from solprop.driver.settings import SimulationSettings
 from solprop.exceptions import CouplingError, DriverError
 from solprop.fourier import power_amplitude
 from solprop.grid import FreeGrid, RadialGrid, TimeGrid
+from solprop.linear import channel_band
 from solprop.modes.collection import ModeCollection
 from solprop.modes.guide import ModalGuide
 from solprop.modes.protocol import Mode
@@ -76,6 +77,7 @@ from solprop.translate.problem import (
     _held_state,
     _state,
 )
+from solprop.translate.routes import GeneralRoute
 
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
@@ -153,11 +155,26 @@ def _replaced_launch(
     own copy; on a modal route it is the power conversion of that copy, a second array
     beside it.
 
+    A general guide's channel absent from part of the band (SEP 55) must hold
+    nothing there: the input is refused, not masked, since what a caller built is
+    theirs to correct.
+
     - ``field0``: the replacement input, in true sqrt(W) on a modal route.
     - ``launch_z``: where it is launched, m.
     """
     if original.transform.geometry is not None:
         return _state(field0, original.shape[-1])
+    route = original.route
+    if isinstance(route, GeneralRoute):
+        absent = route.absent_energy(field0)
+        if np.any(absent > 0.0):
+            named = ", ".join(str(int(one)) for one in np.flatnonzero(absent))
+            msg = (
+                f"the input holds light in channel(s) {named} below their limits, "
+                "where they are absent (SEP 55); mask it with each channel's band "
+                "(solprop.linear.channel_band) before Simulation.with_input"
+            )
+            raise DriverError(msg, parameter="initial")
     # The conversion is a new array, held as it is rather than copied again.
     converted = power_amplitude(
         field0, power_weight_at(original, launch_z), inverse=True
@@ -433,11 +450,22 @@ def _general_noise(
     basis would be a different stochastic model, because a fixed-modulus random-phase
     draw is not invariant in distribution under unitary mixing.
 
+    A channel absent below its limit (SEP 55) is not a port and carries no noise there:
+    the stream is drawn over every bin, as for a guide whose channels cover the band,
+    and masked afterwards, so a seed gives the same draw in the bins that are present
+    and the run stores the masked one. A guide with a partial channel declares no
+    basis, so the mask and the transform never meet.
+
     - ``noise``: which model to use, or ``None`` for a noiseless run.
     """
     drawn = _shot_noise(noise, grid, seed, n_modes=len(guide.mode_collection))
     sampling = guide.sampling
-    if drawn is None or sampling is None or sampling.basis is None:
+    if drawn is None or sampling is None:
+        return drawn
+    if sampling.partial:
+        bands = np.stack([channel_band(one, grid) for one in guide.mode_collection])
+        return dataclasses.replace(drawn, spectrum=drawn.spectrum * bands[:, None, :])
+    if sampling.basis is None:
         return drawn
     return transformed_noise(drawn, sampling.basis.transform)
 
@@ -486,6 +514,13 @@ def _with_noise(
         noise0 = power_amplitude(
             noise0, power_weight_at(problem, problem.initial.z), inverse=True
         )
+    route = problem.route
+    if noise0 is not None and isinstance(route, GeneralRoute):
+        mask = np.asarray(route.channel_mask)
+        if not np.all(mask == mask[0]):
+            # Cut to each channel's band after the draw, as the build cuts its own
+            # (SEP 55): a channel carries no noise below its limit.
+            noise0 = noise0 * mask[:, None, :]
     initial = dataclasses.replace(
         problem.initial,
         noise0=noise0,

@@ -63,7 +63,7 @@ StageTerms GeneralWorkspace::stage_terms(const std::size_t stage) const {
   terms.crop = crop_index_;
   terms.gaps = fine_gaps_;
   terms.gap_ranges = fine_gaps_.extent(0) / 3;
-  terms.active = active_mask_;
+  terms.active = column_mask();
   terms.n = problem_.dims.n_omega;
   terms.n_phi = problem_.linear.n_phi_terms;
   terms.n_stages = problem_.stepper.n_stages;

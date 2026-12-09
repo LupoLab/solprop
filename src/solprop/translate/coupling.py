@@ -38,6 +38,7 @@ from solprop.coupling import (
 )
 from solprop.exceptions import CouplingError, TranslationError
 from solprop.grid import TimeGrid
+from solprop.modes.graded_index import RadialPermittivity, radial_profile
 from solprop.modes.guide import ModalGuide
 from solprop.modes.protocol import Mode
 from solprop.modes.stepindex_vector import StepIndexProvider
@@ -45,9 +46,9 @@ from solprop.spatial import FluxSide, SpatialMedium
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.coupled import metric_at
 from solprop.translate.linop import LinearOperator
-from solprop.translate.modal_tables import ModalTransformTables
+from solprop.translate.modal_tables import ModalReference
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import flux_of
+from solprop.translate.routes import GeneralRoute, flux_of
 from solprop.translate.spatial import axial_admittance
 
 __all__ = [
@@ -160,7 +161,7 @@ def input_port(
     basis: PlaneBasis,
     frame: dict[str, object] | None,
     medium: SpatialMedium | None = None,
-    tables: ModalTransformTables | None = None,
+    reference: ModalReference | None = None,
     side: FluxSide | None = None,
     z: float | None = None,
     modes: Sequence[Mode] = (),
@@ -190,9 +191,10 @@ def input_port(
         uncalibrated.
     medium : solprop.spatial.SpatialMedium or None, optional
         The bulk medium of a spatial route, for the reference index.
-    tables : solprop.translate.modal_tables.ModalTransformTables or None, optional
-        The E/H reference of a general guide; sampled into the port when the guide
-        does not move.
+    reference : solprop.translate.modal_tables.ModalReference or None, optional
+        The E/H reference of a general guide that does not move
+        (:meth:`solprop.translate.general.GeneralModalRoute.reference`), sampled
+        into the port; ``None`` for any other run, a moving guide's included.
     side : {'before', 'after'} or None, optional
         Side of a declared jump at the entrance.
     z : float or None, optional
@@ -220,23 +222,12 @@ def input_port(
         values = np.zeros(grid.n_omega)
         values[live] = np.real(medium.index(grid.omega[live], z))
         index = values
-    nodes = weights = electric = magnetic = None
     models: tuple[str, ...] = ("same_basis",)
     profiles = contrast = frequency = None
-    if tables is not None:
-        synthesis = tables.synthesis
-        moves = synthesis is not None and synthesis.shape[0] * synthesis.shape[1] > 1
-        if not moves:
-            nodes = tables.node_xy[0]
-            weights = tables.weights[0]
-            # Internal-convention reference, conjugated to the optics convention of
-            # a plane's samples.
-            electric = np.conj(tables.electric[0])
-            magnetic = np.conj(tables.magnetic[0])
-            if guide is not None:
-                index, contrast = guide_contrast(guide, grid)
-                frequency = step_index_frequency(guide, grid, z)
-                models = ("same_basis", "vector_paraxial")
+    if reference is not None and guide is not None:
+        index, contrast = guide_contrast(guide, grid)
+        frequency = step_index_frequency(guide, grid, z)
+        models = ("same_basis", "vector_paraxial")
     if route == "modal" and modes:
         try:
             profiles = ScalarModeBasis.from_modes(modes, grid, z)
@@ -250,6 +241,14 @@ def input_port(
             if profiles.family == "step_index":
                 contrast = _scalar_contrast(profiles, index)
     shape = cast("tuple[int, int, int]", tuple(int(one) for one in problem.shape))
+    # A general guide's channels may each cover part of the band (SEP 55); the port
+    # solves a launch on the channels present at each bin.
+    channel_mask = None
+    match problem.route:
+        case GeneralRoute(channel_mask=mask) if not np.all(mask == mask[0]):
+            channel_mask = mask
+        case _:
+            pass
     return InputPort(
         route,
         grid,
@@ -259,14 +258,12 @@ def input_port(
         entrance,
         port_metric(problem, grid, z),
         index,
-        nodes,
-        weights,
-        electric,
-        magnetic,
+        reference,
         models,
         profiles,
         contrast,
         frequency,
+        channel_mask,
     )
 
 
@@ -359,11 +356,10 @@ def guide_contrast(guide: ModalGuide, grid: TimeGrid) -> tuple[np.ndarray, np.nd
         for region in guide.regions
     ]
     radial = getattr(guide.field_provider, "permittivity", None)
-    if radial is not None and callable(getattr(radial, "permittivity", None)):
-        fractions = np.linspace(0.0, 1.0, 33)
-        profile = np.array(
-            [np.real(radial.permittivity(float(one), fractions)) for one in omega]
-        )
+    if isinstance(radial, RadialPermittivity):
+        # One evaluation of the core's law over the band, not one per bin: on a
+        # measured material that was 64 s of a 248 s build at 3 920 active bins.
+        profile = np.real(radial_profile(radial, omega, np.linspace(0.0, 1.0, 33)))
         squares.extend([profile.min(axis=1), profile.max(axis=1)])
     reference = index[live] ** 2
     contrast = np.zeros(grid.n_omega)
