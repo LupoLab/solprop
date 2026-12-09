@@ -47,6 +47,9 @@ haCC(1) and haCC(5) measures the sensitivity to the four excited-ion channels, n
 full ionic-truncation error: both omit higher channels and the ionic continuum. haCC(1)
 is about eight times cheaper per atom.
 
+A third model, `"tdcis"`, is argon's, at an earlier research stage than the helium
+models; it has [its own section](#argon-tdcis).
+
 ## The physics of the response
 
 ### The source
@@ -71,8 +74,9 @@ integrates the actual radial field. No mean, pulse area or residual current is r
 
 Two research policies for SAE, `"optmat_cubic"` and `"tdse_shadow"`, instead subtract
 the first and third orders and supply a separate cubic polarisation (optmat's, or a
-calibrated third-order charge dipole). They are never gated, and haCC refuses them: its
-provider has no third order of the closed current.
+calibrated third-order charge dipole). For SAE they are never gated, and haCC refuses
+them. Argon TDCIS admits `"optmat_cubic"` with a gated remainder
+([below](#argon-tdcis)).
 
 ### The atomic window
 
@@ -154,6 +158,7 @@ frozen and carries a stable identity digest of its resolved fields.
 | `TDSEGasResponse` | the target (helium), basis, maximum atomic step in s, `kerr_model`, the explicit scales, the calibration, the sampling, `model`, `atomic_window` and, for haCC, `consistency` |
 | `TDSEBasis` | the SAE finite-element radial lattice, angular cutoff, potential identity, spectral cut, complex scaling and observation cuts, in SI units |
 | `HaccBasis` | the haCC ion count, neutral square, radial axis, angular limit, exterior scaling, gauge radius, spectral cut and RK4 step ceiling, with an optional preset identity |
+| `TDCISBasis` | the argon TDCIS hole energies, radial axis, angular limit of the active electron, exterior scaling, gauge radius, spectral cut and RK4 step ceiling |
 | `TDSECalibration` | the evidence: identity, matching basis identity, wavelength domain, source, and `status="research"` with its limitations or `"qualified"` with an uncertainty |
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
 | `TDSEAtomicWindow` | the driven interval and its taper |
@@ -293,6 +298,225 @@ key and path, and the build that made it. Both are `None` without a cache. A ker
 loaded from another build or thread count agrees with a fresh one to rounding, not
 necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 
+## Argon TDCIS
+
+```{admonition} Research status
+:class: warning
+
+Argon TDCIS is at an earlier stage than the helium models. The provider's argon
+presets are research records of single rungs on one field, and this binding does not
+name them: every basis is custom and unqualified. The total current still changes by
+about 1% between box radii of 80 and 120 bohr. Treat a result as a model study.
+```
+
+`model="tdcis"` with `target="argon"` and a `TDCISBasis` drives argon atoms with
+time-dependent configuration-interaction singles (TDCIS): the Hartree-Fock ground state
+plus every state with one electron promoted from a 3s or 3p orbital, in the singlet
+sector and without spin-orbit coupling. It runs on the provider's coupled-channel plan,
+as haCC does, with the same mixed gauge, the same absorber and the same
+escaped-electron closure of the total current. The current is the whole atom's, so the
+scale is exactly one, and the fill must be optmat's argon alone.
+
+TDCIS has no correlation beyond single excitations, so neither its linear nor its cubic
+response is argon's measured one. The recommended policy, `kerr_model="optmat_cubic"`,
+therefore keeps optmat's linear and Kerr terms and takes from the model only what lies
+beyond third order:
+
+$$
+J_{\rm NL}=n_0(z)\,g(t)\bigl[j_{\rm tot}(t)-j_1(t)-j_3(t)\bigr],\qquad
+P_{\rm NL}=\epsilon_0\,\chi^{(3)}_{\rm optmat}\,n_0(z)\,E^3(t)\,w(t),
+$$
+
+with $j_1$ and $j_3$ the first and third orders of the closed total current from the
+same discrete calculation, $g$ the gate of the atomic window with its
+[edge correction](#the-edge-free-gated-source) and $w$ the grid's temporal collar. The
+remainder is gated because the atom is driven only inside the window; optmat's cubic
+term covers the whole lattice and is never gated by the window. The same steady-current
+certificate admits the gate. `kerr_model="tdse_native"` is the control: the source of
+the helium models, with the model's own cubic left inside the current. `"tdse_shadow"`
+is refused.
+
+The total current that the orders are taken from is the closed one, so the cubic
+replacement needs the closure. The first and third orders are those of the current
+inside the box. They equal the closed current's orders while the field has no content
+near or above the ionisation threshold; near the model's bound lines the difference
+has not been measured. The provider puts the closure sphere at the largest element edge strictly below
+the gauge radius and needs at least two elements inside it, so the gauge radius must be
+the fourth edge of the axis or beyond. The velocity gauge is refused with the cubic
+replacement when the response is declared (`MaterialError`); a mixed gauge whose radius
+is too small is refused when the propagation plans are built (`BackendError`), after
+the model is prepared and the consistency check has run. The native control still runs
+in both cases and is recorded as lacking the closure. The closure takes the frozen 3s
+and 3p orbitals to lie inside its sphere. The provider returns a loose estimate of what
+the closure neglects with every call (about a tenth of the peak current on the strongest
+row of the first runs); it has no term for the orbitals' tails. The provider computes the two orders on a record truncated at the
+total angular momenta they involve, which the run's plan records name.
+
+The [weak-field consistency check](#the-weak-field-consistency-check) compares with
+optmat's argon. In the first runs its worst value is $\kappa_1=1.085$, at 500 nm:
+the model's response, taken from its current, lies 8% below optmat's. With the
+default bounds the check warns and records its $|\kappa_1-1|$ instead of refusing.
+The provider gives the model's static polarisability as 18% above argon's; the two
+numbers have not been reconciled. With the cubic replacement the model's own linear
+part is subtracted from the source, and the check is a diagnostic of the model, not a
+bound on the source.
+
+```python
+from solprop.constants import AU_ENERGY, AU_TIME, BOHR_RADIUS as a0
+from solprop.nonlinear.tdse import (
+    TDCISBasis,
+    TDSEAtomicWindow,
+    TDSECalibration,
+    TDSEGasResponse,
+    TDSESampling,
+)
+
+edges = (0.0, 0.5, 1.0, 2.0, *(4.0 * k for k in range(1, 11)))
+argon_basis = TDCISBasis(
+    "experimental_holes",  # measured 3s and 3p thresholds; "hf" for Hartree-Fock
+    tuple(x * a0 for x in edges),
+    (8,) * (len(edges) - 1),  # radial axis in m, element orders
+    12,  # largest l of the active electron
+    40 * a0,
+    0.15,
+    12,
+    1.0 / a0,  # irECS: R0, angle, infinite order, decay
+    24 * a0,  # gauge radius: the closure sphere outside the 3p orbital
+    60 * AU_ENERGY,  # spectral cut
+    0.02,  # RK4 step ceiling, atomic units
+    source="a small unconverged basis for a quick look",
+)
+argon_calibration = TDSECalibration(
+    f"custom-{argon_basis.identity[:12]}",
+    "research",
+    argon_basis.identity,
+    (125e-9, 1.6e-6),
+    source="a custom research basis",
+    limitations=(
+        "no preset: custom, unqualified basis",
+        "no recorded convergence with the box radius at production scale",
+        "singlet TDCIS without spin-orbit coupling",
+    ),
+)
+argon_response = TDSEGasResponse(
+    "argon",
+    argon_basis,
+    argon_basis.max_step_au * AU_TIME,
+    "optmat_cubic",
+    1.0,
+    argon_calibration,
+    TDSESampling(8),
+    model="tdcis",
+)
+assert argon_basis.label == "argon TDCIS (custom)" and not argon_basis.qualified
+assert argon_response.atomic_window == TDSEAtomicWindow()  # duration from trange
+```
+
+The response goes to the capillary entry point as for helium, with an argon fill
+(`prop_capillary(..., "Ar", ..., tdse=argon_response)`). Argon has no setup cache:
+`TDSEExecution(hacc_cache=...)` is refused for it. The archive, the call budget, the
+window and the resume rules are those of haCC.
+
+### The grid and the model's first line
+
+Give an argon TDCIS run a [drive band](#the-drive-band) that stops below the model's
+first line and a short-wavelength limit of 125 nm or longer. Without a drive band, use
+a limit of 137 nm or longer; a 125 nm limit runs, with steps about half as long.
+
+TDCIS argon has its first bound line at 11.94 eV (the 4s ¹P level; argon's is at
+11.83 eV), and the remainder rings there for as long as the atomic window lasts.
+With the cubic replacement, field content near that line puts the model's third
+order of a driven line into the source. Measured on a single atom at
+$7\times10^{13}$ W/cm², that term is about a hundred times the model's linear
+response there, where the strong field changes the model's whole response by about
+as much as the linear response: the series does not converge for a driven line. The
+term limits the explicit step that carries the source, and the source is not the
+model's response there. Removing that content from the atom's drive removes it. A run
+evolves
+every bin up to 1.1 times the highest frequency of the grid: 12.4 eV for a 110 nm
+limit, which includes the line.
+
+Measured near the compression point of a 113 µJ, 800 nm pulse in a 125 µm fibre with
+42.7 mbar of argon, over 2 cm (`rtol=1e-3`, `Multistep()`, six rows, a 60 fs atomic
+window, a basis with a box of 80 bohr and $l\le 20$):
+
+| Short-wavelength limit | Bins end at | Accepted steps |
+|---|---|---|
+| 110 nm | 12.4 eV | 0.08 mm |
+| 125 nm | 10.9 eV | 0.54 to 2.0 mm; 3 of 25 rejected |
+| 125 nm, `dz_max=1e-3` | 10.9 eV | 0.54 to 1.0 mm; 24 steps, none rejected |
+| 137 nm | 10.0 eV | up to 3.5 mm; 10 steps, none rejected |
+
+On a smaller basis with the same lines the steps were 12 to 30 µm at 110 nm, 0.10 to
+0.20 mm at 120 nm, 0.55 to 2.5 mm at 125 nm and about 3 mm at 137 and 150 nm. These
+did not lengthen the step: scoring the band alone (`PIController(region="band")`), a
+longer window or taper, the carrier frame, and a `Multistep` order capped at 1, 2 or
+3. Low-passing the field handed to the atom below the line did, which identifies the
+cause and is what the drive band does.
+
+A source call of these runs took 4.5 to 4.9 minutes on 16 cores of an AMD EPYC 9B45.
+Over the 2 cm the exit field with the atom differed from the default-rate run by
+$1.5\times10^{-2}$ in relative norm on the 125 and the 137 nm grid alike. Against
+the 137 nm run, $l\le 14$ changed the exit field by $2.4\times10^{-4}$ for 16% less
+time, and a 40 fs window by $3.0\times10^{-3}$ for 31% less time. With the drive
+band on the 125 nm grid, the 2 cm took 55 minutes at $l\le 20$ with a 60 fs window and
+32 minutes at $l\le 14$ with a 40 fs window; the two exit fields differ by
+$2.9\times10^{-3}$.
+
+### The drive band
+
+`drive_band=TDSEDriveBand(pass_wavelength, stop_wavelength)` on an argon TDCIS response
+with `kerr_model="optmat_cubic"` low-passes the field that drives the atom. Components at wavelengths longer than
+`pass_wavelength` reach the atom whole, those shorter than `stop_wavelength` do not
+reach it, and the weight between them is a $\cos^2$ roll-off in frequency. Nothing
+else is filtered: optmat's Kerr term is formed from the whole field, the linear
+response is optmat's on every bin, and the source enters every bin. The native control
+(`"tdse_native"`) refuses a band, because its own cubic response would come from the
+filtered field. The band is part of the response's identity and is recorded whether
+set or not. The descriptor layout that added it is version 6, and a descriptor of
+an earlier layout is refused: a TDSE run started by an earlier version is not resumed
+by this one. Its results file is read as before, and its run record has no
+`drive_band` key. The pass wavelength must be shorter than the grid's reference wavelength. A band whose pass wavelength is
+shorter than every wavelength of the grid changes the identity and nothing else.
+
+```python
+import dataclasses
+
+from solprop.nonlinear.tdse import TDSEDriveBand
+
+# Whole below 9.05 eV, nothing above 9.96 eV: the model's first line is at 11.94 eV.
+banded = dataclasses.replace(argon_response, drive_band=TDSEDriveBand(137e-9, 124.5e-9))
+assert banded.drive_band is not None and argon_response.drive_band is None
+```
+
+The band is an approximation. It drops the atom's response to the removed components,
+of every order. Near its line the model's third order is far larger than its
+response, so a cubic replacement has no meaning for drive content there, and on a
+grid that holds the line the band is a condition for a valid source. On such a grid
+the bins near the line are still not the model's: content two pump photons below the
+line (8.84 eV at 800 nm), which this band passes, has a third order that emits at the
+line, twenty times more than the model does in the same measurement. A limit of
+125 nm or longer keeps those bins off the grid. It is also
+the part of the model furthest from argon: the line is 0.1 to 0.3 eV from argon's and
+has none of its fine structure. Choose a stop wavelength longer than that of the model's first
+line (103.8 nm for 11.94 eV), by a margin, and a pass wavelength shorter than the
+shortest wavelength whose strong-field response matters.
+
+Measured on the case of the table above, with that band, over the same 2 cm:
+
+| Short-wavelength limit | Steps | Longest step | Exit field against the run without the band |
+|---|---|---|---|
+| 110 nm | 13, none rejected | 2.2 mm | not comparable: that run held 0.08 mm steps |
+| 125 nm | 11, none rejected | 3.0 mm | $2.8\times10^{-3}$ in relative norm |
+
+The atom against the default rate is $1.5\times10^{-2}$ on the same measure, with or
+without the band. The energy between 120 and 260 nm at the exit was 0.083 µJ with the
+band and 0.085 µJ without it on the 125 nm grid (0.039 µJ with the default rate), and
+0.085 µJ with the band on the 110 nm grid. On the smaller basis a narrower roll-off
+(9.9 to 10.4 eV) changed the exit field by $2.2\times10^{-3}$, and the band changed
+nothing above the integration noise on a 137 nm grid ($3\times10^{-4}$), whose bins
+end where the roll-off starts.
+
 ## The raw response archive
 
 `tdse_archive=TDSEArchive("run.tdse.h5")` on `prop_capillary`, `Simulation.run` or
@@ -321,7 +545,9 @@ accounting. Its layout (schema `TDSE_ARCHIVE_SCHEMA`):
                                         stored once and hard-linked where they are used
   evaluations/evaluation_NNNNNNNNN/     one logical provider evaluation: its labels as
                                         attributes, the outcome attribute last
-    prewindow_field                     the full nodal field of the evaluation, V/m
+    prewindow_field                     the nodal field that drives the atom, before
+                                        the window's gate, V/m (inside the drive band
+                                        when one is set)
     gate                                when an atomic window applies
     chunk_NNN/                          one provider call
       drive                             the exact float64 field passed, V/m
@@ -383,7 +609,13 @@ against an exact solution.
   exterior scaling are unqualified.
 - **The optical band** reaches 120 nm (SAE) or 90 nm (haCC) numerically; that is not a
   claim of validated ultraviolet accuracy.
-- **Scope.** Helium only, one scalar HE₁₁ mode on the uncoupled modal capillary route,
+- **Argon TDCIS** is unqualified: custom bases only, a total current that changes by
+  about 1% between box radii of 80 and 120 bohr, singlet configurations without
+  spin-orbit coupling, and a static polarisability 18% above argon's. With the cubic
+  replacement its source is not the model's response for drive content within about
+  1 eV of the model's first line: use a drive band and a short-wavelength limit of
+  125 nm or longer ([above](#argon-tdcis)).
+- **Scope.** Helium, and argon at research status, one scalar HE₁₁ mode on the uncoupled modal capillary route,
   `numpy_ref` and the native CPU build (a native GPU build refuses it by name). Double ionisation, ionic
   channels beyond $n=2$, ion motion, collisions, recombination and space charge are
   omitted.

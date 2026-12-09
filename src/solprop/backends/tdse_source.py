@@ -5,7 +5,8 @@
 """Assemble the TDSE response's macroscopic source at one evaluation (SEP 49).
 
 The host source both backends call: from the lab-frame modal field to the nodal fields
-the atomic binding takes (:func:`node_fields`), from the binding's unscaled microscopic
+(:func:`node_fields`) and the ones the atomic binding takes (:func:`drive_fields`, the
+same unless the response has a drive band), from the binding's unscaled microscopic
 histories to the macroscopic polarisation, current and edge arrays
 (:func:`atomic_sources`, :func:`atomic_edge_source`), and from those to the projected
 spectral source with its diagnostics (:func:`project_atomic_sources`). Each backend then
@@ -16,6 +17,8 @@ either backend.
 The gated, edge-free source (SEP 26) multiplies the remainder current ``S`` by its gate
 ``g`` before the transform and subtracts the edge term ``DFT[g' S] / (i omega)`` on the
 active bins, so that the current is held after the window instead of switched off.
+``S`` is the total current less its first order for the native closure, and less its
+third order too for a cubic replacement with an atomic window (argon TDCIS).
 
 The TDSE route is one scalar mode on a field grid (``PropagationProblem._check_tdse``),
 so every transform here is the real-to-complex one and the polarisation axis has length
@@ -34,7 +37,13 @@ from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import tdse_descriptor, tdse_of
 from solprop.translate.stage import StageScalars
-from solprop.translate.tdse import TDSEResult, lattice_times, waveform_identity
+from solprop.translate.tdse import (
+    TDSEDescriptor,
+    TDSEResult,
+    drive_band_weight,
+    lattice_times,
+    waveform_identity,
+)
 from solprop.translate.tdse_source import (
     STEADY_CURRENT_CERTIFICATE_LIMIT,
     steady_current_certificate,
@@ -44,6 +53,7 @@ __all__ = [
     "FFT_ERROR_CONSTANT",
     "atomic_edge_source",
     "atomic_sources",
+    "drive_fields",
     "node_fields",
     "project_atomic_sources",
     "source_record",
@@ -106,6 +116,51 @@ def node_fields(
     return np.ascontiguousarray(np.tensordot(scaled, modal_t, axes=([1], [0])))
 
 
+def drive_fields(
+    problem: PropagationProblem,
+    lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    bundle: StageScalars,
+    whole: Float[np.ndarray, "n_nodes n_to"],
+) -> Float[np.ndarray, "n_nodes n_to"]:
+    """Return the nodal fields that drive the atom at one evaluation.
+
+    Without a drive band this is ``whole`` itself. With one
+    (:class:`solprop.nonlinear.tdse.TDSEDriveBand`), the lab-frame spectrum is
+    multiplied by the band's weight before the synthesis of :func:`node_fields`, so
+    the atom sees the field below the band's stop frequency only.
+
+    Parameters
+    ----------
+    problem : PropagationProblem
+        A TDSE problem: one scalar mode on a field grid.
+    lab : numpy.ndarray
+        Lab-frame modal spectrum in the square root of watts, shape
+        ``(n_modes, 1, n_omega)``.
+    bundle : StageScalars
+        Scalars at the evaluation's position.
+    whole : numpy.ndarray
+        ``node_fields(problem, lab, bundle)``, in V/m.
+
+    Returns
+    -------
+    numpy.ndarray
+        C-contiguous float64 fields in V/m, shape ``(n_nodes, n_to)``.
+
+    Raises
+    ------
+    BackendError
+        If the problem has no TDSE descriptor.
+    """
+    descriptor = tdse_descriptor(problem.route)
+    if descriptor is None:
+        raise BackendError("atomic source assembly requires a TDSE descriptor")
+    band = descriptor.response.drive_band
+    if band is None:
+        return whole
+    weight = drive_band_weight(band, problem.grids.omega)
+    return node_fields(problem, lab * weight, bundle)
+
+
 def _project(
     values: Float[np.ndarray, "n_nodes 1 n_to"],
     projection: Float[np.ndarray, "n_modes n_nodes"],
@@ -146,11 +201,31 @@ def _cubic_polarisation(
     return polarisation * problem.grids.t_window_fine
 
 
+def _remainder(
+    result: TDSEResult, descriptor: TDSEDescriptor
+) -> Float[np.ndarray, "n_nodes n_to"]:
+    """Return the unscaled remainder ``S`` of one evaluation.
+
+    - Returns: ``J - j_1`` for the native closure and ``J - j_1 - j_3`` for a cubic
+      replacement, in C m/s per atom.
+    """
+    # These are the unscaled shadows of the same discrete map. Scaling either
+    # before subtraction restores a large linear/cubic artifact to the residual.
+    remainder = result.total_current - result.first_order_current
+    if descriptor.kerr_model != "tdse_native":
+        if result.third_order_current is None or 3 not in result.shadow_orders:
+            raise BackendError("cubic replacement requires the third-order current")
+        remainder = remainder - result.third_order_current
+    return remainder
+
+
 def atomic_sources(
     fields: Float[np.ndarray, "n_nodes n_to"],
     result: TDSEResult,
     problem: PropagationProblem,
     bundle: StageScalars,
+    *,
+    whole: Float[np.ndarray, "n_nodes n_to"] | None = None,
 ) -> tuple[
     Float[np.ndarray, "n_nodes 1 n_to"],
     Float[np.ndarray, "n_nodes 1 n_to"],
@@ -160,13 +235,18 @@ def atomic_sources(
     Parameters
     ----------
     fields : numpy.ndarray
-        Chronological real physical fields in V/m, shape ``(n_nodes, n_to)``.
+        Chronological real physical fields in V/m that drove the atom, shape
+        ``(n_nodes, n_to)``.
     result : TDSEResult
         Owning microscopic SI histories for these exact inputs.
     problem : PropagationProblem
         Compiled optical and atomic scientific specification.
     bundle : StageScalars
         Density and other scalars at this evaluation's absolute position.
+    whole : numpy.ndarray or None
+        The whole nodal fields in V/m, from which the Kerr term of ``optmat_cubic``
+        is formed; None when the atom was driven by the whole field. They differ
+        from ``fields`` only under a drive band.
 
     Returns
     -------
@@ -188,19 +268,14 @@ def atomic_sources(
         or result.total_current.shape != fields.shape
     ):
         raise BackendError("TDSE result does not identify this configuration and field")
-    # These are the unscaled shadows of the same discrete map. Scaling either
-    # before subtraction restores a large linear/cubic artifact to the residual.
-    remainder = result.total_current - result.first_order_current
-    if descriptor.kerr_model != "tdse_native":
-        if result.third_order_current is None or 3 not in result.shadow_orders:
-            raise BackendError("cubic replacement requires the third-order current")
-        remainder = remainder - result.third_order_current
+    remainder = _remainder(result, descriptor)
     if descriptor.gated:
         # Gate the subtracted source before its finite-record FFT. Applying a
         # spectral mask afterwards cannot undo endpoint leakage already in band.
         # The owning provider histories remain unchanged. An atomic window's gate
         # replaces the grid collar: it is the same gate that tapered the drive, so
-        # the source vanishes wherever the atom was not driven (SEP 20, 4.6).
+        # the source vanishes wherever the atom was not driven (SEP 20, 4.6). The
+        # cubic term that replaces the atom's third order is never gated.
         remainder = remainder * _source_gate(problem)
     current = bundle.density * descriptor.remainder_scale * remainder[:, None, :]
     if descriptor.kerr_model == "tdse_shadow":
@@ -212,7 +287,9 @@ def atomic_sources(
             * result.third_order_dipole[:, None, :]
         )
     elif descriptor.kerr_model == "optmat_cubic":
-        polarisation = _cubic_polarisation(fields, problem, bundle)
+        polarisation = _cubic_polarisation(
+            fields if whole is None else whole, problem, bundle
+        )
     else:
         polarisation = np.zeros_like(current)
     # The existing in-stage field absorber remains separate. An explicit source
@@ -227,10 +304,11 @@ def atomic_edge_source(
 ) -> Float[np.ndarray, "n_nodes 1 n_to"] | None:
     """Form a gated source's edge array ``g' S``, scaled exactly as its current.
 
-    ``S = J - j_1`` is the same unscaled remainder :func:`atomic_sources` gates (the
-    gated filter admits ``tdse_native`` only), ``g'`` the analytic derivative of the
-    same gate (SEP 26 section 4.2), and density and ``remainder_scale`` enter once,
-    as for the current. Nothing here is differentiated numerically.
+    ``S`` is the same unscaled remainder :func:`atomic_sources` gates (``J - j_1``
+    for the native closure, ``J - j_1 - j_3`` for a windowed cubic replacement),
+    ``g'`` the analytic derivative of the same gate (SEP 26 section 4.2), and density
+    and ``remainder_scale`` enter once, as for the current. Nothing here is
+    differentiated numerically.
 
     Parameters
     ----------
@@ -245,13 +323,14 @@ def atomic_edge_source(
     -------
     numpy.ndarray or None
         ``rho s g'(t) S(t)`` in A/(m² s), shape ``(n_nodes, 1, n_to)``, for
-        a gated (native) source; None for a cubic replacement, which has no gate.
+        a gated source; None for a cubic replacement on the full lattice, which has
+        no gate.
 
     Raises
     ------
     BackendError
-        If the descriptor is absent, the result is not this configuration's, or the
-        array is not finite.
+        If the descriptor is absent, the result is not this configuration's or
+        lacks a third order a cubic replacement needs, or the array is not finite.
     """
     descriptor = tdse_descriptor(problem.route)
     if descriptor is None:
@@ -263,7 +342,7 @@ def atomic_edge_source(
         or result.total_current.shape[-1] != descriptor.samples
     ):
         raise BackendError("TDSE result does not identify this configuration")
-    remainder = result.total_current - result.first_order_current
+    remainder = _remainder(result, descriptor)
     edge = (
         bundle.density
         * descriptor.remainder_scale
@@ -379,9 +458,11 @@ class _CurrentOperands:
     edge : numpy.ndarray or None
         Scaled ``g' S`` of a gated source.
     magnitude : numpy.ndarray
-        Absolute operands of today's floor, ``|rho s| |g| (|J| + |j_1|)``.
+        Absolute operands of today's floor, ``|rho s| |g| (|J| + |j_1|)``, with
+        ``|j_3|`` added for a cubic replacement.
     edge_magnitude, derivative_magnitude : numpy.ndarray or None
-        ``|rho s| |g'| (|J| + |j_1|)`` and ``|rho s| delta g' (|J| + |j_1|)``.
+        ``|rho s| |g'| (|J| + |j_1|)`` and ``|rho s| delta g' (|J| + |j_1|)``, with
+        ``|j_3|`` added in the same way.
     factor : numpy.ndarray
         Current factor, shape ``(n_modes, 1, n_omega)``.
     inverse : numpy.ndarray or None
@@ -489,9 +570,11 @@ def _edge_rounding(  # noqa: PLR0917 - called positionally
     * the edge transform, ``c_k sqrt(N) (c_F eps log2 N + (n_nodes + 6) u) ||y||_2 /
       omega_lo``. ``y`` is the absolute projection of the raw operands
       ``|rho s| |g'| (|J| + |j_1|)``, never of the cancelled remainder, so shadow
-      cancellation is accounted for. ``(n_nodes + 6) u`` covers the remainder's
-      subtraction, the products by ``g'``, density and scale, the taper division and
-      the node reduction before the transform. ``sqrt(N)`` is Cauchy-Schwarz from the
+      cancellation is accounted for; with the cubic replacement of a whole-atom
+      model the operands are ``|J| + |j_1| + |j_3|``, here and below.
+      ``(n_nodes + 6) u`` covers the remainder's subtraction, the products by ``g'``,
+      density and scale, the taper division and the node reduction before the
+      transform. ``sqrt(N)`` is Cauchy-Schwarz from the
       2-norm to one bin;
     * the evaluation of ``g'``, ``c_k sqrt(N) ||y_d||_2 / omega_lo``, with ``y_d`` the
       absolute projection of ``|rho s| delta g' (|J| + |j_1|)`` and ``delta g'`` the
@@ -645,7 +728,8 @@ def _leading_taper(
 
     ``rho_-`` is ``max |S|`` over every row and every sample strictly inside the
     leading taper ``(z_-, o_-)``, over ``max |S|`` over every row and every sample of
-    the gate's support ``[z_-, z_+]``, with ``S = J - j_1`` unscaled. The band bound
+    the gate's support ``[z_-, z_+]``, with ``S`` the unscaled remainder
+    (:func:`_remainder`). The band bound
     is ``sum_lead |g'_-(t_n)| max_lead x_m (sum_B (c_k / omega_k)^2)^{1/2}``, in the
     units of the ``edge`` norms, where ``x_m`` bounds the projected modal current from
     above by the absolute projection of ``|rho s S|``: it bounds the leading edge's
@@ -659,7 +743,7 @@ def _leading_taper(
     """
     descriptor = tdse_descriptor(problem.route)
     assert descriptor is not None
-    remainder = np.abs(result.total_current - result.first_order_current)
+    remainder = np.abs(_remainder(result, descriptor))
     zero_low, one_low, _, zero_high = descriptor.source_breakpoints()
     times = lattice_times(descriptor.samples, descriptor.spacing)
     lead = (times > zero_low) & (times < one_low)
@@ -761,7 +845,7 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
 ) -> tuple[Complex[np.ndarray, "n_modes 1 n_omega"], dict[str, object]]:
     """Project both sources and reuse atomic rows for an embedded radial indicator.
 
-    For a gated (native) source the current's spectrum is the edge-free
+    For a gated source the current's spectrum is the edge-free
     ``X - E / (i omega)`` on the active bins (SEP 26 section 4.4), ``X`` and ``E`` the
     raw transforms of the projected gated current and edge array, before the current
     factor; ``1/(i omega)`` is never formed at the zero or inactive bins, where the
@@ -785,7 +869,7 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
         shape ``(n_modes, 1, n_omega)``.
     edge : numpy.ndarray or None, optional
         :func:`atomic_edge_source`'s ``g' S``, same shape as ``current``. Required
-        for a gated (native) source and refused for an ungated one.
+        for a gated source and refused for an ungated one.
 
     Returns
     -------
@@ -906,14 +990,16 @@ def _current_operands(
         edge.shape != current.shape or not np.all(np.isfinite(edge))
     ):
         raise BackendError("TDSE edge array must be finite and match the transform")
+    # The absolute operands of the remainder, before the gate: the edge term's
+    # bounds use them with the gate's derivative.
     raw = np.abs(result.total_current) + np.abs(result.first_order_current)
-    operands = raw
     if descriptor.kerr_model != "tdse_native":
         if result.third_order_current is None:
             raise BackendError(
                 "TDSE cubic replacement requires third-order cancellation operands"
             )
-        operands = operands + np.abs(result.third_order_current)
+        raw = raw + np.abs(result.third_order_current)
+    operands = raw
     if gated:
         operands = operands * _source_gate(problem)
     scale = abs(bundle.density * descriptor.remainder_scale)

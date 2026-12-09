@@ -103,7 +103,7 @@ def admitted_request(admitted_translation):
 def test_a_single_gas_helium_mode_refuses_a_separate_nonlinear_density(declaration):
     _, mode, _ = declaration
     assert mode.mixture is None
-    with pytest.raises(TranslationError, match=r"density.*helium fill"):
+    with pytest.raises(TranslationError, match=r"density.*gas fill"):
         compile_declaration(declaration, density=1.0)
 
 

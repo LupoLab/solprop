@@ -2,12 +2,13 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Shared haCC helium records for the SEP 20 tests, with no provider import.
+"""Shared haCC helium and argon TDCIS records for the tests, with no provider import.
 
 The tiny custom basis is the provider's own consumer example (edges 0 to 12 bohr,
 order 6, particle l of 2): unconverged and fast, used only for contract checks.
 The preset records mirror the provider's two qualified presets at definition
-version 1; their numbers are the provider's, in SI.
+version 1; their numbers are the provider's, in SI. The tiny argon TDCIS basis has
+the same axis; the fake provider serves both atoms from one coupled-channel plan.
 """
 
 import dataclasses
@@ -21,6 +22,7 @@ import numpy as np
 from solprop.constants import AU_ENERGY, AU_TIME, BOHR_RADIUS
 from solprop.nonlinear.tdse import (
     HaccBasis,
+    TDCISBasis,
     TDSEAtomicWindow,
     TDSECalibration,
     TDSEGasResponse,
@@ -119,12 +121,76 @@ def preset_basis(ions: int = 1, variant: str = "standard") -> HaccBasis:
     )
 
 
-def calibration(basis: HaccBasis) -> TDSECalibration:
-    """Return a research calibration record for a haCC basis.
+def tiny_argon_basis(**changes: object) -> TDCISBasis:
+    """Return a tiny unconverged argon TDCIS basis on the tiny haCC axis.
 
     Parameters
     ----------
-    basis : HaccBasis
+    **changes : object
+        Field replacements.
+
+    Returns
+    -------
+    TDCISBasis
+        Custom record with a mixed gauge at 4 bohr.
+    """
+    basis = TDCISBasis(
+        "experimental_holes",
+        tuple(x * A0 for x in (0.0, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0)),
+        (6,) * 6,
+        2,
+        12 * A0,
+        0.15,
+        6,
+        1.0 / A0,
+        4 * A0,
+        30 * AU_ENERGY,
+        0.05,
+        source="tiny unconverged argon basis for contract tests",
+    )
+    return dataclasses.replace(basis, **changes) if changes else basis
+
+
+def argon_response(
+    basis: TDCISBasis | None = None, **changes: object
+) -> TDSEGasResponse:
+    """Return an argon TDCIS response with the cubic replacement at scale one.
+
+    Parameters
+    ----------
+    basis : TDCISBasis or None
+        The basis; the tiny argon basis by default.
+    **changes : object
+        Keyword replacements of the response, for example ``kerr_model``.
+
+    Returns
+    -------
+    TDSEGasResponse
+        Validated ``optmat_cubic`` response with ``TDSESampling(4)`` and an 8 fs
+        window unless replaced.
+    """
+    basis = tiny_argon_basis() if basis is None else basis
+    values: dict[str, object] = {
+        "target": "argon",
+        "basis": basis,
+        "max_atomic_step": basis.max_step_au * AU_TIME,
+        "kerr_model": "optmat_cubic",
+        "remainder_scale": 1.0,
+        "calibration": calibration(basis),
+        "sampling": TDSESampling(4),
+        "model": "tdcis",
+        "atomic_window": TDSEAtomicWindow(duration=8e-15, taper=1e-15),
+    }
+    values.update(changes)
+    return TDSEGasResponse(**values)  # pyright: ignore[reportArgumentType] - test keywords
+
+
+def calibration(basis: HaccBasis | TDCISBasis) -> TDSECalibration:
+    """Return a research calibration record for a haCC or TDCIS basis.
+
+    Parameters
+    ----------
+    basis : HaccBasis or TDCISBasis
         The basis the record documents.
 
     Returns
@@ -262,6 +328,8 @@ class FakeInfo:
     outputs: str = "full"
     closure_radius: float | None = None
     kernel_cache: object = None
+    shadow_route: str | None = None
+    shadow_angular: object = None
 
 
 @dataclass(frozen=True)
@@ -326,10 +394,8 @@ class FakeShadow:
     total_current: np.ndarray | None = None
 
     def component(self, quantity, order):
-        if quantity == "total_current":
-            if self.total_current is None:
-                raise ValueError("total_current has no orders without the closure")
-            return self.total_current[:, 0, :]
+        if quantity == "total_current" and self.total_current is None:
+            raise ValueError("total_current has no orders without the closure")
         return getattr(self, quantity)[:, self.orders.index(order), :]
 
 
@@ -354,6 +420,12 @@ def manufactured_currents(fields, spacing, law="pointwise"):
     else:
         rest = 2.0**-7 * fields**3 + 2.0**-11 * fields**5
     return first, first + rest
+
+
+def manufactured_third(fields, law="pointwise"):
+    """Return the exact third order of :func:`manufactured_currents`' total."""
+    cubic = 2.0**-7 * fields**3
+    return np.cumsum(cubic, axis=1) if law == "causal" else cubic
 
 
 class FakeHaccModel:
@@ -402,12 +474,12 @@ class FakeHaccPlan:
         closure = fake.closure_for(model)
         if (
             values["outputs"] == "total_current"
-            and values["shadow_order"] == 1
+            and values["shadow_order"] >= 1
             and not closure
         ):
             raise ValueError(
-                "outputs='total_current' with shadow_order=1 needs the "
-                "escaped-electron closure (helium with a mixed gauge)"
+                "outputs='total_current' with a shadow needs the "
+                "escaped-electron closure (a mixed gauge)"
             )
         self.fake = fake
         self.model = model
@@ -438,6 +510,10 @@ class FakeHaccPlan:
             outputs=values["outputs"],
             closure_radius=1e-10 if closure else None,
             kernel_cache=fake_cache_record("kernel", values.get("cache"), fake.build),
+            shadow_route=fake.route_reported(values),
+            shadow_angular=FakeAngularLimit(total=2)
+            if values.get("shadow_route") == "reduced"
+            else None,
         )
         if fake.failure == "plan_info":
             self.info = dataclasses.replace(self.info, atom=FakeHelium(2, 6))
@@ -470,6 +546,9 @@ class FakeHaccPlan:
     def __exit__(self, *args):
         self.fake.events.append(f"close-{self.name}")
 
+    def close(self):
+        self.fake.events.append(f"close-{self.name}")
+
     def evaluate(self, fields):
         fake = self.fake
         fake.calls.append(np.array(fields, copy=True))
@@ -486,6 +565,16 @@ class FakeHaccPlan:
         first, total = manufactured_currents(fields, self.info.spacing, fake.law)
         if fake.response is not None:
             first, total = fake.response(fields, self.info.spacing)
+        orders = (1,) if self.info.shadow_order == 1 else (1, 3)
+        shadows = first[:, None, :].copy()
+        if len(orders) == 2:
+            # A custom law's total has whatever third order the test gives it.
+            third = (
+                manufactured_third(fields, fake.law)
+                if fake.response is None
+                else fake.third(fields, self.info.spacing)
+            )
+            shadows = np.stack([first, third], axis=1)
         rows, samples = fields.shape
         peak = np.max(np.abs(total), axis=1, keepdims=True)
         bound = np.broadcast_to(fake.bound_scale * peak, (rows, samples)).copy()
@@ -508,8 +597,8 @@ class FakeHaccPlan:
         if self.info.outputs == "total_current":
             raw = FakeTotalCurrentResponse(
                 **common,
-                shadow_total_current=first[:, None, :].copy(),
-                shadow_orders=(1,),
+                shadow_total_current=shadows,
+                shadow_orders=orders,
                 radius=self.info.radius,
             )
         else:
@@ -522,10 +611,10 @@ class FakeHaccPlan:
                 current=first,
                 charge_dipole=np.zeros_like(first),
                 shadow=FakeShadow(
-                    (1,),
-                    np.zeros_like(first)[:, None, :],
-                    first[:, None, :].copy(),
-                    first[:, None, :].copy() if self.closure else None,
+                    orders,
+                    np.zeros_like(shadows),
+                    shadows.copy(),
+                    shadows.copy() if self.closure else None,
                 ),
             )
         raw = inject(raw, failure)
@@ -533,7 +622,7 @@ class FakeHaccPlan:
         return raw
 
 
-def inject(raw, failure):  # noqa: PLR0912 - one injected malformation per branch
+def inject(raw, failure):  # noqa: PLR0912, PLR0915 - one malformation per branch
     """Apply one named malformation to a fake result and return it."""
     if failure is None:
         return raw
@@ -582,6 +671,12 @@ def inject(raw, failure):  # noqa: PLR0912 - one injected malformation per branc
         raw.shadow = None
     elif failure == "full_labels":
         raw.shadow = dataclasses.replace(raw.shadow, orders=(1, 3))
+    elif failure == "labels_one":
+        raw.shadow_orders = (1,)
+    elif failure == "extents_one":
+        raw.shadow_total_current = raw.shadow_total_current[:, :1, :]
+    elif failure == "full_labels_one":
+        raw.shadow = dataclasses.replace(raw.shadow, orders=(1,))
     return raw
 
 
@@ -613,11 +708,11 @@ class FakePreset:
         )
 
 
-def fake_objects(basis: HaccBasis):
-    """Return the fake provider objects describing a ``HaccBasis``."""
+def fake_objects(basis: HaccBasis | TDCISBasis):
+    """Return the fake provider objects describing a haCC or TDCIS basis."""
     angular = (
         FakeAngularLimit(particle=basis.angular_order)
-        if basis.angular_limit == "particle"
+        if isinstance(basis, TDCISBasis) or basis.angular_limit == "particle"
         else FakeAngularLimit(total=basis.angular_order)
     )
     native = FakeBasis(
@@ -635,6 +730,8 @@ def fake_objects(basis: HaccBasis):
         if basis.gauge_radius is None
         else FakeMixedGauge(basis.gauge_radius)
     )
+    if isinstance(basis, TDCISBasis):
+        return FakeArgon(basis.thresholds), native, gauge
     return FakeHelium(basis.ions, basis.neutral_square), native, gauge
 
 
@@ -704,6 +801,8 @@ class FakeHaccProvider:
     response: object = None
     bound_scale: float = 0.25
     closure_admitted: bool = True
+    # A route for every plan's info to name instead of the one asked for.
+    reported_route: str | None = None
     preset_window: float = 60e-15
     device_admissible: bool = True
     preset_changes: dict = field(default_factory=dict)
@@ -730,6 +829,19 @@ class FakeHaccProvider:
 
     def closure_for(self, model):
         return isinstance(model.gauge, FakeMixedGauge) and self.closure_admitted
+
+    def route_reported(self, values):
+        """Return the shadow route a plan's info names: the one asked for by default."""
+        if self.reported_route is not None:
+            return self.reported_route
+        return values.get("shadow_route", "kernel")
+
+    def third(self, fields, spacing):
+        """Return the third order beside a custom ``response`` law: zero.
+
+        A test whose law has a cubic part replaces this with that part.
+        """
+        return np.zeros_like(fields)
 
     def build_info(self):
         return self.build
@@ -765,22 +877,36 @@ def install(monkeypatch, fake=None):
     return source_channel.install(monkeypatch, fake)
 
 
-def helium_alpha(omega):
+def helium_alpha(omega, material="He"):
     """Return optmat helium's per-atom susceptibility in m^3, constant beyond support.
+
+    `material` selects another optmat gas, ``"Ar"`` for the argon TDCIS tests.
 
     The fake's manufactured responses need a value at every FFT bin; outside optmat's
     declared support the end value is held, which the band rule never compares.
     """
     from solprop.physdata import species  # noqa: PLC0415 - optional for most tests
 
-    susceptibility = species("He").susceptibility
+    susceptibility = species(material).susceptibility
     shortest = susceptibility.wavelength_range[0]
     top = 2 * np.pi * 299792458.0 / shortest
     inside = np.clip(omega, 1e12, top * (1 - 1e-12))
     return np.asarray(susceptibility.susceptibility(inside), dtype=np.complex128)
 
 
-def alpha_law(k1, *, phase=0.0, cubic=0.0, lambda5=0.0, leakage=0.0, gamma=None):
+def cubic_current(fields, spacing, coefficient):
+    """Return ``eps0 coefficient d/dt E^3``, the current of a pointwise cubic dipole."""
+    from solprop.constants import EPS0  # noqa: PLC0415
+
+    samples = fields.shape[-1]
+    omega = 2 * np.pi * np.fft.rfftfreq(samples, spacing)
+    cube = np.fft.rfft(fields**3, axis=-1)
+    return np.fft.irfft(1j * omega * EPS0 * coefficient * cube, n=samples, axis=-1)
+
+
+def alpha_law(
+    k1, *, phase=0.0, cubic=0.0, lambda5=0.0, leakage=0.0, gamma=None, material="He"
+):
     """Return a fake response law whose first order has ``alpha_optmat / k1``.
 
     ``j1 = IFFT[i omega eps0 conj(alpha) e^{i phase} / k1 FFT[E]]`` is linear in E;
@@ -792,16 +918,13 @@ def alpha_law(k1, *, phase=0.0, cubic=0.0, lambda5=0.0, leakage=0.0, gamma=None)
     def law(fields, spacing):
         samples = fields.shape[-1]
         omega = 2 * np.pi * np.fft.rfftfreq(samples, spacing)
-        alpha = np.conj(helium_alpha(omega)) * np.exp(1j * phase) / k1
+        alpha = np.conj(helium_alpha(omega, material)) * np.exp(1j * phase) / k1
         spectrum = 1j * omega * EPS0 * alpha * np.fft.rfft(fields, axis=-1)
         first = np.fft.irfft(spectrum, n=samples, axis=-1)
         total = first + leakage * first
         if cubic:
             coefficient = cubic * (5.21e-53 if gamma is None else gamma)
-            cube = np.fft.rfft(fields**3, axis=-1)
-            total = total + np.fft.irfft(
-                1j * omega * EPS0 * coefficient * cube, n=samples, axis=-1
-            )
+            total = total + cubic_current(fields, spacing, coefficient)
         if lambda5:
             total = total + lambda5 * fields**5
         return first, total

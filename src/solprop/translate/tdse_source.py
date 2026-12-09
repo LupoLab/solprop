@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Admit the scalar helium TDSE route and translate its macroscopic source.
+"""Admit the scalar TDSE route and translate its macroscopic source.
 
 The microscopic provider supplies per-atom current and dipole histories; the ordinary
 Kerr compiler remains the authority for the optmat cubic.
@@ -81,8 +81,17 @@ identity; a PEC predictor is not the accepted field named by a saved-plane row.
 """
 
 
-def _helium(mode: MarcatiliMode) -> Species:
-    """Resolve the same helium material that supplies the mode's dispersion."""
+_FILLS = {"helium": (Gas.He, "He"), "argon": (Gas.Ar, "Ar")}
+"""Each TDSE target's gas and the name of its optmat material."""
+
+
+def _material(mode: MarcatiliMode, target: str) -> Species:
+    """Resolve the target's material, the one that supplies the mode's dispersion.
+
+    - ``target``: the response's target, ``helium`` or ``argon``.
+    - Returns: the optmat species with its Kerr record.
+    """
+    gas, name = _FILLS[target]
     if mode.mixture is not None:
         if len(mode.mixture.components) != 1:
             raise TranslationError(
@@ -98,17 +107,17 @@ def _helium(mode: MarcatiliMode) -> Species:
                 rule="tdse-helium",
             )
         material = component.species
-    elif mode.gas == Gas.He:
-        material = species(Gas.He)
+    elif mode.gas == gas:
+        material = species(gas)
     else:
         raise TranslationError(
-            "TDSE requires a declared helium fill",
+            f"TDSE requires a declared {target} fill",
             parameter=("tdse", "gas"),
             rule="tdse-helium",
         )
-    if material.name != "He" or not isinstance(material.kerr, OptmatKerr):
+    if material.name != name or not isinstance(material.kerr, OptmatKerr):
         raise TranslationError(
-            "TDSE requires the selected optmat helium material",
+            f"TDSE requires the selected optmat {target} material",
             parameter=("tdse", "gas"),
             rule="tdse-helium",
         )
@@ -202,8 +211,8 @@ def admit_tdse(
         raise TranslationError(
             "TDSE requires physical frequency-dependent normalisation"
         )
-    material = _helium(mode)
     response = atomic[0]
+    material = _material(mode, response.target)
     descriptor = TDSEDescriptor.from_response(response, grid)
     if response.kerr_model != "optmat_cubic":
         return (), descriptor

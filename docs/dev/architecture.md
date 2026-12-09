@@ -90,10 +90,11 @@ subtracts the gate's edge term `F[g' S]/(i omega)` on the active bins. The raw p
 drive and separate in-stage field absorber are unchanged. This is a recorded
 finite-window approximation, not a model of absorption, walk-off or phase mismatch.
 Cubic-replacement policies also subtract the third-order current and supply their
-separately specified polarisation; their sources are never gated.
+separately specified polarisation; their sources are gated only under an atomic
+window, which argon TDCIS alone admits with them.
 
 The TDSE binding uses the shared Adams hooks and the step and plane policies of the
-optical march. Every descriptor has one layout, `solprop.tdse-descriptor.v5`, which binds
+optical march. Every descriptor has one layout, `solprop.tdse-descriptor.v6`, which binds
 the closure, model, window and grid collar geometry into its identity. The saved output
 records the absolute launch, the TDSE identity, the outcome and any terminal checkpoint
 beside the step limits and the dense and step-plane policies. The full-band sensitivity to

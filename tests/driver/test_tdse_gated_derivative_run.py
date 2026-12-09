@@ -165,7 +165,7 @@ def test_sae_run_records_certificate_round_trips_and_resumes(
         assert saved.metadata is not None
         key = saved.metadata.configuration_hash()
         descriptor = json.loads(plain(saved.metadata.tdse)["configuration_json"])
-    assert descriptor["schema"] == "solprop.tdse-descriptor.v5"
+    assert descriptor["schema"] == "solprop.tdse-descriptor.v6"
     assert "source_filter" not in descriptor["response"]
     execution = plain(first.outcome.execution)
     record = execution["tdse_source"]
@@ -324,7 +324,7 @@ def test_hacc_run_round_trips_and_resumes(fake, tmp_path, window):
         assert saved.metadata is not None
         key = saved.metadata.configuration_hash()
         descriptor = json.loads(plain(saved.metadata.tdse)["configuration_json"])
-    assert descriptor["schema"] == "solprop.tdse-descriptor.v5"
+    assert descriptor["schema"] == "solprop.tdse-descriptor.v6"
     assert descriptor["response"]["model"] == "hacc"
     assert ("atomic_window" in descriptor["lattice"]) is (window == "auto")
     simulation.settings = dataclasses.replace(
@@ -386,6 +386,6 @@ def test_the_research_record_is_admitted_and_certified_on_its_parent():
     )
     grid = refine_response_grid(parent, response.sampling)
     descriptor = TDSEDescriptor.from_response(response, grid)
-    assert '"schema":"solprop.tdse-descriptor.v5"' in descriptor.configuration_json
+    assert '"schema":"solprop.tdse-descriptor.v6"' in descriptor.configuration_json
     kappa = steady_current_certificate(descriptor, grid.omega, grid.active_mask)
     assert kappa is not None and kappa <= STEADY_CURRENT_CERTIFICATE_LIMIT
