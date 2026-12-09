@@ -6,7 +6,7 @@
 | **Title** | A transverse index profile on the free-space grids |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | Accepted |
+| **Status** | In progress |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,7 +15,7 @@
 | **Requires** | [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the flux measure); [SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md) (transverse boundaries) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
+| **Implementation** | Opus 5.5 (AI), for John Travers, on `feature/sep-0057-transverse-index-structure` |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -1216,6 +1216,7 @@ elements and not of this proposal; it is issue #980.
   before it merged and have had no further review.
 - 2026-12-08: John Travers read the three corrections of the entry above and
   re-accepted SEP 57 with them. Status Accepted; Part I is frozen as corrected.
+- 2026-12-09: Implementation started on `feature/sep-0057-transverse-index-structure`.
 
 ### AI review — 2026-12-08
 
