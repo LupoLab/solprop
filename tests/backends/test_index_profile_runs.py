@@ -19,6 +19,7 @@ from numpy.testing import assert_allclose
 
 from index_profile_cases import (
     CONTRAST,
+    FIBRE,
     INDEX,
     RADIUS,
     SPACE,
@@ -312,3 +313,117 @@ def test_a_lossy_medium_changes_the_amplitude_by_the_absorption_across_the_profi
     # far more than the tolerance over the run.
     change = np.abs(np.exp(-1j * (1 + obliquity) * kappa * u0 * LENGTH)) - 1
     assert np.max(np.abs(change)) > 1e-5
+
+
+@pytest.mark.medium
+def test_line_grid_carries_the_graded_slab_modes():
+    """The graded slab on a LineGrid: its modes against the witness and the ladder.
+
+    V8's one-dimensional form of equation (2), ``k sqrt(1 - eps (g + 1/2))``, for the
+    modes inside the core; the witness's dense units for all of them.
+    """
+    from oracles.graded_grid import Guide  # noqa: PLC0415
+    from solprop.grid import LineGrid  # noqa: PLC0415
+
+    space = LineGrid(3 * RADIUS, 256)
+    grid, _ = GRIDS["envelope 1064 nm"]
+    bins = _bins(grid, 4)
+    field = np.zeros((space.n_columns, 1, grid.n_omega), dtype=complex)
+    guides = []
+    for order, index in enumerate(bins):
+        k = INDEX * grid.omega[index] / C
+        guide = Guide("line", k, RADIUS, CONTRAST, n_points=256, extent=3.0)
+        # The witness's points are the grid's, its DFT is the unitary one.
+        assert_allclose(guide.points, space.x, rtol=0, atol=1e-18)
+        beta, vectors = guide.bound(order + 1)
+        field[:, 0, index] = np.fft.fft(vectors[:, order])
+        guides.append((guide, beta, vectors))
+    chosen = SimulationSettings(
+        save_planes=[LENGTH],
+        backend="numpy_ref",
+        index_planes=SPACING,
+        controller=PIController(rtol=1e-10, atol=0.0),
+        boundary_check=None,
+    )
+    simulation = Simulation.from_free(
+        grid,
+        space,
+        SpatialMedium(INDEX, profile=FIBRE),
+        [],
+        field,
+        settings=chosen,
+        noise=None,
+        absorber=False,
+        frame=unframed(grid),
+    )
+    output = simulation.run()
+    start = np.fft.ifft(output.plane_field(0, convention="fft")[:, 0, :], axis=0)
+    end = np.fft.ifft(output.plane_field(-1, convention="fft")[:, 0, :], axis=0)
+    weights = window
+    for order, (index, (guide, beta, vectors)) in enumerate(
+        zip(bins, guides, strict=True)
+    ):
+        amplitude = np.vdot(start[:, index], end[:, index]) / np.vdot(
+            start[:, index], start[:, index]
+        )
+        rate = -np.angle(amplitude) / LENGTH
+        rate += np.round((beta[order] - rate) * LENGTH / (2 * np.pi)) * (
+            2 * np.pi / LENGTH
+        )
+        unit = guide.unit(
+            SPACING, weights(guide.k_perp, guide.wavenumber, aperture=guide.aperture)
+        )
+        carried = np.linalg.matrix_power(unit, 5) @ vectors[:, order]
+        dense = -np.angle(np.vdot(vectors[:, order], carried)) / LENGTH
+        dense += np.round((beta[order] - dense) * LENGTH / (2 * np.pi)) * (
+            2 * np.pi / LENGTH
+        )
+        # As V3 on the radial grid: the run carries the launch as the witness does,
+        # to the integration error; the FFT pair is exact, so closer still.
+        assert abs(rate - dense) < 1e-4
+        # The slab ladder for the modes inside the core, to the lattice's error.
+        assert abs(rate - guide.ladder(4)[order]) < 0.3
+
+
+@pytest.mark.slow
+def test_self_imaging_over_ten_periods_matches_the_dense_exponential():
+    """V5: the on-axis intensity of a 10 um beam over ten periods, linear."""
+    from scipy import linalg  # noqa: PLC0415
+
+    from oracles.graded_grid import Guide  # noqa: PLC0415
+
+    length = 10 * Z_P
+    grid = EnvelopeGrid.from_limits(length, 1064e-9, (1004e-9, 1124e-9), 1e-12)
+    index = 0
+    k = INDEX * grid.omega[index] / C
+    hankel = SPACE.hankel
+    radial = np.exp(-((SPACE.r / 10e-6) ** 2))
+    field = np.zeros((SPACE.n_r, 1, grid.n_omega), dtype=complex)
+    field[:, 0, index] = hankel.forward(radial)
+    planes = list(np.linspace(Z_P / 2, length, 40))
+    _, output = guided_run(grid, field, spacing=Z_P / 20, save_planes=planes)
+    j1 = hankel.j1
+    projection = hankel.forward_scale * (j1[:, None] / j1[None, :]) * hankel.matrix
+    inverse = np.linalg.inv(projection)
+    run_axis = np.array(
+        [
+            abs(inverse[0] @ output.plane_field(p, convention="fft")[:, 0, index]) ** 2
+            for p in range(1, len(planes) + 1)
+        ]
+    )
+    guide = Guide("radial", k, RADIUS, CONTRAST, n_points=SPACE.n_r, extent=3.0)
+    values, vectors = guide.one_way()
+    root = vectors @ np.diag(np.sqrt(values.astype(complex))) @ vectors.T
+    start = radial / j1
+    dense_axis = np.array(
+        [abs((linalg.expm(-1j * z * root) @ start)[0] * j1[0]) ** 2 for z in planes]
+    )
+    # The dense exponential of M^(1/2) holds the cladding and the light that is not
+    # guided. Three terms separate the run from it: the lattice's and the model's
+    # phase errors, 0.1 to 0.25 rad/m on the modes this beam fills (sections 4.2 and
+    # 4.4), which reach 1e-3 rad over 6 mm, and the factor e^G between the model's
+    # variable and the field, under 1e-3 inside a 10 um beam (section 4.2). Measured,
+    # 1.3e-3 of the peak, largest at the refocusing planes; three times it holds.
+    assert np.max(np.abs(run_axis - dense_axis)) < 3e-3 * np.max(dense_axis)
+    # Non-vacuity: the beam does image itself; the sampled axis swings fourfold.
+    assert np.max(dense_axis) > 4 * np.min(dense_axis)
