@@ -35,7 +35,7 @@ Proposals that are active, in draft, accepted, in progress or deferred.
 | [17](sep-0017-gas-two-photon-ionisation.md) | Broadband two-photon continuum response beside strong-field ionisation | Accepted | Feature |
 | [32](sep-0032-raman-maxwell-bloch.md) | Raman Maxwell–Bloch dynamics | Draft | Feature |
 | [54](sep-0054-shared-hacc-plan.md) | Sharing one haCC response plan between propagations | Deferred | Feature |
-| [56](sep-0056-argon-tdcis-target.md) | Argon TDCIS target for the TDSE response | Accepted | Feature |
+| [56](sep-0056-argon-tdcis-target.md) | Argon TDCIS target for the TDSE response | In progress | Feature |
 | [57](sep-0057-transverse-index-structure.md) | A transverse index profile on the free-space grids | Accepted | Feature |
 
 ## Archived

@@ -6,7 +6,7 @@
 | **Title** | Argon TDCIS target for the TDSE response |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-05) |
-| **Status** | Accepted |
+| **Status** | In progress |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); Fable 5.2 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,7 +15,7 @@
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the TDSE response route and its Kerr policies); [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and the consistency check); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the gated, edge-free source) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
+| **Implementation** | Fable 5.2 (AI) for John Travers. Phase 1 on the branches of [#969](https://github.com/LupoLab/solprop/pull/969) and [#977](https://github.com/LupoLab/solprop/pull/977), merged 2026-12-09 (Q5); phases 2 to 4 on `feature/sep-0056-argon-tdcis-target`; started 2026-12-09 |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -1512,8 +1512,109 @@ acceptance. State on 2026-12-08:
 
 ## Part II — Implementation record
 
-No implementation phases have started. The draft implementation of section 3
-predates this proposal and is not a phase report.
+### Phase 1 — Declaration, binding, source, drive band and schema
+
+- **Scope:** phase 1 of §11, 2026-12-05 to 2026-12-09. Implemented by Claude
+  Fable 5.2 for John Travers. By the decision of Q5 the phase was not made on this
+  SEP's branch: it is the two pull requests that predate the proposal, merged on
+  2026-12-09 as 5bce3ee9
+  ([#969](https://github.com/LupoLab/solprop/pull/969), head 8030b597) and 9bada722
+  ([#977](https://github.com/LupoLab/solprop/pull/977), head 198089df). In #977 the
+  decided form of the complement is 8c9c0d86 and the answer to its review 198089df.
+- **Delivered:**
+  - Declaration: `src/solprop/nonlinear/tdse.py` (`TDCISBasis`, `TDSEDriveBand`,
+    `TDSEGasResponse` with `target="argon"`, `model="tdcis"`, the policy
+    `optmat_complement` and `cubic_ratio`), exported from `src/solprop/nonlinear` and
+    `src/solprop/sol.py`; `src/solprop/capabilities.py`.
+  - Translation: `src/solprop/translate/tdse.py` (descriptor schema version 6, with
+    `drive_band` and `cubic_ratio` recorded whether set or not, and
+    `native_remainder`), `src/solprop/translate/tdse_source.py` (the compiled Kerr
+    coefficient of each policy), `problem.py`, `validation.py`.
+  - Binding: `src/solprop/driver/_pyroraptor.py` (`hacc.Argon`, the order asked of
+    the provider), `src/solprop/driver/tdse.py`, `tdse_consistency.py` (the reference
+    species by target), `tdse_run.py`, `simulation.py`,
+    `src/solprop/output/tdse_archive.py`.
+  - Source: `src/solprop/backends/tdse_source.py` (`drive_fields`, the gated cubic
+    replacement of a whole-atom model, and for the complement `_model_cubic`, `_held`
+    and the operands of the rounding floors), with its two callers,
+    `src/solprop/backends/numpy_ref/source.py` and
+    `native/src/solprop_native/_host_source.py`.
+  - Tests: `tests/nonlinear/test_tdse_tdcis_spec.py`,
+    `tests/translate/test_tdse_tdcis_descriptor.py`,
+    `tests/driver/test_tdse_tdcis_binding.py`, `tests/driver/test_tdse_tdcis_run.py`
+    and `tests/backends/test_tdse_tdcis_source.py` (new), the argon fake provider in
+    `tests/hacc_cases.py`, and the tests that name the schema version.
+  - Pages: `docs/guide/media/tdse.md` (the argon section, the drive band and the
+    complement), `docs/dev/architecture.md`, `kernel-contract.md`, `decisions.md`,
+    `dependencies.md`, and three changelog fragments.
+- **Deviations from the proposal:**
+  - *Check 8 is not verified.* Every run test passes on `numpy_ref` and on the
+    native CPU build, but no test compares the two backends' fields. A TDSE run is
+    adaptive, so that comparison is an accuracy envelope and not a summation bound
+    as check 8 says. It moves to Phase 2 with the installed-provider comparison.
+  - *Check 4's two cases for the complement are tested here* and not in Phase 2,
+    with the fake provider: the share $1-r$ on the window's plateau through a run,
+    and a field outside the window at the source assembly.
+  - *The complement's run comparisons are not at rounding.* Check 18 asks for
+    rounding of the sums, and the source assembly is tested to that. The whole-run
+    forms of checks 4 and 18 compare adaptive runs, and take their tolerance from
+    the measured step-size error of the Kerr effect.
+- **Decisions:**
+  - The source functions `atomic_edge_source` and `project_atomic_sources` take the
+    fields that drove the atom as a keyword, required by the complement alone and
+    checked against the result's input identity.
+  - The rounding operand of the subtracted term is its absolute value plus the
+    2-norm bound of its spectral derivative's rounding, held at every sample. It is
+    a bound and it is loose: where the atom's currents are small beside the Kerr
+    current, as in the tests, it sets the floor.
+  - `fft_constant_qualified` in the edge diagnostic is false when the complement's
+    derivative is taken on a length that is not 2-, 3- and 5-smooth. An atomic
+    window's sample count is not chosen to be smooth, so this is the usual case.
+  - A TDSE run's comparisons with another run are accuracy envelopes
+    (`tests/march_bounds.py`), set from a run at a hundredth of the tolerance.
+- **Verification:**
+  - CI on 198089df, the last head before the merge: every lane passed (42 checks,
+    one skipped), the full gate, the slow and coverage lanes and the native builds
+    among them. This is the check of record. The merge commits on `main` were not
+    checked again by me.
+  - Check 1: the refusals, identity and descriptor of each policy, and the cubic
+    replacement's and the native control's source against their closed forms.
+  - Check 11: one evaluation of an all-pass band at `2 fft_bound(n)`; whole runs
+    inside the envelope $4.4\times10^{-7}$ (four times the run's departure of
+    $1.1\times10^{-7}$ from its reference), with a measured departure of zero; a
+    band from 700 to 600 nm departs by $1.6\times10^{-2}$.
+  - Check 18: the closed form at the source assembly; an instantaneous atom, whose
+    current cancels to $2\times10^{-15}$ of the subtracted term at the source and
+    whose run equals the Kerr-only run to $1.6\times10^{-8}$ of the Kerr effect, on
+    the plateau of a 40 fs window and in the tapers of a 14 fs one, with and without
+    a drive band; the first form recovered to $4\times10^{-16}$ of the share.
+  - Check 4 for the complement: the share $1-r$ to $2.8\times10^{-8}$ of the Kerr
+    effect, against an envelope of $2\times10^{-6}$.
+  - Deliberate mistakes patched into the source assembly once, none kept as a
+    test: the subtracted term formed before the gate, the edge array without it, a
+    flipped sign, no subtraction, and a band weight of $1-10^{-4}$. Each fails the
+    tests, the first four at the source and through a run on both backends.
+  - Independent AI review of 8c9c0d86 (Opus 5.5): no blocking finding; its six
+    points and the answers are in the description of #977.
+  - Not run: any propagation with an installed provider in the decided form. The
+    runs of sections 4.4 and 4.7 used the cubic replacement or the first form.
+- **Sources checked:** none in this phase. The ratio $r$ is declared by the user
+  and the guide's value, 0.4682, is section 4.7's.
+- **Limitations:**
+  - Research status. CI has no provider, so every test here uses the fake one.
+  - Nothing compares the declared $r$ with the model (check 17, Phase 3).
+  - The band rule of section 4.4 is not enforced (Phase 3).
+  - The provider's presets cannot be named; a basis is given in full (Phase 2).
+- **Open questions:** none new. Q6 is carried by Phase 4.
+- **Cost:** 39 files, 3,759 lines added and 378 removed between `main` before the
+  two merges and after them, this document excluded: 1,154 added and 298 removed
+  under `src` and `native`, 2,240 and 63 under `tests`, 365 and 17 in pages and
+  fragments. `poe size` was not run.
+- **Handoff:** Phase 2 needs the provider's first release with phase 6 of its
+  REP 6 for the minimum version (Q10); the presets by name (Q3) and the rule's new
+  name (Q9) do not wait for it. The check that a first-form run of section 4.7
+  cannot be mistaken for a decided-form run rests on its commit: both forms have
+  the same version-6 descriptor.
 
 ## Part III — History
 
@@ -1615,6 +1716,8 @@ predates this proposal and is not a phase report.
   bound had been counted from six steps where the run takes 234. Check 11 now
   asks for the rounding bound on one evaluation and an accuracy envelope on
   whole runs. The maintainer accepted the correction the same day.
+- 2026-12-09: Accepted with the merge of #973. Phase 1 reported in Part II, after
+  the merge of #969 and #977; status In progress.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
