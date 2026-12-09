@@ -21,6 +21,7 @@ from solprop.driver.simulation import Simulation
 from solprop.grid import RadialGrid, TimeGrid
 from solprop.linear import Frame
 from solprop.spatial import EVANESCENT_RATE, SpatialMedium
+from solprop.stats import StatsSpec
 from solprop.stepper import PIController
 from solprop.transverse_profile import PowerLawProfile
 
@@ -118,6 +119,10 @@ def guided_run(
     grid, field, *, spacing, medium=None, rtol=1e-10, save_planes=None, **settings
 ):
     """Run a launch through the fibre on numpy_ref, linear, to the grid's length."""
+    # The energy alone by default: the widths refuse the radiated tails' signed flux
+    # once it is negative beyond rounding, which the platforms reach differently
+    # (issue #988).
+    settings.setdefault("stats", StatsSpec(names=("energy",)))
     chosen = SimulationSettings(
         save_planes=[grid.length] if save_planes is None else save_planes,
         backend="numpy_ref",
