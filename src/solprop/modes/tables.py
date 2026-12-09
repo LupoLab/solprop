@@ -1136,15 +1136,9 @@ class DenseModalTable(Displayed):
         ModeError
             If a frequency or the position lies outside the table.
         """
-        values = np.asarray(omega, dtype=np.float64)
-        if (
-            values.ndim != 1
-            or np.any(values < self.omega[0])
-            or np.any(values > self.omega[-1])
-            or not self.z[0] <= z <= self.z[-1]
-        ):
-            raise ModeError("modal table does not extrapolate frequency or z")
 
+        # Ahead of the range check: a def straight after it takes the test lane's
+        # type-check decorator, which hides the check's passing branch from coverage.
         def _field(name: str) -> Complex[np.ndarray, "n_band n_nodes 3 n_modes"]:
             if self.partial:
                 return self._supported(name, values)
@@ -1155,6 +1149,14 @@ class DenseModalTable(Displayed):
                 else CubicSpline(self.z, along_omega, axis=0, extrapolate=False)(z)
             )
 
+        values = np.asarray(omega, dtype=np.float64)
+        if (
+            values.ndim != 1
+            or np.any(values < self.omega[0])
+            or np.any(values > self.omega[-1])
+            or not self.z[0] <= z <= self.z[-1]
+        ):
+            raise ModeError("modal table does not extrapolate frequency or z")
         return _field("electric"), _field("magnetic")
 
     def flux_metric(

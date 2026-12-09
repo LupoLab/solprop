@@ -32,6 +32,7 @@ from solprop.coupling import (
     ScalarModeBasis,
     couple,
 )
+from solprop.coupling.coupler import _probe_bins
 from solprop.driver import Simulation
 from solprop.exceptions import CouplingError
 from solprop.grid import FreeGrid, RadialGrid
@@ -449,3 +450,22 @@ def test_a_port_holds_its_reference_as_given_and_refuses_one_of_other_columns(
     n_modes, n_pol, n_omega = pair_port.shape
     with pytest.raises(CouplingError, match="port's reference holds"):
         dataclasses.replace(pair_port, shape=(n_modes + 1, n_pol, n_omega))
+
+
+def test_only_a_channel_with_a_limit_inside_the_band_adds_probe_bins():
+    """SEP 55: the bins on each side of a channel's limit join the probes; a channel
+    present over the whole band, or nowhere, has no limit and adds none.
+
+    The peak at bin 4 is off the five evenly spaced picks, so the last bin is not
+    probed: a whole-band row taken for a limit at bin 0 would add it (bin -1).
+    """
+    occupied = np.ones(12, dtype=bool)
+    norm = np.exp(-(((np.arange(12) - 4.0) / 2.0) ** 2))
+    plain = _probe_bins(occupied, norm)
+    assert plain.tolist() == [0, 2, 4, 5, 8]
+    whole, nowhere, raised = np.ones(12, bool), np.zeros(12, bool), np.ones(12, bool)
+    raised[:7] = False
+    unlimited = _probe_bins(occupied, norm, np.stack([whole, nowhere]))
+    assert unlimited.tolist() == plain.tolist()
+    limited = _probe_bins(occupied, norm, np.stack([whole, nowhere, raised]))
+    assert limited.tolist() == [0, 2, 4, 5, 6, 7, 8]

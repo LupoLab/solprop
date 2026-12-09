@@ -203,6 +203,24 @@ def test_noise_given_with_an_input_is_cut_to_each_band(raised):
     assert np.any(noise0[2, 0][_channel_mask(problem)[2]] != 0.0)
 
 
+def test_noise_given_with_an_input_to_a_full_guide_is_not_cut(raised):
+    """With every channel over the whole band nothing is cut: LP0,3 keeps the noise
+    below the limit the raised guide would cut it at."""
+    grid = grin_grid()
+    simulation = _simulation(_guide(3), noise="input", seed=3)
+    state = np.zeros((3, 1, grid.n_omega), dtype=complex)
+    state[0, 0] = grid.active_mask * 1e-3
+    replaced = simulation.with_input(
+        state, noise=_shot_noise("input", grid, 7, n_modes=3)
+    )
+    problem = replaced.translate()
+    noise0 = problem.initial.noise0
+    assert noise0 is not None
+    assert np.all(_channel_mask(problem) == grid.active_mask)
+    below = grid.active_mask & ~_bands(raised, grid)[2]
+    assert np.all(noise0[2, 0][below] != 0.0)
+
+
 def test_a_launch_entirely_below_a_limit_is_refused(raised):
     """Nothing of the named channel's launch is inside its band."""
     grid = grin_grid()
@@ -391,6 +409,22 @@ def test_each_channel_is_warned_of_once_over_the_planes_of_a_run():
     edges = [str(one.message) for one in caught if one.category is ChannelEdgeWarning]
     assert len(edges) == 2
     assert sorted(message.split()[1] for message in edges) == ["LP0,2", "LP0,3"]
+
+
+def test_a_run_with_no_energy_warns_of_no_edge(raised):
+    """A plane holding nothing has no fraction at its edges to warn of, and the
+    run divides by no zero total to find one."""
+    grid = grin_grid()
+    simulation = _simulation(raised).with_input(
+        np.zeros((3, 1, grid.n_omega), dtype=complex)
+    )
+    assert "edge_energy" in simulation.run_request().observation.stats.names
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ChannelEdgeWarning)
+        warnings.simplefilter("error", RuntimeWarning)
+        output = cast("MemoryOutput", simulation.run(progress="none"))
+    for plane in output.planes():
+        assert float(np.asarray(plane.stats["physical_energy"])) == 0.0
 
 
 def test_the_default_threshold_is_the_guide_s_constant():

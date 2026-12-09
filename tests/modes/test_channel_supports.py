@@ -19,20 +19,30 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 from scipy.interpolate import CubicSpline
+from scipy.linalg import dft
 
 from solprop.constants import C
 from solprop.exceptions import ChannelSupportWarning, ModeError, NoZeroDispersionError
 from solprop.modes import GradedIndexProvider, IndexMaterial, PowerLawPermittivity
 from solprop.modes.base import zdw
 from solprop.modes.graded_index import MAX_EXTERIOR_TAIL_FRACTION
-from solprop.modes.guide import ModalGuide, ModalSampling, ProviderChannelMode
+from solprop.modes.guide import (
+    ModalGuide,
+    ModalSampling,
+    ProviderChannelMode,
+    _check_cutoff,
+    edge_bands,
+)
 from solprop.modes.tables import (
+    DenseModalTable,
+    align_modal_sample,
     channel_supports,
     raised_supports,
     sample_modal_table,
     transformed_sample,
 )
-from solprop.modes.vector import PartialModalProvider, masked_sample
+from solprop.modes.vector import ChannelBasis, PartialModalProvider, masked_sample
+from solprop.profiles import Linear
 
 RADIUS = 25e-6
 KNOTS = np.geomspace(2 * np.pi * C / 1.8e-6, 2 * np.pi * C / 0.6e-6, 41)
@@ -398,3 +408,208 @@ def test_a_present_channel_s_area_is_solved_where_a_higher_one_is_absent(guide):
     assert np.isfinite(area) and area > 0.0
     with pytest.raises(ModeError, match="not certified"):
         channels[-1].solved_area(below)
+
+
+# ---------------------------------------------------------------- the refusals
+
+
+def test_a_channel_valid_at_no_knot_is_refused_by_name():
+    valid = np.ones((8, 2), dtype=bool)
+    valid[:, 1] = False
+    with pytest.raises(ModeError, match="LP0,2 is valid at no frequency knot"):
+        channel_supports(valid, labels=["LP0,1", "LP0,2"])
+
+
+def test_a_channel_mask_must_have_one_entry_per_channel(provider, rule):
+    sample = provider.solve(float(KNOTS[-1]), 0.0, nodes=rule)
+    with pytest.raises(ModeError, match=r"must be boolean with shape \(5,\)"):
+        masked_sample(sample, np.ones(4, dtype=bool))
+
+
+def test_tracking_a_partial_sample_refuses_an_unresolved_overlap(provider, rule):
+    sample = provider.solve(float(KNOTS[-1]), 0.0, nodes=rule)
+    reference = masked_sample(sample, np.array([True, True, True, False, False]))
+    # The unitary DFT spreads every channel evenly over all five: each overlap with
+    # the reference is 1/sqrt(5) = 0.447, at or below the dominance threshold of 0.5.
+    mixed = transformed_sample(sample, dft(5, scale="sqrtn"), gauge_id="mixed")
+    with pytest.raises(ModeError, match=r"unresolved: .* keeps only 0\.447"):
+        align_modal_sample(reference, mixed, rule)
+
+
+def _bare(sample):
+    """Return a sample without its reciprocal partners."""
+    return dataclasses.replace(
+        sample, backward_electric=None, backward_magnetic=None, reciprocal_gram=None
+    )
+
+
+def test_a_sample_without_reciprocal_fields_is_masked_without_them(provider, rule):
+    sample = _bare(provider.solve(float(KNOTS[-1]), 0.0, nodes=rule))
+    masked = masked_sample(sample, np.array([True, True, True, True, False]))
+    assert masked.backward_electric is None and masked.backward_magnetic is None
+    assert not np.any(masked.electric[..., 4])
+    assert np.array_equal(masked.electric[..., :4], sample.electric[..., :4])
+
+
+def test_a_partial_table_without_reciprocal_fields_interpolates_the_rest(table):
+    bare = tuple(tuple(_bare(one) for one in row) for row in table.samples)
+    plain = DenseModalTable(table.omega, table.z, bare, table.nodes)
+    assert plain.supports == SUPPORTS
+    omega = float(np.mean(KNOTS[SUPPORTS[-1] : SUPPORTS[-1] + 2]))
+    evaluated = plain.evaluate(omega, 0.0)
+    assert evaluated.backward_electric is None and evaluated.reciprocal_gram is None
+    # The same per-support splines over the same knots: the fields agree bit for bit.
+    assert np.array_equal(evaluated.electric, table.evaluate(omega, 0.0).electric)
+
+
+def test_a_partial_table_at_several_positions_is_refused_on_construction(table):
+    positions = np.linspace(0.0, 1.0, 4)
+    rows = tuple(
+        tuple(dataclasses.replace(one, z=float(z)) for one in table.samples[0])
+        for z in positions
+    )
+    with pytest.raises(ModeError, match="several positions"):
+        DenseModalTable(table.omega, positions, rows, table.nodes)
+
+
+def test_a_partial_table_does_not_extrapolate_a_band(table):
+    for band, z in ((np.array([0.9 * KNOTS[0]]), 0.0), (KNOTS[1:3], 1e-3)):
+        with pytest.raises(ModeError, match="does not extrapolate"):
+            table.evaluate_band(band, z)
+
+
+def test_a_declared_basis_is_refused_on_a_partial_table(provider, rule):
+    # The identity on no block: a basis the tracking admits, so the partial rows are
+    # what refuses it.
+    basis = ChannelBasis(np.eye(5, dtype=complex), (), provider.channel_labels, "plain")
+    with pytest.raises(ModeError, match="a basis is not modelled on a table"):
+        sample_modal_table(
+            provider, KNOTS[12:20], np.array([0.0]), rule, basis=basis, partial=True
+        )
+
+
+@pytest.mark.parametrize("collar", [-0.1, np.nan])
+def test_a_guide_s_collar_is_checked(provider, rule, collar):
+    with pytest.raises(ModeError, match="cutoff_collar is a non-negative relative"):
+        ModalGuide.from_provider(provider, KNOTS, nodes=rule, cutoff_collar=collar)
+
+
+def test_a_guide_s_cutoff_is_checked_past_its_annotation():
+    # The guide's and the sampling's `Literal` annotations refuse it first under the
+    # test hook; production, without the hook, reaches this, their shared check.
+    with pytest.raises(ModeError, match="cutoff must be 'drop' or 'refuse', got 'k"):
+        _check_cutoff("keep")
+
+
+def test_a_moving_guide_refuses_a_limit():
+    provider = dataclasses.replace(
+        _provider(3), radius=Linear(RADIUS, 0.9 * RADIUS, 1e-3)
+    )
+    knots = KNOTS[::4]
+    with pytest.raises(ModeError, match="a moving guide carries every channel"):
+        ModalGuide.from_provider(
+            provider,
+            knots,
+            nodes=provider.node_rule(float(knots[0]), 0.0, n_r=2),
+            limits={"LP0,3": float(knots[5])},
+        )
+
+
+def test_a_rule_short_of_a_channel_naming_no_frequency_is_refused(provider, rule):
+    """With no frequency to solve at, the strict guide refuses the rule itself."""
+    identity = {
+        key: value
+        for key, value in rule.identity.items()
+        if key != "tail_power_bound_omega"
+    }
+    unnamed = dataclasses.replace(rule, identity=identity)
+    start = SUPPORTS[-1]
+    with pytest.raises(ModeError, match="certifies 3 of the 5 channels"):
+        ModalGuide.from_provider(
+            provider, KNOTS[start : start + 8], nodes=unnamed, cutoff="refuse"
+        )
+
+
+def test_a_raised_limit_on_a_guide_with_a_degenerate_block_is_refused(rule):
+    # Every channel is bound over these knots, so the table is tracked with the
+    # block; the raised limit then makes LP03 partial, which the block does not model.
+    with pytest.raises(ModeError, match="LP0,3 is absent from part of the band"):
+        ModalGuide.from_provider(
+            _provider(3),
+            KNOTS[10:30],
+            nodes=rule,
+            degenerate_blocks=((1, 2),),
+            limits={"LP0,3": float(KNOTS[20])},
+        )
+
+
+def test_a_limit_whose_rule_declares_no_tail_reports_none(monkeypatch, provider, rule):
+    """A channel whose certificate is taken from a rule declaring no tail has none."""
+    solved = GradedIndexProvider.node_rule
+
+    def untailed(self, *args, **kwargs):
+        own = solved(self, *args, **kwargs)
+        identity = {k: v for k, v in own.identity.items() if k != "tail_power_bound"}
+        return dataclasses.replace(own, identity=identity)
+
+    monkeypatch.setattr(GradedIndexProvider, "node_rule", untailed)
+    # The guide's own rule certifies LP01 to LP03; LP04 (uncertified) and LP05 (from
+    # knot 4) take their certificates from the provider's rule, which has no tail.
+    with pytest.warns(ChannelSupportWarning, match="LP0,5"):
+        guide = ModalGuide.from_provider(provider, KNOTS[12:], nodes=rule)
+    report = _sampling(guide).limit_report
+    assert [one.knot for one in report] == [0, 0, 0, 0, SUPPORTS[-1] - 12]
+    assert [one.tail_fraction is None for one in report] == [False] * 3 + [True] * 2
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"limit": float(KNOTS[3])}, "the first frequency of its own table"),
+        ({"collar": -0.1}, "collar's width is non-negative and finite"),
+    ],
+)
+def test_a_channel_s_limit_and_collar_are_checked(guide, changes, message):
+    with pytest.raises(ModeError, match=message):
+        dataclasses.replace(_channels(guide)[-1], **changes)
+
+
+def test_a_collar_needs_a_limit(guide):
+    assert _channels(guide)[0].limit is None
+    with pytest.raises(ModeError, match="has one only above a limit"):
+        dataclasses.replace(_channels(guide)[0], collar=0.1)
+
+
+def test_a_sampling_s_support_must_leave_four_knots(guide):
+    for last in (len(KNOTS) - 3, -1):
+        with pytest.raises(ModeError, match="leaves at least 4 of the 41"):
+            dataclasses.replace(_sampling(guide), supports=(0, 0, 0, 7, last))
+
+
+def test_a_channel_limit_prints_its_channel_and_frequency(guide):
+    limit = _sampling(guide).limit_report[-1]
+    assert repr(limit).startswith("ChannelLimit(LP0,5, from ")
+    printed = str(limit)
+    assert printed.startswith("ChannelLimit: LP0,5")
+    assert f"{limit.omega:.6e} rad/s" in printed and "gram defect" in printed
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"width": 0.0}, "width is positive and finite"),
+        ({"width": np.inf}, "width is positive and finite"),
+        ({"resolution": -1.0}, "resolution is finite and not negative"),
+        ({"resolution": np.nan}, "resolution is finite and not negative"),
+    ],
+)
+def test_an_edge_band_s_width_and_resolution_are_checked(guide, changes, message):
+    with pytest.raises(ModeError, match=message):
+        edge_bands(guide, **changes)
+
+
+def test_the_zero_dispersion_search_refuses_a_window_outside_the_support(guide):
+    mode = _channels(guide)[-1]
+    longest = 2 * np.pi * C / mode.support[0]
+    with pytest.raises(NoZeroDispersionError, match="the mode is present only from"):
+        zdw(mode, wavelength_limits=(1.1 * longest, 1.8e-6))

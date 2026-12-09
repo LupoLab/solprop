@@ -218,6 +218,36 @@ def test_a_mask_with_a_channel_present_nowhere_is_refused(partial):
         problem._check_channel_mask(bad)
 
 
+@pytest.mark.parametrize(
+    ("spoil", "message"),
+    [
+        ("short", r"channel_mask is \(4, \d+\), one row per channel"),
+        ("outside", "holds a bin outside the active band"),
+        ("frame", "first channel sets the frame"),
+        ("gap", "not the active band from one limit up"),
+    ],
+)
+def test_a_mask_that_is_not_each_channel_s_band_from_a_limit_is_refused(
+    partial, spoil, message
+):
+    """Each row is the active band from one limit up, and the first is all of it."""
+    grid = grin_grid()
+    problem, _ = _problem(partial, np.zeros((4, 1, grid.n_omega), dtype=complex))
+    bad = channel_mask_of(problem).copy()
+    present = np.flatnonzero(bad[3])
+    match spoil:
+        case "short":  # one row fewer than the state has channels
+            bad = bad[:3]
+        case "outside":  # present where the grid is inactive
+            bad[3, ~grid.active_mask] = True
+        case "frame":  # the frame channel over the partial channel's band
+            bad[0] = bad[3]
+        case _:  # a gap inside the partial channel's band
+            bad[3, present[present.size // 2]] = False
+    with pytest.raises(TranslationError, match=message):
+        problem._check_channel_mask(bad)
+
+
 def _spied(backend, problem):
     """Record every nonlinear evaluation's absent bins on a backend's workspace."""
     workspace = backend._workspace
@@ -440,16 +470,25 @@ def test_the_channel_collar_is_the_grid_collar_s_conversion_of_its_window():
     assert np.all(channel_collar_rate(omega, limit, 0.0, length) == 0.0)
 
 
-def test_the_collar_reaches_a_partial_channel_s_operator_and_no_other():
+COLLAR = 0.05
+"""The channel collar's width, a fraction of the limit."""
+
+
+@pytest.fixture(scope="module")
+def collared():
+    """The raised guide, LP0,3 given a channel collar above its limit."""
+    grid = grin_grid()
+    return _guide(3, limits={"LP0,3": float(grid.omega0)}, cutoff_collar=COLLAR)
+
+
+def test_the_collar_reaches_a_partial_channel_s_operator_and_no_other(raised, collared):
     """V19 through the route: only LP0,3, only over its window."""
     grid = grin_grid()
-    width = 0.05
-    plain = _guide(3, limits={"LP0,3": float(grid.omega0)})
-    collared = _guide(3, limits={"LP0,3": float(grid.omega0)}, cutoff_collar=width)
+    width = COLLAR
     assert sampling_of(collared).identity["cutoff_collar"] == width
     state = np.zeros((3, 1, grid.n_omega), dtype=complex)
     boundary = absorber(grid)
-    without, _ = _problem(plain, state, absorber=boundary)
+    without, _ = _problem(raised, state, absorber=boundary)
     with_collar, _ = _problem(collared, state, absorber=boundary)
     a = np.asarray(without.linear.phi_constant)
     b = np.asarray(with_collar.linear.phi_constant)
@@ -459,6 +498,13 @@ def test_the_collar_reaches_a_partial_channel_s_operator_and_no_other():
         grid.omega, limit, width, boundary.reference_length
     )
     np.testing.assert_allclose(b[2, 0] - a[2, 0], expected, rtol=1e-12, atol=1e-9)
+
+
+def test_a_channel_collar_without_an_absorber_is_refused(collared):
+    """The collar's rate is over the grid collar's reference length: none, refused."""
+    grid = grin_grid()
+    with pytest.raises(TranslationError, match="this run has no absorber"):
+        _problem(collared, np.zeros((3, 1, grid.n_omega), dtype=complex))
 
 
 def _reference(guide, grid):

@@ -194,6 +194,20 @@ def test_a_port_s_profiles_describe_its_columns():
         port_of(profiles=profiles)
 
 
+def test_a_port_s_channel_mask_is_its_columns_and_bins():
+    """SEP 55: the mask is held read-only and read per bin; another shape is
+    refused."""
+    grid = grid_of()
+    mask = np.zeros((1, grid.n_omega), dtype=bool)
+    mask[0, grid.n_omega // 2 :] = True
+    port = port_of(channel_mask=mask)
+    assert port.channel_mask is not None and not port.channel_mask.flags.writeable
+    assert port.present(0).tolist() == [False]
+    assert port.present(grid.n_omega - 1).tolist() == [True]
+    with pytest.raises(CouplingError, match=r"channel mask is \(n_modes, n_omega\)"):
+        port_of(channel_mask=np.ones((2, grid.n_omega), dtype=bool))
+
+
 def test_a_launch_of_unknown_metric_cannot_be_checked_for_its_medium():
     port = port_of()
     unknown = dataclasses.replace(

@@ -13,6 +13,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from legacy_geometry import LEGACY_GRID
+from runtime_types import unchecked
 from solprop import fourier, stats
 from solprop.constants import C
 from solprop.exceptions import ModeError, OutputError, ProcessingError, SolpropWarning
@@ -41,6 +42,7 @@ from solprop.stats import (
     zdw,
 )
 from solprop.stats.definitions import _whitened
+from solprop.stats.spec import _check_edges
 
 WAVELENGTH = 800e-9
 FWHM = 30e-15
@@ -913,6 +915,15 @@ def test_a_spec_refuses_edge_bands_it_cannot_use(options, message):
         StatsSpec(**cast("dict[str, Any]", given))
 
 
+@pytest.mark.parametrize(
+    "bands", [np.array([1.0e15, 1.02e15]), np.array([[1.0e15, 1.02e15, 1.04e15]])]
+)
+def test_a_spec_refuses_edge_bands_that_are_not_one_pair_per_row(bands):
+    """The hook refuses the rank first; the spec's own check holds in production."""
+    with pytest.raises(ProcessingError, match=r"one \(lo, hi\) row per channel"):
+        unchecked(_check_edges)(bands, ("LP0,1",), 0.5)
+
+
 def test_edge_energy_is_each_channel_s_energy_in_its_band(field_grid):
     """V18: the statistic against the energy of the field cut to the band, and a
     channel with no band holding none."""
@@ -934,3 +945,10 @@ def test_edge_energy_is_each_channel_s_energy_in_its_band(field_grid):
     )
     collected = collect(spec, field_grid, plane_of(field))
     assert_allclose(collected["edge_energy"], values, rtol=0.0, atol=0.0)
+
+
+def test_edge_energy_needs_one_band_per_channel(field_grid):
+    field = np.stack([gaussian(field_grid, energy_j=ENERGY)[0]] * 2)
+    bands = np.array([[float(field_grid.omega0), 1.02 * float(field_grid.omega0)]])
+    with pytest.raises(OutputError, match="needs one band per channel, 2, got 1"):
+        unchecked(stats.edge_energy)(field_grid, field, bands)

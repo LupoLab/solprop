@@ -118,6 +118,11 @@ def modal_problem():
     return gnlse().translate()
 
 
+@pytest.fixture(scope="module")
+def general_problem():
+    return general().translate()
+
+
 @pytest.fixture(scope="module", params=SPATIAL_KINDS)
 def spatial_problem(request):
     return request.param, spatial(request.param).translate()
@@ -160,10 +165,9 @@ def test_a_modal_route_refuses_another_route_s_transform(spatial_problem):
         ModalRoute(transform=problem.transform)
 
 
-def test_a_modal_route_refuses_general_tables():
-    transform = general().translate().transform
+def test_a_modal_route_refuses_general_tables(general_problem):
     with pytest.raises(TranslationError, match="with general modal tables"):
-        ModalRoute(transform=transform)
+        ModalRoute(transform=general_problem.transform)
 
 
 def test_a_general_route_requires_its_tables(modal_problem):
@@ -172,6 +176,26 @@ def test_a_general_route_requires_its_tables(modal_problem):
             transform=modal_problem.transform,
             channel_mask=np.ones((1, modal_problem.grids.active_mask.size), bool),
         )
+
+
+@pytest.mark.parametrize("spoil", ["dtype", "ndim", "rows"])
+def test_a_general_route_requires_one_boolean_mask_row_per_channel(
+    general_problem, spoil
+):
+    route = general_problem.route
+    assert isinstance(route, GeneralRoute)
+    mask = np.asarray(route.channel_mask)
+    bad = {
+        "dtype": mask.astype(float),
+        "ndim": mask[0],
+        "rows": np.concatenate([mask, mask[:1]]),
+    }[spoil]
+    # The hook refuses a rank or dtype before validate sees it; validate's own check
+    # is what holds in production, so it is run past the hook.
+    copy = dataclasses.replace(route)
+    object.__setattr__(copy, "channel_mask", bad)
+    with pytest.raises(TranslationError, match="one Boolean row per channel"):
+        copy.validate()
 
 
 def test_a_spatial_route_requires_a_geometry_a_measure_and_its_own_kind(

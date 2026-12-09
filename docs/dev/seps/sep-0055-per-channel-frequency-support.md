@@ -1736,6 +1736,15 @@ recorded in Part II when it exists.
     2.25 µm: the example says so. The core is 52 µm, not 50.
   - The SEP 55 links in the manual point to the archive, which this SEP reaches when it
     is `Final` (the last commit).
+- **Coverage:** CI's coverage report, first complete on this phase, found about 45
+  lines and branches of the branch's code unreached, nearly all refusals. Tests now
+  reach each of them, asserting the refusal and its message. Two source changes come
+  with them, neither changing behaviour: a check in `ModalGuide.from_provider` that
+  `provider_channels` already makes became an assertion, and `evaluate_band`'s range
+  check moved below a nested function whose test-lane decorator hid its passing branch
+  from coverage. The tests found one bug: `Recipe.modes()` raised for any channel with
+  a limit, because the difference stencils of `beta2` and `beta3` reached below the
+  support at its first bins. The preview now starts one stencil step above a limit.
 - **Sources checked:** the measured 123.5 THz and the fibre's parameters of [1]
   (§2 and the AI review); the silica dispersion from the package's default law and from
   Malitson's fit.

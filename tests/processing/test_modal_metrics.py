@@ -213,6 +213,20 @@ def test_a_moving_or_mismatched_reference_is_refused_by_name(tables):
         ReferenceTables(tables.tables, None)
     with pytest.raises(OutputError, match="the nodal fields have shapes"):
         channel_amplitudes(zeros[:, :, :-1], zeros[:, :, :-1], tables)
+    # Maps expanded along z, as a moving guide's are: held without a reference, so
+    # there is no one entrance reference to recover an amplitude against.
+    fixed = tables.tables
+    moving = ReferenceTables(
+        dataclasses.replace(
+            fixed,
+            synthesis=np.concatenate([fixed.synthesis] * 2, axis=1),
+            projection=np.concatenate([fixed.projection] * 2, axis=1),
+        ),
+        None,
+    )
+    assert moving.tables.moves
+    with pytest.raises(OutputError, match="an amplitude is recovered on a guide that"):
+        channel_amplitudes(zeros, zeros, moving)
 
 
 # -------------------------------------------------------- energy, flux, intensity

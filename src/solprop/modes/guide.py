@@ -1595,8 +1595,8 @@ class ModalGuide(Displayed):
             else frozenset(one for block in basis.blocks for one in block)
         )
         for channel, mapping in enumerate(declared):
-            if not isinstance(mapping, dict):
-                raise ModeError("a declared channel must be a label mapping")
+            # `provider_channels` above has refused a channel that is not a mapping.
+            assert isinstance(mapping, dict)
             # A declared basis relabels the channels it mixes, and its labels were
             # built from these, so the chain back to the provider is unbroken.
             # Outside its blocks it changes nothing, and a hand-built declaration

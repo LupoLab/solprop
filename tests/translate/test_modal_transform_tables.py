@@ -225,6 +225,17 @@ def test_a_grid_outside_the_table_is_stored_as_an_explicit_zero(reference):
     )
 
 
+def test_a_reference_wholly_outside_the_band_has_a_zero_dual(reference):
+    """With no bin inside the band there is no flux metric to invert: all zero."""
+    table, _, _ = reference
+    above = np.linspace(1.05 * OMEGA, 1.1 * OMEGA, 3)
+    rebuilt = modal_reference(table, above)
+    assert not np.any(rebuilt.inside)
+    dual = rebuilt.coordinate_dual()
+    assert dual.shape == (2, len(rebuilt.weights), 6, 3)
+    assert not np.any(dual)
+
+
 def test_the_maps_are_the_reference_fields_and_the_reciprocal_projection(reference):
     """S is the stored profile; Q carries W^-1, the weights and the 1/4.
 

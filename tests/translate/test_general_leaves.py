@@ -686,6 +686,21 @@ def test_a_delayed_regional_term_is_carried_with_its_kernel_and_support():
         )
 
 
+def test_a_regional_record_with_delayed_terms_does_not_restrict():
+    """Delayed terms are executed on three components; only a Kerr record is cut."""
+    assert kerr_regions().restricted(1).instantaneous_tensor.shape == (1, 1, 1, 1, 1)
+    record = kerr_regions(
+        delayed_tensor=np.zeros((1, 2, 3, 3, 3, 3)),
+        delayed_kernel=np.zeros((1, 1, 1, 2, 16)),
+        kernel_valid_samples=np.zeros((1, 2), dtype=np.int32),
+    )
+    assert record.restricted(3) is record
+    with pytest.raises(
+        TranslationError, match="executed on 3 components and do not restrict to 1"
+    ):
+        record.restricted(1)
+
+
 @pytest.mark.parametrize("chi3", [np.zeros((0, 1, 1)), np.zeros((1, 1, 4))])
 def test_a_regional_susceptibility_is_checked_against_the_responses(chi3):
     with pytest.raises(TranslationError, match="chi3 must have"):
