@@ -142,6 +142,7 @@ def test_zero_contrast_lowers_to_the_run_without_a_profile():
             frame=unframed(grid),
         )
         problem, request = simulation.translate(), simulation.run_request()
+        assert problem.transform.geometry is not None
         assert problem.transform.geometry.profile is None
         assert request.lattice is None
         runs.append(simulation.run().plane_field(-1, convention="fft"))
@@ -206,9 +207,9 @@ def test_energy_does_not_drift_over_ten_units():
         save_planes=list(np.linspace(2 * SPACING, length, 10)),
     )
     weights = SPACE.spectral_weights
-    kz = np.sqrt(
-        (INDEX * long_grid.omega[bins] / C) ** 2 - SPACE.k_r[:, None] ** 2 + 0j
-    ).real
+    kz = np.real(
+        np.sqrt((INDEX * long_grid.omega[bins] / C) ** 2 - SPACE.k_r[:, None] ** 2 + 0j)
+    )
     energies = []
     for plane in range(len(output["z"])):
         values = output.plane_field(plane, convention="fft")[:, 0, bins]
@@ -669,7 +670,9 @@ def test_the_production_configuration_runs_and_its_two_marches_agree(power, boun
         output = simulation.run()
         ends.append(output.plane_field(-1))
         if integrator is not None:
-            intervals = 2 * int(np.sum(simulation.run_request().lattice.units))
+            lattice = simulation.run_request().lattice
+            assert lattice is not None
+            intervals = 2 * int(np.sum(lattice.units))
             assert int(np.sum(output["step_history/counts"])) == intervals
     # RK4 against DOPRI5 at rtol 1e-8 on the same lattice: their difference is RK4's
     # error at one interval a step (DOPRI5's own, against rtol 1e-11, is 1e-8). Over

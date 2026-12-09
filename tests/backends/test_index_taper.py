@@ -75,6 +75,7 @@ def test_a_slow_taper_carries_its_fundamental_mode_and_records_its_reflection():
     closed = 0.25 * math.log(
         (1 - 2 * CONTRAST * NARROW**2 / WIDE**2) / (1 - 2 * CONTRAST)
     )
+    assert request.profile_path is not None
     assert request.profile_path.variation == pytest.approx(closed, rel=1e-12)
     hankel = SPACE.hankel
     j1 = hankel.j1
@@ -128,6 +129,7 @@ def test_a_taper_beyond_the_adiabatic_budget_is_refused():
 def test_a_taper_s_lattice_follows_its_ray_period():
     _, simulation = _taper_run(5e-3)
     lattice = simulation.run_request().lattice
+    assert lattice is not None
     # The ray period falls in proportion to the radius: the last segment's interval
     # is shorter than the first's by about 18/26 (each segment takes the shortest
     # local spacing inside it, rounded up to a whole number of units).

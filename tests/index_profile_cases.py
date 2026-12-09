@@ -51,7 +51,7 @@ def mode_launch(grid: TimeGrid, bins, orders):
     field = np.zeros((SPACE.n_r, 1, grid.n_omega), dtype=complex)
     guides = []
     for index, order in zip(bins, orders, strict=True):
-        k = INDEX * grid.omega[index] / C
+        k = float(INDEX * grid.omega[index] / C)
         # The routes' evanescent columns decay at the capped rate and advance no phase.
         guide = Guide(
             "radial",

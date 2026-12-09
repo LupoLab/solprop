@@ -18,8 +18,9 @@ from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
 from solprop.stepper import FixedSchedule, LowStorageRungeKutta, Multistep
-from solprop.stepper.lattice import PlaneKind
+from solprop.stepper.lattice import PlaneKind, PlaneLattice
 from solprop.translate.index_profile import (
+    IndexProfile,
     default_plane_spacing,
     gradient_term,
     local_shape,
@@ -47,16 +48,30 @@ def _simulation(space=None, medium=None, **settings):
     )
 
 
+def _lowered(problem) -> IndexProfile:
+    """Return a problem's lowered profile, which these runs all carry."""
+    geometry = problem.transform.geometry
+    assert geometry is not None
+    assert geometry.profile is not None
+    return geometry.profile
+
+
+def _lattice(request) -> PlaneLattice:
+    """Return a run request's lattice, which these runs all carry."""
+    assert request.lattice is not None
+    return request.lattice
+
+
 def test_profile_lowers_to_its_parameters_and_its_lattice():
     simulation = _simulation()
     problem, request = simulation.translate(), simulation.run_request()
-    profile = problem.transform.geometry.profile
+    profile = _lowered(problem)
     assert profile.form == "power_law"
     assert (profile.radius, profile.contrast, profile.exponent) == (26e-6, 0.0088, 2.0)
     assert profile.aperture == pytest.approx(math.sqrt(2 * 0.0088), rel=1e-15)
     # Zero off the active band, so an envelope grid's far bins never touch the law.
     assert np.all(profile.wavenumber[~GRID.active_mask] == 0)
-    lattice = request.lattice
+    lattice = _lattice(request)
     assert lattice.z_end == LENGTH
     # The default spacing, z_p / 20, caps the interval and the step.
     assert lattice.longest_interval <= Z_P / 20
@@ -67,7 +82,9 @@ def test_profile_lowers_to_its_parameters_and_its_lattice():
 def test_low_storage_takes_the_lattice_as_its_schedule():
     simulation = _simulation(integrator=LowStorageRungeKutta())
     request = simulation.run_request()
-    assert np.array_equal(request.stepper.schedule.edges, request.lattice.edges())
+    schedule = request.stepper.schedule
+    assert schedule is not None
+    assert np.array_equal(schedule.edges, _lattice(request).edges())
 
 
 def test_default_spacing_is_a_twentieth_of_the_self_imaging_period():
@@ -84,7 +101,7 @@ def test_local_shape_and_gradient_term_are_the_closed_forms():
 
 def test_obliquity_is_the_windowed_factor_and_zero_beyond_the_window():
     simulation = _simulation()
-    profile = simulation.translate().transform.geometry.profile
+    profile = _lowered(simulation.translate())
     k = np.real(profile.wavenumber[profile.active])
     k_perp = np.linspace(0, 0.9, 400) * k[0]
     factor = obliquity(profile, k_perp**2)[:, profile.active][:, 0]
@@ -112,7 +129,7 @@ def test_a_constant_phase_plane_is_exactly_a_constant_radially():
     rng = np.random.default_rng(5)
     state = rng.normal(size=problem.shape) + 1j * rng.normal(size=problem.shape)
     after = planes.apply(state, PlaneKind.MIDDLE, 31e-6)
-    profile = flat.transform.geometry.profile
+    profile = _lowered(flat)
     weight, _ = plane_weights(PlaneKind.MIDDLE, 31e-6)
     phase = np.exp(
         -1j * weight * local_shape(np.array([0.0088]))[0] * profile.wavenumber
@@ -224,7 +241,10 @@ def test_a_planar_grid_takes_no_profile():
     # from_planar takes no medium, so only a hand-built simulation reaches this.
     from backend_corpus_cases import planar  # noqa: PLC0415
 
-    simulation = planar("numpy_ref", None)
+    simulation = planar(
+        "numpy_ref",
+        None,  # pyright: ignore[reportArgumentType]  # the route's default stepper
+    )
     # The attribute is fixed once a simulation is built; this one is built by hand.
     object.__setattr__(simulation, "_medium", SpatialMedium(1.45, profile=FIBRE))
     with pytest.raises(TranslationError, match="planar grid"):
@@ -235,7 +255,7 @@ def test_line_and_cartesian_grids_lower_the_profile():
     line = _simulation(space=LineGrid(40e-6, 72)).translate()
     plane = _simulation(space=FreeGrid(40e-6, 72, 40e-6, 72)).translate()
     for problem in (line, plane):
-        assert problem.transform.geometry.profile is not None
+        _lowered(problem)
 
 
 def test_native_holds_a_profile():
@@ -262,7 +282,7 @@ def test_remainder_bound_is_the_window_edge_factor_and_refuses_a_long_step():
         remainder_rate_bound,
     )
 
-    profile = _simulation().translate().transform.geometry.profile
+    profile = _lowered(_simulation().translate())
     k = np.real(profile.wavenumber[profile.active])
     factor = obliquity(profile, np.linspace(0, 0.5, 2000) ** 2 * k[-1] ** 2)
     u = abs(local_shape(np.array([0.0088]))[0])

@@ -871,6 +871,18 @@ def profile_path(
     # with the planes, so a stack of every sample at every point would grow as their
     # square (a metre's 30 000 planes would hold gigabytes).
     def log_index(z: float) -> Float[np.ndarray, " n_points"]:
+        """Return ``ln(k + U) - ln k`` at every point at ``z``.
+
+        Parameters
+        ----------
+        z : float
+            Position along the run in m.
+
+        Returns
+        -------
+        numpy.ndarray
+            One value a point, dimensionless.
+        """
         return 0.5 * np.log1p(-2 * profile.contrast_shape(x, y, z))
 
     previous = log_index(float(samples[0]))
