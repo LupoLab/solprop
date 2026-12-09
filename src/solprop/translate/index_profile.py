@@ -29,8 +29,10 @@ from typing import Literal
 import numpy as np
 from jaxtyping import Bool, Complex, Float
 
+from solprop.adiabatic import AdiabaticAccuracy, field_error_bound, reflection_bound
 from solprop.exceptions import TranslationError
 from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
+from solprop.profiles import ZProfile
 from solprop.spatial import SpatialMedium
 from solprop.stepper.lattice import PlaneLattice, layout_lattice
 from solprop.transverse_profile import (
@@ -47,6 +49,7 @@ __all__ = [
     "WINDOW_MULTIPLE",
     "WINDOW_ROLLOFF",
     "IndexProfile",
+    "ProfilePath",
     "check_remainder_step",
     "default_plane_spacing",
     "gradient_term",
@@ -55,6 +58,7 @@ __all__ = [
     "lower_profile",
     "obliquity",
     "profile_lattice",
+    "profile_path",
     "remainder_rate_bound",
 ]
 
@@ -218,7 +222,9 @@ def remainder_rate_bound(profile: IndexProfile) -> float:
     q = min((profile.window_multiple * profile.aperture) ** 2, 1.0 - 1e-12)
     root = math.sqrt(1 - q)
     factor = q / (root * (root + 1))
-    u = float(abs(local_shape(np.array([profile.contrast]))[0]))
+    # The largest contrast along the path: the aperture's, 2 A^2 = 4 max Delta.
+    largest = 0.5 * profile.aperture**2
+    u = float(abs(local_shape(np.array([largest]))[0]))
     return factor * float(np.max(np.abs(profile.wavenumber))) * u
 
 
@@ -377,10 +383,12 @@ def lower_profile(
     coordinates = _coordinates(space)
     x, y = coordinates[:, 0], coordinates[:, 1]
     if isinstance(profile, PowerLawProfile):
-        if profile.contrast == 0:
+        if profile.vanishes:
             return None
         _check_power_law(profile, space)
-        largest = profile.contrast
+        # The window is fixed along the path at the largest aperture it reaches
+        # (SEP 57 section 4.7), so that the conserved form is one form.
+        largest = profile.max_contrast
         shape = np.empty(0)
         gradient = np.empty((2, 0))
     else:
@@ -397,12 +405,13 @@ def lower_profile(
     wavenumber[active] = np.conj(np.sqrt(square[active]))
     aperture = math.sqrt(2 * largest)
     _check_aperture(space, float(np.max(np.real(wavenumber))), aperture)
+    entrance = profile.at(0.0) if isinstance(profile, PowerLawProfile) else None
     return IndexProfile(
-        form="power_law" if isinstance(profile, PowerLawProfile) else "separable",
-        centre=profile.centre if isinstance(profile, PowerLawProfile) else (0.0, 0.0),
-        exponent=profile.exponent if isinstance(profile, PowerLawProfile) else 2.0,
-        radius=profile.radius if isinstance(profile, PowerLawProfile) else 1.0,
-        contrast=largest,
+        form="power_law" if entrance is not None else "separable",
+        centre=entrance.centre if entrance is not None else (0.0, 0.0),
+        exponent=entrance.exponent if entrance is not None else 2.0,
+        radius=entrance.radius_at(0.0) if entrance is not None else 1.0,
+        contrast=entrance.contrast_at(0.0) if entrance is not None else largest,
         shape=shape,
         gradient=gradient,
         wavenumber=wavenumber,
@@ -450,6 +459,7 @@ def _check_aperture(
 
 
 def _check_power_law(profile: PowerLawProfile, space: RadialGrid | FreeGrid) -> None:
+    widest = max(profile.radius_at(float(z)) for z in profile.samples())
     if isinstance(space, RadialGrid):
         if profile.centre != (0.0, 0.0):
             msg = (
@@ -458,10 +468,10 @@ def _check_power_law(profile: PowerLawProfile, space: RadialGrid | FreeGrid) -> 
             )
             raise TranslationError(msg)
         outer = float(space.outer_radius)
-        if outer <= profile.radius:
+        if outer <= widest:
             msg = (
                 f"the grid's outer radius, {outer:.4g} m, lies inside the core of "
-                f"radius {profile.radius:.4g} m: the cladding must be on the grid"
+                f"radius {widest:.4g} m: the cladding must be on the grid"
             )
             raise TranslationError(msg)
         return
@@ -470,11 +480,11 @@ def _check_power_law(profile: PowerLawProfile, space: RadialGrid | FreeGrid) -> 
     ]
     if not isinstance(space, LineGrid):
         reach.append(float(np.max(np.abs(space.y - profile.centre[1]))))
-    if min(reach) <= profile.radius:
+    if min(reach) <= widest:
         msg = (
             f"the grid's half-width about the profile's centre, {min(reach):.4g} m, "
-            f"lies inside the core of radius {profile.radius:.4g} m: the cladding must "
-            "be on the grid"
+            f"lies inside the core of radius {widest:.4g} m: the cladding must be on "
+            "the grid"
         )
         raise TranslationError(msg)
 
@@ -628,6 +638,8 @@ def profile_lattice(
     TranslationError
         If the spacing is above :func:`largest_plane_spacing`.
     """
+    if isinstance(profile, PowerLawProfile) and profile.varies:
+        return _taper_lattice(profile, z_start, save_planes, spacing)
     largest = largest_plane_spacing(profile, space)
     chosen = default_plane_spacing(profile, space) if spacing is None else spacing
     if not math.isfinite(chosen):
@@ -648,3 +660,212 @@ def profile_lattice(
         spacing=chosen,
         save_planes=save_planes,
     )
+
+
+TAPER_CHUNKS_PER_PERIOD = 4
+"""How many lattice segments a shortest ray period of a taper is cut into, at least.
+
+Within a segment the units are equal, of the segment's smallest local spacing; the
+lattice follows the profile from segment to segment (SEP 57 section 4.7).
+"""
+
+
+def _local_spacing(profile: PowerLawProfile, z: Float[np.ndarray, " n"]) -> np.ndarray:
+    """Return the default interval at each position, a fortieth of the ray period.
+
+    Also a fortieth of the length over which the profile changes, ``1 / |d ln a / dz|``
+    and ``1 / |d ln Delta / dz|``, estimated by differences on the samples.
+    """
+    periods = np.array([profile.at(float(one)).shortest_ray_period for one in z])
+    spacing = periods / DEFAULT_PLANES_PER_PERIOD
+    if z.size > 1:
+        for path in (profile.radius, profile.contrast):
+            if not isinstance(path, ZProfile):
+                continue
+            values = np.asarray(path(z), dtype=np.float64)
+            rate = np.abs(np.gradient(np.log(np.maximum(values, 1e-300)), z))
+            with np.errstate(divide="ignore"):
+                spacing = np.minimum(spacing, np.where(rate > 0, 1 / rate, np.inf) / 40)
+    return spacing
+
+
+def _taper_lattice(
+    profile: PowerLawProfile,
+    z_start: float,
+    save_planes: Float[np.ndarray, " n_z"],
+    spacing: float | None,
+) -> PlaneLattice:
+    """Lay out a taper's planes: segments of equal units, the units following it."""
+    z_end = float(np.max(save_planes))
+    probe = np.linspace(z_start, z_end, 257)
+    local = _local_spacing(profile, probe)
+    shortest = float(np.min(local)) * DEFAULT_PLANES_PER_PERIOD
+    chunk = shortest / TAPER_CHUNKS_PER_PERIOD
+    cuts = [z_start, z_end]
+    cuts += [float(p) for p in save_planes if z_start < p < z_end]
+    for path in (profile.radius, profile.contrast):
+        if isinstance(path, ZProfile):
+            cuts += [float(b) for b in path.breakpoints if z_start < b < z_end]
+    count = max(1, math.ceil((z_end - z_start) / chunk))
+    cuts += list(np.linspace(z_start, z_end, count + 1)[1:-1])
+    edges = np.unique(np.asarray(cuts, dtype=np.float64))
+    # Saved planes are copied as given, never re-derived from a sum.
+    for plane in save_planes:
+        edges[np.argmin(np.abs(edges - plane))] = plane
+    starts, ends = edges[:-1], edges[1:]
+    units = []
+    for start, end in zip(starts, ends, strict=True):
+        inside = np.linspace(start, end, 5)
+        allowed = float(np.min(_local_spacing(profile, inside)))
+        chosen = allowed if spacing is None else min(spacing, 2 * allowed)
+        if spacing is not None and spacing > 2 * allowed * (1 + 1e-12):
+            msg = (
+                f"index_planes={spacing:.4g} m is above the largest spacing the taper "
+                f"admits at z = {start:.4g} m, {2 * allowed:.4g} m (a twentieth of "
+                "its local ray period)"
+            )
+            raise TranslationError(msg)
+        units.append(max(1, math.ceil((end - start) / (2 * chosen) * (1 - 1e-12))))
+    return PlaneLattice(starts, ends, np.asarray(units, dtype=np.int64))
+
+
+@dataclass(frozen=True, eq=False)
+class ProfilePath:  # numpydoc ignore=PR02
+    """A taper's numbers at each plane and at each interval's centre (SEP 57 4.5).
+
+    What varies along z reaches a kernel as a few numbers a plane, never as a field:
+    a power law's radius and contrast at each plane of the lattice, for its phase,
+    and at the centre of each interval, for the remainder there (section 4.7).
+
+    Parameters
+    ----------
+    radius, contrast : numpy.ndarray
+        At each plane, m and dimensionless, shape ``(n_planes,)``.
+    centre_radius, centre_contrast : numpy.ndarray
+        At each interval's centre, shape ``(n_planes - 1,)``.
+    variation : float
+        The certificate's ``Lambda``, half the largest total variation of
+        ``ln(k + U)`` along the path over the grid's points (section 4.7).
+
+    Raises
+    ------
+    TranslationError
+        If the lengths disagree or a value is out of range.
+    """
+
+    radius: Float[np.ndarray, " n_planes"]
+    contrast: Float[np.ndarray, " n_planes"]
+    centre_radius: Float[np.ndarray, " n_intervals"]
+    centre_contrast: Float[np.ndarray, " n_intervals"]
+    variation: float
+
+    def __post_init__(self) -> None:
+        """Own read-only arrays and check their lengths."""
+        arrays = {}
+        for name in ("radius", "contrast", "centre_radius", "centre_contrast"):
+            values = np.array(getattr(self, name), dtype=np.float64)
+            values.setflags(write=False)
+            arrays[name] = values
+            object.__setattr__(self, name, values)
+        planes = arrays["radius"].size
+        if (
+            arrays["contrast"].size != planes
+            or arrays["centre_radius"].size != planes - 1
+            or arrays["centre_contrast"].size != planes - 1
+            or np.any(arrays["radius"] <= 0)
+            or np.any(arrays["centre_radius"] <= 0)
+        ):
+            raise TranslationError("a profile path takes one number a plane, positive")
+
+    def record(self) -> dict[str, object]:
+        """Return the path as plain values for a run's record.
+
+        Returns
+        -------
+        dict
+            Its arrays as lists and its variation.
+        """
+        return {
+            "radius": self.radius.tolist(),
+            "contrast": self.contrast.tolist(),
+            "variation": self.variation,
+        }
+
+
+def profile_path(
+    profile: TransverseProfile,
+    space: RadialGrid | FreeGrid,
+    lattice: PlaneLattice,
+    accuracy: AdiabaticAccuracy,
+) -> ProfilePath | None:
+    """Return a taper's numbers on its lattice, refusing one that reflects too much.
+
+    The light a changing index reflects is bounded by the routes' adiabatic
+    certificate applied to the local wavenumber ``k + U`` at every point
+    (:mod:`solprop.adiabatic`, SEP 57 section 4.7): ``Lambda`` is half the total
+    variation of ``ln(k + U) = ln k + ln(1 - 2 Delta f) / 2`` along the path at a
+    fixed point, largest over the points; ``k`` cancels where the contrast does not
+    depend on frequency. A path that rises and falls is counted in full.
+
+    Parameters
+    ----------
+    profile : solprop.transverse_profile.PowerLawProfile or SeparableProfile
+        The profile.
+    space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
+        The grid whose points the certificate is taken at.
+    lattice : solprop.stepper.lattice.PlaneLattice
+        The run's planes.
+    accuracy : solprop.adiabatic.AdiabaticAccuracy
+        The budgets the reflection and the forward field's error must meet.
+
+    Returns
+    -------
+    ProfilePath or None
+        The path, or ``None`` for a profile that does not vary.
+
+    Raises
+    ------
+    TranslationError
+        If the certificate exceeds a budget.
+    """
+    if not isinstance(profile, PowerLawProfile) or not profile.varies:
+        return None
+    planes = lattice.edges()
+    centres = 0.5 * (planes[:-1] + planes[1:])
+    samples = np.unique(
+        np.concatenate(
+            [
+                planes,
+                profile.samples(),
+                np.linspace(lattice.z_start, lattice.z_end, 2049),
+            ]
+        )
+    )
+    samples = samples[(samples >= lattice.z_start) & (samples <= lattice.z_end)]
+    coordinates = _coordinates(space)
+    x, y = coordinates[:, 0], coordinates[:, 1]
+    logs = np.stack(
+        [0.5 * np.log1p(-2 * profile.contrast_shape(x, y, float(z))) for z in samples]
+    )
+    variation = 0.5 * float(np.max(np.sum(np.abs(np.diff(logs, axis=0)), axis=0)))
+    reflection = float(reflection_bound(variation))
+    error = float(field_error_bound(variation))
+    if reflection > accuracy.reflected_energy or error > accuracy.field_error:
+        msg = (
+            f"the taper's index changes by Lambda = {variation:.3g} along the path at "
+            f"its worst point: it may reflect {reflection:.3g} of the power and change "
+            f"the forward field by {error:.3g}, beyond the adiabatic budgets "
+            f"({accuracy.reflected_energy:g}, {accuracy.field_error:g}). Lengthen "
+            "the taper, or relax adiabatic_accuracy"
+        )
+        raise TranslationError(msg)
+
+    def at(z: Float[np.ndarray, " n"]) -> tuple[np.ndarray, np.ndarray]:
+        return (
+            np.array([profile.radius_at(float(one)) for one in z]),
+            np.array([profile.contrast_at(float(one)) for one in z]),
+        )
+
+    radius, contrast = at(planes)
+    centre_radius, centre_contrast = at(centres)
+    return ProfilePath(radius, contrast, centre_radius, centre_contrast, variation)

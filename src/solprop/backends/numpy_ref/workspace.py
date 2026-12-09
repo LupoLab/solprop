@@ -200,7 +200,7 @@ class NumpyWorkspace:
         geometry = problem.transform.geometry
         # A transverse index profile's planes and remainder (SEP 57), or None.
         self.index_planes = (
-            IndexPlanes(problem, chunk_plan.chunk)
+            IndexPlanes(problem, chunk_plan.chunk, request.profile_path)
             if geometry is not None and geometry.profile is not None
             else None
         )
@@ -355,7 +355,7 @@ class NumpyWorkspace:
         self._launch = self.committed().copy()
         self._launch_z = z
 
-    def phase_plane(self, kind: PlaneKind, delta: float) -> None:
+    def phase_plane(self, kind: PlaneKind, delta: float, plane: int = 0) -> None:
         """Multiply the committed state by one phase plane of the profile, and mask it.
 
         Parameters
@@ -364,6 +364,8 @@ class NumpyWorkspace:
             Which plane of a unit (SEP 57 section 4.4).
         delta : float
             The unit's interval, m.
+        plane : int, optional
+            The plane's number on the lattice, which a taper's numbers are read at.
 
         Raises
         ------
@@ -372,7 +374,9 @@ class NumpyWorkspace:
         """
         if self.index_planes is None:
             raise BackendError("the problem carries no transverse index profile")
-        self._state = self.mask(self.index_planes.apply(self.committed(), kind, delta))
+        self._state = self.mask(
+            self.index_planes.apply(self.committed(), kind, delta, plane)
+        )
 
     def install(self, state: _State) -> None:
         """Make an array the committed state, as it is.

@@ -50,6 +50,7 @@ from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
 from solprop.stepper.settings import PropagatorMode, StepperSettings
 from solprop.stepper.tableau import Tableau
+from solprop.translate.index_profile import ProfilePath
 
 __all__ = [
     "MARCH_SNAPSHOT_AUTO_BYTES",
@@ -279,6 +280,9 @@ class RunRequest:
     lattice : solprop.stepper.lattice.PlaneLattice or None
         The phase planes of a transverse index profile (SEP 57 section 4.4), every one
         a landing of the march, applied inside it; ``None`` without a profile.
+    profile_path : solprop.translate.index_profile.ProfilePath or None
+        A taper's radius and contrast at each plane and each interval's centre (SEP 57
+        section 4.5); ``None`` for a profile constant along z, and without one.
     """
 
     integration: IntegrationSpec
@@ -289,6 +293,7 @@ class RunRequest:
     history: HistoryPolicy
     snapshots: bool = False
     lattice: PlaneLattice | None = None
+    profile_path: ProfilePath | None = None
 
     @functools.cached_property
     def stepper(self) -> StepperSettings:  # numpydoc ignore=RT01
@@ -393,6 +398,7 @@ class RunRequest:
             monitor=self.boundary.monitor,
             history=self.history,
             snapshots=self.snapshots,
+            profile_path=self.profile_path,
         )
 
     def for_run(
@@ -474,6 +480,7 @@ def describe_run(
     monitor: BoundaryMonitor | None = None,
     history: HistoryPolicy | None = None,
     snapshots: bool = False,
+    profile_path: ProfilePath | None = None,
 ) -> RunRequest:
     """Build the run request from a resolved stepper section and the run's settings.
 
@@ -494,6 +501,8 @@ def describe_run(
         Method-history retention; automatic by default.
     snapshots : bool, optional
         Whether snapshot requests may arrive.
+    profile_path : solprop.translate.index_profile.ProfilePath or None, optional
+        A taper's numbers on the stepper's lattice (SEP 57); ``None`` by default.
 
     Returns
     -------
@@ -567,4 +576,5 @@ def describe_run(
         history=HistoryPolicy() if history is None else history,
         snapshots=snapshots,
         lattice=settings.lattice,
+        profile_path=profile_path,
     )

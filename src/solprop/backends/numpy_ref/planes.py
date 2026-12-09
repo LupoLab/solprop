@@ -28,8 +28,14 @@ from jaxtyping import Complex, Float
 
 from solprop.exceptions import BackendError
 from solprop.stepper.lattice import PlaneKind
-from solprop.translate.index_profile import gradient_term, local_shape, obliquity
+from solprop.translate.index_profile import (
+    ProfilePath,
+    gradient_term,
+    local_shape,
+    obliquity,
+)
 from solprop.translate.problem import PropagationProblem
+from solprop.transverse_profile import PowerLawProfile
 
 __all__ = ["IndexPlanes", "plane_weights"]
 
@@ -66,6 +72,10 @@ class IndexPlanes:
         A validated problem whose geometry carries a profile.
     node_chunk : int
         Points (or columns) formed at once, at least one.
+    path : solprop.translate.index_profile.ProfilePath or None, optional
+        A taper's numbers: each plane's phase is formed from the power law at that
+        plane, and the remainder from it at the centre of the interval the march is
+        in, composed again when the interval changes (SEP 57 section 4.7).
 
     Raises
     ------
@@ -73,7 +83,12 @@ class IndexPlanes:
         If the problem carries no profile.
     """
 
-    def __init__(self, problem: PropagationProblem, node_chunk: int) -> None:
+    def __init__(
+        self,
+        problem: PropagationProblem,
+        node_chunk: int,
+        path: ProfilePath | None = None,
+    ) -> None:
         """Form the fields at the nodes and, radially, the two dense matrices."""
         transform = problem.transform
         geometry = transform.geometry
@@ -84,9 +99,13 @@ class IndexPlanes:
         self._kind = geometry.kind
         self._shape = geometry.shape
         self._chunk = max(1, int(node_chunk))
+        self._path = path
+        self._coordinates = geometry.coordinates
+        self._interval = -1
         contrast, squared = profile.contrast_fields(geometry.coordinates)
         self._u = local_shape(contrast)
         self._g = gradient_term(contrast, squared)
+        self._remainder_u = self._u
         self._active = np.flatnonzero(profile.active)
         self._k = profile.wavenumber[self._active]
         if self._kind == "radial":
@@ -119,10 +138,37 @@ class IndexPlanes:
             + self._column_factor.nbytes
         )
 
+    def _fields(self, radius: float, contrast: float) -> tuple[np.ndarray, np.ndarray]:
+        """Return ``u`` and ``|grad u|^2`` at the nodes of a taper's cross-section."""
+        profile = self._profile
+        law = PowerLawProfile(contrast, radius, profile.exponent, profile.centre)
+        x, y = self._coordinates[:, 0], self._coordinates[:, 1]
+        values = law.contrast_shape(x, y)
+        gx, gy = law.contrast_gradient(x, y)
+        return local_shape(values), gradient_term(values, gx * gx + gy * gy)
+
+    def _enter(self, interval: int) -> None:
+        """Take the remainder at the centre of an interval of a taper's lattice."""
+        if self._path is None or interval == self._interval:
+            return
+        self._interval = interval
+        u, _ = self._fields(
+            float(self._path.centre_radius[interval]),
+            float(self._path.centre_contrast[interval]),
+        )
+        self._remainder_u = u
+        if self._kind == "radial":
+            self._remainder_matrix = self._forward @ (u[:, None] * self._inverse)
+
     def _phase(
-        self, rows: slice, weight: float, gradient: float
+        self,
+        rows: slice,
+        weight: float,
+        gradient: float,
+        fields: tuple[np.ndarray, np.ndarray],
     ) -> Complex[np.ndarray, "n_rows n_act"]:
-        exponent = weight * self._u[rows] + gradient * self._g[rows]
+        u, g = fields
+        exponent = weight * u[rows] + gradient * g[rows]
         return np.exp(-1j * exponent[:, None] * self._k[None, :])
 
     def _to_real(self, state: _State) -> _State:
@@ -141,7 +187,9 @@ class IndexPlanes:
         shape = (ny, nx, *physical.shape[1:])
         return np.fft.fft2(physical.reshape(shape), axes=(0, 1)).reshape(physical.shape)
 
-    def apply(self, state: _State, kind: PlaneKind, delta: float) -> _State:
+    def apply(
+        self, state: _State, kind: PlaneKind, delta: float, plane: int = 0
+    ) -> _State:
         """Return the state after one phase plane, unmasked.
 
         Parameters
@@ -152,6 +200,9 @@ class IndexPlanes:
             Which plane of a unit.
         delta : float
             The unit's interval, m.
+        plane : int, optional
+            The plane's number on the lattice: a taper's numbers are read there, and
+            the interval it opens or divides becomes the remainder's.
 
         Returns
         -------
@@ -159,6 +210,13 @@ class IndexPlanes:
             A new array; bins off the active band are untouched.
         """
         weight, gradient = plane_weights(kind, delta)
+        fields = (self._u, self._g)
+        if self._path is not None:
+            fields = self._fields(
+                float(self._path.radius[plane]), float(self._path.contrast[plane])
+            )
+            if kind is not PlaneKind.CLOSE:
+                self._enter(plane)
         physical = self._to_real(state)
         active = self._active
         for first in range(0, physical.shape[0], self._chunk):
@@ -166,7 +224,8 @@ class IndexPlanes:
             # One advanced index, on the last axis: the selection keeps the layout
             # (rows, n_pol, n_active).
             physical[rows, :, active] = (
-                physical[rows, :, active] * self._phase(rows, weight, gradient)[:, None]
+                physical[rows, :, active]
+                * self._phase(rows, weight, gradient, fields)[:, None]
             )
         return self._to_spectrum(physical)
 
@@ -197,7 +256,7 @@ class IndexPlanes:
         product = np.zeros_like(physical)
         for first in range(0, physical.shape[0], self._chunk):
             rows = slice(first, first + self._chunk)
-            weight = (-1j * self._u[rows])[:, None] * self._k[None, :]
+            weight = (-1j * self._remainder_u[rows])[:, None] * self._k[None, :]
             product[rows, :, active] = physical[rows, :, active] * weight[:, None]
         spectrum = self._to_spectrum(product)
         for first in range(0, spectrum.shape[0], self._chunk):
