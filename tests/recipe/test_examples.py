@@ -104,6 +104,10 @@ NO_RECIPE: Final[dict[str, str]] = {
         f"{_PROVIDER}; the core's permittivity is a class of the script's own, and the "
         "launch an incident beam"
     ),
+    "docs/examples/waveguides/plot_07_graded_index_channel_limits.py": (
+        f"{_PROVIDER}; the cladding's permittivity is a class of the script's own, and "
+        "the launch an incident beam"
+    ),
     "docs/examples/waveguides/plot_05_moving_solid_guide.py": (
         f"{_PROVIDER}, on a radius path; the GNLSE call takes fibre=SpecifiedMode"
     ),
