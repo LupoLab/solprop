@@ -282,8 +282,8 @@ def _collar_return(waist, shape):
 def test_the_collar_check_carries_the_guide():
     """V17: the design check propagates the launch through the guide (SEP 57 4.6)."""
 
-    def shape(x, y):
-        return local_shape(FIBRE.contrast_shape(x, y))
+    def shape(x, y, z=0.0):
+        return local_shape(FIBRE.contrast_shape(x, y, z))
 
     from solprop.translate.collar_check import BUDGET  # noqa: PLC0415
 
@@ -322,3 +322,31 @@ def test_input_noise_is_the_same_draw_with_a_profile():
         draws.append(simulation.translate().initial.noise0)
     assert draws[0] is not None
     np.testing.assert_array_equal(draws[0], draws[1])
+
+
+def test_the_collar_check_marches_along_a_taper():
+    """The radial march of a taper's check agrees with the exponential of a fibre's.
+
+    A profile that does not vary, marched (the taper's path) and exponentiated (the
+    fibre's): the Strang march's error at the check's 64 planes is far below what it
+    compares.
+    """
+    from solprop.translate.collar_check import _radial_march  # noqa: PLC0415
+
+    def shape(x, y, z=0.0):
+        return local_shape(FIBRE.contrast_shape(x, y, z))
+
+    space = RadialGrid(52e-6, 135, collar_fraction=0.3)
+    rate = 3e4 * (1 - np.asarray(space.window))
+    hankel = space.hankel
+    forward = (
+        hankel.forward_scale * (hankel.j1[:, None] / hankel.j1[None, :]) * hankel.matrix
+    )
+    launch = (forward @ np.exp(-((np.asarray(space.r) / 1e-6) ** 2))).astype(complex)
+    planes = np.linspace(0, 2e-3, 65)[1:]
+    k = 2 * math.pi * 1.45 / 1064e-9
+    marched, energy = _radial_march(
+        space, rate, launch, k, planes, 4 * space.outer_radius, shape
+    )
+    exact = _collar_return(1e-6, shape)
+    assert float(np.max(marched)) / energy == pytest.approx(exact, rel=0.1)

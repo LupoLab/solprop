@@ -483,26 +483,31 @@ class SeparableProfile:
         """Whether every contrast is zero: the run without a profile."""
         return all(contrast == 0 for contrast in self.contrasts)
 
-    def contrast_shape(self, x: Coordinates, y: Coordinates) -> Coordinates:
+    def contrast_shape(
+        self, x: Coordinates, y: Coordinates, z: float = 0.0
+    ) -> Coordinates:
         """Evaluate ``Delta f`` at transverse points.
 
         Parameters
         ----------
         x, y : numpy.ndarray
             Coordinates in m, shape ``(n_points,)``.
+        z : float, optional
+            Position in m; a separable profile is constant along z in this release.
 
         Returns
         -------
         numpy.ndarray
             ``Delta f``, dimensionless, shape ``(n_points,)``.
         """
+        del z
         total = np.zeros(np.shape(x))
         for shape, contrast in zip(self.shapes, self.contrasts, strict=True):
             total = total + contrast * np.asarray(shape.value(x, y), dtype=float)
         return total
 
     def contrast_gradient(
-        self, x: Coordinates, y: Coordinates
+        self, x: Coordinates, y: Coordinates, z: float = 0.0
     ) -> tuple[Coordinates, Coordinates]:
         """Evaluate the gradient of ``Delta f`` at transverse points.
 
@@ -510,12 +515,15 @@ class SeparableProfile:
         ----------
         x, y : numpy.ndarray
             Coordinates in m, shape ``(n_points,)``.
+        z : float, optional
+            Position in m; a separable profile is constant along z in this release.
 
         Returns
         -------
         tuple of numpy.ndarray
             ``(d/dx, d/dy)`` of ``Delta f`` in 1/m, each shape ``(n_points,)``.
         """
+        del z
         gx = np.zeros(np.shape(x))
         gy = np.zeros(np.shape(x))
         for shape, contrast in zip(self.shapes, self.contrasts, strict=True):

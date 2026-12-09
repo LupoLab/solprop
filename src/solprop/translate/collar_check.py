@@ -35,6 +35,7 @@ from solprop.hankel import QDHT
 from solprop.modes.slab import PlanarGrid
 from solprop.spatial import SpatialDispersion
 from solprop.translate.index_profile import local_shape
+from solprop.transverse_profile import PowerLawProfile
 
 __all__ = [
     "BUDGET",
@@ -62,8 +63,11 @@ _LARGEST = 8.0
 
 Status = Literal["passed", "refused", "inconclusive", "pending"]
 
-_Shape = Callable[[np.ndarray, np.ndarray], np.ndarray]
-"""A transverse index profile's ``u(x, y) = sqrt(1 - 2 Delta f) - 1`` at points."""
+_Shape = Callable[[np.ndarray, np.ndarray, float], np.ndarray]
+"""A transverse index profile's ``u(x, y; z) = sqrt(1 - 2 Delta f) - 1`` at points.
+
+It has an attribute ``varies``, true for a taper, whose check marches along z.
+"""
 
 
 @dataclass(frozen=True)
@@ -201,11 +205,13 @@ def _radial_return(  # noqa: PLR0917 - called positionally
     k_r = np.asarray(space.k_r)
     phase = np.sqrt(k * k - k_r * k_r + 0j) - k
     generator = np.diag(1j * phase) + forward @ np.diag(-0.5 * rate) @ inverse
+    if shape is not None and getattr(shape, "varies", False):
+        return _radial_march(space, rate, launch, k, planes, half_size, shape)
     if shape is not None:
         # The profile's local wavenumber difference, a multiplication in real space.
         # The pair is inverted exactly, so a guide's phase is not the round trip's.
         exact = np.linalg.inv(forward)
-        local = shape(np.asarray(space.r), np.zeros(space.n_r))
+        local = shape(np.asarray(space.r), np.zeros(space.n_r), 0.0)
         generator = generator + forward @ np.diag(1j * k * local) @ exact
     values, vectors = np.linalg.eig(generator)
     start = np.linalg.solve(vectors, launch)
@@ -254,7 +260,7 @@ def _guided_carry(
     """Return ``z -> columns at z`` on the bare radial grid carrying the same guide."""
     diagonal = large.j1[:, None] / large.j1[None, :]
     forward = large.forward_scale * diagonal * large.matrix
-    local = shape(np.asarray(large.r), np.zeros(large.n_r))
+    local = shape(np.asarray(large.r), np.zeros(large.n_r), 0.0)
     generator = np.diag(1j * phase) + forward @ np.diag(1j * k * local) @ np.linalg.inv(
         forward
     )
@@ -329,18 +335,20 @@ def _periodic_return(  # noqa: PLR0917 - one frequency's comparison
     )
     big_phase = np.sqrt(k * k - sum(part * part for part in big_kappa) + 0j) - k
     big_spectrum = np.fft.fftn(big)
-    guide, big_guide = _periodic_guides(
-        profile, k, grids, big_shape, shape, spacing, axes
-    )
+    guides = _periodic_guides(profile, k, grids, big_shape, shape, spacing, axes)
     differences = np.empty(planes.size)
     position = 0.0
     state = field
     marched = big
+    guide = big_guide = None
     for index, z in enumerate(planes):
         while position < z - 1e-15 * max(z, 1.0):
             h = min(step, z - position)
             half = np.exp(0.5j * phase * h)
             state = np.fft.ifftn(half * np.fft.fftn(state))
+            if guides is not None:
+                # A taper's profile is read at the step's middle (section 4.7).
+                guide, big_guide = guides(position + 0.5 * h)
             if guide is None:
                 state = state * np.exp(-0.5 * loss * h)
             else:
@@ -352,7 +360,7 @@ def _periodic_return(  # noqa: PLR0917 - one frequency's comparison
                 marched = np.fft.ifftn(big_half * np.fft.fftn(marched))
             state = np.fft.ifftn(half * np.fft.fftn(state))
             position += h
-        if guide is None:
+        if guides is None:
             bare = np.fft.ifftn(np.exp(1j * big_phase * z) * big_spectrum)[window]
         else:
             bare = marched[window]
@@ -368,9 +376,10 @@ def _profile_shape(
     if profile is None or profile.vanishes or isinstance(space, PlanarGrid):
         return None
 
-    def _shape(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-        return local_shape(profile.contrast_shape(x, y))
+    def _shape(x: np.ndarray, y: np.ndarray, z: float = 0.0) -> np.ndarray:
+        return local_shape(profile.contrast_shape(x, y, z))
 
+    _shape.varies = isinstance(profile, PowerLawProfile) and profile.varies  # pyright: ignore[reportFunctionMemberAccess] - the check's own marker
     return _shape
 
 
@@ -382,29 +391,107 @@ def _periodic_guides(  # noqa: PLR0917 - the periodic return's own geometry
     shape: tuple[int, ...],
     spacing: tuple[float, ...],
     axes: tuple[np.ndarray, ...],
-) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Return a profile's phase rate ``i k u`` on the design's and the bare grid."""
+) -> Callable[[float], tuple[np.ndarray, np.ndarray]] | None:
+    """Return ``z -> (i k u)`` on the design's and the bare grid, or ``None``."""
     if profile is None:
-        return None, None
+        return None
     big_axes = [
         (np.arange(n) - (n - s) // 2) * d + axis[0]
         for n, s, d, axis in zip(
             big_shape, shape, reversed(spacing), reversed(axes), strict=True
         )
     ]
-    return (
-        1j * k * _sampled(profile, grids),
-        1j * k * _sampled(profile, np.meshgrid(*big_axes, indexing="ij")),
-    )
+    big_grids = np.meshgrid(*big_axes, indexing="ij")
+
+    def _at(z: float) -> tuple[np.ndarray, np.ndarray]:
+        return (
+            1j * k * _sampled(profile, grids, z),
+            1j * k * _sampled(profile, big_grids, z),
+        )
+
+    if getattr(profile, "varies", False):
+        return _at
+    fixed = _at(0.0)
+    return lambda _z: fixed
 
 
 def _sampled(
-    profile: _Shape, grids: list[np.ndarray] | tuple[np.ndarray, ...]
+    profile: _Shape, grids: list[np.ndarray] | tuple[np.ndarray, ...], z: float
 ) -> np.ndarray:
-    """Evaluate ``u`` on meshgrid arrays ordered ``(y, x)`` or ``(x,)``."""
+    """Evaluate ``u`` on meshgrid arrays ordered ``(y, x)`` or ``(x,)``, at z."""
     x = grids[-1]
     y = grids[0] if len(grids) == 2 else np.zeros_like(x)
-    return profile(x.ravel(), y.ravel()).reshape(x.shape)
+    return profile(x.ravel(), y.ravel(), z).reshape(x.shape)
+
+
+def _radial_march(  # noqa: PLR0917 - the radial return's own arguments
+    space: RadialGrid,
+    rate: Float[np.ndarray, " n_r"],
+    launch: Complex[np.ndarray, " n_r"],
+    k: float,
+    planes: np.ndarray,
+    half_size: float,
+    shape: _Shape,
+) -> tuple[np.ndarray, float]:
+    """Return a taper's aperture difference energy at each plane, radially.
+
+    A Strang march on the design grid and on the bare grid alike, the profile read at
+    each step's middle (SEP 57 section 4.7): exponentiating a varying generator would
+    take a decomposition a step.
+    """
+    hankel = space.hankel
+    diagonal = hankel.j1[:, None] / hankel.j1[None, :]
+    forward = hankel.forward_scale * diagonal * hankel.matrix
+    inverse = np.linalg.inv(forward)
+    k_r = np.asarray(space.k_r)
+    phase = np.sqrt(k * k - k_r * k_r + 0j) - k
+    r = np.asarray(space.r)
+    aperture = r <= space.radius
+    weights = np.asarray(space.radial_weights)[aperture]
+    initial = inverse @ launch
+    energy = float(np.sum(np.asarray(space.radial_weights) * np.abs(initial) ** 2))
+    spacing = float(space.outer_radius) / space.n_r
+    count = max(space.n_r, round(half_size / spacing))
+    large = QDHT(count * spacing, count)
+    outside = large.r > space.outer_radius
+    series = j0(np.outer(large.r, k_r)) * (
+        np.asarray(space.spectral_weights) / (2 * np.pi)
+    )
+    field_large = series @ launch
+    field_large[outside] = 0.0
+    large_diagonal = large.j1[:, None] / large.j1[None, :]
+    large_forward = large.forward_scale * large_diagonal * large.matrix
+    large_inverse = np.linalg.inv(large_forward)
+    k_large = np.asarray(large.k_r)
+    large_phase = np.sqrt(k * k - k_large * k_large + 0j) - k
+    evaluate = j0(np.outer(r[aperture], k_large)) * (
+        np.asarray(large.spectral_weights) / (2 * np.pi)
+    )
+    step = _step(planes, float(planes[-1]))
+    columns, big = launch.astype(np.complex128), large_forward @ field_large
+    differences = np.empty(planes.size)
+    position = 0.0
+    for index, z in enumerate(planes):
+        while position < z - 1e-15 * max(z, 1.0):
+            h = min(step, z - position)
+            middle = position + 0.5 * h
+            local = shape(r, np.zeros(space.n_r), middle)
+            columns = np.exp(0.5j * phase * h) * columns
+            columns = forward @ (
+                np.exp((1j * k * local - 0.5 * rate) * h) * (inverse @ columns)
+            )
+            columns = np.exp(0.5j * phase * h) * columns
+            large_local = shape(np.asarray(large.r), np.zeros(count), middle)
+            big = np.exp(0.5j * large_phase * h) * big
+            big = large_forward @ (
+                np.exp(1j * k * large_local * h) * (large_inverse @ big)
+            )
+            big = np.exp(0.5j * large_phase * h) * big
+            position += h
+        collar = (inverse @ columns)[aperture]
+        bare = evaluate @ big
+        differences[index] = float(np.sum(weights * np.abs(collar - bare) ** 2))
+    return differences, energy
 
 
 def _estimate(  # noqa: PLR0915, PLR0917 - one estimate at one resolution; called positionally
