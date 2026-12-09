@@ -1035,13 +1035,17 @@ recorded in Part II when it exists.
     the backend, driver and display modules, 4 048 with translation, processing,
     modes and coupling, 22 native; `poe size-check` within budget. The gate, slow and
     coverage lanes run in PR CI.
-  - Benchmarks (§6.2, V16): the verdict, an interleaved A/B of the base and the
-    branch on an exclusive AMD EPYC 7763 node, is queued and will be added here and to
-    `docs/dev/benchmarks.md` when it has run. Interim single probes on shared AMD EPYC
-    7763 nodes at 16 threads: `grin_wide` 1.00 to
-    0.134 s per step and 45.7 to 5.97 GB; `grin_long` 8.6 to 1.43 s and 85.2 to
-    8.66 GB. Per change: see `docs/dev/benchmarks.md`, "The general route on a long
-    window (SEP 55)".
+  - Benchmarks (§6.2, V16), the verdict: an interleaved A/B of `main` (6a503845)
+    against the phase's last commit (7b296092), three rounds, on an exclusive AMD EPYC
+    7763 node at 16 threads, 2026-12-08. Both arms took the same 27 accepted steps, and
+    the fields agree to 6e-19 (`grin_long`) and 5e-18 (`grin_wide`) of their scale.
+    - `grin_long`: stepping 221.0 to 26.3 s (8.19 to 0.97 s per step, ratio 0.119,
+      rounds 0.118–0.120); peak RSS 85.2 to 8.66 GB; construction 509 to 47 s.
+    - `grin_wide`: stepping 26.4 to 3.40 s (0.98 to 0.126 s per step, ratio 0.128,
+      rounds 0.128–0.129); peak RSS 45.7 to 5.97 GB; construction 175 to 92 s.
+    - Against the ≥4× target: 8.4× and 7.8× in time per step, 9.8× and 7.7× in
+      peak RSS. Met on both benchmarks. Per change: see `docs/dev/benchmarks.md`,
+      "The general route on a long window (SEP 55)".
   - A fresh-context review of the phase's diff found no wrong physics; its four
     findings (rule node identity, `ReferenceTables` consistency, dispersive channels
     on fewer components, the consumed native payload) were fixed in 2a608ce2.
@@ -1636,6 +1640,129 @@ recorded in Part II when it exists.
 - **Handoff:** phase 6 runs the §2 fibre with seven channels as the worked example, on
   native (V17), and checks the edge threshold of Q4 on it.
 
+### Phase 6 — Documentation
+
+- **Scope:** phase 6 of §11, 2026-12-08 to 2026-12-09. Implemented by Claude Opus 5.5
+  for John Travers on `feature/sep-0055-per-channel-frequency-support`, commits
+  c9bf05e4 and d348ab17, and the commits that add the worked example and this report.
+- **Delivered:**
+  - The manual pages of §8. `general-modal.md` gains "Channels over part of the band":
+    the default `cutoff="drop"`, `limits`, `cutoff_collar`, what a channel holds below
+    its limit, launches, noise and the edge report; its list of what the route does not
+    do is rewritten. `graded-index.md` gains "The limit is not the cut-off" and the
+    edge report's label. `modal-tables.md` describes valid samples and the Gram gate
+    per channel. `radial-quadrature.md` describes phase 1's folded nodes on the general
+    route. `solid-fibres.md` keeps the long-end bound for the step-index providers and
+    for `cutoff="refuse"`. `linear-operator.md` says D is zero below a channel's limit.
+    `noise.md`, `kernel-contract.md`, the recipe metadata and the first part of
+    `resources.md` and `benchmarks.md` were updated in phases 1 to 4.
+  - `resources.md` gains the seven-channel run on the long window, and `benchmarks.md`
+    and Part II phase 1 the verdict of V16.
+  - The worked example, `docs/examples/waveguides/plot_07_graded_index_channel_limits.py`,
+    with its output committed: the fibre of §2 with all seven `LP_0m` channels, each
+    over its own band (V17, first part).
+  - `docs/tutorials/waveguides/plot_06_graded_index.py` read the E field from the
+    modal tables, which phase 1 moved to `route.reference()`; it reads the reference
+    now, and its output is regenerated.
+  - Meta-checks left stale by earlier phases (d348ab17): the stage figure names the
+    per-channel `band_mask`; the layering allowances follow the moved imports; the
+    display and record fixtures gain `edge_threshold` and `edge_bands`.
+- **The worked example** (Intel Xeon Gold 6240, native at 16 threads, 386 s with the
+  guide's build): a 3 ps, 500 kW pulse at 1064 nm in a 10 µm beam, over 5 cm, on a 12 ps
+  grid of 12 289 bins and 768 nodes, guide on 385 knots.
+  - The limits: `LP_0,1` and `LP_0,2` over the whole band (to 4.24 µm), then 3.040,
+    2.215, 1.740, 1.426 and 1.208 µm. Every channel holds exactly zero below its limit
+    at the exit (V5 at full size). The largest edge fraction is 3.9e-5 (`LP_0,4`),
+    below the warning's 1e-3 (Q4). Physical energy 1596.700 nJ in, 1596.687 out.
+  - The first GPI pair peaks at 691 nm (152.3 THz) and 2251 nm (148.6 THz). Its Stokes
+    sideband lies below the limits of `LP_0,4` to `LP_0,7` and is carried by the first
+    three channels.
+- **Deviations from the proposal:**
+  - **V17 misses its tolerance.** The sidebands sit 23 % further from the pump than the
+    123.5 THz measured in [1] and 21 % further than the 125.7 THz of the formula
+    ($\beta_2$ = 16.50 fs²/mm, $z_p$ = 0.6106 mm from the guide's spacings), against
+    the "few per cent" of §7. The cause is the dispersion the model is given, not the
+    support: on the guide's own `LP_0,1`, the mismatch
+    $\beta(\omega_0+\Omega)+\beta(\omega_0-\Omega)-2\beta(\omega_0)$ is 0.75 of
+    $\beta_2\Omega^2$ at 125.7 THz, never reaches $2\pi/z_p$ on the default silica law,
+    and comes closest at its maximum, 8 648 1/m at 149.1 THz against 10 290 1/m, a
+    pair at 696 and 2259 nm, where both sidebands peak. With
+    Malitson's fit in its place, the same mismatch crosses $2\pi/z_p$ at 148.7 THz.
+    The formula's error from the dropped higher orders is therefore about 20 %, not a
+    few per cent. Why [1] measured a shift near the formula's is not settled here:
+    its core is doped glass and its pulses were far longer at lower power. The example
+    says so and plots the mismatch.
+  - The example's pulse is 3 ps, not "about a picosecond". At 1 ps the sideband walks
+    off the pump in about 6 cm (about 16 ps/m between 691 nm and 1064 nm). At 500 kW
+    over 10 cm it grew only to 2e-7 of the photons, and over 20 cm it cascaded into
+    continua before a clean pair formed. At 10 ps a pair grows from noise to 1e-2 by
+    4.8 cm, on a 40 ps grid too large for the gallery (below).
+  - The guide uses 385 knots, not the 193 of the full-support guides. At 193,
+    `LP_0,4`'s spline failed the held-out check just above its limit (2.0e-6 against
+    1e-6), where its propagation constant bends towards cut-off.
+  - The example declares `model_error=0.15`. The vector paraxial closure at the bins
+    beside the limits is 1.7e-2 on the 12 ps grid, above the 1.625e-2 that 0.13 admits.
+- **The long window** (V17, second part, and the *long* benchmark of §6.2 on seven
+  channels): the same fibre with 10 ps at 500 kW over 10 cm on the 40 ps grid (40 961
+  bins), native at 16 threads on a shared AMD EPYC 7763 node.
+  - Peak RSS 27.7 GB, against about 245 GB estimated before phase 1 for this case.
+    The run took 1 h 58 min.
+  - The anti-Stokes band grows first, from about 2.4 cm, peaking at 691 nm (152 THz);
+    by 6 cm the sidebands cascade, each band holding a few per cent of the energy.
+  - Physical energy fell from 5322 nJ to 4832 nJ, most of it after the cascade. The
+    edge fractions stay at or below 7.1e-4 (`LP_0,4`), so the loss is not at the
+    limits. The likely sink is the absorber above the band's 600 nm top, which the
+    second-order anti-Stokes (near 520 nm) reaches; this was not traced further.
+  - The comparison with [1] at the experiment's power remains a user's run (§7).
+- **Decisions:** the example's parameters, above.
+- **Verification:** `poe docs-examples` ran the example and the tutorial, and the
+  build passed under `-W -n`. On the Xeon (`pytest -n 8`), `test_channel_mask.py`,
+  `test_layers.py`, `test_display.py`, `test_mixture_baseline.py` and `test_seps.py`:
+  911 passed. The record-skeleton test failed in that order and passes alone (the
+  order dependence filed below). Ruff and codespell on the changed files. The gate,
+  slow and coverage lanes, and the docs build, run in PR CI.
+- **Review:** a fresh-context review of the phase's diff checked every statement of
+  the changed pages and the example against the code: keywords and defaults, the
+  refusals, the edge report, absent bins in noise and launches, cross-references, the
+  example's APIs, and the physics (recomputing the channel counts, $z_p$, $\beta_2$,
+  $\Omega_1$ and the full mismatch with the provider). It found nothing wrong in them.
+  Its findings, each checked:
+  - The example's gallery output was not yet committed: it is now.
+  - The 27.7 GB of `resources.md` had no record: it is the long window's measurement
+    below (27 050 484 KiB under GNU time; a shorter probe gave 27 015 968 KiB).
+  - `test_channel_mask.py` had also narrowed an `rtol` when stating its `atol`: the
+    `rtol` is restored, with a comment.
+  - The long sideband lies in the grid's spectral collar, whose window is 0.998 at
+    2.25 µm: the example says so. The core is 52 µm, not 50.
+  - The SEP 55 links in the manual point to the archive, which this SEP reaches when it
+    is `Final` (the last commit).
+- **Sources checked:** the measured 123.5 THz and the fibre's parameters of [1]
+  (§2 and the AI review); the silica dispersion from the package's default law and from
+  Malitson's fit.
+- **Limitations:** one noise seed; Raman left out of the example and the long run.
+- **Open questions moved to issues:**
+  - #984: the coupled and moving routes drop the per-channel collar. No guide
+    from `ModalGuide.from_provider` reaches this (the collar is set only on partial
+    channels, and a partial channel beside a basis is refused), so only a hand-built
+    `ProviderChannelMode` does.
+  - #985: the run-record skeleton hash of `tests/test_display.py` depends on which
+    test ran before it on a worker, through the helium species' CoolProp-backed digests.
+    Not caused by this SEP.
+- **Cost against §6.3's estimate** (800 lines of source, 1100 of tests, 300 of
+  documentation, the performance phase not estimated). For the whole SEP, 6a503845 to
+  this report, phase 1 included:
+  - source (`poe size`): 2 980 lines, of which 1 584 code, most in `modes` (878 code
+    lines) and `translate` (305);
+  - native: 146 lines net;
+  - tests: 2 963 lines net;
+  - documentation: about 880 lines net besides this SEP, the example included.
+
+  Split at phase 1's last commit (7b296092), in raw lines net (docstrings included):
+  phase 1 is 532 lines of source and 779 of tests; the support (phases 2 to 6) is
+  2 440 of source and 2 162 of tests, three times and twice the estimate. The largest
+  part, about 1 030 lines, is in `guide.py` and `tables.py`: per-channel splines,
+  held-out checks, the limit report and the refusals of §5, each with its message.
+
 ## Part III — History
 
 - 2026-12-04: Drafted. The provider counts of §2 and the timings of §6.2 were computed
@@ -1723,6 +1850,9 @@ recorded in Part II when it exists.
   `same_basis` refusal of light below a port's limit, and §4.3 was amended to say so.
   V8's last clause gained the refitted spline in its budget after an automated review
   of #967 (#966). Phase 5 (native) reported, with V15 on the CPU and an NVIDIA A40.
+- 2026-12-09: Phase 1's verdict run added: the target met on both benchmarks.
+- 2026-12-09: Phase 6 (documentation) reported in Part II, with the worked example;
+  V17 misses its tolerance, recorded as a deviation.
 
 
 ### AI review — 2026-12-04

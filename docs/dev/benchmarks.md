@@ -437,9 +437,12 @@ construction.
 `grin_long` and `grin_wide` (the `sep55` set) are SEP 55's use case: the 52 µm
 graded-index fibre pumped at 1064 nm, two channels on 40 961 bins and seven on 6 145, 384
 radial positions at two angles, `vector_paraxial` launch, `RungeKutta`. On an AMD EPYC
-7763 at 16 threads (2026-12-08; single probe runs on shared nodes, the exclusive-node
-A/B against `main` pending) the step fell from 8.6 s to 1.43 s and from 1.00 s to
-0.134 s, and the peak RSS from 85.2 GB to 8.66 GB and from 45.7 GB to 5.97 GB. In order:
+7763 at 16 threads (2026-12-08, an interleaved three-round A/B against `main` on an
+exclusive node, 27 accepted steps in both arms) the step fell from 8.19 s to 0.97 s
+(`grin_long`, ratio 0.119) and from 0.98 s to 0.126 s (`grin_wide`, ratio 0.128), the
+peak RSS from 85.2 GB to 8.66 GB and from 45.7 GB to 5.97 GB, and construction from
+509 s to 47 s and from 175 s to 92 s. Single probes on shared nodes during the work
+gave 1.43 s and 0.134 s per step. In order:
 
 - the record keeps the two execution maps alone, the E/H reference rebuilt where it is
   read (85.2 to 31.1 GB, with the build's copies removed first);
