@@ -71,6 +71,7 @@ StageTerms GeneralWorkspace::stage_terms(const std::size_t stage) const {
   terms.n_to = problem_.dims.n_to;
   terms.inverse_n_to = 1.0 / static_cast<double>(problem_.dims.n_to);
   terms.general_pad = problem_.general.pad_scale;
+  terms.general_one_sided = problem_.dims.family != FieldFamily::envelope;
   terms.add_noise = problem_.stepper.modified_noise && has_noise_;
   terms.analytic = problem_.dims.family == FieldFamily::field_analytic;
   const bool general_active =
@@ -461,7 +462,15 @@ void GeneralWorkspace::host_core() {
 // return to the interaction picture (solprop's `StageSource._nonlinear_general`,
 // numpy_ref/source.py).
 void GeneralWorkspace::general_core(const std::size_t stage) {
-  if (problem_.absorber.in_stage) {
+  // The in-stage absorber reads the modal time field, real on a field grid and the
+  // complex envelope on an envelope grid, as `modal_core`'s does.
+  if (problem_.absorber.in_stage && problem_.dims.family == FieldFamily::envelope) {
+    graph::execute(*inverse_complex_plan_, fine_spectrum_, modal_complex_,
+                   KokkosFFT::Normalization::none);
+    form_absorber();
+    graph::execute(*absorber_complex_plan_, absorber_complex_, absorber_spectrum_,
+                   KokkosFFT::Normalization::none);
+  } else if (problem_.absorber.in_stage) {
     graph::execute(*inverse_real_plan_, fine_spectrum_, modal_real_,
                    KokkosFFT::Normalization::none);
     form_absorber();
