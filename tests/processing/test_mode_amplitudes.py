@@ -210,3 +210,94 @@ def test_propagation_constants_agree_with_the_modal_route_s_provider():
     assert np.all(np.abs(difference) < 0.35 + residual + residual[0])
     # Non-vacuity: the provider at 96 elements alone is off by more than this.
     assert np.max(np.abs((estimates[96] - estimates[96][0]) - (fine - fine[0]))) > 1.0
+
+
+@pytest.mark.slow
+# The grid's active band reaches 4.3 um, where silica absorbs and the lossless solve
+# warns; the run's light is at 2.1 um, where the law is transparent.
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.MaterialRangeWarning")
+def test_light_beyond_cut_off_leaves_and_the_bound_share_stays():
+    """V11: a wide launch at 2.1 um, where the guide holds four radial modes.
+
+    The radiated part leaves the core's neighbourhood; the energy left within three
+    core radii falls to the launch's share in the bound modes, and the channels'
+    amplitudes from ``mode_amplitudes`` do not change. Measured over 2 mm: the share
+    0.98721 (the witness's bound modes), the energy inside 0.98873 and still falling,
+    the channel powers constant to 0.5 % (LP04 nearest its cut-off).
+    """
+    from index_profile_cases import unframed  # noqa: PLC0415
+    from solprop.stats import StatsSpec  # noqa: PLC0415
+    from solprop.stepper import LowStorageRungeKutta  # noqa: PLC0415
+
+    length = 2e-3
+    grid = EnvelopeGrid.from_limits(length, 2.1e-6, (2.05e-6, 2.15e-6), 1e-12)
+    space = RadialGrid(300e-6, 400)
+    radii = np.asarray(space.r)
+    field = np.zeros((space.n_r, 1, grid.n_omega), complex)
+    field[:, 0, 0] = space.hankel.forward(np.exp(-((radii / 20e-6) ** 2)))
+    provider = GradedIndexProvider(
+        permittivity=PowerLawPermittivity(SILICA, CONTRAST),
+        exterior=ScaledPermittivity(SILICA, 1 - 2 * CONTRAST),
+        radius=RADIUS,
+        family="LP",
+        count=4,
+        elements=64,
+        extent=3.0,
+    )
+    active = grid.omega[grid.active_mask]
+    low, high = 0.99 * float(np.min(active)), 1.01 * float(np.max(active))
+    guide = ModalGuide.from_provider(
+        provider,
+        np.geomspace(low, high, 129),
+        nodes=provider.node_rule(low, n_r=4, n_theta=2),
+    )
+    settings = SimulationSettings(
+        save_planes=[length],
+        backend="numpy_ref",
+        boundary_check=None,
+        integrator=LowStorageRungeKutta(),
+        # The width statistics refuse the radiated tails' signed flux (issue #988);
+        # the energies are read from the planes here.
+        stats=StatsSpec(names=()),
+    )
+    output = Simulation.from_free(
+        grid,
+        space,
+        SpatialMedium(fused_silica(), profile=PowerLawProfile(CONTRAST, RADIUS)),
+        [],
+        field,
+        settings=settings,
+        noise=None,
+        absorber=False,
+        frame=unframed(grid),
+    ).run()
+    hankel = space.hankel
+    j1 = hankel.j1
+    inverse = np.linalg.inv(
+        hankel.forward_scale * (j1[:, None] / j1[None, :]) * hankel.matrix
+    )
+    inside = radii < 3 * RADIUS
+    weights = space.radial_weights
+
+    def energies(plane):
+        values = np.abs(inverse @ output.plane_field(plane, convention="fft")[:, 0, 0])
+        return float(np.sum((weights * values**2)[inside])), float(
+            np.sum(weights * values**2)
+        )
+
+    start, end = energies(0), energies(-1)
+    k = float(np.sqrt(SILICA.permittivity(grid.omega[:1])[0].real)) * grid.omega[0] / C
+    witness = Guide("radial", k, RADIUS, CONTRAST, n_points=400, extent=300 / 26)
+    values, vectors = witness.one_way()
+    bound = values > k**2 * (1 - 2 * CONTRAST)
+    launch = (inverse @ output.plane_field(0, convention="fft")[:, 0, 0]) / j1
+    share = float(
+        np.sum(np.abs(vectors[:, bound].T @ launch) ** 2) / np.vdot(launch, launch).real
+    )
+    assert int(bound.sum()) == 4
+    # What leaves is the light beyond cut-off; what has not left yet is within 3e-3.
+    assert share <= end[0] / start[1] < share + 3e-3
+    assert end[0] / start[1] < 0.995
+    amplitudes = mode_amplitudes(output, guide, planes=[0, -1])
+    powers = np.abs(amplitudes[:, :, 0, 0]) ** 2
+    assert np.max(np.abs(powers[1] / powers[0] - 1)) < 1e-2
