@@ -307,9 +307,15 @@ necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 :class: warning
 
 Argon TDCIS is at an earlier stage than the helium models. The provider's argon
-presets are research records of single rungs on one field, and this binding does not
-name them: every basis is custom and unqualified. The total current still changes by
-about 1% between box radii of 80 and 120 bohr. Treat a result as a model study.
+presets are research records and qualify nothing: a basis is unqualified whether it
+names a preset or not. The provider tested the presets on five fields and they did
+not pass: for pulses of about 10 fs the part of the current that the source keeps
+changes by a few per cent with the largest angular momentum and with the gauge
+radius. Treat a result as a model study.
+
+The route needs a Pyroraptor that has the argon presets and reports its closure as
+`total_current_closed`. No release has them yet, so the provider is built from its
+main branch.
 ```
 
 `model="tdcis"` with `target="argon"` and a `TDCISBasis` drives argon atoms with
