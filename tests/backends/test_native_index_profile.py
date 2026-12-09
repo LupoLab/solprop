@@ -50,6 +50,7 @@ from index_profile_parity import (
     class_r_bound,
     simulation,
 )
+from solprop.backends.memory import index_profile_memory
 from solprop.boundaries import SpatialAbsorber
 from solprop.constants import C
 from solprop.driver import SimulationSettings
@@ -339,3 +340,32 @@ def test_native_carries_each_bound_mode_as_the_dense_lattice():
     # The profile moves each mode by thousands of rad/m from k.
     k = INDEX * grid.omega[bins] / C
     assert np.all(np.abs(rates - k) > 1e3)
+
+
+@pytest.mark.parametrize("space", list(SPACES))
+def test_the_profiles_ledger_rows_are_the_shared_estimates(space):
+    """Each backend's profile rows are ``backends.memory.index_profile_memory``'s."""
+    from solprop_native import NativeBackend  # noqa: PLC0415
+
+    from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
+    from solprop.backends.numpy_ref.planes import IndexPlanes  # noqa: PLC0415
+
+    run = simulation(SPACES[space], GRIDS["envelope"])
+    problem, request = run.translate(), run.run_request()
+    rows = ("index_profile_matrices", "index_profile_column_factor")
+    backends = ((NativeBackend, "native"), (NumpyRefBackend, "numpy_ref"))
+    for backend_class, name in backends:
+        backend = backend_class(problem, request, grid=run.grid)
+        try:
+            ledger = backend.memory_ledger()
+        finally:
+            backend.close()
+        expected = index_profile_memory(problem, name)
+        for row in (*rows, "index_profile_buffers") if name == "native" else rows:
+            assert ledger[row] == expected[row], (name, row)
+    planes = IndexPlanes(problem, problem.shape[0])
+    reference = index_profile_memory(problem, "numpy_ref")
+    # The reference's own arrays, counted (class P: integer accounting).
+    assert planes.matrix_bytes == sum(reference[row] for row in rows)
+    buffers = index_profile_memory(problem, "native")["index_profile_buffers"]
+    assert (buffers > 0) == (space == "radial")

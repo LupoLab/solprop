@@ -37,7 +37,11 @@ from jaxtyping import Complex, Float
 from solprop._helpers import PLAIN
 from solprop.backends import tdse_source
 from solprop.backends.engines import AcceptRecord, BoundaryReading
-from solprop.backends.memory import adams_memory, reference_base_memory
+from solprop.backends.memory import (
+    adams_memory,
+    index_profile_memory,
+    reference_base_memory,
+)
 from solprop.backends.node_chunk import (
     NodeChunkPlan,
 )
@@ -1381,6 +1385,8 @@ class NumpyWorkspace:
                 else 0
             ),
             "far_field_exact_weights": self.statistics.exact_weight_bytes,
+            # A transverse index profile's matrices and column factor (SEP 57).
+            **index_profile_memory(problem, "numpy_ref"),
             "coupled_flow_factors": 0
             if self._flow is None
             else self._flow.vectors.nbytes
