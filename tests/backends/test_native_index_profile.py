@@ -28,7 +28,16 @@ import pytest
 from numpy.testing import assert_allclose
 
 from bounds import assert_within
-from index_profile_cases import RADIUS
+from index_profile_cases import (
+    FIBRE,
+    INDEX,
+    RADIUS,
+    SPACE,
+    lattice_rates,
+    measured_rates,
+    mode_launch,
+    unframed,
+)
 from index_profile_parity import (
     ENERGY,
     GRIDS,
@@ -41,11 +50,15 @@ from index_profile_parity import (
     simulation,
 )
 from solprop.boundaries import SpatialAbsorber
+from solprop.constants import C
+from solprop.driver import SimulationSettings
+from solprop.driver.simulation import Simulation
 from solprop.exceptions import BackendError
-from solprop.grid import LineGrid
+from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.log import NullReporter
 from solprop.output.hdf5 import open_file
 from solprop.profiles import Linear
+from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
 from solprop.transverse_profile import PowerLawProfile
@@ -243,3 +256,45 @@ def test_native_refuses_a_profile_that_varies_along_z():
     assert run.run_request().profile_path is not None
     with pytest.raises(BackendError, match="varies along z"):
         run.run(progress="none")
+
+
+def test_native_carries_each_bound_mode_as_the_dense_lattice():
+    """V3 on native: each bound radial mode's phase rate over ten intervals.
+
+    ``test_index_profile_runs``'s V3 at 1064 nm on an envelope grid, the run native's:
+    the launch of five modes of the witness's dense ``M``, each on its own bin, on the
+    fibre's 200-point grid at the default spacing, against the witness's dense units.
+    """
+    spacing = 31e-6
+    length = 10 * spacing
+    grid = EnvelopeGrid.from_limits(length, 1064e-9, (1004e-9, 1124e-9), 1e-12)
+    active = np.flatnonzero(grid.active_mask)
+    nearest = active[np.argsort(np.abs(grid.omega[active] - grid.omega0))]
+    bins = [int(index) for index in nearest[:5]]
+    orders = list(range(5))
+    field, guides = mode_launch(grid, bins, orders)
+    run = Simulation.from_free(
+        grid,
+        SPACE,
+        SpatialMedium(INDEX, profile=FIBRE),
+        [],
+        field,
+        settings=SimulationSettings(
+            save_planes=[length],
+            backend="native",
+            index_planes=spacing,
+            controller=PIController(rtol=1e-10, atol=0.0),
+            boundary_check=None,
+        ),
+        noise=None,
+        absorber=False,
+        frame=unframed(grid),
+    ).run(progress="none")
+    rates = measured_rates(run, bins, guides, orders, length)
+    dense = lattice_rates(guides, orders, spacing, length)
+    # As the reference's V3: the integration error at rtol 1e-10 and the basis,
+    # measured at 2e-5 rad/m at worst there; 1e-4 rad/m holds it.
+    assert_allclose(rates, dense, rtol=0, atol=1e-4)
+    # The profile moves each mode by thousands of rad/m from k.
+    k = INDEX * grid.omega[bins] / C
+    assert np.all(np.abs(rates - k) > 1e3)
