@@ -1761,6 +1761,12 @@ acceptance. State on 2026-12-08:
     not qualify (phase 7 of its REP 6): for pulses of about 10 fs the source's
     current changed by 1.7% to 4.4% at one step of the largest angular momentum
     or of the gauge radius.
+  - The provider then moved both presets from a largest angular momentum of 20
+    to 30, still at research status and not qualified (its pull request 84, not
+    merged when this was written). The tests' copy of the presets and their
+    identities follows the move, so the installed-provider tests of the presets
+    need a provider that has it. The controls ran on the small basis and do not
+    depend on it.
   - The controls are one case each, on the small basis, on one backend.
   - With the complement the third harmonic of an 800 nm pulse is 16% larger in
     field than optmat's Kerr term gives (check 5). It is the model's dispersion

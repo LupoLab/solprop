@@ -53,8 +53,8 @@ FAST_DELTA = 1.5e-4
 PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 21)))
 
 ARGON_PRESET_IDENTITIES = {
-    "standard": "tdcis-argon-v1-ce69001107a990e2",
-    "fast": "tdcis-argon-fast-v1-2925f269fae1d064",
+    "standard": "tdcis-argon-v1-5d06e330aab0ccc6",
+    "fast": "tdcis-argon-fast-v1-8fd815f769f7b151",
 }
 """The provider's version-1 argon TDCIS preset identities."""
 
@@ -154,7 +154,7 @@ def argon_preset_basis(variant: str = "standard") -> TDCISBasis:
         "experimental_holes",
         tuple(x * A0 for x in ARGON_EDGES_BOHR),
         (6,) * 8 + (10,) * (len(ARGON_EDGES_BOHR) - 9),
-        20,
+        30,
         80.0 * A0,
         0.15,
         16,

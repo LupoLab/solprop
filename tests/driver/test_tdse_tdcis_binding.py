@@ -396,13 +396,13 @@ def test_a_preset_record_is_refused_by_a_provider_with_another_preset(fake):
     # A moved preset has a new identity: the refusal names it and the record's.
     fake.preset_changes = {"identity": ARGON_PRESET_IDENTITIES["standard"]}
     message = (
-        "argon TDCIS preset is 'tdcis-argon-v1-ce69001107a990e2', not the "
-        "expected 'tdcis-argon-fast-v1-2925f269fae1d064'"
+        "argon TDCIS preset is 'tdcis-argon-v1-5d06e330aab0ccc6', not the "
+        "expected 'tdcis-argon-fast-v1-8fd815f769f7b151'"
     )
     with pytest.raises(BackendError, match=message):
         _bind(_descriptor(argon_preset_basis("fast")))
     fake.preset_changes = {}
-    moved = dataclasses.replace(argon_preset_basis(), angular_order=30)
+    moved = dataclasses.replace(argon_preset_basis(), angular_order=40)
     with pytest.raises(BackendError, match="does not reproduce the record's fields"):
         _bind(_descriptor(moved))
     assert fake.plan_arguments == []
