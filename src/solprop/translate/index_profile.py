@@ -396,6 +396,10 @@ def lower_profile(
         values = profile.contrast_shape(x, y)
         gx, gy = profile.contrast_gradient(x, y)
         _check_separable(profile, space, values, gx, gy)
+        if isinstance(space, LineGrid):
+            # A line grid is a slab, the same along y: the profile is its section at
+            # y = 0, whose gradient has no y part, as the ray period's bound takes it.
+            gy = np.zeros_like(gy)
         largest = float(np.max(values))
         if largest == 0:
             return None
@@ -503,7 +507,7 @@ def _check_separable(
 ) -> None:
     from solprop.transverse_profile import MAX_CONTRAST  # noqa: PLC0415
 
-    if not (np.all(np.isfinite(values)) and np.all(np.isfinite(gx))):
+    if not all(np.all(np.isfinite(array)) for array in (values, gx, gy)):
         raise TranslationError("a separable profile must be finite on the grid")
     if np.min(values) < 0 or np.max(values) > MAX_CONTRAST:
         msg = (
@@ -511,6 +515,9 @@ def _check_separable(
             f"point, and spans [{np.min(values):.3g}, {np.max(values):.3g}] on the grid"
         )
         raise TranslationError(msg)
+    # A Cartesian or line axis is periodic, its transforms joining the last point to
+    # the first: that pair is neighbours too. The radial axis is not.
+    periodic = not isinstance(space, RadialGrid)
     if isinstance(space, RadialGrid):
         _check_round(profile, space.r)
         lines = [(space.r, values, gx)]
@@ -526,11 +533,16 @@ def _check_separable(
                 (space.y, column, g)
                 for column, g in zip(grid_values.T, gy.reshape(ny, nx).T, strict=True)
             ]
-    for axis, line, slope in lines:
+    for axis, samples, gradient_along in lines:
         # Continuity on the grid: the change between neighbours must be what the
         # declared gradient accounts for, within a factor two for its curvature. A jump
-        # with a smooth gradient fails it, as a step-index profile does.
+        # with a smooth gradient fails it, as a step-index profile does, and so does a
+        # profile that differs at the two ends of a periodic axis.
         step = np.diff(axis)
+        line, slope = samples, gradient_along
+        if periodic and axis.size > 1:
+            step = np.append(step, float(axis[1] - axis[0]))
+            line, slope = np.append(line, line[0]), np.append(slope, slope[0])
         change = np.abs(np.diff(line))
         bound = 2 * np.maximum(np.abs(slope[:-1]), np.abs(slope[1:])) * step
         if np.any(change > bound + 1e-3 * MAX_CONTRAST):

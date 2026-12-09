@@ -151,6 +151,25 @@ def _jump():
     )
 
 
+def _ramp():
+    """A ramp across a 40 um line, with its true constant gradient: continuous inside,
+    a jump where the periodic axis joins its ends."""
+    return ProfileShape(
+        lambda x, y: np.clip(0.5 + x / 40e-6, 0, 1),
+        lambda x, y: (np.full_like(x, 1 / 40e-6), np.zeros_like(x)),
+        "ramp",
+    )
+
+
+def _no_y_slope():
+    """A parabola whose declared y gradient is not a number."""
+    return ProfileShape(
+        lambda x, y: np.clip((x / 26e-6) ** 2, 0, 1),
+        lambda x, y: (2 * x / 26e-6**2, np.full_like(y, np.nan)),
+        "nan-y",
+    )
+
+
 def _azimuthal():
     return ProfileShape(
         lambda x, y: np.clip(((x / 26e-6) ** 2 + 0.5 * (y / 26e-6) ** 2), 0, 1),
@@ -207,6 +226,24 @@ def _azimuthal():
             ),
             "continuous",
         ),
+        (
+            lambda: _simulation(
+                space=LineGrid(40e-6, 72),
+                medium=SpatialMedium(
+                    1.45, profile=SeparableProfile((_ramp(),), (0.0088,))
+                ),
+            ),
+            "continuous",
+        ),
+        (
+            lambda: _simulation(
+                space=FreeGrid(60e-6, 108, 60e-6, 108),
+                medium=SpatialMedium(
+                    1.45, profile=SeparableProfile((_no_y_slope(),), (0.0088,))
+                ),
+            ),
+            "separable profile must be finite",
+        ),
         (lambda: _simulation(integrator=Multistep()), "Multistep"),
         (lambda: _simulation(step_planes=2), "step_planes"),
         (lambda: _simulation(index_planes=Z_P / 9), "largest spacing"),
@@ -249,6 +286,26 @@ def test_a_planar_grid_takes_no_profile():
     object.__setattr__(simulation, "_medium", SpatialMedium(1.45, profile=FIBRE))
     with pytest.raises(TranslationError, match="planar grid"):
         simulation.translate()
+
+
+def test_a_line_grid_lowers_the_profile_s_section_without_a_y_gradient():
+    """A line grid is a slab: a shape that varies in y is taken at y = 0, flat in y.
+
+    The constant shape below varies only in y, so on the line it is uniform; its
+    declared y gradient must not reach the planes' gradient term.
+    """
+    shape = ProfileShape(
+        lambda x, y: 0.5 + 0.25 * np.sin(y / 10e-6),
+        lambda x, y: (np.zeros_like(x), 0.25 / 10e-6 * np.cos(y / 10e-6)),
+        "varies in y",
+    )
+    problem = _simulation(
+        space=LineGrid(40e-6, 72),
+        medium=SpatialMedium(1.45, profile=SeparableProfile((shape,), (0.0088,))),
+    ).translate()
+    profile = _lowered(problem)
+    assert np.all(profile.gradient[1] == 0)
+    assert np.all(profile.gradient[0] == 0)
 
 
 def test_line_and_cartesian_grids_lower_the_profile():

@@ -1789,6 +1789,17 @@ elements and not of this proposal; it is issue #980.
     `numpy_ref` on both backends (it closes #995).
   - Native's memory ledger counted the profile's views but not the host copies its
     problem keeps, F⁻¹'s `n_r²` among them. They are now in `host_problem_arrays`.
+
+  A third round made three more on separable profiles; all held, one in part:
+  - On a Cartesian or line grid the continuity check left out the pair the periodic
+    transforms join, the last point and the first, so a ramp across the grid passed.
+    That pair is checked now.
+  - A line grid kept a shape's declared y gradient, which the one-dimensional run
+    cannot resolve and which reached the planes' gradient term. The slab takes the
+    profile's section at y = 0, with no y gradient.
+  - A y gradient that is not a number was refused only by the problem's generic array
+    check, not by the profile's own (the review expected it to reach the phases); the
+    profile's check now covers it, with its message.
 - **Sources checked:** none new.
 - **Limitations:** the comparison with [1] at the experiment's power and length is a
   user's run (§7), as for SEP 55.
