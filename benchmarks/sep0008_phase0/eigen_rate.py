@@ -23,15 +23,17 @@ Run from the repository root::
 It writes ``eigen_rate-<UTC time>.h5`` into OUTPUT_DIRECTORY (per-call timings, the
 machine and NumPy build as attributes) and prints the table. About a minute
 (27 s without the tiled run, measured on an Apple M5 Max).
-Written by Claude (Opus 5.5) for SEP 8 Phase 0, Task 12.
+Written by Claude (Opus 5.5) for SEP 8 Phase 0.
 """
 
 import argparse
+import ctypes
 import json
 import math
 import os
 import platform
 import subprocess
+import sys
 import time
 import tracemalloc
 
@@ -73,8 +75,42 @@ def samples(n, rng):
 
 
 def load():
-    """Return the 1-minute load average."""
-    return os.getloadavg()[0]
+    """Return the 1-minute load average, NaN where the platform has none (Windows)."""
+    try:
+        return os.getloadavg()[0]
+    except AttributeError, OSError:
+        return math.nan
+
+
+def memory_bytes():
+    """Return the machine's physical memory in bytes, or "unknown" if not readable.
+
+    ``os.sysconf`` on Linux and macOS, ``GlobalMemoryStatusEx`` on Windows.
+    """
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except AttributeError, ValueError, OSError:
+        pass
+    if sys.platform == "win32":
+
+        class _MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_ulong),
+                ("memory_load", ctypes.c_ulong),
+                ("total_physical", ctypes.c_ulonglong),
+                ("available_physical", ctypes.c_ulonglong),
+                ("total_page_file", ctypes.c_ulonglong),
+                ("available_page_file", ctypes.c_ulonglong),
+                ("total_virtual", ctypes.c_ulonglong),
+                ("available_virtual", ctypes.c_ulonglong),
+                ("available_extended_virtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatus()
+        status.length = ctypes.sizeof(_MemoryStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return int(status.total_physical)
+    return "unknown"
 
 
 def machine():
@@ -88,12 +124,13 @@ def machine():
         except OSError, subprocess.CalledProcessError:
             return "unknown"
 
+    processor = sysctl("machdep.cpu.brand_string")
     return {
-        "processor": sysctl("machdep.cpu.brand_string") or platform.processor(),
+        "processor": processor if processor != "unknown" else platform.processor(),
         "logical_cpus": os.cpu_count(),
         "performance_cores": sysctl("hw.perflevel0.physicalcpu"),
         "efficiency_cores": sysctl("hw.perflevel1.physicalcpu"),
-        "memory_bytes": sysctl("hw.memsize"),
+        "memory_bytes": memory_bytes(),
         "platform": platform.platform(),
         "python": platform.python_version(),
         "numpy": np.__version__,
@@ -144,12 +181,8 @@ def time_tile(n, tile, rng):
     return records
 
 
-def main():
-    parser = argparse.ArgumentParser(description="forward_branches eigenproblem rate")
-    parser.add_argument("output", help="directory for the HDF5 file")
-    arguments = parser.parse_args()
-    rng = np.random.default_rng(SEED)
-    description = machine()
+def report(description):
+    """Print the machine, the NumPy build and its thread pools."""
     print(
         f"machine: {description['processor']}, {description['logical_cpus']} "
         f"logical CPUs ({description['performance_cores']} P + "
@@ -167,11 +200,34 @@ def main():
         )
     print(f"  environment: {description['thread_environment']}")
 
+
+def tile_limit(memory, per_sample):
+    """Return the largest tile, MEMORY_LIMIT of the memory; uncapped if unknown."""
+    if memory == "unknown":
+        print("  the machine's memory could not be read: tiles are not capped")
+        return max(SIZES)
+    return int(MEMORY_LIMIT * memory / per_sample)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="forward_branches eigenproblem rate")
+    parser.add_argument("output", help="directory for the HDF5 file")
+    parser.add_argument(
+        "--machine-shared",
+        choices=("yes", "no", "unknown"),
+        default="unknown",
+        help="whether other work ran on the machine during the timing, as the person "
+        "running it knows; recorded as given (default: unknown)",
+    )
+    arguments = parser.parse_args()
+    rng = np.random.default_rng(SEED)
+    description = machine()
+    report(description)
+
     # Warm up (imports, first allocations), then measure memory per sample.
     forward_branches(*samples(1000, rng), separation_margin=SEPARATION_MARGIN)
     per_sample = bytes_per_sample(rng)
-    memory = float(description["memory_bytes"])
-    largest_tile = int(MEMORY_LIMIT * memory / per_sample)
+    largest_tile = tile_limit(description["memory_bytes"], per_sample)
     print(
         f"  peak memory of one call: {per_sample:.0f} B per sample, so 1e6 "
         f"samples take {per_sample * 1e6 / 2**20:.0f} MiB; largest tile "
@@ -187,11 +243,12 @@ def main():
         "omega_range": "0.6 to 1.6 of 2 pi c / 800 nm",
         "q_range": "|q| up to 0.4 omega / c, uniform over the disc",
         "machine": description,
+        "machine_shared": arguments.machine_shared,
         "bytes_per_sample": per_sample,
     }
     started = time.perf_counter()
     records = []
-    print("timings (the machine is shared with other jobs: see the load):")
+    print(f"timings (machine shared: {arguments.machine_shared}; see the load):")
     runs = [(n, min(n, largest_tile)) for n in SIZES]
     runs.append((TILED[0], min(TILED[1], largest_tile)))
     for n, tile in runs:
@@ -200,7 +257,8 @@ def main():
 
     print(
         f"\nforward_branches rate (best of {REPEATS} repeats, the best feeds the "
-        "extrapolation; spread = worst/best; one thread; shared machine)"
+        "extrapolation; spread = worst/best; one thread; machine shared: "
+        f"{arguments.machine_shared})"
     )
     print(
         f"  {'samples':>10}{'tile':>10}{'best (s)':>10}{'worst (s)':>11}"
@@ -240,7 +298,7 @@ def main():
             "target / best rate at 1e6 samples, linear",
             "s",
         )
-        handle.attrs["machine_shared"] = "yes: other agents ran during the timing"
+        handle.attrs["machine_shared"] = arguments.machine_shared
         handle.attrs["machine"] = json.dumps(description, default=str)
         handle.attrs["runtime_s"] = time.perf_counter() - started
     print(f"\n{time.perf_counter() - started:.0f} s")

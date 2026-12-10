@@ -59,7 +59,7 @@ Run from the repository root, with ``tests`` on the path for the oracle::
 
 It writes ``longitudinal_feedback-<UTC time>.h5`` into OUTPUT_DIRECTORY, one group per
 table, each column a dataset with its meaning and units, and prints the tables.
-About two minutes. Written by Claude (Opus 5.5) for SEP 8 Phase 0, Task 12.
+About two minutes. Written by Claude (Opus 5.5) for SEP 8 Phase 0.
 """
 
 import argparse
@@ -513,12 +513,12 @@ def table_scaling(handle, gamma):
     print("\nTable 2. zxx-only, q = 0, no rectified field: intensity and gamma scaling")
     print(
         f"  {'gamma (pm/V)':>13}{'I (GW/cm^2)':>13}{'slab (rad)':>14}"
-        f"{'slab/closed-1':>15}{'per unit*':>12}"
+        f"{'slab/closed-1':>15}{'per unit*':>13}"
     )
     for (g, i, p, c), unit in zip(rows, units, strict=True):
         print(
             f"  {g / PM_PER_V:>13.3g}{i / GW_PER_CM2:>13.4g}{p:>14.6e}"
-            f"{p / c - 1:>15.2e}{unit:>12.5e}"
+            f"{p / c - 1:>15.2e}{unit:>13.5e}"
         )
     print(f"  * {UNIT}")
 
@@ -636,13 +636,37 @@ def print_angle_table(title, rows):
         "I GW/cm2",
     )
     print("  " + "".join(f"{h:>11}" for h in header))
+    # An asymptotic rate of an undriven branch is zero up to a residue of order
+    # 1e-37, far below the rounding of the table's rates: printed as 0.
+    floor = 1e-12 * max(abs(rate) for row in rows for rate in (row[10], row[11]))
     for row in rows:
         print(
             f"  {row[0]:>11.1f}{row[12] * 1e-3:>11.4g}{row[12] * LENGTH:>11.3g}"
-            f"{row[10]:>11.3e}{row[13] * 1e-3:>11.4g}{row[13] * LENGTH:>11.3g}"
-            f"{row[11]:>11.3e}{row[14]:>11.3f}{row[15]:>11.3e}{row[16]:>11.3e}"
+            f"{cell(row[10], '.3e', floor)}{row[13] * 1e-3:>11.4g}"
+            f"{row[13] * LENGTH:>11.3g}{cell(row[11], '.3e', floor)}"
+            f"{cell(row[14], '.3f')}{row[15]:>11.3e}{row[16]:>11.3e}"
             f"{row[18] / GW_PER_CM2:>11.4g}"
         )
+
+
+def cell(value, spec, floor=0.0):
+    """Format one 11-wide cell: "n/a" for NaN, 0 for a residue at or below `floor`.
+
+    The ratio omitted / asymptotic rate is NaN where the forward model's rate is
+    zero (normal incidence of a zxx-only crystal): not applicable.
+    """
+    if math.isnan(value):
+        return f"{'n/a':>11}"
+    if abs(value) <= floor:
+        return f"{'0':>11}"
+    return f"{value:>11{spec}}"
+
+
+def ordinal(number):
+    """Return 1st, 2nd, 3rd, 4th, ..., 11th, 12th, 13th, ..., 21st, 92nd."""
+    if number % 100 in (11, 12, 13):
+        return f"{number}th"
+    return f"{number}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(number % 10, 'th') }"
 
 
 def write_angle_table(handle, name, rows, attributes):
@@ -833,7 +857,8 @@ def table_seeds(handle, gamma):
     )
     print(
         f"  fraction with |omitted| > |fwd asym|: {np.mean(ratios > 1):.3f}; "
-        f"script's seed: ratio {own_ratio:.3f}, at the {rank:.0f}th percentile"
+        f"script's seed: ratio {own_ratio:.3f}, at the {ordinal(round(rank))} "
+        "percentile"
     )
     return absolute[2], omitted.max()
 

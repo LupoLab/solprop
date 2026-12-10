@@ -42,7 +42,8 @@ collar is absorbing by design, so it is left out of the comparison). Reported:
 - the absolute differences ``given - on`` and ``quarter - on`` in each band, Kerr
   beside linear, input beside output;
 - the predicted sizes ``r |1 - exp(i (w_p - w0) T)|`` (the wrap of the pulse's own
-  envelope, whose carrier is ``w_p - w0`` from the grid's), ``r^2 |1 - exp(-i w0 T)|``
+  envelope, whose carrier is ``w_p - w0`` from the grid's; not applicable with a
+  collar, whose absorber sets the field at the grid's edge), ``r^2 |1 - exp(-i w0 T)|``
   (one reading of SEP 8 4.9's expression, relative to the peak product) and
   ``r^3 |1 - exp(2 i w0 T)|`` (the jump of the third-harmonic term), with ``r`` the
   wide reference's field at the narrow window's edge over its peak.
@@ -62,7 +63,7 @@ Run from the repository root::
 
 It writes ``carrier_lattice-<UTC time>.h5`` into OUTPUT_DIR: per configuration, window
 and run, the input and output spectra, the grid's frequency axis and ``w0``, and the
-tables. About ten seconds. Written by Claude (Opus 5.5) for SEP 8 Phase 0, Task 12.
+tables. About ten seconds. Written by Claude (Opus 5.5) for SEP 8 Phase 0.
 """
 
 import argparse
@@ -347,6 +348,10 @@ def run_window(group, configuration, target):
         for name in CARRIERS:
             phase = narrow[name].omega0 * period
             wrap = (OMEGA_P - narrow[name].omega0) * period
+            # The envelope wraps at the grid's edge. Without a collar that is the
+            # requested window's edge, where r is taken; with one, the absorber sets
+            # the field there, which r does not measure: not applicable (NaN).
+            predicted_wrap = math.nan if collar else r_out * abs(1 - np.exp(1j * wrap))
             errors.append(
                 (
                     configuration,
@@ -357,7 +362,7 @@ def run_window(group, configuration, target):
                     (wrap / (2 * math.pi)) % 1,
                     r_in,
                     r_out,
-                    r_out * abs(1 - np.exp(1j * wrap)),
+                    predicted_wrap,
                     r_out**2 * abs(1 - np.exp(-1j * phase)),
                     r_out**3 * abs(1 - np.exp(2j * phase)),
                     numbers["fundamental", 1, name]["error_time"],
@@ -439,7 +444,13 @@ ERROR_COLUMNS = (
     ("pulse_fraction", "fractional part of (w_p - w0) T / 2 pi", "-"),
     ("edge_in", "wide reference |E| at the compared edge / peak, input", "-"),
     ("edge_out", "the same at the output, r", "-"),
-    ("predicted_wrap", "r |1 - exp(i (w_p - w0) T)|: the pulse envelope's wrap", "-"),
+    (
+        "predicted_wrap",
+        "r |1 - exp(i (w_p - w0) T)|: the pulse envelope's wrap; NaN (not "
+        "applicable) for collar rows, where the absorber, not r, sets the field at "
+        "the grid's edge",
+        "-",
+    ),
     (
         "predicted_sep",
         "r^2 |1 - exp(-i w0 T)|: one reading of SEP 8 4.9, relative to peak",
@@ -481,7 +492,8 @@ def print_tables(errors, differences):
     print("\nError of each narrow run against the wide reference with the same w0,")
     print("relative to the Kerr wide run's peak in the band (output at z = L unless")
     print("marked 'in'); 'floor' = spread of the wide runs; r = edge ratio at output;")
-    print("'r2 (4.9)' is one reading of SEP 8 4.9, relative to the peak product.")
+    print("'r2 (4.9)' is one reading of SEP 8 4.9, relative to the peak product;")
+    print("'wrap pred' is n/a with a collar, whose absorber sets the edge field.")
     header = (
         "config",
         "edge",
@@ -504,7 +516,10 @@ def print_tables(errors, differences):
     for row in errors:
         print(
             f"{row[0]:>10}{row[1]:>10.0e}{row[2]:>10}{row[3]:>10}{row[4]:>10.3f}"
-            f"{row[5]:>10.3f}" + "".join(f"{v:>10.2e}" for v in row[7:])
+            f"{row[5]:>10.3f}"
+            + "".join(
+                f"{'n/a':>10}" if math.isnan(v) else f"{v:>10.2e}" for v in row[7:]
+            )
         )
     print("\nAbsolute differences from the on run, max |E_carrier - E_on| in the band,")
     print(f"{FIELD_UNITS}; Kerr beside linear, output (z = L) beside input (z = 0).")

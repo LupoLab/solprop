@@ -12,5 +12,5 @@
 
 Each writes one HDF5 file per run into a directory given on its command line and
 prints its tables. They are measurements, not tests: nothing here asserts a bound.
-Written by Claude (Opus 5.5) for SEP 8 Phase 0, Task 12.
+Written by Claude (Opus 5.5) for SEP 8 Phase 0.
 """
