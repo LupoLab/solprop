@@ -5,6 +5,7 @@
 """Cartesian response order, physical reality and separable prefactor oracles."""
 
 import dataclasses
+import math
 from functools import partial
 
 import numpy as np
@@ -22,6 +23,7 @@ from solprop.constants import EPS0, C
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid
 from solprop.nonlinear.responses import KerrResponse
 from solprop.pulses import GaussianPulse
+from solprop.spatial import NONLINEAR_APERTURE
 from solprop.translate.spatial import FluxPlan
 from spatial_records import record_metric
 
@@ -122,10 +124,16 @@ def test_cartesian_kerr_matches_physical_column_oracle(
     # unsquared-input target; a larger resolved prefactor cannot widen this gate.
     square = np.real(longitudinal_square(space, grid))
     propagating = (square > 0) & grid.active_mask
+    # Beyond the nonlinear aperture, in vacuum where Re k = omega / c, the divisor is
+    # the blend (k_z^2 + a^2) / (2 a) with a = cos(aperture) omega / c.
+    kz = np.sqrt(np.maximum(square, 0))
+    edge = math.cos(NONLINEAR_APERTURE) * np.broadcast_to(grid.omega / C, kz.shape)
+    beyond = propagating & (kz < edge)
+    kz[beyond] = (kz[beyond] ** 2 + edge[beyond] ** 2) / (2 * edge[beyond])
     prefactor[:] = 0
     np.divide(
         -0.5j * grid.omega[None, :] ** 2 / (EPS0 * C**2),
-        np.sqrt(np.maximum(square, 0)),
+        kz,
         out=prefactor,
         where=propagating,
     )

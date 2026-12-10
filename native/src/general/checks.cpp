@@ -193,6 +193,7 @@ void require_spatial(const Problem& problem) {
           std::tuple{spatial.frame.size(), bins, "spatial_frame"},
           std::tuple{spatial.spectral_rate.size(), bins, "spatial_spectral_rate"},
           std::tuple{spatial.user_rate.size(), bins, "spatial_user_rate"},
+          std::tuple{spatial.aperture.size(), bins, "spatial_aperture"},
           std::tuple{spatial.kperp_sq.size(), modes, "spatial_kperp_sq"},
           std::tuple{spatial.kperp_sq_low.size(), modes, "spatial_kperp_sq_low"},
           std::tuple{spatial.absorber_rate.size(), modes, "spatial_absorber_rate"},
@@ -224,6 +225,7 @@ void require_spatial(const Problem& problem) {
     require_real(spatial.kperp_sq_low, false, "spatial_kperp_sq_low must be finite");
     require_real(spatial.absorber_rate, true, "spatial_absorber_rate is invalid");
     require_real(spatial.kperp_rate, true, "spatial_kperp_rate is invalid");
+    require_real(spatial.aperture, true, "spatial_aperture is invalid");
     if (problem.free_geometry()) {
       // solprop SEP 23: the stored transverse axes the far-field statistics read.
       require_extent(problem.spatial.k_x.size(), problem.spatial.n_x, "spatial_k_x");

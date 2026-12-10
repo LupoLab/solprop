@@ -243,6 +243,7 @@ def planar_operators(
         z_span=(0.0, span),
         kappa_sq=kappa,
         kperp_rate=transverse_rate,
+        aperture=dispersion.aperture_wavenumber(square, square_low),
     )
     _warn_grazing(space, grid, data)
     return LinearOperator(

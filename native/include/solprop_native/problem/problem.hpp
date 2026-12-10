@@ -129,6 +129,10 @@ struct Problem {
     // solprop kernel schema 31 (SEP 22 phase 2): a transverse collar's power rate per
     // column, added to the field attenuation on active bins; zeros leave the operator.
     std::vector<double> kperp_rate;
+    // solprop's nonlinear aperture: the longitudinal wavenumber `a` at its edge per
+    // bin, m^-1; a propagating column with Re k_z < a divides its prefactor by the
+    // blend (Re k_z^2 + a^2) / (2 a). Zeros leave the exact prefactor.
+    std::vector<double> aperture;
     double evanescent_rate{};
     // solprop SEP 23 (free space only): the stored transverse axes k_x (n_x) and k_y
     // (n_y) in rad/m, FFT order, column ix + n_x iy, which the far-field statistics
@@ -486,6 +490,7 @@ struct Problem {
       fields::array("user_rate", &G::user_rate),
       fields::array("absorber_rate", &G::absorber_rate),
       fields::array("kperp_rate", &G::kperp_rate),
+      fields::array("aperture", &G::aperture),
       fields::value("evanescent_rate", &G::evanescent_rate),
       fields::array("k_x", &G::k_x), fields::array("k_y", &G::k_y),
       fields::value("far_field_slots", &G::far_field_slots),

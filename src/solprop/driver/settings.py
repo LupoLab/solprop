@@ -342,6 +342,14 @@ class SimulationSettings(Displayed):
         :func:`solprop.spatial.physical_evanescent_rate` gives the rate at which the
         grid's non-propagating content decays physically. Refused without a spatial
         grid; a replayed step it would overflow is refused at translation.
+    nonlinear_aperture : float or None
+        The angle from the axis in rad, in ``(0, pi/2]`` and in the medium, beyond
+        which a free-space run's nonlinear prefactor ``1 / Re k_z`` is bounded, so
+        that no column's source exceeds ``2 / cos(nonlinear_aperture)`` times the
+        axial one (the [free-space model](../guide/free-space/model.md)). ``None``,
+        the default, keeps :data:`solprop.spatial.NONLINEAR_APERTURE` (60 degrees);
+        ``math.pi / 2`` keeps the exact prefactor on every propagating column.
+        Refused without a spatial grid.
     spatial_absorber : solprop.boundaries.SpatialAbsorber, False or None
         The transverse boundary of a free-space run (SEP 40). ``None``, the default,
         is ``SpatialAbsorber(real_space=False)``: a wall or a wrap at the grid's
@@ -431,6 +439,7 @@ class SimulationSettings(Displayed):
     fields: FieldsChoice = "all"
     field_planes: Sequence[int] = ()
     evanescent_rate: float | None = None
+    nonlinear_aperture: float | None = None
     spatial_absorber: SpatialAbsorber | Literal[False] | None = None
     adiabatic_accuracy: AdiabaticAccuracy | None = None
     boundary_check: BoundaryCheck | None = DEFAULT_BOUNDARY_CHECK
@@ -588,6 +597,14 @@ class SimulationSettings(Displayed):
         ):
             msg = f"index_planes must be finite and positive, got {self.index_planes!r}"
             raise DriverError(msg, parameter="index_planes")
+        if self.nonlinear_aperture is not None and not (
+            0.0 < self.nonlinear_aperture <= math.pi / 2
+        ):
+            msg = (
+                "nonlinear_aperture must be an angle in (0, pi/2] rad, got "
+                f"{self.nonlinear_aperture!r}"
+            )
+            raise DriverError(msg, parameter="nonlinear_aperture")
         # The annotation refuses another integrator first wherever the annotations are
         # checked at run time, as in the test suite.
         if not isinstance(

@@ -843,9 +843,10 @@ SEPARABLE_OPERATOR_FIELDS = (
     "kappa_sq",
     "kperp_rate",
     "user_rate",
+    "aperture",
 )
 """The separable leaf's fields; schema 15 appended ``kappa_sq``, 31 ``kperp_rate``, 45
-``user_rate``."""
+``user_rate``, and the nonlinear aperture ``aperture``."""
 
 STAGE_TERMS_FIELDS = ("phi", "prefactor", "separable")
 STAGE_SCALARS_FIELDS = (

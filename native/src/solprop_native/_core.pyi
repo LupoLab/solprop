@@ -126,6 +126,8 @@ class Problem:
 
         kperp_rate: npt.NDArray[np.float64]
 
+        aperture: npt.NDArray[np.float64]
+
         evanescent_rate: float
 
         k_x: npt.NDArray[np.float64]

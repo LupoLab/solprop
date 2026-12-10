@@ -73,6 +73,7 @@ def test_spatial_schema_fifteen_freezes_complete_field_names():
         "kappa_sq",
         "kperp_rate",
         "user_rate",
+        "aperture",
     )
 
 

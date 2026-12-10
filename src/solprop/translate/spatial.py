@@ -362,6 +362,13 @@ class SeparableOperator:
         The user's share of `spectral_rate`, in m^-1, shape ``(n_omega,)``; only
         ``absorbed_power`` reads it, since the operator takes the total. ``None`` (the
         default) is stored as zeros.
+    aperture : numpy.ndarray or None
+        The longitudinal wavenumber ``a`` at the nonlinear aperture's edge in m^-1,
+        shape ``(n_omega,)``, finite and nonnegative
+        (:meth:`solprop.spatial.SpatialDispersion.aperture_wavenumber`). A propagating
+        column with ``Re k_z < a`` takes the blended prefactor of
+        :func:`separable_values`. ``None`` (the default) is stored as zeros, which
+        keep the exact prefactor on every column.
 
     Raises
     ------
@@ -386,6 +393,7 @@ class SeparableOperator:
     kappa_sq: Complex[np.ndarray, "n_channels n_kappa"] | None = None
     kperp_rate: Float[np.ndarray, " n_kperp_rate"] | None = None
     user_rate: Float[np.ndarray, " n_user_rate"] | None = None
+    aperture: Float[np.ndarray, " n_aperture"] | None = None
 
     def __post_init__(self) -> None:
         """Own immutable coefficients and validate the separable representation."""
@@ -467,6 +475,26 @@ class SeparableOperator:
             object.__setattr__(self, "kappa_sq", kappa)
         self._adopt_kperp_rate()
         self._adopt_user_rate()
+        self._adopt_aperture()
+
+    def _adopt_aperture(self) -> None:
+        """Own the aperture wavenumber, zeros when absent; refuse a bad one."""
+        aperture = (
+            hold(np.zeros(self.k_squared.size))
+            if self.aperture is None
+            else _frozen_array(self.aperture, np.float64)
+        )
+        if (
+            aperture.shape != self.k_squared.shape
+            or not np.all(np.isfinite(aperture))
+            or np.any(aperture < 0)
+        ):
+            msg = (
+                "separable aperture must be finite and nonnegative, shape "
+                f"{self.k_squared.shape}"
+            )
+            raise TranslationError(msg)
+        object.__setattr__(self, "aperture", aperture)
 
     def _adopt_user_rate(self) -> None:
         """Own the user's share of the spectral rate, zeros when absent.
@@ -691,7 +719,7 @@ def separable_values(
     prefactor = np.broadcast_to(coefficients.prefactor_clamped, root.shape).copy()
     np.divide(
         coefficients.prefactor_numerator,
-        np.real(root),
+        _bounded_kz(np.real(root), coefficients.aperture),
         out=prefactor,
         where=propagating,
     )
@@ -701,6 +729,36 @@ def separable_values(
         np.broadcast_to(operator[:, None, :], shape),
         np.broadcast_to(prefactor[:, None, :], shape),
     )
+
+
+def _bounded_kz(
+    kz: Float[np.ndarray, "n_columns n_omega"],
+    aperture: Float[np.ndarray, " n_omega"] | None,
+) -> Float[np.ndarray, "n_columns n_omega"]:
+    """Return the longitudinal wavenumber the nonlinear prefactor divides by.
+
+    ``Re k_z`` itself at or inside the aperture (``Re k_z >= a``), and beyond it the
+    blend ``(Re k_z**2 + a**2) / (2 a)``, which meets ``Re k_z`` with its slope at the
+    edge and never falls below ``a / 2``: the prefactor is continuous with a
+    continuous derivative across the edge, which a parameter expansion of a varying
+    medium resolves, and bounded by ``2 / cos(aperture)`` times the axial one. The
+    native kernels form the same expression (``separable_layout.hpp``).
+
+    - ``kz``: the real part of the root on the selected columns, m^-1.
+    - ``aperture``: the aperture wavenumber per frequency, m^-1; zeros (or None)
+      bound nothing.
+    - Returns: the divisor in m^-1, the same shape as ``kz``.
+    """
+    assert aperture is not None  # adopted as zeros in __post_init__
+    edge = np.broadcast_to(aperture, kz.shape)
+    beyond = kz < edge
+    if not np.any(beyond):
+        return kz
+    bounded = kz.copy()
+    bounded[beyond] = (kz[beyond] * kz[beyond] + edge[beyond] * edge[beyond]) / (
+        2.0 * edge[beyond]
+    )
+    return bounded
 
 
 def _kperp_rate(

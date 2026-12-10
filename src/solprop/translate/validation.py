@@ -138,6 +138,7 @@ class _Assembly:
     kinks: tuple[tuple[float, str], ...] = ()
     taper_coupling: bool = True
     evanescent_rate: float | None = None
+    nonlinear_aperture: float | None = None
     spatial_absorber: SpatialAbsorber | None = None
     launch: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None
     adiabatic_accuracy: AdiabaticAccuracy | None = None
@@ -149,15 +150,27 @@ def _check_operator_settings(
     spatial: bool,
     evanescent_rate: float | None,
     spatial_absorber: SpatialAbsorber | None,
+    nonlinear_aperture: float | None = None,
 ) -> None:
     """Refuse the separable-operator settings where they cannot apply.
 
     - ``evanescent_rate``: the requested evanescent cap, m^-1.
+    - ``nonlinear_aperture``: the requested nonlinear aperture, rad.
     """
-    if not spatial and (evanescent_rate is not None or spatial_absorber is not None):
+    if not spatial and (
+        evanescent_rate is not None
+        or spatial_absorber is not None
+        or nonlinear_aperture is not None
+    ):
         msg = (
-            "evanescent_rate and spatial_absorber set the spatial operator, and "
-            "this run has no spatial grid"
+            "evanescent_rate, nonlinear_aperture and spatial_absorber set the spatial "
+            "operator, and this run has no spatial grid"
+        )
+        raise TranslationError(msg)
+    if nonlinear_aperture is not None and not 0.0 < nonlinear_aperture <= math.pi / 2:
+        msg = (
+            "nonlinear_aperture must be an angle in (0, pi/2] rad, got "
+            f"{nonlinear_aperture!r}"
         )
         raise TranslationError(msg)
     if evanescent_rate is not None and (

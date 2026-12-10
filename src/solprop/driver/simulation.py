@@ -912,6 +912,7 @@ class Simulation(Displayed):
                     taper_coupling=self.taper_coupling,
                     reuse=self._reuse,
                     evanescent_rate=settings.evanescent_rate,
+                    nonlinear_aperture=settings.nonlinear_aperture,
                     spatial_absorber=_transverse_specification(
                         settings.spatial_absorber, self.spatial_grid
                     ),
@@ -1573,6 +1574,8 @@ class Simulation(Displayed):
         # stays short. A collar as its two numbers.
         if self.settings.evanescent_rate is not None:
             configuration["evanescent_rate"] = self.settings.evanescent_rate
+        if self.settings.nonlinear_aperture is not None:
+            configuration["nonlinear_aperture"] = self.settings.nonlinear_aperture
         if self.settings.spatial_absorber is not None:
             configuration["spatial_absorber"] = self.settings.spatial_absorber
         if self.settings.adiabatic_accuracy is not None:

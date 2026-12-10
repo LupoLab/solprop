@@ -207,6 +207,7 @@ def radial_operators(
             n_pol=n_pol,
             z_span=(0.0, span),
             kperp_rate=transverse_rate,
+            aperture=model.aperture_wavenumber(square),
         )
 
     def _sampled(

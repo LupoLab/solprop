@@ -98,6 +98,28 @@ as the flux measure: independently rounded `mu_0` and `epsilon_0` table entries 
 their defining relation to machine precision, so the coefficient is derived from
 `epsilon_0` and the exact `c`.
 
+**The nonlinear aperture.** $1/\kappa$ grows without bound as a column nears grazing
+incidence. A fine grid (small spacing, a long time window) puts columns ever closer to
+$\kappa=0$, where a strong field's Kerr rate reaches hundreds of times the axial one; a
+fixed schedule, which cannot reject a step, then passes the explicit march's stability
+interval and diverges. That is no physics the model holds: the unidirectional equation
+has lost its footing there, and a resolved run keeps such columns nearly empty. Beyond the
+aperture $\theta_a$, where $\kappa < a = \cos\theta_a\operatorname{Re}k$, the prefactor
+divides by
+
+$$ \kappa_{\rm eff} = \frac{\kappa^2 + a^2}{2a} $$
+
+in place of $\kappa$. The blend meets $\kappa$ with its slope at the edge and never falls
+below $a/2$, so no column's source exceeds $2/\cos\theta_a$ times the axial one, and a
+varying medium's parameter expansion sees a prefactor with a continuous derivative.
+Inside the aperture the prefactor is exact, bit for bit. The default
+{py:data}`~solprop.spatial.NONLINEAR_APERTURE` is 60° in the medium, a bound of four;
+`SimulationSettings(nonlinear_aperture=...)` sets another angle in rad, and `math.pi / 2`
+restores the exact $1/\kappa$ on every propagating column. A column beyond the aperture
+still propagates exactly; only its nonlinear source is bounded, and with it the flux it
+exchanges with the rest of the field: the energy identity of a lossless Kerr response
+holds up to that exchange, which a resolved run keeps small.
+
 For $\Re q\le0$ the column is evanescent, and the declared numerical model uses the
 attenuation `min(abs(Im(sqrt(q))), 200)` in m⁻¹ and the clamped prefactor `-i*omega/2`.
 The value 200 m⁻¹ is a numerical choice that keeps evanescent columns bounded; it is not

@@ -8,7 +8,8 @@ The physics behind the free-space routes and the spatial statistics, in sections
 
 - Media and dispersion: :class:`SpatialMedium` (a gas, glass or constant complex
   index) and :class:`SpatialDispersion` (exact :math:`k_z` in the run's frame, with
-  the evanescent cap :data:`EVANESCENT_RATE`); :func:`attenuation_extremes` and
+  the evanescent cap :data:`EVANESCENT_RATE` and the nonlinear aperture
+  :data:`NONLINEAR_APERTURE`); :func:`attenuation_extremes` and
   :func:`physical_evanescent_rate` bound the field attenuation a grid holds.
 - The flux measure (SEP 34): :class:`SpatialFlux` resolves one plane's axial
   Poynting flux (:func:`plane_sample`; :data:`FluxSide` at an index jump), and the
@@ -76,6 +77,7 @@ __all__ = [
     "EDGE_MOMENTS",
     "EVANESCENT_RATE",
     "FAR_FIELD_STATISTICS",
+    "NONLINEAR_APERTURE",
     "OPERATOR_STATISTICS",
     "ApertureOutline",
     "ApertureProfile",
@@ -90,6 +92,7 @@ __all__ = [
     "aperture_profile",
     "aperture_scale",
     "aperture_statistics",
+    "aperture_wavenumber",
     "attenuation_extremes",
     "beam_radius",
     "cartesian_fluence_widths",
@@ -129,6 +132,40 @@ EVANESCENT_RATE = 200.0
 This is a declared numerical model of the nonpropagating band, not a material
 absorption coefficient. Propagating material loss and gain are not clamped by it.
 """
+
+NONLINEAR_APERTURE = math.pi / 3
+"""Default nonlinear aperture in rad: 60 degrees from the axis, in the medium.
+
+A propagating column inside it takes the exact nonlinear prefactor
+``-i omega**2 / (2 eps0 c**2 Re k_z)``. Beyond it the prefactor is blended to a bound,
+so that no column's source exceeds ``2 / cos(aperture)`` times the axial one (four
+times, at the default); the exact ``1 / Re k_z`` grows without bound towards grazing
+incidence, where the unidirectional model has also lost its footing. Pass
+``SimulationSettings(nonlinear_aperture=math.pi / 2)`` for the exact prefactor on
+every propagating column.
+"""
+
+
+def aperture_wavenumber(
+    k_squared: Float[np.ndarray, " n_omega"], aperture: float
+) -> Float[np.ndarray, " n_omega"]:
+    """Return ``cos(aperture) sqrt(k^2)``, the longitudinal wavenumber at its edge.
+
+    Parameters
+    ----------
+    k_squared : numpy.ndarray
+        The real part of the material wavenumber square in m^-2; a negative value is
+        taken as zero.
+    aperture : float
+        The nonlinear aperture in rad, in ``(0, pi/2]``; ``pi/2`` gives exact zeros.
+
+    Returns
+    -------
+    numpy.ndarray
+        The wavenumber in m^-1, nonnegative, the shape of `k_squared`.
+    """
+    cosine = 0.0 if aperture == math.pi / 2 else math.cos(aperture)
+    return cosine * np.sqrt(np.maximum(k_squared, 0.0))
 
 
 def _check_profile(material: object, profile: object) -> None:
@@ -470,22 +507,33 @@ class SpatialDispersion:
     evanescent_rate : float
         Maximum evanescent field attenuation in m^-1, finite and positive.
         Default 200.
+    nonlinear_aperture : float
+        Angle from the axis in rad, in ``(0, pi/2]``, beyond which the nonlinear
+        prefactor is bounded (:data:`NONLINEAR_APERTURE`, the default, and
+        :meth:`aperture_wavenumber`).
 
     Raises
     ------
     MaterialError
-        If the attenuation cap or frame reference is invalid.
+        If the attenuation cap, the aperture or the frame reference is invalid.
     """
 
     medium: SpatialMedium
     grid: TimeGrid
     frame: Frame
     evanescent_rate: float = EVANESCENT_RATE
+    nonlinear_aperture: float = NONLINEAR_APERTURE
 
     def __post_init__(self) -> None:
-        """Check the attenuation cap and the temporal reference."""
+        """Check the attenuation cap, the aperture and the temporal reference."""
         if not math.isfinite(self.evanescent_rate) or self.evanescent_rate <= 0:
             msg = "evanescent_rate must be finite and positive"
+            raise MaterialError(msg)
+        if not 0.0 < self.nonlinear_aperture <= math.pi / 2:
+            msg = (
+                "nonlinear_aperture must be an angle in (0, pi/2] rad, got "
+                f"{self.nonlinear_aperture!r}"
+            )
             raise MaterialError(msg)
         if not self.grid.omega.min() <= self.frame.omega0 <= self.grid.omega.max():
             msg = "spatial frame reference must lie inside the temporal frequency grid"
@@ -555,6 +603,34 @@ class SpatialDispersion:
         numerator[active] = -0.5j * omega**2 / (EPS0 * C**2)
         clamped[active] = -0.5j * omega
         return square, frame, numerator, clamped
+
+    def aperture_wavenumber(
+        self,
+        square: Complex[np.ndarray, " n_omega"],
+        square_low: Complex[np.ndarray, " n_omega"] | None = None,
+    ) -> Float[np.ndarray, " n_omega"]:
+        """Return the longitudinal wavenumber at the nonlinear aperture's edge.
+
+        ``a = cos(nonlinear_aperture) * sqrt(Re k^2)`` at each frequency, from the
+        material square (and its residual, on the Cartesian routes). A propagating
+        column whose ``Re k_z`` falls below ``a`` takes the blended prefactor of
+        :func:`solprop.translate.spatial.separable_values`; zero at inactive bins and
+        at an aperture of ``pi/2``, where every column keeps the exact prefactor.
+
+        Parameters
+        ----------
+        square : numpy.ndarray
+            Material wavenumber square in m^-2, shape ``(n_omega,)``.
+        square_low : numpy.ndarray or None, optional
+            Its residual in m^-2, same shape; None for none.
+
+        Returns
+        -------
+        numpy.ndarray
+            The aperture wavenumber in m^-1, shape ``(n_omega,)``, nonnegative.
+        """
+        total = np.real(square) if square_low is None else np.real(square + square_low)
+        return aperture_wavenumber(total, self.nonlinear_aperture)
 
     def cartesian_squares(
         self, space: FreeGrid, z: float = 0.0
