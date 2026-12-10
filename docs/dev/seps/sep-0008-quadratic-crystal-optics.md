@@ -2913,8 +2913,10 @@ identifiers are those of Part I.
 - Branch `feature/sep-0008-quadratic-crystal-optics`, stacked on the draft of this
   proposal at commit 8e6ae23e. The phase's commits start at e91f8c38 ("Add the
   solprop.crystal package and CrystalError (SEP 8 Phase 0)"). The checks and figures in
-  this report describe the branch at commit c25a7ac7. Corrections made after the final
-  review of the branch are to be recorded in a closing paragraph of this report.
+  this report describe the branch at commit c25a7ac7. A whole-branch review followed; what
+  it checked and the corrections made after it are under *Corrections after the final
+  review*, at the end of this report, and the checks repeated after them under
+  *Verification*.
 - **The proposal is not accepted.** Its Status is Draft and its review is in progress.
   SEP 0 §6 starts implementation from an accepted proposal; Phase 0 was implemented
   before acceptance at the contributor's request, so the header's Status and
@@ -2924,7 +2926,13 @@ identifiers are those of Part I.
 
 #### Delivered
 
-- `solprop.exceptions.CrystalError`, raised by every refusal below.
+- `solprop.exceptions.CrystalError`, raised for every malformed value the package
+  refuses, complex arrays included. An argument of another type altogether (an object
+  that is not a medium, an orientation or a branch table) may raise `TypeError` or
+  `AttributeError`.
+- Shared validation helpers in `solprop._validation` (`real_array`, `first_non_finite`,
+  `real_finite`), which refuse complex and non-finite arrays by name, tested in
+  `tests/test_validation.py`.
 - `solprop.crystal` (layer P; NumPy, SciPy and other layer-P modules only):
   - `tensor.py`: `expand_contracted`, `contract`, `rotate_tensor`, `symmetric_part`,
     `kleinman_defect`.
@@ -2966,7 +2974,8 @@ identifiers are those of Part I.
   - `tests/crystal/test_crystal_memory.py`: the table of §6.8.
   - `tests/crystal/test_crystal_package.py`: the package and its error class.
 - Test builders in `tests/builders.py`: `constant_index`, `one_pole_index`,
-  `polynomial_index`, `uniaxial_medium`, `biaxial_medium`.
+  `polynomial_index`, `uniaxial_medium`, `biaxial_medium`, `random_rotation`,
+  `random_kleinman_tensor`, `scaled_berreman`.
 - The three measurements of §11, one script each, in `benchmarks/sep0008_phase0/`:
   `longitudinal_feedback.py`, `eigen_rate.py`, `carrier_lattice.py`, with `record.py`,
   which writes each file's provenance.
@@ -3068,12 +3077,15 @@ Each deviation is listed with its reason and with what it costs if it is wrong.
     resolved, is one tangential zero;
   - an extremum is accepted only where $\Delta k$ differs from both ends of its bracket by
     more than $2\sigma$, so a $\Delta k$ independent of $\theta$ has none;
-    - an interval end with $|\Delta k|$ at most the tolerance is an endpoint zero (a zero
-    just beyond it) unless a crossing or tangential zero lies between it and the nearest
-    sample beyond the tolerance, extrema beyond zero included. If no sample lies beyond
-    the tolerance, an end is an endpoint only where $|\Delta k|$ falls outwards across
-    it, judged against the extra sample one step beyond that end. This rule has a known
-    defect (*Limitations*).
+  - an interval end with $|\Delta k|$ at most the tolerance is an endpoint zero (a zero
+    just beyond it, reported with its residual) unless a crossing or tangential zero
+    lies between it and the nearest sample beyond the tolerance on its side, or the far
+    end if no sample lies beyond the tolerance; extrema beyond zero count as samples. A
+    monotonic or constant $\Delta k$ inside the tolerance band therefore gives an
+    endpoint at each end. Raising the tolerance until no sample lies beyond it can remove
+    an endpoint beside a crossing, because the end's stretch then reaches the crossing.
+    When the tolerance is comparable with the range of $\Delta k$, an endpoint can lie
+    far from any zero; its residual says how far.
 
   Through a merger of two crossings the reports therefore run: two crossings while the
   depth of the dip beyond zero exceeds $\sigma$, then one tangential zero, then a near
@@ -3365,8 +3377,8 @@ others were not traced.
   - `tests/test_sol.py::test_nothing_public_in_a_home_module_is_forgotten[nonlinear]`:
     `kerr_polarisation` and `quadratic_polarisation` are public in `solprop.nonlinear`
     but are neither in the session namespace `solprop.sol` nor in that test's table of
-    deliberate exclusions. This is a defect of this branch, open when this report was
-    written, to be fixed before the branch is offered for review.
+    deliberate exclusions. Resolved after the final review (*Corrections after the
+    final review*).
   -
     `tests/backends/test_native_march_rows.py::test_rows_every_third_step_are_the_reference_s`:
     the native and reference row positions differed by 2.5e-14 m against a tolerance of
@@ -3378,7 +3390,26 @@ others were not traced.
 `uv run poe check`, the gate that continuous integration runs, was not run locally, as
 `AGENTS.md` prescribes. The slow lane and a GPU were not run: Phase 0 adds no route.
 The axis-name strings of the annotations were not checked against the table of
-`docs/dev/conventions.md` §6 in full; one name, `n_axes`, is not in it.
+`docs/dev/conventions.md` §6 in full; one name, `n_axes`, was not in it, and has since
+been renamed `n_optic_axes` and added to the table.
+
+**At commit 3384c45b, after the corrections.** Run once by the agent that made the
+corrections:
+
+- `ruff check .`, `ruff format --check .`, `poe docstrings`, `codespell`, `poe reuse`,
+  `poe size-check` and `poe changelog-check`: each exited 0. `basedpyright`: 0 errors
+  and the same 2 warnings in `src/solprop/calibration/child.py`.
+- The same test selection with `tests/test_validation.py` added, with coverage: 1499
+  passed, 3 skipped, 4 expected failures. Each new module and the shared validation
+  module `solprop._validation` are covered to 100 % of statements and branches
+  (`_validation.py` 48 statements, `crystal/__init__.py` 8, `branches.py` 146, `gauge.py`
+  228, `limits.py` 93, `medium.py` 133, `memory.py` 38, `phase_matching.py` 187,
+  `tensor.py` 37, `nonlinear/quadratic.py` 23).
+- `tests/crystal` with hypothesis seeds 1, 2 and 3: 480 passed each time.
+- The doctests of the changed modules: 32 passed.
+- The documentation build from clean: no Sphinx warnings.
+- The full suite at this commit was run separately; its result is recorded in the pull
+  request.
 
 **During development.** Each part was written test first: its tests failed before the
 module existed and passed after, except the energy identities (V-M6, V-K2), which test
@@ -3386,10 +3417,11 @@ existing code and passed at once by design. Each part's module reached 100 % of
 statements and branches with its own tests. Each test group was checked against at least
 one deliberate error in the code (a mutant), and its tests failed on it. Six mutants of
 the phase-matching helper survived its tests and were argued equivalent by the
-implementer. The reviewer found a case that kills one of them (a dip with
-$n_e(2\omega)=1.4999$, interval $(\pi/2-0.024,\pi/2+0.224)$, 3 scan samples, tolerance
-100 rad/m, which gives an endpoint at 1.546796 rad and a crossing at 1.59533 rad); no
-test pins it yet. One hypothesis
+implementer. The reviewer found a case that kills one of them, which is therefore not
+equivalent (a dip with $n_e(2\omega)=1.4999$, interval $(\pi/2-0.024,\pi/2+0.224)$, 3 scan
+samples, tolerance 100 rad/m, which gives an endpoint at 1.546796 rad and a crossing at
+1.59533 rad); a test of that case was added after the final review and fails on the
+mutant. One hypothesis
 example of the degeneracy tests failed once, and one run of `tests/crystal` had two
 unidentified failures; neither recurred in later runs (including the three seeded runs
 above) or was reproduced. Both happened while other parts of the package were being
@@ -3538,9 +3570,10 @@ Python path, for the slab reference); the runs took 114 s, 50 s and 8 s. Files f
 earlier runs of the same scripts at 17655054 and 7cdc5f25 are superseded. In
 `carrier_lattice-20261210T174123Z.h5` the `predicted_wrap` column of the collar rows uses
 the field at the requested window's edge, not at the grid's edge, and is wrong; it is not
-quoted here. In `longitudinal_feedback-20261210T173839Z.h5` some per-branch rows hold
-`nan` and values of order 1e-37 where the quantity is zero or undefined; they are residue,
-not results.
+quoted here. The script now writes the column as not applicable for collar rows, but the
+recorded file keeps the wrong values. In `longitudinal_feedback-20261210T173839Z.h5` some
+per-branch rows hold `nan` and values of order 1e-37 where the quantity is zero or
+undefined; they are residue, not results.
 
 #### Sources checked
 
@@ -3589,19 +3622,12 @@ not results.
   stretch (one over which $\Delta k$ changes by no more than $2\sigma$) captures the
   search; and of two extrema of one sign within half a step only the lower is kept.
   `n_scan` is to be chosen against the structure of $\Delta k$.
-- **Two known defects of the helper, open when this report was written:**
-    - The endpoint class is not coherent between the regime in which some sample lies
-    beyond the tolerance and the one in which none does (the two rules under
-    *Deviations*): raising the tolerance can remove an endpoint, and for a $\Delta k$
-    independent of $\theta$ the number of endpoints depends on rounding. The correction
-    decided, and not yet implemented when this report was written, is one rule for both
-    regimes: an end with $|\Delta k|$ at most the tolerance is an endpoint unless a
-    crossing or tangential zero lies between it and the nearest sample beyond the
-    tolerance, or the far end if there is none; the comparison against the sample beyond
-    the end is dropped.
-  - A flat stretch of $\Delta k$ within $\sigma$ of zero with samples of one sign on both
-    sides returns nothing: neither a tangential zero nor a refusal. This needs a
-    dispersionless principal index, so it is artificial.
+- **A known limit of the endpoint rule** (*Deviations*): an endpoint can lie far from any
+  zero when the tolerance is comparable with the range of $\Delta k$, and raising the
+  tolerance can remove an endpoint beside a crossing.
+- **A flat stretch of $\Delta k$ within $\sigma$ of zero** with samples of one sign on
+  both sides returns nothing: neither a tangential zero nor a refusal. This needs a
+  dispersionless principal index, so it is artificial; the helper's docstring states it.
 - **optmat models.** The wavelength range is checked directly, but a gap between optmat's
   qualified intervals, and an absorption that a transparent optmat model drops, are
   refused only through optmat's range warning, which optmat raises once per model outside
@@ -3615,20 +3641,19 @@ not results.
   zero-birefringence wavelength (V-G3 case 4); V-A5.
 - **Weaker tests than they read:** the second half of V-M4 checks the eigensolver
   library, not this solver; the value test of `shg_undepleted_intensity` repeats its
-  formula; three refusal tests of the gauge do not pin which refusal fired; the refusal of
-  a complex `d_lab` in the limits is tested only with a NaN, not a complex value.
-- **Behaviour left as it is:** a wrong type passed to `CrystalMedium` escapes as a plain
-  Python exception rather than `CrystalError`, and a blank `chi3_source` is accepted;
-  the memory model refuses NumPy integers for `transverse_axes`; a NumPy RuntimeWarning
-  precedes the refusal of `omega_min` = 1e-300; the walk-off at a zero on a biaxial
-  optic axis is undefined; `CrystalMedium` and `CrystalOrientation` compare by identity,
-  not by value.
+  formula.
+- **Behaviour left as it is:** a complex scalar `chi3` passed to `kerr_polarisation`
+  raises `TypeError`, not `CrystalError`; an argument of the wrong object type (in
+  `d_lab`, `source_map` or `apply_gauge`, for example) can raise `TypeError` or
+  `AttributeError`; the memory model refuses NumPy integers for `transverse_axes`; a
+  NumPy RuntimeWarning precedes the refusal of `omega_min` = 1e-300; the walk-off at a
+  zero on a biaxial optic axis is undefined; `CrystalMedium`, `CrystalOrientation` and
+  `ForwardBranches` compare by identity, not by value; the range refusal names the
+  wavelength, not $\omega$; refusal messages print whole arrays.
 - **The measurement data** carry the two faults named under *Verification*.
-- **Small refusals left for Phase 1:** a complex `field` or `d` reaches a float cast in
-  `quadratic_polarisation` and the tensor functions before it is refused (in production
-  NumPy warns and drops the imaginary part); a Cholesky failure in `forward_branches`
-  would raise NumPy's error rather than `CrystalError` (not triggered so far); the
-  range refusal names the wavelength, not $\omega$.
+- **`source_map` takes $\omega$ again,** and a branch table does not carry the $\omega$
+  and $\mathbf q$ it was solved at, so a different $\omega$ rescales the map silently (for
+  Phase 1).
 
 #### Open questions
 
@@ -3678,7 +3703,7 @@ not results.
   field optional and at $\mathbf q=0$ only); V-M2, V-M3 and V-M4 in Phase 0; the signed
   separation (F1); the uniaxial exemption (F4); the Ritz solver (F3); signs of $\Delta k$
   decided against $\sigma$ (F18); exactly three permittivity models; the requirement of
-  an exactly symmetric permittivity; the endpoint rule, once corrected.
+  an exactly symmetric permittivity; the endpoint rule.
 - **Q14 — Inconsistent constants.** `solprop.constants` gives
   $\mu_0\varepsilon_0c^2-1=1.2\times10^{-12}$ (rounded tabulated values), visible to any
   rounding-level comparison that mixes $\omega/c$ with $\omega\sqrt{\mu_0\varepsilon_0}$.
@@ -3691,25 +3716,26 @@ not results.
 
 #### Cost
 
-Lines at commit c25a7ac7, counted with the rules of `poe size` (code, docstrings,
-comments), excluding blank lines:
+Lines at commit 3384c45b, after the corrections, counted with the rules of `poe size`
+(code, docstrings, comments), excluding blank lines:
 
 | Part | Code | Docstrings (public, private) | Comments |
 |---|---|---|---|
-| `solprop.crystal` (8 modules) | 1606 | 1779, 137 | 94 |
-| `solprop.nonlinear.quadratic` | 36 | 87, 1 | 3 |
-| Total, new modules | 1642 | 1866, 138 | 97 |
+| `solprop.crystal` (8 modules) | 1578 | 1813, 138 | 99 |
+| `solprop.nonlinear.quadratic` | 29 | 87, 5 | 3 |
+| Total, new modules | 1607 | 1900, 143 | 102 |
 
-Tests add 6473 lines (the slab reference 396, builders 135, test files 5942), and the
-measurement scripts 1801; these two figures include blank lines (without them, about
-5,700 and 1654). `solprop.exceptions`, the package registrations, the layers
-figure and the documentation rows add a few tens of lines. Nothing was removed. Against
-§6.10 (physics: 900–1400 lines of code), the physics alone is about 1640, above the
-estimate. Most of the excess is in the degeneracy check and the phase-matching helper,
-whose searches grew when their gaps were found (378 and 363 lines of code). The
-docstrings, 2004 lines, are already within the whole proposal's 1600–2400; the tests,
-6473 lines with blank lines (about 5,700 without), are at or above the upper end of its
-4000–6000, in Phase 0 alone.
+The shared validation module `solprop._validation` gains 59 lines and loses 4; the
+corrections moved the crystal modules' own input checks into it. Tests add 6817 lines and
+remove 2 (the slab reference 396, builders 178, the rest test files), and the
+measurement scripts add 1899; these figures include blank lines (without them, 5909 and
+1706). `solprop.exceptions`, the package registrations, the layers figure and the
+documentation rows add a few tens of lines. Against §6.10 (physics: 900–1400 lines of
+code), the physics alone is about 1610, above the estimate. Most of the excess is in the
+degeneracy check and the phase-matching helper, whose searches grew when their gaps were
+found (370 and 357 lines of code). The docstrings, 2043 lines, are already within the
+whole proposal's 1600–2400; the tests, 6817 lines with blank lines (5909 without), are
+above the upper end of its 4000–6000, in Phase 0 alone.
 
 #### Handoff to Phase 1
 
@@ -3719,7 +3745,7 @@ docstrings, 2004 lines, are already within the whole proposal's 1600–2400; the
 - **Units, normalisation and conventions that a later phase could get wrong:**
   - $\mathbf P^{(2)}=2\varepsilon_0\,d\,(E_x^2,E_y^2,E_z^2,2E_yE_z,2E_xE_z,2E_xE_y)^T$
     with the 3×6 $d$ in m/V, Kleinman-symmetric; `form="chi2"` halves the input.
-        The six products are in Voigt order (xx, yy, zz, yz, xz, xy). The Kerr term is
+    The six products are in Voigt order (xx, yy, zz, yz, xz, xy). The Kerr term is
     $\mathbf P^{(3)}=\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\mathbf E$ on the
     full three-component field, $\chi^{(3)}$ in m²/V².
     The measurement tables use $\gamma=\chi^{(2)}=2d$: every rate quoted per
@@ -3734,7 +3760,7 @@ docstrings, 2004 lines, are already within the whole proposal's 1600–2400; the
     `"sep8-slow-first-anchor-xyz-1"`; `apply_gauge` needs the anchor at $\mathbf q=0$
     and a slow-first table with positive axial flux in every column. The order is
     continuous only where `check_no_degeneracy` has passed, which must run first (F13).
-    - `branch_coupling` is keyword-only, `e_3` first in the contraction.
+  - `branch_coupling` is keyword-only, `e_3` first in the contraction.
   - The Berreman state is $\psi=(E_x,E_y,H_x,H_y)$ with $\mathbf E$ in V/m and $\mathbf H$
     in A/m, for fields varying as $\exp(i(k_xx+k_yy-\omega t))$ (the optics sign
     convention); $\psi^\dagger G\psi=4S_z$.
@@ -3757,10 +3783,77 @@ docstrings, 2004 lines, are already within the whole proposal's 1600–2400; the
   $4k_1$, cancels over the slab (5 µm at $n=1.5$, $\lambda=1$ µm). The tests use 5.25 µm,
   where it is largest; 20 µm was tried first and needed too many mesh nodes.
 - **Phase 1 still owes:** V-M5 note 2; the output parts of V-G1 and V-G2; V-N9 against
-  measurement 1; and an issue for each of Q14 and Q15.
+  measurement 1; an issue for each of Q14 and Q15; a decision on `source_map` and the
+  branch table's $\omega$ and $\mathbf q$ (*Limitations*); and the items the final review
+  assigned to Phase 1: the behaviour listed under *Limitations*, the second half of
+  V-M4, the slab reference's refusal of a degenerate forward pair and the weak first
+  assertions of its linear test, an untested claim at $\mathbf q\ne0$ in the degeneracy
+  check, a loose bound in its on-axis test, and the phase-matching helper's search of
+  each interval twice.
+- **For the maintainers:** whether `benchmarks/sep0008_phase0/` stays in the tree, since
+  the benchmarks README keeps campaign harnesses outside the repository; the scripts
+  import the slab reference from `tests`.
 - **Issues owed now:** the intermittent native row test (*Verification*). The native
   build in the environment used needed a workaround for its Fortran toolchain, for which
   issue #999 is open.
+
+#### Corrections after the final review
+
+A whole-branch review by a separate AI agent, Fable 5.2 (AI), read every module of the
+package and the slab reference at commit 4a437b82, and checked
+the branch end to end by an independent calculation. For a crystal of class 3m with type I
+(ooe) mixing at $\theta=0.5$, $\phi=0.3$, $\psi=0.4$, it coded $d_{\rm eff}$, the walk-off
+and the phase-matching angle by hand and compared them with the chain medium, branches,
+gauge and coupling: the coupling agreed to 1.3e-14 relative, its sign included, the
+walk-off to 1e-16 rad and the angle to 2.7e-15 rad. The first-order projected
+second-harmonic generation agreed with the slab reference at normal and oblique
+incidence to 2.3–4.6e-5 relative, which is the depletion at a conversion of 5.7e-5. The
+order and sign rule, applied to tables of 41 × 21 × 21 samples from 1.6 µm to 350 nm in a
+uniaxial and a biaxial crystal, gave bit-identical tables under random sign flips, with no
+jump between neighbouring samples. Every convention it traced (the tensor and its Voigt
+order, the permittivity, the branch table and its normalisation, $\omega$ and the angles,
+the sign of $\Delta k$, $\mu_0$ and $Z_0$) was consistent across modules, and it found no
+pair of compensating errors. It did not test whether a transverse-only Kerr term or an
+unrotated tensor fails a named test, so that sentence under *Verification* stands.
+
+It found no error of physics. The corrections made after it, at commits a1e49826 to
+3384c45b:
+
+- Complex input is refused by name in every module; in four it had been truncated to its
+  real part with only a NumPy warning. The checks are shared helpers in
+  `solprop._validation`.
+- Some arguments of the wrong type are now validated (`symmetrise`, `source`,
+  `chi3_source`, `symmetry_tolerance`, and the two angles of `check_no_degeneracy`), and
+  the statement of what `CrystalError` covers was reworded to say that an argument of
+  another type altogether may raise `TypeError` or `AttributeError`.
+- A branch table compares and hashes by identity, as the medium and orientation do; a
+  failed Cholesky step in `forward_branches` is refused as `CrystalError`, naming the
+  sample.
+- The phase-matching helper's endpoint class follows one rule, stated under *Deviations*.
+  Measured by the agent that made the correction: a monotonic or constant $\Delta k$
+  inside the tolerance band gives an endpoint at each end (for a constant $\Delta k$, at
+  every scan density tried, 8 to 100 samples); raising the tolerance until no sample lies
+  beyond it can remove an endpoint beside a crossing; an endpoint can lie far from any
+  zero when the tolerance is comparable with the range of $\Delta k$, and carries its
+  residual.
+- The test that kills the non-equivalent surviving mutant was added.
+- `kerr_polarisation` and `quadratic_polarisation` are deliberately left out of the
+  session namespace `solprop.sol`, as array-level functions that a route calls, and are
+  recorded in that test's table of exclusions; the full-suite failure (a) under
+  *Verification* is resolved.
+- The phase-matching tests were brought inside the fast tier: the file's serial time fell
+  from 95.9 s to 57.0 s, with 13 dense cases moved to the medium tier.
+- References to the development process were removed from the tests and the measurement
+  scripts.
+- The measurement scripts no longer write a fixed statement that the machine was shared
+  (it is a command-line option) and run on any platform.
+- The collar rows' predicted-wrap column is corrected in the script; the data file
+  already recorded keeps its wrong column (*Verification*).
+- `crystal_phase_matching(omegas=)` was renamed `omega_pair=`, so that `omegas` keeps one
+  meaning, the three frequencies of `coupled_wave_derivative`.
+- Smaller corrections: shared test builders, the axis name `n_optic_axes`, two wrong
+  comments of the degeneracy check, an underived claim in a slab test reworded as a
+  measurement, and ordinal and column fixes in the scripts' printouts.
 
 ## Part III — History
 
