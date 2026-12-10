@@ -33,9 +33,9 @@ from solprop.crystal.tensor import (
     kleinman_defect,
     symmetric_part,
 )
-from solprop.exceptions import CrystalError
+from solprop.exceptions import CrystalError, MaterialRangeWarning
 from solprop.nonlinear.quadratic import quadratic_polarisation
-from solprop.physdata.glasses import GlassIndex
+from solprop.physdata.glasses import GlassIndex, OptmatGlass, fused_silica
 
 _OMEGA = 2.0 * np.pi * C / 800e-9
 """800 nm, inside every test model's range."""
@@ -51,6 +51,12 @@ _TRIGONOMETRIC_ROUNDING = gamma(32)
 # factors, within gamma_30(u) 3^(3/2) max|d| of exact; two such computations differ by
 # at most twice that, 312 units of u, gamma(160) in the EPS ladder.
 _ROTATION_ROUNDING = gamma(160)
+
+
+def _transparent_silica() -> OptmatGlass:
+    silica = fused_silica(model="recommended")
+    assert isinstance(silica, OptmatGlass)
+    return silica.as_transparent()
 
 
 def _random_rotation(rng: np.random.Generator) -> np.ndarray:
@@ -100,6 +106,18 @@ class _LossyIndex(GlassIndex):
 
     def _index_and_derivative(self, omega):
         index = np.full(np.shape(omega), 1.5 + 0.01j)
+        return index, np.zeros_like(index)
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class _SilentIndex(GlassIndex):
+    """n = 1.6 with a range that never warns, as OptmatGlass leaves it to optmat."""
+
+    def _check_range(self, omega):
+        pass
+
+    def _index_and_derivative(self, omega):
+        index = np.full(np.shape(omega), 1.6 + 0.0j)
         return index, np.zeros_like(index)
 
 
@@ -268,6 +286,7 @@ def test_form_chi2_is_twice_form_d():
         ({"handedness": "left"}, "left-handed principal frames are not supported yet"),
         ({"chi3": 1e-22}, "chi3_source must name"),
         ({"chi3": 1e-22, "chi3_source": ""}, "chi3_source must name"),
+        ({"chi3": 1e-22, "chi3_source": "  "}, "chi3_source must name"),
         ({"chi3": np.inf, "chi3_source": "a source"}, "chi3 must be finite"),
         ({"chi3": np.nan, "chi3_source": "a source"}, "chi3 must be finite"),
         ({"permittivity": (constant_index(1.5),) * 2}, "permittivity must be three"),
@@ -285,6 +304,7 @@ def test_form_chi2_is_twice_form_d():
         "left-handed",
         "chi3-unsourced",
         "chi3-source-empty",
+        "chi3-source-blank",
         "chi3-inf",
         "chi3-nan",
         "two-models",
@@ -340,6 +360,41 @@ def test_frequency_outside_the_model_range_is_refused_by_name():
     medium = uniaxial_medium(1.5, narrow)
     with pytest.raises(CrystalError, match="principal permittivity 3 is evaluated"):
         medium.principal_permittivity(np.array([_OMEGA, 2.0 * np.pi * C / 1.2e-6]))
+
+
+def test_the_range_refusal_holds_on_every_call_without_a_warning():
+    # The range is tested against the model's wavelength_range directly: a model
+    # that never warns (as an optmat adapter, whose warning is raised once per
+    # adapter or context) is refused on a repeated call too.
+    silent = _SilentIndex(
+        name="silent",
+        source="silent",
+        wavelength_range=(200e-9, 1e-6),
+        citation="a test index that does not warn",
+    )
+    medium = uniaxial_medium(1.5, silent)
+    beyond = np.array(2.0 * np.pi * C / 1.2e-6)
+    for _ in range(2):
+        with pytest.raises(CrystalError, match="outside its model's range"):
+            medium.principal_permittivity(beyond)
+
+
+def test_an_absorption_a_transparent_optmat_model_drops_is_refused_only_once_warned():
+    # Documents a limitation; the Phase 1 issue on refusing a transparent optmat
+    # model's dropped absorption directly tracks it. Beyond its bound, a
+    # transparent adapter raises a MaterialRangeWarning once per adapter (outside a
+    # run), and the refusal rests on that warning.
+    absorbing = np.array(2.0 * np.pi * C / 170e-9)  # fit/SiO2: about 510 /m at 170 nm
+    fresh = _transparent_silica()
+    with pytest.raises(CrystalError, match=r"its model warns: .*absorption"):
+        biaxial_medium(1.5, 1.6, fresh).principal_permittivity(absorbing)
+    warned = _transparent_silica()
+    with pytest.warns(MaterialRangeWarning, match="absorption"):
+        warned.permittivity(absorbing)
+    # The adapter has warned, so the same band is now accepted silently. When the
+    # refusal no longer depends on the warning this fails: make it a refusal then.
+    eps = biaxial_medium(1.5, 1.6, warned).principal_permittivity(absorbing)
+    assert eps.shape == (3,)
 
 
 @pytest.mark.parametrize(

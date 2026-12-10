@@ -26,6 +26,7 @@ import numpy as np
 from jaxtyping import Float
 
 from solprop._validation import choice, finite, shape
+from solprop.constants import C
 from solprop.crystal.tensor import (
     contract,
     expand_contracted,
@@ -334,7 +335,7 @@ class CrystalMedium:
             raise CrystalError(msg)
         if self.chi3 is not None:
             finite(self.chi3, "chi3", CrystalError)
-            if not self.chi3_source:
+            if not (self.chi3_source or "").strip():
                 msg = (
                     "chi3_source must name where chi3 comes from when chi3 is given, "
                     f"got {self.chi3_source!r}"
@@ -361,9 +362,24 @@ class CrystalMedium:
         Raises
         ------
         CrystalError
-            If a frequency is not finite and positive; if it lies outside a model's
-            range; or if a permittivity has an imaginary part or a non-positive real
-            part, so that the crystal is not transparent there.
+            If a frequency is not finite and positive; if its vacuum wavelength lies
+            outside a model's ``wavelength_range``; if a model raises
+            :class:`~solprop.exceptions.MaterialRangeWarning` while it is evaluated;
+            or if a permittivity has an imaginary part or a non-positive real part,
+            so that the crystal is not transparent there.
+
+        Notes
+        -----
+        Three refusals are direct and hold on every call: a frequency that is not
+        finite and positive, a wavelength outside a model's ``wavelength_range``, and
+        a permittivity that is not real and positive. The others come from a
+        :class:`~solprop.exceptions.MaterialRangeWarning` that the model raises
+        while it is evaluated, and are only as reliable as that warning. An optmat
+        model (:class:`~solprop.physdata.OptmatGlass`) raises it for a band in a gap
+        between its qualified intervals, and a transparent one for an absorption it
+        drops beyond its bound; it raises each such warning once per adapter outside
+        a run and once per evaluation context inside one. A call after the warning
+        has been raised elsewhere is therefore accepted silently.
 
         Examples
         --------
@@ -399,17 +415,32 @@ class CrystalMedium:
         axis: int, model: GlassIndex, omega: Float[np.ndarray, "*shape"]
     ) -> Float[np.ndarray, "*shape"]:
         """Return one axis's real permittivity, refusing a range or loss by name."""
+        # The range is tested directly, so that its refusal does not depend on
+        # whether the model has warned before (SEP 8 section 5.5). The wavelength is
+        # formed as GlassIndex forms it; at an exact endpoint the two may differ by
+        # an ulp, and the model's own warning below then refuses instead.
+        shortest, longest = model.wavelength_range
+        wavelength = 2.0 * math.pi * C / omega
+        outside = (wavelength < shortest) | (wavelength > longest)
+        if np.any(outside):
+            first = float(wavelength[outside].flat[0])
+            msg = (
+                f"principal permittivity {axis} is evaluated outside its model's "
+                f"range, {shortest!r} to {longest!r} m ({model.source}), at a "
+                f"wavelength of {first!r} m"
+            )
+            raise CrystalError(msg)
         with warnings.catch_warnings():
-            # A model's range is a refusal here, not a warning (SEP 8 section 5.5).
+            # What else a model reports in this category (a gap between optmat's
+            # qualified intervals, an absorption a transparent adapter drops) is a
+            # refusal too, but only when the model raises it: see the Notes of
+            # principal_permittivity.
             warnings.simplefilter("error", MaterialRangeWarning)
             try:
                 permittivity = np.asarray(model.permittivity(omega))
-            except MaterialRangeWarning as range_warning:
-                msg = (
-                    f"principal permittivity {axis} is evaluated outside its model's "
-                    f"range: {range_warning}"
-                )
-                raise CrystalError(msg) from range_warning
+            except MaterialRangeWarning as model_warning:
+                msg = f"principal permittivity {axis}: its model warns: {model_warning}"
+                raise CrystalError(msg) from model_warning
         # A transparent model returns an exactly real square (k = 0), so any
         # imaginary part is loss, which the crystal model does not carry (#957).
         if np.any(np.imag(permittivity) != 0.0):
