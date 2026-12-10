@@ -676,10 +676,10 @@ and recorded in the phase report (Q5).
    `LowStorageRungeKutta()` and `RungeKutta()` with Kerr, Raman and the profile; the
    plane gain; the crossing; the setting, refusals and ledger; items 1 to 5, 7 and 8 of
    §7. **Stop rule:** the phase reports the end-to-end time of E128 and F128 against
-   binary64 on a two-socket CPU node, with the traversals of §6.6 retuned. If the
-   envelope of §7 cannot be met with the plane gain, the SEP is withdrawn. If the
-   ratio is under 1.5 on both grids, the CPU case has failed, and the maintainers
-   decide whether the device case alone carries the remaining phases.
+   binary64 on a two-socket CPU node, with the traversals of §6.6 tuned for both
+   element sizes. If the envelope of §7 cannot be met with the plane gain, the SEP is
+   withdrawn. If the ratio is under 1.5 on both grids, the CPU case has failed, and
+   the maintainers decide whether the device case alone carries the remaining phases.
 2. **Devices.** CUDA and HIP builds; the device crossing and the transform work area;
    E256 on one 141 GB card as a recorded benchmark; the device rows of §7.
 3. **The radial grid** (if Q1 keeps it): single-precision matrix products and the
