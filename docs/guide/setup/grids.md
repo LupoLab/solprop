@@ -190,14 +190,18 @@ indices need not represent equal frequencies.
 
 ### Building an envelope grid
 
-The envelope uses relative frequencies $\nu=\omega-\omega_0$. Without third
-harmonic, the default `ffac=2` gives coincident coarse and fine grids unless a
-finer `dt` is requested. With `thg=True`, the default is `ffac=6` and the fine grid
-is oversampled. Without oversampling, the cubic $|A|^2A$ is evaluated on the coarse grid itself, so its
-products of components near the edges of the window can fold back into it; what keeps that
-aliasing small is the requirement that the spectrum, with its collars, stays well inside the
-window. If an envelope run broadens towards the edges, check it by widening the wavelength
-range, not by tightening the tolerance.
+The envelope uses relative frequencies $\nu=\omega-\omega_0$. The state lives on the
+coarse grid, which holds the window; the nonlinear response is evaluated on the fine grid,
+`ffac` times the widest relative frequency, and cropped back. A cubic response's products
+of a band $[a,b]$ reach $[2a-b,\,2b-a]$, and none folds back into the band once the fine
+grid's period is at least $2(b-a)$: {py:func}`~solprop.grid.alias_free_ffac`, between 2 and
+4. Without third harmonic the default is {py:data}`~solprop.grid.ENVELOPE_FFAC`, 4, alias
+free for every band; the coarse size divides the fine one, so the least oversampling that
+keeps the state on the window's bins is twice. With `thg=True` the default is `ffac=6`.
+`ffac=2` reproduces the grids of solprop 0.4 and earlier, whose coarse and fine grids
+coincide: there a spectrum that fills the window aliases its Kerr products into it, which
+creates or destroys energy (a supercontinuum reaching both ends of the band gained energy
+steadily in the blue).
 
 The required relative span must cover both sides of the carrier:
 

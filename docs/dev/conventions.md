@@ -164,8 +164,12 @@ processing shifts for display), with `ω₀ = 2πc/λ_ref`. Construction (Luna `
 
 - the relative span is measured symmetrically, `max(|ω_hi − ω₀|, |ω₀ − ω_min/2|)`, so the
   grid reaches the bottom of the active band even when the carrier sits near the blue edge;
-- without third harmonic: `ffac = 2` and `ω_hi = 1.1 ω_max`, so the fine and coarse grids
-  coincide (no oversampling) unless the user asks for a finer `δt`;
+- without third harmonic: `ffac = 4` (`grid.ENVELOPE_FFAC`) and `ω_hi = 1.1 ω_max`, with the
+  coarse grid cropped to the window from a fine grid twice its size: a cubic response's
+  products of the active band `[a, b]` reach `[2a − b, 2b − a]` and wrap into it only when
+  the fine period is below `2(b − a)` (`grid.alias_free_ffac`, at most 4). Luna, and solprop
+  0.4 and earlier, took `ffac = 2`, coincident grids, on which a band-filling spectrum
+  aliases;
 - with third harmonic: `ffac = 6` and `ω_hi = ω_max`, with a coarse grid cropped to the active
   band through `ω_max_win` (its size an even divisor of `n_to`, not necessarily a power of
   two) and the same invariants as the field grid, plus coincidence of the time samples.

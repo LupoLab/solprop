@@ -41,6 +41,7 @@ from solprop.hankel import QDHT
 
 __all__ = [
     "DEFAULT_COLLAR_FRACTION",
+    "ENVELOPE_FFAC",
     "FFT_SIZES",
     "Collar",
     "CollarPlacement",
@@ -51,6 +52,7 @@ __all__ = [
     "LineGrid",
     "RadialGrid",
     "TimeGrid",
+    "alias_free_ffac",
     "fft_cost",
     "planck_taper",
     "planck_taper_derivative",
@@ -63,6 +65,15 @@ logger = logging.getLogger(__name__)
 # The frequency window is widened past the requested maximum so that the spectral collar
 # has somewhere to fall to zero.
 WINDOW_FACTOR = 1.1
+
+ENVELOPE_FFAC = 4.0
+"""The default envelope ``ffac`` without third harmonic: alias free for every band.
+
+A cubic response's products never wrap into the active band once the fine grid's
+period is twice the band (:func:`alias_free_ffac`, at most 4), and the coarse grid,
+which holds the state, is cropped from a fine grid twice its size: the state keeps the
+window's bins, and only the nonlinear response's temporal transforms are twice as long.
+"""
 
 # The least field-grid ffac: the fine Nyquist frequency, ffac omega_max / 2, must reach
 # the collar's foot at WINDOW_FACTOR omega_max, so that the coarse Nyquist bin lies at
@@ -1865,6 +1876,47 @@ class FieldGrid(TimeGrid):
                 raise GridError(msg)
 
 
+def alias_free_ffac(omega_min: float, omega_max: float, omega0: float) -> float:
+    """Return the least envelope ``ffac`` on which a cubic response does not alias.
+
+    An envelope grid's active band runs from ``omega_min / 2`` to the spectral collar's
+    edge, ``WINDOW_FACTOR * omega_max``: ``B`` wide. A cubic response of a field filling
+    it has products over ``[2a - b, 2b - a]`` (``a``, ``b`` the band's ends), and the
+    fine grid, of period ``P = ffac * span`` with ``span`` the widest relative
+    frequency, wraps those beyond its ends back by ``P``; none lands in the band when
+    ``P >= 2 B``. So ``ffac = max(2, 2 B / span)``, between 2 and 4, since
+    ``B <= 2 span``. The default, :data:`ENVELOPE_FFAC`, is 4: the coarse size divides
+    the fine one, so any oversampling that keeps the state on the window's bins is at
+    least twice.
+
+    Parameters
+    ----------
+    omega_min, omega_max : float
+        The frequency limits of the request, rad/s.
+    omega0 : float
+        The carrier, rad/s.
+
+    Returns
+    -------
+    float
+        The oversampling factor, at least 2.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import alias_free_ffac
+    >>> c = 299792458.0
+    >>> round(alias_free_ffac(2 * np.pi * c / 2e-6, 2 * np.pi * c / 400e-9,
+    ...                       2 * np.pi * c / 835e-9), 3)
+    3.221
+    """
+    upper = WINDOW_FACTOR * omega_max - omega0
+    lower = omega0 - 0.5 * omega_min
+    span = max(abs(upper), abs(lower))
+    band = WINDOW_FACTOR * omega_max - 0.5 * omega_min
+    return max(2.0, 2.0 * band / span)
+
+
 @dataclass(frozen=True, eq=False, repr=False)
 class EnvelopeGrid(TimeGrid):
     """Grid for propagation of a complex envelope about a carrier.
@@ -1878,7 +1930,7 @@ class EnvelopeGrid(TimeGrid):
     --------
     >>> from solprop.grid import EnvelopeGrid
     >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 20e-12)
-    >>> grid.n_omega == grid.n_t, grid.n_to == grid.n_t
+    >>> grid.n_omega == grid.n_t, grid.n_to == 2 * grid.n_t
     (True, True)
     """
 
@@ -1903,10 +1955,17 @@ class EnvelopeGrid(TimeGrid):
     ) -> "EnvelopeGrid":
         """Build an envelope grid from the wavelength limits and the time window.
 
-        Without third harmonic the grid is sampled at twice the widest relative
-        frequency it must carry, so the fine and coarse grids coincide and there is no
-        oversampling unless a finer ``dt`` is asked for. With ``thg=True`` it is sampled
-        at six times that, and the coarse grid is cropped back to the apodised window.
+        The coarse grid holds the apodised window, the state's bins; the fine grid, on
+        which the nonlinear response is evaluated, is sampled ``ffac`` times the widest
+        relative frequency, and the coarse grid is cropped from it whenever ``ffac``
+        exceeds 2. A cubic response's products of a band ``[a, b]`` reach
+        ``[2a - b, 2b - a]``, and none wraps back into the band when the fine grid's
+        period ``ffac * span`` is at least ``2 (b - a)``: :func:`alias_free_ffac`,
+        between 2 and 4. Without third harmonic the default is :data:`ENVELOPE_FFAC`,
+        4, alias free for every band; the coarse size must divide the fine one, so the
+        least oversampling that crops is twice, and 4 is it. With ``thg=True`` the
+        default is
+        six, which leaves room for the third harmonic.
 
         The relative-frequency span is measured symmetrically, as the larger of
         ``1.1 omega_max - omega0`` (``omega_max - omega0`` with ``thg=True``, where the
@@ -1932,11 +1991,15 @@ class EnvelopeGrid(TimeGrid):
             frequency window demands, whichever is smaller; a finer value here turns on
             oversampling.
         thg : bool, optional
-            Leave room for third-harmonic generation. Sets the default ``ffac`` to 6
-            instead of 2 and turns on oversampling.
+            Leave room for third-harmonic generation. Sets the default ``ffac`` to 6.
         ffac : float or None, optional
-            Fine-grid oversampling factor, at least 2. Defaults to 6 with ``thg`` and 2
-            without.
+            Fine-grid oversampling factor, at least 2: the fine grid's period is
+            ``ffac`` times the widest relative frequency. Defaults to 6 with ``thg``
+            and to :data:`ENVELOPE_FFAC` (4) without. A value below
+            :func:`alias_free_ffac` is taken as given, and lets a band-filling
+            spectrum's cubic products alias into the band, creating or destroying
+            energy; 2 reproduces the grids of solprop 0.4 and earlier, whose fine and
+            coarse grids coincide.
         fft_size : {'auto', 'pow2', 'smooth'}, optional
             How the transform sizes are rounded up, as for
             :meth:`FieldGrid.from_limits`; ``'auto'`` by default.
@@ -1962,18 +2025,19 @@ class EnvelopeGrid(TimeGrid):
         --------
         >>> from solprop.grid import EnvelopeGrid
         >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 20e-12)
-        >>> grid.n_t == grid.n_to
-        True
+        >>> grid.ffac, grid.n_to // grid.n_t
+        (4.0, 2)
         >>> limits = (400e-9, 2e-6)
         >>> thg = EnvelopeGrid.from_limits(1.0, 835e-9, limits, 20e-12, thg=True)
         >>> thg.n_to // thg.n_t
         2
         """
-        ffac = (6.0 if thg else 2.0) if ffac is None else ffac
-        _check_common(length, reference_wavelength, trange, dt, ffac, collar_fraction)
         omega_min, omega_max = _frequency_limits(wavelength_limits)
         omega_max_window = WINDOW_FACTOR * omega_max
         omega0 = 2.0 * np.pi * C / reference_wavelength
+        if ffac is None:
+            ffac = 6.0 if thg else ENVELOPE_FFAC
+        _check_common(length, reference_wavelength, trange, dt, ffac, collar_fraction)
 
         # Without third harmonic the window must still reach 1.1*omega_max, because the
         # spectral collar lives there; with it, the factor 6 already leaves the room.
@@ -1983,7 +2047,10 @@ class EnvelopeGrid(TimeGrid):
         span = max(abs(upper), abs(omega0 - 0.5 * omega_min))
         required = 2.0 * np.pi / (ffac * span)
         dt_fine = required if dt is None else min(required, dt)
-        oversampling = thg or dt_fine < required
+        # Any fine grid finer than the window alone demands (ffac above 2, a finer dt
+        # or the third harmonic) crops the coarse grid back to the window, so the state
+        # holds the window's bins whatever the oversampling.
+        oversampling = thg or dt_fine < 2.0 * np.pi / (2.0 * span)
 
         def _half_bins(d_omega: float, n_to: int) -> int:
             """Return the coarse half-size needed to hold the apodised window.

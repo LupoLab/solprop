@@ -140,7 +140,8 @@ THG_OVERSAMPLING = 6.0
 
 ``conventions.md`` section 3: a cubic response reaching ``3 omega_max`` needs ``ffac =
 6``, and ``4`` suffices without the harmonic. A grid built with ``thg=False`` has
-``ffac = 2`` on an envelope grid, so a harmonic term on it would alias silently.
+``ffac = 4`` on an envelope grid, alias free for the cubic but not for its harmonic, so
+a harmonic term on it would alias silently.
 """
 
 type KerrForm = Literal["analytic", "real"]
