@@ -40,8 +40,8 @@ sample, shared by ``e_j`` and ``h_j`` (reversing one alone reverses the flux), a
 rule fixes it reproducibly:
 
 - *Order.* Branch 0 is the slow one, the larger ``k_z``, as
-  :func:`~solprop.crystal.forward_branches` returns it. With no degeneracy in the
-  domain (:func:`check_no_degeneracy` has passed) the order is continuous over it;
+  :func:`~solprop.crystal.branches.forward_branches` returns it. With no degeneracy in
+  the domain (:func:`check_no_degeneracy` has passed) the order is continuous over it;
   where the two roots cross it would swap the branches' labels, which the check
   excludes.
 - *Anchor.* :func:`anchor_signs` fixes the sign of the anchor's fields, a sample at
@@ -271,9 +271,10 @@ def check_no_degeneracy(
     ------
     CrystalError
         If an argument is outside its range, or the band outside a model's range
-        (as :meth:`CrystalMedium.principal_permittivity`); naming the degenerate
-        wave normal as a principal-frame unit vector and the frequency, if (a) or
-        (b) holds; and, naming the laboratory ``z`` axis, if the crystal is
+        (as :meth:`CrystalMedium.principal_permittivity
+        <solprop.crystal.medium.CrystalMedium.principal_permittivity>`); naming the
+        degenerate wave normal as a principal-frame unit vector and the frequency, if
+        (a) or (b) holds; and, naming the laboratory ``z`` axis, if the crystal is
         isotropic at a frequency the check evaluates, so that every direction is an
         optic axis.
 
@@ -281,8 +282,9 @@ def check_no_degeneracy(
     -----
     **How the thresholds bound the root separation.** The forward pair is
     flux-orthogonal only to about ``eps ||K|| / gap``, where ``gap`` is the
-    separation of the two forward roots (:func:`~solprop.crystal.forward_branches`);
-    this check is what keeps the gap from closing. At ``q = 0``,
+    separation of the two forward roots
+    (:func:`~solprop.crystal.branches.forward_branches`); this check is what keeps the
+    gap from closing. At ``q = 0``,
     ``k_z = n omega / c`` and the module docstring's exact Fresnel result gives
 
     .. math::
@@ -597,8 +599,9 @@ def anchor_signs(
     ----------
     electric : numpy.ndarray
         The anchor's field map ``F_E = [e_0 e_1]`` at ``q = 0``, as
-        :attr:`ForwardBranches.electric` holds it, shape (3, 2), real and finite;
-        any common scale.
+        :attr:`ForwardBranches.electric
+        <solprop.crystal.branches.ForwardBranches.electric>` holds it, shape (3, 2),
+        real and finite; any common scale.
     tolerance : float
         Relative to the column's largest magnitude, the least admitted distance of a
         component's magnitude from half that largest; in ``(0, 1/2)``. SEP 8 gives it
@@ -676,8 +679,8 @@ def apply_gauge(
     Each column of `electric` and `magnetic` is multiplied by ``+1`` or ``-1``, both
     by the same, so that ``e_j . e_j^a > 0``, where ``e_j^a`` is the anchor's column
     ``j`` signed by :func:`anchor_signs`. The roots and the order are kept: branch 0
-    is the slow one, as :func:`~solprop.crystal.forward_branches` returns it, which is
-    continuous over the domain only where the degeneracy check
+    is the slow one, as :func:`~solprop.crystal.branches.forward_branches` returns it,
+    which is continuous over the domain only where the degeneracy check
     (:func:`check_no_degeneracy`) has passed; where the roots cross, slow-first swaps
     the branches' labels, and this rule assumes that the check has excluded it.
 
@@ -689,10 +692,11 @@ def apply_gauge(
     Parameters
     ----------
     branches : ForwardBranches
-        The branches of every sample, as :func:`~solprop.crystal.forward_branches`
-        returns them, any leading shape: real and finite, slow first
-        (``k_z[..., 0] >= k_z[..., 1]``), every electric column nonvanishing and every
-        column pair carrying a positive axial flux, ``e_x h_y - e_y h_x > 0``.
+        The branches of every sample, as
+        :func:`~solprop.crystal.branches.forward_branches` returns them, any leading
+        shape: real and finite, slow first (``k_z[..., 0] >= k_z[..., 1]``), every
+        electric column nonvanishing and every column pair carrying a positive axial
+        flux, ``e_x h_y - e_y h_x > 0``.
     anchor : ForwardBranches
         The branches of the anchor, the single grid sample at ``q = 0`` (SEP 8
         section 6.3 part 3): ``k_z`` of shape (2,), ``electric`` and ``magnetic`` of

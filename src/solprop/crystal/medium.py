@@ -375,11 +375,11 @@ class CrystalMedium:
         a permittivity that is not real and positive. The others come from a
         :class:`~solprop.exceptions.MaterialRangeWarning` that the model raises
         while it is evaluated, and are only as reliable as that warning. An optmat
-        model (:class:`~solprop.physdata.OptmatGlass`) raises it for a band in a gap
-        between its qualified intervals, and a transparent one for an absorption it
-        drops beyond its bound; it raises each such warning once per adapter outside
-        a run and once per evaluation context inside one. A call after the warning
-        has been raised elsewhere is therefore accepted silently.
+        model (:class:`~solprop.physdata.glasses.OptmatGlass`) raises it for a band in a
+        gap between its qualified intervals, and a transparent one for an absorption
+        it drops beyond its bound; it raises each such warning once per adapter
+        outside a run and once per evaluation context inside one. A call after the
+        warning has been raised elsewhere is therefore accepted silently.
 
         Examples
         --------

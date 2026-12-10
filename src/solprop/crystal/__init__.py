@@ -11,30 +11,41 @@ phase matching between them. Every refusal raises
 
 - **The tensor**: :mod:`~solprop.crystal.tensor`, the contracted and full forms of
   ``d``, its rotation between frames and its departure from full symmetry.
-- **The medium**: :mod:`~solprop.crystal.medium`, :class:`CrystalMedium` (principal
-  permittivities, tensor and its provenance, validated once) and
-  :class:`CrystalOrientation` (the rotation from the principal frame to the
-  laboratory).
+- **The medium**: :mod:`~solprop.crystal.medium`,
+  :class:`~solprop.crystal.medium.CrystalMedium` (principal permittivities, tensor and
+  its provenance, validated once) and
+  :class:`~solprop.crystal.medium.CrystalOrientation` (the rotation from the principal
+  frame to the laboratory).
 - **The branches**: :mod:`~solprop.crystal.branches`, the Berreman matrices
-  :func:`berreman_matrices` of a sample, the flux form :data:`FLUX_FORM`, the
-  forward branches :func:`forward_branches` (:class:`ForwardBranches`, the roots
-  and the equal-flux field map) and the :func:`source_map`.
-- **The gauge**: :mod:`~solprop.crystal.gauge`, the :func:`optic_axes` of a
-  principal permittivity and :func:`check_no_degeneracy`, which refuses a band and
-  cone of wave normals in which the two forward branches coincide; the order and sign
-  rule :data:`GAUGE_RULE`, which signs the anchor's fields by :func:`anchor_signs`
-  and every sample's by :func:`apply_gauge`.
-- **The memory**: :mod:`~solprop.crystal.memory`, :func:`crystal_memory`, the bytes
-  of each allocation of a run (:class:`CrystalMemory`), by section 6.8's arithmetic.
-- **The analytic limits**: :mod:`~solprop.crystal.limits`, the plane-wave references
-  of section 4.11: the coupled-wave equations :func:`coupled_wave_derivative` and
-  :func:`shg_derivative`, the sinc^2 law :func:`shg_undepleted_intensity`, the
-  parametric gain :func:`opa_gain_coefficient`, the cascaded phase
-  :func:`cascading_phase_rate` and the general :func:`branch_coupling`.
+  :func:`~solprop.crystal.branches.berreman_matrices` of a sample, the flux form
+  :data:`~solprop.crystal.branches.FLUX_FORM`, the forward branches
+  :func:`~solprop.crystal.branches.forward_branches`
+  (:class:`~solprop.crystal.branches.ForwardBranches`, the roots and the equal-flux
+  field map) and the :func:`~solprop.crystal.branches.source_map`.
+- **The gauge**: :mod:`~solprop.crystal.gauge`, the
+  :func:`~solprop.crystal.gauge.optic_axes` of a principal permittivity and
+  :func:`~solprop.crystal.gauge.check_no_degeneracy`, which refuses a band and cone of
+  wave normals in which the two forward branches coincide; the order and sign rule
+  :data:`~solprop.crystal.gauge.GAUGE_RULE`, which signs the anchor's fields by
+  :func:`~solprop.crystal.gauge.anchor_signs` and every sample's by
+  :func:`~solprop.crystal.gauge.apply_gauge`.
+- **The memory**: :mod:`~solprop.crystal.memory`,
+  :func:`~solprop.crystal.memory.crystal_memory`, the bytes of each allocation of a run
+  (:class:`~solprop.crystal.memory.CrystalMemory`), by section 6.8's arithmetic.
+- **The analytic limits**: :mod:`~solprop.crystal.limits`, the plane-wave references of
+  section 4.11: the coupled-wave equations
+  :func:`~solprop.crystal.limits.coupled_wave_derivative` and
+  :func:`~solprop.crystal.limits.shg_derivative`, the sinc^2 law
+  :func:`~solprop.crystal.limits.shg_undepleted_intensity`, the parametric gain
+  :func:`~solprop.crystal.limits.opa_gain_coefficient`, the cascaded phase
+  :func:`~solprop.crystal.limits.cascading_phase_rate` and the general
+  :func:`~solprop.crystal.limits.branch_coupling`.
 - **The phase matching**: :mod:`~solprop.crystal.phase_matching`,
-  :func:`crystal_phase_matching`, the angles at which a collinear three-wave process
-  is phase matched (:class:`PhaseMatch`), tangential zeros and near misses included,
-  with walk-off, group delays and angular sensitivity (sections 4.7 and 5.4).
+  :func:`~solprop.crystal.phase_matching.crystal_phase_matching`, the angles at which a
+  collinear three-wave process is phase matched
+  (:class:`~solprop.crystal.phase_matching.PhaseMatch`), tangential zeros and near
+  misses included, with walk-off, group delays and angular sensitivity (sections 4.7 and
+  5.4).
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """

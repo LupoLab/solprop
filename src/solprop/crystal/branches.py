@@ -17,7 +17,7 @@ reduce to a first-order system in ``z`` for ``psi = (E_x, E_y, H_x, H_y)``, with
 
 Derivation, re-done from Maxwell's equations and checked entry by entry against SEP 8
 section 4.2 (they agree). The ``z`` components of the two curl equations hold no ``z``
-derivative and fix the longitudinal fields,
+derivative and fix the longitudinal fields::
 
     H_z = (k_x E_y - k_y E_x) / (omega mu0),
     E_z = -(eps_zx E_x + eps_zy E_y) / eps_zz
@@ -358,7 +358,7 @@ def forward_branches(
     permittivity : numpy.ndarray
         The relative permittivity tensor in the laboratory frame, dimensionless,
         shape (..., 3, 3): real, finite, exactly symmetric (as
-        :meth:`~solprop.crystal.CrystalMedium.permittivity_lab` returns it) and
+        :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` returns it) and
         positive definite.
     omega : numpy.ndarray
         The angular frequency in rad/s, shape (...), finite and positive.

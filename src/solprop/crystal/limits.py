@@ -518,7 +518,7 @@ def branch_coupling(
 
     SEP 8 section 4.11, last display: for plane waves on given branches, with
     ``e_r`` the equal-flux branch field of wave ``r`` (the columns of
-    :attr:`~solprop.crystal.ForwardBranches.electric`) and ``a_r`` its branch
+    :attr:`~solprop.crystal.branches.ForwardBranches.electric`) and ``a_r`` its branch
     amplitude with the linear phase removed,
     ``a_3' = i (w_3 / c) C a_1 a_2 e^{-i dk z}`` with ``C`` this coupling, and half
     of it for SHG, where waves 1 and 2 are one wave. A branch amplitude carries the
