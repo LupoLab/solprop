@@ -686,7 +686,7 @@ MODULES = {
                 "quadratic",
             ),
         ),
-        Module("crystal/", ("tensor", "medium")),
+        Module("crystal/", ("tensor", "medium", "branches")),
     ),
     "S": (
         Module(
