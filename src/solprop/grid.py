@@ -2032,12 +2032,12 @@ class EnvelopeGrid(TimeGrid):
         >>> thg.n_to // thg.n_t
         2
         """
-        omega_min, omega_max = _frequency_limits(wavelength_limits)
-        omega_max_window = WINDOW_FACTOR * omega_max
-        omega0 = 2.0 * np.pi * C / reference_wavelength
         if ffac is None:
             ffac = 6.0 if thg else ENVELOPE_FFAC
         _check_common(length, reference_wavelength, trange, dt, ffac, collar_fraction)
+        omega_min, omega_max = _frequency_limits(wavelength_limits)
+        omega_max_window = WINDOW_FACTOR * omega_max
+        omega0 = 2.0 * np.pi * C / reference_wavelength
 
         # Without third harmonic the window must still reach 1.1*omega_max, because the
         # spectral collar lives there; with it, the factor 6 already leaves the room.

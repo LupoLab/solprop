@@ -17,6 +17,7 @@ from solprop.constants import C
 from solprop.exceptions import GridError
 from solprop.grid import (
     DEFAULT_COLLAR_FRACTION,
+    ENVELOPE_FFAC,
     Collar,
     EnvelopeGrid,
     FieldGrid,
@@ -227,11 +228,22 @@ def test_envelope_grid_frequency_axis_is_in_fft_order(envelope_grid):
     )
 
 
-def test_envelope_grid_does_not_oversample_without_third_harmonic():
-    grid = EnvelopeGrid.from_limits(**SCG)
-    assert grid.n_to == grid.n_t
-    assert grid.pad_scale == grid.crop_scale == 1.0
-    assert grid.ffac == 2.0
+def test_envelope_grid_oversamples_twice_without_third_harmonic():
+    # The default ffac is 4 (ENVELOPE_FFAC): the coarse grid, which holds the state,
+    # is cropped from a fine grid twice its size, so a cubic response's products do
+    # not alias into the band; ffac=2 rebuilds the coincident grids of solprop 0.4.
+    grid = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 2e-12)
+    assert grid.ffac == ENVELOPE_FFAC
+    assert grid.n_to == 2 * grid.n_t
+    assert grid.pad_scale == 2.0
+    assert grid.crop_scale == 0.5
+    coincident = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 2e-12, ffac=2.0)
+    assert coincident.n_to == coincident.n_t
+    assert coincident.pad_scale == 1.0
+    assert coincident.crop_scale == 1.0
+    assert coincident.ffac == 2.0
+    np.testing.assert_array_equal(coincident.omega_fine, coincident.omega)
+    np.testing.assert_array_equal(coincident.t_fine, coincident.t)
 
 
 def test_envelope_grid_oversamples_for_third_harmonic(envelope_grid):

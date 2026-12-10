@@ -6,7 +6,11 @@ with coincident grids those beyond the fine grid's ends wrapped back into the ba
 creating or destroying energy wherever the spectrum filled the window (a supercontinuum
 reaching both ends of its band gained energy steadily in the blue). They no longer can:
 the fine period is at least `2 (b - a)` for every band (`solprop.grid.alias_free_ffac`
-gives the least `ffac` for a given band, between 2 and 4). The state, its frequencies
-and its time axis are unchanged; only the nonlinear response's temporal transforms are
-twice as long, so a run's results change where its spectrum reached the window's edges,
-and its nonlinear stage costs more. `ffac=2` reproduces the earlier grids.
+gives the least `ffac` for a given band, between 2 and 4). The state still holds the
+window's bins, and usually the same grid as before: with `fft_size="auto"` the size
+chooser now prices the doubled fine transform too and can round the coarse size
+differently (`(400 nm, 2 um)` about 1550 nm over 1 ps takes 1728 bins instead of 1600),
+so a sampled input spectrum should be built on the grid it is run on. The nonlinear
+response's temporal transforms are twice as long; a run's results change where its
+spectrum reached the window's edges, and its nonlinear stage costs more. `ffac=2`
+reproduces the earlier grids.
