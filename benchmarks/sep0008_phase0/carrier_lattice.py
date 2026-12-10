@@ -359,7 +359,7 @@ def main():
     for row in rows:
         values = [f"{value:>10.2e}" for value in row[4:]]
         if row[1] == "linear":  # no third harmonic is generated: nothing to compare
-            values[7:9] = [f"{'n/a':>10}"] * 2
+            values[8:10] = [f"{'n/a':>10}"] * 2
         print(
             f"{row[0]:>10.0e}{row[1]:>10}{row[2]:>10}{row[3]:>10.3f}" + "".join(values)
         )
