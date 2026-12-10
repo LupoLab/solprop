@@ -313,11 +313,8 @@ def _argon_preset(hacc: _Native, variant: str | None) -> _Native:
 def _closed(info: _Native) -> bool:
     """Return whether a plan's total current carries the escaped-electron closure.
 
-    Raises
-    ------
-    BackendError
-        If the provider's ``info`` has no ``total_current_closed``: it predates the
-        flag's present name.
+    A provider whose ``info`` has no ``total_current_closed`` predates the flag's
+    present name and is refused with a ``BackendError``.
     """
     try:
         return bool(info.total_current_closed)
