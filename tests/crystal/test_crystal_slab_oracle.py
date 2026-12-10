@@ -12,6 +12,7 @@ for the longitudinal feedback, re-derived from Maxwell's equations in the oracle
 module docstring. Every closed form is written out here, not imported.
 """
 
+import itertools
 import math
 
 import numpy as np
@@ -196,20 +197,166 @@ def _shg_flux(*, conversion, mismatch_length):
     return result, amplitude_squared, n_1, n_2
 
 
+def _depletion(mismatch_length):
+    """Return c in ``|b|^2 = |b_1|^2 (1 + c eta)``, the leading pump-depletion term.
+
+    For unit-flux amplitudes the plane-wave equations are ``b' = i kappa a^2 e^(i dk
+    z)`` and ``a' = i kappa a^* b e^(-i dk z)`` (they conserve ``|a|^2 + |b|^2``).
+    Iterating from a = a_0: ``b_1 = i kappa a_0^2 F(L)`` with ``F(z) = (e^(i dk z) -
+    1) / (i dk)``, then ``a_1 = -kappa^2 |a_0|^2 a_0 H(z)`` with ``H = int_0^z F(s)
+    e^(-i dk s) ds``, then ``b_3 = -2 i kappa^3 |a_0|^4 a_0^2 J`` with ``J = int_0^L
+    H(s) e^(i dk s) ds``. So ``c = -4 Re(F^* J) / |F|^4`` with ``eta = |b_1|^2 /
+    |a_0|^2``; -2/3 at dk = 0, the expansion of the tanh^2 law. In units of L.
+    """
+    if mismatch_length == 0.0:
+        return -2.0 / 3.0
+    x = mismatch_length
+    phase = np.exp(1j * x)
+    f = (phase - 1) / (1j * x)
+    # int_0^1 s e^(i x s) ds and int_0^1 (e^(i x s) - 1) ds, from H = s/(i x) + (1 -
+    # e^(-i x s)) / x^2.
+    j = (phase / (1j * x) + (phase - 1) / x**2) / (1j * x) + (f - 1) / x**2
+    return -4 * np.real(np.conj(f) * j) / abs(f) ** 4
+
+
 @pytest.mark.parametrize("mismatch_length", [0.0, 3.2, -3.2])
 def test_weak_shg_matches_the_sinc_squared_law(mismatch_length):
-    # SEP 8 section 7, the slab reference: the first-order plane-wave limit.
+    # SEP 8 section 7, the slab reference: the plane-wave limit, with its leading
+    # depletion term.
     conversion = 1e-6
     result, amplitude_squared, _, n_2 = _shg_flux(
         conversion=conversion, mismatch_length=mismatch_length
     )
     field = OMEGA * D_XXX * amplitude_squared * LENGTH / (C * n_2)
     field *= abs(np.sinc(mismatch_length / 2 / math.pi))
-    expected = 0.5 * EPS0 * C * n_2 * field**2
-    # The first-order law drops pump depletion, a relative correction of order the
-    # conversion; the solver's residual tolerance adds its own share.
-    assert result.forward_flux[1, -1] == pytest.approx(
-        expected, rel=conversion + TOLERANCE
+    first_order = 0.5 * EPS0 * C * n_2 * field**2
+    eta = first_order / result.forward_flux[0, 0]
+    expected = first_order * (1 + _depletion(mismatch_length) * eta)
+    # What remains: the next depletion order (eta^2, 1e-12) and the coupling to the
+    # backward waves, of relative order eta / (k_1 L) ~ 2e-2 eta (k_1 L ~ 51); a
+    # bound of eta / 10 keeps a margin of five over that. The solver's share at
+    # this mesh is far smaller (measured: the fluxes agree to 1e-15 between meshes
+    # of 16001 and 72001 nodes, test_total_flux_is_conserved_for_a_kleinman_tensor).
+    assert result.forward_flux[1, -1] == pytest.approx(expected, rel=eta / 10)
+
+
+def _spec_k_and_c(permittivity, omega, k_x, k_y):
+    """Return K and C of SEP 8 section 4.2, typed from the displayed matrices.
+
+    The oracle builds its system numerically and must not use these; the test may,
+    and so checks the oracle against the specification's own algebra.
+    """
+    e = permittivity
+    a = omega * EPS0 * e[2, 2]
+    b = omega * MU0
+    k = np.array(
+        [
+            [-e[0, 2] * k_x / e[2, 2], -e[1, 2] * k_x / e[2, 2], k_x * k_y / a,
+             b - k_x**2 / a],
+            [-e[0, 2] * k_y / e[2, 2], -e[1, 2] * k_y / e[2, 2], -b + k_y**2 / a,
+             -k_x * k_y / a],
+            [-omega * EPS0 * (e[0, 1] - e[0, 2] * e[1, 2] / e[2, 2]) - k_x * k_y / b,
+             -omega * EPS0 * (e[1, 1] - e[1, 2] ** 2 / e[2, 2]) + k_x**2 / b,
+             -e[1, 2] * k_y / e[2, 2], e[1, 2] * k_x / e[2, 2]],
+            [omega * EPS0 * (e[0, 0] - e[0, 2] ** 2 / e[2, 2]) - k_y**2 / b,
+             omega * EPS0 * (e[0, 1] - e[0, 2] * e[1, 2] / e[2, 2]) + k_x * k_y / b,
+             e[0, 2] * k_y / e[2, 2], -e[0, 2] * k_x / e[2, 2]],
+        ]
+    )  # fmt: skip
+    c = np.array(
+        [
+            [0, 0, -k_x / (EPS0 * e[2, 2])],
+            [0, 0, -k_y / (EPS0 * e[2, 2])],
+            [0, -omega, omega * e[1, 2] / e[2, 2]],
+            [omega, 0, -omega * e[0, 2] / e[2, 2]],
+        ]
+    )
+    return k, c
+
+
+def _spec_modes(permittivity, omega, k_x, k_y):
+    """Return roots, unit-flux mode vectors and C under the oracle's documented rules.
+
+    Forward by positive flux, slow (larger |k_z|) first in each pair, flux eps0 c / 2
+    at unit amplitude, largest transverse electric component real and positive.
+    """
+    k, c = _spec_k_and_c(permittivity, omega, k_x, k_y)
+    roots, vectors = np.linalg.eig(k)
+    roots = np.real(roots)  # real here: the oblique angle is far from cutoff
+    gram = np.array([[0, 0, 0, 1], [0, 0, -1, 0], [0, -1, 0, 0], [1, 0, 0, 0]])
+    flux = 0.25 * np.real(np.einsum("im,ij,jm->m", vectors.conj(), gram, vectors))
+    order = [m for m in np.argsort(-np.abs(roots)) if flux[m] > 0]
+    order += [m for m in np.argsort(-np.abs(roots)) if flux[m] < 0]
+    roots, vectors, flux = roots[order], vectors[:, order], flux[order]
+    vectors = vectors * np.sqrt(0.5 * EPS0 * C / np.abs(flux))
+    for m in range(4):
+        largest = vectors[np.argmax(np.abs(vectors[:2, m])), m]
+        vectors[:, m] *= abs(largest) / largest
+    return roots, vectors, c
+
+
+def test_first_order_harmonic_matches_the_specification_at_oblique_incidence():
+    # SEP 8 section 7, the slab reference; sections 4.1 to 4.3: the absolute scale of
+    # the source in a rotated crystal at oblique q, which flux conservation cannot
+    # see (it is blind to a common factor on d) and the q = 0 sinc test does not
+    # reach (P_x only). Undepleted, each harmonic mode n gathers
+    #   c_n = sum_{m, m'} [L^-1 i C P_{m m'}]_n a_m a_m' int exp(i dk z) dz,
+    # dk = k_m + k_m' - k_n, over [0, L] forward and minus over [0, L] backward
+    # (zero at L), with P_{m m'} = eps0 d e_m e_m' from the full branch fields.
+    rng = np.random.default_rng(3)
+    raw = rng.standard_normal((3, 3, 3))
+    symmetric = sum(
+        np.transpose(raw, order) for order in itertools.permutations(range(3))
+    )
+    tensor = symmetric / 6 * 2e-12
+    k_x, k_y = OBLIQUE
+    incident = np.array([2.0e6 * (1 + 0.3j), 1.5e6 * (0.4 - 1j)])
+    tolerance = 1e-9
+    result = solve_slab(
+        permittivity_1=BIAXIAL_1,
+        permittivity_2=BIAXIAL_2,
+        d=_contracted(tensor),
+        omega=OMEGA,
+        k_x=k_x,
+        k_y=k_y,
+        length=LENGTH,
+        incident=incident,
+        tolerance=tolerance,
+    )
+    roots_1, vectors_1, _ = _spec_modes(BIAXIAL_1, OMEGA, k_x, k_y)
+    roots_2, vectors_2, source_2 = _spec_modes(BIAXIAL_2, 2 * OMEGA, 2 * k_x, 2 * k_y)
+    e = BIAXIAL_1
+    fields = []
+    for m in range(2):
+        v = vectors_1[:, m]
+        # E_z of the linear branch, the section 4.2 relation with P = 0.
+        e_z = -(e[2, 0] * v[0] + e[2, 1] * v[1]) / e[2, 2] - (
+            k_x * v[3] - k_y * v[2]
+        ) / (OMEGA * EPS0 * e[2, 2])
+        fields.append(np.array([v[0], v[1], e_z]))
+    left = np.linalg.inv(vectors_2)
+    expected = np.zeros(4, dtype=complex)
+    for m, m_prime in itertools.product(range(2), repeat=2):
+        polarisation = EPS0 * np.einsum(
+            "ijk,j,k->i", tensor, fields[m], fields[m_prime]
+        )
+        drive = left @ (1j * source_2 @ polarisation) * incident[m] * incident[m_prime]
+        mismatch = roots_1[m] + roots_1[m_prime] - roots_2
+        integral = (np.exp(1j * mismatch * LENGTH) - 1) / (1j * mismatch)
+        expected += drive * integral * np.array([1, 1, -1, -1])
+    actual = np.concatenate([result.forward[1, -1], result.backward[1, 0]])
+    eta = result.forward_flux[1, -1] / result.forward_flux[0, 0]
+    # Depletion and the higher orders are relative corrections of order eta
+    # (1.2e-8), with coefficients of order one (two at Delta k L ~ 3, as in
+    # _depletion); 100 eta covers them. The spec's K, C and eig against the
+    # oracle's numerical elimination differ by rounding only, far below that.
+    # Measured: 6e-9 to 3e-8 relative, on the 2001-node initial mesh.
+    assert_within(
+        actual,
+        expected,
+        100 * eta * np.abs(expected),
+        elementwise=True,
+        what="first-order harmonic amplitudes",
     )
 
 
@@ -348,8 +495,10 @@ def test_zxx_only_case_gives_the_local_phase_the_forward_model_omits():
     )
 
 
-def test_rectified_field_adds_twice_the_static_route_when_requested():
-    # SEP 8 section 4.6 and Q3: the rectified field, included only on request.
+def test_rectified_field_adds_its_own_route_when_requested():
+    # SEP 8 section 4.6 and Q3: the rectified field, included only on request. Its
+    # phase is 2 eps_zz(2w) / eps_zz(0) times that of the 2w route: twice it only
+    # when the two permittivities are equal (here 2.5 and 4, a ratio of 1.25).
     static = 4.0
     result, incident, amplitude_squared, n_x = _zxx_run(static)
     epsilon_zz_2 = DIAGONAL_2[2, 2]
@@ -384,6 +533,8 @@ def test_kerr_term_gives_the_scalar_self_phase():
 
 
 def test_static_route_at_oblique_incidence_is_refused():
+    # SEP 8 section 7 and Q3: the slab reference states what it includes; its
+    # rectified field is the open-circuit plane-wave field of q = 0 and nothing else.
     with pytest.raises(ValueError, match="static_permittivity_zz"):
         solve_slab(
             permittivity_1=BIAXIAL_1,

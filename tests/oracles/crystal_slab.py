@@ -22,9 +22,12 @@ and is solved at each z by fixed-point iteration to a relative change below 1e-1
 
 **The rectified field.** Not included by default. With ``static_permittivity_zz``
 given (and q = 0 only), the zero-frequency field ``E_z(0) = -P_z(0) / (eps0
-eps_zz(0))`` is added, the open-circuit condition D_z = 0 of a plane wave (a static
-E_x or E_y would need a source, since curl E = 0 and nothing is incident at zero
-frequency), together with its mixing into the polarisation at every harmonic.
+eps_zz(0))`` is added, together with its mixing into the polarisation at every
+harmonic. It assumes: an open circuit, ``D_z(0) = 0`` for a plane wave with no
+electrodes; no static E_x or E_y (curl E = 0 and nothing static is incident); and
+the same d at zero frequency as at optical ones, an idealisation, since a real
+crystal's static response has an ionic part. In the section 4.6 case it adds a
+phase ``2 eps_zz(2w) / eps_zz(0)`` times that of the 2w route.
 
 **Construction.** Independent of ``solprop.crystal`` and ``solprop.nonlinear``. The
 curl equations ``curl E = i omega mu0 H`` and ``curl H = -i omega (eps0 eps E + P)``
@@ -295,12 +298,16 @@ def solve_slab(
     chi3 : float
         Isotropic Kerr susceptibility, m^2/V^2; zero leaves it out.
     static_permittivity_zz : float, optional
-        ``eps_zz(0)``; given, the rectified field is included (q = 0 only).
+        ``eps_zz(0)``; given, the rectified field is included (q = 0 only, with the
+        assumptions of the module docstring).
     tolerance : float
         ``solve_bvp``'s residual tolerance, relative to the largest incident
-        amplitude over the slab length.
+        amplitude over the slab length. The backward waves' fast oscillation sets
+        the mesh it needs, so cost grows steeply below 1e-8, which is usually
+        enough: the node values are far more accurate than the residual.
     n_z : int
-        Initial mesh and output points.
+        Initial mesh and output points. The mesh may grow to ``50 n_z`` nodes;
+        raise n_z to lift that cap for a long slab or a tight tolerance.
 
     Returns
     -------
