@@ -477,8 +477,10 @@ class BoundaryMonitor:
         t = np.asarray(grid.t, dtype=np.float64)
         span = grid.n_t * grid.dt
         edge = 0.5 * span - check.guard_fraction * span
-        low = (t < -edge).astype(np.float64)
-        high = (t > edge).astype(np.float64)
+        # A periodic window has no edges for light to reach: what leaves one end enters
+        # the other, as a continuous wave's must, so its guards read nothing.
+        low = np.zeros_like(t) if grid.periodic else (t < -edge).astype(np.float64)
+        high = np.zeros_like(t) if grid.periodic else (t > edge).astype(np.float64)
         collar = 1.0 - np.asarray(grid.t_collar.window(t), dtype=np.float64)
         rate = (
             np.zeros_like(t)

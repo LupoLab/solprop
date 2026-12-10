@@ -261,7 +261,9 @@ these profiles become absorption rates during propagation.
 The temporal profile is flat over the whole request, $|t|\leq\mathtt{trange}/2$:
 the realised window is at least $\mathtt{trange}/(1-2f_c)$, with
 $f_c=\mathtt{collar\_fraction}$ 0.1 by default, so each collar occupies at least that
-fraction of it, outside the request. `collar_fraction=0` leaves no collar room;
+fraction of it, outside the request. `collar_fraction=0` is no collar at all: a periodic
+window of the realised length ({py:attr}`~solprop.grid.TimeGrid.periodic`), whose window is
+one on every sample, as a continuous wave needs;
 `collar_placement="inside"` rebuilds the geometry used before SEP 21, in which the
 collar could extend inside the request when FFT rounding left too little room. The
 [boundary model](../numerics/boundaries.md#geometry-and-the-collar-that-is-not-one) says

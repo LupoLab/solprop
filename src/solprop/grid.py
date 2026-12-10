@@ -1397,6 +1397,21 @@ class TimeGrid(Displayed):
         return self.omega_collar.window(self.omega)
 
     @property
+    def periodic(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the time window is periodic, with no temporal collar.
+
+        True for a grid built with ``collar_fraction=0``: the collar's flat region
+        reaches past both ends of the axis, so :attr:`t_window` and
+        :attr:`t_window_fine` are one everywhere and light leaving one end of the
+        window enters the other, as a continuous wave's does.
+        """
+        collar = self.t_collar
+        return bool(
+            collar.one_low < float(np.min(self.t_fine))
+            and collar.one_high > float(np.max(self.t_fine))
+        )
+
+    @property
     def t_window(self) -> Float[np.ndarray, " n_t"]:  # numpydoc ignore=RT01
         """Temporal collar profile on the coarse time axis.
 
@@ -1646,10 +1661,18 @@ def _temporal_collar(
     Requiring at least ``collar_fraction`` of the full window at each end removes that
     case (conventions.md §3).
 
+    A ``collar_fraction`` of zero is no collar at all: a periodic window of the
+    realised length, its flat region reaching past both ends of the axis, so the window
+    is exactly one on every coarse and fine sample. Putting the zeros at the axis ends
+    instead would damp the slack the transform's rounding adds beyond the request, and
+    with no slack zero the first sample.
+
     - ``trange``: requested time window, s.
     - ``trange_even``: realised time window, s, at least ``trange``.
     """
     half = 0.5 * trange_even
+    if collar_fraction == 0.0:
+        return Collar(-3.0 * half, -2.0 * half, 2.0 * half, 3.0 * half)
     inner = min(0.5 * trange, half * (1.0 - 2.0 * collar_fraction))
     return Collar(-half, -inner, inner, half)
 
@@ -1748,8 +1771,10 @@ class FieldGrid(TimeGrid):
             Width of each temporal collar as a fraction of the realised window, in
             ``[0, 0.5)``. The collar lies **outside** the requested window: the grid is
             widened to at least ``trange / (1 - 2 collar_fraction)`` so that the whole
-            request stays flat (SEP 21). Zero leaves no room for a temporal collar, for
-            a run without one. The default is 0.1.
+            request stays flat (SEP 21). Zero is no temporal collar: a periodic window
+            of the realised length (:attr:`TimeGrid.periodic`), as a continuous wave
+            needs; the default absorbers are then spectral only, and the boundary
+            check reads no temporal guards. The default is 0.1.
         collar_placement : {'outside', 'inside'}, optional
             ``'outside'``, the default, widens the window so that the collar lies
             outside the request. ``'inside'`` is the geometry before SEP 21, kept to

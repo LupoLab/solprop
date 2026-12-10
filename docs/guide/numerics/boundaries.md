@@ -224,9 +224,13 @@ flat and the collar takes a tenth of the realised window beyond it at each end
 request would cut into light the run is meant to keep; the SEP 21 campaign measured that
 on a full-length Raman-soliton run, where it cost two orders of magnitude in accuracy.
 
-Two settings change the geometry. `collar_fraction=0` leaves no room for a temporal collar
-and realises the request alone, for a grid built by hand for a run without one;
-`absorber=False` keeps the room (below).
+Two settings change the geometry. `collar_fraction=0` is no temporal collar at all: a
+periodic window of the realised length ({py:attr}`~solprop.grid.TimeGrid.periodic`), whose
+window is one on every coarse and fine sample, so light leaving one end enters the other, as
+a continuous or quasi-continuous wave needs. Its default absorbers are spectral only
+(`absorber(grid)` refuses a temporal collar there by name), the boundary check reads no
+temporal guards, and `warn_walkoff` has nothing to warn of. `absorber=False` keeps the room
+(below).
 `collar_placement="inside"` rebuilds the geometry solprop used before SEP 21: the window is
 the request rounded up, and the collar takes at least `collar_fraction` of it, inside the
 request when the rounding leaves too little slack. It exists to reproduce frozen
