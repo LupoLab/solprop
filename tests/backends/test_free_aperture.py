@@ -52,7 +52,7 @@ STEPS = 12
 
 def _run(backend, aperture, radius, power=3e6):
     """Return the energy history of the strong-field case, or raise its failure."""
-    glass = fused_silica().as_transparent()
+    glass = fused_silica()
     grid = EnvelopeGrid.from_limits(
         STEP * STEPS, WAVELENGTH, (1.0e-6, 1.15e-6), 5e-12, thg=False
     )

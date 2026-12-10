@@ -45,7 +45,7 @@ def _grid():
 
 def _dispersion(aperture=NONLINEAR_APERTURE):
     grid = _grid()
-    medium = SpatialMedium(fused_silica().as_transparent())
+    medium = SpatialMedium(fused_silica())
     return SpatialDispersion(
         medium, grid, Frame.comoving(grid), nonlinear_aperture=aperture
     )
