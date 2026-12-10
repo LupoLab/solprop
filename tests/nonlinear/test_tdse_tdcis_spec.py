@@ -119,7 +119,8 @@ def test_the_response_admits_the_cubic_replacement_and_the_native_control():
     with pytest.raises(MaterialError, match="the fourth radial edge or beyond"):
         argon_response(inner)
     assert argon_response(inner, kerr_model="tdse_native").basis == inner
-    assert argon_response(tiny_argon_basis(gauge_radius=2.0 * A0)).basis.gauge_radius
+    outer = tiny_argon_basis(gauge_radius=2.0 * A0)
+    assert argon_response(outer).basis == outer
     # The consistency policy is admitted, as for haCC.
     policy = TDSEConsistency(warn=0.2)
     assert argon_response(consistency=policy).consistency == policy
