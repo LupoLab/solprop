@@ -687,7 +687,16 @@ MODULES = {
             ),
         ),
         Module(
-            "crystal/", ("tensor", "medium", "branches", "gauge", "memory", "limits")
+            "crystal/",
+            (
+                "tensor",
+                "medium",
+                "branches",
+                "gauge",
+                "memory",
+                "limits",
+                "phase_matching",
+            ),
         ),
     ),
     "S": (

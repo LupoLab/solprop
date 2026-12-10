@@ -1,0 +1,551 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The phase-matching helper (SEP 8 sections 4.7 and 5.4, V-G6).
+
+``crystal_phase_matching`` scans an interval of polar angle for the zeros of the
+collinear mismatch ``Delta k = k_z(3) - k_z(1) - k_z(2)``, from the forward-branch
+solver. The tests compare it with constructions that do not pass through the solver:
+
+- the closed-form uniaxial type I angle (o + o -> e), from the index ellipsoid
+  ``1 / n(theta)^2 = cos^2 theta / n_o^2 + sin^2 theta / n_e^2`` with
+  ``n(theta) = n_o(omega)``;
+- the synthetic cases of section 5.4 and note 3 of section 7: an interior tangency, a
+  zero at an interval end, and a nearby extremum that misses zero, whose minimum is
+  ``(2 omega / c) (n_e(2 omega) - n_o(omega))`` at ``theta = pi / 2``;
+- the uniaxial walk-off and group index in closed form, and the walk-off of a
+  biaxial crystal against the gradient ``-grad_q k_z`` (section 4.7);
+- BBO's type I angle for 800 nm from optmat's own closed-form pin.
+
+The media are dispersionless at each frequency where only the index values matter:
+an index linear in ``omega`` through the two values at ``omega`` and ``2 omega``.
+
+Tolerances. A returned crossing is brentq's root, within ``1e-12 rad + 4 eps theta``
+(the helper's stated stopping tolerance), shifted by the rounding of ``Delta k``
+divided by its slope. A critical point is the bounded Brent minimiser's, within
+``2 (sqrt(eps_scipy) theta + 1e-12 / 3)`` rad (its stated stopping rule,
+``eps_scipy = 2.2e-16``), widened by the flat bottom: where ``Delta k`` is quadratic,
+``|Delta k - Delta k_min| <= sigma`` holds over ``sqrt(2 sigma / A)``, with ``A`` the
+curvature. ``sigma``, the rounding of ``Delta k``, is LAPACK's backward error on each
+4 x 4 Berreman matrix, ``gamma(64) cond(V) ||K||`` as in ``test_crystal_branches.py``,
+summed over the three waves.
+"""
+
+import math
+import re
+
+import numpy as np
+import pytest
+from optmat.solid.models.registry import default_model
+
+from bounds import EPS, gamma
+from builders import biaxial_medium, one_pole_index, polynomial_index, uniaxial_medium
+from runtime_types import unchecked
+from solprop.constants import EPS0, C
+from solprop.crystal import (
+    CrystalOrientation,
+    PhaseMatch,
+    berreman_matrices,
+    crystal_phase_matching,
+    forward_branches,
+)
+from solprop.exceptions import CrystalError
+from solprop.physdata import OptmatGlass
+
+_OMEGA = 2.0 * np.pi * C / 1e-6
+"""The fundamental, 1 um, rad/s; its second harmonic is at 500 nm."""
+_Z0 = 1.0 / (EPS0 * C)
+_SCALE = np.array([1.0, 1.0, _Z0, _Z0])
+"""Multiplies the magnetic rows by the vacuum impedance (SEP 8 section 6.1, rule 2)."""
+
+# A test value: SEP 8 Appendix E sets no tangential tolerance. 1 rad/m is about 1e-7
+# of the wavenumbers here, far above the rounding of Delta k (about 1e-7 rad/m) and
+# far below the near-miss cases' residual of about 1.3e3 rad/m.
+_TANGENTIAL = 1.0
+_N_SCAN = 64
+"""A test value: the scan's density, which SEP 8 leaves to the caller."""
+
+_EIGEN_ROUNDING = gamma(64)
+"""LAPACK's backward error on a 4 x 4 matrix and the solver's roundings, per wave."""
+_ROOT_XTOL = 1e-12
+_ROOT_RTOL = 4.0 * EPS
+"""The helper's brentq stopping tolerance on an angle, rad (its docstring)."""
+_SCIPY_SQRT_EPS = math.sqrt(2.2e-16)
+_MINIMISER_XATOL = 1e-12
+"""scipy's bounded Brent stops within ``2 (sqrt_eps |x| + xatol / 3)`` of a minimum."""
+_SEPARATION_MARGIN = 1e-3
+"""A test value for the tests' own solver calls; every sample is separated by > 2."""
+
+
+def _two_point(at_fundamental: float, at_harmonic: float):
+    """Return an index linear in omega, with the given values at omega and 2 omega."""
+    slope = (at_harmonic - at_fundamental) / _OMEGA
+    return polynomial_index((at_fundamental, slope), _OMEGA)
+
+
+def _type_one(n_o1: float, n_o2: float, n_e1: float, n_e2: float):
+    """Return a uniaxial medium with ``n_o``, ``n_e`` at omega (1) and 2 omega (2)."""
+    return uniaxial_medium(_two_point(n_o1, n_o2), _two_point(n_e1, n_e2))
+
+
+def _closed_form_angle(n_o1: float, n_o2: float, n_e2: float) -> float:
+    """Return the type I (o + o -> e) angle from the index ellipsoid, rad."""
+    sin_squared = (n_o1**-2 - n_o2**-2) / (n_e2**-2 - n_o2**-2)
+    return math.asin(math.sqrt(sin_squared))
+
+
+def _search(medium, **overrides) -> tuple[PhaseMatch, ...]:
+    arguments = {
+        "omegas": (_OMEGA, _OMEGA),
+        "branches": (0, 0, 1),
+        "interval": (0.2, 1.4),
+        "tangential_tolerance": _TANGENTIAL,
+        "n_scan": _N_SCAN,
+    }
+    arguments.update(overrides)
+    return crystal_phase_matching(medium, **arguments)
+
+
+def _scaled_berreman(medium, omega: float, theta: float, phi: float = 0.0):
+    orientation = CrystalOrientation.from_wave_normal(theta, phi)
+    permittivity = medium.permittivity_lab(np.asarray(omega), orientation)
+    k_matrix, _ = berreman_matrices(
+        permittivity, np.asarray(omega), np.asarray(0.0), np.asarray(0.0)
+    )
+    return k_matrix * _SCALE[:, None] / _SCALE[None, :]
+
+
+def _root_rounding(medium, omega: float, theta: float, phi: float = 0.0) -> float:
+    """Return ``gamma(64) cond(V) ||K||``, a bound on one root's rounding, rad/m."""
+    scaled = _scaled_berreman(medium, omega, theta, phi)
+    _, vectors = np.linalg.eig(scaled)
+    return _EIGEN_ROUNDING * float(np.linalg.cond(vectors) * np.linalg.norm(scaled, 2))
+
+
+def _field_rounding(medium, omega: float, theta: float, phi: float = 0.0) -> float:
+    """Return the relative rounding of one branch's own field (ruling 4).
+
+    ``gamma(64) cond(V) max(1, ||K|| / gap)``, with the gap the distance between the
+    two forward roots: for an individual eigenvector ``||K|| / gap`` is its condition
+    number (Davis-Kahan).
+    """
+    scaled = _scaled_berreman(medium, omega, theta, phi)
+    roots, vectors = np.linalg.eig(scaled)
+    forward = np.sort(roots.real)[2:]
+    gap = forward[1] - forward[0]
+    norm = np.linalg.norm(scaled, 2)
+    return _EIGEN_ROUNDING * float(np.linalg.cond(vectors)) * max(1.0, norm / gap)
+
+
+def _mismatch_rounding(medium, theta: float, omegas=(_OMEGA, _OMEGA)) -> float:
+    """Return the rounding bound of Delta k at `theta`, rad/m: the three waves' sum."""
+    frequencies = (omegas[0], omegas[1], omegas[0] + omegas[1])
+    return sum(_root_rounding(medium, omega, theta) for omega in frequencies)
+
+
+def _minimiser_tolerance(theta: float) -> float:
+    return 2.0 * (_SCIPY_SQRT_EPS * abs(theta) + _MINIMISER_XATOL / 3.0)
+
+
+def _crossing_tolerance(medium, match: PhaseMatch, omegas=(_OMEGA, _OMEGA)) -> float:
+    """Return brentq's tolerance plus the shift the rounding of Delta k causes."""
+    rounding = _mismatch_rounding(medium, match.theta, omegas)
+    shift = rounding / abs(match.mismatch_slope)
+    return _ROOT_XTOL + _ROOT_RTOL * abs(match.theta) + shift
+
+
+# The values of the type I tests: a negative uniaxial crystal, o slow at both
+# frequencies, phase matched near 28.6 degrees.
+_N_O1, _N_O2, _N_E1, _N_E2 = 1.66, 1.69, 1.55, 1.57
+
+
+def test_uniaxial_type_one_angle_matches_the_closed_form() -> None:
+    # SEP 8 section 7, V-G6: the closed-form type I angle, unrounded; the tolerance is
+    # the root finder's (note 4).
+    medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
+    (match,) = _search(medium)
+    expected = _closed_form_angle(_N_O1, _N_O2, _N_E2)
+    assert match.kind == "crossing"
+    assert match.branches == (0, 0, 1)
+    assert abs(match.theta - expected) <= _crossing_tolerance(medium, match)
+    # The residual is brentq's step times the slope, plus Delta k's own rounding.
+    residual_bound = (_ROOT_XTOL + _ROOT_RTOL * match.theta) * abs(
+        match.mismatch_slope
+    ) + _mismatch_rounding(medium, match.theta)
+    assert abs(match.mismatch) <= residual_bound
+    # The slope is d/dtheta of (2 omega / c) n(theta), with
+    # dn/dtheta = -(n^3 / 2) sin(2 theta) (n_e^-2 - n_o^-2); a centred difference of
+    # step 1e-5 rad is accurate to (1e-5)^2 / 6 of the third derivative, of the order
+    # of the slope, plus sigma / 1e-5 of rounding: 1e-6 relative bounds both.
+    n = _N_O1
+    slope = (
+        -2.0
+        * _OMEGA
+        / C
+        * n**3
+        / 2.0
+        * math.sin(2 * expected)
+        * (_N_E2**-2 - _N_O2**-2)
+    )
+    assert match.mismatch_slope == pytest.approx(slope, rel=1e-6, abs=0.0)
+
+
+def test_sum_frequency_angle_matches_the_closed_form() -> None:
+    # SEP 8 section 7, V-G6 with omega_1 != omega_2: type I sum-frequency mixing,
+    # o + o -> e, matched where omega_3 n(theta, omega_3) = omega_1 n_o(omega_1) +
+    # omega_2 n_o(omega_2); the index ellipsoid then gives sin^2 theta as for SHG,
+    # with n_o(omega) replaced by that frequency-weighted mean.
+    ordinary, extraordinary = one_pole_index(1.7, 0.1), one_pole_index(1.4, 0.1)
+    medium = uniaxial_medium(ordinary, extraordinary)
+    omegas = (_OMEGA, 1.5 * _OMEGA)
+    (match,) = _search(medium, omegas=omegas)
+    sum_frequency = np.array(omegas[0] + omegas[1])
+    n_1, n_2 = (float(np.real(ordinary.index(np.array(w)))) for w in omegas)
+    n_o3 = float(np.real(ordinary.index(sum_frequency)))
+    n_e3 = float(np.real(extraordinary.index(sum_frequency)))
+    weighted = (omegas[0] * n_1 + omegas[1] * n_2) / float(sum_frequency)
+    expected = _closed_form_angle(weighted, n_o3, n_e3)
+    assert match.kind == "crossing"
+    assert abs(match.theta - expected) <= _crossing_tolerance(medium, match, omegas)
+
+
+@pytest.mark.parametrize("n_scan", [64, 65])
+def test_interior_tangency_is_reported_as_tangential(n_scan: int) -> None:
+    # SEP 8 section 7, V-G6 note 3, the synthetic case of section 5.4:
+    # n_e(2 omega) = n_o(omega) = 1.5, n_o(2 omega) = 1.7, an exact zero at pi / 2 with
+    # positive mismatch on both sides. An odd scan samples pi / 2 itself, where
+    # Delta k is rounding of either sign; it must not turn into a pair of crossings.
+    medium = _type_one(1.5, 1.7, 1.45, 1.5)
+    (match,) = _search(medium, interval=(np.pi / 4, 3 * np.pi / 4), n_scan=n_scan)
+    assert match.kind == "tangential"
+    sigma = _mismatch_rounding(medium, np.pi / 2)
+    assert abs(match.mismatch) <= sigma
+    # The curvature of (2 omega / c) n(theta) at pi / 2: n_e^3 (n_e^-2 - n_o^-2).
+    curvature = 2.0 * _OMEGA / C * 1.5**3 * (1.5**-2 - 1.7**-2)
+    flat = math.sqrt(2.0 * sigma / curvature)
+    assert abs(match.theta - np.pi / 2) <= _minimiser_tolerance(np.pi / 2) + flat
+
+
+@pytest.mark.parametrize("n_scan", [64, 65])
+def test_an_interval_across_the_optic_axis_is_not_refused(n_scan: int) -> None:
+    # SEP 8 section 5.4 with section 4.5: at theta = 0 the two forward roots
+    # coincide, so Delta k, built from the ordered roots, is still defined; the
+    # helper finds the zeros either side (+-theta*, as Delta k is even in theta),
+    # and an odd scan samples the axis itself.
+    medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
+    first, second = _search(medium, interval=(-0.7, 0.7), n_scan=n_scan)
+    expected = _closed_form_angle(_N_O1, _N_O2, _N_E2)
+    assert (first.kind, second.kind) == ("crossing", "crossing")
+    assert abs(first.theta + expected) <= _crossing_tolerance(medium, first)
+    assert abs(second.theta - expected) <= _crossing_tolerance(medium, second)
+
+
+@pytest.mark.parametrize("end", [0, 1])
+def test_zero_at_an_interval_endpoint_is_reported_as_endpoint(end: int) -> None:
+    # SEP 8 section 7, V-G6 note 3: an interval that ends exactly at the zero.
+    medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
+    expected = _closed_form_angle(_N_O1, _N_O2, _N_E2)
+    interval = (expected, 1.4) if end == 0 else (0.2, expected)
+    (match,) = _search(medium, interval=interval)
+    assert match.kind == "endpoint"
+    # Structural: an endpoint is reported at the interval's end as given.
+    assert match.theta == interval[end]
+    assert abs(match.mismatch) <= _TANGENTIAL
+
+
+# (n_o1, n_o2, n_e1, n_e2, branches, extremum): the extremum of Delta k at pi / 2 is
+# (2 omega / c) (n_e2 - n_o1), 1e-4 of (2 omega / c) from zero.
+_NEAR_MISSES = {
+    "minimum above zero": (1.5, 1.7, 1.45, 1.5001, (0, 0, 1)),
+    # Positive uniaxial: e is slow at 2 omega and o fast at omega, so the extremum is
+    # a maximum below zero.
+    "maximum below zero": (1.7, 1.5, 1.75, 1.6999, (1, 1, 0)),
+}
+
+
+@pytest.mark.parametrize("case", list(_NEAR_MISSES))
+def test_nearby_extremum_with_nonzero_mismatch_is_a_near_miss(case: str) -> None:
+    # SEP 8 section 7, V-G6 note 3: reported as a near miss, with its residual.
+    n_o1, n_o2, n_e1, n_e2, branches = _NEAR_MISSES[case]
+    medium = _type_one(n_o1, n_o2, n_e1, n_e2)
+    (match,) = _search(
+        medium, branches=branches, interval=(np.pi / 4, 3 * np.pi / 4 + 0.1)
+    )
+    assert match.kind == "near_miss"
+    expected = 2.0 * _OMEGA / C * (n_e2 - n_o1)
+    sigma = _mismatch_rounding(medium, np.pi / 2)
+    curvature = 2.0 * _OMEGA / C * n_e2**3 * abs(n_e2**-2 - n_o2**-2)
+    location = _minimiser_tolerance(np.pi / 2) + math.sqrt(2.0 * sigma / curvature)
+    assert abs(match.theta - np.pi / 2) <= location
+    # The value at a point `location` from the extremum, plus the rounding of the
+    # indices' evaluation (a few roundings of n, times 2 omega / c) and of Delta k.
+    index_rounding = gamma(8) * 2.0 * _OMEGA / C * max(n_o1, n_e2)
+    bound = 0.5 * curvature * location**2 + sigma + index_rounding
+    assert abs(match.mismatch - expected) <= bound
+    assert abs(match.mismatch) > _TANGENTIAL
+
+
+@pytest.mark.parametrize(
+    ("n_e2", "interval", "n_scan"),
+    [
+        # The extremum is far from zero (n_e2 - n_o1 = 0.1), and a coarse,
+        # asymmetric scan does not sample it: the near miss is the refined extremum.
+        (1.6, (np.pi / 4, 3 * np.pi / 4 + 0.1), 4),
+        (1.6, (np.pi / 4, 3 * np.pi / 4 + 0.1), _N_SCAN),
+        # A monotonic stretch with no zero and no extremum.
+        (1.5001, (0.3, 1.2), _N_SCAN),
+    ],
+)
+def test_no_zero_returns_only_near_misses_or_nothing(n_e2, interval, n_scan) -> None:
+    # SEP 8 section 5.4: never the minimum of a coarse scan presented as a zero.
+    medium = _type_one(1.5, 1.7, 1.45, n_e2)
+    matches = _search(medium, interval=interval, n_scan=n_scan)
+    assert all(match.kind == "near_miss" for match in matches)
+    assert all(abs(match.mismatch) > _TANGENTIAL for match in matches)
+    if interval[0] < np.pi / 2 < interval[1]:
+        (match,) = matches
+        sigma = _mismatch_rounding(medium, np.pi / 2)
+        curvature = 2.0 * _OMEGA / C * n_e2**3 * (n_e2**-2 - 1.7**-2)
+        location = _minimiser_tolerance(np.pi / 2) + math.sqrt(2.0 * sigma / curvature)
+        assert abs(match.theta - np.pi / 2) <= location
+    else:
+        assert matches == ()
+
+
+@pytest.mark.parametrize("n_scan", [4, _N_SCAN])
+def test_a_pair_of_crossings_is_found_with_or_without_a_scan_sample_between(
+    n_scan: int,
+) -> None:
+    # SEP 8 section 5.4: n_e(2 omega) = 1.4999 dips Delta k below zero about pi / 2,
+    # with two zeros 0.05 rad apart. A scan of four samples has none between them
+    # (no sign change), and the extremum below zero leads to them; a fine scan
+    # brackets each. Either way: two crossings and no near miss for the extremum.
+    medium = _type_one(1.5, 1.7, 1.45, 1.4999)
+    first, second = _search(
+        medium, interval=(np.pi / 4, 3 * np.pi / 4 + 0.1), n_scan=n_scan
+    )
+    expected = _closed_form_angle(1.5, 1.7, 1.4999)
+    assert (first.kind, second.kind) == ("crossing", "crossing")
+    assert abs(first.theta - expected) <= _crossing_tolerance(medium, first)
+    assert abs(second.theta - (np.pi - expected)) <= _crossing_tolerance(medium, second)
+
+
+def test_a_pair_of_crossings_beside_samples_within_the_tolerance_is_found() -> None:
+    # SEP 8 section 5.4: the same dip, 1.26e3 rad/m deep, with a tolerance of
+    # 1.2e3 rad/m (a test value) and the samples nearest pi / 2 at +265 and
+    # +1017 rad/m, within it: no sample beyond the tolerance has the dip's sign, so
+    # only the refined extremum, taken as a sample, brackets the two zeros.
+    medium = _type_one(1.5, 1.7, 1.45, 1.4999)
+    first, second = _search(
+        medium,
+        interval=(np.pi / 2 - 0.267, np.pi / 2 + 0.273),
+        n_scan=10,
+        tangential_tolerance=1.2e3,
+    )
+    expected = _closed_form_angle(1.5, 1.7, 1.4999)
+    assert (first.kind, second.kind) == ("crossing", "crossing")
+    assert abs(first.theta - expected) <= _crossing_tolerance(medium, first)
+    assert abs(second.theta - (np.pi - expected)) <= _crossing_tolerance(medium, second)
+
+
+def _uniaxial_walk_off(n_o: float, n_e: float, theta: float) -> float:
+    """Return the closed-form walk-off angle of the extraordinary wave, rad.
+
+    From the index ellipsoid ``1 / n^2 = cos^2 / n_o^2 + sin^2 / n_e^2``,
+    ``-2 n' / n^3 = sin(2 theta) (n_e^-2 - n_o^-2)``, and the walk-off slope is
+    ``tan rho = -n' / n = (n^2 / 2) sin(2 theta) (n_e^-2 - n_o^-2)`` (``-grad_q k_z``
+    of section 4.7 with ``q`` along increasing theta, ``k_z = (omega / c) n``); for
+    the same result see Boyd, Nonlinear Optics, 3rd ed., section 2.3,
+    https://doi.org/10.1016/B978-0-12-369470-6.X0001-0 (not re-read here).
+    """
+    n = (math.cos(theta) ** 2 / n_o**2 + math.sin(theta) ** 2 / n_e**2) ** -0.5
+    return abs(math.atan(0.5 * n**2 * math.sin(2 * theta) * (n_e**-2 - n_o**-2)))
+
+
+def test_walk_off_of_the_extraordinary_wave_matches_the_uniaxial_closed_form() -> None:
+    # SEP 8 section 4.7, "Walk-off is the direction of the Poynting vector"; V-G6.
+    medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
+    (match,) = _search(medium)
+    expected = _uniaxial_walk_off(_N_O2, _N_E2, match.theta)
+    assert expected > 0.05  # a walk-off of several degrees, not a vacuous zero
+    # The walk-off is formed from one branch's fields: their rounding carries the
+    # gap factor (ruling 4), and the angle of a ratio of two field products moves by
+    # at most a few times the fields' relative error.
+    for wave, omega in enumerate((_OMEGA, _OMEGA, 2 * _OMEGA)):
+        bound = 4.0 * _field_rounding(medium, omega, match.theta)
+        reference = expected if wave == 2 else 0.0
+        assert abs(match.walk_off[wave] - reference) <= bound, wave
+
+
+def _biaxial():
+    """Return a biaxial crystal with a type I match near phi = 0.4, theta 0.5 to 1.2."""
+    return biaxial_medium(
+        _two_point(1.60, 1.63), _two_point(1.62, 1.65), _two_point(1.56, 1.585)
+    )
+
+
+def test_walk_off_is_the_gradient_of_the_axial_wavenumber_in_a_biaxial_crystal() -> (
+    None
+):
+    # SEP 8 section 4.7: -grad_q k_z = S_perp / S_z, so tan rho = |grad_q k_z| at
+    # q = 0, here from a centred difference of the solver's roots in q, independent
+    # of the fields the helper uses.
+    phi = 0.4
+    medium = _biaxial()
+    matches = _search(medium, phi=phi, interval=(0.3, 1.4))
+    assert matches
+    step = 1e-5
+    for match in matches:
+        assert match.kind == "crossing"
+        orientation = CrystalOrientation.from_wave_normal(match.theta, phi)
+        for wave, omega in enumerate((_OMEGA, _OMEGA, 2 * _OMEGA)):
+            k_0 = omega / C
+            offsets = np.array([[step, 0], [-step, 0], [0, step], [0, -step]]) * k_0
+            roots = forward_branches(
+                medium.permittivity_lab(np.full(4, omega), orientation),
+                np.full(4, omega),
+                offsets[:, 0],
+                offsets[:, 1],
+                separation_margin=_SEPARATION_MARGIN,
+            ).k_z[:, match.branches[wave]]
+            gradient = np.array([roots[0] - roots[1], roots[2] - roots[3]]) / (
+                2.0 * step * k_0
+            )
+            expected = math.atan(float(np.linalg.norm(gradient)))
+            # Truncation (step)^2 times a curvature of order one; rounding of the
+            # roots, sigma / (step k_0), and the fields' rounding with the gap factor.
+            sigma = _root_rounding(medium, omega, match.theta, phi) / k_0
+            bound = (
+                step**2
+                + 2.0 * sigma / step
+                + 4.0 * _field_rounding(medium, omega, match.theta, phi)
+            )
+            assert abs(match.walk_off[wave] - expected) <= bound, wave
+
+
+def test_group_delay_matches_the_group_index_of_each_wave() -> None:
+    # SEP 8 section 4.7, "Diffraction and dispersion": the group delay d k_z / d omega
+    # at q = 0, against (n + omega dn/domega) / c from the models' own derivatives.
+    # Ordinary waves: n_o; the extraordinary wave: n(theta, omega) of the index
+    # ellipsoid, dn/domega = n^3 (cos^2 n_o' / n_o^3 + sin^2 n_e' / n_e^3).
+    ordinary, extraordinary = one_pole_index(1.7, 0.1), one_pole_index(1.4, 0.1)
+    medium = uniaxial_medium(ordinary, extraordinary)
+    (match,) = _search(medium, interval=(0.2, 1.4))
+    omegas = np.array([_OMEGA, _OMEGA, 2 * _OMEGA])
+    n_o, n_e = np.real(ordinary.index(omegas)), np.real(extraordinary.index(omegas))
+    dn_o = np.real(ordinary.dindex_domega(omegas))
+    dn_e = np.real(extraordinary.dindex_domega(omegas))
+    cos2, sin2 = math.cos(match.theta) ** 2, math.sin(match.theta) ** 2
+    n_theta = (cos2 / n_o**2 + sin2 / n_e**2) ** -0.5
+    dn_theta = n_theta**3 * (cos2 * dn_o / n_o**3 + sin2 * dn_e / n_e**3)
+    n, dn = (
+        np.array([n_o[0], n_o[1], n_theta[2]]),
+        np.array([dn_o[0], dn_o[1], dn_theta[2]]),
+    )
+    expected = (n + omegas * dn) / C
+    # A centred difference of relative step h = 1e-5: truncation h^2 omega^2 k''' / 6
+    # relative to k', below h^2 for a pole at a tenth of the wavelengths (each
+    # derivative of 1 / (1 - (omega / omega_0)^2) carries (omega / omega_0)^2 <= 0.04);
+    # rounding sigma / (2 h omega k'), with sigma / (omega k') below 2 cond ||K|| eps.
+    step = 1e-5
+    for wave in range(3):
+        sigma = _root_rounding(medium, omegas[wave], match.theta)
+        relative = step**2 + sigma / (step * omegas[wave] * expected[wave])
+        assert match.group_delay[wave] == pytest.approx(
+            expected[wave], rel=relative, abs=0.0
+        ), wave
+
+
+def _bbo(axis: str) -> OptmatGlass:
+    return OptmatGlass.from_model(default_model("BBO", axis=axis))
+
+
+def test_bbo_type_one_shg_at_800_nm_matches_optmats_pinned_angle() -> None:
+    # SEP 8 section 7, V-G6 regression. The reference is optmat's: the closed-form
+    # type I angle from its BBO ordinary and extraordinary models, which optmat pins
+    # at 29.226 degrees with 0.002 degrees (tests/solid/test_crystals.py in optmat).
+    # Here the same models go through the Berreman solver, an independent route. The
+    # tensor is the builders' zero: no BBO coefficient is transcribed (section 5.3).
+    ordinary, extraordinary = _bbo("o"), _bbo("e")
+    medium = uniaxial_medium(ordinary, extraordinary)
+    omega = 2.0 * np.pi * C / 800e-9
+    (match,) = crystal_phase_matching(
+        medium,
+        omegas=(omega, omega),
+        branches=(0, 0, 1),
+        interval=(0.3, 0.7),
+        tangential_tolerance=_TANGENTIAL,
+        n_scan=_N_SCAN,
+    )
+    assert match.kind == "crossing"
+    assert math.degrees(match.theta) == pytest.approx(29.226, abs=0.002)
+    # And against the unrounded closed form of the same models, at the root finder's
+    # tolerance (note 4).
+    n_o1 = float(np.real(ordinary.index(np.array(omega))))
+    n_o2 = float(np.real(ordinary.index(np.array(2 * omega))))
+    n_e2 = float(np.real(extraordinary.index(np.array(2 * omega))))
+    expected = _closed_form_angle(n_o1, n_o2, n_e2)
+    assert abs(match.theta - expected) <= _crossing_tolerance(
+        medium, match, (omega, omega)
+    )
+
+
+def test_matches_are_sorted_and_frozen() -> None:
+    # SEP 8 section 5.4: the helper's return value, sorted by theta.
+    medium = _type_one(1.5, 1.7, 1.45, 1.4999)
+    matches = _search(medium, interval=(np.pi / 4, 3 * np.pi / 4))
+    assert [match.theta for match in matches] == sorted(m.theta for m in matches)
+    with pytest.raises(AttributeError):
+        matches[0].theta = 0.0  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_mismatch_flat_over_the_whole_interval_is_refused() -> None:
+    # SEP 8 section 5.4: a mismatch within the tolerance everywhere has no isolated
+    # zero to report (here an isotropic dispersionless medium, Delta k = 0).
+    medium = uniaxial_medium(1.6, 1.6)
+    with pytest.raises(CrystalError, match="within tangential_tolerance"):
+        _search(medium)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"omegas": (_OMEGA, -1.0)}, "omegas"),
+        ({"omegas": (_OMEGA, math.nan)}, "omegas"),
+        ({"omegas": (_OMEGA,)}, "omegas"),
+        ({"branches": (0, 0, 2)}, "branches"),
+        ({"branches": (0, 1)}, "branches"),
+        ({"branches": (0, 0, True)}, "branches"),
+        ({"interval": (1.0, 0.5)}, "interval"),
+        ({"interval": (0.5, math.inf)}, "interval"),
+        ({"interval": (0.5,)}, "interval"),
+        ({"phi": math.nan}, "phi"),
+        ({"tangential_tolerance": -1.0}, "tangential_tolerance"),
+        ({"tangential_tolerance": math.inf}, "tangential_tolerance"),
+        ({"n_scan": 2}, "n_scan"),
+        ({"n_scan": 10.0}, "n_scan"),
+        ({"n_scan": True}, "n_scan"),
+    ],
+)
+def test_a_malformed_argument_is_refused_by_name(overrides, match: str) -> None:
+    medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
+    with pytest.raises(CrystalError, match=re.escape(match)):
+        unchecked(crystal_phase_matching)(
+            medium,
+            **{
+                "omegas": (_OMEGA, _OMEGA),
+                "branches": (0, 0, 1),
+                "interval": (0.2, 1.4),
+                "tangential_tolerance": _TANGENTIAL,
+                "n_scan": _N_SCAN,
+                **overrides,
+            },
+        )
+
+
+def test_a_frequency_outside_a_model_range_is_refused() -> None:
+    # SEP 8 section 5.5: the medium refuses it directly, by name.
+    medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
+    with pytest.raises(CrystalError, match="outside its model's range"):
+        _search(medium, omegas=(1e13, 1e13))

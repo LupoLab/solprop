@@ -29,6 +29,10 @@ phase matching between them. Every refusal raises
   :func:`shg_derivative`, the sinc^2 law :func:`shg_undepleted_intensity`, the
   parametric gain :func:`opa_gain_coefficient`, the cascaded phase
   :func:`cascading_phase_rate` and the general :func:`branch_coupling`.
+- **The phase matching**: :mod:`~solprop.crystal.phase_matching`,
+  :func:`crystal_phase_matching`, the angles at which a collinear three-wave process
+  is phase matched (:class:`PhaseMatch`), tangential zeros and near misses included,
+  with walk-off, group delays and angular sensitivity (sections 4.7 and 5.4).
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
@@ -51,6 +55,7 @@ from solprop.crystal.limits import (
 )
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.memory import CrystalMemory, crystal_memory
+from solprop.crystal.phase_matching import PhaseMatch, crystal_phase_matching
 from solprop.crystal.tensor import (
     contract,
     expand_contracted,
@@ -65,6 +70,7 @@ __all__ = [
     "CrystalMemory",
     "CrystalOrientation",
     "ForwardBranches",
+    "PhaseMatch",
     "berreman_matrices",
     "branch_coupling",
     "cascading_phase_rate",
@@ -72,6 +78,7 @@ __all__ = [
     "contract",
     "coupled_wave_derivative",
     "crystal_memory",
+    "crystal_phase_matching",
     "expand_contracted",
     "forward_branches",
     "kleinman_defect",

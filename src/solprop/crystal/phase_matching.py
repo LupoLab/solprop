@@ -1,0 +1,516 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+r"""The phase-matching helper (SEP 8 sections 4.7 and 5.4).
+
+:func:`crystal_phase_matching` finds the polar angles at which a collinear three-wave
+process, ``omega_3 = omega_1 + omega_2``, is phase matched in a crystal, with the
+walk-off, group delay and angular sensitivity of each zero. It is what a user calls
+before setting up a run, and it uses the same forward-branch solver as the run.
+
+**The mismatch.** At ``q = 0`` and the orientation
+:meth:`~solprop.crystal.CrystalOrientation.from_wave_normal` ``(theta, phi)``, wave
+``r`` travels on branch ``b_r`` (0 slow, 1 fast) with the axial wavenumber
+``k_z^(r)``, and
+
+.. math::
+
+    \Delta k(\theta) = k_z^{(3)} - k_z^{(1)} - k_z^{(2)}.
+
+It is built from the roots alone, which are well conditioned at every gap: the
+branches are labelled by their order, and the slow root (the larger of two continuous
+functions) is continuous in ``theta`` even where the two cross at an optic axis. The
+fields of one branch are not: near a degeneracy their condition number is
+``||K|| / gap`` (gap the distance between the two forward roots), and only the
+walk-off uses them.
+
+**Walk-off.** Section 4.7 shows that ``S_perp / S_z = -grad_q k_z``: the Poynting
+vector ``S = Re(E x H^*) / 2`` is normal to the wavenumber surface. At ``q = 0`` the
+wavevector lies along the laboratory ``z`` axis and the branch fields are real, so the
+walk-off angle is ``rho = atan2(|S_perp|, S_z)`` with ``S = e x h / 2``. It is an
+unsigned angle in ``[0, pi / 2)``; the direction of ``S_perp`` is not reported. In a
+uniaxial crystal, ``tan rho = (n^2 / 2) sin(2 theta) (n_e^-2 - n_o^-2)`` for the
+extraordinary wave and zero for the ordinary one.
+
+**Derivatives.** The group delay ``d k_z / d omega`` at fixed ``theta`` and the slope
+``d Delta k / d theta`` are centred differences, of relative step ``1e-5`` in
+``omega`` and of ``1e-5`` rad in ``theta``. For a model smooth on the scale of the
+frequency the truncation is of order ``1e-10`` relative; the rounding of the roots,
+about ``1e-14`` of ``k``, adds of order ``1e-9`` relative after division by the step.
+"""
+
+import math
+import numbers
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+from jaxtyping import Float
+from scipy.optimize import brentq, minimize_scalar
+
+from solprop._validation import finite
+from solprop.crystal.branches import ForwardBranches, forward_branches
+from solprop.crystal.medium import CrystalMedium, CrystalOrientation
+from solprop.exceptions import CrystalError
+
+__all__ = ["PhaseMatch", "crystal_phase_matching"]
+
+_SEPARATION_MARGIN = 1e-3
+"""The separation margin passed to the solver, in units of ``omega / c``.
+
+At ``q = 0`` the forward and backward roots are ``+-n omega / c``, separated by at
+least ``2 n_fast``, so the margin never binds for a crystal with an index above
+5e-4; the solver's interface requires one. It is not the mask's margin of SEP 8
+Appendix E, which concerns oblique ``q``.
+"""
+
+_ROOT_XTOL = 1e-12
+"""brentq's absolute stopping tolerance on an angle, rad.
+
+About the attainable floor: the rounding of ``Delta k`` (about 1e-14 of ``k``)
+divided by a typical slope (1e-2 to 1e-1 of ``k`` per rad) moves a root by 1e-13 to
+1e-12 rad.
+"""
+
+_ROOT_RTOL = 4.0 * np.finfo(float).eps
+"""brentq's relative stopping tolerance on an angle: scipy's least."""
+
+_MINIMISER_XATOL = 1e-12
+"""The bounded Brent minimiser's absolute tolerance, rad.
+
+It stops within ``2 (sqrt(eps) |theta| + xatol / 3)`` of a minimum, so its relative
+term, about 1.5e-8 rad per rad, decides; a minimum is no better located than that,
+as the mismatch is flat to rounding over a comparable width about it.
+"""
+
+_OMEGA_STEP = 1e-5
+"""The relative step of the group delay's centred difference.
+
+Truncation ``h^2 omega^2 |k'''| / 6`` is of order 1e-10 relative for a model smooth
+on the scale of ``omega``; rounding ``sigma / (2 h omega k')`` with ``sigma`` about
+1e-14 ``k`` is of order 1e-9 relative.
+"""
+
+_THETA_STEP = 1e-5
+"""The step of the slope's centred difference in ``theta``, rad.
+
+Truncation ``h^2 |Delta k'''| / 6`` and rounding ``sigma / h`` (``sigma`` about 1e-14
+``k``) balance near 1e-5 rad for ``|Delta k'''|`` of order ``k`` times the
+birefringence; the rounding is then about 1e-9 of ``k`` per rad, the truncation less.
+"""
+
+
+@dataclass(frozen=True)
+class PhaseMatch:
+    """One zero, or near zero, of the mismatch ``Delta k(theta)`` (SEP 8 section 5.4).
+
+    Attributes
+    ----------
+    theta : float
+        The polar angle of the wave normal from principal axis 3, rad.
+    kind : {"crossing", "tangential", "endpoint", "near_miss"}
+        "crossing", a sign change of ``Delta k`` refined to its zero; "tangential", a
+        critical point of ``Delta k`` at which ``|Delta k| <= tangential_tolerance``
+        (non-critical phase matching, where ``Delta k`` touches zero); "endpoint", an
+        end of the interval at which ``|Delta k| <= tangential_tolerance``;
+        "near_miss", a critical point at which ``Delta k`` approaches zero but stays
+        beyond the tolerance, reported with its residual.
+    mismatch : float
+        ``Delta k`` at `theta`, rad/m: the residual of a zero, or the closest approach
+        of a near miss.
+    branches : tuple of int
+        The branch of each wave, 0 (slow) or 1 (fast), as requested.
+    walk_off : tuple of float
+        The angle between the Poynting vector and the wavevector of each wave, rad,
+        unsigned, in ``[0, pi / 2)``.
+    group_delay : tuple of float
+        ``d k_z / d omega`` of each wave at fixed `theta`, s/m.
+    mismatch_slope : float
+        ``d Delta k / d theta`` at `theta`, rad/m per rad: the angular sensitivity.
+    """
+
+    theta: float
+    kind: Literal["crossing", "tangential", "endpoint", "near_miss"]
+    mismatch: float
+    branches: tuple[int, int, int]
+    walk_off: tuple[float, float, float]
+    group_delay: tuple[float, float, float]
+    mismatch_slope: float
+
+
+def crystal_phase_matching(
+    medium: CrystalMedium,
+    *,
+    omegas: tuple[float, float],
+    branches: tuple[int, int, int],
+    interval: tuple[float, float],
+    phi: float = 0.0,
+    tangential_tolerance: float,
+    n_scan: int,
+) -> tuple[PhaseMatch, ...]:
+    r"""Return the phase-matching angles of a collinear three-wave process.
+
+    For ``omega_3 = omega_1 + omega_2`` and wave ``r`` on branch ``branches[r]``,
+    the mismatch is ``Delta k(theta) = k_z^(3) - k_z^(1) - k_z^(2)`` at ``q = 0``
+    in the orientation ``CrystalOrientation.from_wave_normal(theta, phi)`` (SEP 8
+    section 4.7). Following section 5.4, the helper
+
+    1. samples ``Delta k`` at `n_scan` equally spaced angles, ends included, and
+       refines each sign change to a zero with :func:`scipy.optimize.brentq`
+       (a "crossing"); a sample within `tangential_tolerance` of zero is not taken
+       as a sign, so that rounding at a tangency does not make a pair of crossings;
+    2. brackets each sign change of the sampled slope and refines the extremum of
+       ``Delta k`` in it with scipy's bounded Brent minimiser; an extremum with
+       ``|Delta k| <= tangential_tolerance`` is "tangential", one that approaches
+       zero without reaching it is a "near_miss", and one beyond zero (between two
+       zeros) joins the samples of step 1, so that the zeros beside it are refined
+       as crossings even where the scan holds no sample of its sign;
+    3. reports an end of the interval with ``|Delta k| <= tangential_tolerance`` as
+       an "endpoint".
+
+    Each zero is reported once: a crossing needs samples beyond the tolerance on
+    either side, so it never coincides with a tangential zero or an endpoint, and
+    each sign change is between adjacent samples of one sorted set. It never
+    reports a sample of the scan as a zero. What the scan does not bracket (two
+    zeros, or an extremum, between adjacent samples whose slopes agree) it misses:
+    `n_scan` is to be chosen against the structure of ``Delta k``.
+
+    Parameters
+    ----------
+    medium : CrystalMedium
+        The crystal; its models must cover the three frequencies, and the
+        frequencies ``1e-5`` either side of each for the group delay.
+    omegas : tuple of float
+        ``(omega_1, omega_2)``, rad/s, finite and positive; ``omega_3`` is their sum.
+    branches : tuple of int
+        The branch of waves 1, 2 and 3, each 0 (slow) or 1 (fast). Type I SHG in a
+        negative uniaxial crystal (o + o -> e) is ``(0, 0, 1)``.
+    interval : tuple of float
+        ``(theta_min, theta_max)``, the polar angles of the wave normal from principal
+        axis 3, rad, finite, ``theta_min < theta_max``.
+    phi : float, optional
+        The azimuth of the wave normal from principal axis 1 towards axis 2, rad,
+        finite. Default 0.
+    tangential_tolerance : float
+        The largest ``|Delta k|``, rad/m, finite and non-negative, at which a critical
+        point or an end of the interval counts as a zero. A threshold of SEP 8
+        Appendix E, with no default; it must lie above the rounding of ``Delta k``,
+        about ``1e-14`` of the wavenumbers.
+    n_scan : int
+        The number of scan angles, at least 3.
+
+    Returns
+    -------
+    tuple of PhaseMatch
+        The zeros and near misses, sorted by `theta`; empty if there are none.
+
+    Raises
+    ------
+    CrystalError
+        If an argument is malformed or outside its range; as
+        :meth:`CrystalMedium.principal_permittivity` if a frequency lies outside a
+        model's range; or if ``|Delta k|`` is within `tangential_tolerance` at every
+        scan angle, so that no zero is isolated.
+
+    Notes
+    -----
+    Every root is defined at ``q = 0`` in a transparent crystal, an optic axis
+    included: there the two forward roots are equal, so ``Delta k`` is defined and
+    the interval is not refused. The walk-off of a zero at or near a degeneracy is
+    ill-conditioned (``||K|| / gap``), and undefined at one.
+
+    The brentq stopping tolerance is ``1e-12 rad + 4 eps |theta|``; the minimiser
+    locates an extremum within ``2 (sqrt(eps) |theta| + 1e-12 / 3)`` rad (scipy's
+    bounded method). The derivatives are centred differences (module docstring).
+
+    Examples
+    --------
+    Type I second-harmonic generation of 1 um light in a negative uniaxial crystal
+    with one-pole Sellmeier indices:
+
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import CrystalMedium, crystal_phase_matching
+    >>> from solprop.physdata import SellmeierGlass
+    >>> def one_pole(strength):
+    ...     return SellmeierGlass(
+    ...         name="test", source="one pole", wavelength_range=(2e-7, 5e-6),
+    ...         citation="an illustrative index", poles=((strength, 0.1),))
+    >>> ordinary, extraordinary = one_pole(1.7), one_pole(1.4)
+    >>> medium = CrystalMedium(
+    ...     permittivity=(ordinary, ordinary, extraordinary), chi2=np.zeros((3, 6)),
+    ...     form="d", source="no tensor", symmetry_tolerance=0.0)
+    >>> omega = 2 * np.pi * C / 1e-6
+    >>> (match,) = crystal_phase_matching(
+    ...     medium, omegas=(omega, omega), branches=(0, 0, 1), interval=(0.2, 1.4),
+    ...     tangential_tolerance=1.0, n_scan=64)  # illustrative: SEP 8 sets none
+    >>> match.kind, f"{np.degrees(match.theta):.3f} deg"
+    ('crossing', '23.213 deg')
+    >>> [f"{np.degrees(angle):.3f}" for angle in match.walk_off]  # o, o, e
+    ['0.000', '0.000', '2.586']
+    """
+    process = _Process(
+        medium=medium,
+        frequencies=_frequencies(omegas),
+        labels=_branches(branches),
+        phi=finite(phi, "phi", CrystalError),
+    )
+    lower, upper = _interval(interval)
+    tolerance = _tolerance(tangential_tolerance)
+    thetas = np.linspace(lower, upper, _scan_size(n_scan))
+    sampled = process.mismatches(thetas)
+    if np.all(np.abs(sampled) <= tolerance):
+        msg = (
+            "Delta k must leave tangential_tolerance somewhere in the interval, got "
+            f"|Delta k| within tangential_tolerance = {tolerance!r} rad/m at every "
+            f"scan angle (largest {float(np.max(np.abs(sampled)))!r} rad/m): no zero "
+            "is isolated"
+        )
+        raise CrystalError(msg)
+    candidates, beyond = _critical_points(process.mismatch, thetas, sampled, tolerance)
+    # An extremum beyond zero is a sample too, of the sign the scan may have missed.
+    angles = np.concatenate([thetas, [theta for theta, _ in beyond]])
+    values = np.concatenate([sampled, [value for _, value in beyond]])
+    order = np.argsort(angles, kind="stable")
+    candidates += _crossings(process.mismatch, angles[order], values[order], tolerance)
+    endpoints: list[_Candidate] = [
+        (float(thetas[end]), "endpoint", float(sampled[end]))
+        for end in (0, -1)
+        if abs(sampled[end]) <= tolerance
+    ]
+    candidates += endpoints
+    return tuple(process.describe(*candidate) for candidate in sorted(candidates))
+
+
+type _Kind = Literal["crossing", "tangential", "endpoint", "near_miss"]
+type _Candidate = tuple[float, _Kind, float]
+"""A candidate zero: its angle in rad, its kind and its ``Delta k`` in rad/m."""
+
+
+def _frequencies(omegas: Sequence[float]) -> np.ndarray:
+    """Return ``(omega_1, omega_2, omega_3)``, refusing malformed `omegas` by name."""
+    values = tuple(omegas)
+    if len(values) != 2 or not all(
+        isinstance(value, numbers.Real) and math.isfinite(value) and value > 0.0
+        for value in values
+    ):
+        msg = f"omegas must be two finite positive frequencies in rad/s, got {omegas!r}"
+        raise CrystalError(msg)
+    first, second = (float(value) for value in values)
+    return np.array([first, second, first + second])
+
+
+def _tolerance(tangential_tolerance: float) -> float:
+    """Return the tangential tolerance in rad/m, refusing a malformed one by name."""
+    tolerance = finite(tangential_tolerance, "tangential_tolerance", CrystalError)
+    if tolerance < 0.0:
+        msg = (
+            "tangential_tolerance must be finite and non-negative in rad/m, got "
+            f"{tangential_tolerance!r}"
+        )
+        raise CrystalError(msg)
+    return tolerance
+
+
+def _scan_size(n_scan: object) -> int:
+    """Return the number of scan angles, refusing anything but an integer >= 3."""
+    if (
+        isinstance(n_scan, bool)
+        or not isinstance(n_scan, numbers.Integral)
+        or n_scan < 3
+    ):
+        msg = f"n_scan must be an integer of at least 3, got {n_scan!r}"
+        raise CrystalError(msg)
+    return int(n_scan)
+
+
+def _branches(branches: Sequence[int]) -> tuple[int, int, int]:
+    """Return the three branch labels, refusing anything but 0 or 1 by name."""
+    values = tuple(branches)
+    if len(values) != 3 or not all(
+        isinstance(value, numbers.Integral)
+        and not isinstance(value, bool)
+        and value in (0, 1)
+        for value in values
+    ):
+        msg = (
+            "branches must be three labels, each 0 (slow) or 1 (fast), got "
+            f"{branches!r}"
+        )
+        raise CrystalError(msg)
+    first, second, third = (int(value) for value in values)
+    return first, second, third
+
+
+def _interval(interval: Sequence[float]) -> tuple[float, float]:
+    """Return ``(theta_min, theta_max)``, refusing a malformed interval by name."""
+    values = tuple(interval)
+    if (
+        len(values) != 2
+        or not all(isinstance(v, numbers.Real) and math.isfinite(v) for v in values)
+        or not values[0] < values[1]
+    ):
+        msg = (
+            "interval must be two finite angles in rad with theta_min < theta_max, "
+            f"got {interval!r}"
+        )
+        raise CrystalError(msg)
+    return float(values[0]), float(values[1])
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class _Process:
+    """The validated process: medium, ``(omega_1, omega_2, omega_3)``, branches."""
+
+    medium: CrystalMedium
+    frequencies: Float[np.ndarray, "3"]
+    labels: tuple[int, int, int]
+    phi: float
+
+    def branches(
+        self, frequencies: Float[np.ndarray, " n_omega"], thetas: np.ndarray
+    ) -> ForwardBranches:
+        """Return the forward branches at ``q = 0``, shape ``(n_angles, n_omega)``.
+
+        One solver call for the whole batch; the loop over angles only builds each
+        orientation's laboratory permittivity, through the medium's own method.
+        """
+        permittivity = np.stack(
+            [
+                self.medium.permittivity_lab(
+                    frequencies,
+                    CrystalOrientation.from_wave_normal(float(theta), self.phi),
+                )
+                for theta in thetas
+            ]
+        )
+        zero = np.zeros(permittivity.shape[:-2])
+        return forward_branches(
+            permittivity,
+            np.broadcast_to(frequencies, zero.shape),
+            zero,
+            zero,
+            separation_margin=_SEPARATION_MARGIN,
+        )
+
+    def _chosen(self, k_z: np.ndarray) -> np.ndarray:
+        """Return each wave's root on its own branch, shape ``(..., 3)``."""
+        return k_z[..., np.arange(3), np.array(self.labels)]
+
+    def mismatches(self, thetas: np.ndarray) -> np.ndarray:
+        """Return ``Delta k`` at each angle, rad/m."""
+        chosen = self._chosen(self.branches(self.frequencies, thetas).k_z)
+        return chosen[:, 2] - chosen[:, 0] - chosen[:, 1]
+
+    def mismatch(self, theta: float) -> float:
+        """Return ``Delta k`` at one angle, rad/m."""
+        return float(self.mismatches(np.array([theta]))[0])
+
+    def describe(self, theta: float, kind: _Kind, value: float) -> PhaseMatch:
+        """Return a candidate with its walk-off, group delays and slope."""
+        fields = self.branches(self.frequencies, np.array([theta]))
+        waves, labels = np.arange(3), np.array(self.labels)
+        # Advanced indices on either side of the slice: shape (wave, component).
+        electric = fields.electric[0, waves, :, labels]
+        magnetic = fields.magnetic[0, waves, :, labels]
+        poynting = 0.5 * np.cross(electric, magnetic)
+        walk_off = np.arctan2(np.hypot(poynting[:, 0], poynting[:, 1]), poynting[:, 2])
+        # Each wave at omega_r (1 - h) and omega_r (1 + h), in one solver call.
+        shifted = np.concatenate(
+            [
+                self.frequencies * (1.0 - _OMEGA_STEP),
+                self.frequencies * (1.0 + _OMEGA_STEP),
+            ]
+        )
+        roots = self.branches(shifted, np.array([theta])).k_z[0]
+        below, above = self._chosen(roots[:3]), self._chosen(roots[3:])
+        group_delay = (above - below) / (2.0 * _OMEGA_STEP * self.frequencies)
+        slope = (
+            self.mismatch(theta + _THETA_STEP) - self.mismatch(theta - _THETA_STEP)
+        ) / (2.0 * _THETA_STEP)
+        return PhaseMatch(
+            theta=theta,
+            kind=kind,
+            mismatch=value,
+            branches=self.labels,
+            walk_off=_triple(walk_off),
+            group_delay=_triple(group_delay),
+            mismatch_slope=float(slope),
+        )
+
+
+def _triple(values: np.ndarray) -> tuple[float, float, float]:
+    """Return three array entries as a tuple of floats."""
+    first, second, third = (float(value) for value in values)
+    return first, second, third
+
+
+def _root(mismatch: Callable[[float], float], lower: float, upper: float) -> float:
+    """Return brentq's zero of `mismatch` in a bracket, rad."""
+    return float(brentq(mismatch, lower, upper, xtol=_ROOT_XTOL, rtol=_ROOT_RTOL))
+
+
+def _crossings(
+    mismatch: Callable[[float], float],
+    thetas: np.ndarray,
+    sampled: np.ndarray,
+    tolerance: float,
+) -> list[_Candidate]:
+    """Return the zeros at sign changes between the samples beyond `tolerance`.
+
+    `thetas` is ascending. A sample within the tolerance of zero carries no sign:
+    rounding at a tangency could give it either one. A sign change across it still
+    brackets a zero.
+    """
+    signed = np.flatnonzero(np.abs(sampled) > tolerance)
+    changes = np.flatnonzero(
+        np.sign(sampled[signed[:-1]]) != np.sign(sampled[signed[1:]])
+    )
+    candidates: list[_Candidate] = []
+    for index in changes:
+        lower, upper = float(thetas[signed[index]]), float(thetas[signed[index + 1]])
+        root = _root(mismatch, lower, upper)
+        candidates.append((root, "crossing", mismatch(root)))
+    return candidates
+
+
+def _critical_points(
+    mismatch: Callable[[float], float],
+    thetas: np.ndarray,
+    sampled: np.ndarray,
+    tolerance: float,
+) -> tuple[list[_Candidate], list[tuple[float, float]]]:
+    """Return the tangential zeros and near misses, and the extrema beyond zero.
+
+    An extremum is bracketed by a strict sign change of the sampled slope (a plateau
+    counts once) and refined on the two intervals beside it, minimising ``Delta k``
+    at a minimum and ``-Delta k`` at a maximum: within that bracket this is the
+    minimum of ``|Delta k|`` wherever ``Delta k`` keeps its sign. An extremum beyond
+    zero is instead a maximum of ``|Delta k|``, between two zeros; it is returned as
+    ``(theta, Delta k)`` for the crossings' search, as the scan may hold no sample
+    of its sign.
+    """
+    slope = np.diff(sampled)
+    minima = (slope[:-1] < 0.0) & (slope[1:] >= 0.0)
+    maxima = (slope[:-1] > 0.0) & (slope[1:] <= 0.0)
+    candidates: list[_Candidate] = []
+    beyond: list[tuple[float, float]] = []
+    for index in np.flatnonzero(minima | maxima):
+        sign = 1.0 if minima[index] else -1.0
+        result = minimize_scalar(
+            lambda theta, sign=sign: sign * mismatch(theta),
+            bounds=(float(thetas[index]), float(thetas[index + 2])),
+            method="bounded",
+            options={"xatol": _MINIMISER_XATOL},
+        )
+        critical = float(result.x)
+        value = mismatch(critical)
+        if abs(value) <= tolerance:
+            candidates.append((critical, "tangential", value))
+        elif sign * value > 0.0:
+            candidates.append((critical, "near_miss", value))
+        else:
+            beyond.append((critical, value))
+    return candidates, beyond
