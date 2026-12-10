@@ -10,6 +10,7 @@ import warnings
 import numpy as np
 import pytest
 from benchmarks.builders import build, capillary, gnlse, spatial_grids
+from benchmarks.index_profiles import guide_grids
 from benchmarks.records import SuiteError
 from benchmarks.registry import CASES, SEED, STEPPERS, select
 
@@ -142,17 +143,25 @@ def test_the_raman_shock_case_launches_the_published_pulse():
 
 
 # Building a Cartesian case allocates its whole launch (12 and 35 GB at the peak for
-# the 384- and 768-square Kerr beams), so free-space sizes are read from the builders'
-# grids; the solved-mode guides solve their modes (5 and 8 GB, and SEP 55's use case
-# tens of gigabytes) and are left out.
+# the 384- and 768-square Kerr beams, and gigabytes for SEP 57's graded-index fibre),
+# so free-space sizes are read from the builders' grids; the solved-mode guides and
+# their twins solve their modes (5 and 8 GB, and SEP 55's use case tens of gigabytes)
+# and are left out.
 SOLVED_GUIDES = ("grin_nonlinear", "moving_solid_guide", "grin_long", "grin_wide")
 
 
-@pytest.mark.parametrize("name", [name for name in CASES if name not in SOLVED_GUIDES])
+def _solved(name):
+    return any(name == guide or name.startswith(f"{guide}_") for guide in SOLVED_GUIDES)
+
+
+@pytest.mark.parametrize("name", [name for name in CASES if not _solved(name)])
 def test_declared_dimensions_follow_the_builders(name):
     case = CASES[name]
     if case.builder in ("kerr", "spatial") and name != "planar":
         grid, space = spatial_grids(name)
+        columns, modes = space.n_columns, None
+    elif case.builder == "guide":
+        grid, space = guide_grids(name)
         columns, modes = space.n_columns, None
     else:
         # Some builders keep their sources' model warnings (an ultraviolet

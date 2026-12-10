@@ -18,6 +18,8 @@ the problem and the request alone:
   until the next hoist.
 - :func:`propagator_mode`: the run's flow treatment (SEP 24 section 4.3); the
   quiet-collar rule is solprop's (:func:`solprop.backends.records.collar_rests`).
+- :func:`lattice_record`: a transverse index profile's lattice of phase planes and a
+  taper's numbers (SEP 57) as the run's start carries them (``march::Lattice``).
 
 Each is the reference's arithmetic
 (``solprop.backends.numpy_ref.workspace.NumpyWorkspace``), operation for operation.
@@ -34,9 +36,11 @@ import numpy.typing as npt
 from solprop._helpers import Helpers
 from solprop.exceptions import BackendError
 from solprop.noise import NoiseRealisation
+from solprop.stepper.lattice import PlaneLattice
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.schedule import replay_tolerance
 from solprop.stepper.settings import PropagatorMode, StepperSettings
+from solprop.translate.index_profile import ProfilePath
 from solprop.translate.masks import noise_spectrum
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import transverse_of
@@ -54,6 +58,7 @@ type RealArray = npt.NDArray[np.float64]
 __all__ = [
     "Loaded",
     "StageCache",
+    "lattice_record",
     "load",
     "propagator_mode",
     "schedule_index",
@@ -149,6 +154,31 @@ def load(
         z=position,
         cursor=schedule_index(stepper, position),
     )
+
+
+def lattice_record(
+    lattice: PlaneLattice | None, path: ProfilePath | None = None
+) -> dict[str, object] | None:
+    """Return a lattice of phase planes as a run's start carries it, or ``None``.
+
+    - Returns: its segments' starts, ends and intervals (m) and unit counts, the
+      native ``march.Lattice`` table; the march lays out each plane's position from
+      them as :meth:`~solprop.stepper.lattice.PlaneLattice.position` does. A taper's
+      numbers (``ProfilePath``) ride beside them: the radius and contrast at each
+      plane and at each interval's centre (SEP 57 section 4.7).
+    """
+    if lattice is None:
+        return None
+    record: dict[str, object] = {
+        "starts": np.ascontiguousarray(lattice.starts, dtype=np.float64),
+        "ends": np.ascontiguousarray(lattice.ends, dtype=np.float64),
+        "half_lengths": np.ascontiguousarray(lattice.half_lengths, dtype=np.float64),
+        "units": np.ascontiguousarray(lattice.units, dtype=np.uint64),
+    }
+    if path is not None:
+        for name in ("radius", "contrast", "centre_radius", "centre_contrast"):
+            record[name] = np.ascontiguousarray(getattr(path, name), dtype=np.float64)
+    return record
 
 
 def schedule_index(stepper: StepperSettings, z: float) -> int:

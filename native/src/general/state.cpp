@@ -76,6 +76,9 @@ void GeneralWorkspace::stage_to_host(const std::size_t stage,
       destination[column * problem_.dims.n_omega + index] = host(column, index);
 }
 
+// The whole projected spectrum, every fine bin. The stage reads only the retained ones
+// (at `crop_index_`); where a radial route projects after cropping (the held plasma's
+// currents, a retained projection) the others are zero.
 std::vector<Complex> GeneralWorkspace::projected_to_host(const bool coarse) {
   if (!stages_ready_)
     throw std::logic_error("no trial stages have been evaluated");
@@ -361,6 +364,11 @@ void GeneralState::bind_occupancy(const std::vector<unsigned char>& buckets,
                                   const std::size_t count) {
   with_team(&GeneralWorkspace::bind_occupancy, buckets, count);
 }
+void GeneralState::phase_plane(const int kind, const double delta,
+                               const std::span<const double> taper,
+                               const std::uint64_t interval) {
+  with_team(&GeneralWorkspace::phase_plane, kind, delta, taper, interval);
+}
 void GeneralState::promote_fsal() { with_team(&GeneralWorkspace::promote_fsal); }
 void GeneralState::clear_fsal() { with_team(&GeneralWorkspace::clear_fsal); }
 void GeneralState::set_absorber_quiet(const bool quiet) {
@@ -453,6 +461,9 @@ std::size_t GeneralState::raman_kernel_transforms() const noexcept {
 }
 bool GeneralState::fsal_ready() const noexcept {
   return workspace_ && workspace_->fsal_ready();
+}
+bool GeneralState::profiled() const noexcept {
+  return workspace_ && workspace_->problem_.profile.enabled;
 }
 std::size_t GeneralState::rk_source_evaluations() const noexcept {
   return workspace_ ? workspace_->rk_source_evaluations() : 0;

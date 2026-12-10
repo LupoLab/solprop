@@ -41,9 +41,58 @@ All notable changes to solprop are recorded here. The format follows
   radial law over many frequencies at once. A general modal input port uses them for its
   weak-guidance contrast. On a measured glass, building a 3 920-bin graded-index guide
   is 64 s of 248 s faster on an Intel Xeon Gold 6240 (SEP 55).
+- The radial, Cartesian and line free-space routes take a weak transverse index profile
+  (SEP 57): `SpatialMedium(..., profile=)` with a `PowerLawProfile` (a graded-index fibre,
+  or a graded slab on a `LineGrid`) or a `SeparableProfile`, from the new module
+  `solprop.transverse_profile`. The profile enters through its local wavenumber, applied
+  as phase multiplications on a lattice of planes along z (Chin and Chen's algorithm 4A,
+  gradient-corrected), and a small obliquity remainder carried in the stages, so every mode
+  the grid resolves propagates, bound or not, and any launch the grid resolves can be made.
+  `SimulationSettings(index_planes=)` sets the planes' spacing; by default it is a fortieth
+  of the guide's shortest ray period. A run with a profile steps with `RungeKutta()` by
+  default on every grid (the new `"radial guide"` and `"free guide"` rows of the defaults
+  table), refuses `Multistep()`, `interpolate_planes` and `step_planes`, and gives
+  `LowStorageRungeKutta()` the lattice's intervals as its schedule when none is given.
+  Both backends run it on the CPU. A recipe may give `index_planes`; recipe format 1 holds no
+  profile, so a run with one is built in Python. A line grid takes a power law centred on
+  y = 0 only, and a separable profile's section there.
+- solprop-native runs a transverse index profile (SEP 57) on its CPU and device builds:
+  the phase planes as an event of the Runge-Kutta and low-storage marches, landed on and
+  applied at the lattice's planes, and the obliquity remainder in every stage, on the radial,
+  Cartesian and line grids, matching `numpy_ref` to rounding. A taper (a power law whose
+  radius and contrast vary along the fibre) runs too: each plane forms its own phase from
+  its two numbers, and the remainder takes its interval's centre profile. Snapshots, stops
+  and the periodic statistics wait for a unit's boundary, and a run that fails inside a
+  unit writes no checkpoint there. The low-storage march on a Cartesian or line grid
+  refuses a response, an in-stage absorber and a profile together (three in-stage terms).
+- A transverse index profile may vary along z (SEP 57): `PowerLawProfile`'s `radius` and
+  `contrast` each take a `ZProfile`, which makes a taper. The lattice of phase planes
+  follows the profile, its units as long as a fortieth of the local ray period; each plane
+  reads the profile at its own position and the remainder at the centre of its interval.
+  The light a changing index reflects is bounded by the routes' adiabatic certificate on
+  the local wavenumber at every point of the grid, recorded with the run, and a taper beyond
+  `adiabatic_accuracy` is refused. The kernel seam gains `RunRequest.profile_path`, the
+  taper's radius and contrast at each plane and each interval's centre.
 
 ### Changed
 
+- A radial free-space run takes the free-space default node budget, 1 GiB, as the
+  Cartesian, line and planar grids do and as the manual already stated; it took the modal
+  routes' 64 MiB. On 163 840 fine time samples that held 8 of 200 nodes a chunk, and every
+  chunk streamed the whole projection again: the 52 µm fibre's ten intervals on 200 radial
+  points took 25 to 36 s and now take 11.4 to 11.7 s (native, six threads, Apple M5 Max),
+  for 0.36 GB more peak memory. Radial results change at the level of rounding, the
+  projection's sums being taken over fewer chunks. `SimulationSettings.node_budget` still
+  sets the budget explicitly.
+- A radial free-space field run on the native backend projects each node's polarisation on
+  the spectrum's retained bins, as its synthesis already did: each node's response is
+  transformed forward and only its retained bins are projected onto the modes, in place
+  of projecting every fine time sample and then transforming the modes. The 52 µm fibre's
+  ten intervals on 200 radial points took 11.6 s and now take 9.3 s (native, six threads,
+  Apple M5 Max), the projection with its transforms 5.4 → 3.1 s, and peak memory fell by
+  0.1 GB, the modes' fine time rows no longer being held. Radial field results change at
+  the level of rounding. A field plasma, whose currents already projected after cropping,
+  and an embedded rule's coarse projection keep their paths.
 - A general modal run under the default node budget now holds at least 16 nodes in each
   chunk (`GENERAL_MIN_NODE_CHUNK`). On a long window the 64 MiB budget admitted only a few
   nodes, and a chunk's batched transforms then left most threads waiting: the
@@ -107,10 +156,33 @@ All notable changes to solprop are recorded here. The format follows
   a copy, as `reference`; its `nodes`, `node_weights`, `electric` and `magnetic` fields are
   gone. A vector-paraxial launch therefore reads the guide's E/H once instead of holding up
   to five copies of it, which was the build's peak memory.
+- The kernel seam gains the phase planes of a transverse index profile (SEP 57):
+  `RunRequest.lattice` and `StepperSettings.lattice`, a `solprop.stepper.lattice.PlaneLattice`
+  or `None`, and `SpatialGeometry.profile`, a `solprop.translate.index_profile.IndexProfile`
+  or `None`. `LandingTarget` gains `PHASE_PLANE`, and `landing()` takes the next plane as
+  `plane=`. `FixedSchedule.from_edges` builds a schedule whose edges are given positions
+  rather than a running sum of its steps. A backend that reads
+  the request whole must refuse a problem whose geometry carries a profile until it
+  implements one. `LowStorageRungeKutta()` without a schedule is now refused when a route
+  adopts the settings, rather than when they are built, so that a profile run can take its
+  lattice's intervals.
 - Every TDSE response records the new fields `drive_band` (`null` without a band) and `cubic_ratio` (`null` unless the policy is `optmat_complement`), so the descriptor identity and the resume key of every TDSE run differ from those of earlier versions. The descriptor layout is now `solprop.tdse-descriptor.v6`, and a version-5 descriptor is refused. A TDSE run started by an earlier version is not resumed by this one: finish it with the version that started it, or run it again. Results files of earlier versions are read as before, and runs without a TDSE response are unaffected.
 
 ### Fixed
 
+- A run with a transverse index profile (SEP 57) caps its step where the remainder stays
+  inside the march's stability margin, so a profile with no finite ray period (a constant
+  offset), whose lattice is one unit an interval, runs with the default settings instead
+  of being refused; and `LowStorageRungeKutta()` without a schedule cuts each of the
+  lattice's intervals into equal steps under `dz_max`, keeping every phase plane an edge,
+  instead of refusing a cap shorter than the interval. The `"modified"` noise model is
+  refused beside a profile: its retained draw is advanced by the uniform medium's
+  operator alone.
+- The collar's design check through a tapered transverse index profile (SEP 57) marches
+  in steps of at most a fortieth of the guide's shortest ray period. It had stepped at
+  the run's length over 64, so on a run many ray periods long the march's own error was
+  read as light the collar returned, and a guided launch could be refused (8.8e-5 against
+  a budget of 4e-8 for a 10 µm beam through a 2 mm taper at eight planes).
 - A TDSE run's provider worker now runs on every CPU the process may use when OpenMP binding
   is on (`OMP_PROC_BIND`, or `OMP_PLACES` alone). It inherited the affinity of the thread that
   started it, which the OpenMP runtime had bound to one place, so all its threads shared one

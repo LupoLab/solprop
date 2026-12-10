@@ -1707,12 +1707,21 @@ instead of the padded analytic signal's `2 n_to`, writes each node's retained bi
 the free leading rows of the modal time buffer (whose other bins stay zero: an
 out-of-place complex transform leaves its input as it was) and transforms the nodes
 (persistent full- and tail-chunk plans). The node
-transforms replace the modal ones one for one; the held radial plasma already projects
-after cropping, so both products cover only retained frequencies. Runs with an
-in-stage absorber or a Raman drive (which read the modal time field), dispersive
-responses and non-square maps keep the time-domain product. The two paths
-agree to rounding (a radial filament stage from the same state to about 1e-15 of its
-peak).
+transforms replace the modal ones one for one. The projection mirrors it (provider
+`<blas>-retained-interleaved-real` there too): each chunk transforms its nodes' real
+polarisation rows forward (persistent full- and tail-chunk plans, writing into the node
+field buffer, whose rows are dead between the response and the next chunk's
+synthesis), gathers their retained bins and accumulates the packed projection columns
+times those `2 n_omega` interleaved columns into a modal accumulator (ledger row
+`retained_projection`); after the last chunk the accumulator is scattered into the
+projected spectrum at `crop_index_`, and neither the modes' time rows (`projected` is
+zero) nor their forward transform exist. The projected spectrum's bins outside the crop
+stay zero, which only `projected_to_host` shows. The held radial plasma already projects
+after cropping and keeps its own path; runs with an embedded rule's coarse projection
+keep the time-domain projection. Runs with an in-stage absorber or a Raman drive (which
+read the modal time field), dispersive responses and non-square maps keep both
+time-domain products. The paths agree to rounding (a radial filament stage from the
+same state to about 1e-15 of its peak).
 
 **Raman on the node pipeline (host builds).** A scalar node field is
 `x_j = sum_m S_jm a_m` with a real static synthesis, so its Raman drive (`x_j^2`, or
@@ -1783,9 +1792,10 @@ reuse waiting for the space to drain; an Adams trial's step scalars fill slot 0 
 sample's slot 1, and the stage views turn to slot 1 for the source
 ([SEP 39](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0039-native-adams-march.md) §6.7). A radial analytic field's node
 chunks take the interleaved real GEMM on a device as on the host, and a square radial
-analytic map synthesises its retained spectrum there too (the gather and the pad a thread
-per element, the chunk's padded rows zeroed first): the product covers `n_omega` complex
-columns rather than `n_to`, which halves the binary64 work that bounds a radial trial. On free space the split-step collar acts on the stored
+analytic map synthesises and projects its retained spectrum there too (the gathers, the
+pad and the scatter a thread per element, the chunk's padded rows zeroed first): each
+product covers `n_omega` complex columns rather than `n_to`, which halves the binary64
+work that bounds a radial trial. On free space the split-step collar acts on the stored
 transverse-spectrum columns (every build), and a device forms its factor once a step per
 sample. A free-space envelope's collar transforms those columns in place, a block of rows at
 a time, through no coarse buffer; the transform's normalisation goes with the factor. A
