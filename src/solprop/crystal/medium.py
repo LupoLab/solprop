@@ -1,0 +1,512 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""A birefringent χ⁽²⁾ crystal and its laboratory orientation (SEP 8 section 4.1).
+
+- :class:`CrystalOrientation` is the proper rotation ``R`` whose columns are the
+  crystal's principal axes expressed in the laboratory frame, in which light travels
+  along ``z``; :meth:`CrystalOrientation.from_wave_normal` builds it from the wave
+  normal's polar angles in the principal frame.
+- :class:`CrystalMedium` holds the three principal permittivity models, the χ⁽²⁾
+  tensor in the principal frame with its form and source, and an optional isotropic
+  Kerr coefficient. It is validated once, on construction, and gives the laboratory
+  permittivity ``R diag(eps) R^T`` and tensor ``R_ia R_jb R_kc d_abc``.
+
+The crystal is transparent: a permittivity with an imaginary part is refused (linear
+loss is not modelled yet, issue #957).
+"""
+
+import math
+import warnings
+from dataclasses import dataclass, field
+from typing import Literal
+
+import numpy as np
+from jaxtyping import Float
+
+from solprop._validation import choice, finite, shape
+from solprop.crystal.tensor import (
+    contract,
+    expand_contracted,
+    kleinman_defect,
+    rotate_tensor,
+    symmetric_part,
+)
+from solprop.exceptions import CrystalError, MaterialRangeWarning
+from solprop.physdata.glasses import GlassIndex
+
+__all__ = ["CrystalMedium", "CrystalOrientation"]
+
+_ORTHOGONALITY_TOLERANCE = 1e-12
+"""Largest ``|R R^T - 1|`` entry accepted as a rotation.
+
+A rotation composed of a few products of 3 x 3 rotations, or built from trigonometric
+functions, is orthogonal to a few tens of units of rounding (about 1e-15); 1e-12
+accepts such a matrix and refuses one typed to a handful of digits, which is not a
+rotation to the accuracy the tensor's transformation needs.
+"""
+
+
+def _read_only(array: np.ndarray) -> np.ndarray:
+    """Return a copy of `array` that cannot be written, as a frozen field must be."""
+    copy = np.array(array, dtype=np.float64)
+    copy.setflags(write=False)
+    return copy
+
+
+@dataclass(frozen=True, eq=False)
+class CrystalOrientation:
+    """The rotation from a crystal's principal frame to the laboratory frame.
+
+    The columns of `rotation` are the crystal's principal axes 1, 2 and 3 expressed in
+    the laboratory frame, in which the light travels along ``z`` (SEP 8 section 4.1).
+    A vector with principal components ``v_c`` has laboratory components
+    ``v_l = R v_c``, and the rows of ``R`` are the laboratory axes expressed in the
+    principal frame. Two orientations compare by identity, as the matrix is an array.
+
+    Attributes
+    ----------
+    rotation : numpy.ndarray
+        ``R``, shape (3, 3), dimensionless, proper (``det R = +1``) and orthogonal to
+        ``max|R R^T - 1| <= 1e-12``; stored as a read-only copy.
+
+    Raises
+    ------
+    CrystalError
+        If `rotation` is not of shape (3, 3), has a non-finite entry, is not
+        orthogonal, or is improper (a mirror or the inversion).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import CrystalOrientation
+    >>> swap = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+    >>> orientation = CrystalOrientation(swap)  # principal axis 1 along lab z
+    >>> orientation.rotation @ np.array([1.0, 0.0, 0.0])
+    array([0., 0., 1.])
+    """
+
+    rotation: Float[np.ndarray, "3 3"]
+
+    def __post_init__(self) -> None:
+        """Refuse a matrix that is not a proper rotation, and freeze a copy."""
+        rotation = np.asarray(self.rotation, dtype=np.float64)
+        shape(rotation.shape, (3, 3), "rotation", CrystalError)
+        if not np.all(np.isfinite(rotation)):
+            msg = f"rotation must be finite, got {rotation!r}"
+            raise CrystalError(msg)
+        departure = float(np.max(np.abs(rotation @ rotation.T - np.eye(3))))
+        if departure > _ORTHOGONALITY_TOLERANCE:
+            msg = (
+                f"rotation must be orthogonal to {_ORTHOGONALITY_TOLERANCE:g}, got a "
+                f"largest |R R^T - 1| of {departure!r}"
+            )
+            raise CrystalError(msg)
+        determinant = float(np.linalg.det(rotation))
+        if determinant < 0.0:
+            msg = (
+                "rotation must be proper (det R = +1); an improper one mirrors the "
+                f"principal frame's handedness, got det R = {determinant!r}"
+            )
+            raise CrystalError(msg)
+        object.__setattr__(self, "rotation", _read_only(rotation))
+
+    @classmethod
+    def from_wave_normal(
+        cls, theta: float, phi: float, psi: float = 0.0
+    ) -> "CrystalOrientation":
+        r"""Return the orientation that puts the laboratory ``z`` axis at given angles.
+
+        The convention, in the crystal's principal frame (axes 1, 2, 3):
+
+        - the laboratory ``z`` axis, the wave normal at ``q = 0``, has polar angle
+          `theta` from principal axis 3 and azimuth `phi` from principal axis 1
+          towards axis 2:
+          ``z_l = (sin theta cos phi, sin theta sin phi, cos theta)``;
+        - at ``psi = 0`` the laboratory ``x`` axis lies in the plane of ``z_l`` and
+          axis 3, along increasing `theta`,
+          ``x_l = (cos theta cos phi, cos theta sin phi, -sin theta)``, and
+          ``y_l = z_l x x_l = (-sin phi, cos phi, 0)``, normal to that plane;
+        - `psi` turns ``x_l`` and ``y_l`` about ``z_l`` by the right-hand rule:
+          ``x_l -> cos psi x_l + sin psi y_l`` and
+          ``y_l -> -sin psi x_l + cos psi y_l``.
+
+        These three vectors are the rows of the returned
+        :attr:`~CrystalOrientation.rotation`. This is SEP 8 Phase 0's convention,
+        chosen where the proposal left the angles of its ``from_angles`` undefined.
+
+        Parameters
+        ----------
+        theta : float
+            Polar angle of the laboratory ``z`` axis from principal axis 3, in rad,
+            finite.
+        phi : float
+            Azimuth of the laboratory ``z`` axis from principal axis 1 towards axis 2,
+            in rad, finite.
+        psi : float, optional
+            Rotation of the laboratory ``x`` and ``y`` axes about ``z``, right-handed,
+            in rad, finite. Default 0.
+
+        Returns
+        -------
+        CrystalOrientation
+            The orientation, with rows ``x_l``, ``y_l`` and ``z_l`` above.
+
+        Raises
+        ------
+        CrystalError
+            If an angle is not finite.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from solprop.crystal import CrystalOrientation
+        >>> orientation = CrystalOrientation.from_wave_normal(np.pi / 2, 0.0)
+        >>> np.round(orientation.rotation.T @ np.array([0.0, 0.0, 1.0]), 12)
+        array([1., 0., 0.])
+        """
+        theta = finite(theta, "theta", CrystalError)
+        phi = finite(phi, "phi", CrystalError)
+        psi = finite(psi, "psi", CrystalError)
+        sin_theta, cos_theta = math.sin(theta), math.cos(theta)
+        sin_phi, cos_phi = math.sin(phi), math.cos(phi)
+        z_lab = np.array([sin_theta * cos_phi, sin_theta * sin_phi, cos_theta])
+        x_lab = np.array([cos_theta * cos_phi, cos_theta * sin_phi, -sin_theta])
+        y_lab = np.array([-sin_phi, cos_phi, 0.0])
+        sin_psi, cos_psi = math.sin(psi), math.cos(psi)
+        return cls(
+            np.stack(
+                [
+                    cos_psi * x_lab + sin_psi * y_lab,
+                    -sin_psi * x_lab + cos_psi * y_lab,
+                    z_lab,
+                ]
+            )
+        )
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class CrystalMedium:
+    """A transparent birefringent crystal with a χ⁽²⁾ tensor (SEP 8 sections 4.1, 5.2).
+
+    Everything is given in the crystal's principal frame, in which the permittivity is
+    diagonal; :class:`CrystalOrientation` carries it into the laboratory. The tensor is
+    contracted, a 3 x 6 matrix whose columns are the field products in the order
+    (xx, yy, zz, yz, xz, xy), and drives ``P = 2 eps0 d (Ex^2, Ey^2, Ez^2, 2 Ey Ez,
+    2 Ex Ez, 2 Ex Ey)^T``. The route's model is a fully (Kleinman) symmetric tensor,
+    whose interaction conserves energy: a tensor whose
+    :func:`~solprop.crystal.tensor.kleinman_defect` exceeds `symmetry_tolerance` is
+    refused, unless `symmetrise` asks for its symmetric part. Two media compare by
+    identity, as the tensor is an array.
+
+    Attributes
+    ----------
+    permittivity : tuple of GlassIndex
+        The index models along principal axes 1, 2 and 3; their squares are the
+        principal relative permittivities. A uniaxial crystal passes its ordinary
+        model twice, for axes 1 and 2.
+    chi2 : numpy.ndarray
+        The tensor as given, shape (3, 6), m/V, finite, in the principal frame.
+    form : {"d", "chi2"}
+        Whether `chi2` holds ``d`` or ``chi2 = 2 d``. A published ``d`` in pm/V is
+        multiplied by 1e-12 for m/V.
+    source : str
+        Where the tensor comes from: its citation, reference wavelengths, and whether
+        each sign was measured or set by convention. Not empty.
+    symmetry_tolerance : float
+        Largest Kleinman defect, relative to the largest entry, accepted as
+        symmetric; finite and non-negative. A threshold of SEP 8 Appendix E, with no
+        default.
+    symmetrise : bool, optional
+        Whether to take the tensor's fully symmetric part, recording what was
+        discarded in :attr:`discarded`. Default False.
+    handedness : {"right"}, optional
+        The handedness of the principal frame. Only a right-handed frame is
+        supported; default "right".
+    chi3 : float or None, optional
+        An isotropic intrinsic third-order susceptibility in m^2/V^2, finite; None
+        (the default) for none.
+    chi3_source : str or None, optional
+        Where `chi3` comes from, required when it is given.
+    d : numpy.ndarray
+        The model's tensor ``d`` in m/V, shape (3, 6), read-only: `chi2` itself, or
+        half of it for ``form="chi2"``, or its symmetric part when `symmetrise` is
+        set.
+    discarded : float
+        The Kleinman defect of the given tensor when `symmetrise` is set, which is
+        the size of the part discarded, relative to the largest entry; 0.0 when
+        nothing was discarded.
+
+    Raises
+    ------
+    CrystalError
+        If `permittivity` is not three index models; if the tensor is not of shape
+        (3, 6) or not finite; if `form` is neither "d" nor "chi2"; if `source` is
+        empty; if `symmetry_tolerance` is negative or not finite; if the tensor's
+        Kleinman defect exceeds `symmetry_tolerance` and `symmetrise` is not set; if
+        `handedness` is not "right"; or if `chi3` is not finite or is given without
+        `chi3_source`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import CrystalMedium
+    >>> from solprop.physdata import SellmeierGlass
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> ordinary, extraordinary = constant(1.5), constant(1.6)
+    >>> d = np.zeros((3, 6))
+    >>> d[2, 2] = 2e-12  # d_33 = 2 pm/V
+    >>> medium = CrystalMedium(
+    ...     permittivity=(ordinary, ordinary, extraordinary), chi2=d, form="d",
+    ...     source="an illustrative tensor", symmetry_tolerance=1e-12)
+    >>> np.round(medium.principal_permittivity(np.array(2.0e15)), 6)
+    array([2.25, 2.25, 2.56])
+    """
+
+    permittivity: tuple[GlassIndex, GlassIndex, GlassIndex]
+    chi2: Float[np.ndarray, "3 6"]
+    form: Literal["d", "chi2"]
+    source: str
+    symmetry_tolerance: float
+    symmetrise: bool = False
+    handedness: Literal["right"] = "right"
+    chi3: float | None = None
+    chi3_source: str | None = None
+    d: Float[np.ndarray, "3 6"] = field(init=False, repr=False)
+    discarded: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Validate the inputs once and derive the model's tensor."""
+        self._check_inputs()
+        given = np.asarray(self.chi2, dtype=np.float64)
+        shape(given.shape, (3, 6), "chi2", CrystalError)
+        if not np.all(np.isfinite(given)):
+            msg = f"chi2 must be finite, got {given!r}"
+            raise CrystalError(msg)
+        # chi2_ijk = 2 d_ijk (SEP 8 section 4.1); the form is stated, never guessed.
+        d = given / 2.0 if self.form == "chi2" else given
+        full = expand_contracted(d)
+        defect = kleinman_defect(full)
+        discarded = 0.0
+        if self.symmetrise:
+            d = contract(symmetric_part(full))
+            discarded = defect
+        elif defect > self.symmetry_tolerance:
+            msg = (
+                "chi2 must be fully (Kleinman) symmetric within symmetry_tolerance "
+                f"{self.symmetry_tolerance!r}, got a Kleinman defect of {defect!r}; "
+                "pass symmetrise=True to take its symmetric part"
+            )
+            raise CrystalError(msg)
+        object.__setattr__(self, "chi2", _read_only(given))
+        object.__setattr__(self, "d", _read_only(d))
+        object.__setattr__(self, "discarded", discarded)
+
+    def _check_inputs(self) -> None:
+        """Refuse the inputs other than the tensor, each by name."""
+        if len(self.permittivity) != 3 or not all(
+            isinstance(model, GlassIndex) for model in self.permittivity
+        ):
+            msg = (
+                "permittivity must be three GlassIndex models, one per principal "
+                f"axis, got {self.permittivity!r}"
+            )
+            raise CrystalError(msg)
+        choice(self.form, "form", ("d", "chi2"), CrystalError)
+        if not self.source.strip():
+            msg = f"source must name where the tensor comes from, got {self.source!r}"
+            raise CrystalError(msg)
+        tolerance = self.symmetry_tolerance
+        if not (math.isfinite(tolerance) and tolerance >= 0.0):
+            msg = (
+                f"symmetry_tolerance must be finite and non-negative, got {tolerance!r}"
+            )
+            raise CrystalError(msg)
+        if self.handedness != "right":
+            msg = (
+                f"handedness must be 'right', got {self.handedness!r}: left-handed "
+                "principal frames are not supported yet"
+            )
+            raise CrystalError(msg)
+        if self.chi3 is not None:
+            finite(self.chi3, "chi3", CrystalError)
+            if not self.chi3_source:
+                msg = (
+                    "chi3_source must name where chi3 comes from when chi3 is given, "
+                    f"got {self.chi3_source!r}"
+                )
+                raise CrystalError(msg)
+
+    def principal_permittivity(
+        self, omega: Float[np.ndarray, "*shape"]
+    ) -> Float[np.ndarray, "*shape 3"]:
+        """Return the three principal relative permittivities.
+
+        Parameters
+        ----------
+        omega : numpy.ndarray
+            Angular frequency in rad/s, any shape, finite and positive, inside every
+            model's wavelength range.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``eps_a(omega) = n_a(omega)^2`` along principal axes 1, 2 and 3,
+            dimensionless, real and positive, shape ``omega.shape + (3,)``.
+
+        Raises
+        ------
+        CrystalError
+            If a frequency is not finite and positive; if it lies outside a model's
+            range; or if a permittivity has an imaginary part or a non-positive real
+            part, so that the crystal is not transparent there.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from solprop.crystal import CrystalMedium
+        >>> from solprop.physdata import SellmeierGlass
+        >>> index = SellmeierGlass(
+        ...     name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+        ...     citation="a dispersionless index", poles=((1.25, 0.0),))
+        >>> medium = CrystalMedium(
+        ...     permittivity=(index, index, index), chi2=np.zeros((3, 6)), form="d",
+        ...     source="no tensor", symmetry_tolerance=0.0)
+        >>> medium.principal_permittivity(np.array([2.0e15, 3.0e15])).shape
+        (2, 3)
+        """
+        values = np.asarray(omega, dtype=np.float64)
+        # Refused before any model divides by omega (a wavelength of 2 pi c / omega).
+        valid = np.isfinite(values) & (values > 0.0)
+        if not np.all(valid):
+            first = float(values[~valid].flat[0])
+            msg = f"omega must be finite and positive in rad/s, got {first!r}"
+            raise CrystalError(msg)
+        return np.stack(
+            [
+                self._axis_permittivity(axis, model, values)
+                for axis, model in enumerate(self.permittivity, start=1)
+            ],
+            axis=-1,
+        )
+
+    @staticmethod
+    def _axis_permittivity(
+        axis: int, model: GlassIndex, omega: Float[np.ndarray, "*shape"]
+    ) -> Float[np.ndarray, "*shape"]:
+        """Return one axis's real permittivity, refusing a range or loss by name."""
+        with warnings.catch_warnings():
+            # A model's range is a refusal here, not a warning (SEP 8 section 5.5).
+            warnings.simplefilter("error", MaterialRangeWarning)
+            try:
+                permittivity = np.asarray(model.permittivity(omega))
+            except MaterialRangeWarning as range_warning:
+                msg = (
+                    f"principal permittivity {axis} is evaluated outside its model's "
+                    f"range: {range_warning}"
+                )
+                raise CrystalError(msg) from range_warning
+        # A transparent model returns an exactly real square (k = 0), so any
+        # imaginary part is loss, which the crystal model does not carry (#957).
+        if np.any(np.imag(permittivity) != 0.0):
+            largest = float(np.max(np.abs(np.imag(permittivity))))
+            msg = (
+                f"principal permittivity {axis} must be real (a transparent crystal; "
+                f"loss is not supported yet), got an imaginary part of {largest!r}"
+            )
+            raise CrystalError(msg)
+        real = np.real(permittivity)
+        if np.any(real <= 0.0):
+            msg = (
+                f"principal permittivity {axis} must be positive (a transparent "
+                f"crystal), got {float(np.min(real))!r}"
+            )
+            raise CrystalError(msg)
+        return real
+
+    def permittivity_lab(
+        self, omega: Float[np.ndarray, "*shape"], orientation: CrystalOrientation
+    ) -> Float[np.ndarray, "*shape 3 3"]:
+        """Return the laboratory relative permittivity tensor ``R diag(eps) R^T``.
+
+        Parameters
+        ----------
+        omega : numpy.ndarray
+            Angular frequency in rad/s, any shape, as for
+            :meth:`principal_permittivity`.
+        orientation : CrystalOrientation
+            The rotation ``R`` from the principal frame to the laboratory.
+
+        Returns
+        -------
+        numpy.ndarray
+            The real symmetric tensor, dimensionless, shape ``omega.shape + (3, 3)``;
+            exactly symmetric.
+
+        Raises
+        ------
+        CrystalError
+            As :meth:`principal_permittivity`.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from solprop.crystal import CrystalMedium, CrystalOrientation
+        >>> from solprop.physdata import SellmeierGlass
+        >>> def constant(n):
+        ...     return SellmeierGlass(
+        ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+        ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+        >>> medium = CrystalMedium(
+        ...     permittivity=(constant(1.5), constant(1.5), constant(1.6)),
+        ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+        ...     symmetry_tolerance=0.0)
+        >>> along_axis_1 = CrystalOrientation.from_wave_normal(np.pi / 2, 0.0)
+        >>> lab = medium.permittivity_lab(np.array(2.0e15), along_axis_1)
+        >>> np.round(np.diag(lab), 6)  # axis 3, the extraordinary one, lies along lab x
+        array([2.56, 2.25, 2.25])
+        """
+        principal = self.principal_permittivity(omega)
+        rotation = orientation.rotation
+        lab = np.einsum("ia,...a,ja->...ij", rotation, principal, rotation)
+        # The (i, j) and (j, i) sums round differently; the mean is symmetric exactly.
+        return 0.5 * (lab + np.swapaxes(lab, -1, -2))
+
+    def d_lab(self, orientation: CrystalOrientation) -> Float[np.ndarray, "3 6"]:
+        """Return the contracted tensor in the laboratory frame.
+
+        Parameters
+        ----------
+        orientation : CrystalOrientation
+            The rotation ``R`` from the principal frame to the laboratory.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``R_ia R_jb R_kc d_abc`` contracted, in m/V, shape (3, 6), columns in the
+            order (xx, yy, zz, yz, xz, xy).
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from solprop.crystal import CrystalMedium, CrystalOrientation
+        >>> from solprop.physdata import SellmeierGlass
+        >>> index = SellmeierGlass(
+        ...     name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+        ...     citation="a dispersionless index", poles=((1.25, 0.0),))
+        >>> d = np.zeros((3, 6))
+        >>> d[2, 2] = 2e-12  # d_333
+        >>> medium = CrystalMedium(
+        ...     permittivity=(index, index, index), chi2=d, form="d",
+        ...     source="an illustrative tensor", symmetry_tolerance=1e-12)
+        >>> along_axis_1 = CrystalOrientation.from_wave_normal(np.pi / 2, 0.0)
+        >>> # Principal axis 3 lies along lab -x, so d_xxx = -d_333.
+        >>> f"{medium.d_lab(along_axis_1)[0, 0]:.3e}"
+        '-2.000e-12'
+        """
+        rotation = orientation.rotation
+        return contract(rotate_tensor(expand_contracted(self.d), rotation))

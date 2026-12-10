@@ -11,10 +11,15 @@ phase matching between them. Every refusal raises
 
 - **The tensor**: :mod:`~solprop.crystal.tensor`, the contracted and full forms of
   ``d``, its rotation between frames and its departure from full symmetry.
+- **The medium**: :mod:`~solprop.crystal.medium`, :class:`CrystalMedium` (principal
+  permittivities, tensor and its provenance, validated once) and
+  :class:`CrystalOrientation` (the rotation from the principal frame to the
+  laboratory).
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
 
+from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.tensor import (
     contract,
     expand_contracted,
@@ -24,6 +29,8 @@ from solprop.crystal.tensor import (
 )
 
 __all__ = [
+    "CrystalMedium",
+    "CrystalOrientation",
     "contract",
     "expand_contracted",
     "kleinman_defect",

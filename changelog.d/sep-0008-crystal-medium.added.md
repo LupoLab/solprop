@@ -1,0 +1,1 @@
+Add `solprop.crystal.CrystalMedium` (the principal permittivities and χ⁽²⁾ tensor of a transparent birefringent crystal, validated once, with Kleinman symmetry enforced or its symmetric part taken on request) and `solprop.crystal.CrystalOrientation` (the rotation from the principal frame to the laboratory) (SEP 8 Phase 0).

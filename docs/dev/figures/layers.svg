@@ -166,9 +166,9 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <text x="317.0" y="575.0" font-size="12" class="dim">raman · gnlse · normalisation</text>
 <text x="317.0" y="590.5" font-size="12" class="dim">mixtures · optmat_raman · tdse</text>
 <text x="317.0" y="606.0" font-size="12" class="dim">quadratic</text>
-<rect x="535.0" y="506.5" width="86.0" height="112.5" rx="7" ry="7" class="fill-p" />
+<rect x="535.0" y="506.5" width="119.00000000000001" height="112.5" rx="7" ry="7" class="fill-p" />
 <text x="545.0" y="528.5" font-size="15" class="bold ink-p">crystal/</text>
-<text x="545.0" y="544.0" font-size="12" class="dim">tensor</text>
+<text x="545.0" y="544.0" font-size="12" class="dim">tensor · medium</text>
 <rect x="32" y="678.0" width="946.0" height="107.5" rx="7" ry="7" class="plain" />
 <rect x="46" y="714.75" width="34" height="34" rx="7" ry="7" class="fill-s" />
 <text x="63" y="737.75" font-size="19" class="bold mid ink-s">S</text>

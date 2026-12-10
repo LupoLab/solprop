@@ -23,10 +23,12 @@ from march_bounds import FIXED_ORDER
 from solprop._helpers import PLAIN, Helpers
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.boundaries import DEFAULT_BOUNDARY_N, Absorber, absorber
+from solprop.crystal.medium import CrystalMedium
 from solprop.driver import Simulation
 from solprop.driver.scan import ScanPoint
 from solprop.exceptions import GridError
 from solprop.grid import EnvelopeGrid, FieldGrid, TimeGrid
+from solprop.physdata.glasses import GlassIndex, SellmeierGlass
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule
 from solprop.translate.problem import PropagationProblem
@@ -34,6 +36,9 @@ from solprop.translate.run_request import RunRequest
 
 __all__ = [
     "HASH_PROBE",
+    "TEST_INDEX_RANGE",
+    "biaxial_medium",
+    "constant_index",
     "fixed_fibre_point",
     "grid_at",
     "held_collar",
@@ -41,9 +46,11 @@ __all__ = [
     "live_nyquist",
     "load_reference",
     "numpy_ref_launch_derivative",
+    "one_pole_index",
     "reference_trial",
     "run_python",
     "stage_helpers",
+    "uniaxial_medium",
 ]
 
 HASH_PROBE = textwrap.dedent(
@@ -222,4 +229,93 @@ def fixed_fibre_point(
         # The fixed order leaves no controller decision on the prescribed schedule.
         integrator=FIXED_ORDER,
         backend=backend,
+    )
+
+
+TEST_INDEX_RANGE = (100e-9, 10e-6)
+"""The wavelength range in m of the crystal tests' index models: 100 nm to 10 um."""
+
+
+def constant_index(
+    n: float, *, wavelength_range: tuple[float, float] = TEST_INDEX_RANGE
+) -> GlassIndex:
+    """Build a dispersionless real index `n`: one Sellmeier pole at zero wavelength.
+
+    A pole at ``lambda_j = 0`` adds ``B_j`` to ``n^2`` at every wavelength, so
+    ``B = n^2 - 1`` gives ``n`` exactly, with a zero derivative.
+    """
+    return SellmeierGlass(
+        name="constant",
+        source=f"constant/{n}",
+        wavelength_range=wavelength_range,
+        citation="a dispersionless test index",
+        poles=((n**2 - 1.0, 0.0),),
+    )
+
+
+def one_pole_index(
+    strength: float,
+    pole: float,
+    *,
+    wavelength_range: tuple[float, float] = TEST_INDEX_RANGE,
+) -> GlassIndex:
+    """Build ``n^2 = 1 + B lambda^2 / (lambda^2 - lambda_0^2)``, `pole` in microns.
+
+    Normally dispersive (``n`` falls with wavelength) above the pole.
+    """
+    return SellmeierGlass(
+        name="one-pole",
+        source=f"one-pole/{strength}/{pole}",
+        wavelength_range=wavelength_range,
+        citation="a one-pole test index",
+        poles=((strength, pole),),
+    )
+
+
+def _as_index(n: float | GlassIndex) -> GlassIndex:
+    return n if isinstance(n, GlassIndex) else constant_index(n)
+
+
+def biaxial_medium(
+    n1: float | GlassIndex,
+    n2: float | GlassIndex,
+    n3: float | GlassIndex,
+    d: np.ndarray | None = None,
+    *,
+    symmetry_tolerance: float = 1e-12,
+    chi3: float | None = None,
+) -> CrystalMedium:
+    """Build a crystal with principal indices `n1`, `n2`, `n3` and tensor `d` in m/V.
+
+    A float index is dispersionless (:func:`constant_index`); a model is used as it
+    is. `d` (shape (3, 6), ``form="d"``) defaults to zero. The default
+    `symmetry_tolerance` is far above the rounding of a hand-built symmetric tensor's
+    defect (about 1e-16) and far below any physical asymmetry.
+    """
+    return CrystalMedium(
+        permittivity=(_as_index(n1), _as_index(n2), _as_index(n3)),
+        chi2=np.zeros((3, 6)) if d is None else d,
+        form="d",
+        source="a test tensor",
+        symmetry_tolerance=symmetry_tolerance,
+        chi3=chi3,
+        chi3_source=None if chi3 is None else "a test chi3",
+    )
+
+
+def uniaxial_medium(
+    n_o: float | GlassIndex,
+    n_e: float | GlassIndex,
+    d: np.ndarray | None = None,
+    *,
+    symmetry_tolerance: float = 1e-12,
+    chi3: float | None = None,
+) -> CrystalMedium:
+    """Build a uniaxial crystal, optic axis along principal axis 3, as biaxial_medium.
+
+    The ordinary model serves axes 1 and 2 as one object.
+    """
+    ordinary = _as_index(n_o)
+    return biaxial_medium(
+        ordinary, ordinary, n_e, d, symmetry_tolerance=symmetry_tolerance, chi3=chi3
     )
