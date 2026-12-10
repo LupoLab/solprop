@@ -584,6 +584,11 @@ def test_an_index_profile_s_form_and_its_arrays_must_agree():
         dataclasses.replace(lowered, wavenumber=lowered.wavenumber * np.nan)
     with pytest.raises(TranslationError, match="aperture must be positive"):
         dataclasses.replace(lowered, aperture=0.0)
+    # With no active wavenumber the remainder vanishes and caps no step.
+    from solprop.translate.index_profile import remainder_step  # noqa: PLC0415
+
+    silent = dataclasses.replace(lowered, wavenumber=np.zeros_like(lowered.wavenumber))
+    assert remainder_step(silent) == math.inf
 
 
 def test_a_profile_path_takes_one_positive_number_a_plane():
@@ -645,3 +650,62 @@ def test_a_slab_geometry_takes_no_profile():
     lowered = _lowered(_simulation().translate())
     with pytest.raises(TranslationError, match="radial and Cartesian kinds"):
         dataclasses.replace(slab, profile=lowered)
+
+
+def test_a_step_cap_below_the_lattice_subdivides_the_low_storage_schedule():
+    """Every plane stays an edge of the replay, and no step exceeds the cap."""
+    simulation = _simulation(integrator=LowStorageRungeKutta(), dz_max=10e-6)
+    request = simulation.run_request()
+    lattice = _lattice(request)
+    assert lattice.longest_interval > 10e-6
+    schedule = request.stepper.schedule
+    assert schedule is not None
+    assert schedule.max_step <= 10e-6 * (1 + 1e-12)
+    assert set(lattice.edges()) <= set(schedule.edges)
+    simulation.translate()
+
+
+def test_a_constant_offset_caps_the_step_at_the_remainder_s_limit():
+    """A profile with no ray period lays out one unit an interval; the step is
+    capped where the remainder stays stable, so an adaptive run is admitted."""
+    from solprop.translate.index_profile import remainder_step  # noqa: PLC0415
+
+    grid = EnvelopeGrid.from_limits(1e-3, 1064e-9, (1000e-9, 1130e-9), 1e-12)
+    space = RadialGrid(78e-6, 100)
+    field = np.zeros((space.n_columns, 1, grid.n_omega), dtype=complex)
+    field[0, 0, 0] = 1.0
+    simulation = Simulation.from_free(
+        grid,
+        space,
+        SpatialMedium(1.45, profile=SeparableProfile((_constant(1.0),), (0.0088,))),
+        [],
+        field,
+        settings=SimulationSettings(
+            save_planes=[1e-3], backend="numpy_ref", boundary_check=None
+        ),
+        noise=None,
+        absorber=False,
+    )
+    problem, request = simulation.translate(), simulation.run_request()
+    assert _lattice(request).longest_interval == pytest.approx(5e-4)
+    assert request.stepper.dz_max <= remainder_step(_lowered(problem))
+
+
+def test_the_modified_noise_model_is_refused_beside_a_profile():
+    field = np.zeros((100, 1, GRID.n_omega), dtype=complex)
+    field[0, 0, 0] = 1.0
+    simulation = Simulation.from_free(
+        GRID,
+        RadialGrid(78e-6, 100),
+        SpatialMedium(1.45, profile=FIBRE),
+        [],
+        field,
+        settings=SimulationSettings(
+            save_planes=[LENGTH], backend="numpy_ref", boundary_check=None
+        ),
+        noise="modified",
+        seed=7,
+        absorber=False,
+    )
+    with pytest.raises(TranslationError, match="'modified' noise model"):
+        simulation.translate()

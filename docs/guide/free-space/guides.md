@@ -77,7 +77,9 @@ change the state, so
 
 - snapshots, stops and the periodic statistics wait for a unit boundary, and
   `StatsSpec.period` counts units;
-- `interpolate_planes` and `step_planes` are refused;
+- `interpolate_planes` and `step_planes` are refused, and so is the `"modified"` noise
+  model, whose retained draw would not pass through the planes (the `"input"` model is
+  admitted);
 - a run that fails inside a unit is not checkpointed there: the file falls back to its
   last checkpoint or saved plane, as for a step abandoned in flight.
 
@@ -86,7 +88,7 @@ change the state, so
 A run with a profile steps with `RungeKutta()` by default on every grid: an Adams
 history cannot be carried across a plane, and `Multistep()` is refused.
 `LowStorageRungeKutta()` replays the lattice's own intervals as its schedule when none is
-given, four source evaluations an interval against the adaptive march's seven, and holds
+given (each cut into equal steps under `dz_max` if that is shorter), four source evaluations an interval against the adaptive march's seven, and holds
 four or five copies of the state against fifteen (see
 [choosing a stepper](../numerics/choosing-a-stepper.md)). It is the choice where memory
 decides. Measured on the fibre above with a Kerr response over ten intervals, against

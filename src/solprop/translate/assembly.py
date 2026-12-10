@@ -14,7 +14,9 @@ validated :class:`~solprop.translate.problem.PropagationProblem` and its run's
 :mod:`solprop.translate.validation`'s.
 """
 
+import itertools
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -80,6 +82,7 @@ from solprop.translate.index_profile import (
     lower_profile,
     profile_lattice,
     profile_path,
+    remainder_step,
 )
 from solprop.translate.linop import (
     DEFAULT_MARGIN,
@@ -1501,18 +1504,32 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
         planes=planes,
         index_planes=index_planes,
     )
+    if lattice is not None and noise is not None and noise.model == "modified":
+        # The modified model keeps its draw apart and advances it by the diagonal
+        # operator alone; the planes and the remainder act on the field, so the draw
+        # would acquire the remainder's action on it and miss the planes' (SEP 57).
+        msg = (
+            "solprop runs no 'modified' noise model beside a transverse index profile: "
+            "its retained draw is advanced by the uniform medium's operator alone, "
+            "not through the profile's planes and remainder; the 'input' model, whose "
+            "draw is part of the launched field, is admitted"
+        )
+        raise TranslationError(msg)
     if lattice is not None:
         # Every step lands on a plane: no step is longer than an interval, and the
         # low-storage march replays the intervals themselves unless given a schedule
         # (SEP 57 section 6.2), read off the lattice's integer layout.
-        dz_max = min(dz_max, lattice.longest_interval)
-        dz_init = min(dz_init, dz_max)
+        # The step is also capped where the remainder stays well inside the march's
+        # stability region: a profile with no finite ray period (a constant offset)
+        # lays out one unit an interval, which no stage could integrate whole.
         profile = transform.geometry.profile if transform.geometry else None
         assert profile is not None
-        longest = dz_max if schedule is None else min(dz_max, schedule.max_step)
-        check_remainder_step(profile, longest)
+        dz_max = min(dz_max, lattice.longest_interval, remainder_step(profile))
+        dz_init = min(dz_init, dz_max)
         if schedule is None and isinstance(integrator, LowStorageRungeKutta):
-            schedule = FixedSchedule.from_edges(lattice.edges())
+            schedule = FixedSchedule.from_edges(_subdivided(lattice.edges(), dz_max))
+        elif schedule is not None:
+            check_remainder_step(profile, schedule.max_step)
     settings = _stepper_settings(
         linear,
         tableau=tableau,
@@ -1801,3 +1818,18 @@ def _transform(
         )
         raise TranslationError(msg)
     return mode_averaged_transform(modes[0], grid, z_max=z_max, margin=margin, tol=tol)
+
+
+def _subdivided(edges: Float[np.ndarray, " n_edges"], cap: float) -> np.ndarray:
+    """Return a lattice's edges with each interval cut into equal steps under `cap`.
+
+    Every phase plane stays an edge, copied rather than recomputed, so the replay still
+    lands on each; an interval no longer than the cap is kept whole (SEP 57 section
+    6.2).
+    """
+    pieces = [edges[:1]]
+    for start, end in itertools.pairwise(edges):
+        count = max(1, math.ceil((end - start) / cap * (1 - 1e-12)))
+        inner = start + (end - start) * np.arange(1, count) / count
+        pieces.append(np.concatenate([inner, [end]]))
+    return np.concatenate(pieces)

@@ -61,6 +61,7 @@ __all__ = [
     "profile_lattice",
     "profile_path",
     "remainder_rate_bound",
+    "remainder_step",
 ]
 
 WINDOW_MULTIPLE = 2.0
@@ -229,6 +230,24 @@ def remainder_rate_bound(profile: IndexProfile) -> float:
     return factor * float(np.max(np.abs(profile.wavenumber))) * u
 
 
+def remainder_step(profile: IndexProfile) -> float:
+    """Return the longest step at which the remainder stays inside its stability margin.
+
+    Parameters
+    ----------
+    profile : IndexProfile
+        The lowered profile.
+
+    Returns
+    -------
+    float
+        ``REMAINDER_STEP_LIMIT / remainder_rate_bound(profile)`` in m; infinite where
+        the remainder vanishes.
+    """
+    rate = remainder_rate_bound(profile)
+    return math.inf if rate == 0 else REMAINDER_STEP_LIMIT / rate
+
+
 def check_remainder_step(profile: IndexProfile, longest: float) -> None:
     """Refuse a step at which the remainder would be integrated near its stability edge.
 
@@ -249,8 +268,8 @@ def check_remainder_step(profile: IndexProfile, longest: float) -> None:
     if longest * rate > REMAINDER_STEP_LIMIT:
         msg = (
             f"the profile's remainder reaches {rate:.4g} rad/m, and a step of "
-            f"{longest:.4g} m integrates it near the march's stability limit: set "
-            f"index_planes (or dz_max) to at most {REMAINDER_STEP_LIMIT / rate:.4g} m"
+            f"{longest:.4g} m integrates it near the march's stability limit: take "
+            f"steps of at most {REMAINDER_STEP_LIMIT / rate:.4g} m"
         )
         raise TranslationError(msg)
 

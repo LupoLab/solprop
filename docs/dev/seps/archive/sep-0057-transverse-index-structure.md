@@ -1896,6 +1896,21 @@ elements and not of this proposal; it is issue #980.
   a 10 µm beam through a 2 mm taper at eight planes, where the fixed guide's exact
   check gives 5.7e-9). It now steps at most a fortieth of the shortest ray period:
   2.5e-8, converging to 2.2e-8 as the step halves.
+
+  A fifth round, on those fixes, made three findings; all held:
+  - `LowStorageRungeKutta()` without a schedule replayed the lattice's intervals, so
+    a `dz_max` below the interval (or a collar's clamp) was refused by the schedule's
+    own check. Each interval is now cut into equal steps under the cap, every plane
+    kept an edge; the backends agree on such a run to 3e-15.
+  - A profile with no finite ray period, a constant offset, lays out one unit an
+    interval, and the step it left (half the run) failed the remainder's stability
+    check under the default settings. The step is now capped at the remainder's
+    limit, as the collar's crossing caps it; a schedule the user gives is still
+    checked and refused beyond it.
+  - The `"modified"` noise model keeps its draw apart and advances it by the uniform
+    medium's operator, so beside a profile the draw took the remainder's action and
+    missed the planes'. It is refused, as beside a coupled flow; the `"input"` model
+    is admitted.
 - **Sources checked:** none new.
 - **Limitations:** the comparison with [1] at the experiment's power and length is a
   user's run (§7), as for SEP 55.
