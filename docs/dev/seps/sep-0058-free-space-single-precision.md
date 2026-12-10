@@ -35,7 +35,7 @@ decides whether the run fits on one GPU. A prototype measured the proposal befor
 was written (§3.3). It halved the device memory and ran a 256 × 256 grid of 27 648 bins
 on one 141 GB card, where binary64 cannot allocate. On the Cartesian grids it ran 1.5
 to 1.8 times faster on that card, 2.7 to 3.3 times faster on a card with slow binary64,
-and 1.2 to 1.5 times faster on CPU nodes. It also found that a single-precision
+and 1.3 to 1.5 times faster on CPU nodes. It also found that a single-precision
 transform pair is not energy-neutral, and that a gain measured at the phase planes
 removes the resulting drift (§4.3, §4.4).
 
@@ -59,7 +59,7 @@ has a state of 29 GB. The engine holds between seven and ten states on a device,
 A run that moves from a CPU node to one GPU gains far more than a factor of two: one
 interval of the 128 × 128 grid takes 8 s on 48 CPU cores in binary64 and 0.34 s on the
 141 GB card in single precision (§3.3). A run that already fits gains the ratios of
-§3.3. On CPU nodes the long runs are weeks, and the prototype's gain there is 1.2 to
+§3.3. On CPU nodes the long runs are weeks, and the prototype's gain there is 1.3 to
 1.5, not two (§6.6).
 
 **Noise.** The motivating runs carry quantum noise, so the proposal cannot assume a
@@ -192,6 +192,8 @@ On the A40 the binary64 run without Raman failed on one allocation of the state'
 | E128 with Raman | 48 cores, AMD EPYC 9R45 | 9.77 | 6.78 | 1.44 |
 | F128 | 48 cores, AMD EPYC 9R45 | 1.91 | 1.24 | 1.54 |
 | R200 | 48 cores, AMD EPYC 9R45 | 0.223 | 0.114 | 1.96 |
+| E128 | 18 cores, Intel Xeon Gold 6240 | 28.0 | 21.0 | 1.33 |
+| F128 | 18 cores, Intel Xeon Gold 6240 | 7.72 | 5.29 | 1.46 |
 
 One metre of E256 on one H200 is 12.4 hours in single precision.
 
@@ -560,6 +562,14 @@ multiply the state between its layouts ran slower in single precision than in
 binary64 (0.3 to 0.98): their traversals are tuned for 16-byte elements. With those
 three at a ratio of two the interval would be about 1.9 times faster. That is an
 estimate, and phase 1 has to show it (§11).
+
+**Two paths were slower in single precision on one build.** The Xeon rows of §3.3 come
+from a build with the default Raman transform provider and the distribution's BLAS.
+There E128 with Raman took 38.4 s an interval against 32.8 s in binary64, and R200
+took 1.20 s against 0.67 s. The other CPU builds, with the Kokkos-FFT Raman provider
+and an OpenMP OpenBLAS given explicitly, gained on both (1.44 and 1.96). The cause was
+not established. Phases 1 and 3 must give every provider the build can select a
+single-precision path, and time each.
 
 #### 6.7 Cost in code
 
