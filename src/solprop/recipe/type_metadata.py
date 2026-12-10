@@ -1548,6 +1548,13 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             "Cap on the evanescent field attenuation.",
         ),
         _keyword(
+            "index_planes",
+            _LENGTH,
+            "advanced",
+            "Interval between a transverse index profile's phase planes.",
+            display="mm",
+        ),
+        _keyword(
             "spatial_absorber",
             (_object("SpatialAbsorber"), _BOOLEAN),
             "advanced",

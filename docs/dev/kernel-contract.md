@@ -680,6 +680,36 @@ modal routes).
   axis from the transverse spectrum. Temporal oversampling is not included.
 - `forward_scale`, `inverse_scale`: positive finite common transverse scalings;
   m^2 and m^-2 for the radial pair, dimensionless for Cartesian transforms.
+- `profile`: a transverse index profile, `translate.index_profile.IndexProfile`, or
+  `None` (radial and Cartesian kinds only; [SEP 57](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0057-transverse-index-structure.md)).
+  It holds `Delta f` in one of two forms, a power law's centre, exponent, radius and
+  contrast, from which a kernel forms the shape and its gradient at `coordinates`,
+  or `Delta f` and its gradient as arrays over the nodes; the medium's wavenumber
+  `kappa = conj(sqrt(k^2))` on the active bins and zero elsewhere; and the guide's
+  aperture `sqrt(2 max Delta f)` with the remainder window's edge (in apertures) and
+  roll-off. With `u = sqrt(1 - 2 Delta f) - 1` and `g = |grad u|^2`, a phase plane
+  multiplies the field in real space by `exp(-i kappa (a u + b g))` on the active
+  bins (`a = delta/3, b = 0` at a unit's ends, `a = 4 delta/3, b = delta^3/9` at its
+  middle, `delta` the unit's interval, `stepper.lattice.PlaneLattice`), and every
+  stage adds the remainder `C F(-i kappa u B E)`, with `C = W k_perp^2 / (K_z (K_z +
+  k))` the windowed obliquity factor of each column on the active bins
+  (`translate.index_profile.obliquity`; `W` falls to zero before the evanescent
+  columns). The radial transform to real space for both is the inverse of
+  `projection`, not `synthesis`, so a plane's eigenvalues are its phases exactly.
+  The remainder is an in-stage term of its own, beside the absorber's: it is added to
+  every stage, to each pass of the low-storage march, and it keeps the low-storage
+  stage register and a radial stage's finish whatever the quiet collar does. On
+  native, the profile is lowered as `Problem.Profile` with that flag
+  (`remainder_in_stage`), the nodes' coordinates, each column's `k_perp^2` and,
+  radially, the inverse projection, formed once by the adapter. The workspace forms
+  `u` and `g` at the nodes (a power law's in a kernel from the coordinates), the
+  phase inside the plane's multiplication (one sine and cosine an element), and
+  radially `F diag(u) F^-1` and the column factor `-i kappa C` once; the radial
+  remainder acts on the stage input's bins, gathered before the stage's transforms
+  consume them, and the Cartesian one takes a transverse pass of its own. Nothing of
+  the state's size is held for it on the Cartesian and line grids. A low-storage pass
+  on those grids folds at most two in-stage terms, so native refuses a response, an
+  in-stage absorber and the remainder together there; CPU builds only for now.
 
 The spectral weights define spatial energy and noise normalisation. The physical
 weights, coordinates and on-axis reconstruction support fluence-based spatial
@@ -1172,6 +1202,7 @@ launch's remaining planes).
 | `auto_init` | bool | whether the start-up rule takes the step after the first from the first step's own scaled norm (`PIController.start_factor`, at most 100 times `dz_init`). Set by the convenience interfaces when no `dz_init` is given; off for a coupled flow or a reject-free controller ([SEP 14](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0014-stepper-efficiency.md) §4.2) |
 | `interpolate_planes` | bool | steps across the save planes and observes each inside its accepted step, through DOPRI5's continuous extension or, with an `integrator`, the Adams march's own polynomial (ADR-039); the end of the run and the hard kinks are still landed on. Refused with a schedule, a Runge-Kutta tableau without an extension, the per-step collar, a coupled flow and the `modified` noise |
 | `step_planes` | int | a positive `k` also saves the end of every `k`-th accepted step since the load: the march returns to its session there, short of its target, and the session observes the plane and marches on to the target (ADR-039). `0` never stops short |
+| `lattice` | `stepper.lattice.PlaneLattice` or `None` | the phase planes of a transverse index profile ([SEP 57](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0057-transverse-index-structure.md)): segments between the saved planes, each of equal units of two intervals, every position laid out from integers (a segment's ends are the saved planes themselves). Every step lands on the next plane, which the march finds from its own integer cursor, and a schedule has every plane as an edge; the low-storage march replays the planes themselves when given no schedule. The march applies the planes inside its commits: a unit's `OPEN` phase at the start of the step that begins it, its `MIDDLE` and `CLOSE` phases at the end of the steps that land on them, each followed by the hard mask, so the committed state is the field only at a unit's boundary. A stop is accepted only there, and halts, snapshots and the periodic statistics (counted in units) wait for it. A plane drops the stage kept for first-same-as-last. Native receives the lattice with the run's start (`march.Lattice`: the segments' starts, ends, intervals and unit counts), carries its cursor in the Runge-Kutta march's state (`rk.State.lattice`, the last plane and whether its unit is open), lands on the next plane as the landing rule's `phase_plane` target, between the interval cap and the hard kink, and replaces a replayed schedule's edges by the planes' own positions; a run that fails inside a unit reports the unit and claims no checkpoint. Refused beside an Adams method, `interpolate_planes` and `step_planes`. `None` without a profile, and on every route but the radial, Cartesian and line ones. Beside it the run request carries `profile_path` (`translate.index_profile.ProfilePath` or `None`, not part of the stepper section): a taper's numbers (SEP 57 section 4.5): a power law's radius and contrast at each plane of `lattice`, which that plane's phase reads, and at each interval's centre, which the remainder reads while the march is in that interval; and the adiabatic certificate's `variation`. What varies along z is a few numbers a plane, never a field. `None` for a profile constant along z. Native receives the numbers with the lattice (`march.Lattice`'s `radius`, `contrast`, `centre_radius`, `centre_contrast`), forms each plane's `u` and `g` from its two numbers at the nodes, and re-forms the remainder's `u` (radially `F diag(u) F^-1`, `n_r^3`) when an open or middle plane enters a new interval |
 
 **The finish's input is on the band.** Under the split-step absorber scheme the reference
 masks before and after the temporal absorber, and native masks only after it. With content

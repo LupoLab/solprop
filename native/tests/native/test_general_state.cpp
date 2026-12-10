@@ -1821,4 +1821,150 @@ TEST(GeneralState, CloseIsIdempotentAndRejectsFurtherUse) {
   EXPECT_THROW(state.set_initial(std::vector<Complex>(4), {}), std::logic_error);
 }
 
+// solprop SEP 57: a radial problem of three nodes and modes carrying a transverse index
+// profile, a separable `Delta f` constant over the nodes; its projection is diagonal,
+// so its inverse is exact.
+native::Problem profiled_radial() {
+  auto problem = general_problem(native::FieldFamily::envelope);
+  problem.kerr.nonlinear = false;
+  const std::size_t nodes = 3;
+  problem.dims.n_modes = nodes;
+  problem.dims.n_nodes = nodes;
+  problem.dims.node_chunk = nodes;
+  problem.spatial.spectral_weights.assign(nodes, 1.0);
+  problem.spatial.on_axis.assign(nodes, 1.0);
+  problem.linear.phi_terms.assign(nodes * problem.dims.n_omega, Complex{});
+  problem.linear.prefactor_terms.assign(nodes * problem.dims.n_omega,
+                                        Complex(1.0, 0.0));
+  problem.transform.synthesis_matrix.assign(nodes * nodes, 0.0);
+  problem.transform.projection_matrix.assign(nodes * nodes, 0.0);
+  auto& profile = problem.profile;
+  profile.projection_inverse.assign(nodes * nodes, 0.0);
+  for (std::size_t node = 0; node < nodes; ++node) {
+    problem.transform.synthesis_matrix[node * nodes + node] = 2.0;
+    problem.transform.projection_matrix[node * nodes + node] = 0.5;
+    profile.projection_inverse[node * nodes + node] = 2.0;
+  }
+  profile.enabled = true;
+  profile.power_law = false;
+  profile.remainder_in_stage = true;
+  profile.contrast = 0.005;
+  profile.aperture = 0.1;
+  profile.window_multiple = 2.0;
+  profile.window_rolloff = 0.3;
+  profile.coordinates = {0.0, 0.0, 0.5, 0.0, 1.0, 0.0};
+  profile.shape.assign(nodes, 0.005);
+  profile.gradient.assign(2 * nodes, 0.0);
+  profile.kperp_sq = {0.0, 1.0, 4.0};
+  for (std::size_t index = 0; index < problem.dims.n_omega; ++index)
+    profile.wavenumber.emplace_back(10.0 + static_cast<double>(index), -0.25);
+  return problem;
+}
+
+TEST(GeneralState, ATransverseIndexProfileIsRefusedWhereItsLoweringIsMalformed) {
+  EXPECT_NO_THROW(native::GeneralState{profiled_radial()});
+  const auto refused = [](auto&& change) {
+    auto problem = profiled_radial();
+    change(problem);
+    EXPECT_THROW(native::GeneralState{problem}, std::invalid_argument);
+  };
+  refused([](native::Problem& problem) { problem.profile.wavenumber.pop_back(); });
+  refused([](native::Problem& problem) { problem.profile.kperp_sq.pop_back(); });
+  refused([](native::Problem& problem) { problem.profile.gradient.pop_back(); });
+  refused([](native::Problem& problem) { problem.profile.shape[1] = 0.02; });
+  refused([](native::Problem& problem) { problem.profile.projection_inverse.clear(); });
+  refused([](native::Problem& problem) { problem.profile.remainder_in_stage = false; });
+  refused([](native::Problem& problem) { problem.profile.aperture = 0.0; });
+  // A power law carries parameters, not arrays, and a contrast of at most 0.01.
+  refused([](native::Problem& problem) { problem.profile.power_law = true; });
+  refused([](native::Problem& problem) {
+    problem.profile.power_law = true;
+    problem.profile.shape.clear();
+    problem.profile.gradient.clear();
+    problem.profile.contrast = 0.02;
+  });
+  // Data beside a disabled profile, and a profile on a route that has none.
+  refused([](native::Problem& problem) { problem.profile.enabled = false; });
+  refused([](native::Problem& problem) { problem.spatial.spectral_weights.clear(); });
+}
+
+TEST(GeneralState, APhasePlaneOfAConstantProfileIsItsPhase) {
+  // `Delta f` constant over the nodes: in real space the plane multiplies every node by
+  // the same phase, which the diagonal pair carries back exactly, so each active bin
+  // is multiplied by `exp(-i kappa a u)`, `a = delta / 3` at a unit's end and `4 delta
+  // / 3` at its middle (the gradient term is zero).
+  const auto problem = profiled_radial();
+  native::GeneralState state(problem);
+  // F, F^-1, F diag(u) F^-1 and a taper's scaled inverse, each 3 x 3.
+  EXPECT_EQ(state.memory_ledger().at("index_profile_matrices"),
+            std::size_t{4} * 9 * sizeof(double));
+  std::vector<Complex> initial(problem.n_columns() * problem.dims.n_omega);
+  for (std::size_t index = 0; index < initial.size(); ++index)
+    initial[index] = Complex(0.25 + 0.01 * static_cast<double>(index), -0.125);
+  const double delta = 1e-3;
+  const double u = -2.0 * 0.005 / (1.0 + std::sqrt(1.0 - 2.0 * 0.005));
+  for (const int kind : {0, 1}) {
+    state.set_initial(initial, {});
+    state.phase_plane(kind, delta);
+    const auto field = state.field_to_host();
+    const double weight = kind == 1 ? 4.0 * delta / 3.0 : delta / 3.0;
+    for (std::size_t column = 0; column < problem.n_columns(); ++column)
+      for (std::size_t index = 0; index < problem.dims.n_omega; ++index) {
+        const auto kappa =
+            std::complex<double>(problem.profile.wavenumber[index].real(),
+                                 problem.profile.wavenumber[index].imag());
+        const auto phase =
+            std::exp(std::complex<double>(0.0, -1.0) * kappa * (weight * u));
+        const auto launched = initial[column * problem.dims.n_omega + index];
+        const auto expected =
+            std::complex<double>(launched.real(), launched.imag()) * phase;
+        const auto got = field[column * problem.dims.n_omega + index];
+        // A diagonal pair (exact), one phase's exp, cos and sin and a product.
+        EXPECT_NEAR(got.real(), expected.real(),
+                    32 * std::numeric_limits<double>::epsilon());
+        EXPECT_NEAR(got.imag(), expected.imag(),
+                    32 * std::numeric_limits<double>::epsilon());
+      }
+  }
+  EXPECT_THROW(state.phase_plane(3, delta), std::invalid_argument);
+  native::GeneralState plain(general_problem(native::FieldFamily::envelope));
+  plain.set_initial(std::vector<Complex>(4), {});
+  EXPECT_THROW(plain.phase_plane(0, delta), std::logic_error);
+}
+
+TEST(GeneralState, ATapersPlaneAtTheEntrancesNumbersIsTheConstantPlane) {
+  // A power law on the three radial nodes: a taper's plane at the entrance's radius
+  // and contrast forms the same fields by the same kernel, so it is the constant
+  // profile's plane (class P: the same arithmetic); another contrast moves it.
+  auto problem = profiled_radial();
+  auto& profile = problem.profile;
+  profile.power_law = true;
+  profile.shape.clear();
+  profile.gradient.clear();
+  profile.radius = 0.8;
+  profile.exponent = 2.0;
+  profile.contrast = 0.005;
+  native::GeneralState state(problem);
+  std::vector<Complex> initial(problem.n_columns() * problem.dims.n_omega);
+  for (std::size_t index = 0; index < initial.size(); ++index)
+    initial[index] = Complex(0.25 + 0.01 * static_cast<double>(index), -0.125);
+  const double delta = 1e-3;
+  const auto plane = [&](const std::vector<double>& taper) {
+    state.set_initial(initial, {});
+    state.phase_plane(1, delta, taper, 0);
+    return state.field_to_host();
+  };
+  const auto constant = plane({});
+  EXPECT_EQ(plane({0.8, 0.005, 0.8, 0.005}), constant);
+  EXPECT_NE(plane({0.8, 0.004, 0.8, 0.004}), constant);
+  EXPECT_THROW(state.phase_plane(0, delta, std::vector<double>{0.8, 0.005}, 0),
+               std::invalid_argument);
+  // A separable profile does not vary along z.
+  native::GeneralState separable(profiled_radial());
+  separable.set_initial(initial, {});
+  EXPECT_THROW(
+      separable.phase_plane(0, delta, std::vector<double>{1, 0.005, 1, 0.005}, 0),
+      std::invalid_argument);
+}
+
 } // namespace

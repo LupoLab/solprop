@@ -332,6 +332,21 @@ def test_the_default_budgets_are_stated_in_bytes():
     assert DEFAULT_SPATIAL_NODE_BUDGET == 2**30
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("collar-radial", DEFAULT_SPATIAL_NODE_BUDGET),
+        ("collar-free", DEFAULT_SPATIAL_NODE_BUDGET),
+        ("collar-line", DEFAULT_SPATIAL_NODE_BUDGET),
+        ("collar-planar", DEFAULT_SPATIAL_NODE_BUDGET),
+        ("capillary-3-modes", DEFAULT_NODE_BUDGET),
+    ],
+)
+def test_every_free_space_grid_takes_the_spatial_budget(name, expected):
+    """The radial grid is a free-space grid: it takes the gibibyte too, modes do not."""
+    assert default_node_budget(BUILDERS[name]().transform) == expected
+
+
 def test_a_cartesian_column_charges_twenty_buffers():
     """The conservative inventory stays (#349): a budget buys the chunk it did."""
     problem = BUILDERS["collar-free"]()

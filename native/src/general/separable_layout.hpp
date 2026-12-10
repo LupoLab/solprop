@@ -8,8 +8,10 @@
 // transverse scratch, on free space or the hybrid planar kind), PhysicalSpectrum (a
 // node's physical spectrum after the inverse transverse plan), RegisterIndex (where
 // the low-storage registers hold an element), TransverseChunk (one chunk of a
-// response pass) and SpatialCoefficients (the longitudinal root, the linear operator
-// and the prefactor at a column and bin). A part of kernels.hpp, included through it.
+// response pass), SpatialCoefficients (the longitudinal root, the linear operator
+// and the prefactor at a column and bin), SeparableTerm and Obliquity (a transverse
+// index profile's remainder factor, solprop SEP 57). A part of kernels.hpp, included
+// through it.
 #ifdef SOLPROP_NATIVE_STRICT_TU
 #error "a strict translation unit must not include general/separable_layout.hpp"
 #endif
@@ -19,6 +21,7 @@
 #include "views.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 namespace solprop_native::general {
 
@@ -117,6 +120,39 @@ struct RegisterIndex {
 // temporal rows (state columns) and its physical nodes.
 struct TransverseChunk {
   std::size_t first_row{}, rows{}, first_node{}, nodes{};
+};
+
+// Which term a separable stage's pass forms and its finish applies: the material
+// response (its prefactor and window), the in-stage absorber's (the band) or solprop
+// SEP 57's remainder (its column factor `Obliquity`).
+enum class SeparableTerm : std::uint8_t { material, absorber, remainder };
+
+// solprop SEP 57: a transverse index profile's remainder's column factor
+// `C = W (k/K_z - 1)` at one column and bin (`translate.index_profile.obliquity`),
+// written `W k_perp^2 / (K_z (K_z + k))` without cancellation, with `k` the real part
+// of the medium's wavenumber and `K_z = sqrt(k^2 - k_perp^2)`. The window `W` is one up
+// to `1 - rolloff` of the squared edge `edge` in `(k_perp / k)^2`, a squared cosine
+// over the rest and exactly zero beyond it, so the factor's growth towards grazing
+// columns is never formed; zero off the active band (`k` zero).
+struct Obliquity {
+  double edge{}, rolloff{};
+  [[nodiscard]] KOKKOS_INLINE_FUNCTION double operator()(const double kperp_sq,
+                                                         const double k) const {
+    if (k == 0.0)
+      return 0.0;
+    const double ratio = kperp_sq / (k * k);
+    double ramp = (ratio - (1.0 - rolloff) * edge) / (rolloff * edge);
+    ramp = ramp < 0.0 ? 0.0 : (ramp > 1.0 ? 1.0 : ramp);
+    if (!(ramp < 1.0))
+      return 0.0;
+    const double cosine = Kokkos::cos(0.5 * Kokkos::numbers::pi * ramp);
+    const double window = cosine * cosine;
+    if (!(window > 0.0))
+      return 0.0;
+    const double gap = k * k - kperp_sq;
+    const double kz = Kokkos::sqrt(gap > 0.0 ? gap : 0.0);
+    return window * kperp_sq / (kz * (kz + k));
+  }
 };
 
 struct SpatialCoefficients {

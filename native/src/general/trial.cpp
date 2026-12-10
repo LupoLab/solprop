@@ -17,6 +17,8 @@
 //   trial_response.inc     response dispatch, band plasma, Raman, envelope plasma
 //   trial_finish.inc       transforms, projection, absorber, finishes, quadrature, mask
 //   trial_split_step.inc   the split-step absorber
+//   trial_plane.inc        a transverse index profile's phase plane and remainder
+//                          passes (solprop SEP 57)
 
 #include "general_workspace.hpp"
 
@@ -60,7 +62,8 @@ bool GeneralWorkspace::use_packed_radial_blas() const noexcept {
 // product covers n_omega complex columns rather than the n_to complex samples of the
 // padded, oversampled analytic signal. On a square map the node transforms replace the
 // modal ones one for one; the held radial plasma's projection already contracts after
-// cropping (`held_radial_projection`). An in-stage absorber or a Raman drive reads the
+// cropping (`held_radial_projection`), and so does the retained projection
+// (`retained_projection`). An in-stage absorber or a Raman drive reads the
 // modal time field, and a dispersive response its own synthesis, so they keep the
 // time-domain product; skinny capillary maps would multiply the transforms.
 bool GeneralWorkspace::retained_synthesis() const noexcept {
@@ -150,6 +153,119 @@ void GeneralWorkspace::synthesise_retained(const std::size_t first_node,
                  Kokkos::subview(node_complex_, rows, Kokkos::ALL()),
                  KokkosFFT::Normalization::none);
   Kokkos::Profiling::popRegion();
+}
+
+// The retained synthesis's mirror. A real static projection commutes with the
+// temporal transform as the synthesis does: transforming each node's polarisation and
+// projecting its retained bins gives the modes' retained spectra, which are all the
+// stage reads of the projected spectrum (at `crop_index_`). The product covers n_omega
+// complex columns rather than n_to real samples, accumulated over the chunks, and on a
+// square map the node transforms replace the modal ones one for one. The projected
+// spectrum's bins outside the crop stay zero (set when the plans are made), as on the
+// held radial plasma, whose currents already project after cropping
+// (`held_radial_projection`) and keep that path. The embedded rule's coarse rows, and
+// the deferred quadrature that needs them, keep the time-domain products. The forward
+// pack, the packed radial BLAS and the one-mode products serve other families.
+bool GeneralWorkspace::retained_projection() const noexcept {
+  return retained_synthesis() && !problem_.plasma.enabled &&
+         problem_.transform.projection_coarse_matrix.empty();
+}
+
+void GeneralWorkspace::project_retained(const std::size_t first_node,
+                                        const std::size_t node_count,
+                                        const bool first_chunk) {
+  Kokkos::Profiling::pushRegion("solprop_native.transform.projection.retained");
+  const auto crop = crop_index_;
+  const auto n = problem_.dims.n_omega;
+  const bool tail = node_count != problem_.dims.node_chunk;
+  const auto rows = std::make_pair(std::size_t{0}, node_count);
+  // As the plan's own view types: a device build's row plan takes no other.
+  const RealView2 polarisation =
+      Kokkos::subview(polarisation_real_, rows, Kokkos::ALL());
+  const ComplexView2 forward = Kokkos::subview(retained_spectra_, rows, Kokkos::ALL());
+  graph::execute(tail ? *retained_tail_forward_plan_ : *retained_forward_plan_,
+                 polarisation, forward, KokkosFFT::Normalization::none);
+  // Each node's retained bins in the synthesis's node spectra, free once the chunk's
+  // pad has been transformed.
+  const auto spectra = retained_spectra_;
+  const auto node = retained_node_;
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  launch::parallel_for(
+      "solprop_native.transform.retained_crop",
+      Range2(execution_space_, {0, 0}, {node_count, n}),
+      KOKKOS_LAMBDA(const std::size_t row, const std::size_t index) {
+        node(row, index) = spectra(row, crop(index));
+      });
+#else
+  launch::parallel_for(
+      "solprop_native.transform.retained_crop",
+      Kokkos::RangePolicy<ExecutionSpace>(temporal_execution_space_, 0, node_count),
+      KOKKOS_LAMBDA(const std::size_t row) {
+        for (std::size_t index = 0; index < n; ++index)
+          node(row, index) = spectra(row, crop(index));
+      });
+#endif
+  using Interleaved = Kokkos::View<double**, Layout, MemorySpace,
+                                   Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+  static_assert(sizeof(Complex) == 2 * sizeof(double));
+  const auto packed = chunk_projection(first_node, node_count);
+  const Interleaved projection(packed.data(), problem_.dims.n_modes, node_count);
+  const Interleaved input(reinterpret_cast<double*>(retained_node_.data()), node_count,
+                          2 * n);
+  const Interleaved output(reinterpret_cast<double*>(retained_projected_.data()),
+                           problem_.dims.n_modes, 2 * n);
+  engine_gemm(transform_space_for(node_count), projection, input, output,
+              first_chunk ? 0.0 : 1.0);
+  // The modes' retained bins into the projected spectrum, once every chunk is in.
+  if (first_node + node_count == problem_.dims.n_nodes) {
+    const auto modal = retained_projected_;
+    const auto projected = projected_spectrum_;
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+    launch::parallel_for(
+        "solprop_native.transform.retained_scatter",
+        Range2(execution_space_, {0, 0}, {problem_.dims.n_modes, n}),
+        KOKKOS_LAMBDA(const std::size_t mode, const std::size_t index) {
+          projected(mode, crop(index)) = modal(mode, index);
+        });
+#else
+    launch::parallel_for(
+        "solprop_native.transform.retained_scatter",
+        Kokkos::RangePolicy<ExecutionSpace>(temporal_execution_space_, 0,
+                                            problem_.dims.n_modes),
+        KOKKOS_LAMBDA(const std::size_t mode) {
+          for (std::size_t index = 0; index < n; ++index)
+            projected(mode, crop(index)) = modal(mode, index);
+        });
+#endif
+  }
+  Kokkos::Profiling::popRegion();
+}
+
+// A chunk's columns of the scaled projection, contiguous: the whole matrix as it is,
+// else packed into the chunk's scratch, the leading rows of the stacked scratch where
+// there is one (this stage then needs no coarse rows).
+RealView2 GeneralWorkspace::chunk_projection(const std::size_t first_node,
+                                             const std::size_t node_count) {
+  if (node_count == problem_.dims.n_nodes)
+    return scaled_projection_;
+  const auto rows = node_count * problem_.dims.n_pol_transform;
+  const auto first_row = first_node * problem_.dims.n_pol_transform;
+  const bool tail = node_count != problem_.dims.node_chunk;
+  const auto scratch = tail ? tail_projection_stacked_ : chunk_projection_stacked_;
+  const RealView2 packed =
+      scratch.empty()
+          ? (tail ? tail_projection_ : chunk_projection_)
+          : RealView2(Kokkos::subview(scratch,
+                                      std::pair{std::size_t{0}, problem_.dims.n_modes},
+                                      Kokkos::ALL()));
+  const auto source = scaled_projection_;
+  launch::parallel_for(
+      "solprop_native.transform.pack_projection",
+      Range2(matrix_copy_space_for(node_count), {0, 0}, {problem_.dims.n_modes, rows}),
+      KOKKOS_LAMBDA(const std::size_t mode, const std::size_t row) {
+        packed(mode, row) = source(mode, first_row + row);
+      });
+  return packed;
 }
 
 void GeneralWorkspace::packed_radial_gemm(const RealView2& matrix,
@@ -307,6 +423,8 @@ std::string GeneralWorkspace::projection_provider() const {
     return std::string(provider) + "-packed-real";
   if (problem_.free_geometry())
     return "kokkos-fft";
+  if (retained_projection_)
+    return std::string(provider) + "-retained-interleaved-real";
   if (use_interleaved_projection())
     return std::string(provider) + "-interleaved-real";
   return std::string(use_blas_for_projection() ? provider : std::string_view("custom"));
@@ -386,6 +504,10 @@ void GeneralWorkspace::set_initial(const std::span<const Complex> field,
   quadrature_stale_ = false;
   graph::deep_copy(execution_space_, quadrature_scores_,
                    Kokkos::Experimental::quiet_NaN_v<double>);
+  // A taper's remainder back at the entrance (solprop SEP 57): the first plane of the
+  // run enters its own interval.
+  if (profile_interval_)
+    reset_remainder();
   clear_fsal();
 }
 
@@ -753,6 +875,7 @@ void GeneralWorkspace::adopt(const std::vector<Complex>& field, const double dz)
 #include "trial_response.inc"
 #include "trial_finish.inc"
 #include "trial_split_step.inc"
+#include "trial_plane.inc"
 // clang-format on
 
 } // namespace solprop_native

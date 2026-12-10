@@ -17,8 +17,8 @@ The rule is the one the translation applied before SEP 47 moved it here, so that
 default and every explicit budget chooses the chunk it chose then:
 
 - **The budget.** An explicit ``node_budget`` is authoritative; without one a
-  free-space, line or planar problem takes :data:`DEFAULT_SPATIAL_NODE_BUDGET` and every
-  other :data:`DEFAULT_NODE_BUDGET`.
+  free-space problem (radial, Cartesian, line or planar) takes
+  :data:`DEFAULT_SPATIAL_NODE_BUDGET` and every other :data:`DEFAULT_NODE_BUDGET`.
 - **The base chunk.** A modal or radial node holds :data:`BUFFERS_PER_NODE` complex
   temporal columns per component; a Cartesian or planar column holds
   :data:`FREE_COLUMN_BUFFERS`. A mode-averaged run has one node, and a general modal
@@ -84,7 +84,8 @@ about sixteen nodes that section 8 tabulates for the comb-to-continuum target (3
 time samples, six modes, Raman) while leaving a small problem un-chunked. It is an
 estimate until the benchmark suite measures the crossover.
 
-The free-space, line and planar grids default to :data:`DEFAULT_SPATIAL_NODE_BUDGET`.
+The free-space grids, radial, Cartesian, line and planar, default to
+:data:`DEFAULT_SPATIAL_NODE_BUDGET`.
 """
 
 GENERAL_MIN_NODE_CHUNK = 16
@@ -112,6 +113,11 @@ gibibyte was the fastest of 64, 256 and 1024 MiB for the 384- and 768-square Ker
 on Zen 5 and on Apple silicon, 2.3 to 2.4 times faster than 64 MiB on the native
 backend's march;
 on an H200, IP-DOPRI5 was 1.3 times faster at one gibibyte than at 64 MiB.
+
+The radial grid takes it too. At 64 MiB a radial evaluation on 163 840 fine time samples
+held eight of 200 nodes a chunk, and each of its 25 chunks streamed the whole projection
+again; SEP 57's ``index_radial_plain`` took 31 to 36 s at 64 MiB, 16 s at 256 MiB and
+11.7 s at one gibibyte (native, six threads, Apple M5 Max).
 """
 
 BUFFERS_PER_NODE = 3
@@ -222,10 +228,14 @@ def default_node_budget(transform: Transform) -> int:
     Returns
     -------
     int
-        :data:`DEFAULT_SPATIAL_NODE_BUDGET` on a Cartesian (free-space or line) or
-        planar transform, :data:`DEFAULT_NODE_BUDGET` otherwise.
+        :data:`DEFAULT_SPATIAL_NODE_BUDGET` on a free-space transform (radial,
+        Cartesian, line or planar), :data:`DEFAULT_NODE_BUDGET` otherwise.
     """
-    return DEFAULT_SPATIAL_NODE_BUDGET if _cartesian(transform) else DEFAULT_NODE_BUDGET
+    return (
+        DEFAULT_SPATIAL_NODE_BUDGET
+        if transform.geometry is not None
+        else DEFAULT_NODE_BUDGET
+    )
 
 
 def plan_node_chunk(

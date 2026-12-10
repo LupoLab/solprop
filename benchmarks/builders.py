@@ -623,6 +623,35 @@ def window(simulation: Simulation, stop: float, **settings: Any) -> Simulation:
     )
 
 
+def _fixed_step(
+    case: Any, settings: SimulationSettings, stop: float
+) -> tuple[SimulationSettings, dict[str, Any]]:
+    """Return a free-space case's settings on its fixed step, and the replay's."""
+    import numpy as np  # noqa: PLC0415
+
+    from solprop.stepper import FixedSchedule, LowStorageRungeKutta  # noqa: PLC0415
+
+    replay: dict[str, Any] = {}
+    if case.step is None:
+        return settings, replay
+    count = max(1, round(case.length / case.step))
+    settings = dataclasses.replace(
+        settings,
+        integrator=LowStorageRungeKutta(scheme="rk4ip"),
+        schedule=FixedSchedule(np.diff(np.linspace(0.0, case.length, count + 1))),
+        propagator_mode="tabulate",
+    )
+    replay["schedule"] = FixedSchedule(
+        np.diff(np.linspace(0.0, stop, max(1, round(stop / case.step)) + 1))
+    )
+    if case.builder == "guide" and "taper" in case.name:
+        # A taper's lattice is not uniform: the low-storage march takes its own
+        # intervals (SEP 57), about the case's step.
+        settings = dataclasses.replace(settings, schedule=None)
+        replay["schedule"] = None
+    return settings, replay
+
+
 def build(configuration: Record) -> Simulation:
     """Build a case for the configured backend, stepper and observations.
 
@@ -633,7 +662,6 @@ def build(configuration: Record) -> Simulation:
     import numpy as np  # noqa: PLC0415
 
     from solprop.driver import SimulationSettings  # noqa: PLC0415
-    from solprop.stepper import FixedSchedule, LowStorageRungeKutta  # noqa: PLC0415
 
     case = CASES[configuration["case"]]
     stop = float(configuration["stop"])
@@ -651,7 +679,7 @@ def build(configuration: Record) -> Simulation:
         del observed["fields"], observed["field_planes"]
     chosen = integrator(configuration["stepper"])
     options = variant(configuration)
-    if case.builder in ("kerr", "spatial"):
+    if case.builder in ("kerr", "spatial", "guide"):
         settings = SimulationSettings(
             dz_max=case.length,
             dz_init=case.length * 1e-4,
@@ -662,28 +690,17 @@ def build(configuration: Record) -> Simulation:
             field_planes=observed["field_planes"],
             node_budget=_node_budget(),
         )
-        replay: dict[str, Any] = {}
-        if case.step is not None:
-            settings = dataclasses.replace(
-                settings,
-                integrator=LowStorageRungeKutta(scheme="rk4ip"),
-                schedule=FixedSchedule(
-                    np.diff(
-                        np.linspace(
-                            0.0, case.length, max(1, round(case.length / case.step)) + 1
-                        )
-                    )
-                ),
-                propagator_mode="tabulate",
+        settings, replay = _fixed_step(case, settings, stop)
+        if case.builder == "guide":
+            from benchmarks.index_profiles import guide  # noqa: PLC0415
+
+            whole = guide(case.name, settings)
+        else:
+            whole = (
+                kerr(case.name, settings, options["fft_size"])
+                if case.builder == "kerr"
+                else spatial(case.name, settings, options)
             )
-            replay["schedule"] = FixedSchedule(
-                np.diff(np.linspace(0.0, stop, max(1, round(stop / case.step)) + 1))
-            )
-        whole = (
-            kerr(case.name, settings, options["fft_size"])
-            if case.builder == "kerr"
-            else spatial(case.name, settings, options)
-        )
         return window(whole, stop, save_planes=itinerary, **replay)
     if case.builder == "exercise":
         from benchmarks.exercises import exercise  # noqa: PLC0415

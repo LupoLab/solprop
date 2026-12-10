@@ -111,10 +111,22 @@ void GeneralWorkspace::allocate() {
   // The exchange fold of an in-stage absorber re-forms its input from the stage
   // register, and a separable fold applies one flow volume, a constant operator's
   // table (solprop SEP 24 section 4.3): neither has a meaning to fall back on.
-  if (problem_.stepper.low_storage && problem_.absorber.in_stage &&
+  if (problem_.stepper.low_storage &&
+      (problem_.absorber.in_stage || problem_.profile.remainder_in_stage) &&
       !problem_.stepper.low_storage_stage_register)
     throw std::invalid_argument("the low-storage march cannot elide its stage register "
-                                "beside an in-stage absorber");
+                                "beside an in-stage absorber or a transverse index "
+                                "profile's remainder");
+  // A separable pass re-forms its input once, at its exchange (solprop SEP 24 section
+  // 4.3): it folds two in-stage terms, not three (solprop SEP 57's phase 3).
+  if (problem_.stepper.low_storage && problem_.separable_geometry() &&
+      problem_.profile.remainder_in_stage && problem_.absorber.in_stage &&
+      (problem_.kerr.nonlinear || problem_.plasma.enabled || problem_.raman.enabled ||
+       problem_.dispersive.enabled))
+    throw BackendRefusal(
+        "the low-storage march on a Cartesian or line grid folds at most two in-stage "
+        "terms, and a response, an in-stage absorber and a transverse index profile's "
+        "remainder are three: run it with RungeKutta()");
   if (problem_.stepper.low_storage && problem_.separable_geometry() &&
       problem_.stepper.low_storage_flows > 1)
     throw std::invalid_argument(
@@ -244,6 +256,104 @@ void GeneralWorkspace::allocate() {
   allocate_plasma(chunk_rows);
   allocate_split(n, temporal_columns);
   allocate_parts();
+  allocate_profile();
+}
+
+// solprop SEP 57: a transverse index profile's fields and wavenumber, and on a radial
+// grid its matrices, column factor and two state-sized buffers.
+void GeneralWorkspace::allocate_profile() {
+  const auto& profile = problem_.profile;
+  if (!profile.enabled)
+    return;
+  const auto nodes = problem_.dims.n_nodes;
+  const auto modes = problem_.dims.n_modes;
+  const auto n = problem_.dims.n_omega;
+  profile_u_ = RealView("solprop_native.profile.u", nodes);
+  profile_g_ = RealView("solprop_native.profile.g", nodes);
+  profile_kperp_sq_ = RealView("solprop_native.profile.kperp_sq", modes);
+  profile_wavenumber_ = ComplexView("solprop_native.profile.wavenumber", n);
+  profile_remainder_u_ = RealView("solprop_native.profile.remainder_u", nodes);
+  if (profile.power_law) {
+    profile_coordinates_ =
+        RealView2("solprop_native.profile.coordinates", nodes, std::size_t{2});
+    // A taper's plane fields, formed for each plane (solprop SEP 57 section 4.7).
+    profile_plane_u_ = RealView("solprop_native.profile.plane_u", nodes);
+    profile_plane_g_ = RealView("solprop_native.profile.plane_g", nodes);
+  }
+  if (problem_.separable_geometry())
+    return;
+  profile_scaled_ = RealView2("solprop_native.profile.scaled_inverse", nodes, modes);
+  const auto columns = problem_.n_columns();
+  profile_forward_ = RealView2("solprop_native.profile.forward", modes, nodes);
+  profile_inverse_ = RealView2("solprop_native.profile.inverse", nodes, modes);
+  profile_matrix_ = RealView2("solprop_native.profile.remainder_matrix", modes, modes);
+  profile_factor_ = ComplexView2("solprop_native.profile.column_factor", columns, n);
+  profile_input_ = ComplexView2("solprop_native.profile.input", columns, n);
+  profile_mixed_ = ComplexView2("solprop_native.profile.mixed", columns, n);
+}
+
+// The profile's `u = -2 Delta f / (1 + sqrt(1 - 2 Delta f))` and `g = |grad(Delta
+// f)|^2 / (1 - 2 Delta f)` at the nodes (`translate.index_profile.local_shape` and
+// `gradient_term`): a power law's formed in a kernel from the nodes' coordinates
+// (`form_power_law`), a separable profile's from its arrays; the remainder at the
+// entrance (`reset_remainder`); then, radially, the remainder's column factor
+// `-i kappa C`, scaled by the inverse of the stage input's `analytic / n_to` so that it
+// applies to the fine spectrum's gathered bins (`remainder_gather`).
+void GeneralWorkspace::form_profile() {
+  const auto& profile = problem_.profile;
+  if (!profile.enabled)
+    return;
+  const auto nodes = problem_.dims.n_nodes;
+  copy_vector(execution_space_, profile_kperp_sq_, profile.kperp_sq);
+  copy_vector(execution_space_, profile_wavenumber_, profile.wavenumber);
+  if (profile.power_law) {
+    copy_vector(execution_space_, profile_coordinates_, profile.coordinates);
+    form_power_law(profile_u_, profile_g_, profile.radius, profile.contrast);
+  } else {
+    std::vector<double> shape(nodes);
+    std::vector<double> term(nodes);
+    for (std::size_t node = 0; node < nodes; ++node) {
+      const double value = profile.shape[node];
+      const double gx = profile.gradient[node];
+      const double gy = profile.gradient[nodes + node];
+      shape[node] = -2.0 * value / (1.0 + std::sqrt(1.0 - 2.0 * value));
+      term[node] = (gx * gx + gy * gy) / (1.0 - 2.0 * value);
+    }
+    copy_vector(execution_space_, profile_u_, shape);
+    copy_vector(execution_space_, profile_g_, term);
+  }
+  if (!problem_.separable_geometry()) {
+    copy_vector(execution_space_, profile_forward_,
+                problem_.transform.projection_matrix);
+    copy_vector(execution_space_, profile_inverse_, profile.projection_inverse);
+  }
+  // The remainder at the entrance: `u` itself, and radially `F diag(u) F^-1`.
+  reset_remainder();
+  if (problem_.separable_geometry()) {
+    execution_space_.fence("solprop_native profile fields");
+    return;
+  }
+  // The column factor on the host, once: `-i C kappa` (`IndexPlanes`'s), times
+  // `n_to / analytic` where the stage input is `analytic / n_to` of the lab field.
+  const auto n = problem_.dims.n_omega;
+  const auto n_pol = problem_.dims.n_pol_state;
+  const auto n_to = problem_.dims.n_to;
+  const bool analytic = problem_.dims.family == FieldFamily::field_analytic;
+  const Obliquity factor = obliquity();
+  std::vector<Complex> column_factor(problem_.n_columns() * n);
+  for (std::size_t column = 0; column < problem_.n_columns(); ++column)
+    for (std::size_t index = 0; index < n; ++index) {
+      const Complex kappa = profile.wavenumber[index];
+      const double c = factor(profile.kperp_sq[column / n_pol], kappa.real());
+      const double doubled =
+          analytic && index > 0 && 2 * problem_.grid.crop_index[index] < n_to ? 2.0
+                                                                              : 1.0;
+      const double undo = static_cast<double>(n_to) / doubled;
+      column_factor[column * n + index] =
+          Complex(c * kappa.imag() * undo, -(c * kappa.real()) * undo);
+    }
+  copy_vector(execution_space_, profile_factor_, column_factor);
+  execution_space_.fence("solprop_native profile matrices");
 }
 
 // A separable geometry's transverse scratch, gaps and statistics geometry.
@@ -482,7 +592,10 @@ void GeneralWorkspace::allocate_transforms(const std::size_t columns,
                                     tail_transform_rows, problem_.dims.n_modes);
     }
   }
-  if (use_chunked_blas_for_projection()) {
+  // A retained projection packs its chunks' columns on every build
+  // (`chunk_projection`).
+  if (use_chunked_blas_for_projection() ||
+      (problem_.dims.node_chunk < problem_.dims.n_nodes && retained_projection())) {
     const bool stacked = !problem_.transform.projection_coarse_matrix.empty();
     const auto projection_rows =
         stacked ? 2 * problem_.dims.n_modes : problem_.dims.n_modes;
@@ -625,6 +738,15 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
       retained_node_ = ComplexView2("solprop_native.transform.retained_node",
                                     chunk_rows, problem_.dims.n_omega);
     }
+    retained_projection_ = retained_synthesis_ && retained_projection();
+    if (retained_projection_) {
+      retained_projected_ = ComplexView2("solprop_native.transform.retained_projected",
+                                         temporal_columns, problem_.dims.n_omega);
+      // The node rows' forward spectra, `n_to / 2 + 1 <= n_to` bins a row, in the
+      // node field buffer (an unmanaged view of its leading elements).
+      retained_spectra_ =
+          ComplexView2(node_complex_.data(), chunk_rows, projected_spectrum_size());
+    }
   }
   if (problem_.dims.family == FieldFamily::envelope) {
     projected_complex_ = ComplexView2("solprop_native.response.projected_complex",
@@ -641,12 +763,14 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
     absorber_complex_ = ComplexView2("solprop_native.absorber.fine_complex",
                                      temporal_columns, problem_.dims.n_to);
   } else {
-    projected_real_ =
-        pack ? RealView2(Kokkos::subview(forward_pack_,
-                                         pack_slice(absorber_rows, temporal_columns),
-                                         Kokkos::ALL))
-             : RealView2("solprop_native.response.projected_real", temporal_columns,
-                         problem_.dims.n_to);
+    // A retained projection forms the projected spectrum without the modes' time rows.
+    if (!retained_projection_)
+      projected_real_ =
+          pack ? RealView2(Kokkos::subview(forward_pack_,
+                                           pack_slice(absorber_rows, temporal_columns),
+                                           Kokkos::ALL))
+               : RealView2("solprop_native.response.projected_real", temporal_columns,
+                           problem_.dims.n_to);
     polarisation_real_ = separable_aliased_
                              ? projected_real_
                              : RealView2("solprop_native.response.polarisation_real",
@@ -1192,6 +1316,7 @@ void GeneralWorkspace::upload() {
     copy_vector(execution_space_, raman_tensor_weights_, problem_.raman.tensor_weights);
     graph::deep_copy(execution_space_, node_raman_drive_, 0.0);
   }
+  form_profile();
 }
 
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
@@ -1233,7 +1358,7 @@ void GeneralWorkspace::seed_modal_wisdom() {
     seed_row_fft_wisdom(fft_space_for_rows(projected_complex_), projected_complex_,
                         projected_spectrum_, KokkosFFT::Direction::forward);
     graph::deep_copy(execution_space_, projected_complex_, Complex{});
-  } else {
+  } else if (!retained_projection_) {
     seed_row_fft_wisdom(fft_space_for_rows(projected_real_), projected_real_,
                         projected_spectrum_, KokkosFFT::Direction::forward);
     graph::deep_copy(execution_space_, projected_real_, 0.0);
@@ -1402,6 +1527,29 @@ void GeneralWorkspace::plan() {
     if (const auto tail = problem_.dims.n_nodes % problem_.dims.node_chunk; tail != 0)
       retained_tail_inverse_plan_ = plan_rows(tail);
   }
+  if (retained_projection_) {
+    const auto plan_rows = [&](const std::size_t count) {
+      const auto rows = std::make_pair(std::size_t{0}, count);
+      const RealView2 polarisation =
+          Kokkos::subview(polarisation_real_, rows, Kokkos::ALL());
+      const ComplexView2 spectra =
+          Kokkos::subview(retained_spectra_, rows, Kokkos::ALL());
+      const auto& space = fft_space_for_rows(polarisation);
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+      seed_row_fft_wisdom(space, polarisation, spectra, KokkosFFT::Direction::forward);
+#endif
+      auto plan = std::make_unique<ForwardRealPlan>(
+          space, polarisation, spectra, KokkosFFT::Direction::forward, axis);
+      graph::deep_copy(execution_space_, polarisation, 0.0);
+      graph::deep_copy(execution_space_, spectra, Complex{});
+      return plan;
+    };
+    retained_forward_plan_ = plan_rows(problem_.dims.node_chunk);
+    if (const auto tail = problem_.dims.n_nodes % problem_.dims.node_chunk; tail != 0)
+      retained_tail_forward_plan_ = plan_rows(tail);
+    // Only the retained bins are written from here on (`project_retained`).
+    graph::deep_copy(execution_space_, projected_spectrum_, Complex{});
+  }
   if (problem_.dims.family == FieldFamily::envelope) {
     forward_complex_plan_ = std::make_unique<ComplexPlan>(
         fft_space_for_rows(projected_complex_), projected_complex_, projected_spectrum_,
@@ -1414,9 +1562,10 @@ void GeneralWorkspace::plan() {
           fft_space_for_rows(projected_coarse_complex_), projected_coarse_complex_,
           projected_coarse_spectrum_, KokkosFFT::Direction::forward, axis);
   } else {
-    forward_real_plan_ = std::make_unique<ForwardRealPlan>(
-        fft_space_for_rows(projected_real_), projected_real_, projected_spectrum_,
-        KokkosFFT::Direction::forward, axis);
+    if (!retained_projection_)
+      forward_real_plan_ = std::make_unique<ForwardRealPlan>(
+          fft_space_for_rows(projected_real_), projected_real_, projected_spectrum_,
+          KokkosFFT::Direction::forward, axis);
     absorber_real_plan_ = std::make_unique<ForwardRealPlan>(
         fft_space_for_rows(absorber_real_), absorber_real_, absorber_spectrum_,
         KokkosFFT::Direction::forward, axis);
@@ -1533,7 +1682,10 @@ void GeneralWorkspace::plan_transverse() {
     // At 768 x 768 x 600 on an NVIDIA H200, cuFFT's `{N,N,T}` takes 14.7 ms a transform
     // against 17.6 ms for `{T,N,N}` (solprop #365). An in-stage absorber evaluates its
     // term from the same input in the scratch's order, so it keeps that order.
-    volume_order_ = volume_kerr_ && !problem_.absorber.in_stage;
+    // A transverse index profile's remainder does the same (solprop SEP 57): the
+    // rank-3 envelope Kerr path is kept, only its faster order is lost.
+    volume_order_ = volume_kerr_ && !problem_.absorber.in_stage &&
+                    !problem_.profile.remainder_in_stage;
 #endif
     if (volume_order_)
       volume_scratch_ = ComplexView3(transverse_.data(), problem_.spatial.n_y,
@@ -1749,6 +1901,17 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       {"envelope_status",
        bytes(envelope_failures_, envelope_status_, envelope_host_status_)},
       {"radial_blas_buffers", bytes(radial_blas_input_, radial_blas_output_)},
+      // solprop SEP 57: a transverse index profile's node fields, wavenumber and
+      // columns; radially its F, F^-1 and F diag(u) F^-1, its column factor and its
+      // gathered and mixed bins.
+      {"index_profile_fields",
+       bytes(profile_u_, profile_g_, profile_kperp_sq_, profile_coordinates_,
+             profile_wavenumber_, profile_plane_u_, profile_plane_g_,
+             profile_remainder_u_)},
+      {"index_profile_matrices",
+       bytes(profile_forward_, profile_inverse_, profile_matrix_, profile_scaled_)},
+      {"index_profile_column_factor", bytes(profile_factor_)},
+      {"index_profile_buffers", bytes(profile_input_, profile_mixed_)},
       {"state", field},
       {"advanced", bytes(advanced_)},
       {"stages", bytes(stages_)},
@@ -1768,6 +1931,8 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       {"stage_inverse", bytes(stage_inverse_)},
       {"fine_spectrum", bytes(fine_spectrum_)},
       {"retained_synthesis", bytes(retained_modal_, retained_node_)},
+      // Its forward spectra alias the node field (`node_field`).
+      {"retained_projection", bytes(retained_projected_)},
       {"fine_gaps", bytes(fine_gaps_, separable_gaps_)},
       {"modal_time", modal},
       {"node_field", node},
@@ -1802,6 +1967,11 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
                     problem_.stepper.solution_weights, problem_.stepper.error_weights) +
            reserved(problem_.linear.phi_terms, problem_.linear.prefactor_terms) +
            reserved(problem_.absorber.fine, problem_.absorber.coarse) +
+           // solprop SEP 57: the profile's lowered fields, kept beside its views;
+           // radially its F^-1 alone is n_r squared.
+           reserved(problem_.profile.coordinates, problem_.profile.shape,
+                    problem_.profile.gradient, problem_.profile.wavenumber,
+                    problem_.profile.kperp_sq, problem_.profile.projection_inverse) +
            reserved(problem_.transform.synthesis_matrix,
                     problem_.transform.projection_matrix,
                     problem_.transform.projection_coarse_matrix) +

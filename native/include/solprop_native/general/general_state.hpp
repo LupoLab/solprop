@@ -332,6 +332,17 @@ public:
                       const std::vector<double>& windows, double intensity_factor,
                       bool spectral);
   void finish(double dz);
+  /**
+   * solprop SEP 57: multiply the committed state by one phase plane of a transverse
+   * index profile -- `kind` 0, 1 or 2 for a unit's open, middle and close plane, of
+   * interval `delta` m -- in real space on the active bins, then mask it as after a
+   * step. On a taper `taper` holds the power law's radius and contrast at the plane
+   * and at the centre of the interval `interval` an open or middle plane enters,
+   * whose remainder the stages then take (section 4.7); empty for a constant profile.
+   * Refused without a profile. The caller drops the reused stage.
+   */
+  void phase_plane(int kind, double delta, std::span<const double> taper = {},
+                   std::uint64_t interval = 0);
   void promote_fsal();
   void clear_fsal();
   void set_absorber_quiet(bool quiet);
@@ -414,6 +425,8 @@ public:
   [[nodiscard]] std::map<std::string, int> raman_fft_tasks() const;
   [[nodiscard]] std::size_t raman_kernel_transforms() const noexcept;
   [[nodiscard]] bool fsal_ready() const noexcept;
+  /** Whether the bound problem carries a transverse index profile (solprop SEP 57). */
+  [[nodiscard]] bool profiled() const noexcept;
   [[nodiscard]] std::size_t rk_source_evaluations() const noexcept;
   /** On-axis row scans made so far (`axis_populations`), cumulative. */
   [[nodiscard]] std::size_t axis_scans() const noexcept;

@@ -734,6 +734,9 @@ class StatsSpec:
         cost.
     period : int
         How many accepted steps apart the periodic subset is evaluated, at least 1.
+        With a transverse index profile, how many units of its lattice apart: the
+        rows are read only at a unit's boundary, where the state is the field
+        (SEP 57).
     apertures : ApertureSet or None
         Far-field apertures, required by ``aperture_spectrum`` and
         ``aperture_on_axis_spectrum`` (SEP 23). ``None`` by default, and then left

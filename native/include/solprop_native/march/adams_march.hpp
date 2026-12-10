@@ -25,8 +25,10 @@
 //
 // Types: `Policy`, the march's `State` (its history `Entry` rows and call `Ledger`),
 // the controller's records (`Schedule`, `Stencil`, `Landing`, `Approach`,
-// `OrderChoice`, `Rejection`), the `Engine` interface, and a call's `Bounds` and
-// `Result` with its `Reason`, failing `Stage` and error `Category`.
+// `OrderChoice`, `Rejection`), a transverse index profile's `Lattice` of phase planes
+// with its `PlaneKind` and `Cursor` (solprop SEP 57), the `Engine` interface, and a
+// call's `Bounds` and `Result` with its `Reason`, failing `Stage` and error
+// `Category`.
 //
 // Functions: `run` advances the march to its next host event; the decisions (`factor`,
 // `stencil`, `choose_order`, `rejection`, the caps, `landing`, `approach`, `proposal`,
@@ -40,6 +42,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -212,10 +215,99 @@ enum class Target : int {
   none = 0,
   max_step = 1,
   interval_width = 2,
-  hard_kink = 3,
-  save_plane = 4,
-  end = 5,
+  phase_plane = 3,
+  hard_kink = 4,
+  save_plane = 5,
+  end = 6,
 };
+
+/** What a phase plane applies (solprop's `stepper.lattice.PlaneKind`): a unit's first
+    third-interval phase at the start of the step that begins it, its gradient-corrected
+    middle phase, and its last third-interval phase at the end of the step that lands on
+    its end (SEP 57 section 4.4). */
+enum class PlaneKind : int { open = 0, middle = 1, close = 2 };
+
+/**
+ * A transverse index profile's lattice of phase planes (solprop SEP 57 section 4.4,
+ * `stepper.lattice.PlaneLattice`): segments between saved planes, each of `units` equal
+ * units of two intervals `half_lengths`. Planes are numbered from 0, the run's start;
+ * even planes are unit boundaries. A plane's position is laid out from integers as
+ * solprop lays it out (`position`), so the march recognises a plane by its number,
+ * never by a search. `offsets` and `n_planes` are derived (`prepare`).
+ */
+struct Lattice {
+  std::vector<double> starts;
+  std::vector<double> ends;
+  std::vector<double> half_lengths;
+  std::vector<std::uint64_t> units;
+  /** A taper's numbers (solprop's `translate.index_profile.ProfilePath`, SEP 57
+      section 4.7): a power law's radius, m, and contrast at each plane, which that
+      plane's phase reads, and at each interval's centre, which the remainder reads
+      while the march is in that interval; none for a profile constant along z. */
+  std::optional<std::vector<double>> radius;
+  std::optional<std::vector<double>> contrast;
+  std::optional<std::vector<double>> centre_radius;
+  std::optional<std::vector<double>> centre_contrast;
+  std::vector<std::uint64_t> offsets;
+  std::uint64_t n_planes = 0;
+};
+
+/** One plane's numbers on a taper (SEP 57 section 4.7): the power law's radius and
+    contrast at the plane, and, for an open or a middle plane, the interval it opens
+    or divides, which becomes the remainder's, with its centre's numbers. */
+struct PlaneTaper {
+  double radius = 0.0;
+  double contrast = 0.0;
+  bool enter = false;
+  std::uint64_t interval = 0;
+  double centre_radius = 0.0;
+  double centre_contrast = 0.0;
+};
+
+/** Where a march stands on its lattice: the last plane reached, and whether the unit
+    after it has had its `open` phase (the state is the field only when it has not). */
+struct Cursor {
+  std::uint64_t plane = 0;
+  bool opened = false;
+};
+
+[[nodiscard]] constexpr auto describe(const Lattice* /*unused*/) {
+  using L = Lattice;
+  using E = fields::Extent;
+  return fields::table<L>(
+      "march.Lattice", fields::array("starts", &L::starts, E::of("n_segments")),
+      fields::array("ends", &L::ends, E::of("n_segments")),
+      fields::array("half_lengths", &L::half_lengths, E::of("n_segments")),
+      fields::array("units", &L::units, E::of("n_segments")),
+      fields::array("radius", &L::radius, E::of("n_planes")),
+      fields::array("contrast", &L::contrast, E::of("n_planes")),
+      fields::array("centre_radius", &L::centre_radius, E::of("n_intervals")),
+      fields::array("centre_contrast", &L::centre_contrast, E::of("n_intervals")));
+}
+[[nodiscard]] constexpr auto describe(const Cursor* /*unused*/) {
+  return fields::table<Cursor>("march.Cursor", fields::value("plane", &Cursor::plane),
+                               fields::value("opened", &Cursor::opened));
+}
+
+/** A taper's numbers at plane `plane` of kind `kind` (none for a constant profile). */
+[[nodiscard]] std::optional<PlaneTaper> taper_at(const Lattice& lattice,
+                                                 std::uint64_t plane, PlaneKind kind);
+/** Validate a lattice's tiling and a taper's lengths, and derive its offsets and plane
+    count. */
+void prepare(Lattice& lattice);
+/** `PlaneLattice.position`: plane `plane`'s position, m; a segment's ends exactly. */
+[[nodiscard]] double position(const Lattice& lattice, std::uint64_t plane);
+/** `PlaneLattice.interval_before`: the interval that ends at `plane` (>= 1), m. */
+[[nodiscard]] double interval_before(const Lattice& lattice, std::uint64_t plane);
+/** `PlaneLattice.interval_after`: the interval that starts at `plane`, m. */
+[[nodiscard]] double interval_after(const Lattice& lattice, std::uint64_t plane);
+/** `PlaneLattice.index_at`: the plane within `tolerance` of `z`, or none. */
+[[nodiscard]] std::optional<std::uint64_t> index_at(const Lattice& lattice, double z,
+                                                    double tolerance);
+/** Each edge of a replayed schedule within `slack` of a plane replaced by the plane's
+    own position, as `FixedSchedule.from_edges` holds the lattice's positions; the
+    edges stay increasing. */
+void snap_edges(const Lattice& lattice, Schedule& schedule, double slack);
 
 /** The step a landing allows (solprop's `Landing`). */
 struct Landing {
@@ -265,8 +357,10 @@ struct Rejection {
 [[nodiscard]] double quiet_capped(const Policy& policy, double proposal, bool quiet);
 [[nodiscard]] double collar_reentry(const Policy& policy, double proposal,
                                     std::size_t order, bool was_quiet, bool quiet);
-/** solprop's `stepper.schedule.landing`, the run's end `z_end` for this march. */
-[[nodiscard]] Landing landing(const Policy& policy, double z, double dz, double z_end);
+/** solprop's `stepper.schedule.landing`, the run's end `z_end` for this march, and a
+    lattice's next phase plane `plane` (none without a lattice). */
+[[nodiscard]] Landing landing(const Policy& policy, double z, double dz, double z_end,
+                              std::optional<double> plane = std::nullopt);
 /** The next forced landing strictly beyond `z` (`adams_core.next_landing`). */
 [[nodiscard]] bool next_landing(const Policy& policy, double z, double target,
                                 double& ahead);
@@ -363,6 +457,9 @@ struct Bounds {
   bool quiet = false;
   /** Accepted steps after which solprop has work; zero for none. */
   std::uint64_t host_step = 0;
+  /** Units of a lattice (solprop SEP 57) closed after which solprop has work, the
+      periodic statistics counted in units; zero for none. */
+  std::uint64_t host_units = 0;
   /** The monitor's distance test: whether it applies, its interval and last check. */
   bool monitor = false;
   bool first_check = false;
@@ -445,6 +542,7 @@ struct Result {
   /** One row per attempt, `row_columns` doubles each. */
   std::vector<double> rows;
   std::vector<std::size_t> orders; ///< each accepted step's order, in order
+  std::uint64_t units = 0;         ///< the lattice's units the call closed (SEP 57)
   std::uint64_t cost = 0;          ///< the refused attempt's calls (budget)
   double floor_proposal = 0.0;     ///< the proposal below the floor (floor)
   Stage stage = Stage::none;       ///< where the failure happened (error)

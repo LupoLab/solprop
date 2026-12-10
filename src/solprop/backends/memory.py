@@ -23,6 +23,7 @@ from solprop.translate.routes import tdse_descriptor
 __all__ = [
     "LOCAL_FLUX_STATISTICS",
     "adams_memory",
+    "index_profile_memory",
     "low_storage_flows",
     "low_storage_stage_register",
     "reference_base_memory",
@@ -190,6 +191,70 @@ def reference_base_memory(
     }
 
 
+def index_profile_memory(problem: PropagationProblem, backend: str) -> dict[str, int]:
+    """Return a transverse index profile's rows of a backend's ledger (SEP 57).
+
+    A radial profile holds its forward and inverse transforms ``F`` and ``F^-1`` and
+    the remainder's ``F diag(u) F^-1``, each ``n_r x n_r`` (native a taper's scaled
+    inverse beside them), and the remainder's column factor: ``numpy_ref`` on its
+    active bins, ``(n_r, n_active)``, native on every bin of every state column with
+    the stage input's scale folded in, ``(columns, n_omega)``. Native also holds two
+    state-sized buffers, the stage input's gathered bins and the remainder's mixed
+    bins. The Cartesian and line grids hold nothing of the state's size for it.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated problem.
+    backend : str
+        A registry name, ``"numpy_ref"`` or ``"native"``.
+
+    Returns
+    -------
+    dict
+        ``index_profile_matrices``, ``index_profile_column_factor`` and
+        ``index_profile_buffers`` in bytes, zero without a radial profile.
+
+    Examples
+    --------
+    >>> from solprop.backends.memory import index_profile_memory
+    >>> from solprop.nonlinear.gnlse import problem_from
+    >>> from solprop.grid import EnvelopeGrid
+    >>> from solprop.pulses import SechPulse
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.assembly import assemble
+    >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (500e-9, 2e-6), 1e-12)
+    >>> gnlse = problem_from([0.0, 0.0, -1.183e-26], omega_ref=grid.omega0,
+    ...                      gamma=0.11, shock=False)
+    >>> start = SechPulse(wavelength=835e-9, width=100e-15, peak_power=9.8).build(grid)
+    >>> problem, _ = assemble(grid, gnlse.mode, [gnlse.kerr], start,
+    ...                       controller=PIController(rtol=1e-8, atol=1e-16),
+    ...                       save_planes=[0.01], dz_max=0.01, dz_init=1e-3,
+    ...                       density=1.0, shock=False, prefactor_index=1.0)
+    >>> index_profile_memory(problem, "native")["index_profile_buffers"]
+    0
+    """
+    geometry = problem.transform.geometry
+    rows: dict[str, int] = {
+        "index_profile_matrices": 0,
+        "index_profile_column_factor": 0,
+        "index_profile_buffers": 0,
+    }
+    if geometry is None or geometry.profile is None or geometry.kind != "radial":
+        return rows
+    n_modes, n_pol, n_omega = problem.shape
+    square = n_modes * n_modes * 8
+    if backend == "native":
+        rows["index_profile_matrices"] = 4 * square
+        rows["index_profile_column_factor"] = n_modes * n_pol * n_omega * 16
+        rows["index_profile_buffers"] = 2 * n_modes * n_pol * n_omega * 16
+    else:
+        active = int(np.count_nonzero(geometry.profile.active))
+        rows["index_profile_matrices"] = 3 * square
+        rows["index_profile_column_factor"] = n_modes * active * 16
+    return rows
+
+
 def _stepping_rows(
     problem: PropagationProblem,
     stepper: StepperSettings,
@@ -338,9 +403,14 @@ def low_storage_stage_register(problem: PropagationProblem, backend: str) -> boo
     )
     if backend != "native" or not free or geometry is None:
         return True
-    in_stage = bool(np.any(geometry.absorber_rate)) or (
-        responses.temporal_absorber_fine is not None
-        and responses.absorber_scheme == "nonlinear"
+    # A transverse index profile's remainder is a term of every stage (SEP 57).
+    in_stage = (
+        bool(np.any(geometry.absorber_rate))
+        or (
+            responses.temporal_absorber_fine is not None
+            and responses.absorber_scheme == "nonlinear"
+        )
+        or geometry.profile is not None
     )
     return in_stage or len(responses.response_order) <= 1
 

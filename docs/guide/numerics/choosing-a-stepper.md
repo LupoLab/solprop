@@ -35,10 +35,16 @@ on; pass `integrator=`, `rtol=` or `atol=` to choose another.
 | `prop_waveguide` | `RungeKutta()` | 1e-5 | 1e-10 √W | `"input"`; none for slab modes |
 | `prop_free` (radial) | `Multistep()` | 1e-5 | 0 | `"input"` |
 | `prop_free` (Cartesian, line) | `RungeKutta()` | 1e-4 | 0 | none |
+| `prop_free` with a transverse index profile (radial; Cartesian, line) | `RungeKutta()` | 1e-5; 1e-4 | 0 | `"input"`; none |
 | `prop_planar` | `Multistep()` | 1e-5 | 0 | none (not carried) |
 
 The spatial interfaces' tolerances apply where their `SimulationSettings` give no
-controller; a free-space run that names no integrator takes `RungeKutta()`. A default
+controller; a free-space run that names no integrator takes `RungeKutta()`. A medium with
+a transverse index profile is a property of the guide, not a response a run switches on,
+and it changes the radial default: a phase plane of its lattice is a jump in the state
+that an Adams history cannot be carried across, so `Multistep()` is refused there and
+the default is `RungeKutta()` on every grid
+([guides on a grid](../free-space/guides.md#the-march-and-the-memory)). A default
 noise that resolves to none says why in the run record and the start-of-run summary,
 and asking for noise beside the TDSE response is warned on: TDSE and Cartesian runs
 are slow and rarely about noise sensitivity.

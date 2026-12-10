@@ -19,6 +19,9 @@ grids:
 | {py:class}`~solprop.grid.FreeGrid` | 2-D Fourier frequencies $(k_x, k_y)$, x fastest ([Cartesian free space](cartesian.md)) | nothing: periodic box | constant | `prop_free`, `Simulation.from_free` |
 | {py:class}`~solprop.grid.LineGrid` | $k_x$ alone | uniform in y ([the line](#the-line-uniform-in-y)) | constant | `prop_free`, `Simulation.from_free` |
 
+Each medium may also carry a weak transverse index profile, a graded-index fibre, slab or
+taper ([guides on a grid](guides.md), and [below](#a-transverse-index-profile)).
+
 The radial transform does not represent azimuthal structure: a tilted, astigmatic or
 multi-filament beam needs the Cartesian grid. Everything else is shared with fibre
 propagation: the temporal grid ([grids](../setup/grids.md)), the Kerr and plasma responses, the
@@ -521,6 +524,52 @@ modulational instability in y is outside the model.
 A line run is shown in [Cartesian and line beams](beams.md#cartesian-and-line-beams), and
 the [line tutorial](../../auto_tutorials/free_space/plot_03_line.rst) runs a Kerr line beam
 at the soliton power and at half of it.
+
+## A transverse index profile
+
+A {py:class}`~solprop.spatial.SpatialMedium` with a `profile` has the permittivity
+$\varepsilon(\mathbf r, \omega, z) = \varepsilon_{\rm ref}(\omega)[1 - 2\Delta f(\mathbf r, z)]$,
+$0 \le \Delta f \le 0.01$, its own index the reference. Each Cartesian component of the
+field obeys the scalar one-way equation $\partial_z E = -i\mathsf M^{1/2}E + \dots$ with
+$\mathsf M = \mathsf K_z^2 + V$ and $V = k^2(\varepsilon/\varepsilon_{\rm ref} - 1)$;
+the vector term of a guide is neglected, as the `LP` modes neglect it.
+
+**The local-wavenumber model.** The routes solve
+$\partial_z E = -i(\mathsf K_z + \mathsf K_z^{-1}kU)E + \dots$ with
+$U = k(\sqrt{\varepsilon/\varepsilon_{\rm ref}} - 1)$, the difference of the local
+wavenumber, in place of the susceptibility difference $V/2k$. Its propagation constants
+agree with those of $\mathsf M^{1/2}$ through second order in $V/k^2$, for any profile; the
+first-order form $V/2k$ gets the mode spacings wrong at second order, by more than a third
+of their physical non-uniformity for a typical graded-index fibre. The factor
+$(k/k_{\rm loc})^{1/2}$ between the model's variable and the field, under 1 % at a core's
+edge, is neglected: the launch, the responses and the output treat the variable as the
+field.
+
+**The lattice.** $\mathsf K_z + \mathsf K_z^{-1}kU = \mathsf K_z + U + \mathsf R$ with
+$\mathsf R = (k\mathsf K_z^{-1} - 1)U$. $U$, which reaches $k\Delta$ and would limit an
+explicit march to micrometre steps, is applied as a phase multiplication in real space at
+planes along z, in Chin and Chen's composition (algorithm 4A,
+doi:10.1063/1.1485725) over a unit of two intervals $\delta$:
+$e^{-i\delta U/3}\Phi(\delta)e^{-i4\delta\tilde U/3}\Phi(\delta)e^{-i\delta U/3}$,
+$\tilde U = U + (\delta^2/12)|\nabla_\perp U|^2/k$, where $\Phi$ is the route's own march.
+The boundary phase between units is two multiplications, so the state is the field at
+every unit boundary. On a paraxial flow the composition is of fourth order; on the
+routes' $\mathsf K_z$ its error falls steeply and then as $\delta^2$. The radial transform
+to real space for the planes is the inverse of the projection, so a plane's eigenvalues
+are its phases exactly.
+
+**The remainder.** $\mathsf R$, of second order on guided light, is carried in the stages
+as an in-stage term beside the responses, inside a smooth window of transverse
+wavenumber at each frequency, up to twice the guide's aperture $\sqrt{2\Delta}$, beyond
+which no guided light exists and the factor grows without bound. A step at which it would
+be integrated near the march's stability limit is refused.
+
+**What is conserved.** For a real profile the model conserves the axial flux with each
+column's admittance, the energy the routes report, whatever $U$ is and also when it
+changes along z; with the window, it conserves the flux inside the window and the plain
+norm outside it, so light outside the window (noise, a tight focus, light past cut-off)
+makes the reported energy oscillate, without drift, by at most its power. A complex index
+changes the amplitude by the difference in absorption across the profile.
 
 ## CPU execution settings
 

@@ -32,6 +32,16 @@ with 40 961 bins (384 folded nodes), a run peaks at 8.7 GB and steps in 2.7 GB. 
 all seven of its channels carried over their own bands (SEP 55), on the same bins and
 nodes, it peaks at 27.7 GB. A coherent wall adds the flow's per-section matrices.
 
+A [transverse index profile](../free-space/guides.md) on a free-space grid adds little
+on a radial grid and one state on a Cartesian one. On a radial grid the native backend
+holds two more field-sized buffers, a frequency-dependent factor of one field's size and
+four $n_r \times n_r$ matrices: 0.39 GB beside the 4.0 GB of the 52 µm fibre's run on
+200 radial points and 40 961 bins. On a Cartesian grid the profile's own arrays are a few
+node-sized vectors, but the remainder is a term inside the stages, so
+`LowStorageRungeKutta()` keeps the stage register it otherwise leaves out: one more
+state, 7.2 GB beside 29.5 GB on 128 by 128 points and 27 648 envelope bins. Nothing is
+stored per phase plane.
+
 solprop doesn't check a run's memory before it starts. A backend allocates and first
 touches its buffers when it's constructed, so a run that doesn't fit normally fails
 near the start, in one of two ways: a failed allocation raises `MemoryError`, and a run
