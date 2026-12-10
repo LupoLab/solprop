@@ -179,22 +179,32 @@ def check_no_degeneracy(
 
     (a) an optic axis (:func:`optic_axes`) lies within
         ``cone_half_angle + angular_margin`` of the line of the laboratory ``z``
-        axis, at a sample or at a minimum of its angle between samples: each sampled
-        local minimum of the smallest axis angle is refined by scipy's bounded Brent
-        minimiser on the two intervals beside it; or
-    (b) a principal-index difference ``n_a - n_b`` vanishes in the band: a sign
-        change between adjacent samples is refined to its zero by
-        :func:`scipy.optimize.brentq`; a critical point, bracketed by a sign change
-        of the finite-difference derivative and refined by the bounded minimiser,
-        counts as a zero when ``|n_a - n_b| <= birefringence_tolerance``; and so
-        does a band edge. Two principal permittivities equal to a relative 1e-14 at
-        every sample are the symmetry of a uniaxial crystal rather than a
-        crossing: its optic axis is the third principal axis, which (a) checks.
+        axis, at a sample or at a minimum of its angle between samples: beside each
+        sampled local minimum of the smallest axis angle, each of the two sample
+        intervals is searched by scipy's bounded Brent minimiser; or
+    (b) a principal-index difference ``n_a - n_b`` vanishes in the band. Its
+        critical points are searched by the bounded minimiser on each interval
+        beside a sample where the finite-difference slope changes sign (of the
+        difference beside a minimum, of its negative beside a maximum), and on the
+        two edge intervals (towards zero from the edge's sign). The refined points
+        join the samples, and every sign change between adjacent points is refined
+        to its zero by :func:`scipy.optimize.brentq`; a critical point or band edge
+        with ``|n_a - n_b| <= birefringence_tolerance`` counts as a zero too. Two
+        principal permittivities equal to a relative 1e-14 at every sample and
+        every interval midpoint are the symmetry of a uniaxial crystal rather than
+        a crossing: its optic axis is the third principal axis, which (a) checks.
 
-    Both refusals see only what the sampling brackets: a pair of zeros, or an excursion
-    of an axis into the cone, between two adjacent samples is missed. The search is
-    therefore not a proof for an arbitrary index model, and `n_band_samples` is to be
-    chosen against the model's structure (SEP 8 Appendix E).
+    **What the search cannot see.** Each search uses the sampled values and the
+    minimiser's result in the intervals named above, and nothing else. A zero of
+    ``n_a - n_b``, or an axis's approach to the cone, inside an interior sample
+    interval is therefore missed when the samples show no extremum beside that
+    interval: in (b), when the finite-difference slopes of the interval and of both
+    its neighbours share one sign, as they can around two zeros close together; in
+    (a), when neither end of the interval is a sampled local minimum of the axis
+    angle. It is also missed when a searched interval holds more than one local
+    minimum and the minimiser, which returns one, settles in another. The search
+    is therefore not a proof for an arbitrary index model, and `n_band_samples` is
+    to be chosen against the model's structure (SEP 8 Appendix E).
 
     Parameters
     ----------
@@ -235,8 +245,8 @@ def check_no_degeneracy(
     **How the thresholds bound the root separation.** The forward pair is
     flux-orthogonal only to about ``eps ||K|| / gap``, where ``gap`` is the
     separation of the two forward roots (:func:`~solprop.crystal.forward_branches`);
-    this check is what keeps the gap from closing. At ``q = 0``, ``k_z = n omega / c`` and the module
-    docstring's exact Fresnel result gives
+    this check is what keeps the gap from closing. At ``q = 0``,
+    ``k_z = n omega / c`` and the module docstring's exact Fresnel result gives
 
     .. math::
 
@@ -292,13 +302,13 @@ def check_no_degeneracy(
     >>> check_no_degeneracy(
     ...     medium, CrystalOrientation.from_wave_normal(np.pi / 6, 0.0),
     ...     **band, **thresholds)
-    >>> check_no_degeneracy(
+    >>> check_no_degeneracy(  # doctest: +ELLIPSIS
     ...     medium, CrystalOrientation.from_wave_normal(0.0, 0.0),
     ...     **band, **thresholds)
     Traceback (most recent call last):
     ...
-    solprop.exceptions.CrystalError: an optic axis, direction (0.0, 0.0, 1.0), lies 0.0 rad from the laboratory z axis at omega = 1883651567308853.2 rad/s, within cone_half_angle + angular_margin = 0.011 rad
-    """  # noqa: E501 - a doctest's exception line cannot be wrapped
+    solprop.exceptions.CrystalError: an optic axis, direction (0.0, 0.0, 1.0), ...
+    """
     band = _band(omega_min, omega_max, n_band_samples)
     limit = _angle_limit(cone_half_angle, angular_margin)
     tolerance = finite(birefringence_tolerance, "birefringence_tolerance", CrystalError)
@@ -385,9 +395,12 @@ def _check_axes(
     sampled = np.array([_angle_at(omega) for omega in band])
     candidates = list(band)
     for index in _local_minima(sampled):
-        lower = float(band[max(index - 1, 0)])
-        upper = float(band[min(index + 1, band.size - 1)])
-        candidates.append(_minimise(_angle_at, lower, upper))
+        # One interval at a time: the minimiser returns one local minimum.
+        for lower, upper in ((index - 1, index), (index, index + 1)):
+            if lower >= 0 and upper < band.size:
+                candidates.append(
+                    _minimise(_angle_at, float(band[lower]), float(band[upper]))
+                )
     for omega in candidates:
         nearest = _nearest(medium.principal_permittivity(np.asarray(omega)))
         if nearest is None:
@@ -411,15 +424,17 @@ def _check_birefringence(
     medium: CrystalMedium, band: np.ndarray, principal: np.ndarray, tolerance: float
 ) -> None:
     """Refuse a zero of a principal-index difference in the band, the lowest first."""
-    indices = np.sqrt(principal)
+    # The uniaxial symmetry is judged at the samples and the interval midpoints, so
+    # that a pair equal at every sample but apart between them is not skipped.
+    midpoints = 0.5 * (band[:-1] + band[1:])
+    judged = np.concatenate([principal, medium.principal_permittivity(midpoints)])
+    scale = _EQUAL_TO_ROUNDING * np.max(judged, axis=1)
     zeros: list[tuple[float, float, int]] = []
     for a, b, c in _PAIRS:
-        sampled = indices[:, a] - indices[:, b]
-        scale = _EQUAL_TO_ROUNDING * np.max(principal, axis=1)
-        if np.all(np.abs(principal[:, a] - principal[:, b]) <= scale):
+        if np.all(np.abs(judged[:, a] - judged[:, b]) <= scale):
             continue
         difference = _index_difference(medium, a, b)
-        for omega, value in _zeros(difference, band, sampled, tolerance):
+        for omega, value in _zeros(difference, band, tolerance):
             zeros.append((omega, value, c))
     if zeros:
         omega, value, c = min(zeros)
@@ -445,47 +460,70 @@ def _index_difference(
     return _difference
 
 
-def _zeros(
-    difference: Callable[[float], float],
-    band: np.ndarray,
-    sampled: np.ndarray,
-    tolerance: float,
-) -> list[tuple[float, float]]:
-    """Return the zeros of `difference` the sampling brackets, with its value there.
+def _critical_points(
+    difference: Callable[[float], float], band: np.ndarray, sampled: np.ndarray
+) -> list[float]:
+    """Return the minimiser's extrema of `difference` in the intervals it searches.
 
-    Sign changes, an exact zero at a sample included, are refined by brentq;
-    critical points, bracketed by a strict sign change of the finite-difference
-    derivative, are refined by the bounded minimiser (of the difference at a
-    minimum, of its negative at a maximum) and count if within `tolerance`, as the
-    band's edges do. A constant difference has no critical point to bracket and is
-    judged at the edges.
+    Beside each sample where the finite-difference slope changes sign, each of the
+    two intervals separately, as the minimiser returns one local minimum; and the
+    two edge intervals, whose extremum has a slope on one side only, towards zero
+    from the edge's sign.
     """
-    roots: list[tuple[float, float]] = []
-    for index in np.flatnonzero(sampled[:-1] * sampled[1:] <= 0.0):
-        root = float(
-            brentq(
-                difference,
-                band[index],
-                band[index + 1],
-                xtol=_ROOT_XTOL,
-                rtol=_ROOT_RTOL,
-            )
-        )
-        roots.append((root, difference(root)))
-    found: list[tuple[float, float]] = []
+    searches: list[tuple[float, int]] = []
     slope = np.diff(sampled) / np.diff(band)
     rising = (slope[:-1] < 0.0) & (slope[1:] >= 0.0)
     falling = (slope[:-1] > 0.0) & (slope[1:] <= 0.0)
     for index in np.flatnonzero(rising | falling):
         sign = 1.0 if rising[index] else -1.0
-        critical = _minimise(
+        searches.extend([(sign, int(index)), (sign, int(index) + 1)])
+    for lower, edge in ((0, 0), (band.size - 2, band.size - 1)):
+        searches.append((1.0 if sampled[edge] >= 0.0 else -1.0, lower))
+    return [
+        _minimise(
             lambda omega, sign=sign: sign * difference(omega),
-            float(band[index]),
-            float(band[index + 2]),
+            float(band[lower]),
+            float(band[lower + 1]),
         )
-        found.append((critical, difference(critical)))
-    found.extend((float(band[edge]), float(sampled[edge])) for edge in (0, -1))
-    return roots + [(omega, value) for omega, value in found if abs(value) <= tolerance]
+        for sign, lower in searches
+    ]
+
+
+def _zeros(
+    difference: Callable[[float], float], band: np.ndarray, tolerance: float
+) -> list[tuple[float, float]]:
+    """Return the zeros of `difference` the search finds, with its value there.
+
+    Every value comes from `difference` itself, the samples' included, so that a
+    sign change seen here is one brentq sees at its bracket's ends. The refined
+    critical points join the samples, so that a dip through zero and back inside
+    one interval shows as two sign changes.
+    """
+    sampled = np.array([difference(float(omega)) for omega in band])
+    critical = _critical_points(difference, band, sampled)
+    critical_values = [difference(omega) for omega in critical]
+    nodes = np.concatenate([band, critical])
+    values = np.concatenate([sampled, critical_values])
+    order = np.argsort(nodes, kind="stable")
+    nodes, values = nodes[order], values[order]
+    found: list[tuple[float, float]] = []
+    for index in np.flatnonzero(values[:-1] * values[1:] <= 0.0):
+        root = float(
+            brentq(
+                difference,
+                nodes[index],
+                nodes[index + 1],
+                xtol=_ROOT_XTOL,
+                rtol=_ROOT_RTOL,
+            )
+        )
+        found.append((root, difference(root)))
+    near = [
+        *zip(critical, critical_values, strict=True),
+        (float(band[0]), float(sampled[0])),
+        (float(band[-1]), float(sampled[-1])),
+    ]
+    return found + [(omega, value) for omega, value in near if abs(value) <= tolerance]
 
 
 def _minimise(function: Callable[[float], float], lower: float, upper: float) -> float:
@@ -496,6 +534,12 @@ def _minimise(function: Callable[[float], float], lower: float, upper: float) ->
     function is flat to rounding over a width of order ``sqrt(eps)`` about it.
     """
     result = minimize_scalar(function, bounds=(lower, upper), method="bounded")
+    if not result.success:
+        msg = (
+            "the degeneracy search did not converge on the interval "
+            f"[{lower!r}, {upper!r}] rad/s: {result.message}"
+        )
+        raise CrystalError(msg)
     return float(result.x)
 
 

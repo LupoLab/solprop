@@ -21,6 +21,7 @@ stopping tolerance plus the shift that the rounding of ``n_a - n_b`` causes.
 
 import math
 import re
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -36,6 +37,7 @@ from solprop.crystal import (
     berreman_matrices,
     check_no_degeneracy,
     forward_branches,
+    gauge,
     optic_axes,
 )
 from solprop.exceptions import CrystalError
@@ -347,6 +349,76 @@ def test_tangential_birefringence_zero_is_refused() -> None:
     assert abs(omega - _OMEGA_ZERO) <= _BRENT_BOUNDED * _OMEGA_ZERO + 1e-5 + flat
 
 
+_SPARSE = 16
+"""A coarse sampling of the band for the tests of events inside one interval."""
+_SPACING = _ACROSS / (_SPARSE - 1)
+
+
+def _about(centre: float, *extraordinary: float):
+    """Return a uniaxial medium with n_e polynomial about `centre`, axis at 45 deg."""
+    ordinary = polynomial_index((_ORDINARY,), centre)
+    medium = uniaxial_medium(ordinary, polynomial_index(extraordinary, centre))
+    return medium, CrystalOrientation.from_wave_normal(np.pi / 4, 0.0)
+
+
+@pytest.mark.parametrize("curvature", [1e-31, -1e-31], ids=["minimum", "maximum"])
+def test_two_birefringence_zeros_inside_one_interval_are_refused(
+    curvature: float,
+) -> None:
+    # n_e - n_o = c ((omega - omega_0)^2 - h^2) with both zeros, 0.3 of a spacing
+    # either side of omega_0, inside one interval: every sample has one sign. The
+    # samples bracket the extremum, and its refined value, of the other sign, is
+    # beyond the tolerance (6e-5 against 1e-6).
+    centre = _OMEGA_MIN + 5.5 * _SPACING
+    half = 0.3 * _SPACING
+    medium, orientation = _about(
+        centre, _ORDINARY - curvature * half**2, 0.0, curvature
+    )
+    message, omega, _ = _refusal(medium, orientation, n_band_samples=_SPARSE)
+    _assert_named_zero(message, omega, centre - half, 2.0 * curvature * half)
+
+
+@pytest.mark.parametrize("edge", ["lower", "upper"])
+def test_tangential_birefringence_zero_beside_a_band_edge_is_refused(
+    edge: str,
+) -> None:
+    # A tangency 0.3 of a spacing inside an edge: the slope test needs a sample on
+    # either side of the extremum, which the edge interval does not have.
+    inside = 0.3 * _SPACING
+    centre = _OMEGA_MIN + inside if edge == "lower" else _OMEGA_MAX - inside
+    curvature = 1e-31
+    medium, orientation = _about(centre, _ORDINARY, 0.0, curvature)
+    message, omega, _ = _refusal(medium, orientation, n_band_samples=_SPARSE)
+    assert "birefringence" in message
+    # As the tangential test: the minimiser's stop, and the flat width.
+    flat = math.sqrt(2.0 * _INDEX_ROUNDING * _ORDINARY / curvature)
+    assert abs(omega - centre) <= _BRENT_BOUNDED * centre + 1e-5 + flat
+
+
+def test_pair_equal_only_at_the_samples_is_not_taken_as_uniaxial() -> None:
+    # n_2 - n_1 = c ((omega - omega_m)^2 - w^2) vanishes at both band edges, the
+    # only two samples, and is -0.04 between them: the crystal is biaxial there and
+    # its axes pass through principal axis 3 at the edges.
+    middle, half = 0.5 * (_OMEGA_MIN + _OMEGA_MAX), 0.5 * _ACROSS
+    curvature = 1e-31
+    second = polynomial_index((1.5 - curvature * half**2, 0.0, curvature), middle)
+    medium = biaxial_medium(1.5, second, 1.7)
+    orientation = CrystalOrientation.from_wave_normal(np.pi / 4, 0.0)
+    message, _, direction = _refusal(medium, orientation, n_band_samples=2)
+    assert "n_1 - n_2" in message
+    np.testing.assert_array_equal(direction, [0.0, 0.0, 1.0])  # exact: axis 3
+
+
+def test_a_search_that_does_not_converge_is_refused(monkeypatch) -> None:
+    def _stalled(function, bounds, method):
+        # scipy's result, reduced to the fields the search reads.
+        return SimpleNamespace(x=bounds[0], success=False, message="stalled")
+
+    monkeypatch.setattr(gauge, "minimize_scalar", _stalled)
+    with pytest.raises(CrystalError, match=r"did not converge.*stalled"):
+        _check(*_uniaxial_toward(0.5))
+
+
 def test_birefringence_minimum_above_the_tolerance_is_admitted() -> None:
     # The same tangency lifted to 1e-5, ten times the test tolerance.
     _check(*_birefringent(_ORDINARY + 1e-5, 0.0, 1e-31))
@@ -361,7 +433,8 @@ def test_birefringence_zero_just_beyond_the_band_edge_is_refused() -> None:
         *_birefringent(_ORDINARY + slope * (_OMEGA_ZERO - beyond), slope)
     )
     assert "birefringence" in message
-    assert omega == _OMEGA_MAX  # exact: the edge itself is named
+    # The edge, or the edge interval's minimiser stopped just short of it.
+    assert abs(omega - _OMEGA_MAX) <= _BRENT_BOUNDED * _OMEGA_MAX + 1e-5
 
 
 def test_dispersive_biaxial_axis_sweeping_through_the_cone_inside_the_band_is_refused() -> (  # noqa: E501 - the plan names the test
