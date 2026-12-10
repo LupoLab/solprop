@@ -683,9 +683,10 @@ MODULES = {
                 "mixtures",
                 "optmat_raman",
                 "tdse",
+                "quadratic",
             ),
         ),
-        Module("crystal/"),
+        Module("crystal/", ("tensor",)),
     ),
     "S": (
         Module(

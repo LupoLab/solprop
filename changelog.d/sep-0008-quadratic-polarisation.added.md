@@ -1,0 +1,1 @@
+Add `solprop.crystal.tensor` (contraction, rotation and Kleinman symmetry of a χ⁽²⁾ tensor) and `solprop.nonlinear.quadratic` (the instantaneous quadratic and isotropic Kerr polarisations of a three-component field) (SEP 8 Phase 0).

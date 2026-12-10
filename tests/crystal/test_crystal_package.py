@@ -21,6 +21,6 @@ def test_crystal_error_is_a_solprop_error():
 
 def test_crystal_package_imports():
     crystal = importlib.import_module("solprop.crystal")
-    assert crystal.__all__ == []
+    assert "rotate_tensor" in crystal.__all__
     # A submodule of solprop is a lazy attribute of the package (PEP 562).
     assert solprop.crystal is crystal

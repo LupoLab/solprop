@@ -18,6 +18,8 @@ The commonly used names of the submodules are re-exported here.
   labelled populations under a material selection.
 - **The atomic response**: :mod:`~solprop.nonlinear.tdse`, the helium TDSE response
   declarations.
+- **Second-order crystals**: :mod:`~solprop.nonlinear.quadratic`, the instantaneous
+  quadratic and isotropic Kerr polarisations of a real three-component field (SEP 8).
 - **Mapping and normalisation**: :mod:`~solprop.nonlinear.gnlse` (the GNLSE as a
   mode-averaged envelope problem) and :mod:`~solprop.nonlinear.normalisation` (the
   prefactors from polarisation to field).
@@ -44,6 +46,7 @@ from solprop.nonlinear.normalisation import (
     uppe_prefactor,
 )
 from solprop.nonlinear.optmat_rates import OptmatRate
+from solprop.nonlinear.quadratic import kerr_polarisation, quadratic_polarisation
 from solprop.nonlinear.raman import (
     DampedOscillator,
     Dephasing,
@@ -116,11 +119,13 @@ __all__ = [
     "attenuation_from_db",
     "bundle_response",
     "electronic_response",
+    "kerr_polarisation",
     "kerr_susceptibility",
     "modal_kerr_coefficient",
     "mode_average_prefactor",
     "normalised_damped_oscillator",
     "problem_from",
+    "quadratic_polarisation",
     "raman_drive",
     "response_for",
     "responses_for",

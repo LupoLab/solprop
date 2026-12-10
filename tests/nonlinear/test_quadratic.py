@@ -1,0 +1,234 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The instantaneous quadratic and isotropic Kerr polarisations of a real field.
+
+SEP 8 sections 4.1 and 4.10: ``P2 = 2 eps0 d (Ex^2, Ey^2, Ez^2, 2EyEz, 2ExEz, 2ExEy)``
+and ``P3 = eps0 chi3 (E.E) E``, each the gradient of its energy density when the tensor
+is fully symmetric.
+"""
+
+import numpy as np
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from hypothesis.extra import numpy as hnp
+
+from bounds import assert_within, fft_bound, gamma
+from runtime_types import unchecked
+from solprop.constants import EPS0
+from solprop.crystal.tensor import contract, expand_contracted, symmetric_part
+from solprop.exceptions import CrystalError
+from solprop.nonlinear.quadratic import kerr_polarisation, quadratic_polarisation
+
+# Values on a dyadic lattice in [-1, 1]: zero and ordinary magnitudes, never subnormal
+# or tiny ones, whose products would underflow and leave the relative rounding model.
+_UNIT = st.integers(-(2**20), 2**20).map(lambda n: n / 2**20)
+
+
+def _v3(d3: np.ndarray, field: np.ndarray) -> float:
+    # The cubic energy density (2/3) eps0 d_ijk E_i E_j E_k in J/m^3.
+    return 2.0 / 3.0 * EPS0 * float(np.einsum("ijk,i,j,k->", d3, field, field, field))
+
+
+def _v4(chi3: float, field: np.ndarray) -> float:
+    # The quartic energy density (1/4) eps0 chi3 (E.E)^2 in J/m^3.
+    return 0.25 * EPS0 * chi3 * float(field @ field) ** 2
+
+
+def _gradient(energy, field: np.ndarray, step: float) -> np.ndarray:
+    gradient = np.empty(3)
+    for i in range(3):
+        offset = np.zeros(3)
+        offset[i] = step
+        gradient[i] = (energy(field + offset) - energy(field - offset)) / (2 * step)
+    return gradient
+
+
+@given(
+    d=hnp.arrays(np.float64, (3, 6), elements=_UNIT),
+    field=hnp.arrays(
+        np.float64, st.tuples(st.integers(1, 4), st.just(3)), elements=_UNIT
+    ),
+)
+def test_contraction_matches_the_explicit_triple_sum(d, field):
+    # SEP 8 section 7, V-A1.
+    d = d * 1e-12  # pm/V in m/V
+    field = field * 1e9  # V/m
+    expected = (
+        2 * EPS0 * np.einsum("ijk,...j,...k->...i", expand_contracted(d), field, field)
+    )
+    actual = quadratic_polarisation(d, field)
+    magnitude = (
+        2
+        * EPS0
+        * np.einsum(
+            "ijk,...j,...k->...i",
+            np.abs(expand_contracted(d)),
+            np.abs(field),
+            np.abs(field),
+        )
+    )
+    if not np.any(magnitude):
+        # Structural: a zero tensor or field gives exactly zero.
+        assert np.array_equal(actual, np.zeros_like(field))
+        return
+    # Each side is a sum of at most nine products of four factors and two exact factors
+    # of two: within gamma_12(u) of exact relative to 2 eps0 sum |d||E||E| (Higham), so
+    # the two within 2 gamma_12(u) = gamma(12) of the EPS ladder.
+    assert_within(actual, expected, gamma(12) * magnitude, elementwise=True)
+
+
+def test_two_tone_expansion_has_the_factor_two_on_mixed_products():
+    # SEP 8 section 7, V-A1. E = (A1 e^{-i w1 t} + A2 e^{-i w2 t} + c.c.)/2 with A1
+    # along x and A2 along y; the phasor p of P = (p e^{-i w t} + c.c.)/2 is
+    # 2 eps0 d_ixy A1x A2y at w1 + w2 (both orderings of the pair) and
+    # eps0 d_ixx A1x^2 at 2 w1.
+    rng = np.random.default_rng(11)
+    d = rng.uniform(-1.0, 1.0, size=(3, 6)) * 1e-12
+    amplitude_1 = 3e9 * np.exp(0.4j)
+    amplitude_2 = 2e9 * np.exp(-1.1j)
+    n_t = 64
+    bin_1, bin_2 = 3, 5
+    n = np.arange(n_t)
+    tone_1 = np.exp(-2j * np.pi * bin_1 * n / n_t)
+    tone_2 = np.exp(-2j * np.pi * bin_2 * n / n_t)
+    field = np.zeros((n_t, 3))
+    field[:, 0] = np.real(amplitude_1 * tone_1)
+    field[:, 1] = np.real(amplitude_2 * tone_2)
+    polarisation = quadratic_polarisation(d, field)
+    # Optics convention: the coefficient of e^{-i w_m t} is (1/N) sum P e^{+i w_m t},
+    # which is NumPy's inverse DFT; the phasor is twice it.
+    phasors = 2 * np.fft.ifft(polarisation, axis=0)
+    # The FFT's rounding is relative to the signal's own scale.
+    scale = np.max(np.linalg.norm(polarisation, axis=1))
+    bound = fft_bound(n_t)
+    # Contracted column 6 is xy, column 1 is xx (independent of expand_contracted).
+    assert_within(
+        phasors[bin_1 + bin_2],
+        2 * EPS0 * d[:, 5] * amplitude_1 * amplitude_2,
+        bound,
+        scale=scale,
+    )
+    assert_within(
+        phasors[2 * bin_1], EPS0 * d[:, 0] * amplitude_1**2, bound, scale=scale
+    )
+
+
+def test_kerr_polarisation_is_the_gradient_of_its_energy_density():
+    # SEP 8 section 4.10.
+    chi3 = 2.5e-22  # m^2/V^2
+    field = np.array([3e9, -1e9, 2e9])
+    step = 1e-4 * np.linalg.norm(field)
+    gradient = _gradient(lambda e: _v4(chi3, e), field, step)
+    # A central difference of a quartic is exact but for h^2 f'''/6, with
+    # f''' = 6 eps0 chi3 E_i, so the truncation is eps0 chi3 h^2 |E_i|; the rounding of
+    # V4 (a few operations, gamma(8) relative) is amplified by 1/(2h).
+    truncation = EPS0 * chi3 * step**2 * np.abs(field)
+    rounding = gamma(8) * _v4(chi3, np.abs(field) + step) / step
+    assert_within(
+        gradient,
+        kerr_polarisation(chi3, field),
+        2 * (truncation + rounding),
+        elementwise=True,
+    )
+
+
+def test_quadratic_polarisation_is_the_gradient_of_v3_for_a_symmetric_tensor():
+    # SEP 8 section 4.1, step 1: P_i = dV3/dE_i with V3 = (2/3) eps0 d_ijk E_i E_j E_k
+    # (that is (1/3) eps0 chi2_ijk E_i E_j E_k) only for a fully symmetric tensor.
+    rng = np.random.default_rng(12)
+    field = np.array([3e9, -1e9, 2e9])
+    step = 1e-4 * np.linalg.norm(field)
+    raw = expand_contracted(rng.uniform(-1.0, 1.0, size=(3, 6)) * 1e-12)
+    symmetric = symmetric_part(raw)
+    # Truncation h^2 f'''/6 with f''' = 4 eps0 d_iii; rounding of the 27-term V3
+    # (gamma(32) relative to its absolute sum) amplified by 1/(2h).
+    truncation = 4 * EPS0 * np.max(np.abs(raw)) * step**2 / 6
+    rounding = gamma(32) * _v3(np.abs(raw), np.abs(field) + step) / step
+    bound = 2 * (truncation + rounding)
+
+    gradient = _gradient(lambda e: _v3(symmetric, e), field, step)
+    assert_within(
+        gradient,
+        quadratic_polarisation(contract(symmetric), field),
+        bound,
+        elementwise=True,
+    )
+
+    # Negative control: for a tensor with only the jk symmetry the gradient of V3 is
+    # the polarisation of its symmetric part, not its own.
+    gradient = _gradient(lambda e: _v3(raw, e), field, step)
+    own = quadratic_polarisation(contract(raw), field)
+    assert np.max(np.abs(gradient - own)) > 1e3 * np.max(bound)
+    assert_within(
+        gradient,
+        quadratic_polarisation(contract(symmetric), field),
+        bound,
+        elementwise=True,
+    )
+
+
+def test_polarisations_keep_leading_axes():
+    rng = np.random.default_rng(13)
+    field = rng.uniform(-1.0, 1.0, size=(2, 4, 3)) * 1e9
+    d = rng.uniform(-1.0, 1.0, size=(3, 6)) * 1e-12
+    assert quadratic_polarisation(d, field).shape == (2, 4, 3)
+    assert kerr_polarisation(1e-22, field).shape == (2, 4, 3)
+    # A batch and a single sample may take different matrix-product paths, so they
+    # agree to the contraction's rounding (gamma(12), as in the V-A1 test), not bits;
+    # the generic random values keep both results well away from cancellation.
+    assert_within(
+        quadratic_polarisation(d, field)[1, 2],
+        quadratic_polarisation(d, field[1, 2]),
+        gamma(12),
+    )
+    assert_within(
+        kerr_polarisation(1e-22, field)[0], kerr_polarisation(1e-22, field[0]), gamma(8)
+    )
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (
+            lambda: unchecked(quadratic_polarisation)(np.zeros((3, 5)), np.zeros(3)),
+            r"d must have shape \(3, 6\)",
+        ),
+        (
+            lambda: unchecked(quadratic_polarisation)(
+                np.full((3, 6), np.nan), np.zeros(3)
+            ),
+            "d must be finite",
+        ),
+        (
+            lambda: unchecked(quadratic_polarisation)(
+                np.zeros((3, 6)), np.zeros((4, 2))
+            ),
+            "field must have 3 components",
+        ),
+        (
+            lambda: unchecked(quadratic_polarisation)(
+                np.zeros((3, 6)), np.array([0.0, np.inf, 0.0])
+            ),
+            "field must be finite",
+        ),
+        (
+            lambda: unchecked(kerr_polarisation)(np.nan, np.zeros(3)),
+            "chi3 must be finite",
+        ),
+        (
+            lambda: unchecked(kerr_polarisation)(1e-22, np.zeros(2)),
+            "field must have 3 components",
+        ),
+        (
+            lambda: unchecked(kerr_polarisation)(1e-22, np.full(3, np.nan)),
+            "field must be finite",
+        ),
+    ],
+)
+def test_polarisations_refuse_malformed_arguments(call, message):
+    # Called past the test session's annotation checks, as production calls them.
+    with pytest.raises(CrystalError, match=message):
+        call()

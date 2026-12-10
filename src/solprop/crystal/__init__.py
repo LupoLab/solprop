@@ -8,6 +8,25 @@ The kernel-independent physics of a χ⁽²⁾ crystal: its nonlinear tensor, me
 orientation, the forward branches of its linear eigenproblem, their gauge, and the
 phase matching between them. Every refusal raises
 :class:`~solprop.exceptions.CrystalError`.
+
+- **The tensor**: :mod:`~solprop.crystal.tensor`, the contracted and full forms of
+  ``d``, its rotation between frames and its departure from full symmetry.
+
+The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
 
-__all__: list[str] = []
+from solprop.crystal.tensor import (
+    contract,
+    expand_contracted,
+    kleinman_defect,
+    rotate_tensor,
+    symmetric_part,
+)
+
+__all__ = [
+    "contract",
+    "expand_contracted",
+    "kleinman_defect",
+    "rotate_tensor",
+    "symmetric_part",
+]
