@@ -126,6 +126,12 @@ EXCLUDED = {
         "undamped_dephasing",
         "uppe_prefactor",
         "vibrational",
+        # The polarisations a crystal's tensor and isotropic Kerr term drive:
+        # array-level functions on a three-component field that a propagation route
+        # calls, not what a person types at a prompt. The session names for crystal
+        # propagation are decided with the route.
+        "kerr_polarisation",
+        "quadratic_polarisation",
     },
     "ionisation": {
         # Constants, protocols and the rate helpers behind a rate (the rate itself is
