@@ -2669,7 +2669,7 @@ for positive uniaxial crystals too [18, Appendix 1].
   carry over. For large walk-off the line average tends to
   $\sqrt\pi\,\sinh^{-1}\xi/(2B\sqrt\xi)$, which is 30% above the Cartesian form at
   $\xi=2$ and has its maximum $0.931/B$ at $\xi=3.32$. The reason is that the
-  large-walk-off limit is $\sqrt\pi/(2B\sqrt\xi)$ times
+  large-walk-off limit is $\sqrt\pi/(4B\sqrt\xi)$ times
   $\int_{-\xi}^{\xi}|f(\tau)|^2d\tau$, where $f$ is the focusing factor of the integrand:
   $2\tan^{-1}\xi$ for $|1+i\tau|^{-2}$ and $2\sinh^{-1}\xi$ for $|1+i\tau|^{-1}$.
 - The maximum of $h$ over $\sigma$ is flat, so the optimum $\sigma$ that
@@ -3030,6 +3030,11 @@ says so.
   $\sigma$, times $B$, at $\xi=2$ is 0.890, 0.898, 0.901 on the line at $B=8,16,32$
   against 0.905, and 0.686, 0.690, 0.692 on the Cartesian geometry against 0.694. Not
   covered by the reviews below.
+- 2026-12-10: A third point of the same automated review (on commit 0636c5fc)
+  addressed: the general statement of the large-walk-off limit added in the previous
+  entry had the prefactor $\sqrt\pi/(2B\sqrt\xi)$, twice the correct
+  $\sqrt\pi/(4B\sqrt\xi)$ that follows from the $1/(4\xi)$ of $h$ and the Gaussian
+  integral $\sqrt{\pi\xi}/B$. The two explicit forms were already right.
 
 ### AI review — 2026-12-01
 
