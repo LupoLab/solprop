@@ -10,9 +10,9 @@ walk-off, group delay and angular sensitivity of each zero. It is what a user ca
 before setting up a run, and it uses the same forward-branch solver as the run.
 
 **The mismatch.** At ``q = 0`` and the orientation
-:meth:`~solprop.crystal.CrystalOrientation.from_wave_normal` ``(theta, phi)``, wave
-``r`` travels on branch ``b_r`` (0 slow, 1 fast) with the axial wavenumber
-``k_z^(r)``, and
+:meth:`~solprop.crystal.medium.CrystalOrientation.from_wave_normal`
+``(theta, phi)``, wave ``r`` travels on branch ``b_r`` (0 slow, 1 fast) with the
+axial wavenumber ``k_z^(r)``, and
 
 .. math::
 
@@ -251,11 +251,13 @@ def crystal_phase_matching(
     CrystalError
         If an argument is malformed or outside its range, `tangential_tolerance`
         at or below the rounding bound included; as
-        :meth:`CrystalMedium.principal_permittivity` if a frequency lies outside a
-        model's range; if a principal index is below 5e-4, where the solver cannot
-        tell forward from backward roots; or if ``|Delta k|`` is within its
-        rounding bound at every scan angle and has no extremum, indistinguishable
-        from a process phase matched everywhere, so that no zero is isolated.
+        :meth:`CrystalMedium.principal_permittivity
+        <solprop.crystal.medium.CrystalMedium.principal_permittivity>` if a
+        frequency lies outside a model's range; if a principal index is below
+        5e-4, where the solver cannot tell forward from backward roots; or if
+        ``|Delta k|`` is within its rounding bound at every scan angle and has no
+        extremum, indistinguishable from a process phase matched everywhere, so
+        that no zero is isolated.
 
     Notes
     -----
