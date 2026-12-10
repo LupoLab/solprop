@@ -6,4 +6,6 @@ energy in a few millimetres), and with no slack the window was zero at the first
 which the nonlinear stage multiplies in at every step. On a periodic grid the default
 absorbers are spectral only, `absorber(grid)` refuses a temporal collar by name, the
 boundary check reads no temporal guards (a continuous wave fills them by design, and the
-launch was refused), and `warn_walkoff` returns without a warning.
+launch was refused), and `warn_walkoff` returns without a warning. A periodic grid's Raman kernel is kept whole but for its last four fine samples
+(`translate.raman.PERIODIC_TAPER_SAMPLES`), and a saved periodic grid is rebuilt from its
+record exactly.

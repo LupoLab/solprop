@@ -42,6 +42,7 @@ from solprop.profiles import FromCallable, ZProfile
 
 __all__ = [
     "MAX_DECAY_EXPONENT",
+    "PERIODIC_TAPER_SAMPLES",
     "WINDOW_RESIDUAL_TOLERANCE",
     "RamanKernels",
     "build_raman_kernels",
@@ -75,6 +76,10 @@ zero anyway; the same device as the limit of :class:`solprop.linear.LossPolicy`.
 """
 
 
+PERIODIC_TAPER_SAMPLES = 4
+"""Fine samples over which a periodic grid's Raman kernel falls to zero at its end."""
+
+
 def kernel_taper(grid: TimeGrid) -> Float[np.ndarray, " n_to"]:
     """Return the taper applied to the tail of the sampled response.
 
@@ -85,7 +90,8 @@ def kernel_taper(grid: TimeGrid) -> Float[np.ndarray, " n_to"]:
 
     Using the grid's own collar width rather than a fixed fraction of the window keeps
     one statement of "how much of the window is boundary" instead of two that can
-    disagree.
+    disagree. A periodic grid (``collar_fraction=0``) has no boundary, and the taper
+    takes only its last :data:`PERIODIC_TAPER_SAMPLES` fine samples.
 
     Parameters
     ----------
@@ -115,7 +121,13 @@ def kernel_taper(grid: TimeGrid) -> Float[np.ndarray, " n_to"]:
     """
     delays = np.arange(grid.n_to) * grid.dt_fine
     span = float(delays[-1])
-    width = grid.t_collar.width_high
+    # A periodic window has no boundary to share: the kernel is kept whole but for its
+    # last few samples, where a taper still needs a non-degenerate edge.
+    width = (
+        PERIODIC_TAPER_SAMPLES * grid.dt_fine
+        if grid.periodic
+        else grid.t_collar.width_high
+    )
     if not 0.0 < width < span:
         raise TranslationError(
             f"the temporal collar's falling edge is {width} s, which is not a taper "
