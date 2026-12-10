@@ -194,6 +194,8 @@ On the A40 the binary64 run without Raman failed on one allocation of the state'
 | R200 | 48 cores, AMD EPYC 9R45 | 0.223 | 0.114 | 1.96 |
 | E128 | 18 cores, Intel Xeon Gold 6240 | 28.0 | 21.0 | 1.33 |
 | F128 | 18 cores, Intel Xeon Gold 6240 | 7.72 | 5.29 | 1.46 |
+| E128 | 36 cores, two Intel Xeon Gold 6240 | 21.5 | 14.6 | 1.47 |
+| F128 | 36 cores, two Intel Xeon Gold 6240 | 5.14 | 3.41 | 1.51 |
 
 One metre of E256 on one H200 is 12.4 hours in single precision.
 
@@ -565,8 +567,8 @@ estimate, and phase 1 has to show it (§11).
 
 **Two paths were slower in single precision on one build.** The Xeon rows of §3.3 come
 from a build with the default Raman transform provider and the distribution's BLAS.
-There E128 with Raman took 38.4 s an interval against 32.8 s in binary64, and R200
-took 1.20 s against 0.67 s. The other CPU builds, with the Kokkos-FFT Raman provider
+There, on 18 cores, E128 with Raman took 38.4 s an interval against 32.8 s in binary64,
+and R200 took 1.20 s against 0.67 s. On 36 cores the ratios were 1.07 and 0.70. The other CPU builds, with the Kokkos-FFT Raman provider
 and an OpenMP OpenBLAS given explicitly, gained on both (1.44 and 1.96). The cause was
 not established. Phases 1 and 3 must give every provider the build can select a
 single-precision path, and time each.
