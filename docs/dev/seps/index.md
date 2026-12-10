@@ -37,6 +37,7 @@ Proposals that are active, in draft, accepted, in progress or deferred.
 | [54](sep-0054-shared-hacc-plan.md) | Sharing one haCC response plan between propagations | Deferred | Feature |
 | [56](sep-0056-argon-tdcis-target.md) | Argon TDCIS target for the TDSE response | Accepted | Feature |
 | [57](sep-0057-transverse-index-structure.md) | A transverse index profile on the free-space grids | Accepted | Feature |
+| [58](sep-0058-free-space-single-precision.md) | Single precision on the free-space grids | Draft | Feature |
 
 ## Archived
 
@@ -108,5 +109,6 @@ sep-0032-raman-maxwell-bloch
 sep-0054-shared-hacc-plan
 sep-0056-argon-tdcis-target
 sep-0057-transverse-index-structure
+sep-0058-free-space-single-precision
 template
 ```
