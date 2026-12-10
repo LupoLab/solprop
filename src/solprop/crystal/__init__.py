@@ -22,6 +22,8 @@ phase matching between them. Every refusal raises
 - **The gauge**: :mod:`~solprop.crystal.gauge`, the :func:`optic_axes` of a
   principal permittivity and :func:`check_no_degeneracy`, which refuses a band and
   cone of wave normals in which the two forward branches coincide.
+- **The memory**: :mod:`~solprop.crystal.memory`, :func:`crystal_memory`, the bytes
+  of each allocation of a run (:class:`CrystalMemory`), by section 6.8's arithmetic.
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
@@ -35,6 +37,7 @@ from solprop.crystal.branches import (
 )
 from solprop.crystal.gauge import check_no_degeneracy, optic_axes
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
+from solprop.crystal.memory import CrystalMemory, crystal_memory
 from solprop.crystal.tensor import (
     contract,
     expand_contracted,
@@ -46,11 +49,13 @@ from solprop.crystal.tensor import (
 __all__ = [
     "FLUX_FORM",
     "CrystalMedium",
+    "CrystalMemory",
     "CrystalOrientation",
     "ForwardBranches",
     "berreman_matrices",
     "check_no_degeneracy",
     "contract",
+    "crystal_memory",
     "expand_contracted",
     "forward_branches",
     "kleinman_defect",
