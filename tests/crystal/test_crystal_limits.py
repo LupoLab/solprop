@@ -1,0 +1,649 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The plane-wave analytic limits of SEP 8 section 4.11.
+
+Conventions. A wave of peak amplitude ``A`` (V/m) is ``E = (1/2) (A e^{i(kz - wt)} +
+c.c.)`` (SEP 8 section 4.0) and carries the intensity ``I = (1/2) eps0 c n |A|^2``;
+the photon flux ``N = I / (hbar w)`` enters only through ratios, so ``hbar`` is a
+common factor and the tests use ``I / w``.
+
+Independent references. The closed forms (sinc^2 law, the parametric gain, the
+cascading phase) are checked against ``scipy.integrate.solve_ivp`` on the coupled-wave
+equations; the coupled-wave coefficient itself is checked against the projected
+equation of SEP 8 section 4.4, built from :func:`~solprop.crystal.forward_branches`,
+:func:`~solprop.crystal.source_map` and
+:func:`~solprop.nonlinear.quadratic.quadratic_polarisation` on time samples, which
+never uses a scalar ``d_eff``. The depleted phase-matched SHG solution
+``I_2(L) = I_1(0) tanh^2(Gamma L)``, ``Gamma = w_1 d_eff A_1(0) / (c sqrt(n_1 n_2))``,
+is a further reference re-derived here: at ``dk = 0`` with real ``A_1(0)``, the
+ansatz ``A_1 = A_0 sech(Gamma z)``, ``A_2 = i sqrt(n_1 / n_2) A_0 tanh(Gamma z)``
+satisfies both SHG equations with that ``Gamma``.
+
+Tolerances. An ODE comparison is of class T (``docs/dev/testing.md`` section 3): its
+bound is the integrator's relative tolerance times the number of steps it took (local
+errors accumulate at most additively), plus, where a closed form is itself an
+approximation, the size of what it neglects, stated per test. Algebraic comparisons
+are of class R, with bounds from :mod:`bounds`.
+"""
+
+import math
+
+import numpy as np
+import pytest
+from scipy.integrate import solve_ivp
+
+from bounds import assert_within, fft_bound, gamma
+from builders import biaxial_medium, one_pole_index, uniaxial_medium
+from runtime_types import unchecked
+from solprop.constants import EPS0, C
+from solprop.crystal import (
+    CrystalOrientation,
+    branch_coupling,
+    cascading_phase_rate,
+    contract,
+    coupled_wave_derivative,
+    expand_contracted,
+    forward_branches,
+    opa_gain_coefficient,
+    shg_derivative,
+    shg_undepleted_intensity,
+    source_map,
+    symmetric_part,
+)
+from solprop.exceptions import CrystalError
+from solprop.nonlinear.quadratic import quadratic_polarisation
+
+_RTOL = 1e-11
+"""The integrator's relative tolerance, as the brief fixes it."""
+
+_D_EFF = 2e-12
+"""A d_eff of 2 pm/V, m/V, typical of BBO."""
+
+_OMEGA_1 = 2.0 * np.pi * C / 1064e-9
+"""A 1064 nm fundamental, rad/s."""
+
+_N_1, _N_2 = 1.65, 1.67
+"""Indices of the SHG fundamental and harmonic."""
+
+# A test value: SEP 8 Appendix E sets no separation margin. Every sample here is
+# separated by far more (distinct principal indices, q = 0).
+_SEPARATION_MARGIN = 1e-3
+
+
+def _intensity(amplitude, n: float):
+    """``I = (1/2) eps0 c n |A|^2`` in W/m^2: the convention of the module docstring."""
+    return 0.5 * EPS0 * C * n * np.abs(amplitude) ** 2
+
+
+def _integrate(derivative, initial: np.ndarray, length: float, **parameters):
+    """Integrate ``derivative`` from 0 to `length` at ``rtol = 1e-11``; every step kept.
+
+    The absolute tolerance is the relative one times 1e-6 of the largest initial
+    amplitude: it never limits the steps of a wave of appreciable size.
+    """
+    scale = float(np.max(np.abs(initial)))
+    solution = solve_ivp(
+        lambda z, y: derivative(z, y, **parameters),
+        (0.0, length),
+        initial.astype(np.complex128),
+        method="DOP853",
+        rtol=_RTOL,
+        atol=_RTOL * 1e-6 * scale,
+    )
+    assert solution.success, solution.message
+    return solution
+
+
+def _ode_bound(solution) -> float:
+    """The class-T bound of the module docstring: ``rtol`` times the step count."""
+    return _RTOL * (solution.t.size - 1)
+
+
+# ---- Coupled-wave equations (SEP 8 section 4.11) ---------------------------------
+
+_OMEGA_A = 2.0 * np.pi * C / 1550e-9
+_OMEGA_B = 2.0 * np.pi * C / 1300e-9
+_OMEGAS = (_OMEGA_A, _OMEGA_B, _OMEGA_A + _OMEGA_B)
+"""The sum-frequency waves 1, 2 and 3, rad/s."""
+_INDICES = (1.60, 1.61, 1.65)
+
+
+def test_coupled_waves_obey_manley_rowe_and_conserve_intensity() -> None:
+    # SEP 8 section 4.11, coupled-wave equations: I_1'/w_1 = I_2'/w_2 = -I_3'/w_3 and
+    # sum I_r constant, as differences of the integrated intensities.
+    length = 2e-3
+    # All three waves seeded with unrelated phases and a mismatch of 1.5 / L, so
+    # that the sign of each phase factor matters.
+    initial = np.array([3e8, 1e8 * np.exp(0.7j), 4e8 * np.exp(-0.4j)])
+    solution = _integrate(
+        coupled_wave_derivative,
+        initial,
+        length,
+        omegas=_OMEGAS,
+        indices=_INDICES,
+        d_eff=_D_EFF,
+        mismatch=1.5 / length,
+    )
+    intensity = np.stack(
+        [_intensity(solution.y[r], _INDICES[r]) for r in range(3)]
+    )  # (3, n_z)
+    change = intensity - intensity[:, :1]
+    total = float(np.sum(intensity[:, 0]))
+    # Strong depletion, or the test would be vacuous: the sum wave changes by more
+    # than half of its initial intensity somewhere.
+    assert np.max(np.abs(change[2])) > 0.5 * intensity[2, 0]
+    bound = _ode_bound(solution)
+    # Photon-flux changes (hbar dropped), compared on the scale of the total photon
+    # flux at the lowest frequency, which bounds every I_r / w_r.
+    flux_scale = total / _OMEGAS[0]
+    assert_within(
+        change[0] / _OMEGAS[0],
+        change[1] / _OMEGAS[1],
+        bound,
+        scale=flux_scale,
+        what="Manley-Rowe 1-2",
+    )
+    assert_within(
+        change[0] / _OMEGAS[0],
+        -change[2] / _OMEGAS[2],
+        bound,
+        scale=flux_scale,
+        what="Manley-Rowe 1-3",
+    )
+    assert_within(
+        np.sum(intensity, axis=0),
+        np.full(intensity.shape[1], total),
+        bound,
+        what="total intensity",
+    )
+
+
+def test_coupled_wave_derivative_has_the_stated_coefficients() -> None:
+    # SEP 8 section 4.11, the three equations term by term at one z: each derivative
+    # with only its two driving waves present. Class R: a few roundings each.
+    z, mismatch = 1.3e-4, 2.5e3
+    a1, a2, a3 = 2e8 * np.exp(0.3j), 1e8 * np.exp(-1.1j), 3e8 * np.exp(0.5j)
+    omega_1, omega_2, omega_3 = _OMEGAS
+    n_1, n_2, n_3 = _INDICES
+    derivative = coupled_wave_derivative(
+        z,
+        np.array([a1, a2, a3]),
+        omegas=_OMEGAS,
+        indices=_INDICES,
+        d_eff=_D_EFF,
+        mismatch=mismatch,
+    )
+    phase = np.exp(1j * mismatch * z)
+    expected = np.array(
+        [
+            1j * omega_1 * _D_EFF / (n_1 * C) * a3 * np.conj(a2) * phase,
+            1j * omega_2 * _D_EFF / (n_2 * C) * a3 * np.conj(a1) * phase,
+            1j * omega_3 * _D_EFF / (n_3 * C) * a1 * a2 / phase,
+        ]
+    )
+    # Ten roundings per entry, the exponential's included.
+    assert_within(derivative, expected, gamma(10))
+
+
+# ---- Second-harmonic generation -------------------------------------------------
+
+
+def _shg_parameters(mismatch: float) -> dict[str, float]:
+    return {
+        "omega_1": _OMEGA_1,
+        "n_1": _N_1,
+        "n_2": _N_2,
+        "d_eff": _D_EFF,
+        "mismatch": mismatch,
+    }
+
+
+@pytest.mark.parametrize("phase_mismatch", [0.0, 3.2, -3.2, 10.0, -10.0])
+def test_shg_ode_reproduces_the_sinc_squared_law_at_low_conversion(
+    phase_mismatch: float,
+) -> None:
+    # SEP 8 section 4.11, SHG: the undepleted sinc^2 law against the SHG ODE at a
+    # phase-matched conversion of 1e-6 (dk L = phase_mismatch).
+    length = 1e-3
+    conversion = 1e-6
+    # (Gamma L)^2 = conversion with Gamma of the module docstring; the undepleted
+    # law gives I_2 / I_1 = (Gamma L)^2 at dk = 0.
+    amplitude = (
+        math.sqrt(conversion)
+        * C
+        * math.sqrt(_N_1 * _N_2)
+        / (_OMEGA_1 * _D_EFF * length)
+    )
+    mismatch = phase_mismatch / length
+    solution = _integrate(
+        shg_derivative,
+        np.array([amplitude, 0.0]),
+        length,
+        **_shg_parameters(mismatch),
+    )
+    harmonic = _intensity(solution.y[1, -1], _N_2)
+    expected = shg_undepleted_intensity(
+        **_shg_parameters(mismatch),
+        intensity_1=float(_intensity(amplitude, _N_1)),
+        length=length,
+    )
+    # The neglected depletion is a relative correction of the order of the
+    # conversion (2/3 of it at dk = 0, from the tanh^2 expansion); plus the ODE's.
+    assert_within(harmonic, expected, conversion + _ode_bound(solution))
+
+
+def test_shg_undepleted_intensity_has_the_phase_matched_value() -> None:
+    # SEP 8 section 4.11, the sinc^2 law at dk = 0 and its first zero, class R.
+    intensity_1, length = 1e13, 2e-3
+    peak = shg_undepleted_intensity(
+        **_shg_parameters(0.0), intensity_1=intensity_1, length=length
+    )
+    expected = (
+        2.0
+        * _OMEGA_1**2
+        * _D_EFF**2
+        / (_N_1**2 * _N_2 * EPS0 * C**3)
+        * intensity_1**2
+        * length**2
+    )
+    # A dozen roundings.
+    assert_within(peak, expected, gamma(12))
+    zero = shg_undepleted_intensity(
+        **_shg_parameters(2.0 * np.pi / length), intensity_1=intensity_1, length=length
+    )
+    # sinc(pi) is zero in exact arithmetic; sin of the rounded pi is about 1e-16.
+    assert abs(zero) <= gamma(12) * peak
+
+
+def test_shg_conserves_intensity_and_photon_number_combination() -> None:
+    # SEP 8 section 4.11, SHG: I_1 + I_2 and N_1 + 2 N_2 conserved, with strong
+    # depletion; at dk = 0 also the depleted tanh^2 solution (module docstring).
+    length = 5e-3
+    amplitude = 3e8
+    rate = _OMEGA_1 * _D_EFF * amplitude / (C * math.sqrt(_N_1 * _N_2))
+    for mismatch in (0.0, 2.0 / length):
+        solution = _integrate(
+            shg_derivative,
+            np.array([amplitude, 0.0]),
+            length,
+            **_shg_parameters(mismatch),
+        )
+        fundamental = _intensity(solution.y[0], _N_1)
+        harmonic = _intensity(solution.y[1], _N_2)
+        initial = float(fundamental[0])
+        assert np.max(harmonic) > 0.3 * initial  # strongly depleted
+        bound = _ode_bound(solution)
+        assert_within(
+            fundamental + harmonic,
+            np.full(fundamental.shape, initial),
+            bound,
+            what="I_1 + I_2",
+        )
+        # Photon fluxes times hbar: N_1 + 2 N_2 with w_2 = 2 w_1.
+        photons = fundamental / _OMEGA_1 + 2.0 * harmonic / (2.0 * _OMEGA_1)
+        assert_within(
+            photons,
+            np.full(photons.shape, initial / _OMEGA_1),
+            bound,
+            what="N_1 + 2 N_2",
+        )
+        if mismatch == 0.0:
+            assert_within(
+                harmonic,
+                initial * np.tanh(rate * solution.t) ** 2,
+                bound,
+                scale=initial,
+                what="depleted tanh^2",
+            )
+
+
+# ---- Parametric amplification ----------------------------------------------------
+
+_OMEGA_S = 2.0 * np.pi * C / 1500e-9
+_OMEGA_I = 2.0 * np.pi * C / 3000e-9
+_N_S, _N_I, _N_P = 1.60, 1.58, 1.65
+_PUMP = 5e8 * np.exp(0.3j)
+
+
+def _gain_rate_squared() -> float:
+    """``Gamma^2 = w_s w_i d_eff^2 |A_p|^2 / (n_s n_i c^2)``, 1/m^2."""
+    return _OMEGA_S * _OMEGA_I * _D_EFF**2 * abs(_PUMP) ** 2 / (_N_S * _N_I * C**2)
+
+
+def _constant_pump_derivative(z, amplitudes, *, mismatch):
+    """The coupled-wave equations with waves (s, i, p) and the pump held fixed."""
+    derivative = coupled_wave_derivative(
+        z,
+        amplitudes,
+        omegas=(_OMEGA_S, _OMEGA_I, _OMEGA_S + _OMEGA_I),
+        indices=(_N_S, _N_I, _N_P),
+        d_eff=_D_EFF,
+        mismatch=mismatch,
+    )
+    derivative[2] = 0.0
+    return derivative
+
+
+def _signal_gain(length: float, mismatch: float):
+    seed = 1e3 * np.exp(-0.8j)
+    solution = _integrate(
+        _constant_pump_derivative,
+        np.array([seed, 0.0, _PUMP]),
+        length,
+        mismatch=mismatch,
+    )
+    return np.abs(solution.y[0] / seed) ** 2, solution
+
+
+def _opa_gain(mismatch: float) -> complex:
+    return opa_gain_coefficient(
+        omega_s=_OMEGA_S,
+        omega_i=_OMEGA_I,
+        n_s=_N_S,
+        n_i=_N_I,
+        d_eff=_D_EFF,
+        pump_amplitude=_PUMP,
+        mismatch=mismatch,
+    )
+
+
+def test_opa_signal_gain_is_cosh_squared_at_zero_mismatch() -> None:
+    # SEP 8 section 4.11, parametric amplification: cosh^2(gL), no initial idler.
+    gain_coefficient = _opa_gain(0.0)
+    # g real at dk = 0 and equal to Gamma (a few roundings).
+    assert gain_coefficient.imag == 0.0
+    assert gain_coefficient.real == pytest.approx(
+        math.sqrt(_gain_rate_squared()), rel=gamma(12), abs=0.0
+    )
+    length = 4.0 / gain_coefficient.real  # gL = 4, a gain of about 750
+    gain, solution = _signal_gain(length, 0.0)
+    assert gain[-1] > 500.0
+    # Relative error of the amplified signal: rtol per step, accumulated.
+    assert_within(
+        gain,
+        np.cosh(gain_coefficient.real * solution.t) ** 2,
+        _ode_bound(solution),
+    )
+
+
+def test_opa_gain_coefficient_is_imaginary_below_threshold() -> None:
+    # SEP 8 section 4.11: g^2 = Gamma^2 - dk^2 / 4 < 0 below threshold. With the
+    # factor e^{i dk z / 2} removed, B_s(z) = B_s(0) [cosh gz - i dk / (2g) sinh gz]
+    # (B_s'' = g^2 B_s, B_s'(0) = -i dk/2 B_s(0) without idler), so the signal gain
+    # is 1 + Gamma^2 sinh^2(gL) / g^2 for any g, real or imaginary: an oscillation
+    # below threshold.
+    rate_squared = _gain_rate_squared()
+    mismatch = 6.0 * math.sqrt(rate_squared)  # dk^2 / 4 = 9 Gamma^2
+    gain_coefficient = _opa_gain(mismatch)
+    # Structural: the square root of a negative real (as a complex) has a zero real
+    # part exactly.
+    assert gain_coefficient.real == 0.0
+    assert gain_coefficient.imag == pytest.approx(
+        math.sqrt(mismatch**2 / 4.0 - rate_squared), rel=gamma(12), abs=0.0
+    )
+    # Two periods of the oscillation.
+    length = 2.0 * 2.0 * np.pi / gain_coefficient.imag
+    gain, solution = _signal_gain(length, mismatch)
+    expected = (
+        1.0
+        + rate_squared
+        * np.abs(np.sinh(gain_coefficient * solution.t) / gain_coefficient) ** 2
+    )
+    assert np.max(gain) > 1.05  # the coupling is visible
+    assert_within(gain, expected, _ode_bound(solution), what="oscillating gain")
+    # Above threshold at the same |dk|: g real and smaller than Gamma.
+    above = _opa_gain(math.sqrt(rate_squared))
+    assert above.imag == 0.0
+    assert 0.0 < above.real < math.sqrt(rate_squared)
+
+
+# ---- Cascading --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_cascading_phase_matches_the_ode_at_large_mismatch_for_both_signs(
+    sign: float,
+) -> None:
+    # SEP 8 section 4.11, cascading: |dk| L = 200, the fundamental's phase from the
+    # SHG ODE against cascading_phase_rate * L.
+    length = 1e-3
+    mismatch = sign * 200.0 / length
+    # A cascading phase of 0.1 rad: kappa_1 kappa_2 |A|^2 L / |dk| = 0.1 with
+    # kappa_1 = w_1 d / (n_1 c), kappa_2 = w_2 d / (2 n_2 c) = w_1 d / (n_2 c).
+    kappa_1 = _OMEGA_1 * _D_EFF / (_N_1 * C)
+    kappa_2 = _OMEGA_1 * _D_EFF / (_N_2 * C)
+    amplitude = math.sqrt(0.1 * abs(mismatch) / (kappa_1 * kappa_2 * length))
+    solution = _integrate(
+        shg_derivative,
+        np.array([amplitude, 0.0]),
+        length,
+        **_shg_parameters(mismatch),
+    )
+    phase = float(np.angle(solution.y[0, -1] / amplitude))
+    rate = cascading_phase_rate(
+        omega_1=_OMEGA_1,
+        n_1=_N_1,
+        n_2=_N_2,
+        d_eff=_D_EFF,
+        mismatch=mismatch,
+        amplitude_1=amplitude,
+    )
+    assert np.sign(rate) == -sign  # a self-defocusing phase for dk > 0
+    # What the closed form neglects. (1) The free harmonic: with A_2(0) = 0,
+    # A_2 = -(kappa_2 / dk) A_1^2 (e^{-i dk z} - 1), whose second term adds
+    # sin(dk L) / dk to the effective length: at most 1 / (|dk| L) relative.
+    # (2) Depletion, of the order of the largest conversion
+    # I_2 / I_1 <= (n_2 / n_1) |2 kappa_2 A / dk|^2.
+    conversion = _N_2 / _N_1 * (2.0 * kappa_2 * amplitude / mismatch) ** 2
+    bound = 1.0 / (abs(mismatch) * length) + conversion + _ode_bound(solution)
+    assert_within(phase, rate * length, bound, what="cascading phase")
+
+
+# ---- The general coupling and its isotropic limit ---------------------------------
+
+
+def _symmetric_tensor(seed: int) -> np.ndarray:
+    """A Kleinman-symmetric contracted tensor with entries of order 1 pm/V, m/V."""
+    rng = np.random.default_rng(seed)
+    full = expand_contracted(1e-12 * rng.standard_normal((3, 6)))
+    return contract(symmetric_part(full))
+
+
+def _branches(medium, orientation, omega: float):
+    return forward_branches(
+        medium.permittivity_lab(np.array(omega), orientation),
+        np.array(omega),
+        np.array(0.0),
+        np.array(0.0),
+        separation_margin=_SEPARATION_MARGIN,
+    )
+
+
+def test_branch_coupling_reduces_to_d_eff_in_the_isotropic_limit() -> None:
+    # SEP 8 section 4.11, last display: in an isotropic medium, with all three waves
+    # polarised along x, sum d_ijk e3_i e1_j e2_k = d_xxx / sqrt(n_1 n_2 n_3), and
+    # with a_r = sqrt(n_r) A_r the general coupling is the first coupled-wave
+    # equation.
+    index = one_pole_index(1.2, 0.1)  # dispersive: three distinct n_r
+    medium = biaxial_medium(index, index, index, _symmetric_tensor(8))
+    orientation = CrystalOrientation.from_wave_normal(0.7, 0.4, 0.2)
+    d_lab = medium.d_lab(orientation)
+    omegas = _OMEGAS
+    indices, fields = [], []
+    for omega in omegas:
+        branches = _branches(medium, orientation, omega)
+        n = float(branches.k_z[0] / (omega / C))
+        # The two branches are a flux-orthonormal basis of the (degenerate)
+        # transverse pair, |e_j|^2 = 1 / n: the x-polarised unit-flux vector is
+        # sqrt(n) F_E F_E^T x, which equals x / sqrt(n).
+        e_x = math.sqrt(n) * branches.electric @ (branches.electric.T @ np.eye(3)[0])
+        # The solver's eigen rounding (gamma(64), as in its own tests).
+        assert_within(e_x, np.eye(3)[0] / math.sqrt(n), gamma(64))
+        indices.append(n)
+        fields.append(e_x)
+    coupling = branch_coupling(d_lab, fields[2], fields[0], fields[1])
+    d_xxx = float(d_lab[0, 0])
+    # The vectors' gamma(64) three times, and the 27-term contraction.
+    assert_within(
+        coupling, d_xxx / math.sqrt(np.prod(indices)), 3 * gamma(64) + gamma(27)
+    )
+    # The coupled-wave equation for A_3, with A_3 = 0 and z = 0, against the
+    # general coupling i (w_3 / c) coupling a_1 a_2 divided by sqrt(n_3).
+    a1, a2 = 2e8 * np.exp(0.4j), 1e8 * np.exp(-0.9j)
+    derivative = coupled_wave_derivative(
+        0.0,
+        np.array([a1, a2, 0.0]),
+        omegas=omegas,
+        indices=(indices[0], indices[1], indices[2]),
+        d_eff=d_xxx,
+        mismatch=0.0,
+    )
+    general = (
+        1j
+        * omegas[2]
+        / C
+        * coupling
+        * (math.sqrt(indices[0]) * a1)
+        * (math.sqrt(indices[1]) * a2)
+    ) / math.sqrt(indices[2])
+    assert_within(derivative[2], general, 3 * gamma(64) + gamma(40))
+
+
+_BASE_OMEGA = 2.0 * np.pi * C / 4.0e-6
+"""The grid's base frequency, rad/s: waves at 3, 4, 5 and 8 times it (1.3 to 0.5 um)."""
+
+_GRID_POINTS = 64
+"""One period of the base frequency; the highest product, 10 times it, is below 32."""
+
+
+@pytest.mark.parametrize(
+    ("harmonics", "branch_indices"),
+    [
+        ((3, 5), (0, 0, 1)),
+        ((3, 5), (1, 0, 1)),
+        ((3, 5), (0, 1, 0)),
+        ((3, 5), (1, 1, 1)),
+        ((4, 4), (0, 0, 1)),  # SHG: one input wave, the coefficient halved
+        ((4, 4), (1, 1, 0)),
+    ],
+)
+def test_projected_equation_reproduces_the_sfg_coupled_wave_coefficient(
+    harmonics: tuple[int, int], branch_indices: tuple[int, int, int]
+) -> None:
+    # SEP 8 section 4.11 (the role of these limits) against section 4.4: the
+    # polarisation of two plane waves on given branches, projected with the source
+    # map, equals (w_3 / c) branch_coupling a_1 a_2 (half of it for SHG), in a
+    # rotated uniaxial crystal at q = 0, without a scalar d_eff.
+    medium = uniaxial_medium(
+        one_pole_index(1.2, 0.1), one_pole_index(1.35, 0.11), _symmetric_tensor(11)
+    )
+    orientation = CrystalOrientation.from_wave_normal(0.7, 0.4, 0.2)
+    d_lab = medium.d_lab(orientation)
+    first, second = harmonics
+    omega_1, omega_2 = first * _BASE_OMEGA, second * _BASE_OMEGA
+    omega_3 = omega_1 + omega_2
+    j1, j2, j3 = branch_indices
+    e1 = _branches(medium, orientation, omega_1).electric[:, j1]
+    e2 = _branches(medium, orientation, omega_2).electric[:, j2]
+    branches_3 = _branches(medium, orientation, omega_3)
+    e3 = branches_3.electric[:, j3]
+    a1 = 2e8 * np.exp(0.4j)
+    a2 = a1 if first == second else 1e8 * np.exp(-0.9j)
+    # E(t) = Re(e1 a1 e^{-i w1 t} + e2 a2 e^{-i w2 t}) on one base period; for SHG
+    # the one wave a1 e1.
+    time = 2.0 * np.pi / _BASE_OMEGA * np.arange(_GRID_POINTS) / _GRID_POINTS
+    analytic = np.outer(np.exp(-1j * omega_1 * time), e1 * a1)
+    if first != second:
+        analytic += np.outer(np.exp(-1j * omega_2 * time), e2 * a2)
+    polarisation = quadratic_polarisation(d_lab, np.real(analytic))
+    # The phasor at w_3: twice NumPy's ifft at its bin (the phasor convention of
+    # tests/crystal/test_crystal_identities.py).
+    phasor = 2.0 * np.fft.ifft(polarisation, axis=0)[first + second]
+    drive = (source_map(branches_3, np.array(omega_3)) @ phasor)[j3]
+    multiplicity = 0.5 if first == second else 1.0
+    expected = multiplicity * omega_3 / C * branch_coupling(d_lab, e3, e1, e2) * a1 * a2
+    # Relative to the largest the drive could be, (w_3 / c) ||d||_F |a1 a2| with
+    # |e| <= 1: the 64-point transform's bound covers the time-domain products and
+    # the projection; the branch vectors are shared by both sides.
+    largest = omega_3 / C * float(np.linalg.norm(d_lab)) * abs(a1 * a2) * 3.0
+    assert abs(expected) > 1e-3 * largest  # a coupling allowed by symmetry
+    assert_within(drive, expected, fft_bound(_GRID_POINTS), scale=largest)
+
+
+# ---- Refusals ---------------------------------------------------------------------
+
+
+def test_limits_refuse_invalid_arguments_by_name() -> None:
+    good = {
+        "omega_1": _OMEGA_1,
+        "n_1": _N_1,
+        "n_2": _N_2,
+        "d_eff": _D_EFF,
+        "mismatch": 1.0,
+    }
+    with pytest.raises(CrystalError, match="omegas"):
+        coupled_wave_derivative(
+            0.0,
+            np.zeros(3, dtype=np.complex128),
+            omegas=(1.0, 2.0, 4.0),
+            indices=_INDICES,
+            d_eff=_D_EFF,
+            mismatch=0.0,
+        )
+    with pytest.raises(CrystalError, match="indices"):
+        coupled_wave_derivative(
+            0.0,
+            np.zeros(3, dtype=np.complex128),
+            omegas=_OMEGAS,
+            indices=(1.6, -1.0, 1.6),
+            d_eff=_D_EFF,
+            mismatch=0.0,
+        )
+    with pytest.raises(CrystalError, match="amplitudes"):
+        coupled_wave_derivative(
+            0.0,
+            np.array([np.nan, 0.0, 0.0], dtype=np.complex128),
+            omegas=_OMEGAS,
+            indices=_INDICES,
+            d_eff=_D_EFF,
+            mismatch=0.0,
+        )
+    with pytest.raises(CrystalError, match="amplitudes"):
+        # Past the annotation checks, as production calls it.
+        unchecked(shg_derivative)(0.0, np.zeros(3, dtype=np.complex128), **good)
+    with pytest.raises(CrystalError, match="d_eff"):
+        shg_derivative(
+            0.0, np.zeros(2, dtype=np.complex128), **{**good, "d_eff": np.inf}
+        )
+    with pytest.raises(CrystalError, match="omega_1"):
+        shg_derivative(
+            0.0, np.zeros(2, dtype=np.complex128), **{**good, "omega_1": 0.0}
+        )
+    with pytest.raises(CrystalError, match="intensity_1"):
+        shg_undepleted_intensity(**good, intensity_1=-1.0, length=1e-3)
+    with pytest.raises(CrystalError, match="length"):
+        shg_undepleted_intensity(**good, intensity_1=1.0, length=-1e-3)
+    with pytest.raises(CrystalError, match="mismatch"):
+        cascading_phase_rate(**{**good, "mismatch": 0.0}, amplitude_1=1e8)
+    with pytest.raises(CrystalError, match="amplitude_1"):
+        cascading_phase_rate(**good, amplitude_1=complex(np.inf, 0.0))
+    with pytest.raises(CrystalError, match="pump_amplitude"):
+        opa_gain_coefficient(
+            omega_s=_OMEGA_S,
+            omega_i=_OMEGA_I,
+            n_s=_N_S,
+            n_i=_N_I,
+            d_eff=_D_EFF,
+            pump_amplitude=complex(0.0, np.nan),
+            mismatch=0.0,
+        )
+    with pytest.raises(CrystalError, match="e_1"):
+        unchecked(branch_coupling)(
+            np.zeros((3, 6)), np.zeros(3), np.zeros(2), np.zeros(3)
+        )
+    with pytest.raises(CrystalError, match="e_2"):
+        branch_coupling(
+            np.zeros((3, 6)), np.zeros(3), np.zeros(3), np.array([0.0, np.inf, 0.0])
+        )

@@ -24,6 +24,11 @@ phase matching between them. Every refusal raises
   cone of wave normals in which the two forward branches coincide.
 - **The memory**: :mod:`~solprop.crystal.memory`, :func:`crystal_memory`, the bytes
   of each allocation of a run (:class:`CrystalMemory`), by section 6.8's arithmetic.
+- **The analytic limits**: :mod:`~solprop.crystal.limits`, the plane-wave references
+  of section 4.11: the coupled-wave equations :func:`coupled_wave_derivative` and
+  :func:`shg_derivative`, the sinc^2 law :func:`shg_undepleted_intensity`, the
+  parametric gain :func:`opa_gain_coefficient`, the cascaded phase
+  :func:`cascading_phase_rate` and the general :func:`branch_coupling`.
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
@@ -36,6 +41,14 @@ from solprop.crystal.branches import (
     source_map,
 )
 from solprop.crystal.gauge import check_no_degeneracy, optic_axes
+from solprop.crystal.limits import (
+    branch_coupling,
+    cascading_phase_rate,
+    coupled_wave_derivative,
+    opa_gain_coefficient,
+    shg_derivative,
+    shg_undepleted_intensity,
+)
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.memory import CrystalMemory, crystal_memory
 from solprop.crystal.tensor import (
@@ -53,14 +66,20 @@ __all__ = [
     "CrystalOrientation",
     "ForwardBranches",
     "berreman_matrices",
+    "branch_coupling",
+    "cascading_phase_rate",
     "check_no_degeneracy",
     "contract",
+    "coupled_wave_derivative",
     "crystal_memory",
     "expand_contracted",
     "forward_branches",
     "kleinman_defect",
+    "opa_gain_coefficient",
     "optic_axes",
     "rotate_tensor",
+    "shg_derivative",
+    "shg_undepleted_intensity",
     "source_map",
     "symmetric_part",
 ]

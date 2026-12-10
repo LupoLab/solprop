@@ -1,0 +1,560 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The plane-wave analytic limits of second-order mixing (SEP 8 section 4.11).
+
+These closed forms are not part of the model: they are the references against which
+its signs and constants are checked, and the reductions a reader can compare it with.
+
+Conventions (SEP 8 sections 4.0 and 4.11). Subscripts label waves: 1 and 2 are the
+inputs and 3 their sum, ``w_3 = w_1 + w_2``; for SHG wave 1 is the fundamental and
+wave 2 the harmonic, ``w_2 = 2 w_1``; for OPA ``s``, ``i`` and ``p`` are signal, idler
+and pump. All waves share one polarisation direction, and the field is
+
+    E(z, t) = (1/2) sum_r [A_r(z) e^{i (k_r z - w_r t)} + c.c.],
+
+with ``A_r`` the peak (phasor) amplitude in V/m, ``k_r = n_r w_r / c`` and
+``dk = k_3 - k_1 - k_2`` (``k_2 - 2 k_1`` for SHG). The intensity of wave ``r`` is
+``I_r = (1/2) eps0 c n_r |A_r|^2`` in W/m^2. The response is
+``P = 2 eps0 d_eff E^2`` with real ``d_eff`` in m/V.
+
+Derivation, re-done from the scalar equation of SEP 8 section 4.3,
+``dE/dz = i (n w / c) E + i w / (2 eps0 c n) P`` for the phasors ``E = A e^{ikz}``
+and ``P`` at ``w``, so that ``A' = i w / (2 eps0 c n) P e^{-ikz}``:
+
+- *Sum frequency.* The coefficient of ``e^{-i w_3 t}`` in ``E^2`` is
+  ``(1/4) 2 A_1 A_2 e^{i(k_1 + k_2) z}`` (two orderings), and a phasor is twice its
+  coefficient, so ``P_3 = 2 eps0 d_eff A_1 A_2 e^{i(k_1 + k_2) z}`` and
+  ``A_3' = i w_3 d_eff / (n_3 c) A_1 A_2 e^{-i dk z}``. Likewise
+  ``P_1 = 2 eps0 d_eff A_3 A_2^* e^{i(k_3 - k_2) z}`` gives
+  ``A_1' = i w_1 d_eff / (n_1 c) A_3 A_2^* e^{+i dk z}``, and wave 2 by symmetry.
+- *SHG.* The coefficient of ``e^{-2 i w_1 t}`` is ``(1/4) A_1^2`` (one ordering), so
+  ``P_2 = eps0 d_eff A_1^2`` and ``A_2' = i w_2 d_eff / (2 n_2 c) A_1^2 e^{-i dk z}``;
+  the fundamental's ``P_1 = 2 eps0 d_eff A_2 A_1^*`` keeps both orderings.
+- *Invariants.* ``I_r' = eps0 c n_r Re(A_r^* A_r')`` makes every term of
+  ``I_r' / w_r`` equal to ``+- eps0 d_eff Im(A_1 A_2 A_3^* e^{-i dk z})``: the
+  Manley-Rowe relations ``I_1'/w_1 = I_2'/w_2 = -I_3'/w_3``, and ``sum I_r`` constant.
+- *sinc^2 law.* With ``A_1`` constant and ``A_2(0) = 0``,
+  ``A_2(L) = i w_2 d_eff / (2 n_2 c) A_1^2 L e^{-i dk L/2} sinc(dk L / 2)``; with
+  ``|A_1|^2 = 2 I_1 / (eps0 c n_1)`` this is
+  ``I_2 = 2 w_1^2 d_eff^2 I_1^2 L^2 sinc^2(dk L / 2) / (n_1^2 n_2 eps0 c^3)``.
+- *Parametric gain.* With ``A_s = B_s e^{i dk z / 2}`` and ``A_i = B_i e^{i dk z/2}``
+  and a constant pump, ``(B_s, B_i^*)`` obey a linear system with constant
+  coefficients whose eigenvalues ``+-g`` satisfy
+  ``g^2 = w_s w_i d_eff^2 |A_p|^2 / (n_s n_i c^2) - dk^2 / 4``. A seeded signal
+  without idler gains ``1 + Gamma^2 sinh^2(gL) / g^2`` with ``Gamma^2`` the first term:
+  ``cosh^2(gL)`` at ``dk = 0``.
+- *Cascading.* For large ``|dk|`` the driven harmonic is
+  ``A_2 = -w_2 d_eff A_1^2 e^{-i dk z} / (2 n_2 c dk)``, and the fundamental's
+  equation becomes ``A_1' = -i w_1 w_2 d_eff^2 |A_1|^2 A_1 / (2 n_1 n_2 c^2 dk)``:
+  a phase rate of the sign of ``-dk``.
+- *General coupling.* The equal-flux branch equation of SEP 8 section 4.4,
+  ``a_3' = i k_z a_3 + i w_3 / (2 eps0 c) e_3 . P``, with
+  ``P_i = 2 eps0 d_ijk e1_j e2_k a_1 a_2`` (two orderings), gives
+  ``a_3' = i (w_3 / c) (sum_ijk d_ijk e3_i e1_j e2_k) a_1 a_2 e^{-i dk z}`` after the
+  linear phases are removed; half of it for SHG. In an isotropic medium
+  ``e_r = x / sqrt(n_r)`` and ``a_r = sqrt(n_r) A_r`` recover the first equation.
+
+All six agree with SEP 8 section 4.11.
+"""
+
+import cmath
+import math
+
+import numpy as np
+from jaxtyping import Complex, Float
+
+from solprop._validation import finite, positive, shape
+from solprop.constants import EPS0, C
+from solprop.crystal.tensor import expand_contracted
+from solprop.exceptions import CrystalError
+
+__all__ = [
+    "branch_coupling",
+    "cascading_phase_rate",
+    "coupled_wave_derivative",
+    "opa_gain_coefficient",
+    "shg_derivative",
+    "shg_undepleted_intensity",
+]
+
+_FREQUENCY_ROUNDING = 4.0 * np.finfo(float).eps
+"""Largest ``|w_3 - w_1 - w_2| / w_3`` accepted as ``w_3 = w_1 + w_2``.
+
+The rounded sum of two positive frequencies is within half an ulp of exact; four
+epsilons also accept a sum formed from wavelengths. A larger defect is another process.
+"""
+
+
+def _amplitudes(amplitudes: np.ndarray, count: int) -> np.ndarray:
+    """Refuse amplitudes of the wrong shape or with a non-finite entry."""
+    amplitudes = np.asarray(amplitudes, dtype=np.complex128)
+    shape(amplitudes.shape, (count,), "amplitudes", CrystalError)
+    if not np.all(np.isfinite(amplitudes)):
+        msg = f"amplitudes must be finite, got {amplitudes!r}"
+        raise CrystalError(msg)
+    return amplitudes
+
+
+def _non_negative(value: float, name: str) -> float:
+    """Return a finite, non-negative number, or refuse it by name."""
+    number = finite(value, name, CrystalError)
+    if number < 0.0:
+        msg = f"{name} must be non-negative, got {value!r}"
+        raise CrystalError(msg)
+    return number
+
+
+def _finite_complex(value: complex, name: str) -> complex:
+    """Return a finite complex number, or refuse it by name."""
+    number = complex(value)
+    if not cmath.isfinite(number):
+        msg = f"{name} must be finite, got {value!r}"
+        raise CrystalError(msg)
+    return number
+
+
+def coupled_wave_derivative(
+    z: float,
+    amplitudes: Complex[np.ndarray, "3"],
+    *,
+    omegas: tuple[float, float, float],
+    indices: tuple[float, float, float],
+    d_eff: float,
+    mismatch: float,
+) -> Complex[np.ndarray, "3"]:
+    r"""Return ``dA_r/dz`` of the collinear sum-frequency coupled-wave equations.
+
+    The three equations of SEP 8 section 4.11 (derived in the module docstring), for
+    a transparent, lossless medium and ``w_3 = w_1 + w_2``:
+
+    - ``A_1' = i w_1 d_eff / (n_1 c) A_3 A_2^* e^{+i dk z}``,
+    - ``A_2' = i w_2 d_eff / (n_2 c) A_3 A_1^* e^{+i dk z}``,
+    - ``A_3' = i w_3 d_eff / (n_3 c) A_1 A_2 e^{-i dk z}``.
+
+    ``A_r`` is the peak amplitude of ``E = (1/2) (A_r e^{i(k_r z - w_r t)} + c.c.)``,
+    and wave ``r`` carries ``I_r = (1/2) eps0 c n_r |A_r|^2``. The signature suits
+    :func:`scipy.integrate.solve_ivp`.
+
+    Parameters
+    ----------
+    z : float
+        The position in m, finite.
+    amplitudes : numpy.ndarray
+        ``(A_1, A_2, A_3)`` in V/m, shape (3,), complex, finite.
+    omegas : tuple of float
+        ``(w_1, w_2, w_3)`` in rad/s, finite and positive, with ``w_3 = w_1 + w_2``
+        to four machine epsilons of ``w_3``.
+    indices : tuple of float
+        ``(n_1, n_2, n_3)``, the refractive indices, finite and positive.
+    d_eff : float
+        The effective coefficient in m/V, finite (either sign).
+    mismatch : float
+        ``dk = k_3 - k_1 - k_2`` in rad/m, finite.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(A_1', A_2', A_3')`` in V/m^2, shape (3,), complex.
+
+    Raises
+    ------
+    CrystalError
+        If an argument is not finite, a frequency or index is not positive, the
+        frequencies do not add up, or `amplitudes` is not of shape (3,).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import coupled_wave_derivative
+    >>> omega = 2 * np.pi * C / 1e-6
+    >>> rate = coupled_wave_derivative(
+    ...     0.0, np.array([1e8, 1e8, 0.0], dtype=complex),
+    ...     omegas=(omega, omega, 2 * omega), indices=(1.5, 1.5, 1.5),
+    ...     d_eff=2e-12, mismatch=0.0)
+    >>> f"{rate[2].imag:.4e}"  # w_3 d_eff A_1 A_2 / (n_3 c)
+    '1.6755e+11'
+    """
+    z = finite(z, "z", CrystalError)
+    omega_1, omega_2, omega_3 = (
+        positive(omega, f"omegas[{r}]", CrystalError) for r, omega in enumerate(omegas)
+    )
+    if abs(omega_3 - omega_1 - omega_2) > _FREQUENCY_ROUNDING * omega_3:
+        msg = f"omegas must satisfy omega_3 = omega_1 + omega_2, got {omegas!r}"
+        raise CrystalError(msg)
+    n_1, n_2, n_3 = (
+        positive(n, f"indices[{r}]", CrystalError) for r, n in enumerate(indices)
+    )
+    d_eff = finite(d_eff, "d_eff", CrystalError)
+    mismatch = finite(mismatch, "mismatch", CrystalError)
+    a_1, a_2, a_3 = _amplitudes(amplitudes, 3)
+    phase = cmath.exp(1j * mismatch * z)
+    return np.array(
+        [
+            1j * omega_1 * d_eff / (n_1 * C) * a_3 * np.conj(a_2) * phase,
+            1j * omega_2 * d_eff / (n_2 * C) * a_3 * np.conj(a_1) * phase,
+            1j * omega_3 * d_eff / (n_3 * C) * a_1 * a_2 * phase.conjugate(),
+        ]
+    )
+
+
+def shg_derivative(
+    z: float,
+    amplitudes: Complex[np.ndarray, "2"],
+    *,
+    omega_1: float,
+    n_1: float,
+    n_2: float,
+    d_eff: float,
+    mismatch: float,
+) -> Complex[np.ndarray, "2"]:
+    r"""Return ``dA_r/dz`` of the second-harmonic coupled-wave pair.
+
+    SEP 8 section 4.11, with ``w_2 = 2 w_1``: the harmonic's polarisation has one
+    ordering of ``A_1 A_1``, hence the factor one half,
+
+    - ``A_1' = i w_1 d_eff / (n_1 c) A_2 A_1^* e^{+i dk z}``,
+    - ``A_2' = i w_2 d_eff / (2 n_2 c) A_1^2 e^{-i dk z}``.
+
+    ``A_r`` is the peak amplitude of ``E = (1/2) (A_r e^{i(k_r z - w_r t)} + c.c.)``,
+    and wave ``r`` carries ``I_r = (1/2) eps0 c n_r |A_r|^2``; ``I_1 + I_2`` is
+    conserved.
+
+    Parameters
+    ----------
+    z : float
+        The position in m, finite.
+    amplitudes : numpy.ndarray
+        ``(A_1, A_2)``, fundamental and harmonic, in V/m, shape (2,), complex, finite.
+    omega_1 : float
+        The fundamental's angular frequency in rad/s, finite and positive.
+    n_1, n_2 : float
+        The refractive indices of the fundamental and the harmonic, finite and
+        positive.
+    d_eff : float
+        The effective coefficient in m/V, finite (either sign).
+    mismatch : float
+        ``dk = k_2 - 2 k_1`` in rad/m, finite.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(A_1', A_2')`` in V/m^2, shape (2,), complex.
+
+    Raises
+    ------
+    CrystalError
+        If an argument is not finite, the frequency or an index is not positive, or
+        `amplitudes` is not of shape (2,).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import shg_derivative
+    >>> omega = 2 * np.pi * C / 1e-6
+    >>> rate = shg_derivative(
+    ...     0.0, np.array([1e8, 0.0], dtype=complex), omega_1=omega, n_1=1.5,
+    ...     n_2=1.5, d_eff=2e-12, mismatch=0.0)
+    >>> f"{rate[1].imag:.4e}"  # w_2 d_eff A_1^2 / (2 n_2 c), half the SFG value
+    '8.3776e+10'
+    """
+    z = finite(z, "z", CrystalError)
+    omega_1 = positive(omega_1, "omega_1", CrystalError)
+    n_1 = positive(n_1, "n_1", CrystalError)
+    n_2 = positive(n_2, "n_2", CrystalError)
+    d_eff = finite(d_eff, "d_eff", CrystalError)
+    mismatch = finite(mismatch, "mismatch", CrystalError)
+    a_1, a_2 = _amplitudes(amplitudes, 2)
+    omega_2 = 2.0 * omega_1
+    phase = cmath.exp(1j * mismatch * z)
+    return np.array(
+        [
+            1j * omega_1 * d_eff / (n_1 * C) * a_2 * np.conj(a_1) * phase,
+            1j * omega_2 * d_eff / (2.0 * n_2 * C) * a_1 * a_1 * phase.conjugate(),
+        ]
+    )
+
+
+def shg_undepleted_intensity(
+    *,
+    omega_1: float,
+    n_1: float,
+    n_2: float,
+    d_eff: float,
+    intensity_1: float,
+    length: float,
+    mismatch: float,
+) -> float:
+    r"""Return the harmonic intensity of undepleted plane-wave SHG, the sinc^2 law.
+
+    SEP 8 section 4.11:
+    ``I_2(L) = 2 w_1^2 d_eff^2 I_1^2 L^2 sinc^2(dk L / 2) / (n_1^2 n_2 eps0 c^3)``,
+    with ``sinc x = sin x / x``, a constant fundamental and no injected harmonic.
+    Intensities are ``I_r = (1/2) eps0 c n_r |A_r|^2`` for the peak amplitude ``A_r``
+    of ``E = (1/2) (A_r e^{i(k_r z - w_r t)} + c.c.)``. Valid while ``I_2 << I_1``;
+    the relative error is of the order of the phase-matched conversion.
+
+    Parameters
+    ----------
+    omega_1 : float
+        The fundamental's angular frequency in rad/s, finite and positive.
+    n_1, n_2 : float
+        The refractive indices of the fundamental and the harmonic, finite and
+        positive.
+    d_eff : float
+        The effective coefficient in m/V, finite.
+    intensity_1 : float
+        The fundamental's intensity in W/m^2, finite and non-negative.
+    length : float
+        The crystal length in m, finite and non-negative.
+    mismatch : float
+        ``dk = k_2 - 2 k_1`` in rad/m, finite.
+
+    Returns
+    -------
+    float
+        ``I_2(L)`` in W/m^2.
+
+    Raises
+    ------
+    CrystalError
+        If an argument is not finite, the frequency or an index is not positive, or
+        the intensity or length is negative.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import shg_undepleted_intensity
+    >>> peak = shg_undepleted_intensity(
+    ...     omega_1=2 * np.pi * C / 1064e-9, n_1=1.65, n_2=1.67, d_eff=2e-12,
+    ...     intensity_1=1e13, length=1e-3, mismatch=0.0)
+    >>> f"{peak / 1e13:.3e}"  # the conversion
+    '2.312e-01'
+    """
+    omega_1 = positive(omega_1, "omega_1", CrystalError)
+    n_1 = positive(n_1, "n_1", CrystalError)
+    n_2 = positive(n_2, "n_2", CrystalError)
+    d_eff = finite(d_eff, "d_eff", CrystalError)
+    intensity_1 = _non_negative(intensity_1, "intensity_1")
+    length = _non_negative(length, "length")
+    mismatch = finite(mismatch, "mismatch", CrystalError)
+    # numpy's sinc is sin(pi x) / (pi x): its argument is dk L / (2 pi).
+    sinc = float(np.sinc(mismatch * length / (2.0 * math.pi)))
+    return (
+        2.0
+        * omega_1**2
+        * d_eff**2
+        / (n_1**2 * n_2 * EPS0 * C**3)
+        * intensity_1**2
+        * length**2
+        * sinc**2
+    )
+
+
+def opa_gain_coefficient(
+    *,
+    omega_s: float,
+    omega_i: float,
+    n_s: float,
+    n_i: float,
+    d_eff: float,
+    pump_amplitude: complex,
+    mismatch: float,
+) -> complex:
+    r"""Return the field gain coefficient ``g`` of plane-wave parametric amplification.
+
+    SEP 8 section 4.11, a constant pump:
+    ``g^2 = w_s w_i d_eff^2 |A_p|^2 / (n_s n_i c^2) - dk^2 / 4``, and ``g`` is its
+    principal square root, real and non-negative above threshold and ``i`` times a
+    positive number below it (the signal then oscillates). A seeded signal without
+    idler gains ``1 + Gamma^2 sinh^2(gL) / g^2``, ``Gamma^2`` the first term:
+    ``cosh^2(gL)`` at ``dk = 0``. ``A_p`` is the peak amplitude of
+    ``E = (1/2) (A_p e^{i(k_p z - w_p t)} + c.c.)``, of intensity
+    ``(1/2) eps0 c n_p |A_p|^2``.
+
+    Parameters
+    ----------
+    omega_s, omega_i : float
+        The signal and idler angular frequencies in rad/s, finite and positive.
+    n_s, n_i : float
+        Their refractive indices, finite and positive.
+    d_eff : float
+        The effective coefficient in m/V, finite.
+    pump_amplitude : complex
+        ``A_p`` in V/m, finite; only its modulus enters.
+    mismatch : float
+        ``dk = k_p - k_s - k_i`` in rad/m, finite.
+
+    Returns
+    -------
+    complex
+        ``g`` in 1/m.
+
+    Raises
+    ------
+    CrystalError
+        If an argument is not finite, or a frequency or index is not positive.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import opa_gain_coefficient
+    >>> parameters = dict(
+    ...     omega_s=2 * np.pi * C / 1.5e-6, omega_i=2 * np.pi * C / 3e-6, n_s=1.6,
+    ...     n_i=1.58, d_eff=2e-12, pump_amplitude=5e8)
+    >>> g = opa_gain_coefficient(**parameters, mismatch=0.0)
+    >>> f"{g.real:.2f} {g.imag:.1f}"
+    '1862.88 0.0'
+    >>> opa_gain_coefficient(**parameters, mismatch=1e4).real  # below threshold
+    0.0
+    """
+    omega_s = positive(omega_s, "omega_s", CrystalError)
+    omega_i = positive(omega_i, "omega_i", CrystalError)
+    n_s = positive(n_s, "n_s", CrystalError)
+    n_i = positive(n_i, "n_i", CrystalError)
+    d_eff = finite(d_eff, "d_eff", CrystalError)
+    pump = _finite_complex(pump_amplitude, "pump_amplitude")
+    mismatch = finite(mismatch, "mismatch", CrystalError)
+    squared = (
+        omega_s * omega_i * d_eff**2 * abs(pump) ** 2 / (n_s * n_i * C**2)
+        - mismatch**2 / 4.0
+    )
+    # A zero imaginary part of +0.0 puts the root of a negative g^2 on +i.
+    return cmath.sqrt(complex(squared, 0.0))
+
+
+def cascading_phase_rate(
+    *,
+    omega_1: float,
+    n_1: float,
+    n_2: float,
+    d_eff: float,
+    mismatch: float,
+    amplitude_1: complex,
+) -> float:
+    r"""Return the cascaded phase rate of the fundamental in strongly mismatched SHG.
+
+    SEP 8 section 4.11, with ``w_2 = 2 w_1``:
+    ``-w_1 w_2 d_eff^2 |A_1|^2 / (2 n_1 n_2 c^2 dk)``, a Kerr-like phase per unit
+    length, negative (self-defocusing) for ``dk > 0``. Valid for
+    ``|dk| L >> 1`` and low conversion; the free harmonic adds a relative error of up
+    to ``1 / (|dk| L)``. ``A_1`` is the peak amplitude of
+    ``E = (1/2) (A_1 e^{i(k_1 z - w_1 t)} + c.c.)``, of intensity
+    ``(1/2) eps0 c n_1 |A_1|^2``.
+
+    Parameters
+    ----------
+    omega_1 : float
+        The fundamental's angular frequency in rad/s, finite and positive.
+    n_1, n_2 : float
+        The refractive indices of the fundamental and the harmonic, finite and
+        positive.
+    d_eff : float
+        The effective coefficient in m/V, finite.
+    mismatch : float
+        ``dk = k_2 - 2 k_1`` in rad/m, finite and nonzero.
+    amplitude_1 : complex
+        ``A_1`` in V/m, finite; only its modulus enters.
+
+    Returns
+    -------
+    float
+        The phase rate ``d arg(A_1) / dz`` in rad/m.
+
+    Raises
+    ------
+    CrystalError
+        If an argument is not finite, the frequency or an index is not positive, or
+        `mismatch` is zero.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import cascading_phase_rate
+    >>> rate = cascading_phase_rate(
+    ...     omega_1=2 * np.pi * C / 1064e-9, n_1=1.65, n_2=1.67, d_eff=2e-12,
+    ...     mismatch=2e5, amplitude_1=1e9)
+    >>> f"{rate:.4f}"  # rad/m
+    '-253.1081'
+    """
+    omega_1 = positive(omega_1, "omega_1", CrystalError)
+    n_1 = positive(n_1, "n_1", CrystalError)
+    n_2 = positive(n_2, "n_2", CrystalError)
+    d_eff = finite(d_eff, "d_eff", CrystalError)
+    mismatch = finite(mismatch, "mismatch", CrystalError)
+    if mismatch == 0.0:
+        msg = f"mismatch must be nonzero for a cascaded phase, got {mismatch!r}"
+        raise CrystalError(msg)
+    amplitude = _finite_complex(amplitude_1, "amplitude_1")
+    omega_2 = 2.0 * omega_1
+    return (
+        -omega_1
+        * omega_2
+        * d_eff**2
+        * abs(amplitude) ** 2
+        / (2.0 * n_1 * n_2 * C**2 * mismatch)
+    )
+
+
+def branch_coupling(
+    d_lab: Float[np.ndarray, "3 6"],
+    e_3: Float[np.ndarray, "3"],
+    e_1: Float[np.ndarray, "3"],
+    e_2: Float[np.ndarray, "3"],
+) -> float:
+    r"""Return the coupling ``sum_ijk d_ijk e3_i e1_j e2_k`` of three branch fields.
+
+    SEP 8 section 4.11, last display: for plane waves on given branches, with
+    ``e_r`` the equal-flux branch field of wave ``r`` (the columns of
+    :attr:`~solprop.crystal.ForwardBranches.electric`) and ``a_r`` its branch
+    amplitude with the linear phase removed,
+    ``a_3' = i (w_3 / c) C a_1 a_2 e^{-i dk z}`` with ``C`` this coupling, and half
+    of it for SHG, where waves 1 and 2 are one wave. A branch amplitude carries the
+    flux ``(1/2) eps0 c |a_r|^2``; in an isotropic medium ``a_r = sqrt(n_r) A_r`` and
+    ``C = d_eff / sqrt(n_1 n_2 n_3)``.
+
+    Parameters
+    ----------
+    d_lab : numpy.ndarray
+        The contracted tensor in the laboratory frame in m/V, shape (3, 6), columns
+        in the order (xx, yy, zz, yz, xz, xy), finite.
+    e_3, e_1, e_2 : numpy.ndarray
+        The equal-flux branch fields of the generated wave and the two inputs,
+        dimensionless, shape (3,), real, finite, in the frame of `d_lab`.
+
+    Returns
+    -------
+    float
+        The coupling in m/V.
+
+    Raises
+    ------
+    CrystalError
+        If an argument has the wrong shape or a non-finite entry.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import branch_coupling
+    >>> d = np.zeros((3, 6))
+    >>> d[0, 0] = 2e-12  # d_xxx
+    >>> e = np.array([1.0, 0.0, 0.0]) / np.sqrt(1.5)  # x in an index of 1.5
+    >>> f"{branch_coupling(d, e, e, e):.4e}"  # d_xxx / 1.5^(3/2)
+    '1.0887e-12'
+    """
+    d3 = expand_contracted(d_lab)
+    fields = []
+    for name, given in (("e_3", e_3), ("e_1", e_1), ("e_2", e_2)):
+        field = np.asarray(given, dtype=np.float64)
+        shape(field.shape, (3,), name, CrystalError)
+        if not np.all(np.isfinite(field)):
+            msg = f"{name} must be finite, got {field!r}"
+            raise CrystalError(msg)
+        fields.append(field)
+    return float(np.einsum("ijk,i,j,k->", d3, *fields))
