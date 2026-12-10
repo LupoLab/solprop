@@ -7,7 +7,8 @@ rate hundreds of times the axial one, and a strong field on a fixed schedule (a
 transverse index profile's lattice, `LowStorageRungeKutta()`) diverged, its energy
 rising, the finer the grid the sooner. Columns inside the aperture are unchanged bit for
 bit; a run whose columns all lie within 60° of the axis gives the same result as before.
-`SimulationSettings(nonlinear_aperture=...)` sets the angle in rad, recorded in the run's
-configuration when given; `math.pi / 2` restores the exact prefactor. The separable
+`SimulationSettings(nonlinear_aperture=...)` sets the angle in rad; a spatial run records
+it in its configuration at its default too, so a checkpoint of the exact prefactor does
+not resume under the bound; `math.pi / 2` restores the exact prefactor. The separable
 operator gains an `aperture` vector (`SeparableOperator.aperture`, the native problem's
 `Spatial.aperture`).

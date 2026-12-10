@@ -35,6 +35,7 @@ from solprop.profiles import Linear
 from solprop.pulses import GaussianPulse
 from solprop.spatial import (
     EVANESCENT_RATE,
+    NONLINEAR_APERTURE,
     SpatialDispersion,
     SpatialFlux,
     SpatialMedium,
@@ -582,4 +583,6 @@ def test_the_nonlinear_aperture_reaches_the_operator_and_the_record():
     assert not np.array_equal(before[1], after[1])
     assert np.max(np.abs(after[1])) < np.max(np.abs(before[1]))
     assert exact.metadata().configuration["nonlinear_aperture"] == math.pi / 2
-    assert "nonlinear_aperture" not in line(step=None).metadata().configuration
+    # Recorded at its default too, which changed the model of a run leaving it unset.
+    default_record = line(step=None).metadata().configuration
+    assert default_record["nonlinear_aperture"] == NONLINEAR_APERTURE

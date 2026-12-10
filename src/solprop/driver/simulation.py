@@ -205,7 +205,7 @@ from solprop.physdata.selection import MaterialLog, MaterialManifest, MaterialSe
 from solprop.physdata.sellmeier import GasSusceptibility
 from solprop.profiles import ZProfile
 from solprop.pulses import PlanarPulse, Pulse, SpatialPulse, SpatialPulseSum
-from solprop.spatial import SpatialDispersion, SpatialMedium
+from solprop.spatial import NONLINEAR_APERTURE, SpatialDispersion, SpatialMedium
 from solprop.stats import StatsSpec, default_spec
 from solprop.stepper.controller import PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
@@ -1574,8 +1574,6 @@ class Simulation(Displayed):
         # stays short. A collar as its two numbers.
         if self.settings.evanescent_rate is not None:
             configuration["evanescent_rate"] = self.settings.evanescent_rate
-        if self.settings.nonlinear_aperture is not None:
-            configuration["nonlinear_aperture"] = self.settings.nonlinear_aperture
         if self.settings.spatial_absorber is not None:
             configuration["spatial_absorber"] = self.settings.spatial_absorber
         if self.settings.adiabatic_accuracy is not None:
@@ -1586,6 +1584,13 @@ class Simulation(Displayed):
         if _quiet_collar(self.settings):
             configuration["quiet_collar"] = True
         if self.spatial_grid is not None:
+            # Recorded at its default too: the default bound changed the source model of
+            # a run that left it unset, which the resume key must tell apart.
+            configuration["nonlinear_aperture"] = (
+                NONLINEAR_APERTURE
+                if self.settings.nonlinear_aperture is None
+                else self.settings.nonlinear_aperture
+            )
             configuration.update(
                 spatial_grid=self.spatial_grid, medium=self.medium, frame=self.frame
             )

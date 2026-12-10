@@ -349,7 +349,7 @@ class SimulationSettings(Displayed):
         axial one (the [free-space model](../guide/free-space/model.md)). ``None``,
         the default, keeps :data:`solprop.spatial.NONLINEAR_APERTURE` (60 degrees);
         ``math.pi / 2`` keeps the exact prefactor on every propagating column.
-        Refused without a spatial grid.
+        Refused without a spatial grid; a spatial run records it at its default too.
     spatial_absorber : solprop.boundaries.SpatialAbsorber, False or None
         The transverse boundary of a free-space run (SEP 40). ``None``, the default,
         is ``SpatialAbsorber(real_space=False)``: a wall or a wrap at the grid's
