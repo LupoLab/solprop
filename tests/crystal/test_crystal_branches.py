@@ -29,8 +29,9 @@ import pytest
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
+import solprop.crystal.branches as branches_module
 from bounds import assert_within, gamma
-from builders import biaxial_medium, uniaxial_medium
+from builders import biaxial_medium, scaled_berreman, uniaxial_medium
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -114,13 +115,6 @@ def _solve(permittivity, k_x, k_y, omega: object = _OMEGA) -> ForwardBranches:
     )
 
 
-def _scaled_berreman(permittivity, k_x, k_y):
-    k_matrix, c_matrix = berreman_matrices(
-        permittivity, np.asarray(_OMEGA), np.asarray(k_x), np.asarray(k_y)
-    )
-    return k_matrix * _SCALE[:, None] / _SCALE[None, :], c_matrix
-
-
 def _psi(branches: ForwardBranches) -> np.ndarray:
     """Return the branch vectors (e_x, e_y, h_x, h_y) as columns, SI units."""
     return np.concatenate(
@@ -140,7 +134,7 @@ def _flux_of_columns(vectors: np.ndarray) -> np.ndarray:
 
 def _conditioning(permittivity, k_x, k_y) -> float:
     """Return cond(V) ||K|| / (omega / c) of the scaled Berreman eigenproblem."""
-    scaled, _ = _scaled_berreman(permittivity, k_x, k_y)
+    scaled, _ = scaled_berreman(permittivity, _OMEGA, k_x, k_y)
     _, vectors = np.linalg.eig(scaled)
     return float(np.linalg.cond(vectors) * np.linalg.norm(scaled, 2) / _K0)
 
@@ -446,7 +440,7 @@ def test_source_map_equals_the_projected_berreman_source(sample):
     # first two columns of the eigenvector matrix and the backward ones as the rest,
     # the forward rows of its inverse times C are omega / (2 eps0 c) F_E^T.
     branches = _solve(sample.permittivity, sample.k_x, sample.k_y)
-    _, c_matrix = _scaled_berreman(sample.permittivity, sample.k_x, sample.k_y)
+    _, c_matrix = scaled_berreman(sample.permittivity, _OMEGA, sample.k_x, sample.k_y)
     backward = _backward_vectors(sample.permittivity, sample.k_x, sample.k_y)
     full = np.concatenate([_psi(branches), backward], axis=-1)
     # Inverted in the scaled basis, where the columns are balanced: inv(W V) W.
@@ -524,7 +518,7 @@ def test_observables_are_invariant_under_a_common_rotation_about_z(sample, angle
     # pair, flux-orthonormal by construction. The factor is capped at
     # _GAP_FACTOR_CAP, a test value, by excluding samples within about 6e-4
     # omega / c of an optic axis's degeneracy, so the bound stays near 1e-9.
-    scaled, _ = _scaled_berreman(sample.permittivity, sample.k_x, sample.k_y)
+    scaled, _ = scaled_berreman(sample.permittivity, _OMEGA, sample.k_x, sample.k_y)
     gap = abs(before.k_z[0] - before.k_z[1])
     gap_factor = max(1.0, float(np.linalg.norm(scaled, 2)) / gap)
     assume(gap_factor <= _GAP_FACTOR_CAP)
@@ -595,9 +589,42 @@ def test_forward_branches_broadcast_over_leading_axes():
             assert np.array_equal(branches.magnetic[i, j], single.magnetic)
 
 
+def test_a_failed_cholesky_step_is_refused_naming_the_sample(monkeypatch):
+    # Not a statement of SEP 8: the Cholesky step of the Ritz projection needs the
+    # forward subspace's flux Gram matrix positive definite, which separated,
+    # propagating roots guarantee. A subspace of negative flux, put in place of the
+    # solver's, makes it fail: the failure is a CrystalError naming the sample, not
+    # NumPy's LinAlgError.
+    negative = np.array([[1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [-1.0, 0.0]])
+
+    def _negative_subspace(scaled, backward_roots):
+        return np.broadcast_to(negative, (scaled.shape[0], 4, 2))
+
+    monkeypatch.setattr(branches_module, "_forward_subspace", _negative_subspace)
+    with pytest.raises(
+        CrystalError,
+        match=r"flux Gram matrix of the forward subspace must be positive definite, "
+        r"got a smallest eigenvalue of -2\.0 at omega=",
+    ):
+        _solve(2.25 * np.eye(3), 0.0, 0.0)
+
+
+def test_forward_branches_compare_and_hash_by_identity():
+    # Not a statement of SEP 8: a table holds arrays, whose == has no single truth
+    # value, so two tables compare by identity, as CrystalMedium does, and can be
+    # held in sets and as dictionary keys.
+    first = _solve(2.25 * np.eye(3), 0.0, 0.0)
+    second = _solve(2.25 * np.eye(3), 0.0, 0.0)
+    alias = first
+    assert first == alias
+    assert first != second
+    assert hash(first) == hash(alias)
+    assert len({first, second}) == 2
+
+
 def test_forward_branches_are_read_only():
-    # Not a statement of SEP 8: the Phase 0 plan makes the solver's results
-    # immutable, so a consumer cannot change another's tables in place.
+    # Not a statement of SEP 8: the solver's results are immutable, so that a
+    # consumer cannot change another's tables in place.
     branches = _solve(2.25 * np.eye(3), 0.0, 0.0)
     for array in (branches.k_z, branches.electric, branches.magnetic):
         assert not array.flags.writeable

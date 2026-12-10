@@ -95,7 +95,7 @@ from dataclasses import dataclass
 import numpy as np
 from jaxtyping import Float
 
-from solprop._validation import positive
+from solprop._validation import positive, real_finite
 from solprop.constants import EPS0, C
 from solprop.exceptions import CrystalError
 
@@ -147,19 +147,6 @@ FLUX_FORM: Float[np.ndarray, "4 4"] = np.array(
 H_y)`` with ``E`` in V/m and ``H`` in A/m (SEP 8 section 4.2). Read-only.
 """
 FLUX_FORM.setflags(write=False)
-
-
-def _real_finite(value: np.ndarray, name: str) -> np.ndarray:
-    """Return `value` as float64, refusing a complex or non-finite entry by name."""
-    array = np.asarray(value)
-    if np.iscomplexobj(array):
-        msg = f"{name} must be real, got {array!r}"
-        raise CrystalError(msg)
-    array = array.astype(np.float64, copy=False)
-    if not np.all(np.isfinite(array)):
-        msg = f"{name} must be finite, got {array!r}"
-        raise CrystalError(msg)
-    return array
 
 
 def berreman_matrices(
@@ -225,16 +212,16 @@ def berreman_matrices(
     >>> [f"{root:.6f}" for root in roots]
     ['-1.500000', '-1.500000', '1.500000', '1.500000']
     """
-    permittivity = _real_finite(permittivity, "permittivity")
+    permittivity = real_finite(permittivity, "permittivity", CrystalError)
     if permittivity.ndim < 2 or permittivity.shape[-2:] != (3, 3):
         msg = f"permittivity must have shape (..., 3, 3), got {permittivity.shape}"
         raise CrystalError(msg)
-    omega = _real_finite(omega, "omega")
+    omega = real_finite(omega, "omega", CrystalError)
     if not np.all(omega > 0.0):
         msg = f"omega must be positive, got {omega!r}"
         raise CrystalError(msg)
-    k_x = _real_finite(k_x, "k_x")
-    k_y = _real_finite(k_y, "k_y")
+    k_x = real_finite(k_x, "k_x", CrystalError)
+    k_y = real_finite(k_y, "k_y", CrystalError)
     if not np.all(permittivity[..., 2, 2] > 0.0):
         msg = (
             f"permittivity[..., 2, 2] must be positive, got {permittivity[..., 2, 2]!r}"
@@ -304,7 +291,7 @@ def berreman_matrices(
     return k_matrix, c_matrix
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class ForwardBranches:
     """The two forward branches of each sample, with their equal-flux fields.
 
@@ -314,7 +301,8 @@ class ForwardBranches:
     ``eps0 c |a_j|^2 / 2``, as a vacuum plane wave of field ``a_j`` would (SEP 8
     section 4.4). Branch 0 is the slow one, ``k_z[..., 0] >= k_z[..., 1]``. The
     sign of each column is the eigensolver's; no gauge is applied. The arrays are
-    read-only.
+    read-only. Two tables compare by identity and hash by it, as arrays have no
+    single truth value to compare by.
 
     Attributes
     ----------
@@ -326,6 +314,26 @@ class ForwardBranches:
     magnetic : numpy.ndarray
         ``h_j = k_j x e_j / (omega mu0)`` with ``k_j = (k_x, k_y, k_{z,j})``, in S,
         shape (..., 3, 2), real.
+
+    Examples
+    --------
+    A table is what :func:`forward_branches` returns; here two samples of a
+    uniaxial crystal at normal incidence, its axis along the laboratory ``x``:
+
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import forward_branches
+    >>> omega = np.full(2, 2 * np.pi * C / 1e-6)
+    >>> table = forward_branches(
+    ...     np.diag([1.6**2, 1.5**2, 1.5**2]), omega, np.zeros(2), np.zeros(2),
+    ...     separation_margin=1e-3,
+    ... )
+    >>> table.k_z.shape, table.electric.shape, table.magnetic.shape
+    ((2, 2), (2, 3, 2), (2, 3, 2))
+    >>> np.round(table.k_z[0] / (omega[0] / C), 6)  # slow (n = 1.6) first
+    array([1.6, 1.5])
+    >>> table == table, hash(table) == hash(table)
+    (True, True)
     """
 
     k_z: Float[np.ndarray, "... 2"]
@@ -471,7 +479,22 @@ def forward_branches(
         )
         raise CrystalError(msg)
 
-    k_z, branch_vectors = _ritz_pairs(scaled, _forward_subspace(scaled, backward_roots))
+    subspace = _forward_subspace(scaled, backward_roots)
+    try:
+        k_z, branch_vectors = _ritz_pairs(scaled, subspace)
+    except np.linalg.LinAlgError as error:
+        # The forward subspace of separated, propagating roots carries positive flux,
+        # so its flux Gram matrix is positive definite and the Cholesky step cannot
+        # fail on a sample that passed the checks above; if it does, the sample is
+        # named here rather than left to NumPy's error. The least definite is named.
+        gram = np.swapaxes(subspace, -1, -2) @ FLUX_FORM @ subspace
+        smallest = np.linalg.eigvalsh(0.5 * (gram + np.swapaxes(gram, -1, -2)))[:, 0]
+        first, sample = _first_sample(smallest == np.min(smallest), omega, k_x, k_y)
+        msg = (
+            "the flux Gram matrix of the forward subspace must be positive definite, "
+            f"got a smallest eigenvalue of {float(smallest[first])!r} {sample}"
+        )
+        raise CrystalError(msg) from error
     electric, magnetic = _branch_fields(branch_vectors, eps, omega, k_x, k_y)
     electric = electric.reshape(*batch, 3, 2)
     magnetic = magnetic.reshape(*batch, 3, 2)
@@ -525,7 +548,7 @@ def source_map(
     >>> source_map(branches, omega).shape
     (2, 3)
     """
-    omega = _real_finite(omega, "omega")
+    omega = real_finite(omega, "omega", CrystalError)
     if not np.all(omega > 0.0):
         msg = f"omega must be positive, got {omega!r}"
         raise CrystalError(msg)
