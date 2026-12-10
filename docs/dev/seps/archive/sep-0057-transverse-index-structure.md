@@ -1651,7 +1651,7 @@ elements and not of this proposal; it is issue #980.
     scaling to its full width are not measured.
   - *The one-thread rows are the Xeon's alone,* and the recorded hardware of
     `docs/dev/benchmarking.md` was not run as a set: the ratios were measured on the
-    Zen 5, the Xeon and two devices.
+    Zen 5, the Xeon (at 1, 18 and 36 threads) and two devices.
   - *The H200 was not available* at DigitalOcean that day (no region offered it). The
     devices are an NVIDIA A40 on the cluster (qualification, V14) and an AMD Instinct
     MI325X, rented (timing and V14 again); an NVIDIA H100, rented, took the
@@ -1722,6 +1722,19 @@ elements and not of this proposal; it is issue #980.
     On the device the radial profile costs more than on a CPU (1.51 against 1.07);
     its small products on the bins were not profiled there. The device is 4 to 19
     times faster than the Zen 5 at 64 threads.
+  - **The Xeon at 18 and 36 threads** (Intel Xeon Gold 6240, exclusive node, CI wheel
+    of 3121778a, so before the radial chunk budget and projection; medians of three):
+
+    | Case | 18 threads | ratio | 36 threads | ratio |
+    |---|---:|---:|---:|---:|
+    | `index_radial` | 12.05 s / 11.26 s | 1.07 | 12.89 s / 11.47 s | 1.12 |
+    | `index_cartesian_128` | 78.31 s / 49.44 s | 1.58 | 59.42 s / 40.25 s | 1.48 |
+    | `index_cartesian_128_envelope` | 314.3 s / 155.8 s | 2.02 | 236.9 s / 143.0 s | 1.66 |
+    | `…_envelope_raman` | 392.2 s / 232.3 s | 1.69 | 316.1 s / 188.6 s | 1.68 |
+    | `index_radial_taper` | 14.90 s | 1.32 | 15.74 s | 1.37 |
+
+    As on the Zen 5, the radial target is met everywhere and the Cartesian one is
+    missed at the smaller thread count and met at the larger.
   - **One thread** (Intel Xeon Gold 6240, exclusive node, CI wheel of 3121778a, so
     before the radial chunk budget and projection; one run each):
 
