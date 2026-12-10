@@ -463,10 +463,11 @@ def _bbo(axis: str) -> OptmatGlass:
 
 def test_bbo_type_one_shg_at_800_nm_matches_optmats_pinned_angle() -> None:
     # SEP 8 section 7, V-G6 regression. The reference is optmat's: the closed-form
-    # type I angle from its BBO ordinary and extraordinary models, which optmat pins
-    # at 29.226 degrees with 0.002 degrees (tests/solid/test_crystals.py in optmat).
-    # Here the same models go through the Berreman solver, an independent route. The
-    # tensor is the builders' zero: no BBO coefficient is transcribed (section 5.3).
+    # type I angle from its BBO ordinary and extraordinary models. The literal
+    # 29.226 degrees and its 0.002 degrees are transcribed from optmat 0.10.0's own
+    # test (tests/solid/test_crystals.py in optmat). Here the same models go through
+    # the Berreman solver, an independent route. The tensor is the builders' zero:
+    # no BBO coefficient is transcribed (section 5.3).
     ordinary, extraordinary = _bbo("o"), _bbo("e")
     medium = uniaxial_medium(ordinary, extraordinary)
     omega = 2.0 * np.pi * C / 800e-9
@@ -479,9 +480,11 @@ def test_bbo_type_one_shg_at_800_nm_matches_optmats_pinned_angle() -> None:
         n_scan=_N_SCAN,
     )
     assert match.kind == "crossing"
+    # Independent of solprop's closed form and of the index evaluation path: a pin
+    # of optmat's, to its rounding.
     assert math.degrees(match.theta) == pytest.approx(29.226, abs=0.002)
-    # And against the unrounded closed form of the same models, at the root finder's
-    # tolerance (note 4).
+    # Independent of optmat's pin and its rounding: the unrounded closed form of the
+    # same models through solprop's adapter, at the root finder's tolerance (note 4).
     n_o1 = float(np.real(ordinary.index(np.array(omega))))
     n_o2 = float(np.real(ordinary.index(np.array(2 * omega))))
     n_e2 = float(np.real(extraordinary.index(np.array(2 * omega))))
@@ -492,7 +495,7 @@ def test_bbo_type_one_shg_at_800_nm_matches_optmats_pinned_angle() -> None:
 
 
 def test_matches_are_sorted_and_frozen() -> None:
-    # SEP 8 section 5.4: the helper's return value, sorted by theta.
+    # SEP 8 section 5.4 and section 7, V-G6: the return value, sorted by theta.
     medium = _type_one(1.5, 1.7, 1.45, 1.4999)
     matches = _search(medium, interval=(np.pi / 4, 3 * np.pi / 4))
     assert [match.theta for match in matches] == sorted(m.theta for m in matches)
@@ -522,6 +525,9 @@ def test_mismatch_flat_over_the_whole_interval_is_refused() -> None:
         ({"interval": (0.5,)}, "interval"),
         ({"phi": math.nan}, "phi"),
         ({"tangential_tolerance": -1.0}, "tangential_tolerance"),
+        # At or below the rounding bound of Delta k (about 1e-6 rad/m here).
+        ({"tangential_tolerance": 0.0}, "rounding bound"),
+        ({"tangential_tolerance": 1e-7}, "rounding bound"),
         ({"tangential_tolerance": math.inf}, "tangential_tolerance"),
         ({"n_scan": 2}, "n_scan"),
         ({"n_scan": 10.0}, "n_scan"),
@@ -529,6 +535,7 @@ def test_mismatch_flat_over_the_whole_interval_is_refused() -> None:
     ],
 )
 def test_a_malformed_argument_is_refused_by_name(overrides, match: str) -> None:
+    # SEP 8 section 5.5 and section 7, V-G6: each refusal names its argument.
     medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
     with pytest.raises(CrystalError, match=re.escape(match)):
         unchecked(crystal_phase_matching)(
@@ -549,3 +556,160 @@ def test_a_frequency_outside_a_model_range_is_refused() -> None:
     medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
     with pytest.raises(CrystalError, match="outside its model's range"):
         _search(medium, omegas=(1e13, 1e13))
+
+
+# Fix round 1 of the review: extrema at and near the ends of the interval, a Delta k
+# independent of theta, a crossing just inside an end, and the internal margin.
+
+_TANGENCY = (1.5, 1.7, 1.45, 1.5)
+"""The tangency of section 5.4: Delta k >= 0 with a double zero at pi / 2."""
+_NEAR_MISS = (1.5, 1.7, 1.45, 1.5001)
+"""Its near miss: a minimum of (2 omega / c) 1e-4 at pi / 2."""
+
+
+@pytest.mark.parametrize("indices", [_TANGENCY, _NEAR_MISS], ids=["tangency", "miss"])
+@pytest.mark.parametrize("side", ["upper", "lower"])
+@pytest.mark.parametrize("inside", [0.0, 0.1, 0.45])
+def test_an_extremum_in_the_outer_half_of_an_end_interval_is_found(
+    indices, side: str, inside: float
+) -> None:
+    # SEP 8 section 5.4 and section 7, V-G6 note 3: the extremum at pi / 2 lies
+    # `inside` scan steps from an end, at it included: a search that flags only a
+    # sign change of the sampled slope never brackets it there.
+    medium = _type_one(*indices)
+    n_scan, step = 21, 0.02
+    if side == "upper":
+        interval = (np.pi / 2 + inside * step - 20 * step, np.pi / 2 + inside * step)
+    else:
+        interval = (np.pi / 2 - inside * step, np.pi / 2 - inside * step + 20 * step)
+    (match,) = _search(medium, interval=interval, n_scan=n_scan)
+    expected = 2.0 * _OMEGA / C * (indices[3] - indices[0])
+    assert match.kind == ("tangential" if expected == 0.0 else "near_miss")
+    sigma = _mismatch_rounding(medium, np.pi / 2)
+    curvature = 2.0 * _OMEGA / C * indices[3] ** 3 * (indices[3] ** -2 - 1.7**-2)
+    location = _minimiser_tolerance(np.pi / 2) + math.sqrt(2.0 * sigma / curvature)
+    assert abs(match.theta - np.pi / 2) <= location
+    index_rounding = gamma(8) * 2.0 * _OMEGA / C * 1.5
+    bound = 0.5 * curvature * location**2 + sigma + index_rounding
+    assert abs(match.mismatch - expected) <= bound
+
+
+@pytest.mark.parametrize("indices", [_TANGENCY, _NEAR_MISS], ids=["tangency", "miss"])
+@pytest.mark.parametrize("interval", [(0.0, np.pi / 2), (np.pi / 2, np.pi)])
+def test_the_natural_uniaxial_interval_reports_its_end_at_pi_over_2(
+    indices, interval
+) -> None:
+    # SEP 8 section 5.4, V-G6: in (0, pi / 2) theta = pi / 2 is a critical point by
+    # symmetry; a crystal at or just off non-critical matching reports it there.
+    medium = _type_one(*indices)
+    (match,) = _search(medium, interval=interval)
+    assert match.kind == ("tangential" if indices[3] == 1.5 else "near_miss")
+    # The minimiser's location, inside the interval or at its end.
+    sigma = _mismatch_rounding(medium, np.pi / 2)
+    curvature = 2.0 * _OMEGA / C * indices[3] ** 3 * (indices[3] ** -2 - 1.7**-2)
+    location = _minimiser_tolerance(np.pi / 2) + math.sqrt(2.0 * sigma / curvature)
+    assert interval[0] <= match.theta <= interval[1]
+    assert abs(match.theta - np.pi / 2) <= location
+
+
+def test_a_pair_of_crossings_in_the_last_scan_interval_is_found() -> None:
+    # SEP 8 section 5.4, V-G6: the zeros at pi / 2 +- 0.0245 both lie in the last of
+    # seven scan intervals, (1.49, 1.61), with no sample between them.
+    medium = _type_one(1.5, 1.7, 1.45, 1.4999)
+    first, second = _search(medium, interval=(0.8, 1.61), n_scan=8)
+    expected = _closed_form_angle(1.5, 1.7, 1.4999)
+    assert (first.kind, second.kind) == ("crossing", "crossing")
+    assert abs(first.theta - expected) <= _crossing_tolerance(medium, first)
+    assert abs(second.theta - (np.pi - expected)) <= _crossing_tolerance(medium, second)
+
+
+def _dispersive_uniaxial():
+    return uniaxial_medium(one_pole_index(1.7, 0.1), one_pole_index(1.4, 0.1))
+
+
+def _dispersive_isotropic():
+    return uniaxial_medium(one_pole_index(1.7, 0.1), one_pole_index(1.7, 0.1))
+
+
+def _biaxial_plane():
+    """Return a biaxial crystal with n_1 < n_2 < n_3 at both frequencies."""
+    return biaxial_medium(
+        _two_point(1.60, 1.63), _two_point(1.62, 1.655), _two_point(1.66, 1.70)
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "branches"),
+    [
+        # o + o -> o: the ordinary index does not depend on theta.
+        (_dispersive_uniaxial, (0, 0, 0)),
+        (_dispersive_isotropic, (0, 0, 1)),
+        # The 1-3 principal plane (phi = 0): the fast wave is polarised along
+        # principal axis 2, index n_2, for every theta.
+        (_biaxial_plane, (1, 1, 1)),
+    ],
+    ids=["uniaxial o+o->o", "isotropic", "biaxial principal plane"],
+)
+def test_a_mismatch_independent_of_theta_has_no_zero_and_no_near_miss(
+    build, branches
+) -> None:
+    # SEP 8 section 5.4, V-G6: no phase matching in range returns (); the rounding
+    # of a constant Delta k (about 1e-9 rad/m) is no extremum.
+    assert _search(build(), branches=branches, interval=(0.05, 1.5)) == ()
+
+
+def test_a_crossing_just_inside_an_end_within_the_tolerance_is_a_crossing() -> None:
+    # SEP 8 section 5.4, V-G6: with a tolerance of 3e3 rad/m (a test value, pi / L
+    # for L = 1 mm) the end 2 mrad past the zero has |Delta k| = 2.7e3 rad/m, within
+    # it; the zero is reported where it is, as a crossing, not as the end.
+    medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
+    expected = _closed_form_angle(_N_O1, _N_O2, _N_E2)
+    (match,) = _search(
+        medium, interval=(0.2, expected + 2e-3), tangential_tolerance=3e3
+    )
+    assert match.kind == "crossing"
+    assert abs(match.theta - expected) <= _crossing_tolerance(medium, match)
+
+
+def test_an_interval_inside_the_tolerance_band_of_a_tangency_reports_it() -> None:
+    # SEP 8 section 5.4, V-G6: |Delta k| <= 1 rad/m for |theta - pi / 2| <= 6.9e-4
+    # rad; an interval wholly inside that band holds the tangential zero, which is
+    # reported rather than refused.
+    medium = _type_one(*_TANGENCY)
+    (match,) = _search(medium, interval=(np.pi / 2 - 3e-4, np.pi / 2 + 2e-4))
+    assert match.kind == "tangential"
+    sigma = _mismatch_rounding(medium, np.pi / 2)
+    curvature = 2.0 * _OMEGA / C * 1.5**3 * (1.5**-2 - 1.7**-2)
+    flat = math.sqrt(2.0 * sigma / curvature)
+    assert abs(match.theta - np.pi / 2) <= _minimiser_tolerance(np.pi / 2) + flat
+
+
+def test_a_monotonic_mismatch_at_an_end_is_no_near_miss() -> None:
+    # SEP 8 section 5.4, V-G6: Delta k falls monotonically through (0.6, 1.4), past
+    # the type I zero at 0.5 rad; the search's run into an end is no extremum.
+    assert _search(_type_one(_N_O1, _N_O2, _N_E1, _N_E2), interval=(0.6, 1.4)) == ()
+
+
+def test_an_index_below_the_internal_margin_is_refused_in_the_helpers_terms() -> None:
+    # SEP 8 section 5.5, V-G6: the solver's separation margin is internal; a
+    # principal index of 3e-4 (separation 6e-4 omega / c) is refused by name.
+    with pytest.raises(CrystalError, match="internal separation margin"):
+        _search(uniaxial_medium(3e-4, 3e-4))
+
+
+def test_an_extremum_just_beyond_an_end_is_not_reported() -> None:
+    # SEP 8 section 5.4, V-G6: the near miss at pi / 2 lies 5 mrad beyond the upper
+    # end, inside the ghost step the search looks into; the interval holds only a
+    # monotonic stretch of Delta k, so nothing is reported.
+    medium = _type_one(*_NEAR_MISS)
+    assert _search(medium, interval=(0.8, np.pi / 2 - 5e-3), n_scan=21) == ()
+
+
+def test_an_interval_ending_at_the_bottom_of_a_dip_reports_the_one_zero() -> None:
+    # SEP 8 section 5.4, V-G6: the dip below zero has its extremum at the end pi / 2;
+    # the end's own sample carries its sign, and the one zero inside is a crossing.
+    medium = _type_one(1.5, 1.7, 1.45, 1.4999)
+    (match,) = _search(medium, interval=(0.8, np.pi / 2), n_scan=21)
+    assert match.kind == "crossing"
+    expected = _closed_form_angle(1.5, 1.7, 1.4999)
+    assert abs(match.theta - expected) <= _crossing_tolerance(medium, match)
