@@ -343,6 +343,10 @@ public:
   /** The resident state's quadrature peak since the last read (`Resident::
       quadrature_peak`), NaN once closed; takes the session's lock. */
   [[nodiscard]] double quadrature_peak();
+  /** The resident state's largest low-storage stiffness indicator since the last read,
+      with its step's start and length (`Resident::stiffness_peak`), NaNs once closed;
+      takes the session's lock. */
+  [[nodiscard]] std::array<double, 3> stiffness_peak();
   /** The transverse edge's record (`TransverseEdge.summary`'s numbers) and its finish,
       or none without an edge; takes the session's lock. */
   [[nodiscard]] std::optional<std::pair<transverse::Record, transverse::Finish>>

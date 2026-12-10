@@ -301,6 +301,7 @@ public:
         edge;
     std::optional<double> cap;
     std::optional<double> peak;
+    std::optional<std::array<double, 3>> stiffness;
     {
       const nb::gil_scoped_release release;
       if (wanted("monitor"))
@@ -311,6 +312,8 @@ public:
         cap = session().monitor_cap();
       if (wanted("quadrature_peak"))
         peak = session().quadrature_peak();
+      if (wanted("stiffness_peak"))
+        stiffness = session().stiffness_peak();
     }
     nb::dict out;
     if (wanted("monitor"))
@@ -323,6 +326,9 @@ public:
       out["cap"] = cap ? nb::object(nb::float_(*cap)) : nb::none();
     if (peak)
       out["quadrature_peak"] = *peak;
+    if (stiffness)
+      out["stiffness_peak"] =
+          nb::make_tuple((*stiffness)[0], (*stiffness)[1], (*stiffness)[2]);
     return out;
   }
   // solprop SEP 47 section 5.5: the Adams march's state with the orders of its

@@ -377,6 +377,12 @@ public:
   void bind_occupancy(const std::vector<unsigned char>& buckets, std::size_t count);
   [[nodiscard]] double quadrature_error() const;
   [[nodiscard]] double quadrature_peak();
+  /** Keep the last low-storage step's stiffness indicator, started at `z` over `dz`, if
+      it is the largest since the last read (solprop SEP 24 section 6.3). */
+  void note_stiffness(double z, double dz);
+  /** The largest stiffness indicator since the last read, with its step's start and
+      length, then reset; NaNs where none was formed. */
+  [[nodiscard]] std::array<double, 3> stiffness_peak();
   [[nodiscard]] std::string synthesis_provider() const;
   [[nodiscard]] std::string projection_provider() const;
   [[nodiscard]] std::string gemm_shape_policy() const;

@@ -382,6 +382,16 @@ double GeneralState::quadrature_peak() {
   return workspace_ ? workspace_->quadrature_peak()
                     : Kokkos::Experimental::quiet_NaN_v<double>;
 }
+void GeneralState::note_stiffness(const double z, const double dz) {
+  if (workspace_)
+    workspace_->note_stiffness(z, dz);
+}
+std::array<double, 3> GeneralState::stiffness_peak() {
+  if (workspace_)
+    return workspace_->stiffness_peak();
+  const double none = Kokkos::Experimental::quiet_NaN_v<double>;
+  return {none, none, none};
+}
 std::string GeneralState::synthesis_provider() const {
   return workspace_ ? workspace_->synthesis_provider() : "closed";
 }

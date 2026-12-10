@@ -150,6 +150,7 @@ public:
   std::vector<double> boundary_reading() override;
   void set_collar_quiet(bool quiet) override;
   double quadrature_peak() override;
+  std::array<double, 3> stiffness_peak() override;
   transverse::Reading edge_reading(bool faces, bool whole, bool totals, bool strip,
                                    bool current) override;
 

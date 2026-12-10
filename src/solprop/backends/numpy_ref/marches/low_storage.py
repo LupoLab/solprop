@@ -272,9 +272,9 @@ class HostLowStorageMarch:
         logger.warning(
             "%s: the %s march's stiffness indicator h rho = %.3g passed RK4's "
             "stability interval %.4g on the step of %.4g m from z = %.6g m; an "
-            "explicitly integrated damping term (plasma loss, an in-stage collar) is "
-            "near the step's stability limit and may make the replay diverge. Take "
-            "shorter steps",
+            "explicitly integrated term (a strong nonlinear rate, plasma loss, an "
+            "in-stage collar) is near the step's stability limit and may make the "
+            "replay diverge. Take shorter steps",
             self._name,
             self._method.name,
             stiffness,

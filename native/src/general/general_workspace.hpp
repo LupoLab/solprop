@@ -25,6 +25,8 @@
 #include "kernels.hpp"
 #include "solprop_native/runtime/host_source.hpp"
 
+#include <array>
+
 namespace solprop_native {
 
 // Refuse a problem the workspace cannot run, before it allocates (checks.cpp).
@@ -46,6 +48,16 @@ public:
   void prepare_trial(double dz, const TrialScalars& scalars);
   void adopt(const std::vector<Complex>& field, double dz);
   double low_storage_step(double dz, const TrialScalars& scalars, bool rebuild_table);
+  double partials_total(std::size_t row);
+  // The last low-storage step's stiffness indicator h rho (solprop SEP 24 section 6.3),
+  // NaN where the route forms none (a separable geometry).
+  double low_storage_stiffness() const noexcept { return low_storage_stiffness_; }
+  // Keep the last step's indicator, started at `z` over `dz`, if it is the largest
+  // since the last read (`stiffness_peak`).
+  void note_stiffness(double z, double dz);
+  // The largest indicator since the last call with its step's start and length, then
+  // reset; NaNs when none was formed.
+  std::array<double, 3> stiffness_peak();
   void low_storage_flows_formed(bool rebuild_table);
   void low_storage_separable_pass(std::size_t pass, double dz);
   void low_storage_separable_input(std::size_t pass);
@@ -267,6 +279,10 @@ public:
   double quadrature_error() const;
   // The largest score since the last call, then reset (NaN when none was scored).
   double quadrature_peak();
+  double low_storage_stiffness_ = Kokkos::Experimental::quiet_NaN_v<double>;
+  std::array<double, 3> stiffness_peak_{Kokkos::Experimental::quiet_NaN_v<double>,
+                                        Kokkos::Experimental::quiet_NaN_v<double>,
+                                        Kokkos::Experimental::quiet_NaN_v<double>};
   std::string synthesis_provider() const;
   std::string projection_provider() const;
   static std::string_view gemm_shape_policy();
