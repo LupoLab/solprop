@@ -309,13 +309,16 @@ necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 Argon TDCIS is at an earlier stage than the helium models. The provider's argon
 presets are research records and qualify nothing: a basis is unqualified whether it
 names a preset or not. The provider tested the presets on five fields and they did
-not pass: for pulses of about 10 fs the part of the current that the source keeps
-changes by a few per cent with the largest angular momentum and with the gauge
-radius. Treat a result as a model study.
+not pass. It then moved them to a largest angular momentum of 30. There the part of
+the current that the source keeps changes by less than 0.5% at each step of the
+numerical parameters for two compressed fields, a measured input pulse of 9 fs and a
+weak 10 fs pulse, and still by up to 2.4% for a 10 fs pulse at
+2 × 10¹⁴ W/cm². Treat a result as a model study.
 
-The route needs a Pyroraptor that has the argon presets and reports its closure as
-`total_current_closed`. No release has them yet, so the provider is built from its
-main branch.
+The route needs a Pyroraptor that has those presets and reports its closure as
+`total_current_closed`. No release has them yet: the provider is built from source,
+at or after the change that moved the presets. A provider from before the flag had
+that name is refused with a message that names it, for helium haCC runs as well.
 ```
 
 `model="tdcis"` with `target="argon"` and a `TDCISBasis` drives argon atoms with
@@ -552,8 +555,8 @@ end where the roll-off starts.
 :class: warning
 
 `kerr_model="optmat_complement"` is a research policy. Its design is SEP 56,
-section 4.7. Its ratio is a declared number that solprop does not measure, and no
-propagation with it is reported here.
+section 4.7. Its ratio is a declared number that solprop does not measure. Two
+controls in a propagation over 2 cm are reported below; no longer propagation is.
 ```
 
 The cubic replacement uses optmat's Kerr coefficient at the grid's reference wavelength
@@ -632,10 +635,19 @@ extrapolation.
 - The fits that give the model's coefficients leave residuals of 2 to 8% for a pump
   acting on a wave, which is the size of the agreement in those rows.
 
-No propagation with this policy is reported here. The ratio above belongs to those
-presets and to a reference wavelength of 800 nm, and solprop checks neither. A
-consistency diagnostic that measures $r$ and compares it with the declared number is
-planned and not implemented.
+**In a propagation,** two controls over 2 cm with a weak 25 fs pulse at 800 nm, on
+a small basis (SEP 56, Phase 2). With the atom's current set to zero the run shows
+0.5318 of the Kerr-only run's effect, where $1-r$ is 0.5316. With the atom, the run
+agrees with the Kerr-only run at the pump to 0.7% of the Kerr effect, and its third
+harmonic is 16% larger in field. That is near what the single-atom numbers above
+give, where the third harmonic of 800 nm has 1438 atomic units against the 1258 of
+optmat's constant (14% more) and the fit to measurements has 1484. A check that
+asked the two runs to agree over the whole band therefore did not pass, and nothing
+was changed to make it pass. No longer propagation with this policy is reported.
+
+The ratio above belongs to those presets and to a reference wavelength of 800 nm,
+and solprop checks neither. A consistency diagnostic that measures $r$ and compares
+it with the declared number is planned and not implemented.
 
 ## The raw response archive
 
