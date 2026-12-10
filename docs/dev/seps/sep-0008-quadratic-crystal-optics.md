@@ -1275,10 +1275,14 @@ manual updates; open questions moved to issues; Final.
    the measure recorded in the output so that no box area becomes a pulse energy; it is a
    grid and contract change listed in §9 and built first in Phase 1. The alternative is a
    separate plane-wave grid. To confirm at acceptance.
+   Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10): 
+   the one-column grid. The maintainers' confirmation is still to come.
 2. **Q2 — Non-symmetric tensors; before acceptance, maintainers' decision.** Refuse a
    tensor that is not fully symmetric unless the user asks for its symmetric part
    (recommended), or admit the non-conservative tensor as given? The latter breaks energy
    conservation in lossless runs and the energy identity of §4.8.
+   Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10): 
+   keep the refusal. The maintainers' decision is still to come.
 3. **Q3 — Forward accuracy; Phase 1.** What bounds on angle, intensity and branch
    separation make the omitted backward and longitudinal feedback negligible? Recommend
    admission limits (the mask's margins, §4.6) measured against the Maxwell slab
@@ -1295,9 +1299,13 @@ manual updates; open questions moved to issues; Final.
    approximation (§4.7), and refuses every other response. It was added at the request of
    the contributor revising this SEP; the maintainers have still to confirm that it is
    wanted in the core, and that anisotropic crystal Kerr remains a follow-up (#277).
+   Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10): 
+   keep the isotropic Kerr term. The maintainers' confirmation is still to come.
 6. **Q6 — Noise; before acceptance, maintainers' decision.** Refuse noise on the crystal
    route (recommended): input shot noise in a crystal is the subject of the OPG follow-up
    (#954).
+   Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10): 
+   refuse noise. The maintainers' decision is still to come.
 7. **Q7 — Seam shape. Resolved in this revision:** a new route variant, `CrystalRoute`,
    not a component on `SpatialRoute`, because the latter's mandatory `FluxPlan` and
    separable operator do not describe a crystal (§6.3, §9).
@@ -1437,6 +1445,8 @@ examples; this proposal transcribes none of their numbers.
   this SEP. None of the reviews below covers this addition. Drafting agent Fable 5.2.
 - 2026-12-10: Added Boyd and Kleinman's focused SHG with walk-off (§4.5, §7, reference 18)
   on the same request; not covered by the reviews below. Drafting agent Fable 5.2.
+- 2026-12-10: Recorded the revising contributor's recommendations on Q1, Q2, Q5 and Q6
+  (§12). They are recommendations, not the maintainers' decisions.
 
 ### AI review — 2026-12-01
 
