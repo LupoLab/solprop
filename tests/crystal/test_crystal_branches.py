@@ -371,7 +371,9 @@ def test_forward_branches_are_selected_by_flux_where_both_roots_share_a_sign():
     assert_within(
         returned,
         expected,
-        _EIGEN_ROUNDING * conditioning[:, None] * np.abs(expected),
+        # A root's error is absolute, eps cond ||K||, with ||K|| / (omega / c) in
+        # the conditioning: scaled by omega / c, not by the root.
+        _EIGEN_ROUNDING * conditioning[:, None] * _K0 * np.ones_like(expected),
         elementwise=True,
         what="forward roots",
     )
@@ -502,13 +504,10 @@ def test_scalar_limit_has_e_squared_one_over_n_and_the_scalar_prefactor():
 @given(sample=_biaxial_samples(), angle=st.floats(0.0, 2.0 * np.pi))
 def test_observables_are_invariant_under_a_common_rotation_about_z(sample, angle):
     # SEP 8 section 7, V-A2: turning the crystal and q together about the lab z
-    # axis leaves the roots unchanged and turns the fields as vectors. The field of
-    # either branch lies in the plane the pair spans, and that plane, as its
-    # projector F (F^T F)^-1 F^T, is the observable compared: a single branch's
-    # field is defined only up to sign, and inside a pair of roots a distance gap
-    # apart it turns by eps ||K|| / gap under any perturbation of eps ||K||, which
-    # no bound at rounding times cond covers (it reached 1.19 of that bound at
-    # gap = 3.3e-3 omega / c over 19,000 random samples).
+    # axis leaves the roots unchanged and turns the fields as vectors. Compared: the
+    # roots; the plane the two branch fields span, as its projector
+    # F (F^T F)^-1 F^T; and each branch's electric and magnetic field, up to the
+    # sign the solver leaves free.
     rotation = _rotation_about_z(angle)
     turned = CrystalOrientation(rotation @ sample.orientation.rotation)
     permittivity = biaxial_medium(*sample.indices).permittivity_lab(
@@ -517,16 +516,57 @@ def test_observables_are_invariant_under_a_common_rotation_about_z(sample, angle
     q = rotation[:2, :2] @ np.array([sample.k_x, sample.k_y])
     before = _solve(sample.permittivity, sample.k_x, sample.k_y)
     after = _solve(permittivity, q[0], q[1])
-    # The rotation's own rounding perturbs eps and q by a few eps, inside the
-    # eigensolver's backward error.
+    # A single branch's field is an individual eigenvector of a possibly nearly
+    # degenerate pair: its condition number is ||K|| / gap times that of the
+    # subspace, and the rotation's own rounding (a few eps on eps and q, inside the
+    # eigensolver's backward error) turns it by that much within the plane
+    # (Davis-Kahan). V-M5 and V-M2 need no such factor: they use one solve's Ritz
+    # pair, flux-orthonormal by construction. The factor is capped at
+    # _GAP_FACTOR_CAP, a test value, by excluding samples within about 6e-4
+    # omega / c of an optic axis's degeneracy, so the bound stays near 1e-9.
+    scaled, _ = _scaled_berreman(sample.permittivity, sample.k_x, sample.k_y)
+    gap = abs(before.k_z[0] - before.k_z[1])
+    gap_factor = max(1.0, float(np.linalg.norm(scaled, 2)) / gap)
+    assume(gap_factor <= _GAP_FACTOR_CAP)
     conditioning = _conditioning(sample.permittivity, sample.k_x, sample.k_y)
-    assert_within(after.k_z, before.k_z, _EIGEN_ROUNDING * conditioning, what="k_z")
+    rounding = _EIGEN_ROUNDING * conditioning
+    assert_within(after.k_z, before.k_z, rounding, what="k_z")
     assert_within(
         _field_plane(after.electric),
         rotation @ _field_plane(before.electric) @ rotation.T,
-        _EIGEN_ROUNDING * conditioning,
+        rounding,
         what="plane of the branch fields",
     )
+    _assert_branch_fields_turned(before, after, rotation, rounding * gap_factor)
+
+
+_GAP_FACTOR_CAP = 1e4
+"""Largest ||K|| / gap admitted in the rotation test (a test value)."""
+
+
+def _assert_branch_fields_turned(
+    before: ForwardBranches, after: ForwardBranches, rotation: np.ndarray, bound
+) -> float:
+    """Assert each branch's e and h turn with `rotation`, up to one sign per branch."""
+    worst = 0.0
+    for j in range(2):
+        expected_e = rotation @ before.electric[:, j]
+        expected_h = rotation @ before.magnetic[:, j]
+        sign = np.sign(expected_e @ after.electric[:, j])
+        for actual, expected, name in (
+            (after.electric[:, j], expected_e, "electric"),
+            (after.magnetic[:, j], expected_h, "magnetic"),
+        ):
+            worst = max(
+                worst,
+                assert_within(
+                    actual,
+                    sign * expected,
+                    bound,
+                    what=f"{name} field of branch {j}",
+                ),
+            )
+    return worst
 
 
 def _field_plane(electric: np.ndarray) -> np.ndarray:
@@ -556,7 +596,8 @@ def test_forward_branches_broadcast_over_leading_axes():
 
 
 def test_forward_branches_are_read_only():
-    # SEP 8 section 6.1: the physics layer's tables are not changed in place.
+    # Not a statement of SEP 8: the Phase 0 plan makes the solver's results
+    # immutable, so a consumer cannot change another's tables in place.
     branches = _solve(2.25 * np.eye(3), 0.0, 0.0)
     for array in (branches.k_z, branches.electric, branches.magnetic):
         assert not array.flags.writeable
