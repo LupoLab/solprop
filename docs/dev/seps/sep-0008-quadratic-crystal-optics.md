@@ -518,8 +518,8 @@ properties make $J$ a sharper check than the sinc² law:
   for $\Delta k>0$ [5, eq. 2.10.13b with $q=2$]. A sign error between the diffraction
   phase and the mismatch phase, which sinc² cannot show, reverses this asymmetry.
 - With the waist at the centre of a crystal of length $L$, $|J|^2/(bL)$ has its maximum
-  1.068 at $L/b=2.84$ and $|\Delta k|L=3.2$, the optimum of Boyd and Kleinman as quoted
-  in [5, eq. 2.10.14].
+  1.068 at $L/b=2.84$ and $|\Delta k|L=3.2$, the optimum of Boyd and Kleinman
+  [18, eq. 2.32] as quoted in [5, eq. 2.10.14].
 
 The second-harmonic integrand falls only as $1/z'$, so a finite crystal approaches the
 deep-focus limit slowly ($|J|$ is still 7% from it at $L/b=10$ and $b\Delta k=-2$) and $J\to\pi b/2$,
@@ -540,7 +540,59 @@ isotropic in the plane normal to the axis and scaled by $n_e^2/n_o^2$ along it. 
 geometry with its transverse axis normal to the optic axis therefore reproduces the line
 integral up to paraxial terms, and the Cartesian geometry reproduces $J$ up to a
 departure of order $n_e^2/n_o^2-1$ at the harmonic, small only for a weakly birefringent
-medium. Critical phase matching, with walk-off, is outside these expressions.
+medium.
+
+**Focused beams with walk-off.** Under critical phase matching the extraordinary
+harmonic walks off at the angle $\rho$ in the plane holding the optic axis. Boyd and
+Kleinman [18] treat this case for o + o → e with the same Gaussian fundamental, the
+harmonic radiated from each slab travelling along its ray as a Gaussian beam of the same
+$b$. In this section's notation their result [18, eqs 2.22–2.24] replaces $|J|^2$ in the
+power formulas above by its average over a spread of mismatch set by the walk-off,
+
+$$
+\langle|J|^2\rangle=\frac{2}{\sqrt\pi}\int_{-\infty}^{\infty}ds\,e^{-4s^2}\,
+\bigl|J(\Delta k+4\rho s/w_0)\bigr|^2 ,
+$$
+
+with $J$ taken over the whole crystal. For a waist at the centre this is
+$\langle|J|^2\rangle=bL\,h(\sigma,B,\xi)$, with their function [18, eqs 2.23, 2.25, 2.28]
+
+$$
+h(\sigma,B,\xi)=\frac1{4\xi}\int_{-\xi}^{\xi}\!\!\int_{-\xi}^{\xi}d\tau\,d\tau'\,
+\frac{e^{i\sigma(\tau-\tau')-(B^2/\xi)(\tau-\tau')^2}}{(1+i\tau)(1-i\tau')},\qquad
+\xi=\frac Lb,\quad B=\frac{\rho\sqrt{Lk_1}}2,\quad \sigma=-\frac{b\,\Delta k}2 ,
+$$
+
+so that $P_2=2\omega_1^2d_{\rm eff}^2k_1L\,h\,P_1^2/(\pi n_1^2n_2\varepsilon_0c^3)$. Their
+mismatch is $2k_1-k_2$, hence the sign in $\sigma$; their prefactor [18, eq. 2.20] is in
+Gaussian units, and the drafting agent converted it. The result is even in $\rho$ and
+holds for positive uniaxial crystals too [18, Appendix 1]. Checks a test can use: at
+$B=0$, $h=|J|^2/(bL)$ with the maximum 1.068 at $\xi=2.84$ [18, eq. 2.32]; for large
+walk-off $h$ optimised over $\sigma$ tends to $\sqrt\pi\,\tan^{-1}\xi/(2B\sqrt\xi)$ for
+$4B^2>\xi>6/B^2$, whose maximum is $0.714/B$ at $\xi=1.392$ [18, eqs 2.61–2.62]. On the
+line geometry with its transverse axis in the walk-off plane the same average applies to
+the line integrand; Boyd and Kleinman do not give this case, and the drafting agent
+derived it.
+
+(The drafting agent checked these statements on 2026-12-10. Quadrature of $h$ gives
+1.0677 at $\xi=2.838$, and $Bh$ optimised over $\sigma$ and $\xi$ rising to 0.706 at
+$B=16$ with the optimum at $\xi=1.40$. A direct integration of the paraxial undepleted
+equations with a harmonic walking off, for $B$ from 0 to 4 and both signs of $\sigma$,
+agrees with the Cartesian power formula to $2\times10^{-6}$ and with the line analogue to
+$2\times10^{-5}$. One quoted value was not reproduced: at $B=2$, $\xi=1.7$ the optimum
+$\sigma$ is 0.74, not the 0.86 of [18, Appendix 4]; $h$ differs by 0.14% between the two,
+so the maximum is flat and the difference does not matter to a test of $h$ at a stated
+$\sigma$. Several equations of the derivation in the library's copy of [18], eq. 2.6
+among them, carry disputed readings; the formulas used here are from undisputed blocks
+and the direct integration is independent of them.)
+
+Like Boyd's, this result takes the harmonic's diffraction as isotropic with the
+fundamental's $b$, and the walk-off as a constant small angle. A crystal's extraordinary
+wave diffracts anisotropically in the walk-off plane by an amount of the order of its
+birefringence, so the comparison again needs a weakly birefringent medium; $B$ of order
+one is still reached there, because $B=(\rho/\delta_0)\sqrt\xi$ with
+$\delta_0=2/(w_0k_1)$ the beam's divergence, and a wide waist makes $\delta_0$ as small
+as $\rho$.
 
 #### 4.6 Envelopes, frames and resolution
 
@@ -1062,6 +1114,7 @@ material record describes a crystal (data validation, mostly optmat's).
 | Mask | Content placed off the mask is not driven and decays; the diagnostic's shares against a direct sum | Exact; rounding |
 | Undepleted SHG, SFG | sinc² law and the SFG solution, versus length and mismatch | Complex amplitude; envelope and depletion bounded separately |
 | Focused SHG | The Gaussian-beam integral $J$ of §4.5 [5], by quadrature over the crystal's own length: o + o → e at $\theta=90°$ in a synthetic, weakly birefringent uniaxial medium, undepleted, with a pulse long enough that the harmonic power follows $P_1(t)^2$; line geometry with the transverse axis normal to the optic axis, and Cartesian; mismatch of both signs, and $L/b$ from the plane-wave limit through the optimum at 2.84 | Harmonic energy, and the complex on-axis amplitude with its Gouy phase; the asymmetry in the sign of $\Delta k$ fixes the sign of diffraction against that of the mismatch in the kernel convention (§6.2). Tolerance from the paraxial terms $(\lambda/\pi w_0)^2$, $\Delta k/k_1$, the pulse's bandwidth and group-delay mismatch, and on Cartesian the harmonic's diffraction anisotropy $n_e^2/n_o^2-1$ |
+| Focused SHG with walk-off | Boyd and Kleinman's $h(\sigma,B,\xi)$ of §4.5 [18], by quadrature: critically phase-matched o + o → e in a synthetic, weakly birefringent uniaxial medium, undepleted, quasi-continuous as in the row above; Cartesian, and line with the transverse axis in the walk-off plane; $B$ from 0 to about 4 at fixed $\xi$, both signs of $\sigma$ and of $\rho$, and the large-$B$ form $\sqrt\pi\tan^{-1}\xi/(2B\sqrt\xi)$ | Harmonic energy; at $B=0$ equal to the row above. Tests the walk-off of the generated wave inside a nonlinear run, where the walk-off row tests only linear propagation. Tolerance from the paraxial terms, $\rho^2$, the pulse's bandwidth and group-delay mismatch, and the harmonic's diffraction anisotropy, of the order of the birefringence |
 | Depletion | High-accuracy coupled-wave ODE [1] | Amplitudes, phases and Manley–Rowe invariants; ODE tolerance below the tested error |
 | OPA | Analytic gain with mismatch; phase-sensitive degenerate case | Signal gain, idler phase |
 | Cascading | Large-mismatch asymptotic phase, both signs | Phase and its $1/\Delta k$ scaling |
@@ -1315,6 +1368,9 @@ independent theory, data and checks.
     coefficients of KNbO₃, KTiOPO₄, KTiOAsO₄, LiNbO₃, LiIO₃, β-BaB₂O₄, KH₂PO₄, and LiB₃O₅
     crystals: a test of Miller wavelength scaling," *J. Opt. Soc. Am. B* **18**, 524
     (2001). [doi:10.1364/JOSAB.18.000524](https://doi.org/10.1364/JOSAB.18.000524).
+18. G. D. Boyd and D. A. Kleinman, "Parametric interaction of focused Gaussian light
+    beams," *J. Appl. Phys.* **39**, 3597 (1968).
+    [doi:10.1063/1.1656831](https://doi.org/10.1063/1.1656831).
 
 References 13–17 are validation and data sources for later material records and
 examples; this proposal transcribes none of their numbers.
@@ -1379,6 +1435,8 @@ examples; this proposal transcribes none of their numbers.
 - 2026-12-09: Added the focused-Gaussian SHG integral of Boyd's §2.10 as an analytic limit
   (§4.5) and a verification row (§7, Phase 1), at the request of the contributor revising
   this SEP. None of the reviews below covers this addition. Drafting agent Fable 5.2.
+- 2026-12-10: Added Boyd and Kleinman's focused SHG with walk-off (§4.5, §7, reference 18)
+  on the same request; not covered by the reviews below. Drafting agent Fable 5.2.
 
 ### AI review — 2026-12-01
 
