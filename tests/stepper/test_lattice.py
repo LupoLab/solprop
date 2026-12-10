@@ -4,6 +4,8 @@
 
 """The lattice of phase planes (SEP 57 section 4.4), laid out from integers."""
 
+import math
+
 import numpy as np
 import pytest
 
@@ -64,6 +66,7 @@ def test_lattice_index_at_inverts_position(plane):
     if plane < METRE.n_planes - 1:
         middle = 0.5 * (z + METRE.position(plane + 1))
         assert METRE.index_at(middle, 0.1 * METRE.interval_after(plane)) is None
+    assert METRE.index_at(math.nan, 0.0) is None
 
 
 def test_lattice_intervals_on_either_side_of_a_saved_plane():
@@ -86,6 +89,7 @@ def test_lattice_intervals_on_either_side_of_a_saved_plane():
         ([0.0], [0.0], [1]),  # empty
         ([0.0], [1.0], [0]),  # no unit
         ([], [], []),
+        ([0.0], [np.inf], [1]),  # not finite
     ],
 )
 def test_lattice_refuses_a_bad_tiling(starts, ends, units):

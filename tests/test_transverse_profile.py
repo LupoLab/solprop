@@ -12,6 +12,7 @@ from numpy.testing import assert_allclose
 
 from solprop.exceptions import MaterialError
 from solprop.physdata import fused_silica
+from solprop.profiles import Constant
 from solprop.spatial import SpatialMedium
 from solprop.transverse_profile import (
     MAX_CONTRAST,
@@ -101,6 +102,16 @@ def test_power_law_refuses_out_of_range_fields(fields, parameter):
 def test_power_law_admits_the_limits():
     PowerLawProfile(MAX_CONTRAST, 1e-5, 2.0)
     PowerLawProfile(0.0, 1e-5)
+
+
+def test_a_constant_path_is_taken_as_its_number():
+    profile = PowerLawProfile(Constant(0.0088), Constant(26e-6))
+    assert (profile.contrast, profile.radius) == (0.0088, 26e-6)
+    assert profile.numerical_aperture == math.sqrt(2 * 0.0088)
+
+
+def test_ray_period_bound_is_infinite_on_the_axis_alone():
+    assert ray_period_bound(FIBRE, np.zeros(1), np.zeros(1)) == math.inf
 
 
 def _gaussian(width):

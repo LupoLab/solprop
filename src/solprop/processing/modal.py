@@ -1323,7 +1323,7 @@ def mode_amplitudes(
             basis=sampling.basis,
             partial=sampling.partial,
         )
-    except ModeError as refused:
+    except ModeError as refused:  # pragma: no cover - from_provider sampled them once
         msg = f"the guide's fields cannot be sampled again: {refused}"
         raise OutputError(msg) from refused
     if sampling.partial:

@@ -4,16 +4,18 @@
 
 """Lowering a transverse index profile, its lattice and its refusals (SEP 57, V13)."""
 
+import dataclasses
 import math
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.numpy_ref.planes import IndexPlanes, plane_weights
 from solprop.driver import SimulationSettings
 from solprop.driver.simulation import Simulation
-from solprop.exceptions import TranslationError
+from solprop.exceptions import BackendError, DriverError, TranslationError
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
@@ -21,6 +23,7 @@ from solprop.stepper import FixedSchedule, LowStorageRungeKutta, Multistep
 from solprop.stepper.lattice import PlaneKind, PlaneLattice
 from solprop.translate.index_profile import (
     IndexProfile,
+    ProfilePath,
     default_plane_spacing,
     gradient_term,
     local_shape,
@@ -361,7 +364,7 @@ def test_remainder_bound_is_the_window_edge_factor_and_refuses_a_long_step():
         check_remainder_step(profile, 1.01 / bound)
 
 
-def _collar_return(waist, shape):
+def _collar_return(waist, shape, planes=8):
     from solprop.translate.collar_check import _radial_return  # noqa: PLC0415
 
     # A narrow, strong collar, which returns much of what reaches it.
@@ -377,7 +380,7 @@ def _collar_return(waist, shape):
         rate,
         launch,
         2 * math.pi * 1.45 / 1064e-9,
-        np.linspace(0, 2e-3, 9)[1:],
+        np.linspace(0, 2e-3, planes + 1)[1:],
         4 * space.outer_radius,
         shape,
     )
@@ -399,6 +402,44 @@ def test_the_collar_check_carries_the_guide():
     # A 1 um beam spreads at 0.23 rad, beyond the guide's aperture of 0.13: the light
     # the guide does not hold reaches the collar, and the design is refused (4e-2).
     assert _collar_return(1e-6, shape) > 100 * BUDGET
+
+
+def test_the_collar_check_marches_a_taper():
+    """A taper's guide changes along the check's Strang march (SEP 57 4.7), whose
+    step the check bounds at a fortieth of the shortest ray period."""
+    from solprop.translate.collar_check import (  # noqa: PLC0415
+        _TAPER_STEPS,
+        BUDGET,
+        _periodic_return,
+        _shape_of,
+        _taper_step,
+    )
+
+    taper = PowerLawProfile(0.0088, Linear(26e-6, 20e-6, 2e-3))
+    shape = _shape_of(taper)
+    assert getattr(shape, "varies", False)
+    planes = math.ceil(2e-3 / (taper.shortest_ray_period / _TAPER_STEPS))
+    # The narrowing guide still holds a 10 um beam away from the collar: measured
+    # 2.5e-8 radially at this step, converging to 2.2e-8; at eight planes over the
+    # 2 mm the march's own error reads as 8.8e-5 returned.
+    assert _collar_return(10e-6, shape, planes) < BUDGET < _collar_return(10e-6, shape)
+    assert _taper_step(taper) == taper.shortest_ray_period / _TAPER_STEPS
+    assert _taper_step(FIBRE) == math.inf
+    space = LineGrid(80e-6, 160, collar_fraction=0.3)
+    x = np.asarray(space.x)
+    launch = np.fft.fft(np.exp(-(x**2) / 10e-6**2)).astype(complex)
+    difference, energy = _periodic_return(
+        (x,),
+        (80e-6,),
+        3e4 * (1 - np.asarray(space.window)),
+        launch,
+        2 * math.pi * 1.45 / 1064e-9,
+        np.linspace(0, 2e-3, planes + 1)[1:],
+        2e-3 / planes,
+        (4 * 80e-6 * 1.3,),
+        shape,
+    )
+    assert float(np.max(difference)) / energy < BUDGET
 
 
 def test_input_noise_is_the_same_draw_with_a_profile():
@@ -476,3 +517,131 @@ def test_the_collar_check_marches_along_a_taper():
     )
     exact = _collar_return(1e-6, shape)
     assert float(np.max(marched)) / energy == pytest.approx(exact, rel=0.1)
+
+
+def _gaussian():
+    """A smooth well, nearly flat at a 60 um grid's edges, so its periodic join is
+    continuous."""
+
+    def value(x, y):
+        return 1 - np.exp(-(x**2 + y**2) / 20e-6**2)
+
+    def gradient(x, y):
+        common = 2 * np.exp(-(x**2 + y**2) / 20e-6**2) / 20e-6**2
+        return common * x, common * y
+
+    return ProfileShape(value, gradient, "gaussian")
+
+
+def _constant(level):
+    return ProfileShape(
+        lambda x, y: np.full_like(x, level),
+        lambda x, y: (np.zeros_like(x), np.zeros_like(x)),
+        f"constant {level}",
+    )
+
+
+def test_a_separable_profile_lowers_on_a_cartesian_grid():
+    problem = _simulation(
+        space=FreeGrid(60e-6, 108, 60e-6, 108),
+        medium=SpatialMedium(1.45, profile=SeparableProfile((_gaussian(),), (0.0088,))),
+    ).translate()
+    lowered = _lowered(problem)
+    assert lowered.form == "separable"
+    assert lowered.shape.shape == (108 * 108,)
+    assert lowered.gradient.shape == (2, 108 * 108)
+
+
+def test_a_separable_profile_that_is_zero_on_the_grid_lowers_to_none():
+    problem = _simulation(
+        medium=SpatialMedium(
+            1.45, profile=SeparableProfile((_constant(0.0),), (0.0088,))
+        )
+    ).translate()
+    geometry = problem.transform.geometry
+    assert geometry is not None
+    assert geometry.profile is None
+
+
+def test_a_separable_profile_beyond_the_contrast_is_refused():
+    with pytest.raises(TranslationError, match="must lie in"):
+        _simulation(
+            medium=SpatialMedium(
+                1.45, profile=SeparableProfile((_constant(2.0),), (0.0088,))
+            )
+        ).translate()
+
+
+def test_an_index_profile_s_form_and_its_arrays_must_agree():
+    lowered = _lowered(_simulation().translate())
+    with pytest.raises(TranslationError, match="as parameters"):
+        dataclasses.replace(lowered, shape=np.ones(3), gradient=np.ones((2, 3)))
+    with pytest.raises(TranslationError, match="its gradient"):
+        dataclasses.replace(
+            lowered, form="separable", shape=np.ones(3), gradient=np.ones((3, 3))
+        )
+    with pytest.raises(TranslationError, match="finite vector"):
+        dataclasses.replace(lowered, wavenumber=lowered.wavenumber * np.nan)
+    with pytest.raises(TranslationError, match="aperture must be positive"):
+        dataclasses.replace(lowered, aperture=0.0)
+
+
+def test_a_profile_path_takes_one_positive_number_a_plane():
+    with pytest.raises(TranslationError, match="one number a plane"):
+        ProfilePath(
+            np.array([1e-5, -1e-5]),
+            np.array([0.005, 0.005]),
+            np.array([1e-5]),
+            np.array([0.005]),
+            0.0,
+        )
+
+
+def test_the_reference_s_guards_refuse_a_run_without_a_profile_or_with_adams():
+    bare = _simulation(medium=SpatialMedium(1.45))
+    problem, request = bare.translate(), bare.run_request()
+    with pytest.raises(BackendError, match="no transverse index profile"):
+        IndexPlanes(problem, 16)
+    backend = NumpyRefBackend(problem, request)
+    with pytest.raises(BackendError, match="no transverse index profile"):
+        backend._workspace.phase_plane(PlaneKind.OPEN, 1e-5)
+    guided = _simulation()
+    backend = NumpyRefBackend(guided.translate(), guided.run_request())
+    with pytest.raises(BackendError, match="Adams history"):
+        backend._use_adams(Multistep())
+
+
+@pytest.mark.parametrize("spacing", [-1e-5, 0.0, math.nan, math.inf])
+def test_settings_refuse_a_spacing_that_is_not_finite_and_positive(spacing):
+    with pytest.raises(DriverError, match="index_planes"):
+        SimulationSettings(index_planes=spacing)
+
+
+def test_settings_carried_from_the_grid_without_a_profile_take_the_guide_row():
+    bare = _simulation(medium=SpatialMedium(1.45))
+    space = RadialGrid(78e-6, 100)
+    field = np.zeros((space.n_columns, 1, GRID.n_omega), dtype=complex)
+    field[0, 0, 0] = 1.0
+    guided = Simulation.from_free(
+        GRID,
+        space,
+        SpatialMedium(1.45, profile=FIBRE),
+        [],
+        field,
+        settings=bare.settings,
+        noise=None,
+        absorber=False,
+    )
+    assert bare.settings._route == "radial"
+    assert guided.settings._route == "radial guide"
+
+
+def test_a_slab_geometry_takes_no_profile():
+    from capability_routes import planar  # noqa: PLC0415
+
+    slab = planar(None).translate().transform.geometry
+    assert slab is not None
+    assert slab.kind == "slab"
+    lowered = _lowered(_simulation().translate())
+    with pytest.raises(TranslationError, match="radial and Cartesian kinds"):
+        dataclasses.replace(slab, profile=lowered)

@@ -181,7 +181,7 @@ class PowerLawProfile:
             raise MaterialError(msg, parameter="exponent")
         object.__setattr__(self, "exponent", exponent)
         centre = tuple(self.centre)
-        if len(centre) != 2:
+        if len(centre) != 2:  # pragma: no cover - its annotation refuses it first
             raise MaterialError(
                 "centre must be a pair (x0, y0) in m", parameter="centre"
             )
@@ -473,7 +473,9 @@ class SeparableProfile:
                 f"shape, got {len(shapes)} shapes and {len(contrasts)} contrasts"
             )
             raise MaterialError(msg, parameter="shapes")
-        if any(not isinstance(shape, ProfileShape) for shape in shapes):
+        if any(
+            not isinstance(shape, ProfileShape) for shape in shapes
+        ):  # pragma: no cover - its annotation refuses it first
             raise MaterialError("shapes must be ProfileShape", parameter="shapes")
         object.__setattr__(self, "shapes", shapes)
         object.__setattr__(self, "contrasts", contrasts)

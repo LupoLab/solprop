@@ -4,6 +4,7 @@
 
 """Projecting a free-space run onto a modal guide's channels (SEP 57, V15)."""
 
+import dataclasses
 import math
 
 import numpy as np
@@ -14,13 +15,14 @@ from oracles.graded_grid import Guide
 from solprop.constants import C
 from solprop.driver import SimulationSettings
 from solprop.driver.simulation import Simulation
-from solprop.exceptions import MaterialError, OutputError
-from solprop.grid import EnvelopeGrid, RadialGrid
+from solprop.exceptions import ChannelSupportWarning, MaterialError, OutputError
+from solprop.grid import EnvelopeGrid, FreeGrid, RadialGrid
 from solprop.linear import Frame
 from solprop.modes import GradedIndexProvider, IndexMaterial, ModalGuide
 from solprop.modes.graded_index import PowerLawPermittivity
 from solprop.physdata import fused_silica
 from solprop.processing import mode_amplitudes
+from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
 from solprop.transverse_profile import PowerLawProfile
 
@@ -103,6 +105,24 @@ def test_a_launched_mode_projects_onto_its_own_channel(guide):
     del hankel
     # Off the active band nothing is projected.
     assert np.all(amplitudes[..., ~GRID.active_mask] == 0)
+    with pytest.raises(OutputError, match="from_provider"):
+        mode_amplitudes(output, dataclasses.replace(modal, sampling=None))
+    # A guide that drops its channels at their cut-off projects on their raised
+    # supports: sampled out to 2.5 um, LP04 ends inside its span; over the run's band
+    # every channel is bound, so LP01's light is still LP01's.
+    active = GRID.omega[GRID.active_mask]
+    low, high = 2 * math.pi * C / 2.5e-6, 1.01 * float(np.max(active))
+    with pytest.warns(ChannelSupportWarning, match="LP0,4"):
+        dropping = ModalGuide.from_provider(
+            provider,
+            np.geomspace(low, high, 129),
+            nodes=provider.node_rule(low, n_r=4, n_theta=2),
+            cutoff="drop",
+        )
+    assert dropping.sampling is not None
+    assert dropping.sampling.partial
+    values = mode_amplitudes(output, dropping, planes=[0])[0, :, 0, bins[0]]
+    assert np.abs(values[0]) ** 2 / np.sum(np.abs(values) ** 2) > 1 - 2e-4
 
 
 @pytest.mark.medium
@@ -132,6 +152,19 @@ def test_from_provider_refuses_an_exterior_that_is_not_the_scaled_axis():
     )
     assert (profile.contrast, profile.radius) == (CONTRAST, RADIUS)
     assert math.isfinite(profile.shortest_ray_period)
+    with pytest.raises(MaterialError, match="GradedIndexProvider"):
+        PowerLawProfile.from_provider(object(), np.array([GRID.omega0]))  # pyright: ignore[reportArgumentType]
+    moving = GradedIndexProvider(
+        permittivity=PowerLawPermittivity(SILICA, CONTRAST),
+        exterior=ScaledPermittivity(SILICA, 1 - 2 * CONTRAST),
+        radius=Linear(RADIUS, 0.8 * RADIUS, 1e-3),
+        family="LP",
+        count=2,
+        elements=16,
+        extent=3.0,
+    )
+    with pytest.raises(MaterialError, match="varies along z"):
+        PowerLawProfile.from_provider(moving, np.array([GRID.omega0]))
 
 
 @pytest.mark.medium
@@ -306,3 +339,23 @@ def test_light_beyond_cut_off_leaves_and_the_bound_share_stays():
     amplitudes = mode_amplitudes(output, guide, planes=[0, -1])
     powers = np.abs(amplitudes[:, :, 0, 0]) ** 2
     assert np.max(np.abs(powers[1] / powers[0] - 1)) < 1e-2
+
+
+def test_the_cartesian_node_basis_is_exact_at_the_grid_s_own_points():
+    """A plane's columns, raw DFT ordered and x fastest, evaluated at its points."""
+    from solprop.processing.modal import _node_basis  # noqa: PLC0415
+
+    space = FreeGrid(20e-6, 8, 15e-6, 6)
+    rng = np.random.default_rng(7)
+    values = rng.normal(size=(6, 8)) + 1j * rng.normal(size=(6, 8))
+    columns = np.fft.fft2(values).reshape(-1)
+    spatial = {
+        "kind": "free",
+        "axes": [np.asarray(space.x), np.asarray(space.y)],
+        "spectral_axes": [np.asarray(space.k_x), np.asarray(space.k_y)],
+    }
+    x, y = np.meshgrid(space.x, space.y)
+    points = np.column_stack([x.reshape(-1), y.reshape(-1)])
+    np.testing.assert_allclose(
+        _node_basis(spatial, points) @ columns, values.reshape(-1), atol=1e-12
+    )

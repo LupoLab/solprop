@@ -35,7 +35,7 @@ from solprop.hankel import QDHT
 from solprop.modes.slab import PlanarGrid
 from solprop.spatial import SpatialDispersion
 from solprop.translate.index_profile import local_shape
-from solprop.transverse_profile import PowerLawProfile
+from solprop.transverse_profile import PowerLawProfile, SeparableProfile
 
 __all__ = [
     "BUDGET",
@@ -58,6 +58,8 @@ reach (SEP 40 sections 4.4 and 5.3)."""
 
 _NODES = 5
 _PLANES = 64
+_TAPER_STEPS = 40
+"""Strang steps a shortest ray period in a taper's march (SEP 57 section 4.7)."""
 _LARGEST = 8.0
 """The bare grid may hold at most this many times the design's samples per axis."""
 
@@ -375,6 +377,11 @@ def _profile_shape(
     profile = dispersion.medium.profile
     if profile is None or profile.vanishes or isinstance(space, PlanarGrid):
         return None
+    return _shape_of(profile)
+
+
+def _shape_of(profile: PowerLawProfile | SeparableProfile) -> _Shape:
+    """Return a profile as ``u(x, y, z)``, marked with whether it varies along z."""
 
     def _shape(x: np.ndarray, y: np.ndarray, z: float = 0.0) -> np.ndarray:
         return local_shape(profile.contrast_shape(x, y, z))
@@ -537,7 +544,11 @@ def _estimate(  # noqa: PLR0915, PLR0917 - one estimate at one resolution; calle
         )
         column_power = weights * np.sum(np.abs(launch[:, :, bin_j]) ** 2, axis=1)
         reach = max(reach, _reach(kappa_columns, column_power, k))
-    spacing = min(z_max / planes, width / (2.0 * reach) if reach > 0.0 else math.inf)
+    spacing = min(
+        z_max / planes,
+        width / (2.0 * reach) if reach > 0.0 else math.inf,
+        _taper_step(dispersion.medium.profile),
+    )
     count = max(2, math.ceil(z_max / spacing))
     positions = np.linspace(0.0, z_max, count + 1)[1:]
     total_difference = np.zeros(positions.size)
@@ -654,6 +665,19 @@ def _estimate(  # noqa: PLR0915, PLR0917 - one estimate at one resolution; calle
             total_energy += share
     returned = float(np.max(total_difference)) / max(total_energy, 1e-300)
     return returned, tuple(float(w) for w in omega), int(positions.size), outgrown
+
+
+def _taper_step(profile: PowerLawProfile | SeparableProfile | None) -> float:
+    """Return the longest step of a taper's march, m; infinite for any other guide.
+
+    A taper is marched in Strang steps (SEP 57 section 4.7), whose error the
+    comparison would read as light returned: a fortieth of the guide's shortest ray
+    period puts the march within an eighth of its converged return, and the
+    refinement's halved step within a quarter of it.
+    """
+    if isinstance(profile, PowerLawProfile) and profile.varies:
+        return profile.shortest_ray_period / _TAPER_STEPS
+    return math.inf
 
 
 def _step(positions: np.ndarray, z_max: float) -> float:

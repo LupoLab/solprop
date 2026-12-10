@@ -153,7 +153,7 @@ class IndexProfile:
             if gradient.shape != (2, shape.size) or shape.ndim != 1:
                 msg = "a separable profile carries Delta f (n,) and its gradient (2, n)"
                 raise TranslationError(msg)
-        else:
+        else:  # pragma: no cover - its annotation refuses it first
             raise TranslationError(f"unknown profile form {self.form!r}")
         if wavenumber.ndim != 1 or not np.all(np.isfinite(wavenumber)):
             raise TranslationError("the profile's wavenumber must be a finite vector")
@@ -709,18 +709,17 @@ def _local_spacing(profile: PowerLawProfile, z: Float[np.ndarray, " n"]) -> np.n
     """
     periods = np.array([profile.at(float(one)).shortest_ray_period for one in z])
     spacing = periods / DEFAULT_PLANES_PER_PERIOD
-    if z.size > 1:
-        for path, floor in (
-            (profile.radius, 0.0),
-            (profile.contrast, 0.1 * profile.max_contrast),
-        ):
-            if not isinstance(path, ZProfile):
-                continue
-            values = np.asarray(path(z), dtype=np.float64)
-            scale = np.maximum(values, floor)
-            rate = np.abs(np.gradient(values, z)) / scale
-            with np.errstate(divide="ignore"):
-                spacing = np.minimum(spacing, np.where(rate > 0, 1 / rate, np.inf) / 40)
+    for path, floor in (
+        (profile.radius, 0.0),
+        (profile.contrast, 0.1 * profile.max_contrast),
+    ):
+        if not isinstance(path, ZProfile):
+            continue
+        values = np.asarray(path(z), dtype=np.float64)
+        scale = np.maximum(values, floor)
+        rate = np.abs(np.gradient(values, z)) / scale
+        with np.errstate(divide="ignore"):
+            spacing = np.minimum(spacing, np.where(rate > 0, 1 / rate, np.inf) / 40)
     return spacing
 
 
@@ -813,20 +812,6 @@ class ProfilePath:  # numpydoc ignore=PR02
             or np.any(arrays["centre_radius"] <= 0)
         ):
             raise TranslationError("a profile path takes one number a plane, positive")
-
-    def record(self) -> dict[str, object]:
-        """Return the path as plain values for a run's record.
-
-        Returns
-        -------
-        dict
-            Its arrays as lists and its variation.
-        """
-        return {
-            "radius": self.radius.tolist(),
-            "contrast": self.contrast.tolist(),
-            "variation": self.variation,
-        }
 
 
 def profile_path(
@@ -925,12 +910,16 @@ def profile_path(
         )
         raise TranslationError(msg)
 
-    def _at(z: Float[np.ndarray, " n"]) -> tuple[np.ndarray, np.ndarray]:
-        return (
-            np.array([profile.radius_at(float(one)) for one in z]),
-            np.array([profile.contrast_at(float(one)) for one in z]),
-        )
-
-    radius, contrast = _at(planes)
-    centre_radius, centre_contrast = _at(centres)
+    radius, contrast = _path_at(profile, planes)
+    centre_radius, centre_contrast = _path_at(profile, centres)
     return ProfilePath(radius, contrast, centre_radius, centre_contrast, variation)
+
+
+def _path_at(
+    profile: PowerLawProfile, z: Float[np.ndarray, " n"]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return a power law's radius and contrast at each position in `z`."""
+    return (
+        np.array([profile.radius_at(float(one)) for one in z]),
+        np.array([profile.contrast_at(float(one)) for one in z]),
+    )

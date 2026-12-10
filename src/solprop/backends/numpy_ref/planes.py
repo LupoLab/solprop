@@ -147,14 +147,18 @@ class IndexPlanes:
         gx, gy = law.contrast_gradient(x, y)
         return local_shape(values), gradient_term(values, gx * gx + gy * gy)
 
-    def _enter(self, interval: int) -> None:
-        """Take the remainder at the centre of an interval of a taper's lattice."""
-        if self._path is None or interval == self._interval:
+    def _enter(self, path: ProfilePath, interval: int) -> None:
+        """Take the remainder at the centre of an interval of a taper's lattice.
+
+        A unit reopened after an abandoned step enters its interval again, which it
+        holds already.
+        """
+        if interval == self._interval:
             return
         self._interval = interval
         u, _ = self._fields(
-            float(self._path.centre_radius[interval]),
-            float(self._path.centre_contrast[interval]),
+            float(path.centre_radius[interval]),
+            float(path.centre_contrast[interval]),
         )
         self._remainder_u = u
         if self._kind == "radial":
@@ -211,12 +215,13 @@ class IndexPlanes:
         """
         weight, gradient = plane_weights(kind, delta)
         fields = (self._u, self._g)
-        if self._path is not None:
+        path = self._path
+        if path is not None:
             fields = self._fields(
-                float(self._path.radius[plane]), float(self._path.contrast[plane])
+                float(path.radius[plane]), float(path.contrast[plane])
             )
             if kind is not PlaneKind.CLOSE:
-                self._enter(plane)
+                self._enter(path, plane)
         physical = self._to_real(state)
         active = self._active
         for first in range(0, physical.shape[0], self._chunk):

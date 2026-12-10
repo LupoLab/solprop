@@ -1873,6 +1873,16 @@ elements and not of this proposal; it is issue #980.
   but LP07's rate is measured over 0.8 $z_p$ only to a few hundredths (0.02 apart
   between Linux and macOS at one window); LP01–LP06 keep 0.01 and LP07 is held to
   0.05.
+
+  The coverage lane then found 52 lines of the SEP's code that no test of its tiers
+  reached. Each was covered by a test, removed as unused (`ProfilePath.record`, two
+  properties, a guard on a lattice of one sample) or marked where the annotations
+  refuse first. Covering the collar check's march through a taper found a defect: the
+  march stepped at the run's length over 64, so on a run many ray periods long its own
+  Strang error read as light the collar returned (8.8e-5 against the budget's 4e-8 for
+  a 10 µm beam through a 2 mm taper at eight planes, where the fixed guide's exact
+  check gives 5.7e-9). It now steps at most a fortieth of the shortest ray period:
+  2.5e-8, converging to 2.2e-8 as the step halves.
 - **Sources checked:** none new.
 - **Limitations:** the comparison with [1] at the experiment's power and length is a
   user's run (§7), as for SEP 55.

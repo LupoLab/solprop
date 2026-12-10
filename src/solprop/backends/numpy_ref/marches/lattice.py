@@ -61,11 +61,6 @@ class LatticeCursor:
         """The run's planes."""
         return self._lattice
 
-    @property
-    def at_boundary(self) -> bool:  # numpydoc ignore=RT01
-        """Whether the committed state is the field: no unit is open."""
-        return not self.opened
-
     def load(self, z: float, tolerance: float) -> None:
         """Stand at a loaded position, which must be a unit boundary.
 

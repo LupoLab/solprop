@@ -133,7 +133,9 @@ absorption coefficient. Propagating material loss and gain are not clamped by it
 
 def _check_profile(material: object, profile: object) -> None:
     """Refuse a profile that is not one of the two forms, or beside a gas."""
-    if not isinstance(profile, PowerLawProfile | SeparableProfile):
+    if not isinstance(  # pragma: no cover - its annotation refuses it first
+        profile, PowerLawProfile | SeparableProfile
+    ):
         msg = (
             "profile must be a PowerLawProfile or a SeparableProfile, got "
             f"{type(profile).__name__}"

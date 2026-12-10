@@ -160,11 +160,6 @@ class PlaneLattice:  # numpydoc ignore=PR02
         """The longest interval between neighbouring planes, m."""
         return float(np.max(self.half_lengths))
 
-    @property
-    def shortest_interval(self) -> float:  # numpydoc ignore=RT01
-        """The shortest interval between neighbouring planes, m."""
-        return float(np.min(self.half_lengths))
-
     def _segment(self, plane: int) -> int:
         """Find the segment whose planes hold `plane`; a shared end is the later's."""
         self._check(plane)

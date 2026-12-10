@@ -101,7 +101,9 @@ room, the boundary monitor and a real-space collar (SEP 40,
 [transverse boundaries](../numerics/boundaries.md#the-transverse-boundary)). The collar's
 design check propagates the launch through the guide, so a guided launch passes a collar
 that the same launch without the guide would fail; the light the guide does not hold is
-what the collar sees.
+what the collar sees. Through a taper the check marches in steps of at most a fortieth
+of the guide's shortest ray period, so its cost grows with the run's length in ray
+periods.
 
 The width statistics `beam_radius` and `fwhm_r` read the signed axial flux, which can be
 negative in the radiating tails of a run with a profile, and then refuse the run (issue

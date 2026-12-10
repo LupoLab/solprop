@@ -214,3 +214,14 @@ def test_a_step_never_crosses_a_plane():
     assert cursor.committed(0.5 * LATTICE.position(1), 0.0) is None
     assert cursor.committed(LATTICE.position(1), 0.0) is PlaneKind.MIDDLE
     np.testing.assert_equal(cursor.open_unit(), (0.0, LATTICE.position(2)))
+
+
+def test_the_cursor_opens_a_unit_once_and_has_no_plane_past_the_last():
+    events = []
+    cursor = _cursor(events)
+    cursor.open()
+    cursor.open()
+    assert [kind for kind, _ in events] == [PlaneKind.OPEN]
+    cursor.plane = LATTICE.n_planes - 1
+    assert cursor.next_position() is None
+    assert cursor.committed(LENGTH, 0.0) is None

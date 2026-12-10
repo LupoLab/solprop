@@ -12,6 +12,7 @@ import pytest
 from index_profile_cases import CONTRAST, INDEX, RADIUS, SPACE, unframed
 from oracles.graded_grid import Guide
 from solprop.adiabatic import AdiabaticAccuracy
+from solprop.backends.numpy_ref.planes import IndexPlanes
 from solprop.constants import C
 from solprop.driver import SimulationSettings
 from solprop.driver.simulation import Simulation
@@ -20,6 +21,7 @@ from solprop.grid import EnvelopeGrid
 from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
 from solprop.stepper import LowStorageRungeKutta
+from solprop.stepper.lattice import PlaneKind
 from solprop.transverse_profile import PowerLawProfile
 
 WIDE, NARROW = 26e-6, 18e-6
@@ -124,6 +126,19 @@ def test_a_taper_beyond_the_adiabatic_budget_is_refused():
         _taper_run(1e-3, accuracy=tight)[1].translate()
     # Its reflection bound is tanh^2(2.3e-3) = 5.4e-6: one step inside admits it.
     _taper_run(1e-3, accuracy=AdiabaticAccuracy(reflected_energy=6e-6))[1].translate()
+
+
+def test_a_reopened_unit_of_a_taper_keeps_its_remainder():
+    """A unit reopened after an abandoned step enters the interval it holds."""
+    _, simulation = _taper_run(1e-3)
+    problem, request = simulation.translate(), simulation.run_request()
+    planes = IndexPlanes(problem, problem.shape[0], path=request.profile_path)
+    state = np.ones(problem.shape, dtype=complex)
+    lattice = request.lattice
+    assert lattice is not None
+    first = planes.apply(state, PlaneKind.OPEN, lattice.interval_after(0), 0)
+    again = planes.apply(state, PlaneKind.OPEN, lattice.interval_after(0), 0)
+    assert np.array_equal(first, again)
 
 
 def test_a_taper_s_lattice_follows_its_ray_period():
