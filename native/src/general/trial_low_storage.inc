@@ -36,6 +36,7 @@ constexpr int fold_second = 2;
 constexpr int term_none = 0;
 constexpr int term_material = 1;
 constexpr int term_absorber = 2;
+constexpr int term_remainder = 3;
 
 // The scalar row each pass reads: the step's start, its midpoint twice, its end.
 constexpr std::size_t low_storage_rows[4] = {0, 1, 1, 2};
@@ -349,17 +350,36 @@ void GeneralWorkspace::low_storage_separable_pass(const std::size_t pass,
   const bool absorber = problem_.absorber.in_stage;
   const bool elided = !problem_.stepper.low_storage_stage_register;
   const auto row = low_storage_rows[pass];
-  if ((material || absorber) && (pass == 0 || !elided))
+  // The pass's terms in order: the material response, the in-stage absorber's and a
+  // transverse index profile's remainder (solprop SEP 57). The registers re-form the
+  // input once, at the exchange, so a pass folds at most two (refused at
+  // construction, `allocate`).
+  std::array<int, 3> terms{};
+  std::size_t count = 0;
+  if (material)
+    terms[count++] = term_material;
+  if (absorber)
+    terms[count++] = term_absorber;
+  if (remainder())
+    terms[count++] = term_remainder;
+  if (count > 2)
+    throw std::logic_error("a low-storage pass folds at most two in-stage terms");
+  if (count > 0 && (pass == 0 || !elided))
     low_storage_separable_input(pass);
-  if (material && absorber) {
-    separable_core(row, true);
-    low_storage_separable_fold(pass, fold_exchange, term_material, dz);
-    separable_core(row, false);
-    low_storage_separable_fold(pass, fold_second, term_absorber, dz);
-  } else if (material || absorber) {
-    separable_core(row, material);
-    low_storage_separable_fold(pass, fold_complete,
-                               material ? term_material : term_absorber, dz);
+  const auto evaluate = [&](const int term) {
+    if (term == term_remainder)
+      separable_remainder_core();
+    else
+      separable_core(row, term == term_material);
+  };
+  if (count == 2) {
+    evaluate(terms[0]);
+    low_storage_separable_fold(pass, fold_exchange, terms[0], dz);
+    evaluate(terms[1]);
+    low_storage_separable_fold(pass, fold_second, terms[1], dz);
+  } else if (count == 1) {
+    evaluate(terms[0]);
+    low_storage_separable_fold(pass, fold_complete, terms[0], dz);
   } else {
     low_storage_separable_fold(pass, fold_complete, term_none, dz);
   }
@@ -459,6 +479,10 @@ void GeneralWorkspace::low_storage_separable_fold(const std::size_t pass,
   const auto index = stage_index();
   const bool add_noise = problem_.stepper.modified_noise && has_noise_;
   const double scale = inverse_transverse_count();
+  // solprop SEP 57's remainder: its column factor.
+  const auto factor = obliquity();
+  const auto kperp_sq = profile_kperp_sq_;
+  const auto kappa = profile_wavenumber_;
   const int stage = static_cast<int>(pass);
   const bool exchange = mode == fold_exchange;
   const bool second = mode == fold_second;
@@ -501,6 +525,8 @@ void GeneralWorkspace::low_storage_separable_fold(const std::size_t pass,
       source = values.prefactor * window(omega) * cell;
     else if (term == term_absorber && in_band)
       source = cell;
+    else if (term == term_remainder && in_band)
+      source = factor(kperp_sq(column_mode), kappa(omega).real()) * cell;
     const std::size_t slot = index(column, omega);
     Complex flow(1.0, 0.0);
     if (flows_here)
@@ -622,14 +648,21 @@ void GeneralWorkspace::low_storage_separable_fold(const std::size_t pass,
 // pass's position, with no flow back to an anchor.
 void GeneralWorkspace::low_storage_modal_pass(const std::size_t pass, const double dz) {
   const auto row = low_storage_rows[pass];
+  const bool remainder_term = remainder();
   const bool responds = general_
                             ? general_->responds() || problem_.absorber.in_stage
                             : problem_.kerr.nonlinear || problem_.plasma.enabled ||
                                   problem_.raman.enabled ||
                                   problem_.absorber.in_stage || dispersive_ != nullptr;
-  if (responds)
+  if (responds || remainder_term)
     low_storage_modal_input(pass);
+  // solprop SEP 57's radial remainder, from the input's bins before the stage's
+  // transforms consume them.
+  if (remainder_term)
+    remainder_gather();
   const bool evaluated = modal_core(row);
+  const auto mixed = profile_mixed_;
+  const auto factor = profile_factor_;
   const auto terms = stage_terms(row);
   const auto state = current_;
   const auto accumulator = register_accumulator_;
@@ -663,6 +696,8 @@ void GeneralWorkspace::low_storage_modal_pass(const std::size_t pass, const doub
           if (terms.in_stage_absorber && terms.active(column, index) != 0U)
             source += terms.absorber(column, terms.crop(index));
         }
+        if (remainder_term)
+          source += mixed(column, index) * factor(column, index);
         Complex flow(1.0, 0.0);
         if (flows_here)
           flow = count == 1 ? flows(0, column, index)
@@ -706,7 +741,8 @@ void GeneralWorkspace::low_storage_modal_input(const std::size_t pass) {
         if (terms.general)
           terms.general_scaled(column, index) =
               value *
-              (terms.general_pad * general_doubling(terms.crop(index), terms.n_to));
+              (terms.general_pad * general_doubling(terms.crop(index), terms.n_to,
+                                                    terms.general_one_sided));
         for (std::size_t gap = index; gap < gaps; gap += n)
           terms.zero_gaps(column, gap, gap + 1);
       });

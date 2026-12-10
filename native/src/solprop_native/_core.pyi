@@ -419,6 +419,43 @@ class Problem:
 
         node_region: npt.NDArray[np.uint64]
 
+    class Profile:
+        def __init__(self) -> None: ...
+
+        enabled: bool
+
+        power_law: bool
+
+        remainder_in_stage: bool
+
+        centre_x: float
+
+        centre_y: float
+
+        exponent: float
+
+        radius: float
+
+        contrast: float
+
+        aperture: float
+
+        window_multiple: float
+
+        window_rolloff: float
+
+        coordinates: npt.NDArray[np.float64]
+
+        shape: npt.NDArray[np.float64]
+
+        gradient: npt.NDArray[np.float64]
+
+        wavenumber: npt.NDArray[np.complex128]
+
+        kperp_sq: npt.NDArray[np.float64]
+
+        projection_inverse: npt.NDArray[np.float64]
+
     stage_tables: Mapping[str, object] | None
 
     z_slots: Mapping[str, object] | None
@@ -464,6 +501,8 @@ class Problem:
     flow: Problem.Flow
 
     dispersive: Problem.Dispersive
+
+    profile: Problem.Profile
 
     cpu_execution: dict[str, int | bool]
 
@@ -555,6 +594,12 @@ class SessionEvent:
     def replay_norm(self) -> float: ...
     @property
     def cursor(self) -> int: ...
+    @property
+    def inside_unit(self) -> bool: ...
+    @property
+    def unit_start(self) -> float: ...
+    @property
+    def unit_length(self) -> float: ...
     @property
     def schedule_exhausted(self) -> bool: ...
     @property

@@ -71,6 +71,7 @@ StageTerms GeneralWorkspace::stage_terms(const std::size_t stage) const {
   terms.n_to = problem_.dims.n_to;
   terms.inverse_n_to = 1.0 / static_cast<double>(problem_.dims.n_to);
   terms.general_pad = problem_.general.pad_scale;
+  terms.general_one_sided = problem_.dims.family != FieldFamily::envelope;
   terms.add_noise = problem_.stepper.modified_noise && has_noise_;
   terms.analytic = problem_.dims.family == FieldFamily::field_analytic;
   const bool general_active =
@@ -86,6 +87,13 @@ StageTerms GeneralWorkspace::stage_terms(const std::size_t stage) const {
   terms.host_spectrum = host_spectrum_;
   terms.host_input = host_input_;
   if (terms.hosted)
+    terms.zero_response = false;
+  // solprop SEP 57's radial remainder: a term of its own, beside a source or alone.
+  terms.projects = !terms.zero_response;
+  terms.remainder = remainder();
+  terms.remainder_mixed = profile_mixed_;
+  terms.remainder_factor = profile_factor_;
+  if (terms.remainder)
     terms.zero_response = false;
   return terms;
 }
@@ -267,7 +275,12 @@ void GeneralWorkspace::evaluate_stage_source(const std::size_t stage, const doub
     return;
   }
   stage_entry(stage, dz);
-  if (modal_core(stage))
+  // solprop SEP 57's radial remainder, from the input's bins before the stage's
+  // transforms consume them; it is finished beside the source, or alone.
+  const bool remainder_term = remainder();
+  if (remainder_term)
+    remainder_gather();
+  if (modal_core(stage) || remainder_term)
     finish_or_defer(stage);
 }
 
@@ -373,7 +386,8 @@ bool GeneralWorkspace::modal_core(const std::size_t stage) {
       if (forward_coarse_complex_plan_ && !defer_quadrature_)
         graph::execute(*forward_coarse_complex_plan_, projected_coarse_complex_,
                        projected_coarse_spectrum_, KokkosFFT::Normalization::none);
-    } else if (!packed) {
+    } else if (!packed && !retained_projection_) {
+      // A retained projection has written the projected spectrum itself.
       graph::execute(*forward_real_plan_, projected_real_, projected_spectrum_,
                      KokkosFFT::Normalization::none);
       if (forward_coarse_real_plan_ && !defer_quadrature_)
@@ -461,7 +475,15 @@ void GeneralWorkspace::host_core() {
 // return to the interaction picture (solprop's `StageSource._nonlinear_general`,
 // numpy_ref/source.py).
 void GeneralWorkspace::general_core(const std::size_t stage) {
-  if (problem_.absorber.in_stage) {
+  // The in-stage absorber reads the modal time field, real on a field grid and the
+  // complex envelope on an envelope grid, as `modal_core`'s does.
+  if (problem_.absorber.in_stage && problem_.dims.family == FieldFamily::envelope) {
+    graph::execute(*inverse_complex_plan_, fine_spectrum_, modal_complex_,
+                   KokkosFFT::Normalization::none);
+    form_absorber();
+    graph::execute(*absorber_complex_plan_, absorber_complex_, absorber_spectrum_,
+                   KokkosFFT::Normalization::none);
+  } else if (problem_.absorber.in_stage) {
     graph::execute(*inverse_real_plan_, fine_spectrum_, modal_real_,
                    KokkosFFT::Normalization::none);
     form_absorber();

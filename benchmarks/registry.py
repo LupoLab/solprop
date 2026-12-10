@@ -39,6 +39,8 @@ SETS = (
     "backend-exercise",
     "sep47",
     "sep55",
+    "sep57",
+    "general-envelope",
 )
 TRACKING = "tracking"
 STEPPERS = ("default", "multistep", "multistep-interaction", "rk")
@@ -753,9 +755,91 @@ _SEP55 = (
     ),
 )
 
+# SEP 57 section 6.3: a graded-index fibre on a free-space grid, each case beside its
+# twin without the profile on the same fixed schedule of ten intervals of z_p / 20
+# (30.8 um), the use case's beam and time grids (benchmarks.index_profiles).
+_SEP57_STEP = 3.0784839315733195e-05
+_SEP57_SHAPES = {
+    "index_radial": (200, 81920, 163840),
+    "index_cartesian_128": (128, 128, 12288, 24576),
+    "index_cartesian_128_envelope": (128, 128, 27648, 27648),
+    "index_cartesian_128_envelope_raman": (128, 128, 27648, 27648),
+}
+_SEP57 = (
+    *(
+        Case(
+            f"{name}{twin}",
+            1,
+            ("sep57",),
+            "prop_free",
+            "guide",
+            10 * _SEP57_STEP,
+            shape,
+            "SEP 57 section 6.3: the fibre of section 2, ten intervals"
+            + (", no profile" if twin else ""),
+            planes=1,
+            step=_SEP57_STEP,
+            fields="planes",
+        )
+        for name, shape in _SEP57_SHAPES.items()
+        for twin in ("", "_plain")
+    ),
+    Case(
+        "index_radial_taper",
+        1,
+        ("sep57",),
+        "prop_free",
+        "guide",
+        10 * _SEP57_STEP,
+        (200, 81920, 163840),
+        "SEP 57 section 6.3: the radial case on a radius taper",
+        planes=1,
+        step=_SEP57_STEP,
+        fields="planes",
+    ),
+)
+
+# #208: each SEP 55 case on its envelope grid, and the field grid's like-for-like twin
+# with the same analytic-signal cubic at the smallest oversampling (ffac 2.2), over the
+# same length (benchmarks.guides.GRIN_TWINS).
+_TWIN_LABELS = {
+    "envelope": "envelope grid, analytic cubic",
+    "analytic": "field grid at ffac 2.2, analytic cubic",
+}
+_TWIN_SIZES = {
+    "grin_long": {"envelope": (27648, 27648), "analytic": (55296, 55296)},
+    "grin_wide": {"envelope": (4096, 4096), "analytic": (9216, 9216)},
+}
+_SEP55_TWINS = tuple(
+    Case(
+        f"{case.name}_{twin}",
+        1,
+        ("general-envelope",),
+        case.interface,
+        case.builder,
+        case.length,
+        (case.dimensions[0], *sizes),
+        f"{case.source}; {_TWIN_LABELS[twin]}",
+        widths=case.widths,
+        planes=case.planes,
+    )
+    for case in _SEP55
+    for twin, sizes in _TWIN_SIZES[case.name].items()
+)
+
 CASES = {
     case.name: case
-    for case in (*_TRACKED, *_MODAL, *_FREE, *_ADVANCED, *_EXERCISES, *_SEP47, *_SEP55)
+    for case in (
+        *_TRACKED,
+        *_MODAL,
+        *_FREE,
+        *_ADVANCED,
+        *_EXERCISES,
+        *_SEP47,
+        *_SEP55,
+        *_SEP57,
+        *_SEP55_TWINS,
+    )
 }
 CASES["smoke"] = Case(
     "smoke",

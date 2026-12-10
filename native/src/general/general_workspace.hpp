@@ -137,6 +137,17 @@ public:
                                           const std::vector<double>& windows,
                                           double intensity_factor, bool spectral);
   void finish(double dz);
+  // solprop SEP 57: one phase plane (`trial_plane.inc`), at a taper's numbers.
+  void phase_plane(int kind, double delta, std::span<const double> taper,
+                   std::uint64_t interval);
+  // A power law's `u` and `g` at the nodes for one cross-section, `g` skipped when
+  // empty (`IndexPlanes._fields`).
+  void form_power_law(const RealView& u, const RealView& g, double radius,
+                      double contrast);
+  // The radial remainder's `F diag(u) F^-1` from the remainder's `u`.
+  void compose_remainder();
+  // The remainder back at the profile's entrance, as a fresh load starts it.
+  void reset_remainder();
   void promote_fsal();
   void clear_fsal();
   // The boundary monitor found the temporal collar quiet (solprop SEP 21).
@@ -393,6 +404,21 @@ public:
   void seed_modal_wisdom();
   void seed_stream_wisdom();
   void separable_core(std::size_t stage, bool material);
+  // solprop SEP 57's remainder, from the stage's input in the transverse scratch: the
+  // transverse pair alone around `-i kappa u` at each node and bin (`trial_plane.inc`).
+  void separable_remainder_core();
+  // The radial remainder's `F diag(u) F^-1` on the bins of the stage's input, gathered
+  // from the fine spectrum before the stage's transforms consume it.
+  void remainder_gather();
+  void allocate_profile();
+  void form_profile();
+  [[nodiscard]] bool remainder() const noexcept {
+    return problem_.profile.remainder_in_stage;
+  }
+  [[nodiscard]] Obliquity obliquity() const noexcept {
+    const double edge = problem_.profile.window_multiple * problem_.profile.aperture;
+    return {.edge = edge * edge, .rolloff = problem_.profile.window_rolloff};
+  }
   void separable_spatial_core();
   void separable_volume_core(std::size_t stage);
   void separable_stage_input(std::size_t stage, double dz);
@@ -400,7 +426,7 @@ public:
   void separable_pack_chunk(const TransverseChunk& chunk, bool material);
   void separable_nodes(const TransverseChunk& chunk);
   void slab_project(const TransverseChunk& chunk, const EnvelopeStream* stream);
-  void separable_finish_transform(std::size_t stage, bool material);
+  void separable_finish_transform(std::size_t stage, SeparableTerm term);
   void separable_time_statistics(std::size_t axis_peak, std::size_t peak, bool fluence,
                                  double intensity_factor);
   void separable_fluence(double intensity_factor);
@@ -614,6 +640,14 @@ public:
   // and transforms each node (`retained_synthesis`).
   bool retained_synthesis() const noexcept;
   void synthesise_retained(std::size_t first_node, std::size_t node_count);
+  // Its mirror: each node's response transformed, its retained bins projected and
+  // accumulated over the chunks (`retained_projection`).
+  bool retained_projection() const noexcept;
+  void project_retained(std::size_t first_node, std::size_t node_count,
+                        bool first_chunk);
+  // The scaled projection's columns of one chunk, packed where they are not the whole
+  // matrix.
+  RealView2 chunk_projection(std::size_t first_node, std::size_t node_count);
   void packed_radial_gemm(const RealView2& matrix, const ComplexView2& source,
                           const ComplexView2& destination);
   bool use_blas_for_synthesis() const noexcept;
@@ -799,6 +833,12 @@ public:
   // The retained synthesis's coarse modal and node spectra.
   ComplexView2 retained_modal_, retained_node_;
   bool retained_synthesis_ = false;
+  // The retained projection's modal accumulator, `(n_modes, n_omega)`, and its node
+  // rows' forward spectra, `(node_chunk, n_to / 2 + 1)`, which alias the node field
+  // buffer: its rows are dead between the response, which reads them, and the next
+  // chunk's synthesis, which writes them.
+  ComplexView2 retained_projected_, retained_spectra_;
+  bool retained_projection_ = false;
   RealView2 modal_real_, node_real_, polarisation_real_, projected_real_;
   RealView2 projected_coarse_real_, projected_stacked_real_, absorber_real_;
   RealView2 coarse_time_real_;
@@ -1030,6 +1070,9 @@ public:
   // The retained synthesis's node transforms, full and tail chunks: from the leading
   // rows of the modal time buffer, which then holds node spectra, to the node field.
   std::unique_ptr<ComplexPlan> retained_inverse_plan_, retained_tail_inverse_plan_;
+  // The retained projection's node transforms, full and tail chunks: from the node
+  // polarisation to the forward spectra in the node field buffer.
+  std::unique_ptr<ForwardRealPlan> retained_forward_plan_, retained_tail_forward_plan_;
   // solprop's general modal route; null on every other route.
   std::unique_ptr<GeneralModalSource> general_;
   bool absorber_quiet_ = false;
@@ -1095,6 +1138,28 @@ public:
   }
   // solprop's linear.coupled_flow; null otherwise.
   std::unique_ptr<CoupledFlowAction> flow_;
+  // solprop SEP 57: a transverse index profile's `u = sqrt(1 - 2 Delta f) - 1` and
+  // gradient term `g = |grad u|^2` at the nodes, a power law's node coordinates
+  // `(n_nodes, 2)` they are formed from, the medium's wavenumber on the bins and each
+  // column's `k_perp^2`. On a radial grid also its forward and inverse transforms `F`
+  // and `F^-1`, the remainder's `F diag(u) F^-1`, its column factor `-i kappa C`
+  // per state column with the stage input's scale undone `(columns, n_omega)`, and two
+  // state-sized buffers: the stage input's gathered bins (a plane's real-space state)
+  // and the remainder's mixed bins. Empty without a profile; nothing of the state's
+  // size on the Cartesian and line grids (SEP 57 section 6.3, rule 1).
+  RealView profile_u_, profile_g_, profile_kperp_sq_;
+  // A taper's (solprop SEP 57 section 4.7): the plane's `u` and `g`, formed for each
+  // plane from its two numbers, the remainder's `u` at its interval's centre, the
+  // interval it was formed for (none at the entrance), and radially the scaled
+  // inverse `diag(u) F^-1` the remainder's matrix is composed from. A power law's
+  // only; `n_nodes` (and `n_r^2`) each, nothing of the state's size.
+  RealView profile_plane_u_, profile_plane_g_, profile_remainder_u_;
+  RealView2 profile_scaled_;
+  std::optional<std::uint64_t> profile_interval_;
+  RealView2 profile_coordinates_;
+  ComplexView profile_wavenumber_;
+  RealView2 profile_forward_, profile_inverse_, profile_matrix_;
+  ComplexView2 profile_factor_, profile_input_, profile_mixed_;
   // solprop SEP 6's dispersive electronic response on the fused node path, and on the
   // Cartesian free-space, line and planar routes; null otherwise. The general modal
   // route's is its source's.

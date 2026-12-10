@@ -280,10 +280,15 @@ def source_absent(problem: "PropagationProblem") -> bool:
     """
     responses = problem.responses
     geometry = problem.transform.geometry
+    # A transverse index profile's remainder is a term of every stage (SEP 57).
     in_stage = (
-        responses.temporal_absorber_fine is not None
-        and responses.absorber_scheme == "nonlinear"
-    ) or (geometry is not None and bool(np.any(geometry.absorber_rate)))
+        (
+            responses.temporal_absorber_fine is not None
+            and responses.absorber_scheme == "nonlinear"
+        )
+        or (geometry is not None and bool(np.any(geometry.absorber_rate)))
+        or (geometry is not None and geometry.profile is not None)
+    )
     return (
         len(responses.response_order) == 1
         and not in_stage

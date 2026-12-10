@@ -123,6 +123,7 @@ __all__ = [
     "node_kerr_tensor",
     "occupancy_weight",
     "reference_tables",
+    "resolved_kerr_form",
 ]
 
 logger = logging.getLogger(__name__)
@@ -710,7 +711,7 @@ def general_modal_route(
     *,
     z_max: float,
     omega_reference: float,
-    kerr_form: KerrForm = "real",
+    kerr_form: KerrForm | None = None,
     launch: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None,
     margin: float = DEFAULT_MARGIN,
     gram_atol: float = DEFAULT_GRAM_ATOL,
@@ -758,12 +759,13 @@ def general_modal_route(
         Positive angular frequency in rad/s at which a region's declared ``n2`` is
         converted to an absolute ``chi3`` -- the run's own reference frequency.
         A region that declares ``chi3`` ignores it.
-    kerr_form : {'real', 'analytic'}, optional
-        Which instantaneous cubic the regions' Kerr responses are. ``"real"``, the
-        default, is the real-field cubic ``P = eps0 chi3 (E.E) E`` the channel field
-        route evaluates, third harmonic included; ``"analytic"`` is the
-        analytic-signal form, which carries the fundamental band alone and is the
-        tested oracle for it.
+    kerr_form : {'real', 'analytic'} or None, optional
+        Which instantaneous cubic the regions' Kerr responses are. ``"real"`` is the
+        real-field cubic ``P = eps0 chi3 (E.E) E`` the channel field route
+        evaluates, third harmonic included; ``"analytic"`` is the analytic-signal
+        form, which carries the fundamental band alone and is the tested oracle for
+        it. ``None``, the default, follows the grid: ``"real"`` on a field grid and
+        ``"analytic"`` on an envelope grid, which does not carry the real cubic.
     launch : numpy.ndarray or None, optional
         The launched spectrum, shape ``(n_modes, n_pol, n_omega)``, on this grid's
         own frequency axis. It weights the occupied-support basis gate by where
@@ -794,11 +796,11 @@ def general_modal_route(
     Raises
     ------
     TranslationError
-        If the guide declares no sampling, the run is not on a field grid, the
-        guide's band does not cover the run's active band, the interpolated basis
-        is further from orthonormal than `gram_atol` over the bins the run
-        occupies, the real cubic is asked
-        for on a grid that cannot hold its third harmonic, a region declares an
+        If the guide declares no sampling, the guide's band does not cover the
+        run's active band, the interpolated basis is further from orthonormal than
+        `gram_atol` over the bins the run occupies, the real cubic is asked for on
+        an envelope grid or on a field grid that cannot hold its third harmonic
+        (:func:`resolved_kerr_form`), a region declares an
         ``n2`` with no measurement wavelength where its own index moves the
         converted ``chi3`` by more than :data:`N2_CONVERSION_RTOL` across the
         active band, a region declares one **outside** its own index model, or the
@@ -815,14 +817,7 @@ def general_modal_route(
             "transverse resolution"
         )
         raise TranslationError(msg)
-    if grid.kind != "field":
-        msg = (
-            f"a general modal guide propagates on a field grid and this run is on "
-            f"an {grid.kind} grid: the guide's leaves are tabulated on the "
-            "canonical increasing coarse axis, and an envelope grid's axis is in "
-            "FFT order about omega_0"
-        )
-        raise TranslationError(msg)
+    kerr_form = resolved_kerr_form(kerr_form, grid)
     _check_active_band(sampling.omega_span, grid)
     if sampling.path is not None:
         return _moving_route(
@@ -1036,8 +1031,8 @@ def reference_tables(
     Raises
     ------
     TranslationError
-        If the guide declares no sampling, the grid is not a field grid, or the
-        guide's band does not cover the grid's active band.
+        If the guide declares no sampling, or the guide's band does not cover the
+        grid's active band.
     """
     sampling = guide.sampling
     if sampling is None:
@@ -1045,9 +1040,6 @@ def reference_tables(
             "this guide declares no sampling, so its E/H reference cannot be rebuilt: "
             "build it with ModalGuide.from_provider(provider, omega, nodes=...)"
         )
-        raise TranslationError(msg)
-    if grid.kind != "field":
-        msg = f"a general modal guide's tables are on a field grid, not an {grid.kind}"
         raise TranslationError(msg)
     _check_active_band(sampling.omega_span, grid)
     if sampling.path is not None:
@@ -1814,7 +1806,6 @@ def modal_identity(
             f"{len(channels)} label(s) were given"
         )
         raise TranslationError(msg)
-    active = grid.omega[grid.active_mask]
     metric = route.metric
     responses = route.responses
     record: dict[str, JsonValue] = {
@@ -1860,7 +1851,7 @@ def modal_identity(
         "guide": dict(identity),
         "frame": "shared co-moving",
         "power_weight": "constant",
-        "active_band": [float(active[0]), float(active[-1])],
+        "active_band": list(grid.active_band),
         # The basis the ADR-008 draw was **made** in, which is the orthonormal
         # true-power reference whatever basis the run is executed in: a declared
         # change of basis carries that one draw through the inverse transform
@@ -1920,8 +1911,7 @@ def _check_active_band(span: tuple[float, float], grid: TimeGrid) -> None:
     - ``span``: lowest and highest knot the guide was solved at, rad/s.
     - ``grid``: the run's grid, whose active mask is the band that must be covered.
     """
-    active = grid.omega[grid.active_mask]
-    low, high = float(active[0]), float(active[-1])
+    low, high = grid.active_band
     if span[0] <= low and span[1] >= high:
         return
     msg = (
@@ -1935,7 +1925,7 @@ def _check_active_band(span: tuple[float, float], grid: TimeGrid) -> None:
         "general guide is always solved over at least twice the band its run "
         "declares: outside its knots every stored profile is an explicit zero and "
         "the run would be propagated against zeros. Sample the provider over "
-        "grid.omega[grid.active_mask][[0, -1]] and build the guide from those "
+        "grid.active_band and build the guide from those "
         "knots"
     )
     raise TranslationError(msg)
@@ -1970,8 +1960,7 @@ def _regional_responses(
       order (``None`` when no region has one), and the dispersive channels (``None``
       without a gas region under a dispersive policy).
     """
-    active = grid.omega[grid.active_mask]
-    band = (float(active[0]), float(active[-1]))
+    band = grid.active_band
     chosen = MaterialSelection() if selection is None else selection
     values: list[float] = []
     indices: list[int] = []
@@ -2404,6 +2393,55 @@ def node_kerr_form(regional: RegionalResponseTables | None) -> KerrForm:
     return cast(
         "KerrForm", KERR_MODEL_FORMS[regional.model_id.split(MODEL_ID_SEPARATOR)[0]]
     )
+
+
+def resolved_kerr_form(kerr_form: KerrForm | None, grid: TimeGrid) -> KerrForm:
+    """Return the cubic a general modal run on `grid` evaluates.
+
+    ``None`` follows the grid: the real cubic on a field grid, whose state resolves
+    the carrier, and the analytic-signal form on an envelope grid. An envelope
+    grid carries the fundamental band about its carrier and no third harmonic, so
+    the real cubic is refused there by name rather than silently replaced.
+
+    Parameters
+    ----------
+    kerr_form : {'real', 'analytic'} or None
+        The form asked for, or ``None`` for the grid's own.
+    grid : solprop.grid.TimeGrid
+        The run's grid.
+
+    Returns
+    -------
+    {'real', 'analytic'}
+        The form the route compiles.
+
+    Raises
+    ------
+    TranslationError
+        If the real cubic is asked for on an envelope grid.
+
+    Examples
+    --------
+    >>> from solprop.grid import EnvelopeGrid, FieldGrid
+    >>> from solprop.translate.general import resolved_kerr_form
+    >>> limits = (700e-9, 1000e-9)
+    >>> field = FieldGrid.from_limits(1e-3, 835e-9, limits, 1e-12)
+    >>> envelope = EnvelopeGrid.from_limits(1e-3, 835e-9, limits, 1e-12)
+    >>> resolved_kerr_form(None, field), resolved_kerr_form(None, envelope)
+    ('real', 'analytic')
+    """
+    if kerr_form is None:
+        return "real" if grid.kind == "field" else "analytic"
+    if kerr_form == "real" and grid.kind != "field":
+        msg = (
+            "the general route's real cubic, kerr_form='real', radiates the third "
+            "harmonic of a carrier-resolved field and is not implemented on an "
+            f"{grid.kind} grid, which carries the fundamental band about its "
+            "carrier: ask for kerr_form='analytic' (the default on this grid), or "
+            "propagate on a FieldGrid for the harmonic"
+        )
+        raise TranslationError(msg)
+    return kerr_form
 
 
 def node_delayed_maps(

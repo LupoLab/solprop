@@ -124,6 +124,8 @@ nb::dict rk_result_to(const native::rk::Result& out, const native::rk::State& st
   const auto& result = out.march;
   nb::dict values;
   values["reason"] = static_cast<int>(result.reason);
+  // The units of a lattice the call closed (solprop SEP 57).
+  values["units"] = result.units;
   const std::size_t n_rows = result.rows.size() / march::row_columns;
   std::vector<double> rows = result.rows;
   values["rows"] = n_rows == 0 ? nb::cast(nb::list())
@@ -160,6 +162,9 @@ march::Bounds march_bounds_from(const nb::dict values) {
     bounds.target = nb::cast<double>(values["target"]);
     bounds.quiet = nb::cast<bool>(values["quiet"]);
     bounds.host_step = nb::cast<std::uint64_t>(values["host_step"]);
+    // The units of a lattice to periodic work (solprop SEP 57), when asked.
+    if (values.contains("host_units"))
+      bounds.host_units = nb::cast<std::uint64_t>(values["host_units"]);
     bounds.monitor = nb::cast<bool>(values["monitor"]);
     bounds.first_check = nb::cast<bool>(values["first_check"]);
     bounds.check_interval = nb::cast<double>(values["check_interval"]);

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Keep large radial envelope transforms eligible for device BLAS."""
+"""Keep radial transforms on their fast paths: device BLAS and the retained spectrum."""
 
 from __future__ import annotations
 
@@ -14,11 +14,13 @@ from session_runs import load_native, native_trial
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import ExecutionOptions
 from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
-from solprop.nonlinear.responses import KerrResponse
+from solprop.nonlinear.responses import KerrResponse, PlasmaResponse
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stepper import PIController
 from solprop.translate.assembly import assemble
+from solprop.translate.ionisation import build_rate_table
+from test_band_plasma import QuadraticRate
 
 from solprop_native import NativeBackend, build_info
 from solprop_native._core import _testing  # pyright: ignore[reportPrivateUsage]
@@ -138,6 +140,15 @@ def test_radial_partial_chunks_preserve_the_reference_source(
             == retained
         )
         assert (ledger["retained_synthesis"] > 0) == retained
+        # Its projection mirrors it, with no modal time rows.
+        assert (
+            str(backend.metadata()["projection_provider"]).endswith(
+                "-retained-interleaved-real"
+            )
+            == retained
+        )
+        assert (ledger["retained_projection"] > 0) == retained
+        assert (ledger["projected"] == 0) == retained
         state = load_native(backend, problem.initial.field0)
         native_trial(backend, 0.0, 0.0)
         actual = np.asarray(_testing.stage_to_host(state, 0)).reshape(problem.shape)
@@ -150,5 +161,58 @@ def test_radial_partial_chunks_preserve_the_reference_source(
         native_trial(backend, 0.0, 0.0)
         assert np.count_nonzero(_testing.stage_to_host(state, 0)) == 0
         assert backend.memory_ledger() == ledger
+    finally:
+        backend.close()
+
+
+@pytest.mark.parametrize("plasma", [False, True])
+def test_radial_field_projects_its_retained_bins_unless_a_plasma_holds_currents(
+    plasma: bool,
+) -> None:
+    """A Kerr filament projects the retained bins; a field plasma keeps its own path.
+
+    The plasma's currents already project after cropping (the held radial
+    projection), so its stage takes the retained synthesis and refuses the retained
+    projection, which would otherwise turn off unseen.
+    """
+    grid = FieldGrid.from_limits(1e-4, 800e-9, (600e-9, 1.2e-6), 150e-15)
+    space = RadialGrid(1e-3, 32)
+    start = SpatialPulse(
+        GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 1e-4
+    ).build(grid, space, medium=SpatialMedium())
+    responses: list[KerrResponse | PlasmaResponse] = [KerrResponse(1e-22, thg=False)]
+    if plasma:
+        responses.append(
+            PlasmaResponse("Ar", build_rate_table(QuadraticRate(), (1e3, 1e10)))
+        )
+    problem, run_request = assemble(
+        grid,
+        None,
+        responses,
+        start,
+        spatial_grid=space,
+        medium=SpatialMedium(),
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[1e-4],
+        dz_max=1e-4,
+        dz_init=1e-5,
+        density=1.0,
+    )
+    backend = NativeBackend(
+        problem, run_request, grid=grid, options=ExecutionOptions(node_chunk=12)
+    )
+    try:
+        metadata = backend.metadata()
+        ledger = backend.memory_ledger()
+        assert str(metadata["synthesis_provider"]).endswith(
+            "-retained-interleaved-real"
+        )
+        assert ledger["retained_synthesis"] > 0
+        assert (
+            str(metadata["projection_provider"]).endswith("-retained-interleaved-real")
+            != plasma
+        )
+        assert (ledger["retained_projection"] > 0) != plasma
+        assert (ledger["projected"] > 0) == plasma
     finally:
         backend.close()

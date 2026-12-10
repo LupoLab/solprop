@@ -596,6 +596,8 @@ nb::dict schemas() {
   records::collect<native::Problem::General>(tables);
   records::collect<native::Problem::Flow>(tables);
   records::collect<native::Problem::Dispersive>(tables);
+  records::collect<native::Problem::Profile>(tables);
+  records::collect<native::march::Lattice>(tables);
   records::collect<RuntimeRecord>(tables);
   return tables;
 }
@@ -722,6 +724,15 @@ NB_MODULE(_core, module_) {
       .def_prop_ro(
           "cursor",
           [](const native::session::Event& event) { return event.failure.cursor; })
+      .def_prop_ro(
+          "inside_unit",
+          [](const native::session::Event& event) { return event.failure.inside_unit; })
+      .def_prop_ro(
+          "unit_start",
+          [](const native::session::Event& event) { return event.failure.unit_start; })
+      .def_prop_ro(
+          "unit_length",
+          [](const native::session::Event& event) { return event.failure.unit_length; })
       .def_prop_ro("schedule_exhausted",
                    [](const native::session::Event& event) {
                      return event.failure.schedule_exhausted;

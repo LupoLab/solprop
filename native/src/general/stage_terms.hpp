@@ -75,6 +75,10 @@ struct StageTerms {
   // entry writes for it, and its source, read in place of the projected response, when
   // `hosted`.
   ComplexView2 host_spectrum, host_input;
+  // solprop SEP 57's radial remainder, `(columns, n_omega)`: the stage input's bins
+  // mixed by `F diag(u) F^-1` (`remainder_gather`) and their column factor, which the
+  // finish adds beside the absorber's term when `remainder`.
+  ComplexView2 remainder_mixed, remainder_factor;
   ComplexView3 stages, phi_terms, prefactor_terms;
   RealView tableau, phi_delta, phi_at, prefactor_weights, window;
   IndexView crop, gaps;
@@ -84,9 +88,16 @@ struct StageTerms {
   std::size_t n = 0, n_phi = 0, n_stages = 0, n_prefactor = 0, n_to = 0;
   double inverse_n_to = 0.0, general_pad = 0.0;
   bool add_noise = false, analytic = false, general = false, flow = false;
+  // The general route's channel spectra take the analytic doubling on a field grid's
+  // one-sided spectrum, and none on an envelope grid's (`general_doubling`).
+  bool general_one_sided = true;
   bool carried = false, keep_lab = false, zero_response = false;
   bool in_stage_absorber = false;
   bool hosted = false;
+  // Whether the finish reads a projected source: a stage whose only term is the
+  // remainder projects none (solprop SEP 57).
+  bool projects = true;
+  bool remainder = false;
   // Every coarse bin is the fine bin of its own index (`crop` is the identity).
   bool identity_crop = false;
 
@@ -286,7 +297,8 @@ struct StageTerms {
     // analytic doubling go on the channel spectra, the 1/n_to on its transform.
     if (general)
       general_scaled(column, index) =
-          value * (general_pad * general_doubling(crop(index), n_to));
+          value *
+          (general_pad * general_doubling(crop(index), n_to, general_one_sided));
     if (zero_response && flow) {
       flow_drive(column, index) = Complex{};
     } else if (zero_response) {
@@ -335,7 +347,7 @@ struct StageTerms {
       // The host's source carries its own factors (solprop SEP 49 section 4): the
       // collar's product alone, as the reference's `stage_output` with unit factors.
       value = window(index) * host_spectrum(column, index);
-    } else {
+    } else if (projects) {
       Complex prefactor{};
       for (std::size_t term = 0; term < n_prefactor; ++term) {
         const double weight = prefactor_weights(stage * n_prefactor + term);
@@ -348,6 +360,8 @@ struct StageTerms {
     }
     if (in_stage_absorber && active(column, index) != 0U)
       value += absorber(column, crop(index));
+    if (remainder)
+      value += remainder_mixed(column, index) * remainder_factor(column, index);
     value *= stage_inverse(column, index);
     if (flow) {
       flow_drive(column, index) = value;
@@ -368,7 +382,7 @@ struct StageTerms {
   // below: a stage that projects a source into the stage rows, off a coupled flow and
   // the general route, whose stores the per-bin forms keep.
   [[nodiscard]] bool blocks_vectorise() const noexcept {
-    return !flow && !general && !zero_response && !hosted;
+    return !flow && !general && !zero_response && !hosted && projects;
   }
 
   // `finish` over the `count` bins of a block from `first`, each bin the same
@@ -425,6 +439,16 @@ struct StageTerms {
         const bool inside = band[bin] != 0U;
         real[bin] = inside ? real[bin] + source_real[bin] : real[bin];
         imag[bin] = inside ? imag[bin] + source_imag[bin] : imag[bin];
+      }
+    }
+    if (remainder) {
+      const Complex* mixed = &remainder_mixed(column, first);
+      const Complex* factor = &remainder_factor(column, first);
+      for (std::size_t bin = 0; bin < count; ++bin) {
+        real[bin] += mixed[bin].real() * factor[bin].real() -
+                     mixed[bin].imag() * factor[bin].imag();
+        imag[bin] += mixed[bin].real() * factor[bin].imag() +
+                     mixed[bin].imag() * factor[bin].real();
       }
     }
     const Complex* inverse = &stage_inverse(column, first);

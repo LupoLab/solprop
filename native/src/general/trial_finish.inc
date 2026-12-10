@@ -262,6 +262,10 @@ void GeneralWorkspace::project(const std::size_t first_node,
       stream == nullptr ? projected_coarse_complex_ : stream->coarse;
   const auto stacked_target =
       stream == nullptr ? projected_stacked_complex_ : stream->stacked;
+  if (retained_projection_ && stream == nullptr && field_stream == nullptr) {
+    project_retained(first_node, node_count, first_chunk);
+    return;
+  }
   const bool whole_transform = first_node == 0 && node_count == problem_.dims.n_nodes &&
                                problem_.dims.n_pol_state == 1;
   if (whole_transform && !radial_blas_input_.empty()) {
@@ -429,23 +433,8 @@ void GeneralWorkspace::project(const std::size_t first_node,
               });
         }
       } else {
-        const auto scratch =
-            tail ? tail_projection_stacked_ : chunk_projection_stacked_;
-        const RealView2 packed =
-            scratch.empty()
-                ? (tail ? tail_projection_ : chunk_projection_)
-                : RealView2(Kokkos::subview(
-                      scratch, std::pair{std::size_t{0}, problem_.dims.n_modes},
-                      Kokkos::ALL()));
-        const auto source = scaled_projection_;
-        launch::parallel_for(
-            "solprop_native.transform.pack_projection",
-            Range2(matrix_copy_space_for(node_count), {0, 0},
-                   {problem_.dims.n_modes, rows}),
-            KOKKOS_LAMBDA(const std::size_t mode, const std::size_t row) {
-              packed(mode, row) = source(mode, first_row + row);
-            });
-        selected_gemm(transform_space_for(node_count), packed, polarisation,
+        selected_gemm(transform_space_for(node_count),
+                      chunk_projection(first_node, node_count), polarisation,
                       real_target, first_chunk ? 0.0 : 1.0, true);
       }
     }

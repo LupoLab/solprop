@@ -448,7 +448,7 @@ graded-index fibre.
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="The general modal route propagates a guide&#x27;s own three-component E and H (/guide/waveguides/general-modal). This example builds a weakly guiding step-index fibre, propagates twenty microns of it with prop_waveguide(provider=...), and compares the self-phase modulation it accumulates with the calibrated GNLSE route at the matched Poynting coefficient.">
+    <div class="sphx-glr-thumbcontainer" tooltip="The general modal route propagates a guide&#x27;s own three-component E and H (/guide/waveguides/general-modal). This example builds a weakly guiding step-index fibre, propagates twenty microns of it with prop_waveguide(provider=...), and compares the self-phase modulation it accumulates with the calibrated GNLSE route at the matched Poynting coefficient. It runs the general route twice, on a field grid and on an envelope grid.">
 
 .. only:: html
 
@@ -799,6 +799,57 @@ For the full filament and crossing-beam lessons, begin with the
 .. raw:: html
 
       <div class="sphx-glr-thumbnail-title">Two beams crossing in argon</div>
+    </div>
+
+
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="The 52 um graded-index fibre of Krupa et al., doi:10.1103/PhysRevLett.116.183901: a parabolic core of radius 26 um and index contrast 0.0088 in fused silica, pumped at 1064 nm by a centred Gaussian beam of 10 um waist. The fibre is a transverse index profile on the medium of a RadialGrid (/guide/free-space/guides), so the beam excites every radial mode the grid resolves, bound or not, with no mode table.">
+
+.. only:: html
+
+  .. image:: /auto_tutorials/free_space/images/thumb/sphx_glr_plot_13_graded_index_fibre_thumb.png
+    :alt:
+
+  :doc:`/auto_tutorials/free_space/plot_13_graded_index_fibre`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">A graded-index fibre on a radial grid</div>
+    </div>
+
+
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="A beam launched 6 um off the axis of a parabolic graded-index fibre (26 um core radius, index contrast 0.0088) is a launch no single azimuthal order describes: it needs a FreeGrid. With the fibre as a transverse index profile on the grid&#x27;s medium (/guide/free-space/guides), the beam&#x27;s centroid swings across the axis like a paraxial ray, with the ray period 2 z_p = 2\pi a/\sqrt{2\Delta} = 1.23 mm, while the beam itself breathes at the self-imaging period z_p.">
+
+.. only:: html
+
+  .. image:: /auto_tutorials/free_space/images/thumb/sphx_glr_plot_14_graded_index_offset_launch_thumb.png
+    :alt:
+
+  :doc:`/auto_tutorials/free_space/plot_14_graded_index_offset_launch`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">An offset launch into a graded-index fibre</div>
+    </div>
+
+
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="The core of a parabolic graded-index fibre narrows linearly from 26 um to 18 um over 5 mm at constant index contrast 0.0088. The profile&#x27;s radius follows a Linear path (/guide/free-space/guides): each phase plane takes the profile at its own position, and the lattice&#x27;s units shorten with the local ray period as the core narrows.">
+
+.. only:: html
+
+  .. image:: /auto_tutorials/free_space/images/thumb/sphx_glr_plot_15_graded_index_taper_thumb.png
+    :alt:
+
+  :doc:`/auto_tutorials/free_space/plot_15_graded_index_taper`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">A graded-index taper on a radial grid</div>
     </div>
 
 

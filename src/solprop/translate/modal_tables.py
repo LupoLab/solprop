@@ -78,13 +78,14 @@ class ModalTransformTables(Displayed):
     Attributes
     ----------
     omega : numpy.ndarray
-        Coarse angular frequencies in rad/s, shape (n_omega,), increasing and
-        non-negative. On a ``PropagationProblem`` it is ``grids.omega`` itself, whose
-        first bin is zero on a field grid, with the inactive bins explicitly zero
-        rather than evaluated.
+        Coarse angular frequencies in rad/s, shape (n_omega,), finite and distinct,
+        in the run's own layout: increasing from zero on a field grid, in FFT order
+        about ``omega0`` on an envelope grid. On a ``PropagationProblem`` it is
+        ``grids.omega`` itself, with the inactive bins explicitly zero rather than
+        evaluated.
     omega_fine : numpy.ndarray
-        Fine angular frequencies in rad/s, shape (n_omega_fine,), increasing and
-        non-negative; the problem's fine spectrum, by the same rule.
+        Fine angular frequencies in rad/s, shape (n_omega_fine,), finite and
+        distinct; the problem's fine spectrum, by the same rule.
     z_edges : numpy.ndarray
         Positions in m, shape (n_z,), increasing; they are the edges the
         interval-indexed arrays are counted over, one interval per pair of
@@ -209,7 +210,7 @@ class ModalTransformTables(Displayed):
             (
                 "frequencies",
                 f"{len(self.omega)} coarse, {len(self.omega_fine)} fine, "
-                f"{self.omega[0]:.4e} to {self.omega[-1]:.4e} rad/s",
+                f"{np.min(self.omega):.4e} to {np.max(self.omega):.4e} rad/s",
             ),
             (
                 "z",
@@ -297,10 +298,11 @@ class ModalTransformTables(Displayed):
             "n_omega_fine": len(self.omega_fine),
             "n_z": len(self.z_edges),
             "n_regions": int(np.max(self.region_index)) + 1,
-            "omega_span": [float(self.omega[0]), float(self.omega[-1])],
+            # The extremes, not the ends: an envelope grid's axis is in FFT order.
+            "omega_span": [float(np.min(self.omega)), float(np.max(self.omega))],
             "omega_fine_span": [
-                float(self.omega_fine[0]),
-                float(self.omega_fine[-1]),
+                float(np.min(self.omega_fine)),
+                float(np.max(self.omega_fine)),
             ],
             "z_span": [float(self.z_edges[0]), float(self.z_edges[-1])],
             # The record carries the maps alone; the reference is rebuilt where it
@@ -339,18 +341,16 @@ class ModalTransformTables(Displayed):
         # record behind its back. Copy, as every other record here does.
         for name in ("omega", "omega_fine", "z_edges"):
             values = frozen_copy(getattr(self, name), np.float64)
-            if (
-                values.ndim != 1
-                or not values.size
-                or not np.all(np.isfinite(values))
-                or np.any(np.diff(values) <= 0)
-            ):
-                raise ModeError(
-                    f"{name} must be a finite, non-empty, increasing vector"
-                )
+            if values.ndim != 1 or not values.size or not np.all(np.isfinite(values)):
+                raise ModeError(f"{name} must be a finite, non-empty vector")
+            # A frequency axis is the grid's own: increasing on a field grid, in FFT
+            # order about the carrier on an envelope grid. Every map is per bin, so
+            # its order is the grid's to declare and only a repeated bin is wrong.
+            if name == "z_edges" and np.any(np.diff(values) <= 0):
+                raise ModeError("z_edges must be increasing")
+            if name != "z_edges" and np.unique(values).size != values.size:
+                raise ModeError(f"{name} repeats a frequency")
             object.__setattr__(self, name, values)
-        if self.omega[0] < 0 or self.omega_fine[0] < 0:
-            raise ModeError("frequency grids must be non-negative")
         self._validate_arrays()
         if self.rule_nodes is not None and not (
             isinstance(self.rule_nodes, int) and self.rule_nodes >= self.n_nodes

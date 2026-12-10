@@ -283,7 +283,10 @@ measured while it existed.
   ([measurements](benchmarks.md#retained-radial-synthesis-and-raman-modal-products)).
   The product covers the coarse bins rather than the padded analytic signal; the
   radial filament took 0.93 of its time at one thread and 0.95 at 16 on an 18-core Xeon,
-  and 0.87 at one thread on an AMD EPYC 7763.
+  and 0.87 at one thread on an AMD EPYC 7763. The projection mirrors it (each node's
+  response transformed, its retained bins projected and accumulated over the chunks, no
+  modal time rows or modal transform): `index_radial_plain` 0.80 of its time at six
+  threads on an Apple M5 Max, 0.1 GB less peak memory.
 - **Raman: convolve the modal products, not the node drives**, where they are fewer
   ([measurements](benchmarks.md#retained-radial-synthesis-and-raman-modal-products)).
   Three-mode CTC: 0.88 at 16 threads on a Xeon Gold 6240; 0.83 at one thread and 0.92 at 16 on

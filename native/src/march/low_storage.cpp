@@ -222,6 +222,12 @@ void ResidentLowStorage::accept(const double dz) {
 
 std::vector<double> ResidentLowStorage::reading() { return state_.monitor_reading(); }
 
+void ResidentLowStorage::plane(const march::PlaneKind kind, const double delta,
+                               const std::optional<march::PlaneTaper>& taper) {
+  phase_plane(state_, kind, delta, taper);
+  state_.clear_fsal();
+}
+
 void ResidentLowStorage::inject(const march::Stage stage) {
   // `ResidentEngine::inject`: the lifecycle tests' failure, after `after` passes.
   if (!fault_ || fault_->stage != stage)

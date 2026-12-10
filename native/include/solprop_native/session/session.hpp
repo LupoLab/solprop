@@ -226,6 +226,12 @@ struct Failure {
   double target = 0.0;
   /** A boundary monitor's stop, when it is one. */
   Notice notice;
+  /** A run with a transverse index profile that failed inside a unit of its lattice
+      (solprop SEP 57 section 4.4): the unit's start and length, m. The state there is
+      not the field, and the terminal carries no ticket. */
+  bool inside_unit = false;
+  double unit_start = 0.0;
+  double unit_length = 0.0;
 };
 
 /** One event of a batch: a batch holds exactly one, carrying the chunk. */
@@ -382,8 +388,16 @@ private:
   [[nodiscard]] std::uint64_t host_step() const;
   [[nodiscard]] bool at_endpoint() const;
   [[nodiscard]] bool snapshot_latched() const noexcept;
-  /** Whether the march left a step in flight in the state, which is then poisoned. */
+  /** Whether the march left a step in flight in the state, which is then poisoned, or
+      a unit of a transverse index profile's lattice open (solprop SEP 57), where the
+      state is not the field. */
   [[nodiscard]] bool poisoned() const noexcept;
+  /** Whether a unit of the lattice is open, the march's engine holding no step in
+      flight (solprop SEP 57 section 4.4): halts, stops, snapshots and periodic rows
+      wait for its boundary. */
+  [[nodiscard]] bool inside_unit() const noexcept;
+  /** Whether the march lands on a transverse index profile's lattice (SEP 57). */
+  [[nodiscard]] bool on_lattice() const noexcept;
   [[nodiscard]] std::size_t chunk_attempts() const noexcept;
   [[nodiscard]] bool chunk_full() const noexcept;
   void take_row();
