@@ -203,8 +203,9 @@ What it does watch is its stability. A replayed step cannot be rejected, so a st
 that passes the explicit march's stability interval grows until the field diverges.
 Each step forms the stiffness indicator $h\rho = 2\lVert F_3 - F_2\rVert /
 \lVert F_2 - g_1\rVert$ from its own source evaluations, over the norm mask: for
-$u' = \lambda u$ it is exactly $|h\lambda|$ (SEP 24, §6.3). The run logs a warning, once,
-naming the step, when it passes RK4's interval, 2.785: a strong nonlinear rate, plasma
+$u' = \lambda u$ it is exactly $|h\lambda|$ (SEP 24, §6.3). The run logs a warning naming
+the step when it passes RK4's interval, 2.785 (`numpy_ref` once each replayed stretch
+between observations, `native` once a session): a strong nonlinear rate, plasma
 loss or an in-stage collar is then near the step's limit, and the replay may diverge.
 `numpy_ref` forms it on every route. `native` forms it on the routes that hold the stage
 register C (radial, mode sets, the general modal route), from the registers in the passes

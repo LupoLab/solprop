@@ -7,7 +7,7 @@
 ``h rho = 2 ||F3 - F2|| / ||F2 - g1||`` (SEP 24 section 6.3) on a radial run whose
 replayed steps are far too long for its Kerr rate: a 6 um beam at 3 MW in silica on a
 0.3 um radial grid, whose columns near grazing carry a rate hundreds of times the axial
-one. Both backends log the warning, once, and the replay then diverges; a run well
+one. Both backends log the warning, and the replay then diverges; a run well
 inside the limit logs nothing. Native forms the indicator on the routes that hold the
 stage register C, the radial among them.
 """
@@ -95,13 +95,17 @@ def _run(backend, radius, power):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_the_indicator_warns_once_before_a_stiff_replay_diverges(backend, caplog):
+def test_the_indicator_warns_before_a_stiff_replay_diverges(backend, caplog):
     caplog.set_level(logging.WARNING)
     with pytest.raises(ConvergenceError, match="diverged"):
         _run(backend, 20e-6, 3e6)
+    # numpy_ref warns once a replayed stretch (between observations), native once a
+    # session; either warns before the divergence it explains.
     warned = [one for one in caplog.records if MESSAGE in one.getMessage()]
-    assert len(warned) == 1
-    assert "passed RK4's stability interval 2.785" in warned[0].getMessage()
+    assert warned
+    assert all(
+        "passed RK4's stability interval 2.785" in one.getMessage() for one in warned
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
