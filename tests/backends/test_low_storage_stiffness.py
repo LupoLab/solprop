@@ -12,8 +12,10 @@ inside the limit logs nothing. Native forms the indicator on the routes that hol
 stage register C, the radial among them.
 """
 
+import dataclasses
 import importlib.util
 import logging
+import math
 import warnings
 
 import numpy as np
@@ -57,12 +59,21 @@ def _run(backend, radius, power):
     index = float(
         np.real(glass.index(np.array([2 * np.pi * 299792458.0 / WAVELENGTH]))[0])
     )
+    # The exact prefactor 1 / Re k_z, whose grazing columns make the replay stiff: once
+    # the nonlinear aperture bounds it (#1000), the run asks for it by name.
+    exact = (
+        {"nonlinear_aperture": math.pi / 2}
+        if "nonlinear_aperture"
+        in {field.name for field in dataclasses.fields(SimulationSettings)}
+        else {}
+    )
     settings = SimulationSettings(
         n_save=2,
         integrator=LowStorageRungeKutta(),
         schedule=FixedSchedule(np.full(STEPS, STEP)),
         boundary_check=None,
         backend=backend,
+        **exact,
     )
     pulse = SpatialPulse(
         GaussianPulse(wavelength=WAVELENGTH, fwhm=1.5e-12, energy=power * 1.6e-12),
