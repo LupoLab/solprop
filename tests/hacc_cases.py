@@ -565,6 +565,14 @@ class FakeHaccPlan:
             self.info = dataclasses.replace(self.info, atom=FakeHelium(2, 6))
         elif fake.failure == "plan_unqualified":
             self.info = dataclasses.replace(self.info, total_current_closed=False)
+        elif fake.failure == "plan_old_flag":
+            # A provider from before the flag took its present name.
+            kept = {
+                field.name: getattr(self.info, field.name)
+                for field in dataclasses.fields(self.info)
+                if field.name != "total_current_closed"
+            }
+            self.info = SimpleNamespace(**kept, total_current_qualified=closure)
         self.name = f"plan-{values['rows']}-{values['samples']}"
 
     def memory_ledger(self):

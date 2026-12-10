@@ -566,7 +566,8 @@ def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
         If ``variant`` is not ``'standard'`` or ``'fast'``.
     BackendError
         If the optional provider is missing, has no haCC surface or no argon
-        preset, or its preset's variant disagrees with the request.
+        preset, or its preset is not a valid record or its variant disagrees with
+        the request.
 
     Examples
     --------
@@ -580,11 +581,16 @@ def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
     reply, revision = _query("tdcis_preset", {"variant": variant})
     preset = cast("Mapping[str, Any]", reply["preset"])
     source = f"pyroraptor@{revision}: {preset['source']}"
-    basis = TDCISBasis(
-        **cast("dict[str, Any]", reply["fields"]),
-        source=source,
-        preset=preset["identity"],
-    )
+    try:
+        basis = TDCISBasis(
+            **cast("dict[str, Any]", reply["fields"]),
+            source=source,
+            preset=preset["identity"],
+        )
+    except MaterialError as error:
+        raise BackendError(
+            f"the provider's argon preset is not a valid record: {error}"
+        ) from error
     if preset["variant"] != variant or basis.variant != variant:
         raise BackendError(
             f"the provider returned the {preset['variant']!r} argon preset "
@@ -1089,6 +1095,10 @@ class _HaccView:
           setup-cache record (the kernel's is in each plan record's ``kernel_cache``).
         """
         preset = self.preset
+        # An argon preset also records the remainder's sensitivity.
+        names = _PRESET_RECORD + (
+            ("remainder_accuracy",) if isinstance(self.basis, TDCISBasis) else ()
+        )
         return {
             "label": self.basis.label,
             "basis_identity": self.basis.identity,
@@ -1100,7 +1110,7 @@ class _HaccView:
             "complement": "not_applicable",
             "preset_record": None
             if preset is None
-            else {name: preset[name] for name in _PRESET_RECORD},
+            else {name: preset[name] for name in names},
             "neutral_cache": self.neutral_cache,
         }
 
@@ -1444,8 +1454,9 @@ class _ProviderBinding:
             return
         self._domain_reasons[reason] = record
         assert self._hacc is not None
+        domain = "qualified" if self._hacc.basis.qualified else "recorded"
         warnings.warn(
-            f"{self._hacc.basis.label} preset outside its qualified domain: {message}; "
+            f"{self._hacc.basis.label} preset outside its {domain} domain: {message}; "
             "the run proceeds and the record is flagged",
             TDSEDomainWarning,
             stacklevel=4,

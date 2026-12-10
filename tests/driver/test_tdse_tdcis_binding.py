@@ -389,6 +389,10 @@ def test_a_preset_is_verified_against_the_provider_and_warns_as_research(fake, v
     )
     assert record["preset_record"]["identity"] == ARGON_PRESET_IDENTITIES[variant]
     assert record["preset_record"]["window"] == 90e-15
+    # The remainder's sensitivity belongs to the cubic replacement's record.
+    assert record["preset_record"]["remainder_accuracy"] == pytest.approx(
+        0.0029 + (1.0e-7 if variant == "fast" else 0.0), abs=1e-6
+    )
     binding.close()
 
 
@@ -469,6 +473,7 @@ def test_tdcis_preset_refuses_other_variants_before_the_provider(fake, variant):
     [
         ({"variant": "standard"}, "returned the 'standard' argon preset"),
         ({"identity": ARGON_PRESET_IDENTITIES["standard"]}, "for the 'fast' variant"),
+        ({"identity": "tdcis-argon-fast-v0-0123"}, "is not a valid record"),
         ({"atom": FakeHelium()}, "atom is not hacc.Argon"),
         ({"gauge": FakeVelocityGauge()}, "a particle limit and a mixed gauge"),
     ],

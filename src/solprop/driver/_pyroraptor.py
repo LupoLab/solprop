@@ -310,6 +310,25 @@ def _argon_preset(hacc: _Native, variant: str | None) -> _Native:
     return factory(variant)
 
 
+def _closed(info: _Native) -> bool:
+    """Return whether a plan's total current carries the escaped-electron closure.
+
+    Raises
+    ------
+    BackendError
+        If the provider's ``info`` has no ``total_current_closed``: it predates the
+        flag's present name.
+    """
+    try:
+        return bool(info.total_current_closed)
+    except AttributeError:
+        raise BackendError(
+            "the installed Pyroraptor does not report total_current_closed, which "
+            "the haCC and TDCIS routes read: it predates that name; install a "
+            "provider that has it"
+        ) from None
+
+
 def check_info(
     info: _Native,
     *,
@@ -344,7 +363,7 @@ def check_info(
         raise BackendError(
             "haCC plan metadata disagree with the prepared model or contract"
         )
-    if bool(info.total_current_closed) != closure:
+    if _closed(info) != closure:
         if preset:
             raise BackendError(
                 "provider contract violation: a haCC preset reports no "
@@ -424,7 +443,7 @@ class _HaccModel:
         self._require_closure(shadow_order)
         plan = self.hacc.ResponsePlan(self.model, outputs=self.outputs, **arguments)
         if self.closure is None:
-            self.closure = bool(plan.info.total_current_closed)
+            self.closure = _closed(plan.info)
             try:
                 self._require_closure(shadow_order)
             except BackendError:
@@ -482,12 +501,19 @@ class _HaccModel:
         """
         preset = self.preset
         neutral = getattr(self.model, "neutral_cache", None)
+        # An argon preset also records the sensitivity of the cubic replacement's
+        # remainder, which the helium presets do not carry.
+        names = (
+            (*_PRESET_FIELDS, "remainder_accuracy")
+            if isinstance(self.basis, TDCISBasis)
+            else _PRESET_FIELDS
+        )
         return {
             "outputs": self.outputs,
             "closure": self.closure,
             "preset": None
             if preset is None
-            else {name: getattr(preset, name) for name in _PRESET_FIELDS},
+            else {name: getattr(preset, name) for name in names},
             "neutral_cache": None if neutral is None else asdict(neutral),
         }
 
