@@ -65,7 +65,7 @@ import math
 import numpy as np
 from jaxtyping import Complex, Float
 
-from solprop._validation import finite, positive, shape
+from solprop._validation import finite, positive, real_finite, shape
 from solprop.constants import EPS0, C
 from solprop.crystal.tensor import expand_contracted
 from solprop.exceptions import CrystalError
@@ -548,8 +548,7 @@ def branch_coupling(
     Raises
     ------
     CrystalError
-        If an argument has the wrong shape, a non-finite entry, or (a branch field)
-        a complex type.
+        If an argument is complex, has the wrong shape or a non-finite entry.
 
     Examples
     --------
@@ -561,23 +560,11 @@ def branch_coupling(
     >>> f"{branch_coupling(d, e_3=e, e_1=e, e_2=e):.4e}"  # d_xxx / 1.5^(3/2)
     '1.0887e-12'
     """
-    tensor = np.asarray(d_lab)
-    shape(tensor.shape, (3, 6), "d_lab", CrystalError)
-    if np.iscomplexobj(tensor) or not np.all(np.isfinite(tensor)):
-        msg = f"d_lab must be real and finite, got {tensor!r}"
-        raise CrystalError(msg)
-    d3 = expand_contracted(tensor)
-    fields = []
-    for name, given in (("e_3", e_3), ("e_1", e_1), ("e_2", e_2)):
-        field = np.asarray(given)
-        shape(field.shape, (3,), name, CrystalError)
-        # The equal-flux maps are real (SEP 8 section 4.4); a complex vector is a
-        # caller's error, not something to truncate to its real part.
-        if np.iscomplexobj(field):
-            msg = f"{name} must be real, got {field!r}"
-            raise CrystalError(msg)
-        if not np.all(np.isfinite(field)):
-            msg = f"{name} must be finite, got {field!r}"
-            raise CrystalError(msg)
-        fields.append(field.astype(np.float64))
+    d3 = expand_contracted(real_finite(d_lab, "d_lab", CrystalError, expected=(3, 6)))
+    # The equal-flux maps are real (SEP 8 section 4.4); a complex vector is a
+    # caller's error, not something to truncate to its real part.
+    fields = [
+        real_finite(given, name, CrystalError, expected=(3,))
+        for name, given in (("e_3", e_3), ("e_1", e_1), ("e_2", e_2))
+    ]
     return float(np.einsum("ijk,i,j,k->", d3, *fields))

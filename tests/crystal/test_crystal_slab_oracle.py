@@ -232,11 +232,14 @@ def test_weak_shg_matches_the_sinc_squared_law(mismatch_length):
     first_order = 0.5 * EPS0 * C * n_2 * field**2
     eta = first_order / result.forward_flux[0, 0]
     expected = first_order * (1 + _depletion(mismatch_length) * eta)
-    # What remains: the next depletion order (eta^2, 1e-12) and the coupling to the
-    # backward waves, of relative order eta / (k_1 L) ~ 2e-2 eta (k_1 L ~ 51); a
-    # bound of eta / 10 keeps a margin of five over that. The solver's share at
-    # this mesh is far smaller (measured: the fluxes agree to 1e-15 between meshes
-    # of 16001 and 72001 nodes, test_total_flux_is_conserved_for_a_kleinman_tensor).
+    # What remains: the next depletion order (eta^2, 1e-12) and a residual that is
+    # observed, not derived. Measured: -0.0169 eta at dk L = 3.2, +0.0169 eta at
+    # -3.2 and 1e-4 eta at 0, odd in dk; its cause is not established (it is of
+    # the size eta / (k_1 L) ~ 2e-2 eta, k_1 L ~ 51, but no term was shown to give
+    # it). A bound of eta / 10 keeps a margin of about six over it. The solver's
+    # share at this mesh is far smaller (measured: the fluxes agree to 1e-15 between
+    # meshes of 16001 and 72001 nodes, in
+    # test_total_flux_is_conserved_for_a_kleinman_tensor).
     assert result.forward_flux[1, -1] == pytest.approx(expected, rel=eta / 10)
 
 

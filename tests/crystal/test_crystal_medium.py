@@ -22,6 +22,7 @@ from builders import (
     biaxial_medium,
     constant_index,
     one_pole_index,
+    random_rotation,
     uniaxial_medium,
 )
 from runtime_types import unchecked
@@ -57,16 +58,6 @@ def _transparent_silica() -> OptmatGlass:
     silica = fused_silica(model="recommended")
     assert isinstance(silica, OptmatGlass)
     return silica.as_transparent()
-
-
-def _random_rotation(rng: np.random.Generator) -> np.ndarray:
-    # QR of a Gaussian matrix with the signs of R's diagonal fixed is Haar-distributed
-    # on O(3); flipping one column if needed gives a proper rotation.
-    q, r = np.linalg.qr(rng.standard_normal((3, 3)))
-    q = q * np.sign(np.diag(r))
-    if np.linalg.det(q) < 0:
-        q[:, 0] = -q[:, 0]
-    return q
 
 
 def _non_kleinman() -> np.ndarray:
@@ -145,7 +136,7 @@ def test_orientation_refuses_a_matrix_that_is_not_a_proper_rotation(rotation, me
 
 
 def test_orientation_accepts_a_rotation_off_by_rounding_and_freezes_a_copy():
-    rotation = _random_rotation(np.random.default_rng(11)) @ _random_rotation(
+    rotation = random_rotation(np.random.default_rng(11)) @ random_rotation(
         np.random.default_rng(12)
     )
     orientation = CrystalOrientation(rotation)
@@ -257,7 +248,7 @@ def test_a_symmetric_tensor_is_kept_and_nothing_discarded():
 
 
 def test_form_chi2_is_twice_form_d():
-    # SEP 8 section 4.1 and Review Focus 2: chi2 = 2 d. The same numbers given as
+    # SEP 8 section 4.1: chi2 = 2 d. The same numbers given as
     # chi2 give half the d and half the polarisation.
     numbers = contract(symmetric_part(expand_contracted(_non_kleinman())))
     as_d = CrystalMedium(**_medium_kwargs(chi2=numbers, form="d"))
@@ -281,12 +272,18 @@ def test_form_chi2_is_twice_form_d():
         ({"form": "pm/V"}, "form must be 'd' or 'chi2'"),
         ({"source": ""}, "source must name"),
         ({"source": "   "}, "source must name"),
+        ({"source": 3}, "source must name"),
+        ({"symmetrise": "no"}, "symmetrise must be True or False"),
+        ({"symmetrise": 1}, "symmetrise must be True or False"),
         ({"symmetry_tolerance": -1e-3}, "symmetry_tolerance must be finite"),
         ({"symmetry_tolerance": np.nan}, "symmetry_tolerance must be finite"),
+        ({"symmetry_tolerance": "0"}, "symmetry_tolerance must be finite"),
+        ({"chi2": np.zeros((3, 6), dtype=complex)}, "chi2 must be real"),
         ({"handedness": "left"}, "left-handed principal frames are not supported yet"),
         ({"chi3": 1e-22}, "chi3_source must name"),
         ({"chi3": 1e-22, "chi3_source": ""}, "chi3_source must name"),
         ({"chi3": 1e-22, "chi3_source": "  "}, "chi3_source must name"),
+        ({"chi3": 1e-22, "chi3_source": 5}, "chi3_source must name"),
         ({"chi3": np.inf, "chi3_source": "a source"}, "chi3 must be finite"),
         ({"chi3": np.nan, "chi3_source": "a source"}, "chi3 must be finite"),
         ({"permittivity": (constant_index(1.5),) * 2}, "permittivity must be three"),
@@ -299,12 +296,18 @@ def test_form_chi2_is_twice_form_d():
         "form",
         "source-empty",
         "source-blank",
+        "source-not-a-string",
+        "symmetrise-string",
+        "symmetrise-integer",
         "tolerance-negative",
         "tolerance-nan",
+        "tolerance-string",
+        "chi2-complex",
         "left-handed",
         "chi3-unsourced",
         "chi3-source-empty",
         "chi3-source-blank",
+        "chi3-source-not-a-string",
         "chi3-inf",
         "chi3-nan",
         "two-models",
@@ -312,7 +315,7 @@ def test_form_chi2_is_twice_form_d():
     ],
 )
 def test_medium_refuses_a_malformed_input_by_name(overrides, message):
-    # SEP 8 sections 4.1 and 5.2; the Phase 0 plan's refusals of Task 2.
+    # SEP 8 sections 4.1 and 5.2: every malformed input is refused, naming it.
     with pytest.raises(CrystalError, match=message):
         _build_unchecked(**overrides)
 
@@ -346,15 +349,15 @@ def test_principal_permittivity_is_the_square_of_each_axis_index():
 
 @pytest.mark.parametrize("omega", [0.0, -_OMEGA, np.nan, np.inf])
 def test_zero_frequency_is_refused(omega):
-    # Review Focus 4: zero, negative or non-finite frequencies are refused by name
-    # before any model divides by omega.
+    # SEP 8 section 5.5, Inputs: zero, negative or non-finite frequencies are
+    # refused by name before any model divides by omega.
     medium = uniaxial_medium(1.5, 1.6)
     with pytest.raises(CrystalError, match="omega must be finite and positive"):
         medium.principal_permittivity(np.array([_OMEGA, omega]))
 
 
 def test_frequency_outside_the_model_range_is_refused_by_name():
-    # SEP 8 section 5.5, Inputs; Review Focus 4. Only axis 3's model ends at 1 um, so
+    # SEP 8 section 5.5, Inputs. Only axis 3's model ends at 1 um, so
     # the refusal names axis 3, and 1.2 um lies beyond it.
     narrow = constant_index(1.6, wavelength_range=(200e-9, 1e-6))
     medium = uniaxial_medium(1.5, narrow)
@@ -428,7 +431,7 @@ def test_permittivity_lab_has_the_principal_values_as_eigenvalues():
     principal = medium.principal_permittivity(omega)
     rng = np.random.default_rng(7)
     for _ in range(8):
-        orientation = CrystalOrientation(_random_rotation(rng))
+        orientation = CrystalOrientation(random_rotation(rng))
         lab = medium.permittivity_lab(omega, orientation)
         assert lab.shape == (2, 3, 3)
         # Structural: the tensor is symmetrised exactly.

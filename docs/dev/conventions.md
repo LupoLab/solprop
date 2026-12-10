@@ -407,6 +407,7 @@ Standard axis names, reused verbatim in every jaxtyping annotation and docstring
 | `n_to_doubled`, `n_omega_doubled` | the doubled, zero-padded convolution grid of a Raman kernel (`2 n_to`) and its one-sided spectrum (`n_to + 1`) |
 | `n_terms` | independently damped terms of a Raman response |
 | `n_levels`, `n_lines` | rotational levels of a Raman ladder and its `J → J + 2` transitions (`n_levels − 2`) |
+| `n_optic_axes` | optic axes of a crystal: 1 uniaxial, 2 biaxial (`crystal.gauge.optic_axes`, SEP 8) |
 
 A self-validating dataclass whose `__post_init__` relates its arrays gives each array
 its own name (`n_energies`, `n_populations`, `n_amplitudes` beside `n_levels` and

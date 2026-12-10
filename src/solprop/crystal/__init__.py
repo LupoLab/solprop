@@ -6,8 +6,11 @@
 
 The kernel-independent physics of a χ⁽²⁾ crystal: its nonlinear tensor, medium and
 orientation, the forward branches of its linear eigenproblem, their gauge, and the
-phase matching between them. Every refusal raises
-:class:`~solprop.exceptions.CrystalError`.
+phase matching between them. Every refusal of a malformed value, or of a structure
+the plane-wave model cannot represent, raises
+:class:`~solprop.exceptions.CrystalError`; an argument of another type altogether (an
+object that is not a medium, an orientation or a table of branches) may raise
+``TypeError`` or ``AttributeError`` instead.
 
 - **The tensor**: :mod:`~solprop.crystal.tensor`, the contracted and full forms of
   ``d``, its rotation between frames and its departure from full symmetry.

@@ -233,9 +233,11 @@ class MaterialError(SolpropError, ValueError):
 class CrystalError(SolpropError, ValueError):
     """A crystal medium, orientation or branch structure is invalid or beyond the model.
 
-    Raised by :mod:`solprop.crystal` (SEP 8) for every refusal, a refused argument
-    as much as a structure the plane-wave model cannot represent, so it is a
-    ``ValueError``, as the material and mode errors are.
+    Raised by :mod:`solprop.crystal` (SEP 8) for every refusal of a malformed value,
+    a refused argument as much as a structure the plane-wave model cannot represent,
+    so it is a ``ValueError``, as the material and mode errors are. An argument of
+    another type altogether (an object that is not a medium, an orientation or a
+    table of branches) may raise ``TypeError`` or ``AttributeError`` instead.
     """
 
 

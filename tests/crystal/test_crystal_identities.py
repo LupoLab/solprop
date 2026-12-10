@@ -28,7 +28,7 @@ counts and transform lengths.
 import numpy as np
 
 from bounds import assert_within, fft_bound, gamma
-from builders import biaxial_medium, one_pole_index
+from builders import biaxial_medium, one_pole_index, random_kleinman_tensor
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     CrystalOrientation,
@@ -38,7 +38,6 @@ from solprop.crystal import (
     forward_branches,
     rotate_tensor,
     source_map,
-    symmetric_part,
 )
 from solprop.nonlinear.quadratic import kerr_polarisation, quadratic_polarisation
 
@@ -177,12 +176,6 @@ def test_energy_rate_per_sample_equals_minus_half_omega_im_e_conj_p() -> None:
     )
 
 
-def _random_kleinman_tensor(rng: np.random.Generator) -> np.ndarray:
-    """Return a fully symmetric contracted tensor with entries of order 1 pm/V."""
-    raw = 1e-12 * rng.standard_normal((3, 3, 3))
-    return contract(symmetric_part(raw))
-
-
 def _energy_sum(
     field: np.ndarray, polarisation: np.ndarray, frequencies: np.ndarray, bins
 ) -> tuple[float, float, float]:
@@ -231,7 +224,7 @@ def test_total_energy_rate_vanishes_for_a_kleinman_tensor_and_the_kerr_term() ->
     # A dispersive biaxial medium (three one-pole axes, indices near 1.6, 1.7, 1.8 at
     # 800 nm) at a seeded general orientation, so that F_E varies across the band and
     # the longitudinal component e_z is not zero at q = 0.
-    d = _random_kleinman_tensor(rng)
+    d = random_kleinman_tensor(rng)
     medium = biaxial_medium(
         one_pole_index(1.5, 0.15),
         one_pole_index(1.8, 0.15),

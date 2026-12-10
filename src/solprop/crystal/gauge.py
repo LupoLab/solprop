@@ -71,7 +71,7 @@ import numpy as np
 from jaxtyping import Float, Int
 from scipy.optimize import brentq, minimize_scalar
 
-from solprop._validation import finite, positive, shape
+from solprop._validation import finite, positive, real_finite
 from solprop.crystal.branches import ForwardBranches
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.exceptions import CrystalError
@@ -96,8 +96,11 @@ _ROOT_RTOL = 4.0 * np.finfo(float).eps
 """brentq's relative stopping tolerance on a frequency: scipy's least."""
 
 _ROOT_XTOL = 1.0
-"""brentq's absolute stopping tolerance, rad/s: below ``_ROOT_RTOL omega`` for any
-optical frequency, so the relative one decides."""
+"""brentq's absolute stopping tolerance, rad/s.
+
+Below ``_ROOT_RTOL omega`` (8.9e-16 omega) for wavelengths below about 1.7 um, where
+the relative one decides; at longer wavelengths this one does, still within 1.1e-14
+of omega up to 20 um."""
 
 _PAIRS = ((0, 1, 2), (0, 2, 1), (1, 2, 0))
 """The three principal-index differences, ``(a, b, c)`` for ``n_a - n_b``, with ``c``
@@ -106,7 +109,7 @@ the axis that is an optic axis where they are equal."""
 
 def optic_axes(
     principal_permittivity: Float[np.ndarray, "3"],
-) -> Float[np.ndarray, "n_axes 3"]:
+) -> Float[np.ndarray, "n_optic_axes 3"]:
     r"""Return the optic axes (wave-normal binormals) of a principal permittivity.
 
     An optic axis is a wave normal along which the two forward roots coincide. With
@@ -125,14 +128,14 @@ def optic_axes(
     Returns
     -------
     numpy.ndarray
-        One unit vector per axis in the principal frame, shape (n_axes, 3): one row
-        for a uniaxial tensor, two for a biaxial one. Each stands for its line; the
-        opposite direction is the same axis.
+        One unit vector per axis in the principal frame, shape (n_optic_axes, 3):
+        one row for a uniaxial tensor, two for a biaxial one. Each stands for its
+        line; the opposite direction is the same axis.
 
     Raises
     ------
     CrystalError
-        If `principal_permittivity` is not of shape (3,), finite and positive, or
+        If `principal_permittivity` is not real, of shape (3,), finite and positive, or
         is isotropic, all three values equal to a relative 1e-14, so that every
         direction is an optic axis.
 
@@ -146,8 +149,9 @@ def optic_axes(
     >>> np.round(np.degrees(np.arccos(axes[:, 2])), 3)  # V from axis 3, either side
     array([47.686, 47.686])
     """
-    values = np.asarray(principal_permittivity, dtype=np.float64)
-    shape(values.shape, (3,), "principal_permittivity", CrystalError)
+    values = real_finite(
+        principal_permittivity, "principal_permittivity", CrystalError, expected=(3,)
+    )
     for value in values:
         positive(float(value), "principal_permittivity", CrystalError)
     axes = _axes(values)
@@ -379,16 +383,23 @@ def _band(omega_min: float, omega_max: float, n_band_samples: object) -> np.ndar
     return np.linspace(low, high, int(n_band_samples))
 
 
-def _angle_limit(cone_half_angle: float, angular_margin: float) -> float:
+def _angle_limit(cone_half_angle: object, angular_margin: object) -> float:
     """Return ``cone_half_angle + angular_margin``, each refused by name if invalid."""
-    cone = float(cone_half_angle)
+    # A string or other non-number is refused below, as NaN is.
+    cone = (
+        float(cone_half_angle)
+        if isinstance(cone_half_angle, numbers.Real)
+        else math.nan
+    )
     if not (math.isfinite(cone) and 0.0 <= cone < math.pi / 2.0):
         msg = (
             "cone_half_angle must be finite and in [0, pi / 2) rad, got "
             f"{cone_half_angle!r}"
         )
         raise CrystalError(msg)
-    margin = float(angular_margin)
+    margin = (
+        float(angular_margin) if isinstance(angular_margin, numbers.Real) else math.nan
+    )
     if not (math.isfinite(margin) and margin >= 0.0):
         msg = f"angular_margin must be finite and non-negative, got {angular_margin!r}"
         raise CrystalError(msg)
@@ -443,7 +454,13 @@ def _check_axes(
 def _check_birefringence(
     medium: CrystalMedium, band: np.ndarray, principal: np.ndarray, tolerance: float
 ) -> None:
-    """Refuse a zero of a principal-index difference in the band, the lowest first."""
+    """Refuse a principal-index difference that vanishes or nears zero in the band.
+
+    A crossing of zero is refused before a point within `tolerance` of it: the
+    lowest-frequency crossing, or, if none, the point of least ``|n_a - n_b|``. A pair
+    equal to rounding over the whole band, the ordinary pair of a uniaxial model, is
+    not a zero.
+    """
     # The uniaxial symmetry is judged at the samples and the interval midpoints, so
     # that a pair equal at every sample but apart between them is not skipped.
     midpoints = 0.5 * (band[:-1] + band[1:])
@@ -630,15 +647,7 @@ def anchor_signs(
     >>> anchor_signs(electric, tolerance=1e-3)  # y decides column 0, x column 1
     array([-1, -1])
     """
-    field = np.asarray(electric)
-    if np.iscomplexobj(field):
-        msg = f"electric must be real, got {field!r}"
-        raise CrystalError(msg)
-    field = field.astype(np.float64, copy=False)
-    shape(field.shape, (3, 2), "electric", CrystalError)
-    if not np.all(np.isfinite(field)):
-        msg = f"electric must be finite, got {field!r}"
-        raise CrystalError(msg)
+    field = real_finite(electric, "electric", CrystalError, expected=(3, 2))
     tolerance = _fraction(tolerance, "tolerance", upper=0.5)
     magnitude = np.abs(field)
     largest = np.max(magnitude, axis=0)
@@ -819,19 +828,9 @@ def _check_table(table: ForwardBranches, name: str, leading: tuple[int, ...]) ->
         ("electric", (*leading, 3, 2)),
         ("magnetic", (*leading, 3, 2)),
     ):
-        array = getattr(table, field)
-        shape(array.shape, expected, f"{name}.{field}", CrystalError)
-        if np.iscomplexobj(array):
-            msg = f"{name}.{field} must be real, got dtype {array.dtype}"
-            raise CrystalError(msg)
-        finite_entries = np.isfinite(array)
-        if not np.all(finite_entries):
-            index = np.unravel_index(
-                int(np.flatnonzero(~finite_entries)[0]), array.shape
-            )
-            entry = tuple(int(i) for i in index)
-            msg = f"{name}.{field} must be finite, got {array[entry]!r} at {entry}"
-            raise CrystalError(msg)
+        real_finite(
+            getattr(table, field), f"{name}.{field}", CrystalError, expected=expected
+        )
     fast_first = table.k_z[..., 0] < table.k_z[..., 1]
     if np.any(fast_first):
         index, _ = _first(fast_first[..., None])

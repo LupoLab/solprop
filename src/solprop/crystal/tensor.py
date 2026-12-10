@@ -26,7 +26,7 @@ import itertools
 import numpy as np
 from jaxtyping import Float
 
-from solprop._validation import shape
+from solprop._validation import real_finite
 from solprop.exceptions import CrystalError
 
 __all__ = [
@@ -51,16 +51,6 @@ rotations. A tensor asymmetric beyond it was not built from a contracted one.
 """
 
 
-def _checked(array: np.ndarray, expected: tuple[int, ...], name: str) -> np.ndarray:
-    """Refuse an array of the wrong shape or with a non-finite entry."""
-    array = np.asarray(array, dtype=np.float64)
-    shape(array.shape, expected, name, CrystalError)
-    if not np.all(np.isfinite(array)):
-        msg = f"{name} must be finite, got {array!r}"
-        raise CrystalError(msg)
-    return array
-
-
 def expand_contracted(d: Float[np.ndarray, "3 6"]) -> Float[np.ndarray, "3 3 3"]:
     """Return the full tensor ``d_ijk`` of a contracted ``d``.
 
@@ -78,7 +68,7 @@ def expand_contracted(d: Float[np.ndarray, "3 6"]) -> Float[np.ndarray, "3 3 3"]
     Raises
     ------
     CrystalError
-        If `d` is not of shape (3, 6) or has a non-finite entry.
+        If `d` is complex, not of shape (3, 6) or has a non-finite entry.
 
     Examples
     --------
@@ -90,7 +80,7 @@ def expand_contracted(d: Float[np.ndarray, "3 6"]) -> Float[np.ndarray, "3 3 3"]
     >>> float(d3[2, 1, 2]), float(d3[2, 2, 1])
     (1e-12, 1e-12)
     """
-    d = _checked(d, (3, 6), "d")
+    d = real_finite(d, "d", CrystalError, expected=(3, 6))
     d3 = np.zeros((3, 3, 3))
     for column, (j, k) in enumerate(_PAIRS):
         d3[:, j, k] = d[:, column]
@@ -120,8 +110,8 @@ def contract(d3: Float[np.ndarray, "3 3 3"]) -> Float[np.ndarray, "3 6"]:
     Raises
     ------
     CrystalError
-        If `d3` is not of shape (3, 3, 3), has a non-finite entry, or is not symmetric
-        in its last two indices.
+        If `d3` is complex, not of shape (3, 3, 3), has a non-finite entry, or is not
+        symmetric in its last two indices.
 
     Examples
     --------
@@ -131,7 +121,7 @@ def contract(d3: Float[np.ndarray, "3 3 3"]) -> Float[np.ndarray, "3 6"]:
     >>> bool(np.array_equal(contract(expand_contracted(d)), d))
     True
     """
-    d3 = _checked(d3, (3, 3, 3), "d3")
+    d3 = real_finite(d3, "d3", CrystalError, expected=(3, 3, 3))
     asymmetry = float(np.max(np.abs(d3 - np.swapaxes(d3, 1, 2))))
     if asymmetry > _SYMMETRY_RTOL * float(np.linalg.norm(d3)):
         msg = (
@@ -167,7 +157,7 @@ def rotate_tensor(
     Raises
     ------
     CrystalError
-        If an argument has the wrong shape or a non-finite entry.
+        If an argument is complex, has the wrong shape or a non-finite entry.
 
     Examples
     --------
@@ -179,8 +169,8 @@ def rotate_tensor(
     >>> float(rotate_tensor(d3, mirror)[2, 2, 2])
     -1e-12
     """
-    d3 = _checked(d3, (3, 3, 3), "d3")
-    rotation = _checked(rotation, (3, 3), "rotation")
+    d3 = real_finite(d3, "d3", CrystalError, expected=(3, 3, 3))
+    rotation = real_finite(rotation, "rotation", CrystalError, expected=(3, 3))
     return np.einsum("ia,jb,kc,abc->ijk", rotation, rotation, rotation, d3)
 
 
@@ -213,7 +203,7 @@ def symmetric_part(d3: Float[np.ndarray, "3 3 3"]) -> Float[np.ndarray, "3 3 3"]
     >>> f"{s[0, 1, 1]:.1e} {s[1, 0, 1]:.1e} {s[1, 1, 0]:.1e}"
     '1.0e-12 1.0e-12 1.0e-12'
     """
-    d3 = _checked(d3, (3, 3, 3), "d3")
+    d3 = real_finite(d3, "d3", CrystalError, expected=(3, 3, 3))
     return (
         sum(
             (np.transpose(d3, order) for order in itertools.permutations(range(3))),
@@ -253,7 +243,7 @@ def kleinman_defect(d3: Float[np.ndarray, "3 3 3"]) -> float:
     >>> f"{kleinman_defect(d3):.4f}"
     '0.6667'
     """
-    d3 = _checked(d3, (3, 3, 3), "d3")
+    d3 = real_finite(d3, "d3", CrystalError, expected=(3, 3, 3))
     largest = float(np.max(np.abs(d3)))
     if largest == 0.0:
         return 0.0

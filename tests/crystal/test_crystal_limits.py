@@ -35,14 +35,18 @@ import pytest
 from scipy.integrate import solve_ivp
 
 from bounds import assert_within, fft_bound, gamma
-from builders import biaxial_medium, one_pole_index, uniaxial_medium
+from builders import (
+    biaxial_medium,
+    one_pole_index,
+    random_kleinman_tensor,
+    uniaxial_medium,
+)
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     CrystalOrientation,
     branch_coupling,
     cascading_phase_rate,
-    contract,
     coupled_wave_derivative,
     expand_contracted,
     forward_branches,
@@ -50,13 +54,17 @@ from solprop.crystal import (
     shg_derivative,
     shg_undepleted_intensity,
     source_map,
-    symmetric_part,
 )
 from solprop.exceptions import CrystalError
 from solprop.nonlinear.quadratic import quadratic_polarisation
 
 _RTOL = 1e-11
-"""The integrator's relative tolerance, as the brief fixes it."""
+"""The integrator's relative tolerance.
+
+Small enough that the ODE bound, ``rtol`` times the step count, lies far below the
+depletion and conservation effects the tests resolve; above DOP853's rounding floor
+in binary64.
+"""
 
 _D_EFF = 2e-12
 """A d_eff of 2 pm/V, m/V, typical of BBO."""
@@ -446,13 +454,6 @@ def test_cascading_phase_matches_the_ode_at_large_mismatch_for_both_signs(
 # ---- The general coupling and its isotropic limit ---------------------------------
 
 
-def _symmetric_tensor(seed: int) -> np.ndarray:
-    """A Kleinman-symmetric contracted tensor with entries of order 1 pm/V, m/V."""
-    rng = np.random.default_rng(seed)
-    full = expand_contracted(1e-12 * rng.standard_normal((3, 6)))
-    return contract(symmetric_part(full))
-
-
 def _branches(medium, orientation, omega: float):
     return forward_branches(
         medium.permittivity_lab(np.array(omega), orientation),
@@ -481,7 +482,9 @@ def _x_branch(medium, orientation, omega: float) -> tuple[float, np.ndarray]:
 def _isotropic_medium():
     """A dispersive isotropic crystal (distinct n_r) with a rotated generic tensor."""
     index = one_pole_index(1.2, 0.1)
-    medium = biaxial_medium(index, index, index, _symmetric_tensor(8))
+    medium = biaxial_medium(
+        index, index, index, random_kleinman_tensor(np.random.default_rng(8))
+    )
     return medium, CrystalOrientation.from_wave_normal(0.7, 0.4, 0.2)
 
 
@@ -650,7 +653,9 @@ def test_projected_equation_reproduces_the_sfg_coupled_wave_coefficient(
     # map, equals (w_3 / c) branch_coupling a_1 a_2 (half of it for SHG), in a
     # rotated uniaxial crystal at q = 0, without a scalar d_eff.
     medium = uniaxial_medium(
-        one_pole_index(1.2, 0.1), one_pole_index(1.35, 0.11), _symmetric_tensor(11)
+        one_pole_index(1.2, 0.1),
+        one_pole_index(1.35, 0.11),
+        random_kleinman_tensor(np.random.default_rng(11)),
     )
     orientation = CrystalOrientation.from_wave_normal(0.7, 0.4, 0.2)
     d_lab = (
@@ -790,5 +795,7 @@ def test_limits_refuse_invalid_arguments_by_name() -> None:
         )
     with pytest.raises(CrystalError, match="d_lab must have shape"):
         unchecked(branch_coupling)(np.zeros((3, 3)), e_3=vector, e_1=vector, e_2=vector)
-    with pytest.raises(CrystalError, match="d_lab must be real and finite"):
+    with pytest.raises(
+        CrystalError, match=r"d_lab must be finite, got nan at index \(0, 0\)"
+    ):
         branch_coupling(np.full((3, 6), np.nan), e_3=vector, e_1=vector, e_2=vector)

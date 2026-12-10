@@ -23,7 +23,10 @@ from march_bounds import FIXED_ORDER
 from solprop._helpers import PLAIN, Helpers
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.boundaries import DEFAULT_BOUNDARY_N, Absorber, absorber
+from solprop.constants import EPS0, C
+from solprop.crystal.branches import berreman_matrices
 from solprop.crystal.medium import CrystalMedium
+from solprop.crystal.tensor import contract, symmetric_part
 from solprop.driver import Simulation
 from solprop.driver.scan import ScanPoint
 from solprop.exceptions import GridError
@@ -48,8 +51,11 @@ __all__ = [
     "numpy_ref_launch_derivative",
     "one_pole_index",
     "polynomial_index",
+    "random_kleinman_tensor",
+    "random_rotation",
     "reference_trial",
     "run_python",
+    "scaled_berreman",
     "stage_helpers",
     "uniaxial_medium",
 ]
@@ -358,3 +364,40 @@ def uniaxial_medium(
     return biaxial_medium(
         ordinary, ordinary, n_e, d, symmetry_tolerance=symmetry_tolerance, chi3=chi3
     )
+
+
+def random_rotation(rng: np.random.Generator) -> np.ndarray:
+    """Draw a proper rotation, Haar-distributed on SO(3).
+
+    QR of a Gaussian matrix with the signs of R's diagonal fixed is Haar-distributed on
+    O(3); flipping one column if needed gives a proper rotation.
+    """
+    q, r = np.linalg.qr(rng.standard_normal((3, 3)))
+    q = q * np.sign(np.diag(r))
+    if np.linalg.det(q) < 0:
+        q[:, 0] = -q[:, 0]
+    return q
+
+
+def random_kleinman_tensor(rng: np.random.Generator) -> np.ndarray:
+    """Draw a fully symmetric contracted tensor, entries of order 1 pm/V, in m/V."""
+    return contract(symmetric_part(1e-12 * rng.standard_normal((3, 3, 3))))
+
+
+_IMPEDANCE_SCALE = np.array([1.0, 1.0, 1.0 / (EPS0 * C), 1.0 / (EPS0 * C)])
+"""Multiplies the magnetic rows by the vacuum impedance (SEP 8 section 6.1, rule 2)."""
+
+
+def scaled_berreman(
+    permittivity: np.ndarray, omega: float, k_x: float, k_y: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the Berreman ``K`` with ``Z0 H`` in place of ``H``, and ``C`` unscaled.
+
+    The similarity ``S K S^-1``, ``S = diag(1, 1, Z0, Z0)``, puts every entry of ``K``
+    on the scale ``omega / c``, as the solver does before its eigensolve.
+    """
+    k_matrix, c_matrix = berreman_matrices(
+        permittivity, np.asarray(omega), np.asarray(k_x), np.asarray(k_y)
+    )
+    scaled = k_matrix * _IMPEDANCE_SCALE[:, None] / _IMPEDANCE_SCALE[None, :]
+    return scaled, c_matrix

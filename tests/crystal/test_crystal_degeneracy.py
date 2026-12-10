@@ -611,7 +611,7 @@ def test_birefringence_zero_just_beyond_the_band_edge_is_refused() -> None:
     assert omega == _OMEGA_MAX  # exact: the edge sample itself is named
 
 
-def test_dispersive_biaxial_axis_sweeping_through_the_cone_inside_the_band_is_refused() -> (  # noqa: E501 - the plan names the test
+def test_dispersive_biaxial_axis_sweeping_through_the_cone_inside_the_band_is_refused() -> (  # noqa: E501 - the name is V-G3's case in SEP 8's report
     None
 ):
     # n_1 has a minimum at omega_0, so the axes' angle V from axis 3 peaks there;
@@ -648,6 +648,9 @@ def test_dispersive_biaxial_axis_sweeping_through_the_cone_inside_the_band_is_re
         ({"cone_half_angle": math.nan}, "cone_half_angle must be finite and in"),
         ({"angular_margin": -1e-3}, "angular_margin must be finite and non-neg"),
         ({"angular_margin": math.inf}, "angular_margin must be finite and non-neg"),
+        # A string is refused by name, not parsed or left to raise ValueError.
+        ({"cone_half_angle": "0.1"}, "cone_half_angle must be finite and in"),
+        ({"angular_margin": "0.01"}, "angular_margin must be finite and non-neg"),
         ({"birefringence_tolerance": -1e-9}, "birefringence_tolerance must be fin"),
         ({"n_band_samples": 1}, "n_band_samples must be an integer of at least 2"),
         ({"n_band_samples": 2.5}, "n_band_samples must be an integer of at least 2"),

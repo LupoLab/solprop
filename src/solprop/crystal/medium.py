@@ -18,6 +18,7 @@ loss is not modelled yet, issue #957).
 """
 
 import math
+import numbers
 import warnings
 from dataclasses import dataclass, field
 from typing import Literal
@@ -25,7 +26,7 @@ from typing import Literal
 import numpy as np
 from jaxtyping import Float
 
-from solprop._validation import choice, finite, shape
+from solprop._validation import choice, finite, real_array, real_finite
 from solprop.constants import C
 from solprop.crystal.tensor import (
     contract,
@@ -75,7 +76,7 @@ class CrystalOrientation:
     Raises
     ------
     CrystalError
-        If `rotation` is not of shape (3, 3), has a non-finite entry, is not
+        If `rotation` is complex, not of shape (3, 3), has a non-finite entry, is not
         orthogonal, or is improper (a mirror or the inversion).
 
     Examples
@@ -92,11 +93,7 @@ class CrystalOrientation:
 
     def __post_init__(self) -> None:
         """Refuse a matrix that is not a proper rotation, and freeze a copy."""
-        rotation = np.asarray(self.rotation, dtype=np.float64)
-        shape(rotation.shape, (3, 3), "rotation", CrystalError)
-        if not np.all(np.isfinite(rotation)):
-            msg = f"rotation must be finite, got {rotation!r}"
-            raise CrystalError(msg)
+        rotation = real_finite(self.rotation, "rotation", CrystalError, expected=(3, 3))
         departure = float(np.max(np.abs(rotation @ rotation.T - np.eye(3))))
         if departure > _ORTHOGONALITY_TOLERANCE:
             msg = (
@@ -243,11 +240,12 @@ class CrystalMedium:
     ------
     CrystalError
         If `permittivity` is not three index models; if the tensor is not of shape
-        (3, 6) or not finite; if `form` is neither "d" nor "chi2"; if `source` is
-        empty; if `symmetry_tolerance` is negative or not finite; if the tensor's
+        (3, 6), complex or not finite; if `form` is neither "d" nor "chi2"; if
+        `source` is not a non-empty string; if `symmetrise` is not a bool; if
+        `symmetry_tolerance` is not a finite non-negative number; if the tensor's
         Kleinman defect exceeds `symmetry_tolerance` and `symmetrise` is not set; if
         `handedness` is not "right"; or if `chi3` is not finite or is given without
-        `chi3_source`.
+        a non-empty string `chi3_source`.
 
     Examples
     --------
@@ -283,11 +281,7 @@ class CrystalMedium:
     def __post_init__(self) -> None:
         """Validate the inputs once and derive the model's tensor."""
         self._check_inputs()
-        given = np.asarray(self.chi2, dtype=np.float64)
-        shape(given.shape, (3, 6), "chi2", CrystalError)
-        if not np.all(np.isfinite(given)):
-            msg = f"chi2 must be finite, got {given!r}"
-            raise CrystalError(msg)
+        given = real_finite(self.chi2, "chi2", CrystalError, expected=(3, 6))
         # chi2_ijk = 2 d_ijk (SEP 8 section 4.1); the form is stated, never guessed.
         d = given / 2.0 if self.form == "chi2" else given
         full = expand_contracted(d)
@@ -318,11 +312,18 @@ class CrystalMedium:
             )
             raise CrystalError(msg)
         choice(self.form, "form", ("d", "chi2"), CrystalError)
-        if not self.source.strip():
+        if not isinstance(self.symmetrise, bool):
+            msg = f"symmetrise must be True or False, got {self.symmetrise!r}"
+            raise CrystalError(msg)
+        if not isinstance(self.source, str) or not self.source.strip():
             msg = f"source must name where the tensor comes from, got {self.source!r}"
             raise CrystalError(msg)
         tolerance = self.symmetry_tolerance
-        if not (math.isfinite(tolerance) and tolerance >= 0.0):
+        if not (
+            isinstance(tolerance, numbers.Real)
+            and math.isfinite(tolerance)
+            and tolerance >= 0.0
+        ):
             msg = (
                 f"symmetry_tolerance must be finite and non-negative, got {tolerance!r}"
             )
@@ -335,7 +336,8 @@ class CrystalMedium:
             raise CrystalError(msg)
         if self.chi3 is not None:
             finite(self.chi3, "chi3", CrystalError)
-            if not (self.chi3_source or "").strip():
+            source = self.chi3_source
+            if not isinstance(source, str) or not source.strip():
                 msg = (
                     "chi3_source must name where chi3 comes from when chi3 is given, "
                     f"got {self.chi3_source!r}"
@@ -362,8 +364,9 @@ class CrystalMedium:
         Raises
         ------
         CrystalError
-            If a frequency is not finite and positive; if its vacuum wavelength lies
-            outside a model's ``wavelength_range``; if a model raises
+            If `omega` is complex or a frequency not finite and positive; if its
+            vacuum wavelength lies outside a model's ``wavelength_range``; if a
+            model raises
             :class:`~solprop.exceptions.MaterialRangeWarning` while it is evaluated;
             or if a permittivity has an imaginary part or a non-positive real part,
             so that the crystal is not transparent there.
@@ -395,12 +398,15 @@ class CrystalMedium:
         >>> medium.principal_permittivity(np.array([2.0e15, 3.0e15])).shape
         (2, 3)
         """
-        values = np.asarray(omega, dtype=np.float64)
+        values = real_array(omega, "omega", CrystalError)
         # Refused before any model divides by omega (a wavelength of 2 pi c / omega).
         valid = np.isfinite(values) & (values > 0.0)
         if not np.all(valid):
-            first = float(values[~valid].flat[0])
-            msg = f"omega must be finite and positive in rad/s, got {first!r}"
+            index = tuple(int(i) for i in np.argwhere(~valid)[0])
+            msg = (
+                "omega must be finite and positive in rad/s, got "
+                f"{float(values[index])!r} at index {index}"
+            )
             raise CrystalError(msg)
         return np.stack(
             [

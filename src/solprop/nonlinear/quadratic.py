@@ -21,7 +21,7 @@ frame; :func:`solprop.crystal.tensor.rotate_tensor` carries a tensor between fra
 import numpy as np
 from jaxtyping import Float
 
-from solprop._validation import finite, shape
+from solprop._validation import finite, real_array, real_finite
 from solprop.constants import EPS0
 from solprop.exceptions import CrystalError
 
@@ -29,15 +29,16 @@ __all__ = ["kerr_polarisation", "quadratic_polarisation"]
 
 
 def _checked_field(field: np.ndarray) -> np.ndarray:
-    """Refuse a field without three Cartesian components or with a non-finite sample."""
-    field = np.asarray(field, dtype=np.float64)
+    """Refuse a field that is complex, not three-component or with a non-finite sample.
+
+    A complex field is refused, not truncated: these are polarisations of the real
+    field ``E(t)``, not of a phasor or an envelope.
+    """
+    field = real_array(field, "field", CrystalError)
     if field.ndim == 0 or field.shape[-1] != 3:
         msg = f"field must have 3 components on its last axis, got shape {field.shape}"
         raise CrystalError(msg)
-    if not np.all(np.isfinite(field)):
-        msg = "field must be finite, got a non-finite sample"
-        raise CrystalError(msg)
-    return field
+    return real_finite(field, "field", CrystalError)
 
 
 def quadratic_polarisation(
@@ -70,7 +71,7 @@ def quadratic_polarisation(
     ------
     CrystalError
         If `d` is not of shape (3, 6), `field` has no last axis of length 3, or either
-        has a non-finite entry.
+        is complex or has a non-finite entry.
 
     Examples
     --------
@@ -82,11 +83,7 @@ def quadratic_polarisation(
     >>> f"{p[2]:.4e}"  # 2 eps0 d36 (2 Ex Ey)
     '3.5417e-05'
     """
-    d = np.asarray(d, dtype=np.float64)
-    shape(d.shape, (3, 6), "d", CrystalError)
-    if not np.all(np.isfinite(d)):
-        msg = f"d must be finite, got {d!r}"
-        raise CrystalError(msg)
+    d = real_finite(d, "d", CrystalError, expected=(3, 6))
     field = _checked_field(field)
     x, y, z = field[..., 0], field[..., 1], field[..., 2]
     products = np.stack(
@@ -120,8 +117,8 @@ def kerr_polarisation(
     Raises
     ------
     CrystalError
-        If `chi3` is not finite, `field` has no last axis of length 3, or a sample is
-        not finite.
+        If `chi3` is not finite, `field` has no last axis of length 3, or `field` is
+        complex or has a non-finite sample.
 
     Examples
     --------

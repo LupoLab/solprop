@@ -4,8 +4,9 @@
 
 """Refuse an argument by name, in one wording across the package.
 
-:func:`positive`, :func:`finite`, :func:`choice` and :func:`shape` each take the value,
-the name the message gives it and the exception class of the calling layer, so a refusal
+:func:`positive`, :func:`finite`, :func:`choice`, :func:`shape`, :func:`real_array`
+and :func:`real_finite` each take the value, the name the message gives it and the
+exception class of the calling layer, so a refusal
 reads the same wherever it is raised and is still the caller's own error. Bespoke
 physics checks stay where they are; these are only the plain conditions that recur
 everywhere. A warning, which cannot refuse, is attributed to the caller's line the same
@@ -13,7 +14,7 @@ way everywhere too: :data:`PACKAGE_FILES` is the ``skip_file_prefixes`` that ste
 of the package.
 
 This module imports nothing from the rest of the package except the exception hierarchy,
-so that any module may use it.
+so that any module may use it; of other packages only NumPy, for the array checks.
 """
 
 import math
@@ -21,9 +22,21 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
+import numpy as np
+from numpy.typing import ArrayLike
+
 from solprop.exceptions import ParameterPath, SolpropError
 
-__all__ = ["PACKAGE_FILES", "choice", "finite", "positive", "shape"]
+__all__ = [
+    "PACKAGE_FILES",
+    "choice",
+    "finite",
+    "first_non_finite",
+    "positive",
+    "real_array",
+    "real_finite",
+    "shape",
+]
 
 PACKAGE_FILES: Final = (str(Path(__file__).resolve().parent),)
 """The package's own files, as ``skip_file_prefixes`` for :func:`warnings.warn`.
@@ -107,3 +120,45 @@ def shape(
             f"{name} must have shape {tuple(expected)}, got {tuple(actual)}",
             parameter=parameter,
         )
+
+
+def real_array(value: ArrayLike, name: str, error: type[SolpropError]) -> np.ndarray:
+    """Return an array of real numbers as float64, or refuse it by name.
+
+    A complex array is refused, never truncated to its real part, as is one of strings,
+    objects or any other non-numeric type; booleans and integers are converted.
+    """
+    array = np.asarray(value)
+    if array.dtype.kind not in "biuf":
+        raise error(f"{name} must be real, got an array of dtype {array.dtype}")
+    return array.astype(np.float64, copy=False)
+
+
+def first_non_finite(array: np.ndarray) -> tuple[int, ...] | None:
+    """Return the index of the first non-finite entry of a float array, or None."""
+    bad = ~np.isfinite(array)
+    if not np.any(bad):
+        return None
+    return tuple(int(i) for i in np.argwhere(bad)[0])
+
+
+def real_finite(
+    value: ArrayLike,
+    name: str,
+    error: type[SolpropError],
+    *,
+    expected: tuple[int, ...] | None = None,
+) -> np.ndarray:
+    """Return an array of finite real numbers as float64, or refuse it by name.
+
+    As :func:`real_array`, then of shape ``expected`` if one is given; a non-finite
+    entry is named with its index.
+    """
+    array = real_array(value, name, error)
+    if expected is not None:
+        shape(array.shape, expected, name, error)
+    index = first_non_finite(array)
+    if index is not None:
+        value_at = float(array[index])
+        raise error(f"{name} must be finite, got {value_at!r} at index {index}")
+    return array

@@ -294,7 +294,9 @@ def test_ambiguous_sign_is_refused_by_name() -> None:
     swapped = ForwardBranches(
         k_z=np.broadcast_to(anchor.k_z, (2, 3, 2)), electric=electric, magnetic=magnetic
     )
-    with pytest.raises(CrystalError, match=r"branch 0 at sample \(1, 2\)"):
+    with pytest.raises(
+        CrystalError, match=r"^branch 0 at sample \(1, 2\) must have \|e_j"
+    ):
         _gauge(swapped, anchor)
 
 
@@ -305,7 +307,9 @@ def test_sign_bound_is_the_threshold(branch: int) -> None:
     anchor = _anchor()
     below = _SIGN_BOUND * (1.0 - _STEP)
     table = _with_column(anchor, branch, _tilted(anchor, branch, below), (0, 1))
-    with pytest.raises(CrystalError, match=rf"branch {branch} at sample \(0, 1\)"):
+    with pytest.raises(
+        CrystalError, match=rf"^branch {branch} at sample \(0, 1\) must have \|e_j"
+    ):
         _gauge(table, anchor)
     for cosine in (_SIGN_BOUND * (1.0 + _STEP), -_SIGN_BOUND * (1.0 + _STEP)):
         tilted = _tilted(anchor, branch, cosine)
@@ -323,7 +327,7 @@ def test_single_sample_branches_are_gauged() -> None:
     )
     electric, magnetic = _swapped(anchor)
     swapped = ForwardBranches(k_z=anchor.k_z, electric=electric, magnetic=magnetic)
-    with pytest.raises(CrystalError, match=r"branch 0 at sample \(\)"):
+    with pytest.raises(CrystalError, match=r"^branch 0 at sample \(\) must have \|e_j"):
         _gauge(swapped, anchor)
 
 
@@ -458,7 +462,8 @@ def test_non_finite_tables_are_refused_by_name(field: str, value: float) -> None
     index = (2, 5, 1) if field == "k_z" else (2, 5, 0, 1)
     bad = _replace(branches, field, index, value)
     with pytest.raises(
-        CrystalError, match=rf"branches\.{field} must be finite, got .* at \(2, 5,"
+        CrystalError,
+        match=rf"branches\.{field} must be finite, got .* at index \(2, 5,",
     ):
         _gauge(bad, anchor)
     bad_anchor = _replace(anchor, field, index[2:], value)

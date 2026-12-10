@@ -10,8 +10,16 @@ import numpy as np
 import pytest
 
 from runtime_types import unchecked
-from solprop._validation import choice, finite, positive, shape
-from solprop.exceptions import ModeError, PulseError, ToolsError
+from solprop._validation import (
+    choice,
+    finite,
+    first_non_finite,
+    positive,
+    real_array,
+    real_finite,
+    shape,
+)
+from solprop.exceptions import CrystalError, ModeError, PulseError, ToolsError
 
 
 @pytest.mark.parametrize("value", [2, 2.5, np.float64(3.0), True])
@@ -56,3 +64,37 @@ def test_shape_refuses_another_shape():
     expected = r"table must have shape \(2, 3\), got \(3, 2\)"
     with pytest.raises(ModeError, match=expected):
         shape((3, 2), (2, 3), "table", ModeError)
+
+
+@pytest.mark.parametrize(
+    "value", [np.array([1.0, 2j]), [1 + 0j], np.array(["1.0"]), np.array([None])]
+)
+def test_real_array_refuses_complex_and_non_numeric_values_by_name(value):
+    # Never truncated to the real part, never parsed.
+    with pytest.raises(CrystalError, match=r"^d must be real, got an array of dtype "):
+        unchecked(real_array)(value, "d", CrystalError)
+
+
+def test_real_array_converts_booleans_and_integers_to_float64():
+    for value in (np.array([True, False]), [1, 2], np.int32(3)):
+        result = real_array(value, "d", CrystalError)
+        assert result.dtype == np.float64
+        assert np.array_equal(result, np.asarray(value, dtype=np.float64))
+
+
+def test_real_finite_names_the_first_non_finite_entry_by_its_index():
+    values = np.zeros((2, 3))
+    values[1, 2], values[1, 0] = np.inf, np.nan
+    with pytest.raises(
+        ToolsError, match=r"^v must be finite, got nan at index \(1, 0\)$"
+    ):
+        real_finite(values, "v", ToolsError)
+    with pytest.raises(ToolsError, match=r"^v must be finite, got inf at index \(\)$"):
+        real_finite(np.inf, "v", ToolsError)
+    assert first_non_finite(np.ones(4)) is None
+
+
+def test_real_finite_checks_the_shape_when_one_is_expected():
+    assert real_finite([[1, 2]], "v", ToolsError, expected=(1, 2)).shape == (1, 2)
+    with pytest.raises(ToolsError, match=r"v must have shape \(3,\), got \(2,\)"):
+        real_finite([1.0, 2.0], "v", ToolsError, expected=(3,))

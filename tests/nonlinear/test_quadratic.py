@@ -212,7 +212,25 @@ def test_polarisations_keep_leading_axes():
             lambda: unchecked(quadratic_polarisation)(
                 np.zeros((3, 6)), np.array([0.0, np.inf, 0.0])
             ),
-            "field must be finite",
+            r"field must be finite, got inf at index \(1,\)",
+        ),
+        # A complex tensor or field (a phasor, an envelope) is refused by name, never
+        # truncated to its real part.
+        (
+            lambda: unchecked(quadratic_polarisation)(
+                np.zeros((3, 6), dtype=complex), np.zeros(3)
+            ),
+            "^d must be real",
+        ),
+        (
+            lambda: unchecked(quadratic_polarisation)(
+                np.zeros((3, 6)), np.array([1.0 + 1.0j, 0.0, 0.0])
+            ),
+            "^field must be real",
+        ),
+        (
+            lambda: unchecked(kerr_polarisation)(1e-22, np.ones((2, 3), dtype=complex)),
+            "^field must be real",
         ),
         (
             lambda: unchecked(kerr_polarisation)(np.nan, np.zeros(3)),

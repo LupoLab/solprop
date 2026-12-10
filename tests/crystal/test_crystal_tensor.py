@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from bounds import assert_within, departure, gamma
+from builders import random_rotation
 from runtime_types import unchecked
 from solprop.crystal.tensor import (
     contract,
@@ -34,16 +35,6 @@ _ROTATION_ROUNDING = gamma(160)
 
 def _random_contracted(rng: np.random.Generator) -> np.ndarray:
     return rng.uniform(-1.0, 1.0, size=(3, 6)) * 1e-12
-
-
-def _random_rotation(rng: np.random.Generator) -> np.ndarray:
-    # QR of a Gaussian matrix with the signs of R's diagonal fixed is Haar-distributed
-    # on O(3); flipping one column if needed gives a proper rotation.
-    q, r = np.linalg.qr(rng.standard_normal((3, 3)))
-    q = q * np.sign(np.diag(r))
-    if np.linalg.det(q) < 0:
-        q[:, 0] = -q[:, 0]
-    return q
 
 
 def _three_m(d15: float, d22: float, d31: float, d33: float) -> np.ndarray:
@@ -85,7 +76,7 @@ def test_contract_refuses_a_tensor_asymmetric_in_its_last_two_indices():
 def test_contract_accepts_rounding_asymmetry_and_averages_it():
     rng = np.random.default_rng(3)
     d = _random_contracted(rng)
-    rotation = _random_rotation(rng)
+    rotation = random_rotation(rng)
     rotated = rotate_tensor(expand_contracted(d), rotation)
     back = rotate_tensor(expand_contracted(contract(rotated)), rotation.T)
     # Two rotations, each within the rotation bound of exact.
@@ -123,13 +114,13 @@ def test_rotate_tensor_refuses_malformed_arguments(d3, rotation, message):
 
 
 def test_rotation_acts_on_all_three_indices():
-    # SEP 8 section 7, V-A2's identity as Task 1 states it: the lab tensor
+    # SEP 8 section 7, V-A2's identity in its three-index form: the lab tensor
     # R_ia R_jb R_kc d_abc driven by the rotated field R E gives the rotated
     # polarisation R P(d, E).
     rng = np.random.default_rng(4)
     for _ in range(8):
         d = _random_contracted(rng)
-        rotation = _random_rotation(rng)
+        rotation = random_rotation(rng)
         field = rng.uniform(-1.0, 1.0, size=(5, 3)) * 1e9
         lab = contract(rotate_tensor(expand_contracted(d), rotation))
         actual = quadratic_polarisation(lab, field @ rotation.T)
