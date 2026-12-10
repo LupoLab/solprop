@@ -1528,8 +1528,16 @@ output act on $a_j$ across samples (§6.5). The rule has four parts.
      permittivities (one for a uniaxial crystal, two for a biaxial one). The run is
      refused if any lies within a stated angular margin (Appendix E) of the cone of wave-normal
      directions that the domain spans.
-   - A frequency where the birefringence vanishes is found by a sign change of the
-     principal-index differences between band edges, and refused the same way.
+   - A frequency in the band where the birefringence vanishes (two principal indices
+     equal) is refused the same way. Every such zero counts. A comparison of the signs of
+     the principal-index differences at the band edges finds an odd number of crossings
+     and misses a pair of crossings and a tangency, where the difference touches zero
+     without changing sign. Each difference is therefore searched over the band as the
+     phase-matching helper searches $\Delta k$ (§5.4): its zeros and the zeros of its
+     frequency derivative are bracketed, and a critical point where the difference is
+     below the tolerance counts as a zero. The brackets come from a sampling of the
+     band, so the search is not a proof for an arbitrary supplied index model; the
+     sampling density and the tolerance are not yet set.
 
    The refusal names the direction and the frequency. An isotropic medium, and a uniaxial
    crystal at $\theta=0$, are therefore refused at the public constructor. The checks that
@@ -2020,8 +2028,9 @@ Notes:
 2. V-N3 set-up: critically phase-matched o + o → e in a synthetic, weakly birefringent
    uniaxial medium, undepleted, quasi-continuous as in V-N2. The geometries are Cartesian,
    and line with the transverse axis in the walk-off plane. $B$ runs from 0 to about 4 at
-   fixed $\xi$, with both signs of $\sigma$ and of $\rho$, and the large-$B$ form
-   $\sqrt\pi\,\tan^{-1}\xi/(2B\sqrt\xi)$ is checked (Appendix A.3). The test covers the
+   fixed $\xi$, with both signs of $\sigma$ and of $\rho$, and the large-$B$ form is
+   checked: $\sqrt\pi\,\tan^{-1}\xi/(2B\sqrt\xi)$ on the Cartesian geometry and
+   $\sqrt\pi\,\sinh^{-1}\xi/(2B\sqrt\xi)$ on the line (Appendix A.3). The test covers the
    walk-off of the generated wave inside a nonlinear run, where V-L1 tests only linear
    propagation. The tolerance is set by the paraxial terms, $\rho^2$, the pulse's
    bandwidth and group-delay mismatch, and the harmonic's diffraction anisotropy, of the
@@ -2656,7 +2665,13 @@ for positive uniaxial crystals too [18, Appendix 1].
 - On the line geometry with its transverse axis in the walk-off plane, the same average
   applies to the line integrand of A.1. Boyd and Kleinman do not give this case. It is
   derived here by the five steps above, which hold unchanged with $(1+2iz/b)^{-1/2}$ in
-  $J$.
+  $J$. The numbers of the two items above are for the Cartesian integrand and do not
+  carry over. For large walk-off the line average tends to
+  $\sqrt\pi\,\sinh^{-1}\xi/(2B\sqrt\xi)$, which is 30% above the Cartesian form at
+  $\xi=2$ and has its maximum $0.931/B$ at $\xi=3.32$. The reason is that the
+  large-walk-off limit is $\sqrt\pi/(2B\sqrt\xi)$ times
+  $\int_{-\xi}^{\xi}|f(\tau)|^2d\tau$, where $f$ is the focusing factor of the integrand:
+  $2\tan^{-1}\xi$ for $|1+i\tau|^{-2}$ and $2\sinh^{-1}\xi$ for $|1+i\tau|^{-1}$.
 - The maximum of $h$ over $\sigma$ is flat, so the optimum $\sigma$ that
   [18, Appendix 4] quotes at $B=2$, $\xi=1.7$ does not matter to a test of $h$ at a
   stated $\sigma$.
@@ -2867,6 +2882,7 @@ says so.
 | Anchor sign tolerance | When the sign rule at the anchor is refused as too close to its threshold | §6.3 part 3 | Not yet set |
 | Sign ambiguity bound | The least $\lvert\hat{\mathbf e}_j\cdot\hat{\mathbf e}_j^{\rm a}\rvert$ admitted in the domain | §6.3 part 4 | Not yet set |
 | Tangential tolerance | When a critical point of $\Delta k$ counts as a zero | §5.4 | Not yet set |
+| Birefringence tolerance and sampling density | When a critical point of a principal-index difference counts as a zero of the birefringence, and how finely the band is sampled to bracket the zeros | §6.3 part 1 | Not yet set |
 | Phase-error bound of the longitudinal feedback | The absolute error of the weak cascaded phase | §4.6, V-N9 | Phase 0 gives it (Q3) |
 | Transverse product margin | The margin with which a populated band is admitted when the products are not padded | §6.7 | Q4, in Phase 1 |
 | Warning level of the mask diagnostic | Whether, and when, the diagnostic warns | §5.6 | From the Phase 1 measurements |
@@ -3004,6 +3020,16 @@ says so.
   Appendix E, the tolerances marked with a dash in §7, and the tests whose phase is to be
   confirmed (§11). No other equation, number, test, limit or decision changed.
   Drafting agent Fable 5.2.
+- 2026-12-10: Two points of an automated review of the pull request (Codex, on commit
+  d640b590) addressed. The birefringence check of §6.3 compared signs at the band edges
+  only, which misses a tangency and a pair of crossings; it now searches each
+  principal-index difference over the band, with the sampling density and tolerance
+  left open. The large-walk-off form quoted for V-N3 is the Cartesian one; the line
+  geometry has $\sinh^{-1}\xi$ in place of $\tan^{-1}\xi$ (Appendix A.3, §7), checked
+  numerically by the drafting agent (Fable 5.2): the walk-off average maximised over
+  $\sigma$, times $B$, at $\xi=2$ is 0.890, 0.898, 0.901 on the line at $B=8,16,32$
+  against 0.905, and 0.686, 0.690, 0.692 on the Cartesian geometry against 0.694. Not
+  covered by the reviews below.
 
 ### AI review — 2026-12-01
 
