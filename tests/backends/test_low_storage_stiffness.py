@@ -17,6 +17,7 @@ import importlib.util
 import logging
 import math
 import warnings
+from typing import Any
 
 import numpy as np
 import pytest
@@ -61,7 +62,7 @@ def _run(backend, radius, power):
     )
     # The exact prefactor 1 / Re k_z, whose grazing columns make the replay stiff: once
     # the nonlinear aperture bounds it (#1000), the run asks for it by name.
-    exact = (
+    exact: dict[str, Any] = (
         {"nonlinear_aperture": math.pi / 2}
         if "nonlinear_aperture"
         in {field.name for field in dataclasses.fields(SimulationSettings)}
