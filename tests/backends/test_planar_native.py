@@ -88,11 +88,11 @@ def test_the_ledger_counts_the_planar_buffers():
     assert separable is not None
     assert separable.kappa_sq is not None
     # The free-space vectors, the per-column collar rate, the safety ramp's rate
-    # (kernel schema 31, zeros here: assembled with no spatial_absorber) and the wall
-    # terms.
+    # (kernel schema 31, zeros here: assembled with no spatial_absorber), the nonlinear
+    # aperture's wavenumber and the wall terms.
     expected = (
         4 * grid.n_omega * 16
-        + 3 * grid.n_omega * 8
+        + 4 * grid.n_omega * 8
         + 4 * space.n_columns * 8
         + separable.kappa_sq.nbytes
     )
