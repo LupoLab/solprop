@@ -176,7 +176,9 @@ def crystal_phase_matching(
        a sign, so that rounding at a tangency does not make a pair of crossings;
     2. searches the two steps about every sample, the interval's ends included,
        for the extremum of ``Delta k`` towards zero with scipy's bounded Brent
-       minimiser, wherever the two ends of that bracket share a sign; an extremum
+       minimiser, unless the two ends of that bracket lie beyond the tolerance on
+       opposite sides (an end within the tolerance carries no sign here either,
+       and a bracket with no signed end is searched both ways); an extremum
        counts only if ``Delta k`` there departs from both ends of its bracket by
        more than twice its rounding bound, so a ``Delta k`` independent of
        ``theta`` has none. An extremum in the interval, at an end included, with
@@ -185,17 +187,21 @@ def crystal_phase_matching(
        zeros) joins the samples of step 1, so that the zeros beside it are
        refined as crossings even where the scan holds no sample of its sign;
     3. reports an end of the interval with ``|Delta k| <= tangential_tolerance``
-       as an "endpoint", unless a zero already found lies between it and the
-       nearest sample beyond the tolerance, or a sign change between them puts a
-       crossing farther from the end than brentq's tolerance.
+       as an "endpoint", unless a crossing or tangential zero already found lies
+       between it and the nearest sample beyond the tolerance (extrema beyond zero
+       included), or a sign change between them puts a crossing farther from the
+       end than brentq's tolerance.
 
     It never reports a sample of the scan as a zero. The search's limit: a bounded
     search returns one local minimum per bracket, so an excursion of ``Delta k``
     towards zero is missed when another local minimum of the same quantity, an end
-    of the bracket or a flat stretch captures the search; two extrema of one kind
-    within half a step are reported as one; and a bracket whose ends differ in
-    sign is not searched for an extremum. `n_scan` is to be chosen against the
-    structure of ``Delta k``.
+    of the bracket or a flat stretch captures the search, a flat stretch being one
+    over which ``Delta k`` changes by no more than twice its rounding bound (a
+    plateau, or a minimum resolved by steps so fine that its curvature does not
+    show); two extrema of one kind
+    within half a step are reported as one; and a bracket whose ends lie beyond
+    the tolerance on opposite sides is not searched for an extremum. `n_scan` is
+    to be chosen against the structure of ``Delta k``.
 
     Parameters
     ----------
@@ -299,7 +305,7 @@ def crystal_phase_matching(
     grid = np.concatenate([[lower - step], thetas, [upper + step]])
     values = process.mismatches(grid)
     sampled = values[1:-1]
-    extrema = _extrema(process.mismatch, grid, values, rounding)
+    extrema = _extrema(process.mismatch, grid, values, rounding, tolerance)
     if not extrema and np.all(np.abs(sampled) <= tolerance):
         msg = (
             "Delta k must leave tangential_tolerance somewhere in the interval, got "
@@ -322,8 +328,9 @@ def crystal_phase_matching(
     angles = np.concatenate([thetas, [theta for theta, _ in beyond]])
     samples = np.concatenate([sampled, [value for _, value in beyond]])
     order = np.argsort(angles, kind="stable")
-    candidates += _crossings(process.mismatch, angles[order], samples[order], tolerance)
-    candidates += _ends(process.mismatch, thetas, sampled, tolerance, candidates)
+    angles, samples = angles[order], samples[order]
+    candidates += _crossings(process.mismatch, angles, samples, tolerance)
+    candidates += _ends(process.mismatch, angles, samples, tolerance, candidates)
     return tuple(process.describe(*candidate) for candidate in sorted(candidates))
 
 
@@ -439,8 +446,14 @@ class _Process:
                 separation_margin=_SEPARATION_MARGIN,
             )
         except CrystalError as error:
-            # Only the separation can fail at q = 0 for a validated medium; say so
-            # in the helper's terms, as the caller supplied no margin.
+            # The solver names its margin only in the separation refusal; say that
+            # one in the helper's terms, as the caller supplied no margin. Its
+            # other refusals (an asymmetric or indefinite permittivity, an
+            # evanescent root) cannot arise at q = 0 from a CrystalMedium, whose
+            # laboratory permittivity is exactly symmetric with positive principal
+            # values, and they pass through unchanged.
+            if "separation_margin" not in str(error):
+                raise  # pragma: no cover - unreachable from a CrystalMedium, above
             msg = (
                 "every principal index must exceed half the helper's internal "
                 f"separation margin, {_SEPARATION_MARGIN / 2!r}, for the forward "
@@ -547,14 +560,18 @@ def _extrema(
     grid: np.ndarray,
     values: np.ndarray,
     rounding: float,
+    tolerance: float,
 ) -> list[tuple[float, float, float]]:
     """Return the extrema of ``Delta k`` towards zero, as ``(theta, Delta k, sign)``.
 
     `grid` is the scan with one ghost step beyond each end. Every caller's sample is
-    the middle of a bracket of two steps; where the bracket's ends share a sign
-    ``s``, the bounded minimiser finds a local minimum of ``s Delta k`` in it, the
-    extremum towards zero (or beyond it). Where they differ the bracket holds a
-    crossing, which the scan brackets. A result is an extremum only if
+    the middle of a bracket of two steps. An end within `tolerance` carries no
+    sign, as in the crossings' search; the signed ends fix ``s``, and the bounded
+    minimiser finds a local minimum of ``s Delta k`` in the bracket, the extremum
+    towards zero (or beyond it). With no signed end both signs are searched;
+    with signed ends of opposite signs the bracket holds a crossing, which the
+    scan brackets, and is not searched.
+    A result is an extremum only if
     ``s Delta k`` there lies more than ``2 sigma`` (two values, each within
     ``sigma``) below both ends of its bracket: a minimiser that merely ran into the
     end of its bracket, where ``Delta k`` is monotonic, or that searched a ``Delta
@@ -564,29 +581,19 @@ def _extrema(
     an extremum may be found twice: two of one sign within half a step are one, the
     lower kept.
     """
-    lower, upper = float(grid[1]), float(grid[-2])
     found: list[tuple[float, float, float]] = []
+    signs = np.where(np.abs(values) > tolerance, np.sign(values), 0.0)
     for middle in range(1, grid.size - 1):
-        sign = float(np.sign(values[middle - 1]))
-        if sign == 0.0 or sign != np.sign(values[middle + 1]):
+        ends = (middle - 1, middle + 1)
+        given = {float(signs[end]) for end in ends} - {0.0}
+        if len(given) == 2:
             continue
-        result = minimize_scalar(
-            lambda theta, sign=sign: sign * mismatch(theta),
-            bounds=(float(grid[middle - 1]), float(grid[middle + 1])),
-            method="bounded",
-            options={"xatol": _MINIMISER_XATOL},
-        )
-        theta = float(result.x)
-        value = mismatch(theta)
-        ends = sign * values[[middle - 1, middle + 1]]
-        if np.any(ends - sign * value <= 2.0 * rounding):
-            continue
-        if not lower <= theta <= upper:
-            end = 1 if theta < lower else grid.size - 2
-            if sign * (values[end] - value) > 2.0 * rounding:
-                continue
-            theta, value = float(grid[end]), float(values[end])
-        found.append((theta, value, sign))
+        # With no signed end, the bracket lies in the tolerance band, and an
+        # extremum beyond it may lie either way.
+        for sign in sorted(given or {1.0, -1.0}):
+            found.extend(
+                _extremum(mismatch, grid, values, middle, sign=sign, rounding=rounding)
+            )
     step = float(grid[1] - grid[0])
     kept: list[tuple[float, float, float]] = []
     for extremum in sorted(found, key=lambda item: item[2] * item[1]):
@@ -598,38 +605,78 @@ def _extrema(
     return kept
 
 
+def _extremum(
+    mismatch: Callable[[float], float],
+    grid: np.ndarray,
+    values: np.ndarray,
+    middle: int,
+    *,
+    sign: float,
+    rounding: float,
+) -> list[tuple[float, float, float]]:
+    """Return the minimum of ``sign Delta k`` about sample `middle`, if it is one."""
+    lower, upper = float(grid[1]), float(grid[-2])
+    result = minimize_scalar(
+        lambda theta: sign * mismatch(theta),
+        bounds=(float(grid[middle - 1]), float(grid[middle + 1])),
+        method="bounded",
+        options={"xatol": _MINIMISER_XATOL},
+    )
+    theta = float(result.x)
+    value = mismatch(theta)
+    ends = sign * values[[middle - 1, middle + 1]]
+    if np.any(ends - sign * value <= 2.0 * rounding):
+        return []
+    if not lower <= theta <= upper:
+        end = 1 if theta < lower else grid.size - 2
+        if sign * (values[end] - value) > 2.0 * rounding:
+            return []
+        theta, value = float(grid[end]), float(values[end])
+    return [(theta, value, sign)]
+
+
 def _ends(
     mismatch: Callable[[float], float],
-    thetas: np.ndarray,
-    sampled: np.ndarray,
+    angles: np.ndarray,
+    samples: np.ndarray,
     tolerance: float,
     zeros: Sequence[_Candidate],
 ) -> list[_Candidate]:
     """Return the zero at each end of the interval within `tolerance`, if any.
 
+    `angles` and `samples` are the scan with the extrema beyond zero, ascending.
     From an end within the tolerance inwards to the first sample beyond it (the
-    whole interval if none is), the stretch is one zero: nothing is added if a zero
-    already found lies in it. Otherwise, if the end's own sign differs from that
-    sample's, brentq finds the zero between them, reported as a crossing unless it
-    lies within brentq's tolerance of the end; else the end is an endpoint.
+    whole interval if none is), the stretch is one zero: nothing is added if a
+    crossing or tangential zero already found lies in it; a near miss is not a
+    zero and does not count. (A near miss in the stretch needs a bracket with
+    both ends beyond the tolerance on its side, hence the ghost sample and the
+    first signed one, about an end within the tolerance: the bounded search
+    returns it only when it misses the lower values at that end. No test
+    constructs one.) Otherwise, if the end's own sign differs from that sample's, brentq
+    finds the zero between them, reported as a crossing unless it lies within
+    brentq's tolerance of the end; else the end is an endpoint.
     """
-    signed = np.flatnonzero(np.abs(sampled) > tolerance)
+    signed = np.flatnonzero(np.abs(samples) > tolerance)
     found: list[_Candidate] = []
-    for end in (0, sampled.size - 1):
-        if abs(sampled[end]) > tolerance:
+    for end in (0, samples.size - 1):
+        if abs(samples[end]) > tolerance:
             continue
         if signed.size:
             inner = int(signed[0] if end == 0 else signed[-1])
         else:
-            inner = sampled.size - 1 - end
-        span = sorted((float(thetas[end]), float(thetas[inner])))
-        if any(span[0] <= theta <= span[1] for theta, _, _ in zeros):
+            inner = samples.size - 1 - end
+        span = sorted((float(angles[end]), float(angles[inner])))
+        if any(
+            span[0] <= theta <= span[1]
+            for theta, kind, _ in zeros
+            if kind in ("crossing", "tangential")
+        ):
             continue
-        theta = float(thetas[end])
-        if signed.size and np.sign(sampled[end]) * np.sign(sampled[inner]) < 0.0:
-            root = _root(mismatch, *sorted((theta, float(thetas[inner]))))
+        theta = float(angles[end])
+        if signed.size and np.sign(samples[end]) * np.sign(samples[inner]) < 0.0:
+            root = _root(mismatch, *sorted((theta, float(angles[inner]))))
             if abs(root - theta) > _ROOT_XTOL + _ROOT_RTOL * abs(theta):
                 found.append((root, "crossing", mismatch(root)))
                 continue
-        found.append((theta, "endpoint", float(sampled[end])))
+        found.append((theta, "endpoint", float(samples[end])))
     return found

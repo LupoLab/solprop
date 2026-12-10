@@ -713,3 +713,79 @@ def test_an_interval_ending_at_the_bottom_of_a_dip_reports_the_one_zero() -> Non
     assert match.kind == "crossing"
     expected = _closed_form_angle(1.5, 1.7, 1.4999)
     assert abs(match.theta - expected) <= _crossing_tolerance(medium, match)
+
+
+# Fix round 2 of the review: an end within the tolerance beside a dip beyond zero,
+# and a dip whose every scan sample lies within the tolerance.
+
+_DIP = (1.5, 1.7, 1.45, 1.4999)
+"""Delta k dips 1.26e3 rad/m below zero at pi / 2, with zeros at pi / 2 -+ 0.0245."""
+
+
+@pytest.mark.parametrize("side", ["lower", "upper"])
+def test_an_end_within_the_tolerance_beside_a_dip_keeps_both_crossings(
+    side: str,
+) -> None:
+    # SEP 8 section 5.4, V-G6: with a tolerance of 1.2e3 rad/m (a test value) the
+    # end at pi / 2 -+ 0.03 lies within it (+622 rad/m), its neighbour (-1048) too,
+    # and the dip's refined extremum is the nearest sample beyond the tolerance:
+    # the zero between the end and the extremum is a crossing, as is the other.
+    medium = _type_one(*_DIP)
+    if side == "lower":
+        interval = (np.pi / 2 - 0.03, np.pi / 2 - 0.03 + 0.36)
+    else:
+        interval = (np.pi / 2 + 0.03 - 0.36, np.pi / 2 + 0.03)
+    first, second = _search(
+        medium, interval=interval, n_scan=10, tangential_tolerance=1.2e3
+    )
+    expected = _closed_form_angle(*_DIP[:2], _DIP[3])
+    assert (first.kind, second.kind) == ("crossing", "crossing")
+    assert abs(first.theta - expected) <= _crossing_tolerance(medium, first)
+    assert abs(second.theta - (np.pi - expected)) <= _crossing_tolerance(medium, second)
+
+
+@pytest.mark.parametrize("n_scan", [4, 5, 6, 8, 12])
+def test_a_dip_beyond_the_tolerance_with_every_sample_within_it_is_found(
+    n_scan: int,
+) -> None:
+    # SEP 8 section 5.4, V-G6: over pi / 2 -+ 0.03 every scan sample lies within
+    # the tolerance of 1.2e3 rad/m (a test value) while the dip reaches -1257 rad/m;
+    # a sample within the tolerance carries no sign in the extremum search either,
+    # so the dip is found whatever the density, and both zeros with it.
+    medium = _type_one(*_DIP)
+    first, second = _search(
+        medium,
+        interval=(np.pi / 2 - 0.03, np.pi / 2 + 0.03),
+        n_scan=n_scan,
+        tangential_tolerance=1.2e3,
+    )
+    expected = _closed_form_angle(*_DIP[:2], _DIP[3])
+    assert (first.kind, second.kind) == ("crossing", "crossing")
+    assert abs(first.theta - expected) <= _crossing_tolerance(medium, first)
+    assert abs(second.theta - (np.pi - expected)) <= _crossing_tolerance(medium, second)
+
+
+_BUMP = (1.5, 1.3, 1.7, 1.5001)
+"""With branches (1, 1, 0), Delta k peaks 1.26e3 rad/m above zero at pi / 2."""
+
+
+@pytest.mark.parametrize("n_scan", [4, 5, 6, 8, 12])
+def test_a_bump_above_zero_between_samples_within_the_tolerance_is_found(
+    n_scan: int,
+) -> None:
+    # SEP 8 section 5.4, V-G6: the mirror of the dip. Over pi / 2 -+ 0.03 the ends
+    # lie at -1554 rad/m, beyond the tolerance of 1.2e3 rad/m (a test value), the
+    # inner samples within it, and Delta k peaks at +1257 rad/m: a bracket with no
+    # signed end is searched for a maximum as well as a minimum.
+    medium = _type_one(*_BUMP)
+    first, second = _search(
+        medium,
+        branches=(1, 1, 0),
+        interval=(np.pi / 2 - 0.03, np.pi / 2 + 0.03),
+        n_scan=n_scan,
+        tangential_tolerance=1.2e3,
+    )
+    expected = _closed_form_angle(*_BUMP[:2], _BUMP[3])
+    assert (first.kind, second.kind) == ("crossing", "crossing")
+    assert abs(first.theta - expected) <= _crossing_tolerance(medium, first)
+    assert abs(second.theta - (np.pi - expected)) <= _crossing_tolerance(medium, second)
