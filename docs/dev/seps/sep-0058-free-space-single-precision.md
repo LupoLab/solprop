@@ -521,7 +521,8 @@ exception.
 - So the chain is: `numpy_ref` binary64 ↔ native binary64 by summation bounds, as
   today; native binary64 ↔ native single by the accuracy envelope of §7.
 
-The tracking issue records the exception, as SEP 0 requires.
+The tracking issue ([#996](https://github.com/LupoLab/solprop/issues/996)) records the
+exception, as SEP 0 requires.
 
 #### 6.4 Libraries and the build
 
@@ -735,3 +736,4 @@ and recorded in the phase report (Q5).
 - 2026-12-10: Drafted (Fable 5.2) from a prototype's measurements (§3.3). The
   maintainer set the scope beforehand: free-space grids only, Kerr, Raman and the index
   profile, no single-precision reference, and a prototype before the proposal.
+  Tracking issue: [#996](https://github.com/LupoLab/solprop/issues/996).
