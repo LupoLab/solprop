@@ -161,8 +161,9 @@ def coupled_wave_derivative(
     Raises
     ------
     CrystalError
-        If an argument is not finite, a frequency or index is not positive, the
-        frequencies do not add up, or `amplitudes` is not of shape (3,).
+        If an argument is not finite, `omegas` or `indices` does not hold three
+        values, a frequency or index is not positive, the frequencies do not add
+        up, or `amplitudes` is not of shape (3,).
 
     Examples
     --------
@@ -178,6 +179,10 @@ def coupled_wave_derivative(
     '1.6755e+11'
     """
     z = finite(z, "z", CrystalError)
+    for name, values in (("omegas", omegas), ("indices", indices)):
+        if len(values) != 3:
+            msg = f"{name} must hold three values, got {values!r}"
+            raise CrystalError(msg)
     omega_1, omega_2, omega_3 = (
         positive(omega, f"omegas[{r}]", CrystalError) for r, omega in enumerate(omegas)
     )

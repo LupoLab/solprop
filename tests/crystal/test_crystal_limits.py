@@ -592,6 +592,15 @@ def test_limits_refuse_invalid_arguments_by_name() -> None:
             d_eff=_D_EFF,
             mismatch=0.0,
         )
+    with pytest.raises(CrystalError, match="omegas must hold three values"):
+        unchecked(coupled_wave_derivative)(
+            0.0,
+            np.zeros(3, dtype=np.complex128),
+            omegas=(1.0, 2.0),
+            indices=_INDICES,
+            d_eff=_D_EFF,
+            mismatch=0.0,
+        )
     with pytest.raises(CrystalError, match="indices"):
         coupled_wave_derivative(
             0.0,
