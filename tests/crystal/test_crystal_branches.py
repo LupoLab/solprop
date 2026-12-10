@@ -14,11 +14,10 @@ eigenvector matrix, and the scalar equation of section 4.3.
 Tolerances of class R (``docs/dev/testing.md`` section 3). The common one,
 ``_EIGEN_ROUNDING``, is the backward error of LAPACK's QR iteration on a 4 x 4 matrix
 (a modest multiple ``p(n)`` of ``eps ||K||``), together with the tens of roundings the
-solver and each test add to it. It multiplies the eigenproblem's condition number:
-``cond(V)`` of the eigenvector matrix for roots and residuals, and in addition
-``||K|| / gap`` where two eigenvectors are compared, whose directions inside a pair of
-roots a distance ``gap`` apart move by ``eps ||K|| / gap`` for a perturbation of
-``eps ||K||`` (SEP 8 section 7, "Backward error times condition number").
+solver and each test add to it. It multiplies the eigenproblem's condition number,
+``cond(V) ||K|| / (omega / c)`` of the scaled eigenvector matrix (SEP 8 section 7,
+"Backward error times condition number"). The solver's branches are Ritz pairs in the
+forward invariant subspace, so no bound depends on the gap between the forward roots.
 """
 
 import re
@@ -146,11 +145,33 @@ def _conditioning(permittivity, k_x, k_y) -> float:
     return float(np.linalg.cond(vectors) * np.linalg.norm(scaled, 2) / _K0)
 
 
-def _pair_sensitivity(permittivity, k_x, k_y, branches: ForwardBranches) -> float:
-    """Return ``||K|| / gap`` of the forward pair, at least one (module docstring)."""
-    scaled, _ = _scaled_berreman(permittivity, k_x, k_y)
-    gap = abs(branches.k_z[0] - branches.k_z[1])
-    return float(max(1.0, np.linalg.norm(scaled, 2) / gap))
+def _assert_plane_wave_modes(branches: ForwardBranches, permittivity, k_x, k_y):
+    """Assert k x e = omega mu0 h and k x h = -omega eps0 eps e for both branches."""
+    # SEP 8 section 7, V-M1, "Maxwell nullspace" (fields exp(i (k . r - omega t))).
+    bound = _EIGEN_ROUNDING * _conditioning(permittivity, k_x, k_y)
+    wavevectors = _wavevectors(branches, k_x, k_y)
+    cross = {"axisa": -2, "axisb": -2, "axisc": -2}
+    faraday = assert_within(
+        np.cross(wavevectors, branches.electric, **cross),
+        _OMEGA * _MU0 * branches.magnetic,
+        bound,
+        what="k x e = omega mu0 h",
+    )
+    ampere = assert_within(
+        np.cross(wavevectors, branches.magnetic, **cross),
+        -_OMEGA * EPS0 * permittivity @ branches.electric,
+        bound,
+        what="k x h = -omega eps0 eps e",
+    )
+    return max(faraday, ampere)
+
+
+def _assert_flux_orthonormal(branches: ForwardBranches, permittivity, k_x, k_y):
+    """Assert unit flux eps0 c / 2 per branch and no cross flux, at rounding cond."""
+    bound = _EIGEN_ROUNDING * _conditioning(permittivity, k_x, k_y)
+    psi = _psi(branches)
+    gram = psi.T @ FLUX_FORM @ psi / (4.0 * _UNIT_FLUX)
+    return assert_within(gram, np.eye(2), bound, what="flux Gram matrix")
 
 
 def _backward_vectors(permittivity, k_x, k_y) -> np.ndarray:
@@ -201,21 +222,7 @@ def test_branch_fields_satisfy_the_plane_wave_maxwell_equations(sample):
     # SEP 8 section 7, V-M1, "Maxwell nullspace": k x e = omega mu0 h and
     # k x h = -omega eps0 eps e for each branch (fields exp(i (k . r - omega t))).
     branches = _solve(sample.permittivity, sample.k_x, sample.k_y)
-    bound = _EIGEN_ROUNDING * _conditioning(sample.permittivity, sample.k_x, sample.k_y)
-    wavevectors = _wavevectors(branches, sample.k_x, sample.k_y)
-    cross = {"axisa": -2, "axisb": -2, "axisc": -2}
-    assert_within(
-        np.cross(wavevectors, branches.electric, **cross),
-        _OMEGA * _MU0 * branches.magnetic,
-        bound,
-        what="k x e = omega mu0 h",
-    )
-    assert_within(
-        np.cross(wavevectors, branches.magnetic, **cross),
-        -_OMEGA * EPS0 * sample.permittivity @ branches.electric,
-        bound,
-        what="k x h = -omega eps0 eps e",
-    )
+    _assert_plane_wave_modes(branches, sample.permittivity, sample.k_x, sample.k_y)
 
 
 def _extraordinary_index(n_o: float, n_e: float, theta: float) -> float:
@@ -247,8 +254,8 @@ def test_uniaxial_limits_n_o_along_the_axis_and_n_e_normal_to_it(theta):
 @pytest.mark.parametrize(("k_x", "k_y"), [(0.0, 0.0), (0.3, -0.2), (-0.45, 0.1)])
 def test_isotropic_medium_returns_a_finite_flux_orthogonal_forward_pair(k_x, k_y):
     # SEP 8 section 7, V-M1 "the forward subspace where roots coincide": the two
-    # forward roots coincide, the solver's vectors span their subspace and are made
-    # G-orthogonal, each with the unit flux.
+    # forward roots coincide; the two branches are plane-wave modes of the medium,
+    # flux-orthogonal, each with the unit flux.
     n = 1.5
     k_x, k_y = k_x * _K0, k_y * _K0
     permittivity = n**2 * np.eye(3)
@@ -261,47 +268,58 @@ def test_isotropic_medium_returns_a_finite_flux_orthogonal_forward_pair(k_x, k_y
         np.array([k_z, k_z]),
         _EIGEN_ROUNDING * _conditioning(permittivity, k_x, k_y),
     )
-    psi = _psi(branches)
-    # Gram-Schmidt leaves the pair flux-orthogonal to its own rounding, and the
-    # normalisation to 4 w_j = 2 eps0 c: about twenty roundings of terms of size
-    # 2 eps0 c, so gamma(32) of that scale, absolute.
-    cross_flux = psi[:, 0] @ FLUX_FORM @ psi[:, 1]
-    assert abs(cross_flux) <= gamma(32) * 4.0 * _UNIT_FLUX
-    assert_within(
-        _flux_of_columns(psi) / 4.0, np.full(2, _UNIT_FLUX), gamma(32), what="flux"
-    )
+    _assert_plane_wave_modes(branches, permittivity, k_x, k_y)
+    _assert_flux_orthonormal(branches, permittivity, k_x, k_y)
 
 
-@pytest.mark.parametrize("birefringence", [1e-14, 1e-11, 3e-9, 1e-6])
-def test_near_degenerate_forward_roots_return_a_finite_flux_orthogonal_pair(
-    birefringence,
-):
-    # SEP 8 section 7, V-M1: as the forward roots approach each other (an optic axis
-    # nearly along the wave normal), the solver neither fails nor returns NaN. The
-    # two smaller values make the roots coincide within the solver's 1e-9 omega / c,
-    # the two larger keep them distinct, 3e-9 just beyond it.
-    n_o = 1.5
-    orientation = CrystalOrientation.from_wave_normal(np.pi / 4, 0.6, 0.3)
-    permittivity = uniaxial_medium(n_o, n_o + birefringence).permittivity_lab(
-        np.array(_OMEGA), orientation
+def _orientation_with_axis(axis: np.ndarray) -> CrystalOrientation:
+    """Return an orientation with principal axis 3 along the lab vector `axis`."""
+    axis = axis / np.linalg.norm(axis)
+    first = np.cross(axis, [0.0, 1.0, 0.0])
+    first /= np.linalg.norm(first)
+    # Columns are the principal axes in the lab: (first, axis x first, axis), det +1.
+    return CrystalOrientation(np.stack([first, np.cross(axis, first), axis], axis=-1))
+
+
+_GAPS = [0.0, 1e-12, 1e-10, 1e-9, 1e-8, 1e-6, 1e-3]
+"""Forward gaps of the sweep in units of omega / c, exactly zero first."""
+
+
+@pytest.mark.parametrize("oblique", [False, True])
+@pytest.mark.parametrize("gap", _GAPS)
+def test_branches_are_flux_orthonormal_modes_at_every_forward_gap(gap, oblique):
+    # SEP 8 section 7, V-M1 "the forward subspace where roots coincide", and section
+    # 6.1: a uniaxial crystal (n_o = 1.5, n_e = 1.6) whose optic axis is tilted by
+    # theta off the ordinary wave normal, theta chosen for the forward gap
+    # n(theta) - n_o. At q = 0 the wave normal is lab z for both branches and the
+    # gap is exact; the oblique case tilts the axis off the ordinary wave normal at
+    # q = (0.2, -0.1) omega / c, where it is close to that value. The modes, their
+    # flux and their flux orthogonality hold at rounding times cond at every gap,
+    # including exactly zero: the solver has no switch between regimes.
+    n_o, n_e = 1.5, 1.6
+    sin_squared = (n_o**-2 - (n_o + gap) ** -2) / (n_o**-2 - n_e**-2)
+    theta = np.arcsin(np.sqrt(sin_squared))
+    k_x, k_y = (0.2 * _K0, -0.1 * _K0) if oblique else (0.0, 0.0)
+    normal = np.array([k_x, k_y, np.sqrt(n_o**2 * _K0**2 - k_x**2 - k_y**2)])
+    normal /= np.linalg.norm(normal)
+    side = np.cross(normal, [0.0, 1.0, 0.0])
+    side /= np.linalg.norm(side)
+    axis = np.cos(theta) * normal + np.sin(theta) * side
+    permittivity = uniaxial_medium(n_o, n_e).permittivity_lab(
+        np.array(_OMEGA), _orientation_with_axis(axis)
     )
-    k_x, k_y = 0.2 * _K0, -0.1 * _K0
     branches = _solve(permittivity, k_x, k_y)
     for array in (branches.k_z, branches.electric, branches.magnetic):
         assert np.all(np.isfinite(array))
-    psi = _psi(branches)
-    assert_within(
-        _flux_of_columns(psi) / 4.0, np.full(2, _UNIT_FLUX), gamma(32), what="flux"
-    )
-    # Coincident roots are flux-orthogonalised to rounding (as in the isotropic test).
-    # Distinct ones are the eigensolver's, whose flux orthogonality is as good as
-    # their directions: eps ||K|| / gap (module docstring).
-    coincident = abs(branches.k_z[0] - branches.k_z[1]) <= 1e-9 * _K0
-    sensitivity = (
-        1.0 if coincident else _pair_sensitivity(permittivity, k_x, k_y, branches)
-    )
-    cross_flux = psi[:, 0] @ FLUX_FORM @ psi[:, 1]
-    assert abs(cross_flux) <= _EIGEN_ROUNDING * sensitivity * 4.0 * _UNIT_FLUX
+    if not oblique:
+        assert_within(
+            branches.k_z,
+            np.array([n_o + gap, n_o]) * _K0,
+            _EIGEN_ROUNDING * _conditioning(permittivity, k_x, k_y),
+            what="roots",
+        )
+    _assert_plane_wave_modes(branches, permittivity, k_x, k_y)
+    _assert_flux_orthonormal(branches, permittivity, k_x, k_y)
 
 
 def test_forward_branches_are_selected_by_flux_where_both_roots_share_a_sign():
@@ -349,10 +367,12 @@ def test_forward_branches_are_selected_by_flux_where_both_roots_share_a_sign():
     expected = np.sort(
         np.stack([forward_extraordinary, ordinary[chosen]], axis=-1), axis=-1
     )
+    conditioning = np.array([_conditioning(permittivity, k, 0.0) for k in k_x[chosen]])
     assert_within(
         returned,
         expected,
-        _EIGEN_ROUNDING * _conditioning(permittivity, k_x[chosen][0], 0.0),
+        _EIGEN_ROUNDING * conditioning[:, None] * np.abs(expected),
+        elementwise=True,
         what="forward roots",
     )
     poynting_z = 0.5 * (
@@ -375,13 +395,15 @@ def test_every_branch_carries_the_vacuum_unit_flux(sample):
 
 @given(sample=_biaxial_samples())
 def test_slow_branch_is_first(sample):
+    # SEP 8 section 6.3, order: branch 0 is the slow branch, the larger k_z.
     branches = _solve(sample.permittivity, sample.k_x, sample.k_y)
     # Structural: the order is a sort, exact by construction.
     assert branches.k_z[0] >= branches.k_z[1]
 
 
 def test_slow_branch_is_first_for_a_positive_uniaxial_crystal():
-    # Normal to the axis of a positive crystal the extraordinary wave (n_e > n_o) is
+    # SEP 8 section 6.3, order. Normal to the axis of a positive crystal the
+    # extraordinary wave (n_e > n_o) is
     # the slow one and its field lies along the axis, lab x here.
     orientation = CrystalOrientation.from_wave_normal(np.pi / 2, 0.0)
     permittivity = uniaxial_medium(1.6, 1.75).permittivity_lab(
@@ -430,14 +452,7 @@ def test_source_map_equals_the_projected_berreman_source(sample):
     left = np.linalg.inv(balanced) * _SCALE[None, :]
     projected = (left @ c_matrix)[:2]
     expected = source_map(branches, np.asarray(_OMEGA))
-    # The forward rows of the inverse are v_j^T G / (4 w_j) as far as the computed
-    # forward pair is flux-orthogonal: the eigenvectors' direction error, which
-    # grows as ||K|| / gap where the two forward roots approach each other.
-    bound = (
-        _EIGEN_ROUNDING
-        * np.linalg.cond(balanced)
-        * _pair_sensitivity(sample.permittivity, sample.k_x, sample.k_y, branches)
-    )
+    bound = _EIGEN_ROUNDING * np.linalg.cond(balanced)
     assert_within(np.real(projected), expected, bound, what="L+ C")
     assert np.all(np.abs(np.imag(projected)) <= bound * np.linalg.norm(expected))
 
@@ -458,15 +473,9 @@ def test_left_vectors_from_the_flux_form_match_the_matrix_inverse_near_degenerac
     balanced = _SCALE[:, None] * full
     inverse_rows = (np.linalg.inv(balanced) * _SCALE[None, :])[:2]
     flux_rows = psi.T @ FLUX_FORM / (4.0 * _UNIT_FLUX)
-    # The two agree as far as the computed forward pair is flux-orthogonal, which
-    # is the eigenvectors' direction error: eps ||K|| / gap times cond(V).
     gap = abs(branches.k_z[0] - branches.k_z[1])
-    assert gap > 1e-7 * _K0  # distinct roots: this is not the coincident path
-    bound = (
-        _EIGEN_ROUNDING
-        * np.linalg.cond(balanced)
-        * _pair_sensitivity(permittivity, 0.0, 0.0, branches)
-    )
+    assert 1e-7 * _K0 < gap < 1e-6 * _K0  # near, not at, degeneracy
+    bound = _EIGEN_ROUNDING * np.linalg.cond(balanced)
     assert_within(flux_rows, np.real(inverse_rows), bound, what="left vectors")
 
 
@@ -493,8 +502,13 @@ def test_scalar_limit_has_e_squared_one_over_n_and_the_scalar_prefactor():
 @given(sample=_biaxial_samples(), angle=st.floats(0.0, 2.0 * np.pi))
 def test_observables_are_invariant_under_a_common_rotation_about_z(sample, angle):
     # SEP 8 section 7, V-A2: turning the crystal and q together about the lab z
-    # axis leaves the roots unchanged and turns the fields as vectors. Each
-    # branch's sign is the eigensolver's, so the fields agree up to sign.
+    # axis leaves the roots unchanged and turns the fields as vectors. The field of
+    # either branch lies in the plane the pair spans, and that plane, as its
+    # projector F (F^T F)^-1 F^T, is the observable compared: a single branch's
+    # field is defined only up to sign, and inside a pair of roots a distance gap
+    # apart it turns by eps ||K|| / gap under any perturbation of eps ||K||, which
+    # no bound at rounding times cond covers (it reached 1.19 of that bound at
+    # gap = 3.3e-3 omega / c over 19,000 random samples).
     rotation = _rotation_about_z(angle)
     turned = CrystalOrientation(rotation @ sample.orientation.rotation)
     permittivity = biaxial_medium(*sample.indices).permittivity_lab(
@@ -503,23 +517,25 @@ def test_observables_are_invariant_under_a_common_rotation_about_z(sample, angle
     q = rotation[:2, :2] @ np.array([sample.k_x, sample.k_y])
     before = _solve(sample.permittivity, sample.k_x, sample.k_y)
     after = _solve(permittivity, q[0], q[1])
+    # The rotation's own rounding perturbs eps and q by a few eps, inside the
+    # eigensolver's backward error.
     conditioning = _conditioning(sample.permittivity, sample.k_x, sample.k_y)
     assert_within(after.k_z, before.k_z, _EIGEN_ROUNDING * conditioning, what="k_z")
-    # The rotation's own rounding perturbs eps and q by a few eps, inside the
-    # eigensolver's backward error; the fields move by it over the roots' gap.
-    sensitivity = _pair_sensitivity(sample.permittivity, sample.k_x, sample.k_y, before)
-    for j in range(2):
-        expected = rotation @ before.electric[:, j]
-        sign = np.sign(expected @ after.electric[:, j])
-        assert_within(
-            after.electric[:, j],
-            sign * expected,
-            _EIGEN_ROUNDING * conditioning * sensitivity,
-            what=f"electric field of branch {j}",
-        )
+    assert_within(
+        _field_plane(after.electric),
+        rotation @ _field_plane(before.electric) @ rotation.T,
+        _EIGEN_ROUNDING * conditioning,
+        what="plane of the branch fields",
+    )
+
+
+def _field_plane(electric: np.ndarray) -> np.ndarray:
+    """Return the orthogonal projector onto the span of the two branch fields."""
+    return electric @ np.linalg.inv(electric.T @ electric) @ electric.T
 
 
 def test_forward_branches_broadcast_over_leading_axes():
+    # SEP 8 section 6.1, the mode solver, on a grid of samples at once.
     permittivity = np.stack(
         [np.diag([2.25, 2.4, 2.6]), np.diag([2.6, 2.25, 2.4])]
     ).reshape(2, 1, 3, 3)
@@ -540,6 +556,7 @@ def test_forward_branches_broadcast_over_leading_axes():
 
 
 def test_forward_branches_are_read_only():
+    # SEP 8 section 6.1: the physics layer's tables are not changed in place.
     branches = _solve(2.25 * np.eye(3), 0.0, 0.0)
     for array in (branches.k_z, branches.electric, branches.magnetic):
         assert not array.flags.writeable
@@ -555,7 +572,8 @@ def _names_the_sample(omega: float, k_x: float, k_y: float) -> str:
 
 
 def test_evanescent_sample_is_refused_by_name():
-    # Beyond |q| = n omega / c both forward roots of an isotropic medium are
+    # SEP 8 sections 4.5 (mask condition 2) and 6.1, rule 1. Beyond |q| = n omega / c
+    # both forward roots of an isotropic medium are
     # evanescent; the first sample is fine, so the message must name the second.
     k_x = np.array([0.0, 1.6 * _K0])
     k_y = np.array([0.0, 0.25 * _K0])
@@ -567,7 +585,8 @@ def test_evanescent_sample_is_refused_by_name():
 
 
 def test_unseparated_forward_and_backward_pairs_are_refused_by_name():
-    # Just below cutoff in an isotropic medium the roots are +-0.0055 omega / c:
+    # SEP 8 sections 4.5 (mask condition 3) and 6.1, rule 1. Just below cutoff in an
+    # isotropic medium the roots are +-0.0055 omega / c:
     # separated by 0.011 omega / c, below this test's margin of 0.1 omega / c.
     k_x = np.array([0.0, 1.49999 * _K0])
     k_y = np.zeros(2)
@@ -584,6 +603,72 @@ def test_unseparated_forward_and_backward_pairs_are_refused_by_name():
         )
 
 
+def _wave_equation_roots_and_flux_signs(permittivity, k_x, k_y):
+    """Return the real roots k_z (units of omega / c) and the signs of their S_z.
+
+    Independent of the Berreman system: a plane wave exp(i k . r) obeys
+    (k k^T - |k|^2 1 + (omega / c)^2 eps) e = 0, whose determinant is a quartic in
+    k_z, fitted exactly through five points; e is the null vector at each root and
+    S_z is (e x h)_z with h proportional to k x e by a positive factor.
+    """
+    unit = np.array([k_x, k_y, 0.0]) / _K0
+
+    def wave_matrix(k_z):
+        k = unit + np.array([0.0, 0.0, k_z])
+        return np.outer(k, k) - (k @ k) * np.eye(3) + permittivity
+
+    points = np.linspace(-3.0, 3.0, 5)
+    quartic = np.polyfit(points, [np.linalg.det(wave_matrix(x)) for x in points], 4)
+    roots = np.sort(np.roots(quartic).real)[::-1]
+    signs = []
+    for k_z in roots:
+        e = np.linalg.svd(wave_matrix(k_z))[2][-1]
+        h = np.cross(unit + np.array([0.0, 0.0, k_z]), e)
+        signs.append(np.sign(e[0] * h[1] - e[1] * h[0]))
+    return roots, np.array(signs)
+
+
+def test_a_forward_root_below_a_backward_one_is_refused_by_name():
+    # SEP 8 sections 4.2 and 6.1, rule 1: in a biaxial crystal the forward roots need
+    # not be the two largest. Principal indices (1.3, 1.9, 2.5), principal axis 2
+    # along lab y, and an optic axis (at angle V from principal axis 3 in the 1-3
+    # plane) turned to 0.2 rad past lab x in the xz plane. At k_x = 1.8811 omega / c
+    # the four real roots are, from the top, +0.2673 (forward), -0.2673
+    # (backward), -0.4227 (forward), -1.6421 (backward): taking the two largest
+    # would pair a forward with a backward root. By flux the separation is
+    # -0.4227 - (-0.2673) < 0, so the sample is refused.
+    n1, n2, n3 = 1.3, 1.9, 2.5
+    optic_axis = np.arctan((n3 / n1) * np.sqrt((n2**2 - n1**2) / (n3**2 - n2**2)))
+    turn = np.pi / 2 - optic_axis + 0.2
+    about_y = np.array(
+        [
+            [np.cos(turn), 0.0, np.sin(turn)],
+            [0.0, 1.0, 0.0],
+            [-np.sin(turn), 0.0, np.cos(turn)],
+        ]
+    )
+    permittivity = biaxial_medium(n1, n2, n3).permittivity_lab(
+        np.array(_OMEGA), CrystalOrientation(about_y)
+    )
+    k_x = 1.8811 * _K0
+    roots, signs = _wave_equation_roots_and_flux_signs(permittivity, k_x, 0.0)
+    # The quoted roots are rounded to four decimals.
+    assert roots == pytest.approx([0.2673, -0.2673, -0.4227, -1.6421], abs=1e-4)
+    assert list(signs) == [1.0, -1.0, 1.0, -1.0]
+    with pytest.raises(
+        CrystalError, match="separated" + _names_the_sample(_OMEGA, k_x, 0.0)
+    ):
+        _solve(permittivity, k_x, 0.0)
+
+
+def test_an_empty_batch_returns_empty_branches():
+    # SEP 8 section 6.1, the mode solver, on a grid with no samples.
+    branches = _solve(np.zeros((0, 3, 3)), np.zeros(0), np.zeros(0), np.zeros(0))
+    assert branches.k_z.shape == (0, 2)
+    assert branches.electric.shape == branches.magnetic.shape == (0, 3, 2)
+    assert source_map(branches, np.asarray(_OMEGA)).shape == (0, 2, 3)
+
+
 _NOT_SYMMETRIC = np.diag([2.25, 2.4, 2.6]) + np.array(
     [[0.0, 1e-12, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
 )
@@ -594,13 +679,16 @@ _NOT_SYMMETRIC = np.diag([2.25, 2.4, 2.6]) + np.array(
     [
         (_NOT_SYMMETRIC, 1e-3, "permittivity must be exactly symmetric"),
         (np.full((3, 3), np.nan), 1e-3, "permittivity must be finite"),
+        (np.diag([2.25, -1.0, 2.25]), 1e-3, "permittivity must be positive definite"),
         (2.25 * np.eye(3), 0.0, "separation_margin must be finite and positive"),
         (2.25 * np.eye(3), -1.0, "separation_margin must be finite and positive"),
         (2.25 * np.eye(3), np.nan, "separation_margin must be finite and positive"),
     ],
 )
 def test_forward_branches_refuse_malformed_arguments(permittivity, margin, message):
-    # Called past the test session's annotation checks, as production calls it.
+    # SEP 8 section 4.2 (a real symmetric, positive definite eps) and Appendix E (the
+    # separation margin is the caller's). Called past the test session's annotation
+    # checks, as production calls it.
     with pytest.raises(CrystalError, match=message):
         unchecked(forward_branches)(
             permittivity,
@@ -620,6 +708,7 @@ def test_forward_branches_refuse_malformed_arguments(permittivity, margin, messa
     ],
 )
 def test_source_map_refuses_malformed_arguments(omega, message):
+    # SEP 8 section 4.4, the source map at the frequency of its branches.
     branches = _solve(2.25 * np.eye(3), np.zeros(2), np.zeros(2), np.full(2, _OMEGA))
     with pytest.raises(CrystalError, match=message):
         unchecked(source_map)(branches, omega)

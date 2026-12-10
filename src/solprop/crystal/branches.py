@@ -63,6 +63,31 @@ The branches and their maps, re-derived from the definitions of SEP 8 sections 4
   field ``e`` is ``n eps0 c |e|^2 / 2``, so ``|e|^2 = 1 / n``, and a polarisation
   ``P`` along ``e`` drives ``E = e a`` at ``omega P / (2 eps0 c n)``: the scalar
   equation of SEP 8 section 4.3.
+
+How the branches are computed. The eigensolver classifies the four roots: the forward
+pair by positive flux, and the refusals (evanescence, separation) read its roots. The
+branch vectors and roots themselves come from a Rayleigh-Ritz step in the forward
+invariant subspace, so that nothing depends on how close the two forward roots are:
+
+1. *The forward subspace.* With ``b_0`` and ``b_1`` the backward roots,
+   ``M = (K - b_0) (K - b_1)`` annihilates the backward eigenvectors and maps a forward
+   one ``v_j`` to ``(k_j - b_0)(k_j - b_1) v_j``, so the range of ``M`` is the forward
+   invariant subspace. It is real, as ``M`` is, and its orthonormal basis ``U`` is
+   the two leading left singular vectors of ``M``, which uses neither forward
+   eigenvector. Conditioning: rounding perturbs ``M`` by a few ``eps ||K||^2``
+   (with the backward roots' own errors of that order), and the two nonzero singular
+   values are of order ``|k_j - b_0| |k_j - b_1|``, bounded below through the
+   separation rule; the subspace moves by the ratio (Wedin's theorem), whatever the
+   distance between the forward roots.
+2. *Flux-orthonormal basis.* ``G`` is positive definite on the forward subspace (two
+   forward waves of one ``q`` carry no cross flux, and at a double root every
+   combination is a forward wave), so the 2 x 2 Gram matrix ``U^T G U`` has a
+   Cholesky factor ``L L^T``, and ``Q = U L^-T`` has ``Q^T G Q = 1``.
+3. *Ritz pairs.* ``G K`` is symmetric, and so is ``H = Q^T G K Q``. ``K Q = Q H``
+   on an invariant subspace, so the eigenpairs ``(k, z)`` of ``H`` (``eigh``) give
+   ``K (Q z) = k (Q z)``: the Ritz values are the two forward roots and the Ritz
+   vectors ``Q z`` the branches, flux-orthonormal (``z`` orthogonal) at every gap,
+   zero included, where they are one basis of the common subspace.
 """
 
 from dataclasses import dataclass
@@ -97,14 +122,15 @@ _VACUUM_IMPEDANCE = 1.0 / (EPS0 * C)
 _IMPEDANCE_SCALE = np.array([1.0, 1.0, _VACUUM_IMPEDANCE, _VACUUM_IMPEDANCE])
 """Turns ``psi`` into ``(E_x, E_y, Z0 H_x, Z0 H_y)``, every entry in V/m."""
 
-_ROOT_TOLERANCE = 1e-9
-"""Relative to ``omega / c``: below it a root's imaginary part, or the difference of
-two forward roots, counts as rounding.
+_REAL_ROOT_TOLERANCE = 1e-9
+"""Relative to ``omega / c``: a root whose imaginary part is below it counts as real.
 
-After the impedance scaling the entries of ``K`` are of order ``omega / c``, and its
-computed roots are within a few ``eps`` of that scale times the eigenvector matrix's
-condition number, which stays of order one for a transparent crystal. 1e-9 lies far
-above that and far below any birefringence or distance from cutoff the model admits.
+SEP 8 does not yet own this value; it is the Phase 0 implementation's. After the
+impedance scaling the entries of ``K`` are of order ``omega / c``, and away from cutoff
+its computed roots are within a few ``eps`` of that scale. Near cutoff, where a forward
+and a backward root meet, they are not: two equal roots came back 1.1e-10 ``omega / c``
+apart at 1e-13 below an isotropic cutoff. Such samples are refused by the separation
+margin, which is what guards this tolerance.
 """
 
 FLUX_FORM: Float[np.ndarray, "4 4"] = np.array(
@@ -169,10 +195,10 @@ def berreman_matrices(
     -------
     K : numpy.ndarray
         Shape (..., 4, 4), real, the leading shape that of all four arguments
-        broadcast together. Its rows are in 1/m (``E`` from ``E``, ``H`` from ``H``),
-        ohm/m (``E`` from ``H``) and S/m (``H`` from ``E``).
+        broadcast together. Its blocks are in 1/m (``E`` from ``E``, ``H`` from
+        ``H``), ohm/m (``E`` from ``H``) and S/m (``H`` from ``E``).
     C : numpy.ndarray
-        Shape (..., 4, 3), real: the ``E`` rows in m/F, the ``H`` rows in rad/s.
+        Shape (..., 4, 3), real: the ``E`` rows in 1/F, the ``H`` rows in rad/s.
 
     Raises
     ------
@@ -320,11 +346,12 @@ def forward_branches(
     At each sample the four eigenvalues of the Berreman matrix ``K`` are the axial
     wavenumbers. The two forward ones are those whose eigenvectors carry positive
     axial flux, never chosen by the sign of ``k_z`` (SEP 8 sections 4.2 and 6.1).
-    Each eigenvector is made real and scaled to the flux ``eps0 c / 2``; ``e_z`` and
-    ``h_z`` follow from the longitudinal relations. Where the two forward roots
-    coincide (an isotropic medium, a wave normal along an optic axis) the returned
-    pair is a real basis of their common subspace, orthogonal in the flux form.
-    All arguments broadcast over their leading axes.
+    The branches are the Ritz pairs of ``K`` in its forward invariant subspace (the
+    module docstring): real, orthogonal in the flux form and scaled to the flux
+    ``eps0 c / 2``; ``e_z`` and ``h_z`` follow from the longitudinal relations.
+    Where the two forward roots coincide (an isotropic medium, a wave normal along an
+    optic axis) the pair is one such basis of their common subspace. All arguments
+    broadcast over their leading axes.
 
     Parameters
     ----------
@@ -355,10 +382,10 @@ def forward_branches(
     ------
     CrystalError
         As :func:`berreman_matrices`; if `permittivity` is not exactly symmetric or
-        `separation_margin` is not finite and positive; and, naming the first such
-        sample's ``omega``, ``k_x`` and ``k_y``, if a forward root is evanescent or
-        the forward and backward roots are closer than `separation_margin` times
-        ``omega / c``.
+        not positive definite, or `separation_margin` is not finite and positive;
+        and, naming the first such sample's ``omega``, ``k_x`` and ``k_y``, if a
+        forward root is evanescent or the forward and backward roots are closer than
+        `separation_margin` times ``omega / c``.
 
     Examples
     --------
@@ -382,11 +409,22 @@ def forward_branches(
     k_matrix, _ = berreman_matrices(permittivity, omega, k_x, k_y)
     # The flux arguments rest on G K being Hermitian, which needs eps symmetric.
     eps_input = np.asarray(permittivity, dtype=np.float64)
-    asymmetry = float(np.max(np.abs(eps_input - np.swapaxes(eps_input, -1, -2))))
+    asymmetry = float(
+        np.max(np.abs(eps_input - np.swapaxes(eps_input, -1, -2)), initial=0.0)
+    )
     if asymmetry != 0.0:
         msg = (
             "permittivity must be exactly symmetric (as CrystalMedium.permittivity_lab "
             f"returns it), got a largest |eps - eps^T| of {asymmetry!r}"
+        )
+        raise CrystalError(msg)
+    # A transparent crystal; otherwise the flux arguments fail and a sample would be
+    # misreported as evanescent.
+    smallest = float(np.min(np.linalg.eigvalsh(eps_input), initial=np.inf))
+    if smallest <= 0.0:
+        msg = (
+            "permittivity must be positive definite, got a smallest eigenvalue of "
+            f"{smallest!r}"
         )
         raise CrystalError(msg)
 
@@ -409,7 +447,7 @@ def forward_branches(
     # Rule 1: rank by flux, the real roots first; the two leading must both be real
     # with positive flux, otherwise a forward root is evanescent.
     flux = _flux_products(np.conj(vectors), vectors)
-    real = np.abs(roots.imag) <= _ROOT_TOLERANCE * k_0[:, None]
+    real = np.abs(roots.imag) <= _REAL_ROOT_TOLERANCE * k_0[:, None]
     ranking = np.argsort(np.where(real, -flux, np.inf), axis=-1)
     forward, backward = ranking[:, :2], ranking[:, 2:]
     propagating = np.take_along_axis(real & (flux > 0.0), forward, axis=-1)
@@ -433,22 +471,7 @@ def forward_branches(
         )
         raise CrystalError(msg)
 
-    # The slow branch first.
-    slow_first = np.argsort(-forward_roots, axis=-1)
-    forward = np.take_along_axis(forward, slow_first, axis=-1)
-    k_z = np.take_along_axis(forward_roots, slow_first, axis=-1)
-    branch_vectors = _real_vectors(np.take_along_axis(vectors, forward[:, None], -1))
-    coincident = np.abs(k_z[:, 0] - k_z[:, 1]) <= _ROOT_TOLERANCE * k_0
-    if np.any(coincident):
-        branch_vectors[coincident] = _flux_orthogonal_pair(
-            scaled[coincident], np.mean(k_z[coincident], axis=-1)
-        )
-    # Equal flux, w_j = eps0 c / 2: psi'^T G psi' = 2 in the scaled basis.
-    branch_vectors = (
-        branch_vectors
-        * np.sqrt(2.0 / _flux_products(branch_vectors, branch_vectors))[:, None, :]
-    )
-
+    k_z, branch_vectors = _ritz_pairs(scaled, _forward_subspace(scaled, backward_roots))
     electric, magnetic = _branch_fields(branch_vectors, eps, omega, k_x, k_y)
     electric = electric.reshape(*batch, 3, 2)
     magnetic = magnetic.reshape(*batch, 3, 2)
@@ -548,37 +571,36 @@ def _branch_fields(
     return np.stack([e_x, e_y, e_z], axis=-2), np.stack([h_x, h_y, h_z], axis=-2)
 
 
-def _real_vectors(vectors: np.ndarray) -> np.ndarray:
-    """Return eigenvectors of real roots as real columns, one overall phase removed.
+def _forward_subspace(scaled: np.ndarray, backward_roots: np.ndarray) -> np.ndarray:
+    """Return an orthonormal real basis (n, 4, 2) of the forward invariant subspace.
 
-    The phase is that of each column's largest entry, whose modulus is at least
-    half the column's norm, so the division is well conditioned.
+    The range of ``(K - b_0)(K - b_1)``, with ``b`` the backward roots (module
+    docstring, step 1).
     """
-    largest = np.argmax(np.abs(vectors), axis=-2)[:, None]
-    pivot = np.take_along_axis(vectors, largest, axis=-2)
-    return np.real(vectors * (np.abs(pivot) / pivot))
-
-
-def _flux_orthogonal_pair(scaled: np.ndarray, root: np.ndarray) -> np.ndarray:
-    """Return a real, flux-orthogonal basis of the forward subspace at a double root.
-
-    The eigensolver's two vectors for coincident roots are any pair in the subspace,
-    possibly a complex-conjugate pair whose real parts are parallel. The subspace is
-    taken instead as the null space of ``K - k 1`` from the SVD: its two smallest
-    singular values are within the coincidence tolerance and the other two of order
-    ``omega / c``, so it is well determined. Gram-Schmidt in the flux form then
-    makes the pair ``G``-orthogonal; ``G`` is positive definite on the forward
-    subspace of a separated sample (the backward pair holds the two negative
-    directions of its inertia), so the first vector's flux is positive.
-    """
-    shifted = scaled - root[:, None, None] * np.eye(4)
-    _, _, right = np.linalg.svd(shifted)
-    first, second = right[:, 2], right[:, 3]
-    overlap = np.einsum("ni,ij,nj->n", first, FLUX_FORM, second) / np.einsum(
-        "ni,ij,nj->n", first, FLUX_FORM, first
+    identity = np.eye(4)
+    annihilator = (scaled - backward_roots[:, 0, None, None] * identity) @ (
+        scaled - backward_roots[:, 1, None, None] * identity
     )
-    second = second - overlap[:, None] * first
-    return np.stack([first, second], axis=-1)
+    left, _, _ = np.linalg.svd(annihilator)
+    return left[:, :, :2]
+
+
+def _ritz_pairs(scaled: np.ndarray, basis: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the Ritz values (n, 2) and equal-flux vectors (n, 4, 2), slow first.
+
+    Steps 2 and 3 of the module docstring, in the scaled basis, where ``G K`` is
+    symmetric too and equal flux is ``psi'^T G psi' = 2``.
+    """
+    transpose = np.swapaxes(basis, -1, -2)
+    gram = transpose @ FLUX_FORM @ basis
+    lower = np.linalg.cholesky(0.5 * (gram + np.swapaxes(gram, -1, -2)))
+    orthonormal = np.swapaxes(np.linalg.solve(lower, transpose), -1, -2)
+    projected = np.swapaxes(orthonormal, -1, -2) @ FLUX_FORM @ scaled @ orthonormal
+    values, rotation = np.linalg.eigh(
+        0.5 * (projected + np.swapaxes(projected, -1, -2))
+    )
+    # eigh sorts ascending; the slow branch (larger k_z) goes first.
+    return values[:, ::-1], np.sqrt(2.0) * (orthonormal @ rotation)[:, :, ::-1]
 
 
 def _first_sample(
