@@ -111,7 +111,9 @@ def test_the_taper_edge_has_the_collars_own_width(grid):
 
 def test_a_collar_wider_than_the_response_span_is_refused(grid):
     span = (grid.n_to - 1) * grid.dt_fine
-    wide = Collar(-2.0 * span, -1.5 * span, 1.5 * span, 3.0 * span)
+    # The flat region ends inside the window, so the grid is not periodic, but the
+    # falling edge is wider than the whole span.
+    wide = Collar(-2.0 * span, -1.5 * span, 0.0, 1.5 * span)
     broken = FieldGrid(
         length=grid.length,
         reference_wavelength=grid.reference_wavelength,
