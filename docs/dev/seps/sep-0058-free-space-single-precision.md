@@ -49,11 +49,11 @@ phase carries a stop rule (§11).
 **The use case.** SEP 57 put a graded-index fibre on the Cartesian grid. Its production
 grid is 128 × 128 points on an envelope grid of 27 648 bins: a state of 7.2 GB in
 binary64. One metre of fibre is 32 484 lattice intervals. The same fibre at 256 × 256
-has a state of 29 GB. The engine holds between seven and ten states on a device, so:
+has a state of 29 GB. The engine holds between six and ten states on a device, so:
 
 | Grid (27 648 bins) | binary64 | single |
 |---|---|---|
-| 128 × 128 | 62 GiB on a 141 GB card; at the limit of a 48 GB card | 32 GiB; 24 GiB on a 48 GB card |
+| 128 × 128 | 62 GiB on a 141 GB card; 41 GiB on a 48 GB card | 32 GiB; 21 GiB on a 48 GB card |
 | 256 × 256 | does not allocate on a 141 GB card | 93 GiB on a 141 GB card |
 
 A run that moves from a CPU node to one GPU gains far more than a factor of two: one
@@ -163,6 +163,7 @@ planes (algorithm 4A of [4]):
 | Grid | Card | binary64 | single |
 |---|---|---|---|
 | E128 | NVIDIA A40 (48 GB, 45 GiB) | fails to allocate | 24.0 GiB |
+| E128, flow recomputed | NVIDIA A40 | 40.6 GiB | 20.6 GiB |
 | E128 with Raman | NVIDIA A40 | 44.2 GiB | 22.4 GiB |
 | E128 | NVIDIA H200 (141 GB) | 62.3 GiB | 31.9 GiB |
 | F128 | NVIDIA H200 | 19.0 GiB | 9.3 GiB |
@@ -173,7 +174,14 @@ planes (algorithm 4A of [4]):
 The engine's own ledger is five arrays of the state's size (the state, two registers,
 the propagators and the transverse scratch). The rest is the transforms' work area,
 which the engine sizes to the card: 9.2 states in all on the H200 at E128, 6.9 at E256.
-On the A40 the binary64 run without Raman failed on one allocation of the state's size.
+
+Every row but the one marked used a tabulated half-step flow
+(`propagator_mode="tabulate"`), which is one of the five arrays. A device build
+recomputes the flow by default and holds four. On the A40 that brought E128 to 40.6 GiB
+in binary64, where the tabulated run failed on one allocation of the state's size, and
+to 20.6 GiB in single: six states in all. The H200 rows were not measured again; each
+would fall by one state. At six states E256 in binary64 is about 160 GiB, still more
+than a 141 GB card holds.
 
 **Time for one lattice interval,** from the difference of two run lengths, in seconds:
 
@@ -185,6 +193,7 @@ On the A40 the binary64 run without Raman failed on one allocation of the state'
 | R200 | NVIDIA H200 | 0.017 | 0.014 | 1.19 |
 | E256 | NVIDIA H200 | — | 1.37 | — |
 | E128 | NVIDIA A40 | — | 1.93 | — |
+| E128, flow recomputed | NVIDIA A40 | 5.33 | 2.46 | 2.17 |
 | E128 with Raman | NVIDIA A40 | 6.87 | 2.50 | 2.74 |
 | F128 | NVIDIA A40 | 1.92 | 0.582 | 3.30 |
 | R200 | NVIDIA A40 | 0.319 | 0.053 | 6.0 |
@@ -197,7 +206,9 @@ On the A40 the binary64 run without Raman failed on one allocation of the state'
 | E128 | 36 cores, two Intel Xeon Gold 6240 | 21.5 | 14.6 | 1.47 |
 | F128 | 36 cores, two Intel Xeon Gold 6240 | 5.14 | 3.41 | 1.51 |
 
-One metre of E256 on one H200 is 12.4 hours in single precision.
+One metre of E256 on one H200 is 12.4 hours in single precision. Recomputing the flow
+costs the single-precision run 27 % on the A40 (2.46 s against 1.93 s): the flow's
+argument, sine and cosine are binary64 work on a card with slow binary64.
 
 **Accuracy** is §4's subject. In short: after 20 intervals the two precisions differ by
 $1.2\times10^{-6}$ of the field. Beyond that the difference is governed by one effect,
@@ -568,10 +579,10 @@ estimate, and phase 1 has to show it (§11).
 **Two paths were slower in single precision on one build.** The Xeon rows of §3.3 come
 from a build with the default Raman transform provider and the distribution's BLAS.
 There, on 18 cores, E128 with Raman took 38.4 s an interval against 32.8 s in binary64,
-and R200 took 1.20 s against 0.67 s. On 36 cores the ratios were 1.07 and 0.70. The other CPU builds, with the Kokkos-FFT Raman provider
-and an OpenMP OpenBLAS given explicitly, gained on both (1.44 and 1.96). The cause was
-not established. Phases 1 and 3 must give every provider the build can select a
-single-precision path, and time each.
+and R200 took 1.20 s against 0.67 s. On 36 cores the ratios were 1.07 and 0.70. The
+other CPU builds, with the Kokkos-FFT Raman provider and an OpenMP OpenBLAS given
+explicitly, gained on both (1.44 and 1.96). The cause was not established. Phases 1 and
+3 must give every provider the build can select a single-precision path, and time each.
 
 #### 6.7 Cost in code
 
@@ -660,12 +671,13 @@ and recorded in the phase report (Q5).
 
 ### 10. Alternatives considered
 
-- **Reduce the binary64 state instead** (#991): a state over the active bins alone
-  (0.64 at the field grid's limits) and a launch symmetry (a half or a quarter). These
-  keep binary64's accuracy and are local changes. They do not give the speed, and
-  active bins alone would leave 256 × 256 near the limit of a 141 GB card. They
-  multiply with single precision, and both are worth having; this SEP does not depend
-  on them.
+- **Reduce the binary64 state instead** (#991): a state over the active bins alone (0.64
+  at the field grid's limits) and a launch symmetry (a half or a quarter). These keep
+  binary64's accuracy and are local changes. By §3.3's count binary64 holds six states
+  with the flow recomputed, and 256 × 256 on a 141 GB card needs about five: the
+  transform work area or the stage register would do it. They do not give the speed, and
+  active bins alone would leave 256 × 256 near the limit of a 141 GB card. They multiply
+  with single precision, and both are worth having; this SEP does not depend on them.
 - **A card with more memory.** A 256 GB device may hold 256 × 256 in binary64. It is
   one vendor's card, and it does not change the time.
 - **Mixed precision** (§6.1, option D).
