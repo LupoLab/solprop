@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-r"""The optic axes of a crystal and the degeneracy check (SEP 8 section 6.3 part 1).
+r"""The degeneracy check and the order and sign rule of the branches (SEP 8 6.3).
 
 The model labels its two forward branches by continuity, which fails where they
 coincide (SEP 8 section 4.5). :func:`optic_axes` gives the directions of coincidence
@@ -33,6 +33,33 @@ exactly, with ``theta_j`` the angle between ``s`` and ``o_j``: the roots coincid
 the two lines ``o_j`` and nowhere else. The angle is the usual
 ``tan^2 V = (1/eps_a - 1/eps_b) / (1/eps_b - 1/eps_c)``. A uniaxial tensor has
 ``V = 0`` and one axis, along its distinct principal axis.
+
+**The order and sign rule** (parts 2 to 4 of section 6.3, identifier
+:data:`GAUGE_RULE`). Each equal-flux branch is fixed up to one sign per branch and
+sample, shared by ``e_j`` and ``h_j`` (reversing one alone reverses the flux), and the
+rule fixes it reproducibly:
+
+- *Order.* Branch 0 is the slow one, the larger ``k_z``, as
+  :func:`~solprop.crystal.forward_branches` returns it. With no degeneracy in the
+  domain (:func:`check_no_degeneracy` has passed) the order is continuous over it;
+  where the two roots cross it would swap the branches' labels, which the check
+  excludes.
+- *Anchor.* :func:`anchor_signs` fixes the sign of the anchor's fields, a sample at
+  ``q = 0``, from their laboratory components alone: in the order ``x``, ``y``,
+  ``z``, the first whose magnitude exceeds half the largest is made positive.
+  Reversing a column reverses that component and leaves every magnitude, so the
+  signed anchor ``e_j^a`` is the same whichever sign the eigensolver gave it.
+- *Every sample.* :func:`apply_gauge` multiplies branch ``j`` of each sample by the
+  sign of ``e_j . e_j^a``. Reversing ``e_j`` reverses the dot product exactly
+  (rounding to nearest is symmetric about zero), so the result is the same, bit for
+  bit, whichever signs the eigensolver gave, at the anchor included. Propagating the
+  eigensolver's own anchor sign instead would reverse the whole table with it.
+
+The rule is ambiguous where ``e_j . e_j^a`` is near zero. Near a degeneracy one
+branch's field has the condition number ``||K|| / gap`` (gap the distance between the
+forward roots), so its dot product with the anchor means something only where the gap
+is far above rounding; ``sign_bound`` guards it, refusing a sample whose
+``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below the bound.
 """
 
 import itertools
@@ -41,14 +68,21 @@ import numbers
 from collections.abc import Callable
 
 import numpy as np
-from jaxtyping import Float
+from jaxtyping import Float, Int
 from scipy.optimize import brentq, minimize_scalar
 
 from solprop._validation import finite, positive, shape
+from solprop.crystal.branches import ForwardBranches
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.exceptions import CrystalError
 
-__all__ = ["check_no_degeneracy", "optic_axes"]
+__all__ = [
+    "GAUGE_RULE",
+    "anchor_signs",
+    "apply_gauge",
+    "check_no_degeneracy",
+    "optic_axes",
+]
 
 _EQUAL_TO_ROUNDING = 1e-14
 """Relative difference of two principal permittivities treated as equality.
@@ -532,3 +566,233 @@ def _minimise(function: Callable[[float], float], lower: float, upper: float) ->
 def _vector(vector: np.ndarray) -> str:
     """Return a unit vector as ``(x, y, z)`` with each component's repr."""
     return "(" + ", ".join(repr(float(component)) for component in vector) + ")"
+
+
+GAUGE_RULE: str = "sep8-slow-first-anchor-xyz-1"
+"""The identifier of the order and sign rule that output records (SEP 8 section 6.3).
+
+Slow branch first; the anchor at ``q = 0`` signed by its first laboratory component
+(``x``, ``y``, ``z``) above half its largest; every sample by its dot product with
+the anchor (the module docstring). A table built under another rule carries another
+identifier.
+"""
+
+_AXES = ("x", "y", "z")
+
+
+def anchor_signs(
+    electric: Float[np.ndarray, "3 2"], *, tolerance: float
+) -> Int[np.ndarray, "2"]:
+    """Return the sign that fixes each anchor branch's field (SEP 8 6.3 part 3).
+
+    For each column, take the components in the order ``x``, ``y``, ``z``: the first
+    whose magnitude exceeds half the column's largest magnitude decides, and the
+    sign is ``+1`` if it is positive, else ``-1``. Multiplying the column by its sign
+    makes that component positive. The sign depends on the column only through the
+    sign of that component, so a reversed column gets the reversed sign.
+
+    Parameters
+    ----------
+    electric : numpy.ndarray
+        The anchor's field map ``F_E = [e_0 e_1]`` at ``q = 0``, as
+        :attr:`ForwardBranches.electric` holds it, shape (3, 2), real and finite;
+        any common scale.
+    tolerance : float
+        Relative to the column's largest magnitude, the least admitted distance of a
+        component's magnitude from half that largest; in ``(0, 1/2)``. SEP 8 gives it
+        no value yet (its Appendix E, "Anchor sign tolerance"), so the caller states
+        it.
+
+    Returns
+    -------
+    numpy.ndarray
+        The signs ``+1`` or ``-1``, integers, shape (2,).
+
+    Raises
+    ------
+    CrystalError
+        If `electric` is not of shape (3, 2), real and finite, or `tolerance` is not
+        in ``(0, 1/2)``; and, naming the branch, the component and its value, if any
+        component's magnitude lies within `tolerance` of the one-half threshold, where
+        rounding could decide the sign. A zero column is refused so.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import anchor_signs
+    >>> electric = np.array([[0.3, -0.6], [-0.9, 0.8], [0.2, 0.1]])
+    >>> anchor_signs(electric, tolerance=1e-3)  # y decides column 0, x column 1
+    array([-1, -1])
+    """
+    field = np.asarray(electric)
+    if np.iscomplexobj(field):
+        msg = f"electric must be real, got {field!r}"
+        raise CrystalError(msg)
+    field = field.astype(np.float64, copy=False)
+    shape(field.shape, (3, 2), "electric", CrystalError)
+    if not np.all(np.isfinite(field)):
+        msg = f"electric must be finite, got {field!r}"
+        raise CrystalError(msg)
+    tolerance = _fraction(tolerance, "tolerance", upper=0.5)
+    magnitude = np.abs(field)
+    largest = np.max(magnitude, axis=0)
+    # Half of a binary64 number is exact, so the threshold carries no rounding.
+    near = np.abs(magnitude - 0.5 * largest) <= tolerance * largest
+    for branch in range(2):
+        if np.any(near[:, branch]):
+            row = int(np.flatnonzero(near[:, branch])[0])
+            msg = (
+                f"anchor branch {branch}'s {_AXES[row]} component must not lie within "
+                f"tolerance={tolerance!r} (relative) of half the largest magnitude "
+                f"{float(largest[branch])!r}, got {float(field[row, branch])!r}"
+            )
+            raise CrystalError(msg)
+    # Every column has a component above half its largest (the largest itself).
+    decider = np.argmax(magnitude > 0.5 * largest, axis=0)
+    deciding = field[decider, np.arange(2)]
+    return np.where(deciding > 0.0, 1, -1)
+
+
+def apply_gauge(
+    branches: ForwardBranches,
+    anchor: ForwardBranches,
+    *,
+    anchor_tolerance: float,
+    sign_bound: float,
+) -> ForwardBranches:
+    r"""Return `branches` signed by the rule :data:`GAUGE_RULE` (SEP 8 6.3 parts 2-4).
+
+    Each column of `electric` and `magnetic` is multiplied by ``+1`` or ``-1``, both
+    by the same, so that ``e_j . e_j^a > 0``, where ``e_j^a`` is the anchor's column
+    ``j`` signed by :func:`anchor_signs`. The roots and the order are kept: branch 0
+    is the slow one, as :func:`~solprop.crystal.forward_branches` returns it, which is
+    continuous over the domain only where the degeneracy check
+    (:func:`check_no_degeneracy`) has passed; where the roots cross, slow-first swaps
+    the branches' labels, and this rule assumes that the check has excluded it.
+
+    Only ``+-1`` multiplies the fields, which is exact, so two tables that differ by
+    the eigensolver's signs alone, the anchor's included, give identical arrays. The
+    result is idempotent, and the anchor's own sample, if it is in `branches`, takes
+    the anchor's signed fields.
+
+    Parameters
+    ----------
+    branches : ForwardBranches
+        The branches of every sample, as :func:`~solprop.crystal.forward_branches`
+        returns them, with finite fields and any leading shape.
+    anchor : ForwardBranches
+        The branches of the anchor, the single grid sample at ``q = 0`` (SEP 8
+        section 6.3 part 3): ``k_z`` of shape (2,), ``electric`` and ``magnetic`` of
+        shape (3, 2), with ``h_z = 0`` as ``q = 0`` gives exactly.
+    anchor_tolerance : float
+        The `tolerance` of :func:`anchor_signs`, in ``(0, 1/2)``; SEP 8 gives it no
+        value yet (Appendix E, "Anchor sign tolerance").
+    sign_bound : float
+        The least admitted ``|e_j . e_j^a| / (|e_j| |e_j^a|)``, in ``(0, 1)``; SEP 8
+        gives it no value yet (Appendix E, "Sign ambiguity bound").
+
+    Returns
+    -------
+    ForwardBranches
+        `branches` with each column's sign fixed, read-only arrays of the same
+        shapes; ``k_z`` is `branches`' own.
+
+    Raises
+    ------
+    CrystalError
+        If an array of `branches` or `anchor` has the wrong shape, a field is not
+        finite, the anchor's ``h_z`` is not zero, or a threshold is outside its
+        range; as :func:`anchor_signs`; and, naming the branch, the sample's index in
+        the leading shape and the cosine, if the first sample in C order whose
+        ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below `sign_bound`, where the sign
+        would be ambiguous.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import (
+    ...     ForwardBranches, apply_gauge, forward_branches)
+    >>> omega = np.array(2 * np.pi * C / 8e-7)
+    >>> rotation = np.array(  # a uniaxial crystal cut at 0.5 rad, illustrative
+    ...     [[np.cos(0.5), 0.0, -np.sin(0.5)], [0.0, 1.0, 0.0],
+    ...      [np.sin(0.5), 0.0, np.cos(0.5)]])
+    >>> eps = rotation @ np.diag([2.72, 2.72, 2.55]) @ rotation.T
+    >>> eps = 0.5 * (eps + eps.T)
+    >>> def solve(k_x):
+    ...     return forward_branches(eps, omega, k_x, np.zeros_like(k_x),
+    ...                             separation_margin=1e-3)
+    >>> anchor, table = solve(np.array(0.0)), solve(np.linspace(-1e6, 1e6, 5))
+    >>> thresholds = dict(anchor_tolerance=1e-3, sign_bound=0.5)  # illustrative
+    >>> gauged = apply_gauge(table, anchor, **thresholds)
+    >>> reversed_table = ForwardBranches(
+    ...     table.k_z, -table.electric, -table.magnetic)
+    >>> again = apply_gauge(reversed_table, anchor, **thresholds)
+    >>> bool(np.array_equal(gauged.electric, again.electric))
+    True
+    """
+    sign_bound = _fraction(sign_bound, "sign_bound", upper=1.0)
+    shape(anchor.k_z.shape, (2,), "anchor.k_z", CrystalError)
+    shape(anchor.electric.shape, (3, 2), "anchor.electric", CrystalError)
+    shape(anchor.magnetic.shape, (3, 2), "anchor.magnetic", CrystalError)
+    leading = branches.k_z.shape[:-1]
+    for name, array in (
+        ("electric", branches.electric),
+        ("magnetic", branches.magnetic),
+    ):
+        shape(array.shape, (*leading, 3, 2), f"branches.{name}", CrystalError)
+    for name, array in (
+        ("branches.electric", branches.electric),
+        ("branches.magnetic", branches.magnetic),
+        ("anchor.magnetic", anchor.magnetic),
+    ):
+        if not np.all(np.isfinite(array)):
+            msg = f"{name} must be finite, got a non-finite entry"
+            raise CrystalError(msg)
+    # h_z = (k_x e_y - k_y e_x) / (omega mu0) is computed as exactly zero at q = 0.
+    if np.any(anchor.magnetic[2] != 0.0):
+        msg = (
+            "anchor must be a sample at q = 0, where h_z vanishes, got h_z = "
+            f"{anchor.magnetic[2]!r} S"
+        )
+        raise CrystalError(msg)
+    signed_anchor = anchor.electric * anchor_signs(
+        anchor.electric, tolerance=anchor_tolerance
+    )
+
+    # Reversing e_j reverses each product and the sum exactly, so the sign below and
+    # the cosine's magnitude do not depend on the eigensolver's sign.
+    dot = np.einsum("...ij,ij->...j", branches.electric, signed_anchor)
+    cosine = dot / (
+        np.linalg.norm(branches.electric, axis=-2)
+        * np.linalg.norm(signed_anchor, axis=-2)
+    )
+    # Written so that a NaN cosine (a zero field) is refused too.
+    ambiguous = ~(np.abs(cosine) >= sign_bound)
+    if np.any(ambiguous):
+        flat = int(np.flatnonzero(ambiguous)[0])
+        *sample, branch = np.unravel_index(flat, ambiguous.shape)
+        index = tuple(int(i) for i in sample)
+        msg = (
+            f"branch {branch} at sample {index} must have |e_j . e_j^a| / "
+            f"(|e_j| |e_j^a|) of at least sign_bound={sign_bound!r}, where its sign is "
+            f"unambiguous, got {float(cosine[*index, branch])!r}"
+        )
+        raise CrystalError(msg)
+    signs = np.where(dot > 0.0, 1.0, -1.0)[..., None, :]
+    # A component that is exactly zero may come out as -0.0 under one set of solver
+    # signs and +0.0 under another; the two compare equal, and the field is the same.
+    electric = branches.electric * signs
+    magnetic = branches.magnetic * signs
+    for array in (electric, magnetic):
+        array.setflags(write=False)
+    return ForwardBranches(k_z=branches.k_z, electric=electric, magnetic=magnetic)
+
+
+def _fraction(value: float, name: str, *, upper: float) -> float:
+    """Return `value` as a float in ``(0, upper)``, or refuse it by name."""
+    number = positive(value, name, CrystalError)
+    if number >= upper:
+        msg = f"{name} must be below {upper!r}, got {value!r}"
+        raise CrystalError(msg)
+    return number

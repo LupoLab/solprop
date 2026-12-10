@@ -21,7 +21,9 @@ phase matching between them. Every refusal raises
   and the equal-flux field map) and the :func:`source_map`.
 - **The gauge**: :mod:`~solprop.crystal.gauge`, the :func:`optic_axes` of a
   principal permittivity and :func:`check_no_degeneracy`, which refuses a band and
-  cone of wave normals in which the two forward branches coincide.
+  cone of wave normals in which the two forward branches coincide; the order and sign
+  rule :data:`GAUGE_RULE`, which signs the anchor's fields by :func:`anchor_signs`
+  and every sample's by :func:`apply_gauge`.
 - **The memory**: :mod:`~solprop.crystal.memory`, :func:`crystal_memory`, the bytes
   of each allocation of a run (:class:`CrystalMemory`), by section 6.8's arithmetic.
 - **The analytic limits**: :mod:`~solprop.crystal.limits`, the plane-wave references
@@ -44,7 +46,13 @@ from solprop.crystal.branches import (
     forward_branches,
     source_map,
 )
-from solprop.crystal.gauge import check_no_degeneracy, optic_axes
+from solprop.crystal.gauge import (
+    GAUGE_RULE,
+    anchor_signs,
+    apply_gauge,
+    check_no_degeneracy,
+    optic_axes,
+)
 from solprop.crystal.limits import (
     branch_coupling,
     cascading_phase_rate,
@@ -66,11 +74,14 @@ from solprop.crystal.tensor import (
 
 __all__ = [
     "FLUX_FORM",
+    "GAUGE_RULE",
     "CrystalMedium",
     "CrystalMemory",
     "CrystalOrientation",
     "ForwardBranches",
     "PhaseMatch",
+    "anchor_signs",
+    "apply_gauge",
     "berreman_matrices",
     "branch_coupling",
     "cascading_phase_rate",
