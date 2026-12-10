@@ -16,12 +16,20 @@ phase matching between them. Every refusal raises
   :class:`CrystalOrientation` (the rotation from the principal frame to the
   laboratory).
 - **The branches**: :mod:`~solprop.crystal.branches`, the Berreman matrices
-  :func:`berreman_matrices` of a sample and the flux form :data:`FLUX_FORM`.
+  :func:`berreman_matrices` of a sample, the flux form :data:`FLUX_FORM`, the
+  forward branches :func:`forward_branches` (:class:`ForwardBranches`, the roots
+  and the equal-flux field map) and the :func:`source_map`.
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
 
-from solprop.crystal.branches import FLUX_FORM, berreman_matrices
+from solprop.crystal.branches import (
+    FLUX_FORM,
+    ForwardBranches,
+    berreman_matrices,
+    forward_branches,
+    source_map,
+)
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.tensor import (
     contract,
@@ -35,10 +43,13 @@ __all__ = [
     "FLUX_FORM",
     "CrystalMedium",
     "CrystalOrientation",
+    "ForwardBranches",
     "berreman_matrices",
     "contract",
     "expand_contracted",
+    "forward_branches",
     "kleinman_defect",
     "rotate_tensor",
+    "source_map",
     "symmetric_part",
 ]
