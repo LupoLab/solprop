@@ -3027,28 +3027,45 @@ Each deviation is listed with its reason and with what it costs if it is wrong.
 - **The searches of §6.3 part 1 and §5.4 search every interval instead of bracketing
   the zeros of a derivative.** Both sections bracket the zeros of a derivative from
   samples. That misses a critical point beside a band or interval end, and a pair of
-  zeros inside one interval (findings F5, F6, F8). Both searches instead search every sampling interval with a
-  bounded minimiser for the extremum that moves the quantity towards zero, and join
-  every extremum found to the samples before sign changes are refined. The phase-matching
-  scan is also extended by one sample beyond each end, so that an extremum at or just
-  inside an end is found. The cost is about 30 solver calls per scan sample in the
-  helper, against about one, and 85 to 110 model evaluations per band sample in the
-  degeneracy check (0.06–0.31 s for 16–64 samples with inexpensive models).
-- **The phase-matching helper uses its tolerance to classify critical points only.**
-  §5.4 uses the tolerance to decide whether a critical point is a zero. Phase 0 reports
-  every sign change of $\Delta k$ that is resolved above a computed rounding bound as a
-  crossing, whatever the tolerance; the tolerance decides whether a critical point is a
-  tangential zero or a near miss, and an interval end within the tolerance is reported as
-  an endpoint zero. A critical point beyond zero whose two flanking crossings are
-  resolved is not reported in addition. The alternative, in which a dip shallower than
-  the tolerance merges into one tangential zero, left a real phase-matching angle
-  unreported in one tested case (finding F18).
+  zeros inside one interval (findings F5, F6, F8). Both searches instead search every
+  sampling interval with a bounded minimiser for the extremum that moves the quantity
+  towards zero. The phase-matching scan is also extended by one sample beyond each end,
+  so that an extremum at or just inside an end is found. The cost is about 31 solver
+  calls per scan sample in the helper (494 at 16 samples, 1959 at 64), against about one,
+  and 85 to 110 model evaluations per band sample in the degeneracy check (0.06–0.31 s
+  for 16–64 samples with inexpensive models).
+- **The phase-matching helper decides signs against a rounding bound, not against the
+  tolerance.** §5.4 uses the tangential tolerance to decide whether a critical point is a
+  zero, and says nothing of how the sign of $\Delta k$ is decided. Phase 0 gives a value
+  of $\Delta k$ a sign only where it exceeds a computed rounding bound
+  $\sigma=64\,\epsilon\sum_r\max(1,\varepsilon_{\max}(\omega_r))\,\omega_r/c$, with
+  $\epsilon$ the binary64 unit roundoff and $\varepsilon_{\max}$ the largest principal
+  permittivity at wave $r$. For BBO at 800 nm $\sigma$ is 1.26e-6 rad/m, about 37 times
+  the measured noise of $\Delta k$ (3.4e-8 rad/m peak to peak) and seven to nine orders
+  of magnitude below $\pi/L$ for crystals 1 mm to 10 cm long. The rules are:
+  - every sign change resolved above $\sigma$ is a crossing, whatever the tolerance;
+  - the tolerance classifies critical points only: one on the near side of zero is a
+    tangential zero if $|\Delta k|$ is at most the tolerance and a near miss otherwise;
+  - a critical point beyond zero whose two flanking crossings are resolved is not
+    reported in addition, and one within $\sigma$ of zero, whose zeros are not
+    resolved, is one tangential zero;
+  - an extremum is accepted only where $\Delta k$ differs from both ends of its bracket by
+    more than $2\sigma$, so a $\Delta k$ independent of $\theta$ has none;
+  - an interval end with $|\Delta k|$ within the tolerance is an endpoint zero, under
+    the rule stated in the helper's docstring (see *Limitations* for a known gap).
+
+  Through a merger of two crossings the reports therefore run: two crossings while the
+  depth of the dip beyond zero exceeds $\sigma$, then one tangential zero, then a near
+  miss once the closest approach lies beyond the tolerance. Measured: crossings down to
+  a depth of 1.01–1.05 $\sigma$ and a tangential zero from 0.95 $\sigma$; at 1.3 $\sigma$
+  the two crossings are 1.5e-6 rad apart and each within 1e-9 rad of the closed form; no
+  gap or duplicate report at 5 to 200 scan samples. An ordinary crossing is located to
+  1e-14 rad and a tangency to 3.3–4.7e-8 rad, the minimiser's limit. If this is wrong,
+  the cost is reports finer than the tolerance asks for; the alternative loses real
+  zeros (finding F18).
 - **The phase-matching helper refuses what §5.4 does not mention:** a tolerance at or
-  below its rounding bound $\sigma$, and an interval over which $\Delta k$ lies within the
-  tolerance at every sample with no extremum resolved. $\sigma$ is
-  $64\,\epsilon\sum_r\max(1,\varepsilon_{\max}(\omega_r))\,\omega_r/c$, with $\epsilon$ the
-  binary64 unit roundoff, about 1.26e-6 rad/m for BBO at 800 nm; an extremum is accepted
-  only if it lies more than $2\sigma$ beyond both ends of its bracket.
+  below $\sigma$, and an interval over which $\Delta k$ lies within $\sigma$ of zero
+  throughout.
 
 #### Decisions
 
@@ -3162,11 +3179,15 @@ reasonable and was replaced on evidence.
   the gap factor, because a plane comparison is blind to mixing and scaling within the
   plane.
 - The phase-matching helper first refined extrema found by sign changes of a centred
-  difference of $\Delta k$, and treated samples within the tolerance as having no sign.
-  The first rule missed extrema at and beside the interval's ends and reported rounding
-  noise as near misses when $\Delta k$ does not depend on $\theta$; the second lost a
-  genuine crossing beside an end within the tolerance, and could replace two crossings by
-  one tangential zero tens of mrad away. Both were replaced by the rules above.
+  difference of $\Delta k$. That missed extrema at and beside the interval's ends, and
+  reported rounding noise as near misses when $\Delta k$ does not depend on $\theta$; it
+  was replaced by the search of every bracket.
+- A second form of the helper decided signs against the tangential tolerance: a sample
+  within the tolerance carried no sign. It was implemented, reviewed and withdrawn. It
+  replaced a real crossing by a tangential report up to tens of milliradians away, lost
+  a crossing beside an end within the tolerance, and, for a tolerance comparable with
+  the range of $\Delta k$, left the type I angle unreported (finding F18). Signs are now
+  decided against $\sigma$ and the tolerance only classifies critical points, as above.
 - The degeneracy check first searched only intervals flagged by slope changes. It
   admitted a pair of zeros inside one interval, a tangency beside a band edge, and an
   optic axis dipping into the cone between samples away from a sampled minimum. It now
@@ -3231,7 +3252,8 @@ others were not traced.
 - **F9 — §5.4, Appendix E (tangential tolerance).** In practice the tolerance had three
   roles: whether a critical point counts as a zero, whether an endpoint counts as a
   zero, and a dead band within which a sample carries no sign. The third lost zeros
-  (F18). Proposal: name its roles; Phase 0 keeps the first two. Drafted by Claude (Opus
+  (F18). Proposal: name its roles, and decide signs against rounding; Phase 0 keeps the
+  first two and decides signs against a computed rounding bound. Drafted by Claude (Opus
   5.5) on 2026-12-01.
 - **F10 — §5.1.** "Sensitivities" is not defined, and "group-velocity mismatch" is
   named where the helper's natural output is each wave's group delay. Proposal: define
@@ -3277,28 +3299,57 @@ others were not traced.
   to the two crossings beside it: merge them into one tangential zero, or keep both. In
   one tested case (tolerance 5e5 rad/m, comparable with the range of $\Delta k$), merging
   reported one tangential zero at $\theta=0$ with $\Delta k=3.77\times10^5$ rad/m and lost
-  the crossing at 0.49994 rad. Proposal: every resolved sign change is a crossing, as
-  "every zero" implies; Phase 0 does this. Drafted by Claude (Opus 5.5) on 2026-12-01.
+  the crossing at 0.49994 rad. Proposal: every sign change resolved above rounding is a
+  crossing, as "every zero" implies, and the tolerance classifies critical points only;
+  Phase 0 does this. Drafted by Claude (Opus 5.5) on 2026-12-01.
 
 #### Verification
 
-**Branch check: to be entered.** The commands are `uv run ruff check .`,
-`uv run ruff format --check .`, `uv run basedpyright`, `uv run poe docstrings`,
-`uv run codespell`, `uv run poe reuse`, `uv run poe size-check`, and
-`uv run pytest -n auto tests/crystal tests/nonlinear/test_quadratic.py tests/test_seps.py tests/test_layers.py tests/test_structure_figures.py tests/test_api_reference.py`
-with statement and branch coverage of `solprop.crystal` and
-`solprop.nonlinear.quadratic` (plain `--cov --cov-branch`, since the per-module
-`--cov=` form fails at test collection in this environment).
+**Branch check.** Run once at commit c25a7ac7 by Claude (the session that coordinated
+the phase), on a laptop shared with other jobs:
 
-**What was run before the branch check.** Each part was written test first: its tests
-failed before the module existed and passed after. Each part's module reached 100 % of
-statements and branches with its own tests. Each test group was checked against at least
-one deliberate error in the code (a mutant), and the tests named below failed on it.
-During development one hypothesis example of the degeneracy tests failed once, and one
-run of `tests/crystal` had two unidentified failures; neither recurred in later runs or
-was reproduced. Both happened while other parts of the package were being rewritten in
-the same working tree, which is the likely but unconfirmed cause. The full suite, the
-slow lane, the native backend and a GPU were not run: Phase 0 adds no route.
+- `ruff check .`, `ruff format --check .`, `poe docstrings`, `codespell`, `poe reuse`
+  and `poe size-check`: each exited 0.
+- `basedpyright`: 0 errors and 2 warnings, both in `src/solprop/calibration/child.py`
+  (lines 220 and 314: `solprop_native._core` could not be resolved from source). This
+  branch does not change that file, and the native package was not built in the
+  environment used, so this is not a clean pass.
+- The documentation build from clean (`sphinx-build -E -W -n --keep-going`): 0 warnings,
+  after 34 warnings in the crystal docstrings were fixed (an indentation error in one
+  module docstring, and cross-references that did not name the objects' home modules).
+  It was run by the agent that fixed the last two warnings and not re-run afterwards.
+- `pytest -n auto tests/crystal tests/nonlinear/test_quadratic.py tests/test_seps.py
+  tests/test_layers.py tests/test_structure_figures.py tests/test_api_reference.py
+  --cov --cov-branch` (plain `--cov`, since the per-module `--cov=` form fails at test
+  collection in this environment): 1425 passed, 3 skipped, and 4 expected failures that
+  were already in the suite. Each new module is covered to 100 % of statements and
+  branches: `crystal/__init__.py` 8 statements, `branches.py` 148, `gauge.py` 247,
+  `limits.py` 108, `medium.py` 136, `memory.py` 38, `phase_matching.py` 191,
+  `tensor.py` 44, `nonlinear/quadratic.py` 30.
+- `tests/crystal` with hypothesis seeds 1, 2 and 3: 449 passed each time.
+- The full suite, once: 21689 passed, 58 skipped, 5 expected failures and **2 failed**:
+  - `tests/test_sol.py::test_nothing_public_in_a_home_module_is_forgotten[nonlinear]`:
+    `kerr_polarisation` and `quadratic_polarisation` are public in `solprop.nonlinear`
+    but are neither in the session namespace `solprop.sol` nor in that test's table of
+    deliberate exclusions. This is a defect of this branch, open when this report was
+    written, to be fixed before the branch is offered for review.
+  - `tests/backends/test_native_march_rows.py::test_rows_every_third_step_are_the_reference_s`:
+    the native and reference row positions differed by 2.5e-14 m against a tolerance of
+    2e-14 m (1e-10 of the run's length). It is intermittent: it failed once in the full
+    run and once in 15 runs on its own. This branch changes nothing under `native/`,
+    `src/solprop/backends` or `tests/backends`; it is reported, not changed.
+
+`uv run poe check`, the gate that continuous integration runs, was not run locally, as
+`AGENTS.md` prescribes. No run was made on a GPU: Phase 0 adds no route.
+
+**During development.** Each part was written test first: its tests failed before the
+module existed and passed after. Each part's module reached 100 % of statements and
+branches with its own tests. Each test group was checked against at least one deliberate
+error in the code (a mutant), and the tests named below failed on it. One hypothesis
+example of the degeneracy tests failed once, and one run of `tests/crystal` had two
+unidentified failures; neither recurred in later runs (including the three seeded runs
+above) or was reproduced. Both happened while other parts of the package were being
+rewritten in the same working tree, which is the likely but unconfirmed cause.
 
 **Tests, their references and measured errors.** "Worst" is the largest departure seen
 as a fraction of the test's bound; property tests were also run at 1000 examples where
@@ -3322,7 +3373,7 @@ calculation; the others were run by the implementer and reviewed as code.
 | V-G1 | Random signs per sample and branch on a 5 × 7 grid (700–900 nm, $\lvert k_x\rvert\le0.2\,\omega/c$), tilted dispersive uniaxial crystal | Byte-identical tables; the solver's signs differed from the rule's on 50 % of entries; least $\lvert\hat{\mathbf e}_j\cdot\hat{\mathbf e}_j^{\rm a}\rvert$ 0.988 | Byte identity and the sign bound along a walk reproduced |
 | V-G2 | The anchor's own signs reversed (three sign sets); $F_Ea$ and $F_Ha$ for fixed amplitudes | Byte-identical | As above |
 | V-G3 | Isotropic medium; uniaxial at $\theta=0$; axis 3 mrad from $z$ with a 10 mrad cone; synthetic crossing, pair and tangency of $n_e-n_o$; a dispersive biaxial axis sweeping through the cone between samples | Each refused, naming direction and frequency; admitted at 13 mrad and refused at 11 mrad (cone 10, margin 2) | The residual limit below confirmed by the reviewer's probes |
-| V-G6 | Closed-form type I angle; a sum-frequency angle; interior tangency; endpoint; near miss; pair of crossings; BBO type I at 800 nm against optmat's 29.226° | 3.1e-14 rad against 2.2e-12; tangency located to 4.4e-8 rad against 8.9e-7; BBO 29.2256° (±0.002°) | Angle to 1e-14 rad, walk-off to 1e-15 rad, group delay to 3e-11, slope to 3e-10; BBO 29.22561° and walk-off 67.8 mrad |
+| V-G6 | Closed-form type I angle; a sum-frequency angle; interior tangency; endpoint; near miss; pair of crossings; BBO type I at 800 nm against optmat's 29.226° | 3.1e-14 rad against 2.2e-12; tangency located to 3.3–4.7e-8 rad against 8.9e-7; a pair of crossings at a depth of 1.3 $\sigma$ each within 1e-9 rad; BBO 29.2256° (±0.002°) | Angle to 1e-14 rad, walk-off to 1e-15 rad, group delay to 3e-11, slope to 3e-10; BBO 29.22561° and walk-off 67.8 mrad |
 | §4.11 limits | Manley–Rowe and intensity under strong depletion; sinc² against the ODE at $\Delta kL\in\{0,\pm3.2,\pm10\}$; $\cosh^2(gL)$; cascaded phase at $\Delta kL=\pm200$; coupled-wave coefficients against the projected equation (`quadratic_polarisation`, FFT, `source_map`) | ≤ 0.012; 0.20–0.82; 0.066; 0.082 (relative error 5.7e-4); 1.9e-3 and 8.3e-4 | Every formula re-derived; $d_{\rm eff}$ of class 3m (ooe, eoe) to 15 digits; projection ratios 1 to 1e-15 |
 | Slab | Linear phase against an independent root; sinc² with the leading depletion term; net flux, rotated biaxial at oblique $\mathbf q$, 1.13 % conversion; backward flux against $I^2$; first-order harmonic against $K$ and $C$ typed from §4.2; the $\chi^{(2)}_{zxx}$ phase of §4.6 at 1e-4 rad, with and without the rectified field | 7e-15 and 5e-14 against 1.1e-11; ≤ 0.17; 6.4e-16 relative against 2e-7; 1.8e-5 against 4e-3; 6.4e-9 to 2.7e-8 relative against 1.2e-6; 3.1e-6 and 6.9e-6 relative against 1e-3 | Closed forms re-derived; first-order match to 1e-8; depletion coefficients −2/3 and −2.09526 reproduced |
 | §6.8 | The memory table | 2.4 % against the table's two-figure rounding (5 %) | Table recomputed |
@@ -3471,10 +3522,23 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
   stretch on which the minimiser settles where its first steps land). In practice it sees
   features wider than about a quarter of a sample spacing; narrower ones need more band
   samples. The uniaxial exemption compares the samples and the interval midpoints only.
-- **The phase-matching helper's search has the same kind of limit:** one local minimum
-  per bracket, extrema of one sign within half a step merge, and a stretch over which
-  $\Delta k$ changes by no more than $2\sigma$ is flat to it. A crossing within about
-  3e-8 rad of a tangency is not covered.
+- **The phase-matching helper's search has the same kind of limit,** as its docstring
+  states: a zero at which $|\Delta k|$ stays within $\sigma$ over the scan is not resolved
+  (a pair of them is one tangential zero); brentq returns one zero of a bracket holding
+  three or more; an excursion beyond zero inside a bracket whose ends have opposite signs
+  is not searched; a bounded search returns one local minimum per bracket, so an
+  excursion is missed when another local minimum, an end of the bracket or a flat
+  stretch (one over which $\Delta k$ changes by no more than $2\sigma$) captures the
+  search; and of two extrema of one sign within half a step only the lower is kept.
+  `n_scan` is to be chosen against the structure of $\Delta k$.
+- **Two known defects of the helper, open when this report was written:**
+  - The endpoint class is not coherent between the regime in which some sample lies
+    beyond the tolerance and the one in which none does: raising the tolerance can
+    remove an endpoint, and for a $\Delta k$ independent of $\theta$ the number of
+    endpoints depends on rounding.
+  - A flat stretch of $\Delta k$ within $\sigma$ of zero with samples of one sign on both
+    sides returns nothing: neither a tangential zero nor a refusal. This needs a
+    dispersionless principal index, so it is artificial.
 - **optmat models.** The wavelength range is checked directly, but a gap between optmat's
   qualified intervals, and an absorption that a transparent optmat model drops, are
   refused only through optmat's range warning, which optmat raises once per model outside
@@ -3518,7 +3582,7 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
   | Angular margin | `check_no_degeneracy(angular_margin=)`, with `cone_half_angle` | 2 mrad, with a 10 mrad cone |
   | Anchor sign tolerance | `anchor_signs(tolerance=)`, `apply_gauge(anchor_tolerance=)`, in (0, 1/2) | 1e-3 (the test anchor's nearest component is 0.297 from the threshold) |
   | Sign ambiguity bound | `apply_gauge(sign_bound=)`, in (0, 1) | 0.5 (least value on the test grid 0.988) |
-  | Tangential tolerance | `crystal_phase_matching(tangential_tolerance=)`, rad/m, above $\sigma$ | 1; 1.2e3 and 3e3 in tests of the tolerance band ($\sigma$ = 1.26e-6 rad/m for BBO at 800 nm) |
+  | Tangential tolerance | `crystal_phase_matching(tangential_tolerance=)`, rad/m, above $\sigma$ | 1; 1.2e3, 2e3 and 3e3 in tests of the tolerance band, 5e5 and 2e6 in tests of a tolerance comparable with the range of $\Delta k$ ($\sigma$ = 1.26e-6 rad/m for BBO at 800 nm) |
   | Birefringence tolerance and sampling density | `check_no_degeneracy(birefringence_tolerance=, n_band_samples=)` | 1e-6; 2, 4 and 16 samples |
   | Phase-error bound of the longitudinal feedback | none | measured instead (Q3) |
   | Transverse product margin | none | Phase 1 |
@@ -3550,24 +3614,23 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
 
 #### Cost
 
-Lines at commit d70f8f41, counted with the rules of `poe size` (code, docstrings,
+Lines at commit c25a7ac7, counted with the rules of `poe size` (code, docstrings,
 comments), excluding blank lines:
 
 | Part | Code | Docstrings (public, private) | Comments |
 |---|---|---|---|
-| `solprop.crystal` (8 modules) | 1605 | 1749, 136 | 88 |
+| `solprop.crystal` (8 modules) | 1606 | 1779, 137 | 94 |
 | `solprop.nonlinear.quadratic` | 36 | 87, 1 | 3 |
-| Total, new modules | 1641 | 1836, 137 | 91 |
+| Total, new modules | 1642 | 1866, 138 | 97 |
 
-Tests add 6342 lines (the slab reference 396, builders 135, test files 5811), and the
+Tests add 6473 lines (the slab reference 396, builders 135, test files 5942), and the
 measurement scripts 1801. `solprop.exceptions`, the package registrations, the layers
 figure and the documentation rows add a few tens of lines. Nothing was removed. Against
 §6.10 (physics: 900–1400 lines of code), the physics alone is about 1640, above the
 estimate. Most of the excess is in the degeneracy check and the phase-matching helper,
-whose searches grew when their gaps were found (378 and 362 lines of code). The
-docstrings, 1973 lines, are already within the whole proposal's 1600–2400; the tests are
-above the lower end of its 4000–6000. The phase-matching helper is being revised as this
-report is written, so its figures may change.
+whose searches grew when their gaps were found (378 and 363 lines of code). The
+docstrings, 2004 lines, are already within the whole proposal's 1600–2400; the tests are
+above the lower end of its 4000–6000.
 
 #### Handoff to Phase 1
 
@@ -3598,8 +3661,8 @@ report is written, so its figures may change.
 - **The per-call finiteness check of `quadratic_polarisation`** should move to the
   route's boundary if the function is called inside the reference backend's stage loop.
 - **Translation cost:** the eigenproblem rate above; the degeneracy check costs about
-  85–110 model evaluations per band sample; the phase-matching helper about 30 solver
-  calls per scan sample (494 calls, 0.12 s, at 16 samples; 1959 calls, 0.41 s, at 64).
+  85–110 model evaluations per band sample; the phase-matching helper about 31 solver
+  calls per scan sample (494 calls at 16 samples, 1959 at 64).
 - **The memory model** counts only the allocations of §6.8; grid vectors, output buffers
   and the fine grid are for the memory ledger.
 - **The slab reference** refuses a degenerate forward pair, so it cannot run an
