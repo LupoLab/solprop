@@ -126,7 +126,10 @@ class PhaseMatch:
         "crossing", a sign change of ``Delta k`` refined to its zero; "tangential", a
         critical point of ``Delta k`` at which ``|Delta k| <= tangential_tolerance``
         (non-critical phase matching, where ``Delta k`` touches zero); "endpoint", an
-        end of the interval at which ``|Delta k| <= tangential_tolerance``;
+        end of the interval at which ``|Delta k| <= tangential_tolerance``, with no
+        crossing or tangential zero between it and the nearest scan sample beyond
+        the tolerance on its side, or the far end of the interval if no sample lies
+        beyond it (a zero just beyond the end, or one the scan does not resolve);
         "near_miss", a critical point at which ``Delta k`` approaches zero but stays
         beyond the tolerance, reported with its residual.
     mismatch : float
@@ -155,7 +158,7 @@ class PhaseMatch:
 def crystal_phase_matching(
     medium: CrystalMedium,
     *,
-    omegas: tuple[float, float],
+    omega_pair: tuple[float, float],
     branches: tuple[int, int, int],
     interval: tuple[float, float],
     phi: float = 0.0,
@@ -193,12 +196,14 @@ def crystal_phase_matching(
        run: two crossings while the depth beyond zero exceeds ``sigma``, one
        tangential, tangential on the near side up to the tolerance, near miss;
     3. reports an end of the interval with ``|Delta k| <= tangential_tolerance``
-       as an "endpoint" (a zero just beyond it), unless a crossing or tangential
-       zero lies between it and the nearest sample beyond the tolerance (extrema
-       beyond zero included). If no sample lies beyond the tolerance, an end is
-       an endpoint only where ``|Delta k|`` falls outwards across it, so that a
-       monotonic ``Delta k`` gives one endpoint and a ``Delta k`` falling to
-       zeros beyond both ends gives two.
+       as an "endpoint" (a zero just beyond it, or one the scan does not
+       resolve), unless a crossing or tangential zero lies between it and the
+       nearest sample beyond the tolerance on its side (extrema beyond zero
+       included), or the far end of the interval if no sample lies beyond the
+       tolerance. The rule is the same whether or not a sample leaves the band:
+       a ``Delta k`` within the tolerance over the whole interval, with no zero
+       in it, gives two endpoints, whether it is monotonic, constant or falls
+       towards zeros beyond both ends; with a zero in it, none.
 
     It never reports a sample of the scan as a zero, nor one zero twice. What it
     can miss: a zero at which ``|Delta k|`` stays within ``sigma`` over the scan
@@ -212,16 +217,20 @@ def crystal_phase_matching(
     changes by no more than ``2 sigma`` (a plateau, or a minimum resolved by steps
     so fine that its curvature does not show); and of two extrema of one sign
     within half a step only the lower is kept, so the zeros beside the other are
-    missed unless a sample lies between them. `n_scan` is to be chosen against
-    the structure of ``Delta k``.
+    missed unless a sample lies between them. A flat stretch of ``Delta k``
+    within the rounding bound of zero, with samples of one sign on both sides,
+    returns nothing: neither a tangential zero (it holds no extremum) nor a
+    refusal (``Delta k`` leaves the bound elsewhere). `n_scan` is to be chosen
+    against the structure of ``Delta k``.
 
     Parameters
     ----------
     medium : CrystalMedium
         The crystal; its models must cover the three frequencies, and the
         frequencies ``1e-5`` either side of each for the group delay.
-    omegas : tuple of float
-        ``(omega_1, omega_2)``, rad/s, finite and positive; ``omega_3`` is their sum.
+    omega_pair : tuple of float
+        ``(omega_1, omega_2)``, the two lower frequencies of the process, rad/s,
+        finite and positive; ``omega_3`` is their sum.
     branches : tuple of int
         The branch of waves 1, 2 and 3, each 0 (slow) or 1 (fast). Type I SHG in a
         negative uniaxial crystal (o + o -> e) is ``(0, 0, 1)``.
@@ -296,7 +305,7 @@ def crystal_phase_matching(
     ...     form="d", source="no tensor", symmetry_tolerance=0.0)
     >>> omega = 2 * np.pi * C / 1e-6
     >>> (match,) = crystal_phase_matching(
-    ...     medium, omegas=(omega, omega), branches=(0, 0, 1), interval=(0.2, 1.4),
+    ...     medium, omega_pair=(omega, omega), branches=(0, 0, 1), interval=(0.2, 1.4),
     ...     tangential_tolerance=1.0, n_scan=64)  # illustrative: SEP 8 sets none
     >>> match.kind, f"{np.degrees(match.theta):.3f} deg"
     ('crossing', '23.213 deg')
@@ -305,7 +314,7 @@ def crystal_phase_matching(
     """
     process = _Process(
         medium=medium,
-        frequencies=_frequencies(omegas),
+        frequencies=_frequencies(omega_pair),
         labels=_branches(branches),
         phi=finite(phi, "phi", CrystalError),
     )
@@ -350,8 +359,7 @@ def crystal_phase_matching(
     order = np.argsort(angles, kind="stable")
     angles, samples = angles[order], samples[order]
     candidates += _crossings(process.mismatch, angles, samples, rounding)
-    outside = (float(values[0]), float(values[-1]))
-    candidates += _ends(angles, samples, outside, tolerance, candidates)
+    candidates += _ends(angles, samples, tolerance, candidates)
     return tuple(process.describe(*candidate) for candidate in sorted(candidates))
 
 
@@ -360,14 +368,17 @@ type _Candidate = tuple[float, _Kind, float]
 """A candidate zero: its angle in rad, its kind and its ``Delta k`` in rad/m."""
 
 
-def _frequencies(omegas: Sequence[float]) -> np.ndarray:
-    """Return ``(omega_1, omega_2, omega_3)``, refusing malformed `omegas` by name."""
-    values = tuple(omegas)
+def _frequencies(omega_pair: Sequence[float]) -> np.ndarray:
+    """Return ``(omega_1, omega_2, omega_3)``, refusing a malformed pair by name."""
+    values = tuple(omega_pair)
     if len(values) != 2 or not all(
         isinstance(value, numbers.Real) and math.isfinite(value) and value > 0.0
         for value in values
     ):
-        msg = f"omegas must be two finite positive frequencies in rad/s, got {omegas!r}"
+        msg = (
+            "omega_pair must be two finite positive frequencies in rad/s, got "
+            f"{omega_pair!r}"
+        )
         raise CrystalError(msg)
     first, second = (float(value) for value in values)
     return np.array([first, second, first + second])
@@ -660,35 +671,24 @@ def _extremum(
 def _ends(
     angles: np.ndarray,
     samples: np.ndarray,
-    outside: tuple[float, float],
     tolerance: float,
     zeros: Sequence[_Candidate],
 ) -> list[_Candidate]:
-    """Return the end of the interval within `tolerance` that stands for a zero.
+    """Return the ends of the interval within `tolerance` that stand for a zero.
 
     `angles` and `samples` are the scan with the extrema beyond zero, ascending.
-    From an end within the tolerance inwards to the first sample beyond it, the
-    stretch is one zero: the end is an endpoint unless a crossing or tangential
-    zero already found lies in it. A near miss is not a zero and does not count
-    (it can lie there only if the search about the end missed the end's lower
-    values). If no sample lies beyond the tolerance, the stretch is the whole
-    interval, shared by both ends: an end is then an endpoint only where
-    ``|Delta k|`` falls outwards across it, to the ghost sample `outside` one
-    step beyond, so that it stands for a zero beyond the interval, and a
-    monotonic ``Delta k`` gives one endpoint, not two. An end never stands for a
-    crossing: every sign change resolved above the rounding bound is already
-    one.
+    From an end within the tolerance inwards to the nearest sample beyond it, or to
+    the far end of the interval if no sample lies beyond it, the stretch is one
+    zero: the end is an endpoint unless a crossing or tangential zero already found
+    lies in it. One rule, whether or not a sample leaves the tolerance band, and
+    from the samples of the interval alone. A near miss is not a zero and does not
+    count (it can lie there only if the search about the end missed the end's
+    lower values). An end never stands for a crossing: every sign change resolved
+    above the rounding bound is already one.
     """
     signed = np.flatnonzero(np.abs(samples) > tolerance)
-    ends = [0, samples.size - 1]
-    if not signed.size:
-        ends = [
-            end
-            for end, ghost in zip(ends, outside, strict=True)
-            if abs(ghost) < abs(samples[end])
-        ]
     found: list[_Candidate] = []
-    for end in ends:
+    for end in (0, samples.size - 1):
         if abs(samples[end]) > tolerance:
             continue
         if signed.size:
