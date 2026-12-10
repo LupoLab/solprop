@@ -28,7 +28,6 @@ from solprop.spatial import (
     NONLINEAR_APERTURE,
     SpatialDispersion,
     SpatialMedium,
-    aperture_wavenumber,
 )
 from solprop.translate.spatial import (
     SeparableOperator,
@@ -98,9 +97,13 @@ def test_the_divisor_is_exact_inside_and_a_c1_blend_beyond():
 
 
 def test_the_aperture_wavenumber_is_the_cosine_of_k_and_zero_at_a_right_angle():
-    squares = np.array([4.0, 9.0, -1.0])
-    assert np.allclose(aperture_wavenumber(squares, math.pi / 3), [1.0, 1.5, 0.0])
-    assert np.array_equal(aperture_wavenumber(squares, math.pi / 2), np.zeros(3))
+    squares = np.array([4.0, 9.0, -1.0], dtype=complex)
+    assert np.allclose(
+        _dispersion(math.pi / 3).aperture_wavenumber(squares), [1.0, 1.5, 0.0]
+    )
+    assert np.array_equal(
+        _dispersion(math.pi / 2).aperture_wavenumber(squares), np.zeros(3)
+    )
 
 
 def test_the_prefactor_is_unchanged_inside_the_aperture_and_bounded_beyond():

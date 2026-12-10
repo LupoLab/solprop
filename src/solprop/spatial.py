@@ -92,7 +92,6 @@ __all__ = [
     "aperture_profile",
     "aperture_scale",
     "aperture_statistics",
-    "aperture_wavenumber",
     "attenuation_extremes",
     "beam_radius",
     "cartesian_fluence_widths",
@@ -144,28 +143,6 @@ incidence, where the unidirectional model has also lost its footing. Pass
 ``SimulationSettings(nonlinear_aperture=math.pi / 2)`` for the exact prefactor on
 every propagating column.
 """
-
-
-def aperture_wavenumber(
-    k_squared: Float[np.ndarray, " n_omega"], aperture: float
-) -> Float[np.ndarray, " n_omega"]:
-    """Return ``cos(aperture) sqrt(k^2)``, the longitudinal wavenumber at its edge.
-
-    Parameters
-    ----------
-    k_squared : numpy.ndarray
-        The real part of the material wavenumber square in m^-2; a negative value is
-        taken as zero.
-    aperture : float
-        The nonlinear aperture in rad, in ``(0, pi/2]``; ``pi/2`` gives exact zeros.
-
-    Returns
-    -------
-    numpy.ndarray
-        The wavenumber in m^-1, nonnegative, the shape of `k_squared`.
-    """
-    cosine = 0.0 if aperture == math.pi / 2 else math.cos(aperture)
-    return cosine * np.sqrt(np.maximum(k_squared, 0.0))
 
 
 def _check_profile(material: object, profile: object) -> None:
@@ -609,28 +586,26 @@ class SpatialDispersion:
         square: Complex[np.ndarray, " n_omega"],
         square_low: Complex[np.ndarray, " n_omega"] | None = None,
     ) -> Float[np.ndarray, " n_omega"]:
-        """Return the longitudinal wavenumber at the nonlinear aperture's edge.
+        """Return ``a = cos(nonlinear_aperture) sqrt(Re k^2)``, at the aperture's edge.
 
-        ``a = cos(nonlinear_aperture) * sqrt(Re k^2)`` at each frequency, from the
-        material square (and its residual, on the Cartesian routes). A propagating
-        column whose ``Re k_z`` falls below ``a`` takes the blended prefactor of
-        :func:`solprop.translate.spatial.separable_values`; zero at inactive bins and
-        at an aperture of ``pi/2``, where every column keeps the exact prefactor.
+        A propagating column with ``Re k_z < a`` takes the blended prefactor of
+        :func:`solprop.translate.spatial.separable_values`; ``a`` is zero at inactive
+        bins and at an aperture of ``pi/2``, which keeps the exact prefactor.
 
         Parameters
         ----------
-        square : numpy.ndarray
-            Material wavenumber square in m^-2, shape ``(n_omega,)``.
-        square_low : numpy.ndarray or None, optional
-            Its residual in m^-2, same shape; None for none.
+        square, square_low : numpy.ndarray
+            The material wavenumber square and its residual (None for none), m^-2.
 
         Returns
         -------
         numpy.ndarray
-            The aperture wavenumber in m^-1, shape ``(n_omega,)``, nonnegative.
+            ``a`` in m^-1, shape ``(n_omega,)``, nonnegative.
         """
         total = np.real(square) if square_low is None else np.real(square + square_low)
-        return aperture_wavenumber(total, self.nonlinear_aperture)
+        angle = self.nonlinear_aperture
+        cosine = 0.0 if angle == math.pi / 2 else math.cos(angle)
+        return cosine * np.sqrt(np.maximum(total, 0.0))
 
     def cartesian_squares(
         self, space: FreeGrid, z: float = 0.0
