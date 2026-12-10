@@ -21,7 +21,8 @@ Run from the repository root::
     uv run --no-sync python -m benchmarks.sep0008_phase0.eigen_rate OUTPUT_DIRECTORY
 
 It writes ``eigen_rate-<UTC time>.h5`` into OUTPUT_DIRECTORY (per-call timings, the
-machine and NumPy build as attributes) and prints the table. About two minutes.
+machine and NumPy build as attributes) and prints the table. About a minute
+(27 s without the tiled run, measured on an Apple M5 Max).
 Written by Claude (Opus 5.5) for SEP 8 Phase 0, Task 12.
 """
 
@@ -52,6 +53,8 @@ PRINCIPAL = np.array([2.20, 2.40, 2.70])
 """Principal permittivities at OMEGA_0; each grows as 1 + 0.02 (omega/OMEGA_0)^2."""
 TARGETS = (5e5, 1.3e8)
 """The sample counts of SEP 8 section 6.8: a line run and a large Cartesian one."""
+TILED = (1_000_000, 250_000)
+"""One run of 1e6 samples in calls of 2.5e5, to exercise the tiled path."""
 MEMORY_LIMIT = 0.25
 """Largest fraction of the machine's memory one tile may take; else it is split."""
 
@@ -189,18 +192,23 @@ def main():
     started = time.perf_counter()
     records = []
     print("timings (the machine is shared with other jobs: see the load):")
-    for n in SIZES:
-        records += time_tile(n, min(n, largest_tile), rng)
+    runs = [(n, min(n, largest_tile)) for n in SIZES]
+    runs.append((TILED[0], min(TILED[1], largest_tile)))
+    for n, tile in runs:
+        records += time_tile(n, tile, rng)
     records = np.array(records)
 
-    print("\nforward_branches rate (best of", REPEATS, "repeats; spread = worst/best)")
+    print(
+        f"\nforward_branches rate (best of {REPEATS} repeats, the best feeds the "
+        "extrapolation; spread = worst/best; one thread; shared machine)"
+    )
     print(
         f"  {'samples':>10}{'tile':>10}{'best (s)':>10}{'worst (s)':>11}"
         f"{'rate (1/s)':>13}{'spread':>8}{'cpu/wall':>10}{'load':>13}"
     )
     summary = []
-    for n in SIZES:
-        rows = records[records[:, 0] == n]
+    for n, tile in runs:
+        rows = records[(records[:, 0] == n) & (records[:, 1] == tile)]
         best, worst = rows[:, 3].min(), rows[:, 3].max()
         ratio = np.mean(rows[:, 4] / rows[:, 3])
         summary.append((n, n / best, worst / best))
@@ -209,8 +217,8 @@ def main():
             f"{n / best:>13.4g}{worst / best:>8.2f}{ratio:>10.2f}"
             f"{rows[:, 5].min():>6.1f}-{rows[:, 5].max():<6.1f}"
         )
-    rate = summary[-1][1]
-    print(f"\nextrapolated at the 1e6 rate of {rate:.4g} samples/s:")
+    rate = summary[len(SIZES) - 1][1]
+    print(f"\nextrapolated at the best 1e6 (one call) rate of {rate:.4g} samples/s:")
     extrapolated = []
     for target in TARGETS:
         seconds = target / rate

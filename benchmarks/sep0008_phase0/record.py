@@ -45,7 +45,9 @@ def new_file(directory: str, script: str, parameters: dict) -> h5py.File:
     handle.attrs["commit"] = _git("rev-parse", "HEAD")
     # Other agents may have uncommitted edits in the worktree: say so.
     handle.attrs["worktree_changes"] = _git("status", "--porcelain") or "none"
-    handle.attrs["command"] = " ".join(sys.argv)
+    # The module invocation, not sys.argv[0] (an absolute path under -m).
+    module = f"benchmarks.sep0008_phase0.{script}"
+    handle.attrs["command"] = " ".join(["python", "-m", module, *sys.argv[1:]])
     handle.attrs["written_utc"] = stamp
     handle.attrs["parameters"] = json.dumps(parameters, indent=1, default=str)
     handle.attrs["written_by"] = "a script written by Claude (Opus 5.5), SEP 8 Task 12"
