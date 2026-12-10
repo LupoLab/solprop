@@ -2900,14 +2900,21 @@ identifiers are those of Part I.
 
 - Phase 0 of §11, 2026-12-10, implemented by Opus 5.5 (AI) for Chris Brahms, the
   contributor revising this SEP. Each part was reviewed against Part I by a separate AI
-  agent before it was accepted: Fable 5.2 (AI) for every part with physics in it, Opus
-  5.5 (AI) for the package scaffold and the memory model, and Sonnet (AI) for some
-  re-reviews of narrow corrections. Several parts were corrected after review; the
-  corrections that changed a decision are listed under *Decisions*.
+  agent before it was accepted. Fable 5.2 (AI) reviewed the tensor and the quadratic
+  polarisation, the forward branches, the degeneracy check, the gauge, the analytic
+  limits, the phase-matching helper, the slab reference and the measurements, and
+  re-reviewed the corrections to the degeneracy check, the phase-matching helper and the
+  measurements. Opus 5.5 (AI), the implementer's model, reviewed the package scaffold,
+  the medium and orientation, the Berreman matrices and the energy identities, and
+  re-reviewed the corrections to the gauge and the analytic limits. Sonnet 5.5 (AI)
+  reviewed the memory model and the hardening of the slab reference. Several parts were
+  corrected after review; the corrections that changed a decision are listed under
+  *Decisions*.
 - Branch `feature/sep-0008-quadratic-crystal-optics`, stacked on the draft of this
-  proposal at commit 8e6ae23e. The phase's commits run from e91f8c38 ("Add the
-  solprop.crystal package and CrystalError (SEP 8 Phase 0)") to the commit that adds this
-  report.
+  proposal at commit 8e6ae23e. The phase's commits start at e91f8c38 ("Add the
+  solprop.crystal package and CrystalError (SEP 8 Phase 0)"). The checks and figures in
+  this report describe the branch at commit c25a7ac7. Corrections made after the final
+  review of the branch are to be recorded in a closing paragraph of this report.
 - **The proposal is not accepted.** Its Status is Draft and its review is in progress.
   SEP 0 §6 starts implementation from an accepted proposal; Phase 0 was implemented
   before acceptance at the contributor's request, so the header's Status and
@@ -2982,28 +2989,33 @@ Each deviation is listed with its reason and with what it costs if it is wrong.
   coefficient is stored as `chi3` with its source. The branch is needed only when a
   quoted $n_2$ is converted, which no Phase 0 code does.
 - **The forward branches are computed as Ritz pairs in the forward subspace, not as
-  eigenvectors of $K$.** §6.1 prescribes the selection by flux, the $Z_0$ scaling and
-  the left vectors from the flux form, and leaves the eigensolver open. The roots and
-  their flux signs come from one batched eigenvalue solve; the two forward vectors come
-  from a Rayleigh–Ritz step in the forward invariant subspace (the range of
-  $(K-b_0)(K-b_1)$, $b_{0,1}$ the backward roots), made flux-orthonormal by
+  eigenvectors of $K$.** (A Ritz pair is the best approximation to an eigenpair within a
+  given subspace, from the eigenproblem projected onto it.) §6.1 prescribes the selection
+  by flux, the $Z_0$ scaling and the left vectors from the flux form, and leaves the
+  eigensolver open. The roots and their flux signs come from one batched eigenvalue solve;
+  the two forward vectors come from a Rayleigh–Ritz step in the forward invariant subspace
+  (the range of $(K-b_0)(K-b_1)$, $b_{0,1}$ the backward roots), made flux-orthonormal by
   construction. The reason is finding F3 below: eigenvectors from a general eigensolver
-  lose flux orthogonality as $\varepsilon\lVert K\rVert/{\rm gap}$ near a degeneracy,
-  which breaks V-M5 and V-M2 at the tolerance §7 states. In the reviewer's check of the
-  Ritz pairs the cross flux stayed at or below 6e-17 and the Maxwell residual at or below
-  1e-15 at every forward gap from 0 to 1e-2 ω/c, and no coincidence threshold is
-  needed. If the Ritz step had a failure mode the tests miss, the solver core would need
-  rework; the gap sweep and the mutants under *Verification* guard it.
-- **V-A2 compares each branch's field with a bound that carries the gap.** §7 sets V-A2
-  by a "norm and conditioning bound". For one branch's own field near a degeneracy the
-  condition number is $\lVert K\rVert/{\rm gap}$ (Davis–Kahan), however the vectors are
-  computed. The test therefore checks the roots and the plane of the two branch fields at
-  rounding times the conditioning, and each branch's electric and magnetic field at
-  rounding times the conditioning times $\max(1,\lVert K\rVert/{\rm gap})$, with samples
-  closer than about 6e-4 ω/c to a degeneracy excluded (a factor capped at 1e4). Without
-  the gap factor the per-branch comparison reached 1.19 of its bound at a gap of
-  3.3e-3 ω/c. The cost, if the cap is wrong, is a test that sees less near a degeneracy,
-  where the public constructor refuses runs anyway.
+  lose flux orthogonality as $\epsilon_{\rm mach}\lVert K\rVert/{\rm gap}$ near a
+  degeneracy, where $\epsilon_{\rm mach}=2.2\times10^{-16}$ is the binary64 machine
+  epsilon and gap the distance between the two forward roots; this breaks V-M5 and V-M2 at
+  the tolerance §7 states. The reviewer's prototype of the Ritz step kept the cross flux
+  at or below 2e-16 and the Maxwell residual at or below 2.4e-15 at every forward gap from
+  0 to 1e-2 ω/c; its re-review of the implemented step found at most 6e-17 and 1e-15 at
+  every gap it tested. No coincidence threshold is needed. If the Ritz step had a failure
+  mode the tests miss, the solver core would need rework; the gap sweep and the deliberate
+  code errors of *Verification* guard it.
+- **V-A2 compares each branch's field with a bound that carries the gap.** §7 sets V-A2 by
+  a "norm and conditioning bound". For one branch's own field near a degeneracy the
+  condition number is $\lVert K\rVert/{\rm gap}$ (the Davis–Kahan theorem, which bounds
+  the rotation of an eigenvector by the perturbation over the gap to the nearest other
+  eigenvalue), however the vectors are computed. The test therefore checks the roots and
+  the plane of the two branch fields at rounding times the conditioning, and each branch's
+  electric and magnetic field at rounding times the conditioning times $\max(1,\lVert
+  K\rVert/{\rm gap})$, with samples closer than about 6e-4 ω/c to a degeneracy excluded (a
+  factor capped at 1e4). Without the gap factor the per-branch comparison reached 1.19 of
+  its bound at a gap of 3.3e-3 ω/c. The cost, if the cap is wrong, is a test that sees
+  less near a degeneracy, where the public constructor refuses runs anyway.
 - **V-M2 is run on a weakly birefringent sample, not "just inside the degeneracy
   margin".** The margin has no value (Appendix E). The test uses a uniaxial crystal with
   $n_e-n_o=10^{-6}$ at $\theta=\pi/4$, a forward gap between 1e-7 and 1e-6 ω/c.
@@ -3031,18 +3043,23 @@ Each deviation is listed with its reason and with what it costs if it is wrong.
   sampling interval with a bounded minimiser for the extremum that moves the quantity
   towards zero. The phase-matching scan is also extended by one sample beyond each end,
   so that an extremum at or just inside an end is found. The cost is about 31 solver
-  calls per scan sample in the helper (494 at 16 samples, 1959 at 64), against about one,
+  calls per scan sample in the helper (494 at 16 samples, 1959 at 64; 0.11 s and 0.42 s
+  in the implementer's runs on a loaded machine), against about one,
   and 85 to 110 model evaluations per band sample in the degeneracy check (0.06–0.31 s
   for 16–64 samples with inexpensive models).
 - **The phase-matching helper decides signs against a rounding bound, not against the
   tolerance.** §5.4 uses the tangential tolerance to decide whether a critical point is a
   zero, and says nothing of how the sign of $\Delta k$ is decided. Phase 0 gives a value
   of $\Delta k$ a sign only where it exceeds a computed rounding bound
-  $\sigma=64\,\epsilon\sum_r\max(1,\varepsilon_{\max}(\omega_r))\,\omega_r/c$, with
-  $\epsilon$ the binary64 unit roundoff and $\varepsilon_{\max}$ the largest principal
-  permittivity at wave $r$. For BBO at 800 nm $\sigma$ is 1.26e-6 rad/m, about 37 times
-  the measured noise of $\Delta k$ (3.4e-8 rad/m peak to peak) and seven to nine orders
-  of magnitude below $\pi/L$ for crystals 1 mm to 10 cm long. The rules are:
+  $\sigma=64\,\epsilon_{\rm mach}\sum_r\max(1,\varepsilon_{\max}(\omega_r))\,\omega_r/c$,
+  with $\epsilon_{\rm mach}=2.2\times10^{-16}$ the binary64 machine epsilon and
+  $\varepsilon_{\max}$ the largest principal permittivity at wave $r$. For BBO at 800 nm
+  $\sigma$ is 1.26e-6 rad/m, seven to nine orders of magnitude below $\pi/L$ for
+  crystals 1 mm to 10 cm long. The phase-matching reviewer measured the rounding noise of
+  a constant $\Delta k$ there as 3.4e-8 rad/m peak to peak over 4001 angles (standard
+  deviation 5e-9 rad/m), so $\sigma$ is about 37 times it; a second, independent
+  measurement by the reviewer of this report gave 3.0–3.1e-8 rad/m over 401 angles
+  (40–42 times). The rules are:
   - every sign change resolved above $\sigma$ is a crossing, whatever the tolerance;
   - the tolerance classifies critical points only: one on the near side of zero is a
     tangential zero if $|\Delta k|$ is at most the tolerance and a near miss otherwise;
@@ -3051,16 +3068,26 @@ Each deviation is listed with its reason and with what it costs if it is wrong.
     resolved, is one tangential zero;
   - an extremum is accepted only where $\Delta k$ differs from both ends of its bracket by
     more than $2\sigma$, so a $\Delta k$ independent of $\theta$ has none;
-  - an interval end with $|\Delta k|$ within the tolerance is an endpoint zero, under
-    the rule stated in the helper's docstring (see *Limitations* for a known gap).
+    - an interval end with $|\Delta k|$ at most the tolerance is an endpoint zero (a zero
+    just beyond it) unless a crossing or tangential zero lies between it and the nearest
+    sample beyond the tolerance, extrema beyond zero included. If no sample lies beyond
+    the tolerance, an end is an endpoint only where $|\Delta k|$ falls outwards across
+    it, judged against the extra sample one step beyond that end. This rule has a known
+    defect (*Limitations*).
 
   Through a merger of two crossings the reports therefore run: two crossings while the
   depth of the dip beyond zero exceeds $\sigma$, then one tangential zero, then a near
-  miss once the closest approach lies beyond the tolerance. Measured: crossings down to
-  a depth of 1.01–1.05 $\sigma$ and a tangential zero from 0.95 $\sigma$; at 1.3 $\sigma$
-  the two crossings are 1.5e-6 rad apart and each within 1e-9 rad of the closed form; no
-  gap or duplicate report at 5 to 200 scan samples. An ordinary crossing is located to
-  1e-14 rad and a tangency to 3.3–4.7e-8 rad, the minimiser's limit. If this is wrong,
+  miss once the closest approach lies beyond the tolerance. The phase-matching reviewer
+  measured this sequence on two synthetic extrema, at 25 depths from $-3\sigma$ to
+  $+3\sigma$: on a steep one (curvature 4e6 rad/m per rad², 5 to 150 scan samples), two
+  crossings down to a depth of 1.01 $\sigma$ and a tangential zero from 0.95 $\sigma$; on
+  a shallow one (16 to 200 samples), crossings down to 1.05 $\sigma$ and a tangential
+  zero from 0.60 $\sigma$; at 1.3 $\sigma$ the two crossings are 1.5e-6 rad apart and each
+  within 1e-9 rad of the closed form; no gap or duplicate report in either sweep. The
+  implementer's tests, on a medium with $\sigma$ = 9.18e-7 rad/m, find two crossings at
+  1.4 $\sigma$ and one tangential zero at 0.96 $\sigma$, the same at 5, 7, 12 and 64 scan
+  samples. An ordinary crossing is located to 1e-14 rad and a tangency to 3.3–4.7e-8 rad,
+  the minimiser's limit. If this is wrong,
   the cost is reports finer than the tolerance asks for; the alternative loses real
   zeros (finding F18).
 - **The phase-matching helper refuses what §5.4 does not mention:** a tolerance at or
@@ -3069,7 +3096,8 @@ Each deviation is listed with its reason and with what it costs if it is wrong.
 
 #### Decisions
 
-Choices that the proposal leaves open. None was recorded as an ADR.
+Choices that the proposal leaves open. None was recorded as an architecture decision
+record (ADR).
 
 - **`from_wave_normal` and its convention.** In the principal frame (axes 1, 2, 3) the
   laboratory $z$ axis has polar angle `theta` from axis 3 and azimuth `phi` from axis 1
@@ -3135,15 +3163,15 @@ Choices that the proposal leaves open. None was recorded as an ADR.
   range warning (*Limitations*, Q15).
 - **`CrystalError` subclasses `SolpropError` and `ValueError`,** as the other refusal
   errors of solprop do.
-- **The order and sign rule.** `GAUGE_RULE` is `"sep8-slow-first-anchor-xyz-1"`.
-  `anchor_signs` follows §6.3 part 3 as written, refusing a column with any component
-  within the tolerance of the half-largest threshold (finding F12). `apply_gauge`
-  multiplies $\mathbf e_j$ and $\mathbf h_j$ by one sign per branch and sample. Beyond
-  §6.3 it refuses, by name: an anchor whose $h_z$ is not exactly zero (a necessary, not
-  sufficient, test that the anchor is at $\mathbf q=0$); a table that is not slow
-  first; a column whose axial flux $e_xh_y-e_yh_x$ is not positive (an inconsistent
-  sign of $\mathbf e$ and $\mathbf h$); a vanishing column; and complex or non-finite
-  entries.
+- **The order and sign rule** (Part I's gauge and labelling rule, §6.3). `GAUGE_RULE` is
+  `"sep8-slow-first-anchor-xyz-1"`. `anchor_signs` follows §6.3 part 3 as written,
+  refusing a column with any component within the tolerance of the half-largest threshold
+  (finding F12). `apply_gauge` multiplies $\mathbf e_j$ and $\mathbf h_j$ by one sign per
+  branch and sample. Beyond §6.3 it refuses, by name: an anchor whose $h_z$ is not exactly
+  zero (a necessary, not sufficient, test that the anchor is at $\mathbf q=0$); a table
+  that is not slow first; a column whose axial flux $e_xh_y-e_yh_x$ is not positive (an
+  inconsistent sign of $\mathbf e$ and $\mathbf h$); a vanishing column; and complex or
+  non-finite entries.
 - **`branch_coupling(d_lab, *, e_3, e_1, e_2)` is keyword-only.** `e_3` takes the
   polarisation index. The same contraction serves waves 1 and 2 only because the
   model's tensor is Kleinman-symmetric.
@@ -3153,7 +3181,8 @@ Choices that the proposal leaves open. None was recorded as an ADR.
   The walk-off is the unsigned angle between $\mathbf S$ and $\mathbf k$ of each wave, in
   $[0,\pi/2)$; its direction is not returned. The group delay is a centred difference in
   $\omega$ with relative step 1e-5. The solver's separation margin inside the helper is
-  an internal 1e-3 ω/c, which never binds at $\mathbf q=0$. Labels are root order: in a
+  an internal 1e-3 ω/c, which binds at $\mathbf q=0$ only for a principal index below
+  about 5e-4, which the helper refuses. Labels are root order: in a
   biaxial principal plane they swap polarisation at an optic axis (finding F11).
 - **The memory model** counts the five allocations of §6.8 only, in exact bytes: state
   $32N$, tables $48N$, operator $32N$, stepper $32N$ times the number of registers
@@ -3161,8 +3190,8 @@ Choices that the proposal leaves open. None was recorded as an ADR.
   axes and $48N$ unpadded, for $N$ samples.
 - **Measurement conventions.** In the measurements, $\gamma=\chi^{(2)}=2d$, and a generic
   tensor is normalised to $\max|\chi_{ijk}|=\gamma$ in the principal frame. The intensity
-  is the pumped branch's axial flux inside the crystal, $\tfrac12\varepsilon_0c|a|^2$, with
-  no Fresnel factor. The phase the forward model omits is split into the driven
+  is the pumped branch's axial flux inside the crystal, $\tfrac12\varepsilon_0c|a|^2$,
+  with no Fresnel factor. The phase the forward model omits is split into the driven
   $E_z(2\omega)$ and the backward cascade by local formulas, checked by closure against
   the slab (residual below 4e-4 of the omitted part), because the slab has no switch for
   the longitudinal feedback alone.
@@ -3215,15 +3244,16 @@ others were not traced.
   below cutoff), so the separation margin, or the cutoff fraction of §4.5 condition 2,
   must lie well above it. Proposal: add a row, or state that the cutoff fraction
   subsumes it.
-- **F3 — §6.1, §7 (V-M1, V-M5, V-M2, V-A2).** "Backward error times condition number"
-  does not bound the source identity for a general eigensolver: the eigenvector matrix's
+- **F3 — §6.1, §7 (V-M1, V-M5, V-M2, V-A2).** "Backward error times condition number" does
+  not bound the source identity for a general eigensolver: the eigenvector matrix's
   condition number stays near 1.5 at a degeneracy, while the computed forward pair loses
-  flux orthogonality as $\varepsilon\lVert K\rVert/{\rm gap}$ (measured 9e-13, 7e-10,
-  2e-7 and 0.14 at $\Delta n$ = 1e-3, 1e-6, 1e-9 and 0; the V-M5 error reached 458
-  $\varepsilon\,{\rm cond}$ where $\lVert K\rVert/{\rm gap}=588$). Proposal: §6.1
+  flux orthogonality as $\epsilon_{\rm mach}\lVert K\rVert/{\rm gap}$ (measured 9e-13,
+  7e-10, 2e-7 and 0.14 at $\Delta n$ = 1e-3, 1e-6, 1e-9 and 0; the V-M5 error reached 458
+  $\epsilon_{\rm mach}\,{\rm cond}$ where $\lVert K\rVert/{\rm gap}=588$). Proposal: §6.1
   prescribes a solver whose forward pair is flux-orthonormal by construction (Phase 0's
-  Ritz pairs: V-M5 within 3.3 $\varepsilon\,{\rm cond}$ over 19,000 random samples), and
-  V-A2's per-branch tolerance names the factor $\max(1,\lVert K\rVert/{\rm gap})$.
+  Ritz pairs: V-M5 within 3.3 $\epsilon_{\rm mach}\,{\rm cond}$ over 19,000 random
+  samples), and V-A2's per-branch tolerance names the factor $\max(1,\lVert K\rVert/{\rm
+  gap})$.
 - **F4 — §6.3 part 1.** "A frequency in the band where the birefringence vanishes (two
   principal indices equal) is refused" refuses every uniaxial crystal, whose ordinary
   pair is identically equal. Proposal: exempt that pair, whose degeneracy is the optic
@@ -3283,13 +3313,14 @@ others were not traced.
   field relative to the peak. Proposal: state the size per term. The paragraph was
   drafted by Claude (Opus 5.5) on 2026-12-01, and this sentence's wording by Claude
   (Fable 5.2) on 2026-12-10.
-- **F16 — §4.9, §5.5.** "Moving $\omega_0$ to the nearest commensurate value is
-  harmless" was not borne out without a collar. Moving $\omega_0$ puts the pulse's
-  carrier between frequency samples, and on the existing envelope route without collar or
-  absorber the run then errs by an amount of order $r$ (measurement 3). With the grid's
-  default collar the carrier-dependent part fell below 4e-8 of the band's peak for the
-  one pulse tested. Proposal: §5.5 moves $\omega_0$ only where the grid has a collar, or
-  states the cost; Q4. Drafted by Claude (Opus 5.5) on 2026-12-01.
+- **F16 — §4.9, §5.5.** "Moving $\omega_0$ to the nearest commensurate value is harmless"
+  was not borne out without a collar. Moving $\omega_0$ puts the pulse's carrier between
+  frequency samples, and on the existing envelope route without collar or absorber the run
+  then errs by an amount of order $r$ (measurement 3). With the grid's default collar and
+  the route's default absorber the carrier-dependent part fell below 4e-8 of the band's
+  peak for the one pulse tested (1.0e-7 with the collar alone). Proposal: §5.5 moves
+  $\omega_0$ only where the grid has a collar, or states the cost; Q4. Drafted by Claude
+  (Opus 5.5) on 2026-12-01.
 - **F17 — §5.5, §4.8.** When construction moves $\omega_0$, the frame's reference
   frequency must stay the physical carrier. The existing default frame takes $\beta_1$
   at the grid's $\omega_0$ (read in the code, not measured), so the move would delay
@@ -3305,15 +3336,14 @@ others were not traced.
 
 #### Verification
 
-**Branch check.** Run once at commit c25a7ac7 by Claude (the session that coordinated
-the phase), on a laptop shared with other jobs:
+**Branch check.** Run once at commit c25a7ac7 by Claude (AI) on a loaded laptop:
 
 - `ruff check .`, `ruff format --check .`, `poe docstrings`, `codespell`, `poe reuse`
   and `poe size-check`: each exited 0.
 - `basedpyright`: 0 errors and 2 warnings, both in `src/solprop/calibration/child.py`
-  (lines 220 and 314: `solprop_native._core` could not be resolved from source). This
-  branch does not change that file, and the native package was not built in the
-  environment used, so this is not a clean pass.
+  (lines 220 and 314: `solprop_native._core`, a compiled module, could not be resolved
+  from source). This branch does not change that file. The native package was installed
+  and its tests ran in the full suite below.
 - The documentation build from clean (`sphinx-build -E -W -n --keep-going`): 0 warnings,
   after 34 warnings in the crystal docstrings were fixed (an indentation error in one
   module docstring, and cross-references that did not name the objects' home modules).
@@ -3321,67 +3351,83 @@ the phase), on a laptop shared with other jobs:
 - `pytest -n auto tests/crystal tests/nonlinear/test_quadratic.py tests/test_seps.py
   tests/test_layers.py tests/test_structure_figures.py tests/test_api_reference.py
   --cov --cov-branch` (plain `--cov`, since the per-module `--cov=` form fails at test
-  collection in this environment): 1425 passed, 3 skipped, and 4 expected failures that
-  were already in the suite. Each new module is covered to 100 % of statements and
+  collection in this environment): 1425 passed, 3 skipped, and 4 expected failures
+  (tests marked as known failures). Each new module is covered to 100 % of statements and
   branches: `crystal/__init__.py` 8 statements, `branches.py` 148, `gauge.py` 247,
   `limits.py` 108, `medium.py` 136, `memory.py` 38, `phase_matching.py` 191,
   `tensor.py` 44, `nonlinear/quadratic.py` 30.
-- `tests/crystal` with hypothesis seeds 1, 2 and 3: 449 passed each time.
-- The full suite, once: 21689 passed, 58 skipped, 5 expected failures and **2 failed**:
+- `tests/crystal` with hypothesis seeds 1, 2 and 3 (the property-based tests draw their
+  random examples from the seed, so each seed runs different examples): 449 passed each
+  time.
+- The full suite, once, as `pytest -n auto -q` with the repository's default options,
+  which deselect the slow, GPU and benchmark lanes (`-m 'not slow and not gpu and not
+  benchmark'`): 21689 passed, 58 skipped, 5 expected failures and **2 failed**:
   - `tests/test_sol.py::test_nothing_public_in_a_home_module_is_forgotten[nonlinear]`:
     `kerr_polarisation` and `quadratic_polarisation` are public in `solprop.nonlinear`
     but are neither in the session namespace `solprop.sol` nor in that test's table of
     deliberate exclusions. This is a defect of this branch, open when this report was
     written, to be fixed before the branch is offered for review.
-  - `tests/backends/test_native_march_rows.py::test_rows_every_third_step_are_the_reference_s`:
+  -
+    `tests/backends/test_native_march_rows.py::test_rows_every_third_step_are_the_reference_s`:
     the native and reference row positions differed by 2.5e-14 m against a tolerance of
     2e-14 m (1e-10 of the run's length). It is intermittent: it failed once in the full
     run and once in 15 runs on its own. This branch changes nothing under `native/`,
-    `src/solprop/backends` or `tests/backends`; it is reported, not changed.
+    `src/solprop/backends` or `tests/backends`; it is reported, not changed, and an issue
+    is owed for it (*Handoff*).
 
 `uv run poe check`, the gate that continuous integration runs, was not run locally, as
-`AGENTS.md` prescribes. No run was made on a GPU: Phase 0 adds no route.
+`AGENTS.md` prescribes. The slow lane and a GPU were not run: Phase 0 adds no route.
+The axis-name strings of the annotations were not checked against the table of
+`docs/dev/conventions.md` §6 in full; one name, `n_axes`, is not in it.
 
 **During development.** Each part was written test first: its tests failed before the
-module existed and passed after. Each part's module reached 100 % of statements and
-branches with its own tests. Each test group was checked against at least one deliberate
-error in the code (a mutant), and the tests named below failed on it. One hypothesis
+module existed and passed after, except the energy identities (V-M6, V-K2), which test
+existing code and passed at once by design. Each part's module reached 100 % of
+statements and branches with its own tests. Each test group was checked against at least
+one deliberate error in the code (a mutant), and its tests failed on it. Six mutants of
+the phase-matching helper survived its tests and were argued equivalent by the
+implementer. The reviewer found a case that kills one of them (a dip with
+$n_e(2\omega)=1.4999$, interval $(\pi/2-0.024,\pi/2+0.224)$, 3 scan samples, tolerance
+100 rad/m, which gives an endpoint at 1.546796 rad and a crossing at 1.59533 rad); no
+test pins it yet. One hypothesis
 example of the degeneracy tests failed once, and one run of `tests/crystal` had two
 unidentified failures; neither recurred in later runs (including the three seeded runs
 above) or was reproduced. Both happened while other parts of the package were being
 rewritten in the same working tree, which is the likely but unconfirmed cause.
 
-**Tests, their references and measured errors.** "Worst" is the largest departure seen
-as a fraction of the test's bound; property tests were also run at 1000 examples where
-stated. "Reviewer" marks a value that the reviewing agent reproduced with its own
-calculation; the others were run by the implementer and reviewed as code.
+**Tests, their references and measured errors.** "Worst" is the largest departure seen as
+a fraction of the test's bound; an entry "$x$ against $y$" gives instead the measured
+departure and its bound in the test's own measure. Property tests were also run at 1000
+examples where stated. "Reviewer" marks a value that the reviewing agent reproduced with
+its own calculation; the others were run by the implementer and reviewed as code.
 
 | Row | Reference | Worst / bound | Reviewer |
 |---|---|---|---|
-| V-A1 | Explicit 3×3×3 sum (2000 random draws); two-tone phasors at $\omega_1+\omega_2$ and $2\omega_1$ by FFT | 0.30; 4.4e-4 and 3.5e-4 | Reviewed |
+| V-A1 | Explicit 3×3×3 sum (2000 random draws); two-tone phasors at $\omega_1+\omega_2$ and $2\omega_1$ by fast Fourier transform (FFT) | 0.30; 4.4e-4 and 3.5e-4 | Reviewed |
 | V-A2 | Common rotation about $z$: roots, plane of the fields, each branch's $\mathbf e$ and $\mathbf h$ (1000 examples; 19,002 samples for the fields) | 0.015; 0.0089; 0.0035 (0.0044 over 19,002 samples). Mixing the two fields by 0.1 rad, or scaling them, fails on every sample | Reviewed |
-| V-A3 | 3m form from the joint null space of the group's operations (dimension 4); invariance under the threefold axis and the mirror | ≤ 0.016; a forbidden $d_{11}$ departs by 0.17–0.23, over 1e6 times the bound | Rotation identity reproduced |
+| V-A3 | 3m form from the joint null space of the group's operations (dimension 4); invariance under the threefold axis and the mirror | ≤ 0.016; a forbidden $d_{11}$ departs from invariance by 0.17 (threefold axis) and 0.23 (mirror), over 1e6 times the bound | Rotation identity reproduced |
 | V-A4 | $d_{31}\ne d_{15}$ refused by name; `symmetrise=True` gives the symmetric part and records its defect | Exact | Reviewed |
-| V-M1 | $n^{-2}$ an eigenvalue of $Q\varepsilon^{-1}Q$ with $\varepsilon\mathbf e$ its eigenvector; plane-wave Maxwell equations; unit flux; uniaxial $n_o$, $n_e$ and $n(\theta)$; isotropic pair; flux selection where both extraordinary roots share a sign; forward gaps 0 to 1e-3 ω/c at $\mathbf q=0$ and oblique | 0.042 / 0.032; 0.019; 0.10; 0.004; ≤ 0.023; 0.043; ≤ 0.010 | An independent 3×3 wave-equation construction agreed to 1e-15; $K$, $C$ and $G$ re-derived entry by entry |
-| V-M1, Berreman | Curl equations written out per component (256 samples, propagating and evanescent); $GK$ symmetric; $\psi^\dagger G\psi=4S_z$; isotropic $K^2=k_z^2$ | 0.056; 0.082; 0.010; 0.063 | As above |
+| V-M1 | $n^{-2}$ an eigenvalue of $Q\varepsilon^{-1}Q$ with $\varepsilon\mathbf e$ its eigenvector; plane-wave Maxwell equations; unit flux; uniaxial $n_o$, $n_e$ and $n(\theta)$; isotropic pair; flux selection where both extraordinary roots share a sign; forward gaps 0 to 1e-3 ω/c at $\mathbf q=0$ and oblique | eigenvalue 0.042, eigenvector 0.032; Maxwell 0.019; unit flux 0.10; uniaxial 0.004; isotropic pair ≤ 0.023; flux selection 0.043; gap sweep ≤ 0.010 | An independent 3×3 wave-equation construction agreed to 1e-15; $K$, $C$ and $G$ re-derived entry by entry |
+| V-M1, Berreman | Curl equations written out per component (256 samples, propagating and evanescent); $GK$ symmetric; $\psi^\dagger G\psi=4S_z$; isotropic $K^2=k_z^2$ | curl 0.056; symmetry 0.082; flux 0.010; isotropic 0.063 | As above |
 | V-M2 | Left vectors $v_j^\dagger G/(4w_j)$ against the inverted eigenvector matrix, $n_e-n_o=10^{-6}$ | 0.027 | Reviewed |
 | V-M3 | $\lvert\mathbf e\rvert^2=1/n$ and the drive $\omega\widetilde P/(2\varepsilon_0cn)$, isotropic, $\mathbf q=0$ | Exact; 0.031 | Reviewed |
-| V-M4 | Imaginary part of the recomputed eigenvectors after one phase is removed | Exactly zero | Reviewed |
-| V-M5 | Forward rows of $L_+C$ from the inverted eigenvector matrix against `source_map` | 0.050 (≤ 3.3 $\varepsilon\,{\rm cond}$ over 19,000 samples, bound 128) | Ritz pairs prototyped and checked by the reviewer |
+| V-M4 | Imaginary part of the recomputed eigenvectors after one phase is removed | Exactly zero. The second half of the test checks the eigensolver library, not this solver | Reviewed |
+| V-M5 | Forward rows of $L_+C$ from the inverted eigenvector matrix against `source_map` | 0.050 (≤ 3.3 $\epsilon_{\rm mach}\,{\rm cond}$ over 19,000 samples, bound 128) | Ritz pairs prototyped and checked by the reviewer |
 | V-M6 | Per sample: $\varepsilon_0c\,{\rm Re}(a^\dagger\partial_za)=-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$; total over 12 populated bins of a 512-point grid, dispersive biaxial, $\chi^{(2)}$ and Kerr | 0.023; total 2.4e-16 relative against a bound of 7.9e-11. A non-Kleinman tensor gives 9.6e-3 | Identities re-derived |
 | V-K2 | Two-tone $\omega$ and $3\omega$ phasors against Appendix C.2; the sum, zero, and $+3/4$ without the third-harmonic product | 6.1e-4, 7.2e-4; 3.9e-4; 3.9e-4 | Identities re-derived |
 | V-G1 | Random signs per sample and branch on a 5 × 7 grid (700–900 nm, $\lvert k_x\rvert\le0.2\,\omega/c$), tilted dispersive uniaxial crystal | Byte-identical tables; the solver's signs differed from the rule's on 50 % of entries; least $\lvert\hat{\mathbf e}_j\cdot\hat{\mathbf e}_j^{\rm a}\rvert$ 0.988 | Byte identity and the sign bound along a walk reproduced |
-| V-G2 | The anchor's own signs reversed (three sign sets); $F_Ea$ and $F_Ha$ for fixed amplitudes | Byte-identical | As above |
+| V-G2 | The anchor's own signs reversed (three sign sets); $F_Ea$ and $F_Ha$ for fixed amplitudes | Byte-identical. Three refusal tests do not pin which refusal fired | As above |
 | V-G3 | Isotropic medium; uniaxial at $\theta=0$; axis 3 mrad from $z$ with a 10 mrad cone; synthetic crossing, pair and tangency of $n_e-n_o$; a dispersive biaxial axis sweeping through the cone between samples | Each refused, naming direction and frequency; admitted at 13 mrad and refused at 11 mrad (cone 10, margin 2) | The residual limit below confirmed by the reviewer's probes |
 | V-G6 | Closed-form type I angle; a sum-frequency angle; interior tangency; endpoint; near miss; pair of crossings; BBO type I at 800 nm against optmat's 29.226° | 3.1e-14 rad against 2.2e-12; tangency located to 3.3–4.7e-8 rad against 8.9e-7; a pair of crossings at a depth of 1.3 $\sigma$ each within 1e-9 rad; BBO 29.2256° (±0.002°) | Angle to 1e-14 rad, walk-off to 1e-15 rad, group delay to 3e-11, slope to 3e-10; BBO 29.22561° and walk-off 67.8 mrad |
-| §4.11 limits | Manley–Rowe and intensity under strong depletion; sinc² against the ODE at $\Delta kL\in\{0,\pm3.2,\pm10\}$; $\cosh^2(gL)$; cascaded phase at $\Delta kL=\pm200$; coupled-wave coefficients against the projected equation (`quadratic_polarisation`, FFT, `source_map`) | ≤ 0.012; 0.20–0.82; 0.066; 0.082 (relative error 5.7e-4); 1.9e-3 and 8.3e-4 | Every formula re-derived; $d_{\rm eff}$ of class 3m (ooe, eoe) to 15 digits; projection ratios 1 to 1e-15 |
-| Slab | Linear phase against an independent root; sinc² with the leading depletion term; net flux, rotated biaxial at oblique $\mathbf q$, 1.13 % conversion; backward flux against $I^2$; first-order harmonic against $K$ and $C$ typed from §4.2; the $\chi^{(2)}_{zxx}$ phase of §4.6 at 1e-4 rad, with and without the rectified field | 7e-15 and 5e-14 against 1.1e-11; ≤ 0.17; 6.4e-16 relative against 2e-7; 1.8e-5 against 4e-3; 6.4e-9 to 2.7e-8 relative against 1.2e-6; 3.1e-6 and 6.9e-6 relative against 1e-3 | Closed forms re-derived; first-order match to 1e-8; depletion coefficients −2/3 and −2.09526 reproduced |
+| §4.11 limits | Manley–Rowe and intensity under strong depletion; sinc² against the ODE at $\Delta kL\in\{0,\pm3.2,\pm10\}$; $\cosh^2(gL)$; cascaded phase at $\Delta kL=\pm200$; coupled-wave coefficients against the projected equation (`quadratic_polarisation`, FFT, `source_map`); the value test of `shg_undepleted_intensity` repeats its formula | ≤ 0.012; 0.20–0.82; 0.066; 0.082 (relative error 5.7e-4); 1.9e-3 and 8.3e-4 | Every formula re-derived; $d_{\rm eff}$ of class 3m (ooe, eoe) to 15 digits; projection ratios 1 to 1e-15 |
+| Slab | Linear phase against an independent root; sinc² with the leading depletion term; net flux, rotated biaxial at oblique $\mathbf q$, 1.13 % conversion; backward flux against $I^2$; first-order harmonic against $K$ and $C$ typed from §4.2; the $\chi^{(2)}_{zxx}$ phase of §4.6 at 1e-4 rad, with and without the rectified field | 7e-15 and 5e-14 against 1.1e-11; ≤ 0.17; 6.4e-16 relative against 2e-7; 1.8e-5 against 4e-3; 6.4e-9 to 2.7e-8 relative against 1.2e-6; 3.1e-6 and 6.9e-6 relative against 1e-3 | Closed forms re-derived; first-order match to 1e-8; depletion coefficients −2/3 and −2.09526 reproduced. The flux test runs the boundary-value solver at a tolerance of 1e-8, not its default 1e-10 (the same fluxes to 1e-15, 2 s against 30 s) |
 | §6.8 | The memory table | 2.4 % against the table's two-figure rounding (5 %) | Table recomputed |
 
 The energy identity (V-M6) cannot see an error that keeps $\mathbf P$ the gradient of
 some potential, such as a Kerr term evaluated on the transverse field only or a tensor
-left unrotated; the Kerr case was tried and passes V-M6. Those errors are caught by V-A1
-to V-A3 and the projected-equation test of §4.11, and in Phase 2 by V-K1.
+left unrotated; the Kerr case was tried and passes V-M6. Those errors should be caught
+by V-A1 to V-A3 and the projected-equation test of §4.11, and in Phase 2 by V-K1; this
+was not confirmed by a failing test in Phase 0.
 
 **Measurement 1 — the omitted longitudinal feedback (§4.6, Q3).** Slab reference
 against the forward model (the plane-wave coupled equations of the two forward branches
@@ -3395,11 +3441,13 @@ from the slab normal, ordinary pump, wave normal 50–70° from the axis, with o
 random Kleinman tensor and with 300 random tensors (local formulas only, at 0°).
 
 The phase that the forward model omits is a local rate proportional to $\gamma^2I$ and to
-length: checked over $I$ = 28–2829 GW/cm², $\gamma$ = 1–16 pm/V at $\mathbf q=0$, and
-$L$ = 5–42 µm in three cases, constant to 1e-3. At $\mathbf q=0$ the slab reproduces the
+length: checked over $I$ = 28–2829 GW/cm², $\gamma$ = 1–16 pm/V at $\mathbf q=0$, and $L$
+= 5–42 µm in three cases, constant to 1e-3. At $\mathbf q=0$ the slab reproduces the
 closed forms of §4.6 to a relative 6.7e-7 (the $2\omega$ route) and 1.5e-6 (with the
-rectified field) at 1e-4 rad; the forward model gives zero there. The driven
-$E_z(2\omega)$ is 93–100 % of the omitted phase and the backward cascade the rest.
+rectified field), at phases of 4.4e-5 and 1.0e-4 rad; the forward model gives zero there.
+The driven $E_z(2\omega)$ is 93–100 % of the omitted phase and the backward cascade the
+rest. The table gives rates per unit: they are scaled from runs at $\gamma=4$ pm/V and
+126–544 GW/cm², not run at 10 GW/cm².
 
 | Case, $\chi^{(2)}=1$ pm/V, 10 GW/cm² | Omitted phase (rad/mm) | The same at $d=1$ pm/V |
 |---|---|---|
@@ -3415,14 +3463,14 @@ no checked dispersion data were used, and geometries near phase matching, degene
 grazing incidence were not tested. The slab was solved at a length of 10.5 µm for the
 angle tables, with a solver check (tolerances 1e-9 and 1e-10 give the same phase).
 
-**Measurement 2 — the batched eigenproblem rate (§6.8).** `forward_branches` on
-per-sample inputs: a rotated biaxial crystal (principal permittivities 2.20, 2.40, 2.70
-at 800 nm, each times $1+0.02(\omega/\omega_0)^2$), $\omega$ uniform over 0.6–1.6 of the
-800 nm value, $\mathbf q$ uniform over $|\mathbf q|\le0.4\,\omega/c$. Machine: Apple M5 Max,
-18 logical CPUs (6 performance and 12 efficiency cores), 64 GiB, macOS, Python 3.14,
-NumPy 2.5.2 with Apple Accelerate; one thread (process CPU time equal to wall time in
-every call). **The machine was shared with other jobs** (one-minute load average 3.3–4.1
-in the quoted run).
+**Measurement 2 — the batched eigenproblem rate (§6.8).** `forward_branches` on per-sample
+inputs: a rotated biaxial crystal (principal permittivities 2.20, 2.40, 2.70 at 800 nm,
+each times $1+0.02(\omega/\omega_0)^2$), $\omega$ uniform over 0.6–1.6 of the 800 nm
+value, $\mathbf q$ uniform over $|\mathbf q|\le0.4\,\omega/c$. Machine: Apple M5 Max, 18
+logical CPUs (6 performance and 12 efficiency cores), 64 GiB, macOS, Python 3.14, NumPy
+2.5.2 with Apple Accelerate; one thread (process CPU time equal to wall time in every
+call). **The machine was shared with other jobs** (one-minute load average 3.3–4.1 in the
+quoted run).
 
 | Samples | Samples per call | Best of 3 (s) | Rate (samples/s) | Worst / best |
 |---|---|---|---|---|
@@ -3437,16 +3485,17 @@ call and unchanged when 1e6 samples are split into calls of 2.5e5. Three runs at
 4 s and 1.3e8 about 17 min single-threaded, in tiles of at most a few 1e6 samples (1.3 kB
 per sample at peak). Threads, the degeneracy check and the gauge were not timed.
 
-**Measurement 3 — an incommensurate carrier on the existing envelope route (§4.9, Q4).**
-A mode-averaged argon capillary (75 µm radius, 1 bar, 5 cm), a Gaussian pulse at 800 nm
-(30 fs, 50 µJ, $B$ about 0.7), band 150 nm to 3 µm, third-harmonic Kerr term on; fixed
-steps (200 without a collar, 2500 with the collar, which the route refuses to take in 200
-explicit steps). Requested windows of 133.9, 189.4 and 267.9 fs put the input's edge field
-$r$ at 1e-3, 1e-6 and 1e-12 of the peak. Three carriers per window: the pulse's own
-(`given`), the nearest multiple of $2\pi/T$ (`on`) and a quarter step off (`quarter`);
-each repeated with the Kerr term off. Each run is compared with a run on a window twice
-as long with the same $\omega_0$, inside the requested window. No code was changed: the
-grid takes an explicit $\omega_0$, time step and collar.
+**Measurement 3 — an incommensurate carrier on the existing envelope route (§4.9, Q4).** A
+mode-averaged argon capillary (75 µm radius, 1 bar, 5 cm), a Gaussian pulse at 800 nm (30
+fs, 50 µJ, B-integral, the accumulated nonlinear phase, about 0.7), band 150 nm to 3 µm,
+third-harmonic Kerr term on; fixed steps (200 without a collar, 2500 with the collar,
+which the route refuses to take in 200 explicit steps). Requested windows of 133.9, 189.4
+and 267.9 fs put the input's edge field $r$ at 1e-3, 1e-6 and 1e-12 of the peak. Three
+carriers per window: the pulse's own (`given`), the nearest multiple of $2\pi/T$ (`on`)
+and a quarter step off (`quarter`); each repeated with the Kerr term off. Each run is
+compared with a run on a window twice as long with the same $\omega_0$, inside the
+requested window. No code was changed: the grid takes an explicit $\omega_0$, time step
+and collar.
 
 | Configuration, $r=10^{-3}$, fundamental band, $z=L$ | given | on | quarter | given − on |
 |---|---|---|---|---|
@@ -3459,33 +3508,39 @@ grid takes an explicit $\omega_0$, time step and collar.
 runs; the data files hold the implementer's runs without a collar and with collar and
 absorber at 2500 steps.) Without collar or absorber every run errs, against the window
 twice as long, by an amount of the order of $r$ at the window's edge, and the grid's
-$\omega_0$ changes that error: at $r=10^{-3}$ the third-harmonic band errs by 1.7e-4 of its peak with
-$\omega_0$ at the pulse's carrier, 2.2e-3 with $\omega_0$ on the lattice and 5.4e-4 a
-quarter step off (fundamental: 1.5e-4, 6.1e-4, 2.3e-4), scaling with $r$ down to 1e-6.
-This is linear: it is present at the input and unchanged with the Kerr term off, and
-arises because moving $\omega_0$ puts the pulse's carrier between frequency samples. The
-given run's own residual is not a carrier-phase wrap but the error any periodic window
-has at its edge, of order 0.1–0.2 $r$. With the grid's default collar the
-carrier-dependent part falls below 4e-8 of either band's peak inside the requested window
-(below 1e-10 at the smaller edge fields), mainly because the wrap then sits where the
-field is 2e-5 of the peak instead of 1e-3 (the period grows from 133.9 to 167.4 fs); what
-remains, 4.5e-5 at $r=10^{-3}$ and 1e-8 at $r=10^{-6}$, is the absorber's own
-carrier-independent error at the window edge (about 4.5 % of the edge field at the 1e-3
-window and 1 % at 1e-6). The effect §4.9 describes, the jump of the nonlinear carrier
-term, is predicted at $r^3$ (about 2e-9) and was not resolved, so §4.9's formula is
-neither confirmed nor refuted. Moving $\omega_0$ onto the lattice is harmless with the
-default collar for the one weakly nonlinear pulse tested, and costs an error of order $r$
-without it. Not tested: plasma, multimode or spatial routes, field grids, strongly
-broadened pulses, and the $\chi^{(2)}$ envelope products of §4.9, which do not exist yet.
+$\omega_0$ changes that error: at $r=10^{-3}$ the third-harmonic band errs by 1.7e-4 of
+its peak with $\omega_0$ at the pulse's carrier, 2.2e-3 with $\omega_0$ on the lattice and
+5.4e-4 a quarter step off (fundamental: 1.5e-4, 6.1e-4, 2.3e-4), scaling with $r$ down to
+1e-6. This is linear: it is present at the input and unchanged with the Kerr term off, and
+is consistent with moving $\omega_0$ putting the pulse's carrier between frequency
+samples. The given run's own residual is not a carrier-phase wrap but the error any
+periodic window has at its edge, of order 0.1–0.2 $r$. With the grid's default collar and
+the route's default absorber the carrier-dependent part falls below 4e-8 of either band's
+peak inside the requested window (below 1e-10 at the smaller edge fields; 1.0e-7 with the
+collar alone), consistent with the wrap then sitting where the field is 2e-5 of the peak
+instead of 1e-3 (the period grows from 133.9 to 167.4 fs); what remains, 4.5e-5 at
+$r=10^{-3}$ and 1e-8 at $r=10^{-6}$, is the absorber's own carrier-independent error at
+the window edge (about 4.5 % of the edge field at the 1e-3 window and 1 % at 1e-6). The
+effect §4.9 describes, the jump of the nonlinear carrier term, is predicted at $r^3$
+(about 2e-9) and was not resolved, so §4.9's formula is neither confirmed nor refuted.
+Moving $\omega_0$ onto the lattice is harmless with the default collar and absorber for
+the one weakly nonlinear pulse tested, and costs an error of order $r$ without it. Not
+tested: plasma, multimode or spatial routes, field grids, strongly broadened pulses, and
+the $\chi^{(2)}$ envelope products of §4.9, which do not exist yet.
 
-**Data.** The raw numbers are HDF5 files kept outside the repository, each recording
-the script, the commit, the state of the working tree, the command and the parameters,
-with the meaning and unit of every dataset: `longitudinal_feedback-20261210T173839Z.h5`,
-`eigen_rate-20261210T174123Z.h5` and `carrier_lattice-20261210T174123Z.h5`, all written
-at commit d70f8f41 with a clean tree. They are reproduced by
-`python -m benchmarks.sep0008_phase0.<script> <directory>` (measurement 1 also needs
-`tests` on the Python path, for the slab reference); the runs took 114 s, 50 s and 8 s.
-Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superseded.
+**Data.** The raw numbers are HDF5 files kept outside the repository, each recording the
+script, the commit, the state of the working tree, the command and the parameters, with
+the meaning and unit of every dataset: `longitudinal_feedback-20261210T173839Z.h5`,
+`eigen_rate-20261210T174123Z.h5` and `carrier_lattice-20261210T174123Z.h5`, all written at
+commit d70f8f41 with a clean tree. They are reproduced by `python -m
+benchmarks.sep0008_phase0.<script> <directory>` (measurement 1 also needs `tests` on the
+Python path, for the slab reference); the runs took 114 s, 50 s and 8 s. Files from
+earlier runs of the same scripts at 17655054 and 7cdc5f25 are superseded. In
+`carrier_lattice-20261210T174123Z.h5` the `predicted_wrap` column of the collar rows uses
+the field at the requested window's edge, not at the grid's edge, and is wrong; it is not
+quoted here. In `longitudinal_feedback-20261210T173839Z.h5` some per-branch rows hold
+`nan` and values of order 1e-37 where the quantity is zero or undefined; they are residue,
+not results.
 
 #### Sources checked
 
@@ -3501,17 +3556,19 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
   Boyd (3rd ed., §2.3) is from memory and was not re-read.
 - The BBO-like indices of measurement 1 were quoted from memory and not checked.
 - Issue #957 (no linear loss on the crystal route) was checked to exist and be open.
-- Every other formula (§4.2 to §4.4, §4.6, §4.11, Appendix C.2, the closed-form optic
-  axes, the slab's closed forms) was re-derived by the implementer and again by the
-  reviewer; none was transcribed.
+- Every other formula (§4.2 to §4.4, §4.6, §4.11, Appendix C.2, the slab's closed forms)
+  was re-derived by the implementer and again by the reviewer; none was transcribed. The
+  closed-form optic axes were derived by the implementer and checked as correct by the
+  reviewer.
 
 #### Limitations
 
 - **No route.** `CrystalFrame`, `CrystalLaunch`, `Simulation.from_crystal`, the mask and
   `CrystalRoute` are Phase 1's. No kernel, backend or output change was made.
 - **No manual page or tutorial.** `AGENTS.md` asks that new functionality be described in
-  the manual; §11 puts the manual page and the SHG tutorial in Phase 1. Phase 0's public
-  names are documented in their docstrings and the API reference only.
+  the manual; §11 puts the manual page and the second-harmonic generation (SHG) tutorial
+  in Phase 1. Phase 0's public names are documented in their docstrings and the API
+  reference only.
 - **`from_angles`** with three Euler angles is not provided; the proposal names no
   convention.
 - **No value for any Appendix E threshold** (Q10).
@@ -3524,7 +3581,8 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
   samples. The uniaxial exemption compares the samples and the interval midpoints only.
 - **The phase-matching helper's search has the same kind of limit,** as its docstring
   states: a zero at which $|\Delta k|$ stays within $\sigma$ over the scan is not resolved
-  (a pair of them is one tangential zero); brentq returns one zero of a bracket holding
+  (a pair of them is one tangential zero); brentq, SciPy's bracketing root finder,
+  returns one zero of a bracket holding
   three or more; an excursion beyond zero inside a bracket whose ends have opposite signs
   is not searched; a bounded search returns one local minimum per bracket, so an
   excursion is missed when another local minimum, an end of the bracket or a flat
@@ -3532,10 +3590,15 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
   search; and of two extrema of one sign within half a step only the lower is kept.
   `n_scan` is to be chosen against the structure of $\Delta k$.
 - **Two known defects of the helper, open when this report was written:**
-  - The endpoint class is not coherent between the regime in which some sample lies
-    beyond the tolerance and the one in which none does: raising the tolerance can
-    remove an endpoint, and for a $\Delta k$ independent of $\theta$ the number of
-    endpoints depends on rounding.
+    - The endpoint class is not coherent between the regime in which some sample lies
+    beyond the tolerance and the one in which none does (the two rules under
+    *Deviations*): raising the tolerance can remove an endpoint, and for a $\Delta k$
+    independent of $\theta$ the number of endpoints depends on rounding. The correction
+    decided, and not yet implemented when this report was written, is one rule for both
+    regimes: an end with $|\Delta k|$ at most the tolerance is an endpoint unless a
+    crossing or tangential zero lies between it and the nearest sample beyond the
+    tolerance, or the far end if there is none; the comparison against the sample beyond
+    the end is dropped.
   - A flat stretch of $\Delta k$ within $\sigma$ of zero with samples of one sign on both
     sides returns nothing: neither a tangential zero nor a refusal. This needs a
     dispersionless principal index, so it is artificial.
@@ -3550,6 +3613,17 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
   nonlinear pulse.
 - **Checks not done:** V-M5 note 2; the output parts of V-G1 and V-G2; BBO's
   zero-birefringence wavelength (V-G3 case 4); V-A5.
+- **Weaker tests than they read:** the second half of V-M4 checks the eigensolver
+  library, not this solver; the value test of `shg_undepleted_intensity` repeats its
+  formula; three refusal tests of the gauge do not pin which refusal fired; the refusal of
+  a complex `d_lab` in the limits is tested only with a NaN, not a complex value.
+- **Behaviour left as it is:** a wrong type passed to `CrystalMedium` escapes as a plain
+  Python exception rather than `CrystalError`, and a blank `chi3_source` is accepted;
+  the memory model refuses NumPy integers for `transverse_axes`; a NumPy RuntimeWarning
+  precedes the refusal of `omega_min` = 1e-300; the walk-off at a zero on a biaxial
+  optic axis is undefined; `CrystalMedium` and `CrystalOrientation` compare by identity,
+  not by value.
+- **The measurement data** carry the two faults named under *Verification*.
 - **Small refusals left for Phase 1:** a complex `field` or `d` reaches a float cast in
   `quadratic_polarisation` and the tensor functions before it is refused (in production
   NumPy warns and drops the imaginary part); a Cholesky failure in `forward_branches`
@@ -3558,19 +3632,20 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
 
 #### Open questions
 
-- **Q3 — Forward accuracy.** Phase 0 gives the bound (measurement 1): 1.9–2.5e-5 rad/mm
-  for the $\chi^{(2)}_{zxx}$-only case at 10 GW/cm² and $\chi^{(2)}=1$ pm/V, a median of
-  5.4e-6 and at most 3.0e-5 rad/mm for random Kleinman tensors in one BBO-like geometry,
-  scaling as $\gamma^2IL$. Whether this is small enough, and so whether the manual states
-  the limitation or the local feedback becomes a follow-up, is the author's decision,
-  before Phase 1's V-N9. Proposed: the manual quotes the absolute rate per (pm/V)² and
-  per GW/cm², not a fraction of the cascade. The slab reference does not include the
-  rectified field unless asked, and refuses it off $\mathbf q=0$.
+- **Q3 — Forward accuracy.** Phase 0 gives measured rates for the cases tested, not a
+  bound (measurement 1): 1.9–2.5e-5 rad/mm for the $\chi^{(2)}_{zxx}$-only case at 10
+  GW/cm² and $\chi^{(2)}=1$ pm/V, a median of 5.4e-6 and at most 3.0e-5 rad/mm for random
+  Kleinman tensors in one BBO-like geometry, scaling as $\gamma^2IL$. Whether this is
+  small enough, and so whether the manual states the limitation or the local feedback
+  becomes a follow-up, is the author's decision, before Phase 1's V-N9. Proposed: the
+  manual quotes the absolute rate per (pm/V)² and per GW/cm², not a fraction of the
+  cascade. The slab reference does not include the rectified field unless asked, and
+  refuses it off $\mathbf q=0$.
 - **Q4 — Carrier lattice (Phase 0 part).** Answered as far as measured (measurement 3):
-  moving $\omega_0$ costs an error of order $r$ without a collar and nothing resolved
-  with the default collar, for one pulse; §4.9's own formula was not resolved. Open for
-  the author: whether §5.5 keeps "construction moves $\omega_0$" (findings F15 to F17).
-  Phase 2 owns the envelope products.
+  moving $\omega_0$ costs an error of order $r$ without a collar and nothing resolved with
+  the default collar and absorber, for one pulse; §4.9's own formula was not resolved.
+  Open for the author: whether §5.5 keeps "construction moves $\omega_0$" (findings F15 to
+  F17). Phase 2 owns the envelope products.
 - **Q10 — Threshold values (Appendix E).** Owner: the author and the maintainers; the
   mask's from the Phase 1 measurements (Q3). Phase 0 used these test values:
 
@@ -3591,8 +3666,8 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
   Two tolerances outside Appendix E are internal constants: the real-root tolerance,
   1e-9 ω/c (F2), and the root finders' stopping rules.
 - **Q11 — Findings F1 to F18.** Owner: the author, at the next revision of Part I, which
-  is still a draft. Each proposes a change; F1, F3, F12, F13 and F18 change a rule, the
-  others its wording.
+  is still a draft. Each proposes a change; F1, F3 to F9, F12, F13, F16 and F18 change a
+  rule or what is admitted or reported, the others its wording.
 - **Q12 — Implementation before acceptance.** Owner: the maintainers, at acceptance.
   Phase 0 was implemented while the proposal was a draft. At acceptance the header's
   Status and Implementation are set; if Part I changes first, Phase 0's code follows it
@@ -3601,7 +3676,9 @@ Files from earlier runs of the same scripts at 17655054 and 7cdc5f25 are superse
   convention of `from_wave_normal`; thresholds as required arguments without defaults;
   the slab reference's scope (two harmonics, matched linear half-spaces, the rectified
   field optional and at $\mathbf q=0$ only); V-M2, V-M3 and V-M4 in Phase 0; the signed
-  separation (F1); the uniaxial exemption (F4).
+  separation (F1); the uniaxial exemption (F4); the Ritz solver (F3); signs of $\Delta k$
+  decided against $\sigma$ (F18); exactly three permittivity models; the requirement of
+  an exactly symmetric permittivity; the endpoint rule, once corrected.
 - **Q14 — Inconsistent constants.** `solprop.constants` gives
   $\mu_0\varepsilon_0c^2-1=1.2\times10^{-12}$ (rounded tabulated values), visible to any
   rounding-level comparison that mixes $\omega/c$ with $\omega\sqrt{\mu_0\varepsilon_0}$.
@@ -3624,13 +3701,15 @@ comments), excluding blank lines:
 | Total, new modules | 1642 | 1866, 138 | 97 |
 
 Tests add 6473 lines (the slab reference 396, builders 135, test files 5942), and the
-measurement scripts 1801. `solprop.exceptions`, the package registrations, the layers
+measurement scripts 1801; these two figures include blank lines (without them, about
+5,700 and 1654). `solprop.exceptions`, the package registrations, the layers
 figure and the documentation rows add a few tens of lines. Nothing was removed. Against
 §6.10 (physics: 900–1400 lines of code), the physics alone is about 1640, above the
 estimate. Most of the excess is in the degeneracy check and the phase-matching helper,
 whose searches grew when their gaps were found (378 and 363 lines of code). The
-docstrings, 2004 lines, are already within the whole proposal's 1600–2400; the tests are
-above the lower end of its 4000–6000.
+docstrings, 2004 lines, are already within the whole proposal's 1600–2400; the tests,
+6473 lines with blank lines (about 5,700 without), are at or above the upper end of its
+4000–6000, in Phase 0 alone.
 
 #### Handoff to Phase 1
 
@@ -3640,6 +3719,9 @@ above the lower end of its 4000–6000.
 - **Units, normalisation and conventions that a later phase could get wrong:**
   - $\mathbf P^{(2)}=2\varepsilon_0\,d\,(E_x^2,E_y^2,E_z^2,2E_yE_z,2E_xE_z,2E_xE_y)^T$
     with the 3×6 $d$ in m/V, Kleinman-symmetric; `form="chi2"` halves the input.
+        The six products are in Voigt order (xx, yy, zz, yz, xz, xy). The Kerr term is
+    $\mathbf P^{(3)}=\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\mathbf E$ on the
+    full three-component field, $\chi^{(3)}$ in m²/V².
     The measurement tables use $\gamma=\chi^{(2)}=2d$: every rate quoted per
     (pm/V)² of $\chi^{(2)}$ is four times smaller than per (pm/V)² of $d$.
   - Intensity is the axial flux inside the crystal, $\tfrac12\varepsilon_0c|a|^2$ per
@@ -3652,7 +3734,10 @@ above the lower end of its 4000–6000.
     `"sep8-slow-first-anchor-xyz-1"`; `apply_gauge` needs the anchor at $\mathbf q=0$
     and a slow-first table with positive axial flux in every column. The order is
     continuous only where `check_no_degeneracy` has passed, which must run first (F13).
-  - `branch_coupling` is keyword-only, `e_3` first in the contraction.
+    - `branch_coupling` is keyword-only, `e_3` first in the contraction.
+  - The Berreman state is $\psi=(E_x,E_y,H_x,H_y)$ with $\mathbf E$ in V/m and $\mathbf H$
+    in A/m, for fields varying as $\exp(i(k_xx+k_yy-\omega t))$ (the optics sign
+    convention); $\psi^\dagger G\psi=4S_z$.
   - `ForwardBranches.electric` is dimensionless with $\tfrac12(\mathbf e_j\times\mathbf
     h_j)_z=\varepsilon_0c/2$, and `magnetic` is in siemens; `source_map` is
     $\tfrac{\omega}{2\varepsilon_0c}F_E^T$ in 1/F.
@@ -3662,15 +3747,20 @@ above the lower end of its 4000–6000.
   route's boundary if the function is called inside the reference backend's stage loop.
 - **Translation cost:** the eigenproblem rate above; the degeneracy check costs about
   85–110 model evaluations per band sample; the phase-matching helper about 31 solver
-  calls per scan sample (494 calls at 16 samples, 1959 at 64).
+  calls per scan sample (494 calls at 16 samples, 1959 at 64; 0.11 s and 0.42 s in the
+  implementer's runs on a loaded machine).
 - **The memory model** counts only the allocations of §6.8; grid vectors, output buffers
   and the fine grid are for the memory ledger.
 - **The slab reference** refuses a degenerate forward pair, so it cannot run an
   isotropic medium or $\varepsilon_{xx}=\varepsilon_{yy}$ at $\mathbf q=0$. Its length
-  matters: when $4k_1L$ is a multiple of $2\pi$ the phase-matched backward harmonic
-  cancels over the slab (5 µm at $n=1.5$, $\lambda=1$ µm); 5.25 µm was used.
+  matters: when $4k_1L$ is a multiple of $2\pi$ the backward harmonic, whose mismatch is
+  $4k_1$, cancels over the slab (5 µm at $n=1.5$, $\lambda=1$ µm). The tests use 5.25 µm,
+  where it is largest; 20 µm was tried first and needed too many mesh nodes.
 - **Phase 1 still owes:** V-M5 note 2; the output parts of V-G1 and V-G2; V-N9 against
   measurement 1; and an issue for each of Q14 and Q15.
+- **Issues owed now:** the intermittent native row test (*Verification*). The native
+  build in the environment used needed a workaround for its Fortran toolchain, for which
+  issue #999 is open.
 
 ## Part III — History
 
