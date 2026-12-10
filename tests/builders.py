@@ -47,6 +47,7 @@ __all__ = [
     "load_reference",
     "numpy_ref_launch_derivative",
     "one_pole_index",
+    "polynomial_index",
     "reference_trial",
     "run_python",
     "stage_helpers",
@@ -269,6 +270,44 @@ def one_pole_index(
         wavelength_range=wavelength_range,
         citation="a one-pole test index",
         poles=((strength, pole),),
+    )
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True, eq=False)
+class _PolynomialIndex(GlassIndex):
+    """A real index, a polynomial in ``omega - reference_omega``."""
+
+    coefficients: tuple[float, ...]
+    reference_omega: float
+
+    def _index_and_derivative(self, omega: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        offset = np.asarray(omega, dtype=np.float64) - self.reference_omega
+        index = np.polynomial.polynomial.polyval(offset, self.coefficients)
+        slope = np.polynomial.polynomial.polyval(
+            offset, np.polynomial.polynomial.polyder(self.coefficients)
+        )
+        return index.astype(complex), slope.astype(complex)
+
+
+def polynomial_index(
+    coefficients: tuple[float, ...],
+    reference_omega: float,
+    *,
+    wavelength_range: tuple[float, float] = TEST_INDEX_RANGE,
+) -> GlassIndex:
+    """Build ``n = sum_k c_k (omega - reference_omega)^k``, `reference_omega` in rad/s.
+
+    `coefficients` are ``c_0, c_1, ...`` in units of (s/rad)^k, ascending. A
+    difference of two such indices has its zeros where the test puts them, which a
+    Sellmeier pair can only approximate.
+    """
+    return _PolynomialIndex(
+        name="polynomial",
+        source=f"polynomial/{coefficients}/{reference_omega}",
+        wavelength_range=wavelength_range,
+        citation="a polynomial test index",
+        coefficients=coefficients,
+        reference_omega=reference_omega,
     )
 
 

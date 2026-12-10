@@ -19,6 +19,9 @@ phase matching between them. Every refusal raises
   :func:`berreman_matrices` of a sample, the flux form :data:`FLUX_FORM`, the
   forward branches :func:`forward_branches` (:class:`ForwardBranches`, the roots
   and the equal-flux field map) and the :func:`source_map`.
+- **The gauge**: :mod:`~solprop.crystal.gauge`, the :func:`optic_axes` of a
+  principal permittivity and :func:`check_no_degeneracy`, which refuses a band and
+  cone of wave normals in which the two forward branches coincide.
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
@@ -30,6 +33,7 @@ from solprop.crystal.branches import (
     forward_branches,
     source_map,
 )
+from solprop.crystal.gauge import check_no_degeneracy, optic_axes
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.tensor import (
     contract,
@@ -45,10 +49,12 @@ __all__ = [
     "CrystalOrientation",
     "ForwardBranches",
     "berreman_matrices",
+    "check_no_degeneracy",
     "contract",
     "expand_contracted",
     "forward_branches",
     "kleinman_defect",
+    "optic_axes",
     "rotate_tensor",
     "source_map",
     "symmetric_part",

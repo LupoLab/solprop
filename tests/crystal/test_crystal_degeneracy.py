@@ -1,0 +1,419 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Optic axes and the degeneracy check (SEP 8 sections 4.5 and 6.3 part 1, V-G3).
+
+``optic_axes`` is tested against the forward-branch solver, which does not use it: the
+two forward roots coincide on each returned axis, and off it their separation in
+``u = 1 / n^2`` is the Fresnel result ``|1/eps_max - 1/eps_min| sin(theta_1)
+sin(theta_2)``, with ``theta_j`` the angles to the two axes. ``check_no_degeneracy`` is
+tested on media built so that the degeneracy lies where a sampling or an edge test
+would miss it: an axis that crosses the cone between sampled frequencies, a pair of
+birefringence zeros and a tangential one inside the band.
+
+Tolerances of class R (``docs/dev/testing.md`` section 3). ``_EIGEN_ROUNDING`` is the
+backward error of LAPACK's QR iteration on a 4 x 4 matrix with the tens of roundings
+the solver adds, as in ``test_crystal_branches.py``; it multiplies ``cond(V) ||K||``.
+A refused frequency is compared with the constructed zero within the root finder's
+stopping tolerance plus the shift that the rounding of ``n_a - n_b`` causes.
+"""
+
+import math
+import re
+
+import numpy as np
+import pytest
+from hypothesis import assume, given
+from hypothesis import strategies as st
+
+from bounds import EPS, assert_within, gamma
+from builders import biaxial_medium, polynomial_index, uniaxial_medium
+from runtime_types import unchecked
+from solprop.constants import EPS0, C
+from solprop.crystal import (
+    CrystalOrientation,
+    berreman_matrices,
+    check_no_degeneracy,
+    forward_branches,
+    optic_axes,
+)
+from solprop.exceptions import CrystalError
+
+_OMEGA = 2.0 * np.pi * C / 800e-9
+"""800 nm, rad/s."""
+_K0 = _OMEGA / C
+_OMEGA_MIN = 2.0 * np.pi * C / 1000e-9
+_OMEGA_MAX = 2.0 * np.pi * C / 600e-9
+"""The band of the check tests, 600 nm to 1 um, inside every test model's range."""
+
+# Test values: SEP 8 Appendix E sets none of these thresholds.
+_CONE = 10e-3
+_MARGIN = 2e-3
+_BIREFRINGENCE_TOLERANCE = 1e-6
+_SAMPLES = 64
+_SEPARATION_MARGIN = 1e-3
+"""Every sample of the root tests is separated by more than 1.4 omega / c."""
+
+_EIGEN_ROUNDING = gamma(64)
+_INDEX_ROUNDING = gamma(8)
+"""Relative rounding of ``n_a - n_b`` from a polynomial index: its evaluation, the
+square the medium returns and the square root the check takes, a few operations each."""
+_BRENTQ = 4.0 * EPS
+"""scipy's brentq stops within ``xtol + rtol |omega|``; the check sets ``rtol`` to
+scipy's least, ``4 eps``, and ``xtol`` to 1 rad/s, below it on any optical band."""
+_BRENT_BOUNDED = 2.0 * math.sqrt(EPS)
+"""scipy's bounded Brent minimiser stops with its point within
+``2 (sqrt(eps) |omega| + xatol / 3)`` of the minimum, ``xatol`` 1e-5 rad/s."""
+
+_ORDINARY = 1.6
+_OMEGA_ZERO = 2.2e15
+"""A constructed zero of the birefringence, rad/s, between the samples of the band."""
+_ACROSS = _OMEGA_MAX - _OMEGA_MIN
+
+
+def _check(medium, orientation, **overrides) -> None:
+    arguments = {
+        "omega_min": _OMEGA_MIN,
+        "omega_max": _OMEGA_MAX,
+        "cone_half_angle": _CONE,
+        "angular_margin": _MARGIN,
+        "birefringence_tolerance": _BIREFRINGENCE_TOLERANCE,
+        "n_band_samples": _SAMPLES,
+    } | overrides
+    # Past the annotation hook, as production calls it, so that the malformed
+    # arguments reach the function's own refusals.
+    unchecked(check_no_degeneracy)(medium, orientation, **arguments)
+
+
+def _refusal(medium, orientation, **overrides) -> tuple[str, float, np.ndarray]:
+    """Return the refusal's message, its frequency and its direction."""
+    with pytest.raises(CrystalError) as refused:
+        _check(medium, orientation, **overrides)
+    message = str(refused.value)
+    omega = re.search(r"omega = ([-+0-9.e]+) rad/s", message)
+    direction = re.search(r"direction \(([^)]*)\)", message)
+    assert omega is not None, message
+    assert direction is not None, message
+    vector = np.array([float(part) for part in direction.group(1).split(",")])
+    return message, float(omega.group(1)), vector
+
+
+def _named_angle(message: str) -> float:
+    angle = re.search(r"lies ([-+0-9.e]+) rad from", message)
+    assert angle is not None, message
+    return float(angle.group(1))
+
+
+def _toward(direction: np.ndarray) -> CrystalOrientation:
+    """Return the orientation whose laboratory z axis is `direction` (principal)."""
+    theta = math.atan2(math.hypot(direction[0], direction[1]), direction[2])
+    return CrystalOrientation.from_wave_normal(
+        theta, math.atan2(direction[1], direction[0])
+    )
+
+
+def _line_angle(first: np.ndarray, second: np.ndarray) -> float:
+    """Return the angle between two lines, accurate when it is small."""
+    return math.atan2(
+        float(np.linalg.norm(np.cross(first, second))), abs(float(first @ second))
+    )
+
+
+def _roots(medium, orientation) -> tuple[np.ndarray, float]:
+    """Return the forward roots at q = 0 over omega / c, and their conditioning."""
+    permittivity = medium.permittivity_lab(np.asarray(_OMEGA), orientation)
+    zero = np.asarray(0.0)
+    branches = forward_branches(
+        permittivity,
+        np.asarray(_OMEGA),
+        zero,
+        zero,
+        separation_margin=_SEPARATION_MARGIN,
+    )
+    k_matrix, _ = berreman_matrices(permittivity, np.asarray(_OMEGA), zero, zero)
+    impedance = 1.0 / (EPS0 * C)
+    scale = np.array([1.0, 1.0, impedance, impedance])
+    scaled = k_matrix * scale[:, None] / scale[None, :]
+    _, vectors = np.linalg.eig(scaled)
+    conditioning = np.linalg.cond(vectors) * np.linalg.norm(scaled, 2) / _K0
+    return branches.k_z / _K0, float(conditioning)
+
+
+_INDEX = st.floats(1.4, 2.4)
+
+
+@given(_INDEX, _INDEX, _INDEX, st.floats(0.0, 2.0 * np.pi))
+def test_wave_normal_along_an_optic_axis_has_coincident_roots(
+    n_1: float, n_2: float, n_3: float, turn: float
+) -> None:
+    # SEP 8 section 6.3 part 1: the axes are those of the closed form; the forward
+    # solver, which does not use it, is the independent construction.
+    indices = np.array([n_1, n_2, n_3])
+    assume(np.min(np.abs(indices - np.roll(indices, 1))) > 0.02)
+    medium = biaxial_medium(n_1, n_2, n_3)
+    principal = medium.principal_permittivity(np.asarray(_OMEGA))
+    axes = optic_axes(principal)
+    assert axes.shape == (2, 3)
+    inverse = 1.0 / principal
+    spread = float(np.max(inverse) - np.min(inverse))
+    for axis in axes:
+        assert_within(np.linalg.norm(axis), 1.0, gamma(8), what="unit axis")
+        roots, conditioning = _roots(medium, _toward(axis))
+        # The roots carry the eigensolver's error; the axis itself, a few roundings
+        # off, adds a gap of a few eps (the Fresnel spread times its angle), far
+        # inside it.
+        root_bound = _EIGEN_ROUNDING * conditioning
+        assert abs(roots[0] - roots[1]) <= root_bound
+
+        # 1e-3 rad away, about a direction the hypothesis draws.
+        other = np.array([1.0, 0.0, 0.0]) if abs(axis[0]) < 0.9 else np.eye(3)[1]
+        first = np.cross(axis, other)
+        first /= np.linalg.norm(first)
+        second = np.cross(axis, first)
+        away = 1e-3
+        normal = math.cos(away) * axis + math.sin(away) * (
+            math.cos(turn) * first + math.sin(turn) * second
+        )
+        roots, conditioning = _roots(medium, _toward(normal))
+        root_bound = _EIGEN_ROUNDING * conditioning
+        # The two roots are now well apart...
+        assert roots[0] - roots[1] > 1e6 * root_bound
+        # ... by exactly the Fresnel separation in u = 1 / n^2; u = n^-2 moves by
+        # 2 n^-3 per unit of n, and the formula carries a few roundings of spread.
+        fresnel = (
+            spread
+            * math.sin(_line_angle(normal, axes[0]))
+            * math.sin(_line_angle(normal, axes[1]))
+        )
+        separation = roots[1] ** -2 - roots[0] ** -2
+        bound = 4.0 * root_bound / float(np.min(roots)) ** 3 + gamma(16) * spread
+        assert_within(separation, fresnel, bound, scale=1.0, what="Fresnel gap")
+
+
+@pytest.mark.parametrize("distinct", [0, 1, 2])
+@pytest.mark.parametrize("extraordinary", [2.0, 2.56])
+def test_uniaxial_tensor_has_one_axis_along_the_distinct_principal_axis(
+    distinct: int, extraordinary: float
+) -> None:
+    principal = np.full(3, 2.25)
+    principal[distinct] = extraordinary
+    axes = optic_axes(principal)
+    # Exact: the axis is the unit vector of the distinct principal axis itself.
+    np.testing.assert_array_equal(np.abs(axes), np.eye(3)[[distinct]])
+
+
+def test_values_equal_to_rounding_are_uniaxial() -> None:
+    # One ulp-scale difference (1e-15 relative) between the ordinary values is
+    # rounding, not biaxiality.
+    axes = optic_axes(np.array([2.25, 2.25 * (1.0 + 1e-15), 2.56]))
+    np.testing.assert_array_equal(np.abs(axes), np.eye(3)[[2]])
+
+
+@pytest.mark.parametrize(
+    "principal", [np.full(3, 2.25), np.array([2.25, 2.25, 2.25 * (1.0 + 1e-15)])]
+)
+def test_isotropic_tensor_is_refused(principal: np.ndarray) -> None:
+    with pytest.raises(CrystalError, match="every direction is an optic axis"):
+        optic_axes(principal)
+
+
+@pytest.mark.parametrize(
+    ("principal", "match"),
+    [
+        (np.array([2.25, 2.56]), r"principal_permittivity must have shape \(3,\)"),
+        (np.array([2.25, np.nan, 2.56]), "principal_permittivity must be finite"),
+        (np.array([2.25, 0.0, 2.56]), "principal_permittivity must be finite and pos"),
+        (np.array([-2.25, 2.0, 2.56]), "principal_permittivity must be finite and pos"),
+    ],
+)
+def test_optic_axes_refuses_a_malformed_tensor(
+    principal: np.ndarray, match: str
+) -> None:
+    with pytest.raises(CrystalError, match=match):
+        unchecked(optic_axes)(principal)
+
+
+# SEP 8 section 7, V-G3: the four cases of its note 2, the first three here (the
+# fourth, BBO's zero-birefringence wavelength, is a synthetic crossing below).
+
+
+def test_isotropic_medium_is_refused() -> None:
+    orientation = CrystalOrientation.from_wave_normal(0.3, 0.2)
+    message, omega, direction = _refusal(biaxial_medium(1.5, 1.5, 1.5), orientation)
+    assert "every direction is an optic axis" in message
+    # The direction named is the laboratory z axis, which is degenerate like all.
+    assert_within(direction, orientation.rotation[2], gamma(8), what="direction")
+    assert omega == _OMEGA_MIN  # exact: the first sample is the band's edge
+
+
+def test_uniaxial_crystal_along_its_axis_is_refused() -> None:
+    orientation = CrystalOrientation.from_wave_normal(0.0, 0.0)
+    message, omega, direction = _refusal(uniaxial_medium(1.66, 1.55), orientation)
+    assert "optic axis" in message
+    np.testing.assert_array_equal(np.abs(direction), [0.0, 0.0, 1.0])  # exact axis
+    assert _named_angle(message) == 0.0  # exact: R's third row is (0, 0, 1)
+    assert _OMEGA_MIN <= omega <= _OMEGA_MAX
+
+
+def test_optic_axis_inside_the_cone_between_samples_is_refused() -> None:
+    # The axis lies 3 mrad from z, between the directions an FFT grid would sample;
+    # the check is in closed form and samples no direction.
+    orientation = CrystalOrientation.from_wave_normal(3e-3, 0.7)
+    message, omega, direction = _refusal(uniaxial_medium(1.66, 1.55), orientation)
+    np.testing.assert_array_equal(np.abs(direction), [0.0, 0.0, 1.0])  # exact axis
+    # The angle from the trigonometric rotation, a few roundings of 3 mrad.
+    assert _named_angle(message) == pytest.approx(3e-3, rel=gamma(16), abs=0.0)
+    assert _OMEGA_MIN <= omega <= _OMEGA_MAX
+
+
+def _biaxial_toward(angle: float):
+    """Return a biaxial medium and an orientation `angle` from its first axis."""
+    medium = biaxial_medium(1.5, 1.6, 1.7)
+    axes = optic_axes(medium.principal_permittivity(np.asarray(_OMEGA)))
+    # Turn away from the second axis, in the plane of the two: the second axis's
+    # line, taken at an acute angle to the first, minus its part along the first.
+    second = axes[1] * np.sign(axes[0] @ axes[1])
+    outward = axes[0] * (axes[0] @ second) - second
+    outward /= np.linalg.norm(outward)
+    normal = math.cos(angle) * axes[0] + math.sin(angle) * outward
+    return medium, _toward(normal)
+
+
+def _uniaxial_toward(angle: float):
+    return uniaxial_medium(1.66, 1.55), CrystalOrientation.from_wave_normal(angle, 0.7)
+
+
+@pytest.mark.parametrize("build", [_uniaxial_toward, _biaxial_toward])
+def test_axis_outside_the_cone_plus_margin_is_admitted(build) -> None:
+    # 13 mrad from z against a cone of 10 and a margin of 2.
+    _check(*build(13e-3))
+
+
+@pytest.mark.parametrize("build", [_uniaxial_toward, _biaxial_toward])
+def test_axis_inside_the_margin_is_refused(build) -> None:
+    # 11 mrad from z: outside the cone of 10 mrad, inside its margin of 2.
+    message, _, _ = _refusal(*build(11e-3))
+    assert "optic axis" in message
+    # The angle through a rotation, a unit vector and an arctangent: a few
+    # roundings of 11 mrad, relative to the order-one vectors it came from.
+    assert _named_angle(message) == pytest.approx(11e-3, abs=gamma(64), rel=0.0)
+
+
+def _birefringent(*extraordinary: float):
+    """Return a uniaxial medium, n_e polynomial about _OMEGA_ZERO, axis at 45 deg."""
+    ordinary = polynomial_index((_ORDINARY,), _OMEGA_ZERO)
+    medium = uniaxial_medium(ordinary, polynomial_index(extraordinary, _OMEGA_ZERO))
+    # The optic axis lies far outside the cone, so only the birefringence can refuse.
+    return medium, CrystalOrientation.from_wave_normal(np.pi / 4, 0.0)
+
+
+def _assert_named_zero(message: str, omega: float, zero: float, slope: float) -> None:
+    assert "birefringence" in message
+    # brentq's stopping tolerance, plus the zero's shift under the rounding of
+    # n_e - n_o, divided by its slope there.
+    bound = 1.0 + _BRENTQ * zero + _INDEX_ROUNDING * _ORDINARY / abs(slope)
+    assert abs(omega - zero) <= bound
+
+
+def test_birefringence_crossing_in_the_band_is_refused() -> None:
+    slope = 1e-17  # s/rad: n_e - n_o runs from -3e-3 to +9e-3 across the band
+    message, omega, direction = _refusal(*_birefringent(_ORDINARY, slope))
+    _assert_named_zero(message, omega, _OMEGA_ZERO, slope)
+    # Ordinary and extraordinary meet: every wave normal is degenerate, and the
+    # one named, along the remaining principal axis, is one of them.
+    assert np.count_nonzero(direction) == 1
+
+
+def test_pair_of_crossings_in_the_band_is_refused() -> None:
+    # n_e - n_o = c ((omega - omega_0)^2 - h^2): positive at both band edges, so a
+    # test on the edge signs passes it.
+    curvature, half = 1e-31, 2e14
+    extraordinary = (_ORDINARY - curvature * half**2, 0.0, curvature)
+    medium, orientation = _birefringent(*extraordinary)
+    message, omega, _ = _refusal(medium, orientation)
+    # The lower of the two zeros is named first.
+    _assert_named_zero(message, omega, _OMEGA_ZERO - half, 2.0 * curvature * half)
+
+
+def test_tangential_birefringence_zero_is_refused() -> None:
+    # n_e - n_o = c (omega - omega_0)^2 touches zero without changing sign.
+    curvature = 1e-31
+    message, omega, _ = _refusal(*_birefringent(_ORDINARY, 0.0, curvature))
+    assert "birefringence" in message
+    # The minimiser's stopping tolerance, plus the width over which c (omega -
+    # omega_0)^2 is below the rounding of n_e - n_o, inside which it cannot tell.
+    flat = math.sqrt(2.0 * _INDEX_ROUNDING * _ORDINARY / curvature)
+    assert abs(omega - _OMEGA_ZERO) <= _BRENT_BOUNDED * _OMEGA_ZERO + 1e-5 + flat
+
+
+def test_birefringence_minimum_above_the_tolerance_is_admitted() -> None:
+    # The same tangency lifted to 1e-5, ten times the test tolerance.
+    _check(*_birefringent(_ORDINARY + 1e-5, 0.0, 1e-31))
+
+
+def test_birefringence_zero_just_beyond_the_band_edge_is_refused() -> None:
+    # A crossing 1e-9 of omega_max beyond the edge leaves |n_e - n_o| about 3e-11 at
+    # it, inside the tolerance: the edges are candidates.
+    slope = 1e-17
+    beyond = _OMEGA_MAX * (1.0 + 1e-9)
+    message, omega, _ = _refusal(
+        *_birefringent(_ORDINARY + slope * (_OMEGA_ZERO - beyond), slope)
+    )
+    assert "birefringence" in message
+    assert omega == _OMEGA_MAX  # exact: the edge itself is named
+
+
+def test_dispersive_biaxial_axis_sweeping_through_the_cone_inside_the_band_is_refused() -> (  # noqa: E501 - the plan names the test
+    None
+):
+    # n_1 has a minimum at omega_0, so the axes' angle V from axis 3 peaks there;
+    # the laboratory z axis is put on the axis at omega_0, between the second and
+    # third of four samples.
+    centre = _OMEGA_MIN + 1.5 * _ACROSS / 3.0
+    curvature = 1e-31
+    first = polynomial_index((1.5, 0.0, curvature), centre)
+    medium = biaxial_medium(first, 1.55, 1.65)
+    axis = optic_axes(medium.principal_permittivity(np.asarray(centre)))[0]
+    orientation = _toward(axis)
+    limit = _CONE + _MARGIN
+    # The premise: every sample, both band edges among them, is clear of the cone.
+    samples = np.linspace(_OMEGA_MIN, _OMEGA_MAX, 4)
+    for omega in samples:
+        sampled = optic_axes(medium.principal_permittivity(np.asarray(omega)))
+        nearest = min(_line_angle(row, orientation.rotation[2]) for row in sampled)
+        assert nearest > limit
+    message, omega, _ = _refusal(medium, orientation, n_band_samples=4)
+    assert "optic axis" in message
+    assert _named_angle(message) <= limit
+    assert samples[1] < omega < samples[2]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"omega_min": 0.0}, "omega_min must be finite and positive"),
+        ({"omega_min": math.nan}, "omega_min must be finite and positive"),
+        ({"omega_max": math.inf}, "omega_max must be finite and positive"),
+        ({"omega_max": _OMEGA_MIN}, "omega_max must exceed omega_min"),
+        ({"cone_half_angle": -1e-3}, "cone_half_angle must be finite and in"),
+        ({"cone_half_angle": np.pi / 2}, "cone_half_angle must be finite and in"),
+        ({"cone_half_angle": math.nan}, "cone_half_angle must be finite and in"),
+        ({"angular_margin": -1e-3}, "angular_margin must be finite and non-neg"),
+        ({"angular_margin": math.inf}, "angular_margin must be finite and non-neg"),
+        ({"birefringence_tolerance": -1e-9}, "birefringence_tolerance must be fin"),
+        ({"n_band_samples": 1}, "n_band_samples must be an integer of at least 2"),
+        ({"n_band_samples": 2.5}, "n_band_samples must be an integer of at least 2"),
+        ({"n_band_samples": True}, "n_band_samples must be an integer of at least 2"),
+    ],
+)
+def test_check_refuses_a_malformed_argument_by_name(overrides, match) -> None:
+    medium, orientation = _uniaxial_toward(0.5)
+    with pytest.raises(CrystalError, match=match):
+        _check(medium, orientation, **overrides)
+
+
+def test_band_outside_a_model_range_is_refused() -> None:
+    medium, orientation = _uniaxial_toward(0.5)
+    with pytest.raises(CrystalError, match="outside its model's range"):
+        _check(medium, orientation, omega_min=1e13)
