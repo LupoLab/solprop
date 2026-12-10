@@ -1,0 +1,1 @@
+Add `solprop.crystal.optic_axes` and `check_no_degeneracy`, which refuses, by direction and frequency, a band and cone of wave normals in which the two forward branches of a crystal coincide, and the order and sign rule of the branch tables: `GAUGE_RULE`, `anchor_signs` and `apply_gauge`, which make the tables independent of the eigensolver's sign choices (SEP 8 Phase 0).

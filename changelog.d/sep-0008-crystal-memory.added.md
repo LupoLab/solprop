@@ -1,0 +1,1 @@
+Add `solprop.crystal.crystal_memory` and `CrystalMemory`: the bytes of each allocation of a crystal run on a line or Cartesian grid (state, tables, operator, stepper and nonlinear scratch), by the allocation arithmetic of SEP 8 (SEP 8 Phase 0).

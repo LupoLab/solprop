@@ -1,0 +1,1 @@
+Add `solprop.crystal.crystal_phase_matching` and `PhaseMatch`: the angles at which a collinear three-wave process in a crystal is phase matched, with crossings, tangential zeros, zeros at an end of the interval and near misses reported by kind, and each wave's walk-off and group delay with the slope of the mismatch (SEP 8 Phase 0).
