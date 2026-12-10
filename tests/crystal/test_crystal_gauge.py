@@ -12,9 +12,10 @@ the fields they synthesise from fixed amplitudes, to come back unchanged (V-G1, 
 
 Tolerances. Reversing a sign is exact in binary64, and the rule only multiplies by
 ``+-1``, so the tables are compared bit for bit (class P, ``docs/dev/testing.md``
-section 3): ``np.array_equal``, under which ``-0.0 == 0.0``. The threshold tests put a
-value a relative ``_STEP = 1e-6`` either side of a threshold, far above the few
-roundings (of order ``1e-16``) in the quantity compared with it.
+section 3) byte for byte through ``tobytes()``, which tells ``-0.0`` from ``0.0``.
+The threshold tests put a value a relative ``_STEP = 1e-6`` either side of a
+threshold, far above the few roundings (of order ``1e-16``) in the quantity compared
+with it.
 """
 
 import re
@@ -95,9 +96,15 @@ def _gauge(branches: ForwardBranches, anchor: ForwardBranches) -> ForwardBranche
 
 def _assert_identical(first: ForwardBranches, second: ForwardBranches) -> None:
     # Bit for bit: the rule only multiplies by +-1 (module docstring).
-    assert np.array_equal(first.k_z, second.k_z)
-    assert np.array_equal(first.electric, second.electric)
-    assert np.array_equal(first.magnetic, second.magnetic)
+    # tobytes() also tells -0.0 from +0.0, which np.array_equal does not.
+    for one, other in (
+        (first.k_z, second.k_z),
+        (first.electric, second.electric),
+        (first.magnetic, second.magnetic),
+    ):
+        assert one.shape == other.shape
+        assert one.dtype == other.dtype
+        assert one.tobytes() == other.tobytes()
 
 
 def test_gauge_rule_identifier() -> None:
@@ -222,34 +229,59 @@ def test_anchor_component_at_the_threshold_is_refused_by_name(
     assert signs.tolist() == [1, expected_sign]
 
 
-def test_anchor_zero_column_is_refused() -> None:
-    # SEP 8 section 6.3 part 3: a vanishing vector has no sign to fix.
-    columns = np.array([[0.0, 1.0], [0.0, 0.0], [0.0, 0.0]])
-    with pytest.raises(CrystalError, match="anchor branch 0's x component"):
+@pytest.mark.parametrize("size", [0.0, 1e-310])
+def test_anchor_zero_column_is_refused(size: float) -> None:
+    # SEP 8 section 6.3 part 3: a vanishing (zero or subnormal) vector has no sign.
+    columns = np.array([[1.0, size], [0.0, 0.0], [0.0, 0.0]])
+    with pytest.raises(CrystalError, match="anchor branch 1's field must not vanish"):
+        anchor_signs(columns, tolerance=_ANCHOR_TOLERANCE)
+
+
+def test_anchor_signs_refuses_a_component_after_the_decider() -> None:
+    # SEP 8 section 6.3 part 3, as worded: (1, 0.5, 0.5) is refused though x decides.
+    columns = np.array([[0.0, 1.0], [1.0, 0.5], [0.0, 0.5]])
+    with pytest.raises(CrystalError, match="anchor branch 1's y component"):
         anchor_signs(columns, tolerance=_ANCHOR_TOLERANCE)
 
 
 def _with_column(
-    anchor: ForwardBranches, branch: int, column: np.ndarray, index: tuple[int, int]
+    anchor: ForwardBranches,
+    branch: int,
+    column: tuple[np.ndarray, np.ndarray],
+    index: tuple[int, int],
 ) -> ForwardBranches:
-    # A (2, 3) table of the anchor's sample with one column replaced at `index`.
+    # A (2, 3) table of the anchor's sample with one (e, h) pair replaced at `index`.
     electric = np.broadcast_to(anchor.electric, (2, 3, 3, 2)).copy()
-    electric[(*index, slice(None), branch)] = column
+    magnetic = np.broadcast_to(anchor.magnetic, (2, 3, 3, 2)).copy()
+    electric[(*index, slice(None), branch)] = column[0]
+    magnetic[(*index, slice(None), branch)] = column[1]
     return ForwardBranches(
-        k_z=np.broadcast_to(anchor.k_z, (2, 3, 2)),
-        electric=electric,
-        magnetic=np.broadcast_to(anchor.magnetic, (2, 3, 3, 2)),
+        k_z=np.broadcast_to(anchor.k_z, (2, 3, 2)), electric=electric, magnetic=magnetic
     )
 
 
-def _tilted(anchor: ForwardBranches, branch: int, cosine: float) -> np.ndarray:
-    # A field of the same length as the signed anchor's, at the given cosine to it.
+def _tilted(
+    anchor: ForwardBranches, branch: int, cosine: float
+) -> tuple[np.ndarray, np.ndarray]:
+    # A combination a (e_j, h_j) + b (e_k, h_k) of the signed anchor's two branches
+    # whose e is at the given cosine to e_j. The branches carry no cross flux, so its
+    # flux is (a^2 + b^2) eps0 c, positive: a consistent (e, h) pair.
     signs = anchor_signs(anchor.electric, tolerance=_ANCHOR_TOLERANCE)
-    field = signs[branch] * anchor.electric[:, branch]
-    unit = field / np.linalg.norm(field)
-    normal = np.cross(unit, np.array([1.0, 0.0, 0.0]))
-    normal /= np.linalg.norm(normal)
-    return np.linalg.norm(field) * (cosine * unit + np.sqrt(1.0 - cosine**2) * normal)
+    electric, magnetic = anchor.electric * signs, anchor.magnetic * signs
+    own, other = electric[:, branch], electric[:, 1 - branch]
+    unit = own / np.linalg.norm(own)
+    normal = other - (other @ unit) * unit
+    b = np.sqrt(1.0 - cosine**2) / np.linalg.norm(normal)
+    a = (cosine - b * (other @ unit)) / np.linalg.norm(own)
+    return (
+        a * own + b * other,
+        a * magnetic[:, branch] + b * magnetic[:, 1 - branch],
+    )
+
+
+def _swapped(anchor: ForwardBranches) -> tuple[np.ndarray, np.ndarray]:
+    # The anchor's (e, h) pairs with the branch labels exchanged, roots kept.
+    return anchor.electric[:, ::-1], anchor.magnetic[:, ::-1]
 
 
 def test_ambiguous_sign_is_refused_by_name() -> None:
@@ -257,11 +289,10 @@ def test_ambiguous_sign_is_refused_by_name() -> None:
     # cross, leave branch 0 nearly orthogonal to the anchor's branch 0.
     anchor = _anchor()
     electric = np.broadcast_to(anchor.electric, (2, 3, 3, 2)).copy()
-    electric[1, 2] = anchor.electric[:, ::-1]
+    magnetic = np.broadcast_to(anchor.magnetic, (2, 3, 3, 2)).copy()
+    electric[1, 2], magnetic[1, 2] = _swapped(anchor)
     swapped = ForwardBranches(
-        k_z=np.broadcast_to(anchor.k_z, (2, 3, 2)),
-        electric=electric,
-        magnetic=np.broadcast_to(anchor.magnetic, (2, 3, 3, 2)),
+        k_z=np.broadcast_to(anchor.k_z, (2, 3, 2)), electric=electric, magnetic=magnetic
     )
     with pytest.raises(CrystalError, match=r"branch 0 at sample \(1, 2\)"):
         _gauge(swapped, anchor)
@@ -279,9 +310,9 @@ def test_sign_bound_is_the_threshold(branch: int) -> None:
     for cosine in (_SIGN_BOUND * (1.0 + _STEP), -_SIGN_BOUND * (1.0 + _STEP)):
         tilted = _tilted(anchor, branch, cosine)
         gauged = _gauge(_with_column(anchor, branch, tilted, (0, 1)), anchor)
-        assert np.array_equal(
-            gauged.electric[0, 1, :, branch], np.sign(cosine) * tilted
-        )
+        sign = np.sign(cosine)
+        assert np.array_equal(gauged.electric[0, 1, :, branch], sign * tilted[0])
+        assert np.array_equal(gauged.magnetic[0, 1, :, branch], sign * tilted[1])
 
 
 def test_single_sample_branches_are_gauged() -> None:
@@ -290,9 +321,8 @@ def test_single_sample_branches_are_gauged() -> None:
     _assert_identical(
         _gauge(_resign(anchor, np.array([-1.0, -1.0])), anchor), _gauge(anchor, anchor)
     )
-    swapped = ForwardBranches(
-        k_z=anchor.k_z, electric=anchor.electric[:, ::-1], magnetic=anchor.magnetic
-    )
+    electric, magnetic = _swapped(anchor)
+    swapped = ForwardBranches(k_z=anchor.k_z, electric=electric, magnetic=magnetic)
     with pytest.raises(CrystalError, match=r"branch 0 at sample \(\)"):
         _gauge(swapped, anchor)
 
@@ -357,3 +387,113 @@ def test_apply_gauge_refuses_malformed_tables() -> None:
     )
     with pytest.raises(CrystalError, match=r"branches\.electric must be finite"):
         _gauge(bad, anchor)
+
+
+def test_gauge_keeps_exact_zeros_byte_for_byte() -> None:
+    # SEP 8 section 7, V-G1: with exactly zero components (e_z set to 0, which leaves
+    # the flux e_x h_y - e_y h_x as it is), random solver signs still give the same
+    # bytes: (sigma e) (sigma sign(d)) is e sign(d), the signs of zeros included.
+    branches, anchor = _grid(), _anchor()
+    electric = branches.electric.copy()
+    electric[..., 2, :] = 0.0
+    zeroed = ForwardBranches(
+        k_z=branches.k_z, electric=electric, magnetic=branches.magnetic
+    )
+    resigned = _resign(zeroed, _random_signs(branches.k_z.shape[:-1], seed=3))
+    assert np.any(np.signbit(resigned.electric[..., 2, :]))
+    _assert_identical(_gauge(zeroed, anchor), _gauge(resigned, anchor))
+
+
+def _replace(
+    branches: ForwardBranches,
+    field: str,
+    index: tuple[int | slice, ...],
+    value: float | np.ndarray,
+) -> ForwardBranches:
+    # A copy of `branches` with one entry (or slice) of one array replaced.
+    arrays = {
+        "k_z": branches.k_z,
+        "electric": branches.electric,
+        "magnetic": branches.magnetic,
+    }
+    array = arrays[field].astype(np.result_type(arrays[field], value), copy=True)
+    array[index] = value
+    arrays[field] = array
+    return ForwardBranches(**arrays)
+
+
+@pytest.mark.parametrize("size", [0.0, 1e-310])
+def test_vanishing_field_is_refused_by_name(size: float) -> None:
+    # SEP 8 section 6.3 part 4: a zero (or subnormal) field has no cosine; it is
+    # refused before any division, so no RuntimeWarning (an error under -W error).
+    branches, anchor = _grid(), _anchor()
+    vanishing = _replace(branches, "electric", (1, 3, slice(None), 1), size)
+    with pytest.raises(
+        CrystalError, match=r"branches\.electric's branch 1 at sample \(1, 3\) must not"
+    ):
+        _gauge(vanishing, anchor)
+
+
+@pytest.mark.parametrize("field", ["k_z", "electric", "magnetic"])
+@pytest.mark.parametrize("table", ["branches", "anchor"])
+def test_complex_tables_are_refused_by_name(field: str, table: str) -> None:
+    # A complex field would compare its real part only and pick a sign silently.
+    branches, anchor = _grid(), _anchor()
+    given = branches if table == "branches" else anchor
+    # Past the dataclass's annotation check, which the test hook enforces and a
+    # production caller does not meet.
+    complex_table = object.__new__(ForwardBranches)
+    for name in ("k_z", "electric", "magnetic"):
+        value = getattr(given, name) * (1j if name == field else 1.0)
+        object.__setattr__(complex_table, name, value)
+    pair = (complex_table, anchor) if table == "branches" else (branches, complex_table)
+    with pytest.raises(CrystalError, match=rf"{table}\.{field} must be real"):
+        _gauge(*pair)
+
+
+@pytest.mark.parametrize("field", ["k_z", "electric", "magnetic"])
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_non_finite_tables_are_refused_by_name(field: str, value: float) -> None:
+    branches, anchor = _grid(), _anchor()
+    index = (2, 5, 1) if field == "k_z" else (2, 5, 0, 1)
+    bad = _replace(branches, field, index, value)
+    with pytest.raises(
+        CrystalError, match=rf"branches\.{field} must be finite, got .* at \(2, 5,"
+    ):
+        _gauge(bad, anchor)
+    bad_anchor = _replace(anchor, field, index[2:], value)
+    with pytest.raises(CrystalError, match=rf"anchor\.{field} must be finite"):
+        _gauge(branches, bad_anchor)
+
+
+def test_fast_first_table_is_refused_by_name() -> None:
+    # SEP 8 section 6.3 part 2: branch 0 is the slow one; a table with its roots
+    # exchanged at one sample is refused there, and an anchor so too.
+    branches, anchor = _grid(), _anchor()
+    bad = _replace(branches, "k_z", (4, 0), branches.k_z[4, 0, ::-1])
+    with pytest.raises(
+        CrystalError, match=r"branches must be slow first.* at sample \(4, 0\)"
+    ):
+        _gauge(bad, anchor)
+    bad_anchor = _replace(anchor, "k_z", (slice(None),), anchor.k_z[::-1])
+    with pytest.raises(CrystalError, match=r"anchor must be slow first.* \(\)"):
+        _gauge(branches, bad_anchor)
+
+
+def test_inconsistent_field_pair_is_refused_by_name() -> None:
+    # h_j reversed without e_j reverses the axial flux: refused rather than signed by
+    # e_j alone, which would carry the backward h_j into the gauged table.
+    branches, anchor = _grid(), _anchor()
+    bad = _replace(
+        branches, "magnetic", (3, 6, slice(None), 0), -branches.magnetic[3, 6, :, 0]
+    )
+    with pytest.raises(
+        CrystalError,
+        match=r"branches branch 0 at sample \(3, 6\) must carry a positive",
+    ):
+        _gauge(bad, anchor)
+    bad_anchor = _replace(anchor, "magnetic", (slice(None), 1), -anchor.magnetic[:, 1])
+    with pytest.raises(
+        CrystalError, match=r"anchor branch 1 at sample \(\) must carry"
+    ):
+        _gauge(branches, bad_anchor)
