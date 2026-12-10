@@ -35,6 +35,7 @@ the two lines ``o_j`` and nowhere else. The angle is the usual
 ``V = 0`` and one axis, along its distinct principal axis.
 """
 
+import itertools
 import math
 import numbers
 from collections.abc import Callable
@@ -179,32 +180,34 @@ def check_no_degeneracy(
 
     (a) an optic axis (:func:`optic_axes`) lies within
         ``cone_half_angle + angular_margin`` of the line of the laboratory ``z``
-        axis, at a sample or at a minimum of its angle between samples: beside each
-        sampled local minimum of the smallest axis angle, each of the two sample
-        intervals is searched by scipy's bounded Brent minimiser; or
-    (b) a principal-index difference ``n_a - n_b`` vanishes in the band. Its
-        critical points are searched by the bounded minimiser on each interval
-        beside a sample where the finite-difference slope changes sign (of the
-        difference beside a minimum, of its negative beside a maximum), and on the
-        two edge intervals (towards zero from the edge's sign). The refined points
-        join the samples, and every sign change between adjacent points is refined
-        to its zero by :func:`scipy.optimize.brentq`; a critical point or band edge
-        with ``|n_a - n_b| <= birefringence_tolerance`` counts as a zero too. Two
-        principal permittivities equal to a relative 1e-14 at every sample and
-        every interval midpoint are the symmetry of a uniaxial crystal rather than
-        a crossing: its optic axis is the third principal axis, which (a) checks.
+        axis, at a sample or at the minimum of its angle that scipy's bounded Brent
+        minimiser finds in each sample interval; or
+    (b) a principal-index difference ``n_a - n_b`` vanishes in the band. In each
+        sample interval whose ends share a sign the bounded minimiser searches for
+        the extremum that moves the difference towards zero; an interior one joins
+        the samples, and every sign change between adjacent points is refined to
+        its zero by :func:`scipy.optimize.brentq`. A sample or such an extremum
+        with ``|n_a - n_b| <= birefringence_tolerance`` counts as a zero too. A
+        crossing is named first, the lowest; otherwise the point of least
+        ``|n_a - n_b|``. Two principal permittivities equal to a relative 1e-14 at
+        every sample and every interval midpoint are the symmetry of a uniaxial
+        crystal rather than a crossing: its optic axis is the third principal
+        axis, which (a) checks.
 
-    **What the search cannot see.** Each search uses the sampled values and the
-    minimiser's result in the intervals named above, and nothing else. A zero of
-    ``n_a - n_b``, or an axis's approach to the cone, inside an interior sample
-    interval is therefore missed when the samples show no extremum beside that
-    interval: in (b), when the finite-difference slopes of the interval and of both
-    its neighbours share one sign, as they can around two zeros close together; in
-    (a), when neither end of the interval is a sampled local minimum of the axis
-    angle. It is also missed when a searched interval holds more than one local
-    minimum and the minimiser, which returns one, settles in another. The search
-    is therefore not a proof for an arbitrary index model, and `n_band_samples` is
-    to be chosen against the model's structure (SEP 8 Appendix E).
+    **What the search cannot see.** Every sample interval is searched, but the
+    bounded minimiser returns one local minimum per interval: of the axis angle in
+    (a), and of the difference's magnitude in (b), where the interval's ends share
+    a sign (an interval whose ends differ in sign holds a zero, which brentq
+    finds). An excursion is therefore missed only when its interval holds another
+    local minimum of the same quantity that captures the search: an end of the
+    interval towards which the quantity falls, a deeper or wider dip, or a flat
+    stretch, on which the minimiser settles wherever its first steps land, so that
+    an excursion narrower than those steps is not seen. And a pair of
+    principal permittivities equal to a relative 1e-14 at every sample and every
+    interval midpoint is taken as the uniaxial symmetry and not searched, so a
+    difference between them elsewhere in an interval is not seen. The search is
+    therefore not a proof for an arbitrary index model, and `n_band_samples` is to
+    be chosen against the model's structure (SEP 8 Appendix E).
 
     Parameters
     ----------
@@ -356,21 +359,6 @@ def _angle_limit(cone_half_angle: float, angular_margin: float) -> float:
     return cone + margin
 
 
-def _local_minima(values: np.ndarray) -> np.ndarray:
-    """Return the indices of sampled local minima, a plateau's interior excluded.
-
-    A minimum is no higher than either neighbour and lower than one; a band edge
-    has one neighbour. On a plateau, where no sample can say where a minimum is,
-    only its ends qualify.
-    """
-    padded = np.concatenate([[np.inf], values, [np.inf]])
-    left, right = padded[:-2], padded[2:]
-    minimum = (
-        (values <= left) & (values <= right) & ((values < left) | (values < right))
-    )
-    return np.flatnonzero(minimum)
-
-
 def _check_axes(
     medium: CrystalMedium,
     lab_z: np.ndarray,
@@ -392,15 +380,11 @@ def _check_axes(
         nearest = _nearest(medium.principal_permittivity(np.asarray(omega)))
         return 0.0 if nearest is None else nearest[0]
 
-    sampled = np.array([_angle_at(omega) for omega in band])
+    # Every interval, as a dip of the angle inside one is not announced by the
+    # samples beside it; the minimiser returns one local minimum per interval.
     candidates = list(band)
-    for index in _local_minima(sampled):
-        # One interval at a time: the minimiser returns one local minimum.
-        for lower, upper in ((index - 1, index), (index, index + 1)):
-            if lower >= 0 and upper < band.size:
-                candidates.append(
-                    _minimise(_angle_at, float(band[lower]), float(band[upper]))
-                )
+    for lower, upper in itertools.pairwise(band):
+        candidates.append(_minimise(_angle_at, float(lower), float(upper)))
     for omega in candidates:
         nearest = _nearest(medium.principal_permittivity(np.asarray(omega)))
         if nearest is None:
@@ -429,15 +413,19 @@ def _check_birefringence(
     midpoints = 0.5 * (band[:-1] + band[1:])
     judged = np.concatenate([principal, medium.principal_permittivity(midpoints)])
     scale = _EQUAL_TO_ROUNDING * np.max(judged, axis=1)
-    zeros: list[tuple[float, float, int]] = []
+    # (rank, |value|, omega, value, c): a crossing first, the lowest; then the
+    # point of least |n_a - n_b|, which is the extremum rather than a point on its
+    # flank that is also within the tolerance.
+    zeros: list[tuple[int, float, float, float, int]] = []
     for a, b, c in _PAIRS:
         if np.all(np.abs(judged[:, a] - judged[:, b]) <= scale):
             continue
         difference = _index_difference(medium, a, b)
-        for omega, value in _zeros(difference, band, tolerance):
-            zeros.append((omega, value, c))
+        roots, near = _zeros(difference, band, tolerance)
+        zeros.extend((0, 0.0, omega, value, c) for omega, value in roots)
+        zeros.extend((1, abs(value), omega, value, c) for omega, value in near)
     if zeros:
-        omega, value, c = min(zeros)
+        _, _, omega, value, c = min(zeros)
         a, b = (axis for axis in range(3) if axis != c)
         msg = (
             f"the birefringence n_{a + 1} - n_{b + 1} must not vanish in the band, got "
@@ -462,51 +450,49 @@ def _index_difference(
 
 def _critical_points(
     difference: Callable[[float], float], band: np.ndarray, sampled: np.ndarray
-) -> list[float]:
-    """Return the minimiser's extrema of `difference` in the intervals it searches.
+) -> list[tuple[float, float]]:
+    """Return the interior extrema towards zero of `difference`, one per interval.
 
-    Beside each sample where the finite-difference slope changes sign, each of the
-    two intervals separately, as the minimiser returns one local minimum; and the
-    two edge intervals, whose extremum has a slope on one side only, towards zero
-    from the edge's sign.
+    Where an interval's ends share the sign ``s``, a zero inside it needs
+    ``s (n_a - n_b)`` to reach zero, and its least ``|n_a - n_b|`` is the minimum of
+    ``s (n_a - n_b)``; a maximum of it moves away from zero and cannot make either.
+    So only that minimum is searched. Where the ends differ in sign, or one is zero,
+    the interval holds a zero already. A point no lower than both ends is not an
+    interior minimum (the interval is monotone towards one end) and is dropped, so
+    that a flank is never named in place of the extremum.
     """
-    searches: list[tuple[float, int]] = []
-    slope = np.diff(sampled) / np.diff(band)
-    rising = (slope[:-1] < 0.0) & (slope[1:] >= 0.0)
-    falling = (slope[:-1] > 0.0) & (slope[1:] <= 0.0)
-    for index in np.flatnonzero(rising | falling):
-        sign = 1.0 if rising[index] else -1.0
-        searches.extend([(sign, int(index)), (sign, int(index) + 1)])
-    for lower, edge in ((0, 0), (band.size - 2, band.size - 1)):
-        searches.append((1.0 if sampled[edge] >= 0.0 else -1.0, lower))
-    return [
-        _minimise(
+    found: list[tuple[float, float]] = []
+    for index in np.flatnonzero(sampled[:-1] * sampled[1:] > 0.0):
+        sign = 1.0 if sampled[index] > 0.0 else -1.0
+        point = _minimise(
             lambda omega, sign=sign: sign * difference(omega),
-            float(band[lower]),
-            float(band[lower + 1]),
+            float(band[index]),
+            float(band[index + 1]),
         )
-        for sign, lower in searches
-    ]
+        value = difference(point)
+        ends = min(sign * sampled[index], sign * sampled[index + 1])
+        if sign * value < ends:
+            found.append((point, value))
+    return found
 
 
 def _zeros(
     difference: Callable[[float], float], band: np.ndarray, tolerance: float
-) -> list[tuple[float, float]]:
-    """Return the zeros of `difference` the search finds, with its value there.
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Return the crossings of `difference` and its points within `tolerance`.
 
     Every value comes from `difference` itself, the samples' included, so that a
-    sign change seen here is one brentq sees at its bracket's ends. The refined
-    critical points join the samples, so that a dip through zero and back inside
-    one interval shows as two sign changes.
+    sign change seen here is one brentq sees at its bracket's ends. The interior
+    extrema join the samples, so that a dip through zero and back inside one
+    interval shows as two sign changes. Each pair is ``(omega, value)``.
     """
     sampled = np.array([difference(float(omega)) for omega in band])
     critical = _critical_points(difference, band, sampled)
-    critical_values = [difference(omega) for omega in critical]
-    nodes = np.concatenate([band, critical])
-    values = np.concatenate([sampled, critical_values])
+    nodes = np.concatenate([band, [omega for omega, _ in critical]])
+    values = np.concatenate([sampled, [value for _, value in critical]])
     order = np.argsort(nodes, kind="stable")
     nodes, values = nodes[order], values[order]
-    found: list[tuple[float, float]] = []
+    roots: list[tuple[float, float]] = []
     for index in np.flatnonzero(values[:-1] * values[1:] <= 0.0):
         root = float(
             brentq(
@@ -517,13 +503,13 @@ def _zeros(
                 rtol=_ROOT_RTOL,
             )
         )
-        found.append((root, difference(root)))
+        roots.append((root, difference(root)))
     near = [
-        *zip(critical, critical_values, strict=True),
-        (float(band[0]), float(sampled[0])),
-        (float(band[-1]), float(sampled[-1])),
+        (float(omega), float(value))
+        for omega, value in zip(nodes, values, strict=True)
+        if abs(value) <= tolerance
     ]
-    return found + [(omega, value) for omega, value in near if abs(value) <= tolerance]
+    return roots, near
 
 
 def _minimise(function: Callable[[float], float], lower: float, upper: float) -> float:

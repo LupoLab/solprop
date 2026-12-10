@@ -19,6 +19,7 @@ A refused frequency is compared with the constructed zero within the root finder
 stopping tolerance plus the shift that the rounding of ``n_a - n_b`` causes.
 """
 
+import dataclasses
 import math
 import re
 from types import SimpleNamespace
@@ -29,7 +30,12 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from bounds import EPS, assert_within, gamma
-from builders import biaxial_medium, polynomial_index, uniaxial_medium
+from builders import (
+    TEST_INDEX_RANGE,
+    biaxial_medium,
+    polynomial_index,
+    uniaxial_medium,
+)
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -41,6 +47,7 @@ from solprop.crystal import (
     optic_axes,
 )
 from solprop.exceptions import CrystalError
+from solprop.physdata.glasses import GlassIndex
 
 _OMEGA = 2.0 * np.pi * C / 800e-9
 """800 nm, rad/s."""
@@ -409,6 +416,174 @@ def test_pair_equal_only_at_the_samples_is_not_taken_as_uniaxial() -> None:
     np.testing.assert_array_equal(direction, [0.0, 0.0, 1.0])  # exact: axis 3
 
 
+@dataclasses.dataclass(frozen=True, kw_only=True, eq=False)
+class _BumpIndex(GlassIndex):
+    """``n = base + curvature (omega - reference)^2`` plus sin^2 bumps, real.
+
+    Each bump is ``(amplitude, start, width)`` in (1, rad/s, rad/s): it adds
+    ``amplitude sin^2(pi (omega - start) / width)`` on ``[start, start + width]``.
+    It lives here, not in ``builders.py``, as only these tests use it.
+    """
+
+    base: float
+    curvature: float = 0.0
+    reference: float = 0.0
+    bumps: tuple[tuple[float, float, float], ...] = ()
+
+    def _index_and_derivative(self, omega: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        offset = np.asarray(omega, dtype=np.float64) - self.reference
+        index = self.base + self.curvature * offset**2
+        slope = 2.0 * self.curvature * offset
+        for amplitude, start, width in self.bumps:
+            phase = np.pi * (np.asarray(omega, dtype=np.float64) - start) / width
+            inside = (phase > 0.0) & (phase < np.pi)
+            index = index + np.where(inside, amplitude * np.sin(phase) ** 2, 0.0)
+            slope = slope + np.where(
+                inside, amplitude * np.pi / width * np.sin(2.0 * phase), 0.0
+            )
+        return index.astype(complex), slope.astype(complex)
+
+
+def _bumped(base: float, curvature: float, reference: float, *bumps):
+    """Return a uniaxial medium with n_e - n_o = base - 1.6 + ..., axis at 45 deg."""
+    extraordinary = _BumpIndex(
+        name="bump",
+        source="bump",
+        wavelength_range=TEST_INDEX_RANGE,
+        citation="a test index with bumps",
+        base=base,
+        curvature=curvature,
+        reference=reference,
+        bumps=bumps,
+    )
+    medium = uniaxial_medium(polynomial_index((_ORDINARY,), 0.0), extraordinary)
+    return medium, CrystalOrientation.from_wave_normal(np.pi / 4, 0.0)
+
+
+def _sample(index: float) -> float:
+    return _OMEGA_MIN + index * _SPACING
+
+
+@pytest.mark.parametrize("interval", [5, 6])
+@pytest.mark.parametrize("sign", [1.0, -1.0], ids=["bump", "dip"])
+def test_excursion_of_the_other_kind_beside_a_sampled_extremum_is_refused(
+    interval: int, sign: float
+) -> None:
+    # n_e - n_o = -s (2e-3 - 1e-33 (omega - omega_6)^2): one sign at every sample,
+    # its sampled extremum of that sign at sample 6, and an excursion of the other
+    # sign, 4e-3 high and 0.4 of a spacing wide, beside it. A search beside a
+    # sampled minimum for a minimum only does not look for it.
+    start = _sample(interval + 0.3)
+    medium, orientation = _bumped(
+        _ORDINARY - sign * 2e-3,
+        sign * 1e-33,
+        _sample(6),
+        (sign * 4e-3, start, 0.4 * _SPACING),
+    )
+    message, omega, _ = _refusal(medium, orientation, n_band_samples=_SPARSE)
+    assert "birefringence" in message
+    assert start < omega < start + 0.4 * _SPACING
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_constant_difference_with_a_dip_pair_in_an_interior_interval_is_refused(
+    sign: float,
+) -> None:
+    # A constant +-2e-3, so every finite-difference slope is exactly zero, with an
+    # excursion through zero in interval 7.
+    start = _sample(7.3)
+    medium, orientation = _bumped(
+        _ORDINARY + sign * 2e-3, 0.0, 0.0, (-sign * 4e-3, start, 0.4 * _SPACING)
+    )
+    message, omega, _ = _refusal(medium, orientation, n_band_samples=_SPARSE)
+    assert "birefringence" in message
+    assert start < omega < start + 0.4 * _SPACING
+
+
+def test_each_interval_beside_a_sampled_minimum_is_searched_on_its_own() -> None:
+    # n_e - n_o = 2e-3 + 1e-33 (omega - omega_6)^2, its sampled minimum at sample 6,
+    # with a dip through zero in interval 5 and a wide shallow one, that stays
+    # positive, in interval 6. One search over both intervals returns one local
+    # minimum and settles in the wide one.
+    through = (-4e-3, _sample(5.2), 0.4 * _SPACING)
+    shallow = (-1.5e-3, _sample(6.1), 0.8 * _SPACING)
+    medium, orientation = _bumped(_ORDINARY + 2e-3, 1e-33, _sample(6), through, shallow)
+    message, omega, _ = _refusal(medium, orientation, n_band_samples=_SPARSE)
+    assert "birefringence" in message
+    assert through[1] < omega < through[1] + through[2]
+
+
+def test_tangential_zero_is_named_at_its_extremum_not_on_its_flank() -> None:
+    # n_2 - n_1 = 1e-33 (omega - omega_t)^2, 0.37 of a spacing past sample 7, where
+    # it is still within the tolerance (about 1e-6), as it is at the tangency.
+    tangency = _sample(7.37)
+    curvature = 1e-33
+    second = polynomial_index((1.5, 0.0, curvature), tangency)
+    medium = biaxial_medium(1.5, second, 1.7)
+    orientation = CrystalOrientation.from_wave_normal(np.pi / 4, 0.0)
+    message, omega, _ = _refusal(medium, orientation, n_band_samples=_SPARSE)
+    assert "n_1 - n_2" in message
+    # As the tangential test: the minimiser's stop, and the flat width.
+    flat = math.sqrt(2.0 * _INDEX_ROUNDING * 1.5 / curvature)
+    assert abs(omega - tangency) <= _BRENT_BOUNDED * tangency + 1e-5 + flat
+
+
+@pytest.mark.parametrize(("nearest", "refused"), [(1.01e-6, False), (0.99e-6, True)])
+def test_monotone_difference_is_judged_at_its_nearer_edge_only(
+    nearest: float, refused: bool
+) -> None:
+    # n_e - n_o rises linearly from `nearest` at omega_min: searching every interval
+    # must not refuse a well-separated crystal, and the edge decides at 1e-6.
+    medium, orientation = _about(_OMEGA_MIN, _ORDINARY + nearest, 1e-17)
+    if refused:
+        message, omega, _ = _refusal(medium, orientation, n_band_samples=_SPARSE)
+        assert "birefringence" in message
+        assert omega == _OMEGA_MIN  # exact: the edge sample itself
+    else:
+        _check(medium, orientation, n_band_samples=_SPARSE)
+
+
+def test_cubic_inflection_at_a_sample_is_admitted() -> None:
+    # n_e - n_o = 1e-2 + 1e-47 (omega - omega_7)^3: a zero slope at sample 7, no
+    # extremum and no zero; at least 8e-3 across the band.
+    medium, orientation = _about(_sample(7), _ORDINARY + 1e-2, 0.0, 0.0, 1e-47)
+    _check(medium, orientation, n_band_samples=_SPARSE)
+
+
+def test_axis_dipping_into_the_cone_away_from_a_sampled_minimum_is_refused() -> None:
+    # n_1 = 1.5 + A p(x), x = (omega - omega_min) / (omega_max - omega_min), with
+    # p = -x + B x (x - 1/3)(x - 2/3)(x - 1): at the four samples p = 0, -1/3,
+    # -2/3, -1, so the axis angle V grows from sample to sample and the sampled
+    # angle from z, set on the axis where n_1 is least (near x = 0.17), falls
+    # monotonically to its sampled minimum at omega_max; the minimum of n_1 lies in
+    # the first interval, far from it.
+    strength, bump = 0.02, 120.0
+    p = (0.0, -1.0 - 2.0 * bump / 9.0, 11.0 * bump / 9.0, -2.0 * bump, bump)
+    coefficients = [strength * c / _ACROSS**k for k, c in enumerate(p)]
+    coefficients[0] += 1.5
+    first = polynomial_index(tuple(coefficients), _OMEGA_MIN)
+    medium = biaxial_medium(first, 1.55, 1.65)
+    fine = np.linspace(_OMEGA_MIN, _OMEGA_MIN + _ACROSS / 3.0, 2001)
+    least = fine[np.argmin(medium.principal_permittivity(fine)[:, 0])]
+    axis = optic_axes(medium.principal_permittivity(np.asarray(least)))[0]
+    orientation = _toward(axis)
+    limit = _CONE + _MARGIN
+    # The premise: every sample is clear, and the sampled angles fall to omega_max.
+    samples = np.linspace(_OMEGA_MIN, _OMEGA_MAX, 4)
+    angles = [
+        min(
+            _line_angle(row, orientation.rotation[2])
+            for row in optic_axes(medium.principal_permittivity(np.asarray(omega)))
+        )
+        for omega in samples
+    ]
+    assert min(angles) > limit
+    assert np.all(np.diff(angles) < 0.0)
+    message, omega, _ = _refusal(medium, orientation, n_band_samples=4)
+    assert "optic axis" in message
+    assert samples[0] < omega < samples[1]
+
+
 def test_a_search_that_does_not_converge_is_refused(monkeypatch) -> None:
     def _stalled(function, bounds, method):
         # scipy's result, reduced to the fields the search reads.
@@ -433,8 +608,7 @@ def test_birefringence_zero_just_beyond_the_band_edge_is_refused() -> None:
         *_birefringent(_ORDINARY + slope * (_OMEGA_ZERO - beyond), slope)
     )
     assert "birefringence" in message
-    # The edge, or the edge interval's minimiser stopped just short of it.
-    assert abs(omega - _OMEGA_MAX) <= _BRENT_BOUNDED * _OMEGA_MAX + 1e-5
+    assert omega == _OMEGA_MAX  # exact: the edge sample itself is named
 
 
 def test_dispersive_biaxial_axis_sweeping_through_the_cone_inside_the_band_is_refused() -> (  # noqa: E501 - the plan names the test
