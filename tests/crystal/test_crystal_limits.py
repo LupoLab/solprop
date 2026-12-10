@@ -160,9 +160,11 @@ def test_coupled_waves_obey_manley_rowe_and_conserve_intensity() -> None:
     )
 
 
-def test_coupled_wave_derivative_has_the_stated_coefficients() -> None:
-    # SEP 8 section 4.11, the three equations term by term at one z: each derivative
-    # with only its two driving waves present. Class R: a few roundings each.
+def test_coupled_wave_derivative_transcribes_the_phase_factors() -> None:
+    # SEP 8 section 4.11: a transcription check only, of the signs of e^{+-i dk z} at
+    # z != 0. The coefficients themselves are tied to section 4.4 independently by
+    # test_coupled_wave_equations_equal_the_projected_equation_in_isotropic_limit.
+    # Class R: a few roundings each.
     z, mismatch = 1.3e-4, 2.5e3
     a1, a2, a3 = 2e8 * np.exp(0.3j), 1e8 * np.exp(-1.1j), 3e8 * np.exp(0.5j)
     omega_1, omega_2, omega_3 = _OMEGAS
@@ -461,29 +463,42 @@ def _branches(medium, orientation, omega: float):
     )
 
 
+def _x_branch(medium, orientation, omega: float) -> tuple[float, np.ndarray]:
+    """Return ``n`` and the x-polarised unit-flux field of an isotropic medium.
+
+    The two branches are a flux-orthonormal basis of the (degenerate) transverse
+    pair, ``|e_j|^2 = 1 / n``: the x-polarised unit-flux vector is
+    ``sqrt(n) F_E F_E^T x``, which equals ``x / sqrt(n)``.
+    """
+    branches = _branches(medium, orientation, omega)
+    n = float(branches.k_z[0] / (omega / C))
+    e_x = math.sqrt(n) * branches.electric @ (branches.electric.T @ np.eye(3)[0])
+    # The solver's eigen rounding (gamma(64), as in its own tests).
+    assert_within(e_x, np.eye(3)[0] / math.sqrt(n), gamma(64))
+    return n, e_x
+
+
+def _isotropic_medium():
+    """A dispersive isotropic crystal (distinct n_r) with a rotated generic tensor."""
+    index = one_pole_index(1.2, 0.1)
+    medium = biaxial_medium(index, index, index, _symmetric_tensor(8))
+    return medium, CrystalOrientation.from_wave_normal(0.7, 0.4, 0.2)
+
+
 def test_branch_coupling_reduces_to_d_eff_in_the_isotropic_limit() -> None:
     # SEP 8 section 4.11, last display: in an isotropic medium, with all three waves
     # polarised along x, sum d_ijk e3_i e1_j e2_k = d_xxx / sqrt(n_1 n_2 n_3), and
     # with a_r = sqrt(n_r) A_r the general coupling is the first coupled-wave
     # equation.
-    index = one_pole_index(1.2, 0.1)  # dispersive: three distinct n_r
-    medium = biaxial_medium(index, index, index, _symmetric_tensor(8))
-    orientation = CrystalOrientation.from_wave_normal(0.7, 0.4, 0.2)
+    medium, orientation = _isotropic_medium()
     d_lab = medium.d_lab(orientation)
     omegas = _OMEGAS
     indices, fields = [], []
     for omega in omegas:
-        branches = _branches(medium, orientation, omega)
-        n = float(branches.k_z[0] / (omega / C))
-        # The two branches are a flux-orthonormal basis of the (degenerate)
-        # transverse pair, |e_j|^2 = 1 / n: the x-polarised unit-flux vector is
-        # sqrt(n) F_E F_E^T x, which equals x / sqrt(n).
-        e_x = math.sqrt(n) * branches.electric @ (branches.electric.T @ np.eye(3)[0])
-        # The solver's eigen rounding (gamma(64), as in its own tests).
-        assert_within(e_x, np.eye(3)[0] / math.sqrt(n), gamma(64))
+        n, e_x = _x_branch(medium, orientation, omega)
         indices.append(n)
         fields.append(e_x)
-    coupling = branch_coupling(d_lab, fields[2], fields[0], fields[1])
+    coupling = branch_coupling(d_lab, e_3=fields[2], e_1=fields[0], e_2=fields[1])
     d_xxx = float(d_lab[0, 0])
     # The vectors' gamma(64) three times, and the 27-term contraction.
     assert_within(
@@ -510,6 +525,100 @@ def test_branch_coupling_reduces_to_d_eff_in_the_isotropic_limit() -> None:
     ) / math.sqrt(indices[2])
     assert_within(derivative[2], general, 3 * gamma(64) + gamma(40))
 
+    # The SHG case: waves 1 and 2 are one wave at w, the harmonic is at 2 w, and the
+    # general coupling is halved: A_2' = (1/2) i (2 w / c) C n_1 A_1^2 / sqrt(n_2).
+    omega = omegas[0]
+    n_1, e_1 = _x_branch(medium, orientation, omega)
+    n_2, e_2 = _x_branch(medium, orientation, 2.0 * omega)
+    shg_coupling = branch_coupling(d_lab, e_3=e_2, e_1=e_1, e_2=e_1)
+    harmonic = shg_derivative(
+        0.0,
+        np.array([a1, 0.0]),
+        omega_1=omega,
+        n_1=n_1,
+        n_2=n_2,
+        d_eff=d_xxx,
+        mismatch=0.0,
+    )[1]
+    general = 0.5j * (2.0 * omega / C) * shg_coupling * n_1 * a1**2 / math.sqrt(n_2)
+    assert_within(harmonic, general, 3 * gamma(64) + gamma(40), what="SHG")
+
+
+def _projected_x_derivative(
+    medium, orientation, tones: dict[int, complex], harmonic: int
+) -> tuple[complex, float]:
+    """Return the source part of ``dE_x/dz`` at a harmonic, and the index there.
+
+    The field is ``Re sum_m A_m x e^{-i m w_b t}`` on one period of the base
+    frequency ``w_b``; its polarisation comes from ``quadratic_polarisation`` on time
+    samples, its phasor at ``harmonic w_b`` from the FFT, and the branch drive
+    ``i S P`` from the source map; ``F_E`` turns that back into a field. Nothing
+    from :mod:`solprop.crystal.limits` is used.
+    """
+    time = 2.0 * np.pi / _BASE_OMEGA * np.arange(_GRID_POINTS) / _GRID_POINTS
+    analytic = sum(
+        np.outer(np.exp(-1j * m * _BASE_OMEGA * time), amplitude * np.eye(3)[0])
+        for m, amplitude in tones.items()
+    )
+    polarisation = quadratic_polarisation(
+        medium.d_lab(orientation), np.real(np.asarray(analytic))
+    )
+    phasor = 2.0 * np.fft.ifft(polarisation, axis=0)[harmonic]
+    omega = harmonic * _BASE_OMEGA
+    branches = _branches(medium, orientation, omega)
+    drive = 1j * (source_map(branches, np.array(omega)) @ phasor)
+    return complex((branches.electric @ drive)[0]), float(branches.k_z[0] / (omega / C))
+
+
+def test_coupled_wave_equations_equal_the_projected_equation_in_isotropic_limit() -> (
+    None
+):
+    # SEP 8 section 4.11 (the coupled-wave equations "follow from the scalar
+    # equation") against section 4.4: in an isotropic crystal with every wave along
+    # x, the projected equation's source term at z = 0 is A_r' of
+    # coupled_wave_derivative (all three equations: sum and both differences) and of
+    # shg_derivative (harmonic and fundamental), with d_eff = d_xxx of the rotated
+    # lab tensor. This fixes their absolute scale; shg_undepleted_intensity and
+    # cascading_phase_rate are tested against the SHG ODE, so they are tied to
+    # section 4.4 through it.
+    medium, orientation = _isotropic_medium()
+    d_xxx = float(medium.d_lab(orientation)[0, 0])
+    a1, a2, a3 = 2e8 * np.exp(0.4j), 1e8 * np.exp(-0.9j), 3e8 * np.exp(0.5j)
+    # Waves at 3, 5 and 8 w_b: bin 8 holds only 3 + 5, bin 3 only 8 - 5 and bin 5
+    # only 8 - 3 (the other products land on 0, 2, 6, 10, 11, 13 and 16).
+    tones = {3: a1, 5: a2, 8: a3}
+    projected, indices = [], []
+    for harmonic in (3, 5, 8):
+        value, n = _projected_x_derivative(medium, orientation, tones, harmonic)
+        projected.append(value)
+        indices.append(n)
+    limits = coupled_wave_derivative(
+        0.0,
+        np.array([a1, a2, a3]),
+        omegas=(3 * _BASE_OMEGA, 5 * _BASE_OMEGA, 8 * _BASE_OMEGA),
+        indices=(indices[0], indices[1], indices[2]),
+        d_eff=d_xxx,
+        mismatch=0.0,
+    )
+    # The 64-point transform's bound (time-domain products and projection), and the
+    # branch vectors' eigen rounding.
+    bound = fft_bound(_GRID_POINTS) + gamma(64)
+    assert_within(limits, np.array(projected), bound, what="SFG and DFG")
+    # SHG at 4 and 8 w_b: bin 8 holds only 4 + 4, bin 4 only 8 - 4.
+    tones = {4: a1, 8: a2}
+    fundamental, n_1 = _projected_x_derivative(medium, orientation, tones, 4)
+    harmonic, n_2 = _projected_x_derivative(medium, orientation, tones, 8)
+    limits = shg_derivative(
+        0.0,
+        np.array([a1, a2]),
+        omega_1=4 * _BASE_OMEGA,
+        n_1=n_1,
+        n_2=n_2,
+        d_eff=d_xxx,
+        mismatch=0.0,
+    )
+    assert_within(limits, np.array([fundamental, harmonic]), bound, what="SHG")
+
 
 _BASE_OMEGA = 2.0 * np.pi * C / 4.0e-6
 """The grid's base frequency, rad/s: waves at 3, 4, 5 and 8 times it (1.3 to 0.5 um)."""
@@ -519,18 +628,22 @@ _GRID_POINTS = 64
 
 
 @pytest.mark.parametrize(
-    ("harmonics", "branch_indices"),
+    ("harmonics", "branch_indices", "kleinman"),
     [
-        ((3, 5), (0, 0, 1)),
-        ((3, 5), (1, 0, 1)),
-        ((3, 5), (0, 1, 0)),
-        ((3, 5), (1, 1, 1)),
-        ((4, 4), (0, 0, 1)),  # SHG: one input wave, the coefficient halved
-        ((4, 4), (1, 1, 0)),
+        ((3, 5), (0, 0, 1), True),
+        ((3, 5), (1, 0, 1), True),
+        ((3, 5), (0, 1, 0), True),
+        ((3, 5), (1, 1, 1), True),
+        ((4, 4), (0, 0, 1), True),  # SHG: one input wave, the coefficient halved
+        ((4, 4), (1, 1, 0), True),
+        # An unsymmetrised lab tensor passed directly: pins that e_3 takes the
+        # first (polarisation) index of d, which a symmetric tensor cannot.
+        ((3, 5), (0, 1, 1), False),
+        ((4, 4), (0, 0, 1), False),
     ],
 )
 def test_projected_equation_reproduces_the_sfg_coupled_wave_coefficient(
-    harmonics: tuple[int, int], branch_indices: tuple[int, int, int]
+    harmonics: tuple[int, int], branch_indices: tuple[int, int, int], kleinman: bool
 ) -> None:
     # SEP 8 section 4.11 (the role of these limits) against section 4.4: the
     # polarisation of two plane waves on given branches, projected with the source
@@ -540,7 +653,11 @@ def test_projected_equation_reproduces_the_sfg_coupled_wave_coefficient(
         one_pole_index(1.2, 0.1), one_pole_index(1.35, 0.11), _symmetric_tensor(11)
     )
     orientation = CrystalOrientation.from_wave_normal(0.7, 0.4, 0.2)
-    d_lab = medium.d_lab(orientation)
+    d_lab = (
+        medium.d_lab(orientation)
+        if kleinman
+        else 1e-12 * np.random.default_rng(12).standard_normal((3, 6))
+    )
     first, second = harmonics
     omega_1, omega_2 = first * _BASE_OMEGA, second * _BASE_OMEGA
     omega_3 = omega_1 + omega_2
@@ -563,11 +680,19 @@ def test_projected_equation_reproduces_the_sfg_coupled_wave_coefficient(
     phasor = 2.0 * np.fft.ifft(polarisation, axis=0)[first + second]
     drive = (source_map(branches_3, np.array(omega_3)) @ phasor)[j3]
     multiplicity = 0.5 if first == second else 1.0
-    expected = multiplicity * omega_3 / C * branch_coupling(d_lab, e3, e1, e2) * a1 * a2
-    # Relative to the largest the drive could be, (w_3 / c) ||d||_F |a1 a2| with
-    # |e| <= 1: the 64-point transform's bound covers the time-domain products and
-    # the projection; the branch vectors are shared by both sides.
-    largest = omega_3 / C * float(np.linalg.norm(d_lab)) * abs(a1 * a2) * 3.0
+    coupling = branch_coupling(d_lab, e_3=e3, e_1=e1, e_2=e2)
+    expected = multiplicity * omega_3 / C * coupling * a1 * a2
+    # Relative to the largest the drive could be: by Cauchy-Schwarz,
+    # |sum d_ijk e3_i e1_j e2_k| <= ||d_ijk||_F |e3| |e1| |e2|. The 64-point
+    # transform's bound covers the time-domain products and the projection; the
+    # branch vectors are shared by both sides.
+    largest = (
+        omega_3
+        / C
+        * float(np.linalg.norm(expand_contracted(d_lab)))
+        * float(np.linalg.norm(e1) * np.linalg.norm(e2) * np.linalg.norm(e3))
+        * abs(a1 * a2)
+    )
     assert abs(expected) > 1e-3 * largest  # a coupling allowed by symmetry
     assert_within(drive, expected, fft_bound(_GRID_POINTS), scale=largest)
 
@@ -576,6 +701,8 @@ def test_projected_equation_reproduces_the_sfg_coupled_wave_coefficient(
 
 
 def test_limits_refuse_invalid_arguments_by_name() -> None:
+    # SEP 8 section 4.11's limits at the public boundary (AGENTS.md: validate once):
+    # every refusal is a CrystalError naming the argument.
     good = {
         "omega_1": _OMEGA_1,
         "n_1": _N_1,
@@ -648,11 +775,20 @@ def test_limits_refuse_invalid_arguments_by_name() -> None:
             pump_amplitude=complex(0.0, np.nan),
             mismatch=0.0,
         )
-    with pytest.raises(CrystalError, match="e_1"):
+    vector = np.ones(3)
+    with pytest.raises(CrystalError, match="e_1 must have shape"):
         unchecked(branch_coupling)(
-            np.zeros((3, 6)), np.zeros(3), np.zeros(2), np.zeros(3)
+            np.zeros((3, 6)), e_3=vector, e_1=np.zeros(2), e_2=vector
         )
-    with pytest.raises(CrystalError, match="e_2"):
+    with pytest.raises(CrystalError, match="e_2 must be finite"):
         branch_coupling(
-            np.zeros((3, 6)), np.zeros(3), np.zeros(3), np.array([0.0, np.inf, 0.0])
+            np.zeros((3, 6)), e_3=vector, e_1=vector, e_2=np.array([0.0, np.inf, 0.0])
         )
+    with pytest.raises(CrystalError, match="e_3 must be real"):
+        unchecked(branch_coupling)(
+            np.zeros((3, 6)), e_3=vector + 1e-3j, e_1=vector, e_2=vector
+        )
+    with pytest.raises(CrystalError, match="d_lab must have shape"):
+        unchecked(branch_coupling)(np.zeros((3, 3)), e_3=vector, e_1=vector, e_2=vector)
+    with pytest.raises(CrystalError, match="d_lab must be real and finite"):
+        branch_coupling(np.full((3, 6), np.nan), e_3=vector, e_1=vector, e_2=vector)

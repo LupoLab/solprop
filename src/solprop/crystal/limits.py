@@ -336,9 +336,9 @@ def shg_undepleted_intensity(
     >>> from solprop.crystal import shg_undepleted_intensity
     >>> peak = shg_undepleted_intensity(
     ...     omega_1=2 * np.pi * C / 1064e-9, n_1=1.65, n_2=1.67, d_eff=2e-12,
-    ...     intensity_1=1e13, length=1e-3, mismatch=0.0)
-    >>> f"{peak / 1e13:.3e}"  # the conversion
-    '2.312e-01'
+    ...     intensity_1=1e11, length=1e-3, mismatch=0.0)
+    >>> f"{peak / 1e11:.3e}"  # the conversion, small enough for the law to hold
+    '2.312e-03'
     """
     omega_1 = positive(omega_1, "omega_1", CrystalError)
     n_1 = positive(n_1, "n_1", CrystalError)
@@ -509,6 +509,7 @@ def cascading_phase_rate(
 
 def branch_coupling(
     d_lab: Float[np.ndarray, "3 6"],
+    *,
     e_3: Float[np.ndarray, "3"],
     e_1: Float[np.ndarray, "3"],
     e_2: Float[np.ndarray, "3"],
@@ -523,6 +524,12 @@ def branch_coupling(
     of it for SHG, where waves 1 and 2 are one wave. A branch amplitude carries the
     flux ``(1/2) eps0 c |a_r|^2``; in an isotropic medium ``a_r = sqrt(n_r) A_r`` and
     ``C = d_eff / sqrt(n_1 n_2 n_3)``.
+
+    The generated wave's field `e_3` takes the first index of ``d``, the index of
+    the polarisation; the arguments are keyword-only because a wrong order goes
+    unnoticed for a Kleinman-symmetric tensor. The same contraction also gives the
+    drive of waves 1 and 2 (``A_1' ~ C a_3 a_2^*``) only because the model's tensor is
+    Kleinman-symmetric (SEP 8 section 4.1); for any other tensor it gives wave 3's.
 
     Parameters
     ----------
@@ -541,7 +548,8 @@ def branch_coupling(
     Raises
     ------
     CrystalError
-        If an argument has the wrong shape or a non-finite entry.
+        If an argument has the wrong shape, a non-finite entry, or (a branch field)
+        a complex type.
 
     Examples
     --------
@@ -550,16 +558,26 @@ def branch_coupling(
     >>> d = np.zeros((3, 6))
     >>> d[0, 0] = 2e-12  # d_xxx
     >>> e = np.array([1.0, 0.0, 0.0]) / np.sqrt(1.5)  # x in an index of 1.5
-    >>> f"{branch_coupling(d, e, e, e):.4e}"  # d_xxx / 1.5^(3/2)
+    >>> f"{branch_coupling(d, e_3=e, e_1=e, e_2=e):.4e}"  # d_xxx / 1.5^(3/2)
     '1.0887e-12'
     """
-    d3 = expand_contracted(d_lab)
+    tensor = np.asarray(d_lab)
+    shape(tensor.shape, (3, 6), "d_lab", CrystalError)
+    if np.iscomplexobj(tensor) or not np.all(np.isfinite(tensor)):
+        msg = f"d_lab must be real and finite, got {tensor!r}"
+        raise CrystalError(msg)
+    d3 = expand_contracted(tensor)
     fields = []
     for name, given in (("e_3", e_3), ("e_1", e_1), ("e_2", e_2)):
-        field = np.asarray(given, dtype=np.float64)
+        field = np.asarray(given)
         shape(field.shape, (3,), name, CrystalError)
+        # The equal-flux maps are real (SEP 8 section 4.4); a complex vector is a
+        # caller's error, not something to truncate to its real part.
+        if np.iscomplexobj(field):
+            msg = f"{name} must be real, got {field!r}"
+            raise CrystalError(msg)
         if not np.all(np.isfinite(field)):
             msg = f"{name} must be finite, got {field!r}"
             raise CrystalError(msg)
-        fields.append(field)
+        fields.append(field.astype(np.float64))
     return float(np.einsum("ijk,i,j,k->", d3, *fields))
