@@ -26,6 +26,7 @@ __all__ = [
     "CalibrationNotice",
     "ConvergenceError",
     "CouplingError",
+    "CrystalError",
     "DiluteScalingWarning",
     "DriverError",
     "ExecutorError",
@@ -227,6 +228,15 @@ class GridError(SolpropError, ValueError):
 
 class MaterialError(SolpropError, ValueError):
     """A material, gas or model is unknown or used outside its validity range."""
+
+
+class CrystalError(SolpropError, ValueError):
+    """A crystal medium, orientation or branch structure is invalid or beyond the model.
+
+    Raised by :mod:`solprop.crystal` (SEP 8) for every refusal, a refused argument
+    as much as a structure the plane-wave model cannot represent, so it is a
+    ``ValueError``, as the material and mode errors are.
+    """
 
 
 class OpticsGeometryError(MaterialError):

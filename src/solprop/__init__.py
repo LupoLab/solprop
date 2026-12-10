@@ -58,6 +58,7 @@ _SUBMODULES: Final = (
     "cli",
     "constants",
     "coupling",
+    "crystal",
     "driver",
     "exceptions",
     "fourier",

@@ -685,6 +685,7 @@ MODULES = {
                 "tdse",
             ),
         ),
+        Module("crystal/"),
     ),
     "S": (
         Module(
