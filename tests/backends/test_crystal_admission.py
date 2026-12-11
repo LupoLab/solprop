@@ -33,6 +33,7 @@ from backends.crystal_runs import (
     energy,
     quasi_cw_launch,
     run_final,
+    with_method,
 )
 from bounds import EPS, assert_within
 from builders import uniaxial_medium
@@ -45,8 +46,9 @@ from solprop.boundaries import absorber
 from solprop.constants import EPS0, C
 from solprop.crystal import CrystalFrame, CrystalOrientation, branch_coupling
 from solprop.crystal.limits import shg_undepleted_intensity
-from solprop.exceptions import BackendError
+from solprop.exceptions import BackendError, TranslationError
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stats import StatsSpec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
@@ -76,6 +78,13 @@ SH_BAND = (2.0 * math.pi * C / 600e-9, 2.0 * math.pi * C / 400e-9)
 band)."""
 
 
+D22 = 2e-12
+"""The medium's only tensor element, m/V (a test value)."""
+
+N_O = 1.66
+"""The ordinary index, constant."""
+
+
 def _d22_medium():
     """Constant indices 1.66 and 1.55, ``d22 = 2 pm/V`` alone (a test value).
 
@@ -85,19 +94,12 @@ def _d22_medium():
     with no group-velocity mismatch.
     """
     d = np.zeros((3, 6))
-    d[1, 1] = 2e-12
-    return uniaxial_medium(1.66, 1.55, d)
+    d[1, 1] = D22
+    return uniaxial_medium(N_O, 1.55, d)
 
 
 @functools.cache
-def _shg_case(
-    *,
-    peak_field: float,
-    length: float,
-    steps: int,
-    integrator: LowStorageRungeKutta | Multistep | None = None,
-    mode: PropagatorMode = "auto",
-) -> CrystalCase:
+def _shg_problem(*, peak_field: float, length: float, steps: int) -> CrystalCase:
     """A plane-wave ordinary 150 fs pulse at 1030 nm in the ``d22`` medium."""
     return crystal_case(
         PlaneWaveGrid(),
@@ -109,9 +111,23 @@ def _shg_case(
         frame=FRAME,
         length=length,
         steps=steps,
-        integrator=integrator,
-        propagator_mode=mode,
     )
+
+
+@functools.cache
+def _shg_case(
+    *,
+    peak_field: float,
+    length: float,
+    steps: int,
+    integrator: LowStorageRungeKutta | Multistep | None = None,
+    mode: PropagatorMode = "auto",
+) -> CrystalCase:
+    """The SHG problem with an integrator and propagator mode: one table build each."""
+    case = _shg_problem(peak_field=peak_field, length=length, steps=steps)
+    if integrator is None and mode == "auto":
+        return case
+    return with_method(case, integrator=integrator, propagator_mode=mode)
 
 
 # The plane-wave SHG run (SEP 8 section 4.11): 1e7 V/m over 10 um, a conversion of
@@ -152,14 +168,14 @@ def test_crystal_route_runs_on_numpy_ref(kind):
 
 _LINEAR_GRID = FieldGrid.from_limits(LENGTH, WAVELENGTH, (900e-9, 1200e-9), 1e-12)
 """The linear runs' time grid: the 150 fs pulse's band alone (309 active bins of
-1280), so that the branch tables of 128 columns build in a fraction of a second. No
+1280), so that the branch tables build in a fraction of a second. No
 product is formed with d = 0, so the nonlinear grid's second-harmonic band is not
 needed."""
 
 _LINEAR_SPACES = {
     "plane_wave": PlaneWaveGrid(),
     "line": LineGrid(300e-6, 16),
-    "cartesian": FreeGrid(300e-6, 16, 300e-6, 8),
+    "cartesian": FreeGrid(300e-6, 8, 300e-6, 4),
 }
 
 
@@ -228,36 +244,56 @@ def test_plane_wave_shg_source_is_not_dropped():
     # of the harmonic made), which a dropped source would carry through unchanged.
     launch = case.translation.problem.initial.field0
     assert harmonic > 1e10 * energy(np.where(harmonic_band, launch, 0.0), case)
-    # The reference in equal-flux form: every index 1 and d_eff = C, the coupling of
-    # the tables' own ordinary vectors at the two frequencies.
+    # The reference in equal-flux form: every index 1 and d_eff = C. For the ordinary
+    # field y / sqrt(n_o) at q = 0, C = d22 / n_o^1.5, from the medium's own numbers;
+    # the tables' ordinary vectors give the same to the rounding of their eigenvector
+    # solve, so a wrong scale of the field map cannot cancel against the reference.
+    coupling = D22 / N_O**1.5
     omega = np.asarray(case.grid.omega)
     fundamental = int(np.argmin(np.abs(omega - OMEGA_1)))
     second = int(np.argmin(np.abs(omega - 2.0 * OMEGA_1)))
     field_map = case.tables.field_map[0]
-    coupling = branch_coupling(
+    tabulated = branch_coupling(
         case.tables.d_lab,
         e_3=field_map[:, ORDINARY, second],
         e_1=field_map[:, ORDINARY, fundamental],
         e_2=field_map[:, ORDINARY, fundamental],
     )
+    assert tabulated == pytest.approx(coupling, rel=16 * EPS, abs=0.0)
     peak = _SHORT["peak_field"]
+    length = _SHORT["length"]
     intensity = shg_undepleted_intensity(
         omega_1=OMEGA_1,
         n_1=1.0,
         n_2=1.0,
         d_eff=coupling,
         intensity_1=0.5 * EPS0 * C * peak**2,
-        length=_SHORT["length"],
+        length=length,
         mismatch=0.0,
     )
     # I_2 is quadratic in I_1, whose profile is exp(-4 ln2 t^2 / fwhm^2): the
     # harmonic's fluence is I_2 at the peak times the integral of its square.
     expected = intensity * FWHM * math.sqrt(math.pi / (8.0 * math.log(2.0)))
-    # Envelope (class T): the time-sliced law is exact here bar depletion,
-    # (Gamma L)^2 = 3e-7, and the stepper's error (measured 9e-6 in all). This test
-    # guards the dispatch, so 10 % suffices; V-N1 holds the amplitude law to its own
-    # bound.
-    assert harmonic == pytest.approx(expected, rel=0.1, abs=0.0)
+    # Two corrections to the sinc^2 law, each derived for this pulse:
+    # - Bandwidth, +9.2e-6. The source of each harmonic bin carries that bin's own
+    #   frequency, the law 2 omega_1. The harmonic's envelope is exp(-a t^2) with
+    #   a = 4 ln2 / fwhm^2 (the square of the fundamental's), whose spectral power has
+    #   <delta^2> = a about its centre, so the fluence gains <(omega/2 omega_1)^2> =
+    #   1 + a / (2 omega_1)^2.
+    # - Depletion, -1.8e-7. Phase-matched SHG of equal-flux amplitudes is
+    #   a_2 = a_1(0) tanh(Gamma z), Gamma = omega_1 C |a_1| / c, so the converted
+    #   fraction is (Gamma L)^2 (1 - (2/3)(Gamma L)^2); per time slice Gamma^2 follows
+    #   I_1, and averaged with the weight I_1^2 of the harmonic made, the I_1^3 term
+    #   carries the integral of the profile cubed over the integral of its square,
+    #   sqrt(2/3).
+    bandwidth = 1.0 + 4.0 * math.log(2.0) / (FWHM**2 * (2.0 * OMEGA_1) ** 2)
+    gamma_length = OMEGA_1 * coupling * peak / C * length
+    depletion = 1.0 - (2.0 / 3.0) * gamma_length**2 * math.sqrt(2.0 / 3.0)
+    # Envelope (class T): the next terms are of order (Gamma L)^4 = 1e-13 and the
+    # stepper's error (measured residual 1.4e-11, the same at 4, 8 and 16 steps).
+    assert harmonic == pytest.approx(
+        expected * bandwidth * depletion, rel=1e-9, abs=0.0
+    )
 
 
 def _mode_of(**options) -> str:
@@ -280,13 +316,14 @@ def test_crystal_auto_propagator_recomputes():
 def test_crystal_low_storage_matches_dopri5():
     # SEP 8 section 6.4: the low-storage march on the crystal route. An accuracy
     # envelope (class T): schemes of order 4 and 5 at h = 1.6 um against a conversion
-    # rate of 1.1e3 1/m, (Gamma h)^4 = 3e-12 per step, well inside 5e-8.
+    # rate of 1.1e3 1/m (Gamma h = 1.7e-3). The truncation constants are not at hand,
+    # so the bound is 100 times the measured difference, 2.2e-13.
     case = _shg_case(**_LONG)
     harmonic = band(case.grid, *SH_BAND)
     dopri5 = _final(**_LONG)
     low_storage = _final(**_LONG, integrator=LowStorageRungeKutta())
     assert_within(
-        low_storage[..., harmonic], dopri5[..., harmonic], 5e-8, what="SH band"
+        low_storage[..., harmonic], dopri5[..., harmonic], 2.2e-11, what="SH band"
     )
 
 
@@ -328,12 +365,52 @@ def test_crystal_refuses_multistep_by_name():
         NumpyRefBackend(problem, request)
 
 
-def test_crystal_refuses_an_absorber_until_the_pass_applies_it():
+@pytest.mark.parametrize("arm", ["temporal", "node collar"])
+def test_crystal_refuses_an_absorber_until_the_pass_applies_it(arm):
     # SEP 8 section 6.7: a crystal absorber acts on the branch amplitudes, which the
-    # reference does not apply yet: refused by name rather than dropped.
-    problem, request = make_crystal_problem("plane_wave", absorber=_collar())
-    with pytest.raises(BackendError, match=r"plane-wave crystal.*absorber"):
+    # reference does not apply yet: refused by name rather than dropped. Each arm of
+    # the refusal: a temporal collar on the plane wave, a node collar on the line.
+    if arm == "temporal":
+        problem, request = make_crystal_problem("plane_wave", absorber=_collar())
+        name = "plane-wave crystal"
+    else:
+        # A real-space collar needs room outside the requested size.
+        problem, request = crystal_case(
+            LineGrid(300e-6, 32, collar_fraction=1.5),
+            uniaxial_medium(N_O, 1.55),
+            ORIENTATION,
+            _both_branches,
+            frame=FRAME,
+            length=LENGTH,
+            steps=2,
+            grid=_LINEAR_GRID,
+            spatial_absorber=SpatialAbsorber(),
+        ).translation
+        assert problem.responses.temporal_absorber is None
+        assert problem.transform.geometry is not None
+        assert np.any(problem.transform.geometry.absorber_rate)
+        name = "line crystal"
+    with pytest.raises(BackendError, match=rf"{name} route with an absorber"):
         NumpyRefBackend(problem, request)
+
+
+def test_crystal_case_refuses_a_launch_off_the_mask():
+    # SEP 8 section 4.5: the launch built after the tables is validated with them.
+    def off_mask(admitted, box, grid, space):
+        launch = np.zeros((admitted.shape[0], 2, admitted.shape[1]), dtype=complex)
+        launch[0, 0, 0] = 1.0  # the DC bin, outside the active band
+        return launch
+
+    with pytest.raises(TranslationError, match="mask"):
+        crystal_case(
+            PlaneWaveGrid(),
+            _d22_medium(),
+            ORIENTATION,
+            off_mask,
+            frame=FRAME,
+            length=_SHORT["length"],
+            steps=1,
+        )
 
 
 def test_crystal_export_stored_is_conjugate_with_alternating_sign():

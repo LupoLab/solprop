@@ -21,6 +21,7 @@ transverse ``fft2`` over ``(y, x)`` with x fastest), the stored spectrum's phase
 at the first time sample.
 """
 
+import dataclasses
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -47,8 +48,9 @@ from solprop.translate import crystal
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.masks import DEFAULT_ABSORBER_SCHEME, AbsorberScheme
-from solprop.translate.problem import Translation
+from solprop.translate.problem import Initial, Translation, validate_run
 from solprop.translate.routes import crystal_tables_of
+from solprop.translate.run_request import describe_run
 
 __all__ = [
     "CrystalCase",
@@ -60,6 +62,7 @@ __all__ = [
     "nonlinear_grid",
     "quasi_cw_launch",
     "run_final",
+    "with_method",
 ]
 
 LaunchSpec = Callable[
@@ -109,15 +112,28 @@ def crystal_case(
 ) -> CrystalCase:
     """Assemble a crystal problem on `steps` uniform steps over `length`.
 
-    The launch is built first, from the mask and box of the branch tables the
-    assembly then builds again, as ``crystal_cases.crystal_launch`` does.
+    The launch is built from the mask and box of the branch tables the problem holds.
+    Without a spatial absorber or a split-step temporal one, nothing the assembly
+    derives depends on the launch, so the tables are built once: the problem is
+    assembled with no light, its launch replaced, and the pair validated again
+    (:func:`~solprop.translate.problem.validate_run` refuses a launch off the mask or
+    outside the box). Otherwise the transverse design and the split crossing read the
+    launch, and the tables are built first for it, as
+    ``crystal_cases.crystal_launch`` does, and again by the assembly.
     """
     grid = nonlinear_grid(length) if grid is None else grid
-    branch = crystal.branch_tiles(
-        medium, orientation, grid, space, frame=frame, thresholds=TEST_THRESHOLDS
+    reads_launch = spatial_absorber is not None or (
+        absorber is not None and absorber_scheme == "split_step"
     )
-    box = crystal.product_box(space, TEST_THRESHOLDS.product_margin)
-    launch = launch_spec(branch.admitted, box, grid, space)
+    shape = (space.n_columns, 2, grid.n_omega)
+    if reads_launch:
+        branch = crystal.branch_tiles(
+            medium, orientation, grid, space, frame=frame, thresholds=TEST_THRESHOLDS
+        )
+        box = crystal.product_box(space, TEST_THRESHOLDS.product_margin)
+        launch = launch_spec(branch.admitted, box, grid, space)
+    else:
+        launch = np.zeros(shape, dtype=complex)
     translation = assemble_crystal(
         grid,
         space,
@@ -139,7 +155,41 @@ def crystal_case(
     )
     tables = crystal_tables_of(translation.problem.route)
     assert tables is not None
+    if not reads_launch:
+        problem, request = translation
+        launch = launch_spec(tables.admitted, tables.product_box, grid, space)
+        problem = dataclasses.replace(problem, initial=Initial(launch, None, "none"))
+        validate_run(problem, request)
+        translation = Translation(problem, request)
     return CrystalCase(translation, grid, space, medium, tables)
+
+
+def with_method(
+    case: CrystalCase,
+    *,
+    integrator: Multistep | LowStorageRungeKutta | None = None,
+    propagator_mode: PropagatorMode = "auto",
+) -> CrystalCase:
+    """Return the case with another integrator and propagator mode, validated.
+
+    The problem and its tables are kept: only the request's method changes.
+    """
+    problem, request = case.translation
+    settings = request.stepper
+    interval_cap = (
+        integrator.interval_cap
+        if isinstance(integrator, Multistep)
+        else settings.interval_cap
+    )
+    settings = dataclasses.replace(
+        settings,
+        integrator=integrator,
+        propagator_mode=propagator_mode,
+        interval_cap=interval_cap,
+    )
+    request = describe_run(settings, stats=request.observation.stats)
+    validate_run(problem, request)
+    return dataclasses.replace(case, translation=Translation(problem, request))
 
 
 def quasi_cw_launch(
