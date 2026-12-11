@@ -424,6 +424,7 @@ REGISTRY: Final[Mapping[str, Factory]] = {
                 "dz_init": "m",
                 "dz_min": "m",
                 "evanescent_rate": "m^-1",
+                "nonlinear_aperture": "rad",
                 "index_planes": "m",
             },
             omitted=_SETTINGS_OMITTED,
