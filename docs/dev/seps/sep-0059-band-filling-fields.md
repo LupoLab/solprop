@@ -7,8 +7,8 @@
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
 | **Status** | Draft |
-| **Review status** | Not reviewed |
-| **Reviewers** | — |
+| **Review status** | In review |
+| **Reviewers** | Opus 5.5 (AI) |
 | **Type** | Change |
 | **Created** | 2026-12-11 |
 | **Resolution** | — |
@@ -638,3 +638,306 @@ Each phase is reported in Part II.
   embedded in the fourth-order one, the fifth stage shared with the next step); (5) is
   derived here from the order conditions and its $\lambda$ is not taken from [6].
   Tracking issue: [#1005](https://github.com/LupoLab/solprop/issues/1005).
+- 2026-12-11: AI review by Opus 5.5, recorded below (R1 to R16). Part I is unchanged.
+
+### AI review — 2026-12-11
+
+*Reviewer: Opus 5.5 (AI), with no part in the drafting.* I read the whole of Part I
+against SEP 0 §6 and §7, with SEP 57 (§4.1 to §4.7, §5, §6.1 and the phase 1 report),
+SEP 24 (§4, §6.2, §6.3), the free-space model page, conventions §3 and the
+fixed-schedules page. I read the four pull requests' diffs and descriptions against
+`main` and issue #1004. I re-derived the backward-wave estimate and its angles, the
+longitudinal-component claim, every row of the table of forms, the flux derivative and
+(3), the 29 % figure, the alias condition (4) and the least `ffac`, the periodised
+kernel and the third-order conditions behind (5). A short numpy script checked the forms'
+bounds, the rank of the order conditions, how the embedded estimate scales against the
+true error on a model problem, and the exponent arithmetic of both tables of §4.5. I
+spot-checked against the source: the aperture divisor (`spatial._aperture_divisor`,
+`SpatialCoefficients::bounded`), `remainder_step` and `REMAINDER_STEP_LIMIT`, the lattice
+subdivision (`_subdivided` in `translate/assembly.py`), `_check_window`, the periodic
+kernel layout, the TDSE refusal, the field plasma source's certificate
+(`translate/plasma_source.py`), the routes that hold register C (#1003) and the line
+counts of the four branches. All of these agree with the SEP except where a point below
+says otherwise. I ran no solprop simulation, so I could not reproduce the measurements of
+§4.2 and §4.5, and I did not read the cited papers. I made no edits to Part I.
+
+**R1. The embedded estimate (5) does not scale like the error it is meant to control.**
+§4.5 (5), §6 D5, §7 V7, Q6. Priority: high.
+*Problem.* $\lambda h(F_4-F_5)$ is the local error of the third-order companion,
+$O(h^4)$ a step, while the march advances the fourth-order solution, whose local error
+is $O(h^5)$. Summed over a fixed length, the estimate falls as $h^3$ and the true error
+as $h^4$, so their ratio grows as $1/h$. Over V6's range of steps, 31 µm to 8 µm, the
+ratio changes by a factor of four. V7's test is that the estimate "tracks it within a
+factor of two over the range of steps", and D5 as written cannot pass it. V7 also
+compares a field-norm estimate with an energy error. §4.5 shows the energy error scaling
+as $P^2$, and nothing in the SEP relates the two norms.
+*Evidence.* On $y'=i|y|^2y+i\cos(3z)\,y^2$, classical RK4 over $z=2$ at
+$h=0.1, 0.05, 0.025, 0.0125$: true global error $5.9\times10^{-5}$, $4.3\times10^{-6}$,
+$2.9\times10^{-7}$, $1.9\times10^{-8}$ (order 3.9); the summed $|h(F_4-F_5)|$ over the
+true error, 52, 83, 151, 288. The ratio doubles with each halving. The third-order
+conditions themselves check out: with nodes $(0,\tfrac12,\tfrac12,1,1)$ the
+condition matrix has rank 4, its fourth and fifth columns are equal, and the family is
+exactly the fourth-order weights with $\lambda$ moved from $b_4$ to $b_5$.
+*Recommended change.* Say what D5 estimates and how a tolerance on it maps to the
+quantity of §1. Either control on it with the third-order exponent and a calibrated
+constant, or write V7's tracking test per estimator in terms of its known order. Note
+that D3, by step doubling, can compare the *energies* of its two marches directly, which
+D5 cannot. Make the stated preference for D5 conditional on this.
+
+**R2. The memory argument against an adaptive march applies equally to D3, and D5's
+"starts at two" rule is the costliest way round the planes.** §4.5 ("Why the low-storage
+march is not simply made adaptive"), §6 D3 and D5. Priority: high.
+*Problem.* (a) D3 needs a kept copy of the state while it probes. A run must fit at its
+peak, so D3's peak memory equals that of a rejecting march that keeps $y_n$. On the
+routes that hold C, that is A, B, C, the kept state and S for both. On the Cartesian and
+line routes (A, B and S today) D3 adds one state and a rejecting embedded pair adds two:
+the kept state and $F_4$. So the claim that keeping the state "is the state of memory the
+march exists to save" does not separate D3 from a true adaptive low-storage march, which
+would also bound a rapidly growing error properly (R9). (b) The estimate is unavailable
+at a plane only because $F_5$ is *free* when the next step's first stage is formed
+before any phase. One explicit evaluation of $F$ at $y_{n+1}$, before the plane's
+multiplication, gives the estimate at a plane for 25 % of a step's evaluations. Doing it
+on one interval in $M$ costs $1/(4M)$. "A run starts at two" doubles every run's cost to
+the same end.
+*Recommended change.* Add two options and compare all of them in a table: memory per
+route, evaluations per unit, the lag before the step responds, behaviour at one step an
+interval. The two options are D6, an explicit fifth stage at the end of every $M$-th
+interval (no copy, no repeated march, $F_4$ in C where C is held), and D7, a rejecting
+embedded pair with one kept state, which lands on the planes like the adaptive march.
+Drop "starts at two" unless the comparison favours it.
+
+**R3. The use case does not show why the default adaptive march is not the remedy.**
+§2, §6 D, §10. Priority: high.
+*Problem.* With a profile the default integrator is `RungeKutta()` (SEP 57 §5), and #1004
+reports it flat on the default lattice. §2 says the run used the low-storage march
+"because the state is large". The grid does not bear that out: 400 radial points by
+24 576 bins is $1.6\times10^8$ bytes a state, and the fine scratch at 49 152 bins is
+$3.1\times10^8$. An adaptive interaction-picture march holding about ten such volumes
+needs under 2 GB, far inside any current GPU, assuming no other field-sized allocation
+dominates. So part D must rest on cost, and the SEP compares none: no time per
+centimetre for `RungeKutta()` against `LowStorageRungeKutta()` at the steps the control
+would choose. If the adaptive march is as fast, D reduces to D1, a warning and the
+documented "discover, calibrate, replay" route.
+*Recommended change.* Add a V item, ahead of phase 3: the use case's cost per centimetre
+under `RungeKutta()` at the tolerance that meets §1's target, against the low-storage
+march at the steps of V6 that meet it. Add "use the default adaptive march" and "discover
+with it, then replay" to §10 with their costs, and make phase 3 conditional on the
+result.
+
+**R4. The data of §4.5 do not force H1 over H2 for the use case, and V6 measures only
+energy.** §4.5, §6 D4, §7 V6. Priority: medium.
+*Problem.*
+- **Table 1 cannot discriminate.** Step and plane spacing change together. Each row is
+  read against the adaptive march *on the same planes*, so anything the lattice does in
+  both runs cancels.
+- **"No threshold" is not evidence against H2 here.** In a broadband field the
+  phase-matching resonances are dense, so a lattice effect can also give a smooth power
+  law.
+- **Energy is the wrong observable for H2.** The planes are unitary and the Kerr term is
+  conservative, so a lattice resonance moves power between columns without creating it.
+  An energy *gain* needs a non-conservative error whatever drives it, and H1 and H2 can
+  act together: a resonance feeds the columns where the step's error is largest.
+- **Table 2 is the only discriminating evidence, and it is a different regime.** Its
+  step error is $1.2\times10^{-4}$ in 4.9 mm, $2.4\times10^{-4}$ per cm, against the use
+  case's $3.3\times10^{-3}$ per cm: fourteen times weaker. It also differs in band (400 to
+  2400 nm against 345 to 7990 nm), radial points (200 against 400), window (1 ps against
+  20 ps), field statistics (a seeded continuum against a developed supercontinuum) and
+  backend. An instability with a threshold in power or band could sit below it there and
+  above it in the use case.
+- **The band-top dependence is asserted, not tested.** The claim that #1004's band-top
+  dependence "enters through the step's error constant" is not tested by either table.
+
+The arithmetic is right: pairwise exponents 3.18, 3.43 and 3.36 in Table 1 (3.32 by
+least squares), and 3.68 and 4.28 in Table 2 (3.64 and 4.12 with the reference row's own
+error removed). The power ratios are 0.254 and 0.260. Table 1's 3.3 against Table 2's
+4 is not discussed. It suggests the use case is outside the asymptotic range (SEP 24
+§4.4), which also biases a step-doubling estimate built on $p=4$ by
+$15/(2^{3.3}-1)\approx1.7$.
+*Recommended change.* Soften "two measurements decide for H1" to what Table 2 shows. In
+V6, add a field comparison between equal-step runs on different lattices: the spectrum,
+the $k_\perp$ distribution or the field at unit boundaries. Add the Raman response the use
+case carries and one variation of the band's top. Defer the rejection of D4 to V6.
+
+**R5. The explanation of why the $z_p/40$ run "read as flat" is speculative.** §4.5.
+Priority: low.
+*Problem.* From $3.3\times10^{-3}$ per cm at $z_p/20$, the gain at $z_p/40$ is
+$2.1\times10^{-4}$ (order 4) to $3.4\times10^{-4}$ (order 3.3) per cm. The collar takes
+$0.0075/45 = 1.7\times10^{-4}$ per cm. The net is $+0.4$ to $+1.7\times10^{-4}$ per cm,
+0.2 % to 0.8 % over 45 cm: not a cancellation. #1004 also reports the adaptive march as
+"flat", so the collar's loss was itself below the reading's resolution. The explanation
+does not follow from the numbers.
+*Recommended change.* State the resolution of the original reading, or drop the
+sentence. Have V6 report drift rates with their uncertainty.
+
+**R6. The rate bound of the switch-off is not the lowest of the bounded forms.** §4.2,
+"The choice proposed", third bullet. Priority: medium.
+*Problem.* The table's own "constant beyond" row has $1/\cos\theta_a = 1.414$ at 45°,
+below the switch-off's $9/(8\cos\theta_a)=1.591$. Any form with $w=1$ at the edge has a
+largest rate of at least $1/\cos\theta_a$, its value just inside. The switch-off pays
+12.5 % above that floor in exchange for vanishing at grazing incidence. The other rows
+check: the cap $2/\cos\theta_a$ at $x\to0$, the switch-off's peak at $x=3/4$, and the
+limits of $1/w-1$ ($1/2x$ and $1/3x^2$).
+*Recommended change.* Say that the switch-off has the lowest bound among the forms that
+vanish at grazing incidence and are $C^1$ at the edge. The "constant beyond" form has a
+kink at the edge (bad for the radial route's expansion, §10) and jumps to the clamp at
+$\kappa=0$. Give those as the reasons it was not taken.
+
+**R7. The three consequences of (3) need their conditions stated.** §4.2, §7 V3.
+Priority: medium.
+- *"Conserved exactly wherever $w>0$".* The sum in $dG/dz$ runs over the columns with
+  $w>0$. The evanescent columns are excluded, yet they receive the clamped prefactor
+  $-i\omega/2$ (the model page), hold field and enter $P$. So
+  $dG/dz=-\mu_0\sum_{\rm evan}\omega\operatorname{Im}(E^*P)$, small and of either sign:
+  not exact.
+- *Result 1 needs an empty launch beyond the aperture, and that is fragile.* The weight
+  of $G$ beyond the edge is $\kappa/(\omega w)=a/(\omega x(3-2x))$, which diverges
+  towards grazing incidence. Any launch with content there (input noise, a seed spread
+  over $k_\perp$) has $G(0)\gg F(0)$, and the bound is then vacuous.
+- *"The loss is bounded by the content beyond the aperture" is wrong as headed.*
+  $G-F=\sum(1/w-1)f_q$ with $f_q$ a column's flux, and the weight is unbounded
+  ($\sim1/3x^2$). The loss can exceed the flux beyond the aperture by any factor. As an
+  equality it is right.
+- *$F$ can rise in the continuous model.* $dF/dz=\mu_0\sum_{\rm beyond}\omega(w-1)
+  \operatorname{Im}(E_q^*P_q)$ has either sign. Only a rise above $G(0)$ is numerical,
+  and V3's "never raises $F$" should read "never above $F(0)$".
+- *What survives.* The spectral absorber and the default per-column transverse rate
+  lower $F$ and $G$. A real-space collar and the profile's planes are not diagonal in
+  the columns, and they can raise $F$. A passive Raman kernel lowers $G$ on a collared
+  window. On a periodic window, a kernel truncated at $T$ and tapered over four samples
+  need not be passive if it has not decayed. Q4's refusal covers that, and should say
+  so.
+- *With a profile, result 1 does not hold at all* (SEP 57 §4.3). "By result 1 the rise at
+  60° was numerical" then needs the bound. If all the light beyond twice the numerical
+  aperture sat at 60°, $F$ could exceed the invariant by at most
+  $(1-\cos60°)=0.5$ of that power, so a rise to 1.04 needs at least 8 % of the power
+  there. That is implausible, but it should be said.
+- *$G$ is misdescribed.* It is not "the flux out to the nonlinear aperture": it is the
+  flux inside plus the flux over $w$ beyond.
+
+*Recommended change.* State these conditions beside (3) and the three results, and
+correct the second heading and V3.
+
+**R8. Part C's case for refusing ionisation is stronger than stated, and the image sum
+can exceed one.** §4.4, §6 C, Q5, V8. Priority: medium.
+*Problem.* The field plasma source's held-current certificate passes vacuously on a
+periodic window. There `t_window_fine` is one everywhere, so its transform is zero at
+every active (positive) frequency and its derivative is zero. The residual is 0, below
+the $10^{-10}$ limit, with taper counts `[0, 0]`. A source whose form depends on a
+collar closing the current is admitted with no collar. Separately, the dropped images of
+§4.4 sum to $e^{-T/T_2}/(1-e^{-T/T_2})$, which is 4.5 for $T=20$ ps and $T_2=100$ ps:
+"of order $T_2/T$", not "of order one".
+*Recommended change.* Cite the certificate in §4.4 and make the refusal of Q5 there or
+in translation, with a V8 row. Write the image sum's size as above.
+
+**R9. Part D's design leaves resume, parity and fast-growing error unaddressed.** §6 D3
+and D5, §5 D, §9. Priority: medium.
+- *Resume.* The steps an interval, and D3's probe phase, are run state. A resume that
+  starts again at the launch's count differs from the uninterrupted run by the step
+  error, not by rounding. SEP 57 §4.4 says the checkpoint's format does not change; D
+  changes it, and §9 does not say so.
+- *Parity.* A threshold decision can fall differently on `numpy_ref` and native from
+  rounding alone. The two runs then differ by the step error, which breaks SEP 0's
+  parity rule.
+- *Lag and rejection.* A non-rejecting control accepts every step taken before the
+  estimate responds. For D5 that is one interval: harmless for the use case's
+  centimetre-scale development, unsafe for a collapse or a filament. For D3 it is $M$
+  units, which can be millimetres.
+- *GPU.* D5's reduction can ride the per-step host sync the march already makes for the
+  state's norm (SEP 24 §6.2). #1003 added two more syncs, and D5 should fold into the
+  same transfer. D3 needs a device copy of the state per probe.
+
+*Recommended change.* Record the steps the control chose as a `FixedSchedule` in the
+output, so that a resume, a parity test or a rerun replays the record. Give the count
+hysteresis. Name the checkpoint and run-request changes and the phase that makes them.
+Say which events D cannot follow, and refuse or warn there.
+
+**R10. One SEP for four changes, and Q7 omits a consequence.** §1, §11, Q7; SEP 0 §1 and
+§2. Priority: medium.
+*Problem.*
+- **C needs no SEP.** It repairs defects (a damped wave, a zeroed sample, Raman restarted
+  at every step) and adds refusals. SEP 0 §2 exempts "bug fixes … even when they …
+  refuse public parameters".
+- **D needs one of its own.** It is a new element of a numerical scheme with its whole
+  design open, and it alone needs phases 2 and 3.
+- **A and B qualify, and are already built.** A changes a physics default and B a
+  convention, so both need a SEP.
+- **Q7 omits a consequence.** If A and B merge before acceptance, the SEP becomes
+  retrospective for them, which SEP 0 §1 excludes ("no SEP is written retrospectively
+  for functionality that already exists"). Q7 should say so, and say that the
+  maintainers can rule (SEP 0 §2).
+- **B's cost is measured after it is adopted.** Phase 1 merges B's default and phase 2
+  measures its cost (V5).
+
+*Recommended change.* Split D into its own SEP, or keep one SEP and make each part
+separately acceptable. Move C to its pull request with Q4 and Q5 decided there. Restate
+Q7 with the SEP 0 §1 consequence. Put V5 before B's merge, or record it from #1002's
+own benchmarks.
+
+**R11. The success criterion and several tolerances are not stated.** §1, §7. Priority:
+medium.
+*Problem.* §1 promises agreement with the adaptive march "to a stated tolerance over the
+lengths of §7, at a stated cost". §7 states neither the tolerance nor a cost target, and
+the only lengths it gives are V6's 5 cm and V2's 45 cm. V6 has no tolerance. V2 lets its
+own runs set the tolerance for "a resolved run keeps it small", which is circular. SEP 0
+asks what sets each tolerance.
+*Recommended change.* Give numbers, or the rule that sets them. One candidate: an
+energy drift below the collar's true loss rate ($1.7\times10^{-4}$ per cm for the use
+case), at no more than the adaptive march's cost (R3).
+
+**R12. The divisor argument of §4.3 is a convention, and its cost is unstated.** §4.3,
+§10. Priority: low.
+*Problem.* Aliasing does not require the coarse size to divide the fine one: a spectral
+crop works at any ratio. The requirement is solprop's invariant of coincident time
+samples (conventions §3). For the use case the least alias-free value is
+$2B/\Omega=2.78$, so `ffac = 4` costs 1.44 times the needed nonlinear stage.
+*Recommended change.* Name the invariant and its reason. Record the overhead over the
+least value.
+
+**R13. Citation [2] is unverified for the cubic case.** §4.3, §13. Priority: low.
+*Problem.* Orszag (1971) is, as far as I know, the source of the two-thirds rule for
+*quadratic* terms. Condition (4) for a cubic is a generalisation, which the SEP derives
+itself. I did not read the paper.
+*Recommended change.* Write "derived here; the quadratic case is [2]", or cite a text
+that treats cubic terms.
+
+**R14. The record does not stand alone, and some context is missing.** §4.2, §4.5, §11
+phase 1, Part III. Priority: low.
+*Problem.*
+- The decisive small case's script is "kept with the project's development records", and
+  phase 1 cites "the review of 2026-12-11". Neither is public (SEP 0 §7).
+- "A tenth of the energy in a random-phase continuum" does not say over which variable
+  or with what spectrum.
+- Table 1's restarts were Kerr-only runs from the 45 cm plane (#1004), while §2 names
+  Kerr and Raman.
+- #1000 recorded that the 60° run's content built up near grazing incidence in the outer
+  quarter of $k_\perp$ and stopped on a radial-edge boundary error. That signature points
+  at the cap's grazing source, which the switch-off removes, and §4.2 omits it. V2's
+  switch-off-at-60° row is the one that separates the form from the angle.
+
+*Recommended change.* Put the small case in the tree or specify it fully. Drop the
+private references. Add the missing context to §4.2 and §4.5.
+
+**R15. The aperture sets part D's error constant.** §4.5, Q1. Priority: low.
+*Problem.* "The spread of $\kappa$ grows as $k\Delta$" holds for guided light only.
+Unguided content populates columns out to the aperture, where the spread is
+$k(1-\cos45°)=0.29k$ against $k\Delta\approx0.009k$, so the angle enters the step's error
+constant. The SEP notes that the 60° evidence is confounded with the step. It should also
+say that the converged step, and with it Q1 and the tolerance of Q6, depend on the angle.
+*Recommended change.* Say so in §4.5, and run V6 at the angle Q1 settles.
+
+**R16. The cost estimate for D looks low.** §6 Cost. Priority: low.
+*Problem.* #1003, an indicator with no control, no seam field and no checkpoint change,
+added about 200 lines of source. D on two backends adds a controller, a run-request field
+with its frozen tables, a checkpoint field, refusals and records, estimated at 400
+source lines. The total of about 2 000 for the pull requests is right (1 968 added).
+*Recommended change.* Split the estimate by backend and by item.
+
+**Overall.** The mathematics of §4.1, §4.3 and §4.4 is sound, and so are the identity (3)
+and the order conditions behind (5). The statements about the code are accurate. Parts A
+to C are close to ready once R6 to R8 and R11 are answered, and R10's question of scope
+is decided. Part D is not ready. Its estimator does not track the error V7 holds it to
+(R1). The options leave out cheaper or stronger designs at the same memory (R2). The use
+case does not show that the adaptive march it replaces is too costly (R3). The inference
+that rejects a lattice cause rests on one weaker, narrower case and on energy alone (R4).
+R1 to R4, R10 and R11 block acceptance. The others are corrections the drafting agent
+can make in the response.
