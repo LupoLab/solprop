@@ -2,13 +2,13 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Both backends refuse the crystal route by name, and a built crystal problem's launch.
+"""The native backend refuses the crystal route by name; the reference runs it.
 
-The reference executes the crystal route from a later release of this SEP's work; until
-then each backend's ``_refuse_unsupported`` names it before ``validate_run`` and before
-anything is allocated (SEP 8 section 6.7, C9). Two forms are held: a valid line problem
-whose route is replaced by a hand-built line crystal route, where the refusal must come
-first whatever the rest holds, and a valid crystal problem of each kind assembled by
+The native backend's ``_refuse_unsupported`` names the crystal route before
+``validate_run`` and before anything is allocated (SEP 8 section 6.7, C9); the
+reference executes it. Two forms are held: a valid line problem whose route is replaced
+by a hand-built line crystal route, where native's refusal must come first whatever the
+rest holds, and a valid crystal problem of each kind assembled by
 ``backends/crystal_cases.py``, end to end.
 
 The built problem's launch is checked against the equal-flux energy of SEP 8 section
@@ -33,6 +33,7 @@ from backends.crystal_cases import (
 from bounds import assert_within, fft_bound, gamma
 from builders import scaled_berreman
 from crystal_route_cases import hand_route
+from sessions.runs import final_field
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.boundaries import SpatialAbsorber
 from solprop.constants import C
@@ -81,16 +82,15 @@ def line_run():
     return crystal, simulation.run_request()
 
 
-def test_numpy_ref_refuses_a_crystal_route_by_name(line_run):
+def test_numpy_ref_does_not_refuse_the_crystal_route_by_name(line_run):
     problem, request = line_run
-    # The problem is not a valid crystal problem (one polarisation, an envelope grid),
-    # so a BackendError below shows the route was refused before validation.
+    # The problem is not a valid crystal problem (one polarisation, an envelope grid):
+    # the reference refuses it for what it holds, never for its route.
     with pytest.raises(TranslationError):
         validate_run(problem, request)
-    with pytest.raises(
-        BackendError, match="does not execute the line crystal route yet"
-    ):
+    with pytest.raises((BackendError, TranslationError)) as refused:
         NumpyRefBackend(problem, request)
+    assert "does not execute" not in str(refused.value)
 
 
 def test_native_refuses_a_crystal_route_by_name(line_run):
@@ -99,12 +99,6 @@ def test_native_refuses_a_crystal_route_by_name(line_run):
     with pytest.raises(BackendError, match="CrystalRoute"):
         native.NativeBackend(problem, request)
 
-
-_ROUTE_NAMES = {
-    "plane_wave": "plane-wave crystal",
-    "line": "line crystal",
-    "cartesian": "Cartesian crystal",
-}
 
 _EIGEN_ROUNDING = gamma(64)
 """The backward error of LAPACK's QR iteration on a 4 x 4 matrix, as a multiple of
@@ -142,12 +136,13 @@ def test_built_crystal_problem_passes_validate_run(built):
     assert np.any(problem.initial.field0[:, 1] != 0.0)
 
 
-def test_numpy_ref_refuses_a_built_crystal_problem_by_name(built):
-    # SEP 8 C9, end to end: a valid crystal problem of each kind is refused by name.
+def test_numpy_ref_runs_a_built_crystal_problem(built):
+    # SEP 8 section 6.7, end to end: the reference runs a valid crystal problem of
+    # each kind to its last plane.
     problem, request = built
-    name = _ROUTE_NAMES[problem.route.kind]
-    with pytest.raises(BackendError, match=f"does not execute the {name} route yet"):
-        NumpyRefBackend(problem, request)
+    state = final_field(NumpyRefBackend(problem, request), problem, request)
+    assert state.shape == problem.shape
+    assert np.all(np.isfinite(state))
 
 
 def test_native_refuses_a_built_crystal_problem_by_name(built):

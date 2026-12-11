@@ -1,0 +1,244 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Crystal runs beyond the shared builder's defaults, and plain-NumPy readers of them.
+
+:func:`crystal_case` assembles a crystal problem (SEP 8) from an explicit medium,
+orientation, transverse grid and launch on a fixed uniform schedule, with the test
+thresholds of ``backends/crystal_cases.py``; :func:`run_final` runs it on the
+reference backend. The readers reconstruct fields with NumPy alone, independently of
+the backend's pass:
+
+- :func:`quasi_cw_launch` builds the branch amplitudes of a Gaussian pulse;
+- :func:`band` selects the bins of a frequency band;
+- :func:`branch_signal` returns one branch's optics-convention analytic signal at each
+  node;
+- :func:`energy` is the equal-flux energy of SEP 8 section 4.4.
+
+Every array is in the kernel's convention: raw forward transforms (temporal ``rfft``,
+transverse ``fft2`` over ``(y, x)`` with x fastest), the stored spectrum's phase origin
+at the first time sample.
+"""
+
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+import scipy.signal
+
+from backends.crystal_cases import TEST_THRESHOLDS
+from sessions.executors import IDENTITY
+from sessions.runs import final_field
+from solprop.backends.export import ExportRecipe
+from solprop.backends.numpy_ref.backend import NumpyRefBackend
+from solprop.boundaries import Absorber
+from solprop.constants import EPS0, C
+from solprop.crystal import CrystalFrame, CrystalMedium, CrystalOrientation
+from solprop.fourier import energy_weights
+from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
+from solprop.spatial_absorber import SpatialAbsorber
+from solprop.stepper import FixedSchedule, PIController
+from solprop.stepper.low_storage import LowStorageRungeKutta
+from solprop.stepper.multistep import Multistep
+from solprop.stepper.settings import PropagatorMode
+from solprop.translate import crystal
+from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_tables import CrystalTables
+from solprop.translate.masks import DEFAULT_ABSORBER_SCHEME, AbsorberScheme
+from solprop.translate.problem import Translation
+from solprop.translate.routes import crystal_tables_of
+
+__all__ = [
+    "CrystalCase",
+    "LaunchSpec",
+    "band",
+    "branch_signal",
+    "crystal_case",
+    "energy",
+    "nonlinear_grid",
+    "quasi_cw_launch",
+    "run_final",
+]
+
+LaunchSpec = Callable[
+    [np.ndarray, np.ndarray, FieldGrid, PlaneWaveGrid | FreeGrid], np.ndarray
+]
+"""``(admitted, box, grid, space) -> launch``: the branch amplitudes, shape
+``(n_modes, 2, n_omega)``, built from the sample mask ``(n_modes, n_omega)`` and the
+product box ``(n_modes,)`` the tables will hold."""
+
+
+@dataclass(frozen=True)
+class CrystalCase:
+    """An assembled crystal problem and what a reader needs to interpret its state."""
+
+    translation: Translation
+    grid: FieldGrid
+    space: PlaneWaveGrid | FreeGrid
+    medium: CrystalMedium
+    tables: CrystalTables
+
+
+def nonlinear_grid(length: float, trange: float = 1e-12) -> FieldGrid:
+    """The nonlinear tests' time grid: active band 409 to 5953 nm about 1030 nm.
+
+    The second harmonic of 1030 nm (515 nm) is inside the active band, the third
+    (343 nm) outside, and the fine Nyquist frequency reaches twice the band's top.
+    """
+    return FieldGrid.from_limits(length, 1030e-9, (450e-9, 3000e-9), trange)
+
+
+def crystal_case(
+    space: PlaneWaveGrid | FreeGrid,
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    launch_spec: LaunchSpec,
+    *,
+    frame: CrystalFrame,
+    length: float,
+    steps: int,
+    grid: FieldGrid | None = None,
+    integrator: Multistep | LowStorageRungeKutta | None = None,
+    propagator_mode: PropagatorMode = "auto",
+    absorber: Absorber | None = None,
+    absorber_scheme: AbsorberScheme = DEFAULT_ABSORBER_SCHEME,
+    spatial_absorber: SpatialAbsorber | None = None,
+    save_planes: Sequence[float] | None = None,
+) -> CrystalCase:
+    """Assemble a crystal problem on `steps` uniform steps over `length`.
+
+    The launch is built first, from the mask and box of the branch tables the
+    assembly then builds again, as ``crystal_cases.crystal_launch`` does.
+    """
+    grid = nonlinear_grid(length) if grid is None else grid
+    branch = crystal.branch_tiles(
+        medium, orientation, grid, space, frame=frame, thresholds=TEST_THRESHOLDS
+    )
+    box = crystal.product_box(space, TEST_THRESHOLDS.product_margin)
+    launch = launch_spec(branch.admitted, box, grid, space)
+    translation = assemble_crystal(
+        grid,
+        space,
+        medium,
+        orientation,
+        launch,
+        frame=frame,
+        thresholds=TEST_THRESHOLDS,  # test values: SEP 8 Appendix E sets none yet
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[length] if save_planes is None else list(save_planes),
+        dz_max=length,
+        dz_init=length / steps,
+        schedule=FixedSchedule.uniform(0.0, length, length / steps),
+        integrator=integrator,
+        propagator_mode=propagator_mode,
+        absorber=absorber,
+        absorber_scheme=absorber_scheme,
+        spatial_absorber=spatial_absorber,
+    )
+    tables = crystal_tables_of(translation.problem.route)
+    assert tables is not None
+    return CrystalCase(translation, grid, space, medium, tables)
+
+
+def quasi_cw_launch(
+    *,
+    branch: int,
+    wavelength: float,
+    fwhm: float,
+    peak_field: float,
+    waist: float | None = None,
+    phase: float = 0.0,
+) -> LaunchSpec:
+    """Return the launch spec of a Gaussian pulse on one branch.
+
+    The real equal-flux field ``e(t) = peak exp(-2 ln2 t^2 / fwhm^2) cos(omega t -
+    phase)``, centred at ``t = 0``, so that its optics-convention analytic signal at
+    ``t = 0`` is ``peak exp(i phase)``; ``fwhm`` is the intensity FWHM, s, and
+    ``peak_field`` the equal-flux peak amplitude, V/m. With a `waist` (m), the field
+    at the nodes is ``exp(-r^2 / waist^2)`` times that (a 1/e field radius); without
+    one, it is uniform. Zero off the mask and outside the box.
+    """
+    omega = 2.0 * math.pi * C / wavelength
+
+    def spec(
+        admitted: np.ndarray,
+        box: np.ndarray,
+        grid: FieldGrid,
+        space: PlaneWaveGrid | FreeGrid,
+    ) -> np.ndarray:
+        t = np.asarray(grid.t_fine)
+        envelope = np.exp(-2.0 * math.log(2.0) * t**2 / fwhm**2)
+        field = peak_field * envelope * np.cos(omega * t - phase)
+        # The fine grid's raw transform, cropped and divided by the pad scale: the
+        # coarse spectrum whose zero-padded inverse times the pad scale is `field`.
+        spectral = np.fft.rfft(field)[grid.crop_index] / grid.pad_scale
+        if isinstance(space, PlaneWaveGrid):
+            transverse = np.ones(1, dtype=complex)
+        else:
+            x, y = np.asarray(space.x), np.asarray(space.y)
+            squared = np.add.outer(y**2, x**2)
+            nodes = (
+                np.exp(-squared / waist**2)
+                if waist is not None
+                else np.ones_like(squared)
+            )
+            transverse = np.fft.fft2(nodes).ravel()
+        values = transverse[:, None] * spectral[None, :]
+        values = np.where(admitted & box[:, None], values, 0.0)
+        launch = np.zeros((values.shape[0], 2, values.shape[1]), dtype=complex)
+        launch[:, branch] = values
+        return launch
+
+    return spec
+
+
+def run_final(case: CrystalCase, *, export: ExportRecipe = IDENTITY) -> np.ndarray:
+    """Run a case on the reference backend; return the state at its last plane."""
+    problem, request = case.translation
+    backend = NumpyRefBackend(problem, request, grid=case.grid)
+    return final_field(backend, problem, request, export=export)
+
+
+def band(grid: FieldGrid, low: float, high: float) -> np.ndarray:
+    """Whether each bin's angular frequency lies in ``[low, high]``, rad/s."""
+    omega = np.asarray(grid.omega)
+    return (omega >= low) & (omega <= high)
+
+
+def branch_signal(
+    state: np.ndarray, case: CrystalCase, *, branch: int, band: np.ndarray
+) -> np.ndarray:
+    """One branch's optics-convention analytic signal at each node, in a band.
+
+    Shape ``(n_nodes, n_to)``, V/m, on ``grid.t_fine``: the equal-flux real field of
+    the branch, restricted to the band, as ``Re[A(t) exp(-i omega t)]``.
+    The transverse inverse comes first: a column's own time signal is complex, and
+    only the sum over columns at a node is the spectrum of a real field.
+    """
+    grid = case.grid
+    values = np.where(band, state[:, branch, :], 0.0)
+    space = case.space
+    if not isinstance(space, PlaneWaveGrid):
+        n_x, n_y = space.n_x, space.n_y
+        values = np.fft.ifft2(values.reshape(n_y, n_x, -1), axes=(0, 1)).reshape(
+            n_y * n_x, -1
+        )
+    fine = np.zeros((values.shape[0], grid.n_to // 2 + 1), dtype=complex)
+    fine[:, grid.crop_index] = values
+    real = np.fft.irfft(fine, grid.n_to, axis=-1) * grid.pad_scale
+    return np.conj(scipy.signal.hilbert(real, axis=-1))
+
+
+def energy(state: np.ndarray, case: CrystalCase) -> float:
+    """The equal-flux energy of SEP 8 section 4.4: J/m^2, J/m or J.
+
+    ``U = (1/2) eps0 c sum_{c, j, b} |a_j[c, b]|^2 w_c w_b``, with ``w_c`` the
+    column weight and ``w_b`` the field grid's energy weights.
+    """
+    grid = case.grid
+    weights = np.asarray(case.tables.column_weight)[:, None, None] * energy_weights(
+        grid.n_omega, grid.dt, kind="field"
+    )
+    return 0.5 * EPS0 * C * float(np.sum(weights * np.abs(state) ** 2))

@@ -69,7 +69,7 @@ from solprop.stats import (
 from solprop.translate.coupled import metric_at
 from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import flux_of
+from solprop.translate.routes import crystal_tables_of, flux_of, route_name
 from solprop.translate.run_request import RunRequest
 
 __all__ = ["ReferenceStatistics"]
@@ -130,9 +130,13 @@ class ReferenceStatistics:
         self._modes = modes
         self._profiles = profiles
         self.name = name
-        self._power_weight = np.empty(
-            problem.shape if problem.transform.geometry is None else (0,)
+        # A spatial route's field and a crystal route's equal-flux amplitudes need no
+        # modal power weight; the plane-wave crystal has no geometry to say so.
+        modal = (
+            problem.transform.geometry is None
+            and crystal_tables_of(problem.route) is None
         )
+        self._power_weight = np.empty(problem.shape if modal else (0,))
         # Formed once, so a geometry the far-field statistics refuse is refused here,
         # before any step (SEP 23 section 6).
         self._far_field = FarFieldTables(problem, request.observation.stats)
@@ -194,6 +198,17 @@ class ReferenceStatistics:
         dict
             Small host arrays keyed by statistic name.
         """
+        if crystal_tables_of(self._problem.route) is not None:
+            # SEP 8: no statistic is built on the crystal route yet, and none of the
+            # branches below reads its branch amplitudes. The run's validation refuses
+            # a request for one first; this guards a direct call.
+            if spec.names:
+                msg = (
+                    "statistics on the "
+                    f"{route_name(self._problem.route)} route are not built yet"
+                )
+                raise BackendError(msg)
+            return {}
         grid = self._require_grid()
         # Before the spatial branch: a spatial run asked for a
         # general name would otherwise reach `collect_spatial` and be answered from a

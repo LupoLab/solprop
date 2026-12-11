@@ -51,6 +51,7 @@ from solprop.backends.numpy_ref.coupled_flow import (
     residual_action,
     residual_drive,
 )
+from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.backends.numpy_ref.general_modal import (
     general_memory,
 )
@@ -82,6 +83,7 @@ from solprop.translate.masks import noise_spectrum
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.responses import prefactor_at
 from solprop.translate.routes import (
+    crystal_tables_of,
     transverse_of,
 )
 from solprop.translate.run_request import RunRequest
@@ -197,6 +199,11 @@ class NumpyWorkspace:
             chunk_plan=chunk_plan,
             prefactor=self.prefactor,
             tdse_binding=tdse_binding,
+            crystal=(
+                CrystalPass(problem, node_chunk=chunk_plan.chunk)
+                if crystal_tables_of(problem.route) is not None
+                else None
+            ),
         )
         # The coupled flow's factors, the residual's kept actions, and the one step's
         # forward and inverse actions held for the section and length last seen.

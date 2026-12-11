@@ -59,6 +59,7 @@ from solprop.translate.routes import (
     GeneralRoute,
     ModalRoute,
     SpatialRoute,
+    crystal_tables_of,
     route_name,
     tdse_descriptor,
 )
@@ -87,8 +88,9 @@ class NumpyRefBackend:
     **Refusals.** A problem is refused by name, with
     :class:`solprop.exceptions.BackendError`, when its route is not one of the union's,
     when an Adams method meets what it does not step, when a declared Raman term meets
-    two polarisation components without a tensor kernel, or when the transform and the
-    state would both carry the transverse components. A term silently dropped would
+    two polarisation components without a tensor kernel, when the transform and the
+    state would both carry the transverse components, or when a crystal route meets a
+    multistep integrator or an absorber. A term silently dropped would
     run, converge and be wrong.
 
     **Convention.** Every array held or returned is in the FFT convention of
@@ -399,6 +401,12 @@ class NumpyRefBackend:
             return "tabulate" if self._problem.flags.constant_linop else "recompute"
         if asked == "auto" and self._problem.linear.separable is not None:
             return "recompute"
+        # SEP 8 section 6.4 and C4: the crystal operator is a dense table per sample,
+        # and the six exponent volumes a tabulated tableau step holds would dwarf the
+        # pass's own memory. The low-storage march above keeps its one held volume,
+        # which `low_storage_flows` counts for every backend.
+        if asked == "auto" and crystal_tables_of(self._problem.route) is not None:
+            return "recompute"
         # The reference forms `exp(+dPhi)` and `exp(-dPhi)` afresh at every stage, so
         # keeping the six distinct exponents of a step is worth its memory here where
         # it is not on a backend that takes both signs from one transcendental.
@@ -649,8 +657,8 @@ class _TrialProbe:
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:
     """Refuse, by name, every problem this backend does not execute."""
     # The route first, by its variant (SEP 47 section 6.2): the reference executes
-    # every route of the union but the crystal route, and the modal route's TDSE
-    # extension.
+    # every route of the union and the modal route's TDSE extension, and refuses on
+    # the crystal route what it does not run there.
     match problem.route:
         case (
             ModalRoute()
@@ -659,12 +667,31 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
         ):
             pass
         case CrystalRoute() as route:
-            # SEP 8: the crystal route crosses the seam before the reference's pass
-            # that executes it exists; this one case goes when that pass lands.
-            msg = f"numpy_ref does not execute the {route_name(route)} route yet"
-            raise BackendError(msg)
+            _refuse_crystal(problem, route, stepper)
         case route:
             msg = f"numpy_ref does not execute the {route_name(route)} route"
             raise BackendError(msg)
     # SEP 35: the scalar carrier shift, on the guided routes.
     refuse_adams(problem, stepper, "numpy_ref", delivered=frozenset({"scalar"}))
+
+
+def _refuse_crystal(
+    problem: PropagationProblem, route: CrystalRoute, stepper: StepperSettings
+) -> None:
+    """Refuse, by name, what the reference does not run on a crystal route (SEP 8)."""
+    name = route_name(route)
+    # The explicit Runge-Kutta schemes are the ones measured on this route; the
+    # multistep history and its delivered carrier set were written for the guided
+    # routes, and admitting it would need parity tests of its own.
+    if isinstance(stepper.integrator, Multistep):
+        msg = f"numpy_ref does not run the {name} route with a multistep integrator"
+        raise BackendError(msg)
+    # The crystal absorbers act on the branch amplitudes, under the sample mask; a
+    # temporal collar or a node collar applied as on the free route would act on the
+    # wrong quantity, so neither runs until the pass applies them.
+    geometry = problem.transform.geometry
+    if problem.responses.temporal_absorber is not None or (
+        geometry is not None and bool(np.any(geometry.absorber_rate))
+    ):
+        msg = f"numpy_ref does not run the {name} route with an absorber yet"
+        raise BackendError(msg)

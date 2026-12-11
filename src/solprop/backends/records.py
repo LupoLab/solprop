@@ -53,7 +53,7 @@ from solprop.stepper.controller import START_GROWTH, PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import MarchPolicy, Multistep, march_policy
 from solprop.stepper.schedule import LANDING_ULPS, FixedSchedule
-from solprop.translate.routes import transverse_of
+from solprop.translate.routes import crystal_tables_of, transverse_of
 from solprop.transverse_monitor import BACKSTOP_READS, NOISE_FACTOR, REACH_GROWTH, READS
 
 if TYPE_CHECKING:
@@ -375,7 +375,8 @@ def collar_rests(problem: "PropagationProblem", stepper: "StepperSettings") -> b
     One rule for every backend: a modal or radial stage with the in-stage
     (``"nonlinear"``) scheme and a temporal collar alone. The low-storage march, coupled
     flows, the general modal route, a real-space collar sharing the term, and the
-    Cartesian, line and planar routes keep the collar in every stage (SEP 21 D15).
+    Cartesian, line and planar routes keep the collar in every stage (SEP 21 D15), as
+    does every crystal route (SEP 8), the plane wave's included, which has no geometry.
 
     Parameters
     ----------
@@ -400,6 +401,7 @@ def collar_rests(problem: "PropagationProblem", stepper: "StepperSettings") -> b
         and responses.absorber_scheme == "nonlinear"
         and problem.linear.coupled_flow is None
         and problem.transform.modal_tables is None
+        and crystal_tables_of(problem.route) is None
         and resting_geometry
     )
 

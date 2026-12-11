@@ -32,6 +32,7 @@ from solprop.backends.node_chunk import (
     general_planned_chunk,
     plan_node_chunk,
 )
+from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.backends.numpy_ref.general_modal import GeneralMaps, general_source
 from solprop.backends.numpy_ref.passes.plasma import (
     envelope_sources,
@@ -97,6 +98,9 @@ class StageSource:
         (:meth:`~solprop.backends.numpy_ref.workspace.NumpyWorkspace.prefactor`).
     tdse_binding : solprop.translate.tdse.TDSEBinding or None
         The host response binding a TDSE problem declares; ``None`` otherwise.
+    crystal : solprop.backends.numpy_ref.crystal_pass.CrystalPass or None, optional
+        The crystal route's pass, which evaluates every stage of a crystal problem;
+        ``None`` on every other route.
 
     Attributes
     ----------
@@ -112,9 +116,11 @@ class StageSource:
         chunk_plan: NodeChunkPlan,
         prefactor: Callable[[StageScalars], _State],
         tdse_binding: TDSEBinding | None,
+        crystal: CrystalPass | None = None,
     ) -> None:
         """Gather the tables and caches the stages read."""
         self._problem = problem
+        self._crystal = crystal
         self._node_chunk = chunk_plan.chunk
         self._prefactor = prefactor
         self._tdse_binding = tdse_binding
@@ -138,7 +144,13 @@ class StageSource:
             and problem.responses.absorber_scheme == "nonlinear"
         )
         geometry = problem.transform.geometry
-        if geometry is not None and geometry.kind in ("free", "slab"):
+        # A crystal route's node collar acts on its branch amplitudes, through the
+        # crystal pass, never through the free route's term.
+        if (
+            crystal is None
+            and geometry is not None
+            and geometry.kind in ("free", "slab")
+        ):
             self._in_stage_absorber |= bool(np.any(geometry.absorber_rate))
         # The last stage's projections under both rules, its bundle and its held
         # streams, for the quadrature alarm.
@@ -201,7 +213,7 @@ class StageSource:
         self._last_plasma = None
         self._spatial_absorber = np.empty((0, 0))
 
-    def evaluate(
+    def evaluate(  # noqa: PLR0911 - one return per route's pass
         self,
         lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
         bundle: StageScalars,
@@ -234,6 +246,18 @@ class StageSource:
         numpy.ndarray
             The stage derivative in the anchor's frame.
         """
+        if self._crystal is not None:
+            # First: the crystal route's response order is the accumulation alone,
+            # which every branch below reads as no nonlinearity, and its quadratic
+            # source would be dropped (SEP 8 section 6.7).
+            # No in-stage absorber term: the backend refuses absorbers on this route
+            # until the pass applies them to the branch amplitudes.
+            return self._crystal.evaluate(
+                lab,
+                self._prefactor(bundle),
+                self._tables.omega_window,
+                inverse_propagator,
+            )
         responses = self._problem.responses
         grids = self._problem.grids
         if self._tdse_binding is not None:
