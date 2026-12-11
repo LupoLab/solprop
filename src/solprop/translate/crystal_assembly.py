@@ -481,8 +481,9 @@ def _refuse_inputs(
         raise TranslationError(msg)
     if not isinstance(grid, FieldGrid):
         msg = (
-            "the crystal route runs on a field grid; an envelope grid waits for SEP 8 "
-            f"Phase 2 (its carrier lattice, section 4.9), got {type(grid).__name__}"
+            "the crystal route runs on a field grid; an envelope grid waits for its "
+            "carrier lattice (SEP 8 section 4.9, Phase 2), so use a field grid; "
+            f"got {type(grid).__name__}"
         )
         raise TranslationError(msg)
     if spatial_absorber is not None and isinstance(space, PlaneWaveGrid):

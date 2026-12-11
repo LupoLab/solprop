@@ -21,6 +21,7 @@ axis, and the steep samples of a 1 um-pitch line fall below the cutoff.
 import dataclasses
 import inspect
 import math
+import re
 import sys
 
 import numpy as np
@@ -69,6 +70,12 @@ _THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none yet
 
 _LENGTH = 1e-3
 """The run length, m."""
+
+_ENVELOPE = (
+    "the crystal route runs on a field grid; an envelope grid waits for its carrier "
+    "lattice (SEP 8 section 4.9, Phase 2), so use a field grid"
+)
+"""The refusal of an envelope grid, by the assembly and by the contract alike."""
 
 _GRID = FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
 _BETA1 = 5.4e-9
@@ -221,7 +228,10 @@ def test_assemble_crystal_refusals():
     with pytest.raises(TranslationError, match=r"chi3.*SEP 8 Phase 2"):
         _assemble("plane_wave", medium=biaxial_medium(1.5, 1.6, 1.7, chi3=1e-22))
     envelope = EnvelopeGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
-    with pytest.raises(TranslationError, match=r"field grid.*EnvelopeGrid"):
+    # Worded as the contract's own refusal (test_crystal_contract.py), which names
+    # the problem's grid kind in place of the grid's type.
+    refusal = f"{_ENVELOPE}; got EnvelopeGrid"
+    with pytest.raises(TranslationError, match=re.escape(refusal)):
         _assemble(
             "plane_wave",
             grid=envelope,

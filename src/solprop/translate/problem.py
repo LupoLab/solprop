@@ -772,9 +772,9 @@ class PropagationProblem:
             raise TranslationError(msg)
         if self.grid_kind != "field":
             msg = (
-                "a crystal route runs on a field grid; envelope grids wait for their "
-                f"carrier lattice, got {self.grid_kind!r}. SEP 8 Phase 2 admits an "
-                "envelope grid; until then, use a field grid"
+                "the crystal route runs on a field grid; an envelope grid waits for "
+                "its carrier lattice (SEP 8 section 4.9, Phase 2), so use a field "
+                f"grid; got grid_kind {self.grid_kind!r}"
             )
             raise TranslationError(msg)
 

@@ -72,6 +72,12 @@ _EVANESCENT = EVANESCENT_RATE
 
 _KINDS = KINDS
 
+_ENVELOPE = (
+    "the crystal route runs on a field grid; an envelope grid waits for its carrier "
+    "lattice (SEP 8 section 4.9, Phase 2), so use a field grid"
+)
+"""The refusal of an envelope grid, by the assembly and by the contract alike."""
+
 
 def _with_design(
     problem: PropagationProblem, design: SpatialAbsorberDesign
@@ -323,7 +329,7 @@ def _kerr(problem: PropagationProblem) -> None:
 
 _REFUSALS = {
     # SEP 8 section 4.9: an envelope grid's carrier lattice is not built yet.
-    "envelope": (_envelope, "use a field grid"),
+    "envelope": (_envelope, f"{_ENVELOPE}; got grid_kind 'envelope'"),
     # SEP 8 section 6.7: one draw of noise would project onto both branches of every
     # sample; none is defined.
     "noise": (
