@@ -160,6 +160,8 @@ struct SpatialCoefficients {
   RealView transverse, transverse_low, frame, spectral_rate, user_rate, absorber;
   // A transverse collar's power rate per column (solprop kernel schema 31).
   RealView transverse_rate;
+  // solprop's nonlinear aperture: the longitudinal wavenumber `a` at its edge per bin.
+  RealView aperture_edge;
   // The hybrid planar kind's wall terms, (channels, n_omega); empty on free space.
   ComplexView2 kappa;
   std::size_t channels{};
@@ -201,6 +203,17 @@ struct SpatialCoefficients {
     return Complex(speed_of_light * root.real(), -(speed_of_light * root.imag())) /
            frequency;
   }
+  // The longitudinal wavenumber the nonlinear prefactor divides by, solprop's
+  // `_aperture_divisor` (spatial.py): Re k_z at or inside the aperture, and beyond it
+  // a^3 / (Re k_z (3 a - 2 Re k_z)), Re k_z over the smooth step x^2 (3 - 2 x) with
+  // x = Re k_z / a: the source is switched off smoothly, zero at grazing incidence
+  // (a division by infinity) and never above 9 / (8 cos(aperture)) times the axial
+  // one. A zero `a` leaves every propagating column's Re k_z.
+  KOKKOS_INLINE_FUNCTION double bounded(const std::size_t omega,
+                                        const double kz) const {
+    const double edge = aperture_edge(omega);
+    return kz < edge ? edge * edge * edge / (kz * (3.0 * edge - 2.0 * kz)) : kz;
+  }
   // `value`'s prefactor alone, the same arithmetic: what a fold whose flows are
   // tabulated reads of the element.
   KOKKOS_INLINE_FUNCTION Complex prefactor(const std::size_t mode,
@@ -213,9 +226,9 @@ struct SpatialCoefficients {
       return clamped(omega);
     const Complex root = root_of(longitudinal);
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
-    return numerator(omega) * (1.0 / root.real());
+    return numerator(omega) * (1.0 / bounded(omega, root.real()));
 #else
-    return numerator(omega) / root.real();
+    return numerator(omega) / bounded(omega, root.real());
 #endif
   }
   KOKKOS_INLINE_FUNCTION SpatialElement value(const std::size_t mode,
@@ -236,10 +249,11 @@ struct SpatialCoefficients {
     // element of the stage passes: a device's division is several fused steps (at
     // most an ulp from the quotients).
     const Complex prefactor =
-        propagating ? numerator(omega) * (1.0 / root.real()) : clamped(omega);
+        propagating ? numerator(omega) * (1.0 / bounded(omega, root.real()))
+                    : clamped(omega);
 #else
     const Complex prefactor =
-        propagating ? numerator(omega) / root.real() : clamped(omega);
+        propagating ? numerator(omega) / bounded(omega, root.real()) : clamped(omega);
 #endif
     return {.linear = linear - 0.5 * spectral_rate(omega),
             .prefactor = active ? prefactor : Complex{}};

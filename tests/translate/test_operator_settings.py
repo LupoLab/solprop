@@ -11,6 +11,7 @@ within a tenth of the limit, and leaves adaptive runs alone (section 4.5).
 """
 
 import dataclasses
+import math
 import warnings
 
 import numpy as np
@@ -34,6 +35,7 @@ from solprop.profiles import Linear
 from solprop.pulses import GaussianPulse
 from solprop.spatial import (
     EVANESCENT_RATE,
+    NONLINEAR_APERTURE,
     SpatialDispersion,
     SpatialFlux,
     SpatialMedium,
@@ -564,3 +566,23 @@ def test_the_loss_clamp_keeps_a_modal_replay_inside_the_budget(integrator):
     assert exponent == pytest.approx(MAX_ATTENUATION_EXPONENT / 4, rel=1e-12)
     output = simulation.run(progress="none")
     assert np.all(np.isfinite(output["field"]))
+
+
+def test_the_nonlinear_aperture_reaches_the_operator_and_the_record():
+    # The line's finest columns pass k0, so the default aperture (45 degrees) acts.
+    default = line(step=None).translate().linear.separable
+    exact = line(step=None, nonlinear_aperture=math.pi / 2)
+    widened = exact.translate().linear.separable
+    assert default is not None and widened is not None
+    assert default.aperture_edge is not None and widened.aperture_edge is not None
+    assert np.all(widened.aperture_edge == 0.0)
+    assert np.any(default.aperture_edge > 0.0)
+    # The operator is the same; the prefactor beyond the aperture is not.
+    before, after = separable_values(widened), separable_values(default)
+    assert np.array_equal(before[0], after[0])
+    assert not np.array_equal(before[1], after[1])
+    assert np.max(np.abs(after[1])) < np.max(np.abs(before[1]))
+    assert exact.metadata().configuration["nonlinear_aperture"] == math.pi / 2
+    # Recorded at its default too, which changed the model of a run leaving it unset.
+    default_record = line(step=None).metadata().configuration
+    assert default_record["nonlinear_aperture"] == NONLINEAR_APERTURE
