@@ -290,17 +290,27 @@ class CrystalPass:
         product in time has content off the sample mask ``M``, which is removed, as
         the polarisation's is by the field map.
 
+        The node collar acts on each branch amplitude at each node, as SEP 8 section
+        6.5 describes it: it is not a local absorber of the laboratory field, since a
+        branch amplitude at a node is not that field. The temporal product is taken
+        per node, never per stored column, even without a node collar: a node's
+        one-sided spectrum is that of a real signal, so ``alpha_t(t)`` couples its
+        positive and negative frequencies correctly, whereas a column's real time
+        signal would pair the frequency ``omega`` at ``q`` with ``-omega`` at ``q``
+        instead of at ``-q``.
+
         It holds one two-branch complex volume, 32 B per (column, bin), the result, on
-        which the transverse transforms and the mask run in place; with the temporal
-        collar, per node of a chunk, the two branches' fine time signals (2 ``n_to``
-        reals) beside the fine spectra that
+        which the transverse transforms and the mask run in place, and while it masks
+        a Boolean of the samples off ``M``, 1 B per (column, bin). With the temporal
+        collar it holds, per node of a chunk, the two branches' fine time signals
+        (2 ``n_to`` reals) beside the fine spectra that
         :func:`~solprop.backends.numpy_ref.passes.transforms.to_time` and
         :func:`~solprop.backends.numpy_ref.passes.transforms.to_frequency` hold while
-        they transform. Measured with :mod:`tracemalloc` on a 16 x 8 grid with
-        ``n_to = 512`` and 129 bins, and on a 20 x 20 grid with the node collar, at
-        chunks of 1 and 16 nodes, it peaks at 32 B per (column, bin) plus the larger
-        of 4.1 ``n_to`` reals per node of the chunk and the 127 KiB buffer NumPy
-        casts the mask through, whatever the size.
+        they transform. Measured with :mod:`tracemalloc` on a 16-node line and a
+        16 x 8 grid with ``n_to = 512`` and 129 bins, at chunks of 1 to 128 nodes, it
+        peaks at 33 B per (column, bin) plus at most 5.6 ``n_to`` reals per node of
+        the chunk: 5.0 to 5.2 for a chunk of four or more nodes, 5.6 for a chunk of
+        one, where fixed overheads count.
 
         Parameters
         ----------
@@ -333,8 +343,10 @@ class CrystalPass:
         if shape is not None:
             view = term.reshape(*shape, n_branches, n_omega)
             np.fft.fft2(view, axes=(0, 1), out=view)
-        # In place: the masked copy would be a second volume at the return.
-        term *= self._admitted
+        # In place, and by a write where M is false: the masked copy would be a second
+        # volume at the return, and a product with the Boolean mask is cast through
+        # a NumPy buffer of up to 8192 complex values.
+        np.copyto(term, 0.0, where=~self._admitted)
         return term
 
     def _timed_term(
@@ -361,6 +373,9 @@ class CrystalPass:
                 # The node rate commutes with the temporal transforms.
                 nodes[rows] *= collar[rows]
                 nodes[rows] += timed
+            # Freed here, so that it does not survive into the next chunk beside its
+            # field and spectra.
+            del timed
 
     def evaluate(
         self,

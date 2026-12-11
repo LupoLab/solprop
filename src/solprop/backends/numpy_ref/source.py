@@ -144,13 +144,7 @@ class StageSource:
             and problem.responses.absorber_scheme == "nonlinear"
         )
         geometry = problem.transform.geometry
-        # A crystal route's node collar acts on its branch amplitudes, through the
-        # crystal pass, never through the free route's term.
-        if (
-            crystal is None
-            and geometry is not None
-            and geometry.kind in ("free", "slab")
-        ):
+        if geometry is not None and geometry.kind in ("free", "slab"):
             self._in_stage_absorber |= bool(np.any(geometry.absorber_rate))
         # The last stage's projections under both rules, its bundle and its held
         # streams, for the quadrature alarm.

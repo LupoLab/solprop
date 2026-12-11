@@ -28,12 +28,21 @@ on them counts them first.
 
 import functools
 import math
+import tracemalloc
 
 import numpy as np
 import pytest
+import scipy.linalg
 
 from backends import crystal_cases
-from backends.crystal_cases import FRAME, GRID, LENGTH, ORIENTATION, WAVELENGTH
+from backends.crystal_cases import (
+    FRAME,
+    GRID,
+    LENGTH,
+    ORIENTATION,
+    WAVELENGTH,
+    make_crystal_problem,
+)
 from backends.crystal_runs import (
     CrystalCase,
     crystal_case,
@@ -73,25 +82,30 @@ CONFIGURATIONS: list[tuple[CrystalKind, bool]] = [
 
 COLLAR_SPACES: dict[CrystalKind, FreeGrid] = {
     "line": LineGrid(300e-6, 32, collar_fraction=1.5),
-    "cartesian": FreeGrid(300e-6, 20, 300e-6, 20, collar_fraction=6.0),
+    "cartesian": FreeGrid(300e-6, 20, 320e-6, 22, collar_fraction=6.0),
 }
-"""Grids with room for a node collar outside the requested 300 um.
+"""Grids with room for a node collar outside the requested half-widths.
 
 The Cartesian collar needs at least about 16 (1 + f) / f samples per axis, for a
-collar fraction f, to fit a protected band inside the safety ramp; 20 x 20 at f = 6
-does."""
+collar fraction f, to fit a protected band inside the safety ramp; 20 x 22 at f = 6
+does. Its axes differ in count and extent, so a node layout with x and y exchanged
+would not reproduce the transforms below. The collar fills all but 9 of its 440
+nodes and the beam is coarsely sampled: the case checks how the node rate is applied
+on a two-dimensional geometry, not the two-dimensional collar design (its reference
+index, its crossing clamp) or a march on it."""
 
 COLLAR_ABSORBERS: dict[CrystalKind, SpatialAbsorber] = {
     "line": SpatialAbsorber(),
-    # A protected band of 1.3e4 rad/m: above the 1.24e4 rad/m the Planck profile needs
-    # over the 1.8 mm collar, below the safety ramp at 1.35e4 rad/m.
+    # A protected band of 1.3e4 rad/m: above what the Planck profile needs over the
+    # collars (1.24e4 rad/m on x, 1.16e4 on y), below the safety ramps (1.35e4 and
+    # 1.39e4 rad/m).
     "cartesian": SpatialAbsorber(kappa=1.3e4),
 }
 """The node collars: the line's band from its launch, the Cartesian one's declared."""
 
 
 CARTESIAN_COLLAR = pytest.param("cartesian", marks=pytest.mark.medium)
-"""The Cartesian collar case: its 400 columns' tables, built twice because the collar's
+"""The Cartesian collar case: its 440 columns' tables, built twice because the collar's
 design reads the launch, take about 1 s."""
 
 
@@ -209,6 +223,19 @@ def _to_columns(problem, nodes: np.ndarray) -> np.ndarray:
     n_x, n_y = geometry.shape
     shape = (n_y, n_x, *nodes.shape[1:])
     return np.fft.fft2(nodes.reshape(shape), axes=(0, 1)).reshape(nodes.shape)
+
+
+def _absorbed(problem, spectra: np.ndarray, rate) -> np.ndarray:
+    """``-rate a / 2`` on the whole fine time grid, for rows of coarse spectra.
+
+    Each row's spectrum is taken as the one-sided spectrum of a real signal; `rate`
+    broadcasts against ``(rows, 2, n_to)``.
+    """
+    grids = problem.grids
+    fine = np.zeros((*spectra.shape[:2], grids.n_to // 2 + 1), dtype=complex)
+    fine[..., grids.crop_index] = spectra
+    time = np.fft.irfft(fine, grids.n_to, axis=-1)
+    return np.fft.rfft(-0.5 * rate * time, axis=-1)[..., grids.crop_index]
 
 
 @pytest.mark.parametrize(("kind", "off_mask"), CONFIGURATIONS)
@@ -329,18 +356,68 @@ def test_crystal_absorber_term_matches_brute_force(kind):
     state = np.where(admitted, _random_state(problem, seed=3), 0.0)
     found = CrystalPass(problem, node_chunk=7).absorber_term(state)
     assert found is not None
-    nodes = _to_nodes(problem, state)
-    fine = np.zeros((*state.shape[:2], grids.n_to // 2 + 1), dtype=complex)
-    fine[..., grids.crop_index] = nodes
-    time = np.fft.irfft(fine, grids.n_to, axis=-1)
-    spectrum = np.fft.rfft(-0.5 * (collar + temporal) * time, axis=-1)
-    expected = np.where(
-        admitted, _to_columns(problem, spectrum[..., grids.crop_index]), 0.0
-    )
+    spectrum = _absorbed(problem, _to_nodes(problem, state), collar + temporal)
+    expected = np.where(admitted, _to_columns(problem, spectrum), 0.0)
     # Two transform pairs, temporal and transverse, each within fft_bound; a safety
     # factor of 4 for the products with the rates and the sum of the two terms.
     bound = 4.0 * (fft_bound(grids.n_to) + fft_bound(problem.shape[0]))
     assert_within(found, expected, bound, what=kind)
+
+
+def test_temporal_absorber_acts_per_node():
+    # SEP 8 section 6.5: the temporal collar multiplies each branch amplitude in time.
+    # A node's one-sided spectrum is that of a real signal, so the product couples
+    # omega at a node with -omega at the same node; taken per stored column instead,
+    # it would pair omega at q with -omega at q rather than at -q. The two differ
+    # where alpha's bandwidth reaches across zero frequency: content in the lowest
+    # active bins shows it (measured 1.4e-3 relative on this line).
+    problem = _absorbing("line", False, "nonlinear").translation.problem
+    grids = problem.grids
+    temporal = problem.responses.temporal_absorber_fine
+    assert temporal is not None
+    admitted = _admitted(problem)
+    lowest = np.zeros(grids.n_omega, dtype=bool)
+    lowest[np.flatnonzero(grids.active_mask)[:8]] = True
+    populated = admitted & lowest
+    assert np.count_nonzero(populated) > 0
+    state = np.where(populated, _random_state(problem, seed=5), 0.0)
+    found = CrystalPass(problem, node_chunk=3).absorber_term(state)
+    assert found is not None
+    per_node = np.where(
+        admitted,
+        _to_columns(problem, _absorbed(problem, _to_nodes(problem, state), temporal)),
+        0.0,
+    )
+    per_column = np.where(admitted, _absorbed(problem, state, temporal), 0.0)
+    # As the brute force above: two transform pairs, a safety factor of 4.
+    bound = 4.0 * (fft_bound(grids.n_to) + fft_bound(problem.shape[0]))
+    assert_within(found, per_node, bound, what="per node")
+    departure = np.linalg.norm(per_column - per_node) / np.linalg.norm(per_node)
+    assert departure > 1e6 * bound
+
+
+@pytest.mark.parametrize(
+    ("kind", "chunk"), [("line", 1), ("line", 4), ("line", 16), ("cartesian", 16)]
+)
+def test_crystal_absorber_term_memory_peak(kind, chunk):
+    # SEP 8 section 6.8: the term holds one two-branch volume and a Boolean of M
+    # (33 B per (column, bin)) and, per node of a chunk, the two branches' fine time
+    # signals beside the transforms' fine spectra: measured 5.0 to 5.6 n_to reals,
+    # bounded here at 5.6 with 5 % slack for the allocator's bookkeeping.
+    problem, _ = make_crystal_problem(kind, absorber=ABSORBER)
+    n_modes, _, n_omega = problem.shape
+    state = np.where(_admitted(problem), _random_state(problem, seed=6), 0.0)
+    crystal_pass = CrystalPass(problem, node_chunk=chunk)
+    crystal_pass.absorber_term(state)
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        crystal_pass.absorber_term(state)
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+    limit = 33 * n_modes * n_omega + 5.6 * 8 * problem.grids.n_to * chunk
+    assert peak <= 1.05 * limit
 
 
 def test_node_collar_removes_energy_at_its_rate():
@@ -373,8 +450,7 @@ def test_node_collar_removes_energy_at_its_rate():
     expected = -float(np.sum(rate * node_energy))
     assert found == pytest.approx(expected, rel=1e-12, abs=0.0)
     # The stage source carries that term once: in a d = 0 crystal its derivative is
-    # the term exactly, and the free route's own collar term is not switched on.
-    assert not workspace.stage_source._in_stage_absorber
+    # the term exactly.
     unit = np.ones(problem.shape, dtype=complex)
     derivative = workspace.stage_source.evaluate(
         state, workspace.stage_scalars(0.0, 0.0), unit
@@ -406,15 +482,10 @@ def _delayed_pulse(admitted, box, grid, space):
     return launch
 
 
-@pytest.mark.parametrize("scheme", SCHEMES)
-def test_temporal_absorber_on_branch_amplitudes(scheme):
-    # SEP 8 section 6.5: the temporal collar acts on the branch amplitudes in time.
-    # An ordinary pulse in the frame of its own branch (constant indices: it neither
-    # moves nor disperses) placed on the collar's ramp keeps its shape at each time
-    # sample and loses energy at alpha(t): U(L) = eps0 c sum_t e(t)^2 exp(-alpha(t) L)
-    # dt, on the coarse grid under the split scheme (where the factor is exact per
-    # step) and on the fine grid in-stage.
-    case = crystal_case(
+@functools.cache
+def _delayed_case(scheme: AbsorberScheme) -> CrystalCase:
+    """The delayed ordinary pulse in a d = 0 crystal, on 8 steps over LENGTH."""
+    return crystal_case(
         PlaneWaveGrid(),
         uniaxial_medium(1.66, 1.55),
         ORIENTATION,
@@ -426,31 +497,129 @@ def test_temporal_absorber_on_branch_amplitudes(scheme):
         absorber=ABSORBER,
         absorber_scheme=scheme,
     )
+
+
+def _split_reference(problem, steps: int) -> np.ndarray:
+    """The split scheme on the plane wave, step by step, in plain NumPy.
+
+    Each step: the exact linear step ``exp(D h)`` (the source is zero), M at the
+    finish, the coarse time factor ``exp(-alpha h / 2)``, and M again.
+    """
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    admitted = tables.admitted[:, None, :]
+    operator = np.asarray(problem.linear.phi_constant)
+    rate = problem.responses.temporal_absorber
+    step = LENGTH / steps
+    state = np.array(problem.initial.field0)
+    for _ in range(steps):
+        state = np.where(admitted, np.exp(operator * step) * state, 0.0)
+        time = np.fft.irfft(state, GRID.n_t, axis=-1) * np.exp(-0.5 * rate * step)
+        state = np.where(admitted, np.fft.rfft(time, axis=-1), 0.0)
+    return state
+
+
+def _in_stage_generator(problem) -> np.ndarray:
+    """The ordinary branch's in-stage generator as a real matrix on (Re a, Im a).
+
+    ``a -> D a + M F[-alpha(t) a(t) / 2]``, with the product on the fine grid. It is
+    real-linear, not complex-linear (the product in time couples omega with -omega),
+    so it is formed on the real and imaginary unit vectors of every bin.
+    """
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    n_omega = problem.grids.n_omega
+    rate = problem.responses.temporal_absorber_fine
+    basis = np.concatenate([np.eye(n_omega), 1j * np.eye(n_omega)])[:, None, :]
+    operator = np.asarray(problem.linear.phi_constant)[0, 0]
+    images = operator * basis[:, 0] + np.where(
+        tables.admitted[0], _absorbed(problem, basis, rate)[:, 0], 0.0
+    )
+    return np.concatenate([images.real, images.imag], axis=1).T
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_temporal_absorber_on_branch_amplitudes(scheme):
+    # SEP 8 section 6.5: the temporal collar acts on the branch amplitudes in time,
+    # under either scheme. An ordinary pulse in the frame of its own branch (constant
+    # indices) placed on the collar's ramp, d = 0: each run is compared with the
+    # exact solution of its own discrete problem, formed independently in NumPy.
+    case = _delayed_case(scheme)
+    problem, request = case.translation
+    steps = 8
+    found = run_final(case)
+    assert np.all(found[:, 1] == 0.0)
+    if scheme == "split_step":
+        expected = _split_reference(problem, steps)
+        # One temporal transform pair and one exponential per step, each within
+        # fft_bound (measured 8e-16).
+        assert_within(found, expected, steps * fft_bound(GRID.n_t), what=scheme)
+        return
+    # The in-stage problem is linear with a constant generator K: its exact solution
+    # is exp(K L) a. DOPRI5's stability polynomial matches exp(z) to z^5 and has
+    # z^6 / 600 where exp has z^6 / 720: per step an error of order (h ||K||)^6 / 360
+    # (7.6e-11 over the run here), and per stage one fine transform pair. Measured
+    # 3.4e-16.
+    generator = _in_stage_generator(problem)
+    launch = problem.initial.field0[0, 0]
+    solution = scipy.linalg.expm(generator * LENGTH) @ np.concatenate(
+        [launch.real, launch.imag]
+    )
+    n_omega = problem.grids.n_omega
+    expected = np.zeros_like(found)
+    expected[0, 0] = solution[:n_omega] + 1j * solution[n_omega:]
+    step_norm = LENGTH / steps * np.linalg.norm(generator, 2)
+    stages = len(request.stepper.tableau.nodes)
+    bound = steps * (step_norm**6 / 360.0 + stages * fft_bound(problem.grids.n_to))
+    assert_within(found, expected, bound, what=scheme)
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_temporal_absorber_energy_follows_the_collar(scheme):
+    # SEP 8 section 6.5, a physics check of the same runs: the pulse keeps its shape
+    # at each time sample and loses energy at alpha(t), U_0(L) = eps0 c sum_t e(t)^2
+    # exp(-alpha(t) L) dt, on the coarse grid (split) or the fine one (in-stage), up
+    # to what the projection onto M and the operator's band-edge rates take.
+    case = _delayed_case(scheme)
     problem, _ = case.translation
-    launch = problem.initial.field0
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
     grids = problem.grids
+    launch = problem.initial.field0
     if scheme == "split_step":
         rate = problem.responses.temporal_absorber
-        field = np.fft.irfft(launch[0, 0], GRID.n_t)
-        step = GRID.dt
+        size, bins = GRID.n_t, np.arange(grids.n_omega)
     else:
         rate = problem.responses.temporal_absorber_fine
-        fine = np.zeros(grids.n_to // 2 + 1, dtype=complex)
-        fine[grids.crop_index] = launch[0, 0]
-        field = grids.pad_scale * np.fft.irfft(fine, grids.n_to)
-        step = grids.dt_fine
+        size, bins = grids.n_to, grids.crop_index
     assert rate is not None
-    # The launch's energy in time and in frequency agree to rounding: the time
-    # samples below are the launch's own field.
-    initial = EPS0 * C * float(np.sum(field**2)) * step
-    assert initial == pytest.approx(energy(launch, case), rel=1e-12, abs=0.0)
-    expected = EPS0 * C * float(np.sum(field**2 * np.exp(-rate * LENGTH))) * step
-    found = energy(run_final(case), case)
+    spectrum = np.zeros(size // 2 + 1, dtype=complex)
+    spectrum[bins] = launch[0, 0]
+    field = np.fft.irfft(spectrum, size)
+    # The time samples are the launch's own field, scaled by 1 / pad_scale on the
+    # fine grid: the energies below are ratios to the launch's.
+    initial = float(np.sum(field**2))
+    analytic = float(np.sum(field**2 * np.exp(-rate * LENGTH))) / initial
+    found = energy(run_final(case), case) / energy(launch, case)
     # The collar takes a measurable share (above 1e-3) of the pulse.
-    assert expected < (1.0 - 1e-3) * initial
-    # The split factor is exact per step; the in-stage march is DOPRI5's at h alpha
-    # / 2 <= 8e-3 per step (local error ~ 1e-13). Both also lose the share of
-    # alpha(t) e(t) that falls off M, which M removes after each step or stage: about
-    # 5e-10 of the energy here (the same iteration without M matches the reference to
-    # 2e-16). 1e-9 bounds both.
-    assert found == pytest.approx(expected, rel=1e-9, abs=0.0)
+    assert analytic < 1.0 - 1e-3
+    # Leading order of the deficit, with A = alpha / 2 and P the projection onto M:
+    # the exact flow keeps ||e||^2 - 2 L <e, A e> + 2 L^2 ||A e||^2, the projected
+    # one 2 L^2 ||P A e||^2 in the last term (for N projected steps the same, to
+    # 1 / (2 N)), so it holds less by (L^2 / 2) ||(1 - P) alpha e||^2 / ||e||^2.
+    # The operator's band-edge rates Re D act on what the product puts on M,
+    # -(L / 2) P alpha e at first order: (L^3 / 12) sum 2 |Re D| |P alpha e|^2.
+    product = np.fft.rfft(rate * field)
+    on_mask = np.zeros_like(product)
+    on_mask[bins[tables.admitted[0]]] = product[bins[tables.admitted[0]]]
+    projected = float(np.sum(np.fft.irfft(on_mask, size) ** 2))
+    removed = (float(np.sum((rate * field) ** 2)) - projected) / initial
+    weights = energy_weights(grids.n_omega, GRID.dt, kind="field")
+    edge_rate = 2.0 * np.abs(np.asarray(problem.linear.phi_constant)[0, 0].real)
+    damped = np.sum(edge_rate * weights * np.abs(on_mask[bins]) ** 2) / np.sum(
+        weights * np.abs(spectrum[bins]) ** 2
+    )
+    deficit = 0.5 * LENGTH**2 * removed + LENGTH**3 / 12.0 * float(damped)
+    # The next order is smaller by about L max(alpha) = 0.13: half the leading
+    # order bounds it (measured remainders 0.05 and 0.10 of it).
+    assert abs(found - (analytic - deficit)) <= 0.5 * deficit

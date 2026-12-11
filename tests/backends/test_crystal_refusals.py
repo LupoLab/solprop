@@ -86,11 +86,11 @@ def test_numpy_ref_does_not_refuse_the_crystal_route_by_name(line_run):
     problem, request = line_run
     # The problem is not a valid crystal problem (one polarisation, an envelope grid):
     # the reference refuses it for what it holds, never for its route.
-    with pytest.raises(TranslationError):
+    with pytest.raises(TranslationError) as invalid:
         validate_run(problem, request)
     with pytest.raises(TranslationError) as refused:
         NumpyRefBackend(problem, request)
-    assert "does not execute" not in str(refused.value)
+    assert str(refused.value) == str(invalid.value)
 
 
 def test_native_refuses_a_crystal_route_by_name(line_run):
