@@ -50,6 +50,7 @@ def _inactive_bin(tables: CrystalTables) -> int:
 # validation states: each names the field it spoils.
 MUTATIONS = {
     "field_map shape": ("field_map", lambda t: t.field_map[:, :2].copy()),
+    "field_map not an array": ("field_map", lambda t: t.field_map.tolist()),
     "field_map NaN": ("field_map", lambda t: _nan_at_first(t.field_map)),
     "field_map off the mask": ("field_map", _off_mask),
     "admitted dtype": ("admitted", lambda t: t.admitted.astype(np.float64)),
@@ -66,6 +67,7 @@ MUTATIONS = {
     ),
     "evanescent_rate zero": ("evanescent_rate", lambda t: 0.0),
     "beta1 infinite": ("beta1", lambda t: np.inf),
+    "beta1 not the direct frame's": ("beta1", lambda t: 2.0 * t.beta1),
     "anchor_bin inactive": ("anchor_bin", _inactive_bin),
     "anchor_bin outside the axis": ("anchor_bin", lambda t: t.admitted.shape[1]),
     "gauge_rule": ("gauge_rule", lambda t: "sep8-another-rule"),
@@ -90,6 +92,23 @@ def test_crystal_tables_validate_each_field(case):
         tables.validate()
 
 
+def test_crystal_tables_refusals_give_the_offending_value():
+    """A refusal states how many entries are wrong, or the least value."""
+    tables = hand_tables("line")
+    for name, value, expected in (
+        ("field_map", _off_mask(tables), "1 such entries are not"),
+        ("column_weight", -tables.column_weight, "got minimum -"),
+        ("spectral_rate", tables.spectral_rate - 1.0, "got minimum -1.0"),
+        ("field_map", "a field map", "must be an array, got a str"),
+    ):
+        spoiled = hand_tables("line")
+        if isinstance(value, np.ndarray):
+            value.setflags(write=False)
+        object.__setattr__(spoiled, name, value)
+        with pytest.raises(TranslationError, match=expected):
+            spoiled.validate()
+
+
 def test_crystal_tables_refuse_a_writeable_array_and_check_on_construction():
     """Seam arrays are frozen; construction runs the same validation."""
     tables = hand_tables("line")
@@ -102,7 +121,7 @@ def test_crystal_tables_refuse_a_writeable_array_and_check_on_construction():
 
 
 def test_crystal_tables_product_box_follows_the_threshold():
-    """Decision 9: the box is ``|q| <= f max|q|`` per axis with f the thresholds'."""
+    """SEP 8 6.7: the box is ``|q| <= f max|q|`` per axis, f the product margin."""
     tables = hand_tables("cartesian")
     q = tables.q
     margin = tables.thresholds.product_margin
@@ -126,7 +145,7 @@ def test_crystal_tables_anchor_and_frame_are_kept():
 
 
 def test_plane_wave_transform_is_one_node():
-    """Decision 6: one "modal" node with no geometry, and the contract's matrices."""
+    """SEP 8 6.4 item 7: one "modal" node with no geometry; the contract's matrices."""
     transform = plane_wave_transform(TIME_GRID, z_max=LENGTH, margin=0.05)
     assert transform.geometry is None
     assert transform.kind == "modal"

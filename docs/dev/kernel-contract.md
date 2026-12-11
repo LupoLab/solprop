@@ -51,7 +51,7 @@ hard-mask zeros, and explicitly exact zeros and no-ops.
 | `linear` | frozen dataclass | section 3 (`translate.linop.LinearOperator`) |
 | `responses` | frozen dataclass | section 5 (`translate.responses.CompiledResponses`) |
 | `initial` | frozen dataclass | section 6 (`translate.problem.Initial`) |
-| `route` | `ModalRoute \| GeneralRoute \| SpatialRoute` | the closed union of route descriptions (`translate.routes`), each variant carrying exactly the fields its executor needs: the transform (§4) and the route's own leaves. Below, under *The route union* |
+| `route` | `ModalRoute \| GeneralRoute \| SpatialRoute \| CrystalRoute` | the closed union of route descriptions (`translate.routes`), each variant carrying exactly the fields its executor needs: the transform (§4) and the route's own leaves. Below, under *The route union* |
 | `split_crossing` | `SplitCrossing` or `None` | the split temporal collar's crossing limit (`boundaries.SplitCrossing`): `buckets`, each `(mode, frequency)` bin's walk-off bucket as `(n_modes,n_omega) uint8` (the fastest of its polarisations and positions, a coupled flow's channels with the generator's diagonal added to the shared carrier; `boundaries.split_rate_buckets`), the fastest rate a bin reaches `fastest` (the open first bucket's rate), the collar's `width` and the launch's limit `launch_limit`, which holds an adaptive `dz_max` and a fixed schedule at translation. A backend that reads the boundary monitor under the `"split_step"` scheme returns the state's energy per bucket with every reading (`BoundaryEnergies.occupancy`; native: the buckets in the run's start record, then `monitor_reading`'s ten numbers followed by the 128 buckets); the monitor turns it into a cap on the steps until the next check (`numpy_ref.session.step_cap`, the native Adams march's required `step_cap` bound), and a fixed schedule whose steps before the next check exceed it, at a check or when a resumed state is watched, stops with a `BoundaryError`. `None` under the in-stage scheme or without a temporal collar. Added in version 43 |
 `PropagationProblem` also carries two **properties**, which are not fields and so not rows
 above: `transform`, the route's transform, and `device_ready`, true when Φ (§3) and the prefactor (§5) are each a weighted sum
@@ -136,13 +136,13 @@ read-only, C-contiguous and finite; columns are the transform's, one on the plan
 | `field_map` | `(n_modes,3,2,n_omega) float64` | the branch field map `F_E^int`, dimensionless: the laboratory (x, y, z) components of each equal-flux branch, frequency contiguous; exactly zero where `admitted` is false |
 | `admitted` | `(n_modes,n_omega) bool` | the sample mask `M`; false outside the active band |
 | `q` | `(n_modes,2) float64` | rad/m: the physical transverse wavevector `(k_x, k_y)` each column was solved at |
-| `column_weight` | `(n_modes,) float64` | the grid's spectral weights, positive: m² (Cartesian), m (line), 1 (plane wave) |
+| `column_weight` | `(n_modes,) float64` | the grid's spectral weights, positive, equal to the geometry's (1 on the plane wave): m² (Cartesian), m (line), 1 (plane wave) |
 | `product_box` | `(n_modes,) bool` | the columns with `\|q_x\| <= f max\|q_x\|` and `\|q_y\| <= f max\|q_y\|`, `f` the thresholds' `product_margin`: where the launch may put light |
 | `d_lab` | `(3,6) float64` | m/V: the contracted second-order tensor in the laboratory frame, columns (xx, yy, zz, yz, xz, xy) |
 | `spectral_rate` | `(n_omega,) float64` | 1/m: the spectral absorber's power rate, non-negative |
-| `transverse_rate` | `(n_modes,) float64` | 1/m: the transverse safety ramp's power rate, non-negative; zeros without a transverse design |
+| `transverse_rate` | `(n_modes,) float64` | 1/m: the transverse safety ramp's power rate, non-negative, equal to the route's `transverse.ramp_rate`; zeros without a transverse design |
 | `evanescent_rate` | `float` | 1/m: the field rate of samples off the mask in the active band, positive |
-| `beta1` | `float` | s/m: the frame's group delay per length, positive |
+| `beta1` | `float` | s/m: the frame's group delay per length, positive; a direct frame's `group_delay` exactly |
 | `anchor_bin` | `int` | the gauge anchor's frequency bin, at which column 0 (`q = 0`) is admitted |
 | `gauge_rule` | `str` | the gauge and labelling rule, equal to `crystal.GAUGE_RULE` |
 | `frame` | `CrystalFrame` | the frame as requested: a branch at a wavelength or a group delay |

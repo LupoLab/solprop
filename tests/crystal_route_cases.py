@@ -63,7 +63,7 @@ def crystal_transform(kind: CrystalKind) -> Transform:
 
 
 def column_q(transform: Transform) -> np.ndarray:
-    """Where each column is solved, ``0.0 - k^(s)``, x fastest (G10), shape (n, 2)."""
+    """Where each column is solved, ``0.0 - k^(s)``, x fastest (SEP 8 6.4), (n, 2)."""
     geometry = transform.geometry
     if geometry is None:
         return np.zeros((1, 2))

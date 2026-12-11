@@ -167,15 +167,26 @@ class CrystalTables:
         ):
             _check_array(name, getattr(self, name), shape, dtype)
         off_mask = ~self.admitted[:, np.newaxis, np.newaxis, :]
-        if np.any(np.where(off_mask, self.field_map, 0.0) != 0.0):
-            raise TranslationError(
-                "CrystalTables.field_map must be exactly zero where admitted is false"
+        nonzero = int(np.count_nonzero(np.where(off_mask, self.field_map, 0.0)))
+        if nonzero:
+            msg = (
+                "CrystalTables.field_map must be exactly zero where admitted is false; "
+                f"{nonzero} such entries are not"
             )
+            raise TranslationError(msg)
         if not np.all(self.column_weight > 0.0):
-            raise TranslationError("CrystalTables.column_weight must be positive")
+            msg = (
+                "CrystalTables.column_weight must be positive, got minimum "
+                f"{float(np.min(self.column_weight))!r}"
+            )
+            raise TranslationError(msg)
         for name in ("spectral_rate", "transverse_rate"):
-            if np.any(getattr(self, name) < 0.0):
-                msg = f"CrystalTables.{name} is a power rate and must be non-negative"
+            rate = getattr(self, name)
+            if np.any(rate < 0.0):
+                msg = (
+                    f"CrystalTables.{name} is a power rate and must be non-negative, "
+                    f"got minimum {float(np.min(rate))!r}"
+                )
                 raise TranslationError(msg)
         for name in ("evanescent_rate", "beta1"):
             value = getattr(self, name)
@@ -189,7 +200,13 @@ class CrystalTables:
     def _check_field_map(self) -> tuple[int, int]:
         """Check the field map, whose shape sets ``(n_modes, n_omega)``."""
         values = self.field_map
-        shape = values.shape if isinstance(values, np.ndarray) else ()
+        if not isinstance(values, np.ndarray):
+            msg = (
+                "CrystalTables.field_map must be an array, got a "
+                f"{type(values).__name__}"
+            )
+            raise TranslationError(msg)
+        shape = values.shape
         if len(shape) != 4 or shape[1:3] != (3, 2):
             msg = (
                 "CrystalTables.field_map must have shape (n_modes, 3, 2, n_omega), got "
@@ -215,7 +232,11 @@ class CrystalTables:
             raise TranslationError(msg)
 
     def _check_records(self) -> None:
-        """Check the gauge rule, the frame and the thresholds."""
+        """Check the gauge rule, the frame and the thresholds, and beta1 against both.
+
+        A direct frame states the group delay per length itself, so ``beta1`` is it,
+        exactly (:func:`solprop.crystal.frame_group_delay` returns it unchanged).
+        """
         if self.gauge_rule != GAUGE_RULE:
             msg = (
                 f"CrystalTables.gauge_rule must be {GAUGE_RULE!r}, the rule this "
@@ -230,9 +251,16 @@ class CrystalTables:
                     f"{type(value).__name__}"
                 )
                 raise TranslationError(msg)
+        delay = self.frame.group_delay
+        if delay is not None and self.beta1 != delay:
+            msg = (
+                f"CrystalTables.beta1 is {self.beta1!r} and the direct frame's group "
+                f"delay {delay!r}; they must be equal"
+            )
+            raise TranslationError(msg)
 
     def _check_product_box(self) -> None:
-        """Check the box is ``|q| <= f max|q|`` per axis (SEP 8 Decision 9), exactly.
+        """Check the box is ``|q| <= f max|q|`` per axis (SEP 8 6.7), exactly.
 
         ``|q|`` equals ``|k^(s)|`` exactly, since negation is exact, so the box of the
         solved wavevectors is the box of the stored ones.

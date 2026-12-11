@@ -5,6 +5,7 @@
 """The closed route union of the propagation problem (SEP 47 section 6.2)."""
 
 import dataclasses
+import re
 
 import numpy as np
 import pytest
@@ -239,21 +240,22 @@ def test_assembly_gives_each_leaf_to_the_route_that_carries_it(
     assert rebuilt.transverse is design
 
 
-# --- the crystal route (SEP 8 section 6.5, C1; Decisions 6 and 7) ---------------------
+# --- the crystal route (SEP 8 sections 6.4 and 6.5, C1) ------------------------------
 
 
-def _design():
-    """A transverse design with a zero ramp: what matters is that one is present."""
+def _design(n_columns):
+    """A transverse design whose ramp rate, 1/m, rises across `n_columns` columns."""
+    ramp = np.linspace(0.0, 30.0, n_columns)
     return SpatialAbsorberDesign(
         specification=SpatialAbsorber(real_space=False),
-        ramp_rate=np.zeros(1),
-        ramp_strength=0.0,
+        ramp_rate=ramp,
+        ramp_strength=float(ramp.max()),
         kappa_s=(0.0,),
     )
 
 
 def test_crystal_route_kind_follows_its_transform():
-    """Decision 7: the kind is read off the transform, and another kind is refused."""
+    """SEP 8 6.5: the kind is read off the transform, and another kind is refused."""
     assert CRYSTAL_KINDS == ("plane_wave", "line", "cartesian")
     for kind in CRYSTAL_KINDS:
         route = hand_route(kind)
@@ -266,7 +268,7 @@ def test_crystal_route_kind_follows_its_transform():
                     CrystalRoute(
                         kind=other, transform=route.transform, tables=route.tables
                     )
-    # The plane wave is the one-node transform of Decision 6, not a 1 x 1 line: the
+    # The plane wave is a one-node transform (SEP 8 6.4 item 7), not a 1 x 1 line: the
     # spatial kinds' rule would call a one-column line "line".
     assert hand_route("plane_wave").transform.geometry is None
 
@@ -292,7 +294,7 @@ def test_crystal_route_refuses_a_mode_averaged_transform(modal_problem):
 
 
 def test_crystal_route_column_to_q_map():
-    """G10: column c is solved at q = 0.0 - k^(s)_c, x fastest, without a -0.0."""
+    """SEP 8 6.4: column c is solved at q = 0.0 - k^(s)_c, x fastest, without -0.0."""
     route = hand_route("cartesian")
     geometry = route.transform.geometry
     assert geometry is not None
@@ -309,7 +311,10 @@ def test_crystal_route_column_to_q_map():
     # A table built at +k^(s) is refused, and so is a negative zero at the anchor.
     plus = np.column_stack((np.tile(k_x, 8), np.repeat(k_y, 16)))
     plus.setflags(write=False)
-    with pytest.raises(TranslationError, match=r"tables\.q"):
+    # The first column that differs is named with both values: column 1 here.
+    held, wanted = (float(plus[1, 0]), 0.0), (float(q[1, 0]), 0.0)
+    first = re.escape(f"column 1 holds {held!r} and must hold {wanted!r}")
+    with pytest.raises(TranslationError, match=first):
         CrystalRoute(
             kind="cartesian",
             transform=route.transform,
@@ -318,11 +323,17 @@ def test_crystal_route_column_to_q_map():
     signed = route.tables.q.copy()
     signed[0] = -0.0
     signed.setflags(write=False)
-    with pytest.raises(TranslationError, match=r"tables\.q"):
+    with pytest.raises(TranslationError, match=r"column 0 .*\(the sign of zero\)"):
         CrystalRoute(
             kind="cartesian",
             transform=route.transform,
             tables=hand_tables("cartesian", q=signed),
+        )
+    with pytest.raises(TranslationError, match=r"tables\.q has shape \(16, 2\)"):
+        CrystalRoute(
+            kind="cartesian",
+            transform=route.transform,
+            tables=hand_tables("line"),
         )
     # The plane wave is solved at q = 0 alone.
     assert np.array_equal(hand_route("plane_wave").tables.q, [[0.0, 0.0]])
@@ -332,25 +343,74 @@ def test_crystal_route_column_to_q_map():
 
 
 def test_crystal_route_refuses_a_transverse_design_on_the_plane_wave():
-    """Decision 6: the plane wave has no transverse axis for a boundary to act on."""
+    """SEP 8 6.4 item 7: the plane wave has no transverse axis for a boundary."""
     route = hand_route("plane_wave")
     with pytest.raises(TranslationError, match="plane-wave crystal route"):
         CrystalRoute(
             kind="plane_wave",
             transform=route.transform,
             tables=route.tables,
-            transverse=_design(),
+            transverse=_design(1),
         )
     line = hand_route("line")
-    design = _design()
+    design = _design(16)
     with_design = CrystalRoute(
-        kind="line", transform=line.transform, tables=line.tables, transverse=design
+        kind="line",
+        transform=line.transform,
+        tables=hand_tables("line", transverse_rate=design.ramp_rate),
+        transverse=design,
     )
     assert transverse_of(with_design) is design
 
 
+def test_crystal_route_checks_its_weights_and_rates_against_grid_and_design():
+    """SEP 8 6.5: the column weights and ramp rate are the grid's and the design's."""
+    line = hand_route("line")
+    design = _design(16)
+    # A ramp in the tables without a design, and a design whose ramp they do not hold.
+    with pytest.raises(TranslationError, match="zero without a transverse design"):
+        CrystalRoute(
+            kind="line",
+            transform=line.transform,
+            tables=hand_tables("line", transverse_rate=design.ramp_rate),
+        )
+    with pytest.raises(TranslationError, match="design's ramp_rate"):
+        CrystalRoute(
+            kind="line", transform=line.transform, tables=line.tables, transverse=design
+        )
+    # Weights that are positive but not the grid's: the last column's, doubled.
+    for kind in ("line", "plane_wave"):
+        route = hand_route(kind)
+        weight = route.tables.column_weight.copy()
+        weight[-1] *= 2.0
+        weight.setflags(write=False)
+        with pytest.raises(TranslationError, match=r"tables\.column_weight"):
+            CrystalRoute(
+                kind=kind,
+                transform=route.transform,
+                tables=hand_tables(kind, column_weight=weight),
+            )
+
+
+def test_crystal_route_refuses_a_plane_wave_of_more_than_one_node():
+    """SEP 8 6.4 item 7: the plane wave is one node at q = 0, carrying one mode."""
+    one = hand_route("plane_wave").transform
+    two_nodes = dataclasses.replace(
+        one,
+        synthesis=np.ones((2, 1)),
+        projection=np.ones((1, 2)),
+        projection_coarse=np.ones((1, 2)),
+        node_weights=np.ones(2),
+    )
+    assert two_nodes.n_modes == 1
+    with pytest.raises(TranslationError, match=r"2 node\(s\) and 1 mode"):
+        CrystalRoute(
+            kind="plane_wave", transform=two_nodes, tables=hand_tables("plane_wave")
+        )
+
+
 def test_route_name_and_accessors_of_a_crystal_route(modal_problem):
-    """Review Focus 5: each kind is named, and the accessors read the crystal route."""
+    """SEP 8 6.5: each kind is named, and the accessors read the crystal route."""
     names: dict[CrystalKind, str] = {
         "plane_wave": "plane-wave crystal",
         "line": "line crystal",

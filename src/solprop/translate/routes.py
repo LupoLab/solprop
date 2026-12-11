@@ -21,10 +21,9 @@ holding the fields its executor needs and checking them on construction:
 
 :func:`route_name` names a route in a refusal; :func:`tdse_of`, :func:`flux_of`,
 :func:`transverse_of`, :func:`crystal_tables_of` and :func:`tdse_descriptor` read a
-variant's optional parts. A
-backend visits ``problem.route`` with ``match`` and refuses, by name and before it
-allocates, what it does not execute (``docs/dev/kernel-contract.md``, "The route
-union", and section 10 for extending it).
+variant's optional parts. A backend visits ``problem.route`` with ``match`` and
+refuses, by name and before it allocates, what it does not execute
+(``docs/dev/kernel-contract.md``, "The route union", and section 10 for extending it).
 """
 
 from dataclasses import dataclass
@@ -393,30 +392,88 @@ class CrystalRoute:
                 "a plane-wave crystal route has no transverse axis for a boundary to "
                 "act on; transverse must be None"
             )
+        self._check_q()
+        self._check_weights()
+
+    def _check_q(self) -> None:
+        """Check each column was solved at ``q = 0.0 - k^(s)`` (SEP 8 section 6.4).
+
+        Exactly, sign bits included: the anchor column is solved at +0.0, and a table
+        built at +k^(s) differs from one at -k^(s) for a tilted biaxial crystal and at
+        the Nyquist column, which has no +k^(s) partner on the grid.
+        """
         expected = _solved_q(self.transform)
         q = self.tables.q
-        # Exactly, sign bits included: the anchor column is solved at +0.0, and a
-        # table built at +k^(s) differs from one at -k^(s) for a tilted biaxial
-        # crystal and at the Nyquist column (G10).
-        if not (
-            np.array_equal(q, expected)
-            and np.array_equal(np.signbit(q), np.signbit(expected))
-        ):
+        if q.shape != expected.shape:
+            msg = (
+                f"the crystal route's tables.q has shape {q.shape}, and the transform "
+                f"has {expected.shape[0]} columns, expected {expected.shape}"
+            )
+            raise TranslationError(msg)
+        differs = np.any(
+            (q != expected) | (np.signbit(q) != np.signbit(expected)), axis=1
+        )
+        if np.any(differs):
+            column = int(np.flatnonzero(differs)[0])
+            got = tuple(float(v) for v in q[column])
+            want = tuple(float(v) for v in expected[column])
+            sign = " (the sign of zero)" if np.array_equal(q[column], want) else ""
             msg = (
                 "the crystal route's tables.q must be 0.0 - k^(s) of the transform's "
-                f"stored axes, x fastest, for each of its {expected.shape[0]} columns"
+                f"stored axes, x fastest; column {column} holds {got!r} and must hold "
+                f"{want!r}{sign}"
             )
+            raise TranslationError(msg)
+
+    def _check_weights(self) -> None:
+        """Check the column weights and ramp rates are the grid's and the design's.
+
+        The column weight is the grid's spectral weight (1 on the plane wave), and
+        the transverse rate is the design's ramp rate on the columns, or zero without
+        a design: each exactly, as the tables are built from them.
+        """
+        geometry = self.transform.geometry
+        weight = np.ones(1) if geometry is None else geometry.spectral_weights
+        if not np.array_equal(self.tables.column_weight, weight):
+            msg = (
+                "the crystal route's tables.column_weight must equal the grid's "
+                f"spectral weights over its {weight.size} columns"
+            )
+            raise TranslationError(msg)
+        design = self.transverse
+        rate = (
+            np.zeros(self.tables.transverse_rate.shape)
+            if design is None
+            else design.ramp_rate
+        )
+        if not np.array_equal(self.tables.transverse_rate, rate):
+            source = (
+                "zero without a transverse design"
+                if design is None
+                else ("the transverse design's ramp_rate")
+            )
+            msg = f"the crystal route's tables.transverse_rate must be {source}"
             raise TranslationError(msg)
 
 
 def _crystal_kind(transform: Transform) -> CrystalKind:
-    """Return the crystal kind a transform is (SEP 8 Decision 7), or refuse it."""
+    """Return the crystal kind a transform is (SEP 8 sections 6.4, 6.5), or refuse it.
+
+    No geometry is the plane wave's one-node transform; a free geometry one sample wide
+    in y is a line, and any other free geometry Cartesian.
+    """
     geometry = transform.geometry
     if geometry is None:
         if transform.kind != "modal" or transform.modal_tables is not None:
             msg = (
                 "a crystal route carries a free transform or the plane wave's "
                 f"one-node modal one, not a {transform.kind!r} one"
+            )
+            raise TranslationError(msg)
+        if transform.n_nodes != 1 or transform.n_modes != 1:
+            msg = (
+                "the plane wave's transform has one node and one mode, got "
+                f"{transform.n_nodes} node(s) and {transform.n_modes} mode(s)"
             )
             raise TranslationError(msg)
         return "plane_wave"
@@ -430,7 +487,7 @@ def _crystal_kind(transform: Transform) -> CrystalKind:
 
 
 def _solved_q(transform: Transform) -> Float[np.ndarray, "n_modes 2"]:
-    """Return where each column is solved, ``0.0 - k^(s)``, ``x`` fastest (G10).
+    """Return where each column is solved, ``0.0 - k^(s)``, ``x`` fastest (SEP 8 6.4).
 
     ``0.0 - k`` rather than ``-k``: it gives ``+0.0`` for ``k = 0``, never ``-0.0``.
     """
