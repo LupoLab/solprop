@@ -46,7 +46,11 @@ from solprop.nonlinear.normalisation import (
     uppe_prefactor,
 )
 from solprop.nonlinear.optmat_rates import OptmatRate
-from solprop.nonlinear.quadratic import kerr_polarisation, quadratic_polarisation
+from solprop.nonlinear.quadratic import (
+    contract_quadratic,
+    kerr_polarisation,
+    quadratic_polarisation,
+)
 from solprop.nonlinear.raman import (
     DampedOscillator,
     Dephasing,
@@ -118,6 +122,7 @@ __all__ = [
     "TDSESampling",
     "attenuation_from_db",
     "bundle_response",
+    "contract_quadratic",
     "electronic_response",
     "kerr_polarisation",
     "kerr_susceptibility",

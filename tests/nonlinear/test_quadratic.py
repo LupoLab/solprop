@@ -9,6 +9,8 @@ and ``P3 = eps0 chi3 (E.E) E``, each the gradient of its energy density when the
 is fully symmetric.
 """
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 from hypothesis import given
@@ -16,11 +18,16 @@ from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
 from bounds import assert_within, fft_bound, gamma
+from builders import random_kleinman_tensor
 from runtime_types import unchecked
 from solprop.constants import EPS0
 from solprop.crystal.tensor import contract, expand_contracted, symmetric_part
 from solprop.exceptions import CrystalError
-from solprop.nonlinear.quadratic import kerr_polarisation, quadratic_polarisation
+from solprop.nonlinear.quadratic import (
+    contract_quadratic,
+    kerr_polarisation,
+    quadratic_polarisation,
+)
 
 # Values on a dyadic lattice in [-1, 1]: zero and ordinary magnitudes, never subnormal
 # or tiny ones, whose products would underflow and leave the relative rounding model.
@@ -250,3 +257,66 @@ def test_polarisations_refuse_malformed_arguments(call, message):
     # Called past the test session's annotation checks, as production calls them.
     with pytest.raises(CrystalError, match=message):
         call()
+
+
+def test_contract_quadratic_matches_the_explicit_triple_sum():
+    # SEP 8 section 4.3 and section 7, V-A1: the unchecked core, components on axis -2
+    # and time last, against 2 eps0 sum_jk d_ijk E_j E_k from the full tensor.
+    rng = np.random.default_rng(31)
+    d = random_kleinman_tensor(rng)
+    field = rng.standard_normal((4, 3, 16)) * 1e9  # V/m
+    d3 = expand_contracted(d)
+    # The reference is summed exactly in rational arithmetic and rounded once, so its
+    # only error is that last rounding, u of its magnitude.
+    exact_d3 = [[[Fraction(v) for v in row] for row in plane] for plane in d3]
+    exact_field = [[[Fraction(v) for v in row] for row in batch] for batch in field]
+    two_eps0 = 2 * Fraction(EPS0)
+    expected = np.array(
+        [
+            [
+                [
+                    float(
+                        two_eps0
+                        * sum(
+                            exact_d3[i][j][k] * batch[j][t] * batch[k][t]
+                            for j in range(3)
+                            for k in range(3)
+                        )
+                    )
+                    for t in range(16)
+                ]
+                for i in range(3)
+            ]
+            for batch in exact_field
+        ]
+    )
+    actual = contract_quadratic(d, field)
+    magnitude = (
+        2
+        * EPS0
+        * np.einsum("ijk,...jt,...kt->...it", np.abs(d3), np.abs(field), np.abs(field))
+    )
+    # The core rounds each product once (a factor of two is exact), takes an inner
+    # product of length six (gamma_6(u)) and multiplies by 2 eps0 once: gamma_8(u) of
+    # the sum of absolute terms. With the reference's one rounding that is about 9 u,
+    # inside gamma(8) of the EPS ladder (8 eps = 16 u).
+    assert_within(actual, expected, gamma(8) * magnitude, elementwise=True)
+
+
+def test_quadratic_polarisation_is_the_core_with_checks():
+    # SEP 8 section 4.3, V-A1: the checked function is the core on components moved to
+    # axis -2, bit for bit, with its refusals unchanged.
+    rng = np.random.default_rng(37)
+    d = random_kleinman_tensor(rng)
+    field = rng.standard_normal((4, 16, 3)) * 1e9  # V/m
+    core = np.moveaxis(contract_quadratic(d, np.moveaxis(field, -1, -2)), -2, -1)
+    assert np.array_equal(quadratic_polarisation(d, field), core)
+    # A single sample, shape (3,), keeps its shape and the core's values.
+    single = contract_quadratic(d, field[1, 2][:, None])[:, 0]
+    assert np.array_equal(quadratic_polarisation(d, field[1, 2]), single)
+    with pytest.raises(CrystalError, match=r"d must have shape \(3, 6\)"):
+        unchecked(quadratic_polarisation)(np.zeros((3, 5)), field)
+    with pytest.raises(CrystalError, match="field must have 3 components"):
+        unchecked(quadratic_polarisation)(d, np.moveaxis(field, -1, -2))
+    with pytest.raises(CrystalError, match=r"^field must be real"):
+        unchecked(quadratic_polarisation)(d, field.astype(complex))

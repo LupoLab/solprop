@@ -9,6 +9,8 @@ in V/m, sample by sample:
 
 - :func:`quadratic_polarisation`, ``P_i = 2 eps0 d_ijk E_j E_k``, from the contracted
   tensor of :mod:`solprop.crystal.tensor`;
+- :func:`contract_quadratic`, its unchecked core, with the components on axis -2 and
+  time last, the layout a propagation route's node chunks hold;
 - :func:`kerr_polarisation`, ``P = eps0 chi3 (E.E) E``, the isotropic approximation to
   a crystal's third-order response.
 
@@ -25,7 +27,7 @@ from solprop._validation import finite, real_array, real_finite
 from solprop.constants import EPS0
 from solprop.exceptions import CrystalError
 
-__all__ = ["kerr_polarisation", "quadratic_polarisation"]
+__all__ = ["contract_quadratic", "kerr_polarisation", "quadratic_polarisation"]
 
 
 def _checked_field(field: np.ndarray) -> np.ndarray:
@@ -85,11 +87,55 @@ def quadratic_polarisation(
     """
     d = real_finite(d, "d", CrystalError, expected=(3, 6))
     field = _checked_field(field)
-    x, y, z = field[..., 0], field[..., 1], field[..., 2]
-    products = np.stack(
-        [x * x, y * y, z * z, 2.0 * y * z, 2.0 * x * z, 2.0 * x * y], axis=-1
+    # A single sample, shape (3,), gains a leading axis for the move and loses it after.
+    batched = np.atleast_2d(field)
+    polarisation = np.moveaxis(
+        contract_quadratic(d, np.moveaxis(batched, -1, -2)), -2, -1
     )
-    return 2.0 * EPS0 * (products @ d.T)
+    return polarisation.reshape(field.shape)
+
+
+def contract_quadratic(
+    d: Float[np.ndarray, "3 6"], field: Float[np.ndarray, "*batch 3 n_t"]
+) -> Float[np.ndarray, "*batch 3 n_t"]:
+    """Return ``2 eps0 d (Ex^2, Ey^2, Ez^2, 2EyEz, 2ExEz, 2ExEy)^T``, unchecked.
+
+    The core of :func:`quadratic_polarisation` with the components on axis -2 and the
+    samples last, so that a node chunk of shape ``(n_nodes, 3, n_t)`` contracts with no
+    transposed copy. It validates nothing: a caller in a stage loop has validated `d`
+    and builds `field` itself, and a check per evaluation would cost a pass over the
+    fine grid. A complex or non-finite input is not refused here.
+
+    Parameters
+    ----------
+    d : numpy.ndarray
+        The contracted tensor in m/V, shape (3, 6), columns in the order
+        (xx, yy, zz, yz, xz, xy), in the frame of `field`.
+    field : numpy.ndarray
+        The real electric field in V/m, shape (..., 3, n_t): any leading axes, the
+        Cartesian components (x, y, z) on axis -2, the samples last.
+
+    Returns
+    -------
+    numpy.ndarray
+        The polarisation in C/m^2, shape (..., 3, n_t), in the frame of `field`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.nonlinear.quadratic import contract_quadratic
+    >>> d = np.zeros((3, 6))
+    >>> d[2, 5] = 1e-12  # d_zxy = d36, as in KDP
+    >>> field = np.array([[1e9, 2e9], [1e9, 1e9], [0.0, 0.0]])  # (3, n_t = 2)
+    >>> p = contract_quadratic(d, field)
+    >>> [f"{v:.4e}" for v in p[2]]  # 2 eps0 d36 (2 Ex Ey) at each sample
+    ['3.5417e-05', '7.0834e-05']
+    """
+    x, y, z = field[..., 0, :], field[..., 1, :], field[..., 2, :]
+    products = np.stack(
+        [x * x, y * y, z * z, 2.0 * y * z, 2.0 * x * z, 2.0 * x * y], axis=-2
+    )
+    return 2.0 * EPS0 * np.einsum("ij,...jt->...it", d, products)
 
 
 def kerr_polarisation(

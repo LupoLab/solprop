@@ -130,6 +130,7 @@ EXCLUDED = {
         # array-level functions on a three-component field that a propagation route
         # calls, not what a person types at a prompt. The session names for crystal
         # propagation are decided with the route.
+        "contract_quadratic",
         "kerr_polarisation",
         "quadratic_polarisation",
     },

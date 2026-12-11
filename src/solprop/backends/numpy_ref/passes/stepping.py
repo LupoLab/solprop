@@ -12,7 +12,8 @@ normalise the polarisation and return to the step's frame) serves every march: t
 Adams, exponential and low-storage engines call it with a unit frame factor.
 :func:`absorber_term` is the in-stage absorber beside it (ADR-025's ``"nonlinear"``
 scheme); :func:`apply_hard_mask` and :func:`apply_temporal_rate` are applied once per
-accepted step.
+accepted step, and :func:`apply_sample_mask` in place of the hard mask on the crystal
+route.
 """
 
 import numpy as np
@@ -28,6 +29,7 @@ __all__ = [
     "accept_step",
     "accumulate",
     "apply_hard_mask",
+    "apply_sample_mask",
     "apply_temporal_rate",
     "error_norm",
     "stage_input",
@@ -405,6 +407,45 @@ def apply_hard_mask(
     array([1.+0.j, 1.+0.j, 0.+0.j])
     """
     return state * active_mask
+
+
+def apply_sample_mask(
+    state: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    admitted: Bool[np.ndarray, "n_modes n_omega"],
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+    r"""Zero the crystal state off its mask, sample by sample.
+
+    The mask ``M`` of SEP 8 section 6: a (column, frequency) sample is admitted to the
+    two-branch state or zeroed, both branches together. It takes the place of
+    :func:`apply_hard_mask` on the crystal route, wherever that route would apply the
+    active band, and implies it: ``admitted`` is false outside the active band. The
+    result is a new array, so a state aliased elsewhere is never zeroed in place.
+
+    Parameters
+    ----------
+    state : numpy.ndarray
+        The two-branch state, complex128, shape ``(n_modes, n_pol, n_omega)``: the
+        transverse columns, the two forward branches, the frequencies.
+    admitted : numpy.ndarray
+        The mask, Boolean, shape ``(n_modes, n_omega)``: true where a sample is
+        admitted.
+
+    Returns
+    -------
+    numpy.ndarray
+        The masked state, same shape and units, exactly zero off the mask.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.backends.numpy_ref.passes.stepping import apply_sample_mask
+    >>> state = np.ones((2, 2, 3), dtype=complex)
+    >>> admitted = np.array([[True, False, True], [True, True, False]])
+    >>> apply_sample_mask(state, admitted)[:, 0].real
+    array([[1., 0., 1.],
+           [1., 1., 0.]])
+    """
+    return np.where(admitted[:, None, :], state, 0)
 
 
 def apply_temporal_rate(
