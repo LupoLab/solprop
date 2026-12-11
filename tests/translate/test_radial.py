@@ -5,6 +5,7 @@
 """Radial cumulative expansions, scalar transform layout and early refusals."""
 
 import dataclasses
+import logging
 import math
 from contextlib import nullcontext
 
@@ -251,7 +252,9 @@ def test_unresolved_density_expansion_refuses_a_silent_fallback(
         )
 
 
-def test_a_prefactor_across_the_aperture_falls_back_to_z_tables(case, monkeypatch):
+def test_a_prefactor_across_the_aperture_falls_back_to_z_tables(
+    case, monkeypatch, caplog
+):
     # The one fallback, and its one cause: a column whose prefactor crosses the
     # nonlinear aperture's edge along the path, where it has one continuous derivative
     # and its expansion in the parameters does not converge at the target.
@@ -267,8 +270,14 @@ def test_a_prefactor_across_the_aperture_falls_back_to_z_tables(case, monkeypatc
 
     monkeypatch.setattr(radial, "build_expansion", fail_prefactor)
     model = SpatialDispersion(medium, grid, Frame.comoving(grid))
-    operator, prefactor = radial_operators(space, model, n_pol=1, z_max=grid.length)
+    with caplog.at_level(logging.INFO, logger=radial.__name__):
+        operator, prefactor = radial_operators(space, model, n_pol=1, z_max=grid.length)
     assert operator.phi_representation == "table"
+    # The fallback is visible in a normal log, with its cause.
+    assert any(
+        record.levelno == logging.INFO and "nonlinear aperture" in record.getMessage()
+        for record in caplog.records
+    )
     # The table holds the prefactor along z: at the exit, the dispersion's own.
     exit_value = np.asarray(prefactor(grid.length))
     public = model.prefactor(space.k_r**2, grid.length) * grid.crop_scale

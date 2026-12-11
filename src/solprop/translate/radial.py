@@ -372,7 +372,11 @@ def radial_operators(
                 "radial density expansion could not resolve the operator and "
                 "prefactor; check whether the material crosses a transverse cutoff"
             )
-        logger.debug("radial operator: prefactor across the aperture's edge, z tables")
+        logger.info(
+            "radial operator: the prefactor's expansion in the medium's parameters did "
+            "not converge (a column crosses the nonlinear aperture's edge along the "
+            "path); tabulating the operator and the prefactor along z instead"
+        )
         return _z_tables()
     logger.debug(
         "radial operator: density expansion, target %.3e, %d terms",
