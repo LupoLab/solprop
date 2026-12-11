@@ -247,10 +247,11 @@ class SignAmbiguityError(CrystalError):
     """A branch field's sign is ambiguous against the anchor's (SEP 8 section 6.3).
 
     Raised by :func:`~solprop.crystal.gauge.apply_gauge` when, at an admitted sample,
-    the cosine ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` between a branch's electric field
-    and the anchor's signed one is below the sign bound, where the rule of a positive
-    dot product would decide the sign by rounding. It names the first such sample and
-    branch; the other refusals of the gauge are plain :class:`CrystalError`.
+    the signed cosine ``e_j . e_j^a / (|e_j| |e_j^a|)`` between a branch's electric
+    field and the anchor's signed one is below the sign bound in magnitude, where the
+    rule of a positive dot product would decide the sign by rounding. It names the
+    first such sample and branch; the other refusals of the gauge are plain
+    :class:`CrystalError`.
 
     Parameters
     ----------
@@ -262,7 +263,7 @@ class SignAmbiguityError(CrystalError):
     branch : int
         The branch at that sample, 0 (slow) or 1 (fast).
     cosine : float
-        The cosine there, of magnitude below the sign bound.
+        The signed cosine there, of magnitude below the sign bound.
 
     Attributes
     ----------

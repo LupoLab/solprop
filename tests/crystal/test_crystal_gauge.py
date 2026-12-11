@@ -448,14 +448,18 @@ def test_ambiguous_sign_refusal_carries_its_sample_branch_and_cosine() -> None:
     assert str(error).startswith("branch 0 at sample (1, 0) must have |e_j")
 
 
+@pytest.mark.parametrize("sign", [1.0, -1.0])
 @pytest.mark.parametrize("branch", [0, 1])
-def test_sign_ambiguity_names_the_cosine_just_below_the_bound(branch: int) -> None:
+def test_sign_ambiguity_names_the_cosine_just_below_the_bound(
+    branch: int, sign: float
+) -> None:
     # SEP 8 section 6.3 part 4: the field at (0, 1) is built at a cosine just below
-    # the bound to the signed anchor's, so the refusal carries that cosine, to the
-    # few roundings of building the field and of the gauge's dot product and norms
-    # (gamma(16) absolute on a cosine of magnitude below 1).
+    # the bound in magnitude to the signed anchor's, of either sign, so the refusal
+    # carries that signed cosine, to the few roundings of building the field and of
+    # the gauge's dot product and norms (gamma(16) absolute on a cosine of magnitude
+    # below 1). The negative case fails a refusal that carries the magnitude.
     anchor = _anchor()
-    below = _SIGN_BOUND * (1.0 - _STEP)
+    below = sign * _SIGN_BOUND * (1.0 - _STEP)
     table = _with_column(anchor, branch, _tilted(anchor, branch, below), (0, 1))
     with pytest.raises(SignAmbiguityError) as raised:
         _gauge(table, anchor)
