@@ -499,6 +499,7 @@ def test_degeneracy_check_refuses_equal_models_that_are_distinct_objects() -> No
     assert "n_1 - n_2" in message
     assert "CrystalMedium.uniaxial" in message
     assert "principal axis 3" in message
+    assert "relabel" not in message  # the unique axis is already axis 3
     np.testing.assert_array_equal(direction, [0.0, 0.0, 1.0])  # exact: axis 3
     # Exact: the difference is zero at every sample, so the lowest crossing is the
     # first sample, which brentq returns as it is a zero of its bracket.
@@ -506,17 +507,33 @@ def test_degeneracy_check_refuses_equal_models_that_are_distinct_objects() -> No
     _check(_stated_uniaxial(constant_index(1.66), constant_index(1.55)), _AT_45_DEGREES)
 
 
-def test_degeneracy_check_refuses_a_unique_axis_other_than_axis_three() -> None:
-    # One object on axes 2 and 3 is not the stated uniaxial case, whose optic axis
-    # is principal axis 3: n_2 - n_3 is searched and refused like any vanishing
-    # birefringence, with the hint to relabel the axes.
+@pytest.mark.parametrize(
+    ("unique", "pair"), [(0, "n_2 - n_3"), (1, "n_1 - n_3")], ids=["axis1", "axis2"]
+)
+def test_degeneracy_check_refuses_a_unique_axis_other_than_axis_three(
+    unique: int, pair: str
+) -> None:
+    # One object on axes 2 and 3 (or 1 and 3) is not the stated uniaxial case, whose
+    # optic axis is principal axis 3: the pair is searched and refused like any
+    # vanishing birefringence. The hint says to state the uniaxial case and, first,
+    # to relabel the principal axes (index models, chi2 and orientation together) so
+    # that the unique axis is principal axis 3.
     shared = constant_index(1.66)
-    medium = biaxial_medium(1.55, shared, shared)
+    indices: list[float | GlassIndex] = [shared, shared, shared]
+    indices[unique] = 1.55
+    medium = biaxial_medium(indices[0], indices[1], indices[2])
     assert medium.optic_class == "biaxial"
     message, omega, direction = _refusal(medium, _AT_45_DEGREES)
-    assert "n_2 - n_3" in message
+    assert pair in message
     assert "CrystalMedium.uniaxial" in message
-    np.testing.assert_array_equal(direction, [1.0, 0.0, 0.0])  # exact: axis 1
+    relabel = (
+        "relabel the principal axes (index models, chi2 and orientation together) "
+        f"so that the unique axis, here principal axis {unique + 1}, is principal "
+        "axis 3"
+    )
+    assert relabel in message
+    # Exact: the unique axis, the optic axis of the equal pair.
+    np.testing.assert_array_equal(direction, np.eye(3)[unique])
     assert omega == _OMEGA_MIN  # exact, as above
 
 

@@ -46,9 +46,10 @@ rule fixes it reproducibly:
   excludes.
 - *Anchor.* :func:`anchor_signs` fixes the sign of the anchor's fields, a sample at
   ``q = 0``, from their laboratory components alone: in the order ``x``, ``y``,
-  ``z``, the first whose magnitude exceeds half the largest is made positive.
-  Reversing a column reverses that component and leaves every magnitude, so the
-  signed anchor ``e_j^a`` is the same whichever sign the eigensolver gave it.
+  ``z``, the first whose magnitude is clearly above half the largest is made
+  positive, and the components after it are not examined. Reversing a column
+  reverses that component and leaves every magnitude, so the signed anchor
+  ``e_j^a`` is the same whichever sign the eigensolver gave it.
 - *Every sample.* :func:`apply_gauge` multiplies branch ``j`` of each sample by the
   sign of ``e_j . e_j^a``. Reversing ``e_j`` reverses the dot product exactly
   (rounding to nearest is symmetric about zero), so the result is the same, bit for
@@ -60,6 +61,10 @@ branch's field has the condition number ``||K|| / gap`` (gap the distance betwee
 forward roots), so its dot product with the anchor means something only where the gap
 is far above rounding; ``sign_bound`` guards it, refusing a sample whose
 ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below the bound.
+
+On a table with a sample mask (:func:`~solprop.crystal.branches.masked_branches`),
+:func:`apply_gauge` takes the mask as `admitted`: the samples off it carry no field
+and are neither checked nor signed.
 """
 
 import itertools
@@ -68,10 +73,10 @@ import numbers
 from collections.abc import Callable
 
 import numpy as np
-from jaxtyping import Float, Int
+from jaxtyping import Bool, Float, Int
 from scipy.optimize import brentq, minimize_scalar
 
-from solprop._validation import finite, positive, real_finite
+from solprop._validation import finite, positive, real_finite, shape
 from solprop.crystal.branches import ForwardBranches
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.exceptions import CrystalError
@@ -501,15 +506,24 @@ def _uniaxial_hint(principal: np.ndarray, a: int, b: int) -> str:
 
     The hint fits a pair whose two models give equal permittivities, to a relative
     1e-14, at every band sample: most likely one ordinary index passed as two
-    distinct objects.
+    distinct objects. Where the pair is not axes 1 and 2, the stated uniaxial case
+    needs the axes relabelled first, and the hint says so.
     """
     scale = _EQUAL_TO_ROUNDING * np.max(principal, axis=1)
     if np.any(np.abs(principal[:, a] - principal[:, b]) > scale):
         return ""
-    return (
+    hint = (
         "; if the crystal is uniaxial, pass one model object for principal axes 1 and "
         "2 (CrystalMedium.uniaxial): its optic axis is principal axis 3"
     )
+    if (a, b) != (0, 1):
+        unique = 3 - a - b
+        hint += (
+            ", so first relabel the principal axes (index models, chi2 and "
+            "orientation together) so that the unique axis, here principal axis "
+            f"{unique + 1}, is principal axis 3"
+        )
+    return hint
 
 
 def _index_difference(
@@ -614,9 +628,9 @@ GAUGE_RULE: str = "sep8-slow-first-anchor-xyz-1"
 """The identifier of the order and sign rule that output records (SEP 8 section 6.3).
 
 Slow branch first; the anchor at ``q = 0`` signed by its first laboratory component
-(``x``, ``y``, ``z``) above half its largest; every sample by its dot product with
-the anchor (the module docstring). A table built under another rule carries another
-identifier.
+(``x``, ``y``, ``z``) clearly above half its largest; every sample by its dot product
+with the anchor (the module docstring). A table built under another rule carries
+another identifier.
 """
 
 _AXES = ("x", "y", "z")
@@ -627,13 +641,17 @@ def anchor_signs(
 ) -> Int[np.ndarray, "2"]:
     """Return the sign that fixes each anchor branch's field (SEP 8 6.3 part 3).
 
-    For each column, take the components in the order ``x``, ``y``, ``z``: the first
-    whose magnitude exceeds half the column's largest magnitude decides, and the
-    sign is ``+1`` if it is positive, else ``-1``. Multiplying the column by its sign
-    makes that component positive. The sign depends on the column only through the
-    sign of that component, so a reversed column gets the reversed sign. As SEP 8
-    words the rule, a component near the threshold is refused even when it follows
-    the deciding one: ``(1, 0.5, 0.5)`` is refused although ``x`` decides.
+    For each column, take the components in the order ``x``, ``y``, ``z``. A
+    component whose magnitude lies within `tolerance` (relative to the column's
+    largest magnitude) of half the largest is refused, as rounding could put it on
+    either side; the first component clearly above half the largest decides, and
+    the components after it are not examined, so ``(1, 0.5, 0.5)`` is signed by
+    ``x``. The sign is ``+1`` if the deciding component is positive, else ``-1``,
+    and multiplying the column by it makes that component positive. The sign
+    depends on the column only through the sign of that component, so a reversed
+    column gets the reversed sign. Every column the rule admits gets the sign of
+    the first component above half the largest, as under the earlier wording,
+    which also refused a component near the threshold after the deciding one.
 
     Parameters
     ----------
@@ -659,8 +677,10 @@ def anchor_signs(
         If `electric` is not of shape (3, 2), real and finite, or `tolerance` is not
         in ``(0, 1/2)``; naming the branch, if a column vanishes (its largest
         magnitude zero or subnormal); and, naming the branch, the component and its
-        value, if any component's magnitude lies within `tolerance` of the one-half
-        threshold, where rounding could decide the sign.
+        value, if a component before the deciding one has a magnitude within
+        `tolerance` of the one-half threshold, where rounding could decide the sign.
+        A ``z`` component is never refused: the largest component is clearly above
+        the threshold, so the decider comes no later than ``z``.
 
     Examples
     --------
@@ -683,18 +703,21 @@ def anchor_signs(
         )
         raise CrystalError(msg)
     # Half of a binary64 number is exact, so the threshold carries no rounding.
-    near = np.abs(magnitude - 0.5 * largest) <= tolerance * largest
+    distance = magnitude - 0.5 * largest
+    near = np.abs(distance) <= tolerance * largest
+    # The largest itself is clearly above half (by half, against a tolerance below
+    # it), so every column has a decider.
+    decider = np.argmax(distance > tolerance * largest, axis=0)
     for branch in range(2):
-        if np.any(near[:, branch]):
-            row = int(np.flatnonzero(near[:, branch])[0])
+        before = near[: decider[branch], branch]
+        if np.any(before):
+            row = int(np.flatnonzero(before)[0])
             msg = (
                 f"anchor branch {branch}'s {_AXES[row]} component must not lie within "
                 f"tolerance={tolerance!r} (relative) of half the largest magnitude "
                 f"{float(largest[branch])!r}, got {float(field[row, branch])!r}"
             )
             raise CrystalError(msg)
-    # Every column has a component above half its largest (the largest itself).
-    decider = np.argmax(magnitude > 0.5 * largest, axis=0)
     deciding = field[decider, np.arange(2)]
     return np.where(deciding > 0.0, 1, -1)
 
@@ -705,6 +728,7 @@ def apply_gauge(
     *,
     anchor_tolerance: float,
     sign_bound: float,
+    admitted: Bool[np.ndarray, "..."] | None = None,
 ) -> ForwardBranches:
     r"""Return `branches` signed by the rule :data:`GAUGE_RULE` (SEP 8 6.3 parts 2-4).
 
@@ -721,6 +745,12 @@ def apply_gauge(
     result is idempotent, and the anchor's own sample, if it is in `branches`, takes
     the anchor's signed fields.
 
+    On a table with a sample mask (SEP 8 section 4.5), as
+    :func:`~solprop.crystal.branches.masked_branches` returns it, pass the mask as
+    `admitted`: a sample off it carries no field, so it is neither checked (beyond
+    the shape, type and finiteness of the whole table) nor judged against
+    `sign_bound`, and it is returned unchanged.
+
     Parameters
     ----------
     branches : ForwardBranches
@@ -733,36 +763,42 @@ def apply_gauge(
         The branches of the anchor, the single grid sample at ``q = 0`` (SEP 8
         section 6.3 part 3): ``k_z`` of shape (2,), ``electric`` and ``magnetic`` of
         shape (3, 2), ``omega``, ``k_x`` and ``k_y`` of shape (), with the conditions
-        on `branches`. ``q = 0`` is checked exactly on the ``k_x`` and ``k_y`` the
-        table records, which a field test cannot replace: ``h_z = 0``, which
-        ``q = 0`` gives exactly, is necessary only, as an extraordinary branch on a
-        principal-plane cut has ``h_z = 0`` exactly at ``q != 0`` too. The caller is
-        responsible for passing the sample of the anchor's frequency.
+        on `branches`. ``q = 0`` is checked on the coordinates the table records:
+        ``k_x == 0`` and ``k_y == 0`` exactly, with no tolerance, as the anchor is
+        the grid sample at ``q = 0``. The caller is responsible for passing the
+        sample of the anchor's frequency.
     anchor_tolerance : float
         The `tolerance` of :func:`anchor_signs`, in ``(0, 1/2)``; SEP 8 gives it no
         value yet (Appendix E, "Anchor sign tolerance").
     sign_bound : float
         The least admitted ``|e_j . e_j^a| / (|e_j| |e_j^a|)``, in ``(0, 1)``; SEP 8
         gives it no value yet (Appendix E, "Sign ambiguity bound").
+    admitted : numpy.ndarray or None
+        The samples to check and sign, boolean, of the leading shape of `branches`
+        (``k_z.shape[:-1]``), as :attr:`MaskedBranches.admitted
+        <solprop.crystal.branches.MaskedBranches.admitted>` holds it. None, the
+        default, admits every sample.
 
     Returns
     -------
     ForwardBranches
-        `branches` with each column's sign fixed, read-only arrays of the same
-        shapes; ``k_z``, ``omega``, ``k_x`` and ``k_y`` are `branches`' own.
+        `branches` with each admitted column's sign fixed, read-only arrays of the
+        same shapes; ``k_z``, ``omega``, ``k_x`` and ``k_y`` are copies of
+        `branches`' own, and a sample off `admitted` is returned unchanged.
 
     Raises
     ------
     CrystalError
         If a threshold is outside its range; if an array of `branches` or `anchor`
-        has the wrong shape or is complex or not finite; naming the first offending
+        has the wrong shape or is complex or not finite; if `admitted` is not a
+        boolean array of the leading shape; naming the first offending admitted
         sample in C order (its index in the leading shape) and the branch where one
         applies, if the table is not slow first, an electric column vanishes, a
         column pair's axial flux is not positive or ``omega`` is not positive;
         naming ``k_x`` and ``k_y``, if the anchor is not at ``q = 0`` exactly; as
         :func:`anchor_signs`; and, naming the branch, the sample and the
-        cosine, if ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below `sign_bound`
-        somewhere, where the sign would be ambiguous.
+        cosine, if ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below `sign_bound` at an
+        admitted sample, where the sign would be ambiguous.
 
     Examples
     --------
@@ -790,8 +826,12 @@ def apply_gauge(
     True
     """
     sign_bound = _fraction(sign_bound, "sign_bound", upper=1.0)
-    _check_table(anchor, "anchor", ())
-    _check_table(branches, "branches", branches.k_z.shape[:-1])
+    _check_arrays(anchor, "anchor", ())
+    _check_samples(anchor, "anchor", np.ones((), dtype=bool))
+    leading = np.shape(branches.k_z)[:-1]
+    _check_arrays(branches, "branches", leading)
+    judged = _admitted(admitted, leading)
+    _check_samples(branches, "branches", judged)
     # Exactly: the table records the q it was solved at, and the anchor is the grid
     # sample at q = 0, so no tolerance is needed or wanted.
     if not (anchor.k_x == 0.0 and anchor.k_y == 0.0):
@@ -805,14 +845,17 @@ def apply_gauge(
     )
 
     # Reversing e_j reverses each product and the sum exactly, so the sign below and
-    # the cosine's magnitude do not depend on the eigensolver's sign. Both norms are
-    # above the least normal number (_check_table), so the division is safe.
+    # the cosine's magnitude do not depend on the eigensolver's sign. On the admitted
+    # samples both norms are above the least normal number (_check_samples), so the
+    # division is safe; off them it is not made, as their fields may be zero.
+    on_mask = np.broadcast_to(judged[..., None], np.shape(branches.k_z))
     dot = np.einsum("...ij,ij->...j", branches.electric, signed_anchor)
-    cosine = dot / (
-        np.linalg.norm(branches.electric, axis=-2)
-        * np.linalg.norm(signed_anchor, axis=-2)
+    norms = np.linalg.norm(branches.electric, axis=-2) * np.linalg.norm(
+        signed_anchor, axis=-2
     )
-    ambiguous = np.abs(cosine) < sign_bound
+    cosine = np.ones_like(dot)
+    np.divide(dot, norms, out=cosine, where=on_mask)
+    ambiguous = on_mask & (np.abs(cosine) < sign_bound)
     if np.any(ambiguous):
         index, branch = _first(ambiguous)
         msg = (
@@ -821,22 +864,45 @@ def apply_gauge(
             f"unambiguous, got {float(cosine[*index, branch])!r}"
         )
         raise CrystalError(msg)
-    signs = np.where(dot > 0.0, 1.0, -1.0)[..., None, :]
+    # Off the mask the sign is +1, which returns the sample unchanged in every bit.
+    signs = np.where((dot > 0.0) | ~on_mask, 1.0, -1.0)[..., None, :]
     # Bit for bit, signed zeros included: an input (sigma e) with sigma = +-1 gets the
     # sign sigma sign(d), and (sigma e) (sigma sign(d)) is e sign(d) in every bit, as
     # the sign of a product of zeros is the product of the signs.
     electric = branches.electric * signs
     magnetic = branches.magnetic * signs
-    for array in (electric, magnetic):
+    # Copies, so that a table built by hand from writeable arrays cannot change the
+    # result afterwards, nor the caller's arrays be frozen.
+    kept = [np.array(array, dtype=np.float64) for array in _coordinates(branches)]
+    for array in (electric, magnetic, *kept):
         array.setflags(write=False)
+    k_z, omega, k_x, k_y = kept
     return ForwardBranches(
-        k_z=branches.k_z,
-        electric=electric,
-        magnetic=magnetic,
-        omega=branches.omega,
-        k_x=branches.k_x,
-        k_y=branches.k_y,
+        k_z=k_z, electric=electric, magnetic=magnetic, omega=omega, k_x=k_x, k_y=k_y
     )
+
+
+def _coordinates(table: ForwardBranches) -> tuple[np.ndarray, ...]:
+    """Return a table's arrays other than the fields: k_z, omega, k_x and k_y."""
+    return table.k_z, table.omega, table.k_x, table.k_y
+
+
+def _admitted(admitted: object, leading: tuple[int, ...]) -> np.ndarray:
+    """Return the samples to judge, of shape `leading`, refusing a malformed mask.
+
+    A mask of another dtype or shape is refused rather than converted or broadcast,
+    which would select samples silently.
+    """
+    if admitted is None:
+        return np.ones(leading, dtype=bool)
+    if not (isinstance(admitted, np.ndarray) and admitted.dtype == np.bool_):
+        kind = type(admitted).__name__
+        if isinstance(admitted, np.ndarray):
+            kind += f" of dtype {admitted.dtype}"
+        msg = f"admitted must be a numpy array of dtype bool, got {kind}"
+        raise CrystalError(msg)
+    shape(admitted.shape, leading, "admitted", CrystalError)
+    return admitted
 
 
 def _fraction(value: float, name: str, *, upper: float) -> float:
@@ -848,14 +914,12 @@ def _fraction(value: float, name: str, *, upper: float) -> float:
     return number
 
 
-def _check_table(table: ForwardBranches, name: str, leading: tuple[int, ...]) -> None:
-    """Refuse a malformed table of branches by name and first offending sample.
+def _check_arrays(table: ForwardBranches, name: str, leading: tuple[int, ...]) -> None:
+    """Refuse a table whose arrays are not real, finite and of the expected shapes.
 
-    Real and finite arrays of the shapes ``leading + (2,)``, ``leading + (3, 2)`` and
-    ``leading`` (``omega``, ``k_x``, ``k_y``); ``omega`` positive; slow first; every
-    electric column above the least normal number in norm; every column pair with a
-    positive axial flux ``e_x h_y - e_y h_x``, which an ``h`` reversed without its
-    ``e`` would turn negative.
+    The shapes are ``leading + (2,)``, ``leading + (3, 2)`` and ``leading``
+    (``omega``, ``k_x``, ``k_y``). This holds for every sample, on a mask or off it,
+    so that no NaN or Inf passes through.
     """
     for field, expected in (
         ("k_z", (*leading, 2)),
@@ -868,7 +932,18 @@ def _check_table(table: ForwardBranches, name: str, leading: tuple[int, ...]) ->
         real_finite(
             getattr(table, field), f"{name}.{field}", CrystalError, expected=expected
         )
-    non_positive = ~(table.omega > 0.0)
+
+
+def _check_samples(table: ForwardBranches, name: str, judged: np.ndarray) -> None:
+    """Refuse a table's first offending sample among `judged`, by name and index.
+
+    ``omega`` positive; slow first; every electric column above the least normal
+    number in norm; every column pair with a positive axial flux
+    ``e_x h_y - e_y h_x``, which an ``h`` reversed without its ``e`` would turn
+    negative. `judged` is boolean, of the table's leading shape.
+    """
+    per_branch = judged[..., None]
+    non_positive = judged & ~(table.omega > 0.0)
     if np.any(non_positive):
         index, _ = _first(non_positive[..., None])
         msg = (
@@ -876,7 +951,7 @@ def _check_table(table: ForwardBranches, name: str, leading: tuple[int, ...]) ->
             f"at sample {index}"
         )
         raise CrystalError(msg)
-    fast_first = table.k_z[..., 0] < table.k_z[..., 1]
+    fast_first = judged & (table.k_z[..., 0] < table.k_z[..., 1])
     if np.any(fast_first):
         index, _ = _first(fast_first[..., None])
         msg = (
@@ -885,7 +960,7 @@ def _check_table(table: ForwardBranches, name: str, leading: tuple[int, ...]) ->
         )
         raise CrystalError(msg)
     norm = np.linalg.norm(table.electric, axis=-2)
-    vanishing = norm < np.finfo(np.float64).tiny
+    vanishing = per_branch & (norm < np.finfo(np.float64).tiny)
     if np.any(vanishing):
         index, branch = _first(vanishing)
         msg = (
@@ -895,7 +970,7 @@ def _check_table(table: ForwardBranches, name: str, leading: tuple[int, ...]) ->
         raise CrystalError(msg)
     e, h = table.electric, table.magnetic
     flux = e[..., 0, :] * h[..., 1, :] - e[..., 1, :] * h[..., 0, :]
-    backward = ~(flux > 0.0)
+    backward = per_branch & ~(flux > 0.0)
     if np.any(backward):
         index, branch = _first(backward)
         msg = (

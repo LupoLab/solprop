@@ -19,15 +19,25 @@ with it.
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
 import pytest
+from hypothesis import assume, given
+from hypothesis import strategies as st
 
 from builders import one_pole_index, uniaxial_medium
 from runtime_types import unchecked
 from solprop.constants import C
-from solprop.crystal.branches import ForwardBranches, forward_branches
+from solprop.crystal.branches import (
+    BRANCH_BELOW_CUTOFF,
+    BRANCH_EVANESCENT,
+    ForwardBranches,
+    MaskedBranches,
+    forward_branches,
+    masked_branches,
+)
 from solprop.crystal.gauge import GAUGE_RULE, anchor_signs, apply_gauge
 from solprop.crystal.medium import CrystalOrientation
 from solprop.exceptions import CrystalError
@@ -206,15 +216,16 @@ def test_anchor_sign_makes_the_first_large_component_positive() -> None:
     [
         (0, "x", (0.1, 1.0)),  # x decides above the threshold, z below
         (1, "y", (0.1, 1.0)),  # y decides above the threshold, z below
-        (2, "z", (-1.0, 0.1)),  # z follows the decider x, and is refused all the same
     ],
 )
 @pytest.mark.parametrize("side", [-1.0, 1.0])
 def test_anchor_component_at_the_threshold_is_refused_by_name(
     row: int, axis: str, others: tuple[float, float], side: float
 ) -> None:
-    # SEP 8 section 6.3 part 3: a component within the tolerance (relative to the
-    # largest, here 1) of half the largest is refused, by branch and component.
+    # SEP 8 section 6.3 part 3: a component before the decider within the tolerance
+    # (relative to the largest, here 1) of half the largest is refused, by branch and
+    # component. A z component can never be refused: the largest component is clearly
+    # above half, so the decider comes no later than z.
     def column(offset: float) -> np.ndarray:
         values = list(others)
         values.insert(row, -(0.5 + side * offset * _ANCHOR_TOLERANCE))
@@ -225,10 +236,26 @@ def test_anchor_component_at_the_threshold_is_refused_by_name(
     expected = rf"anchor branch 1's {axis} component .*got {value}"
     with pytest.raises(CrystalError, match=expected):
         anchor_signs(near, tolerance=_ANCHOR_TOLERANCE)
-    # Just outside the tolerance the column is accepted.
+    # Just outside the tolerance the column is accepted: the component decides
+    # (negative) above the threshold, and the largest, z = 1, below it.
     signs = anchor_signs(column(1.0 + _STEP), tolerance=_ANCHOR_TOLERANCE)
-    expected_sign = -1 if row == 2 or side > 0.0 else 1
+    expected_sign = -1 if side > 0.0 else 1
     assert signs.tolist() == [1, expected_sign]
+
+
+@pytest.mark.parametrize("side", [-1.0, 0.0, 1.0])
+def test_anchor_z_at_the_threshold_after_the_decider_is_not_examined(
+    side: float,
+) -> None:
+    # SEP 8 section 6.3 part 3, as revised: x = -1 decides, and z within the tolerance
+    # of the threshold, or exactly at it, does not matter.
+    z = 0.5 + side * (1.0 - _STEP) * _ANCHOR_TOLERANCE
+    assert anchor_signs(
+        _pair((-1.0, 0.1, z)), tolerance=_ANCHOR_TOLERANCE
+    ).tolist() == [
+        1,
+        -1,
+    ]
 
 
 @pytest.mark.parametrize("size", [0.0, 1e-310])
@@ -239,11 +266,82 @@ def test_anchor_zero_column_is_refused(size: float) -> None:
         anchor_signs(columns, tolerance=_ANCHOR_TOLERANCE)
 
 
-def test_anchor_signs_refuses_a_component_after_the_decider() -> None:
-    # SEP 8 section 6.3 part 3, as worded: (1, 0.5, 0.5) is refused though x decides.
-    columns = np.array([[0.0, 1.0], [1.0, 0.5], [0.0, 0.5]])
-    with pytest.raises(CrystalError, match="anchor branch 1's y component"):
-        anchor_signs(columns, tolerance=_ANCHOR_TOLERANCE)
+def _pair(column: tuple[float, float, float]) -> np.ndarray:
+    # A (3, 2) anchor field: branch 0 the unit y vector, branch 1 the given column.
+    return np.stack([np.array([0.0, 1.0, 0.0]), np.array(column)], axis=-1)
+
+
+@pytest.mark.parametrize(
+    ("column", "sign"),
+    [((1.0, 0.5, 0.5), 1), ((-1.0, 0.5, 0.5), -1), ((0.2, 1.0, 0.5), 1)],
+)
+def test_anchor_signs_ignore_components_after_the_deciding_one(
+    column: tuple[float, float, float], sign: int
+) -> None:
+    # SEP 8 section 6.3 part 3, as revised (finding F12): the first component clearly
+    # above half the largest decides, and later ones are not examined, so a later
+    # component exactly at the threshold is not refused. Both columns with x
+    # deciding were refused in Phase 0.
+    assert anchor_signs(_pair(column), tolerance=_ANCHOR_TOLERANCE).tolist() == [
+        1,
+        sign,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("column", "axis"),
+    [
+        ((0.5, 1.0, 0.2), "x"),  # x at the threshold, y would decide
+        ((0.5 + 5e-4, 1.0, 0.0), "x"),  # within the tolerance 1e-3, above it
+        ((0.2, 0.5, 1.0), "y"),  # y at the threshold, z would decide
+    ],
+)
+def test_anchor_signs_refuse_a_component_near_the_threshold_before_the_decider(
+    column: tuple[float, float, float], axis: str
+) -> None:
+    # SEP 8 section 6.3 part 3: a component before the decider within the tolerance
+    # of half the largest is refused by branch, component and value.
+    value = re.escape(repr(column["xyz".index(axis)]))
+    with pytest.raises(
+        CrystalError, match=rf"^anchor branch 1's {axis} component .*got {value}$"
+    ):
+        anchor_signs(_pair(column), tolerance=_ANCHOR_TOLERANCE)
+
+
+def _phase_0_anchor_sign(column: np.ndarray, tolerance: float) -> int | None:
+    # The Phase 0 rule, an independent copy: refuse (None) if any component lies
+    # within the tolerance of half the largest; else the first above half decides.
+    magnitude = np.abs(column)
+    largest = float(np.max(magnitude))
+    if np.any(np.abs(magnitude - 0.5 * largest) <= tolerance * largest):
+        return None
+    for value in column:
+        if abs(value) > 0.5 * largest:
+            return 1 if value > 0.0 else -1
+    raise AssertionError("the largest component is above half the largest")
+
+
+@given(
+    column=st.lists(
+        st.floats(-1.0, 1.0, allow_nan=False, allow_subnormal=False),
+        min_size=3,
+        max_size=3,
+    ),
+    tolerance=st.sampled_from([1e-3, 1e-2, 0.1, 0.4]),
+)
+def test_anchor_signs_agree_with_the_earlier_rule_where_it_admitted(
+    column: list[float], tolerance: float
+) -> None:
+    # The plan's constraint on SEP 8 section 6.3 part 3: the revised rule admits more
+    # columns and gives every column the earlier rule admitted the same sign, so
+    # GAUGE_RULE keeps its identifier.
+    field = np.array(column)
+    assume(np.max(np.abs(field)) >= 1e-3)
+    earlier = _phase_0_anchor_sign(field, tolerance)
+    assume(earlier is not None)
+    assert earlier is not None  # for the type checker; assume has refused None
+    signs = anchor_signs(np.stack([field, -field], axis=-1), tolerance=tolerance)
+    assert signs.tolist() == [earlier, -earlier]
 
 
 def _with_column(
@@ -406,10 +504,17 @@ def test_gauge_refuses_an_anchor_off_q_zero() -> None:
     # The ordinary branch of that sample has h_z != 0, so the old test refused the
     # solved table too. A table whose fields all have h_z = 0 exactly, the q = 0
     # fields recorded at k_x != 0 (or k_y != 0), passed it, and is refused here.
-    for name in ("k_x", "k_y"):
+    # The message gives both coordinates; the one relabelled carries the value.
+    zero = re.escape(repr(0.0))
+    recorded = {"k_x": (value, zero), "k_y": (zero, value)}
+    for name, (x_value, y_value) in recorded.items():
         relabelled = replace(anchor_of_cut, **{name: np.array(k_x)})
         assert np.all(relabelled.magnetic[2] == 0.0)
-        with pytest.raises(CrystalError, match=rf"anchor\.{name} = "):
+        named = (
+            rf"^anchor must be a sample at q = 0, got anchor\.k_x = {x_value} 1/m "
+            rf"and anchor\.k_y = {y_value} 1/m$"
+        )
+        with pytest.raises(CrystalError, match=named):
             _gauge(anchor_of_cut, relabelled)
 
 
@@ -573,3 +678,216 @@ def test_inconsistent_field_pair_is_refused_by_name() -> None:
         CrystalError, match=r"anchor branch 1 at sample \(\) must carry"
     ):
         _gauge(branches, bad_anchor)
+
+
+def test_gauge_returns_read_only_arrays_for_a_hand_built_table() -> None:
+    # A table built by hand from writeable arrays: every array of the result is
+    # read-only and the caller's own arrays are neither frozen nor shared with it.
+    anchor = _anchor()
+    given = ForwardBranches(*(getattr(anchor, name).copy() for name in _FIELDS))
+    gauged = _gauge(given, anchor)
+    for name in _FIELDS:
+        kept, mine = getattr(gauged, name), getattr(given, name)
+        assert not kept.flags.writeable
+        assert mine.flags.writeable
+        assert not np.shares_memory(kept, mine)
+    for name in ("k_z", "omega", "k_x", "k_y"):
+        assert getattr(gauged, name).tobytes() == getattr(given, name).tobytes()
+
+
+_CUTOFF_FRACTION = 1.2
+"""Test value: SEP 8 Appendix E sets none. In units of omega / c; with ``n`` about 1.6
+it puts the cutoff near ``|k_x| = 1.1 omega_ref / c``, inside the scan below."""
+
+
+def _masked() -> MaskedBranches:
+    # Two frequencies by nine k_x from -0.6 to 1.8 omega_ref / c: admitted up to 0.9
+    # (1.2 at 800 nm), below the cutoff up to 1.5 and evanescent at 1.8. The scan
+    # stops short of the optic axis near k_x = -1 omega_ref / c, where the branches'
+    # fields turn and the sign bound would refuse an admitted sample.
+    omega = 2.0 * np.pi * C / np.array([750e-9, 800e-9])
+    k_x = np.linspace(-0.6, 1.8, 9) * _K0
+    omega_grid, k_x_grid = np.meshgrid(omega, k_x, indexing="ij")
+    return masked_branches(
+        _MEDIUM.permittivity_lab(omega_grid, _ORIENTATION),
+        omega_grid,
+        k_x_grid,
+        np.zeros_like(k_x_grid),
+        separation_margin=_SEPARATION_MARGIN,
+        cutoff_fraction=_CUTOFF_FRACTION,
+    )
+
+
+def _gauge_on(
+    branches: ForwardBranches, anchor: ForwardBranches, admitted: np.ndarray | None
+) -> ForwardBranches:
+    return apply_gauge(
+        branches,
+        anchor,
+        anchor_tolerance=_ANCHOR_TOLERANCE,
+        sign_bound=_SIGN_BOUND,
+        admitted=admitted,
+    )
+
+
+def test_gauge_skips_samples_off_the_mask() -> None:
+    # SEP 8 section 6.3 part 4 on the sample mask of section 4.5: the samples off it
+    # (zero fields) are neither checked nor signed, and the admitted ones are gauged
+    # exactly as they would be alone.
+    masked, anchor = _masked(), _anchor()
+    table, admitted = masked.branches, masked.admitted
+    assert set(masked.reason[~admitted].tolist()) == {
+        BRANCH_EVANESCENT,
+        BRANCH_BELOW_CUTOFF,
+    }
+    gauged = _gauge_on(table, anchor, admitted)
+    alone = _gauge(
+        ForwardBranches(*(getattr(table, name)[admitted] for name in _FIELDS)), anchor
+    )
+    for name in _FIELDS:
+        result, given = getattr(gauged, name), getattr(table, name)
+        assert result.shape == given.shape
+        # Bit for bit on the mask, and off it unchanged, signed zeros included.
+        assert result[admitted].tobytes() == getattr(alone, name).tobytes()
+        assert result[~admitted].tobytes() == given[~admitted].tobytes()
+        assert not result.flags.writeable
+    for name in ("k_z", "electric", "magnetic"):
+        assert np.all(getattr(gauged, name)[~admitted] == 0.0)
+    # The rule did something on the mask: some column was reversed.
+    assert not np.array_equal(gauged.electric, table.electric)
+    # Without the mask the zero fields are refused, the first by name.
+    with pytest.raises(
+        CrystalError,
+        match=r"^branches\.electric's branch 0 at sample \(0, 6\) must not vanish",
+    ):
+        _gauge(table, anchor)
+
+
+def _off_at(shape: tuple[int, ...], index: tuple[int, ...]) -> np.ndarray:
+    # A mask admitting every sample but one.
+    admitted = np.ones(shape, dtype=bool)
+    admitted[index] = False
+    return admitted
+
+
+def _assert_skipped(
+    faulty: ForwardBranches, sound: ForwardBranches, admitted: np.ndarray
+) -> None:
+    # The sample off the mask comes back as given; the others as the sound table's.
+    anchor = _anchor()
+    gauged = _gauge_on(faulty, anchor, admitted)
+    reference = _gauge(sound, anchor)
+    for name in _FIELDS:
+        result = getattr(gauged, name)
+        assert result[~admitted].tobytes() == getattr(faulty, name)[~admitted].tobytes()
+        assert (
+            result[admitted].tobytes() == getattr(reference, name)[admitted].tobytes()
+        )
+
+
+def test_gauge_does_not_judge_the_sign_bound_off_the_mask() -> None:
+    # SEP 8 section 6.3 part 4: the branches swapped at sample (1, 2), as where the
+    # roots cross, are refused on the mask (test_ambiguous_sign_is_refused_by_name)
+    # and returned unchanged off it.
+    branches, anchor = _grid(), _anchor()
+    electric, magnetic = branches.electric.copy(), branches.magnetic.copy()
+    electric[1, 2], magnetic[1, 2] = _swapped(anchor)
+    swapped = replace(branches, electric=electric, magnetic=magnetic)
+    with pytest.raises(CrystalError, match=r"^branch 0 at sample \(1, 2\) must have"):
+        _gauge_on(swapped, anchor, np.ones((5, 7), dtype=bool))
+    _assert_skipped(swapped, branches, _off_at((5, 7), (1, 2)))
+
+
+@pytest.mark.parametrize(
+    ("field", "trailing", "fault", "refusal"),
+    [
+        ("omega", (), lambda value: 0.0, r"branches\.omega must be positive"),
+        ("k_z", (), lambda value: value[::-1], "branches must be slow first"),
+        ("electric", (slice(None), 1), lambda value: 0.0, "must not vanish"),
+        ("magnetic", (slice(None), 0), lambda value: -value, "positive axial flux"),
+    ],
+    ids=["omega", "fast_first", "vanishing", "backward"],
+)
+def test_gauge_does_not_check_a_sample_off_the_mask(
+    field: str,
+    trailing: tuple[slice | int, ...],
+    fault: Callable[[np.ndarray], np.ndarray | float],
+    refusal: str,
+) -> None:
+    # SEP 8 section 4.5: a sample off the mask is exempt from every check of the
+    # table after its shape, type and finiteness, which hold for the whole call.
+    branches = _grid()
+    index = (3, 1, *trailing)
+    faulty = _replace(branches, field, index, fault(getattr(branches, field)[index]))
+    with pytest.raises(
+        CrystalError, match=rf"{refusal}.* \(3, 1\)|\(3, 1\).*{refusal}"
+    ):
+        _gauge(faulty, _anchor())
+    _assert_skipped(faulty, branches, _off_at((5, 7), (3, 1)))
+
+
+def test_gauge_off_the_mask_still_refuses_a_non_finite_table() -> None:
+    # Never NaN or Inf: finiteness is checked on the whole table, the mask aside.
+    branches = _grid()
+    bad = _replace(branches, "electric", (3, 1, 0, 0), np.nan)
+    with pytest.raises(CrystalError, match=r"^branches\.electric must be finite"):
+        _gauge_on(bad, _anchor(), _off_at((5, 7), (3, 1)))
+
+
+_NOT_BOOL = "^admitted must be a numpy array of dtype bool, got "
+
+
+@pytest.mark.parametrize(
+    ("admitted", "match"),
+    [
+        (
+            np.ones((1, 7), dtype=bool),
+            r"^admitted must have shape \(5, 7\), got \(1, 7\)$",
+        ),
+        (np.ones((5, 7), dtype=np.int64), f"{_NOT_BOOL}ndarray of dtype int64$"),
+        (np.ones((5, 7)), f"{_NOT_BOOL}ndarray of dtype float64$"),
+        ([[True] * 7] * 5, f"{_NOT_BOOL}list$"),
+        (True, f"{_NOT_BOOL}bool$"),
+    ],
+    ids=["shape", "int", "float", "list", "scalar"],
+)
+def test_gauge_refuses_a_mask_of_the_wrong_shape_or_type(
+    admitted: object, match: str
+) -> None:
+    # The mask selects samples of the table's leading shape, as masked_branches gives
+    # it; anything else would select silently by broadcasting or truthiness.
+    with pytest.raises(CrystalError, match=match):
+        unchecked(apply_gauge)(
+            _grid(),
+            _anchor(),
+            anchor_tolerance=_ANCHOR_TOLERANCE,
+            sign_bound=_SIGN_BOUND,
+            admitted=admitted,
+        )
+
+
+@pytest.mark.parametrize("shape", [(), (4,)], ids=["zero_dimensional", "batch"])
+def test_gauge_with_no_admitted_sample_returns_the_table(
+    shape: tuple[int, ...],
+) -> None:
+    # Review Focus 2 carried through the gauge: every sample evanescent (|q| beyond
+    # every index), so no sample is checked or signed and no warning is raised
+    # (warnings are errors here); the anchor is still checked and signed.
+    omega = np.full(shape, _OMEGA_REF)
+    k_x = np.full(shape, 3.0 * _K0)
+    masked = masked_branches(
+        _MEDIUM.permittivity_lab(omega, _ORIENTATION),
+        omega,
+        k_x,
+        np.zeros_like(k_x),
+        separation_margin=_SEPARATION_MARGIN,
+        cutoff_fraction=_CUTOFF_FRACTION,
+    )
+    assert not np.any(masked.admitted)
+    gauged = _gauge_on(masked.branches, _anchor(), masked.admitted)
+    _assert_identical(gauged, masked.branches)
+    for name in _FIELDS:
+        assert not getattr(gauged, name).flags.writeable
+    off_q_zero = replace(_anchor(), k_x=np.array(_K0))
+    with pytest.raises(CrystalError, match=r"^anchor must be a sample at q = 0"):
+        _gauge_on(masked.branches, off_q_zero, masked.admitted)
