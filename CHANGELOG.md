@@ -7,6 +7,282 @@ All notable changes to solprop are recorded here. The format follows
 
 ## Unreleased
 
+### Added
+
+- `TDSEGasResponse` admits `kerr_model="optmat_complement"` for argon TDCIS at research status, with the new field `cubic_ratio`. The model keeps its own third order with its dispersion, optmat's whole instantaneous Kerr term acts on the whole field, and the share `cubic_ratio` of that term that the model already holds is taken out of the atom's current, for the field the atom received, before the gate. Where the atom is not driven (outside the atomic window or beyond the drive band) the field sees optmat's whole Kerr term. `cubic_ratio` is a declared number strictly between 0 and 1, required for this policy and refused for the others. A `drive_band` is admitted with the policy ([TDSE guide](docs/guide/media/tdse.md#the-cubic-complement)).
+- `TDSEGasResponse` admits argon TDCIS at research status: `model="tdcis"` with `target="argon"` and the new `TDCISBasis` record. `kerr_model="optmat_cubic"` builds the source from the model's total current less its own first and third orders, gated by the atomic window and made edge-free as the native remainder is, plus optmat's linear and Kerr terms; `"tdse_native"` is the control. The consistency check compares with optmat's argon and, with the default bounds, warns at the model's known overestimate of the polarisability. With `optmat_cubic`, `drive_band=TDSEDriveBand(pass_wavelength, stop_wavelength)` low-passes the field that drives the atom, which removes the step limit set by the model's first bound line when the grid reaches it; the Kerr term and the source keep the whole grid. It needs a Pyroraptor build that returns the third order of the closed total current ([TDSE guide](docs/guide/media/tdse.md#argon-tdcis)).
+- The general modal route now runs on an `EnvelopeGrid`, for constant and moving guides, graded-index guides with channels over part of the band among them, on `numpy_ref` and solprop-native (#208). It carries the analytic-signal cubic, the silica tensor Raman model, a gas region's response and SEP 6's number-conserving dispersive cubic. The capillary's coherent wall and its taper coupling run on an envelope grid too. The `kerr_form` keyword of `prop_waveguide`, `Simulation.from_waveguide` and `general_modal_route` now defaults to `None`, which is `"real"` on a field grid, as before, and `"analytic"` on an envelope grid; an explicit `"real"` on an envelope grid is refused by name, since the grid holds no third harmonic. `Grid.active_band` gives the active band's two ends on either grid kind, and the modal reconstructions (`electric_field`, `magnetic_field`, `instantaneous_flux`) restore the carrier for an envelope record ([general modal route](docs/guide/waveguides/general-modal.md#on-an-envelope-grid)).
+- `TDSEExecution(hacc_cache=...)` names Pyroraptor's haCC setup cache directory, so that a restarted or resumed haCC run loads the helium neutral and the order-one kernel instead of building them again; the run's TDSE record keeps whether each was built or loaded, with the entry's key and builder. Without it nothing is passed and the provider's `PYRORAPTOR_HACC_CACHE` environment variable still applies ([TDSE guide](docs/guide/media/tdse.md#keeping-the-hacc-setup-between-starts)).
+- `LowStorageRungeKutta()` on a transverse index profile logs a warning at translation
+  when it takes one step for each interval of the lattice and the run has a nonlinear
+  response: the interval is chosen for the guide's linear propagation, not calibrated as a
+  step for the field, and the march has no error estimate, so its fourth-order error in
+  the nonlinear term shows as a slow gain of energy (#1004). The warning names the interval
+  and the `dz_max` that takes two steps an interval with the planes unchanged; a run given
+  a shorter `dz_max` or its own schedule, a linear run, and `RungeKutta()`, a profile run's
+  default, are not warned.
+- The native backend's low-storage march (`LowStorageRungeKutta()`) forms the stiffness
+  indicator `h rho = 2 ||F3 - F2|| / ||F2 - g1||` (SEP 24 section 6.3) on the radial,
+  mode-set and general modal routes, and logs the reference's warning (once a session),
+  when a replayed step passes RK4's stability interval: a strong nonlinear rate, plasma
+  loss or an in-stage collar near the step's limit, which makes a fixed schedule diverge.
+  It is formed in the register passes the step already makes, from the stage register C
+  those routes hold, and reduced beside the step's norm. The Cartesian and line routes,
+  which elide C, and the planar route form none and stay silent. The warning's text, on
+  both backends, now names a strong nonlinear rate among its causes.
+- A run on a general guide with channels present over part of the band (SEP 55) cuts a
+  named-channel launch to each channel's band and warns of what it removed
+  (`ChannelSupportWarning`), refusing a launch with nothing left. It refuses an input
+  (`with_input`, or a problem's initial field) that holds light where a channel is
+  absent, projects a coupled beam onto the channels present at each bin, and cuts its
+  shot-noise draw to the bands after drawing. It records the new `edge_energy` statistic,
+  each channel's energy in its edge band (`StatsSpec.edge_bands`, `edge_labels` and
+  `edge_threshold`; `solprop.modes.guide.edge_bands`, `EDGE_BAND_WIDTH`,
+  `EDGE_WARNING_FRACTION`), and warns once per channel with `ChannelEdgeWarning` when the
+  band holds more than 1e-3 of a plane's energy.
+- A general modal guide can carry each channel over only the part of the band where its
+  provider certifies it (SEP 55). `ModalGuide.from_provider` and `ModalGuide.on_grid` take
+  `cutoff="drop"` (the default) or `"refuse"`, and `limits=`, a mapping from a channel's
+  label to a frequency in rad/s that raises its limit. A provider that can report a
+  partial set is a `PartialModalProvider`; `GradedIndexProvider.solve_partial` ends the
+  valid block at the first channel below cutoff or above the tail floor, where `solve`
+  still refuses it. A table interpolates each channel over its own knots
+  (`DenseModalTable.supports`, `limits` and `channel_valid`, `channel_supports`,
+  `raised_supports`), each channel reports its band as `ProviderChannelMode.support`, and
+  a guide that drops a channel warns when it is built (`ChannelSupportWarning`) and
+  reports each limit with its tail fraction and the Gram defect above it
+  (`ChannelLimit`, in `ModalSampling.limit_report` and the printed guide). `masked_sample`
+  makes channels of a sample absent. Recipes take `cutoff` and `limits` on
+  `ModalGuide.on_grid`.
+- `solprop.modes.graded_index.radial_profile` and `PowerLawPermittivity.profile` evaluate a
+  radial law over many frequencies at once. A general modal input port uses them for its
+  weak-guidance contrast. On a measured glass, building a 3 920-bin graded-index guide
+  is 64 s of 248 s faster on an Intel Xeon Gold 6240 (SEP 55).
+- The radial, Cartesian and line free-space routes take a weak transverse index profile
+  (SEP 57): `SpatialMedium(..., profile=)` with a `PowerLawProfile` (a graded-index fibre,
+  or a graded slab on a `LineGrid`) or a `SeparableProfile`, from the new module
+  `solprop.transverse_profile`. The profile enters through its local wavenumber, applied
+  as phase multiplications on a lattice of planes along z (Chin and Chen's algorithm 4A,
+  gradient-corrected), and a small obliquity remainder carried in the stages, so every mode
+  the grid resolves propagates, bound or not, and any launch the grid resolves can be made.
+  `SimulationSettings(index_planes=)` sets the planes' spacing; by default it is a fortieth
+  of the guide's shortest ray period. A run with a profile steps with `RungeKutta()` by
+  default on every grid (the new `"radial guide"` and `"free guide"` rows of the defaults
+  table), refuses `Multistep()`, `interpolate_planes` and `step_planes`, and gives
+  `LowStorageRungeKutta()` the lattice's intervals as its schedule when none is given.
+  Both backends run it on the CPU. A recipe may give `index_planes`; recipe format 1 holds no
+  profile, so a run with one is built in Python. A line grid takes a power law centred on
+  y = 0 only, and a separable profile's section there.
+- solprop-native runs a transverse index profile (SEP 57) on its CPU and device builds:
+  the phase planes as an event of the Runge-Kutta and low-storage marches, landed on and
+  applied at the lattice's planes, and the obliquity remainder in every stage, on the radial,
+  Cartesian and line grids, matching `numpy_ref` to rounding. A taper (a power law whose
+  radius and contrast vary along the fibre) runs too: each plane forms its own phase from
+  its two numbers, and the remainder takes its interval's centre profile. Snapshots, stops
+  and the periodic statistics wait for a unit's boundary, and a run that fails inside a
+  unit writes no checkpoint there. The low-storage march on a Cartesian or line grid
+  refuses a response, an in-stage absorber and a profile together (three in-stage terms).
+- A transverse index profile may vary along z (SEP 57): `PowerLawProfile`'s `radius` and
+  `contrast` each take a `ZProfile`, which makes a taper. The lattice of phase planes
+  follows the profile, its units as long as a fortieth of the local ray period; each plane
+  reads the profile at its own position and the remainder at the centre of its interval.
+  The light a changing index reflects is bounded by the routes' adiabatic certificate on
+  the local wavenumber at every point of the grid, recorded with the run, and a taper beyond
+  `adiabatic_accuracy` is refused. The kernel seam gains `RunRequest.profile_path`, the
+  taper's radius and contrast at each plane and each interval's centre.
+
+### Changed
+
+- An envelope grid built without third harmonic is oversampled by default: `ffac` is 4
+  (`solprop.grid.ENVELOPE_FFAC`) where it was 2, and its coarse grid, which holds the
+  state, is cropped from a fine grid twice its size, the path `thg=True` grids already
+  take. A cubic response's products of the active band `[a, b]` reach `[2a - b, 2b - a]`;
+  with coincident grids those beyond the fine grid's ends wrapped back into the band,
+  creating or destroying energy wherever the spectrum filled the window (a supercontinuum
+  reaching both ends of its band gained energy steadily in the blue). They no longer can:
+  the fine period is at least `2 (b - a)` for every band (`solprop.grid.alias_free_ffac`
+  gives the least `ffac` for a given band, between 2 and 4). The grid is alias free for a
+  cubic response only: the envelope plasma source, whose rate is not a polynomial, and a
+  quintic term alias less than before but still alias. The state still holds the
+  window's bins, and usually the same grid as before: with `fft_size="auto"` the size
+  chooser now prices the doubled fine transform too and can round the coarse size
+  differently (`(400 nm, 2 um)` about 1550 nm over 1 ps takes 1728 bins instead of 1600),
+  so a sampled input spectrum should be built on the grid it is run on. The nonlinear
+  response's temporal transforms are twice as long, and so is the nonlinear
+  stage's working memory (its per-column scratch rows, not the state); on CUDA and HIP a
+  free-space envelope Kerr run no longer takes the single rank-3 transform, which needs
+  coincident grids, but separate transverse and temporal ones. A run's results change
+  where its spectrum reached the window's edges, and its nonlinear stage costs more.
+  `ffac=2` reproduces the earlier grids, and so does an explicit `ffac` between 2 and 4,
+  whose coarse grid is still the fine one (the coarse size must be a whole fraction of the
+  fine size, half or less, to crop). An explicit `ffac` of 4 or more without third harmonic
+  now crops the coarse grid from the fine one, where it used to make the state as large as
+  the fine grid. The coarse time axis of every grid is now taken from the fine one, every
+  `n_to / n_t`-th sample: the two coincide exactly for any ratio, where a crop by three
+  (an explicit `ffac` of 6, say) had left them an ulp apart; grids whose ratio is a power
+  of two are unchanged bit for bit.
+- A free-space run's nonlinear source is switched off smoothly beyond a nonlinear
+  aperture, 45° in the medium by default: a propagating column with
+  `Re k_z < a = cos(aperture) sqrt(Re k²)` has its prefactor `-i ω²/(2 ε0 c² Re k_z)`
+  multiplied by the smooth step `x²(3 − 2x)`, `x = Re k_z / a`, which is one with zero
+  slope at the edge and zero at grazing incidence, so no column's source exceeds
+  `9/(8 cos(aperture))` (1.59) times the axial one. On a fine radial or Cartesian grid the
+  exact `1/Re k_z` gave columns just inside the propagating cone a Kerr rate hundreds of
+  times the axial one, and a strong field on a fixed schedule (a transverse index profile's
+  lattice, `LowStorageRungeKutta()`) diverged, its energy rising, the finer the grid the
+  sooner. The scalar field also misses a longitudinal component of relative size `tan θ`,
+  of order one by 45°. In a wide-band continuous wave in a graded-index fibre, a source
+  bounded beyond 45°, 30° or 20° gave the same energy to 2e-5; an earlier cap beyond 60°
+  stopped with rising energy there, on a
+  fixed march later found to gain energy by itself
+  ([#1004](https://github.com/LupoLab/solprop/issues/1004)), and 60° has not been measured
+  on a converged step. Columns inside the aperture are unchanged bit for bit; a run whose
+  columns all lie within 45° of the axis gives the same result as before.
+  `SimulationSettings(nonlinear_aperture=...)` sets the angle in rad; a spatial run records
+  it in its configuration at its default too, so a checkpoint of the exact prefactor does
+  not resume under the aperture. `math.pi / 2` restores the exact prefactor: set it for a
+  source narrower than the wavelength, such as long-wavelength emission from a narrow
+  filament, which radiates mostly beyond 45°, with an adaptive march.
+  `SpatialDispersion.prefactor` applies the same aperture as the propagated operator. The
+  separable operator gains an `aperture_edge` vector (`SeparableOperator.aperture_edge`,
+  the native problem's `Spatial.aperture_edge`): the longitudinal wavenumber at the
+  aperture's edge per bin.
+- A radial free-space run takes the free-space default node budget, 1 GiB, as the
+  Cartesian, line and planar grids do and as the manual already stated; it took the modal
+  routes' 64 MiB. On 163 840 fine time samples that held 8 of 200 nodes a chunk, and every
+  chunk streamed the whole projection again: the 52 µm fibre's ten intervals on 200 radial
+  points took 25 to 36 s and now take 11.4 to 11.7 s (native, six threads, Apple M5 Max),
+  for 0.36 GB more peak memory. Radial results change at the level of rounding, the
+  projection's sums being taken over fewer chunks. `SimulationSettings.node_budget` still
+  sets the budget explicitly.
+- A radial free-space field run on the native backend projects each node's polarisation on
+  the spectrum's retained bins, as its synthesis already did: each node's response is
+  transformed forward and only its retained bins are projected onto the modes, in place
+  of projecting every fine time sample and then transforming the modes. The 52 µm fibre's
+  ten intervals on 200 radial points took 11.6 s and now take 9.3 s (native, six threads,
+  Apple M5 Max), the projection with its transforms 5.4 → 3.1 s, and peak memory fell by
+  0.1 GB, the modes' fine time rows no longer being held. Radial field results change at
+  the level of rounding. A field plasma, whose currents already projected after cropping,
+  and an embedded rule's coarse projection keep their paths.
+- A general modal run under the default node budget now holds at least 16 nodes in each
+  chunk (`GENERAL_MIN_NODE_CHUNK`). On a long window the 64 MiB budget admitted only a few
+  nodes, and a chunk's batched transforms then left most threads waiting: the
+  two-channel 52 µm graded-index fibre on 40 961 bins steps 2.5 times faster at 16
+  threads. An explicit `node_budget` is still authoritative (SEP 55).
+
+### Changed (breaking)
+
+- A general modal run now propagates a guide whose channels cover different parts of the
+  band (SEP 55). `GeneralRoute` carries a new leaf, `channel_mask`, a Boolean
+  `(n_modes, n_omega)` array holding each channel's bins: the active band from its limit
+  up, given by the new `solprop.linear.channel_band`. On this route it replaces the active
+  mask in the in-stage absorber term and in the hard mask of every march, under both
+  absorber schemes, and the operator, the prefactor and the maps are zero outside it. A
+  guide whose channels all cover the band has the active mask in every row and runs as
+  before. Both backends run it: solprop-native reads the mask at the same sites, per
+  column, and evaluates the new `edge_energy` statistic.
+  `ProviderChannelMode` gains `limit` (`None` for a channel with the guide's whole band)
+  and `collar`; `ModalGuide.from_provider` and `ModalGuide.on_grid` take
+  `cutoff_collar`, the relative width of an absorbing window above each channel's limit
+  (`DEFAULT_CUTOFF_COLLAR`, none), which `solprop.boundaries.channel_collar_rate` turns
+  into a rate. A guide's identity records `cutoff_collar`, so a file written before this
+  change does not resume. Recipes take `cutoff_collar` on `ModalGuide.on_grid`.
+- `GradedIndexProvider.node_rule` now certifies the channels bound at its frequency and
+  names them (`certified_channels`, with `tail_power_bound` holding theirs alone) instead
+  of refusing the rule when a later channel is not bound; it still refuses when the first
+  is not. `GradedIndexProvider.tail_bound` returns `nan` for a channel that is not bound.
+  A `ModalSample` with a channel marked not valid must hold zeros there and the identity's
+  row and column of the flux metric, and is refused otherwise; tracking now aligns the
+  channels valid in both samples instead of refusing a partial one. A guide's identity
+  records `cutoff`, `limits` and `supports` at their defaults too, so a file written
+  before this change does not resume (SEP 55).
+- A general modal run now carries only the Cartesian field components its guide's
+  electric field occupies. An LP guide's field is `E_x` alone, so its synthesis and
+  projection maps, its per-node transforms and its cubic run on one component instead of
+  three, a third of the record and of the per-node work. A TE sector carries two, and a
+  hybrid guide, or any guide with a delayed (Raman) response or a gas fill, keeps three.
+  `ModalTransformTables.n_components` is now 1 to 3, `modal_transform_tables` and
+  `path_transform_tables` take `components=`, `field_components` reports the count, and
+  `RegionalResponseTables.restricted` cuts a record's tensors to it. Nodes that see the
+  same field in the same region are merged into one with their summed weight
+  (`node_classes`, and `fold=` on both builders), which halves an azimuthally uniform
+  guide's nodes. The record's identity names both counts, so a file written before this
+  change does not resume (SEP 55).
+- A general modal run no longer holds its guide's E/H reference. `ModalTransformTables`
+  now carries the synthesis and projection maps and the node rule only, so a run's peak
+  memory drops by the reference's size: on a two-channel 52 µm graded-index fibre with
+  40 961 bins, that is about six sevenths of the record. The fields come back where they are
+  read. `modal_reference` builds a `ModalReference` from the guide's dense table, which
+  has the E and H and their `coordinate_dual()`. `GeneralModalRoute.reference()` and
+  `solprop.processing.modal.reference_tables` rebuild it for a run, and the latter now
+  returns a `ReferenceTables` (the tables with their fields) that every reconstruction
+  accessor takes as `tables=`. `project_transverse_field` takes a `ModalReference`.
+  `input_port` takes `reference=` in place of `tables=`. `channel_amplitudes` refuses a
+  moving guide. The record's `electric`, `magnetic`, `backward_*`, `reciprocal_gram` and
+  `coordinate_dual` fields, its `has_*` identity entries and the matching memory-ledger
+  rows are gone, and a file written before this change does not resume (SEP 55). The
+  fields of a general modal file written by 0.4.0 or earlier are not reconstructed either:
+  the reconstruction accessors refuse its record by name, and solprop 0.4.x reads it.
+  `InputPort` holds that `ModalReference` itself, in its internal convention and without
+  a copy, as `reference`; its `nodes`, `node_weights`, `electric` and `magnetic` fields are
+  gone. A vector-paraxial launch therefore reads the guide's E/H once instead of holding up
+  to five copies of it, which was the build's peak memory.
+- The kernel seam gains the phase planes of a transverse index profile (SEP 57):
+  `RunRequest.lattice` and `StepperSettings.lattice`, a `solprop.stepper.lattice.PlaneLattice`
+  or `None`, and `SpatialGeometry.profile`, a `solprop.translate.index_profile.IndexProfile`
+  or `None`. `LandingTarget` gains `PHASE_PLANE`, and `landing()` takes the next plane as
+  `plane=`. `FixedSchedule.from_edges` builds a schedule whose edges are given positions
+  rather than a running sum of its steps. A backend that reads
+  the request whole must refuse a problem whose geometry carries a profile until it
+  implements one. `LowStorageRungeKutta()` without a schedule is now refused when a route
+  adopts the settings, rather than when they are built, so that a profile run can take its
+  lattice's intervals.
+- Every TDSE response records the new fields `drive_band` (`null` without a band) and `cubic_ratio` (`null` unless the policy is `optmat_complement`), so the descriptor identity and the resume key of every TDSE run differ from those of earlier versions. The descriptor layout is now `solprop.tdse-descriptor.v6`, and a version-5 descriptor is refused. A TDSE run started by an earlier version is not resumed by this one: finish it with the version that started it, or run it again. Results files of earlier versions are read as before, and runs without a TDSE response are unaffected.
+
+### Fixed
+
+- A time grid built with `collar_fraction=0` is a periodic window: its window is one on
+  every coarse and fine sample (`TimeGrid.periodic`). Before, the zero-width collar sat at
+  the ends of the realised window, so the default absorber damped the slack the
+  transform's rounding adds beyond the request (a continuous wave lost about a tenth of its
+  energy in a few millimetres), and with no slack the window was zero at the first sample,
+  which the nonlinear stage multiplies in at every step. On a periodic grid the default
+  absorbers are spectral only, `absorber(grid)` refuses a temporal collar by name, the
+  boundary check reads no temporal guards (a continuous wave fills them by design, and the
+  launch was refused), and `warn_walkoff` returns without a warning. The delayed Raman
+  response wraps around a periodic window: its kernel is kept whole but for its last four
+  fine samples (`translate.raman.PERIODIC_TAPER_SAMPLES`) and repeated in the doubled
+  transform's padding, so the convolution is circular and the response at the window's
+  start sees the light at its end, one period earlier (a linear convolution started it
+  from rest every step, and a continuous wave through Kerr and Raman shed 1.4e-3 of its
+  energy from its one bin per metre). A general modal guide's tensor Raman response
+  wraps the same way. The wrap keeps one period of the kernel, which is exact only for a
+  kernel that has decayed within the window, so a Raman term that still has more than
+  `translate.raman.WINDOW_RESIDUAL_TOLERANCE` of its amplitude over the window's last tenth, such as
+  a molecular gas's rotational coherence on a short window, is refused at translation by
+  name, with the window that would hold it; a collared window is unchanged. A field or envelope plasma response refuses a periodic grid: its
+  free-electron density integrates from the window's start and has no periodic form. A
+  TDSE response refuses a periodic grid, whose atom
+  the absent temporal collar would never switch on. A saved periodic grid is rebuilt from
+  its record exactly.
+- A run with a transverse index profile (SEP 57) caps its step where the remainder stays
+  inside the march's stability margin, so a profile with no finite ray period (a constant
+  offset), whose lattice is one unit an interval, runs with the default settings instead
+  of being refused; and `LowStorageRungeKutta()` without a schedule cuts each of the
+  lattice's intervals into equal steps under `dz_max`, keeping every phase plane an edge,
+  instead of refusing a cap shorter than the interval. The `"modified"` noise model is
+  refused beside a profile: its retained draw is advanced by the uniform medium's
+  operator alone.
+- The collar's design check through a tapered transverse index profile (SEP 57) marches
+  in steps of at most a fortieth of the guide's shortest ray period. It had stepped at
+  the run's length over 64, so on a run many ray periods long the march's own error was
+  read as light the collar returned, and a guided launch could be refused (8.8e-5 against
+  a budget of 4e-8 for a 10 µm beam through a 2 mm taper at eight planes).
+- A TDSE run's provider worker now runs on every CPU the process may use when OpenMP binding
+  is on (`OMP_PROC_BIND`, or `OMP_PLACES` alone). It inherited the affinity of the thread that
+  started it, which the OpenMP runtime had bound to one place, so all its threads shared one
+  core: a propagation call on a 16-core host ran on one core without a warning (#970).
+
 ## [0.4.0] - 2026-11-29
 
 ### Changed (breaking)
