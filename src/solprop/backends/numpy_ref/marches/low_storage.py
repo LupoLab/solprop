@@ -78,8 +78,8 @@ class HostLowStorageMarch:
     (:attr:`~solprop.backends.engines.AcceptRecord.stiffness`) passes RK4's
     negative-real stability interval
     (:data:`~solprop.stepper.low_storage.LOW_STORAGE_REAL_INTERVAL`): an explicitly
-    integrated damping term the translation cannot bound in advance -- plasma loss --
-    is then near the step's stability limit.
+    integrated term the translation cannot bound in advance -- a strong nonlinear rate,
+    plasma loss, an in-stage collar -- is then near the step's stability limit.
     """
 
     def __init__(

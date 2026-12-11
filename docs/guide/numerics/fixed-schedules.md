@@ -212,7 +212,8 @@ register C (radial, mode sets, the general modal route), from the registers in t
 it already makes; on the Cartesian and line routes, which elide C to save a state's
 memory, and on the planar route, it forms none and stays silent. Built from register
 differences, native's value is noisy far from the limit and accurate near it, where it
-matters. Its accuracy is calibrated from
+matters: where a step changes the state by less than its rounding it reads up to about 2
+(where `numpy_ref` reads near zero), still short of 2.785. Its accuracy is calibrated from
 outside, on the quantity you will report, with `calibrate(..., order=4)`:
 
 - **Calibrate the observable, not `rtol`.** The march's `rtol` sets nothing but the

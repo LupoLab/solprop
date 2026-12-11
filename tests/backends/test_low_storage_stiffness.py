@@ -107,6 +107,11 @@ def test_the_indicator_warns_before_a_stiff_replay_diverges(backend, caplog):
     assert all(
         "passed RK4's stability interval 2.785" in one.getMessage() for one in warned
     )
+    # Native's own indicator, not a reference march standing in for it.
+    assert all(
+        one.getMessage().startswith("native:") == (backend == "native")
+        for one in warned
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
