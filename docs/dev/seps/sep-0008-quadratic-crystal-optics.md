@@ -4239,16 +4239,17 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
   grid, the thresholds container, the moving frame, the route's tables and its operator
   (f361c09e, 76342de5, 01f62c36, 3bf65f89, 596e3e00, 9a132752, f4638358, 222e750e,
   5313d0e3, 0da8040a) belong to later parts of this report.
-- Files changed: `solprop.crystal`, its tests, the slab reference
-  (`tests/oracles/crystal_slab.py`), the test builders, the package's registrations and
-  changelog fragments. No kernel, backend, translation, output or driver code changed in
-  this part, and no frozen seam table.
+- Files changed: `solprop.crystal`, its tests, `solprop.exceptions`
+  (`SignAmbiguityError`), the slab reference (`tests/oracles/crystal_slab.py`), the test
+  builders, the package's registrations, the `crystal/` row of
+  `docs/dev/architecture.md` and changelog fragments. No kernel, backend, translation,
+  output or driver code changed in this part, and no frozen seam table.
 - **The proposal is still not accepted** (Q12).
 
 ##### Delivered
 
 - `branches.py`:
-  - `ForwardBranches` gains `omega` (rad/s), `k_x` and `k_y` (1/m): read-only float64
+  - `ForwardBranches` gains `omega` (rad/s), `k_x` and `k_y` (rad/m): read-only float64
     copies of the inputs, broadcast to the batch shape.
   - `source_map(branches)` loses its `omega` argument and takes $\omega$ from the table.
     It refuses an $\omega$ that is complex, not finite, not positive or of the wrong
@@ -4665,6 +4666,419 @@ other jobs:
   sampled: the random samples have an eigenvector condition number of at most 2.6. The
   on-axis samples cover the exact double root.
 
+#### The seam
+
+This part was drafted by Opus 5.5 (AI) from the commits, the tests and the measurements
+recorded while the work was done, with the numbers marked below rechecked by a probe or a
+test run when this record was written. It is for the author and the maintainers to check.
+Section numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
+
+##### Scope
+
+- The translation layer's crystal route (§6.4, §6.5, the seam of §6.7, and the
+  translation side of C1 to C9 in §9): the thresholds of a run and the moving frame,
+  the plane-wave grid, the route variant and its leaf, the branch tables solved in
+  tiles, the dense operator and the constant prefactor, the contract checks, the entry
+  point `assemble_crystal`, and a shared builder of crystal test problems. Both
+  backends refuse the route by name: no pass executes it in this part. Implemented on
+  2026-12-11 by Opus 5.5 (AI) for Chris Brahms, the contributor revising this SEP.
+- Commits: f361c09e, 76342de5, 01f62c36, 3bf65f89, 596e3e00, 9a132752, f4638358,
+  222e750e, 5313d0e3, 0da8040a, df54ee7d, 977c678b, f4faf35d, 1faa4c90, 5a54b131,
+  5c8f034e, 9c3702f4, a2e1cb5b, 0cc082cc and e8909d4b, then 045a5d87 to 74ea108b and
+  this record. Commits interleaved with them that extract the quadratic contraction
+  core and add the reference backend's crystal pass (0c9aec45, 5a1faf73, 60ed8019,
+  c2a6678c, 8d8a9e5f, 544afcb3, a05396c6) belong to a later part of this report.
+- Files changed: `solprop.crystal` (`thresholds.py` and `frame.py`, new),
+  `solprop.grid` (`PlaneWaveGrid`), `solprop.exceptions` (`PlaneNormalRequiredError`),
+  `solprop.translate` (`crystal_tables.py`, `crystal.py` and `crystal_assembly.py`, new;
+  `routes.py`, `problem.py`, and `linop.walk_off_buckets`), the reference backend's
+  `_refuse_unsupported` (one case), the frozen seam tables of
+  `tests/backends/test_driver.py`, the design pages `kernel-contract.md`, `backends.md`
+  and `architecture.md`, the layers figure and changelog fragments. Nothing in `driver/`,
+  `output/` or `native/` changed.
+- Size: the five new modules hold 2589 lines (`thresholds.py` 290, `frame.py` 392,
+  `crystal_tables.py` 377, `crystal.py` 948, `crystal_assembly.py` 582); `routes.py`,
+  `problem.py`, `linop.py`, `grid.py` and the backend gained about 700 lines net. The
+  new test files and helpers hold about 4000 lines.
+- **The proposal is still not accepted** (Q12).
+
+##### Delivered
+
+- `crystal/thresholds.py`: `CrystalThresholds(*, cutoff_fraction, separation_margin,
+  angular_margin, birefringence_tolerance, n_band_samples, anchor_tolerance,
+  sign_bound, product_margin)`, every field required, each range checked by name
+  (`product_margin` in $(0,2/3]$); typed keyword views `masked_keywords()`,
+  `gauge_keywords()` and `degeneracy_keywords()` for the Phase 0 functions.
+- `crystal/frame.py`: `CrystalFrame.branch(label, *, wavelength, plane_normal_axis=None)`
+  and `CrystalFrame.direct(group_delay)`; `frame_group_delay(frame, medium, orientation,
+  *, separation_margin, plane_normal_axis=None)` in s/m.
+- `grid.PlaneWaveGrid`: no fields; one column at $\mathbf q=+0$, `spectral_weights`
+  `[1.0]`, measure `"per_unit_area"` (`PlaneWaveMeasure`); not a `FreeGrid`.
+- `exceptions.PlaneNormalRequiredError(CrystalError)`, carrying the candidate `axes`,
+  raised by `label_rule` and kept by the frame.
+- `translate/crystal_tables.py`: `CrystalTables` (14 fields, validated on construction)
+  and `plane_wave_transform(grid, *, z_max, margin)`.
+- `translate/routes.py`: `CrystalKind`, `CRYSTAL_KINDS`, `CrystalRoute(kind, transform,
+  tables, transverse=None)` in the route union, `crystal_tables_of`; `route_name` gives
+  "plane-wave crystal", "line crystal" or "Cartesian crystal"; `transverse_of` reads the
+  crystal route's design.
+- `translate/crystal.py`: `crystal_columns(space)`, `product_box(space,
+  product_margin)`, `degeneracy_cone(medium, orientation, space, *, omega_low,
+  omega_high, thresholds)`, `anchor_bin(frame, grid)`, `branch_tiles(medium,
+  orientation, grid, space, *, frame, thresholds)` returning `BranchTables(field_map,
+  admitted, k_z, anchor_bin)`, `crystal_operator(k_z, admitted, *, omega, active,
+  beta1, spectral_rate, transverse_rate, evanescent_rate, z_max, margin)`,
+  `crystal_prefactor_values(omega, active, crop_scale)` and `crystal_prefactor(grid,
+  n_modes, *, z_max, margin)`; `TILE_SAMPLES = 2**18`.
+- `translate/linop.py`: `walk_off_buckets(table, omega, active, *, admitted=None)`.
+- `translate/problem.py`: the crystal case of the route check, the contract checks of a
+  crystal problem, and the public static `PropagationProblem.check_propagator_mode(name,
+  stepper)`.
+- `translate/crystal_assembly.py`: `assemble_crystal(grid, space, medium, orientation,
+  launch, *, frame, thresholds, controller, save_planes, dz_max, dz_init, dz_min=None,
+  schedule=None, integrator=None, tableau=DOPRI5, propagator_mode="auto",
+  absorber=None, absorber_scheme=..., spatial_absorber=None, stats_spec=None,
+  margin=DEFAULT_MARGIN) -> Translation`.
+- The reference backend refuses the route with "numpy_ref does not execute the {name}
+  route yet"; the native backend, unchanged, refuses it by its type name.
+- Tests: `tests/backends/crystal_cases.py` builds a validated problem of each kind
+  (`make_crystal_problem(kind, *, steps=8, spatial_absorber=None, absorber=None,
+  off_mask=False)`), with a launch of known energy on both branches and, for the line
+  and Cartesian kinds, a second configuration with in-band samples off the mask.
+
+##### Choices where Part I is silent or needs changing
+
+Each is listed with what Part I says, what the build does and the wording Part I would
+need. Part I is unchanged.
+
+1. **A separate entry point (§6.5, §11).** Part I does not say how translation reaches
+   the route. `assemble` is built around scalar media (`SpatialMedium`, the scalar frame,
+   compiled declared responses, the power-normalised launch and the `FluxPlan`), each
+   wrong for a crystal or refused on it. `assemble_crystal` reuses its pieces (the
+   masks, `compile_responses` with no declared response, the step limits, the split
+   crossing and the validation) rather than the function. Wording for §6.5: "The crystal
+   route is assembled by its own entry point, which reuses the shared translation
+   pieces; `assemble` is not extended."
+2. **The thresholds travel as one record, with no defaults (§5.5, Appendix E).** Part I
+   says Phase 1's public constructor carries defaults. The build gives none: every
+   threshold of Appendix E that translation uses is a required field of one frozen
+   `CrystalThresholds`, which the tables hold so that output can record them. Wording:
+   as the *Physics follow-ups* choice 5; the item stays open until the measurements.
+3. **The frame (§4.8, §6.3 part 3).** For a branch frame $\beta_1$ is the centred
+   difference of the branch's $k_z$ at $\mathbf q=0$ and $\omega_f(1\pm10^{-5})$, the
+   branch followed by label or by root order ("slow" is root 0, "fast" root 1). The
+   anchor is the active bin nearest $\omega_f$, the lower on a tie, or nearest the
+   grid's $\omega_0$ for a direct frame. A frame frequency outside the active band is
+   refused. A label frame of a biaxial crystal cut along a principal axis names its
+   plane by `plane_normal_axis` on the frame (*Findings*). Wording for §4.8: the step,
+   the tie rule and "the frame names the principal plane of an in-plane or out-of-plane
+   label where the wave normal lies along a principal axis".
+4. **How the plane wave crosses the seam (§6.4 item 7, C8, Q1).** Part I gives the
+   separate grid class; it does not say how it crosses. It crosses as a one-node
+   transform of kind `"modal"` with no geometry: synthesis the pad scale, identity
+   projections, an effective area of 1 m² and a node weight of 1, which exist to satisfy
+   the transform's contract and which the route's executor does not read. The crystal
+   route carries no power weight on any kind; a spatial absorber on the plane wave is
+   refused. Wording for §6.4 item 7: "It crosses the seam as a one-node modal transform
+   that the executor does not read; the route's tables carry its one column."
+5. **The kinds (§6.5).** `CrystalKind` is `"plane_wave"`, `"line"` or `"cartesian"`,
+   derived from the transform: no geometry, a free geometry one sample wide in y, any
+   other free geometry. A radial or slab geometry, and a geometry-free transform other
+   than the one-node modal one, are refused. Part I needs no change.
+6. **What `CrystalTables` holds (§6.5).** Part I lists seven items, the seventh the Kerr
+   coefficient. The build stores the field map, the mask, the solved $\mathbf q$ per
+   column, the column weights, the product box, the laboratory tensor, the spectral and
+   transverse rates, the evanescent cap, $\beta_1$, the anchor bin, the gauge rule, the
+   frame and the thresholds. It stores no Kerr coefficient: a medium with χ⁽³⁾ is
+   refused by name until Phase 2. Neither $k_z$ nor the mask's reason codes are stored.
+   Wording: replace §6.5's list by the fourteen fields of the `CrystalTables` table of
+   `kernel-contract.md`, and item 7 by "(Phase 2) the Kerr coefficient".
+7. **The product box and the launch (§5.5, §6.7).** The box is per column and per axis,
+   $|k^{(s)}_x|\le f\max|k_x|$ and $|k^{(s)}_y|\le f\max|k_y|$, with $f$ the product
+   margin in $(0,2/3]$ (2/3 admitted, the next float refused); on the plane wave it is
+   its one column. It is not part of $M$. The launch must be exactly zero off $M$ and
+   outside the box; the refusal names the count of such samples and their share of
+   $\sum|a|^2$, formed on the launch scaled by its largest magnitude so that a launch of
+   1e-300 still states a share of 1.000. The box half is checked before the branch
+   tables are built, where the count covers the samples outside the box alone. Wording
+   for §5.5: "a launch with any nonzero sample off the mask or outside the product box,
+   exactly; the refusal names their count and share".
+8. **The degeneracy check's cone (§4.5, §6.3 part 1).** The domain is every direction
+   the stored grid can admit, not the product box, because generated light reaches
+   admitted samples outside the box. With $\hat q=\sqrt{\max k_x^2+\max k_y^2}$,
+   $n_{\rm lo}$ and $n_{\rm hi}$ the least and greatest principal index over the band's
+   samples and $f_c$ the cutoff fraction,
+   $\theta_c=\min(\arcsin\min(1,\hat qc/(n_{\rm lo}\omega_{\rm lo})),\ \arccos(f_c/n_{\rm hi}))$,
+   with $\omega_{\rm lo}$ the lowest active frequency; $\theta_c\ge\pi/2$ is refused;
+   the plane wave's cone is 0. One cone serves the band (*Findings* for its cost).
+   Wording for §4.5: the formula, and "the domain's cone is set by the lowest active
+   frequency".
+9. **Tiles (§6.8).** The tables are built in tiles of whole columns, at most
+   `TILE_SAMPLES` $=2^{18}$ samples, and are bit-identical for any tile size. Part I
+   needs no change.
+10. **The operator off the mask (§6.4).** Part I says the rates are folded in "exactly
+    as the radial kind folds them in" and that off the mask $D$ is the cap. The radial
+    kind has no off-mask sample inside the active band. The build: on $M$,
+    $D=-i(k_z-\beta_1\omega)-\tfrac12(\alpha_T+\alpha_S)$; in the band off $M$,
+    $D=-\alpha_E-\tfrac12(\alpha_T+\alpha_S)$, real, with no frame term, for both
+    branches; outside the band $-\tfrac12\alpha_S$, as the separable operator gives an
+    inactive bin. The separable route keeps the frame term on its evanescent samples;
+    the crystal state is zero off $M$, so nothing reads the difference. Wording for
+    §6.4: the three cases.
+11. **The evanescent cap is fixed (§4.5, §6.4).** The crystal route uses
+    `solprop.spatial.EVANESCENT_RATE`, 200 1/m, a field rate; `assemble_crystal` takes no
+    argument for it. The free routes let a run set `SimulationSettings.evanescent_rate`.
+    Part I does not say which holds here. Wording: "the cap is the package's evanescent
+    rate; a run setting of it does not reach this route", or the opposite, decided with
+    the driver.
+12. **The prefactor (§6.4, §6.8).** It is $-i\omega\,{\rm crop}/(2\varepsilon_0c)$ on
+    the active band and 0 outside it, per frequency, broadcast over columns and
+    branches, with no mask folded in (the field map is zero off $M$). Every seam array
+    must be C-contiguous, so it is held as a full complex volume, and `compile_responses`
+    keeps a second, `prefactor_constant`: 64 B per column and bin that §6.8 does not
+    count (*Findings*). Wording for §6.8: add the prefactor's two volumes, or a per-bin
+    prefactor leaf as a contract change.
+13. **C2 and C4 on every kind (§6.4 items 1 and 3, §9).** Part I admits the dense
+    constant operator "on its line and Cartesian kinds". The build gives every crystal
+    kind, the plane wave included, the dense constant operator with no separable record,
+    and refuses `propagator_mode="tabulate"` on every kind except under the low-storage
+    march. The resolution of `"auto"` is the backend's and is not part of this part.
+    Wording for C2 and §6.4 item 1: "on every crystal kind".
+14. **C3 (§6.4 item 2).** The exponent budget of a crystal route reads the table's exact
+    extremes through `translate.radial.radial_rate_bounds`, and the refusal names "the
+    crystal operator's attenuation". As Part I says.
+15. **C7 (§6.4 item 6).** `walk_off_buckets` takes the mask: a sample off it is
+    unreadable and takes the slowest bucket, as an inactive bin does, and its neighbours
+    read one-sided differences. Each column and bin keeps its own bucket, the faster of
+    the two branches, as on the free-space kinds; the launch's limit reads the
+    occupancy. Part I says the bucket "takes the fastest of the two branches and of the
+    transverse columns". Wording: "the faster of the two branches, per column, read on
+    the mask".
+16. **Refusals until a later part (§5.5, §6.5).** Refused by name: any statistic, until
+    the route defines them; every envelope grid, not only one without a collar, until
+    Phase 2; a medium with χ⁽³⁾; any declared response; noise; the polarisation taper;
+    a radial or other non-free grid; a spatial absorber on the plane wave; a product
+    margin above 2/3; a frame frequency outside the active band; insufficient temporal
+    product support (*Findings*). Part I's "missing frame reference for a two-branch
+    launch" cannot arise: the frame is a required argument. Wording for §5.5: the
+    envelope refusal as "an envelope grid (Phase 2)".
+17. **The transverse design (§6.5, SEP 40).** The ramp and the collar reuse SEP 40's
+    `resolve_transverse` and `checked_design` with a reference scalar medium: the
+    principal index model with the least index at the frame's frequency (for a direct
+    frame, the grid's $\omega_0$), which gives the widest propagating cone. A test
+    confirms that the design reads only the grid and the medium's `index`. The design is
+    qualified for SEP 40's scalar reflection; a birefringent crystal's reflection off
+    the ramp is not qualified. Wording for §6.5: say so.
+18. **The backends' refusal (§6.7, C9).** Both refuse before `validate_run` and before
+    allocating. Part I needs no change.
+19. **C6 (§6.4 item 5).** Part I names five backend modules and the native Python layer.
+    A survey of every `separable` and `geometry` predicate in `translate/` and
+    `backends/` found more, by module: in `translate/`, `routes.py`, `problem.py`
+    (changed: the route check, the power weight, the free-separable rule, the
+    tabulated propagator, the exponent budget and the collar crossing), `linop.py`
+    (`delta_phi`, `phi_rate` and `unitary_phase` take their constant branch;
+    `walk_off_buckets` changed), `responses.py`, `flux.py`, `assembly.py`, `modal.py`,
+    `coupling.py` (the plane metric), `spatial.py` and `stage.py`; in `backends/`,
+    `numpy_ref/backend.py` (`_propagator_mode`, `_refuse_unsupported`), `memory.py`,
+    `ledger.py` (which would read a crystal problem as a linear modal run), `records.py`,
+    `session.py`, `spatial.py`, `exponential.py`, `node_chunk.py`, `populations.py`, and
+    in `numpy_ref/`, `workspace.py`, `session_parts.py`, `statistics.py` and `source.py`.
+    The plane wave meets every predicate written as `geometry is None` on the modal
+    branch. One predicate needs care beyond C6: the reference's free-space source treats
+    a single response stage as "no nonlinearity", and a crystal problem has exactly one
+    stage. The native Python layer was not surveyed. Wording for C6: name the modules,
+    and add "a predicate on `geometry is None` meets the plane wave".
+20. **The seam's tables (§6.7 *Process*).** `ROUTE_VARIANT_FIELDS`, a new
+    `CRYSTAL_TABLES_FIELDS` and `CRYSTAL_KINDS` are frozen in
+    `tests/backends/test_driver.py`, and `tests/translate/test_problem.py` checks the
+    `CrystalTables` table of `kernel-contract.md` against the dataclass both ways.
+
+##### Findings
+
+- **The cutoff fraction acts as a maximum wave-normal angle (§4.5, Appendix E, Q10).**
+  The cone of choice 8 is set by the lowest active frequency, and the active band
+  reaches below the requested one: for a requested 0.4 to 2 µm it is 0.366 to 3.84 µm.
+  - *The case.* Uniaxial, $n_o=1.66$, $n_e=1.55$, constant indices, optic axis 29° from
+    $z$, sample spacing 2 µm, angular margin 0.05 rad, cutoff fraction 0.05. The cone is
+    38.3° on a line grid and 61.2° on a square Cartesian grid, so the run is refused.
+  - *What clears it.* By the cone and the margin alone: a spacing above 2.81 µm (line)
+    or 3.98 µm (Cartesian), or a cutoff fraction above 1.490; at 1.50 the cone is 25.4°.
+    These numbers were rechecked with `degeneracy_cone` for this record (the cone at
+    spacings 2.80/2.82 µm and 3.97/3.99 µm, and at fractions 1.49/1.4905).
+  - *Why.* Once the grid reaches evanescence at $\omega_{\rm lo}$ the grid term
+    saturates and $\cos\theta_c=f_c/n_{\rm hi}$: the cutoff fraction is then the
+    maximum wave-normal angle, chosen with the orientation, not the small fraction
+    independent of orientation that Appendix E describes. A cone per frequency does not
+    help a uniaxial crystal, whose optic axis does not move with frequency, so the
+    lowest frequency binds anyway.
+  - *Proposal for the authors.* State the threshold in Appendix E and §4.5 as a maximum
+    wave-normal angle or a limit on $|\mathbf q|$, and say that the active band, not the
+    requested one, sets the cone.
+- **The sign rule limits the tilt (§6.3 part 4).** The rule compares each branch's
+  electric field with the anchor's by a dot product. Tilt alone turns the in-plane
+  polarisation, so an admitted sample that is far from any optic axis is refused once
+  its wave normal passes about $\arccos(\text{sign bound})$, 60° at 0.5.
+  - *Measured for this record, one probe.* Uniaxial $n_o=1.5$, $n_e=1.49$, optic axis
+    along laboratory $y$, normal to the plane of $\mathbf q$: the ordinary branch's
+    cosine equals $\cos\theta$, 0.9226, 0.8156 and 0.6356 at $\theta=$ 0.396, 0.617 and
+    0.882 rad. On a line grid of 64 columns at 1 µm, sign bound 0.5, the tables are
+    refused at cutoff fractions 0.50, 0.60 and 0.65 and built at 0.70 and 0.76. As
+    reported from an earlier probe at $n=1.5$: refused at 0.70, built at 0.76.
+  - *The coupling.* Both forward roots must exceed $f_c\,\omega/c$, so the steepest
+    admitted wave normal of the slow branch has
+    $\cos^2\theta=1-(n_{\rm lo}^2-f_c^2)/n_{\rm hi}^2$, and the rule refuses some
+    admitted sample when $f_c<\sqrt{n_{\rm lo}^2-n_{\rm hi}^2(1-b^2)}$, with $b$ the
+    sign bound: 0.730 in the probe, $n_{\rm hi}b=0.75$ without birefringence. A grid
+    with no sample in the window builds below it, as at 0.70 above. The refusal's remedy
+    advises about $n_{\rm hi}b$, which errs high when the crystal is birefringent.
+  - *Observation from principal-plane probes only, not a proven result.* The cosine of
+    the transverse parts of $\mathbf E$ stays ±1.0000 at every tilt probed, for both
+    branches. A sign rule on the transverse field would remove the tilt limit and leave
+    the sign bound measuring true polarisation rotation.
+  - *What the build does.* The gauge's refusal is `SignAmbiguityError`; the translation
+    restates it with the grid column, the frequency bin, $\mathbf q$, $\omega$, the
+    wave normal's angle and a remedy that depends on the thresholds.
+  - *Proposal for the authors.* State the coupling in §6.3 part 4 and Appendix E, or
+    change the rule to the transverse field.
+- **Memory and time (§6.8).** Per sample, that is per column and bin of the stored grid:
+  - a tile of the branch tables peaks at about 1112 B per active sample (275 B retained
+    while it is built), measured at three sizes, so a full tile of $2^{18}$ samples is
+    about 290 MB;
+  - the tables hold 49 B (field map 48, mask 1) and 65 B while they are built ($k_z$,
+    16 B, is released before the prefactor is built);
+  - the operator holds 96 B, as §6.8 says, and peaks at 160 B while it is built: the
+    remaining 64 B are the shared constructor's (`constant_phi`) two halves, which
+    building its stack in place would remove;
+  - the prefactor holds 64 B (its table 32 and the compiled copy 32), which §6.8 does
+    not count;
+  - the launch holds 32 B.
+
+  A built Cartesian problem of the test builder (128 columns × 129 bins) holds 241 B
+  per sample, and one assembly of it peaks at 809 B per sample (`tracemalloc`; both
+  rechecked for this record; 817 B on the line, as reported). Building the tables takes
+  5.0 µs per sample (a 64 × 64 Cartesian grid with 129 bins in 2.64 s, rechecked for
+  this record on a laptop shared with other jobs; 5.5 µs and 2.88 s as first measured).
+  Scaled to 256 × 256 columns and 4096 bins ($2.68\times10^8$ samples): 22 to 25
+  minutes of translation, 13 GB of tables (17 GB while built), 26 GB of operator (43 GB
+  while built), 17 GB of prefactor and 8.6 GB of launch, before the stepper's nine or
+  so state volumes (77 GB). Such a grid does not fit a workstation; the dense operator
+  and the doubled prefactor alone are 43 GB of it. Proposal for the authors: add the
+  prefactor and the construction peaks to §6.8's table, and the translation time
+  measured here in place of "Phase 0 measures the rate".
+- **The temporal product support (§6.7, §5.5).** The refusal requires the fine grid's
+  Nyquist frequency to reach twice the highest active frequency, though aliasing back
+  into the band alone needs 1.5 times. The build keeps the rule as Part I has it.
+- **Walk-off must be read on the mask (C7).** On the test case (uniaxial 1.66/1.55,
+  optic axis 1.2 rad from $z$, cutoff fraction 1.4, a 16-column line at 8 µm), the
+  split collar's limit read on the mask is 1.158e-5 m against the analytic 1.18e-5 m
+  (within one bucket); read without the mask it is 1.95e-6 m, 5.9 times shorter, from
+  a spurious rate of 5.4e-9 s/m at the mask's edges (as measured when the test was
+  written; the test asserts both sides).
+- **The Cartesian collar path is untested.** The two-dimensional design with the
+  reference index, the collar rate on a Cartesian geometry and the two-dimensional
+  crossing clamp need about 32 samples per axis for a collar (SEP 40's Planck profile
+  needs $\kappa_pw\ge22.3$), more than the fast tests' 16 × 8. A later, larger test must
+  cover them; the line collar and the Cartesian ramp are tested.
+- **A linear sign test needs the other branch.** With constant indices and the frame on
+  the ordinary branch, the ordinary branch's phase at $\mathbf q=0$ is exactly zero, so
+  a plane-wave test of the operator's sign rests on the extraordinary branch or on
+  columns with $\mathbf q\ne0$.
+- **The native refusal does not name the kind.** It reads "solprop-native does not
+  execute the CrystalRoute route", where the reference names "line crystal" and so on.
+- **Two error classes do not pickle.** `SignAmbiguityError` and
+  `PlaneNormalRequiredError` take keyword-only arguments, as the existing
+  `ResponseBudgetError` does, so they do not survive pickling. Nothing pickles them
+  today; a run across processes that raised one would lose its class.
+- **The launch's share is unweighted.** The refusal's share of $\sum|a|^2$ takes no
+  column weight or temporal measure. On the three kinds the column weight is uniform, so
+  it is the energy share; a non-uniform weight would need it folded in.
+- **The reference index of a direct frame** is taken at the grid's $\omega_0$, as the
+  anchor is; whether the least principal index is the same axis across the band is not
+  checked.
+- **The existing `quadratic_polarisation`** now runs through the extracted contraction
+  core of a later part of this report; against the previous implementation its results
+  differ by at most 1.5 eps on very small inputs, are bit-identical on larger C-ordered
+  inputs, and differ by up to 3e-14 relative for Fortran-ordered input, on which the old
+  result depended. Recorded here once; the later part's record owns it.
+- **A pre-existing oddity, not caused by this work.** `tests/backends/test_low_storage.py`
+  imports `backends.conftest` as a module and was once seen to report missing fixtures
+  when run in one session with test files from other directories; later mixed runs did
+  not reproduce it.
+
+##### Part I against the code
+
+These statements of Part I could not be built as written. Three are resolved by Part I's
+revision of 2026-12-11, and the build agrees with it; the others are choices above.
+
+1. §6.8 counted $D$ as one volume; the shared constructor stores two coefficient volumes
+   beside it. Resolved: §6.8 now says three volumes, 96 B.
+2. §3.1, Q1 and C8 called the plane wave a one-column line geometry, which `FreeGrid`,
+   `LineGrid` and `SpatialGeometry` refuse and on which the transverse ramp divides zero
+   by zero. Resolved: a separate class.
+3. §6.4's "exactly as the radial kind does" has no case for an off-mask sample in the
+   band: choice 10.
+4. §6.5 places a SEP 40 transverse design on the route, but that design takes a scalar
+   medium: choice 17.
+5. §6.5 item 7 (a Kerr coefficient in the tables) against the refusal of χ⁽³⁾ until
+   Phase 2: choice 6.
+6. §6.7, §6.8 and Q4 spoke of transverse padding. Resolved: no padding, a product margin.
+7. C6's list of predicates is incomplete: choice 19.
+8. The prefactor must have the problem's full shape and be C-contiguous, so it is two
+   complex volumes that §6.8 does not count: choice 12.
+
+##### Verification
+
+**Tests, their references and measured errors.** "Worst / bound" as in *Physics
+follow-ups*. Every test of this part is in the fast tier.
+
+| Unit | Test and reference | Worst / bound |
+|---|---|---|
+| Thresholds | Every field required, with no default; each range end admitted or refused; the keyword views call the Phase 0 functions bit-identically | Exact |
+| Frame | $\beta_1=n/c$ of a dispersionless branch; a one-pole dispersive closed form; root order against the eigenvalues of the transverse block of $\varepsilon^{-1}$; the plane normal by field and by keyword bit-identical, $n_2$ and $n_3$ within 1e-9 of $n/c$; the refusal keeps its class and axes | −1.4e-13 and 1.7e-11 against 1e-9 relative; −3.3e-12 against 1e-8 |
+| Plane-wave grid | One column at $+0$, fresh read-only arrays, the fluence measure | Exact |
+| Route and leaf | The column-to-$\mathbf q$ map with sign bits on 16 × 8, the Nyquist column included; each field refused by name; weights, rates and a direct frame's $\beta_1$ against grid, design and frame | Exact |
+| Branch tables | Five columns of a tilted biaxial crystal at all 83 active bins equal the gauged solve at $-\mathbf k^{(s)}$, and differ from $+\mathbf k^{(s)}$ by 6.8e-3 to 5.9e-2; tiles of 1, 3 and 128 columns and of one sample bit-identical; zero off $M$; degeneracy refused before any solve | Exact |
+| Cone | The largest admitted wave-normal angle against the cone, grid term and mask term | 0.03745 against 0.03856 rad; 0.673 against 0.896 rad (tolerance 1e-12 rad) |
+| Tile memory | The peak of two tiles against one tile plus the further tables, both measured in the test | 6.96 against 6.42 + 0.54 MB, slack 2 % |
+| Operator | The three cases exactly; $-{\rm Im}\,D$ against $1.6\omega/c-\beta_1\omega$ on the plane wave; volumes 32 + 64 B; construction peak | 0.025 of the bound (6.2e-16 relative); 160 against 176 B per column and bin |
+| Prefactor | prefactor × $F_E$ against $-i\,{\rm crop}$ × `source_map`, five columns, both branches; storage and the compiled copy | 1.50 eps against 4 eps |
+| Walk-off | `admitted=None` bit-identical to the stored buckets; unadmitted samples in the slowest bucket | Exact |
+| Contract | Thirteen refusals on each kind, by message; `tabulate` admitted under the low-storage march; a 1e-300 launch off the mask refused, count 1, share 1.000e+00; the budget at 1.02 times its floor; the collar crossing | Exact |
+| Assembly | A valid problem of each kind; $\beta_1$ from the frame; the operator rebuilt in the test; the table spans at a margin of 0.3; the design reads only the grid and the index; the split crossing on the mask | 1.158e-5 against 1.18e-5 m, within one bucket (× 1.176) |
+| Builder | The launch's energy from the synthesised $\mathbf E\times\mathbf H$ flux in time and space, against $\tfrac12\varepsilon_0c\sum|a|^2$ × column weight × temporal weight (§4.4), five cases | 2.2e-16 to 6.7e-16 against 9.7e-13 to 1.79e-12 relative |
+| Remedy | The advised value shown on its own side of the current cutoff at one part in 1e9, and at equality | Exact |
+
+Each test group was checked against at least one deliberate error in the code (a
+mutant), and its tests failed on it. Mutants that survived and were argued equivalent:
+the `bool` refusal of `n_band_samples` (refused by its lower bound anyway); the plane
+wave's column weight `ones(n_columns)` (one column); a column weight dropped from the
+plane wave's energy (weight 1); a quadrature branch phase in the energy test (an
+orthogonal pair's energy does not depend on it); the off-mask case's cutoff fraction
+0.85 for 0.9 (still a valid off-mask case; its counts are not pinned). Not
+distinguishable on the plane wave by construction: a transposed index in the prefactor
+check (one column); the line and Cartesian kinds carry it. Coverage: `thresholds.py`,
+`frame.py`, `crystal_tables.py`, `crystal.py` and `crystal_assembly.py` at 100 % of
+statements and branches; every line added to `routes.py`, `problem.py` and `linop.py`
+is covered. Run: the seam's test files with these modules' doctests, 425 passed.
+
+**Branch check.** Run once at commit a05396c6 by Claude (AI) on a laptop shared with
+other jobs, after the later part's first pass of the reference backend had landed: the
+full suite, `pytest -n auto -q` with the repository's default options (the slow, GPU and
+benchmark lanes deselected): 22317 passed, 58 skipped and 5 expected failures, none
+failed, in 10 min 59 s.
+
+##### Not done
+
+- **The backends' pass, statistics, output, `Simulation.from_crystal` and the launch
+  builder:** later parts of Phase 1.
+- **Threshold defaults** (choice 2): they wait for Phase 1's measurements.
+- **The Cartesian collar path** (*Findings*).
+- **The coupling of the cutoff fraction and the sign bound** is recorded, not acted on:
+  no up-front check from the thresholds is made, because the coupling depends on the
+  grid's samples.
+- **The native refusal's wording** and **the pickling of the two error classes** are
+  recorded, not changed.
+
 ## Part III — History
 
 - 2026-09-27: Drafted. Proposed a Maxwell-based vector crystal route, constant
@@ -4871,6 +5285,13 @@ other jobs:
   stated uniaxial case, the revised anchor rule, polarisation-following labels, the
   phase-matching helper's length, curvature and labels, and the estimate of the omitted
   longitudinal feedback, with six choices and the findings against Part I. Part I is
+  unchanged. Drafted by Opus 5.5 (AI).
+- 2026-12-11: Phase 1 report continued in Part II with its second part, *The seam*:
+  the thresholds and frame, the plane-wave grid, `CrystalRoute` and `CrystalTables`, the
+  branch tables in tiles, the dense operator and prefactor, the contract checks,
+  `assemble_crystal` and the test builder, with twenty choices, the findings against
+  Part I (the cutoff fraction as a maximum angle, the sign rule's tilt limit, memory and
+  time) and the statements of Part I that could not be built as written. Part I is
   unchanged. Drafted by Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
