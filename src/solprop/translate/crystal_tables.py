@@ -1,0 +1,349 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The crystal route's leaf, and the one-node transform of the plane wave (SEP 8 6.5).
+
+:class:`CrystalTables` is what a crystal problem carries across the seam beside its
+transform: the branch field map on the sample mask, the transverse wavevector each
+column was solved at, the column weights and product box, the laboratory tensor, the
+rates, the frame and its anchor, the gauge rule and the thresholds that built them
+(``docs/dev/kernel-contract.md``, "The route union"). It checks its own rows; the route
+(:class:`solprop.translate.routes.CrystalRoute`) checks them against its transform.
+
+:func:`plane_wave_transform` is the transform the plane-wave kind carries: one node of
+kind ``"modal"`` with no geometry, whose matrices satisfy the contract and which the
+crystal route's executor does not read.
+"""
+
+import math
+import numbers
+from dataclasses import dataclass
+
+import numpy as np
+from jaxtyping import Bool, Float
+
+from solprop._ownership import hold
+from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
+from solprop.exceptions import TranslationError
+from solprop.grid import TimeGrid
+from solprop.translate.chebyshev import PiecewiseChebyshev
+from solprop.translate.modal import Transform
+
+__all__ = ["CrystalTables", "plane_wave_transform"]
+
+
+@dataclass(frozen=True, eq=False)
+class CrystalTables:
+    r"""The tables a crystal route carries (SEP 8 section 6.5).
+
+    Columns are the stored transverse columns of the route's transform, ``x`` fastest
+    (one column on the plane wave); frequencies are the kernel's bins. Every array is
+    read-only, C-contiguous and finite. Two instances compare by identity.
+
+    Attributes
+    ----------
+    field_map : numpy.ndarray
+        The branch field map :math:`F_E^{\rm int}`, float64, shape
+        ``(n_modes, 3, 2, n_omega)``, dimensionless: the laboratory ``(x, y, z)``
+        components of each equal-flux branch, frequency contiguous. Exactly zero
+        where `admitted` is false.
+    admitted : numpy.ndarray
+        The sample mask :math:`M`, bool, shape ``(n_modes, n_omega)``; false outside
+        the active band.
+    q : numpy.ndarray
+        The physical transverse wavevector ``(k_x, k_y)`` each column was solved at,
+        rad/m, float64, shape ``(n_modes, 2)``: ``0.0 - k^(s)`` of the column's
+        stored wavevector, with no negative zero.
+    column_weight : numpy.ndarray
+        The column's weight in a transverse sum, float64, shape ``(n_modes,)``,
+        positive: the grid's spectral weights, in m^2 (Cartesian), m (line) or 1
+        (plane wave).
+    product_box : numpy.ndarray
+        Bool, shape ``(n_modes,)``: whether the column lies in the box
+        ``|q_x| <= f max|q_x|`` and ``|q_y| <= f max|q_y|`` within which the launch may
+        put light, ``f`` the thresholds' product margin.
+    d_lab : numpy.ndarray
+        The contracted second-order tensor in the laboratory frame, m/V, float64,
+        shape ``(3, 6)``, columns (xx, yy, zz, yz, xz, xy).
+    spectral_rate : numpy.ndarray
+        The spectral absorber's power rate per bin, 1/m, float64, shape
+        ``(n_omega,)``, non-negative.
+    transverse_rate : numpy.ndarray
+        The transverse safety ramp's power rate per column, 1/m, float64, shape
+        ``(n_modes,)``, non-negative; zeros without a transverse design.
+    evanescent_rate : float
+        The field rate of samples off the mask in the active band, 1/m, positive.
+    beta1 : float
+        The frame's group delay per length, s/m, positive.
+    anchor_bin : int
+        The frequency bin of the gauge's anchor, an index into the frequency axis at
+        which the column at ``q = 0`` (column 0) is admitted.
+    gauge_rule : str
+        The gauge and labelling rule the field map is signed by; equal to
+        :data:`solprop.crystal.GAUGE_RULE`.
+    frame : solprop.crystal.CrystalFrame
+        The frame as requested.
+    thresholds : solprop.crystal.CrystalThresholds
+        The thresholds the tables were built with.
+
+    Raises
+    ------
+    TranslationError
+        As :meth:`validate` does, on construction.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop._ownership import hold
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
+    >>> from solprop.translate.crystal_tables import CrystalTables
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.01, separation_margin=1e-3, angular_margin=1e-3,
+    ...     birefringence_tolerance=1e-6, n_band_samples=8, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> admitted = hold(np.array([[False, True, True, False]]))
+    >>> field_map = np.zeros((1, 3, 2, 4))
+    >>> field_map[0, 0, 0, 1:3] = field_map[0, 1, 1, 1:3] = 1.0
+    >>> tables = CrystalTables(
+    ...     field_map=hold(field_map), admitted=admitted, q=hold(np.zeros((1, 2))),
+    ...     column_weight=hold(np.ones(1)), product_box=hold(np.ones(1, bool)),
+    ...     d_lab=hold(np.zeros((3, 6))), spectral_rate=hold(np.zeros(4)),
+    ...     transverse_rate=hold(np.zeros(1)), evanescent_rate=200.0,
+    ...     beta1=1.65 / C, anchor_bin=1, gauge_rule=GAUGE_RULE,
+    ...     frame=CrystalFrame.direct(1.65 / C), thresholds=thresholds)
+    >>> tables.validate() is None
+    True
+    """
+
+    field_map: Float[np.ndarray, "n_modes 3 2 n_omega"]
+    admitted: Bool[np.ndarray, "n_modes n_omega"]
+    q: Float[np.ndarray, "n_modes 2"]
+    column_weight: Float[np.ndarray, " n_modes"]
+    product_box: Bool[np.ndarray, " n_modes"]
+    d_lab: Float[np.ndarray, "3 6"]
+    spectral_rate: Float[np.ndarray, " n_omega"]
+    transverse_rate: Float[np.ndarray, " n_modes"]
+    evanescent_rate: float
+    beta1: float
+    anchor_bin: int
+    gauge_rule: str
+    frame: CrystalFrame
+    thresholds: CrystalThresholds
+
+    def __post_init__(self) -> None:
+        """Check the tables on construction (:meth:`validate`).
+
+        Raises
+        ------
+        TranslationError
+            As :meth:`validate` does.
+        """
+        self.validate()
+
+    def validate(self) -> None:
+        """Check every row of the contract's table, naming the field it refuses.
+
+        Shapes, dtypes, frozen storage and finiteness; the field map exactly zero off
+        the mask; the rates' signs; the anchor on an admitted bin; the gauge rule; the
+        frame's and thresholds' types; and the product box reproduced exactly from
+        `q` and the thresholds' product margin.
+
+        Raises
+        ------
+        TranslationError
+            Naming the field (``CrystalTables.<field>``) and what is wrong with it.
+        """
+        n_modes, n_omega = self._check_field_map()
+        for name, shape, dtype in (
+            ("admitted", (n_modes, n_omega), np.bool_),
+            ("q", (n_modes, 2), np.float64),
+            ("column_weight", (n_modes,), np.float64),
+            ("product_box", (n_modes,), np.bool_),
+            ("d_lab", (3, 6), np.float64),
+            ("spectral_rate", (n_omega,), np.float64),
+            ("transverse_rate", (n_modes,), np.float64),
+        ):
+            _check_array(name, getattr(self, name), shape, dtype)
+        off_mask = ~self.admitted[:, np.newaxis, np.newaxis, :]
+        if np.any(np.where(off_mask, self.field_map, 0.0) != 0.0):
+            raise TranslationError(
+                "CrystalTables.field_map must be exactly zero where admitted is false"
+            )
+        if not np.all(self.column_weight > 0.0):
+            raise TranslationError("CrystalTables.column_weight must be positive")
+        for name in ("spectral_rate", "transverse_rate"):
+            if np.any(getattr(self, name) < 0.0):
+                msg = f"CrystalTables.{name} is a power rate and must be non-negative"
+                raise TranslationError(msg)
+        for name in ("evanescent_rate", "beta1"):
+            value = getattr(self, name)
+            if not (_is_real(value) and math.isfinite(value) and value > 0.0):
+                msg = f"CrystalTables.{name} must be finite and positive, got {value!r}"
+                raise TranslationError(msg)
+        self._check_anchor(n_omega)
+        self._check_records()
+        self._check_product_box()
+
+    def _check_field_map(self) -> tuple[int, int]:
+        """Check the field map, whose shape sets ``(n_modes, n_omega)``."""
+        values = self.field_map
+        shape = values.shape if isinstance(values, np.ndarray) else ()
+        if len(shape) != 4 or shape[1:3] != (3, 2):
+            msg = (
+                "CrystalTables.field_map must have shape (n_modes, 3, 2, n_omega), got "
+                f"{shape}"
+            )
+            raise TranslationError(msg)
+        _check_array("field_map", values, shape, np.float64)
+        return shape[0], shape[3]
+
+    def _check_anchor(self, n_omega: int) -> None:
+        """Check the anchor indexes an admitted bin of the ``q = 0`` column."""
+        anchor = self.anchor_bin
+        if (
+            not isinstance(anchor, numbers.Integral)
+            or isinstance(anchor, bool)
+            or not 0 <= anchor < n_omega
+            or not self.admitted[0, anchor]
+        ):
+            msg = (
+                "CrystalTables.anchor_bin must index a bin admitted at q = 0 on an "
+                f"axis of {n_omega} bins, got {anchor!r}"
+            )
+            raise TranslationError(msg)
+
+    def _check_records(self) -> None:
+        """Check the gauge rule, the frame and the thresholds."""
+        if self.gauge_rule != GAUGE_RULE:
+            msg = (
+                f"CrystalTables.gauge_rule must be {GAUGE_RULE!r}, the rule this "
+                f"release signs the branches by, got {self.gauge_rule!r}"
+            )
+            raise TranslationError(msg)
+        for name, kind in (("frame", CrystalFrame), ("thresholds", CrystalThresholds)):
+            value = getattr(self, name)
+            if not isinstance(value, kind):
+                msg = (
+                    f"CrystalTables.{name} must be a {kind.__name__}, got a "
+                    f"{type(value).__name__}"
+                )
+                raise TranslationError(msg)
+
+    def _check_product_box(self) -> None:
+        """Check the box is ``|q| <= f max|q|`` per axis (SEP 8 Decision 9), exactly.
+
+        ``|q|`` equals ``|k^(s)|`` exactly, since negation is exact, so the box of the
+        solved wavevectors is the box of the stored ones.
+        """
+        margin = self.thresholds.product_margin
+        magnitude = np.abs(self.q)
+        inside = np.all(magnitude <= margin * np.max(magnitude, axis=0), axis=1)
+        if not np.array_equal(self.product_box, inside):
+            disagree = int(np.count_nonzero(self.product_box != inside))
+            msg = (
+                f"CrystalTables.product_box disagrees in {disagree} of "
+                f"{inside.size} columns with |q| <= {margin!r} max|q| per axis"
+            )
+            raise TranslationError(msg)
+
+
+def _is_real(value: object) -> bool:
+    """Whether `value` is a real number and not a ``bool``."""
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def _check_array(
+    name: str, values: object, shape: tuple[int, ...], dtype: type
+) -> None:
+    """Refuse a table that is not a frozen, C-contiguous, finite array of its kind.
+
+    - ``shape``: the shape the contract and the field map's size give the row.
+    """
+    if not isinstance(values, np.ndarray):
+        msg = f"CrystalTables.{name} must be an array, got a {type(values).__name__}"
+        raise TranslationError(msg)
+    if values.shape != shape or values.dtype != dtype:
+        msg = (
+            f"CrystalTables.{name} must be {np.dtype(dtype).name} of shape {shape}, "
+            f"got {values.dtype} of shape {values.shape}"
+        )
+        raise TranslationError(msg)
+    if values.flags.writeable or not values.flags.c_contiguous:
+        msg = (
+            f"CrystalTables.{name} must be read-only and C-contiguous; arrays crossing "
+            "the seam are frozen"
+        )
+        raise TranslationError(msg)
+    if dtype is not np.bool_ and not np.all(np.isfinite(values)):
+        bad = int(np.count_nonzero(~np.isfinite(values)))
+        msg = f"CrystalTables.{name} has {bad} of {values.size} entries not finite"
+        raise TranslationError(msg)
+
+
+def plane_wave_transform(grid: TimeGrid, *, z_max: float, margin: float) -> Transform:
+    """Build the one-node transform the plane-wave crystal route carries.
+
+    The plane wave crosses the seam as a transform of kind ``"modal"`` with no
+    geometry (SEP 8 section 6.4, item 7): one node whose synthesis is the grid's
+    oversampling pad scale, as every route's synthesis carries it, an identity
+    projection, no taper, a constant effective area of 1 m^2 and a node weight of 1.
+    These satisfy the contract, which derives ``n_modes`` from the matrices; the
+    crystal route's executor reads its tables, not them.
+
+    Parameters
+    ----------
+    grid : solprop.grid.TimeGrid
+        The temporal grid; supplies the pad scale ``n_to / n_t``.
+    z_max : float
+        Length the run covers, m, positive and finite.
+    margin : float
+        Fraction of `z_max` the effective-area table extends beyond the end,
+        non-negative and finite: the linear operator's own margin.
+
+    Returns
+    -------
+    solprop.translate.modal.Transform
+        One node, one mode and one component, with ``geometry is None``.
+
+    Raises
+    ------
+    TranslationError
+        If `z_max` or `margin` is invalid.
+
+    Examples
+    --------
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.translate.crystal_tables import plane_wave_transform
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
+    >>> transform = plane_wave_transform(grid, z_max=1e-3, margin=0.05)
+    >>> transform.kind, transform.n_modes, transform.geometry is None
+    ('modal', 1, True)
+    >>> float(transform.synthesis[0, 0]) == grid.pad_scale
+    True
+    """
+    if not (math.isfinite(z_max) and z_max > 0.0):
+        msg = f"z_max must be positive and finite, got {z_max!r}"
+        raise TranslationError(msg)
+    if not (math.isfinite(margin) and margin >= 0.0):
+        msg = f"margin must be non-negative and finite, got {margin!r}"
+        raise TranslationError(msg)
+    # One interval of degree zero: the area is constant, and 1 m^2 makes the plane
+    # wave's per-unit-area measure explicit wherever the area is read as a diagnostic.
+    aeff = PiecewiseChebyshev(
+        hold(np.ones((1, 1))),
+        hold(np.array([0.0, z_max * (1.0 + margin)])),
+        hold(np.zeros(1, dtype=np.intp)),
+        hold(np.zeros(0)),
+    )
+    identity = hold(np.ones((1, 1)))
+    return Transform(
+        synthesis=hold(np.array([[grid.pad_scale]])),
+        projection=identity,
+        projection_coarse=identity,
+        taper_scale=None,
+        aeff=aeff,
+        node_weights=hold(np.ones(1)),
+        kind="modal",
+    )

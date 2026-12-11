@@ -55,6 +55,7 @@ from solprop.stepper.settings import PropagatorMode, StepperSettings
 from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.problem import PropagationProblem, validate_run
 from solprop.translate.routes import (
+    CrystalRoute,
     GeneralRoute,
     ModalRoute,
     SpatialRoute,
@@ -648,7 +649,8 @@ class _TrialProbe:
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:
     """Refuse, by name, every problem this backend does not execute."""
     # The route first, by its variant (SEP 47 section 6.2): the reference executes
-    # every route of the union and the modal route's TDSE extension.
+    # every route of the union but the crystal route, and the modal route's TDSE
+    # extension.
     match problem.route:
         case (
             ModalRoute()
@@ -656,6 +658,11 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
             | SpatialRoute(kind="radial" | "cartesian" | "planar" | "line")
         ):
             pass
+        case CrystalRoute() as route:
+            # SEP 8: the crystal route crosses the seam before the reference's pass
+            # that executes it exists; this one case goes when that pass lands.
+            msg = f"numpy_ref does not execute the {route_name(route)} route yet"
+            raise BackendError(msg)
         case route:
             msg = f"numpy_ref does not execute the {route_name(route)} route"
             raise BackendError(msg)

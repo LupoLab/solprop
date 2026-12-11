@@ -68,6 +68,7 @@ from solprop.stepper.settings import StepperSettings
 from solprop.translate.admission import check_general_route, check_leaf_types
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.coupled import flow_edge_slack
+from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.linop import LinearOperator
 from solprop.translate.masks import Grids
@@ -76,6 +77,7 @@ from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.radial import radial_rate_bounds
 from solprop.translate.responses import CompiledResponses
 from solprop.translate.routes import (
+    CrystalRoute,
     GeneralRoute,
     ModalRoute,
     Route,
@@ -490,7 +492,8 @@ class PropagationProblem:
         The compiled nonlinear term (section 5).
     initial : Initial
         Initial state and noise (section 6).
-    route : solprop.translate.routes.ModalRoute, GeneralRoute or SpatialRoute
+    route : solprop.translate.routes.Route
+        ``ModalRoute``, ``GeneralRoute``, ``SpatialRoute`` or ``CrystalRoute``.
         What differs between routes, in exactly one variant of a closed union, each
         with the fields its executor needs (SEP 47 section 6.2): the transform
         (section 4) and the route's own leaves (:mod:`solprop.translate.routes`).
@@ -722,9 +725,53 @@ class PropagationProblem:
                 if not np.array_equal(flux.base.active, self.grids.active_mask):
                     msg = "the plane measure's active mask must match the temporal grid"
                     raise TranslationError(msg)
+            case CrystalRoute(tables=tables):
+                self._check_crystal(tables, run)
             case _:  # pragma: no cover - the union is closed and every variant is above
                 msg = f"a problem carries a route of type {type(self.route).__name__}"
                 raise TranslationError(msg)
+
+    def _check_crystal(
+        self,
+        tables: CrystalTables,
+        run: _RunPolicy | None,  # noqa: ARG002 - where the run's crystal checks join
+    ) -> None:
+        """Check a crystal route's tables against the state (SEP 8 section 6.5, C1).
+
+        Before the shapes' own check, which runs later: the state's two polarisation
+        slots are the two forward branches, and the field map and mask index the
+        state's columns and bins.
+        """
+        n_modes, n_pol, n_omega = self.shape
+        if n_pol != 2:
+            msg = (
+                "a crystal route's state carries its two forward branches as n_pol = "
+                f"2, got shape {self.shape}"
+            )
+            raise TranslationError(msg)
+        if self.initial.field0.shape != self.shape:
+            msg = (
+                f"initial.field0 has shape {self.initial.field0.shape}, expected "
+                f"{self.shape} on a crystal route"
+            )
+            raise TranslationError(msg)
+        if (tables.field_map.shape, tables.admitted.shape) != (
+            (n_modes, 3, 2, n_omega),
+            (n_modes, n_omega),
+        ):
+            msg = (
+                f"tables.field_map has shape {tables.field_map.shape} and "
+                f"tables.admitted {tables.admitted.shape}, expected "
+                f"{(n_modes, 3, 2, n_omega)} and {(n_modes, n_omega)} for a state of "
+                f"shape {self.shape}"
+            )
+            raise TranslationError(msg)
+        if self.grid_kind != "field":
+            msg = (
+                "a crystal route runs on a field grid; envelope grids wait for their "
+                f"carrier lattice, got {self.grid_kind!r}"
+            )
+            raise TranslationError(msg)
 
     def _check_integrator(self, stepper: StepperSettings) -> None:
         """Refuse what the low-storage march does not step, by name (SEP 24 section 5).

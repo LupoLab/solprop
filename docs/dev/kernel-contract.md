@@ -72,7 +72,7 @@ route, the statistics the route admits and dense observation's admission (§7's
 
 ### The route union
 
-`route` is one of three frozen variants from `translate.routes`, a closed union
+`route` is one of four frozen variants from `translate.routes`, a closed union
 ([SEP 47](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0047-run-ownership.md) §6.2). The grid, operator, response and source
 groups above are shared by every route; a variant carries exactly the fields its
 executor needs, and checks them on construction. `validate()` visits the variant with a
@@ -114,6 +114,39 @@ resource, the atomic binding, is the driver's and crosses explicitly (§6).
 | `transform` | frozen dataclass | §4, with a spatial `geometry` (`"radial"`, `"free"` or `"slab"`) |
 | `flux` | `FluxPlan` | the plane measure ([SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md), `translate.spatial.FluxPlan`): `base`, the separable coefficients with the entrance material square, whose principal root gives the dimensionless axial admittance `c k_z/omega` of every column and bin (zero on nonpropagating, inactive and nonpositive-frequency bins); `material`, the z table of the complex material square `(omega n/c)²` for a varying radial medium, `None` for a uniform one; and `admission`, the varying path's adiabatic certificate. `at(z)` gives a plane's coefficients. Every spatial statistic weights its columns by the real admittance at its plane (energy, spectra, absorbed powers) or synthesises the closure `G` with the complex one (fluence, intensities, on-axis spectrum). Its active mask equals `grids.active_mask` |
 | `transverse` | `SpatialAbsorberDesign` or `None` | the resolved transverse boundary ([SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md), `spatial_absorber.SpatialAbsorberDesign`), host-side: the safety ramp's rate per column, which the separable operator carries as `kperp_rate` (the dense operator radially), and a requested collar's rate on the nodes, which the geometry carries as `absorber_rate`, with its band, strength, crossing step and design check. A backend meets it only through those fields and the stepper's `dz_max`, held to the collar's crossing limit and to the ramp's exponent budget. `None` for no transverse boundary |
+
+`CrystalRoute` — a second-order crystal ([SEP 8](seps/sep-0008-quadratic-crystal-optics.md)
+§6.5) on the plane wave, a line or a Cartesian grid: the state's two polarisation slots are
+the two forward branches of each column, read through the route's tables. It carries no
+plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
+the grid's own weights. In this release each backend refuses the crystal route by name.
+
+| field | type | meaning |
+|---|---|---|
+| `kind` | `"plane_wave" \| "line" \| "cartesian"` | the transverse grid (`translate.routes.CRYSTAL_KINDS`), read off the transform: no geometry is the plane wave, a free geometry one sample wide in y a line, any other free geometry Cartesian |
+| `transform` | frozen dataclass | §4: the plane wave's one-node transform of kind `"modal"` with no geometry (`translate.crystal_tables.plane_wave_transform`, synthesis the pad scale, identity projection, which the route's executor does not read), or a `"free"` transform |
+| `tables` | `CrystalTables` | the crystal route's leaf, below; column `c` is solved at `q = 0.0 - k^(s)_c` of the transform's stored axes, x fastest, with no negative zero |
+| `transverse` | `SpatialAbsorberDesign` or `None` | the resolved transverse boundary (SEP 40) of a line or Cartesian grid; always `None` on the plane wave, which has no transverse axis |
+
+`CrystalTables` — the crystal route's leaf (`translate.crystal_tables`). Every array is
+read-only, C-contiguous and finite; columns are the transform's, one on the plane wave.
+
+| field | type | meaning |
+|---|---|---|
+| `field_map` | `(n_modes,3,2,n_omega) float64` | the branch field map `F_E^int`, dimensionless: the laboratory (x, y, z) components of each equal-flux branch, frequency contiguous; exactly zero where `admitted` is false |
+| `admitted` | `(n_modes,n_omega) bool` | the sample mask `M`; false outside the active band |
+| `q` | `(n_modes,2) float64` | rad/m: the physical transverse wavevector `(k_x, k_y)` each column was solved at |
+| `column_weight` | `(n_modes,) float64` | the grid's spectral weights, positive: m² (Cartesian), m (line), 1 (plane wave) |
+| `product_box` | `(n_modes,) bool` | the columns with `\|q_x\| <= f max\|q_x\|` and `\|q_y\| <= f max\|q_y\|`, `f` the thresholds' `product_margin`: where the launch may put light |
+| `d_lab` | `(3,6) float64` | m/V: the contracted second-order tensor in the laboratory frame, columns (xx, yy, zz, yz, xz, xy) |
+| `spectral_rate` | `(n_omega,) float64` | 1/m: the spectral absorber's power rate, non-negative |
+| `transverse_rate` | `(n_modes,) float64` | 1/m: the transverse safety ramp's power rate, non-negative; zeros without a transverse design |
+| `evanescent_rate` | `float` | 1/m: the field rate of samples off the mask in the active band, positive |
+| `beta1` | `float` | s/m: the frame's group delay per length, positive |
+| `anchor_bin` | `int` | the gauge anchor's frequency bin, at which column 0 (`q = 0`) is admitted |
+| `gauge_rule` | `str` | the gauge and labelling rule, equal to `crystal.GAUGE_RULE` |
+| `frame` | `CrystalFrame` | the frame as requested: a branch at a wavelength or a group delay |
+| `thresholds` | `CrystalThresholds` | the SEP 8 Appendix E thresholds the tables were built with |
 
 **How a stage is evaluated, and why `device_ready` exists.** Three of the quantities a
 stage needs are *arrays* that depend on z — the propagator's exponent ΔΦ, the response
