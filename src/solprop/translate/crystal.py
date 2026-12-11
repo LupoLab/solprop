@@ -32,12 +32,17 @@ from jaxtyping import Bool, Float
 
 from solprop._ownership import hold
 from solprop.constants import C
-from solprop.crystal.branches import forward_branches, masked_branches
+from solprop.crystal.branches import (
+    ForwardBranches,
+    MaskedBranches,
+    forward_branches,
+    masked_branches,
+)
 from solprop.crystal.frame import CrystalFrame
-from solprop.crystal.gauge import apply_gauge, check_no_degeneracy
+from solprop.crystal.gauge import anchor_signs, apply_gauge, check_no_degeneracy
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
-from solprop.exceptions import TranslationError
+from solprop.exceptions import CrystalError, TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 from solprop.translate.masks import build_masks
 
@@ -53,12 +58,16 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-TILE_SAMPLES: Final = 2**20
+TILE_SAMPLES: Final = 2**18
 """The most samples (columns times active bins) one tile of :func:`branch_tiles` solves.
 
 A tile is a whole number of columns, at least one, so a column with more active bins
 than this is solved alone. The tables do not depend on it, bit for bit; it bounds
-the memory of one tile's intermediates (about 30 floats per sample) and nothing else.
+the memory of one tile's intermediates and nothing else. Measured with
+:mod:`tracemalloc` over one tile's masked branches and gauge, the peak is about
+1.1 kB per sample (1112 B at 1328, 10624 and 84992 samples), of which about 275 B
+outlive the calls until the tile is scattered: about 290 MB for a full tile, on top
+of the tables themselves (65 B per sample of the whole grid).
 """
 
 
@@ -222,13 +231,24 @@ def degeneracy_cone(
     admitted samples there. It is one cone for the band, set by its lowest
     frequency, so it is conservative. The plane wave's cone is 0.
 
+    Once the grid reaches evanescence at the lowest active frequency (``q_max c >=
+    n_lo omega_low``) the grid term saturates at ``pi / 2`` and the cutoff fraction
+    alone sets the cone, ``cos theta_c = f_c / n_hi``: the cutoff fraction must then
+    be chosen with the crystal's orientation, so that its optic axes lie outside the
+    cone and its margin. The lowest active frequency is the lower edge of the time
+    grid's active band, half its lowest in-band frequency, which lies below the
+    pulse's own band, so the grid term saturates sooner than the pulse's spectrum
+    alone would suggest.
+
     Parameters
     ----------
     medium : CrystalMedium
         The crystal, whose models must cover the band.
     orientation : CrystalOrientation
-        The rotation from the principal frame to the laboratory; the bound does not
-        depend on it.
+        The rotation from the principal frame to the laboratory. This bound depends
+        only on the principal indices, not on it; it is taken with the medium, as the
+        degeneracy check takes them, so that a cone that depends on where the optic
+        axes lie can replace this one without changing callers.
     space : PlaneWaveGrid or FreeGrid
         The transverse grid.
     omega_low : float
@@ -427,7 +447,11 @@ def branch_tiles(
         As :func:`~solprop.crystal.gauge.check_no_degeneracy` (a degeneracy in the
         band and cone), :func:`~solprop.crystal.branches.forward_branches` (an anchor
         that is not separated) and :func:`~solprop.crystal.gauge.apply_gauge` (an
-        anchor or a sample whose sign is ambiguous).
+        anchor whose sign is ambiguous). An admitted sample whose sign is ambiguous
+        against the anchor (below ``sign_bound``, typically a field tilted with a
+        steep wave normal) is refused naming its grid column and frequency bin, its
+        ``q`` and ``omega``, its wave normal's angle from ``z`` and the remedy: a
+        larger cutoff fraction, about ``n_hi sign_bound``, or a smaller sign bound.
 
     Examples
     --------
@@ -479,7 +503,7 @@ def branch_tiles(
         omega_min=omega_low,
         omega_max=omega_high,
         cone_half_angle=cone,
-        **thresholds.degeneracy_keywords(),  # pyright: ignore[reportArgumentType] - the view's values are typed float | int
+        **thresholds.degeneracy_keywords(),
     )
 
     permittivity = medium.permittivity_lab(omega, orientation)
@@ -515,19 +539,80 @@ def branch_tiles(
             np.broadcast_to(q_y[tile, None], shape),
             **thresholds.masked_keywords(),
         )
-        gauged = apply_gauge(
-            masked.branches,
-            anchor,
-            admitted=masked.admitted,
-            **thresholds.gauge_keywords(),  # pyright: ignore[reportArgumentType] - the view's values are typed float | int
-        )
+        try:
+            gauged = apply_gauge(
+                masked.branches,
+                anchor,
+                admitted=masked.admitted,
+                **thresholds.gauge_keywords(),
+            )
+        except CrystalError as refusal:
+            # The gauge raises one error class for every refusal, so its
+            # sign-ambiguity refusal is told apart by its text. It is the one a grid's
+            # extent causes, so it alone is restated with the run's grid sample.
+            if "must have |e_j . e_j^a|" not in str(refusal):
+                raise
+            raise _ambiguous_sign(
+                masked, anchor, medium, thresholds, columns=tile, bins=active
+            ) from refusal
         # Bins last, as the kernel's layout has them; inactive bins stay zero.
         field_map[tile, :, :, active] = np.moveaxis(gauged.electric, 1, -1)
         admitted[tile, active] = masked.admitted
         k_z[tile, :, active] = np.moveaxis(gauged.k_z, 1, -1)
+        # Released before the next tile is solved, so that only one tile is held.
+        del masked, gauged
     return BranchTables(
         field_map=hold(field_map),
         admitted=hold(admitted),
         k_z=hold(k_z),
         anchor_bin=anchor_index,
     )
+
+
+def _ambiguous_sign(
+    masked: MaskedBranches,
+    anchor: ForwardBranches,
+    medium: CrystalMedium,
+    thresholds: CrystalThresholds,
+    *,
+    columns: slice,
+    bins: np.ndarray,
+) -> CrystalError:
+    """Return the gauge's sign-ambiguity refusal restated with the grid's sample.
+
+    The first admitted sample and branch, in C order, whose
+    ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below ``sign_bound``: the cosine
+    :func:`~solprop.crystal.gauge.apply_gauge` refuses, in its arithmetic, so the
+    sample is the one it named. `columns` is the tile's slice of the grid's columns
+    and `bins` the active bins' indices on ``grid.omega``.
+    """
+    branches = masked.branches
+    signed = anchor.electric * anchor_signs(
+        anchor.electric, tolerance=thresholds.anchor_tolerance
+    )
+    dot = np.einsum("...ij,ij->...j", branches.electric, signed)
+    norms = np.linalg.norm(branches.electric, axis=-2) * np.linalg.norm(signed, axis=-2)
+    on_mask = np.broadcast_to(masked.admitted[..., None], dot.shape)
+    cosine = np.ones_like(dot)
+    np.divide(dot, norms, out=cosine, where=on_mask)
+    flagged = np.abs(cosine) < thresholds.sign_bound
+    column, bin_, branch = (
+        int(i) for i in np.unravel_index(int(np.flatnonzero(flagged)[0]), dot.shape)
+    )
+    q_x, q_y = float(branches.k_x[column, bin_]), float(branches.k_y[column, bin_])
+    omega = float(branches.omega[column, bin_])
+    k_z = float(branches.k_z[column, bin_, branch])
+    angle = math.atan2(math.hypot(q_x, q_y), k_z)
+    n_high = math.sqrt(float(np.max(medium.principal_permittivity(np.array(omega)))))
+    msg = (
+        f"the sign of branch {branch} at grid column {columns.start + column} and "
+        f"frequency bin {int(bins[bin_])} (q_x = {q_x!r} rad/m, q_y = {q_y!r} rad/m, "
+        f"omega = {omega!r} rad/s) is ambiguous against the anchor: its field's "
+        f"cosine with the anchor's is {float(cosine[column, bin_, branch])!r}, below "
+        f"sign_bound = {thresholds.sign_bound!r}, as its wave normal lies {angle!r} "
+        "rad from the laboratory z axis; raise cutoff_fraction (now "
+        f"{thresholds.cutoff_fraction!r}) so that wave normals this steep are off the "
+        f"mask, to about n_hi sign_bound = {n_high * thresholds.sign_bound:.3g} "
+        f"(n_hi = {n_high:.4g}), or lower sign_bound"
+    )
+    return CrystalError(msg)

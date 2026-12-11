@@ -20,6 +20,7 @@ Thresholds. Every threshold is a test value: SEP 8 Appendix E sets none yet.
 
 import dataclasses
 import math
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -143,23 +144,15 @@ def _gauged_sample(
 
 
 def test_columns_are_solved_at_minus_the_stored_wavevector():
-    # SEP 8 section 6.4 and Review Focus 1: the stored axis k^(s) is the internal
-    # convention's, so column c holds the table at q = -k^(s)_c, never +k^(s)_c,
-    # the Nyquist column (stored -pi/dx, solved at +pi/dx) included.
+    # SEP 8 section 6.4: the stored axis k^(s) is the internal convention's, so
+    # column c holds the table at q = -k^(s)_c, never +k^(s)_c, the Nyquist column
+    # (stored -pi/dx, solved at +pi/dx) included.
     k_x, k_y = _SPACE.k_x, _SPACE.k_y
     nyquist = 8  # fftfreq(16)[8] = -0.5: the stored -pi/dx
     assert k_x[nyquist] == -math.pi / (2 * 3e-4 / 16)
     picks = [(1, 0), (nyquist, 0), (3, 2), (nyquist, 4), (13, 5)]  # (i_x, i_y)
     tables = _tables(_BIAXIAL, _TILTED)
     low = int(_ACTIVE[0])  # the largest |q| / k, where the two tables differ most
-
-    # The test bites: the tables at q and -q differ here.
-    q_corner = (-k_x[nyquist], -k_y[4])
-    plus = _gauged_sample(_BIAXIAL, _TILTED, low, q_corner, tables.anchor_bin)
-    minus = _gauged_sample(
-        _BIAXIAL, _TILTED, low, (-q_corner[0], -q_corner[1]), tables.anchor_bin
-    )
-    assert np.max(np.abs(plus - minus)) > 1e-3
 
     for i_x, i_y in picks:
         column = i_x + 16 * i_y  # x fastest
@@ -171,7 +164,10 @@ def test_columns_are_solved_at_minus_the_stored_wavevector():
         wrong = _gauged_sample(
             _BIAXIAL, _TILTED, low, (k_x[i_x], k_y[i_y]), tables.anchor_bin
         )
-        assert not np.array_equal(tables.field_map[column, :, :, low], wrong)
+        # The test bites at every pick: the table at +k^(s) differs by more than
+        # 1e-3 (measured 6.8e-3 at the smallest, column 1, to 5.9e-2 at the corner),
+        # far above the solver's rounding of about 1e-15.
+        assert np.max(np.abs(tables.field_map[column, :, :, low] - wrong)) > 1e-3
 
     q_x, q_y = crystal.crystal_columns(_SPACE)
     assert q_x[nyquist] == math.pi / (2 * 3e-4 / 16)
@@ -182,8 +178,9 @@ def test_columns_are_solved_at_minus_the_stored_wavevector():
 
 
 def test_tables_do_not_depend_on_the_tile_size(monkeypatch):
-    # Decision 12 and Review Focus 6: tiles of one column, of three (which does not
-    # divide the 128 columns) and of all columns give the same tables, bit for bit.
+    # SEP 8 section 6.8 (tables built in bounded tiles): tiles of one column, of three
+    # (which does not divide the 128 columns) and of all columns give the same
+    # tables, bit for bit.
     n_active = _ACTIVE.size
     built = {}
     for columns in (1, 3, _SPACE.n_columns):
@@ -239,7 +236,7 @@ def _reasons(
 
 
 def test_off_mask_samples_carry_no_field():
-    # SEP 8 section 4.5 and Review Focus 2: off M (each of the three reasons) and
+    # SEP 8 section 4.5: off M (each of the three reasons) and
     # outside the active band, F_E and k_z are exactly 0 and the sample is not
     # admitted.
     medium = uniaxial_medium(1.6, 1.5)
@@ -292,9 +289,9 @@ def test_degeneracy_is_checked_before_any_branch_is_solved(monkeypatch):
 
 
 def test_degeneracy_cone_bounds_every_admitted_wave_normal():
-    # Decision 11 and SEP 8 section 4.5: every admitted wave normal of the grid,
-    # inside and outside the product box, lies within the cone. On the 300 um grid the
-    # grid's term bounds it; on the off-mask grid, the mask's.
+    # SEP 8 section 4.5 (the domain of the degeneracy check): every admitted wave
+    # normal of the grid, inside and outside the product box, lies within the cone.
+    # On the 300 um grid the grid's term bounds it; on the off-mask grid, the mask's.
     # The grid's term is nearly reached at the corner column and lowest bin, short of
     # it by the corner branches' indices against n_lo (about 1.55 against 1.5); the
     # mask's is not reached here, as the crowded band takes the samples between f_c
@@ -334,8 +331,8 @@ def test_degeneracy_cone_bounds_every_admitted_wave_normal():
 
 
 def test_an_optic_axis_outside_the_box_but_inside_the_grid_is_refused():
-    # Decision 11: the cone covers the whole stored grid, not the product box. An
-    # optic axis between the box's cone and the grid's cone is refused.
+    # SEP 8 section 4.5: the degeneracy domain covers the whole stored grid, not the
+    # product box. An optic axis between the box's cone and the grid's is refused.
     space = FreeGrid(2e-5, 16, 2e-5, 8)
     principal = _BIAXIAL.principal_permittivity(
         np.linspace(_OMEGA_LOW, _OMEGA_HIGH, _THRESHOLDS.n_band_samples)
@@ -381,7 +378,7 @@ def test_an_optic_axis_outside_the_box_but_inside_the_grid_is_refused():
 
 
 def test_anchor_bin_is_the_nearest_active_bin():
-    # Decision 4 and SEP 8 section 6.3 part 3.
+    # SEP 8 section 6.3 part 3: the anchor is the active bin nearest the frame.
     frame = CrystalFrame.branch("slow", wavelength=1.2e-6)
     target = 2.0 * math.pi * C / 1.2e-6  # as the frame's frequency is formed
     nearest = int(_ACTIVE[np.argmin(np.abs(_GRID.omega[_ACTIVE] - target))])
@@ -416,9 +413,10 @@ def test_anchor_bin_is_the_nearest_active_bin():
 
 
 def test_product_box_at_two_thirds():
-    # Decision 9: |k^(s)_x| <= f max|k_x| and |k^(s)_y| <= f max|k_y| per column. On
-    # the 16-sample x axis max|k_x| = 8 dk, and f = 2/3 admits |k_x| <= 5 dk (5.33
-    # floored); on the 8-sample y axis, |k_y| <= 2 dk (2.67 floored).
+    # SEP 8 sections 5.5 and 6.7, the product margin: |k^(s)_x| <= f max|k_x| and
+    # |k^(s)_y| <= f max|k_y| per column. On the 16-sample x axis max|k_x| = 8 dk, and
+    # f = 2/3 admits |k_x| <= 5 dk (5.33 floored); on the 8-sample y axis,
+    # |k_y| <= 2 dk (2.67 floored).
     two_thirds = 2.0 / 3.0
     box = crystal.product_box(_SPACE, two_thirds).reshape(8, 16)  # (i_y, i_x)
     steps_x = np.abs(np.fft.fftfreq(16) * 16)
@@ -431,3 +429,141 @@ def test_product_box_at_two_thirds():
     for margin in (float(np.nextafter(two_thirds, 1.0)), 0.0, math.nan):
         with pytest.raises(TranslationError, match="product_margin"):
             crystal.product_box(_SPACE, margin)
+
+
+def test_a_sign_ambiguous_sample_is_refused_with_its_grid_sample_and_remedy(
+    monkeypatch,
+):
+    # SEP 8 section 6.3 part 4: an admitted sample whose field's cosine with the
+    # anchor's is below sign_bound is refused. On the off-mask grid with a cutoff
+    # fraction of 0.1, the degeneracy check passes (cone 1.508 + 0.05 < pi/2 from the
+    # axis along x) but p-polarised fields tilted with wave normals up to the cone
+    # turn by more than arccos(0.5) from the anchor's. The refusal names the grid's
+    # column and bin, found here sample by sample with the crystal package alone.
+    medium = uniaxial_medium(1.6, 1.5)
+    steep = dataclasses.replace(_THRESHOLDS, cutoff_fraction=0.1, separation_margin=0.3)
+    with pytest.raises(CrystalError, match="is ambiguous against the anchor") as caught:
+        _tables(medium, _ALONG_X, _WIDE_SPACE, steep)
+    message = str(caught.value)
+    # In tiles of one column the sample is named by its grid column all the same.
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", _ACTIVE.size)
+    with pytest.raises(CrystalError) as tiled:
+        _tables(medium, _ALONG_X, _WIDE_SPACE, steep)
+    assert str(tiled.value) == message
+
+    anchor_bin = crystal.anchor_bin(_FRAME, _GRID)
+
+    def solve(omega, k_x, k_y):
+        return masked_branches(
+            medium.permittivity_lab(omega, _ALONG_X),
+            omega,
+            k_x,
+            k_y,
+            separation_margin=steep.separation_margin,
+            cutoff_fraction=steep.cutoff_fraction,
+        )
+
+    anchor = forward_branches(
+        medium.permittivity_lab(np.array(_GRID.omega[anchor_bin]), _ALONG_X),
+        np.array(_GRID.omega[anchor_bin]),
+        np.array(0.0),
+        np.array(0.0),
+        separation_margin=steep.separation_margin,
+    )
+
+    def refused(masked) -> bool:
+        try:
+            apply_gauge(
+                masked.branches,
+                anchor,
+                admitted=masked.admitted,
+                anchor_tolerance=steep.anchor_tolerance,
+                sign_bound=steep.sign_bound,
+            )
+        except CrystalError:
+            return True
+        return False
+
+    omega = _GRID.omega[_ACTIVE]
+    q_x = 0.0 - np.tile(_WIDE_SPACE.k_x, _WIDE_SPACE.n_y)
+    q_y = 0.0 - np.repeat(_WIDE_SPACE.k_y, _WIDE_SPACE.n_x)
+    columns = np.full(omega.shape, 1.0)
+    column = next(
+        c
+        for c in range(q_x.size)
+        if refused(solve(omega, q_x[c] * columns, q_y[c] * columns))
+    )
+    position = next(
+        b
+        for b in range(omega.size)
+        if refused(
+            solve(np.array(omega[b]), np.array(q_x[column]), np.array(q_y[column]))
+        )
+    )
+    bin_ = int(_ACTIVE[position])
+    assert (column, position) != (0, 0)  # neither index is trivially the first
+    assert f"grid column {column} and frequency bin {bin_} " in message
+    assert (
+        f"q_x = {float(q_x[column])!r} rad/m, q_y = {float(q_y[column])!r} rad/m"
+        in message
+    )
+    assert f"omega = {float(_GRID.omega[bin_])!r} rad/s" in message
+    sample = solve(
+        np.array(_GRID.omega[bin_]), np.array(q_x[column]), np.array(q_y[column])
+    )
+    angles = [
+        math.atan2(math.hypot(q_x[column], q_y[column]), float(k_z))
+        for k_z in sample.branches.k_z
+    ]
+    assert any(
+        f"lies {angle!r} rad from the laboratory z axis" in message for angle in angles
+    )
+    assert "raise cutoff_fraction (now 0.1)" in message
+    assert "n_hi sign_bound = 0.8 (n_hi = 1.6)" in message
+    assert "or lower sign_bound" in message
+
+
+_TILE_PEAK_PER_SAMPLE = 1112.0
+"""B: tracemalloc's peak over one tile's masked branches and gauge, per sample.
+
+Measured at 1328, 10624 and 84992 samples (1116, 1112 and 1112 B), so it scales with
+the tile; the TILE_SAMPLES docstring states it.
+"""
+
+
+def test_one_tile_holds_a_bounded_memory_per_sample(monkeypatch):
+    # SEP 8 section 6.8: the tables are built in bounded tiles, so the peak of a run of
+    # two tiles is one tile's intermediates and the tables, not both tiles'. Two tiles
+    # of 64 columns on the 300 um grid: one tile is 5.91 MB at the measured 1112 B per
+    # sample and the tables 1.07 MB; the run's peak was measured at 6.96 MB, their
+    # sum. The slack, 1.1 on the tile (bound 7.57 MB), covers the allocator's and the
+    # type checker's small extra (the per-sample peak varies by 0.5 % across sizes),
+    # and fails a regression that keeps the previous tile's 275 B per sample (8.4 MB)
+    # or holds 11 % more per sample.
+    n_active = _ACTIVE.size
+    columns = 64
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", columns * n_active)
+    tables_bytes = _SPACE.n_columns * _GRID.n_omega * (48 + 1 + 16)
+    bound = 1.1 * _TILE_PEAK_PER_SAMPLE * columns * n_active + tables_bytes
+    _tables(_BIAXIAL, _TILTED)  # warm caches outside the measurement
+    tracemalloc.start()
+    try:
+        _tables(_BIAXIAL, _TILTED)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak <= bound, (peak, bound)
+    # The tile dominates: the bound is not loose by more than the slack and tables.
+    assert peak > 0.8 * _TILE_PEAK_PER_SAMPLE * columns * n_active, peak
+
+
+def test_other_gauge_refusals_pass_through_unchanged():
+    # SEP 8 section 6.3 part 3: an anchor whose sign is undecided (a component at half
+    # its largest, here the ordinary field turned by psi = arctan(1/2) about z) is
+    # refused by the gauge as it is, not restated as a sample's ambiguity.
+    orientation = CrystalOrientation.from_wave_normal(0.5, 0.0, math.atan(0.5))
+    with pytest.raises(CrystalError, match="of half the largest magnitude") as caught:
+        _tables(uniaxial_medium(1.6, 1.5), orientation)
+    assert "grid column" not in str(caught.value)
+    # Raised once, by the gauge: neither chained from nor raised while handling another.
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
