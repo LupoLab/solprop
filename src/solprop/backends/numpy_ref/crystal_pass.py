@@ -31,19 +31,30 @@ axis ``k^(s) = -q``, columns with x fastest.
 """
 
 import operator
+from dataclasses import dataclass
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float
 
+from solprop import fourier
 from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.backends.numpy_ref.passes.stepping import stage_output
 from solprop.backends.numpy_ref.passes.transforms import to_frequency, to_time
+from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError
 from solprop.nonlinear.quadratic import contract_quadratic
+from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import crystal_tables_of, route_name
 
-__all__ = ["CRYSTAL_LEDGER_ROWS", "CrystalPass", "crystal_ledger"]
+__all__ = [
+    "CRYSTAL_LEDGER_ROWS",
+    "CrystalPass",
+    "MaskShares",
+    "crystal_energy",
+    "crystal_ledger",
+    "off_mask_energy",
+]
 
 CRYSTAL_LEDGER_ROWS = (
     "crystal_scratch",
@@ -58,6 +69,46 @@ CRYSTAL_LEDGER_ROWS = (
 
 The pass's buffers first, then the route's held tables, operator and prefactor
 (:func:`crystal_ledger`)."""
+
+
+@dataclass(frozen=True)
+class MaskShares:
+    r"""Where a quadratic polarisation's spectral content falls (SEP 8 V-E1).
+
+    Four sums of ``nu_m w |P~_k|^2`` over the fine spectrum of the windowed
+    polarisation, classified by the stored sample each part belongs to
+    (:meth:`CrystalPass.mask_shares`). Each is in (C/m^2)^2 times the transverse
+    measure: m^2 (Cartesian), m (line) or 1 (plane wave). The raw transforms carry no
+    sample spacing, so :attr:`total` is ``n_to`` times the node-weighted sum of
+    ``P_k(t)^2`` over the fine time samples; the shares are meant as ratios to it.
+
+    Attributes
+    ----------
+    below : float
+        Fine bins below the lowest active bin, the zero frequency included.
+    above : float
+        Fine bins above the highest active bin, up to the fine Nyquist bin.
+    off_mask : float
+        Active bins at a column whose sample is off the mask ``M``.
+    on_mask : float
+        Active bins at a column whose sample is on ``M``: what the projection keeps.
+
+    Examples
+    --------
+    >>> from solprop.backends.numpy_ref.crystal_pass import MaskShares
+    >>> MaskShares(below=1.0, above=0.5, off_mask=0.25, on_mask=2.25).total
+    4.0
+    """
+
+    below: float
+    above: float
+    off_mask: float
+    on_mask: float
+
+    @property
+    def total(self) -> float:  # numpydoc ignore=RT01
+        """The four shares' sum, in their unit."""
+        return self.below + self.above + self.off_mask + self.on_mask
 
 
 class CrystalPass:
@@ -185,6 +236,11 @@ class CrystalPass:
             None if geometry is None else (geometry.shape[1], geometry.shape[0])
         )
         self._admitted = tables.admitted[:, None, :]
+        # For the mask diagnostic alone: the band, the transverse weights of a sum
+        # over nodes and over columns.
+        self._active = grids.active_mask
+        self._column_weight = tables.column_weight
+        self._node_weight = np.ones(1) if geometry is None else geometry.spatial_weights
         # The in-stage absorbers' factors on the field: each rate is a power rate,
         # so the amplitude takes half of it. The node collar is in-stage under both
         # schemes; the temporal collar only under the "nonlinear" one, the other
@@ -444,6 +500,122 @@ class CrystalPass:
             branch, prefactor, omega_window, inverse_propagator, absorber
         )
 
+    def mask_shares(self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]) -> MaskShares:
+        r"""Return where the quadratic polarisation of a state falls (SEP 8 V-E1).
+
+        A diagnostic, computed only on request: no stage calls it. It repeats
+        :meth:`polarisation`'s steps on the un-cropped fine spectrum of each node
+        chunk, so content above the coarse grid's top is counted, and accumulates
+        four sums of ``nu_m w |P~_k|^2`` (:class:`MaskShares`):
+
+        - ``below`` and ``above``: fine bins ``m`` below the lowest active bin (the
+          zero frequency included) and above the highest one (up to the fine Nyquist
+          bin), summed per node before the forward transverse transform, with the
+          node weight ``w`` (``spatial_weights``; 1 on the plane wave);
+        - ``off_mask`` and ``on_mask``: active bins, after the cropped spectrum is
+          taken to the stored columns, with the column weight ``w``
+          (``column_weight``), split by the mask ``M`` at each (column, bin).
+
+        The one-sided weight ``nu_m`` is 1 at the zero frequency and at the fine
+        Nyquist bin (``n_to`` is even), and 2 elsewhere: for a real ``P(t)`` with
+        raw forward transform ``X``, ``n_to sum_t P(t)^2 = sum_{m=0}^{n_to-1}
+        |X_m|^2`` (Parseval), and ``|X_{n_to-m}| = |X_m|``, so each interior bin
+        stands for itself and its negative frequency; the zero and Nyquist bins have
+        no partner. Across the columns, ``sum_nodes w_node |x|^2 = sum_c w_c
+        |X_c|^2`` with ``w_c = w_node / n_nodes`` (the column weight; the node
+        weights are uniform), so a sum per node and one per column measure the same
+        thing. Hence
+
+        ``total = n_to sum_nodes w_node sum_t sum_k P_k(t)^2``,
+
+        with ``P`` the windowed polarisation of :meth:`polarisation` on the fine
+        time grid. The interior factor 2 of an in-band bin attributes the negative
+        frequency of column ``c`` (that is, column ``-c`` at ``-omega``) to the
+        sample ``(c, omega)``, the stored sample that represents it. The active
+        band is one interval of bins, which the field grid's crop places at the
+        fine grid's own bins, so the three classes cover every fine bin.
+
+        It is not counted in the memory ledger's stage rows, which bound a stage;
+        a caller who runs it holds, beside its own arrays, the pass's scratch
+        (48 B per (column, bin)) and the larger of two things. In the node loop,
+        per node of a chunk, the source pass's buffers (field, products and
+        polarisation, 12 ``n_to`` reals) or the polarisation beside its fine
+        spectrum (6 ``n_to`` reals). In the in-band sums, a Boolean of the samples
+        off ``M`` (1 B per (column, bin)) and the einsum's buffers that cast the
+        mask to float, about 200 KiB whatever the size. The sums are scalars and
+        it never holds a fine volume. Measured with :mod:`tracemalloc` on a
+        16-node line and a 16 x 8 grid with ``n_to = 512`` and 129 bins: the node
+        loop holds 12.0 to 12.6 ``n_to`` reals per node at chunks of 4 or more
+        nodes, as :meth:`polarisation` does, and the einsum 151 to 198 KiB, which
+        is the peak at chunks of one or two nodes. Like the pass, its sums depend
+        on the chunk at rounding level.
+
+        Parameters
+        ----------
+        lab : numpy.ndarray
+            The branch amplitudes in the laboratory picture, complex128, shape
+            ``(n_modes, 2, n_omega)``, in V/m (equal-flux), zero off the mask.
+
+        Returns
+        -------
+        MaskShares
+            The four sums, in (C/m^2)^2 times m^2 (Cartesian), m (line) or 1 (plane
+            wave).
+        """
+        n_modes, _, n_omega = lab.shape
+        scratch = np.empty((3, n_modes, n_omega), dtype=np.complex128)
+        for component in range(3):
+            np.einsum(
+                "cjb,cjb->cb",
+                self._field_map[:, component],
+                lab,
+                out=scratch[component],
+            )
+        shape = self._transverse
+        if shape is not None:
+            for component in range(3):
+                view = scratch[component].reshape(*shape, n_omega)
+                np.fft.ifft2(view, axes=(0, 1), out=view)
+        # n_to is even (the real transforms of a field grid take 2 (n_fo - 1)
+        # samples), so the last bin is the Nyquist bin, which has no partner.
+        one_sided = np.full(self._n_to // 2 + 1, 2.0)
+        one_sided[0] = one_sided[-1] = 1.0
+        active = np.flatnonzero(self._active)
+        lowest = int(self._crop_index[active[0]])
+        highest = int(self._crop_index[active[-1]])
+        below = above = 0.0
+        for first in range(0, n_modes, self._node_chunk):
+            rows = slice(first, first + self._node_chunk)
+            field = to_time(
+                scratch[:, rows].transpose(1, 0, 2),
+                self._crop_index,
+                self._n_to,
+                kind="field",
+            )
+            field *= self._pad_scale
+            polarisation = contract_quadratic(self._d_lab, field)
+            polarisation *= self._t_window
+            del field
+            spectrum = fourier.forward(polarisation, kind="field")
+            del polarisation
+            weight = self._node_weight[rows]
+            below += _weighted_power(spectrum[..., :lowest], one_sided[:lowest], weight)
+            above += _weighted_power(
+                spectrum[..., highest + 1 :], one_sided[highest + 1 :], weight
+            )
+            scratch[:, rows] = spectrum[..., self._crop_index].transpose(1, 0, 2)
+            del spectrum
+        if shape is not None:
+            for component in range(3):
+                view = scratch[component].reshape(*shape, n_omega)
+                np.fft.fft2(view, axes=(0, 1), out=view)
+        # Zero outside the active band, so the mask's two sides below are in band.
+        in_band = np.where(self._active, one_sided[self._crop_index], 0.0)
+        admitted = self._admitted[:, 0, :]
+        on_mask = _masked_power(scratch, admitted, in_band, self._column_weight)
+        off_mask = _masked_power(scratch, ~admitted, in_band, self._column_weight)
+        return MaskShares(below=below, above=above, off_mask=off_mask, on_mask=on_mask)
+
 
 def crystal_ledger(
     problem: PropagationProblem, *, node_chunk: int, absorbing: bool
@@ -545,6 +717,167 @@ def crystal_ledger(
             responses.prefactor_constant,
         ),
     }
+
+
+def crystal_energy(
+    state: Complex[np.ndarray, "n_modes 2 n_omega"],
+    tables: CrystalTables,
+    weights: Float[np.ndarray, " n_omega"],
+) -> float:
+    r"""Return the equal-flux energy of a two-branch state (SEP 8 section 4.4).
+
+    ``U = (eps0 c / 2) sum_{c, j, b} |a_j[c, b]|^2 w_c w_b``: each branch amplitude
+    carries the axial flux ``eps0 c |a|^2 / 2``, and the two branches are
+    flux-orthogonal, so their energies add. ``w_c`` is the column weight and ``w_b``
+    the temporal energy weights. It holds one real volume of ``|a|^2`` (8 B per
+    sample) and NumPy's temporaries of the weighted product.
+
+    Parameters
+    ----------
+    state : numpy.ndarray
+        The branch amplitudes, complex128, shape ``(n_modes, 2, n_omega)``, in V/m,
+        in either picture (the picture's phase does not enter).
+    tables : CrystalTables
+        The route's tables, whose ``column_weight`` is the transverse weight: m^2
+        (Cartesian), m (line) or 1 (plane wave).
+    weights : numpy.ndarray
+        The temporal energy weights, s, shape ``(n_omega,)``:
+        :func:`solprop.fourier.energy_weights` of the field grid.
+
+    Returns
+    -------
+    float
+        The energy: J (Cartesian), J/m (line) or J/m^2 (plane wave).
+
+    Examples
+    --------
+    The plane wave's one column, of unit measure, and four bins, the middle two on
+    the mask; a unit amplitude on one branch at a bin of weight 1e-15 s:
+
+    >>> import numpy as np
+    >>> from solprop._ownership import hold
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
+    >>> from solprop.translate.crystal_tables import CrystalTables
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.01, separation_margin=1e-3, angular_margin=1e-3,
+    ...     birefringence_tolerance=1e-6, n_band_samples=8, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> field_map = np.zeros((1, 3, 2, 4))
+    >>> field_map[0, 0, 0, 1:3] = field_map[0, 1, 1, 1:3] = 1.0
+    >>> tables = CrystalTables(
+    ...     field_map=hold(field_map),
+    ...     admitted=hold(np.array([[False, True, True, False]])),
+    ...     q=hold(np.zeros((1, 2))), column_weight=hold(np.ones(1)),
+    ...     product_box=hold(np.ones(1, bool)), d_lab=hold(np.zeros((3, 6))),
+    ...     spectral_rate=hold(np.zeros(4)), transverse_rate=hold(np.zeros(1)),
+    ...     evanescent_rate=200.0, beta1=1.65 / C, anchor_bin=1,
+    ...     gauge_rule=GAUGE_RULE, frame=CrystalFrame.direct(1.65 / C),
+    ...     thresholds=thresholds)
+    >>> from solprop.backends.numpy_ref.crystal_pass import crystal_energy
+    >>> state = np.zeros((1, 2, 4), complex)
+    >>> state[0, 0, 1] = 1.0
+    >>> f"{crystal_energy(state, tables, np.full(4, 1e-15)):.4e} J/m^2"
+    '1.3272e-18 J/m^2'
+    """
+    column = np.asarray(tables.column_weight)[:, None, None]
+    return 0.5 * EPS0 * C * float(np.sum(column * weights * np.abs(state) ** 2))
+
+
+def off_mask_energy(
+    state: Complex[np.ndarray, "n_modes 2 n_omega"],
+    tables: CrystalTables,
+    weights: Float[np.ndarray, " n_omega"],
+) -> float:
+    r"""Return the energy the sample mask would remove from a state.
+
+    :func:`crystal_energy` of the state's samples off the mask ``M``
+    (``tables.admitted``; SEP 8 section 4.5), in band or outside it: zero for a
+    state on ``M``, as every state of a run is. It holds a masked copy of the state
+    (16 B per sample) beside :func:`crystal_energy`'s buffers.
+
+    Parameters
+    ----------
+    state : numpy.ndarray
+        The branch amplitudes, complex128, shape ``(n_modes, 2, n_omega)``, in V/m.
+    tables : CrystalTables
+        The route's tables: the mask ``admitted`` and the column weight.
+    weights : numpy.ndarray
+        The temporal energy weights, s, shape ``(n_omega,)``.
+
+    Returns
+    -------
+    float
+        The energy off ``M``: J (Cartesian), J/m (line) or J/m^2 (plane wave).
+
+    Examples
+    --------
+    The tables of :func:`crystal_energy`'s example, whose mask admits two of the
+    four bins; ones everywhere:
+
+    >>> import numpy as np
+    >>> from solprop._ownership import hold
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
+    >>> from solprop.translate.crystal_tables import CrystalTables
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.01, separation_margin=1e-3, angular_margin=1e-3,
+    ...     birefringence_tolerance=1e-6, n_band_samples=8, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> field_map = np.zeros((1, 3, 2, 4))
+    >>> field_map[0, 0, 0, 1:3] = field_map[0, 1, 1, 1:3] = 1.0
+    >>> tables = CrystalTables(
+    ...     field_map=hold(field_map),
+    ...     admitted=hold(np.array([[False, True, True, False]])),
+    ...     q=hold(np.zeros((1, 2))), column_weight=hold(np.ones(1)),
+    ...     product_box=hold(np.ones(1, bool)), d_lab=hold(np.zeros((3, 6))),
+    ...     spectral_rate=hold(np.zeros(4)), transverse_rate=hold(np.zeros(1)),
+    ...     evanescent_rate=200.0, beta1=1.65 / C, anchor_bin=1,
+    ...     gauge_rule=GAUGE_RULE, frame=CrystalFrame.direct(1.65 / C),
+    ...     thresholds=thresholds)
+    >>> from solprop.backends.numpy_ref.crystal_pass import (
+    ...     crystal_energy, off_mask_energy)
+    >>> state = np.ones((1, 2, 4), complex)
+    >>> weights = np.full(4, 1e-15)
+    >>> bool(off_mask_energy(state, tables, weights)
+    ...      == crystal_energy(state, tables, weights) / 2.0)
+    True
+    """
+    off = np.where(~tables.admitted[:, None, :], state, 0.0)
+    return crystal_energy(off, tables, weights)
+
+
+def _weighted_power(
+    spectrum: Complex[np.ndarray, "n_nodes 3 n_bins"],
+    bins: Float[np.ndarray, " n_bins"],
+    nodes: Float[np.ndarray, " n_nodes"],
+) -> float:
+    """Return ``sum nodes * bins * |spectrum|^2``, holding no copy of `spectrum`.
+
+    Its real and imaginary parts are strided views, which the einsum reads in place.
+    """
+    real, imaginary = np.real(spectrum), np.imag(spectrum)
+    return float(
+        np.einsum("nkm,nkm,m,n->", real, real, bins, nodes)
+        + np.einsum("nkm,nkm,m,n->", imaginary, imaginary, bins, nodes)
+    )
+
+
+def _masked_power(
+    spectrum: Complex[np.ndarray, "3 n_modes n_omega"],
+    mask: Bool[np.ndarray, "n_modes n_omega"],
+    bins: Float[np.ndarray, " n_omega"],
+    columns: Float[np.ndarray, " n_modes"],
+) -> float:
+    """Return ``sum mask * columns * bins * |spectrum|^2``, holding no copy of it.
+
+    The Boolean is cast to float in the einsum's buffers, never as a whole array.
+    """
+    real, imaginary = np.real(spectrum), np.imag(spectrum)
+    return float(
+        np.einsum("kcb,kcb,cb,b,c->", real, real, mask, bins, columns)
+        + np.einsum("kcb,kcb,cb,b,c->", imaginary, imaginary, mask, bins, columns)
+    )
 
 
 def _held(*arrays: np.ndarray | None) -> int:

@@ -53,7 +53,11 @@ from backends.crystal_runs import (
 from bounds import assert_within, fft_bound
 from builders import uniaxial_medium
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
-from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+from solprop.backends.numpy_ref.crystal_pass import (
+    CrystalPass,
+    crystal_energy,
+    off_mask_energy,
+)
 from solprop.boundaries import absorber
 from solprop.constants import EPS0, C
 from solprop.fourier import energy_weights
@@ -623,3 +627,343 @@ def test_temporal_absorber_energy_follows_the_collar(scheme):
     # The next order is smaller by about L max(alpha) = 0.13: half the leading
     # order bounds it (measured remainders 0.05 and 0.10 of it).
     assert abs(found - (analytic - deficit)) <= 0.5 * deficit
+
+
+# The off-mask diagnostic and the energy functions (SEP 8 V-E1, section 4.4).
+
+_VOIGT = np.array([[0, 5, 4], [5, 1, 3], [4, 3, 2]])
+"""The contracted index of each (j, k) pair: (xx, yy, zz, yz, xz, xy)."""
+
+
+def _on_mask_state(problem, seed: int) -> np.ndarray:
+    """A random state of unit scale at every sample on M, zero off it."""
+    return np.where(_admitted(problem), _random_state(problem, seed), 0.0)
+
+
+def _node_polarisation(problem, state: np.ndarray) -> np.ndarray:
+    """The windowed polarisation at each node on the fine time grid, (n_nodes, 3, n_to).
+
+    Synthesised per sample, carried to the nodes and to time with NumPy's own
+    transforms times the pad scale, and contracted with the full tensor as an explicit
+    triple sum.
+    """
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    grids = problem.grids
+    spectrum = np.einsum("ckjb,cjb->ckb", tables.field_map, state)
+    nodes = _to_nodes(problem, spectrum)
+    fine = np.zeros((*nodes.shape[:2], grids.n_to // 2 + 1), dtype=complex)
+    fine[..., grids.crop_index] = nodes
+    field = grids.pad_scale * np.fft.irfft(fine, grids.n_to, axis=-1)
+    tensor = tables.d_lab[:, _VOIGT]
+    polarisation = 2.0 * EPS0 * np.einsum("ijk,njt,nkt->nit", tensor, field, field)
+    return polarisation * grids.t_window_fine
+
+
+def _node_weights(problem) -> np.ndarray:
+    """Each node's transverse measure: m^2, m, or 1 on the plane wave."""
+    geometry = problem.transform.geometry
+    return np.ones(1) if geometry is None else np.asarray(geometry.spatial_weights)
+
+
+def _direct_shares(problem, state: np.ndarray) -> dict[str, float]:
+    """The four shares from the two-sided spectrum of the whole fine volume.
+
+    The polarisation's full three-dimensional transform (transverse fft2, temporal
+    complex fft) has every (column, fine bin) pair, at negative frequencies too. By
+    Parseval its squared magnitudes times the column weight sum to ``n_to`` times the
+    node-weighted sum of P^2. Each pair is classified by the stored sample that
+    represents it: (c, m) itself for ``m <= n_to / 2``, else its conjugate partner
+    (-c, n_to - m), the same light seen from the one-sided spectrum. No one-sided
+    weight enters.
+    """
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    grids = problem.grids
+    n_to = grids.n_to
+    full = np.fft.fft(_node_polarisation(problem, state), axis=-1)
+    columns = _to_columns(problem, full)
+    power = np.sum(np.abs(columns) ** 2, axis=1)  # (n_modes, n_to)
+    geometry = problem.transform.geometry
+    n_x, n_y = (1, 1) if geometry is None else geometry.shape
+    column = np.arange(n_x * n_y)
+    partner = ((-(column // n_x)) % n_y) * n_x + (-(column % n_x)) % n_x
+    m = np.arange(n_to)
+    negative = m > n_to // 2
+    stored_column = np.where(negative[None, :], partner[:, None], column[:, None])
+    stored_bin = np.broadcast_to(np.where(negative, n_to - m, m), power.shape)
+    active = np.flatnonzero(grids.active_mask)
+    lowest, highest = grids.crop_index[active[0]], grids.crop_index[active[-1]]
+    admitted = np.zeros((n_x * n_y, n_to // 2 + 1), dtype=bool)
+    admitted[:, grids.crop_index] = tables.admitted
+    on = admitted[stored_column, stored_bin]
+    in_band = (stored_bin >= lowest) & (stored_bin <= highest)
+    weighted = tables.column_weight[:, None] * power
+    return {
+        "below": float(np.sum(weighted[stored_bin < lowest])),
+        "above": float(np.sum(weighted[stored_bin > highest])),
+        "off_mask": float(np.sum(weighted[in_band & ~on])),
+        "on_mask": float(np.sum(weighted[in_band & on])),
+    }
+
+
+def _shares_bound(problem) -> float:
+    """Rounding of a share relative to the total (class R).
+
+    Two transform pairs, temporal (n_to) and transverse (n_modes), each within
+    fft_bound, between two evaluations of P~; a factor of 4 for the quadratic product
+    (as in the pass's brute-force test) and 2 more for the squared magnitude. An FFT's
+    error is normwise, so a share's error is relative to the total, not to itself.
+    """
+    return 8.0 * (fft_bound(problem.grids.n_to) + fft_bound(problem.shape[0]))
+
+
+@pytest.mark.parametrize(("kind", "off_mask"), CONFIGURATIONS)
+def test_mask_shares_against_a_direct_sum(kind, off_mask):
+    # SEP 8 V-E1 (second half), section 4.5: where the polarisation's spectral
+    # content falls, below the active band, above it, in band off M, on M, against
+    # a direct classification of the whole fine volume's two-sided spectrum.
+    problem, _ = make_crystal_problem(kind, off_mask=off_mask)
+    state = _on_mask_state(problem, seed=7)
+    found = CrystalPass(problem, node_chunk=5).mask_shares(state)
+    expected = _direct_shares(problem, state)
+    total = sum(expected.values())
+    bound = _shares_bound(problem)
+    for name, value in expected.items():
+        assert abs(getattr(found, name) - value) <= bound * total, name
+    if kind == "plane_wave":
+        # M covers the whole active band at q = 0: nothing in band is off M, by
+        # construction, not by rounding.
+        assert found.off_mask == 0.0
+    else:
+        # Measured 0.082 (line) and 0.113 (Cartesian) of the total: the polarisation
+        # of a state on M puts a share well above zero on in-band samples off M.
+        assert found.off_mask > 0.05 * found.total
+
+
+@pytest.mark.parametrize(("kind", "off_mask"), CONFIGURATIONS)
+def test_mask_shares_sum_to_the_real_space_total(kind, off_mask):
+    # SEP 8 V-E1 (second half): the four shares add up to the polarisation's energy
+    # on the fine grid, n_to sum_nodes w_node sum_t sum_k P_k^2 (Parseval, with the
+    # one-sided weights 1 at zero frequency and the fine Nyquist bin, 2 elsewhere).
+    problem, _ = make_crystal_problem(kind, off_mask=off_mask)
+    state = _on_mask_state(problem, seed=8)
+    found = CrystalPass(problem, node_chunk=3).mask_shares(state)
+    polarisation = _node_polarisation(problem, state)
+    weights = _node_weights(problem)
+    expected = problem.grids.n_to * float(
+        np.sum(weights[:, None, None] * polarisation**2)
+    )
+    assert found.total == pytest.approx(expected, rel=_shares_bound(problem), abs=0.0)
+
+
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_mask_shares_are_chunk_invariant(kind):
+    # SEP 8 section 6.7: the shares are sums over node chunks, so any chunk gives the
+    # same shares, to the rounding of one temporal transform pair per node (the
+    # batched transforms' last bits depend on the chunk, as the pass's do), relative
+    # to the total.
+    problem, _ = make_crystal_problem(kind, off_mask=True)
+    state = _on_mask_state(problem, seed=9)
+    reference = CrystalPass(problem, node_chunk=problem.shape[0]).mask_shares(state)
+    bound = 2.0 * fft_bound(problem.grids.n_to)
+    for chunk in (1, 3):
+        found = CrystalPass(problem, node_chunk=chunk).mask_shares(state)
+        for name in ("below", "above", "off_mask", "on_mask"):
+            difference = abs(getattr(found, name) - getattr(reference, name))
+            assert difference <= bound * reference.total, (chunk, name)
+
+
+SH_WAVELENGTH = WAVELENGTH / 2.0
+"""The second harmonic of the 1030 nm pulse, m: inside the nonlinear grid's band."""
+
+
+def _d22_medium():
+    """Constant indices 1.66 and 1.55, ``d22 = 2 pm/V`` alone (a test value)."""
+    d = np.zeros((3, 6))
+    d[1, 1] = 2e-12
+    return uniaxial_medium(1.66, 1.55, d)
+
+
+def _fundamental_and_harmonic(admitted, box, grid, space):
+    """150 fs ordinary pulses at 1030 nm and 515 nm, 1e8 V/m peak each."""
+    fundamental, harmonic = (
+        quasi_cw_launch(branch=0, wavelength=wavelength, fwhm=150e-15, peak_field=1e8)
+        for wavelength in (WAVELENGTH, SH_WAVELENGTH)
+    )
+    return fundamental(admitted, box, grid, space) + harmonic(
+        admitted, box, grid, space
+    )
+
+
+@functools.cache
+def _d22_case() -> CrystalCase:
+    """The plane wave in the d22 medium on the nonlinear grid (409 to 5953 nm)."""
+    return crystal_case(
+        PlaneWaveGrid(),
+        _d22_medium(),
+        ORIENTATION,
+        _fundamental_and_harmonic,
+        frame=crystal_cases.FRAME,
+        length=LENGTH,
+        steps=2,
+    )
+
+
+def _single_band(problem, state: np.ndarray, wavelength: float) -> np.ndarray:
+    """The state restricted to a 100 nm band about a wavelength."""
+    omega = np.asarray(problem.grids.omega)
+    low = 2.0 * math.pi * C / (wavelength + 50e-9)
+    high = 2.0 * math.pi * C / (wavelength - 50e-9)
+    return np.where((omega >= low) & (omega <= high), state, 0.0)
+
+
+def test_mask_shares_see_rectification_and_the_third_harmonic():
+    # SEP 8 V-E1 (second half), section 6.7: on the plane wave with d22, a 1030 nm
+    # pulse alone drives rectification (below the band, which starts at 5953 nm) and
+    # its second harmonic (515 nm, in band); a quadratic response has no third
+    # harmonic of one pulse. With the 515 nm pulse beside it the sum frequency,
+    # 343 nm, lies above the band's top (409 nm).
+    case = _d22_case()
+    problem = case.translation.problem
+    state = problem.initial.field0
+    crystal_pass = CrystalPass(problem, node_chunk=1)
+    both = crystal_pass.mask_shares(state)
+    alone = crystal_pass.mask_shares(_single_band(problem, state, WAVELENGTH))
+    # Equal envelopes e(t) on cos(omega t) and cos(2 omega t): P is 2 eps0 d22 times
+    # E^2 = e^2 [1 + cos(omega t) + cos(3 omega t) + cos(2 omega t) / 2 + cos(4
+    # omega t) / 2] (the 1030 nm pulse alone: e^2 [1 + cos(2 omega t)] / 2). Every
+    # term carries the same e^4, so the shares of sum_t P^2 are the mean squares 1,
+    # 1/2, 1/2, 1/8, 1/8 over 9/4: DC 4/9 below the band; 3 omega and 4 omega (257
+    # nm) 5/18 above it; omega and 2 omega 5/18 in band. Alone: DC 2/3, 2 omega 1/3,
+    # nothing above. Each product lies at least 14 of its spectral 1/e widths
+    # (4 sqrt(ln 2) / 150 fs = 2.2e13 rad/s) from the band's edges, so the tails
+    # across them are below 1e-80 and the ratios hold to rounding: measured 1e-16,
+    # bounded by the FFT pair's fft_bound.
+    bound = fft_bound(problem.grids.n_to)
+    expected = {"below": 4 / 9, "above": 5 / 18, "off_mask": 0.0, "on_mask": 5 / 18}
+    for name, share in expected.items():
+        assert getattr(both, name) / both.total == pytest.approx(share, abs=bound)
+    expected = {"below": 2 / 3, "above": 0.0, "off_mask": 0.0, "on_mask": 1 / 3}
+    for name, share in expected.items():
+        assert getattr(alone, name) / alone.total == pytest.approx(share, abs=bound)
+    # Nothing is off M, exactly: M covers the active band at q = 0.
+    assert both.off_mask == alone.off_mask == 0.0
+
+
+def test_mask_shares_cost_nothing_in_a_stage(monkeypatch):
+    # SEP 8 section 6.8: the diagnostic runs only on request; a run never calls it.
+    def _refuse(*args, **kwargs):
+        raise AssertionError("mask_shares called in a run")
+
+    monkeypatch.setattr(CrystalPass, "mask_shares", _refuse)
+    case = _d22_case()
+    final = run_final(case)
+    assert np.all(np.isfinite(final))
+    assert energy(final, case) > 0.0
+
+
+@pytest.mark.parametrize(
+    ("kind", "chunk"), [("line", 1), ("line", 4), ("cartesian", 1), ("cartesian", 16)]
+)
+def test_mask_shares_memory_peak(kind, chunk):
+    # SEP 8 section 6.8: the diagnostic holds the pass's scratch (48 B per (column,
+    # bin)) and the larger of: per node of a chunk the source pass's buffers (field,
+    # products, polarisation), bounded at 12.6 n_to reals, the pass's own measured
+    # peak; or a Boolean of the samples off M (1 B per (column, bin)) beside the
+    # einsum's casting buffers, a fixed 200 KiB (measured 151 to 198 KiB). Never a
+    # fine volume. 5 % slack for the allocator's bookkeeping.
+    problem, _ = make_crystal_problem(kind, off_mask=True)
+    n_modes, _, n_omega = problem.shape
+    state = _on_mask_state(problem, seed=10)
+    crystal_pass = CrystalPass(problem, node_chunk=chunk)
+    crystal_pass.mask_shares(state)
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        crystal_pass.mask_shares(state)
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+    samples = n_modes * n_omega
+    nodes = 12.6 * 8 * problem.grids.n_to * chunk
+    limit = 48 * samples + max(nodes, samples + 200 * 1024)
+    assert peak <= 1.05 * limit
+
+
+def _helper_case(kind: CrystalKind, off_mask: bool) -> CrystalCase:
+    """The builder's configuration as the run helpers' case, for their energy."""
+    translation = make_crystal_problem(kind, off_mask=off_mask)
+    tables = crystal_tables_of(translation.problem.route)
+    assert tables is not None
+    configuration = crystal_cases.crystal_case(kind, off_mask=off_mask)
+    return CrystalCase(
+        translation, GRID, configuration.space, configuration.medium, tables
+    )
+
+
+def _energy_weights() -> np.ndarray:
+    return energy_weights(GRID.n_omega, GRID.dt, kind="field")
+
+
+@pytest.mark.parametrize(("kind", "off_mask"), CONFIGURATIONS)
+def test_crystal_energy_equals_the_helper(kind, off_mask):
+    # SEP 8 section 4.4: U = eps0 c / 2 sum |a|^2 w_c w_b, in J/m^2, J/m or J. The
+    # builder scales each launch to its configuration's energy, which the launch
+    # energy test confirms independently from the Poynting flux of the re-solved
+    # branch fields.
+    case = _helper_case(kind, off_mask)
+    tables = case.tables
+    launch = case.translation.problem.initial.field0
+    found = crystal_energy(launch, tables, _energy_weights())
+    # The same sum in the same order: rounding of the scaling alone (a few eps).
+    assert found == pytest.approx(energy(launch, case), rel=1e-14, abs=0.0)
+    expected = crystal_cases.crystal_case(kind, off_mask=off_mask).energy
+    # Two pairwise sums of 4128 to 33024 terms and the builder's square-root scale.
+    assert found == pytest.approx(expected, rel=1e-14, abs=0.0)
+
+
+def test_crystal_energy_of_a_gaussian_pulse():
+    # SEP 8 section 4.4: on the plane wave, eps0 c times the integral of e(t)^2, for
+    # e = peak exp(-2 ln2 t^2 / tau^2) cos(omega t): eps0 c peak^2 tau sqrt(pi / (4
+    # ln2)) / 2. The 1 ps window truncates it below 1e-30; the coarse band holds the
+    # spectrum to 1e-30. Each pulse alone, then both, whose cross term vanishes
+    # (spectra 1e3 widths apart).
+    case = _d22_case()
+    problem = case.translation.problem
+    weights = energy_weights(case.grid.n_omega, case.grid.dt, kind="field")
+    peak, fwhm = 1e8, 150e-15
+    single = 0.5 * EPS0 * C * peak**2 * fwhm * math.sqrt(math.pi / (4 * math.log(2)))
+    state = problem.initial.field0
+    for wavelength in (WAVELENGTH, SH_WAVELENGTH):
+        pulse = _single_band(problem, state, wavelength)
+        found = crystal_energy(pulse, case.tables, weights)
+        assert found == pytest.approx(single, rel=1e-10, abs=0.0)
+    found = crystal_energy(state, case.tables, weights)
+    assert found == pytest.approx(2.0 * single, rel=1e-10, abs=0.0)
+
+
+@pytest.mark.parametrize(("kind", "off_mask"), CONFIGURATIONS)
+def test_off_mask_energy_counts_only_off_mask(kind, off_mask):
+    # SEP 8 sections 4.4 and 4.5: the energy M would remove from a state. A launch
+    # lies on M (translation refuses one that does not), so it is zero; a state of
+    # ones has eps0 c / 2 times twice (two branches) the weights summed off M.
+    case = _helper_case(kind, off_mask)
+    tables = case.tables
+    weights = _energy_weights()
+    launch = case.translation.problem.initial.field0
+    assert off_mask_energy(launch, tables, weights) == 0.0
+    ones = np.ones(case.translation.problem.shape, dtype=complex)
+    off = ~tables.admitted
+    expected = EPS0 * C * float(np.sum((tables.column_weight[:, None] * weights)[off]))
+    # One sum of up to 33024 terms each way, in different orders.
+    found = off_mask_energy(ones, tables, weights)
+    assert found == pytest.approx(expected, rel=1e-13, abs=0.0)
+    # Additive: the launch on M and ones off M.
+    mixed = np.where(_on_branches(tables.admitted), launch, 1.0)
+    assert off_mask_energy(mixed, tables, weights) == pytest.approx(
+        expected, rel=1e-13, abs=0.0
+    )
+    assert crystal_energy(mixed, tables, weights) == pytest.approx(
+        expected + crystal_energy(launch, tables, weights), rel=1e-13, abs=0.0
+    )
