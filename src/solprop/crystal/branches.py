@@ -36,6 +36,12 @@ reads as the equation it comes from. For a real symmetric ``eps`` and real ``q``
 - :func:`forward_branches` solves the eigenproblem of ``K`` and returns the two
   forward roots with their equal-flux fields, :class:`ForwardBranches`, which also
   records the ``omega`` and ``q`` of each sample.
+- :func:`masked_branches` decides the sample mask of SEP 8 section 4.5 (conditions 2
+  and 3) per sample instead of refusing, and returns, as :class:`MaskedBranches`, the
+  branches on the mask, zeros off it, and the reason of each sample
+  (:data:`BRANCH_ADMITTED`, :data:`BRANCH_EVANESCENT`, :data:`BRANCH_BELOW_CUTOFF`,
+  :data:`BRANCH_CROWDED`). Both functions run one core, and the Ritz step below runs
+  on the admitted samples only.
 - :func:`source_map` is ``omega / (2 eps0 c) F_E^T``, which turns a polarisation
   into the drive of each branch (SEP 8 sections 4.3 and 4.4), at the ``omega`` the
   table records.
@@ -93,19 +99,26 @@ invariant subspace, so that nothing depends on how close the two forward roots a
 """
 
 from dataclasses import dataclass
+from typing import Final, NamedTuple
 
 import numpy as np
-from jaxtyping import Float
+from jaxtyping import Bool, Float, UInt8
 
-from solprop._validation import positive, real_finite
+from solprop._validation import finite, positive, real_finite
 from solprop.constants import EPS0, C
 from solprop.exceptions import CrystalError
 
 __all__ = [
+    "BRANCH_ADMITTED",
+    "BRANCH_BELOW_CUTOFF",
+    "BRANCH_CROWDED",
+    "BRANCH_EVANESCENT",
     "FLUX_FORM",
     "ForwardBranches",
+    "MaskedBranches",
     "berreman_matrices",
     "forward_branches",
+    "masked_branches",
     "source_map",
 ]
 
@@ -310,7 +323,7 @@ class ForwardBranches:
     Attributes
     ----------
     k_z : numpy.ndarray
-        The forward roots ``k_{z,j}`` in rad/m, shape (..., 2), real.
+        The forward roots ``k_{z,j}`` in 1/m (rad/m), shape (..., 2), real.
     electric : numpy.ndarray
         The field map ``F_E = [e_0 e_1]``, dimensionless, shape (..., 3, 2), real,
         with ``(e_j x h_j)_z / 2 = eps0 c / 2``.
@@ -431,92 +444,211 @@ def forward_branches(
     ['0.666667', '0.666667']
     """
     margin = positive(separation_margin, "separation_margin", CrystalError)
-    k_matrix, _ = berreman_matrices(permittivity, omega, k_x, k_y)
-    # The flux arguments rest on G K being Hermitian, which needs eps symmetric.
-    eps_input = np.asarray(permittivity, dtype=np.float64)
-    asymmetry = float(
-        np.max(np.abs(eps_input - np.swapaxes(eps_input, -1, -2)), initial=0.0)
-    )
-    if asymmetry != 0.0:
-        msg = (
-            "permittivity must be exactly symmetric (as CrystalMedium.permittivity_lab "
-            f"returns it), got a largest |eps - eps^T| of {asymmetry!r}"
-        )
-        raise CrystalError(msg)
-    # A transparent crystal; otherwise the flux arguments fail and a sample would be
-    # misreported as evanescent.
-    smallest = float(np.min(np.linalg.eigvalsh(eps_input), initial=np.inf))
-    if smallest <= 0.0:
-        msg = (
-            "permittivity must be positive definite, got a smallest eigenvalue of "
-            f"{smallest!r}"
-        )
-        raise CrystalError(msg)
-
-    batch = k_matrix.shape[:-2]
-    eps = np.broadcast_to(eps_input, (*batch, 3, 3)).reshape(-1, 3, 3)
-    # The table records the samples' coordinates as given, broadcast, in copies of
-    # their own so that the caller's arrays can change without changing the table.
-    solved_at = tuple(
-        np.array(np.broadcast_to(np.asarray(value, dtype=np.float64), batch))
-        for value in (omega, k_x, k_y)
-    )
-    omega, k_x, k_y = (value.reshape(-1) for value in solved_at)
-    k_0 = omega / C
-    # Rule 2 of SEP 8 section 6.1: with Z0 H in place of H every entry of K is of
-    # order omega / c, so the eigensolver's balancing and error are on one scale.
-    scaled = (
-        k_matrix.reshape(-1, 4, 4)
-        * _IMPEDANCE_SCALE[:, None]
-        / _IMPEDANCE_SCALE[None, :]
-    )
-    roots, vectors = np.linalg.eig(scaled)
-
-    # Rule 1: rank by flux, the real roots first; the two leading must both be real
-    # with positive flux, otherwise a forward root is evanescent.
-    flux = _flux_products(np.conj(vectors), vectors)
-    real = np.abs(roots.imag) <= _REAL_ROOT_TOLERANCE * k_0[:, None]
-    ranking = np.argsort(np.where(real, -flux, np.inf), axis=-1)
-    forward, backward = ranking[:, :2], ranking[:, 2:]
-    propagating = np.take_along_axis(real & (flux > 0.0), forward, axis=-1)
-    evanescent = ~np.all(propagating, axis=-1)
-    if np.any(evanescent):
-        _, sample = _first_sample(evanescent, omega, k_x, k_y)
+    roots = _classified_roots(permittivity, omega, k_x, k_y)
+    if np.any(roots.evanescent):
+        _, sample = _first_sample(roots.evanescent, roots.omega, roots.k_x, roots.k_y)
         msg = f"a forward root must be propagating, got an evanescent one {sample}"
         raise CrystalError(msg)
-    forward_roots = np.take_along_axis(roots.real, forward, axis=-1)
-    backward_roots = np.take_along_axis(roots.real, backward, axis=-1)
-    separation = (
-        np.min(forward_roots, axis=-1) - np.max(backward_roots, axis=-1)
-    ) / k_0
-    crowded = separation < margin
+    crowded = roots.separation < margin
     if np.any(crowded):
-        first, sample = _first_sample(crowded, omega, k_x, k_y)
+        first, sample = _first_sample(crowded, roots.omega, roots.k_x, roots.k_y)
         msg = (
             "the forward and backward roots must be separated by at least "
             f"separation_margin = {margin!r} times omega / c, got "
-            f"{float(separation[first])!r} times omega / c {sample}"
+            f"{float(roots.separation[first])!r} times omega / c {sample}"
         )
         raise CrystalError(msg)
+    k_z, electric, magnetic = _ritz_branches(roots, np.ones_like(crowded))
+    return _read_only_table(roots.batch, k_z, electric, magnetic, roots.solved_at)
 
-    subspace = _forward_subspace(scaled, backward_roots)
-    try:
-        k_z, branch_vectors = _ritz_pairs(scaled, subspace)
-    except np.linalg.LinAlgError as error:
-        # The forward subspace of separated, propagating roots carries positive flux,
-        # so its flux Gram matrix is positive definite and the Cholesky step cannot
-        # fail on a sample that passed the checks above; if it does, the sample is
-        # named here rather than left to NumPy's error. The least definite is named.
-        gram = np.swapaxes(subspace, -1, -2) @ FLUX_FORM @ subspace
-        smallest = np.linalg.eigvalsh(0.5 * (gram + np.swapaxes(gram, -1, -2)))[:, 0]
-        first, sample = _first_sample(smallest == np.min(smallest), omega, k_x, k_y)
+
+BRANCH_ADMITTED: Final = 0
+"""Reason code of a sample on the mask (SEP 8 section 4.5)."""
+
+BRANCH_EVANESCENT: Final = 1
+"""Reason code of a sample with an evanescent forward root (section 4.5, condition 2).
+
+The two leading roots by flux are not both real with positive flux (section 6.1,
+rule 1).
+"""
+
+BRANCH_BELOW_CUTOFF: Final = 2
+"""Reason code of a sample with a forward root at or below the cutoff fraction.
+
+Condition 2 of SEP 8 section 4.5: the smaller forward root ``k_z`` is at most the
+cutoff fraction times ``omega / c``. A forward-flux root with a negative ``k_z`` is
+below every cutoff fraction.
+"""
+
+BRANCH_CROWDED: Final = 3
+"""Reason code of a sample whose forward and backward roots are not separated.
+
+Condition 3 of SEP 8 section 4.5: the signed separation, the smallest forward-flux
+root minus the largest backward-flux root in units of ``omega / c``, is below the
+separation margin.
+"""
+
+
+@dataclass(frozen=True, eq=False)
+class MaskedBranches:
+    """The forward branches on the sample mask, and why each other sample is off it.
+
+    The mask ``M`` of SEP 8 section 4.5, conditions 2 and 3: a sample is on it when
+    both forward roots are propagating, the smaller is above the cutoff fraction and
+    the forward and backward pairs are separated by the margin. Off the mask the
+    table's roots and fields are exactly zero (``F_E = 0``: no field is synthesised
+    and no source is projected there), while its ``omega``, ``k_x`` and ``k_y`` are
+    the inputs at every sample. The arrays are read-only. Two instances compare and
+    hash by identity, as :class:`ForwardBranches` does.
+
+    Attributes
+    ----------
+    admitted : numpy.ndarray
+        Whether each sample is on the mask, bool, shape (...).
+    reason : numpy.ndarray
+        The first condition each sample fails, as ``uint8``, shape (...): one of
+        :data:`BRANCH_ADMITTED`, :data:`BRANCH_EVANESCENT`,
+        :data:`BRANCH_BELOW_CUTOFF` and :data:`BRANCH_CROWDED`, in that order of
+        precedence.
+    branches : ForwardBranches
+        The branches of the admitted samples, as :func:`forward_branches` returns
+        them, and zero roots and fields at every other sample.
+
+    Examples
+    --------
+    An isotropic medium of index 1.5 at normal incidence and beyond its cutoff:
+
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import masked_branches
+    >>> omega = np.full(2, 2 * np.pi * C / 1e-6)
+    >>> masked = masked_branches(
+    ...     1.5**2 * np.eye(3), omega, np.array([0.0, 1.6]) * omega / C, np.zeros(2),
+    ...     separation_margin=1e-3, cutoff_fraction=0.01,
+    ... )
+    >>> masked.admitted, masked.reason
+    (array([ True, False]), array([0, 1], dtype=uint8))
+    >>> masked.branches.k_z[1], masked.branches.electric[1].any()
+    (array([0., 0.]), np.False_)
+    """
+
+    admitted: Bool[np.ndarray, "..."]
+    reason: UInt8[np.ndarray, "..."]
+    branches: ForwardBranches
+
+
+def masked_branches(
+    permittivity: Float[np.ndarray, "... 3 3"],
+    omega: Float[np.ndarray, "..."],
+    k_x: Float[np.ndarray, "..."],
+    k_y: Float[np.ndarray, "..."],
+    *,
+    separation_margin: float,
+    cutoff_fraction: float,
+) -> MaskedBranches:
+    """Return the forward branches on the sample mask, and a reason for every sample.
+
+    The mask conditions 2 and 3 of SEP 8 section 4.5, decided per sample. In order of
+    precedence a sample is :data:`BRANCH_EVANESCENT` if its two leading roots by flux
+    are not both real with positive flux (section 6.1, rule 1);
+    :data:`BRANCH_BELOW_CUTOFF` if its smaller forward root is at most
+    `cutoff_fraction` times ``omega / c``; :data:`BRANCH_CROWDED` if its signed
+    separation (the smallest forward-flux root minus the largest backward-flux root,
+    in units of ``omega / c``) is below `separation_margin`; and admitted otherwise.
+    A forward-flux root with a negative ``k_z`` is therefore off the mask at every
+    cutoff fraction, though :func:`forward_branches`, which has no cutoff, admits it.
+    An admitted sample's branches are those :func:`forward_branches` returns for it;
+    the other samples' are zero. No sample raises. All arguments broadcast over their
+    leading axes.
+
+    Parameters
+    ----------
+    permittivity : numpy.ndarray
+        The relative permittivity tensor in the laboratory frame, dimensionless,
+        shape (..., 3, 3): real, finite, exactly symmetric and positive definite, as
+        for :func:`forward_branches`.
+    omega : numpy.ndarray
+        The angular frequency in rad/s, shape (...), finite and positive.
+    k_x : numpy.ndarray
+        The ``x`` component of ``q`` in 1/m (optics convention), shape (...), real
+        and finite.
+    k_y : numpy.ndarray
+        The ``y`` component of ``q`` in 1/m, shape (...), real and finite.
+    separation_margin : float
+        The least admitted signed separation, in units of ``omega / c``; finite and
+        positive. SEP 8 gives it no value yet (its Appendix E), so the caller states
+        it.
+    cutoff_fraction : float
+        A sample whose smaller forward root ``k_z`` is at most this fraction of
+        ``omega / c`` is off the mask; finite and non-negative. SEP 8 gives it no
+        value yet (its Appendix E), so the caller states it.
+
+    Returns
+    -------
+    MaskedBranches
+        The mask, the reasons and the branches, with the leading shape of all four
+        arguments broadcast together.
+
+    Raises
+    ------
+    CrystalError
+        For the whole call, never for one sample: as :func:`forward_branches` for
+        malformed arguments, an asymmetric or indefinite permittivity or a separation
+        margin that is not finite and positive, and if `cutoff_fraction` is not finite
+        and non-negative.
+
+    Examples
+    --------
+    An isotropic medium of index 1.5, its roots ``+-0.05 omega / c`` near cutoff: off
+    the mask below a cutoff fraction of 0.1, and crowded at a margin of 0.2.
+
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import BRANCH_BELOW_CUTOFF, masked_branches
+    >>> omega = np.array(2 * np.pi * C / 1e-6)
+    >>> k_x = np.sqrt(1.5**2 - 0.05**2) * omega / C
+    >>> def reason(cutoff, margin):
+    ...     return masked_branches(
+    ...         1.5**2 * np.eye(3), omega, k_x, np.array(0.0),
+    ...         separation_margin=margin, cutoff_fraction=cutoff,
+    ...     ).reason
+    >>> int(reason(0.1, 0.05)) == BRANCH_BELOW_CUTOFF
+    True
+    >>> [int(reason(0.01, margin)) for margin in (0.2, 0.05)]
+    [3, 0]
+    """
+    margin = positive(separation_margin, "separation_margin", CrystalError)
+    cutoff = finite(cutoff_fraction, "cutoff_fraction", CrystalError)
+    if cutoff < 0.0:
         msg = (
-            "the flux Gram matrix of the forward subspace must be positive definite, "
-            f"got a smallest eigenvalue of {float(smallest[first])!r} {sample}"
+            f"cutoff_fraction must be finite and non-negative, got {cutoff_fraction!r}"
         )
-        raise CrystalError(msg) from error
-    electric, magnetic = _branch_fields(branch_vectors, eps, omega, k_x, k_y)
-    return _read_only_table(batch, k_z, electric, magnetic, solved_at)
+        raise CrystalError(msg)
+    roots = _classified_roots(permittivity, omega, k_x, k_y)
+    smaller = np.min(roots.forward_roots, axis=-1) / (roots.omega / C)
+    # Assigned from the last condition to the first, so that the first one a sample
+    # fails is the one it keeps.
+    reason = np.full(roots.separation.shape, BRANCH_ADMITTED, dtype=np.uint8)
+    reason[roots.separation < margin] = BRANCH_CROWDED
+    reason[smaller <= cutoff] = BRANCH_BELOW_CUTOFF
+    reason[roots.evanescent] = BRANCH_EVANESCENT
+    admitted = reason == BRANCH_ADMITTED
+
+    count = reason.shape[0]
+    k_z = np.zeros((count, 2))
+    electric, magnetic = np.zeros((count, 3, 2)), np.zeros((count, 3, 2))
+    k_z[admitted], electric[admitted], magnetic[admitted] = _ritz_branches(
+        roots, admitted
+    )
+    table = _read_only_table(roots.batch, k_z, electric, magnetic, roots.solved_at)
+    # Read-only before the reshape, so that the views and their bases both are.
+    for array in (admitted, reason):
+        array.setflags(write=False)
+    return MaskedBranches(
+        admitted=admitted.reshape(roots.batch),
+        reason=reason.reshape(roots.batch),
+        branches=table,
+    )
 
 
 def source_map(branches: ForwardBranches) -> Float[np.ndarray, "... 2 3"]:
@@ -565,11 +697,153 @@ def source_map(branches: ForwardBranches) -> Float[np.ndarray, "... 2 3"]:
         CrystalError,
         expected=np.shape(branches.k_z)[:-1],
     )
-    if not np.all(omega > 0.0):
-        msg = f"branches.omega must be positive, got {omega!r}"
+    non_positive = ~(omega > 0.0)
+    if np.any(non_positive):
+        flat = int(np.flatnonzero(non_positive)[0])
+        index = tuple(int(i) for i in np.unravel_index(flat, omega.shape))
+        msg = (
+            f"branches.omega must be positive, got {float(omega.flat[flat])!r} rad/s "
+            f"at sample {index}"
+        )
         raise CrystalError(msg)
     prefactor = omega / (2.0 * EPS0 * C)
     return prefactor[..., None, None] * np.swapaxes(branches.electric, -1, -2)
+
+
+class _ClassifiedRoots(NamedTuple):
+    """The eigenproblem of every sample, flat, with its forward and backward roots.
+
+    ``solved_at`` holds ``omega``, ``k_x`` and ``k_y`` broadcast to ``batch``;
+    ``omega``, ``k_x`` and ``k_y`` are their flat views, shape (n,).
+    """
+
+    batch: tuple[int, ...]
+    solved_at: tuple[np.ndarray, np.ndarray, np.ndarray]
+    omega: np.ndarray
+    k_x: np.ndarray
+    k_y: np.ndarray
+    eps: np.ndarray
+    """The permittivity, (n, 3, 3)."""
+    scaled: np.ndarray
+    """``K`` with ``Z0 H`` in place of ``H``, (n, 4, 4)."""
+    evanescent: np.ndarray
+    """Whether a forward root is evanescent, (n,)."""
+    forward_roots: np.ndarray
+    """The real parts of the two leading roots by flux, (n, 2), in 1/m."""
+    backward_roots: np.ndarray
+    """The real parts of the other two, (n, 2), in 1/m."""
+    separation: np.ndarray
+    """Smallest forward minus largest backward root over ``omega / c``, (n,)."""
+
+
+def _classified_roots(
+    permittivity: np.ndarray, omega: np.ndarray, k_x: np.ndarray, k_y: np.ndarray
+) -> _ClassifiedRoots:
+    """Validate the arguments, solve every sample's eigenproblem and rank its roots.
+
+    The whole-call refusals of :func:`forward_branches` other than the margin's; no
+    sample is refused here. Rule 1 of SEP 8 section 6.1: the roots are ranked by
+    flux, the real ones first, and the two leading are the forward pair.
+    """
+    k_matrix, _ = berreman_matrices(permittivity, omega, k_x, k_y)
+    # The flux arguments rest on G K being Hermitian, which needs eps symmetric.
+    eps_input = np.asarray(permittivity, dtype=np.float64)
+    asymmetry = float(
+        np.max(np.abs(eps_input - np.swapaxes(eps_input, -1, -2)), initial=0.0)
+    )
+    if asymmetry != 0.0:
+        msg = (
+            "permittivity must be exactly symmetric (as CrystalMedium.permittivity_lab "
+            f"returns it), got a largest |eps - eps^T| of {asymmetry!r}"
+        )
+        raise CrystalError(msg)
+    # A transparent crystal; otherwise the flux arguments fail and a sample would be
+    # misreported as evanescent.
+    smallest = float(np.min(np.linalg.eigvalsh(eps_input), initial=np.inf))
+    if smallest <= 0.0:
+        msg = (
+            "permittivity must be positive definite, got a smallest eigenvalue of "
+            f"{smallest!r}"
+        )
+        raise CrystalError(msg)
+
+    batch = k_matrix.shape[:-2]
+    eps = np.broadcast_to(eps_input, (*batch, 3, 3)).reshape(-1, 3, 3)
+    # The table records the samples' coordinates as given, broadcast, in copies of
+    # their own so that the caller's arrays can change without changing the table.
+    # Nothing below writes to them or to their flat views.
+    omega_at, k_x_at, k_y_at = (
+        np.array(np.broadcast_to(np.asarray(value, dtype=np.float64), batch))
+        for value in (omega, k_x, k_y)
+    )
+    omega, k_x, k_y = (value.reshape(-1) for value in (omega_at, k_x_at, k_y_at))
+    k_0 = omega / C
+    # Rule 2 of SEP 8 section 6.1: with Z0 H in place of H every entry of K is of
+    # order omega / c, so the eigensolver's balancing and error are on one scale.
+    scaled = (
+        k_matrix.reshape(-1, 4, 4)
+        * _IMPEDANCE_SCALE[:, None]
+        / _IMPEDANCE_SCALE[None, :]
+    )
+    roots, vectors = np.linalg.eig(scaled)
+
+    # Rule 1: rank by flux, the real roots first; the two leading must both be real
+    # with positive flux, otherwise a forward root is evanescent.
+    flux = _flux_products(np.conj(vectors), vectors)
+    real = np.abs(roots.imag) <= _REAL_ROOT_TOLERANCE * k_0[:, None]
+    ranking = np.argsort(np.where(real, -flux, np.inf), axis=-1)
+    forward, backward = ranking[:, :2], ranking[:, 2:]
+    propagating = np.take_along_axis(real & (flux > 0.0), forward, axis=-1)
+    forward_roots = np.take_along_axis(roots.real, forward, axis=-1)
+    backward_roots = np.take_along_axis(roots.real, backward, axis=-1)
+    separation = (
+        np.min(forward_roots, axis=-1) - np.max(backward_roots, axis=-1)
+    ) / k_0
+    return _ClassifiedRoots(
+        batch=batch,
+        solved_at=(omega_at, k_x_at, k_y_at),
+        omega=omega,
+        k_x=k_x,
+        k_y=k_y,
+        eps=eps,
+        scaled=scaled,
+        evanescent=~np.all(propagating, axis=-1),
+        forward_roots=forward_roots,
+        backward_roots=backward_roots,
+        separation=separation,
+    )
+
+
+def _ritz_branches(
+    roots: _ClassifiedRoots, selected: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``k_z`` (m, 2), ``e`` and ``h`` (m, 3, 2) of the `selected` samples.
+
+    `selected` is a flat boolean mask of the samples, each with propagating and
+    separated roots; the Ritz step of the module docstring runs on them alone.
+    """
+    scaled = roots.scaled[selected]
+    omega, k_x, k_y = roots.omega[selected], roots.k_x[selected], roots.k_y[selected]
+    subspace = _forward_subspace(scaled, roots.backward_roots[selected])
+    try:
+        k_z, branch_vectors = _ritz_pairs(scaled, subspace)
+    except np.linalg.LinAlgError as error:
+        # The forward subspace of separated, propagating roots carries positive flux,
+        # so its flux Gram matrix is positive definite and the Cholesky step cannot
+        # fail on a sample that passed the checks; if it does, the sample is named
+        # here rather than left to NumPy's error. The least definite is named.
+        gram = np.swapaxes(subspace, -1, -2) @ FLUX_FORM @ subspace
+        smallest = np.linalg.eigvalsh(0.5 * (gram + np.swapaxes(gram, -1, -2)))[:, 0]
+        first, sample = _first_sample(smallest == np.min(smallest), omega, k_x, k_y)
+        msg = (
+            "the flux Gram matrix of the forward subspace must be positive definite, "
+            f"got a smallest eigenvalue of {float(smallest[first])!r} {sample}"
+        )
+        raise CrystalError(msg) from error
+    electric, magnetic = _branch_fields(
+        branch_vectors, roots.eps[selected], omega, k_x, k_y
+    )
+    return k_z, electric, magnetic
 
 
 def _read_only_table(

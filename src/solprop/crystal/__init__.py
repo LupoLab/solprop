@@ -24,7 +24,13 @@ object that is not a medium, an orientation or a table of branches) may raise
   :data:`~solprop.crystal.branches.FLUX_FORM`, the forward branches
   :func:`~solprop.crystal.branches.forward_branches`
   (:class:`~solprop.crystal.branches.ForwardBranches`, the roots and the equal-flux
-  field map) and the :func:`~solprop.crystal.branches.source_map`.
+  field map) and the :func:`~solprop.crystal.branches.source_map`; the sample mask
+  :func:`~solprop.crystal.branches.masked_branches`
+  (:class:`~solprop.crystal.branches.MaskedBranches`, the branches on the mask and the
+  reason of every sample off it: :data:`~solprop.crystal.branches.BRANCH_ADMITTED`,
+  :data:`~solprop.crystal.branches.BRANCH_EVANESCENT`,
+  :data:`~solprop.crystal.branches.BRANCH_BELOW_CUTOFF`,
+  :data:`~solprop.crystal.branches.BRANCH_CROWDED`).
 - **The gauge**: :mod:`~solprop.crystal.gauge`, the
   :func:`~solprop.crystal.gauge.optic_axes` of a principal permittivity and
   :func:`~solprop.crystal.gauge.check_no_degeneracy`, which refuses a band and cone of
@@ -58,10 +64,16 @@ The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
 
 from solprop.crystal.branches import (
+    BRANCH_ADMITTED,
+    BRANCH_BELOW_CUTOFF,
+    BRANCH_CROWDED,
+    BRANCH_EVANESCENT,
     FLUX_FORM,
     ForwardBranches,
+    MaskedBranches,
     berreman_matrices,
     forward_branches,
+    masked_branches,
     source_map,
 )
 from solprop.crystal.feedback import longitudinal_feedback_index
@@ -92,12 +104,17 @@ from solprop.crystal.tensor import (
 )
 
 __all__ = [
+    "BRANCH_ADMITTED",
+    "BRANCH_BELOW_CUTOFF",
+    "BRANCH_CROWDED",
+    "BRANCH_EVANESCENT",
     "FLUX_FORM",
     "GAUGE_RULE",
     "CrystalMedium",
     "CrystalMemory",
     "CrystalOrientation",
     "ForwardBranches",
+    "MaskedBranches",
     "PhaseMatch",
     "anchor_signs",
     "apply_gauge",
@@ -113,6 +130,7 @@ __all__ = [
     "forward_branches",
     "kleinman_defect",
     "longitudinal_feedback_index",
+    "masked_branches",
     "opa_gain_coefficient",
     "optic_axes",
     "rotate_tensor",

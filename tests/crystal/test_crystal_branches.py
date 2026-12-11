@@ -35,11 +35,17 @@ from builders import biaxial_medium, scaled_berreman, uniaxial_medium
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
+    BRANCH_ADMITTED,
+    BRANCH_BELOW_CUTOFF,
+    BRANCH_CROWDED,
+    BRANCH_EVANESCENT,
     FLUX_FORM,
     CrystalOrientation,
     ForwardBranches,
+    MaskedBranches,
     berreman_matrices,
     forward_branches,
+    masked_branches,
     source_map,
 )
 from solprop.exceptions import CrystalError
@@ -696,15 +702,13 @@ def _wave_equation_roots_and_flux_signs(permittivity, k_x, k_y):
     return roots, np.array(signs)
 
 
-def test_a_forward_root_below_a_backward_one_is_refused_by_name():
-    # SEP 8 sections 4.2 and 6.1, rule 1: in a biaxial crystal the forward roots need
-    # not be the two largest. Principal indices (1.3, 1.9, 2.5), principal axis 2
-    # along lab y, and an optic axis (at angle V from principal axis 3 in the 1-3
-    # plane) turned to 0.2 rad past lab x in the xz plane. At k_x = 1.8811 omega / c
-    # the four real roots are, from the top, +0.2673 (forward), -0.2673
-    # (backward), -0.4227 (forward), -1.6421 (backward): taking the two largest
-    # would pair a forward with a backward root. By flux the separation is
-    # -0.4227 - (-0.2673) < 0, so the sample is refused.
+def _section_4_5_example() -> tuple[np.ndarray, float]:
+    """Return the permittivity and k_x (1/m) of the signed-separation example of 4.5.
+
+    Principal indices (1.3, 1.9, 2.5), principal axis 2 along lab y, and an optic axis
+    (at angle V from principal axis 3 in the 1-3 plane) turned to 0.2 rad past lab x
+    in the xz plane, at k_x = 1.8811 omega / c.
+    """
     n1, n2, n3 = 1.3, 1.9, 2.5
     optic_axis = np.arctan((n3 / n1) * np.sqrt((n2**2 - n1**2) / (n3**2 - n2**2)))
     turn = np.pi / 2 - optic_axis + 0.2
@@ -718,7 +722,17 @@ def test_a_forward_root_below_a_backward_one_is_refused_by_name():
     permittivity = biaxial_medium(n1, n2, n3).permittivity_lab(
         np.array(_OMEGA), CrystalOrientation(about_y)
     )
-    k_x = 1.8811 * _K0
+    return permittivity, 1.8811 * _K0
+
+
+def test_a_forward_root_below_a_backward_one_is_refused_by_name():
+    # SEP 8 sections 4.2 and 6.1, rule 1: in a biaxial crystal the forward roots need
+    # not be the two largest. In the example of section 4.5 the four real roots are,
+    # from the top, +0.2673 (forward), -0.2673 (backward), -0.4227 (forward),
+    # -1.6421 (backward): taking the two largest would pair a forward with a
+    # backward root. By flux the separation is -0.4227 - (-0.2673) < 0, so the
+    # sample is refused.
+    permittivity, k_x = _section_4_5_example()
     roots, signs = _wave_equation_roots_and_flux_signs(permittivity, k_x, 0.0)
     # The quoted roots are rounded to four decimals.
     assert roots == pytest.approx([0.2673, -0.2673, -0.4227, -1.6421], abs=1e-4)
@@ -785,7 +799,13 @@ def test_branch_table_records_where_it_was_solved(omega, k_x, k_y):
     # solved at, so that its maps cannot be read at another frequency. Exact: the
     # recorded arrays are the inputs broadcast, with no arithmetic on them.
     permittivity = np.diag([2.25, 2.4, 2.6])
-    branches = _solve(permittivity, k_x, k_y, omega)
+    # The caller's own arrays, which it changes after the solve below.
+    inputs = {
+        "omega": np.array(omega, dtype=np.float64),
+        "k_x": np.array(k_x, dtype=np.float64),
+        "k_y": np.array(k_y, dtype=np.float64),
+    }
+    branches = _solve(permittivity, inputs["k_x"], inputs["k_y"], inputs["omega"])
     leading = np.broadcast_shapes(np.shape(omega), np.shape(k_x), np.shape(k_y))
     assert branches.k_z.shape == (*leading, 2)
     for name, value in (("omega", omega), ("k_x", k_x), ("k_y", k_y)):
@@ -794,6 +814,11 @@ def test_branch_table_records_where_it_was_solved(omega, k_x, k_y):
         assert recorded.dtype == np.float64, name
         assert np.array_equal(recorded, np.broadcast_to(value, leading)), name
         assert not recorded.flags.writeable, name
+    # The table holds copies: changing the caller's arrays leaves it as solved.
+    for array in inputs.values():
+        array[...] = 2.0 * array + 1.0
+    for name, value in (("omega", omega), ("k_x", k_x), ("k_y", k_y)):
+        assert np.array_equal(getattr(branches, name), np.broadcast_to(value, leading))
 
 
 def test_source_map_takes_its_frequency_from_the_table():
@@ -817,8 +842,16 @@ def test_source_map_takes_its_frequency_from_the_table():
 @pytest.mark.parametrize(
     ("omega", "message"),
     [
-        (np.zeros(2), "branches.omega must be positive"),
-        (np.full(2, -_OMEGA), "branches.omega must be positive"),
+        (
+            np.array([_OMEGA, 0.0]),
+            r"branches.omega must be positive, got 0\.0 rad/s at sample \(1,\)$",
+        ),
+        (
+            np.full(2, -_OMEGA),
+            "branches.omega must be positive, got "
+            + re.escape(repr(-_OMEGA))
+            + r" rad/s at sample \(0,\)$",
+        ),
         (np.array([_OMEGA, np.nan]), "branches.omega must be finite"),
         (np.full(3, _OMEGA), r"branches.omega must have shape \(2,\), got \(3,\)"),
     ],
@@ -838,3 +871,283 @@ def test_source_map_refuses_a_hand_built_table_with_a_bad_frequency(omega, messa
     )
     with pytest.raises(CrystalError, match=message):
         source_map(branches)
+
+
+# The sample mask (SEP 8 section 4.5, conditions 2 and 3; section 6.1, rule 1).
+
+_NEAR_CUTOFF_ROOT = 0.05
+"""k_z / (omega / c) of the near-cutoff isotropic sample of the mask tests."""
+
+
+def _isotropic_mask_samples() -> tuple[np.ndarray, np.ndarray]:
+    """Return eps and k_x (1/m) of three samples of an isotropic medium, n = 1.5.
+
+    At k_x = 0 both forward roots are 1.5 omega / c; at the second k_x the roots are
+    +-0.05 omega / c (signed separation 0.1); at k_x = 1.6 omega / c, beyond
+    n omega / c, every root is evanescent.
+    """
+    near = np.sqrt(1.5**2 - _NEAR_CUTOFF_ROOT**2)
+    return 1.5**2 * np.eye(3), np.array([0.0, near, 1.6]) * _K0
+
+
+def _mask(permittivity, k_x, k_y, *, margin: float, cutoff: float) -> MaskedBranches:
+    k_x = np.asarray(k_x)
+    return masked_branches(
+        permittivity,
+        np.full(k_x.shape, _OMEGA),
+        k_x,
+        np.broadcast_to(np.asarray(k_y), k_x.shape),
+        separation_margin=margin,
+        cutoff_fraction=cutoff,
+    )
+
+
+def _assert_same_table(actual: ForwardBranches, expected: ForwardBranches) -> None:
+    for name in ("k_z", "electric", "magnetic", "omega", "k_x", "k_y"):
+        assert np.array_equal(getattr(actual, name), getattr(expected, name)), name
+
+
+def test_masked_branches_equal_forward_branches_where_admitted():
+    # SEP 8 section 4.5: on the mask the field map is the mode solver's (section 6.1).
+    # Exact: both run one core, and the batched LAPACK calls treat each matrix as a
+    # single call does, so every operation on an admitted sample is the same.
+    permittivity = np.diag([2.25, 2.4, 2.6])
+    k_x = np.array([0.0, 0.2, -0.3, 0.45]) * _K0
+    # Every forward root here is above 1.2 omega / c, so a cutoff fraction of zero
+    # removes none.
+    masked = _mask(permittivity, k_x, 0.1 * _K0, margin=_SEPARATION_MARGIN, cutoff=0.0)
+    assert np.all(masked.admitted)
+    assert np.all(masked.reason == BRANCH_ADMITTED)
+    _assert_same_table(masked.branches, _solve(permittivity, k_x, 0.1 * _K0))
+
+    # A mixed batch: each admitted sample equals the solver called on it alone.
+    isotropic, mixed = _isotropic_mask_samples()
+    mixed = np.concatenate([mixed, [0.3 * _K0]])
+    # Test values: a margin of 0.2 omega / c puts the near-cutoff sample off the mask.
+    masked = _mask(isotropic, mixed, 0.0, margin=0.2, cutoff=0.01)
+    assert list(masked.admitted) == [True, False, False, True]
+    for index in np.flatnonzero(masked.admitted):
+        alone = forward_branches(
+            isotropic,
+            np.asarray(_OMEGA),
+            np.asarray(mixed[index]),
+            np.asarray(0.0),
+            separation_margin=0.2,
+        )
+        for name in ("k_z", "electric", "magnetic"):
+            assert np.array_equal(
+                getattr(masked.branches, name)[index], getattr(alone, name)
+            ), name
+
+
+@pytest.mark.parametrize(
+    ("cutoff", "margin", "near_cutoff"),
+    [
+        # Test values. The near-cutoff roots are +-0.05 omega / c, signed separation
+        # 0.1 omega / c; the rounding of those roots is some 1e-16 omega / c, far
+        # from every threshold here.
+        (0.1, 0.05, BRANCH_BELOW_CUTOFF),
+        (0.1, 0.2, BRANCH_BELOW_CUTOFF),  # below both: the cutoff comes first
+        (0.01, 0.2, BRANCH_CROWDED),
+        (0.01, 0.05, BRANCH_ADMITTED),
+    ],
+)
+def test_masked_branches_report_each_reason_in_order(cutoff, margin, near_cutoff):
+    # SEP 8 section 4.5, conditions 2 and 3, and section 6.1, rule 1: an evanescent
+    # forward root first, then a forward root at or below the cutoff fraction, then
+    # a separation below the margin.
+    permittivity, k_x = _isotropic_mask_samples()
+    masked = _mask(permittivity, k_x, 0.0, margin=margin, cutoff=cutoff)
+    expected = [BRANCH_ADMITTED, near_cutoff, BRANCH_EVANESCENT]
+    assert list(masked.reason) == expected
+    assert list(masked.admitted) == [reason == BRANCH_ADMITTED for reason in expected]
+
+
+def test_masked_branches_put_a_forward_root_below_zero_off_the_mask():
+    # SEP 8 section 4.5, condition 2, with the cutoff fraction defined as a bound on
+    # each forward root k_z,j: a forward-flux root with negative k_z is off the mask
+    # at every cutoff fraction f >= 0, while forward_branches, which has no cutoff,
+    # admits it where it is separated.
+    #
+    # The example of section 4.5: its forward roots are +0.2673 and -0.4227
+    # omega / c, so it is below the cutoff (and forward_branches refuses it for its
+    # negative separation, which the mask reports second).
+    permittivity, k_x = _section_4_5_example()
+    for cutoff in (0.0, 0.5):  # test values
+        masked = _mask(permittivity, k_x, 0.0, margin=_SEPARATION_MARGIN, cutoff=cutoff)
+        assert masked.reason == BRANCH_BELOW_CUTOFF
+    with pytest.raises(CrystalError, match="separated"):
+        _solve(permittivity, k_x, 0.0)
+
+    # A tilted uniaxial crystal near cutoff: n_o = 2, n_e = 1.5, the optic axis at
+    # 45 degrees in the xz plane, so eps_xx = eps_zz = 3.125, eps_xz = 0.875 and
+    # eps_xx eps_zz - eps_xz^2 = n_o^2 n_e^2 = 9. In units of omega / c the
+    # extraordinary waves obey eps_xx k_x^2 + 2 eps_xz k_x k_z + eps_zz k_z^2 = 9;
+    # at k_x = 1.75 that is 3.125 k_z^2 + 3.0625 k_z + 0.5703125 = 0, with the
+    # roots -0.25 and -0.73. The axial group velocity is the k_z derivative of the
+    # left side, 6.25 k_z + 3.0625: +1.5625 at -0.25, so that root carries its flux
+    # forwards with a negative k_z. The ordinary roots are +-sqrt(4 - 1.75^2).
+    orientation = CrystalOrientation.from_wave_normal(np.pi / 4, 0.0)
+    tilted = uniaxial_medium(2.0, 1.5).permittivity_lab(np.array(_OMEGA), orientation)
+    k_x = 1.75 * _K0
+    admitted = _solve(tilted, k_x, 0.0)
+    expected = np.array([np.sqrt(4.0 - 1.75**2), -0.25]) * _K0
+    assert_within(
+        admitted.k_z,
+        expected,
+        _EIGEN_ROUNDING * _conditioning(tilted, k_x, 0.0),
+        what="forward roots of the tilted uniaxial sample",
+    )
+    for cutoff in (0.0, 0.5):  # test values
+        masked = _mask(tilted, k_x, 0.0, margin=_SEPARATION_MARGIN, cutoff=cutoff)
+        assert masked.reason == BRANCH_BELOW_CUTOFF
+        assert not masked.admitted
+
+
+def test_masked_branches_leave_no_field_and_no_nan_off_the_mask():
+    # SEP 8 section 4.5: off M, F_E = 0, and the table still records where each
+    # sample was solved. Every array is finite and read-only.
+    permittivity, k_x = _isotropic_mask_samples()
+    k_x = np.concatenate([k_x, [3.0 * _K0, -0.2 * _K0]])
+    # Test values: the near-cutoff sample is below the cutoff here.
+    masked = _mask(permittivity, k_x, 0.1 * _K0, margin=_SEPARATION_MARGIN, cutoff=0.1)
+    assert list(masked.admitted) == [True, False, False, False, True]
+    assert masked.admitted.dtype == np.bool_
+    assert masked.reason.dtype == np.uint8
+    table = masked.branches
+    for name in ("k_z", "electric", "magnetic"):
+        array = getattr(table, name)
+        assert np.all(np.isfinite(array)), name
+        assert np.all(array[~masked.admitted] == 0.0), name
+    assert np.all(table.k_z[masked.admitted] > 0.0)
+    assert np.array_equal(table.omega, np.full(5, _OMEGA))
+    assert np.array_equal(table.k_x, k_x)
+    assert np.array_equal(table.k_y, np.full(5, 0.1 * _K0))
+    for array in (masked.admitted, masked.reason, *(vars(table).values())):
+        assert not array.flags.writeable
+    for array in (masked.admitted, masked.reason):
+        assert array.base is None or not array.base.flags.writeable
+    with pytest.raises(FrozenInstanceError):
+        masked.admitted = np.ones(5, dtype=bool)  # pyright: ignore[reportAttributeAccessIssue]
+
+
+@pytest.mark.parametrize(
+    "k_x",
+    [np.array([1.6, 2.0, 3.0]) * _K0, np.array(1.6 * _K0)],
+    ids=["batch", "zero-dimensional"],
+)
+def test_masked_branches_with_no_admitted_sample_return_zeros(k_x):
+    # SEP 8 section 4.5: a batch wholly off the mask, every forward root evanescent,
+    # comes back as zeros and reasons, with no linear-algebra error on an empty set of
+    # admitted samples and no NaN; zero-dimensional inputs give zero-dimensional
+    # arrays.
+    masked = _mask(2.25 * np.eye(3), k_x, 0.0, margin=_SEPARATION_MARGIN, cutoff=0.0)
+    shape = k_x.shape
+    assert masked.admitted.shape == masked.reason.shape == shape
+    assert not np.any(masked.admitted)
+    assert np.all(masked.reason == BRANCH_EVANESCENT)
+    table = masked.branches
+    assert table.k_z.shape == (*shape, 2)
+    assert table.electric.shape == table.magnetic.shape == (*shape, 3, 2)
+    for name in ("k_z", "electric", "magnetic"):
+        assert np.all(getattr(table, name) == 0.0), name
+    assert np.array_equal(table.k_x, k_x)
+    assert source_map(table).shape == (*shape, 2, 3)
+
+
+@pytest.mark.parametrize(
+    ("permittivity", "margin", "cutoff", "message"),
+    [
+        (_NOT_SYMMETRIC, 1e-3, 0.0, "permittivity must be exactly symmetric"),
+        (2.25 * np.eye(3), 0.0, 0.0, "separation_margin must be finite and positive"),
+        (
+            2.25 * np.eye(3),
+            1e-3,
+            -1e-3,
+            r"cutoff_fraction must be finite and non-negative, got -0\.001",
+        ),
+        (2.25 * np.eye(3), 1e-3, np.nan, "cutoff_fraction must be finite"),
+        (2.25 * np.eye(3), 1e-3, np.inf, "cutoff_fraction must be finite"),
+    ],
+    ids=["asymmetric", "margin", "negative", "nan", "infinite"],
+)
+def test_masked_branches_refuse_malformed_arguments_for_the_whole_call(
+    permittivity, margin, cutoff, message
+):
+    # SEP 8 section 4.2 (a real symmetric, positive definite eps) and Appendix E (the
+    # cutoff fraction and margin are the caller's, in units of omega / c): refused for
+    # the whole call, never per sample. Called past the annotation checks.
+    with pytest.raises(CrystalError, match=message):
+        unchecked(masked_branches)(
+            permittivity,
+            np.asarray(_OMEGA),
+            np.asarray(0.0),
+            np.asarray(0.0),
+            separation_margin=margin,
+            cutoff_fraction=cutoff,
+        )
+
+
+def test_masked_branches_name_a_failed_cholesky_step_on_an_admitted_sample(
+    monkeypatch,
+):
+    # Not a statement of SEP 8: as forward_branches does, an unreachable failure of
+    # the Ritz step on an admitted sample is a CrystalError naming it, not NumPy's
+    # LinAlgError. The evanescent first sample is not part of the Ritz step, so the
+    # second is named.
+    negative = np.array([[1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [-1.0, 0.0]])
+
+    def _negative_subspace(scaled, backward_roots):
+        return np.broadcast_to(negative, (scaled.shape[0], 4, 2))
+
+    monkeypatch.setattr(branches_module, "_forward_subspace", _negative_subspace)
+    k_x = np.array([1.6, 0.2]) * _K0
+    with pytest.raises(
+        CrystalError,
+        match=r"flux Gram matrix of the forward subspace must be positive definite"
+        + _names_the_sample(_OMEGA, float(k_x[1]), 0.0),
+    ):
+        _mask(2.25 * np.eye(3), k_x, 0.0, margin=_SEPARATION_MARGIN, cutoff=0.0)
+
+
+@st.composite
+def _wide_biaxial_samples(draw) -> tuple[_Sample, float]:
+    # As _biaxial_samples, with |q| up to 3 omega / c (beyond every index, so every
+    # reason occurs) and a cutoff fraction up to 2, a test value above many of the
+    # roots (at most 2.5 omega / c), so that the cutoff decides often.
+    sample = draw(_biaxial_samples())
+    radius = draw(st.floats(0.0, 3.0)) * _K0
+    azimuth = draw(st.floats(0.0, 2.0 * np.pi))
+    cutoff = draw(st.floats(0.0, 2.0))
+    return (
+        sample._replace(k_x=radius * np.cos(azimuth), k_y=radius * np.sin(azimuth)),
+        cutoff,
+    )
+
+
+@given(drawn=_wide_biaxial_samples())
+def test_masked_branches_admit_exactly_what_the_solver_admits_above_the_cutoff(drawn):
+    # SEP 8 section 4.5, conditions 2 and 3, and section 6.1, rule 1: a sample is on
+    # the mask exactly when forward_branches accepts it alone and its smaller forward
+    # root is above the cutoff fraction times omega / c. Exact: one core decides both.
+    sample, cutoff = drawn
+    masked = _mask(
+        sample.permittivity,
+        sample.k_x,
+        sample.k_y,
+        margin=_SEPARATION_MARGIN,
+        cutoff=cutoff,
+    )
+    try:
+        alone = _solve(sample.permittivity, sample.k_x, sample.k_y)
+    except CrystalError:
+        assert not masked.admitted
+        assert masked.reason in (BRANCH_EVANESCENT, BRANCH_BELOW_CUTOFF, BRANCH_CROWDED)
+    else:
+        # The mask compares the eigensolver's root and the solver returns the Ritz
+        # value; they differ by rounding times conditioning, far below this margin
+        # (a test value), so a draw this close to the cutoff is not decided here.
+        assume(abs(np.min(alone.k_z) - cutoff * _K0) > 1e-9 * _K0)
+        above = bool(np.min(alone.k_z) > cutoff * _K0)
+        assert bool(masked.admitted) == above
+        assert masked.reason == (BRANCH_ADMITTED if above else BRANCH_BELOW_CUTOFF)
