@@ -381,7 +381,7 @@ void GeneralWorkspace::allocate_separable(const std::size_t n) {
     spatial_.absorber = RealView("solprop_native.free.absorber", problem_.dims.n_modes);
     spatial_.transverse_rate =
         RealView("solprop_native.free.kperp_rate", problem_.dims.n_modes);
-    spatial_.aperture = RealView("solprop_native.free.aperture", n);
+    spatial_.aperture_edge = RealView("solprop_native.free.aperture_edge", n);
     spatial_.evanescent = problem_.spatial.evanescent_rate;
     if (problem_.slab_geometry()) {
       spatial_.kappa =
@@ -1224,7 +1224,8 @@ void GeneralWorkspace::upload() {
     copy_vector(execution_space_, spatial_.absorber, problem_.spatial.absorber_rate);
     copy_vector(execution_space_, spatial_.transverse_rate,
                 problem_.spatial.kperp_rate);
-    copy_vector(execution_space_, spatial_.aperture, problem_.spatial.aperture);
+    copy_vector(execution_space_, spatial_.aperture_edge,
+                problem_.spatial.aperture_edge);
     if (problem_.slab_geometry())
       copy_vector(execution_space_, spatial_.kappa, problem_.spatial.kappa_sq);
   } else if (!problem_.flux.k_squared.empty()) {
@@ -1961,7 +1962,7 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
                     problem_.spatial.kperp_sq, problem_.spatial.kperp_sq_low,
                     problem_.spatial.frame, problem_.spatial.spectral_rate,
                     problem_.spatial.user_rate, problem_.spatial.absorber_rate,
-                    problem_.spatial.kperp_rate, problem_.spatial.aperture,
+                    problem_.spatial.kperp_rate, problem_.spatial.aperture_edge,
                     problem_.spatial.k_x, problem_.spatial.k_y,
                     problem_.spatial.kappa_sq, problem_.spatial.absorber_matrix,
                     problem_.spatial.spectral_weights, problem_.spatial.on_axis) +
@@ -2008,7 +2009,7 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
        bytes(spatial_.square, spatial_.square_low, spatial_.numerator, spatial_.clamped,
              spatial_.kappa, spatial_.transverse, spatial_.transverse_low,
              spatial_.frame, spatial_.spectral_rate, spatial_.user_rate,
-             spatial_.absorber, spatial_.transverse_rate, spatial_.aperture)},
+             spatial_.absorber, spatial_.transverse_rate, spatial_.aperture_edge)},
       {"adams_history",
        bytes(adams_store_, adams_slopes_, adams_moments_, adams_source_,
              adams_propagator_, adams_exponent_, adams_saved_, adams_held_,

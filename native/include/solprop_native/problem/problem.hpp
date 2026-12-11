@@ -133,7 +133,7 @@ struct Problem {
     // bin, m^-1; a propagating column with Re k_z < a divides its prefactor by
     // a^3 / (Re k_z (3 a - 2 Re k_z)), a smooth switch-off. Zeros leave the exact
     // prefactor.
-    std::vector<double> aperture;
+    std::vector<double> aperture_edge;
     double evanescent_rate{};
     // solprop SEP 23 (free space only): the stored transverse axes k_x (n_x) and k_y
     // (n_y) in rad/m, FFT order, column ix + n_x iy, which the far-field statistics
@@ -491,7 +491,7 @@ struct Problem {
       fields::array("user_rate", &G::user_rate),
       fields::array("absorber_rate", &G::absorber_rate),
       fields::array("kperp_rate", &G::kperp_rate),
-      fields::array("aperture", &G::aperture),
+      fields::array("aperture_edge", &G::aperture_edge),
       fields::value("evanescent_rate", &G::evanescent_rate),
       fields::array("k_x", &G::k_x), fields::array("k_y", &G::k_y),
       fields::value("far_field_slots", &G::far_field_slots),

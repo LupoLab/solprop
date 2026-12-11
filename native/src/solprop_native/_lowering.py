@@ -582,8 +582,8 @@ def _lower_spatial(
     # A transverse collar's rate per column (solprop kernel schema 31).
     spatial.kperp_rate = separable.kperp_rate
     # solprop's nonlinear aperture: the bound on the prefactor beyond it.
-    assert separable.aperture is not None
-    spatial.aperture = separable.aperture
+    assert separable.aperture_edge is not None
+    spatial.aperture_edge = separable.aperture_edge
     if geometry.kind == "free":
         # solprop SEP 23: the stored axes and the slots of the problem's own
         # far-field request, which size the native band partials.

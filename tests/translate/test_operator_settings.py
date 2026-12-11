@@ -574,9 +574,9 @@ def test_the_nonlinear_aperture_reaches_the_operator_and_the_record():
     exact = line(step=None, nonlinear_aperture=math.pi / 2)
     widened = exact.translate().linear.separable
     assert default is not None and widened is not None
-    assert default.aperture is not None and widened.aperture is not None
-    assert np.all(widened.aperture == 0.0)
-    assert np.any(default.aperture > 0.0)
+    assert default.aperture_edge is not None and widened.aperture_edge is not None
+    assert np.all(widened.aperture_edge == 0.0)
+    assert np.any(default.aperture_edge > 0.0)
     # The operator is the same; the prefactor beyond the aperture is not.
     before, after = separable_values(widened), separable_values(default)
     assert np.array_equal(before[0], after[0])

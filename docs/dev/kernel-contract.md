@@ -409,8 +409,8 @@ m^-1 (`solprop.spatial_absorber.SpatialAbsorberDesign.ramp_rate`, kernel schema 
 is stored as zeros. On the hybrid planar kind it acts per `(p, k_y)` column, and the
 slab element takes it as its `transverse_rate`. `evanescent_rate` is
 `solprop.spatial.EVANESCENT_RATE` unless the run sets `SimulationSettings.evanescent_rate`.
-`aperture` is float64, `n_omega` entries, finite and nonnegative: the longitudinal
-wavenumber `a = cos(nonlinear_aperture) sqrt(Re k²)` at the nonlinear aperture's edge in
+`aperture_edge` is float64, `n_omega` entries, finite and nonnegative: the longitudinal
+wavenumber `cos(nonlinear_aperture) sqrt(Re k²)` at the nonlinear aperture's edge in
 m^-1 (`solprop.spatial.SpatialDispersion.aperture_wavenumber`); `None` is stored as zeros.
 
 For each column and frequency form
@@ -418,10 +418,10 @@ For each column and frequency form
 `kappa_sq` is present, `q = q - kappa_sq[c % n_channels]`, and its principal
 complex square root `s`. Where `Re(q)>0`,
 `D=-Im(s)-i*(Re(s)-frame)` and the prefactor is
-`prefactor_numerator/b`, with `b = Re(s)` where `Re(s) >= aperture` and
-`b = aperture*aperture*aperture / (Re(s)*(3*aperture - 2*Re(s)))` where not: `Re(s)` over
-the smooth step `x*x*(3 - 2*x)`, `x = Re(s)/aperture`, infinite (a zero prefactor) at
-`Re(s) = 0` (`spatial._aperture_divisor`; a zero aperture switches nothing off). Else the attenuation is
+`prefactor_numerator/b`, with `e = aperture_edge`, `b = Re(s)` where `Re(s) >= e` and
+`b = e*e*e / (Re(s)*(3*e - 2*Re(s)))` where not: `Re(s)` over the smooth step
+`x*x*(3 - 2*x)`, `x = Re(s)/e`, infinite (a zero prefactor) at `Re(s) = 0`
+(`spatial._aperture_divisor`; a zero edge switches nothing off). Else the attenuation is
 `min(abs(Im(s)), evanescent_rate)` and the prefactor is `prefactor_clamped`.
 Subtract `kperp_rate[c]/2` from the attenuation term, `D = -(a + kperp_rate/2) - i*(...)`,
 formed as `-a - kperp_rate/2` so that a zero rate leaves `D` exactly as it was. Multiply both

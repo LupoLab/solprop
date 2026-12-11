@@ -161,7 +161,7 @@ struct SpatialCoefficients {
   // A transverse collar's power rate per column (solprop kernel schema 31).
   RealView transverse_rate;
   // solprop's nonlinear aperture: the longitudinal wavenumber `a` at its edge per bin.
-  RealView aperture;
+  RealView aperture_edge;
   // The hybrid planar kind's wall terms, (channels, n_omega); empty on free space.
   ComplexView2 kappa;
   std::size_t channels{};
@@ -211,7 +211,7 @@ struct SpatialCoefficients {
   // one. A zero `a` leaves every propagating column's Re k_z.
   KOKKOS_INLINE_FUNCTION double bounded(const std::size_t omega,
                                         const double kz) const {
-    const double edge = aperture(omega);
+    const double edge = aperture_edge(omega);
     return kz < edge ? edge * edge * edge / (kz * (3.0 * edge - 2.0 * kz)) : kz;
   }
   // `value`'s prefactor alone, the same arithmetic: what a fold whose flows are

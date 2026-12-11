@@ -69,7 +69,7 @@ def _operator(space, aperture):
         evanescent_rate=dispersion.evanescent_rate,
         n_pol=1,
         z_span=(0.0, 1e-3),
-        aperture=dispersion.aperture_wavenumber(square),
+        aperture_edge=dispersion.aperture_wavenumber(square),
     )
 
 
@@ -117,7 +117,7 @@ def test_the_prefactor_is_unchanged_inside_the_aperture_and_bounded_beyond():
     _, before = separable_values(exact)
     _, after = separable_values(bounded)
     root, propagating, _ = longitudinal_root(bounded)
-    inside = propagating & (np.real(root) >= bounded.aperture)
+    inside = propagating & (np.real(root) >= bounded.aperture_edge)
     beyond = propagating & ~inside
     # The grid reaches past the aperture at every active frequency, so both cases occur.
     assert np.any(inside) and np.any(beyond)
@@ -181,11 +181,11 @@ def test_an_aperture_without_a_spatial_grid_is_refused():
 def test_a_bad_aperture_record_is_refused(spoil):
     space = RadialGrid(20e-6, 8)
     record = _operator(space, NONLINEAR_APERTURE)
-    aperture = np.ones(record.k_squared.size)
+    edge = np.ones(record.k_squared.size)
     if spoil.size == 1:
-        aperture[0] = spoil[0]
+        edge[0] = spoil[0]
     else:
-        aperture = spoil
+        edge = spoil
     fields = {
         name: getattr(record, name)
         for name in (
@@ -203,5 +203,5 @@ def test_a_bad_aperture_record_is_refused(spoil):
             "z_span",
         )
     }
-    with pytest.raises(TranslationError, match="aperture"):
-        SeparableOperator(**fields, aperture=aperture)
+    with pytest.raises(TranslationError, match="aperture_edge"):
+        SeparableOperator(**fields, aperture_edge=edge)
