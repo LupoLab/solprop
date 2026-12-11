@@ -279,9 +279,10 @@ def test_shg_undepleted_intensity_matches_the_integrated_shg_equations(
     # _depletion_coefficient (-2/3 at dk = 0, -1.01 at dk L = 2, -2.10 at 3.2, -5.39
     # at 10): |c eta| is 0.67, 0.72, 0.82 and 0.20 of the conversion, below it at
     # every point, as asserted. The integrator adds rtol per step, doubled since the
-    # intensity is quadratic in the amplitude. Measured: -6.7e-9 at dk = 0 (the -2/3
-    # conversion of tanh^2) and -7.2e-9 at dk L = 2, with the integrator's share
-    # below 1e-10 (8 steps at most).
+    # intensity is quadratic in the amplitude. Measured relative departures (margins
+    # of the bound): -6.7e-9 (0.66) at dk = 0, the -2/3 conversion of tanh^2;
+    # -7.2e-9 (0.70) at dk L = 2; -8.2e-9 (0.80) at +-3.2; -2.0e-9 (0.19) at +-10,
+    # each the predicted c eta; the integrator's share is below 1e-10.
     eta = conversion * np.sinc(phase_mismatch / (2.0 * math.pi)) ** 2
     assert abs(_depletion_coefficient(phase_mismatch) * eta) <= conversion
     assert_within(harmonic, expected, conversion + 2.0 * _ode_bound(solution))

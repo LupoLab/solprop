@@ -46,6 +46,7 @@ from solprop.crystal import (
     berreman_matrices,
     forward_branches,
     masked_branches,
+    optic_axes,
     source_map,
 )
 from solprop.exceptions import CrystalError
@@ -427,17 +428,75 @@ def test_maps_are_real_eigenvectors_of_k(sample):
     for array in (branches.k_z, branches.electric, branches.magnetic):
         assert array.dtype == np.float64
     assert source_map(branches).dtype == np.float64
-    scaled, _ = scaled_berreman(sample.permittivity, _OMEGA, sample.k_x, sample.k_y)
+    _assert_ritz_residual(branches, sample.permittivity, sample.k_x, sample.k_y)
+
+
+def _assert_ritz_residual(branches: ForwardBranches, permittivity, k_x, k_y) -> float:
+    """Assert K psi_j = k_z,j psi_j per branch, at rounding times ||K||; the margin."""
+    scaled, _ = scaled_berreman(permittivity, _OMEGA, k_x, k_y)
     psi = _psi(branches) * _SCALE[:, None]
     residual = scaled @ psi - psi * branches.k_z
     # The residual of a Ritz pair in a computed invariant subspace is the subspace's
     # error times ||K||, and Wedin's theorem bounds that error by the rounding of
     # (K - b_0)(K - b_1), a few eps ||K||^2, over its smaller nonzero singular value;
-    # with every forward root more than 2.4 omega / c above every backward one here,
-    # the ratio is of order one, so the residual is rounding times ||K|| (no cond(V),
-    # no gap between the forward roots). Per column, relative to |psi_j|.
+    # with the forward roots well above the backward ones (more than 2.4 omega / c in
+    # the drawn samples, 2.26 omega / c on the axes below), the ratio is of order one
+    # (measured at most 3.9 and 3.0 over 20 000 and 200 draws), so the residual is
+    # rounding times ||K||: no cond(V) and no gap between the forward roots, which
+    # test_branches_on_an_optic_axis_are_eigenvectors_of_k shows at a double root.
+    # Per column, relative to |psi_j|.
     bound = _EIGEN_ROUNDING * np.linalg.norm(scaled, 2) * np.linalg.norm(psi, axis=0)
-    assert np.all(np.linalg.norm(residual, axis=0) <= bound)
+    error = np.linalg.norm(residual, axis=0)
+    assert np.all(error <= bound)
+    return float(np.max(error / bound))
+
+
+def _on_axis_sample(seed: int) -> tuple[np.ndarray, float, float, float]:
+    """Return a rotated biaxial crystal and the q of a wave vector on an optic axis.
+
+    On an optic axis both forward indices equal the middle principal one exactly
+    (``u_1 - u_2 = |eta_a - eta_c| sin(theta_1) sin(theta_2)`` vanishes), so with
+    ``a`` the axis in the laboratory frame (``a_z > 0``) the wave vector
+    ``n_mid (omega / c) a`` is a double forward root: ``q = n_mid (omega / c)
+    (a_x, a_y)``. Returns the permittivity, ``k_x``, ``k_y`` and ``n_mid``.
+    """
+    rng = np.random.default_rng(seed)
+    while True:
+        indices = np.sort(rng.uniform(1.3, 2.5, 3))
+        angles = (rng.uniform(0.0, np.pi), *rng.uniform(0.0, 2.0 * np.pi, 2))
+        orientation = CrystalOrientation.from_wave_normal(*angles)
+        medium = biaxial_medium(*rng.permutation(indices))
+        principal = medium.principal_permittivity(np.asarray(_OMEGA))
+        lab_axis = orientation.rotation @ optic_axes(principal)[0]
+        lab_axis *= np.sign(lab_axis[2])
+        # Within 37 degrees of lab z, so the root stays well above the backward ones.
+        if min(np.diff(indices)) >= 0.05 and lab_axis[2] >= 0.8:
+            break
+    middle = float(indices[1])
+    permittivity = medium.permittivity_lab(np.asarray(_OMEGA), orientation)
+    k_x, k_y = middle * _K0 * lab_axis[:2]
+    return permittivity, float(k_x), float(k_y), middle
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_branches_on_an_optic_axis_are_eigenvectors_of_k(seed):
+    # SEP 8 section 7, V-M4 at the degeneracy: at an oblique q whose wave vector lies
+    # on an optic axis the two forward roots coincide (n_mid each), so no single
+    # eigenvector is determined (its condition number ||K|| / gap is unbounded); each
+    # returned real vector is still an eigenvector of K at rounding times ||K||.
+    # Measured over 200 seeds: the gap at most 0.039 and the residual 0.049 of their
+    # bounds.
+    permittivity, k_x, k_y, middle = _on_axis_sample(seed)
+    branches = _solve(permittivity, k_x, k_y)
+    # The roots: n_mid times the axis's a_z each, rounding apart (see _roots of
+    # test_crystal_degeneracy: Ritz values, rounding times ||K||); the axis itself
+    # and q carry a few roundings more.
+    scaled, _ = scaled_berreman(permittivity, _OMEGA, k_x, k_y)
+    rounding = _EIGEN_ROUNDING * np.linalg.norm(scaled, 2)
+    assert abs(branches.k_z[0] - branches.k_z[1]) <= rounding
+    expected = np.sqrt((middle * _K0) ** 2 - k_x**2 - k_y**2)
+    assert_within(branches.k_z, np.full(2, expected), rounding, scale=1.0)
+    _assert_ritz_residual(branches, permittivity, k_x, k_y)
 
 
 @given(sample=_biaxial_samples())

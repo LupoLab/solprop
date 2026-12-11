@@ -331,6 +331,11 @@ def test_gap_away_from_q_zero_is_the_fresnel_gap_to_first_order_in_the_cone(
     # eps max(eta) on u, which moves n by n^3 / 2 per unit.
     rounding += gamma(16) * float(np.max(inverse)) * n_max**3
     assert abs(gap / fresnel - 1.0) <= 1.5 * leading + rounding / fresnel
+    # The Notes' floor: the gap falls below the q = 0 form by at most a factor
+    # 1 - (n_max - n_min) t / (2 n_min), the obliquity only raising it (measured: the
+    # correction reaches at most 0.90 of that term over 3000 draws); 1.5 as above.
+    birefringence = (n_max - n_min) * math.sin(widest) / (2.0 * n_min)
+    assert gap / fresnel >= 1.0 - 1.5 * birefringence - rounding / fresnel
 
 
 def test_gap_correction_away_from_q_zero_is_first_order_in_the_cone() -> None:
@@ -339,7 +344,11 @@ def test_gap_correction_away_from_q_zero_is_first_order_in_the_cone() -> None:
     # with (n_max - n_min) / n far above the angle: halving the angle halves the
     # relative correction (a ratio of 2), where a correction of order t^2 alone
     # would quarter it. The obliquity's t^2 / 2 is 5e-5 at t = 0.01, about 7 % of
-    # the first-order part here, so the ratio is 2 within 0.25.
+    # the first-order part here, so the ratio is 2 within 0.25. The geometry is
+    # chosen for a large first-order coefficient: |correction| / t is 0.070 at
+    # t = 0.01 and 0.072 at 0.005 (about 0.9 of its largest over the azimuth); an
+    # orientation or azimuth where it is small would leave the ratio to the t^2
+    # terms and make this test ill-conditioned.
     medium = biaxial_medium(1.5, 1.7, 1.9)
     orientation = CrystalOrientation.from_wave_normal(0.5, 0.3)
     corrections = []

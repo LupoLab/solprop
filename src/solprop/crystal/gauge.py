@@ -321,8 +321,11 @@ def check_no_degeneracy(
     ``1 / cos(t)``, of order ``t^2 / 2``; and, as the two branches of one ``q``
     have wave normals about ``t gap / n`` apart, a term of at most about
     ``(n_max - n_min) t / (2 n)``, first order in the cone angle and the larger of
-    the two when the birefringence exceeds about the angle. Every wave normal of
-    the cone lies at least
+    the two when the birefringence exceeds about the angle. Both are relative to the
+    gap itself, so at a nonzero transverse wave vector the gap still vanishes only
+    where a wave normal lies on an optic axis, which (a) excludes, and the floor
+    below holds to within a factor ``1 - (n_max - n_min) t / (2 n_min)``, the
+    obliquity factor only raising it. Every wave normal of the cone lies at least
     ``angular_margin`` from an admitted axis (the triangle inequality on the
     sphere), so to leading order in the margin ``m``:
 
