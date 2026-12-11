@@ -15,6 +15,7 @@
 #include "solprop_native/session/statistics_plan.hpp"
 #include "solprop_native/session/transverse.hpp"
 
+#include <array>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -73,6 +74,12 @@ public:
   /** The largest accepted step's transverse quadrature score since the last read,
       clearing it (`quadrature_peak`); NaN where none was scored. */
   virtual double quadrature_peak() { return std::numeric_limits<double>::quiet_NaN(); }
+  /** The largest low-storage stiffness indicator since the last read with its step's
+      start and length, clearing it (`stiffness_peak`); NaNs where none was formed. */
+  virtual std::array<double, 3> stiffness_peak() {
+    const double none = std::numeric_limits<double>::quiet_NaN();
+    return {none, none, none};
+  }
   /** The committed state's transverse edge reading (`state.edge_reading`, SEP 44): the
       faces' sums and the columns when `faces`, with the clip and totals of every node
       when `whole`, the totals when `totals`, a collar's strip when `strip` and its

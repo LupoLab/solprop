@@ -136,7 +136,7 @@ from solprop.output.capability import (
 from solprop.output.records import MarchSnapshot
 from solprop.stats import weight_refusal_for
 from solprop.stepper.controller import ControlRecord
-from solprop.stepper.low_storage import LowStorageRungeKutta
+from solprop.stepper.low_storage import LOW_STORAGE_REAL_INTERVAL, LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.translate.linop import power_weight_at
 from solprop.translate.modal import QUADRATURE_ALARM, warn_quadrature
@@ -563,6 +563,15 @@ class NativeSession:
         self._quadrature_peak = math.nan
         # The largest score drained since the last alarm check (`_native_records`).
         self._pending_peak = math.nan
+        # The low-storage march's largest stiffness indicator drained since the last
+        # check, with its step's start and length (`_check_stiffness`), and whether the
+        # warning was given: once a session, as the reference gives it once a replay.
+        self._pending_stiffness: tuple[float, float, float] = (
+            math.nan,
+            math.nan,
+            math.nan,
+        )
+        self._stiffness_reported = False
         integrator = self._stepper.integrator
         kind = "runge_kutta"
         if isinstance(integrator, Multistep):
@@ -842,12 +851,15 @@ class NativeSession:
                 raise signalled from failure
             raise
         if failure is not None:
+            # A replay that diverged in this batch logs its stiffness first: the cause.
+            self._check_stiffness()
             raise failure
         assert translated is not None
         chunk, event = translated
         if (counters := _counters.active) is not None:
             self._tally(counters, batch, chunk, limit)
         self._check_quadrature(event)
+        self._check_stiffness()
         if _LOG.isEnabledFor(logging.DEBUG):
             # Each attempt, as the native backend's adapter logged its march's.
             for end, dz, norm, accepted in zip(
@@ -896,6 +908,36 @@ class NativeSession:
         if isinstance(event, ObservationReady):
             self._alarm_reported = False
 
+    def _check_stiffness(self) -> None:
+        """Warn once if a low-storage step's stiffness indicator passed RK4's interval.
+
+        The reference's warning (``NumpyLowStorageMarch._check_stiffness``): ``h rho =
+        2 ||F3 - F2|| / ||F2 - g1||`` over the norm mask (SEP 24 section 6.3). The
+        native state keeps the largest since the last read with its step, a host
+        number read without a fence; it forms one on the routes that hold the stage
+        register C, the modal ones, and none on a separable geometry, which elides C or
+        folds twice a pass (NaN, and no warning).
+        """
+        if self.closed or not self._low_storage or self._stiffness_reported:
+            return
+        self._native_records("stiffness_peak")
+        value, z, dz = self._pending_stiffness
+        self._pending_stiffness = (math.nan, math.nan, math.nan)
+        if not value > LOW_STORAGE_REAL_INTERVAL:
+            return
+        self._stiffness_reported = True
+        _LOG.warning(
+            "native: the low-storage-rk4ip march's stiffness indicator h rho = %.3g "
+            "passed RK4's stability interval %.4g on the step of %.4g m from z = "
+            "%.6g m; an explicitly integrated term (a strong nonlinear rate, plasma "
+            "loss, an in-stage collar) is near the step's stability limit and may make "
+            "the replay diverge. Take shorter steps",
+            value,
+            LOW_STORAGE_REAL_INTERVAL,
+            dz,
+            z,
+        )
+
     def _native_records(self, *names: str) -> dict[str, Any]:
         """Return the native session's records (``Session.records``), `names` or all.
 
@@ -904,6 +946,15 @@ class NativeSession:
         for the record.
         """
         records = cast("dict[str, Any]", self._native.records(list(names) or None))
+        stiffness = records.get("stiffness_peak")
+        if (
+            stiffness is not None
+            and math.isfinite(stiffness[0])
+            and not stiffness[0] <= self._pending_stiffness[0]
+        ):
+            # Drained on every read: kept here, the largest, until the next check.
+            value, z, dz = (float(one) for one in stiffness)
+            self._pending_stiffness = (value, z, dz)
         if "quadrature_peak" not in records:
             return records
         peak = float(records["quadrature_peak"])

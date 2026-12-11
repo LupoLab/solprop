@@ -1528,6 +1528,22 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
         dz_init = min(dz_init, dz_max)
         if schedule is None and isinstance(integrator, LowStorageRungeKutta):
             schedule = FixedSchedule.from_edges(_subdivided(lattice.edges(), dz_max))
+            interval = lattice.longest_interval
+            if responses and schedule.max_step >= interval * (1 - 1e-9):
+                # One step an interval: the interval is the guide's, set for its linear
+                # propagation, and nothing has calibrated it as a step for the field.
+                # The march's fourth-order error in the nonlinear term then shows as a
+                # slow gain of energy, which no estimate of the march reports (#1004).
+                logger.warning(
+                    "LowStorageRungeKutta() takes the profile's lattice interval, "
+                    "%.4g m, as its step: an interval chosen for the guide's linear "
+                    "propagation, not a step calibrated for the field, and the march "
+                    "has no error estimate. Check the run against dz_max=%.4g (two "
+                    "steps an interval, the planes unchanged) or against RungeKutta(), "
+                    "which controls its error",
+                    interval,
+                    0.5 * interval,
+                )
         elif schedule is not None:
             check_remainder_step(profile, schedule.max_step)
     settings = _stepper_settings(
