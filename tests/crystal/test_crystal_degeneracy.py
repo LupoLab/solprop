@@ -14,7 +14,11 @@ birefringence zeros and a tangential one inside the band.
 
 Tolerances of class R (``docs/dev/testing.md`` section 3). ``_EIGEN_ROUNDING`` is the
 backward error of LAPACK's QR iteration on a 4 x 4 matrix with the tens of roundings
-the solver adds, as in ``test_crystal_branches.py``; it multiplies ``cond(V) ||K||``.
+the solver adds, as in ``test_crystal_branches.py``; on the forward roots it multiplies
+``||K||`` alone. The solver's roots are the Ritz values of a symmetric 2 x 2 matrix in
+the computed forward subspace, whose error does not grow as the forward roots close,
+so no bound here carries the condition number of an eigenvector matrix, which is
+unbounded at the double root of an optic axis.
 A refused frequency is compared with the constructed zero within the root finder's
 stopping tolerance plus the shift that the rounding of ``n_a - n_b`` causes.
 """
@@ -132,7 +136,15 @@ def _line_angle(first: np.ndarray, second: np.ndarray) -> float:
 
 
 def _roots(medium, orientation) -> tuple[np.ndarray, float]:
-    """Return the forward roots at q = 0 over omega / c, and their conditioning."""
+    """Return the forward roots at q = 0 over omega / c, and their rounding bound.
+
+    The bound is ``_EIGEN_ROUNDING ||K|| / (omega / c)`` of the impedance-scaled
+    Berreman matrix: the roots are the Ritz values of a symmetric 2 x 2 matrix
+    (Weyl's inequality) projected on the computed forward subspace, whose error is
+    of order ``eps ||K||`` times ``||K||^2`` over the smaller nonzero singular value
+    of ``(K - b_0)(K - b_1)``; the forward and backward roots here are more than
+    2.8 omega / c apart, so that ratio is of order one, whatever the forward gap.
+    """
     permittivity = medium.permittivity_lab(np.asarray(_OMEGA), orientation)
     zero = np.asarray(0.0)
     branches = forward_branches(
@@ -146,9 +158,8 @@ def _roots(medium, orientation) -> tuple[np.ndarray, float]:
     impedance = 1.0 / (EPS0 * C)
     scale = np.array([1.0, 1.0, impedance, impedance])
     scaled = k_matrix * scale[:, None] / scale[None, :]
-    _, vectors = np.linalg.eig(scaled)
-    conditioning = np.linalg.cond(vectors) * np.linalg.norm(scaled, 2) / _K0
-    return branches.k_z / _K0, float(conditioning)
+    bound = _EIGEN_ROUNDING * np.linalg.norm(scaled, 2) / _K0
+    return branches.k_z / _K0, float(bound)
 
 
 _INDEX = st.floats(1.4, 2.4)
@@ -170,11 +181,10 @@ def test_wave_normal_along_an_optic_axis_has_coincident_roots(
     spread = float(np.max(inverse) - np.min(inverse))
     for axis in axes:
         assert_within(np.linalg.norm(axis), 1.0, gamma(8), what="unit axis")
-        roots, conditioning = _roots(medium, _toward(axis))
-        # The roots carry the eigensolver's error; the axis itself, a few roundings
-        # off, adds a gap of a few eps (the Fresnel spread times its angle), far
-        # inside it.
-        root_bound = _EIGEN_ROUNDING * conditioning
+        roots, root_bound = _roots(medium, _toward(axis))
+        # The roots carry the Ritz step's rounding (see _roots); the axis itself, a
+        # few roundings off, adds a gap of a few eps (the Fresnel spread times its
+        # angle), far inside it.
         assert abs(roots[0] - roots[1]) <= root_bound
 
         # 1e-3 rad away, about a direction the hypothesis draws.
@@ -186,8 +196,7 @@ def test_wave_normal_along_an_optic_axis_has_coincident_roots(
         normal = math.cos(away) * axis + math.sin(away) * (
             math.cos(turn) * first + math.sin(turn) * second
         )
-        roots, conditioning = _roots(medium, _toward(normal))
-        root_bound = _EIGEN_ROUNDING * conditioning
+        roots, root_bound = _roots(medium, _toward(normal))
         # The two roots are now well apart...
         assert roots[0] - roots[1] > 1e6 * root_bound
         # ... by exactly the Fresnel separation in u = 1 / n^2; u = n^-2 moves by
@@ -200,6 +209,144 @@ def test_wave_normal_along_an_optic_axis_has_coincident_roots(
         separation = roots[1] ** -2 - roots[0] ** -2
         bound = 4.0 * root_bound / float(np.min(roots)) ** 3 + gamma(16) * spread
         assert_within(separation, fresnel, bound, scale=1.0, what="Fresnel gap")
+
+
+_WIDE_CONE = 0.05
+"""A test value, rad: a cone wide enough that the corrections of the q != 0 tests stand
+far above the rounding of the gap."""
+_INDEX_NARROW = st.floats(1.5, 1.9)
+"""Indices whose relative spread, below 0.27, keeps the neglected terms small."""
+
+
+def _index_pair(principal: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """Return the two indices of a principal-frame wave normal, the larger first.
+
+    The wave-normal eigenproblem, independent of the Berreman solver: the nonzero
+    eigenvalues of ``P eta P``, with ``P`` the projector normal to `normal`, are
+    ``u = 1 / n^2``; eigvalsh sorts them ascending after the zero of ``normal``.
+    """
+    projector = np.eye(3) - np.outer(normal, normal)
+    values = np.linalg.eigvalsh(projector @ np.diag(1.0 / principal) @ projector)
+    return values[1:] ** -0.5
+
+
+def _oblique_gap(medium, orientation, theta: float, azimuth: float):
+    """Return the forward gap at the q of a wave normal `theta` from lab z, and more.
+
+    ``q = n_min (omega / c) sin(theta) (cos(azimuth), sin(azimuth))``, so that each
+    branch's wave normal lies within `theta` of the laboratory ``z`` axis. Returns the
+    gap ``(k_z,0 - k_z,1) / (omega / c)``, the Fresnel ``n_1 - n_2`` at the mean of the
+    two branches' wave normals, the larger of their angles from ``z``, and the gap's
+    rounding bound (see ``_roots``).
+    """
+    principal = medium.principal_permittivity(np.asarray(_OMEGA))
+    permittivity = medium.permittivity_lab(np.asarray(_OMEGA), orientation)
+    radius = float(np.sqrt(np.min(principal))) * _K0 * math.sin(theta)
+    k_x, k_y = radius * math.cos(azimuth), radius * math.sin(azimuth)
+    branches = forward_branches(
+        permittivity,
+        np.asarray(_OMEGA),
+        np.asarray(k_x),
+        np.asarray(k_y),
+        separation_margin=_SEPARATION_MARGIN,
+    )
+    wavevectors = np.stack([np.full(2, k_x), np.full(2, k_y), branches.k_z])
+    # Unit wave normals as columns, in the principal frame (v_c = R^T v_l).
+    normals = wavevectors / np.linalg.norm(wavevectors, axis=0)
+    mean = (orientation.rotation.T @ normals).sum(axis=1)
+    indices = _index_pair(principal, mean / np.linalg.norm(mean))
+    widest = float(np.max(np.arctan2(radius, branches.k_z)))
+    k_matrix, _ = berreman_matrices(
+        permittivity, np.asarray(_OMEGA), np.asarray(k_x), np.asarray(k_y)
+    )
+    impedance = 1.0 / (EPS0 * C)
+    scale = np.array([1.0, 1.0, impedance, impedance])
+    scaled = k_matrix * scale[:, None] / scale[None, :]
+    rounding = _EIGEN_ROUNDING * np.linalg.norm(scaled, 2) / _K0
+    gap = float(branches.k_z[0] - branches.k_z[1]) / _K0
+    return gap, float(indices[0] - indices[1]), widest, float(rounding)
+
+
+@given(
+    st.tuples(_INDEX_NARROW, _INDEX_NARROW, _INDEX_NARROW),
+    st.booleans(),
+    st.floats(_WIDE_CONE + _MARGIN, np.pi / 2),
+    st.floats(0.0, 2.0 * np.pi),
+    st.floats(0.0, 2.0 * np.pi),
+    st.floats(0.0, _WIDE_CONE),
+    st.floats(0.0, 2.0 * np.pi),
+)
+def test_gap_away_from_q_zero_is_the_fresnel_gap_to_first_order_in_the_cone(
+    indices: tuple[float, float, float],
+    uniaxial: bool,
+    from_axis: float,
+    turn: float,
+    roll: float,
+    theta: float,
+    azimuth: float,
+) -> None:
+    # The Notes of check_no_degeneracy (SEP 8 sections 4.5 and 6.3 part 1): at
+    # q != 0 the forward gap k_z,0 - k_z,1 is, over omega / c, the Fresnel n_1 - n_2
+    # at the branches' mean wave normal, with relative corrections
+    # - of the obliquity: the gap is (n_1^2 - n_2^2) / (n_1 cos t_1 + n_2 cos t_2),
+    #   so a factor of at most 1 / cos(t), t the larger branch angle from z;
+    # - of the two branches' different wave normals at one q: they differ by about
+    #   sin(t) gap / n_min, and n_1(s_1) - n_2(s_2) moves from the gap at the mean by
+    #   that times the gradient of the mean index (n_1 + n_2) / 2 on the sphere, of
+    #   at most (n_max^3 / 2) |grad (u_1 + u_2) / 2| <= n_max^3 |eta_a - eta_c| / 4,
+    #   as u_1 + u_2 = tr(eta) - s . eta s.
+    # The second is first order in the cone angle; both are leading-order terms.
+    n_1, n_2, n_3 = indices
+    if uniaxial:
+        assume(abs(n_1 - n_2) >= 0.02)
+        medium = uniaxial_medium(n_1, n_2)
+    else:
+        assume(min(abs(n_1 - n_2), abs(n_2 - n_3), abs(n_1 - n_3)) >= 0.02)
+        medium = biaxial_medium(n_1, n_2, n_3)
+    principal = medium.principal_permittivity(np.asarray(_OMEGA))
+    axes = optic_axes(principal)
+    # The laboratory z axis `from_axis` from the first optic axis, about it by `turn`;
+    # every optic axis lies outside the cone and its margin, as the check admits.
+    other = np.array([1.0, 0.0, 0.0]) if abs(axes[0][0]) < 0.9 else np.eye(3)[1]
+    first = np.cross(axes[0], other)
+    first /= np.linalg.norm(first)
+    second = np.cross(axes[0], first)
+    lab_z = math.cos(from_axis) * axes[0] + math.sin(from_axis) * (
+        math.cos(turn) * first + math.sin(turn) * second
+    )
+    assume(min(_line_angle(lab_z, axis) for axis in axes) > _WIDE_CONE + _MARGIN)
+    orientation = CrystalOrientation.from_wave_normal(
+        math.atan2(math.hypot(lab_z[0], lab_z[1]), lab_z[2]),
+        math.atan2(lab_z[1], lab_z[0]),
+        roll,
+    )
+    gap, fresnel, widest, rounding = _oblique_gap(medium, orientation, theta, azimuth)
+    inverse = 1.0 / principal
+    n_min, n_max = float(np.sqrt(np.min(principal))), float(np.sqrt(np.max(principal)))
+    directions = n_max**3 * float(np.ptp(inverse)) / 4.0 * math.sin(widest) / n_min
+    leading = (1.0 + directions) / math.cos(widest) - 1.0
+    # Neglected: terms smaller than the leading ones by a relative t + (n_max -
+    # n_min) / n_min, below 0.32 here (t <= 0.05, indices in [1.5, 1.9]), so 1.5 times
+    # the leading ones bounds them. Rounding: the roots' (see _roots), and eigvalsh's
+    # eps max(eta) on u, which moves n by n^3 / 2 per unit.
+    rounding += gamma(16) * float(np.max(inverse)) * n_max**3
+    assert abs(gap / fresnel - 1.0) <= 1.5 * leading + rounding / fresnel
+
+
+def test_gap_correction_away_from_q_zero_is_first_order_in_the_cone() -> None:
+    # The Notes of check_no_degeneracy: the correction from the branches' different
+    # wave normals is first order in the cone angle, not second. A biaxial crystal
+    # with (n_max - n_min) / n far above the angle: halving the angle halves the
+    # relative correction (a ratio of 2), where a correction of order t^2 alone
+    # would quarter it. The obliquity's t^2 / 2 is 5e-5 at t = 0.01, about 7 % of
+    # the first-order part here, so the ratio is 2 within 0.25.
+    medium = biaxial_medium(1.5, 1.7, 1.9)
+    orientation = CrystalOrientation.from_wave_normal(0.5, 0.3)
+    corrections = []
+    for theta in (0.01, 0.005):
+        gap, fresnel, _, _ = _oblique_gap(medium, orientation, theta, 0.0)
+        corrections.append(gap / fresnel - 1.0)
+    assert abs(corrections[0] / corrections[1] - 2.0) <= 0.25
 
 
 @pytest.mark.parametrize("distinct", [0, 1, 2])

@@ -134,15 +134,18 @@ def test_linear_slab_transmits_each_mode_with_its_own_phase():
     total = 0.5 * EPS0 * C * np.sum(np.abs(incident) ** 2)
     # The cross flux is the overlap of two computed eigenvectors, each off by about
     # EPS ||K|| / gap (the eigenvector perturbation bound); here ||K|| / gap ~ 40
-    # (roots 1.557 k_0 and 1.518 k_0). 100 such units cover the normalisation and
-    # the flux's few roundings. Measured: 20 EPS at worst, 10 EPS normwise, 0.25 % of
-    # the bound; mixing 1e-9 of the slow mode into the fast one exceeds it 250-fold.
+    # (roots 1.557 k_0 and 1.518 k_0). That bound, with the normalisation's and the
+    # flux's few roundings, is a few EPS ||K|| / gap; the factor 100 is a safety
+    # margin over it, not part of it. Checked at every z, relative to the total
+    # flux. Measured: 20 EPS at worst, 0.5 % of the bound; mixing 1e-9 of the slow
+    # mode into the fast one exceeds it 250-fold.
     conditioning = max(roots) / abs(roots[0] - roots[1])
     assert_within(
         poynting,
         np.full(poynting.shape, total),
-        100 * EPS * conditioning,
-        what="Poynting flux of the linear slab",
+        np.full(poynting.shape, 100 * EPS * conditioning * total),
+        what="Poynting flux of the linear slab at each z",
+        elementwise=True,
     )
 
     for branch, k_z in enumerate(roots):

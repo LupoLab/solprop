@@ -298,11 +298,12 @@ def check_no_degeneracy(
 
     Notes
     -----
-    **How the thresholds bound the root separation.** The forward pair is
-    flux-orthogonal only to about ``eps ||K|| / gap``, where ``gap`` is the
+    **How the thresholds bound the root separation.** Each forward branch's own
+    field is determined only to about ``eps ||K|| / gap``, where ``gap`` is the
     separation of the two forward roots
-    (:func:`~solprop.crystal.branches.forward_branches`); this check is what keeps the
-    gap from closing. At ``q = 0``,
+    (:func:`~solprop.crystal.branches.forward_branches`; the pair's subspace and its
+    flux are not affected); this check is what keeps the gap from closing. At
+    ``q = 0``,
     ``k_z = n omega / c`` and the module docstring's exact Fresnel result gives
 
     .. math::
@@ -312,9 +313,16 @@ def check_no_degeneracy(
           \sin\theta_1\sin\theta_2
         \approx \frac{n^3}{2}\,|\eta_a - \eta_c|\,\sin\theta_1\sin\theta_2 ,
 
-    with ``theta_j`` the angles from the wave normal to the two axes; away from
-    ``q = 0`` the leading order is the same, with corrections of the order of the
-    squared cone angle. Every wave normal of the cone lies at least
+    with ``theta_j`` the angles from the wave normal to the two axes. Away from
+    ``q = 0`` the gap in ``k_z`` is, to leading order, the same expression at the
+    mean of the two branches' wave normals, with relative corrections of two kinds,
+    ``t`` being the larger angle of a branch's wave normal from the laboratory ``z``
+    axis (at most about `cone_half_angle`): the obliquity, a factor of at most
+    ``1 / cos(t)``, of order ``t^2 / 2``; and, as the two branches of one ``q``
+    have wave normals about ``t gap / n`` apart, a term of at most about
+    ``(n_max - n_min) t / (2 n)``, first order in the cone angle and the larger of
+    the two when the birefringence exceeds about the angle. Every wave normal of
+    the cone lies at least
     ``angular_margin`` from an admitted axis (the triangle inequality on the
     sphere), so to leading order in the margin ``m``:
 

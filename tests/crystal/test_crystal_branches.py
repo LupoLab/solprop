@@ -417,27 +417,27 @@ def test_slow_branch_is_first_for_a_positive_uniaxial_crystal():
 
 
 @given(sample=_biaxial_samples())
-def test_maps_are_real(sample):
-    # SEP 8 section 7, V-M4: the maps are real arrays, and the complex eigenvectors
-    # of K recomputed here are real after removing one overall phase.
+def test_maps_are_real_eigenvectors_of_k(sample):
+    # SEP 8 section 7, V-M4: the maps are real arrays, and each branch's real vector
+    # psi_j = (e_x, e_y, Z0 h_x, Z0 h_y) is itself an eigenvector of the scaled K with
+    # its own root, K psi_j = k_z,j psi_j: a real field that is the real part of a
+    # complex eigenvector, or a real basis of the subspace not turned onto its
+    # eigenvectors, is not.
     branches = _solve(sample.permittivity, sample.k_x, sample.k_y)
     for array in (branches.k_z, branches.electric, branches.magnetic):
         assert array.dtype == np.float64
     assert source_map(branches).dtype == np.float64
-    k_matrix, _ = berreman_matrices(
-        sample.permittivity,
-        np.asarray(_OMEGA),
-        np.asarray(sample.k_x),
-        np.asarray(sample.k_y),
-    )
-    _, vectors = np.linalg.eig(k_matrix)
-    forward = vectors[:, _flux_of_columns(vectors) > 0.0]
-    scaled = forward * _SCALE[:, None]
-    largest = np.argmax(np.abs(scaled), axis=0)
-    pivot = scaled[largest, np.arange(2)]
-    unphased = scaled * (np.abs(pivot) / pivot)
-    # One complex division per entry: a few roundings of |v|.
-    assert np.all(np.abs(unphased.imag) <= gamma(8) * np.linalg.norm(scaled, axis=0))
+    scaled, _ = scaled_berreman(sample.permittivity, _OMEGA, sample.k_x, sample.k_y)
+    psi = _psi(branches) * _SCALE[:, None]
+    residual = scaled @ psi - psi * branches.k_z
+    # The residual of a Ritz pair in a computed invariant subspace is the subspace's
+    # error times ||K||, and Wedin's theorem bounds that error by the rounding of
+    # (K - b_0)(K - b_1), a few eps ||K||^2, over its smaller nonzero singular value;
+    # with every forward root more than 2.4 omega / c above every backward one here,
+    # the ratio is of order one, so the residual is rounding times ||K|| (no cond(V),
+    # no gap between the forward roots). Per column, relative to |psi_j|.
+    bound = _EIGEN_ROUNDING * np.linalg.norm(scaled, 2) * np.linalg.norm(psi, axis=0)
+    assert np.all(np.linalg.norm(residual, axis=0) <= bound)
 
 
 @given(sample=_biaxial_samples())

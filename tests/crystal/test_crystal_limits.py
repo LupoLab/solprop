@@ -210,41 +210,39 @@ def _shg_parameters(mismatch: float) -> dict[str, float]:
     }
 
 
-@pytest.mark.parametrize("phase_mismatch", [0.0, 3.2, -3.2, 10.0, -10.0])
-def test_shg_ode_reproduces_the_sinc_squared_law_at_low_conversion(
-    phase_mismatch: float,
-) -> None:
-    # SEP 8 section 4.11, SHG: the undepleted sinc^2 law against the SHG ODE at a
-    # phase-matched conversion of 1e-6 (dk L = phase_mismatch).
-    length = 1e-3
-    conversion = 1e-6
-    # (Gamma L)^2 = conversion with Gamma of the module docstring; the undepleted
-    # law gives I_2 / I_1 = (Gamma L)^2 at dk = 0.
-    amplitude = (
-        math.sqrt(conversion)
-        * C
-        * math.sqrt(_N_1 * _N_2)
-        / (_OMEGA_1 * _D_EFF * length)
+def _depletion_coefficient(phase_mismatch: float) -> float:
+    """Return c in ``I_2 = I_2^(1) (1 + c eta)``, the leading pump-depletion term.
+
+    ``I_2^(1)`` is the undepleted (sinc^2) harmonic and ``eta = I_2^(1) / I_1`` its
+    conversion. For flux-normalised amplitudes the SHG pair is ``b' = i kappa a^2
+    e^(i x s)``, ``a' = i kappa a^* b e^(-i x s)`` in units of the length (``x = dk L``;
+    the sign of ``x`` does not change ``c``, which depends on ``kappa^2``). Iterating
+    from ``a = a_0``: ``b_1 = i kappa a_0^2 F``, ``a_1 = -kappa^2 |a_0|^2 a_0 H``,
+    ``b_3 = -2 i kappa^3 |a_0|^2 a_0^2 J``, with ``F' = e^(i x s)``,
+    ``H' = F e^(-i x s)`` and ``J' = H e^(i x s)`` from zero; so
+    ``|b|^2 = |b_1|^2 (1 + c eta)`` with ``c = -4 Re(F^* J) / |F|^4`` at ``s = 1``,
+    -2/3 at ``x = 0`` (the tanh^2 expansion). The nested integrals are integrated
+    numerically here (DOP853, rtol 1e-12), not from a closed form.
+    """
+    x = phase_mismatch
+
+    def nested(s: float, y: np.ndarray) -> np.ndarray:
+        phase = np.exp(1j * x * s)
+        return np.array([phase, y[0] / phase, y[1] * phase])
+
+    solution = solve_ivp(
+        nested,
+        (0.0, 1.0),
+        np.zeros(3, dtype=complex),
+        method="DOP853",
+        rtol=1e-12,
+        atol=1e-14,
     )
-    mismatch = phase_mismatch / length
-    solution = _integrate(
-        shg_derivative,
-        np.array([amplitude, 0.0]),
-        length,
-        **_shg_parameters(mismatch),
-    )
-    harmonic = _intensity(solution.y[1, -1], _N_2)
-    expected = shg_undepleted_intensity(
-        **_shg_parameters(mismatch),
-        intensity_1=float(_intensity(amplitude, _N_1)),
-        length=length,
-    )
-    # The neglected depletion is a relative correction of the order of the
-    # conversion (2/3 of it at dk = 0, from the tanh^2 expansion); plus the ODE's.
-    assert_within(harmonic, expected, conversion + _ode_bound(solution))
+    f, _, j = solution.y[:, -1]
+    return float(-4.0 * np.real(np.conj(f) * j) / abs(f) ** 4)
 
 
-@pytest.mark.parametrize("phase_mismatch", [0.0, 2.0])
+@pytest.mark.parametrize("phase_mismatch", [0.0, 2.0, 3.2, -3.2, 10.0, -10.0])
 def test_shg_undepleted_intensity_matches_the_integrated_shg_equations(
     phase_mismatch: float,
 ) -> None:
@@ -277,11 +275,15 @@ def test_shg_undepleted_intensity_matches_the_integrated_shg_equations(
         length=length,
     )
     # The law neglects pump depletion, a relative correction c eta with eta the
-    # actual conversion and c = -2/3 at dk = 0 (the tanh^2 expansion) and -1.01 at
-    # dk L = 2, so |c eta| <= conversion at both; the integrator adds rtol per step,
-    # doubled since the intensity is quadratic in the amplitude. Measured: -6.7e-9
-    # at dk = 0 (the -2/3 conversion of tanh^2) and -7.2e-9 at dk L = 2, with the
-    # integrator's share below 1e-10 (8 steps at most).
+    # undepleted conversion, conversion sinc^2(dk L / 2), and c from
+    # _depletion_coefficient (-2/3 at dk = 0, -1.01 at dk L = 2, -2.10 at 3.2, -5.39
+    # at 10): |c eta| is 0.67, 0.72, 0.82 and 0.20 of the conversion, below it at
+    # every point, as asserted. The integrator adds rtol per step, doubled since the
+    # intensity is quadratic in the amplitude. Measured: -6.7e-9 at dk = 0 (the -2/3
+    # conversion of tanh^2) and -7.2e-9 at dk L = 2, with the integrator's share
+    # below 1e-10 (8 steps at most).
+    eta = conversion * np.sinc(phase_mismatch / (2.0 * math.pi)) ** 2
+    assert abs(_depletion_coefficient(phase_mismatch) * eta) <= conversion
     assert_within(harmonic, expected, conversion + 2.0 * _ode_bound(solution))
 
 
