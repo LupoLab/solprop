@@ -211,14 +211,14 @@ def ionises_a_fifth(built: Built) -> bool:
     problem, grid = built.problem, built.grid
     assembly = problem.responses.envelope_plasma
     assert assembly is not None
+    # The launch is on the coarse grid: n_t samples dt apart, which an oversampled
+    # envelope grid's fine grid subdivides.
     modal = np.fft.ifft(problem.initial.field0, axis=-1)
-    physical = (problem.transform.synthesis @ modal.reshape(1, -1)).reshape(
-        2, grid.n_to
-    )
+    physical = (problem.transform.synthesis @ modal.reshape(1, -1)).reshape(2, grid.n_t)
     response = EnvelopePlasmaResponse(
         "Ar", assembly.channels[0].rate, preionisation=0.1
     )
-    return bool(response.ionised_fraction(physical, dt=grid.dt_fine)[-1] > 0.2)
+    return bool(response.ionised_fraction(physical, dt=grid.dt)[-1] > 0.2)
 
 
 # --- the bounds -----------------------------------------------------------------------

@@ -109,7 +109,7 @@ from index_profile_parity import (
     simulation,
     without_profile,
 )
-from legacy_geometry import LEGACY_GRID, bare_absorber
+from legacy_geometry import LEGACY_ENVELOPE, LEGACY_GRID, bare_absorber
 from parity_ladder import Built, Reading, Row, Statistic, masked_launch, reference
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.passes.transforms import to_time
@@ -200,7 +200,9 @@ def _constructor(family: str) -> Callable[..., Any]:
     """Return a family's grid constructor: a field grid's, or an envelope's."""
     if family.startswith("field"):
         return FieldGrid.from_limits
-    return partial(EnvelopeGrid.from_limits, thg=False)
+    # ffac 2: the stored records and the rows' bounds were derived on a fine grid of
+    # twice the band; the default (ffac 4) is tested in test_envelope_alias.py.
+    return partial(EnvelopeGrid.from_limits, thg=False, **LEGACY_ENVELOPE)
 
 
 def _assembled(

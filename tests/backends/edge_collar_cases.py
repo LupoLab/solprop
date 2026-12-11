@@ -13,6 +13,7 @@ matched runs with the reference's.
 
 from typing import Any, cast
 
+from legacy_geometry import LEGACY_ENVELOPE
 from solprop.boundaries import SpatialAbsorber
 from solprop.driver import Simulation, SimulationSettings
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
@@ -90,10 +91,15 @@ def collar_case(
     solprop.driver.Simulation
         The run.
     """
+    # The envelope grids pin ffac 2: the stored node chunks and the matched-run bounds
+    # were derived on a fine grid of twice the band; the default (ffac 4) is tested in
+    # test_envelope_alias.py.
     grid = (
         FieldGrid.from_limits(LENGTH, 800e-9, (600e-9, 1.2e-6), 150e-15)
         if kerr
-        else EnvelopeGrid.from_limits(LENGTH, 800e-9, (700e-9, 900e-9), 200e-15)
+        else EnvelopeGrid.from_limits(
+            LENGTH, 800e-9, (700e-9, 900e-9), 200e-15, **LEGACY_ENVELOPE
+        )
     )
     temporal = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-9)
     settings = collar_settings(planar=route == "planar", **overrides)
@@ -104,7 +110,9 @@ def collar_case(
     if route == "planar":
         modes = [SlabMode(63.5e-6, "Ar", 1.0, order=p) for p in (1, 3)]
         return Simulation.from_planar(
-            EnvelopeGrid.from_limits(LENGTH, 800e-9, (650e-9, 1000e-9), 600e-15),
+            EnvelopeGrid.from_limits(
+                LENGTH, 800e-9, (650e-9, 1000e-9), 600e-15, **LEGACY_ENVELOPE
+            ),
             PlanarGrid(modes, 1e-4, 40, collar_fraction=1.0),
             responses,
             PlanarPulse(

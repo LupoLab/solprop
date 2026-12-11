@@ -13,6 +13,7 @@ geometry here rather than chasing the new one.
 from __future__ import annotations
 
 import dataclasses
+from typing import TypedDict
 
 import numpy as np
 
@@ -26,6 +27,19 @@ LEGACY_GRID = {
     "collar_placement": "inside",
 }
 """``from_limits`` keywords that rebuild a grid as solprop built it before SEP 21."""
+
+
+class LegacyEnvelope(TypedDict):
+    """The ``EnvelopeGrid.from_limits`` keyword of the coincident grids."""
+
+    ffac: float
+
+
+LEGACY_ENVELOPE: LegacyEnvelope = {"ffac": 2.0}
+"""``EnvelopeGrid.from_limits`` keywords for the coincident coarse and fine grids of
+solprop 0.4 and earlier, before the default oversampling (ffac 4, tested in
+``test_envelope_alias.py``): for a test whose stored records, chunks or derived bounds
+were taken on a fine grid of twice the band, not the cubic's aliasing."""
 
 
 def bare_absorber(grid: TimeGrid) -> Absorber:

@@ -25,6 +25,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
+from legacy_geometry import LEGACY_ENVELOPE
 from runtime_types import unchecked
 from solprop.backends.ledger import CallLedger
 from solprop.backends.registry import available
@@ -83,7 +84,12 @@ def walker(
     The frame moves with the reference wavelength, so the pulse walks by launching it
     at a carrier offset ``Omega`` under ``beta2``: ``drift = beta2 Omega L``.
     """
-    grid = EnvelopeGrid.from_limits(LENGTH, 1e-6, (0.8e-6, 1.25e-6), trange)
+    # ffac 2: the envelopes of the runs' agreement (QUIET_ENVELOPE among them) were
+    # measured on a fine grid of twice the band; the default (ffac 4) is tested in
+    # test_envelope_alias.py.
+    grid = EnvelopeGrid.from_limits(
+        LENGTH, 1e-6, (0.8e-6, 1.25e-6), trange, **LEGACY_ENVELOPE
+    )
     omega0 = 2 * np.pi * C / 1e-6
     offset = drift / (BETA2 * LENGTH)
     extra: dict[str, Any] = {}
