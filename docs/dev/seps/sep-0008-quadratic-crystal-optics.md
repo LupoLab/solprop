@@ -3451,6 +3451,10 @@ section, what is wrong or missing, the evidence and a proposed change. Where the
 drafted by Claude, as traced through this file's history, the finding says so; the
 others were not traced.
 
+The findings are kept below as they were written, when Part I was unchanged. They have
+since been decided and Part I revised (*Resolution after the report*, at the end of *Open
+questions*).
+
 - **F1 — §4.5 condition 3, §6.1 rule 1, Appendix E (separation margin).** "The forward
   and backward pairs are separated by a stated margin" is undefined when a forward-flux
   root lies below a backward-flux root, which happens in biaxial crystals. Evidence:
@@ -3944,6 +3948,36 @@ undefined; they are residue, not results.
   side-effect-free query on `GlassIndex` and `OptmatGlass` (the qualified intervals, and
   the absorption a transparent adapter drops) would let `CrystalMedium` refuse both cases
   directly; then the pinning test becomes a refusal test.
+
+**Resolution after the report (2026-12-11).** Chris Brahms, the contributor revising this
+SEP, decided the findings and the questions above, and Part I was revised to match (Part
+III, entry of 2026-12-11). This paragraph was drafted by Claude (Fable 5.2), an AI. The
+author's and the maintainers' confirmation is still to come.
+
+- *Adopted as proposed:* F2 (the mask's cutoff fraction covers the evanescent root), F3
+  (stated as a property of the solver, not as an algorithm), F4, F5, F6, F9, F13, F14,
+  F15, F17 and F18.
+- *F1:* the signed separation stays. *F7:* the refusal stays and is stated as
+  conservative. *F8:* the endpoint rule and its dependence on scan density are accepted
+  as documented behaviour.
+- *F10:* §5.1 names each wave's group delay and the angular sensitivity; Phase 1 adds
+  $\partial^2\Delta k/\partial\theta^2$ at each zero. *F11:* the labels are root order;
+  Phase 1 adds polarisation-following labels, shared with the naming of the launch and
+  the frame. *F12:* the refusal is restricted to the components up to the deciding one;
+  Phase 1 changes the code.
+- *F16:* the envelope route requires a grid with a collar, and an envelope grid without
+  one is refused.
+- *Q3:* the omitted longitudinal feedback stays a stated limitation, with the absolute
+  rate in the manual; from Phase 1 construction reports a closed-form estimate of it as
+  an equivalent nonlinear index; including it is the follow-up
+  [#1008](https://github.com/LupoLab/solprop/issues/1008).
+- *Q13:* the decisions listed there are confirmed. The convention of `from_wave_normal`
+  was checked against references 19 and 20 of §13. Phase 1 adds
+  `CrystalMedium.uniaxial`, defaults for the public constructor's thresholds, and the
+  crystal length as an argument of the phase-matching helper.
+- *Q14* is [#1009](https://github.com/LupoLab/solprop/issues/1009) and *Q15* is
+  [#1010](https://github.com/LupoLab/solprop/issues/1010).
+- *Still open:* Q10 (the threshold values) and Q12 (acceptance).
 
 #### Cost
 
