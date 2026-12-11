@@ -193,14 +193,19 @@ def test_a_lossless_response_conserves_the_weighted_energy(backend):
     # by G - F, the weighted energy the response has sent beyond the aperture.
     reported, weighted = _weighted_energies(backend)
     assert weighted[0] == pytest.approx(reported[0], rel=1e-14)
-    # G holds to the march's tolerance over its steps, plus the small share of the
-    # evanescent columns, which take the clamped prefactor: 1.6e-7 on numpy_ref.
+    # G holds to 1.6e-7 on numpy_ref. That residual is the work on the evanescent
+    # columns, which take the clamped prefactor, and not the march's error or the
+    # transform's: it does not move when the controller's tolerances are tightened a
+    # hundredfold, and on a line grid, whose transform is exactly unitary, the same
+    # case leaves the same fraction of the exchanged energy (3 to 6e-4 of it). The
+    # allowance is six times what is measured.
     assert np.max(np.abs(weighted / weighted[0] - 1)) < 1e-6
     # F moves by far more, and only downward: 2.9e-4 at the first plane, part of
     # which comes back by the last (8.9e-5). The test is not vacuous: were w one, G
     # would be F and fail the bound above three hundred times over.
     change = reported / reported[0] - 1
     assert np.min(change) < -1e-4
+    # Not a strict bound: F(z) <= F(0) + [G(z) - G(0)], the same residual.
     assert np.max(change) < 1e-6
     assert change[-1] > np.min(change) + 1e-4
     # What F has lost is what the columns beyond the aperture hold, weighted.

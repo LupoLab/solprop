@@ -116,7 +116,9 @@ polarisation along $x$ and a column at angle $\theta$ from the axis and azimuth
 $\varphi$ from $x$, the true source is $1-\sin^2\theta\cos^2\varphi$ of the scalar one:
 $\cos^2\theta$ for a column tilted in the plane of polarisation, whose true factor with
 the obliquity is $\cos\theta$ and *falls* to zero at grazing incidence, and one for a
-column tilted across it. The same wave has a longitudinal component of relative size
+column tilted across it. On a line grid whose polarisation lies along its uniform axis
+every column is of the second kind, and the scalar equation is exact at every angle.
+The same wave has a longitudinal component of relative size
 $\tan\theta$, which the response neither sees nor drives. At 45°, where
 $\cos^2\theta=\tfrac12$, the scalar source for an in-plane column is wrong by a factor of
 two and the field the model does not carry equals the one it does. So the source is
@@ -143,22 +145,36 @@ prefactor conserves the reported energy $\sum \kappa|E|^2/\omega$ (each up to th
 share of the evanescent columns, which take the clamped prefactor). So for a launch
 inside the aperture the reported energy does not rise above its launch value: it lies
 below it by the weighted energy the response has sent beyond the aperture, which a
-resolved run keeps small. A rise above the launch value in a lossless run is numerical.
-A launch with content beyond the aperture (noise spread over the transverse
-wavenumbers) is outside this statement, since the weight $1/w$ is large there.
+resolved run keeps small. A rise above the launch value by more than the evanescent columns' share (a few parts
+in $10^4$ of the energy exchanged with the columns beyond the aperture) is numerical in
+a lossless run. The statement is for a medium uniform along z and a field inside the
+flat part of the time window, and for the nonlinear term alone: a real-space collar and
+the planes of an index profile do not conserve the weighted sum. A launch with content
+beyond the aperture (noise spread over the transverse wavenumbers) is outside it, since
+the weight $1/w$ is large there.
 
-**When to ask for the exact prefactor.** A source narrower than the wavelength radiates
-mostly at steep angles: of the power a point-like source sends forward, the cone inside
-$\theta_a$ holds the fraction $1 - \cos\theta_a$, 29 % at 45°. Long-wavelength emission
-from a narrow filament (terahertz, far infrared) is such a source. Run it with
+**When to ask for the exact prefactor.** In two cases, each with
 `nonlinear_aperture=math.pi / 2` and an adaptive march.
+
+- *A source narrower than the wavelength,* which radiates mostly at steep angles. Of the
+  power such a source sends forward, a hard cone inside $\theta_a$ would hold the
+  fraction $1 - \cos\theta_a$ for the scalar equation's source, 29 % at 45°, and
+  $1-(3c+c^3)/4$ with $c=\cos\theta_a$ for a dipole along $x$, 38 %; the smooth step
+  keeps part of the source beyond the cone. Long-wavelength emission from a narrow
+  filament (terahertz, far infrared) is such a source.
+- *A steep field polarised across its plane of tilt.* There the scalar source is right
+  at every angle, and the default removes 2 %, 9 % and 21 % of it at 50°, 55° and 60°.
+  On a radial or Cartesian grid that is half of the steep content of a linearly
+  polarised field; on a line grid polarised along its uniform axis it is all of it, and
+  the aperture is then a numerical regularisation only.
 
 **The angle.** 45° is the angle of the argument above, $\cos^2\theta_a=\tfrac12$. In a
 medium of index $\sqrt2$ or more it is also at or beyond the critical angle, so all
 that a launch through a flat face from vacuum can put into the medium lies inside the
 aperture (43.6° in silica). Between 45° and 60° the aperture keeps 98 % to 79 % of the
-scalar source, where the true source, averaged over the azimuth, is 71 % to 63 % of it:
-nothing the scalar model has right is lost by not going wider. In a wide-band continuous-wave run in a graded-index fibre, the source
+scalar source, where the true source, averaged over the azimuth, is 71 % to 63 % of it.
+The default is one angle for every route, chosen for that mixed case; the polarisation
+that pays for it is the second case above. In a wide-band continuous-wave run in a graded-index fibre, the source
 bounded beyond 45°, 30° or 20° gave the same energy to 2e-5, so the result does not
 depend on the angle there. An earlier form, which capped the source beyond 60° at up to
 four times the axial rate, stopped with rising energy in the same run. That run used a
@@ -170,8 +186,9 @@ converged step has not been measured.
 its own window, twice the guide's numerical aperture
 ([a transverse index profile](#a-transverse-index-profile)). Between that window and the
 nonlinear aperture the linear and nonlinear terms conserve different quantities, so the
-reported energy of light there is not exactly conserved. The departure is bounded by the
-power at those angles.
+reported energy of light there is not exactly conserved. The two quantities differ by
+the fraction $1/\cos\theta-1$ of that light's flux at angle $\theta$; how much the two
+terms exchange over a length is not bounded.
 
 For $\Re q\le0$ the column is evanescent, and the declared numerical model uses the
 attenuation `min(abs(Im(sqrt(q))), 200)` in m⁻¹ and the clamped prefactor `-i*omega/2`.
