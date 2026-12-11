@@ -78,7 +78,7 @@ import numpy as np
 from jaxtyping import Complex, Float
 from scipy.integrate import solve_bvp
 
-from solprop.constants import EPS0, MU0, C
+from solprop.constants import EPS0, C
 
 _PAIRS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
 """The contracted column of each index pair, in the order (xx, yy, zz, yz, xz, xy)."""
@@ -86,6 +86,9 @@ _PAIRS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
 _FIXED_POINT_CHANGE = 1e-14
 _FIXED_POINT_ITERATIONS = 60
 _UNIT_FLUX = 0.5 * EPS0 * C
+_MU0 = 1.0 / (EPS0 * C**2)
+"""mu0 in H/m, derived from EPS0 and C so that mu0 eps0 c^2 = 1: the tabulated
+constants meet it only to about 1.2e-12."""
 
 
 @dataclass(frozen=True)
@@ -144,7 +147,7 @@ def _harmonic(permittivity, omega, k_x, k_y):
     eye = np.eye(3)
     left = np.block([[z_cross, np.zeros((3, 3))], [np.zeros((3, 3)), z_cross]])
     n_matrix = np.block(
-        [[-t, 1j * omega * MU0 * eye], [-1j * omega * EPS0 * permittivity, -t]]
+        [[-t, 1j * omega * _MU0 * eye], [-1j * omega * EPS0 * permittivity, -t]]
     )
     s_matrix = np.vstack([np.zeros((3, 3)), -1j * omega * eye])
     transverse, longitudinal = [0, 1, 3, 4], [2, 5]

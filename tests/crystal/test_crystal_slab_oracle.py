@@ -22,11 +22,13 @@ from scipy.spatial.transform import Rotation
 
 from bounds import EPS, assert_within
 from oracles.crystal_slab import solve_slab
-from solprop.constants import EPS0, MU0, C
+from solprop.constants import EPS0, C
 
 WAVELENGTH = 1e-6
 OMEGA = 2 * math.pi * C / WAVELENGTH
 K0 = OMEGA / C
+_MU0 = 1.0 / (EPS0 * C**2)
+"""mu0 in H/m, derived from EPS0 and C as the oracle derives it."""
 LENGTH = 5.25e-6
 """A few wavelengths: the laws checked here do not depend on the length, and the
 backward waves' oscillation at about 4 k_1 sets the solver's mesh, so cost grows with
@@ -72,10 +74,7 @@ def _independent_roots(permittivity, omega, k_x, k_y):
     check*). Bracketing replaces the 4x4 eigenproblem entirely.
     """
     inverse = np.linalg.inv(permittivity)
-    # The vacuum wavenumber of the oracle's Maxwell equations, omega sqrt(mu0 eps0):
-    # the CODATA values of solprop.constants meet mu0 eps0 c^2 = 1 only to about
-    # 1.2e-12, which would shift k_z by 2700 eps against omega / c.
-    k_0 = omega * math.sqrt(MU0 * EPS0)
+    k_0 = omega / C
 
     def index(k_z, branch):
         normal = np.array([k_x, k_y, k_z]) / math.hypot(k_x, k_y, k_z)
@@ -137,7 +136,7 @@ def test_linear_slab_transmits_each_mode_with_its_own_phase():
     # (roots 1.557 k_0 and 1.518 k_0). That bound, with the normalisation's and the
     # flux's few roundings, is a few EPS ||K|| / gap; the factor 100 is a safety
     # margin over it, not part of it. Checked at every z, relative to the total
-    # flux. Measured: 20 EPS at worst, 0.5 % of the bound; mixing 1e-9 of the slow
+    # flux. Measured: 6 EPS at worst, 0.15 % of the bound; mixing 1e-9 of the slow
     # mode into the fast one exceeds it 250-fold.
     conditioning = max(roots) / abs(roots[0] - roots[1])
     assert_within(
@@ -276,7 +275,7 @@ def _spec_k_and_c(permittivity, omega, k_x, k_y):
     """
     e = permittivity
     a = omega * EPS0 * e[2, 2]
-    b = omega * MU0
+    b = omega * _MU0
     k = np.array(
         [
             [-e[0, 2] * k_x / e[2, 2], -e[1, 2] * k_x / e[2, 2], k_x * k_y / a,
