@@ -231,10 +231,12 @@ def assemble_crystal(
         Cartesian grid (a radial grid among them); a medium with ``chi3``; a time grid
         that is not a field grid; a `spatial_absorber` on the plane wave; a launch of
         the wrong shape; a fine grid whose Nyquist frequency is below twice the
-        highest active frequency; no positive save plane; and as
+        highest active frequency; no positive save plane; any statistic; and as
         :func:`~solprop.translate.crystal.branch_tiles`, the transverse design and
         :func:`~solprop.translate.problem.validate_run`, which refuses a launch that
-        is not exactly zero off the mask and outside the product box.
+        is not exactly zero off the mask and outside the product box. The box half
+        of that refusal is also made before the branch tables are built, with the
+        same message, whose count then covers the samples outside the box alone.
     CrystalError
         As :func:`~solprop.crystal.frame_group_delay` and
         :func:`~solprop.translate.crystal.branch_tiles` (a degeneracy in the domain, an
@@ -286,8 +288,9 @@ def assemble_crystal(
     beta1 = frame_group_delay(
         frame, medium, orientation, separation_margin=thresholds.separation_margin
     )
-    # The transverse design and the stepper's own checks need no branch table, which
-    # costs about 1.1 kB per sample at its peak: their refusals come first.
+    # The transverse design, the stepper's own checks, the statistics and the product
+    # box need no branch table, which costs about 1.1 kB per sample at its peak: their
+    # refusals come first.
     design = None
     if spatial_absorber is not None:
         # A plane wave with a spatial absorber was refused above.
@@ -314,7 +317,8 @@ def assemble_crystal(
     )
     statistics = StatsSpec() if stats_spec is None else stats_spec
     _refuse_crystal_statistics(statistics)
-    # The box half of the launch's check; the mask half needs the tables.
+    # The box half of the launch's check, in the shared message, whose count here
+    # covers the samples outside the box alone; the mask half needs the tables.
     box = product_box(space, thresholds.product_margin)
     _refuse_crystal_launch(state, box[:, np.newaxis, np.newaxis])
     branches = branch_tiles(
