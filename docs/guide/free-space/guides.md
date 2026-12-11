@@ -121,7 +121,8 @@ the step. To check such a run, repeat a stretch with
 `SimulationSettings(dz_max=...)` at half the interval, which takes two steps an interval
 and leaves the planes where they are, or against `RungeKutta()`; or calibrate the
 observable with `calibrate(..., order=4)`. A finer `index_planes` reduces this error
-only because it shortens the step.
+only because it shortens the step
+([SEP 59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md), section 4.4).
 
 ## Light outside the core
 

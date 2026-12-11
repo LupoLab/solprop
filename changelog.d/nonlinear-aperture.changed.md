@@ -1,5 +1,5 @@
 A free-space run's nonlinear source is switched off smoothly beyond a nonlinear
-aperture, 45° in the medium by default: a propagating column with
+aperture, 45° in the medium by default (SEP 59): a propagating column with
 `Re k_z < a = cos(aperture) sqrt(Re k²)` has its prefactor `-i ω²/(2 ε0 c² Re k_z)`
 multiplied by the smooth step `x²(3 − 2x)`, `x = Re k_z / a`, which is one with zero
 slope at the edge and zero at grazing incidence, so no column's source exceeds

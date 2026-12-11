@@ -216,7 +216,8 @@ $[3a-2b,\,3b-2a]$ and would need a fine period of $3(b-a)$.
 `ffac=2` reproduces the grids of solprop 0.4 and earlier, whose coarse and fine grids
 coincide: there a spectrum that fills the window aliases its Kerr products into it, which
 creates or destroys energy (a supercontinuum reaching both ends of the band gained energy
-steadily in the blue).
+steadily in the blue). The rule and its measured cost are set out in
+[SEP 59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md).
 
 The required relative span must cover both sides of the carrier:
 

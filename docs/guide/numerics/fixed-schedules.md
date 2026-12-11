@@ -221,7 +221,8 @@ profile it takes one step for each interval of the lattice unless given a schedu
 interval chosen for the guide's linear propagation rather than for the field: a strong
 continuous wave filling a broad band gained energy there from the march's own
 fourth-order error with the indicator far below its limit
-([guides on a grid](../free-space/guides.md#the-march-and-the-memory)). There the march
+([guides on a grid](../free-space/guides.md#the-march-and-the-memory);
+[SEP 59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md), section 4.4). There the march
 is for a state too large for `RungeKutta()`, which in practice means a Cartesian grid; a
 radial run's state is small (400 radial points by 25 000 bins is about 160 MB a copy), so
 a radial run on a profile stays on `RungeKutta()`, the default, which controls its

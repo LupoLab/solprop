@@ -6,7 +6,7 @@
 | **Title** | Band-filling fields on the free-space grids: the nonlinear aperture and alias-free envelope grids |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | Accepted |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); OpenAI Codex (AI); John Travers (human) |
 | **Type** | Change |
@@ -15,8 +15,8 @@
 | **Requires** | [SEP 57](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0057-transverse-index-structure.md) (the transverse index profile and its lattice); [SEP 24](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0024-low-storage-interaction-picture-runge-kutta.md) (the low-storage march) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
-| **Manual pages** | — |
+| **Implementation** | Claude Fable 5.2 and Opus 5.5 (AI) for John Travers. Phase 1, merged 2026-12-11: [#1001](https://github.com/LupoLab/solprop/pull/1001) (`fix/periodic-time-window`), [#1003](https://github.com/LupoLab/solprop/pull/1003) (`feat/native-stiffness-indicator`), [#1002](https://github.com/LupoLab/solprop/pull/1002) (`fix/envelope-alias-free`) and [#1000](https://github.com/LupoLab/solprop/pull/1000) (`fix/free-space-grazing-prefactor`). Phase 2, this record, on `docs/sep-0059-final`; complete 2026-12-12. The device builds compiled, not run. Left over: [#1004](https://github.com/LupoLab/solprop/issues/1004) |
+| **Manual pages** | [The free-space model](../../../guide/free-space/model.md#exact-longitudinal-operator) (the nonlinear aperture), [Grids and Fourier conventions](../../../guide/setup/grids.md#building-an-envelope-grid) (the envelope oversampling), [Fixed schedules](../../../guide/numerics/fixed-schedules.md#the-low-storage-march) and [Guides on a free-space grid](../../../guide/free-space/guides.md#the-march-and-the-memory) (the fixed march's step on a profile's lattice), [Differences from Luna](../../../guide/workflows/luna.md) and the gallery example `plot_13_graded_index_fibre`; developer pages [Conventions](../../conventions.md) and [Kernel contract](../../kernel-contract.md) |
 
 ## Part I — Proposal
 
@@ -39,7 +39,7 @@ and decides what the fixes left open.
   in the plane of polarisation is wrong by a factor of two.
 - **B. Alias-free envelope grids.** An envelope grid without third harmonic is
   oversampled twice by default (`ffac = 4`), so that a cubic response's products cannot
-  fold into the band. A changed convention of [conventions](../conventions.md) §3, with
+  fold into the band. A changed convention of [conventions](../../conventions.md) §3, with
   its measured cost.
 
 Two further findings of the same run are recorded here because A's evidence depends on
@@ -96,19 +96,19 @@ many times over (§4.4).
 
 **What existed.**
 
-- *The prefactor.* The [free-space model](../../guide/free-space/model.md) gave every
+- *The prefactor.* The [free-space model](../../../guide/free-space/model.md) gave every
   propagating column the prefactor $-i\omega^2/(2\varepsilon_0c^2\kappa)$,
   $\kappa=\operatorname{Re}k_z$, and clamped only evanescent columns. SEP 57 §4.4 met the
   same factor in the profile's linear polarisation and windowed it: the obliquity
   correction $\mathsf R=(k\mathsf K_z^{-1}-1)U$ acts only on transverse wavenumbers below
   twice the guide's numerical aperture. SEP 57 §4.3 kept the nonlinear term's
   $\mathsf K_z^{-1}$ whole.
-- *The envelope grid.* [Conventions](../conventions.md) §3 gave an envelope grid without
+- *The envelope grid.* [Conventions](../../conventions.md) §3 gave an envelope grid without
   third harmonic `ffac = 2`, coincident coarse and fine grids, as Luna.jl's envelope grid
   has.
 - *The fixed march.* SEP 24's low-storage march replays a schedule and has no error
   estimate. Elsewhere it is refused without a schedule, and its accuracy is calibrated
-  from outside ([fixed schedules](../../guide/numerics/fixed-schedules.md)). SEP 57's
+  from outside ([fixed schedules](../../../guide/numerics/fixed-schedules.md)). SEP 57's
   phase 1 let a profile run take its lattice's intervals as the schedule, capped only by
   the remainder's stability bound, `h max|R| <= 1`
   (`translate.index_profile.remainder_step`).
@@ -157,7 +157,7 @@ on this SEP's evidence, all of which was taken on such a window.
 ### 4. Theory
 
 Fields are in the frequency domain in the internal convention of
-[conventions](../conventions.md) §2, a forward wave $e^{-ik_zz}$, as in SEP 57 §4. A
+[conventions](../../conventions.md) §2, a forward wave $e^{-ik_zz}$, as in SEP 57 §4. A
 column is one transverse wavenumber $\mathbf k_\perp$ at one frequency, and
 $q=(\mathbf k_\perp,\omega)$ labels it.
 
@@ -418,7 +418,7 @@ relative frequency, and $B\le2\Omega$, (4) holds for every band at `ffac = 4`; t
 value for one band is $\max(2,2B/\Omega)$, about 2.8 for the use case.
 
 Aliasing itself does not ask the coarse size to divide the fine one. solprop's grids do:
-the coarse time samples are fine ones ([conventions](../conventions.md) §3), which the
+the coarse time samples are fine ones ([conventions](../../conventions.md) §3), which the
 crop and the response's window rely on. A cropped state is then at most half the fine
 grid, and any `ffac` between 2 and 4 would enlarge the state instead of cropping it.
 Hence 4, at a nonlinear stage 1.44 times the least alias-free one for the use case.
@@ -629,11 +629,11 @@ campaign measurements. Neither gates Final.
 
 ### 8. Documentation
 
-- [The free-space model](../../guide/free-space/model.md): §4.1 and §4.2, with the
+- [The free-space model](../../../guide/free-space/model.md): §4.1 and §4.2, with the
   conditions of the identity and the projector argument for the angle. #1000 carries it.
-- [Grids](../../guide/setup/grids.md) and [conventions](../conventions.md) §3: the
+- [Grids](../../../guide/setup/grids.md) and [conventions](../../conventions.md) §3: the
   oversampling, what is not alias free, and its cost.
-- [Differences from Luna](../../guide/workflows/luna.md): the envelope oversampling and
+- [Differences from Luna](../../../guide/workflows/luna.md): the envelope oversampling and
   the nonlinear aperture, neither of which Luna.jl has. In #1000 and #1002.
 
 ### 9. Compatibility and impact
@@ -740,7 +740,110 @@ None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
 
 ## Part II — Implementation record
 
-*Empty until a phase is reported.*
+### Phase 1 report — the fixes
+
+- **Scope:** phase 1, 2026-12-10 to 2026-12-11. Four pull requests, written before this
+  SEP and revised during its review, merged to `main` on 2026-12-11 in the order
+  #1001 (`fix/periodic-time-window`), #1003 (`feat/native-stiffness-indicator`), #1002
+  (`fix/envelope-alias-free`), #1000 (`fix/free-space-grazing-prefactor`). Written by
+  Opus 5.5 (AI); revised after the review of this SEP by Claude Fable 5.2 and Opus 5.5
+  (AI), for John Travers. Each pull request's description ends with what its review
+  round changed.
+- **Delivered:**
+  - *A, the aperture (#1000).* `src/solprop/spatial.py` (`NONLINEAR_APERTURE`, and
+    `SpatialDispersion`'s `nonlinear_aperture`), the setting `nonlinear_aperture` of
+    `SimulationSettings`, `src/solprop/translate/spatial.py`, `free.py`, `planar.py` and
+    `radial.py` (the edge wavenumber `aperture_edge` and the one branch of the
+    prefactor), the native problem and its checks, layout and setup;
+    `tests/backends/test_free_aperture.py`; the manual's free-space model page and the
+    kernel contract.
+  - *B, the envelope grid (#1002).* `src/solprop/grid.py` (`ENVELOPE_FFAC`,
+    `alias_free_ffac`, the crop path for every envelope grid, the coarse time axis taken
+    from the fine one) and `src/solprop/processing/axes.py`;
+    `tests/test_envelope_alias.py`, `tests/test_grid.py` and the guard
+    `ON_THE_DEFAULT_ENVELOPE` on the parity catalogue's rows in
+    `tests/legacy_geometry.py`; the manual's grids page, the primer and conventions §3.
+  - *The fixed march's step (#1003).* The native stiffness indicator on the radial,
+    mode-set and general modal routes; the warning in `src/solprop/translate/assembly.py`
+    when `LowStorageRungeKutta()` takes a profile's lattice interval as its step with a
+    nonlinear response; `tests/backends/test_low_storage_stiffness.py` and
+    `tests/translate/test_index_profile.py`; the manual's pages on fixed schedules,
+    steppers and guides; the gallery example `plot_13_graded_index_fibre` on the default
+    `RungeKutta()`.
+  - *The periodic window (#1001),* a fix recorded in §3 and not proposed here:
+    `collar_fraction=0`, the wrapped Raman kernel, and the refusal of a delayed kernel
+    that outlives the window and of ionisation responses.
+- **Deviations from the proposal:** none in A or B. Three points that Part I does not
+  state, each found in the review round:
+  - The seam's field is named `aperture_edge`, where the pull request first had
+    `aperture`: it holds a wavenumber, not an angle.
+  - With an explicit `ffac` whose crop ratio is three, the coarse time axis had been one
+    unit in the last place from the fine axis's samples. Every coarse axis is now taken
+    from the fine one. Grids whose ratio is a power of two are unchanged bit for bit.
+  - The periodic window's Raman check read the kernel's last samples, and passed a line
+    that crosses zero there. It now reads the trailing tenth of the window (R23).
+- **Decisions:** none beyond §12. No ADR was written.
+- **Verification:**
+  - CI passed on each pull request's last commit, and once on the four merged together
+    with this SEP before any was merged: the test shards on macOS, Windows and Linux,
+    the slow, coverage, no-native and lowest-dependencies lanes, the native quality
+    lanes and wheels, and the documentation. The device builds were compiled there, not
+    run. The combined run was made because a
+    local merge had shown one test of #1001 fixing a fine-grid size that #1002's default
+    doubles; that assertion was relaxed.
+  - V1 and V3: `tests/backends/test_free_aperture.py`, both backends. In V3's case $G$
+    holds to $1.6\times10^{-7}$ while $F$ falls by $2.9\times10^{-4}$ and partly returns.
+  - V4: `tests/test_envelope_alias.py`, both backends, with the bin-by-bin comparison
+    against the direct sum; the parity catalogue's envelope rows run on the default
+    grid, and those that carry `ON_THE_DEFAULT_ENVELOPE` fail if they are moved off it.
+  - V5: the timings of §4.3, on two Intel Xeon Gold 6240 with GCC 16.2, five interleaved
+    rounds: 1.2 to 1.8 times on one thread, 1.0 to 2.1 times on 18.
+  - §4.4: the indicator's value agrees between the backends to $5\times10^{-3}$ on one
+    step above the limit. The gallery example's energy gain fell from $4.6\times10^{-4}$
+    to $1.2\times10^{-5}$ on the adaptive march, its other printed numbers unchanged.
+  - Not run: V2, which is not required; V6, which is recorded on #1004 and does not gate
+    this SEP; a run on a device.
+- **Sources checked:** as recorded in Part III at drafting. [1] was read again for §4.1:
+  its scalar equation replaces the transverse projector by the identity.
+- **Limitations:**
+  - The default angle is one value for every route and polarisation. For a field
+    polarised across its plane of tilt the scalar source is right at every angle, and
+    45° removes 2 %, 9 % and 21 % of it at 50°, 55° and 60° (§4.2); such a run sets
+    `nonlinear_aperture=math.pi / 2`.
+  - The envelope grid is alias free for a cubic response only (§4.3).
+  - The Cartesian, line and planar routes form no stiffness indicator on the native
+    backend.
+  - `LowStorageRungeKutta()` has no error control: the warning and the manual are the
+    remedy (§4.4, §10).
+- **Open questions:** none of Q1 to Q7 is open (§12). Left over, on
+  [#1004](https://github.com/LupoLab/solprop/issues/1004): V6, the four runs on the use
+  case's grid that would show whether §4.4's reading of the fixed march's energy gain
+  holds there.
+- **Cost:** the four pull requests added 3 002 lines and removed 255, generated gallery
+  output apart: 695 in `src/`, 246 in `native/`, 1 660 in `tests/`, 278 in the pages.
+  §6 estimated about 2 700 with V3's test; the difference is the review round's tests
+  and the manual's text on the fixed march.
+- **Handoff:** phase 2 is this record.
+
+### Phase 2 report — Final
+
+- **Scope:** phase 2, 2026-12-12, Claude Fable 5.2 (AI) for John Travers, branch
+  `docs/sep-0059-final`. Documentation alone, as §11 provides.
+- **Delivered:** this record; the header's Status, Implementation and Manual pages; the
+  file moved to the archive and its index row with it; a closing link to this SEP in the
+  manual's sections on the nonlinear aperture, the envelope grid and the fixed march on
+  a lattice, and on the differences page; the SEP cited in the release-note fragments
+  `nonlinear-aperture.changed.md`, `envelope-alias-free.changed.md` and
+  `low-storage-lattice-step.added.md`.
+- **Deviations from the proposal:** none.
+- **Decisions:** none.
+- **Verification:** `tests/test_seps.py` and the documentation checks. No code changed.
+- **Sources checked:** nothing new.
+- **Limitations:** those of phase 1.
+- **Open questions:** none; #1004 as above.
+- **Cost:** no code. The totals are phase 1's.
+- **Handoff:** none. Tracking issue
+  [#1005](https://github.com/LupoLab/solprop/issues/1005) closes with this phase.
 
 ## Part III — History
 
@@ -771,6 +874,9 @@ None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
   three review threads on the pull request. Part I revised to each; answered below.
 - 2026-12-11: Reviewed by John Travers and accepted in pull request #1006. Review
   status Reviewed. Final follows when #1000 to #1003 are merged.
+- 2026-12-11: #1001, #1003, #1002 and #1000 merged, in that order, after CI had run the
+  four together with this SEP. Phase 1 reported in Part II.
+- 2026-12-12: Final. Phase 2 reported; Manual pages filled in; archived.
 
 ### AI review — 2026-12-11
 
@@ -1189,7 +1295,7 @@ integration by parts gives $\int E\,\partial_tP\,dt=\tfrac14\int g' E^4\,dt$
 for vanishing boundary terms. The source stage applies this gate even with the rate
 absorber disabled. Can the conservation statement specify a fixed medium and a
 constant source gate, or account for these terms when the field reaches the taper or
-the aperture moves? [Radial amplitude transport](../../guide/free-space/flux.md#radial-gas-paths-forward-amplitude-transport)
+the aperture moves? [Radial amplitude transport](../../../guide/free-space/flux.md#radial-gas-paths-forward-amplitude-transport)
 
 **R19. Separate the measured step error from a bound on profile energy (§4.2, §4.4).**
 At one frequency, let $Y$ be the diagonal matrix of axial admittances. A unitary
