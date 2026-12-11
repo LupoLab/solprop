@@ -49,6 +49,10 @@ object that is not a medium, an orientation or a table of branches) may raise
   (:class:`~solprop.crystal.phase_matching.PhaseMatch`), tangential zeros and near
   misses included, with walk-off, group delays and angular sensitivity (sections 4.7 and
   5.4).
+- **The omitted feedback**: :mod:`~solprop.crystal.feedback`,
+  :func:`~solprop.crystal.feedback.longitudinal_feedback_index`, the nonlinear index
+  equivalent to the longitudinal feedback the forward model omits, per branch at normal
+  incidence (sections 4.6 and 5.6).
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
@@ -60,6 +64,7 @@ from solprop.crystal.branches import (
     forward_branches,
     source_map,
 )
+from solprop.crystal.feedback import longitudinal_feedback_index
 from solprop.crystal.gauge import (
     GAUGE_RULE,
     anchor_signs,
@@ -107,6 +112,7 @@ __all__ = [
     "expand_contracted",
     "forward_branches",
     "kleinman_defect",
+    "longitudinal_feedback_index",
     "opa_gain_coefficient",
     "optic_axes",
     "rotate_tensor",

@@ -696,6 +696,7 @@ MODULES = {
                 "memory",
                 "limits",
                 "phase_matching",
+                "feedback",
             ),
         ),
     ),

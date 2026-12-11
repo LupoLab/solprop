@@ -1,0 +1,1 @@
+Add `solprop.crystal.longitudinal_feedback_index`: for a pump on each forward branch at normal incidence, the nonlinear index (m²/W, never positive) equivalent to the self-phase the forward model omits by not feeding the driven longitudinal second-harmonic field back into the polarisation (SEP 8 sections 4.6 and 5.6).
