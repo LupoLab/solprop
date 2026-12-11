@@ -419,8 +419,9 @@ For each column and frequency form
 complex square root `s`. Where `Re(q)>0`,
 `D=-Im(s)-i*(Re(s)-frame)` and the prefactor is
 `prefactor_numerator/b`, with `b = Re(s)` where `Re(s) >= aperture` and
-`b = (Re(s)*Re(s) + aperture*aperture) / (2*aperture)` where not (a zero aperture bounds
-nothing). Else the attenuation is
+`b = aperture*aperture*aperture / (Re(s)*(3*aperture - 2*Re(s)))` where not: `Re(s)` over
+the smooth step `x*x*(3 - 2*x)`, `x = Re(s)/aperture`, infinite (a zero prefactor) at
+`Re(s) = 0` (`spatial._aperture_divisor`; a zero aperture switches nothing off). Else the attenuation is
 `min(abs(Im(s)), evanescent_rate)` and the prefactor is `prefactor_clamped`.
 Subtract `kperp_rate[c]/2` from the attenuation term, `D = -(a + kperp_rate/2) - i*(...)`,
 formed as `-a - kperp_rate/2` so that a zero rate leaves `D` exactly as it was. Multiply both

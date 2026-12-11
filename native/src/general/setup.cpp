@@ -1961,10 +1961,10 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
                     problem_.spatial.kperp_sq, problem_.spatial.kperp_sq_low,
                     problem_.spatial.frame, problem_.spatial.spectral_rate,
                     problem_.spatial.user_rate, problem_.spatial.absorber_rate,
-                    problem_.spatial.kperp_rate, problem_.spatial.k_x,
-                    problem_.spatial.k_y, problem_.spatial.kappa_sq,
-                    problem_.spatial.absorber_matrix, problem_.spatial.spectral_weights,
-                    problem_.spatial.on_axis) +
+                    problem_.spatial.kperp_rate, problem_.spatial.aperture,
+                    problem_.spatial.k_x, problem_.spatial.k_y,
+                    problem_.spatial.kappa_sq, problem_.spatial.absorber_matrix,
+                    problem_.spatial.spectral_weights, problem_.spatial.on_axis) +
            reserved(problem_.stepper.tableau_matrix, problem_.stepper.tableau_nodes,
                     problem_.stepper.solution_weights, problem_.stepper.error_weights) +
            reserved(problem_.linear.phi_terms, problem_.linear.prefactor_terms) +

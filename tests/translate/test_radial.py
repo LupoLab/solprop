@@ -5,6 +5,7 @@
 """Radial cumulative expansions, scalar transform layout and early refusals."""
 
 import dataclasses
+import math
 from contextlib import nullcontext
 
 import numpy as np
@@ -19,7 +20,7 @@ from solprop.exceptions import TranslationError
 from solprop.grid import EnvelopeGrid, RadialGrid
 from solprop.linear import Frame
 from solprop.profiles import FromCallable, Linear
-from solprop.spatial import SpatialDispersion, SpatialMedium
+from solprop.spatial import NONLINEAR_APERTURE, SpatialDispersion, SpatialMedium
 from solprop.stepper import PIController
 from solprop.translate import radial
 from solprop.translate.assembly import assemble
@@ -218,9 +219,13 @@ def test_radial_operator_refuses_invalid_span_or_tolerance(case, options):
         )
 
 
-@pytest.mark.parametrize("failed_call", [1, 2])
+@pytest.mark.parametrize(
+    ("failed_call", "aperture"),
+    [(1, NONLINEAR_APERTURE), (1, math.pi / 2), (2, math.pi / 2)],
+    ids=["operator", "operator-exact", "prefactor-exact"],
+)
 def test_unresolved_density_expansion_refuses_a_silent_fallback(
-    case, monkeypatch, failed_call
+    case, monkeypatch, failed_call, aperture
 ):
     grid, space = case
     medium = SpatialMedium("Ar", pressure=Linear(0.5, 1.5, grid.length))
@@ -238,10 +243,36 @@ def test_unresolved_density_expansion_refuses_a_silent_fallback(
     with pytest.raises(TranslationError, match="could not resolve"):
         radial_operators(
             space,
-            SpatialDispersion(medium, grid, Frame.comoving(grid)),
+            SpatialDispersion(
+                medium, grid, Frame.comoving(grid), nonlinear_aperture=aperture
+            ),
             n_pol=1,
             z_max=grid.length,
         )
+
+
+def test_a_prefactor_across_the_aperture_falls_back_to_z_tables(case, monkeypatch):
+    # The one fallback, and its one cause: a column whose prefactor crosses the
+    # nonlinear aperture's edge along the path, where it has one continuous derivative
+    # and its expansion in the parameters does not converge at the target.
+    grid, space = case
+    medium = SpatialMedium("Ar", pressure=Linear(0.5, 1.5, grid.length))
+    original = radial.build_expansion
+    calls = 0
+
+    def fail_prefactor(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return None if calls == 2 else original(*args, **kwargs)
+
+    monkeypatch.setattr(radial, "build_expansion", fail_prefactor)
+    model = SpatialDispersion(medium, grid, Frame.comoving(grid))
+    operator, prefactor = radial_operators(space, model, n_pol=1, z_max=grid.length)
+    assert operator.phi_representation == "table"
+    # The table holds the prefactor along z: at the exit, the dispersion's own.
+    exit_value = np.asarray(prefactor(grid.length))
+    public = model.prefactor(space.k_r**2, grid.length) * grid.crop_scale
+    assert_allclose(exit_value.reshape(public.shape), public, rtol=1e-9, atol=0.0)
 
 
 def test_a_constant_radial_medium_carries_no_adiabatic_term(case):

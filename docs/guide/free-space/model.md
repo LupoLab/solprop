@@ -104,7 +104,8 @@ $\kappa=0$, where a strong field's Kerr rate reaches hundreds of times the axial
 fixed schedule, which cannot reject a step, then passes the explicit march's stability
 interval and diverges. That is no physics the model holds: the unidirectional equation
 has lost its footing there, and a resolved run keeps such columns nearly empty. Beyond the
-aperture $\theta_a$, where $\kappa < a = \cos\theta_a\operatorname{Re}k$, the source is
+aperture $\theta_a$, where $\kappa < a = \cos\theta_a\sqrt{\operatorname{Re}k^2}$ ($\cos\theta_a\,k$ in
+a lossless medium), the source is
 switched off smoothly: the prefactor is multiplied by
 
 $$ w(x) = x^2(3 - 2x), \qquad x = \kappa / a, $$

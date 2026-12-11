@@ -14,6 +14,7 @@ them for a :class:`solprop.grid.RadialGrid`; the physics is
 """
 
 import logging
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 
@@ -274,7 +275,9 @@ def radial_operators(
         paths,
         n_pol,
     )
-    if len(paths) > MAX_PARAMETERS:
+
+    def _z_tables() -> tuple[LinearOperator, PiecewiseChebyshev]:
+        """Tables along z, sampled at positions: no expansion in the parameters."""
         linear_table = build(
             lambda positions: np.stack(
                 [_sampled(dispersion, float(z))[0] for z in positions]
@@ -313,6 +316,9 @@ def radial_operators(
                 beta1=beta1,
             )
         ), prefactor_table
+
+    if len(paths) > MAX_PARAMETERS:
+        return _z_tables()
     all_paths = dispersion.medium.parameter_paths
     linear = (
         None
@@ -357,11 +363,17 @@ def radial_operators(
             tol=tol,
         )
     if linear is None or prefactor is None:
-        msg = (
-            "radial density expansion could not resolve the operator and prefactor; "
-            "check whether the material crosses a transverse cutoff"
-        )
-        raise TranslationError(msg)
+        # The one fallback, with its one known cause: a column that crosses the
+        # nonlinear aperture's edge within the parameter range has a prefactor of one
+        # continuous derivative there, whose expansion in the parameters converges too
+        # slowly. Tables along z subdivide at it instead. Anything else refuses.
+        if linear is None or dispersion.nonlinear_aperture >= math.pi / 2:
+            raise TranslationError(
+                "radial density expansion could not resolve the operator and "
+                "prefactor; check whether the material crosses a transverse cutoff"
+            )
+        logger.debug("radial operator: prefactor across the aperture's edge, z tables")
+        return _z_tables()
     logger.debug(
         "radial operator: density expansion, target %.3e, %d terms",
         working,
