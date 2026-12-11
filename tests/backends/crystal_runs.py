@@ -296,11 +296,18 @@ def peak_amplitude(
 ) -> complex:
     """One branch's optics-convention amplitude in a band at the pulse peak, V/m.
 
-    The analytic signal of :func:`branch_signal` at the first node and ``t = 0``, the
-    centre of the time grid, where :func:`quasi_cw_launch` puts its peak. ``t = 0``
-    makes the carrier factor one, so this is the phasor ``A`` of
-    ``Re[A exp(-i omega t)]`` there.
+    The analytic signal of :func:`branch_signal` at the plane wave's one node and
+    ``t = 0``, the centre of the time grid, where :func:`quasi_cw_launch` puts its
+    peak. ``t = 0`` makes the carrier factor one, so this is the phasor ``A`` of
+    ``Re[A exp(-i omega t)]`` there. A line or Cartesian case is refused with a
+    ``ValueError``: its first node is a corner of the window, not the beam's peak.
     """
+    if not isinstance(case.space, PlaneWaveGrid):
+        msg = (
+            "peak_amplitude reads the plane wave's one node; got a "
+            f"{type(case.space).__name__} with transverse nodes"
+        )
+        raise ValueError(msg)
     signal = branch_signal(state, case, branch=branch, band=band)
     return complex(signal[0, case.grid.n_to // 2])
 

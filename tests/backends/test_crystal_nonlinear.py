@@ -32,9 +32,11 @@ asserted against it, and only its sign, the gauge's choice of each branch vector
 sign (SEP 8 section 6.3), is taken from them.
 """
 
+import dataclasses
 import functools
 import math
 from collections.abc import Callable, Mapping
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -52,7 +54,7 @@ from backends.crystal_runs import (
     quasi_cw_launch,
     run_final,
 )
-from bounds import EPS
+from bounds import gamma
 from builders import one_pole_index, uniaxial_medium
 from solprop.constants import EPS0, C
 from solprop.crystal import CrystalFrame, CrystalMedium, CrystalOrientation
@@ -160,14 +162,28 @@ def _vector(case: CrystalCase, branch: int, omega: float) -> np.ndarray:
     return case.tables.field_map[0, :, branch, _bin(case, omega)]
 
 
-def _signed(magnitude: float, tabulated: float) -> float:
+def _vector_bound(n_o: float, n_e: float, theta: float) -> float:
+    """The relative rounding bound of a branch vector and of a coupling built on it.
+
+    Each vector is an eigenvector of the 4 x 4 Berreman matrix, flux-normalised:
+    backward-stable to a few tens of roundings, counted as 32, and the coupling's
+    contraction of three such vectors with ``d`` (27 terms of three factors) adds 32
+    more: ``gamma(64)``. A single branch's vector is conditioned by
+    ``||K|| / gap``, ``n_hi / |n_o - n(theta)|`` at ``q = 0`` in index units (92 at
+    theta = 0.4 and 157 at 0.3 for indices 1.66 and 1.55). Measured: 2e-16 to 4e-16.
+    """
+    gap = abs(n_o - _n_theta(n_o, n_e, theta))
+    return gamma(64) * max(1.0, max(n_o, n_e) / gap)
+
+
+def _signed(magnitude: float, tabulated: float, *, bound: float) -> float:
     """The derived magnitude with the tables' sign, after checking the magnitude.
 
     The sign is the gauge's choice of the branch vectors' signs (SEP 8 section 6.3),
     which the medium does not fix. With constant indices the magnitudes agree to the
-    rounding of the tables' eigenvector solve, 16 eps.
+    rounding of the tables' eigenvector solve, `bound` (:func:`_vector_bound`).
     """
-    assert abs(tabulated) == pytest.approx(magnitude, rel=16 * EPS, abs=0.0)
+    assert abs(tabulated) == pytest.approx(magnitude, rel=bound, abs=0.0)
     return math.copysign(magnitude, tabulated)
 
 
@@ -301,7 +317,7 @@ def _type_one_coupling(case: CrystalCase, *, n_o: float, n_e: float, theta: floa
     )
     n_theta = _n_theta(n_o, n_e, theta)
     magnitude = D_ELEMENT * math.cos(theta) * n_theta**1.5 / n_o**3
-    return _signed(magnitude, tabulated)
+    return _signed(magnitude, tabulated, bound=_vector_bound(n_o, n_e, theta))
 
 
 def _shg_reading(theta: float, length: float):
@@ -421,6 +437,239 @@ def test_shg_phase_is_i_times_the_coupling(theta, length):
     assert abs(error) < 1e-5
 
 
+# --- V-N1: cross-component products, d14 = d25 = d36 -----------------------------
+
+_TYPE_TWO_LENGTH = 10e-6
+_TYPE_TWO_THETA = 0.4
+_EXTRAORDINARY = 1
+"""The extraordinary branch's index for indices 1.66 and 1.55 (the fast one)."""
+
+
+def _type_two_medium() -> CrystalMedium:
+    """``d14 = d25 = d36`` alone (``d_xyz`` and its Kleinman partners), 1.66 / 1.55.
+
+    Every product it makes multiplies two different components: ``P_1`` and ``P_3``
+    take ``2 E_2 E_3`` and ``2 E_1 E_2`` (o + e -> e), ``P_2`` takes ``2 E_1 E_3``
+    (e + e -> o). No ordinary pair couples to itself.
+    """
+    d = np.zeros((3, 6))
+    d[0, 3] = d[1, 4] = d[2, 5] = D_ELEMENT
+    return uniaxial_medium(1.66, 1.55, d)
+
+
+def _type_two_coupling_magnitude() -> float:
+    """``|C|`` of o + e -> e and of e + e -> o at ``q = 0``, both the same.
+
+    With ``d_123`` in all six orders and the ordinary field ``u_2 / sqrt(n_o)``, the
+    contraction is ``2 d (E_e . u_1)(E_e . u_3) / sqrt(n_o)`` for either process
+    (the harmonic's extraordinary vector equals the fundamental's: constant indices).
+    ``E_e . u_1 = n(theta)^1.5 cos(theta) / n_o^2`` (see :func:`_type_one_coupling`)
+    and ``E_e . u_3 = -D sin(theta) / (eps0 n_e^2) = -n(theta)^1.5 sin(theta) /
+    n_e^2``, so ``|C| = d n(theta)^3 sin(2 theta) / (n_o^2.5 n_e^2)``: 7.44e-13 m/V.
+    The factor 2 is the doubled cross-component product.
+    """
+    n_theta = _n_theta(1.66, 1.55, _TYPE_TWO_THETA)
+    return (
+        D_ELEMENT * n_theta**3 * math.sin(2.0 * _TYPE_TWO_THETA) / (1.66**2.5 * 1.55**2)
+    )
+
+
+@functools.cache
+def _type_two_run(
+    *, frame_label: Literal["ordinary", "extraordinary"]
+) -> tuple[CrystalCase, np.ndarray]:
+    """150 fs pulses at 1030 nm, 1e7 V/m, over 10 um on 8 steps.
+
+    In the ordinary frame both branches are launched (phases 0.5 and -0.3 rad); in
+    the extraordinary frame only the extraordinary pulse (phase 0.5 rad).
+    """
+    launches = [
+        quasi_cw_launch(
+            branch=_EXTRAORDINARY,
+            wavelength=WAVELENGTH,
+            fwhm=FWHM,
+            peak_field=_SINC_FIELD,
+            phase=-0.3 if frame_label == "ordinary" else _LAUNCH_PHASE,
+        )
+    ]
+    if frame_label == "ordinary":
+        launches.append(
+            quasi_cw_launch(
+                branch=1 - _EXTRAORDINARY,
+                wavelength=WAVELENGTH,
+                fwhm=FWHM,
+                peak_field=_SINC_FIELD,
+                phase=_LAUNCH_PHASE,
+            )
+        )
+    case = crystal_case(
+        PlaneWaveGrid(),
+        _type_two_medium(),
+        CrystalOrientation.from_wave_normal(_TYPE_TWO_THETA, 0.0),
+        _sum(*launches),
+        frame=CrystalFrame.branch(frame_label, wavelength=WAVELENGTH),
+        length=_TYPE_TWO_LENGTH,
+        steps=_SINC_STEPS,
+    )
+    state = run_final(case)
+    state.setflags(write=False)
+    return case, state
+
+
+def _complex_integral(function: Callable[[float], complex], length: float) -> complex:
+    """``int_0^length function(s) ds`` by adaptive quadrature, parts separately."""
+    real = quad(lambda s: function(s).real, 0.0, length, epsabs=0.0, epsrel=1e-13)
+    imag = quad(lambda s: function(s).imag, 0.0, length, epsabs=0.0, epsrel=1e-13)
+    return complex(real[0], imag[0])
+
+
+def test_type_two_sum_frequency():
+    # V-N1, sum frequency of two branches (SEP 8 section 4.11): o + e -> e at 2
+    # omega_1 through d14 = d25 = d36, whose every product is a cross-component one
+    # (Voigt columns 4 to 6). The ordinary and the extraordinary pulse are distinct
+    # waves, so the three-wave equations hold with their full coefficient, and
+    # dk = k_e(2 omega_1) - k_o - k_e = omega_1 (n(theta) - n_o) / c = -1.1e5 1/m
+    # (dk L = -1.1). A cross product not doubled halves C (a factor 4 in |A_3|^2).
+    case, state = _type_two_run(frame_label="ordinary")
+    ordinary = 1 - _EXTRAORDINARY
+    # The harmonic band holds o + e -> e on the extraordinary branch and e + e -> o
+    # on the ordinary one: the branches keep them apart. Rectification and the
+    # third harmonic stay outside both bands.
+    _assert_disjoint(
+        {"fundamental": _FUNDAMENTAL_BAND, "harmonic": _HARMONIC_BAND},
+        _shg_products(FWHM),
+    )
+    n_o, n_e, theta = 1.66, 1.55, _TYPE_TWO_THETA
+    tabulated = branch_coupling(
+        case.tables.d_lab,
+        e_3=_vector(case, _EXTRAORDINARY, 2.0 * OMEGA_1),
+        e_1=_vector(case, ordinary, OMEGA_1),
+        e_2=_vector(case, _EXTRAORDINARY, OMEGA_1),
+    )
+    coupling = _signed(
+        _type_two_coupling_magnitude(),
+        tabulated,
+        bound=_vector_bound(n_o, n_e, theta),
+    )
+    n_theta = _n_theta(n_o, n_e, theta)
+    mismatch = OMEGA_1 * (n_theta - n_o) / C
+    walk_off = (n_theta - n_o) / C
+    fundamental = band(case.grid, *_FUNDAMENTAL_BAND)
+    first = peak_amplitude(state, case, branch=ordinary, band=fundamental)
+    second = peak_amplitude(state, case, branch=_EXTRAORDINARY, band=fundamental)
+    third = peak_amplitude(
+        state, case, branch=_EXTRAORDINARY, band=band(case.grid, *_HARMONIC_BAND)
+    )
+    solution = _ode(
+        coupled_wave_derivative,
+        [_SINC_FIELD * np.exp(1j * _LAUNCH_PHASE), _SINC_FIELD * np.exp(-0.3j), 0.0],
+        _TYPE_TWO_LENGTH,
+        _SINC_FIELD,
+        omegas=(OMEGA_1, OMEGA_1, 2.0 * OMEGA_1),
+        indices=(1.0, 1.0, 1.0),
+        d_eff=coupling,
+        mismatch=mismatch,
+    )
+    # In the ordinary frame the harmonic and the extraordinary input carry linear
+    # phases (k_e(2 omega_1) - 2 omega_1 n_o / c) L and (k_e - omega_1 n_o / c) L:
+    # their ratio is exp(i dk L).
+    continuous = (
+        solution[2]
+        / (solution[0] * solution[1])
+        * np.exp(1j * mismatch * _TYPE_TWO_LENGTH)
+    )
+    # The pulse's factor at the peak, derived as for _walk_off_factor: the harmonic
+    # and the extraordinary input both lag the frame by nu per length, so at t = 0
+    # the extraordinary input enters as its own exit value, which the measured A_2
+    # divides out, and the ordinary one as a_o(-nu s) with s from the exit; the bin
+    # frequency adds i / (2 omega_1) d/dt of the product. With b = 2 ln2 / fwhm^2:
+    # F = int_0^L (1 + i b nu (s + L) / omega_1) exp(-b nu^2 s^2) exp(i dk s) ds
+    #     / int_0^L exp(i dk s) ds, -9.4e-6 in magnitude here.
+    b = 2.0 * math.log(2.0) / FWHM**2
+    length = _TYPE_TWO_LENGTH
+
+    def phase_factor(s: float) -> complex:
+        return complex(math.cos(mismatch * s), math.sin(mismatch * s))
+
+    factor = _complex_integral(
+        lambda s: (
+            (1.0 + 1j * b * walk_off * (s + length) / OMEGA_1)
+            * math.exp(-b * walk_off**2 * s**2)
+            * phase_factor(s)
+        ),
+        length,
+    ) / _complex_integral(phase_factor, length)
+    measured = third / (first * second)
+    # Envelope: depletion and back-conversion, (Gamma L)^2 = 8.2e-7 with
+    # Gamma = 2 omega_1 |C| peak / c = 91 1/m; 1e-5 is twelve times that (measured
+    # 4.6e-8 in magnitude and 3.7e-8 rad in phase, -9.4e-6 and -2.9e-5 rad without
+    # the pulse's factor).
+    assert abs(measured) == pytest.approx(abs(continuous * factor), rel=1e-5, abs=0.0)
+    assert abs(np.angle(measured / (continuous * factor))) < 1e-5
+
+
+def test_shg_with_positive_mismatch():
+    # V-N1 with dk > 0 (SEP 8 section 4.11): e + e -> o through d25, a cross-component
+    # product 2 E_1 E_3 of the extraordinary field, with the frame on the
+    # extraordinary branch: dk = 2 omega_1 (n_o - n(theta)) / c = +2.2e5 1/m
+    # (dk L = +2.2), the opposite sign to the o + o -> e cases. The sinc^2 law and
+    # arg(A_2 / A_1^2) = arg(i C) + dk L / 2, with the harmonic now walking off by
+    # (n_o - n(theta)) / c per length.
+    case, state = _type_two_run(frame_label="extraordinary")
+    ordinary = 1 - _EXTRAORDINARY
+    _assert_disjoint(
+        {"fundamental": _FUNDAMENTAL_BAND, "harmonic": _HARMONIC_BAND},
+        _shg_products(FWHM),
+    )
+    n_o, n_e, theta = 1.66, 1.55, _TYPE_TWO_THETA
+    tabulated = branch_coupling(
+        case.tables.d_lab,
+        e_3=_vector(case, ordinary, 2.0 * OMEGA_1),
+        e_1=_vector(case, _EXTRAORDINARY, OMEGA_1),
+        e_2=_vector(case, _EXTRAORDINARY, OMEGA_1),
+    )
+    coupling = _signed(
+        _type_two_coupling_magnitude(),
+        tabulated,
+        bound=_vector_bound(n_o, n_e, theta),
+    )
+    n_theta = _n_theta(n_o, n_e, theta)
+    mismatch = 2.0 * OMEGA_1 * (n_o - n_theta) / C
+    assert mismatch > 0.0
+    fundamental = (_EXTRAORDINARY, band(case.grid, *_FUNDAMENTAL_BAND))
+    harmonic = (ordinary, band(case.grid, *_HARMONIC_BAND))
+    first = peak_amplitude(state, case, branch=fundamental[0], band=fundamental[1])
+    second = peak_amplitude(state, case, branch=harmonic[0], band=harmonic[1])
+    law = shg_undepleted_intensity(
+        omega_1=OMEGA_1,
+        n_1=1.0,
+        n_2=1.0,
+        d_eff=coupling,
+        intensity_1=0.5 * EPS0 * C * abs(first) ** 2,
+        length=_TYPE_TWO_LENGTH,
+        mismatch=mismatch,
+    )
+    factor = _walk_off_factor(
+        mismatch=mismatch, walk_off=(n_o - n_theta) / C, length=_TYPE_TWO_LENGTH
+    )
+    # The pulse's factor: -4.5e-5 in |A_2|^2 and 1.1e-5 rad. Envelope as for the
+    # o + o -> e sinc law, (Gamma L)^2 = 2.1e-7 with Gamma = omega_1 |C| peak / c =
+    # 45 1/m (measured 1.2e-7 and 1.2e-7 rad).
+    assert 0.5 * EPS0 * C * abs(second) ** 2 == pytest.approx(
+        law * abs(factor) ** 2, rel=1e-5, abs=0.0
+    )
+    expected = (
+        1j
+        * coupling
+        * complex(
+            math.cos(mismatch * _TYPE_TWO_LENGTH / 2.0),
+            math.sin(mismatch * _TYPE_TWO_LENGTH / 2.0),
+        )
+    )
+    ratio = peak_ratio(state, case, numerator=harmonic, denominator=fundamental)
+    assert abs(np.angle(ratio / factor / expected)) < 1e-5
+
+
 # --- V-N1: undepleted o + o -> o SFG ----------------------------------------------
 
 _SFG_FWHM = 300e-15
@@ -469,9 +718,12 @@ def test_undepleted_sfg():
     # V-N1, sum frequency (SEP 8 section 4.11): o + o -> o in the dispersionless d22
     # medium, phase-matched with no group-velocity mismatch, so the three-wave
     # equations hold per time slice. The sum's amplitude at the peak, as
-    # A_3 / (A_1 A_2), against them in equal-flux form. SFG has two orderings of
-    # A_1 A_2 where SHG has one: a degeneracy factor carried over from SHG halves
-    # A_3, and a conjugated input turns its phase.
+    # A_3 / (A_1 A_2), against them in equal-flux form. It shows that the sum's
+    # coefficient is the full one of the three-wave equations, twice SHG's: the two
+    # orderings of A_1 A_2 in the squared total field (an SHG-like half would halve
+    # A_3), and a conjugated input turns its phase. All three fields are y, so it
+    # does not test the doubling of a cross-component product (Voigt columns 4 to 6):
+    # test_type_two_sum_frequency does.
     case, state = _sfg_run()
     omega_2 = _omega(_SIGNAL_WAVELENGTH)
     omega_3 = OMEGA_1 + omega_2
@@ -503,7 +755,9 @@ def test_undepleted_sfg():
         e_1=_vector(case, 0, OMEGA_1),
         e_2=_vector(case, 0, omega_2),
     )
-    coupling = _signed(D_ELEMENT / 1.66**1.5, tabulated)
+    coupling = _signed(
+        D_ELEMENT / 1.66**1.5, tabulated, bound=_vector_bound(1.66, 1.55, 0.4)
+    )
     amplitudes = [
         peak_amplitude(state, case, branch=0, band=band(case.grid, *bands[name]))
         for name in ("1030 nm", "1550 nm", "sum")
@@ -576,7 +830,9 @@ def test_shg_depletion_against_the_ode():
         e_1=_vector(case, 0, OMEGA_1),
         e_2=_vector(case, 0, OMEGA_1),
     )
-    coupling = _signed(_DEPLETION_COUPLING, tabulated)
+    coupling = _signed(
+        _DEPLETION_COUPLING, tabulated, bound=_vector_bound(1.66, 1.55, 0.4)
+    )
     first = peak_amplitude(
         state, case, branch=0, band=band(case.grid, *_FUNDAMENTAL_BAND)
     )
@@ -601,7 +857,10 @@ def test_shg_depletion_against_the_ode():
     assert abs(first / expected[0] - 1.0) < 1e-4
     assert abs(second / expected[1] - 1.0) < 1e-4
     # Manley-Rowe at the peak: |A_1|^2 + |A_2|^2 (equal flux, one branch) holds to
-    # the same pulse term (measured -4.3e-5).
+    # the same pulse term (measured -4.3e-5). It follows from the two assertions
+    # above and is stated for reading; it is well posed per time slice only because
+    # this case has no group-velocity mismatch. The tight invariant is the pulse
+    # energy below.
     invariant = (abs(first) ** 2 + abs(second) ** 2) / _DEPLETION_FIELD**2
     assert invariant == pytest.approx(1.0, rel=1e-4, abs=0.0)
     # Over the whole pulse the energy is conserved: the third harmonic and the
@@ -878,7 +1137,9 @@ def test_degenerate_opa_is_phase_sensitive(quadrature):
         e_1=_vector(case, 0, OMEGA_1),
         e_2=_vector(case, 0, OMEGA_1),
     )
-    coupling = _signed(_DEPLETION_COUPLING, tabulated)
+    coupling = _signed(
+        _DEPLETION_COUPLING, tabulated, bound=_vector_bound(1.66, 1.55, 0.4)
+    )
     assert coupling > 0.0
     amplified = peak_amplitude(
         state, case, branch=0, band=band(case.grid, *_FUNDAMENTAL_BAND)
@@ -944,13 +1205,15 @@ def _cascade_reading(n_o: float, n_e: float, theta: float):
     ordinary = _ordinary_branch(n_o, n_e, theta)
     # The ordinary branch's field is y at q = 0 (the branch order is by speed).
     assert abs(_vector(case, ordinary, OMEGA_1)[1]) == pytest.approx(
-        1.0 / math.sqrt(n_o), rel=16 * EPS, abs=0.0
+        1.0 / math.sqrt(n_o), rel=_vector_bound(n_o, n_e, theta), abs=0.0
     )
     first = peak_amplitude(
         state, case, branch=ordinary, band=band(case.grid, *_FUNDAMENTAL_BAND)
     )
     # With constant indices and the frame on the ordinary branch, the ordinary
-    # wave's linear phase at q = 0 is exactly zero: the launch is the linear run.
+    # wave's linear phase at q = 0 is zero up to the frame's group delay, a centred
+    # difference off by -2.1e-11 relative: 6.2e-8 rad over 300 um, 2e-5 of the
+    # smallest phase measured. The launch stands for the linear run.
     phase = float(np.angle(first / _CASCADE_FIELD) - _LAUNCH_PHASE)
     coupling = _type_one_coupling(case, n_o=n_o, n_e=n_e, theta=theta)
     mismatch = 2.0 * OMEGA_1 * (_n_theta(n_o, n_e, theta) - n_o) / C
@@ -998,14 +1261,18 @@ def test_cascaded_phase_sign_and_scaling(name):
     # The 1/dk law. Undepleted, a_1' = i (omega_1/c)^2 C^2 |a_1|^2 a_1
     # (e^{i dk z} - 1) / dk, whose phase is the asymptotic rate times
     # L (1 - sin(dk L) / (dk L)): the finite-length term is 0.9 to 2.1 % here.
-    # Envelope: the walk-off term above (6e-4) and the conversion's correction to
-    # this first-order law, at most the bound (6.3e-4). Measured -3.9e-4, -8.8e-4
-    # and -1.0e-3.
+    # Envelope: the walk-off term above (6e-4) and the conversion's second-order
+    # correction to this first-order law, which the two-wave ODE holds: ODE / law - 1
+    # = -8.8e-5, -1.16e-3 and -7.5e-4 here, 2 to 8 (omega_1 C a_1 / (c dk))^2;
+    # together at most 1.8e-3. Measured -3.9e-4, -8.8e-4 and -1.0e-3.
     finite = 1.0 - math.sin(mismatch * _CASCADE_LENGTH) / (mismatch * _CASCADE_LENGTH)
     assert phase == pytest.approx(rate * _CASCADE_LENGTH * finite, rel=2e-3, abs=0.0)
 
 
-@pytest.mark.medium  # two 64-step runs of its own: 1.1 s
+# Medium tier: on a fresh worker it makes two 64-step runs of its own, 1.06 s, and 32
+# steps would move the phase by 4.7e-4 of itself. The fast tier keeps the 1/dk law
+# per case (the asymptotic assertion of test_cascaded_phase_sign_and_scaling).
+@pytest.mark.medium
 def test_cascaded_phase_scales_as_one_over_the_mismatch():
     # V-N6, the scaling (SEP 8 section 4.11): at theta = 0.3 and 0.4 (dk = -1.3e5
     # and -2.2e5 1/m) phi dk / C^2, with the finite-length term divided out, is one
@@ -1018,6 +1285,19 @@ def test_cascaded_phase_scales_as_one_over_the_mismatch():
             mismatch * _CASCADE_LENGTH
         )
         scaled.append(phase * mismatch / coupling**2 / finite)
-    # Envelope: each is within 1.2e-3 of the law (the walk-off and conversion terms
-    # above), but those terms are alike at the two angles; 2e-3 (measured 4.9e-4).
+    # Envelope: each is within 1.8e-3 of the law (the walk-off and conversion terms
+    # above; measured -3.9e-4 and -8.8e-4), and the conversion term has one sign at
+    # both angles (the ODE's -8.8e-5 and -1.16e-3), so their difference stays below
+    # the larger; 2e-3 (measured 4.9e-4).
     assert scaled[0] == pytest.approx(scaled[1], rel=2e-3, abs=0.0)
+
+
+def test_peak_amplitude_refuses_transverse_grids():
+    # The reader's contract: the first node of a line or Cartesian grid is a corner
+    # of the window, not the beam's peak, so only the plane wave is read.
+    case, state = _sfg_run()
+    corner = dataclasses.replace(case, space=FreeGrid(1e-4, 4, 1e-4, 4))
+    with pytest.raises(ValueError, match="plane wave's one node"):
+        peak_amplitude(
+            state, corner, branch=0, band=band(case.grid, *_FUNDAMENTAL_BAND)
+        )
