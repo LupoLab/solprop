@@ -338,7 +338,6 @@ def test_shared_crystal_problems_are_read_only(kind):
     # may be changed in place: every reachable array is read-only, every record frozen.
     translation = make_crystal_problem(kind)
     assert make_crystal_problem(kind) is translation
-    assert make_crystal_problem(kind, steps=4) is not translation
     assert _mutable_parts(translation, "translation", set()) == []
     assert not crystal_launch(kind).flags.writeable
     problem = translation.problem

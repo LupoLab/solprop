@@ -19,7 +19,14 @@ margin, and every active sample is on the mask.
 A second configuration, ``off_mask=True`` (line and Cartesian only), has in-band
 samples off the mask: a 2.5 um grid, whose steep columns are evanescent or below a
 cutoff fraction of 0.9 (:data:`CUTOFF_THRESHOLDS`), in a crystal whose optic axis lies
-along laboratory x, 34 degrees outside the 55.8 degree cone that cutoff admits.
+along laboratory x, 34 degrees outside the 55.8 degree cone that cutoff admits. Its
+launch (1 um waist, centred at 1030 nm) puts essentially no light near those samples:
+inside the product box they lie only at wavelengths of 1.64 um and longer (line) or
+1.42 um and longer (Cartesian), where the launch's spectral amplitude is about 3e-32
+and 5e-18 of its peak, and the quadratic source puts about 4.5e-9 of the peak
+amplitude off the mask (the difference-frequency tail at the long-wavelength band
+edge). A test that needs the mask to remove something substantial supplies its own
+state with content there, for example centred between 1.6 and 3.9 um.
 
 The problems built with the default schedule and no absorber are cached and shared:
 every array they hold is read-only and every record frozen.
@@ -130,7 +137,12 @@ CUTOFF_LAUNCH_ENERGY: dict[CrystalKind, float] = {
     "line": 1e-6,  # J/m
     "cartesian": 1e-12,  # J
 }
-"""The off-mask configuration's launch energy."""
+"""The off-mask configuration's launch energy.
+
+Its launch is centred at 1030 nm, far from the off-mask samples in the box (1.64 um
+and longer on the line, 1.42 um and longer on the Cartesian grid): it holds almost no
+light off the mask's edge, so a mask test must supply its own state there.
+"""
 
 
 @dataclass(frozen=True)
