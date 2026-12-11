@@ -68,6 +68,7 @@ from solprop.stepper.settings import StepperSettings
 from solprop.translate.admission import check_general_route, check_leaf_types
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.coupled import flow_edge_slack
+from solprop.translate.crystal import crystal_prefactor_values
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.linop import LinearOperator
@@ -75,7 +76,7 @@ from solprop.translate.masks import Grids
 from solprop.translate.modal import Transform
 from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.radial import radial_rate_bounds
-from solprop.translate.responses import CompiledResponses
+from solprop.translate.responses import CompiledResponses, ResponseStage
 from solprop.translate.routes import (
     CrystalRoute,
     GeneralRoute,
@@ -83,8 +84,10 @@ from solprop.translate.routes import (
     Route,
     SpatialRoute,
     TDSESource,
+    crystal_tables_of,
     route_name,
     tdse_of,
+    transverse_of,
 )
 from solprop.translate.spatial import (
     RateBounds,
@@ -645,6 +648,9 @@ class PropagationProblem:
             raise TranslationError("save planes must follow the initial position")
         self._check_arrays(run)
         self._check_shapes()
+        tables = crystal_tables_of(self.route)
+        if tables is not None:
+            self._check_crystal_contract(tables, run)
         self._check_power_weight()
         self._check_spatial(run)
         self._check_carrier()
@@ -734,13 +740,15 @@ class PropagationProblem:
     def _check_crystal(
         self,
         tables: CrystalTables,
-        run: _RunPolicy | None,  # noqa: ARG002 - where the run's crystal checks join
+        run: _RunPolicy | None,  # noqa: ARG002 - the run's checks need the shapes first
     ) -> None:
         """Check a crystal route's tables against the state (SEP 8 section 6.5, C1).
 
         Before the shapes' own check, which runs later: the state's two polarisation
         slots are the two forward branches, and the field map and mask index the
-        state's columns and bins.
+        state's columns and bins. What the route admits beside its tables, the run's
+        statistics included, is checked once the shapes are
+        (:meth:`_check_crystal_contract`).
         """
         n_modes, n_pol, n_omega = self.shape
         if n_pol != 2:
@@ -772,6 +780,122 @@ class PropagationProblem:
                 f"carrier lattice, got {self.grid_kind!r}"
             )
             raise TranslationError(msg)
+
+    def _check_crystal_contract(
+        self, tables: CrystalTables, run: _RunPolicy | None
+    ) -> None:
+        """Refuse what a crystal route admits not beside its tables (SEP 8 6.4, 6.7).
+
+        After the shapes, which every check here indexes by. The field map's zeros off
+        the mask are the tables' own check (:meth:`CrystalTables.validate`).
+
+        - ``run``: the run's statistics are refused; ``None`` leaves them to
+          :func:`validate_run`.
+        """
+        initial = self.initial
+        if initial.noise0 is not None or initial.noise_model != "none":
+            msg = (
+                "the crystal route carries no noise; got noise_model "
+                f"{initial.noise_model!r}"
+            )
+            raise TranslationError(msg)
+        order = self.responses.response_order
+        if order != (ResponseStage.ACCUMULATE,):
+            stages = [str(stage) for stage in order[:-1]]
+            msg = (
+                "the crystal route admits only the χ⁽²⁾ tensor of its tables; got the "
+                f"response stages {stages}"
+            )
+            raise TranslationError(msg)
+        window = self.grids.omega_window
+        if not np.all(window == 1.0):
+            msg = (
+                "the crystal route refuses the polarisation taper: grids.omega_window "
+                f"must be 1 at every bin; {int(np.count_nonzero(window != 1.0))} "
+                f"bin(s) are not (minimum {float(np.min(window))!r})"
+            )
+            raise TranslationError(msg)
+        linear = self.linear
+        if (
+            linear.phi_representation != "constant"
+            or linear.separable is not None
+            or self.responses.separable is not None
+        ):
+            msg = (
+                "the crystal route's operator is dense and constant: "
+                "linear.phi_representation must be 'constant' and linear.separable "
+                "and responses.separable None, got "
+                f"{linear.phi_representation!r}, a "
+                f"{type(linear.separable).__name__} and a "
+                f"{type(self.responses.separable).__name__}"
+            )
+            raise TranslationError(msg)
+        self._check_crystal_prefactor()
+        stray = int(np.count_nonzero(tables.admitted & ~self.grids.active_mask))
+        if stray:
+            msg = (
+                "the crystal route's tables.admitted must be false outside "
+                f"grids.active_mask; {stray} sample(s) are admitted at inactive bins"
+            )
+            raise TranslationError(msg)
+        self._check_crystal_launch(tables)
+        # A periodic statistic is one of the names: StatsSpec refuses one that is not.
+        if run is not None and run.stats.names:
+            msg = (
+                "statistics on the crystal route arrive with SEP 8 Phase 1's "
+                f"statistics (section 6.5); got names {run.stats.names!r} and "
+                f"periodic {run.stats.periodic!r}"
+            )
+            raise TranslationError(msg)
+
+    def _check_crystal_prefactor(self) -> None:
+        """Check the crystal prefactor is the one of its bins, exactly (SEP 8 6.4).
+
+        ``-i omega crop / (2 eps0 c)`` on the active band and 0 outside it, at every
+        column and branch: the constant the translation builds from the same bits.
+        """
+        grids = self.grids
+        expected = crystal_prefactor_values(
+            grids.omega, grids.active_mask, grids.crop_scale
+        )
+        constant = self.responses.prefactor_constant
+        differ = (
+            self.shape[0] * self.shape[1] * self.shape[2]
+            if constant is None
+            else int(np.count_nonzero(constant != expected))
+        )
+        if differ:
+            msg = (
+                "the crystal route's responses.prefactor_constant must be -i omega "
+                "crop / (2 eps0 c) on the active band and 0 outside it, exactly, at "
+                f"every column and branch; {differ} sample(s) are not"
+            )
+            raise TranslationError(msg)
+
+    def _check_crystal_launch(self, tables: CrystalTables) -> None:
+        """Refuse a launch with any sample off the mask or outside the product box.
+
+        Exactly zero there (SEP 8 sections 4.5 and 6.7). The share of ``sum |a|^2`` is
+        formed on the launch scaled by its largest magnitude, so that a launch whose
+        square underflows still states it.
+        """
+        allowed = (
+            tables.admitted[:, np.newaxis, :]
+            & tables.product_box[:, np.newaxis, np.newaxis]
+        )
+        field0 = self.initial.field0
+        stray = (field0 != 0.0) & ~allowed
+        count = int(np.count_nonzero(stray))
+        if not count:
+            return
+        power = (np.abs(field0) / np.max(np.abs(field0))) ** 2
+        share = float(np.sum(power[stray]) / np.sum(power))
+        msg = (
+            "initial.field0 must be exactly zero off the crystal tables' mask and "
+            f"outside their product box; {count} sample(s) are not, share "
+            f"{share:.3e} of the launch's sum |a|^2"
+        )
+        raise TranslationError(msg)
 
     def _check_integrator(self, stepper: StepperSettings) -> None:
         """Refuse what the low-storage march does not step, by name (SEP 24 section 5).
@@ -1000,6 +1124,14 @@ class PropagationProblem:
         table = linear.power_weight
         expansion = linear.power_weight_expansion
         constant = linear.power_weight_constant
+        if isinstance(self.route, CrystalRoute):
+            if any(value is not None for value in (kind, table, expansion, constant)):
+                msg = (
+                    "power_weight must be absent on a crystal route, whose branches "
+                    f"carry the equal-flux measure; got representation {kind!r}"
+                )
+                raise TranslationError(msg)
+            return
         if self.transform.geometry is not None:
             if any(value is not None for value in (kind, table, expansion, constant)):
                 msg = "power_weight must be absent for spatial geometry"
@@ -1063,26 +1195,40 @@ class PropagationProblem:
                         "fastest"
                     )
                     raise TranslationError(msg)
-        if geometry is not None and geometry.kind in ("free", "slab"):
-            if separable is None:
-                msg = (
-                    f"{geometry.kind} propagation requires a constant separable "
-                    "operator; varying media are unsupported"
-                )
-                raise TranslationError(msg)
-            # The low-storage march tabulates one volume, exp(h D / 2), which every
-            # step of a fixed schedule reuses (SEP 24 section 4.3); the Runge-Kutta
-            # march's six fractions would need twelve.
-            if (
-                run is not None
-                and run.stepper.propagator_mode == "tabulate"
-                and not isinstance(run.stepper.integrator, LowStorageRungeKutta)
-            ):
-                msg = (
-                    f"{geometry.kind} propagation refuses propagator_mode='tabulate' "
-                    "except under LowStorageRungeKutta(); use 'recompute'"
-                )
-                raise TranslationError(msg)
+        # A crystal route's dense operator is checked with its tables
+        # (_check_crystal_contract); it takes the free kinds' propagator rule, on every
+        # kind (SEP 8 section 6.4 item 3).
+        kind = None if geometry is None else geometry.kind
+        spatial = kind in ("free", "slab")
+        crystal = isinstance(self.route, CrystalRoute)
+        if spatial and not crystal and separable is None:
+            msg = (
+                f"{kind} propagation requires a constant separable "
+                "operator; varying media are unsupported"
+            )
+            raise TranslationError(msg)
+        if run is not None and (spatial or crystal):
+            self._check_propagator_mode(
+                "crystal" if crystal else str(kind), run.stepper
+            )
+
+    @staticmethod
+    def _check_propagator_mode(name: str, stepper: StepperSettings) -> None:
+        """Refuse ``"tabulate"`` on a free, slab or crystal route but under low storage.
+
+        - ``name``: the route's kind, as the refusal names it.
+        """
+        # The low-storage march tabulates one volume, exp(h D / 2), which every
+        # step of a fixed schedule reuses (SEP 24 section 4.3); the Runge-Kutta
+        # march's six fractions would need twelve.
+        if stepper.propagator_mode == "tabulate" and not isinstance(
+            stepper.integrator, LowStorageRungeKutta
+        ):
+            msg = (
+                f"{name} propagation refuses propagator_mode='tabulate' "
+                "except under LowStorageRungeKutta(); use 'recompute'"
+            )
+            raise TranslationError(msg)
 
     def _check_slab(self, separable: SeparableOperator) -> None:
         """Check the hybrid planar operator against its geometry and transform.
@@ -1217,7 +1363,8 @@ class PropagationProblem:
         the budget only at its floor ``dz_min``; above it, its controller rejects a
         non-finite trial and shrinks. The radial kind carries a dense operator and
         forms the same inverse factor from it, so it is bounded by
-        :func:`solprop.translate.radial.radial_rate_bounds` instead (SEP 22, Q16).
+        :func:`solprop.translate.radial.radial_rate_bounds` instead (SEP 22, Q16), as
+        is a crystal route's dense operator on every kind (SEP 8 section 6.4 item 2).
 
         The modal kinds are not checked because they need no check: a mode's loss
         reaches ``D`` through :func:`solprop.linear.dispersion_operator`, whose default
@@ -1230,7 +1377,10 @@ class PropagationProblem:
         """
         operator = self.linear.separable
         geometry = self.transform.geometry
-        if operator is not None:
+        if isinstance(self.route, CrystalRoute):
+            bounds = radial_rate_bounds(self.linear)
+            attenuation = "the crystal operator's attenuation"
+        elif operator is not None:
             bounds = rate_bounds(operator)
             attenuation = "the medium's attenuation"
         elif geometry is not None and geometry.kind == "radial":
@@ -1351,8 +1501,7 @@ class PropagationProblem:
         (:data:`solprop.spatial_absorber.DAMPING_BOUND`). An adaptive run is held to
         the crossing limit through ``dz_max`` instead (:func:`assemble`).
         """
-        route = self.route
-        design = route.transverse if isinstance(route, SpatialRoute) else None
+        design = transverse_of(self.route)
         schedule = stepper.schedule
         if design is None or not design.has_collar or schedule is None:
             return
