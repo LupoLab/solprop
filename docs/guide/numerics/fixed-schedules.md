@@ -213,8 +213,20 @@ it already makes; on the Cartesian and line routes, which elide C to save a stat
 memory, and on the planar route, it forms none and stays silent. Built from register
 differences, native's value is noisy far from the limit and accurate near it, where it
 matters: where a step changes the state by less than its rounding it reads up to about 2
-(where `numpy_ref` reads near zero), still short of 2.785. Its accuracy is calibrated from
-outside, on the quantity you will report, with `calibrate(..., order=4)`:
+(where `numpy_ref` reads near zero), still short of 2.785.
+
+The indicator watches stability, not accuracy. A replayed step far inside the interval
+can still be inaccurate, and the march has no estimate of that. On a transverse index
+profile it takes one step for each interval of the lattice unless given a schedule, an
+interval chosen for the guide's linear propagation rather than for the field: a strong
+continuous wave filling a broad band gained energy there from the march's own
+fourth-order error while the indicator read 0.05
+([guides on a grid](../free-space/guides.md#the-march-and-the-memory)). There the march
+is for a state too large for `RungeKutta()`, which in practice means a Cartesian grid; a
+radial run's state is small (400 radial points by 25 000 bins is about 160 MB a copy), so
+a radial run on a profile stays on `RungeKutta()`, the default, which controls its
+error. The march's accuracy is calibrated from outside, on the quantity you will report,
+with `calibrate(..., order=4)`:
 
 - **Calibrate the observable, not `rtol`.** The march's `rtol` sets nothing but the
   recorded tolerance and the spatial collar's diagnostic threshold. The observable can be
