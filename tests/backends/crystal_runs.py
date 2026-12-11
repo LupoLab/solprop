@@ -14,6 +14,7 @@ the backend's pass:
 - :func:`band` selects the bins of a frequency band;
 - :func:`branch_signal` returns one branch's optics-convention analytic signal at each
   node;
+- :func:`peak_amplitude` and :func:`peak_ratio` read that signal at the pulse peak;
 - :func:`energy` is the equal-flux energy of SEP 8 section 4.4.
 
 Every array is in the kernel's convention: raw forward transforms (temporal ``rfft``,
@@ -65,6 +66,8 @@ __all__ = [
     "crystal_case",
     "energy",
     "nonlinear_grid",
+    "peak_amplitude",
+    "peak_ratio",
     "quasi_cw_launch",
     "run_final",
     "with_method",
@@ -286,6 +289,38 @@ def branch_signal(
     fine[:, grid.crop_index] = values
     real = np.fft.irfft(fine, grid.n_to, axis=-1) * grid.pad_scale
     return np.conj(scipy.signal.hilbert(real, axis=-1))
+
+
+def peak_amplitude(
+    state: np.ndarray, case: CrystalCase, *, branch: int, band: np.ndarray
+) -> complex:
+    """One branch's optics-convention amplitude in a band at the pulse peak, V/m.
+
+    The analytic signal of :func:`branch_signal` at the first node and ``t = 0``, the
+    centre of the time grid, where :func:`quasi_cw_launch` puts its peak. ``t = 0``
+    makes the carrier factor one, so this is the phasor ``A`` of
+    ``Re[A exp(-i omega t)]`` there.
+    """
+    signal = branch_signal(state, case, branch=branch, band=band)
+    return complex(signal[0, case.grid.n_to // 2])
+
+
+def peak_ratio(
+    state: np.ndarray,
+    case: CrystalCase,
+    *,
+    numerator: tuple[int, np.ndarray],
+    denominator: tuple[int, np.ndarray],
+) -> complex:
+    """The ratio ``A_num / A_den^2`` of two peak amplitudes, m/V.
+
+    Each of `numerator` and `denominator` is a ``(branch, band)`` pair read by
+    :func:`peak_amplitude`: for second-harmonic generation, the harmonic over the
+    fundamental squared, whose phase is the coupling's.
+    """
+    top = peak_amplitude(state, case, branch=numerator[0], band=numerator[1])
+    bottom = peak_amplitude(state, case, branch=denominator[0], band=denominator[1])
+    return top / bottom**2
 
 
 def energy(state: np.ndarray, case: CrystalCase) -> float:
