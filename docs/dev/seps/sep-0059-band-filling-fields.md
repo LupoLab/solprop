@@ -34,9 +34,9 @@ and decides what the fixes left open.
 - **A. The nonlinear aperture.** The free-space prefactor $1/\operatorname{Re}k_z$ is
   unbounded at grazing incidence. The source is switched off smoothly beyond an aperture
   angle, 45° by default. This SEP derives what that conserves and under which
-  conditions, states where the exact prefactor is still the physics, and asks for the
-  measurement that separates the aperture's angle and form from the step error with
-  which its first evidence was mixed.
+  conditions, states where the exact prefactor is still the physics, and fixes the
+  angle by the scalar model's own error: 45° is where its source for a column tilted
+  in the plane of polarisation is wrong by a factor of two.
 - **B. Alias-free envelope grids.** An envelope grid without third harmonic is
   oversampled twice by default (`ffac = 4`), so that a cubic response's products cannot
   fold into the band. A changed convention of [conventions](../conventions.md) §3, with
@@ -52,9 +52,8 @@ them. Neither is a proposal of this SEP.
   energy. The remedy taken is a warning and the manual. An error control for that march
   is not proposed (§10).
 
-Success is judged on the use case: with apertures of 30°, 45° and 60° on a converged
-march its energy at 45 cm agrees to $10^{-4}$ (V2), and the identity of §4.2 holds in a
-test (V3).
+Success is judged by the identity of §4.2 holding in a test on both backends (V3), and
+on the use case by the comparison of V6.
 
 ### 2. Motivation and scope
 
@@ -180,14 +179,30 @@ approximations sit beside it, and they limit it differently.
   ($\delta n\approx3\times10^{-5}$), and below about 80° for an index change of
   $10^{-3}$, near the damage threshold of a glass.
 - **A scalar field.** solprop propagates transverse components and takes the response
-  from them alone. A wave at angle $\theta$ has a longitudinal component of relative size
-  $\tan\theta$ in the plane of incidence, which the scalar response neither sees nor
-  drives. That error is of order one by 45°.
+  from them alone. The vector equation radiates into a plane wave only the part of the
+  polarisation perpendicular to its wavevector, $(1-\hat{\mathbf k}\hat{\mathbf k})
+  \cdot\mathbf P$; the scalar equation is obtained by replacing that projector with the
+  identity [1]. For a polarisation along $x$ and a column at angle $\theta$ from
+  the axis and azimuth $\varphi$ from $x$, the $x$ component of that source is
+
+  $$
+  1-\sin^2\theta\cos^2\varphi
+  $$
+
+  of the scalar one: $\cos^2\theta$ for a column tilted in the plane of polarisation,
+  one for a column tilted across it, $(1+\cos^2\theta)/2$ on average over the azimuth.
+  The scalar source is too large by the inverse. For the in-plane column the true factor
+  on the source, with the obliquity, is $\cos^2\theta/\cos\theta=\cos\theta$: it
+  *falls* to zero at grazing incidence, where the scalar prefactor diverges. The same
+  wave carries a longitudinal field of relative size $\tan\theta$, which the scalar
+  response neither sees nor drives.
 
 So the exact prefactor is the physics of the one-way model almost to grazing incidence,
 and it is the scalar model, not the one-way model, that has no claim on steep columns.
 The first statement says a regularisation near $\kappa=0$ removes nothing the model
-describes; the second gives the reason to place it well inside.
+describes. The second places it: at $\cos^2\theta=\tfrac12$, 45°, the scalar source for
+an in-plane column is wrong by a factor of two, and the longitudinal field it does not
+carry equals the transverse one.
 
 **Why it must be regularised.** The linearised rate of a Kerr term on column $q$ is the
 axial rate times $k/\kappa_q$. A grid's nearest approach to $\kappa=0$ shrinks with its
@@ -274,21 +289,38 @@ always had: $F$ is conserved up to the evanescent term.
    of this ("oscillates, without drift, by an amount bounded by the power outside the
    window"). The same power bounds the nonlinear half: light between twice the guide's
    aperture and an angle $\theta$ can move $F$ by at most the fraction $1/\cos\theta-1$
-   of its own flux.
+   of its own flux. The two windows are kept apart deliberately (§10).
 
 None of this constrains a discrete march, whose own error can raise $F$ (§4.4).
 
-**The choice proposed.** The switch-off, as merged, at 45°:
+**The choice.** The switch-off, as merged, at 45°:
 
 - it removes the source where the scalar model has no claim (§4.1), and nowhere the
-  angle is below 45°, where every result is unchanged bit for bit;
+  angle is below 45°, where every result is unchanged bit for bit. The angle is the
+  one of §4.1, $\cos^2\theta_a=\tfrac12$. For a medium of index $\sqrt2$ or more it is
+  also at or beyond the critical angle, so everything a launch through a flat face from
+  vacuum can put into the medium lies inside it (43.6° in silica);
 - it vanishes at grazing incidence, so its prefactor meets the evanescent clamp without
   a jump of consequence, and a grazing column is fed nothing;
 - it has a continuous slope at the edge, which the radial route's expansion of the
   prefactor in a varying medium's parameters needs. The constant form, whose bound is
   lower, has a kink there and feeds a grazing column at $1/\cos\theta_a$ axial rates.
 
-What 45° removes should be stated to users, because it is not always negligible:
+**What 45° gives up against a wider aperture.** Between 45° and 60° the aperture keeps
+most of the scalar source, and the scalar source there is already too large:
+
+| Angle | Source kept by the 45° aperture, $w$ | True over scalar source, azimuthal average |
+|---|---|---|
+| 50° | 0.98 | 0.71 |
+| 55° | 0.91 | 0.66 |
+| 60° | 0.79 | 0.63 |
+| 70° | 0.48 | 0.56 |
+
+Up to about 65° the aperture moves the model towards the vector average; beyond that it
+removes more than the vector model would. Nothing the scalar model has right is lost by
+choosing 45° over 60°, whose own evidence is in any case mixed with the march's (below).
+
+What 45° removes should still be stated to users, because it is not always negligible:
 
 - A source smaller than the wavelength radiates mostly at steep angles. For a point-like
   sheet source the power radiated forward into the cone $\theta<\theta_a$ is the fraction
@@ -313,9 +345,8 @@ cannot separate. The march used gains energy from its step at this lattice (§4.
 by consequence 5 the model itself can move $F$ by the power between the windows, though
 a rise to 1.04 that way would need of order 8 % of the power beyond 15°, which is
 implausible. Or the cap's own source at grazing incidence, four axial rates at 60°, fed
-the columns where the content built up, which the switch-off does not do. V2 repeats
-the sweep on a converged march with the switch-off at 60° beside the cap, which
-separates the form from the angle.
+the columns where the content built up, which the switch-off does not do. The angle no
+longer rests on this sweep; V2 would explain the old failure, and is not required.
 
 #### 4.3 A cubic response on an envelope grid
 
@@ -461,53 +492,35 @@ no one had calibrated for the field it carries. The remedy, in #1003:
 - **B.** `EnvelopeGrid.from_limits(..., ffac=None)` takes `ENVELOPE_FFAC = 4` without
   third harmonic; `ffac=2` rebuilds the coincident grids; `alias_free_ffac` reports the
   least value for a band. As merged.
-- If Q3 is decided for it: a statistic reporting $G-F$, the weighted energy beyond the
-  aperture, on the free-space routes.
 
 ### 6. Implementation strategies
 
 **A. The aperture.** One per-bin vector on the separable operator, the edge wavenumber
 $a(\omega)$ (`aperture_edge`), and one branch in the prefactor, on both backends; the
-radial route's tables are formed from the same function. As merged. Options still open:
-
-- *A1, as merged:* the switch-off of §4.2 at 45°. Recommended.
-- *A2, one window:* the nonlinear factor follows the profile's window where a profile is
-  present, $w\kappa^{-1}k=\mathsf A_{\rm lin}$, so that linear and nonlinear terms share
-  one invariant (consequence 5). It makes the source paraxial beyond twice the guide's
-  aperture. Cost: none at run time. To be measured against A1 (V3) before it is taken or
-  dropped.
-- *A3, a symmetric projection:* multiply the field entering the responses by $\sqrt w$
-  as well as the source leaving them. $F$ is then conserved by the nonlinear term, and
-  steep columns neither drive nor are driven. Cost: one more factor per element where
-  the state is carried to real space. Kept as the fallback if V2 finds the exchange of
-  A1 is not negligible in a resolved run.
+radial route's tables are formed from the same function. As merged, and nothing further
+is proposed: the angle, the form and the separate windows are decided (§12).
 
 **B. The grid.** No new machinery: the crop path of third-harmonic grids. As merged.
 
 Layers: A and B are physics and translation. The kernel contract gained the aperture
-vector in #1000. A statistic for Q3 would be one reduction beside the energy's.
+vector in #1000.
 
 **Cost.** The four pull requests added about 2 700 lines in all (source, tests and
-pages). What this SEP adds is the evidence runs, V3's test (about 80 lines), and, by
-decision, A2 or the statistic of Q3 (each under 150 lines of source and as many of
-tests). No new dependency.
+pages). What this SEP adds is V3's test, about 80 lines, and the campaign runs of V6. No
+new dependency.
 
 ### 7. Verification and validation
 
 - **V1 (A).** Inside the aperture every result is unchanged bit for bit, on both
   backends. The prefactor's bound, continuity and slope at the edge. Done in #1000.
-- **V2 (A).** The use case's angle sweep on a march V6 shows to be converged, or on the
-  adaptive march: the cap from 60°, and the switch-off at 60°, 45° and 30°. Compared: the
-  energy and the spectrum at 45 cm. Tolerances: the three switch-off runs agree in
-  $E/E_0$ to $10^{-4}$, five times the agreement the first sweep already showed between
-  20° and 45°; and $G-F$ stays below $10^{-4}$ of $F$, the level at which it would show
-  in that comparison. The pair at 60° decides whether the first failure was the angle,
-  the form or the march.
+- **V2 (A, not required).** The use case's angle sweep on a march V6 shows to be
+  converged, or on the adaptive march: the cap from 60°, and the switch-off at 60°, 45°
+  and 30°, compared in energy and spectrum at 45 cm. It would say whether the first
+  failure at 60° was the angle, the form or the march. The default does not depend on
+  it.
 - **V3 (A).** The identity (3), as a test on both backends: a lossless Kerr run with a
   launch inside the aperture, on an adaptive march, conserves $G$ to the march's
-  tolerance and never takes $F$ above $F(0)$ by more than it. With a profile, as a
-  campaign measurement: the drift of $F$ against the power between the two windows, for
-  A1 and A2.
+  tolerance and never takes $F$ above $F(0)$ by more than it.
 - **V4 (B).** A band-filling Kerr march on the default grid agrees with `ffac = 6` to
   $10^{-9}$ in energy and disagrees with `ffac = 2` by more than $5\times10^{-5}$, on
   both backends; the parity catalogue's rows on the default grid. Done in #1002.
@@ -517,17 +530,15 @@ tests). No new dependency.
   planes, and at 1 step on $z_p/40$, over 5 cm after the transient. Compared: the energy
   drift with its uncertainty, and the spectrum and the $k_\perp$ distribution at the end,
   between the two runs of equal step. Tolerance: the equal-step runs agree in energy to
-  a tenth of the step's error. Decides whether §4.4's reading holds for the use case and
-  gives V2 its converged march.
+  a tenth of the step's error. Decides whether §4.4's reading holds for the use case.
 
-Nothing here runs at full length in the test suite: V2, V6 and the second half of V3 are
+Nothing here runs at full length in the test suite: V6, and V2 if it is run, are
 campaign measurements recorded in the phase reports.
 
 ### 8. Documentation
 
 - [The free-space model](../../guide/free-space/model.md): §4.1 and §4.2, with the
-  conditions of the identity. #1000 carries most of it; phase 3 adds what V2 and V3
-  decide.
+  conditions of the identity and the projector argument for the angle. #1000 carries it.
 - [Grids](../../guide/setup/grids.md) and [conventions](../conventions.md) §3: the
   oversampling, what is not alias free, and its cost.
 - [Differences from Luna](../../guide/workflows/luna.md): the envelope oversampling and
@@ -547,6 +558,27 @@ campaign measurements recorded in the phase reports.
 
 ### 10. Alternatives considered
 
+- **One window for the profile's remainder and the nonlinear source.** It would give the
+  two terms one invariant (§4.2, consequence 5). Not taken, for three reasons. The
+  windows exist for different things: the profile's is a stiffness limit of a linear
+  term some 300 times stronger than the Kerr term ($\Delta$ against $\delta n$), and
+  carrying its obliquity to 45° would raise the remainder's rate about elevenfold; the
+  aperture is the scalar model's limit and has nothing to do with the guide. Taking the
+  profile's window for the source breaks the limit of a vanishing profile, whose window
+  closes: the source would be paraxial everywhere, where the same run without a profile
+  keeps the exact factor to 45°. And the shared invariant is not the flux outside the
+  window, so the reported energy would oscillate there as it does now. Light much
+  steeper than a weak guide is a real case (a tight focus through a written waveguide or
+  a thermal lens, an overfilled or tilted launch, a collapse inside a guide), and its
+  nonlinear obliquity, 3.5 % at 15° and 15 % at 30°, is physics the model has.
+- **A symmetric projection,** the factor $\sqrt w$ on the field entering the responses
+  as well as on the source leaving them, which makes the nonlinear term conserve $F$.
+  One more factor per element; no run has shown a need.
+- **A statistic for $G-F$.** Its weight diverges towards grazing incidence, so launch
+  noise makes it large and hard to read; the transverse-edge and boundary monitors
+  already flag light at steep angles.
+- **An aperture at 60°.** §4.2: nothing the scalar model has right lies between 45° and
+  60°, and the switch-off has never been run there.
 - **No aperture, and refuse a fixed march on a grid with steep columns.** Every fine
   grid has them; an adaptive march would stall on them.
 - **A launch-time warning on `h` times the steepest rate.** Built for #1000 and dropped:
@@ -578,17 +610,16 @@ Each phase is reported in Part II.
 
 1. **The fixes.** Pull requests #1000 to #1003, merged by the ruling of §3. Verifies V1,
    V4 and V5.
-2. **Evidence.** V6, then V2, as campaign runs; V3's test. Decides Q1 to Q3.
-3. **What the evidence decides,** on `numpy_ref` and the native CPU build: A2 or the
-   statistic of Q3 if taken, the model page, and Final.
+2. **Evidence.** V3's test, and V6 as a campaign run.
+3. **Final.**
 
 ### 12. Open questions
 
-- **Q1 (phase 2).** The aperture's default angle: 45° as proposed, or 60° if V2 shows
-  the switch-off runs there on a converged march. The argument of §4.1 favours 45°
-  either way.
-- **Q2 (phase 2).** One window or two with a profile: A1 or A2 (V3).
-- **Q3 (phase 2).** Whether $G-F$ becomes a reported statistic.
+None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
+
+- Q1, the aperture's default angle: 45°, by the argument of §4.1.
+- Q2, one window or two with a profile: two (§10).
+- Q3, a statistic for $G-F$: none (§10).
 - Q4 and Q5, a delayed kernel that outlives a periodic window and an ionisation response
   on one, were decided in #1001: both are refused.
 - Q6, the low-storage march's error control, is withdrawn with that part (§10).
@@ -638,6 +669,10 @@ Each phase is reported in Part II.
   fix decided in #1001; the fixed march's step keeps its finding and the warning of
   #1003, and the error control is withdrawn. The maintainer ruled that #1000 to #1003
   merge as fixes ahead of acceptance. Every review point is answered below.
+- 2026-12-11: Q1 to Q3 decided by the maintainer: 45°, on the transverse projector's
+  factor (§4.1 gained that argument, and §4.2 what 45° gives up against a wider
+  aperture); two windows; no statistic. The options that depended on them left §6 for
+  §10, and the angle sweep (V2) is no longer required.
 
 ### AI review — 2026-12-11
 
