@@ -50,7 +50,12 @@ from solprop.nonlinear.responses import MAX_N_POL
 from solprop.physdata import Gas
 from solprop.physdata.mixtures import Mixture
 from solprop.profiles import FromCallable, ZProfile
-from solprop.spatial import SpatialDispersion, SpatialMedium
+from solprop.spatial import (
+    EVANESCENT_RATE,
+    NONLINEAR_APERTURE,
+    SpatialDispersion,
+    SpatialMedium,
+)
 from solprop.spatial_absorber import (
     SpatialAbsorber,
     SpatialAbsorberDesign,
@@ -211,12 +216,16 @@ def _spatial_assembly(
     - Returns: the operator, the transform, the already translated prefactor, the run's
       plane measure and its transverse boundary's design (SEP 40), ``None`` for none.
     """
-    dispersion = (
-        SpatialDispersion(medium, grid, frame)
+    dispersion = SpatialDispersion(
+        medium,
+        grid,
+        frame,
+        evanescent_rate=EVANESCENT_RATE
         if build.evanescent_rate is None
-        else SpatialDispersion(
-            medium, grid, frame, evanescent_rate=build.evanescent_rate
-        )
+        else build.evanescent_rate,
+        nonlinear_aperture=NONLINEAR_APERTURE
+        if build.nonlinear_aperture is None
+        else build.nonlinear_aperture,
     )
     if isinstance(spatial_grid, PlanarGrid) and medium.profile is not None:
         msg = (
@@ -1057,6 +1066,7 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
     reuse: TranslationReuse | None = None,
     initial_z: float = 0.0,
     evanescent_rate: float | None = None,
+    nonlinear_aperture: float | None = None,
     spatial_absorber: SpatialAbsorber | None = None,
     adiabatic_accuracy: AdiabaticAccuracy | None = None,
 ) -> Translation:
@@ -1234,6 +1244,10 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
         The spatial operator's evanescent field attenuation cap in m^-1, positive and
         finite (SEP 22 section 4.4); ``None`` keeps
         :data:`solprop.spatial.EVANESCENT_RATE`. Refused without a spatial grid.
+    nonlinear_aperture : float or None, optional
+        The angle from the axis in rad, in ``(0, pi/2]``, beyond which the nonlinear
+        prefactor is bounded; ``None`` keeps
+        :data:`solprop.spatial.NONLINEAR_APERTURE`. Refused without a spatial grid.
     spatial_absorber : solprop.spatial_absorber.SpatialAbsorber or None, optional
         The transverse boundary (SEP 40): resolved against the grid, the medium and
         the noise-free `field0` into the safety ramp, folded into the operator as
@@ -1322,6 +1336,7 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
     _check_operator_settings(
         spatial=spatial_grid is not None,
         evanescent_rate=evanescent_rate,
+        nonlinear_aperture=nonlinear_aperture,
         spatial_absorber=spatial_absorber,
     )
     if spatial_grid is None and len(mode_set) != n_modes:
@@ -1380,6 +1395,7 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
         ),
         taper_coupling=taper_coupling,
         evanescent_rate=evanescent_rate,
+        nonlinear_aperture=nonlinear_aperture,
         spatial_absorber=spatial_absorber,
         launch=state,
         adiabatic_accuracy=adiabatic_accuracy,
