@@ -681,38 +681,37 @@ def test_beside_takes_seventeen_figures_where_sixteen_tie():
     assert crystal._beside(0.068034, 0.068033999) == "0.068034"
 
 
-_TILE_PEAK_PER_SAMPLE = 1112.0
-"""B: tracemalloc's peak over one tile's masked branches and gauge, per sample.
-
-Measured at 1328, 10624 and 84992 samples (1116, 1112 and 1112 B), so it scales with
-the tile; the TILE_SAMPLES docstring states it.
-"""
+def _tables_peak(space: FreeGrid) -> int:
+    """Return tracemalloc's peak, in bytes, over one build of the branch tables."""
+    _tables(_BIAXIAL, _TILTED, space)  # warm caches outside the measurement
+    tracemalloc.start()
+    try:
+        _tables(_BIAXIAL, _TILTED, space)
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
 
 
 def test_one_tile_holds_a_bounded_memory_per_sample(monkeypatch):
     # SEP 8 section 6.8: the tables are built in bounded tiles, so the peak of a run of
-    # two tiles is one tile's intermediates and the tables, not both tiles'. Two tiles
-    # of 64 columns on the 300 um grid: one tile is 5.91 MB at the measured 1112 B per
-    # sample and the tables 1.07 MB; the run's peak was measured at 6.96 MB, their
-    # sum. The slack, 1.1 on the tile (bound 7.57 MB), covers the allocator's and the
-    # type checker's small extra (the per-sample peak varies by 0.5 % across sizes),
-    # and fails a regression that keeps the previous tile's 275 B per sample (8.4 MB)
-    # or holds 11 % more per sample.
-    n_active = _ACTIVE.size
+    # two tiles is one tile's intermediates and the tables, not both tiles'. Tiles of
+    # 64 columns: the 300 um grid's 128 columns take two, a grid of its first four
+    # rows (the same spacing, 64 columns) one. The two-tile peak may exceed the
+    # one-tile peak by the 64 further columns' tables alone (48 + 1 + 16 B per column
+    # and bin: 0.54 MB). Measured on one machine: peaks 6.42 and 6.96 MB, their
+    # difference within 1.5 kB of the tables'. The slack, 2 % of the one-tile peak
+    # (0.13 MB), covers the allocator; keeping the previous tile's 275 B per sample
+    # alive adds 1.46 MB and fails. Both peaks are measured here, so the bound holds
+    # whatever a platform's bytes per sample are.
     columns = 64
-    monkeypatch.setattr(crystal, "TILE_SAMPLES", columns * n_active)
-    tables_bytes = _SPACE.n_columns * _GRID.n_omega * (48 + 1 + 16)
-    bound = 1.1 * _TILE_PEAK_PER_SAMPLE * columns * n_active + tables_bytes
-    _tables(_BIAXIAL, _TILTED)  # warm caches outside the measurement
-    tracemalloc.start()
-    try:
-        _tables(_BIAXIAL, _TILTED)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert peak <= bound, (peak, bound)
-    # The tile dominates: the bound is not loose by more than the slack and tables.
-    assert peak > 0.8 * _TILE_PEAK_PER_SAMPLE * columns * n_active, peak
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", columns * _ACTIVE.size)
+    one_tile = FreeGrid(3e-4, 16, 1.5e-4, 4)
+    assert (one_tile.n_columns, _SPACE.n_columns) == (columns, 2 * columns)
+    further_tables = columns * _GRID.n_omega * (48 + 1 + 16)
+    one, two = _tables_peak(one_tile), _tables_peak(_SPACE)
+    assert two <= one + further_tables + 0.02 * one, (one, two)
+    # The bound is not loose: the second tile's tables are there.
+    assert two > one + further_tables - 0.02 * one, (one, two)
 
 
 def test_other_gauge_refusals_pass_through_unchanged():
