@@ -31,9 +31,9 @@ _PRODUCT_LIMIT = 2.0 / 3.0
 """The largest product margin, the two-thirds rule of a quadratic product (Appendix E).
 
 Two fields within ``|k| <= f k_max`` make a product reaching ``2 f k_max``, which the
-grid's period ``2 k_max`` aliases to ``2 f k_max - 2 k_max``; that stays outside the
-band ``|k| <= f k_max`` exactly when ``f <= 2/3``. The float nearest 2/3 is admitted
-and the next one above refused.
+grid's period ``2 k_max`` aliases to ``2 f k_max - 2 k_max``; that reaches no further
+into the band ``|k| <= f k_max`` than its edge exactly when ``f <= 2/3``. The float
+nearest 2/3 (just below it) is admitted and the next one above refused.
 """
 
 type _Range = tuple[float, float, bool, bool, str]
