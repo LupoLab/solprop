@@ -29,10 +29,10 @@ from solprop.spatial import (
     NONLINEAR_APERTURE,
     SpatialDispersion,
     SpatialMedium,
+    _aperture_divisor,
 )
 from solprop.translate.spatial import (
     SeparableOperator,
-    _bounded_kz,
     longitudinal_root,
     separable_values,
 )
@@ -76,7 +76,7 @@ def _operator(space, aperture):
 def test_the_divisor_is_exact_inside_and_a_c1_switch_off_beyond():
     edge = np.array([2.0, 2.0, 2.0, 2.0, 0.0, 2.0])
     kz = np.array([[3.0, 2.0, 1.0, 1e-300, 0.5, 0.0]])
-    bounded = _bounded_kz(kz, edge)
+    bounded = _aperture_divisor(kz, edge)
     # Inside (and on) the edge the divisor is Re k_z, bit for bit; a zero edge
     # bounds nothing.
     assert bounded[0, 0] == 3.0
@@ -91,13 +91,10 @@ def test_the_divisor_is_exact_inside_and_a_c1_switch_off_beyond():
     # The slope meets Re k_z's at the edge: d/dk a^3 / (k (3a - 2k)) = 1 at k = a.
     step = 1e-6
     slope = (
-        _bounded_kz(np.array([[2.0]]), edge[:1])
-        - _bounded_kz(np.array([[2.0 - step]]), edge[:1])
+        _aperture_divisor(np.array([[2.0]]), edge[:1])
+        - _aperture_divisor(np.array([[2.0 - step]]), edge[:1])
     ) / step
     assert slope[0, 0] == pytest.approx(1.0, abs=1e-5)
-    # An array with nothing beyond its edge is returned as it is.
-    inside = np.array([[3.0, 4.0]])
-    assert _bounded_kz(inside, np.array([1.0, 1.0])) is inside
 
 
 def test_the_aperture_wavenumber_is_the_cosine_of_k_and_zero_at_a_right_angle():
@@ -138,6 +135,17 @@ def test_the_prefactor_is_unchanged_inside_the_aperture_and_bounded_beyond():
     assert np.max(ratio_before[propagating[:, active]]) > 10 * limit
     assert np.max(ratio_after[propagating[:, active]]) <= limit * (1 + 1e-12)
     assert np.all(ratio_after <= ratio_before * (1 + 1e-12))
+
+
+@pytest.mark.parametrize("aperture", [NONLINEAR_APERTURE, math.pi / 2])
+def test_the_public_prefactor_is_the_propagated_one(aperture):
+    # SpatialDispersion.prefactor and the translated record form the same quotient,
+    # beyond the aperture too.
+    space = RadialGrid(20e-6, 64)
+    record = _operator(space, aperture)
+    _, propagated = separable_values(record)
+    public = _dispersion(aperture).prefactor(space.k_r**2)
+    np.testing.assert_allclose(propagated[:, 0], public, rtol=1e-14, atol=0.0)
 
 
 @pytest.mark.parametrize("aperture", [0.0, -0.1, math.pi / 2 + 1e-9, math.nan])

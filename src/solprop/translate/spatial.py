@@ -36,6 +36,7 @@ from solprop.spatial import (
     ABSORBED_CHANNELS,
     FAR_FIELD_STATISTICS,
     ApertureTables,
+    _aperture_divisor,
     attenuation_extremes,
 )
 from solprop.stats import StatsSpec
@@ -716,10 +717,11 @@ def separable_values(
         (-attenuation - 0.5 * transverse_rate)
         - 1j * (np.real(root) - coefficients.frame)
     ) * coefficients.active - 0.5 * coefficients.spectral_rate
+    assert coefficients.aperture is not None  # adopted as zeros in __post_init__
     prefactor = np.broadcast_to(coefficients.prefactor_clamped, root.shape).copy()
     np.divide(
         coefficients.prefactor_numerator,
-        _bounded_kz(np.real(root), coefficients.aperture),
+        _aperture_divisor(np.real(root), coefficients.aperture),
         out=prefactor,
         where=propagating,
     )
@@ -729,39 +731,6 @@ def separable_values(
         np.broadcast_to(operator[:, None, :], shape),
         np.broadcast_to(prefactor[:, None, :], shape),
     )
-
-
-def _bounded_kz(
-    kz: Float[np.ndarray, "n_columns n_omega"],
-    aperture: Float[np.ndarray, " n_omega"] | None,
-) -> Float[np.ndarray, "n_columns n_omega"]:
-    """Return the longitudinal wavenumber the nonlinear prefactor divides by.
-
-    ``Re k_z`` itself at or inside the aperture (``Re k_z >= a``), and beyond it
-    ``a**3 / (Re k_z (3 a - 2 Re k_z))``: ``Re k_z`` divided by the smooth step
-    ``x**2 (3 - 2 x)``, ``x = Re k_z / a``, which is one with zero slope at the edge and
-    zero at grazing incidence. The prefactor is continuous with a continuous
-    derivative across the edge, which a parameter expansion of a varying medium
-    resolves, falls to zero at grazing incidence and is bounded by
-    ``9 / (8 cos(aperture))`` times the axial one, its value at ``Re k_z = 3 a / 4``.
-    The native kernels form the same expression (``separable_layout.hpp``).
-
-    - ``kz``: the real part of the root on the selected columns, m^-1.
-    - ``aperture``: the aperture wavenumber per frequency, m^-1; zeros (or None)
-      bound nothing.
-    - Returns: the divisor in m^-1, the same shape as ``kz``.
-    """
-    assert aperture is not None  # adopted as zeros in __post_init__
-    edge = np.broadcast_to(aperture, kz.shape)
-    beyond = kz < edge
-    if not np.any(beyond):
-        return kz
-    bounded = kz.copy()
-    near, rim = kz[beyond], edge[beyond]
-    # A grazing column (Re k_z = 0) divides by infinity: its source is zero.
-    with np.errstate(divide="ignore"):
-        bounded[beyond] = rim * rim * rim / (near * (3.0 * rim - 2.0 * near))
-    return bounded
 
 
 def _kperp_rate(

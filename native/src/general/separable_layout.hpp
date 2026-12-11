@@ -204,7 +204,7 @@ struct SpatialCoefficients {
            frequency;
   }
   // The longitudinal wavenumber the nonlinear prefactor divides by, solprop's
-  // `_bounded_kz`: Re k_z at or inside the aperture, and beyond it
+  // `_aperture_divisor` (spatial.py): Re k_z at or inside the aperture, and beyond it
   // a^3 / (Re k_z (3 a - 2 Re k_z)), Re k_z over the smooth step x^2 (3 - 2 x) with
   // x = Re k_z / a: the source is switched off smoothly, zero at grazing incidence
   // (a division by infinity) and never above 9 / (8 cos(aperture)) times the axial

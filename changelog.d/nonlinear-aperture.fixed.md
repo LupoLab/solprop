@@ -12,6 +12,7 @@ content near grazing incidence. Columns inside the aperture are unchanged bit fo
 run whose columns all lie within 45° of the axis gives the same result as before.
 `SimulationSettings(nonlinear_aperture=...)` sets the angle in rad; a spatial run records
 it in its configuration at its default too, so a checkpoint of the exact prefactor does
-not resume under the aperture; `math.pi / 2` restores the exact prefactor. The separable
+not resume under the aperture; `math.pi / 2` restores the exact prefactor.
+`SpatialDispersion.prefactor` applies the same aperture as the propagated operator. The separable
 operator gains an `aperture` vector (`SeparableOperator.aperture`, the native problem's
 `Spatial.aperture`).

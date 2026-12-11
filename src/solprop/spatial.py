@@ -135,16 +135,21 @@ absorption coefficient. Propagating material loss and gain are not clamped by it
 NONLINEAR_APERTURE = math.pi / 4
 """Default nonlinear aperture in rad: 45 degrees from the axis, in the medium.
 
-A propagating column inside it takes the exact nonlinear prefactor
-``-i omega**2 / (2 eps0 c**2 Re k_z)``. Beyond it the source is switched off smoothly:
-the prefactor is multiplied by ``x**2 (3 - 2 x)``, ``x = Re k_z / a`` with ``a`` the
-aperture's edge, which is one with zero slope at the edge and zero at grazing
-incidence, so that no column's source exceeds ``9 / (8 cos(aperture))`` times the axial
-one (1.59 times, at the default). The exact ``1 / Re k_z`` grows without bound towards
-grazing incidence, where the unidirectional model has also lost its footing. Pass
-``SimulationSettings(nonlinear_aperture=math.pi / 2)`` for the exact prefactor on
-every propagating column.
+Beyond it a column's nonlinear source is switched off smoothly (the exact ``1 / Re k_z``
+grows without bound at grazing incidence); ``math.pi / 2`` keeps the exact prefactor.
 """
+
+
+def _aperture_divisor(kz: np.ndarray, edge: np.ndarray) -> np.ndarray:
+    """Return ``Re k_z`` (``kz``) for the nonlinear prefactor to divide by, in m^-1.
+
+    Beyond the edge ``a`` (zero for none) it is ``kz`` over the smooth step
+    ``x**2 (3 - 2 x)``, ``x = kz / a``: C1 at the edge, zero at grazing incidence, the
+    prefactor at most ``9 / (8 cos(aperture))`` axial ones. As ``separable_layout.hpp``.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        beyond = edge * edge * edge / (kz * (3.0 * edge - 2.0 * kz))
+    return np.where(kz < edge, beyond, kz)
 
 
 def _check_profile(material: object, profile: object) -> None:
@@ -740,7 +745,8 @@ class SpatialDispersion:
         Returns
         -------
         numpy.ndarray
-            Purely imaginary ``-i*mu0*omega**2/(2*Re(k_z))``, shape
+            Purely imaginary ``-i*mu0*omega**2/(2*Re(k_z))``, switched off beyond
+            the nonlinear aperture (:data:`NONLINEAR_APERTURE`), shape
             ``(n_modes, n_omega)``. The literal evanescent norm of 1 gives
             ``-i*omega/2`` in that band; inactive frequencies are zero.
 
@@ -749,11 +755,13 @@ class SpatialDispersion:
         MaterialError
             If a transverse frequency is negative or nonfinite.
         """
-        _, _, numerator, clamped = self.shared_values(z)
+        square, _, numerator, clamped = self.shared_values(z)
         longitudinal_square = self._longitudinal_square(kperp_sq, z)
         propagating = np.real(longitudinal_square) > 0
         # The clamped branch never divides: a unit stands in for its denominator.
         denominator = np.where(propagating, np.real(np.sqrt(longitudinal_square)), 1.0)
+        edge = np.where(propagating, self.aperture_wavenumber(square)[None, :], 0.0)
+        denominator = _aperture_divisor(denominator, edge)
         result = np.where(propagating, numerator / denominator, clamped)
         return result * self.grid.active_mask
 
