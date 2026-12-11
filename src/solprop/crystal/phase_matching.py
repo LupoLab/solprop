@@ -38,6 +38,14 @@ extraordinary wave and zero for the ordinary one.
 ``omega`` and of ``1e-5`` rad in ``theta``. For a model smooth on the scale of the
 frequency the truncation is of order ``1e-10`` relative; the rounding of the roots,
 about ``1e-14`` of ``k``, adds of order ``1e-9`` relative after division by the step.
+The curvature ``d^2 Delta k / d theta^2`` is a centred second difference of step
+``1e-3`` rad; its rounding grows as the inverse square of the step, and in the tested
+cases it is accurate to about ``1e-6`` relative (see ``_CURVATURE_STEP``).
+
+**Tolerance.** The tangential tolerance is ``tangential_fraction * pi / length``. A
+residual ``Delta k`` has the coherence length ``pi / |Delta k|``, so ``pi / L`` is the
+residual whose coherence length is the crystal's length ``L``. SEP 8 sets no fraction
+(Appendix E), so the caller gives it.
 """
 
 import math
@@ -50,7 +58,7 @@ import numpy as np
 from jaxtyping import Float
 from scipy.optimize import brentq, minimize_scalar
 
-from solprop._validation import finite
+from solprop._validation import finite, positive
 from solprop.constants import C
 from solprop.crystal.branches import ForwardBranches, forward_branches
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
@@ -113,6 +121,23 @@ Truncation ``h^2 |Delta k'''| / 6`` and rounding ``sigma / h`` (``sigma`` about 
 birefringence; the rounding is then about 1e-9 of ``k`` per rad, the truncation less.
 """
 
+_CURVATURE_STEP = 1e-3
+"""The step of the curvature's centred second difference in ``theta``, rad.
+
+The second difference ``(Delta k(theta + h) - 2 Delta k(theta) + Delta k(theta - h))
+/ h^2`` has the rounding ``4 sigma / h^2`` (three values, each within ``sigma``, with
+weights of total magnitude 4) and the truncation ``h^2 |Delta k''''| / 12``; they
+balance at ``h^4 = 48 sigma / |Delta k''''|``. For SHG of 1 um light ``sigma`` (the
+bound of ``_Process.rounding``) is about 1e-6 rad/m, and ``|Delta k''''|``, of order
+``k`` times the birefringence, is 3.4e6 to 8.4e6 rad/m in the tested uniaxial cases.
+The balance then lies at 1.5e-3 to 1.9e-3 rad, and at 0.7e-3 to 0.8e-3 rad for the
+measured rounding of ``Delta k``, about 1/30 of ``sigma``. Between them, ``h = 1e-3``
+rad bounds the rounding by about 4 rad/m and the truncation by 0.3 to 0.7 rad/m:
+1e-6 to 3e-6 of the curvatures there (1.5e6 to 4.2e6 rad/m per rad^2), and in general
+of order ``sqrt(eps / B)`` relative for a birefringence ``B``. The error is absolute,
+so it is large relative to a curvature that nearly vanishes.
+"""
+
 
 @dataclass(frozen=True)
 class PhaseMatch:
@@ -144,6 +169,12 @@ class PhaseMatch:
         ``d k_z / d omega`` of each wave at fixed `theta`, s/m.
     mismatch_slope : float
         ``d Delta k / d theta`` at `theta`, rad/m per rad: the angular sensitivity.
+    mismatch_curvature : float
+        ``d^2 Delta k / d theta^2`` at `theta`, rad/m per rad^2, a centred second
+        difference of step 1e-3 rad. It sets the angular acceptance at a tangential
+        (noncritical) zero, where the slope vanishes. At a kink of the root-order
+        labels (an optic axis in a biaxial principal plane), or within a step of
+        one, the value is meaningless: ``Delta k`` has no second derivative there.
     """
 
     theta: float
@@ -153,6 +184,7 @@ class PhaseMatch:
     walk_off: tuple[float, float, float]
     group_delay: tuple[float, float, float]
     mismatch_slope: float
+    mismatch_curvature: float
 
 
 def crystal_phase_matching(
@@ -162,7 +194,8 @@ def crystal_phase_matching(
     branches: tuple[int, int, int],
     interval: tuple[float, float],
     phi: float = 0.0,
-    tangential_tolerance: float,
+    length: float,
+    tangential_fraction: float,
     n_scan: int,
 ) -> tuple[PhaseMatch, ...]:
     r"""Return the phase-matching angles of a collinear three-wave process.
@@ -172,10 +205,11 @@ def crystal_phase_matching(
     in the orientation ``CrystalOrientation.from_wave_normal(theta, phi)`` (SEP 8
     section 4.7). Following section 5.4, the helper returns every zero of
     ``Delta k`` that it resolves. A value of ``Delta k`` has a sign only where it
-    exceeds the rounding bound ``sigma`` (see `tangential_tolerance`); below it,
-    rounding could give either sign. `tangential_tolerance` only classifies
-    critical points and the ends of the interval: it never merges or hides a
-    resolved sign change. The helper
+    exceeds the rounding bound ``sigma`` (see `tangential_fraction`); below it,
+    rounding could give either sign. The tangential tolerance,
+    ``tangential_fraction * pi / length``, only classifies critical points and the
+    ends of the interval: it never merges or hides a resolved sign change. The
+    helper
 
     1. samples ``Delta k`` at `n_scan` equally spaced angles, ends included, and
        one step beyond each end, and refines each sign change between the
@@ -191,11 +225,11 @@ def crystal_phase_matching(
        the samples of step 1, so that the zeros beside it, both or the one inside
        the interval, are crossings. An extremum within ``sigma`` of zero, whose
        zeros are not resolved, is one "tangential" zero; one on the near side of
-       zero is "tangential" if ``|Delta k| <= tangential_tolerance`` and a
+       zero is "tangential" if ``|Delta k|`` is at most the tolerance and a
        "near_miss" otherwise. Through a merger of two crossings the kinds thus
        run: two crossings while the depth beyond zero exceeds ``sigma``, one
        tangential, tangential on the near side up to the tolerance, near miss;
-    3. reports an end of the interval with ``|Delta k| <= tangential_tolerance``
+    3. reports an end of the interval with ``|Delta k|`` at most the tolerance
        as an "endpoint" (a zero just beyond it, or one the scan does not
        resolve), unless a crossing or tangential zero lies between it and the
        nearest sample beyond the tolerance on its side (extrema beyond zero
@@ -240,13 +274,17 @@ def crystal_phase_matching(
     phi : float, optional
         The azimuth of the wave normal from principal axis 1 towards axis 2, rad,
         finite. Default 0.
-    tangential_tolerance : float
-        The largest ``|Delta k|``, rad/m, finite, at which a critical point or an
-        end of the interval counts as a zero; it does not affect crossings. A
-        threshold of SEP 8 Appendix E, with no default; it must exceed the
-        rounding bound of ``Delta k``, ``sigma = 64 eps`` times
-        ``sum_r max(1, eps_max(omega_r)) omega_r / c``, about 1e-6 rad/m for
-        visible light.
+    length : float
+        The crystal length, m, finite and positive. With `tangential_fraction` it
+        sets the tangential tolerance ``tangential_fraction * pi / length``.
+    tangential_fraction : float
+        The fraction of ``pi / length`` that is the tangential tolerance, finite
+        and positive. The tolerance is the largest ``|Delta k|``, rad/m, at which a
+        critical point or an end of the interval counts as a zero; it does not
+        affect crossings. A threshold of SEP 8 Appendix E, with no default. The
+        tolerance must be finite and exceed the rounding bound of ``Delta k``,
+        ``sigma = 64 eps`` times ``sum_r max(1, eps_max(omega_r)) omega_r / c``,
+        about 1e-6 rad/m for visible light.
     n_scan : int
         The number of scan angles, at least 3.
 
@@ -258,8 +296,8 @@ def crystal_phase_matching(
     Raises
     ------
     CrystalError
-        If an argument is malformed or outside its range, `tangential_tolerance`
-        at or below the rounding bound included; as
+        If an argument is malformed or outside its range, a tangential tolerance
+        at or below the rounding bound, or one that overflows, included; as
         :meth:`CrystalMedium.principal_permittivity
         <solprop.crystal.medium.CrystalMedium.principal_permittivity>` if a
         frequency lies outside a model's range; if a principal index is below
@@ -280,7 +318,7 @@ def crystal_phase_matching(
     slow and fast labels swap physical polarisation, so one `branches` triple names
     different physical processes either side of it, and ``Delta k`` has a kink
     there. At a kink `mismatch_slope`, a centred difference, is the mean of the two
-    one-sided slopes.
+    one-sided slopes, and `mismatch_curvature` is meaningless.
 
     The brentq stopping tolerance is ``1e-12 rad + 4 eps |theta|``; the minimiser
     locates an extremum within ``2 (sqrt(eps) |theta| + 1e-12 / 3)`` rad (scipy's
@@ -306,9 +344,12 @@ def crystal_phase_matching(
     >>> omega = 2 * np.pi * C / 1e-6
     >>> (match,) = crystal_phase_matching(
     ...     medium, omega_pair=(omega, omega), branches=(0, 0, 1), interval=(0.2, 1.4),
-    ...     tangential_tolerance=1.0, n_scan=64)  # illustrative: SEP 8 sets none
+    ...     length=1e-2, tangential_fraction=0.1,  # illustrative: SEP 8 sets none
+    ...     n_scan=64)
     >>> match.kind, f"{np.degrees(match.theta):.3f} deg"
     ('crossing', '23.213 deg')
+    >>> f"{match.mismatch_curvature:.4g} rad/m per rad^2"
+    '-1.653e+06 rad/m per rad^2'
     >>> [f"{np.degrees(angle):.3f}" for angle in match.walk_off]  # o, o, e
     ['0.000', '0.000', '2.586']
     """
@@ -321,7 +362,7 @@ def crystal_phase_matching(
     lower, upper = _interval(interval)
     size = _scan_size(n_scan)
     rounding = process.rounding()
-    tolerance = _tolerance(tangential_tolerance, rounding)
+    tolerance = _tolerance(length, tangential_fraction, rounding)
     thetas = np.linspace(lower, upper, size)
     step = thetas[1] - thetas[0]
     # One ghost step beyond each end, so that every caller's sample, its ends
@@ -384,13 +425,21 @@ def _frequencies(omega_pair: Sequence[float]) -> np.ndarray:
     return np.array([first, second, first + second])
 
 
-def _tolerance(tangential_tolerance: float, rounding: float) -> float:
-    """Return the tangential tolerance in rad/m, refusing one at or below rounding."""
-    tolerance = finite(tangential_tolerance, "tangential_tolerance", CrystalError)
-    if tolerance <= rounding:
+def _tolerance(length: float, fraction: float, rounding: float) -> float:
+    """Return ``fraction * pi / length``, rad/m, refusing it at or below `rounding`.
+
+    A tolerance that overflows, from a length near the floating-point minimum, is
+    refused with it.
+    """
+    metres = positive(length, "length", CrystalError, reject_bool=True)
+    share = positive(fraction, "tangential_fraction", CrystalError, reject_bool=True)
+    tolerance = share * math.pi / metres
+    if not rounding < tolerance < math.inf:
         msg = (
-            "tangential_tolerance must exceed the rounding bound of Delta k, "
-            f"{rounding!r} rad/m, got {tangential_tolerance!r}"
+            "the tangential tolerance tangential_fraction * pi / length must be "
+            f"finite and exceed the rounding bound of Delta k, {rounding!r} rad/m, "
+            f"got {tolerance!r} rad/m from length={length!r} m and "
+            f"tangential_fraction={fraction!r}"
         )
         raise CrystalError(msg)
     return tolerance
@@ -522,7 +571,7 @@ class _Process:
         return float(self.mismatches(np.array([theta]))[0])
 
     def describe(self, theta: float, kind: _Kind, value: float) -> PhaseMatch:
-        """Return a candidate with its walk-off, group delays and slope."""
+        """Return a candidate with its walk-off, group delays, slope and curvature."""
         fields = self.branches(self.frequencies, np.array([theta]))
         waves, labels = np.arange(3), np.array(self.labels)
         # Advanced indices on either side of the slice: shape (wave, component).
@@ -543,6 +592,10 @@ class _Process:
         slope = (
             self.mismatch(theta + _THETA_STEP) - self.mismatch(theta - _THETA_STEP)
         ) / (2.0 * _THETA_STEP)
+        behind, here, ahead = self.mismatches(
+            theta + _CURVATURE_STEP * np.array([-1.0, 0.0, 1.0])
+        )
+        curvature = (ahead - 2.0 * here + behind) / _CURVATURE_STEP**2
         return PhaseMatch(
             theta=theta,
             kind=kind,
@@ -551,6 +604,7 @@ class _Process:
             walk_off=_triple(walk_off),
             group_delay=_triple(group_delay),
             mismatch_slope=float(slope),
+            mismatch_curvature=float(curvature),
         )
 
 

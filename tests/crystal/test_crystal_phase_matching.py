@@ -63,10 +63,23 @@ from solprop.physdata import OptmatGlass
 _OMEGA = 2.0 * np.pi * C / 1e-6
 """The fundamental, 1 um, rad/s; its second harmonic is at 500 nm."""
 
-# A test value: SEP 8 Appendix E sets no tangential tolerance. 1 rad/m is about 1e-7
+# A test value: SEP 8 Appendix E sets no tangential fraction, so the tests choose the
+# tolerance and derive the length from it (`_length`). 1 rad/m is about 1e-7
 # of the wavenumbers here, far above the rounding of Delta k (about 1e-7 rad/m) and
 # far below the near-miss cases' residual of about 1.3e3 rad/m.
 _TANGENTIAL = 1.0
+
+
+def _length(tolerance: float) -> float:
+    """Return the crystal length, m, whose tolerance at fraction 1 is `tolerance`.
+
+    The helper's tangential tolerance is ``tangential_fraction * pi / length``; at a
+    fraction of 1 (a test value) it is `tolerance` to a rounding or two, which no
+    test here resolves.
+    """
+    return math.pi / tolerance
+
+
 _N_SCAN = 16
 """A test value: the scan's density, which SEP 8 leaves to the caller.
 
@@ -111,7 +124,8 @@ def _search(medium, **overrides) -> tuple[PhaseMatch, ...]:
         "omega_pair": (_OMEGA, _OMEGA),
         "branches": (0, 0, 1),
         "interval": (0.2, 1.4),
-        "tangential_tolerance": _TANGENTIAL,
+        "length": _length(_TANGENTIAL),
+        "tangential_fraction": 1.0,
         "n_scan": _N_SCAN,
     }
     arguments.update(overrides)
@@ -351,7 +365,7 @@ def test_a_pair_of_crossings_beside_samples_within_the_tolerance_is_found() -> N
         medium,
         interval=(np.pi / 2 - 0.267, np.pi / 2 + 0.273),
         n_scan=10,
-        tangential_tolerance=1.2e3,
+        length=_length(1.2e3),
     )
     expected = _closed_form_angle(1.5, 1.7, 1.4999)
     assert (first.kind, second.kind) == ("crossing", "crossing")
@@ -486,7 +500,8 @@ def test_bbo_type_one_shg_at_800_nm_matches_optmats_pinned_angle() -> None:
         omega_pair=(omega, omega),
         branches=(0, 0, 1),
         interval=(0.3, 0.7),
-        tangential_tolerance=_TANGENTIAL,
+        length=_length(_TANGENTIAL),
+        tangential_fraction=1.0,
         n_scan=_N_SCAN,
     )
     assert match.kind == "crossing"
@@ -537,11 +552,6 @@ def test_mismatch_flat_over_the_whole_interval_is_refused() -> None:
         ({"interval": (0.5, math.inf)}, "interval"),
         ({"interval": (0.5,)}, "interval"),
         ({"phi": math.nan}, "phi"),
-        ({"tangential_tolerance": -1.0}, "tangential_tolerance"),
-        # At or below the rounding bound of Delta k (about 1e-6 rad/m here).
-        ({"tangential_tolerance": 0.0}, "rounding bound"),
-        ({"tangential_tolerance": 1e-7}, "rounding bound"),
-        ({"tangential_tolerance": math.inf}, "tangential_tolerance"),
         ({"n_scan": 2}, "n_scan"),
         ({"n_scan": 10.0}, "n_scan"),
         ({"n_scan": True}, "n_scan"),
@@ -557,7 +567,8 @@ def test_a_malformed_argument_is_refused_by_name(overrides, match: str) -> None:
                 "omega_pair": (_OMEGA, _OMEGA),
                 "branches": (0, 0, 1),
                 "interval": (0.2, 1.4),
-                "tangential_tolerance": _TANGENTIAL,
+                "length": _length(_TANGENTIAL),
+                "tangential_fraction": 1.0,
                 "n_scan": _N_SCAN,
                 **overrides,
             },
@@ -677,9 +688,7 @@ def test_a_crossing_just_inside_an_end_within_the_tolerance_is_a_crossing() -> N
     # it; the zero is reported where it is, as a crossing, not as the end.
     medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
     expected = _closed_form_angle(_N_O1, _N_O2, _N_E2)
-    (match,) = _search(
-        medium, interval=(0.2, expected + 2e-3), tangential_tolerance=3e3
-    )
+    (match,) = _search(medium, interval=(0.2, expected + 2e-3), length=_length(3e3))
     assert match.kind == "crossing"
     assert abs(match.theta - expected) <= _crossing_tolerance(medium, match)
 
@@ -748,9 +757,7 @@ def test_an_end_within_the_tolerance_beside_a_dip_keeps_both_crossings(
         interval = (np.pi / 2 - 0.03, np.pi / 2 - 0.03 + 0.36)
     else:
         interval = (np.pi / 2 + 0.03 - 0.36, np.pi / 2 + 0.03)
-    first, second = _search(
-        medium, interval=interval, n_scan=10, tangential_tolerance=1.2e3
-    )
+    first, second = _search(medium, interval=interval, n_scan=10, length=_length(1.2e3))
     expected = _closed_form_angle(*_DIP[:2], _DIP[3])
     assert (first.kind, second.kind) == ("crossing", "crossing")
     assert abs(first.theta - expected) <= _crossing_tolerance(medium, first)
@@ -772,7 +779,7 @@ def test_a_dip_beyond_the_tolerance_with_every_sample_within_it_is_found(
         medium,
         interval=(np.pi / 2 - 0.03, np.pi / 2 + 0.03),
         n_scan=n_scan,
-        tangential_tolerance=tolerance,
+        length=_length(tolerance),
     )
     expected = _closed_form_angle(*_DIP[:2], _DIP[3])
     assert (first.kind, second.kind) == ("crossing", "crossing")
@@ -799,7 +806,7 @@ def test_a_bump_above_zero_between_samples_within_the_tolerance_is_found(
         branches=(1, 1, 0),
         interval=(np.pi / 2 - 0.03, np.pi / 2 + 0.03),
         n_scan=n_scan,
-        tangential_tolerance=tolerance,
+        length=_length(tolerance),
     )
     expected = _closed_form_angle(*_BUMP[:2], _BUMP[3])
     assert (first.kind, second.kind) == ("crossing", "crossing")
@@ -841,7 +848,7 @@ def test_one_zero_beside_an_extremum_within_the_tolerance_is_a_crossing(
         branches=branches,
         interval=(np.pi / 2 + offsets[0], np.pi / 2 + offsets[1]),
         n_scan=n_scan,
-        tangential_tolerance=tolerance,
+        length=_length(tolerance),
     )
     zero = _closed_form_angle(*indices[:2], indices[3])
     expected = zero if side == "lower" else np.pi - zero
@@ -863,7 +870,7 @@ def test_a_tolerance_comparable_to_the_range_of_mismatch_keeps_the_crossing(
     # crossing; neither the critical point at theta = 0 nor an end stands in for
     # it, and a monotonic crossing wholly inside the band is not refused.
     medium = _type_one(*_TYPE_ONE)
-    (match,) = _search(medium, interval=interval, tangential_tolerance=tolerance)
+    (match,) = _search(medium, interval=interval, length=_length(tolerance))
     expected = _closed_form_angle(*_TYPE_ONE[:2], _TYPE_ONE[3])
     assert match.kind == "crossing"
     assert abs(match.theta - expected) <= _crossing_tolerance(medium, match)
@@ -876,7 +883,7 @@ def test_a_monotonic_mismatch_inside_the_band_has_an_endpoint_at_each_end() -> N
     # ends are endpoints, as for a constant Delta k inside the band. The helper does
     # not judge from the slope which end the zero lies beyond.
     medium = _type_one(*_TYPE_ONE)
-    first, second = _search(medium, interval=(0.6, 1.0), tangential_tolerance=2e6)
+    first, second = _search(medium, interval=(0.6, 1.0), length=_length(2e6))
     assert (first.kind, first.theta) == ("endpoint", 0.6)
     assert (second.kind, second.theta) == ("endpoint", 1.0)
 
@@ -886,7 +893,7 @@ def test_a_mismatch_falling_to_zeros_beyond_both_ends_has_two_endpoints() -> Non
     # at theta = 0 and falls towards the zeros at -+0.49994, all within 5e5 rad/m
     # (a test value): each end stands for its own zero.
     medium = _type_one(*_TYPE_ONE)
-    first, second = _search(medium, interval=(-0.3, 0.3), tangential_tolerance=5e5)
+    first, second = _search(medium, interval=(-0.3, 0.3), length=_length(5e5))
     assert (first.kind, first.theta) == ("endpoint", -0.3)
     assert (second.kind, second.theta) == ("endpoint", 0.3)
 
@@ -957,7 +964,7 @@ def test_an_end_short_of_its_zero_is_an_endpoint_unless_its_stretch_holds_a_zero
         branches=(1, 1, 0),
         interval=interval,
         n_scan=8,
-        tangential_tolerance=tolerance,
+        length=_length(tolerance),
     )
     crossing = matches[0]
     assert crossing.kind == "crossing"
@@ -985,7 +992,7 @@ def test_a_constant_mismatch_inside_the_band_has_two_endpoints_at_every_density(
         _dispersive_uniaxial(),
         branches=(0, 0, 0),
         n_scan=n_scan,
-        tangential_tolerance=5e5,
+        length=_length(5e5),
     )
     assert [(match.kind, match.theta) for match in matches] == [
         ("endpoint", 0.2),
@@ -1003,10 +1010,178 @@ def test_an_end_beside_a_dip_counts_the_dips_extremum_as_a_sample() -> None:
     medium = _type_one(*_DIP)
     interval = (np.pi / 2 - 0.024, np.pi / 2 + 0.224)
     endpoint, crossing = _search(
-        medium, interval=interval, n_scan=3, tangential_tolerance=100.0
+        medium, interval=interval, n_scan=3, length=_length(100.0)
     )
     assert (endpoint.kind, endpoint.theta) == ("endpoint", interval[0])
     assert -100.0 <= endpoint.mismatch < 0.0
     assert crossing.kind == "crossing"
     zero = np.pi - _closed_form_angle(*_DIP[:2], _DIP[3])
     assert abs(crossing.theta - zero) <= _crossing_tolerance(medium, crossing)
+
+
+# The tolerance from the crystal length, and the curvature of Delta k (SEP 8 section
+# 5.4, items 3 and "What the helper returns"; Appendix E, "Tangential tolerance").
+
+_CURVATURE_STEP = 1e-3
+"""The helper's curvature step, rad (its module docstring)."""
+
+
+def _curvature_error(sigma: float, fourth: float) -> float:
+    """Return the error bound of the helper's curvature, rad/m per rad^2.
+
+    The rounding of a centred second difference of three values, each within `sigma`,
+    is ``4 sigma / h^2``; its truncation ``h^2 |Delta k''''| / 12``.
+    """
+    step = _CURVATURE_STEP
+    return 4.0 * sigma / step**2 + step**2 * abs(fourth) / 12.0
+
+
+@pytest.mark.parametrize("length", [0.1, 2.5e-3])
+def test_tangential_tolerance_is_the_fraction_of_pi_over_the_length(
+    length: float,
+) -> None:
+    # SEP 8 section 5.4 item 3 and Appendix E: the tolerance is
+    # tangential_fraction * pi / length. The noncritical example offset by 1e-7 in
+    # n_e(2 omega) has a near miss at pi / 2 with the residual
+    # r = (2 omega / c) 1e-7 = 1.26 rad/m. Two (length, fraction) pairs give the
+    # same tolerance; each pair is a test value.
+    offset = 1e-7
+    medium = _type_one(1.5, 1.7, 1.45, 1.5 + offset)
+    residual = 2.0 * _OMEGA / C * offset
+    # How far the reported residual may lie from r: the extremum's location times
+    # the curvature, Delta k's rounding and the indices' evaluation (as in the near
+    # miss test), about 2e-6 rad/m. Twice it on either side of r cannot be mistaken.
+    sigma = _mismatch_rounding(medium, np.pi / 2)
+    curvature = 2.0 * _OMEGA / C * 1.5**3 * (1.5**-2 - 1.7**-2)
+    location = _minimiser_tolerance(np.pi / 2) + math.sqrt(2.0 * sigma / curvature)
+    index_rounding = gamma(8) * 2.0 * _OMEGA / C * 1.5
+    margin = 2.0 * (0.5 * curvature * location**2 + sigma + index_rounding)
+    kinds = []
+    for tolerance in (residual + margin, residual - margin):
+        fraction = tolerance * length / math.pi
+        (match,) = _search(
+            medium,
+            interval=(np.pi / 4, 3 * np.pi / 4),
+            length=length,
+            tangential_fraction=fraction,
+        )
+        assert abs(match.mismatch - residual) <= margin / 2.0
+        kinds.append(match.kind)
+    assert kinds == ["tangential", "near_miss"]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "names"),
+    [
+        ({"length": 0.0}, ("length",)),
+        ({"length": -1e-3}, ("length",)),
+        ({"length": math.nan}, ("length",)),
+        ({"length": math.inf}, ("length",)),
+        ({"length": True}, ("length",)),
+        ({"tangential_fraction": 0.0}, ("tangential_fraction",)),
+        ({"tangential_fraction": -0.1}, ("tangential_fraction",)),
+        ({"tangential_fraction": math.nan}, ("tangential_fraction",)),
+        ({"tangential_fraction": math.inf}, ("tangential_fraction",)),
+        # pi / 1e7 m = 3.1e-7 rad/m, below the rounding bound (1.0e-6 rad/m here).
+        (
+            {"length": 1e7},
+            ("length=10000000.0", "tangential_fraction=1.0", "rounding bound"),
+        ),
+        # A tolerance that overflows: 1e10 pi / 1e-300 m is infinite.
+        (
+            {"length": 1e-300, "tangential_fraction": 1e10},
+            ("length=1e-300", "tangential_fraction=10000000000.0", "inf"),
+        ),
+    ],
+)
+def test_length_and_fraction_are_refused_out_of_range(
+    overrides, names: tuple[str, ...]
+) -> None:
+    # SEP 8 section 5.4 item 3 (a tolerance at or below sigma is refused) and
+    # section 5.5: each refusal names the offending argument and its value.
+    medium = _type_one(_N_O1, _N_O2, _N_E1, _N_E2)
+    with pytest.raises(CrystalError) as error:
+        unchecked(_search)(medium, **overrides)
+    for name in names:
+        assert name in str(error.value)
+
+
+def test_curvature_at_the_noncritical_zero_matches_the_closed_form() -> None:
+    # SEP 8 section 5.4, "What the helper returns": the curvature at the tangential
+    # zero of the noncritical example. Delta k = (2 omega / c) (n(theta) - n_o(omega))
+    # with 1 / n^2 = cos^2 / n_o^2 + sin^2 / n_e^2 at 2 omega; at pi / 2 the first
+    # derivative of 1 / n^2 vanishes and its second is -2 (n_e^-2 - n_o^-2), so
+    # n'' = -(n^3 / 2) (1 / n^2)'' = n_e^3 (n_e^-2 - n_o^-2), positive.
+    medium = _type_one(*_TANGENCY)
+    (match,) = _search(medium, interval=(np.pi / 4, 3 * np.pi / 4))
+    assert match.kind == "tangential"
+    expected = 2.0 * _OMEGA / C * 1.5**3 * (1.5**-2 - 1.7**-2)
+    # The helper's error: 4 sigma / h^2 + h^2 |Delta k''''| / 12, with sigma about
+    # 9e-7 rad/m and Delta k'''' = -8.4e6 rad/m here (closed form), is 4.4 rad/m,
+    # 1.1e-6 of the curvature; the zero's offset from pi / 2 (below 1e-6 rad) adds
+    # nothing at first order, as Delta k''' vanishes there. 1e-5 relative bounds it.
+    assert _curvature_error(_mismatch_rounding(medium, np.pi / 2), 8.4e6) <= (
+        1e-5 * expected
+    )
+    assert match.mismatch_curvature == pytest.approx(expected, rel=1e-5, abs=0.0)
+
+
+def _closed_form_mismatch(theta: float) -> float:
+    """Return the type I Delta k of `_TYPE_ONE` from the index ellipsoid, rad/m."""
+    n_o1, n_o2, _, n_e2 = _TYPE_ONE
+    n = (math.cos(theta) ** 2 / n_o2**2 + math.sin(theta) ** 2 / n_e2**2) ** -0.5
+    return 2.0 * _OMEGA / C * (n - n_o1)
+
+
+def test_curvature_at_a_crossing_matches_the_closed_form_mismatch() -> None:
+    # SEP 8 section 5.4, "What the helper returns", at the type I angle of V-G6.
+    # The reference is a five-point second difference of the closed-form Delta k at
+    # a step of 1e-2 rad, ten times the helper's: its truncation h^4 |Delta k^(6)| / 90
+    # (Delta k^(6) = 4.2e7 rad/m) is 5e-3 rad/m and its rounding, 64 / 12 roundings
+    # of 2e7 rad/m over h^2, about 1e-2 rad/m.
+    medium = _type_one(*_TYPE_ONE)
+    (match,) = _search(medium)
+    angle = _closed_form_angle(*_TYPE_ONE[:2], _TYPE_ONE[3])
+    assert match.kind == "crossing"
+    step = 1e-2
+    values = [_closed_form_mismatch(angle + k * step) for k in (-2, -1, 0, 1, 2)]
+    weights = (-1.0, 16.0, -30.0, 16.0, -1.0)
+    expected = sum(w * v for w, v in zip(weights, values, strict=True)) / (
+        12.0 * step**2
+    )
+    assert expected < 0.0  # Delta k is concave here: a sign a mutant could flip
+    # The helper's error, 4 sigma / h^2 + h^2 |Delta k''''| / 12 with
+    # Delta k'''' = 3.4e6 rad/m (closed form), is 4.3 rad/m, 2.9e-6 of the
+    # curvature (1.47e6 rad/m); the reference's and the angle's (1e-12 rad times
+    # Delta k''' = 6e6 rad/m) are far smaller. 1e-5 relative bounds the sum.
+    sigma = _mismatch_rounding(medium, angle)
+    assert _curvature_error(sigma, 3.4e6) <= 1e-5 * abs(expected)
+    assert match.mismatch_curvature == pytest.approx(expected, rel=1e-5, abs=0.0)
+
+
+def test_curvature_is_even_under_reflection_of_the_interval_about_pi_over_two() -> None:
+    # SEP 8 section 5.4: in a uniaxial crystal Delta k(pi - theta) = Delta k(theta),
+    # so the zero of the reflected interval lies at pi - theta with the same
+    # curvature and the opposite slope. Each curvature is within 4 sigma / h^2 of
+    # the exact one after the truncation, which is the same on both sides (an even
+    # function's second difference is even): 8 sigma / h^2, about 8 rad/m, bounds
+    # their difference. The angles differ by brentq's tolerance, 1e-12 rad, which
+    # moves the curvature by 1e-12 |Delta k'''| = 6e-6 rad/m.
+    medium = _type_one(*_TYPE_ONE)
+    (match,) = _search(medium, interval=(0.2, 1.4))
+    (mirror,) = _search(medium, interval=(np.pi - 1.4, np.pi - 0.2))
+    assert abs(mirror.theta - (np.pi - match.theta)) <= 2.0 * _crossing_tolerance(
+        medium, match
+    )
+    sigma = max(
+        _mismatch_rounding(medium, match.theta),
+        _mismatch_rounding(medium, mirror.theta),
+    )
+    bound = 8.0 * sigma / _CURVATURE_STEP**2
+    assert abs(mirror.mismatch_curvature - match.mismatch_curvature) <= bound
+    # The slope is odd. Each is within sigma / h_slope (about 0.1 rad/m, step 1e-5
+    # rad) of the exact one after a truncation that is odd too: 1e-6 relative
+    # (1.3 rad/m) bounds the difference, as in the type I test.
+    assert mirror.mismatch_slope == pytest.approx(
+        -match.mismatch_slope, rel=1e-6, abs=0.0
+    )
