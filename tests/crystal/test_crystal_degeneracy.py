@@ -333,7 +333,8 @@ def test_gap_away_from_q_zero_is_the_fresnel_gap_to_first_order_in_the_cone(
     assert abs(gap / fresnel - 1.0) <= 1.5 * leading + rounding / fresnel
     # The Notes' floor: the gap falls below the q = 0 form by at most a factor
     # 1 - (n_max - n_min) t / (2 n_min), the obliquity only raising it (measured: the
-    # correction reaches at most 0.90 of that term over 3000 draws); 1.5 as above.
+    # correction reaches up to about 0.95 of that term, depending on the draws);
+    # 1.5 as above.
     birefringence = (n_max - n_min) * math.sin(widest) / (2.0 * n_min)
     assert gap / fresnel >= 1.0 - 1.5 * birefringence - rounding / fresnel
 

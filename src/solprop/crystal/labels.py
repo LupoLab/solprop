@@ -338,15 +338,15 @@ def root_of_label(
     nearer one. Near an optic axis the polarisations bisect the angles between the
     planes through the wave vector and the two optic axes, so they turn from the
     plane by about ``atan(|q_out| / (k |delta|)) / 2``, with ``delta`` the in-plane
-    angle from the axis and ``k`` the wavenumber. The label is therefore meaningful
-    while the wave normal is further from an optic axis than about
-    ``|q_out| / k``; within that distance the two polarisations approach 45
-    degrees from the plane (the conical point), the choice rests on margins
-    of rounding size, and the label carries no physical meaning. No continuous
-    polarisation label exists around a conical point. A propagation run keeps
-    every admitted wave normal away from the optic axes by its degeneracy check
-    (:func:`~solprop.crystal.gauge.check_no_degeneracy`), which is what makes the
-    labels usable over a grid of ``q``.
+    angle from the axis and ``k`` the branch's wavenumber ``n omega / c``. The
+    label is therefore meaningful while the wave normal is further from an optic
+    axis than about ``|q_out| / k``; within that distance the two polarisations
+    approach 45 degrees from the plane (the conical point), the margin that decides
+    the choice shrinks to zero at the axis, and the label carries no physical
+    meaning. No continuous polarisation label exists around a conical point. A
+    propagation run keeps every admitted wave normal away from the optic axes by its
+    degeneracy check (:func:`~solprop.crystal.gauge.check_no_degeneracy`), which is
+    what makes the labels usable over a grid of ``q``.
 
     A vanishing column decides nothing and divides nothing: where either column
     vanishes, branch 0 takes ``rule.labels[0]``, whatever the other column. The

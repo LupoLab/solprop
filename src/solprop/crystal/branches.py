@@ -189,9 +189,9 @@ def berreman_matrices(
     omega : numpy.ndarray
         The angular frequency in rad/s, shape (...), finite and positive.
     k_x : numpy.ndarray
-        The ``x`` component of ``q`` in 1/m, shape (...), real and finite.
+        The ``x`` component of ``q`` in rad/m, shape (...), real and finite.
     k_y : numpy.ndarray
-        The ``y`` component of ``q`` in 1/m, shape (...), real and finite.
+        The ``y`` component of ``q`` in rad/m, shape (...), real and finite.
 
     Returns
     -------
@@ -323,7 +323,7 @@ class ForwardBranches:
     Attributes
     ----------
     k_z : numpy.ndarray
-        The forward roots ``k_{z,j}`` in 1/m (rad/m), shape (..., 2), real.
+        The forward roots ``k_{z,j}`` in rad/m, shape (..., 2), real.
     electric : numpy.ndarray
         The field map ``F_E = [e_0 e_1]``, dimensionless, shape (..., 3, 2), real,
         with ``(e_j x h_j)_z / 2 = eps0 c / 2``.
@@ -334,10 +334,10 @@ class ForwardBranches:
         The angular frequency each sample was solved at, in rad/s, shape (...),
         real, finite and positive.
     k_x : numpy.ndarray
-        The ``x`` component of each sample's ``q`` in 1/m (optics convention), shape
+        The ``x`` component of each sample's ``q`` in rad/m (optics convention), shape
         (...), real and finite.
     k_y : numpy.ndarray
-        The ``y`` component of each sample's ``q`` in 1/m, shape (...), real and
+        The ``y`` component of each sample's ``q`` in rad/m, shape (...), real and
         finite.
 
     Examples
@@ -401,10 +401,10 @@ def forward_branches(
     omega : numpy.ndarray
         The angular frequency in rad/s, shape (...), finite and positive.
     k_x : numpy.ndarray
-        The ``x`` component of ``q`` in 1/m (optics convention), shape (...), real
+        The ``x`` component of ``q`` in rad/m (optics convention), shape (...), real
         and finite.
     k_y : numpy.ndarray
-        The ``y`` component of ``q`` in 1/m, shape (...), real and finite.
+        The ``y`` component of ``q`` in rad/m, shape (...), real and finite.
     separation_margin : float
         The least admitted distance, in units of ``omega / c``, between the smaller
         forward root and the larger backward root; finite and positive. SEP 8 gives
@@ -576,10 +576,10 @@ def masked_branches(
     omega : numpy.ndarray
         The angular frequency in rad/s, shape (...), finite and positive.
     k_x : numpy.ndarray
-        The ``x`` component of ``q`` in 1/m (optics convention), shape (...), real
+        The ``x`` component of ``q`` in rad/m (optics convention), shape (...), real
         and finite.
     k_y : numpy.ndarray
-        The ``y`` component of ``q`` in 1/m, shape (...), real and finite.
+        The ``y`` component of ``q`` in rad/m, shape (...), real and finite.
     separation_margin : float
         The least admitted signed separation, in units of ``omega / c``; finite and
         positive. SEP 8 gives it no value yet (its Appendix E), so the caller states
@@ -613,7 +613,7 @@ def masked_branches(
     >>> from solprop.constants import C
     >>> from solprop.crystal import BRANCH_BELOW_CUTOFF, masked_branches
     >>> omega = np.array(2 * np.pi * C / 1e-6)
-    >>> k_x = np.sqrt(1.5**2 - 0.05**2) * omega / C
+    >>> k_x = np.asarray(np.sqrt(1.5**2 - 0.05**2) * omega / C)
     >>> def reason(cutoff, margin):
     ...     return masked_branches(
     ...         1.5**2 * np.eye(3), omega, k_x, np.array(0.0),
@@ -736,9 +736,9 @@ class _ClassifiedRoots(NamedTuple):
     evanescent: np.ndarray
     """Whether a forward root is evanescent, (n,)."""
     forward_roots: np.ndarray
-    """The real parts of the two leading roots by flux, (n, 2), in 1/m."""
+    """The real parts of the two leading roots by flux, (n, 2), in rad/m."""
     backward_roots: np.ndarray
-    """The real parts of the other two, (n, 2), in 1/m."""
+    """The real parts of the other two, (n, 2), in rad/m."""
     separation: np.ndarray
     """Smallest forward minus largest backward root over ``omega / c``, (n,)."""
 
@@ -943,6 +943,6 @@ def _first_sample(
     """Return the first flagged sample's flat index and words naming it."""
     first = int(np.flatnonzero(flagged)[0])
     return first, (
-        f"at omega={float(omega[first])!r} rad/s, k_x={float(k_x[first])!r} 1/m "
-        f"and k_y={float(k_y[first])!r} 1/m"
+        f"at omega={float(omega[first])!r} rad/s, k_x={float(k_x[first])!r} rad/m "
+        f"and k_y={float(k_y[first])!r} rad/m"
     )

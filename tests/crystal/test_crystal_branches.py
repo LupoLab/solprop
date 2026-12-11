@@ -1302,7 +1302,8 @@ def test_masked_branches_admit_exactly_what_the_solver_admits_above_the_cutoff(d
 
 
 def test_masked_branches_cutoff_is_inclusive_at_the_computed_root():
-    # SEP 8 section 4.5, condition 2 ("at most" the cutoff, decision 1 of the plan):
+    # SEP 8 section 4.5, condition 2 (a root must lie above the cutoff, so one at it
+    # is off the mask):
     # a cutoff fraction equal to the computed smaller forward root, over omega / c,
     # puts the sample off the mask, and the next float below it admits it. The root
     # is taken from the private core in the mask's own arithmetic, not as a literal:

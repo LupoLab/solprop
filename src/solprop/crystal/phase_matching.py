@@ -540,8 +540,11 @@ def _branches(
 ) -> tuple[tuple[int, int, int], None] | tuple[None, _Labels]:
     """Return ``(indices, None)`` or ``(None, labels)``, refusing a mix or unknown."""
     values = tuple(branches)
+    if len(values) != 3:
+        msg = f"branches must be three root indices or three labels, got {branches!r}"
+        raise CrystalError(msg)
     names = [value for value in values if isinstance(value, str)]
-    if len(values) == 3 and len(names) == 3:
+    if len(names) == 3:
         known: list[BranchLabel] = [_LABEL_OF[n] for n in names if n in _LABEL_OF]
         if len(known) != 3:
             unknown = next(name for name in names if name not in _LABEL_OF)
@@ -565,7 +568,7 @@ def _branches(
         and not isinstance(value, bool)
         and value in (0, 1)
     ]
-    if len(values) != 3 or len(indices) != 3:
+    if len(indices) != 3:
         msg = (
             "branches must be three root indices, each 0 (slow) or 1 (fast), or "
             f"three labels, got {branches!r}"

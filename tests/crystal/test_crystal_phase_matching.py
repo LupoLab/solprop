@@ -1195,7 +1195,7 @@ def test_curvature_is_even_under_reflection_of_the_interval_about_pi_over_two() 
     )
 
 
-# Branches named by polarisation (SEP 8 section 5.4, "Labels"; Review Focus 4).
+# Branches named by polarisation (SEP 8 section 5.4, "Labels").
 
 _POSITIVE = (1.60, 1.55, 1.62, 1.65)
 """A positive uniaxial crystal with a type I (o + o -> e) zero near 0.81 rad.
@@ -1320,10 +1320,10 @@ def _at_end(medium, phi: float, branches, interval, end: int) -> PhaseMatch:
 
 @pytest.mark.parametrize("plane", ["1-3", "2-3"])
 def test_labels_follow_one_process_across_an_optic_axis(plane: str) -> None:
-    # SEP 8 section 5.4, "Labels", and Review Focus 4: across the optic axis of the
-    # harmonic the root order of its two waves swaps, so the integer triple names
-    # one process before the axis and another beyond it (a kink in Delta k), while
-    # the labels name one process throughout.
+    # SEP 8 section 5.4, "Labels": across the optic axis of the harmonic the root
+    # order of its two waves swaps, so the integer triple names one process before
+    # the axis and another beyond it (a kink in Delta k), while the labels name one
+    # process throughout.
     medium, phi = _plane_medium(plane)
     axis = _optic_axis_angle(medium, 2.0 * _OMEGA)
     assert abs(axis - 0.809) < 1e-3  # the axis the comments describe
@@ -1381,18 +1381,19 @@ def test_labels_follow_one_process_across_an_optic_axis(plane: str) -> None:
 def test_group_delay_follows_the_label_where_the_index_changes_with_frequency(
     plane: str,
 ) -> None:
-    # SEP 8 section 5.4, "Labels", and Review Focus 4: at the optic axis of the
-    # fundamental the axis moves with frequency, so the waves of omega swap root
-    # order between omega (1 - h) and omega (1 + h); the group delay still follows
-    # each label. Out of plane, (n_normal + omega dn_normal/domega) / c; in plane,
+    # SEP 8 section 5.4, "Labels": at the optic axis of the fundamental the axis
+    # moves with frequency, so the waves of omega swap root order between
+    # omega (1 - h) and omega (1 + h); the group delay still follows each label.
+    # Out of plane, (n_normal + omega dn_normal/domega) / c; in plane,
     # (n + omega dn/domega) / c with dn/domega = n^3 (cos^2 n_1' / n_1^3 + sin^2 n_3' /
     # n_3^3), from 1 / n^2 = cos^2 / n_1^2 + sin^2 / n_3^2.
     medium, phi = _plane_medium(plane)
     theta = _optic_axis_angle(medium, _OMEGA)
     # The premise, from the solver and the labels directly: the out-of-plane root
     # index differs between the two shifted frequencies. Each is decided from the
-    # fields there, whose relative rounding (gamma(64) cond(V) ||K|| / gap, ruling
-    # 4, with the gap opened by the shift) is checked to be far below 1, so the
+    # fields there, whose relative rounding (gamma(64) cond(V) ||K|| / gap, with
+    # ||K|| / gap the condition number of one branch's field, SEP 8 section 6.1,
+    # rule 4, and the gap opened by the shift) is checked to be far below 1, so the
     # polarisation, along or normal to the plane's normal, is not in doubt.
     step = 1e-5
     shifted = _OMEGA * np.array([1.0 - step, 1.0 + step])
@@ -1472,7 +1473,13 @@ def _isotropic_by_identity():
         ),
         (_dispersive_uniaxial, ("ordinary", "sideways", "ordinary"), 0.0, "sideways"),
         (_isotropic_by_identity, ("ordinary",) * 3, 0.0, "birefringent"),
-        (_dispersive_uniaxial, ("ordinary", "ordinary"), 0.0, "branches"),
+        (
+            _dispersive_uniaxial,
+            ("ordinary", "ordinary"),
+            0.0,
+            "branches must be three root indices or three labels, got "
+            "('ordinary', 'ordinary')",
+        ),
     ],
     ids=[
         "mixed",

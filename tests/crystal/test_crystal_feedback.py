@@ -328,9 +328,10 @@ def test_feedback_index_matches_a_time_domain_construction():
 
 
 def test_feedback_index_refuses_a_second_harmonic_outside_the_models_range():
-    # Review Focus 6: a harmonic outside a model's range is refused by name, before
-    # anything is evaluated. A model from 800 nm to 2 um holds the 1 um pump but not
-    # its 500 nm harmonic.
+    # SEP 8 section 5.5 (a frequency outside a model's range is refused) for the
+    # estimate of section 5.6: the harmonic is refused by name, before anything is
+    # evaluated. A model from 800 nm to 2 um holds the 1 um pump but not its 500 nm
+    # harmonic.
     narrow = constant_index(1.5, wavelength_range=(800e-9, 2e-6))
     medium = biaxial_medium(narrow, narrow, constant_index(1.6))
     with pytest.raises(
