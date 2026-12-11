@@ -12,6 +12,7 @@ twice the band for every band, and the coarse grid, which holds the state, is cr
 from it unchanged.
 """
 
+import importlib.util
 import math
 import warnings
 
@@ -32,6 +33,18 @@ from solprop.stepper import LowStorageRungeKutta
 from solprop.stepper.schedule import FixedSchedule
 
 LIMITS = [(380e-9, 4e-6), (450e-9, 2.5e-6), (700e-9, 1.3e-6), (400e-9, 2e-6)]
+
+BACKENDS = [
+    "numpy_ref",
+    pytest.param(
+        "native",
+        marks=pytest.mark.skipif(
+            importlib.util.find_spec("solprop_native") is None,
+            reason="solprop-native is not installed",
+        ),
+    ),
+]
+"""Each backend's own cropped Kerr evaluation is under test, so both run the march."""
 
 
 @pytest.mark.parametrize("limits", LIMITS)
@@ -87,7 +100,7 @@ def test_the_least_alias_free_ffac_lies_between_two_and_four(limits):
     assert 2.0 <= least <= ENVELOPE_FFAC
 
 
-def _three_lines(ffac):
+def _three_lines(ffac, backend):
     """Energy history of a red, pump and blue line through 20 Kerr steps in silica."""
     length, steps = 4e-5, 20
     grid = EnvelopeGrid.from_limits(
@@ -117,7 +130,7 @@ def _three_lines(ffac):
         schedule=FixedSchedule(np.full(steps, length / steps)),
         boundary_check=None,
         stats=StatsSpec(names=("energy",)),
-        backend="numpy_ref",
+        backend=backend,
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
@@ -135,11 +148,20 @@ def _three_lines(ffac):
     return energy[-1] / energy[0] - 1.0
 
 
-def test_a_band_filling_kerr_march_matches_the_finer_grid_on_the_default_one():
+# Medium: three twenty-step radial marches, about 1.6 s on numpy_ref.
+@pytest.mark.medium
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_band_filling_kerr_march_matches_the_finer_grid_on_the_default_one(backend):
     # The products red + red - blue and pump + red - blue fall below the coincident
     # grid's bottom and wrap into the blue, adding energy; on the default grid they
     # fall outside the band, as on a grid oversampled further. The common change is
     # what leaves the band into the spectral collar.
-    default, finer, coincident = (_three_lines(ffac) for ffac in (None, 6.0, 2.0))
+    default, finer, coincident = (
+        _three_lines(ffac, backend) for ffac in (None, 6.0, 2.0)
+    )
+    # Measured on numpy_ref: the default and finer runs lose 4.4e-4 of the energy and
+    # differ by 2e-16, rounding; the coincident grid gains 1.7e-4 on them. 1e-9 is
+    # far above twenty steps' rounding on either backend and far below the aliased
+    # gain, which must exceed 5e-5, a third of it.
     assert abs(default - finer) < 1e-9
     assert coincident - finer > 5e-5
