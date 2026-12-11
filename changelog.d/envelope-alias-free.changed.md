@@ -10,11 +10,14 @@ gives the least `ffac` for a given band, between 2 and 4). The state still holds
 window's bins, and usually the same grid as before: with `fft_size="auto"` the size
 chooser now prices the doubled fine transform too and can round the coarse size
 differently (`(400 nm, 2 um)` about 1550 nm over 1 ps takes 1728 bins instead of 1600),
-so a sampled input spectrum should be built on the grid it is run on. The nonlinear response's temporal transforms are twice as long, and so is the nonlinear
+so a sampled input spectrum should be built on the grid it is run on. The nonlinear
+response's temporal transforms are twice as long, and so is the nonlinear
 stage's working memory (its per-column scratch rows, not the state); on CUDA and HIP a
 free-space envelope Kerr run no longer takes the single rank-3 transform, which needs
 coincident grids, but separate transverse and temporal ones. A run's results change
 where its spectrum reached the window's edges, and its nonlinear stage costs more.
-`ffac=2` reproduces the earlier grids; any explicit `ffac` above 2 without third
-harmonic now crops the coarse grid from the fine one too, where it used to make the
-state as large as the fine grid.
+`ffac=2` reproduces the earlier grids, and so does an explicit `ffac` between 2 and 4,
+whose coarse grid is still the fine one (the coarse size must be a whole fraction of the
+fine size, half or less, to crop). An explicit `ffac` of 4 or more without third harmonic
+now crops the coarse grid from the fine one, where it used to make the state as large as
+the fine grid.

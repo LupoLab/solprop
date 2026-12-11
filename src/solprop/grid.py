@@ -1965,15 +1965,15 @@ class EnvelopeGrid(TimeGrid):
 
         The coarse grid holds the apodised window, the state's bins; the fine grid, on
         which the nonlinear response is evaluated, is sampled ``ffac`` times the widest
-        relative frequency, and the coarse grid is cropped from it whenever ``ffac``
-        exceeds 2. A cubic response's products of a band ``[a, b]`` reach
-        ``[2a - b, 2b - a]``, and none wraps back into the band when the fine grid's
-        period ``ffac * span`` is at least ``2 (b - a)``: :func:`alias_free_ffac`,
-        between 2 and 4. Without third harmonic the default is :data:`ENVELOPE_FFAC`,
-        4, alias free for every band; the coarse size must divide the fine one, so the
-        least oversampling that crops is twice, and 4 is it. With ``thg=True`` the
-        default is
-        six, which leaves room for the third harmonic.
+        relative frequency, and the coarse grid is cropped from it whenever a whole
+        fraction of it, half or less, holds the window (from ``ffac`` 4 up; between 2
+        and 4 the coarse grid is the fine one). A cubic response's products of a band
+        ``[a, b]`` reach ``[2a - b, 2b - a]``, and none wraps back into the band when
+        the fine grid's period ``ffac * span`` is at least ``2 (b - a)``:
+        :func:`alias_free_ffac`, between 2 and 4. Without third harmonic the default is
+        :data:`ENVELOPE_FFAC`, 4, alias free for every band; the coarse size must divide
+        the fine one, so the least oversampling that crops is twice, and 4 is it. With
+        ``thg=True`` the default is six, which leaves room for the third harmonic.
 
         The relative-frequency span is measured symmetrically, as the larger of
         ``1.1 omega_max - omega0`` (``omega_max - omega0`` with ``thg=True``, where the
@@ -2056,8 +2056,9 @@ class EnvelopeGrid(TimeGrid):
         required = 2.0 * np.pi / (ffac * span)
         dt_fine = required if dt is None else min(required, dt)
         # Any fine grid finer than the window alone demands (ffac above 2, a finer dt
-        # or the third harmonic) crops the coarse grid back to the window, so the state
-        # holds the window's bins whatever the oversampling.
+        # or the third harmonic) crops the coarse grid back to the window wherever a
+        # whole fraction of the fine size, half or less, holds it; between 2 and 4 none
+        # does, and the coarse grid is the fine one.
         oversampling = thg or dt_fine < 2.0 * np.pi / (2.0 * span)
 
         def _half_bins(d_omega: float, n_to: int) -> int:
