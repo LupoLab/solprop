@@ -6,9 +6,9 @@ and zero at grazing incidence, so no column's source exceeds `9/(8 cos(aperture)
 times the axial one. On a fine radial or Cartesian grid the exact `1/Re k_z` gave columns
 just inside the propagating cone a Kerr rate hundreds of times the axial one, and a strong
 field on a fixed schedule (a transverse index profile's lattice, `LowStorageRungeKutta()`)
-diverged, its energy rising, the finer the grid the sooner; a rate only bounded beyond
-the aperture still let a wide-band continuous wave in a graded-index fibre build up
-content near grazing incidence. Columns inside the aperture are unchanged bit for bit; a
+diverged, its energy rising, the finer the grid the sooner; a source capped at four
+times the axial rate beyond 60° still let a wide-band continuous wave in a graded-index
+fibre build up content near grazing incidence, where an aperture of 45° or less did not. Columns inside the aperture are unchanged bit for bit; a
 run whose columns all lie within 45° of the axis gives the same result as before.
 `SimulationSettings(nonlinear_aperture=...)` sets the angle in rad; a spatial run records
 it in its configuration at its default too, so a checkpoint of the exact prefactor does

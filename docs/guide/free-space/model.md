@@ -118,13 +118,14 @@ for bit. The default {py:data}`~solprop.spatial.NONLINEAR_APERTURE` is 45° in t
 a bound of 1.59; `SimulationSettings(nonlinear_aperture=...)` sets another angle in rad,
 and `math.pi / 2` restores the exact $1/\kappa$ on every propagating column.
 
-A source that only bounds the steep columns is not enough. A wide-band continuous wave in
-a graded-index fibre on a fine radial grid, with a rate bounded at about twice the axial
-one beyond 60° (a blend $\kappa_{\rm eff} = (\kappa^2+a^2)/2a$ in place of $\kappa$),
-still built up content near grazing incidence that left through the radial edge, while
-the same run with no source beyond 45° did not. Steep columns lie outside the
-unidirectional model, and outside any guide's acceptance, so the source is taken away
-from them rather than capped. A column beyond the aperture still propagates exactly;
+The angle matters more than the form beyond it. A wide-band continuous wave in a
+graded-index fibre on a fine radial grid, with the source capped beyond 60° at up to four
+times the axial rate (a blend $\kappa_{\rm eff} = (\kappa^2+a^2)/2a$ in place of
+$\kappa$), built up content near grazing incidence that left through the radial edge;
+the same cap from 45°, 30° or 20° ran cleanly, the three agreeing in energy to 2e-5.
+Steep columns lie outside the unidirectional model, and outside any guide's acceptance,
+so the source is taken away from them, which is weaker than that cap at every column,
+rather than capped. A column beyond the aperture still propagates exactly;
 only its nonlinear source is removed, and with it the flux it exchanges with the rest of
 the field: the energy identity of a lossless Kerr response holds up to that exchange,
 which a resolved run keeps small.
