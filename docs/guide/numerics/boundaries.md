@@ -229,8 +229,13 @@ periodic window of the realised length ({py:attr}`~solprop.grid.TimeGrid.periodi
 window is one on every coarse and fine sample, so light leaving one end enters the other, as
 a continuous or quasi-continuous wave needs. Its default absorbers are spectral only
 (`absorber(grid)` refuses a temporal collar there by name), the boundary check reads no
-temporal guards, and `warn_walkoff` has nothing to warn of. `absorber=False` keeps the room
-(below).
+temporal guards, and `warn_walkoff` has nothing to warn of. A periodic window admits
+instantaneous responses, and a delayed one whose kernel has decayed within the window: the
+Raman kernel wraps around the window once, and a term that still has more than a thousandth
+of its amplitude at the window's end, such as a molecular gas's rotational coherence on a
+window shorter than its dephasing time, is refused at translation. It admits no ionisation
+or TDSE response, whose state integrates from the window's start. `absorber=False` keeps
+the room (below).
 `collar_placement="inside"` rebuilds the geometry solprop used before SEP 21: the window is
 the request rounded up, and the collar takes at least `collar_fraction` of it, inside the
 request when the rounding leaves too little slack. It exists to reproduce frozen

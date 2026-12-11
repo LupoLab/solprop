@@ -180,7 +180,10 @@ taper rising over `[t_min, −t_flat]` and falling over `[t_flat, t_max]`, with
 each collar, at least a fraction `collar_fraction` of the window (Luna's power-of-two grids had
 no minimum), lies outside it (SEP 21, ADR-057). Only `collar_placement="inside"`, which
 realises the request rounded up and is kept to reproduce frozen witnesses, can put the
-collar inside the requested window. In
+collar inside the requested window. `collar_fraction = 0` is a periodic window
+(`TimeGrid.periodic`) with no temporal collar: the taper's flat region reaches beyond both
+ends of the axis (`[−T, T]`, falling to zero at `±3T/2`), so it is one on every coarse and
+fine sample. In
 solprop these profiles become **rates** (ADR-007); the hard band limit outside the active
 mask is a 0/1 mask.
 

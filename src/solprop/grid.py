@@ -1774,7 +1774,9 @@ class FieldGrid(TimeGrid):
             request stays flat (SEP 21). Zero is no temporal collar: a periodic window
             of the realised length (:attr:`TimeGrid.periodic`), as a continuous wave
             needs; the default absorbers are then spectral only, and the boundary
-            check reads no temporal guards. The default is 0.1.
+            check reads no temporal guards. It admits instantaneous responses and a
+            delayed one whose kernel has decayed within the window, but no ionisation
+            or TDSE response. The default is 0.1.
         collar_placement : {'outside', 'inside'}, optional
             ``'outside'``, the default, widens the window so that the collar lies
             outside the request. ``'inside'`` is the geometry before SEP 21, kept to
@@ -1968,7 +1970,10 @@ class EnvelopeGrid(TimeGrid):
         collar_fraction : float, optional
             Width of each temporal collar as a fraction of the realised window, in
             ``[0, 0.5)``, outside the requested window, as for
-            :meth:`FieldGrid.from_limits`. The default is 0.1.
+            :meth:`FieldGrid.from_limits`. Zero is a periodic window
+            (:attr:`TimeGrid.periodic`), which admits instantaneous responses and a
+            delayed one whose kernel has decayed within it, but no ionisation or TDSE
+            response. The default is 0.1.
         collar_placement : {'outside', 'inside'}, optional
             Where the collar lies against the request, as for
             :meth:`FieldGrid.from_limits`; ``'outside'`` by default.
