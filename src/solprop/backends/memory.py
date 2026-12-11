@@ -18,7 +18,7 @@ from solprop.fourier import n_omega_for
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.settings import StepperSettings
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import tdse_descriptor
+from solprop.translate.routes import crystal_tables_of, tdse_descriptor
 
 __all__ = [
     "LOCAL_FLUX_STATISTICS",
@@ -53,6 +53,12 @@ def reference_base_memory(
     (``register_accumulator`` and ``register_stage``) and, tabulating, the flow table
     in ``propagators`` -- one volume of ``exp(h D / 2)`` on a constant operator, the
     step's ``P`` and ``Q`` on a varying one, nothing when recomputing.
+
+    On a crystal route (SEP 8) the generic pass's rows (``fine_spectrum``,
+    ``modal_time``, ``projected``, ``projected_coarse``, ``node_field``,
+    ``node_polarisation``, ``transverse_scratch``) are zero: the crystal pass
+    allocates none of them, and its own buffers are the crystal rows
+    (:func:`solprop.backends.numpy_ref.crystal_pass.crystal_ledger`).
 
     Parameters
     ----------
@@ -108,7 +114,7 @@ def reference_base_memory(
     radial = transform.geometry is not None and transform.geometry.kind == "radial"
     held_columns = chunk_columns if free or radial else n_modes * n_pol
     descriptor = tdse_descriptor(problem.route)
-    return {
+    rows = {
         # TDSE keeps the complete radial input while stable native chunks are
         # evaluated. Include subtraction operands and embedded P/J projection
         # transients in the same admission used by the constructed reference.
@@ -188,6 +194,23 @@ def reference_base_memory(
         if flags.has_raman
         else 0,
     }
+    if crystal_tables_of(problem.route) is not None:
+        # The crystal pass allocates none of the generic pass's buffers: its own are
+        # the crystal rows (`solprop.backends.numpy_ref.crystal_pass.crystal_ledger`).
+        rows |= dict.fromkeys(_GENERIC_PASS_ROWS, 0)
+    return rows
+
+
+_GENERIC_PASS_ROWS = (
+    "fine_spectrum",
+    "modal_time",
+    "projected",
+    "projected_coarse",
+    "node_field",
+    "node_polarisation",
+    "transverse_scratch",
+)
+"""The free and modal passes' rows, zero on a crystal route."""
 
 
 def _stepping_rows(

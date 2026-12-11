@@ -2083,6 +2083,26 @@ partials, `8 n_bands n_slots n_omega` bytes, which its `memory_ledger()` counts 
 batch of 2-D transforms; nonlinear apertures add `far_field_launch`, one field volume (SEP 53).
 `numpy_ref`'s reference pass allocates per call.
 
+**The crystal route** ([SEP 8](seps/sep-0008-quadratic-crystal-optics.md) §6.8).
+`numpy_ref`'s ledger names the crystal rows on every route, zero off a crystal route
+(`crystal_ledger`, `CRYSTAL_LEDGER_ROWS` in `numpy_ref/crystal_pass.py`), and zeroes the
+generic pass's rows on one, since the crystal pass allocates none of them. Per sample
+(one column at one frequency): `crystal_scratch` 48 B, the component-major scratch, on
+which the transverse transforms run in place; `crystal_projection` 32 B, the two-branch
+projection; `crystal_absorber` 32 B, the in-stage absorber term held beside the pass, when
+one acts; and the route's held arrays, `crystal_tables` (the field map 48 B, the mask
+1 B and the per-column and per-frequency vectors), `crystal_operator` 96 B (the constant
+`D` and its expansion coefficients) and `crystal_prefactor` 64 B (the table's
+coefficients and the compiled constant). `crystal_node_buffers` is the chunk times
+`crystal_node_bytes(n_to)` = `96 n_to + 48 (n_to // 2 + 1)` B: the source pass's three
+field components, six products and three polarisation components, and its three fine
+spectra; the absorber term's own node buffers (about 45 `n_to` B) are smaller and never
+live beside them. The node-chunk planner sizes a crystal problem's chunk by the same
+function, not by the free route's two-component inventory. `tracemalloc` holds one
+stage's absorber term and evaluation within the pass's rows and one state volume (the
+returned derivative), plus tens of KiB of NumPy buffers
+(`tests/backends/test_crystal_memory.py`).
+
 **Statistics.** The modal power weight enters the statistics alone: `numpy_ref` evaluates
 the analytic Poynting functional, and `native` consumes the weights in its
 statistics kernels. The extra weighted inverse transform is confined to diagnostics; the

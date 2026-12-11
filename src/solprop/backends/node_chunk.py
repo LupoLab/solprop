@@ -25,6 +25,9 @@ default and every explicit budget chooses the chunk it chose then:
   guide's static matrices are a placeholder of one (its route sizes its own chunk from
   :func:`general_node_chunk` at the same
   budget).
+- **The crystal route** (SEP 8) takes the chunk its pass's own buffers admit,
+  :func:`crystal_node_bytes` per node, three field components wide; it admits no
+  response with buffers of its own, and its plane wave has one node.
 - **The response admissions** then shrink the chunk until each node's envelope plasma,
   Raman, dispersive and held-current buffers fit the same budget, refusing a budget that
   cannot hold one node (or one planar row), and the last step spreads the nodes evenly
@@ -51,6 +54,7 @@ import numpy as np
 from solprop.backends.session import ExecutionOptions
 from solprop.exceptions import BackendError
 from solprop.translate.responses import ResponseStage
+from solprop.translate.routes import crystal_tables_of, route_name
 
 if TYPE_CHECKING:
     from solprop.translate.modal import Transform
@@ -66,6 +70,7 @@ __all__ = [
     "PAIR_BUFFERS_PER_GENERAL_NODE",
     "ChunkSource",
     "NodeChunkPlan",
+    "crystal_node_bytes",
     "default_node_budget",
     "dispersive_node_buffers",
     "general_dispersive_buffers",
@@ -134,6 +139,41 @@ FFT's endpoint bins. The transverse scratch and the opaque FFT plans are named
 separately in the memory ledgers. A conservative inventory, about three times the live
 group buffers (solprop issue #349); the dispersive admission adds its own to it.
 """
+
+
+def crystal_node_bytes(n_to: int) -> int:
+    """Return the bytes one node of a chunk adds to the crystal route's pass.
+
+    The crystal pass (SEP 8 section 6.7) takes a chunk of laboratory nodes to the
+    fine time grid. Per node, the source pass holds the three field components, the
+    contraction's six quadratic products and the three polarisation components, 12
+    ``n_to`` float64 (96 ``n_to`` B), and its temporal transforms hold the three
+    components' fine one-sided spectra, ``3 (n_to // 2 + 1)`` complex128. Measured
+    with :mod:`tracemalloc`, the source pass adds 12.0 to 12.6 ``n_to`` reals per
+    node (its fine spectra are not live beside the products) and the in-stage
+    absorber term, two branches per node, 5.0 to 5.9; the two are never live
+    together, since the absorber term is formed before the source pass starts. So
+    the larger, the source pass, sizes the chunk, and the sum of its two parts
+    bounds it with room to spare.
+
+    Parameters
+    ----------
+    n_to : int
+        Samples of the fine (oversampled) time grid, positive.
+
+    Returns
+    -------
+    int
+        ``8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)`` bytes.
+
+    Examples
+    --------
+    >>> from solprop.backends.node_chunk import crystal_node_bytes
+    >>> crystal_node_bytes(512)
+    61488
+    """
+    return 8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)
+
 
 ChunkSource = Literal["default", "explicit", "forced"]
 """Where a plan's chunk came from: the default budget, an explicit one, or a chunk."""
@@ -233,7 +273,8 @@ def plan_node_chunk(
     ------
     solprop.exceptions.BackendError
         If the budget cannot hold one node's buffers (one complete temporal column,
-        or one planar transverse row, with every response's own).
+        or one planar transverse row, with every response's own; on a crystal route
+        :func:`crystal_node_bytes`).
 
     Examples
     --------
@@ -281,6 +322,17 @@ def _host_chunk(problem: PropagationProblem, budget: int) -> int:
         return 1
     n_pol = problem.shape[1]
     n_to = problem.grids.n_to
+    if crystal_tables_of(problem.route) is not None:
+        # The crystal pass's own buffers, three components wide; the route admits no
+        # response with buffers of its own.
+        per_node = crystal_node_bytes(n_to)
+        if budget < per_node:
+            msg = (
+                f"the {route_name(problem.route)} route's node_budget of {budget} B "
+                f"cannot hold one node's fine-grid buffers, {per_node} B"
+            )
+            raise BackendError(msg)
+        return _balanced_chunk(min(transform.n_nodes, budget // per_node), transform)
     responses = problem.responses
     chunk = _base_chunk(transform, n_pol, n_to, budget)
     if responses.envelope_plasma is not None:

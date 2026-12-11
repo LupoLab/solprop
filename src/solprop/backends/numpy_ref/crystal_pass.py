@@ -35,6 +35,7 @@ import operator
 import numpy as np
 from jaxtyping import Complex, Float
 
+from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.backends.numpy_ref.passes.stepping import stage_output
 from solprop.backends.numpy_ref.passes.transforms import to_frequency, to_time
 from solprop.exceptions import BackendError
@@ -42,7 +43,21 @@ from solprop.nonlinear.quadratic import contract_quadratic
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import crystal_tables_of, route_name
 
-__all__ = ["CrystalPass"]
+__all__ = ["CRYSTAL_LEDGER_ROWS", "CrystalPass", "crystal_ledger"]
+
+CRYSTAL_LEDGER_ROWS = (
+    "crystal_scratch",
+    "crystal_node_buffers",
+    "crystal_projection",
+    "crystal_absorber",
+    "crystal_tables",
+    "crystal_operator",
+    "crystal_prefactor",
+)
+"""The crystal route's memory-ledger rows, named on every route.
+
+The pass's buffers first, then the route's held tables, operator and prefactor
+(:func:`crystal_ledger`)."""
 
 
 class CrystalPass:
@@ -188,6 +203,15 @@ class CrystalPass:
             else None
         )
 
+    @property
+    def absorbing(self) -> bool:  # numpydoc ignore=RT01
+        """Whether an absorber acts in-stage, so :meth:`absorber_term` is not ``None``.
+
+        The node collar, under either scheme, or the temporal collar under the
+        ``"nonlinear"`` one.
+        """
+        return self._collar_factor is not None or self._temporal_factor is not None
+
     def polarisation(
         self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]
     ) -> Complex[np.ndarray, "3 n_modes n_omega"]:
@@ -325,7 +349,7 @@ class CrystalPass:
             zero off ``M``, a new array; ``None`` when no absorber acts in-stage.
         """
         collar, temporal = self._collar_factor, self._temporal_factor
-        if collar is None and temporal is None:
+        if not self.absorbing:
             return None
         _, n_branches, n_omega = lab.shape
         term = lab.copy()
@@ -419,6 +443,113 @@ class CrystalPass:
         return stage_output(
             branch, prefactor, omega_window, inverse_propagator, absorber
         )
+
+
+def crystal_ledger(
+    problem: PropagationProblem, *, node_chunk: int, absorbing: bool
+) -> dict[str, int]:
+    """Return the crystal route's memory-ledger rows, in bytes (SEP 8 section 6.8).
+
+    Every row of :data:`CRYSTAL_LEDGER_ROWS`, all zero on a route that is not a
+    crystal's. With ``samples = n_modes * n_omega`` (one column at one frequency):
+
+    - ``crystal_scratch``: the pass's component-major scratch, three complex values
+      per sample (48 B). It also covers the absorber term's Boolean of the samples
+      off the mask (1 B per sample), which is freed before the scratch is formed.
+    - ``crystal_node_buffers``: ``min(node_chunk, n_modes)`` nodes of
+      :func:`~solprop.backends.node_chunk.crystal_node_bytes`, the larger per-node
+      peak of the two passes that take nodes to the fine time grid, the source pass
+      and the absorber term, which are never live together.
+    - ``crystal_projection``: the two-branch projection (32 B per sample), held
+      beside the scratch while it is formed and beside
+      :func:`~solprop.backends.numpy_ref.passes.stepping.stage_output`'s temporaries
+      once the scratch is freed. The derivative that function returns is the
+      march's stage row. The transverse transforms run in place on the scratch and
+      hold no component volume.
+    - ``crystal_absorber``: the in-stage absorber term (32 B per sample), formed
+      before the source pass and held beside it, when `absorbing`; else 0.
+    - ``crystal_tables``: the route's tables, every array of
+      :class:`~solprop.translate.crystal_tables.CrystalTables`: the field map
+      (48 B per sample), the mask (1 B per sample), the per-column and
+      per-frequency vectors and the laboratory tensor.
+    - ``crystal_operator``: the constant linear operator and its expansion
+      coefficients (32 and 64 B per sample).
+    - ``crystal_prefactor``: the prefactor table's coefficients and the compiled
+      constant, two held copies (32 and 32 B per sample).
+
+    Every array the last three rows count is held and C-contiguous, so its
+    ``nbytes`` is resident memory. Measured with :mod:`tracemalloc`, one stage's
+    absorber term and evaluation peak within the first four rows and one state
+    volume (the returned derivative), plus a few tens of KiB of NumPy buffers.
+
+    Parameters
+    ----------
+    problem : PropagationProblem
+        The translated problem.
+    node_chunk : int
+        The nodes the pass takes to the fine time grid together, positive.
+    absorbing : bool
+        Whether an absorber acts in-stage (:attr:`CrystalPass.absorbing`).
+
+    Returns
+    -------
+    dict
+        Row name to bytes, every row of :data:`CRYSTAL_LEDGER_ROWS`.
+
+    Examples
+    --------
+    A route that is not a crystal's holds none of them:
+
+    >>> from solprop.backends.numpy_ref.crystal_pass import crystal_ledger
+    >>> from solprop.grid import EnvelopeGrid
+    >>> from solprop.nonlinear.gnlse import problem_from
+    >>> from solprop.pulses import SechPulse
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.assembly import assemble
+    >>> grid = EnvelopeGrid.from_limits(0.01, 835e-9, (500e-9, 2e-6), 1e-12)
+    >>> gnlse = problem_from([0.0, 0.0, -1.2e-26], omega_ref=grid.omega0, gamma=0.11)
+    >>> start = SechPulse(wavelength=835e-9, width=1e-13, peak_power=1.0).build(grid)
+    >>> problem, _ = assemble(grid, gnlse.mode, [gnlse.kerr], start,
+    ...                       controller=PIController(rtol=1e-8, atol=1e-14),
+    ...                       save_planes=[0.01], dz_max=0.01, dz_init=1e-3,
+    ...                       density=1.0, shock=False, prefactor_index=1.0)
+    >>> set(crystal_ledger(problem, node_chunk=1, absorbing=False).values())
+    {0}
+    """
+    tables = crystal_tables_of(problem.route)
+    if tables is None:
+        return dict.fromkeys(CRYSTAL_LEDGER_ROWS, 0)
+    n_modes, _, n_omega = problem.shape
+    samples = n_modes * n_omega
+    linear, responses = problem.linear, problem.responses
+    table = responses.prefactor
+    return {
+        "crystal_scratch": 48 * samples,
+        "crystal_node_buffers": min(node_chunk, n_modes)
+        * crystal_node_bytes(problem.grids.n_to),
+        "crystal_projection": 32 * samples,
+        "crystal_absorber": 32 * samples if absorbing else 0,
+        "crystal_tables": _held(
+            tables.field_map,
+            tables.admitted,
+            tables.q,
+            tables.column_weight,
+            tables.product_box,
+            tables.d_lab,
+            tables.spectral_rate,
+            tables.transverse_rate,
+        ),
+        "crystal_operator": _held(linear.phi_constant, linear.phi_coefficients),
+        "crystal_prefactor": _held(
+            None if table is None else table.coefficients,
+            responses.prefactor_constant,
+        ),
+    }
+
+
+def _held(*arrays: np.ndarray | None) -> int:
+    """Return the bytes of the arrays that are present."""
+    return sum(array.nbytes for array in arrays if array is not None)
 
 
 def _is_positive_index(value: object) -> bool:

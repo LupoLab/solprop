@@ -51,7 +51,7 @@ from solprop.backends.numpy_ref.coupled_flow import (
     residual_action,
     residual_drive,
 )
-from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+from solprop.backends.numpy_ref.crystal_pass import CrystalPass, crystal_ledger
 from solprop.backends.numpy_ref.general_modal import (
     general_memory,
 )
@@ -198,16 +198,17 @@ class NumpyWorkspace:
         tables = crystal_tables_of(problem.route)
         # A crystal route's sample mask M, which takes the active band's place.
         self._admitted = None if tables is None else tables.admitted
+        self._crystal = (
+            None
+            if tables is None
+            else CrystalPass(problem, node_chunk=chunk_plan.chunk)
+        )
         self.stage_source = StageSource(
             problem,
             chunk_plan=chunk_plan,
             prefactor=self.prefactor,
             tdse_binding=tdse_binding,
-            crystal=(
-                None
-                if tables is None
-                else CrystalPass(problem, node_chunk=chunk_plan.chunk)
-            ),
+            crystal=self._crystal,
         )
         # The coupled flow's factors, the residual's kept actions, and the one step's
         # forward and inverse actions held for the section and length last seen.
@@ -1356,6 +1357,7 @@ class NumpyWorkspace:
             tables = problem.transform.modal_tables
             assert tables is not None
             general = general_memory(maps, tables, problem.grids.n_to)
+        crystal = self._crystal
         return adams_memory(problem, self._stepper) | {
             # The rows' one definition, in `solprop.backends.memory`.
             **reference_base_memory(
@@ -1397,6 +1399,13 @@ class NumpyWorkspace:
             # one or two and real. Every row is zero on every
             # other route.
             **general,
+            # The crystal pass's buffers and the route's held tables, operator and
+            # prefactor (SEP 8 section 6.8); every row is zero on every other route.
+            **crystal_ledger(
+                problem,
+                node_chunk=self.node_chunk,
+                absorbing=crystal is not None and crystal.absorbing,
+            ),
             # A low-storage march's state at its last field-free plane (SEP 22, Q14),
             # held from the first such plane; the admission charges it beforehand.
             **(
