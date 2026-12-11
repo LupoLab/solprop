@@ -90,6 +90,17 @@ statement of how much of the window is boundary, not a second one for Raman. A
 coherence that outlives the window is noted in the debug log, once per density, naming
 the dephasing time and the span that would hold it.
 
+A periodic window (`collar_fraction=0`, {py:attr}`solprop.grid.TimeGrid.periodic`) has no
+collar to share: the kernel is kept whole but for its last four fine samples, and the
+doubled grid's padding repeats it, so the convolution wraps around the window once. That
+is the convolution with the periodic drive only for a kernel that has decayed within one
+window; the terms it drops are of the size of what is left at the window's end. A term
+that still has more than {data}`~solprop.translate.raman.WINDOW_RESIDUAL_TOLERANCE` of
+its amplitude there is refused at translation
+({func}`solprop.translate.raman.check_periodic_window`), naming its dephasing time and the
+window that would hold it: a glass passes on any window of a few picoseconds, a molecular
+gas's rotational coherence, of tens of picoseconds to nanoseconds, does not.
+
 The padding prevents circular wraparound but does not remove this taper's bias: a
 delayed probe samples an attenuated kernel if its lag behind the pump falls in the
 collar. Extend the window until the pump–probe lags that matter are untapered, and

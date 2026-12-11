@@ -46,6 +46,7 @@ __all__ = [
     "WINDOW_RESIDUAL_TOLERANCE",
     "RamanKernels",
     "build_raman_kernels",
+    "check_periodic_window",
     "decay_rate_profiles",
     "kernel_spectrum",
     "kernel_taper",
@@ -62,8 +63,9 @@ The taper multiplies whatever is left at that delay down to zero over the collar
 width. A coherence damped to a thousandth of its initial amplitude by then is cut
 with a small absolute change; one that is still at a tenth outlives the window.
 The taper changes responses at delays within its collar, and the kernel spectrum
-resolves that line only to the window's own width. The debug log reports the residual
-once per density; it does not certify window convergence.
+resolves that line only to the window's own width. On a collared grid the debug log
+reports the residual once per density; it does not certify window convergence. On a
+periodic grid a residual above it is refused (:func:`check_periodic_window`).
 """
 
 MAX_DECAY_EXPONENT: Final = 708.0
@@ -236,6 +238,79 @@ def sample_kernel(
     return _damped(response, kernels, grid, density, check=True)
 
 
+def check_periodic_window(
+    response: RamanResponse,
+    undamped: Float[np.ndarray, "n_terms n_to_doubled"],
+    grid: TimeGrid,
+    densities: Float[np.ndarray, " n_densities"],
+) -> None:
+    """Refuse a Raman term whose kernel has not decayed within a periodic window.
+
+    A periodic window (:attr:`solprop.grid.TimeGrid.periodic`) wraps the kernel once
+    (:func:`undamped_kernels`), which is the exact convolution with a periodic drive
+    only when the kernel has decayed within one window. Each term is damped at the
+    density among `densities` where it decays slowest, and refused when it still has
+    more than :data:`WINDOW_RESIDUAL_TOLERANCE` of its peak amplitude where the taper
+    starts. The translation layer runs it once per Raman leaf on a periodic grid, at
+    the densities its decay-rate tables are built through; a backend's own damping
+    then needs no check. On a collared grid it only notes such a term in the debug
+    log, as :func:`sample_kernel` does.
+
+    Parameters
+    ----------
+    response : RamanResponse
+        The response whose terms are checked.
+    undamped : numpy.ndarray
+        Its undamped rows on `grid`, shape ``(n_terms, 2 n_to)``, from
+        :func:`undamped_kernels`.
+    grid : TimeGrid
+        The grid the rows were sampled on.
+    densities : numpy.ndarray
+        Number densities in m^-3, non-negative, shape ``(n_densities,)``. A zero
+        density is skipped: the polarisation is zero there whatever the kernel is.
+
+    Raises
+    ------
+    TranslationError
+        If the grid is periodic and a term outlives its window; the message names the
+        term, its dephasing time, its residual and the window that would hold it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import EnvelopeGrid
+    >>> from solprop.nonlinear.raman import response_for
+    >>> from solprop.translate.raman import check_periodic_window, undamped_kernels
+    >>> grid = EnvelopeGrid.from_limits(
+    ...     0.1, 800e-9, (400e-9, 2e-6), 2e-12, collar_fraction=0
+    ... )
+    >>> glass = response_for("SiO2")
+    >>> check_periodic_window(
+    ...     glass, undamped_kernels(glass, grid), grid, np.array([1.0])
+    ... )
+    """
+    positive = [float(one) for one in densities if one > 0.0]
+    if not positive:
+        return
+    n_to = grid.n_to
+    delays = np.arange(n_to) * grid.dt_fine
+    flat = _flat_samples(grid)
+    for row, model in enumerate(response.models):
+        # The residual grows as the decay rate falls, so the density at which this
+        # term decays slowest is the one that decides; terms differ in their laws.
+        density = min(positive, key=model.dephasing.decay_rate)
+        damped = undamped[row, :n_to] * model.dephasing.damping(delays, density)
+        _check_window(
+            response,
+            model,
+            damped[flat:],
+            damped,
+            density,
+            row,
+            periodic=grid.periodic,
+        )
+
+
 def _damped(
     response: RamanResponse,
     kernels: Float[np.ndarray, "n_terms n_to_doubled"],
@@ -263,7 +338,13 @@ def _damped(
         damped = kernels[row] * model.dephasing.damping(delays, density)
         if checking:
             _check_window(
-                response, model, damped[flat:n_to], damped[:n_to], density, row
+                response,
+                model,
+                damped[flat:n_to],
+                damped[:n_to],
+                density,
+                row,
+                periodic=grid.periodic,
             )
         total += damped
     # The fraction multiplies the sum, not each term, so that this matches
@@ -303,14 +384,22 @@ def _check_window(  # noqa: PLR0917 - called positionally
     damped: Float[np.ndarray, " n_to"],
     density: float,
     row: int,
+    *,
+    periodic: bool,
 ) -> None:
-    """Note in the debug log a term that still has amplitude where the taper starts.
+    """Note, or on a periodic grid refuse, a term with amplitude where the taper starts.
 
-    A log entry rather than a warning, because nothing is wrong with the polarisation:
-    the drive is zero outside the window, so a coherence that outlives it is only
-    unresolved in the kernel spectrum, never mis-convolved. It would also fire for every
-    molecular gas on every window shorter than its rotational coherence, which is every
-    realistic window.
+    On a collared grid this is a debug-log entry rather than a warning, because nothing
+    is wrong with the polarisation: the drive is zero outside the window, so a coherence
+    that outlives it is only unresolved in the kernel spectrum, never mis-convolved. It
+    would also fire for every molecular gas on every window shorter than its rotational
+    coherence, which is every realistic window.
+
+    On a periodic grid the drive is periodic, and the exact response is the convolution
+    with the periodised kernel ``sum_p h(t + p T)``. The kernel wraps once
+    (:func:`undamped_kernels`), keeping only ``p = 0``, so the terms it drops are of the
+    size of the residual: nothing for a glass, of order one for a molecular coherence
+    that outlives the window. Such a term is refused with a :class:`TranslationError`.
 
     The measure is the damped kernel itself rather than the dephasing time alone,
     because a glass carries its decay inside the model and its density-dependent
@@ -320,6 +409,7 @@ def _check_window(  # noqa: PLR0917 - called positionally
     is one at the sample the tail starts from.
 
     - ``density``: number density in m^-3, non-negative.
+    - ``periodic``: whether the grid's time window is periodic.
     """
     peak = float(np.max(np.abs(damped)))
     if peak == 0.0 or tail.size == 0:
@@ -329,6 +419,17 @@ def _check_window(  # noqa: PLR0917 - called positionally
         return
     dephasing_time = model.dephasing.dephasing_time(density)
     needed = -dephasing_time * math.log(WINDOW_RESIDUAL_TOLERANCE)
+    if periodic:
+        owner = "" if response.species is None else f" of {response.species!r}"
+        msg = (
+            f"Raman term {row + 1} of {len(response.models)}{owner} still has "
+            f"{residual:.3g} of its amplitude at the end of the periodic time window: "
+            f"its dephasing time is {dephasing_time:.3g} s at {density:.3g} m^-3. A "
+            "periodic window wraps the delayed response once, which needs the kernel "
+            f"to have decayed within one window; a window of {needed:.3g} s would hold "
+            "it. Lengthen the window, or use a collared one (collar_fraction > 0)"
+        )
+        raise TranslationError(msg)
     logger.debug(
         "Raman term %d of %d still has %.3g of its amplitude where the taper starts: "
         "its dephasing time is %.3g s at %.3g m^-3, longer than the untapered span. "

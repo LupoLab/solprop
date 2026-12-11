@@ -99,7 +99,11 @@ from solprop.translate.masks import (
     temporal_rates,
 )
 from solprop.translate.plasma_integration import design_running_integral
-from solprop.translate.raman import build_raman_kernels, decay_rate_profiles
+from solprop.translate.raman import (
+    build_raman_kernels,
+    check_periodic_window,
+    decay_rate_profiles,
+)
 from solprop.translate.spatial import SeparableOperator, separable_values
 
 __all__ = [
@@ -2875,7 +2879,9 @@ def compile_responses(
     declared would run, converge and be wrong.
 
     A plasma response carries its own ionisation rate, so it supplies the run's
-    `ionisation_table`; without one there is no rate table.
+    `ionisation_table`; without one there is no rate table. A plasma response, field
+    or envelope, is refused on a periodic grid (``collar_fraction=0``): its electron
+    density integrates from the window's start and has no periodic form.
 
     A Raman response fills the three rows of section 5 from
     :func:`solprop.translate.raman.build_raman_kernels` and
@@ -2884,7 +2890,8 @@ def compile_responses(
     every term declares a tensor contraction (``tensor_capable``), and on a
     field grid it is refused without a Kerr response beside it, or beside one that
     disagrees about ``thg``: the drive form is a property of the problem and reaches a
-    backend through the Kerr row.
+    backend through the Kerr row. On a periodic grid a term whose kernel has not
+    decayed within the window is refused, because the kernel wraps around it once.
 
     Parameters
     ----------
@@ -2982,8 +2989,10 @@ def compile_responses(
     ------
     TranslationError
         If a response cannot be compiled, more than one response of a kind is given, a
-        Raman response arrives on a problem this layer cannot compile it for, a field
-        range arrives without a plasma response, or an argument is out of range.
+        Raman response arrives on a problem this layer cannot compile it for or with
+        a kernel that outlives a periodic window, a plasma response arrives on a
+        periodic window, a field range arrives without a plasma response, or an
+        argument is out of range.
 
     Examples
     --------
@@ -3213,7 +3222,13 @@ def _declared(
 
     A response that cannot be compiled is refused by name rather than dropped, and one
     that declares it is undefined on this grid is refused with that reason -- the
-    plasma model is written for a resolved carrier and has no envelope form.
+    plasma model is written for a resolved carrier and has no envelope form. A plasma
+    response, field or envelope, is refused on a periodic window: its free-electron
+    density integrates from the window's start, so its value at the end is not its
+    value at the start, and the held field-plasma source takes its gate from the
+    temporal collar such a window does not have. Every route compiles its responses
+    through here, so the one refusal covers the modal, radial, Cartesian and planar
+    routes.
 
     - ``grid``: the grid, whose ``kind`` every response must support.
     - Returns: the Kerr, plasma, Raman, envelope-plasma and dispersive Kerr responses,
@@ -3282,6 +3297,16 @@ def _declared(
                 "than adapted"
             )
             raise TranslationError(msg)
+        if grid.periodic and isinstance(
+            response, PlasmaResponse | EnvelopePlasmaResponse
+        ):
+            msg = (
+                f"{type(response).__name__} of {label!r} integrates a free-electron "
+                "density from the window's start and has no periodic form, and the "
+                "time window is periodic (collar_fraction=0); give the grid "
+                "collar_fraction > 0"
+            )
+            raise TranslationError(msg)
         found[key] = response
     return (
         tuple(value for value in found.values() if isinstance(value, KerrResponse)),
@@ -3332,6 +3357,10 @@ def raman_coefficients(
     contract's row promises rather than a ``None`` the other two rows would then have to
     match.
 
+    On a periodic grid the kernel wraps once around the window, so a term whose kernel
+    has not decayed within it at the densities of the path is refused
+    (:func:`solprop.translate.raman.check_periodic_window`).
+
     Parameters
     ----------
     raman : solprop.nonlinear.raman.RamanResponse or None
@@ -3360,8 +3389,9 @@ def raman_coefficients(
     Raises
     ------
     TranslationError
-        If two physical components request a scalar-only declaration, or a field
-        grid has no compatible Kerr response to establish the drive form.
+        If two physical components request a scalar-only declaration, a field grid
+        has no compatible Kerr response to establish the drive form, or a term's
+        kernel outlives a periodic window.
 
     Examples
     --------
@@ -3422,6 +3452,11 @@ def raman_coefficients(
         profile_table(path, 0.0, span, tol=tol)
         for path in decay_rate_profiles(raman, density, grid)
     )
+    if grid.periodic:
+        # The kernel wraps once around a periodic window, which is exact only for one
+        # that decays within it; checked at the densities the rate tables pass through.
+        edges = np.unique(np.concatenate([table.breakpoints for table in tables]))
+        check_periodic_window(raman, samples, grid, np.unique(density(edges)))
     weights = np.array(
         [
             (0.25, 0.75) if term.contraction == "rank2" else (1.0, 0.0)

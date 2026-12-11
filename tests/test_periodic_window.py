@@ -18,25 +18,34 @@ import warnings
 import numpy as np
 import pytest
 
+from rate_oracles import adk_oracle
 from solprop.boundaries import absorber, warn_walkoff
+from solprop.constants import AMAGAT
 from solprop.driver import SimulationSettings
 from solprop.driver.settings import default_collar
 from solprop.driver.simulation import Simulation
 from solprop.exceptions import GridError, MaterialRangeWarning, TranslationError
 from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
+from solprop.modes import MarcatiliMode
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
+from solprop.nonlinear.envelope_plasma import EnvelopePlasmaResponse
 from solprop.nonlinear.raman import SilicaTensorResponse, response_for
-from solprop.nonlinear.responses import KerrResponse
+from solprop.nonlinear.responses import KerrResponse, PlasmaResponse
 from solprop.nonlinear.tdse import TDSESampling
 from solprop.output.records import GridRecord
-from solprop.physdata import fused_silica
+from solprop.physdata import Gas, MaterialSelection, fused_silica
 from solprop.physdata.nonlinear_data import chi3_from_n2
 from solprop.processing.axes import grid_from_record
+from solprop.profiles import Constant, Linear
 from solprop.pulses import CWPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
 from solprop.translate.raman import PERIODIC_TAPER_SAMPLES, kernel_taper, sample_kernel
-from solprop.translate.responses import regional_responses
+from solprop.translate.responses import (
+    compile_responses,
+    raman_coefficients,
+    regional_responses,
+)
 from solprop.translate.tdse import refine_response_grid
 
 WAVELENGTH = 1.064e-6
@@ -246,6 +255,103 @@ def test_a_continuous_wave_keeps_a_uniform_phase_with_raman_in_a_periodic_window
     # one bin. A history cut off at the window's start put 1.4e-3 of the energy in
     # others.
     assert 1.0 - spectrum.max() / spectrum.sum() < 1e-12
+
+
+def _nitrogen():
+    selection = MaterialSelection(carrier_wavelength=800e-9)
+    return response_for(Gas.N2, selection=selection)
+
+
+def _raman_leaf(response, grid, density):
+    return raman_coefficients(
+        response, None, grid, density, n_pol=1, span=0.1, tol=1e-10
+    )
+
+
+@pytest.mark.parametrize(
+    "density",
+    [Constant(AMAGAT), Linear(0.1 * AMAGAT, AMAGAT, 0.1)],
+    ids=["constant", "gradient"],
+)
+def test_a_gas_coherence_that_outlives_a_periodic_window_is_refused(density):
+    # Nitrogen's rotational lines dephase in tens of picoseconds at one amagat; the
+    # wrap keeps one 2 ps period of a kernel still at about 0.4 of its peak there, and
+    # drops the rest of the periodised kernel, which is of the same size.
+    grid = _envelope(trange=2e-12)
+    with pytest.raises(TranslationError, match="Raman term 1 of 72") as refused:
+        _raman_leaf(_nitrogen(), grid, density)
+    message = str(refused.value)
+    assert "dephasing time" in message
+    assert "would hold it" in message
+    assert "collar_fraction > 0" in message
+
+
+def test_the_same_gas_on_a_collared_window_is_compiled():
+    grid = _envelope(trange=2e-12, collar_fraction=0.1)
+    leaf = _raman_leaf(_nitrogen(), grid, Constant(AMAGAT))
+    assert leaf is not None
+    assert leaf.n_terms == 72
+
+
+@pytest.mark.parametrize(
+    ("response", "density"),
+    [(response_for("SiO2"), 1.0), (_nitrogen(), 0.0)],
+    ids=["glass", "vacuum"],
+)
+def test_a_kernel_that_decays_within_a_periodic_window_is_compiled(response, density):
+    # Silica's response has decayed to far below 1e-3 of its peak well within 2 ps; at
+    # zero density the polarisation is zero whatever the kernel, as the debug note has
+    # it on a collared grid.
+    grid = _envelope(trange=2e-12)
+    assert _raman_leaf(response, grid, Constant(density)) is not None
+
+
+def test_sampling_an_outliving_kernel_on_a_periodic_window_is_refused_too():
+    # The reference sampler applies the same check as the translation.
+    grid = _envelope(trange=2e-12)
+    with pytest.raises(TranslationError, match="periodic time window"):
+        sample_kernel(_nitrogen(), grid, AMAGAT)
+
+
+FIELD_RANGE = (1e9, 1e11)
+
+
+@pytest.mark.parametrize("periodic", [True, False], ids=["periodic", "collared"])
+@pytest.mark.parametrize("kind", ["field", "envelope"])
+def test_an_ionisation_response_refuses_a_periodic_window(kind, periodic):
+    # The electron density integrates from the window's start: its value at the end is
+    # not its value at the start, so it has no periodic form. Every route compiles its
+    # responses through compile_responses, which refuses it there by name.
+    collar = 0.0 if periodic else 0.1
+    limits = (0.01, 800e-9, (400e-9, 2e-6), 400e-15)
+    grid, response = {
+        "field": (
+            FieldGrid.from_limits(*limits, collar_fraction=collar),
+            PlasmaResponse(Gas.Ar, adk_oracle(Gas.Ar)),
+        ),
+        "envelope": (
+            EnvelopeGrid.from_limits(*limits, thg=False, collar_fraction=collar),
+            EnvelopePlasmaResponse("Ar", adk_oracle("Ar")),
+        ),
+    }[kind]
+    mode = MarcatiliMode(125e-6, "Ar", 1.0, loss_scale=0.0)
+
+    def compile_plasma():
+        return compile_responses(
+            [KerrResponse(1e-52, thg=False), response],
+            grid,
+            mode,
+            density=2.5e25,
+            z_max=0.01,
+            ionisation_field_range=FIELD_RANGE,
+        )
+
+    if periodic:
+        name = type(response).__name__
+        with pytest.raises(TranslationError, match=f"{name} of 'Ar'.*no periodic form"):
+            compile_plasma()
+    else:
+        assert compile_plasma().population_channels
 
 
 def test_a_tdse_response_refuses_a_periodic_grid():
