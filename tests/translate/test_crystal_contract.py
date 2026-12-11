@@ -4,17 +4,15 @@
 
 """The kernel contract's checks of a crystal problem (SEP 8 sections 6.4, 6.7 and 9).
 
-Each problem is built by hand from the crystal translation's own functions: the branch
-tables (:func:`solprop.translate.crystal.branch_tiles`), the dense operator and the
-prefactor, compiled with no response. A valid problem of every kind passes
-:meth:`PropagationProblem.validate` and :func:`validate_run`; each refusal below is
-reached by one change to it and named by the quantity it refuses (items C1 to C5 and
-C9 of SEP 8 section 9).
+Each problem is assembled by the shared builder (``backends/crystal_cases.py``, through
+:func:`solprop.translate.crystal_assembly.assemble_crystal`): a valid problem of every
+kind passes :meth:`PropagationProblem.validate` and :func:`validate_run`, and each
+refusal below is reached by one change to it and named by the quantity it refuses
+(items C1 to C5 and C9 of SEP 8 section 9).
 
 Thresholds. Every crystal threshold is a test value: SEP 8 Appendix E sets none yet.
-The grid, medium and orientation are those of ``test_crystal_translation.py``, whose
-admitted cone lies inside the sign bound and whose optic axes lie outside the
-degeneracy cone.
+The builder's grids have their admitted cone inside the sign bound and their optic
+axes outside the degeneracy cone.
 """
 
 import dataclasses
@@ -23,18 +21,23 @@ import re
 import numpy as np
 import pytest
 
-from builders import biaxial_medium
+from backends.crystal_cases import (
+    FRAME,
+    GRID,
+    KINDS,
+    LENGTH,
+    MEDIUM,
+    ORIENTATION,
+    TEST_THRESHOLDS,
+    crystal_space,
+    make_crystal_problem,
+)
 from solprop._ownership import hold
 from solprop.boundaries import SpatialAbsorber
-from solprop.crystal import (
-    GAUGE_RULE,
-    CrystalFrame,
-    CrystalOrientation,
-    CrystalThresholds,
-)
 from solprop.exceptions import TranslationError
-from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.grid import FreeGrid
 from solprop.nonlinear.responses import KerrResponse
+from solprop.spatial import EVANESCENT_RATE
 from solprop.spatial_absorber import (
     CROSSING_ADAPTIVE,
     CROSSING_FIXED,
@@ -47,9 +50,8 @@ from solprop.stepper.schedule import FixedSchedule
 from solprop.stepper.settings import StepperSettings
 from solprop.translate import crystal
 from solprop.translate.chebyshev import PiecewiseChebyshev
-from solprop.translate.crystal_tables import CrystalTables, plane_wave_transform
 from solprop.translate.free import free_transform
-from solprop.translate.masks import build_masks
+from solprop.translate.linop import DEFAULT_MARGIN
 from solprop.translate.problem import (
     LOG_DBL_MAX,
     Flags,
@@ -63,126 +65,64 @@ from solprop.translate.routes import CrystalKind, CrystalRoute
 from solprop.translate.run_request import describe_run
 from solprop.translate.spatial import SeparableOperator
 
-_THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none yet
-    cutoff_fraction=0.05,
-    separation_margin=1e-3,
-    angular_margin=0.05,
-    birefringence_tolerance=1e-4,
-    n_band_samples=16,
-    anchor_tolerance=1e-3,
-    sign_bound=0.5,
-    product_margin=0.5,
-)
+_LENGTH = LENGTH
+"""The run length, m: the builder's, over which its tables are tabulated."""
 
-_LENGTH = 1e-3
-"""The run length, m."""
+_EVANESCENT = EVANESCENT_RATE
 
-_MARGIN = 0.05
-
-_GRID = FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
-
-_BETA1 = 5.4e-9
-"""The frame's group delay per length, s/m."""
-
-_FRAME = CrystalFrame.direct(_BETA1)
-_MEDIUM = biaxial_medium(1.5, 1.6, 1.7)
-_ORIENTATION = CrystalOrientation.from_wave_normal(0.6, 0.4, 0.3)
-_EVANESCENT = 200.0
-
-_KINDS: tuple[CrystalKind, ...] = ("plane_wave", "line", "cartesian")
+_KINDS = KINDS
 
 
-def _space(kind: CrystalKind) -> PlaneWaveGrid | FreeGrid:
-    if kind == "plane_wave":
-        return PlaneWaveGrid()
-    return LineGrid(3e-4, 16) if kind == "line" else FreeGrid(3e-4, 16, 3e-4, 8)
-
-
-def _crystal_problem(
-    kind: CrystalKind,
-    *,
-    grid: FieldGrid | EnvelopeGrid = _GRID,
-    design: SpatialAbsorberDesign | None = None,
-    responses: tuple[object, ...] = (),
+def _with_design(
+    problem: PropagationProblem, design: SpatialAbsorberDesign
 ) -> PropagationProblem:
-    """A valid crystal problem of one kind, launched at zero, built by hand.
+    """The line or Cartesian problem with a transverse design attached.
 
-    `design` is a transverse design on a line or Cartesian grid: its ramp enters the
-    operator and its collar, if any, the transform.
+    The design's ramp enters the operator and the tables, and its collar, if any, the
+    transform, as the assembly places them; the branch roots are re-solved, since the
+    tables do not store them.
     """
-    space = _space(kind)
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    space = crystal_space(route.kind)
+    assert isinstance(space, FreeGrid)  # a design needs a transverse axis
     branches = crystal.branch_tiles(
-        _MEDIUM, _ORIENTATION, grid, space, frame=_FRAME, thresholds=_THRESHOLDS
+        MEDIUM, ORIENTATION, GRID, space, frame=FRAME, thresholds=TEST_THRESHOLDS
     )
-    if isinstance(space, PlaneWaveGrid):
-        transform = plane_wave_transform(grid, z_max=_LENGTH, margin=_MARGIN)
-    else:
-        collar = None if design is None else design.collar_rate
-        transform = free_transform(
-            space, n_pol=2, z_max=_LENGTH, collar_rate=collar, margin=_MARGIN
-        )
-    n_modes = branches.admitted.shape[0]
-    q_x, q_y = crystal.crystal_columns(space)
-    geometry = transform.geometry
-    weight = np.ones(1) if geometry is None else geometry.spectral_weights
-    spectral = np.zeros(grid.n_omega)
-    transverse = np.zeros(n_modes) if design is None else design.ramp_rate
-    tables = CrystalTables(
-        field_map=branches.field_map,
-        admitted=branches.admitted,
-        q=hold(np.column_stack((q_x, q_y))),
-        column_weight=hold(np.array(weight, dtype=np.float64)),
-        product_box=crystal.product_box(space, _THRESHOLDS.product_margin),
-        d_lab=hold(np.zeros((3, 6))),
-        spectral_rate=hold(spectral),
-        transverse_rate=hold(np.array(transverse, dtype=np.float64)),
-        evanescent_rate=_EVANESCENT,
-        beta1=_BETA1,
-        anchor_bin=branches.anchor_bin,
-        gauge_rule=GAUGE_RULE,
-        frame=_FRAME,
-        thresholds=_THRESHOLDS,
-    )
-    route = CrystalRoute(
-        kind=kind, transform=transform, tables=tables, transverse=design
-    )
+    transverse = hold(np.array(design.ramp_rate, dtype=np.float64))
     linear = crystal.crystal_operator(
         branches.k_z,
         branches.admitted,
-        omega=grid.omega,
-        active=grid.active_mask,
-        beta1=_BETA1,
-        spectral_rate=spectral,
+        omega=GRID.omega,
+        active=GRID.active_mask,
+        beta1=route.tables.beta1,
+        spectral_rate=route.tables.spectral_rate,
         transverse_rate=transverse,
-        evanescent_rate=_EVANESCENT,
+        evanescent_rate=route.tables.evanescent_rate,
         z_max=_LENGTH,
-        margin=_MARGIN,
+        margin=DEFAULT_MARGIN,
     )
-    compiled = compile_responses(
-        responses,
-        grid,
-        None,
-        density=1.0,
-        z_max=_LENGTH,
+    transform = free_transform(
+        space,
         n_pol=2,
-        mode_averaged=False,
-        margin=_MARGIN,
-        translated_prefactor=crystal.crystal_prefactor(
-            grid, n_modes, z_max=_LENGTH, margin=_MARGIN
-        ),
+        z_max=_LENGTH,
+        collar_rate=design.collar_rate,
+        margin=DEFAULT_MARGIN,
     )
-    shape = (n_modes, 2, grid.n_omega)
-    initial = Initial(np.zeros(shape, complex), None, "none")
-    return PropagationProblem(
-        grid_kind="envelope" if isinstance(grid, EnvelopeGrid) else "field",
-        shape=shape,
-        flags=Flags.from_content(shape, linear, transform, compiled, initial),
-        grids=build_masks(grid),
-        linear=linear,
-        responses=compiled,
-        initial=initial,
-        route=route,
+    geometry = transform.geometry
+    assert geometry is not None
+    tables = dataclasses.replace(
+        route.tables,
+        transverse_rate=transverse,
+        column_weight=geometry.spectral_weights,
     )
+    route = dataclasses.replace(
+        route, transform=transform, tables=tables, transverse=design
+    )
+    flags = Flags.from_content(
+        problem.shape, linear, transform, problem.responses, problem.initial
+    )
+    return dataclasses.replace(problem, linear=linear, route=route, flags=flags)
 
 
 def _stepper(**changes: object) -> StepperSettings:
@@ -228,12 +168,12 @@ _PROBLEMS: dict[CrystalKind, PropagationProblem] = {}
 def _problem(kind: CrystalKind) -> PropagationProblem:
     """The valid problem of one kind, built once (its arrays are read-only)."""
     if kind not in _PROBLEMS:
-        _PROBLEMS[kind] = _crystal_problem(kind)
+        _PROBLEMS[kind] = make_crystal_problem(kind).problem
     return _PROBLEMS[kind]
 
 
 @pytest.mark.parametrize("kind", _KINDS)
-def test_a_hand_built_crystal_problem_validates(kind):
+def test_a_built_crystal_problem_validates(kind):
     # SEP 8 section 9, C1 to C5: a crystal problem of each kind, with no power weight,
     # a dense constant operator and no separable record, passes the contract alone and
     # with an adaptive run.
@@ -295,13 +235,22 @@ def _prefactor_bin(problem: PropagationProblem) -> int:
     return int(np.flatnonzero(problem.grids.active_mask)[5])
 
 
-def _with_prefactor_ulp(problem: PropagationProblem) -> PropagationProblem:
+def _with_prefactor_ulp(
+    problem: PropagationProblem,
+    samples: tuple[tuple[int, int, int], ...] | None = None,
+) -> PropagationProblem:
+    """The problem with its prefactor one ulp off at each ``(column, branch, bin)``.
+
+    By default the one sample (column 0, branch 0, :func:`_prefactor_bin`).
+    """
     constant = problem.responses.prefactor_constant
     assert constant is not None
     changed = constant.copy()
-    bin_ = _prefactor_bin(problem)
-    value = changed[0, 0, bin_]
-    changed[0, 0, bin_] = complex(value.real, np.nextafter(value.imag, -np.inf))
+    if samples is None:
+        samples = ((0, 0, _prefactor_bin(problem)),)
+    for sample in samples:
+        value = changed[sample]
+        changed[sample] = complex(value.real, np.nextafter(value.imag, -np.inf))
     table = problem.responses.prefactor
     assert table is not None
     coefficients = table.coefficients.copy()
@@ -345,18 +294,31 @@ def _with_noise(problem: PropagationProblem) -> PropagationProblem:
 
 
 def _envelope(problem: PropagationProblem) -> None:
-    grid = EnvelopeGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
-    _crystal_problem(_kind(problem), grid=grid).validate()
-
-
-def _kind(problem: PropagationProblem) -> CrystalKind:
-    route = problem.route
-    assert isinstance(route, CrystalRoute)
-    return route.kind
+    # The assembly refuses an envelope grid before building anything, so the contract's
+    # own check is reached by declaring the valid problem's grid an envelope one.
+    dataclasses.replace(problem, grid_kind="envelope").validate()
 
 
 def _kerr(problem: PropagationProblem) -> None:
-    _crystal_problem(_kind(problem), responses=(KerrResponse(chi3=1e-22),)).validate()
+    compiled = compile_responses(
+        (KerrResponse(chi3=1e-22),),
+        GRID,
+        None,
+        density=1.0,
+        z_max=_LENGTH,
+        n_pol=2,
+        mode_averaged=False,
+        margin=DEFAULT_MARGIN,
+        translated_prefactor=problem.responses.prefactor,
+    )
+    flags = Flags.from_content(
+        problem.shape,
+        problem.linear,
+        problem.route.transform,
+        compiled,
+        problem.initial,
+    )
+    dataclasses.replace(problem, responses=compiled, flags=flags).validate()
 
 
 _REFUSALS = {
@@ -433,14 +395,23 @@ def test_the_prefactor_refusal_names_what_differs(kind):
         TranslationError, match=re.escape("prefactor_representation is 'table'")
     ):
         _with_prefactor_table(problem).validate()
-    changed = _with_prefactor_ulp(problem)
-    bin_ = _prefactor_bin(problem)
+    # The first offending sample in (column, branch, bin) order is named: on branch
+    # 1 and, with more than one column, a column above 0, before a second sample in a
+    # later column at a lower branch and bin, so that an index read in another order
+    # names the second.
+    active = np.flatnonzero(problem.grids.active_mask)
+    if problem.shape[0] > 1:
+        first, second = (1, 1, int(active[5])), (3, 0, int(active[2]))
+    else:
+        first, second = (0, 1, int(active[5])), (0, 1, int(active[7]))
+    changed = _with_prefactor_ulp(problem, (second, first))
     held = changed.responses.prefactor_constant
     expected = problem.responses.prefactor_constant
     assert held is not None and expected is not None
+    column, branch, bin_ = first
     sample = (
-        f"(column 0, branch 0, bin {bin_}) holds {complex(held[0, 0, bin_])!r}, "
-        f"expected {complex(expected[0, 0, bin_])!r}"
+        f"2 sample(s) are not, the first (column {column}, branch {branch}, bin "
+        f"{bin_}) holds {complex(held[first])!r}, expected {complex(expected[first])!r}"
     )
     with pytest.raises(TranslationError, match=re.escape(sample)):
         changed.validate()
@@ -569,9 +540,9 @@ def _ramp_design(n_columns: int, peak: float) -> SpatialAbsorberDesign:
 def test_crystal_exponent_budget_names_the_crystal_operator():
     # SEP 8 section 6.4 item 2 (C3): the budget's bounds are the dense table's extremes
     # (radial_rate_bounds), and the refusal names the crystal operator. A ramp of
-    # 2e7 1/m makes the step floor below breach the budget; the floor is set from the
+    # 2e8 1/m makes the step floor below breach the budget; the floor is set from the
     # bound itself, 2 % past log(DBL_MAX).
-    problem = _crystal_problem("line", design=_ramp_design(16, 2e7))
+    problem = _with_design(_problem("line"), _ramp_design(16, 2e8))
     bounds = radial_rate_bounds(problem.linear)
     assert bounds.loss >= 1e7  # the ramp, halved, binds
     floor = 1.02 * LOG_DBL_MAX / bounds.loss
@@ -587,7 +558,8 @@ def test_crystal_collar_crossing_is_checked():
     # SEP 40 section 4.7 on the crystal route: a fixed schedule whose step is past the
     # requested collar's crossing limit is refused, read from the route's transverse
     # design. The collar is weak (10 1/m) so the stability limit is far longer.
-    space = LineGrid(3e-4, 16)
+    space = crystal_space("line")
+    assert isinstance(space, FreeGrid)
     collar = np.zeros(space.n_x)
     collar[[0, -1]] = 10.0
     crossing = 1e-5
@@ -597,7 +569,7 @@ def test_crystal_collar_crossing_is_checked():
         alpha0=10.0,
         crossing_step=crossing,
     )
-    problem = _crystal_problem("line", design=design)
+    problem = _with_design(_problem("line"), design)
     bound = crossing * CROSSING_FIXED / CROSSING_ADAPTIVE
     assert _LENGTH / 4 > bound > _LENGTH / 2**10
     with pytest.raises(TranslationError, match="the collar-crossing limit"):

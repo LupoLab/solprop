@@ -1,0 +1,168 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The crystal route's shared builder: a short χ⁽²⁾ crystal problem of each kind.
+
+:func:`make_crystal_problem` assembles a valid crystal problem with
+:func:`solprop.translate.crystal_assembly.assemble_crystal` over :data:`LENGTH` on a
+fixed uniform schedule, as ``spatial_cases.make_problem`` does for the free-space
+routes: the plane wave, a 16-sample line or a 16 x 8 Cartesian grid at 300 um, a
+uniaxial crystal of constant indices cut at 0.4 rad from its optic axis, and a
+Gaussian launch on both branches whose equal-flux energy is :data:`LAUNCH_ENERGY`
+(SEP 8 section 4.4).
+
+On these grids the degeneracy cone (SEP 8 section 4.5) is 0, 0.033 and 0.037 rad, set
+by the lowest active frequency, far inside the optic axis's 0.4 rad less the angular
+margin, and every active sample is on the mask.
+"""
+
+import functools
+import math
+
+import numpy as np
+
+from builders import uniaxial_medium
+from solprop.boundaries import Absorber, SpatialAbsorber
+from solprop.constants import EPS0, C
+from solprop.crystal import CrystalFrame, CrystalOrientation, CrystalThresholds
+from solprop.fourier import energy_weights
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.stepper import FixedSchedule, PIController
+from solprop.translate import crystal
+from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.problem import Translation
+from solprop.translate.routes import CrystalKind
+
+LENGTH = 1e-4
+"""The crystal cases' length, m."""
+
+KINDS: tuple[CrystalKind, ...] = ("plane_wave", "line", "cartesian")
+
+TEST_THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none yet
+    cutoff_fraction=0.05,
+    separation_margin=1e-3,
+    angular_margin=0.05,
+    birefringence_tolerance=1e-4,
+    n_band_samples=16,
+    anchor_tolerance=1e-3,
+    sign_bound=0.5,
+    product_margin=0.5,
+)
+
+WAVELENGTH = 1030e-9
+"""The pulse's and the frame's wavelength, m."""
+
+GRID = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13)
+"""256 time samples over 100 fs; active band about 0.46 to 3.9 um, ffac 6."""
+
+
+def _kleinman_d() -> np.ndarray:
+    """A Kleinman-symmetric ``d`` of order 1 pm/V (class 4mm or 6mm), m/V."""
+    d = np.zeros((3, 6))
+    # d31 = d32 = d15 = d24 (Kleinman: d_zxx = d_xxz, d_zyy = d_yyz), and d33.
+    d[2, 0] = d[2, 1] = d[0, 4] = d[1, 3] = 1e-12
+    d[2, 2] = 2e-12
+    return d
+
+
+MEDIUM = uniaxial_medium(1.66, 1.55, _kleinman_d())
+"""A uniaxial crystal of constant indices, ordinary 1.66 and extraordinary 1.55."""
+
+ORIENTATION = CrystalOrientation.from_wave_normal(0.4, 0.0)
+"""Laboratory z at 0.4 rad from the optic axis, x in their plane."""
+
+FRAME = CrystalFrame.branch("ordinary", wavelength=WAVELENGTH)
+"""The ordinary branch's group delay at 1030 nm: the slow branch, group index 1.66."""
+
+LAUNCH_ENERGY: dict[CrystalKind, float] = {
+    "plane_wave": 10.0,  # J/m^2, 1 mJ/cm^2
+    "line": 1e-3,  # J/m
+    "cartesian": 1e-7,  # J
+}
+"""The launch's equal-flux energy: a fluence, an energy per unit length, an energy."""
+
+BRANCH_AMPLITUDES = (1.0, 0.6)
+"""The relative amplitude of the launch on branch 0 (slow) and branch 1, in phase."""
+
+SPECTRAL_WIDTH = 8e13
+"""The launch's spectral amplitude 1/e half-width, rad/s (29 fs intensity FWHM)."""
+
+WAIST = 75e-6
+"""The launch's 1/e field radius, m."""
+
+
+def crystal_space(kind: CrystalKind) -> PlaneWaveGrid | FreeGrid:
+    """The transverse grid of a kind: the plane wave, a line, a 16 x 8 plane."""
+    if kind == "plane_wave":
+        return PlaneWaveGrid()
+    return LineGrid(300e-6, 16) if kind == "line" else FreeGrid(300e-6, 16, 300e-6, 8)
+
+
+@functools.cache
+def crystal_launch(kind: CrystalKind) -> np.ndarray:
+    """The launch of a kind, (n_columns, 2, n_omega), equal-flux V/m, read-only.
+
+    A Gaussian in frequency about :data:`WAVELENGTH` and in the transverse wavevector,
+    centred in the time window and on the transverse axes (internal convention:
+    the phase origin is the first sample), :data:`BRANCH_AMPLITUDES` on the two
+    branches, exactly zero off the sample mask and outside the product box. Scaled
+    so that ``eps0 c / 2 sum |a|^2`` times the column weight and the field grid's
+    temporal weights is :data:`LAUNCH_ENERGY`.
+    """
+    space = crystal_space(kind)
+    tables = crystal.branch_tiles(
+        MEDIUM, ORIENTATION, GRID, space, frame=FRAME, thresholds=TEST_THRESHOLDS
+    )
+    box = crystal.product_box(space, TEST_THRESHOLDS.product_margin)
+
+    omega = GRID.omega
+    centre = 2.0 * math.pi * C / WAVELENGTH
+    # (-1)^k moves the pulse from the first sample to the window centre.
+    to_centre = (-1.0) ** np.arange(GRID.n_omega)
+    spectral = np.exp(-(((omega - centre) / SPECTRAL_WIDTH) ** 2)) * to_centre
+    if isinstance(space, PlaneWaveGrid):
+        transverse = np.ones(1, complex)
+    else:
+        k_x, k_y = np.asarray(space.k_x), np.asarray(space.k_y)
+        k_squared = np.add.outer(k_y**2, k_x**2).ravel()
+        # exp(+i k^(s) . r_0), r_0 the first sample: centres the beam at x = y = 0.
+        offset = np.add.outer(k_y * space.y[0], k_x * space.x[0]).ravel()
+        transverse = np.exp(-k_squared * WAIST**2 / 4.0 + 1j * offset)
+    envelope = transverse[:, None] * spectral[None, :]
+    envelope = np.where(tables.admitted & box[:, None], envelope, 0.0)
+    launch = np.stack([amplitude * envelope for amplitude in BRANCH_AMPLITUDES], axis=1)
+
+    weights = np.asarray(space.spectral_weights)[:, None, None] * energy_weights(
+        GRID.n_omega, GRID.dt, kind="field"
+    )
+    energy = 0.5 * EPS0 * C * float(np.sum(weights * np.abs(launch) ** 2))
+    launch *= math.sqrt(LAUNCH_ENERGY[kind] / energy)
+    launch.setflags(write=False)
+    return launch
+
+
+def make_crystal_problem(
+    kind: CrystalKind,
+    *,
+    steps: int = 8,
+    spatial_absorber: SpatialAbsorber | None = None,
+    absorber: Absorber | None = None,
+) -> Translation:
+    """Assemble a `kind` crystal problem over :data:`LENGTH` on `steps` fixed steps."""
+    return assemble_crystal(
+        GRID,
+        crystal_space(kind),
+        MEDIUM,
+        ORIENTATION,
+        crystal_launch(kind),
+        frame=FRAME,
+        thresholds=TEST_THRESHOLDS,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[LENGTH],
+        dz_max=LENGTH,
+        dz_init=LENGTH / steps,
+        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / steps),
+        absorber=absorber,
+        spatial_absorber=spatial_absorber,
+    )

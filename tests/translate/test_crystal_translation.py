@@ -25,6 +25,8 @@ import tracemalloc
 import numpy as np
 import pytest
 
+from backends.crystal_cases import GRID as CASE_GRID
+from backends.crystal_cases import make_crystal_problem
 from bounds import EPS, gamma
 from builders import biaxial_medium, uniaxial_medium
 from runtime_types import unchecked
@@ -48,8 +50,6 @@ from solprop.exceptions import CrystalError, SignAmbiguityError, TranslationErro
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.translate import crystal
 from solprop.translate.linop import LinearOperator, delta_phi
-from solprop.translate.masks import build_masks
-from solprop.translate.problem import PropagationProblem
 from solprop.translate.responses import compile_responses
 
 # Test values (SEP 8 Appendix E sets none). On the 300 um grid the degeneracy cone is
@@ -899,20 +899,6 @@ def test_crystal_prefactor_is_minus_i_times_the_source_map():
             assert np.any(expected != 0.0)
 
 
-def _seam(responses: object, grids: object) -> PropagationProblem:
-    """A problem holding only these responses and masks, for its array check alone.
-
-    Built without the constructor, whose validation needs the whole route: every
-    other field is None, which the array walk passes over.
-    """
-    problem = object.__new__(PropagationProblem)
-    for entry in dataclasses.fields(PropagationProblem):
-        object.__setattr__(problem, entry.name, None)
-    object.__setattr__(problem, "responses", responses)
-    object.__setattr__(problem, "grids", grids)
-    return problem
-
-
 def test_crystal_prefactor_storage():
     # SEP 8 section 6.8: the prefactor is one value per bin broadcast over columns and
     # branches, held as a C-contiguous copy because every seam array but the initial
@@ -959,17 +945,27 @@ def test_crystal_prefactor_storage():
     assert constant.nbytes == 16 * n_modes * 2 * _GRID.n_omega
     assert not np.shares_memory(constant, coefficients)
     assert np.array_equal(constant, coefficients[0, 0])
-    grids = build_masks(_GRID)
-    # Replaced by an assembled crystal problem once one can be built.
-    _seam(compiled, grids)._check_arrays(None)
+    # An assembled problem's arrays, its prefactor among them, pass the seam's check.
+    built = make_crystal_problem("cartesian").problem
+    built._check_arrays(None)
 
     # The check bites: a zero-stride view of the vector is refused.
+    held = built.responses.prefactor
+    assert held is not None
     view = dataclasses.replace(
-        prefactor,
-        coefficients=np.broadcast_to(vector, coefficients.shape),
+        held,
+        coefficients=np.broadcast_to(
+            crystal.crystal_prefactor_values(
+                CASE_GRID.omega, CASE_GRID.active_mask, CASE_GRID.crop_scale
+            ),
+            held.coefficients.shape,
+        ),
+    )
+    refused = dataclasses.replace(
+        built, responses=dataclasses.replace(built.responses, prefactor=view)
     )
     with pytest.raises(TranslationError, match="not C-contiguous"):
-        _seam(dataclasses.replace(compiled, prefactor=view), grids)._check_arrays(None)
+        refused._check_arrays(None)
 
 
 def test_crystal_prefactor_refuses_invalid_inputs():
