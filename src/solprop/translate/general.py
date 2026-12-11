@@ -2012,6 +2012,7 @@ def _regional_responses(
             n_to=grid.n_to,
             dt_fine=grid.dt_fine,
             form=form,
+            periodic=grid.periodic,
         )
         if values
         else None

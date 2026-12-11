@@ -12,6 +12,7 @@ fine samples (`translate.raman.PERIODIC_TAPER_SAMPLES`) and repeated in the doub
 transform's padding, so the convolution is circular and the response at the window's
 start sees the light at its end, one period earlier (a linear convolution started it
 from rest every step, and a continuous wave through Kerr and Raman shed 1.4e-3 of its
-energy from its one bin per metre). A TDSE response refuses a periodic grid, whose atom
+energy from its one bin per metre). A general modal guide's tensor Raman response
+wraps the same way. A TDSE response refuses a periodic grid, whose atom
 the absent temporal collar would never switch on. A saved periodic grid is rebuilt from
 its record exactly.

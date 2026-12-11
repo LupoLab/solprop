@@ -1195,12 +1195,15 @@ class RegionalResponseTables(Displayed):
         Causal response kernels in 1/s on the doubled fine time axis, shape
         ``(n_intervals, n_deg, n_responses, n_terms, 2 * n_to)``: the causal half
         carries the kernel and the second half is the zero padding that makes a
-        transform product the linear convolution. The Raman fraction is already in
-        them, so a record multiplies by ``chi3`` alone.
+        transform product the linear convolution (on a periodic window it repeats
+        the causal half after its zero delay, so the product is the circular one).
+        The Raman fraction is already in them, so a record multiplies by ``chi3``
+        alone.
     kernel_valid_samples : numpy.ndarray
         Int32 count of kernel samples inside each term's support, shape
         ``(n_responses, n_terms)``: the length of the causal half, beyond which the
-        stored kernel is the zero padding and not the response.
+        stored kernel is the padding (or, on a periodic window, its wrap) and not
+        the response's own causal samples.
     temporal_weight : numpy.ndarray
         Non-negative quadrature weight in s per fine time sample, shape ``(n_to,)``.
     model_id, policy_id : str
@@ -1624,6 +1627,7 @@ def regional_responses(
     dt_fine: float,
     form: KerrForm = "analytic",
     policy_id: str = "dense-nodes",
+    periodic: bool = False,
 ) -> RegionalResponseTables:
     """Compile one material region's declared responses into the seam's leaf.
 
@@ -1671,6 +1675,10 @@ def regional_responses(
         (:data:`KERR_FORM_MODEL_IDS`).
     policy_id : str, optional
         Numeric-policy identity recorded on the leaf.
+    periodic : bool, optional
+        Whether the run's window is periodic: the delayed kernels then wrap around it,
+        so the transform product is the circular convolution over one window rather
+        than the linear one. ``False`` by default.
 
     Returns
     -------
@@ -1718,7 +1726,7 @@ def regional_responses(
         [1.0 if one is None else one.instantaneous_share for one in delayed]
     )
     instantaneous = shares[:, None, None, None, None] * tensor
-    terms = _delayed_terms(delayed, n_to=n_to, dt_fine=dt_fine)
+    terms = _delayed_terms(delayed, n_to=n_to, dt_fine=dt_fine, periodic=periodic)
     return RegionalResponseTables(
         index,
         values.reshape(1, 1, values.size),
@@ -1747,18 +1755,25 @@ class _DelayedTerms:
 
 
 def _delayed_terms(
-    declared: Sequence[SilicaTensorResponse | None], *, n_to: int, dt_fine: float
+    declared: Sequence[SilicaTensorResponse | None],
+    *,
+    n_to: int,
+    dt_fine: float,
+    periodic: bool = False,
 ) -> _DelayedTerms:
     """Sample each region's delayed response onto the doubled fine time axis.
 
     The kernels are stored causal-half-then-zeros so that a transform product is the
     **linear** convolution and the response's tail cannot wrap onto the head of the
-    drive, exactly as :mod:`solprop.translate.raman` stores the scalar one.
+    drive, exactly as :mod:`solprop.translate.raman` stores the scalar one. On a
+    periodic window the second half repeats the first after its zero delay instead, so
+    the product is the circular convolution over one window.
 
     - ``declared``: one :class:`solprop.nonlinear.raman.SilicaTensorResponse` or
       ``None`` per response, in the record's own order.
     - ``n_to``: fine time samples of the run's grid, positive.
     - ``dt_fine``: fine sample spacing in s, positive.
+    - ``periodic``: whether the kernels wrap around a periodic window.
     - Returns: the tensors, the kernels and the support counts, with an empty term axis
       when no region declares a delayed response.
     """
@@ -1780,6 +1795,8 @@ def _delayed_terms(
             continue
         tensors[row] = one.tensors()
         kernels[0, 0, row, :, :n_to] = one.kernels(delays)
+        if periodic:
+            kernels[0, 0, row, :, n_to + 1 :] = kernels[0, 0, row, :, 1:n_to]
         support[row] = n_to
     logger.debug(
         "regional responses: %d delayed term(s) on %d region(s), %d fine samples",

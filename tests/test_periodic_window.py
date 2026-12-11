@@ -25,7 +25,7 @@ from solprop.driver.simulation import Simulation
 from solprop.exceptions import GridError, MaterialRangeWarning, TranslationError
 from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
-from solprop.nonlinear.raman import response_for
+from solprop.nonlinear.raman import SilicaTensorResponse, response_for
 from solprop.nonlinear.responses import KerrResponse
 from solprop.nonlinear.tdse import TDSESampling
 from solprop.output.records import GridRecord
@@ -36,6 +36,7 @@ from solprop.pulses import CWPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
 from solprop.translate.raman import PERIODIC_TAPER_SAMPLES, kernel_taper, sample_kernel
+from solprop.translate.responses import regional_responses
 from solprop.translate.tdse import refine_response_grid
 
 WAVELENGTH = 1.064e-6
@@ -185,6 +186,37 @@ def test_a_periodic_raman_convolution_wraps_around_the_window():
         1e-3, WAVELENGTH, (0.9e-6, 1.3e-6), 5e-12, thg=False
     )
     assert _raman_of_a_constant_drive(collared)[0] < 0.01
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_a_general_modal_guide_s_delayed_response_wraps_around_a_periodic_window(
+    periodic,
+):
+    # The general modal route's tensor Raman kernels, convolved with a constant drive
+    # as both of its backends convolve them (the drive padded to the doubled axis):
+    # on a periodic window the history is the steady one at every sample, and on a
+    # collared one it starts from rest.
+    n_to, dt = 4096, 2e-15
+    tables = regional_responses(
+        [2.2e-22],
+        [0],
+        raman=[SilicaTensorResponse()],
+        n_to=n_to,
+        dt_fine=dt,
+        periodic=periodic,
+    )
+    kernels = tables.delayed_kernel[0, 0, 0]
+    drive = np.fft.rfft(np.ones(n_to), n=2 * n_to)
+    history = np.fft.irfft(np.fft.rfft(kernels, axis=-1) * drive, n=2 * n_to)
+    history = history[..., :n_to] * dt
+    steady = kernels[..., :n_to].sum(axis=-1)[..., None] * dt
+    assert np.all(np.abs(steady) > 0.01)
+    if periodic:
+        np.testing.assert_allclose(history, np.broadcast_to(steady, history.shape))
+    else:
+        # The first sample has seen only the zero-delay one.
+        np.testing.assert_allclose(history[..., 0], kernels[..., 0] * dt, atol=1e-15)
+        assert np.all(np.abs(history[..., 0]) < 0.05 * np.abs(steady[..., 0]))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
