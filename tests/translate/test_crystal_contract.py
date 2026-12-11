@@ -35,7 +35,7 @@ from backends.crystal_cases import (
 from solprop._ownership import hold
 from solprop.boundaries import SpatialAbsorber
 from solprop.exceptions import TranslationError
-from solprop.grid import FreeGrid
+from solprop.grid import FreeGrid, LineGrid
 from solprop.nonlinear.responses import KerrResponse
 from solprop.spatial import EVANESCENT_RATE
 from solprop.spatial_absorber import (
@@ -50,6 +50,7 @@ from solprop.stepper.schedule import FixedSchedule
 from solprop.stepper.settings import StepperSettings
 from solprop.translate import crystal
 from solprop.translate.chebyshev import PiecewiseChebyshev
+from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.free import free_transform
 from solprop.translate.linop import DEFAULT_MARGIN
 from solprop.translate.problem import (
@@ -168,14 +169,9 @@ def _launch(problem: PropagationProblem, field0: np.ndarray) -> PropagationProbl
     return dataclasses.replace(problem, initial=Initial(field0, None, "none"))
 
 
-_PROBLEMS: dict[CrystalKind, PropagationProblem] = {}
-
-
 def _problem(kind: CrystalKind) -> PropagationProblem:
-    """The valid problem of one kind, built once (its arrays are read-only)."""
-    if kind not in _PROBLEMS:
-        _PROBLEMS[kind] = make_crystal_problem(kind).problem
-    return _PROBLEMS[kind]
+    """The valid problem of one kind, which the builder builds once and shares."""
+    return make_crystal_problem(kind).problem
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -765,19 +761,31 @@ def test_crystal_exponent_budget_names_the_crystal_operator():
 def test_crystal_collar_crossing_is_checked():
     # SEP 40 section 4.7 on the crystal route: a fixed schedule whose step is past the
     # requested collar's crossing limit is refused, read from the route's transverse
-    # design. The collar is weak (10 1/m) so the stability limit is far longer.
-    space = crystal_space("line")
-    assert isinstance(space, FreeGrid)
-    collar = np.zeros(space.n_x)
-    collar[[0, -1]] = 10.0
+    # design. The collar is the one the assembly designs on a 64-sample line with room
+    # for it (a 16-sample line has none); its crossing step, 2.5e-2 m, is far past
+    # this 1e-4 m run, so the design is given a crossing step of 1e-5 m by hand.
+    problem = assemble_crystal(
+        GRID,
+        LineGrid(3e-4, 64, 2.0),
+        MEDIUM,
+        ORIENTATION,
+        np.zeros((64, 2, GRID.n_omega), complex),
+        frame=FRAME,
+        thresholds=TEST_THRESHOLDS,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[_LENGTH],
+        dz_max=_LENGTH,
+        dz_init=_LENGTH / 100,
+        spatial_absorber=SpatialAbsorber(kappa=6e4),
+    ).problem
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    assert route.transverse is not None and route.transverse.has_collar
     crossing = 1e-5
-    design = dataclasses.replace(
-        _ramp_design(16, 0.0),
-        collar_rate=collar,
-        alpha0=10.0,
-        crossing_step=crossing,
+    design = dataclasses.replace(route.transverse, crossing_step=crossing)
+    problem = dataclasses.replace(
+        problem, route=dataclasses.replace(route, transverse=design)
     )
-    problem = _with_design(_problem("line"), design)
     bound = crossing * CROSSING_FIXED / CROSSING_ADAPTIVE
     assert _LENGTH / 4 > bound > _LENGTH / 2**10
     with pytest.raises(TranslationError, match="the collar-crossing limit"):

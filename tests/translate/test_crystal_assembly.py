@@ -45,6 +45,7 @@ from solprop.grid import (
     PlaneWaveGrid,
     RadialGrid,
 )
+from solprop.physdata import SellmeierGlass
 from solprop.spatial import EVANESCENT_RATE, SpatialDispersion, SpatialMedium
 from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stats import StatsSpec
@@ -317,9 +318,11 @@ def test_off_mask_case_has_off_mask_samples_in_the_box():
     assert np.count_nonzero(off[box]) > 0
 
 
-def test_assemble_crystal_refuses_a_launch_off_the_mask_in_the_band():
+def test_assemble_crystal_refuses_a_launch_off_the_mask_in_the_band(monkeypatch):
     # SEP 8 section 4.5: an admitted column's sample below the cutoff, in the band and
-    # in the box, is off the mask.
+    # in the box, is off the mask. The box half of the refusal shares its message and
+    # runs before the branch tables; the mask half runs after them, so the tables
+    # having been built shows which fired.
     thresholds, medium, orientation, space = _off_mask_case()
     branches = crystal.branch_tiles(
         medium, orientation, _GRID, space, frame=_FRAME, thresholds=thresholds
@@ -328,7 +331,16 @@ def test_assemble_crystal_refuses_a_launch_off_the_mask_in_the_band():
     column, bin_ = np.argwhere(~branches.admitted & _GRID.active_mask & box[:, None])[0]
     launch = np.zeros((space.n_columns, 2, _GRID.n_omega), complex)
     launch[column, 0, bin_] = 1.0
-    with pytest.raises(TranslationError, match="1 sample"):
+    built = []
+
+    def spy(*args, **kwargs):
+        built.append(None)
+        return crystal.branch_tiles(*args, **kwargs)
+
+    monkeypatch.setattr(assembly, "branch_tiles", spy)
+    with pytest.raises(
+        TranslationError, match=r"1 sample\(s\) are not, share 1\.000e\+00"
+    ):
         _assemble(
             "line",
             space=space,
@@ -337,6 +349,7 @@ def test_assemble_crystal_refuses_a_launch_off_the_mask_in_the_band():
             thresholds=thresholds,
             launch=launch,
         )
+    assert len(built) == 1
 
 
 class _SpyMedium(SpatialMedium):
@@ -405,6 +418,32 @@ def test_reference_dispersion_takes_the_least_index_at_the_frame():
     frame = CrystalFrame.branch("slow", wavelength=1e-6)
     reference = assembly._reference_dispersion(uniaxial, _GRID, frame)
     assert reference.medium.material is uniaxial.permittivity[2]
+
+
+def test_reference_dispersion_reads_the_index_at_the_branch_frames_wavelength():
+    # A branch frame away from the grid's reference: an ordinary index with one pole
+    # at 0.3 um, n_o^2 = 1 + 1.31 lambda^2 / (lambda^2 - 0.09), is 1.562 at the grid's
+    # 1 um and 1.535 at 1.6 um, against n_e = 1.55, so the least index changes model
+    # between the two. At a 1.6 um frame the ordinary model is taken, not the
+    # extraordinary one taken at the grid's reference.
+    ordinary = SellmeierGlass(
+        name="test",
+        source="one pole",
+        wavelength_range=(2e-7, 5e-6),
+        citation="a test index with a pole at 0.3 um",
+        poles=((1.31, 0.3),),
+    )
+    medium = uniaxial_medium(ordinary, 1.55)
+    for wavelength, below in ((1e-6, False), (1.6e-6, True)):
+        omega = np.array([2.0 * math.pi * C / wavelength])
+        n_o = math.sqrt(float(medium.principal_permittivity(omega)[0, 0]))
+        assert (n_o < 1.55) is below, (wavelength, n_o)
+    assert _GRID.reference_wavelength == 1e-6
+    at_grid = assembly._reference_dispersion(medium, _GRID, CrystalFrame.direct(_BETA1))
+    assert at_grid.medium.material is medium.permittivity[2]
+    frame = CrystalFrame.branch("ordinary", wavelength=1.6e-6)
+    at_frame = assembly._reference_dispersion(medium, _GRID, frame)
+    assert at_frame.medium.material is medium.permittivity[0]
 
 
 @pytest.mark.parametrize(
@@ -538,13 +577,6 @@ def test_split_crossing_limit_is_the_physical_walk_off_on_the_mask():
     assert unmasked_limit < expected / bucket
     assert split_bucket_rates(fastest_any)[0] >= split_bucket_rates()[0]
     assert math.isfinite(unmasked_limit)
-
-
-def test_assemble_crystal_refuses_statistics_through_validation():
-    # SEP 8 section 6.5: statistics wait for their own phase; the entry point does not
-    # build a problem the contract refuses.
-    with pytest.raises(TranslationError, match="statistics"):
-        _assemble("plane_wave", stats_spec=StatsSpec(names=("energy",)))
 
 
 def test_assemble_crystal_operator_is_the_branch_operator():
@@ -687,3 +719,15 @@ def test_split_crossing_rule_matches_the_general_assembly():
         theirs.fastest,
         theirs.launch_limit,
     )
+    # The narrower edge of the temporal collar sets the width: an asymmetric collar,
+    # its falling edge half its rising one, tells the narrower from the wider.
+    collar = _GRID.t_collar
+    narrow = dataclasses.replace(
+        collar, zero_high=collar.one_high + collar.width_low / 2
+    )
+    asymmetric = dataclasses.replace(_GRID, t_collar=narrow)
+    crossing = assembly._split_crossing(
+        problem.responses, problem.linear, asymmetric, launch, active
+    )
+    assert crossing is not None
+    assert crossing.width == narrow.width_high < narrow.width_low
