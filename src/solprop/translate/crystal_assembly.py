@@ -1,0 +1,552 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+r"""Assemble a validated kernel problem of a χ⁽²⁾ crystal (SEP 8 sections 5.5, 6.4-6.8).
+
+:func:`assemble_crystal` is the crystal route's translation entry point, beside
+:func:`~solprop.translate.assembly.assemble`, which is built around scalar media. It
+builds the branch tables (:func:`~solprop.translate.crystal.branch_tiles`), the dense
+linear operator and the constant prefactor, the transform of the plane wave, the line
+or the Cartesian grid, the compiled responses (none but the crystal's own prefactor)
+and the step limits, and returns the validated
+:class:`~solprop.translate.problem.Translation`. A crystal problem is never built
+without :func:`~solprop.translate.problem.validate_run`.
+
+Conventions (SI units throughout; ``docs/dev/conventions.md``):
+
+- Interface (optics) convention: spectra :math:`\int E e^{+i\omega t}dt`, plane waves
+  :math:`e^{i(\mathbf k\cdot\mathbf r-\omega t)}`, :math:`\mathbf q=(k_x,k_y)`
+  physical. Kernel (internal FFT) convention: forward transforms unscaled, the inverse
+  divides by ``n``.
+- Columns are ``c = i_x + n_x i_y``, ``x`` fastest, on the stored transverse axes
+  ``space.k_x`` and ``space.k_y`` in unshifted ``2 pi fftfreq`` order. Column ``c``
+  is solved at ``q_c = 0.0 - k^(s)_c``, with no negative zero (section 6.4).
+- The field map is :math:`F_E^{\rm int}(\omega,k^{(s)})=F_E(\omega,\mathbf q)`, real.
+  The kernel's source of branch ``j`` is ``-i omega crop / (2 eps0 c)`` times
+  :math:`\sum_k F^{\rm int}_{E,kj}\tilde P_k`.
+- Amplitudes are equal-flux, in V/m: the energy is ``eps0 c / 2 sum_j |a_j|^2``
+  times the column weight times the temporal measure, in J/m^2 on the plane wave
+  (its energies are fluences), J/m on a line and J on a Cartesian grid.
+- ``n_pol = 2``: branch 0 is the slow one (the larger ``k_z``), signed by
+  :data:`~solprop.crystal.GAUGE_RULE`.
+- Power rates (the transverse ramp, the spectral absorber) enter the operator halved;
+  the evanescent cap is a field rate and enters whole.
+"""
+
+import logging
+import math
+from collections.abc import Sequence
+from dataclasses import replace
+
+import numpy as np
+from jaxtyping import Bool, Complex
+
+from solprop._ownership import hold
+from solprop._process import host_blas
+from solprop.boundaries import Absorber, SplitCrossing
+from solprop.constants import C
+from solprop.crystal import (
+    GAUGE_RULE,
+    CrystalFrame,
+    CrystalMedium,
+    CrystalOrientation,
+    CrystalThresholds,
+    frame_group_delay,
+)
+from solprop.exceptions import TranslationError
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.linear import Frame
+from solprop.spatial import EVANESCENT_RATE, SpatialDispersion, SpatialMedium
+from solprop.spatial_absorber import SpatialAbsorber, SpatialAbsorberDesign
+from solprop.stats import StatsSpec
+from solprop.stepper.controller import PIController, default_dz_min
+from solprop.stepper.low_storage import LowStorageRungeKutta
+from solprop.stepper.multistep import Multistep
+from solprop.stepper.schedule import FixedSchedule
+from solprop.stepper.settings import PropagatorMode
+from solprop.stepper.tableau import DOPRI5, Tableau
+from solprop.translate.assembly import (
+    _crossing_clamped,
+    _split_clamped,
+    _stepper_settings,
+)
+from solprop.translate.crystal import (
+    branch_tiles,
+    crystal_columns,
+    crystal_operator,
+    crystal_prefactor,
+    product_box,
+)
+from solprop.translate.crystal_tables import CrystalTables, plane_wave_transform
+from solprop.translate.free import free_transform
+from solprop.translate.linop import DEFAULT_MARGIN, LinearOperator, walk_off_buckets
+from solprop.translate.masks import (
+    DEFAULT_ABSORBER_SCHEME,
+    AbsorberScheme,
+    build_masks,
+)
+from solprop.translate.problem import (
+    DEFAULT_STRETCH,
+    Flags,
+    Initial,
+    PropagationProblem,
+    Translation,
+    _state,
+)
+from solprop.translate.responses import CompiledResponses, compile_responses
+from solprop.translate.routes import CrystalKind, CrystalRoute
+from solprop.translate.run_request import describe_run
+from solprop.translate.transverse import checked_design, resolve_transverse
+from solprop.translate.validation import _refuse_split_crossing, _validated
+
+__all__ = ["assemble_crystal"]
+
+logger = logging.getLogger(__name__)
+
+
+@host_blas()
+def assemble_crystal(
+    grid: FieldGrid,
+    space: PlaneWaveGrid | LineGrid | FreeGrid,
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    launch: Complex[np.ndarray, "n_modes 2 n_omega"],
+    *,
+    frame: CrystalFrame,
+    thresholds: CrystalThresholds,
+    controller: PIController,
+    save_planes: Sequence[float] | np.ndarray,
+    dz_max: float,
+    dz_init: float,
+    dz_min: float | None = None,
+    schedule: FixedSchedule | None = None,
+    integrator: Multistep | LowStorageRungeKutta | None = None,
+    tableau: Tableau = DOPRI5,
+    propagator_mode: PropagatorMode = "auto",
+    absorber: Absorber | None = None,
+    absorber_scheme: AbsorberScheme = DEFAULT_ABSORBER_SCHEME,
+    spatial_absorber: SpatialAbsorber | None = None,
+    stats_spec: StatsSpec | None = None,
+    margin: float = DEFAULT_MARGIN,
+) -> Translation:
+    r"""Turn a χ⁽²⁾ crystal and its launch into a validated kernel problem (SEP 8).
+
+    In order: the refusals below; the frame's group delay
+    (:func:`~solprop.crystal.frame_group_delay`); the branch tables
+    (:func:`~solprop.translate.crystal.branch_tiles`); on a line or Cartesian grid
+    with a `spatial_absorber`, the transverse design (SEP 40); the spectral
+    absorber's rate; the dense operator
+    (:func:`~solprop.translate.crystal.crystal_operator`) and the prefactor
+    (:func:`~solprop.translate.crystal.crystal_prefactor`); the transform; the
+    compiled responses, which hold no response but the prefactor; the route's
+    :class:`~solprop.translate.crystal_tables.CrystalTables` and
+    :class:`~solprop.translate.routes.CrystalRoute`; the masks and the launch; the
+    step bounds; and :func:`~solprop.translate.problem.validate_run`.
+
+    The transverse design is SEP 40's scalar design, resolved for a reference
+    isotropic medium: the principal index model with the least index at the frame's
+    frequency (``2 pi c / wavelength`` of a branch frame, ``grid.omega0`` of a direct
+    one), whose propagating cone is the widest, so that the design covers the
+    faster-spreading branch. It reads only the time grid and that index. The
+    reflection the design is qualified for is the scalar one: a birefringent
+    crystal's reflection off the ramp is not qualified.
+
+    Samples in the active band off the sample mask ``M`` decay at the evanescent cap
+    :data:`solprop.spatial.EVANESCENT_RATE` (200 1/m, a field rate), the free-space
+    routes' value. The operator's samples off ``M`` carry no phase, so the split
+    temporal collar's walk-off is read on ``M`` alone
+    (:func:`~solprop.translate.linop.walk_off_buckets` with ``admitted``).
+
+    Parameters
+    ----------
+    grid : solprop.grid.FieldGrid
+        The time grid. Its fine Nyquist frequency must reach twice its highest active
+        frequency, for the quadratic products (``ffac`` of about 4.4 or more).
+    space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
+        The transverse grid: the plane wave, a line or a Cartesian grid.
+    medium : solprop.crystal.CrystalMedium
+        The crystal, with no ``chi3``; its models must cover the active band.
+    orientation : solprop.crystal.CrystalOrientation
+        The rotation from the principal frame to the laboratory.
+    launch : numpy.ndarray
+        The initial branch amplitudes, complex, shape ``(space.n_columns, 2,
+        grid.n_omega)``, equal-flux, in V/m, in the internal convention, columns
+        ``x`` fastest and branch 0 the slow one. It must already be exactly zero off
+        the sample mask ``M`` (every inactive bin included) and in every column
+        outside the product box (:func:`~solprop.translate.crystal.product_box`).
+    frame : solprop.crystal.CrystalFrame
+        The moving frame, which places the gauge's anchor.
+    thresholds : solprop.crystal.CrystalThresholds
+        The thresholds of SEP 8 Appendix E, every one given.
+    controller : solprop.stepper.controller.PIController
+        Tolerances, norm and step-control parameters.
+    save_planes : array_like
+        Positions in z the driver will ask for, m, increasing and positive.
+    dz_max : float
+        Cap on the controller's proposal, m.
+    dz_init : float
+        First step, m.
+    dz_min : float or None, optional
+        Floor on the controller's proposal, m. ``None`` uses
+        :func:`solprop.stepper.controller.default_dz_min` of the run length.
+    schedule : solprop.stepper.schedule.FixedSchedule or None, optional
+        A fixed schedule to replay.
+    integrator : solprop.stepper.multistep.Multistep or LowStorageRungeKutta, optional
+        A low-call Adams method instead of the tableau, or the low-storage march,
+        which replays `schedule`.
+    tableau : solprop.stepper.tableau.Tableau, optional
+        The Runge-Kutta tableau. Default DOPRI5.
+    propagator_mode : {'auto', 'tabulate', 'recompute'}, optional
+        Whether the backend tabulates the stage propagators; ``'tabulate'`` is
+        refused except under the low-storage march.
+    absorber : solprop.boundaries.Absorber or None, optional
+        The collar rates: the spectral part enters the operator as a power rate, the
+        temporal part crosses the seam as a rate.
+    absorber_scheme : {'split_step', 'nonlinear'}, optional
+        Which application of the temporal absorber the backend uses.
+    spatial_absorber : solprop.spatial_absorber.SpatialAbsorber or None, optional
+        The transverse boundary of a line or Cartesian grid (SEP 40): its safety ramp
+        enters the operator and the tables, its collar the transform. Refused on the
+        plane wave, which has no transverse axis.
+    stats_spec : solprop.stats.StatsSpec or None, optional
+        Which statistics the run collects; ``None`` collects none.
+    margin : float, optional
+        Fraction of the run length the tables extend beyond its end.
+
+    Returns
+    -------
+    Translation
+        The problem and the request of a fresh run of it, validated together.
+
+    Raises
+    ------
+    TranslationError
+        Naming the quantity: a transverse grid that is not a plane wave, line or
+        Cartesian grid (a radial grid among them); a medium with ``chi3``; a time grid
+        that is not a field grid; a `spatial_absorber` on the plane wave; a launch of
+        the wrong shape; a fine grid whose Nyquist frequency is below twice the
+        highest active frequency; no positive save plane; and as
+        :func:`~solprop.translate.crystal.branch_tiles`, the transverse design and
+        :func:`~solprop.translate.problem.validate_run`, which refuses a launch that
+        is not exactly zero off the mask and outside the product box.
+    CrystalError
+        As :func:`~solprop.crystal.frame_group_delay` and
+        :func:`~solprop.translate.crystal.branch_tiles` (a degeneracy in the domain, an
+        ambiguous sign).
+
+    Examples
+    --------
+    A plane wave in a uniaxial crystal cut at 0.5 rad, launched empty.
+
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.crystal_assembly import assemble_crystal
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> orientation = CrystalOrientation.from_wave_normal(0.5, 0.0)
+    >>> problem, request = assemble_crystal(
+    ...     grid, PlaneWaveGrid(), medium, orientation,
+    ...     np.zeros((1, 2, grid.n_omega), complex),
+    ...     frame=CrystalFrame.direct(5.4e-9), thresholds=thresholds,
+    ...     controller=PIController(rtol=1e-6, atol=1e-12), save_planes=[1e-3],
+    ...     dz_max=1e-4, dz_init=1e-5)
+    >>> problem.shape, problem.route.kind
+    ((1, 2, 129), 'plane_wave')
+    """
+    _refuse_inputs(grid, space, medium, launch, spatial_absorber)
+    planes = np.asarray(save_planes, dtype=np.float64).reshape(-1)
+    z_max = float(np.max(planes)) if planes.size else 0.0
+    if not z_max > 0.0:
+        msg = f"save_planes must contain a positive position, got {planes}"
+        raise TranslationError(msg)
+    state = _state(launch, grid.n_omega)
+    n_columns = state.shape[0]
+
+    beta1 = frame_group_delay(
+        frame, medium, orientation, separation_margin=thresholds.separation_margin
+    )
+    branches = branch_tiles(
+        medium, orientation, grid, space, frame=frame, thresholds=thresholds
+    )
+    design = None
+    if spatial_absorber is not None:
+        # A plane wave with a spatial absorber was refused above.
+        assert isinstance(space, FreeGrid)
+        design = _transverse_design(
+            spatial_absorber, space, medium, grid, frame, state, z_max
+        )
+    transverse = hold(
+        np.zeros(n_columns)
+        if design is None
+        else np.array(design.ramp_rate, dtype=np.float64)
+    )
+    spectral = hold(
+        np.zeros(grid.n_omega)
+        if absorber is None
+        else np.array(absorber.spectral_rate, dtype=np.float64)
+    )
+    linear = crystal_operator(
+        branches.k_z,
+        branches.admitted,
+        omega=grid.omega,
+        active=grid.active_mask,
+        beta1=beta1,
+        spectral_rate=spectral,
+        transverse_rate=transverse,
+        evanescent_rate=EVANESCENT_RATE,
+        z_max=z_max,
+        margin=margin,
+    )
+    # The roots are in the operator now and the tables do not store them (SEP 8
+    # section 6.5): released, so that they are not held beside the prefactor.
+    field_map, admitted, anchor = (
+        branches.field_map,
+        branches.admitted,
+        branches.anchor_bin,
+    )
+    del branches
+    prefactor = crystal_prefactor(grid, n_columns, z_max=z_max, margin=margin)
+    if isinstance(space, PlaneWaveGrid):
+        transform = plane_wave_transform(grid, z_max=z_max, margin=margin)
+    else:
+        transform = free_transform(
+            space,
+            n_pol=2,
+            z_max=z_max,
+            collar_rate=None if design is None else design.collar_rate,
+            margin=margin,
+        )
+    compiled = compile_responses(
+        (),
+        grid,
+        None,
+        density=1.0,
+        z_max=z_max,
+        n_pol=2,
+        mode_averaged=False,
+        absorber=absorber,
+        absorber_scheme=absorber_scheme,
+        margin=margin,
+        translated_prefactor=prefactor,
+    )
+
+    geometry = transform.geometry
+    q_x, q_y = crystal_columns(space)
+    tables = CrystalTables(
+        field_map=field_map,
+        admitted=admitted,
+        q=hold(np.column_stack((q_x, q_y))),
+        # The geometry's own weights, unchanged, as the route compares them.
+        column_weight=space.spectral_weights
+        if geometry is None
+        else geometry.spectral_weights,
+        product_box=product_box(space, thresholds.product_margin),
+        d_lab=hold(np.array(medium.d_lab(orientation), dtype=np.float64)),
+        spectral_rate=spectral,
+        transverse_rate=transverse,
+        evanescent_rate=EVANESCENT_RATE,
+        beta1=beta1,
+        anchor_bin=anchor,
+        gauge_rule=GAUGE_RULE,
+        frame=frame,
+        thresholds=thresholds,
+    )
+    route = CrystalRoute(
+        kind=_kind(space), transform=transform, tables=tables, transverse=design
+    )
+
+    shape = (n_columns, 2, grid.n_omega)
+    initial = Initial(state, None, "none")
+    grids = build_masks(
+        grid,
+        polarisation_taper=False,
+        region=controller.region,
+        harmonic_carrier=False,
+    )
+    dz_max, dz_init = _crossing_clamped(design, dz_max, dz_init)
+    crossing = _split_crossing(compiled, linear, grid, state, admitted)
+    dz_max, dz_init = _split_clamped(crossing, schedule, dz_max, dz_init)
+    settings = _stepper_settings(
+        linear,
+        tableau=tableau,
+        controller=controller,
+        dz_min=default_dz_min(z_max) if dz_min is None else dz_min,
+        dz_max=dz_max,
+        dz_init=dz_init,
+        stretch=DEFAULT_STRETCH,
+        schedule=schedule,
+        save_planes=planes,
+        propagator_mode=propagator_mode,
+        integrator=integrator,
+        interval_cap=None,
+        auto_init=False,
+    )
+    problem = PropagationProblem(
+        grid_kind=grid.kind,
+        shape=shape,
+        flags=Flags.from_content(shape, linear, transform, compiled, initial),
+        grids=grids,
+        linear=linear,
+        responses=compiled,
+        initial=initial,
+        route=route,
+        split_crossing=crossing,
+    )
+    request = describe_run(
+        settings, stats=StatsSpec() if stats_spec is None else stats_spec
+    )
+    _validated(problem, request)
+    # After validation, as the general assembly orders it: a schedule the contract's
+    # checks refuse names them.
+    _refuse_split_crossing(crossing, schedule)
+    logger.debug(
+        "crystal problem: %s, shape %s, %.3f MB operator, %d save planes",
+        route.kind,
+        shape,
+        linear.nbytes / 2**20,
+        planes.size,
+    )
+    return Translation(problem, request)
+
+
+def _refuse_inputs(
+    grid: TimeGrid,
+    space: object,
+    medium: CrystalMedium,
+    launch: np.ndarray,
+    spatial_absorber: SpatialAbsorber | None,
+) -> None:
+    """Refuse by name what the crystal route cannot run (SEP 8 sections 5.5, 6.7).
+
+    The transverse grid is checked before anything reads it: the annotation alone
+    does not stop a radial grid at run time.
+    """
+    if not isinstance(space, PlaneWaveGrid | FreeGrid):
+        msg = (
+            "the crystal route runs on a plane wave, a line or a Cartesian grid, got "
+            f"{type(space).__name__}"
+        )
+        raise TranslationError(msg)
+    if medium.chi3 is not None:
+        msg = (
+            f"medium.chi3 is {medium.chi3!r} m^2/V^2: χ⁽³⁾ in a crystal waits for "
+            "SEP 8 Phase 2"
+        )
+        raise TranslationError(msg)
+    if not isinstance(grid, FieldGrid):
+        msg = (
+            "the crystal route runs on a field grid; an envelope grid waits for SEP 8 "
+            f"Phase 2 (its carrier lattice, section 4.9), got {type(grid).__name__}"
+        )
+        raise TranslationError(msg)
+    if spatial_absorber is not None and isinstance(space, PlaneWaveGrid):
+        msg = (
+            "a spatial_absorber acts on a transverse axis, and the plane wave has "
+            "none; pass spatial_absorber=None"
+        )
+        raise TranslationError(msg)
+    expected = (space.n_columns, 2, grid.n_omega)
+    if np.shape(launch) != expected:
+        msg = (
+            "launch must have shape (n_columns, 2, n_omega) = "
+            f"{expected}, one column per transverse sample and the two branches, got "
+            f"{np.shape(launch)}"
+        )
+        raise TranslationError(msg)
+    # A real quadratic product reaches twice the highest frequency present, which the
+    # fine grid must hold before cropping (SEP 8 section 6.7, "Resolution of the
+    # products"). The fine Nyquist frequency is about ffac omega_max / 2.
+    nyquist = float(grid.omega_fine[-1])
+    highest = float(np.max(grid.omega[grid.active_mask]))
+    if nyquist < 2.0 * highest:
+        msg = (
+            "insufficient temporal product support: the fine grid's Nyquist frequency "
+            f"{nyquist!r} rad/s is below twice the highest active frequency, 2 x "
+            f"{highest!r} rad/s = {2.0 * highest!r} rad/s, which a quadratic product "
+            f"reaches; the grid has ffac = {grid.ffac!r}: build it with ffac of about "
+            f"{math.ceil(10.0 * grid.ffac * 2.0 * highest / nyquist) / 10.0:g} or more"
+        )
+        raise TranslationError(msg)
+
+
+def _reference_dispersion(
+    medium: CrystalMedium, grid: TimeGrid, frame: CrystalFrame
+) -> SpatialDispersion:
+    """Return the isotropic reference the transverse design is resolved for.
+
+    The principal index model with the least index at the frame's frequency, the
+    first on a tie: the widest propagating cone, so that the scalar design (SEP 40)
+    covers the faster-spreading branch.
+    """
+    omega = (
+        grid.omega0
+        if frame.wavelength is None
+        else 2.0 * math.pi * C / frame.wavelength
+    )
+    principal = medium.principal_permittivity(np.array([omega]))[0]
+    model = medium.permittivity[int(np.argmin(principal))]
+    return SpatialDispersion(SpatialMedium(material=model), grid, Frame.comoving(grid))
+
+
+def _transverse_design(  # noqa: PLR0917 - the design's inputs, in order
+    specification: SpatialAbsorber,
+    space: FreeGrid,
+    medium: CrystalMedium,
+    grid: TimeGrid,
+    frame: CrystalFrame,
+    launch: np.ndarray,
+    z_max: float,
+) -> SpatialAbsorberDesign:
+    """Return the checked transverse design of a line or Cartesian grid (SEP 40)."""
+    dispersion = _reference_dispersion(medium, grid, frame)
+    design = resolve_transverse(specification, space, dispersion, launch, z_max)
+    return checked_design(design, space, dispersion, launch, z_max)
+
+
+def _kind(space: PlaneWaveGrid | FreeGrid) -> CrystalKind:
+    """Return the crystal kind of a transverse grid (SEP 8 section 6.5)."""
+    if isinstance(space, PlaneWaveGrid):
+        return "plane_wave"
+    return "line" if isinstance(space, LineGrid) else "cartesian"
+
+
+def _split_crossing(
+    compiled: CompiledResponses,
+    linear: LinearOperator,
+    grid: TimeGrid,
+    launch: np.ndarray,
+    admitted: Bool[np.ndarray, "n_modes n_omega"],
+) -> SplitCrossing | None:
+    """Return the split temporal collar's crossing limit, read on the sample mask.
+
+    The general assembly's rule (``assembly._split_crossing``), with the operator's
+    walk-off read on ``M`` alone: off it the dense operator is real, and a difference
+    across the mask's edge would read the whole ``k_z`` as a walk-off. The column
+    weights are unit, as the general assembly passes for every geometry but radial.
+    """
+    if compiled.absorber_scheme != "split_step" or compiled.temporal_absorber is None:
+        return None
+    width = min(grid.t_collar.width_low, grid.t_collar.width_high)
+    buckets, fastest = walk_off_buckets(
+        linear, grid.omega, grid.active_mask, admitted=admitted
+    )
+    crossing = SplitCrossing(buckets, width, fastest=fastest)
+    return replace(
+        crossing, launch_limit=crossing.limit(crossing.occupancy(launch, None))
+    )

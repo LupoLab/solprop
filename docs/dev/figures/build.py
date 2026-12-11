@@ -740,6 +740,7 @@ MODULES = {
                 "routes",
                 "crystal_tables",
                 "crystal",
+                "crystal_assembly",
                 "stage",
                 "linop",
                 "expansion",

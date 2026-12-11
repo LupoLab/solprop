@@ -1,0 +1,523 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The crystal route's translation entry point (SEP 8 sections 5.5 and 6.4 to 6.8).
+
+:func:`solprop.translate.crystal_assembly.assemble_crystal` builds a validated crystal
+problem of each kind, refuses what the route cannot run by name, resolves the
+transverse design (SEP 40) for a reference index, and reads the split collar's walk-off
+on the sample mask alone.
+
+Thresholds. Every crystal threshold is a test value: SEP 8 Appendix E sets none yet.
+The grid, medium and orientation of the main cases are those of
+``test_crystal_translation.py``, whose admitted cone lies inside the sign bound and
+whose optic axes lie outside the degeneracy cone. The case with samples off the mask
+in the band is a uniaxial crystal whose optic axis lies 1.2 rad from z, with a cutoff
+fraction of 1.4: the cone is then ``arccos(1.4 / 1.66) = 0.57`` rad, clear of the
+axis, and the steep samples of a 1 um-pitch line fall below the cutoff.
+"""
+
+import dataclasses
+import inspect
+import math
+import sys
+
+import numpy as np
+import pytest
+
+from builders import biaxial_medium, uniaxial_medium
+from solprop.boundaries import SplitCrossing, absorber, split_bucket_rates
+from solprop.constants import C
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalOrientation,
+    CrystalThresholds,
+    frame_group_delay,
+)
+from solprop.exceptions import CrystalError, TranslationError
+from solprop.grid import (
+    EnvelopeGrid,
+    FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    RadialGrid,
+)
+from solprop.spatial import EVANESCENT_RATE, SpatialDispersion, SpatialMedium
+from solprop.spatial_absorber import SpatialAbsorber
+from solprop.stats import StatsSpec
+from solprop.stepper import PIController
+from solprop.translate import crystal
+from solprop.translate import crystal_assembly as assembly
+from solprop.translate.linop import walk_off_buckets
+from solprop.translate.problem import validate_run
+from solprop.translate.routes import CrystalKind
+from solprop.translate.transverse import checked_design, resolve_transverse
+
+_THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none yet
+    cutoff_fraction=0.05,
+    separation_margin=1e-3,
+    angular_margin=0.05,
+    birefringence_tolerance=1e-4,
+    n_band_samples=16,
+    anchor_tolerance=1e-3,
+    sign_bound=0.5,
+    product_margin=0.5,
+)
+
+_LENGTH = 1e-3
+"""The run length, m."""
+
+_GRID = FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
+_BETA1 = 5.4e-9
+"""The direct frame's group delay per length, s/m."""
+
+_FRAME = CrystalFrame.direct(_BETA1)
+_MEDIUM = biaxial_medium(1.5, 1.6, 1.7)
+_ORIENTATION = CrystalOrientation.from_wave_normal(0.6, 0.4, 0.3)
+_CONTROLLER = PIController(rtol=1e-6, atol=1e-12)
+_KINDS: tuple[CrystalKind, ...] = ("plane_wave", "line", "cartesian")
+_COLLAR_LINE = LineGrid(3e-4, 64, 2.0)
+"""A line with room for a collar: largest |k| 1.12e5 rad/m, collar 600 um wide.
+
+Sixteen samples hold no collar: its Planck profile needs ``kappa_p w >= 22.3``, and
+``kappa_p`` lies below the axis's largest ``|k| = pi n / (2 R (1 + f))``.
+"""
+
+_SPATIAL = SpatialAbsorber(kappa=6e4)
+"""A collar protecting |k| <= 6e4 rad/m on the collar line."""
+
+
+def _space(kind: CrystalKind) -> PlaneWaveGrid | FreeGrid:
+    if kind == "plane_wave":
+        return PlaneWaveGrid()
+    return LineGrid(3e-4, 16) if kind == "line" else FreeGrid(3e-4, 16, 3e-4, 8)
+
+
+def _launch(space: PlaneWaveGrid | FreeGrid, grid: FieldGrid = _GRID) -> np.ndarray:
+    """A Gaussian beam and pulse on branch 0, zero off the active band and the box.
+
+    The beam's width in ``q`` is 0.15 of each axis's largest ``|k|``, so that it is
+    about 1e-5 of its peak at the box's edge. On these grids every active sample is
+    admitted, so the active band is the mask.
+    """
+    spectrum = np.exp(-(((grid.omega - grid.omega0) / (0.1 * grid.omega0)) ** 2))
+    q_x, q_y = crystal.crystal_columns(space)
+    beam = np.exp(
+        -((q_x / (0.15 * max(np.max(np.abs(q_x)), 1.0))) ** 2)
+        - (q_y / (0.15 * max(np.max(np.abs(q_y)), 1.0))) ** 2
+    )
+    box = crystal.product_box(space, _THRESHOLDS.product_margin)
+    launch = np.zeros((space.n_columns, 2, grid.n_omega), complex)
+    launch[:, 0, :] = (beam * box)[:, None] * (spectrum * grid.active_mask)
+    return launch
+
+
+def _assemble(kind: CrystalKind, **changes: object):
+    space = changes.pop("space", None) or _space(kind)
+    arguments: dict[str, object] = {
+        "grid": _GRID,
+        "space": space,
+        "medium": _MEDIUM,
+        "orientation": _ORIENTATION,
+        "frame": _FRAME,
+        "thresholds": _THRESHOLDS,
+        "controller": _CONTROLLER,
+        "save_planes": [_LENGTH / 2, _LENGTH],
+        "dz_max": _LENGTH / 8,
+        "dz_init": _LENGTH / 100,
+    }
+    arguments |= changes
+    if "launch" not in arguments:
+        assert isinstance(space, PlaneWaveGrid | FreeGrid)
+        arguments["launch"] = _launch(space)
+    grid, space_ = arguments.pop("grid"), arguments.pop("space")
+    medium, orientation = arguments.pop("medium"), arguments.pop("orientation")
+    launch = arguments.pop("launch")
+    # Past the import hook's wrappers, so that a refusal is the function's own, as in
+    # production, where the hook is not installed.
+    return inspect.unwrap(assembly.assemble_crystal)(
+        grid, space_, medium, orientation, launch, **arguments
+    )
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_assemble_crystal_builds_a_valid_problem_of_each_kind(kind):
+    # SEP 8 sections 6.4 and 6.5: a crystal problem of each kind, with its tables in
+    # exact agreement with the grid, the frame and the transform.
+    space = _space(kind)
+    problem, request = _assemble(kind, space=space)
+    route, tables = problem.route, problem.route.tables
+    assert route.kind == kind
+    assert problem.shape == (space.n_columns, 2, _GRID.n_omega)
+    assert problem.flags.constant_linop
+    assert not problem.flags.has_noise
+    assert problem.linear.power_weight is None
+    assert problem.responses.separable is None
+    validate_run(problem, request)
+
+    # The column weights are the geometry's spectral weights, unchanged, and 1 on the
+    # plane wave, which has one node and one mode.
+    geometry = route.transform.geometry
+    if kind == "plane_wave":
+        assert geometry is None
+        assert route.transform.n_nodes == 1
+        assert route.transform.n_modes == 1
+        assert np.array_equal(tables.column_weight, np.ones(1))
+    else:
+        assert tables.column_weight is geometry.spectral_weights
+    # No transverse design: zero ramp. A direct frame's group delay, exactly.
+    assert route.transverse is None
+    assert np.array_equal(tables.transverse_rate, np.zeros(space.n_columns))
+    assert tables.beta1 == _BETA1
+    # Column c solved at 0.0 - k^(s)_c, x fastest, the sign of zero included.
+    q_x, q_y = crystal.crystal_columns(space)
+    expected = np.column_stack((q_x, q_y))
+    assert np.array_equal(tables.q, expected)
+    assert np.array_equal(np.signbit(tables.q), np.signbit(expected))
+    assert not np.any(np.signbit(tables.q[0]))
+    assert tables.evanescent_rate == EVANESCENT_RATE
+    assert np.array_equal(tables.d_lab, _MEDIUM.d_lab(_ORIENTATION))
+    assert np.array_equal(tables.spectral_rate, np.zeros(_GRID.n_omega))
+    assert np.array_equal(
+        tables.product_box, crystal.product_box(space, _THRESHOLDS.product_margin)
+    )
+    assert problem.split_crossing is None
+    assert request.stepper.dz_max == _LENGTH / 8
+
+
+def test_assemble_crystal_takes_a_branch_frame_group_delay():
+    # SEP 8 section 4.8: a branch frame's beta1 is the frame's own group delay.
+    frame = CrystalFrame.branch("slow", wavelength=1e-6)
+    problem, _ = _assemble("plane_wave", frame=frame)
+    expected = frame_group_delay(
+        frame,
+        _MEDIUM,
+        _ORIENTATION,
+        separation_margin=_THRESHOLDS.separation_margin,
+    )
+    assert problem.route.tables.beta1 == expected
+
+
+def test_assemble_crystal_prefactor_meets_the_seam_rules():
+    # SEP 8 sections 6.4 and 6.8: the assembled prefactor is -i omega crop / (2 eps0
+    # c) broadcast over columns and branches, a C-contiguous frozen copy that passes
+    # the production array checks.
+    problem, _ = _assemble("cartesian")
+    constant = problem.responses.prefactor_constant
+    assert constant is not None
+    assert constant.flags.c_contiguous and not constant.flags.writeable
+    vector = crystal.crystal_prefactor_values(
+        _GRID.omega, _GRID.active_mask, _GRID.crop_scale
+    )
+    assert np.array_equal(constant, np.broadcast_to(vector, problem.shape))
+    problem._check_arrays(None)
+
+
+def test_assemble_crystal_refusals():
+    # SEP 8 section 5.5: each input the route cannot run is refused by name.
+    with pytest.raises(TranslationError, match=r"chi3.*SEP 8 Phase 2"):
+        _assemble("plane_wave", medium=biaxial_medium(1.5, 1.6, 1.7, chi3=1e-22))
+    envelope = EnvelopeGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
+    with pytest.raises(TranslationError, match=r"field grid.*EnvelopeGrid"):
+        _assemble(
+            "plane_wave",
+            grid=envelope,
+            launch=np.zeros((1, 2, envelope.n_omega), complex),
+        )
+    with pytest.raises(TranslationError, match=r"spatial_absorber.*plane wave"):
+        _assemble("plane_wave", spatial_absorber=SpatialAbsorber(real_space=False))
+    for shape in ((2, 2, _GRID.n_omega), (16, 1, _GRID.n_omega), (16, 2, 7)):
+        with pytest.raises(TranslationError, match=r"launch must have shape"):
+            _assemble("line", launch=np.zeros(shape, complex))
+    with pytest.raises(TranslationError, match="RadialGrid"):
+        _assemble(
+            "plane_wave",
+            space=RadialGrid(3e-4, 16),
+            launch=np.zeros((16, 2, _GRID.n_omega), complex),
+        )
+    with pytest.raises(TranslationError, match="positive position"):
+        _assemble("plane_wave", save_planes=[])
+    # The product margin's bound is the thresholds' own: 2/3 at most.
+    with pytest.raises(CrystalError, match="product_margin"):
+        dataclasses.replace(_THRESHOLDS, product_margin=0.7)
+
+
+def test_assemble_crystal_refuses_insufficient_product_support():
+    # SEP 8 sections 5.5 and 6.7: a quadratic product reaches twice the highest active
+    # frequency, which the fine grid's Nyquist frequency must hold. The least field
+    # grid ffac (2.2) puts it near 1.1 omega_max, below; the default 6 near 3 omega_max.
+    def holds(grid: FieldGrid) -> bool:
+        return grid.omega_fine[-1] >= 2.0 * grid.omega[grid.active_mask].max()
+
+    limits = (_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
+    coarse = FieldGrid.from_limits(*limits, ffac=2.2)
+    fine = FieldGrid.from_limits(*limits, ffac=6.0)
+    assert not holds(coarse)
+    assert holds(fine)
+    highest = float(coarse.omega[coarse.active_mask].max())
+    nyquist = float(coarse.omega_fine[-1])
+    with pytest.raises(TranslationError, match="product support") as refusal:
+        _assemble("plane_wave", grid=coarse, launch=_launch(PlaneWaveGrid(), coarse))
+    message = str(refusal.value)
+    assert repr(nyquist) in message
+    assert repr(highest) in message
+    assert "ffac = 2.2" in message
+    problem, _ = _assemble(
+        "plane_wave", grid=fine, launch=_launch(PlaneWaveGrid(), fine)
+    )
+    assert problem.shape[2] == fine.n_omega
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_assemble_crystal_refuses_a_launch_off_the_mask_or_box(kind):
+    # SEP 8 sections 4.5 and 6.7: a launch with content off the sample mask (an
+    # inactive bin is off it) or outside the product box is refused through the entry
+    # point, however small.
+    space = _space(kind)
+    off_mask = _launch(space)
+    off_mask[0, 1, int(np.flatnonzero(~_GRID.active_mask)[0])] = 1e-300
+    with pytest.raises(TranslationError, match="exactly zero off the crystal"):
+        _assemble(kind, space=space, launch=off_mask)
+    if kind != "plane_wave":
+        box = crystal.product_box(space, _THRESHOLDS.product_margin)
+        off_box = _launch(space)
+        off_box[int(np.flatnonzero(~box)[0]), 0, _GRID.active_mask] = 1e-300
+        with pytest.raises(TranslationError, match="outside their product box"):
+            _assemble(kind, space=space, launch=off_box)
+
+
+def _off_mask_case():
+    """A line whose steep samples at low frequency fall below the cutoff, in the box."""
+    thresholds = dataclasses.replace(_THRESHOLDS, cutoff_fraction=1.4)
+    medium = uniaxial_medium(1.66, 1.55)
+    orientation = CrystalOrientation.from_wave_normal(1.2, 0.0)
+    return thresholds, medium, orientation, LineGrid(8e-6, 16)
+
+
+def test_off_mask_case_has_off_mask_samples_in_the_box():
+    thresholds, medium, orientation, space = _off_mask_case()
+    branches = crystal.branch_tiles(
+        medium, orientation, _GRID, space, frame=_FRAME, thresholds=thresholds
+    )
+    box = crystal.product_box(space, thresholds.product_margin)
+    off = ~branches.admitted & _GRID.active_mask
+    assert np.count_nonzero(off[box]) > 0
+
+
+def test_assemble_crystal_refuses_a_launch_off_the_mask_in_the_band():
+    # SEP 8 section 4.5: an admitted column's sample below the cutoff, in the band and
+    # in the box, is off the mask.
+    thresholds, medium, orientation, space = _off_mask_case()
+    branches = crystal.branch_tiles(
+        medium, orientation, _GRID, space, frame=_FRAME, thresholds=thresholds
+    )
+    box = crystal.product_box(space, thresholds.product_margin)
+    column, bin_ = np.argwhere(~branches.admitted & _GRID.active_mask & box[:, None])[0]
+    launch = np.zeros((space.n_columns, 2, _GRID.n_omega), complex)
+    launch[column, 0, bin_] = 1.0
+    with pytest.raises(TranslationError, match="1 sample"):
+        _assemble(
+            "line",
+            space=space,
+            medium=medium,
+            orientation=orientation,
+            thresholds=thresholds,
+            launch=launch,
+        )
+
+
+class _SpyMedium(SpatialMedium):
+    """A reference medium that records the attributes read once it is armed."""
+
+    def __getattribute__(self, name: str):
+        reads = object.__getattribute__(type(self), "reads")
+        # Only reads from outside the object: its own methods read their own fields.
+        caller = sys._getframe(1).f_locals.get("self")
+        if reads is not None and not name.startswith("__") and caller is not self:
+            reads.append(("medium", name))
+        return object.__getattribute__(self, name)
+
+    reads: list[tuple[str, str]] | None = None
+
+
+class _SpyDispersion(SpatialDispersion):
+    """A reference dispersion that records the attributes read once it is armed."""
+
+    def __getattribute__(self, name: str):
+        reads = object.__getattribute__(type(self), "reads")
+        # Only reads from outside the object: its own methods read their own fields.
+        caller = sys._getframe(1).f_locals.get("self")
+        if reads is not None and not name.startswith("__") and caller is not self:
+            reads.append(("dispersion", name))
+        return object.__getattribute__(self, name)
+
+    reads: list[tuple[str, str]] | None = None
+
+
+def test_transverse_design_reads_only_the_grid_and_the_index():
+    # SEP 8 section 6.4 with SEP 40: the scalar transverse design of a crystal reads
+    # the reference dispersion's time grid and its medium's index alone, so the
+    # reference medium standing in for the crystal sets nothing else.
+    space = _COLLAR_LINE
+    reference = assembly._reference_dispersion(_MEDIUM, _GRID, _FRAME)
+    medium = _SpyMedium(material=reference.medium.material)
+    spy = _SpyDispersion(medium, reference.grid, reference.frame)
+    launch = _launch(space)
+    reads: list[tuple[str, str]] = []
+    _SpyMedium.reads = _SpyDispersion.reads = reads
+    try:
+        design = resolve_transverse(_SPATIAL, space, spy, launch, _LENGTH)
+        checked = checked_design(design, space, spy, launch, _LENGTH)
+    finally:
+        _SpyMedium.reads = _SpyDispersion.reads = None
+    assert design.has_collar
+    assert checked.check  # the design check ran
+    assert {name for owner, name in reads if owner == "dispersion"} == {
+        "grid",
+        "medium",
+    }
+    assert {name for owner, name in reads if owner == "medium"} <= {
+        "index",
+        "parameter_paths",
+    }
+    assert ("medium", "index") in reads
+
+
+def test_reference_dispersion_takes_the_least_index_at_the_frame():
+    # The least principal index at the frame's frequency: 1.5 of (1.5, 1.6, 1.7), and
+    # 1.55 of the uniaxial (1.66, 1.55) at a branch frame's wavelength.
+    reference = assembly._reference_dispersion(_MEDIUM, _GRID, _FRAME)
+    assert reference.medium.material is _MEDIUM.permittivity[0]
+    uniaxial = uniaxial_medium(1.66, 1.55)
+    frame = CrystalFrame.branch("slow", wavelength=1e-6)
+    reference = assembly._reference_dispersion(uniaxial, _GRID, frame)
+    assert reference.medium.material is uniaxial.permittivity[2]
+
+
+@pytest.mark.parametrize(
+    ("kind", "specification"),
+    [("line", _SPATIAL), ("cartesian", SpatialAbsorber(real_space=False))],
+)
+def test_transverse_ramp_enters_the_operator_and_the_tables(kind, specification):
+    # SEP 8 section 6.4 with SEP 40: the design's ramp is the tables' transverse rate
+    # exactly, the operator carries half of it as a power rate, and the collar, when
+    # one is asked for, is the transform's real-space absorber. The Cartesian grid of
+    # 16 x 8 has no room for a collar and takes the ramp alone.
+    space = _COLLAR_LINE if kind == "line" else _space(kind)
+    problem, request = _assemble(kind, space=space, spatial_absorber=specification)
+    bare, _ = _assemble(kind, space=space)
+    design = problem.route.transverse
+    assert design is not None
+    assert design.has_collar == specification.real_space
+    tables = problem.route.tables
+    assert np.array_equal(tables.transverse_rate, design.ramp_rate)
+    assert np.any(design.ramp_rate > 0.0)
+    # With no spectral absorber, D = -i (k_z - beta1 omega) - alpha_T / 2 on the band:
+    # the real part is exactly minus half the ramp, the imaginary part the bare one's.
+    active = _GRID.active_mask
+    with_ramp = problem.linear.phi_constant[..., active]
+    without = bare.linear.phi_constant[..., active]
+    on_mask = np.broadcast_to(tables.admitted[:, None, active], with_ramp.shape)
+    half = np.broadcast_to((design.ramp_rate / 2)[:, None, None], with_ramp.shape)
+    assert np.array_equal(with_ramp.real[on_mask], -half[on_mask])
+    assert np.array_equal(with_ramp.imag, without.imag)
+    geometry = problem.route.transform.geometry
+    collar = (
+        np.zeros(space.n_columns) if design.collar_rate is None else design.collar_rate
+    )
+    assert np.array_equal(geometry.absorber_rate, collar)
+    assert np.any(geometry.absorber_rate > 0.0) == specification.real_space
+    # The collar's crossing limit holds the largest step (SEP 40 section 4.7).
+    assert request.stepper.dz_max <= design.crossing_step
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_split_crossing_reads_the_admitted_samples(kind):
+    # SEP 8 section 6.4: under the split temporal collar the walk-off is read on the
+    # sample mask, and the launch's occupancy with unit column weights.
+    problem, request = _assemble(
+        kind, absorber=absorber(_GRID), absorber_scheme="split_step"
+    )
+    crossing = problem.split_crossing
+    assert crossing is not None
+    tables = problem.route.tables
+    buckets, fastest = walk_off_buckets(
+        problem.linear, _GRID.omega, _GRID.active_mask, admitted=tables.admitted
+    )
+    assert np.array_equal(crossing.buckets, buckets)
+    assert crossing.fastest == fastest
+    occupancy = crossing.occupancy(problem.initial.field0, None)
+    assert np.array_equal(
+        occupancy,
+        SplitCrossing(buckets, crossing.width).occupancy(problem.initial.field0, None),
+    )
+    assert crossing.launch_limit == crossing.limit(occupancy)
+    assert request.stepper.dz_max == min(_LENGTH / 8, crossing.launch_limit)
+    assert np.array_equal(tables.spectral_rate, absorber(_GRID).spectral_rate)
+
+
+def test_split_crossing_limit_is_the_physical_walk_off_on_the_mask():
+    # SEP 8 section 6.4. The off-mask samples of the dense operator are real, so a
+    # difference across the mask's edge reads the whole k_z - beta1 omega as a phase
+    # slope. Read on the mask, the fastest occupied rate is the physical one.
+    #
+    # Expected value: the launch fills branch 0, the slow (ordinary, n_o = 1.66)
+    # branch, on every admitted sample in the box. Its root is
+    # k_z = sqrt(n_o^2 omega^2 / c^2 - q^2), so its walk-off against the frame is
+    # |n_o^2 omega / (c^2 k_z) - beta1|, largest near the cutoff. The bins take the
+    # fastest of both branches; the extraordinary is slower here. The limit is
+    # factor * width / rate at that rate's bucket, whose edges are 10^(9/128) apart:
+    # the tolerance is one bucket, which also covers the centred difference's
+    # departure from the derivative.
+    thresholds, medium, orientation, space = _off_mask_case()
+    beta1 = 1.6 / C
+    frame = CrystalFrame.direct(beta1)
+    branches = crystal.branch_tiles(
+        medium, orientation, _GRID, space, frame=frame, thresholds=thresholds
+    )
+    box = crystal.product_box(space, thresholds.product_margin)
+    occupied = branches.admitted & box[:, None]
+    launch = np.zeros((space.n_columns, 2, _GRID.n_omega), complex)
+    launch[:, 0, :] = occupied
+    problem, _ = _assemble(
+        "line",
+        space=space,
+        medium=medium,
+        orientation=orientation,
+        thresholds=thresholds,
+        frame=frame,
+        launch=launch,
+        absorber=absorber(_GRID),
+        absorber_scheme="split_step",
+        dz_max=1.0,
+    )
+    crossing = problem.split_crossing
+    assert crossing is not None
+    q = problem.route.tables.q[:, 0]
+    omega = _GRID.omega[None, :]
+    # Unoccupied samples take a placeholder root of 1 rad/m, never read.
+    k_z = np.sqrt(np.where(occupied, (1.66 * omega / C) ** 2 - q[:, None] ** 2, 1.0))
+    rate = np.abs(1.66**2 * omega / (C**2 * k_z) - beta1)
+    fastest = float(np.max(rate[occupied]))
+    expected = crossing.factor * crossing.width / fastest
+    bucket = 10.0 ** (9.0 / 128.0)
+    assert expected / bucket <= crossing.launch_limit <= expected * bucket
+
+    # Without the mask the edges read spurious fast rates and the limit falls short.
+    buckets, fastest_any = walk_off_buckets(
+        problem.linear, _GRID.omega, _GRID.active_mask
+    )
+    unmasked = SplitCrossing(buckets, crossing.width, fastest=fastest_any)
+    unmasked_limit = unmasked.limit(unmasked.occupancy(problem.initial.field0, None))
+    assert unmasked_limit < expected / bucket
+    assert split_bucket_rates(fastest_any)[0] >= split_bucket_rates()[0]
+    assert math.isfinite(unmasked_limit)
+
+
+def test_assemble_crystal_refuses_statistics_through_validation():
+    # SEP 8 section 6.5: statistics wait for their own phase; the entry point does not
+    # build a problem the contract refuses.
+    with pytest.raises(TranslationError, match="statistics"):
+        _assemble("plane_wave", stats_spec=StatsSpec(names=("energy",)))
