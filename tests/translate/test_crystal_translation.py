@@ -759,9 +759,9 @@ def _seam(responses: object, grids: object) -> PropagationProblem:
 def test_crystal_prefactor_storage():
     # SEP 8 section 6.8: the prefactor is one value per bin broadcast over columns and
     # branches, held as a C-contiguous copy because every seam array but the initial
-    # state must be (kernel contract section 1); 16 B per sample, and the compiled
-    # responses' prefactor_constant is a second copy of its own: 32 B per sample in
-    # all, 64 B with the operator's D beside it.
+    # state must be (kernel contract section 1): 32 B per sample (one column and bin,
+    # two branches of complex128), and the compiled responses' prefactor_constant is a
+    # second copy of its own, 64 B per sample in all.
     n_modes = 128
     prefactor = crystal.crystal_prefactor(_GRID, n_modes, z_max=_Z_MAX, margin=_MARGIN)
     coefficients = prefactor.coefficients

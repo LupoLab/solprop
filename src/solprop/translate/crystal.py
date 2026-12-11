@@ -769,9 +769,9 @@ def crystal_prefactor(
     :func:`crystal_prefactor_values` of the grid's bins. The coefficients are a
     C-contiguous copy of that vector broadcast to (n_modes, 2, n_omega), not a
     zero-stride view: every array crossing the seam but the initial state must be
-    C-contiguous (kernel contract section 1). It is 16 B per sample, and the compiled
-    responses hold a second copy as their constant prefactor: 32 B per sample for the
-    prefactor, 64 B with the operator's ``D`` beside it (SEP 8 section 6.8).
+    C-contiguous (kernel contract section 1). It is 32 B per sample (one column and
+    bin, two branches of complex128), and the compiled responses hold a second copy as
+    their constant prefactor: 64 B per sample in all (SEP 8 section 6.8).
 
     Parameters
     ----------
