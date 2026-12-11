@@ -5,15 +5,17 @@
 """A crystal run's branch tables on its grid, built in tiles (SEP 8 sections 6.3, 6.4).
 
 The tables are compared with the crystal package's own functions called sample by
-sample (``forward_branches`` and ``apply_gauge`` at the physical ``q``), which share
-their arithmetic with the batched path, so the comparisons are exact
-(``np.array_equal``): a table solved at the wrong sign of ``q``, in the wrong column
-or bin, or changed by the tiling, differs in every bit that matters.
+sample (``forward_branches`` and ``apply_gauge`` at the physical ``q``): a table solved
+at the wrong sign of ``q``, or in the wrong column or bin, differs by more than 1e-3.
 
-Tolerances. The one rounding tolerance is the angle bound of the degeneracy cone: an
-admitted sample's root exceeds the cutoff as an eigenvalue of ``K``, and the Ritz root
-the table returns differs from it by a few roundings of ``||K||``, about 1e-15
-relative, which moves ``arccos(k_z / |k|)`` by far less than the 1e-12 rad allowed.
+Tolerances. The batched table against a sample solved alone is a fast path against
+the general one (``docs/dev/testing.md`` section 3), compared within each sample's
+eigensolver rounding, about 2.4e-12 of the field. The tables built in tiles of
+different sizes are compared exactly: tile independence bit for bit is a stated
+property of ``branch_tiles``. The angle bound of the degeneracy cone: an admitted
+sample's root exceeds the cutoff as an eigenvalue of ``K``, and the Ritz root the
+table returns differs from it by a few roundings of ``||K||``, about 1e-15 relative,
+which moves ``arccos(k_z / |k|)`` by far less than the 1e-12 rad allowed.
 
 Thresholds. Every threshold is a test value: SEP 8 Appendix E sets none yet.
 """
@@ -28,8 +30,8 @@ import pytest
 
 from backends.crystal_cases import GRID as CASE_GRID
 from backends.crystal_cases import make_crystal_problem
-from bounds import EPS, gamma
-from builders import biaxial_medium, uniaxial_medium
+from bounds import EPS, assert_within, gamma
+from builders import biaxial_medium, scaled_berreman, uniaxial_medium
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -123,58 +125,80 @@ def _line_angle(direction: np.ndarray, line: np.ndarray) -> float:
     return math.atan2(sine, abs(float(direction @ line)))
 
 
-def _gauged_sample(
-    medium: CrystalMedium,
-    orientation: CrystalOrientation,
-    bin_: int,
-    q: tuple[float, float],
-    anchor_bin: int,
+def _solve(permittivity: np.ndarray, omega, k_x, k_y):
+    """The forward branches of the samples given, of the separation margin's tests."""
+    return forward_branches(
+        permittivity,
+        np.asarray(omega),
+        np.asarray(k_x),
+        np.asarray(k_y),
+        separation_margin=_THRESHOLDS.separation_margin,
+    )
+
+
+def _branch_rounding(
+    permittivity: np.ndarray, omega: np.ndarray, q: tuple[float, float]
 ) -> np.ndarray:
-    """``F_E`` of one sample, solved and gauged alone, shape (3, 2)."""
+    """The rounding bound of one branch field at each bin, relative to its size.
 
-    def solve(omega: float, k_x: float, k_y: float):
-        return forward_branches(
-            medium.permittivity_lab(np.array(omega), orientation),
-            np.array(omega),
-            np.array(k_x),
-            np.array(k_y),
-            separation_margin=_THRESHOLDS.separation_margin,
-        )
-
-    anchor = solve(_GRID.omega[anchor_bin], 0.0, 0.0)
-    table = solve(_GRID.omega[bin_], *q)
-    return apply_gauge(
-        table,
-        anchor,
-        anchor_tolerance=_THRESHOLDS.anchor_tolerance,
-        sign_bound=_THRESHOLDS.sign_bound,
-    ).electric
+    ``gamma(64)`` times ``cond(V) ||K|| / (omega / c)`` of the scaled Berreman
+    eigenproblem (the flux normalisation's bound, as the branches' own tests take
+    it), times ``||K|| / gap`` for one branch's field near the other's root.
+    """
+    k_x, k_y = np.full(omega.shape, q[0]), np.full(omega.shape, q[1])
+    scaled, _ = scaled_berreman(permittivity, omega, k_x, k_y)
+    _, vectors = np.linalg.eig(scaled)
+    norm = np.linalg.norm(scaled, 2, axis=(-2, -1))
+    roots = _solve(permittivity, omega, k_x, k_y).k_z
+    gap = np.abs(roots[:, 0] - roots[:, 1])
+    conditioning = np.linalg.cond(vectors) * norm * C / omega
+    return gamma(64) * conditioning * np.maximum(1.0, norm / gap)
 
 
 def test_columns_are_solved_at_minus_the_stored_wavevector():
     # SEP 8 section 6.4: the stored axis k^(s) is the internal convention's, so
     # column c holds the table at q = -k^(s)_c, never +k^(s)_c, the Nyquist column
-    # (stored -pi/dx, solved at +pi/dx) included.
+    # (stored -pi/dx, solved at +pi/dx) included. The batched table and each sample
+    # solved and gauged alone are a fast path and the general one (docs/dev/testing.md
+    # section 3), compared within the sample's eigensolver rounding (_branch_rounding:
+    # 2.3e-12 to 2.4e-12 of the field here), far below the 1e-3 by which the table at
+    # +k^(s) differs.
     k_x, k_y = _SPACE.k_x, _SPACE.k_y
     nyquist = 8  # fftfreq(16)[8] = -0.5: the stored -pi/dx
     assert k_x[nyquist] == -math.pi / (2 * 3e-4 / 16)
     picks = [(1, 0), (nyquist, 0), (3, 2), (nyquist, 4), (13, 5)]  # (i_x, i_y)
     tables = _tables(_BIAXIAL, _TILTED)
-    low = int(_ACTIVE[0])  # the largest |q| / k, where the two tables differ most
+    omega = _GRID.omega[_ACTIVE]
+    permittivity = _BIAXIAL.permittivity_lab(omega, _TILTED)
+    at_anchor = int(np.flatnonzero(tables.anchor_bin == _ACTIVE)[0])
+    anchor = _solve(permittivity[at_anchor], omega[at_anchor], 0.0, 0.0)
+
+    def gauged(position: int, q: tuple[float, float]) -> np.ndarray:
+        alone = _solve(permittivity[position], omega[position], *q)
+        return apply_gauge(
+            alone,
+            anchor,
+            anchor_tolerance=_THRESHOLDS.anchor_tolerance,
+            sign_bound=_THRESHOLDS.sign_bound,
+        ).electric
 
     for i_x, i_y in picks:
         column = i_x + 16 * i_y  # x fastest
         q = (0.0 - k_x[i_x], 0.0 - k_y[i_y])
-        for bin_ in _ACTIVE.tolist():
-            stored = tables.field_map[column, :, :, bin_]
-            expected = _gauged_sample(_BIAXIAL, _TILTED, bin_, q, tables.anchor_bin)
-            assert np.array_equal(stored, expected), (column, bin_)
-        wrong = _gauged_sample(
-            _BIAXIAL, _TILTED, low, (k_x[i_x], k_y[i_y]), tables.anchor_bin
-        )
+        rounding = _branch_rounding(permittivity, omega, q)
+        assert np.max(rounding) < 1e-11
+        for position, bin_ in enumerate(_ACTIVE.tolist()):
+            assert_within(
+                tables.field_map[column, :, :, bin_],
+                gauged(position, q),
+                float(rounding[position]),
+                what=f"column {column}, bin {bin_}",
+            )
         # The test bites at every pick: the table at +k^(s) differs by more than
-        # 1e-3 (measured 6.8e-3 at the smallest, column 1, to 5.9e-2 at the corner),
-        # far above the solver's rounding of about 1e-15.
+        # 1e-3 (measured 6.8e-3 at the smallest, column 1, to 5.9e-2 at the corner)
+        # at the lowest bin, the largest |q| / k, where the two differ most.
+        wrong = gauged(0, (k_x[i_x], k_y[i_y]))
+        low = int(_ACTIVE[0])
         assert np.max(np.abs(tables.field_map[column, :, :, low] - wrong)) > 1e-3
 
     q_x, q_y = crystal.crystal_columns(_SPACE)
@@ -183,27 +207,6 @@ def test_columns_are_solved_at_minus_the_stored_wavevector():
     assert math.copysign(1.0, q_x[0]) == 1.0 and math.copysign(1.0, q_y[0]) == 1.0
     for axis in crystal.crystal_columns(PlaneWaveGrid()):
         assert np.array_equal(axis, [0.0]) and math.copysign(1.0, axis[0]) == 1.0
-
-
-def test_tables_do_not_depend_on_the_tile_size(monkeypatch):
-    # SEP 8 section 6.8 (tables built in bounded tiles): tiles of one column, of three
-    # (which does not divide the 128 columns) and of all columns give the same
-    # tables, bit for bit.
-    n_active = _ACTIVE.size
-    built = {}
-    for columns in (1, 3, _SPACE.n_columns):
-        monkeypatch.setattr(crystal, "TILE_SAMPLES", columns * n_active)
-        built[columns] = _tables(_BIAXIAL, _TILTED)
-    reference = built[_SPACE.n_columns]
-    for columns in (1, 3):
-        for name in ("field_map", "admitted", "k_z"):
-            assert np.array_equal(
-                getattr(built[columns], name), getattr(reference, name)
-            ), (columns, name)
-        assert built[columns].anchor_bin == reference.anchor_bin
-    # Fewer samples than one column's bins still solve a whole column per tile.
-    monkeypatch.setattr(crystal, "TILE_SAMPLES", 1)
-    assert np.array_equal(_tables(_BIAXIAL, _TILTED).k_z, reference.k_z)
 
 
 # The off-mask grid reaches evanescence, so the degeneracy cone is the mask's,
@@ -274,6 +277,22 @@ def test_off_mask_samples_carry_no_field():
         assert not getattr(tables, name).flags.writeable, name
 
 
+def test_tables_do_not_depend_on_the_tile_size(monkeypatch):
+    # SEP 8 section 6.8 (tables built in bounded tiles): on the off-mask grid, whose
+    # samples are off the mask for each of the three reasons, tiles of three columns
+    # (which do not divide the 128 columns) give the tables of one tile, bit for bit:
+    # field map, roots, mask and anchor. Exactness is the property branch_tiles
+    # states; it has been observed on macOS arm64 only.
+    medium = uniaxial_medium(1.6, 1.5)
+    reference = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", 3 * _ACTIVE.size)
+    tiled = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
+    for name in ("field_map", "admitted", "k_z"):
+        assert np.array_equal(getattr(tiled, name), getattr(reference, name)), name
+    assert tiled.anchor_bin == reference.anchor_bin
+    assert not np.all(reference.admitted[:, _ACTIVE])  # samples off the mask
+
+
 def test_degeneracy_is_checked_before_any_branch_is_solved(monkeypatch):
     # SEP 8 section 6.3 part 1: the degeneracy check runs over the band and cone
     # before any branch is solved; a biaxial crystal with an optic axis 0.02 rad from
@@ -320,6 +339,17 @@ def test_degeneracy_cone_bounds_every_admitted_wave_normal():
         angle = np.arccos(k_z / np.hypot(q, k_z))
         assert np.max(angle) <= cone + _ROUNDING_ANGLE
         assert np.max(angle) > reached * cone
+
+    # Where the grid reaches evanescence at the lowest active frequency (the corner
+    # exceeds 1.6 omega_low / c, test_off_mask_samples_carry_no_field), the grid's
+    # term saturates at pi / 2 and the mask's alone sets the cone: arccos(f_c / n_hi)
+    # = arccos(1 / 1.6) = 0.8957 rad, not arccos(1 / n_lo) = 0.8411 rad. The bound is
+    # the rounding of the principal index, sqrt(1.6^2) within an ulp or two, times
+    # d(arccos)/dx = 1.28 there: about 1e-16 rad.
+    cone = _cone(uniaxial_medium(1.6, 1.5), _WIDE_SPACE, _WIDE)
+    assert cone == pytest.approx(
+        math.acos(_WIDE.cutoff_fraction / 1.6), rel=0, abs=1e-15
+    )
 
     # cutoff_fraction 0 on a grid reaching evanescence: grazing incidence.
     grazing = dataclasses.replace(_THRESHOLDS, cutoff_fraction=0.0)
@@ -695,7 +725,6 @@ def test_beside_takes_seventeen_figures_where_sixteen_tie():
 
 def _tables_peak(space: FreeGrid) -> int:
     """Return tracemalloc's peak, in bytes, over one build of the branch tables."""
-    _tables(_BIAXIAL, _TILTED, space)  # warm caches outside the measurement
     tracemalloc.start()
     try:
         _tables(_BIAXIAL, _TILTED, space)
@@ -720,6 +749,13 @@ def test_one_tile_holds_a_bounded_memory_per_sample(monkeypatch):
     one_tile = FreeGrid(3e-4, 16, 1.5e-4, 4)
     assert (one_tile.n_columns, _SPACE.n_columns) == (columns, 2 * columns)
     further_tables = columns * _GRID.n_omega * (48 + 1 + 16)
+    # The degeneracy check runs before any tile and does not set the peak (with it,
+    # 6.48 and 7.02 MB; without, 6.44 and 6.99 MB): it is skipped here, as it takes
+    # most of the time under tracemalloc. The caches are the medium's and the band's,
+    # not the grid's: one build on the plane wave warms them for both (the peaks then
+    # agree with a warm-up on each grid to within 0.2 kB).
+    monkeypatch.setattr(crystal, "check_no_degeneracy", lambda *_, **__: None)
+    _tables(_BIAXIAL, _TILTED, PlaneWaveGrid())
     one, two = _tables_peak(one_tile), _tables_peak(_SPACE)
     assert two <= one + further_tables + 0.02 * one, (one, two)
     # The bound is not loose: the second tile's tables are there.

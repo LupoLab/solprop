@@ -396,9 +396,14 @@ _IMPEDANCE_SCALE = np.array([1.0, 1.0, 1.0 / (EPS0 * C), 1.0 / (EPS0 * C)])
 
 
 def scaled_berreman(
-    permittivity: np.ndarray, omega: float, k_x: float, k_y: float
+    permittivity: np.ndarray,
+    omega: np.ndarray | float,
+    k_x: np.ndarray | float,
+    k_y: np.ndarray | float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the Berreman ``K`` with ``Z0 H`` in place of ``H``, and ``C`` unscaled.
+
+    One sample, or a batch whose arrays broadcast together.
 
     The similarity ``S K S^-1``, ``S = diag(1, 1, Z0, Z0)``, puts every entry of ``K``
     on the scale ``omega / c``, as the solver does before its eigensolve.
