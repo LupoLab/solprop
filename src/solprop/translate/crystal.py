@@ -45,7 +45,7 @@ from solprop.crystal.branches import (
 from solprop.crystal.frame import CrystalFrame
 from solprop.crystal.gauge import apply_gauge, check_no_degeneracy
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
-from solprop.crystal.thresholds import CrystalThresholds
+from solprop.crystal.thresholds import _PRODUCT_LIMIT, CrystalThresholds
 from solprop.exceptions import SignAmbiguityError, TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 from solprop.translate.chebyshev import PiecewiseChebyshev
@@ -79,9 +79,10 @@ A tile is a whole number of columns, at least one, so a column with more active 
 than this is solved alone. The tables do not depend on it, bit for bit; it bounds
 the memory of one tile's intermediates and nothing else. Measured with
 :mod:`tracemalloc` over one tile's masked branches and gauge, the peak is about
-1.1 kB per sample (1112 B at 1328, 10624 and 84992 samples), of which about 275 B
-outlive the calls until the tile is scattered: about 290 MB for a full tile, on top
-of the tables themselves (65 B per sample of the whole grid).
+1.1 kB per sample (1112 B at 1328, 10624 and 84992 samples): about 290 MB for a full
+tile, on top of the tables themselves (65 B per sample of the whole grid). Of it,
+about 275 B per sample outlive the calls until the tile is scattered. No test pins
+the figure per sample: the tests bound a run of two tiles against one.
 """
 
 
@@ -202,8 +203,8 @@ def product_box(
     >>> product_box(PlaneWaveGrid(), 2.0 / 3.0)
     array([ True])
     """
-    # The same bound as the thresholds' own check: the float nearest 2/3 is admitted.
-    if not (math.isfinite(product_margin) and 0.0 < product_margin <= 2.0 / 3.0):
+    # The thresholds' own bound, checked again for a margin given here as a number.
+    if not (math.isfinite(product_margin) and 0.0 < product_margin <= _PRODUCT_LIMIT):
         msg = f"product_margin must be finite and in (0, 2/3], got {product_margin!r}"
         raise TranslationError(msg)
     k_x, k_y = np.abs(space.k_x), np.abs(space.k_y)
@@ -829,7 +830,8 @@ def crystal_prefactor(
     zero-stride view: every array crossing the seam but the initial state must be
     C-contiguous (kernel contract section 1). It is 32 B per sample (one column and
     bin, two branches of complex128), and the compiled responses hold a second copy as
-    their constant prefactor: 64 B per sample in all (SEP 8 section 6.8). Building it
+    their constant prefactor: 64 B per sample in all (not counted in SEP 8 section
+    6.8). Building it
     holds no other full-size volume: the peak, measured with :mod:`tracemalloc`, is
     the 32 B per sample held.
 
