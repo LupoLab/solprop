@@ -295,3 +295,92 @@ def test_frame_refusals() -> None:
             _TILTED,
             separation_margin=0.0,
         )
+
+
+# A biaxial crystal cut along principal axis 1 (theta = pi/2, phi = 0): axes 2 and 3
+# are both normal to the laboratory z axis, so a polarisation label needs the plane's
+# normal named. With normal 2 the in-plane wave is polarised along axis 3 (n_3 = 1.7).
+_ALONG_AXIS_1 = CrystalOrientation.from_wave_normal(math.pi / 2, 0.0)
+
+
+def test_frame_carries_its_plane_normal() -> None:
+    """Section 5.4: the plane normal names the branch, so the frame holds it."""
+    frame = CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH, plane_normal_axis=2)
+    assert frame.plane_normal_axis == 2
+    assert "plane_normal_axis=2" in repr(frame)
+    assert (
+        CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH).plane_normal_axis
+        is None
+    )
+    assert CrystalFrame.direct(5e-9).plane_normal_axis is None
+    # A NumPy integer is an axis number and is stored as a Python int. The test
+    # session's annotation check would refuse it before the constructor's own check.
+    numpy_axis = object.__new__(CrystalFrame)
+    unchecked(CrystalFrame.__init__)(
+        numpy_axis, "in_plane", _WAVELENGTH, None, np.int64(3)
+    )
+    stored = numpy_axis.plane_normal_axis
+    assert stored == 3
+    assert type(stored) is int
+
+
+@pytest.mark.parametrize("axis", [0, 4, -1, 2.0, True])
+def test_frame_refuses_a_plane_normal_that_is_no_axis(axis: object) -> None:
+    """Section 5.4: the plane normal is principal axis 1, 2 or 3."""
+    with pytest.raises(CrystalError, match=r"^plane_normal_axis must be 1, 2 or 3"):
+        unchecked(CrystalFrame.__init__)(
+            object.__new__(CrystalFrame), "in_plane", _WAVELENGTH, None, axis
+        )
+
+
+@pytest.mark.parametrize(
+    ("label", "wavelength", "group_delay", "kind"),
+    [
+        (None, None, 5e-9, "direct frame"),
+        ("slow", _WAVELENGTH, None, "root-order frame ('slow')"),
+        ("fast", _WAVELENGTH, None, "root-order frame ('fast')"),
+    ],
+)
+def test_frame_field_refuses_a_plane_normal_it_cannot_use(
+    label: str | None, wavelength: float | None, group_delay: float | None, kind: str
+) -> None:
+    """Section 5.4: as the keyword is refused, so is the field, naming the frame."""
+    with pytest.raises(
+        CrystalError,
+        match=rf"^plane_normal_axis must be None for a {re.escape(kind)}, got 2",
+    ):
+        CrystalFrame(label, wavelength, group_delay, 2)  # pyright: ignore[reportArgumentType]
+
+
+def test_frame_plane_normal_gives_the_keyword_delay() -> None:
+    """Section 4.8: the field and the keyword name the same branch, bit for bit."""
+    medium = biaxial_medium(1.5, 1.6, 1.7)
+    for axis, index in ((2, 1.7), (3, 1.6)):
+        held = CrystalFrame.branch(
+            "in_plane", wavelength=_WAVELENGTH, plane_normal_axis=axis
+        )
+        bare = CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH)
+        through_field = _delay(held, medium, _ALONG_AXIS_1)
+        assert through_field == _delay(bare, medium, _ALONG_AXIS_1, axis)
+        # Both, agreeing, are accepted.
+        assert through_field == _delay(held, medium, _ALONG_AXIS_1, axis)
+        assert through_field == pytest.approx(index / C, rel=_ROUNDING)
+
+
+def test_frame_plane_normal_disagreeing_with_the_keyword_is_refused() -> None:
+    """Section 5.4: two different planes for one branch are refused, naming both."""
+    held = CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH, plane_normal_axis=2)
+    with pytest.raises(
+        CrystalError, match=r"plane_normal_axis=3 .* frame's plane_normal_axis 2"
+    ):
+        _delay(held, biaxial_medium(1.5, 1.6, 1.7), _ALONG_AXIS_1, 3)
+
+
+def test_frame_without_a_plane_normal_names_the_frame_field() -> None:
+    """Section 5.4: a principal-axis cut with no plane named says where to name it."""
+    bare = CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH)
+    with pytest.raises(
+        CrystalError,
+        match=r"either plane is principal.*CrystalFrame\.branch\(.*plane_normal_axis",
+    ):
+        _delay(bare, biaxial_medium(1.5, 1.6, 1.7), _ALONG_AXIS_1)

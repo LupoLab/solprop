@@ -48,10 +48,11 @@ from solprop.spatial import EVANESCENT_RATE, SpatialDispersion, SpatialMedium
 from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stats import StatsSpec
 from solprop.stepper import PIController
+from solprop.translate import assembly as general
 from solprop.translate import crystal
 from solprop.translate import crystal_assembly as assembly
 from solprop.translate.linop import walk_off_buckets
-from solprop.translate.problem import validate_run
+from solprop.translate.problem import LOG_DBL_MAX, _walk_arrays, validate_run
 from solprop.translate.routes import CrystalKind
 from solprop.translate.transverse import checked_design, resolve_transverse
 
@@ -406,7 +407,10 @@ def test_transverse_ramp_enters_the_operator_and_the_tables(kind, specification)
     # one is asked for, is the transform's real-space absorber. The Cartesian grid of
     # 16 x 8 has no room for a collar and takes the ramp alone.
     space = _COLLAR_LINE if kind == "line" else _space(kind)
-    problem, request = _assemble(kind, space=space, spatial_absorber=specification)
+    # A largest step of a metre, so that the design's limits are what hold it.
+    problem, request = _assemble(
+        kind, space=space, spatial_absorber=specification, dz_max=1.0
+    )
     bare, _ = _assemble(kind, space=space)
     design = problem.route.transverse
     assert design is not None
@@ -429,8 +433,11 @@ def test_transverse_ramp_enters_the_operator_and_the_tables(kind, specification)
     )
     assert np.array_equal(geometry.absorber_rate, collar)
     assert np.any(geometry.absorber_rate > 0.0) == specification.real_space
-    # The collar's crossing limit holds the largest step (SEP 40 section 4.7).
-    assert request.stepper.dz_max <= design.crossing_step
+    # The ramp's exponent budget and the collar's crossing limit hold the largest
+    # step (SEP 40 sections 4.7 and 6), exactly as the general assembly's rule sets.
+    expected = min(1.0, LOG_DBL_MAX / design.ramp_strength, design.crossing_step)
+    assert expected < 1.0
+    assert request.stepper.dz_max == expected
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -467,10 +474,13 @@ def test_split_crossing_limit_is_the_physical_walk_off_on_the_mask():
     # branch, on every admitted sample in the box. Its root is
     # k_z = sqrt(n_o^2 omega^2 / c^2 - q^2), so its walk-off against the frame is
     # |n_o^2 omega / (c^2 k_z) - beta1|, largest near the cutoff. The bins take the
-    # fastest of both branches; the extraordinary is slower here. The limit is
-    # factor * width / rate at that rate's bucket, whose edges are 10^(9/128) apart:
-    # the tolerance is one bucket, which also covers the centred difference's
-    # departure from the derivative.
+    # fastest of both branches: the extraordinary branch's rate is taken from its
+    # solved roots by the difference of every pair of neighbouring admitted bins
+    # (each centred difference the operator reads is the mean of two of these, so
+    # none exceeds their largest) and asserted slower, so that the ordinary branch
+    # sets the expected value. The limit is factor * width / rate at that rate's
+    # bucket, whose edges are 10^(9/128) apart: the tolerance is one bucket, which
+    # also covers the centred difference's departure from the derivative.
     thresholds, medium, orientation, space = _off_mask_case()
     beta1 = 1.6 / C
     frame = CrystalFrame.direct(beta1)
@@ -501,6 +511,10 @@ def test_split_crossing_limit_is_the_physical_walk_off_on_the_mask():
     k_z = np.sqrt(np.where(occupied, (1.66 * omega / C) ** 2 - q[:, None] ** 2, 1.0))
     rate = np.abs(1.66**2 * omega / (C**2 * k_z) - beta1)
     fastest = float(np.max(rate[occupied]))
+    pairs = occupied[:, :-1] & occupied[:, 1:]
+    phase = branches.k_z[:, 1, :] - beta1 * _GRID.omega
+    slow_rate = np.abs(np.diff(phase, axis=1) / np.diff(_GRID.omega))
+    assert float(np.max(slow_rate[pairs])) < fastest
     expected = crossing.factor * crossing.width / fastest
     bucket = 10.0 ** (9.0 / 128.0)
     assert expected / bucket <= crossing.launch_limit <= expected * bucket
@@ -521,3 +535,136 @@ def test_assemble_crystal_refuses_statistics_through_validation():
     # build a problem the contract refuses.
     with pytest.raises(TranslationError, match="statistics"):
         _assemble("plane_wave", stats_spec=StatsSpec(names=("energy",)))
+
+
+def test_assemble_crystal_operator_is_the_branch_operator():
+    # SEP 8 section 6.4: the assembled operator is crystal_operator rebuilt here from
+    # the branch roots, the spectral absorber's rate (halved on the band), the
+    # evanescent cap off the mask and beta1 on it, exactly: the off-mask case has
+    # samples of all three kinds.
+    thresholds, medium, orientation, space = _off_mask_case()
+    boundary = absorber(_GRID)
+    problem, _ = _assemble(
+        "line",
+        space=space,
+        medium=medium,
+        orientation=orientation,
+        thresholds=thresholds,
+        launch=np.zeros((space.n_columns, 2, _GRID.n_omega), complex),
+        absorber=boundary,
+    )
+    branches = crystal.branch_tiles(
+        medium, orientation, _GRID, space, frame=_FRAME, thresholds=thresholds
+    )
+    tables = problem.route.tables
+    assert np.any(boundary.spectral_rate > 0.0)
+    assert np.array_equal(tables.spectral_rate, boundary.spectral_rate)
+    rebuilt = crystal.crystal_operator(
+        branches.k_z,
+        branches.admitted,
+        omega=_GRID.omega,
+        active=_GRID.active_mask,
+        beta1=_BETA1,
+        spectral_rate=np.asarray(boundary.spectral_rate),
+        transverse_rate=np.zeros(space.n_columns),
+        evanescent_rate=EVANESCENT_RATE,
+        z_max=_LENGTH,
+        margin=0.05,
+    )
+    assert rebuilt.phi_constant is not None
+    assert np.array_equal(problem.linear.phi_constant, rebuilt.phi_constant)
+
+
+def test_assemble_crystal_tables_span_the_run_margin():
+    # Every table along z covers the run and the same margin past its end as the
+    # linear operator: a margin other than the default reaches every one of them.
+    margin = 0.3
+    problem, request = _assemble("line", margin=margin, absorber=absorber(_GRID))
+    validate_run(problem, request)
+    span = float(problem.linear.phi_breakpoints[-1])
+    assert span == _LENGTH * (1.0 + margin)
+    tables = {
+        name: values
+        for name, values in _walk_arrays(problem, None)
+        if name.endswith("breakpoints")
+    }
+    assert {"responses.density.breakpoints", "responses.prefactor.breakpoints"} <= set(
+        tables
+    )
+    for name, values in tables.items():
+        assert float(values[0]) == 0.0, name
+        assert float(values[-1]) == span, name
+
+
+def test_assemble_crystal_names_the_frame_plane_normal():
+    # SEP 8 sections 4.8 and 5.4: a biaxial crystal cut along principal axis 1 (the
+    # non-critical cut, theta = pi/2) puts axes 2 and 3 both normal to z, so a
+    # polarisation-label frame names its plane on the frame. Its optic axes lie in the
+    # plane of axes 1 and 3, about 0.8 rad from z, far outside the line's 0.03 rad
+    # degeneracy cone.
+    orientation = CrystalOrientation.from_wave_normal(math.pi / 2, 0.0)
+    frame = CrystalFrame.branch("in_plane", wavelength=1e-6, plane_normal_axis=2)
+    problem, _ = _assemble("line", orientation=orientation, frame=frame)
+    tables = problem.route.tables
+    assert tables.frame is frame
+    expected = frame_group_delay(
+        frame, _MEDIUM, orientation, separation_margin=_THRESHOLDS.separation_margin
+    )
+    assert tables.beta1 == expected
+    # Polarised along axis 3, n_3 = 1.7, dispersionless: beta1 = 1.7 / c.
+    assert tables.beta1 == pytest.approx(1.7 / C, rel=1e-9)
+    bare = CrystalFrame.branch("in_plane", wavelength=1e-6)
+    with pytest.raises(
+        CrystalError, match=r"CrystalFrame\.branch\(.*plane_normal_axis"
+    ):
+        _assemble("line", orientation=orientation, frame=bare)
+
+
+def _refuse_branch_tiles(*_args: object, **_kwargs: object):
+    raise AssertionError("branch_tiles was called before a cheap refusal")
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"propagator_mode": "tabulate"}, "refuses propagator_mode='tabulate'"),
+        ({"dz_init": 1.0}, "step caps"),
+        ({"dz_min": -1.0}, "step caps"),
+        (
+            {"space": LineGrid(3e-4, 16), "spatial_absorber": SpatialAbsorber()},
+            "collar_fraction",
+        ),
+    ],
+    ids=["tabulate", "dz_init", "dz_min", "transverse design"],
+)
+def test_assemble_crystal_refuses_cheaply_before_the_branch_tables(
+    monkeypatch, changes, match
+):
+    # The refusals that need no branch table are raised before the tables are built,
+    # which on a large grid take seconds to minutes and about 1.1 kB per sample.
+    monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
+    with pytest.raises(TranslationError, match=match):
+        _assemble("line", **changes)
+
+
+def test_split_crossing_rule_matches_the_general_assembly():
+    # The crystal route's split-crossing rule is the general assembly's with a mask:
+    # with every active bin admitted, they agree exactly on the same operator.
+    problem, _ = _assemble(
+        "line", absorber=absorber(_GRID), absorber_scheme="split_step"
+    )
+    active = np.broadcast_to(_GRID.active_mask, (16, _GRID.n_omega))
+    launch = problem.initial.field0
+    ours = assembly._split_crossing(
+        problem.responses, problem.linear, _GRID, launch, active
+    )
+    theirs = general._split_crossing(
+        problem.responses, problem.linear, _GRID, launch, None
+    )
+    assert ours is not None and theirs is not None
+    assert np.array_equal(ours.buckets, theirs.buckets)
+    assert (ours.width, ours.fastest, ours.launch_limit) == (
+        theirs.width,
+        theirs.fastest,
+        theirs.launch_limit,
+    )

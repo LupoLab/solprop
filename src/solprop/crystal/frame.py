@@ -13,6 +13,7 @@ for a medium and orientation.
 """
 
 import math
+import numbers
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
@@ -21,7 +22,7 @@ import numpy as np
 from solprop._validation import choice, positive
 from solprop.constants import C
 from solprop.crystal.branches import forward_branches
-from solprop.crystal.labels import BranchLabel, label_rule, root_of_label
+from solprop.crystal.labels import BranchLabel, LabelRule, label_rule, root_of_label
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.exceptions import CrystalError
 
@@ -68,13 +69,21 @@ class CrystalFrame:
         The group delay per length of a direct frame, the inverse group velocity
         along the laboratory ``z`` axis, in s/m, finite and positive. None for a
         branch frame.
+    plane_normal_axis : int or None, optional
+        For a polarisation label in a biaxial medium, the principal axis (1, 2 or 3)
+        normal to the principal plane the label is taken in, passed to
+        :func:`~solprop.crystal.labels.label_rule`: part of naming the branch when
+        the wave normal lies along a principal axis, where either plane is principal.
+        None (the default) lets the rule take the one plane there is. It must be None
+        for a root-order or a direct frame, on which it has no effect.
 
     Raises
     ------
     CrystalError
         If the three fields are not one of the two combinations above; naming the
-        field, if the label is none of the six, or the wavelength or group delay is
-        not finite and positive.
+        field, if the label is none of the six, the wavelength or group delay is not
+        finite and positive, or `plane_normal_axis` is not 1, 2 or 3 or is given for
+        a root-order or direct frame.
 
     Examples
     --------
@@ -84,11 +93,15 @@ class CrystalFrame:
     ('ordinary', 8e-07, None)
     >>> CrystalFrame.direct(5.4e-9).group_delay
     5.4e-09
+    >>> CrystalFrame.branch(
+    ...     "in_plane", wavelength=8e-7, plane_normal_axis=2).plane_normal_axis
+    2
     """
 
     label: BranchLabel | Literal["slow", "fast"] | None
     wavelength: float | None
     group_delay: float | None
+    plane_normal_axis: int | None = None
 
     def __post_init__(self) -> None:
         """Refuse an inconsistent combination or a value outside its range."""
@@ -117,10 +130,25 @@ class CrystalFrame:
         if self.group_delay is not None:
             delay = positive(self.group_delay, "group_delay", CrystalError)
             object.__setattr__(self, "group_delay", delay)
+        axis = self.plane_normal_axis
+        if axis is not None:
+            _refuse_unusable_plane_normal(self.label, axis)
+            # An integer exactly, as label_rule takes it: a float 2.0 equals 2 but is
+            # no axis number, and a bool is an int to Python but no axis either.
+            if isinstance(axis, bool) or not (
+                isinstance(axis, numbers.Integral) and axis in (1, 2, 3)
+            ):
+                msg = f"plane_normal_axis must be 1, 2 or 3, got {axis!r}"
+                raise CrystalError(msg)
+            object.__setattr__(self, "plane_normal_axis", int(axis))
 
     @classmethod
     def branch(
-        cls, label: BranchLabel | Literal["slow", "fast"], *, wavelength: float
+        cls,
+        label: BranchLabel | Literal["slow", "fast"],
+        *,
+        wavelength: float,
+        plane_normal_axis: int | None = None,
     ) -> "CrystalFrame":
         """Return the frame of a named branch at a wavelength.
 
@@ -132,6 +160,10 @@ class CrystalFrame:
             order ("slow" or "fast").
         wavelength : float
             The vacuum wavelength, in m, finite and positive.
+        plane_normal_axis : int or None, optional
+            For a polarisation label in a biaxial medium, the principal axis normal
+            to the principal plane (1, 2 or 3); see the class's attribute. Default
+            None.
 
         Returns
         -------
@@ -141,8 +173,8 @@ class CrystalFrame:
         Raises
         ------
         CrystalError
-            If `label` is none of the six, or `wavelength` is not finite and
-            positive.
+            If `label` is none of the six, `wavelength` is not finite and positive,
+            or `plane_normal_axis` is not 1, 2 or 3 or is given with a root order.
 
         Examples
         --------
@@ -150,7 +182,7 @@ class CrystalFrame:
         >>> CrystalFrame.branch("slow", wavelength=1.03e-6).label
         'slow'
         """
-        return cls(label, wavelength, None)
+        return cls(label, wavelength, None, plane_normal_axis)
 
     @classmethod
     def direct(cls, group_delay: float) -> "CrystalFrame":
@@ -228,9 +260,12 @@ def frame_group_delay(
         default; checked for every frame, though only a branch frame solves.
     plane_normal_axis : int or None, optional
         For a polarisation label in a biaxial medium, the principal axis normal to
-        the principal plane, passed to :func:`~solprop.crystal.labels.label_rule`.
-        It must be None for a root-order frame ("slow" or "fast") or a direct frame,
-        on which it would have no effect. Default None.
+        the principal plane, passed to :func:`~solprop.crystal.labels.label_rule`;
+        :attr:`CrystalFrame.plane_normal_axis` is the place to name it, and this
+        keyword is kept for callers that name it here. None (the default) takes the
+        frame's. It must be None for a root-order frame ("slow" or "fast") or a
+        direct frame, on which it would have no effect, and must agree with the
+        frame's when both are given.
 
     Returns
     -------
@@ -242,12 +277,15 @@ def frame_group_delay(
     CrystalError
         If `separation_margin` is not finite and positive; naming
         `plane_normal_axis`, its value and the frame's kind, if it is given for a
-        root-order or direct frame; for a branch frame, as
+        root-order or direct frame, and naming both if it disagrees with the
+        frame's; for a branch frame, as
         :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` (a frequency
         outside a model's range) and
         :func:`~solprop.crystal.branches.forward_branches`; and, for a polarisation
         label, as :func:`~solprop.crystal.labels.label_rule` (an isotropic medium, a
-        biaxial one off a principal plane, a wrong `plane_normal_axis`) and
+        biaxial one off a principal plane, a wrong `plane_normal_axis`, and a wave
+        normal along a principal axis with no plane named, a refusal that then
+        names the frame's field) and
         :func:`~solprop.crystal.labels.root_of_label` (a label of the other family).
 
     Examples
@@ -276,19 +314,16 @@ def frame_group_delay(
     1.6
     """
     margin = positive(separation_margin, "separation_margin", CrystalError)
-    if plane_normal_axis is not None and frame.label in (None, "slow", "fast"):
-        # An argument with no effect is refused, as label_rule refuses one for a
-        # uniaxial medium: the caller may have meant a polarisation label.
-        kind = (
-            "a direct frame"
-            if frame.label is None
-            else f"a root-order frame ({frame.label!r})"
-        )
+    if plane_normal_axis is not None:
+        _refuse_unusable_plane_normal(frame.label, plane_normal_axis)
+    held = frame.plane_normal_axis
+    if plane_normal_axis is not None and held is not None and plane_normal_axis != held:
         msg = (
-            f"plane_normal_axis must be None for {kind}, got {plane_normal_axis!r}: "
-            "it applies only to a polarisation label"
+            f"plane_normal_axis={plane_normal_axis!r} disagrees with the frame's "
+            f"plane_normal_axis {held!r}; name the plane once, on the frame"
         )
         raise CrystalError(msg)
+    axis = held if plane_normal_axis is None else plane_normal_axis
     if frame.group_delay is not None:
         return frame.group_delay
     label, wavelength = frame.label, frame.wavelength
@@ -307,9 +342,54 @@ def frame_group_delay(
     if label in ("slow", "fast"):
         root = np.full(2, _ROOT_ORDER[label])
     else:
-        rule = label_rule(medium, orientation, plane_normal_axis=plane_normal_axis)
-        root = root_of_label(rule, table.electric, label)
+        root = root_of_label(
+            _rule(medium, orientation, label, axis), table.electric, label
+        )
     k_z = table.k_z[np.arange(2), root]
     # Sterbenz: the two frequencies are within a factor of two, so their difference
     # is exact, and the quotient is the centred difference of the samples solved.
     return float((k_z[1] - k_z[0]) / (omega[1] - omega[0]))
+
+
+def _refuse_unusable_plane_normal(
+    label: BranchLabel | Literal["slow", "fast"] | None, axis: object
+) -> None:
+    """Refuse a plane normal on a frame that has no polarisation label to read it.
+
+    An argument with no effect is refused, as label_rule refuses one for a uniaxial
+    medium: the caller may have meant a polarisation label.
+    """
+    if label not in (None, "slow", "fast"):
+        return
+    kind = "a direct frame" if label is None else f"a root-order frame ({label!r})"
+    msg = (
+        f"plane_normal_axis must be None for {kind}, got {axis!r}: it applies only "
+        "to a polarisation label"
+    )
+    raise CrystalError(msg)
+
+
+def _rule(
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    label: BranchLabel,
+    axis: int | None,
+) -> LabelRule:
+    """Return the label rule, its refusal of an unnamed plane pointing to the frame.
+
+    Only a biaxial wave normal along a principal axis needs the plane named, and the
+    rule's refusal then says to name it with ``plane_normal_axis``; a frame user names
+    it on the frame.
+    """
+    try:
+        return label_rule(medium, orientation, plane_normal_axis=axis)
+    except CrystalError as refusal:
+        # The rule's one refusal with no axis given that mentions the keyword is the
+        # principal-axis case (labels.label_rule); every other passes through as is.
+        if axis is not None or "plane_normal_axis" not in str(refusal):
+            raise
+        msg = (
+            f"{refusal}: on a frame, CrystalFrame.branch({label!r}, wavelength=..., "
+            "plane_normal_axis=...)"
+        )
+        raise CrystalError(msg) from refusal

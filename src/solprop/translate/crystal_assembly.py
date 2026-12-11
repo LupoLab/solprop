@@ -64,7 +64,7 @@ from solprop.stepper.controller import PIController, default_dz_min
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
-from solprop.stepper.settings import PropagatorMode
+from solprop.stepper.settings import PropagatorMode, StepperSettings
 from solprop.stepper.tableau import DOPRI5, Tableau
 from solprop.translate.assembly import (
     _crossing_clamped,
@@ -133,10 +133,12 @@ def assemble_crystal(
     r"""Turn a χ⁽²⁾ crystal and its launch into a validated kernel problem (SEP 8).
 
     In order: the refusals below; the frame's group delay
-    (:func:`~solprop.crystal.frame_group_delay`); the branch tables
-    (:func:`~solprop.translate.crystal.branch_tiles`); on a line or Cartesian grid
-    with a `spatial_absorber`, the transverse design (SEP 40); the spectral
-    absorber's rate; the dense operator
+    (:func:`~solprop.crystal.frame_group_delay`); on a line or Cartesian grid with a
+    `spatial_absorber`, the transverse design (SEP 40); the step sizes and the
+    propagator mode, checked as the stepper settings and the contract check them,
+    so that these refusals come before the costly tables; the branch tables
+    (:func:`~solprop.translate.crystal.branch_tiles`); the spectral absorber's
+    rate; the dense operator
     (:func:`~solprop.translate.crystal.crystal_operator`) and the prefactor
     (:func:`~solprop.translate.crystal.crystal_prefactor`); the transform; the
     compiled responses, which hold no response but the prefactor; the route's
@@ -281,9 +283,8 @@ def assemble_crystal(
     beta1 = frame_group_delay(
         frame, medium, orientation, separation_margin=thresholds.separation_margin
     )
-    branches = branch_tiles(
-        medium, orientation, grid, space, frame=frame, thresholds=thresholds
-    )
+    # The transverse design and the stepper's own checks need no branch table, which
+    # costs about 1.1 kB per sample at its peak: their refusals come first.
     design = None
     if spatial_absorber is not None:
         # A plane wave with a spatial absorber was refused above.
@@ -291,6 +292,26 @@ def assemble_crystal(
         design = _transverse_design(
             spatial_absorber, space, medium, grid, frame, state, z_max
         )
+    dz_max, dz_init = _crossing_clamped(design, dz_max, dz_init)
+    dz_min = default_dz_min(z_max) if dz_min is None else dz_min
+    PropagationProblem._check_propagator_mode(
+        "crystal",
+        StepperSettings(
+            tableau,
+            controller,
+            dz_min,
+            dz_max,
+            dz_init,
+            DEFAULT_STRETCH,
+            schedule,
+            planes,
+            propagator_mode,
+            integrator=integrator,
+        ),
+    )
+    branches = branch_tiles(
+        medium, orientation, grid, space, frame=frame, thresholds=thresholds
+    )
     transverse = hold(
         np.zeros(n_columns)
         if design is None
@@ -379,14 +400,13 @@ def assemble_crystal(
         region=controller.region,
         harmonic_carrier=False,
     )
-    dz_max, dz_init = _crossing_clamped(design, dz_max, dz_init)
     crossing = _split_crossing(compiled, linear, grid, state, admitted)
     dz_max, dz_init = _split_clamped(crossing, schedule, dz_max, dz_init)
     settings = _stepper_settings(
         linear,
         tableau=tableau,
         controller=controller,
-        dz_min=default_dz_min(z_max) if dz_min is None else dz_min,
+        dz_min=dz_min,
         dz_max=dz_max,
         dz_init=dz_init,
         stretch=DEFAULT_STRETCH,
