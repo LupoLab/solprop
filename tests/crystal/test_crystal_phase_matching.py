@@ -1450,9 +1450,26 @@ def _isotropic_by_identity():
     [
         (_dispersive_uniaxial, ("ordinary", 0, 1), 0.0, "not a mix"),
         (_dispersive_uniaxial, (0, 0, "extraordinary"), 0.0, "not a mix"),
-        (_biaxial_plane, _PLANE_LABELS, 0.3, "off a principal plane"),
-        (_biaxial_plane, ("ordinary", "ordinary", "extraordinary"), 0.0, "'ordinary'"),
-        (_dispersive_uniaxial, ("in_plane", "in_plane", "ordinary"), 0.0, "'in_plane'"),
+        (
+            _biaxial_plane,
+            _PLANE_LABELS,
+            0.3,
+            "at most 1e-12; got phi=0.3, off a principal",
+        ),
+        (
+            _biaxial_plane,
+            ("ordinary", "ordinary", "extraordinary"),
+            0.0,
+            "branches labels must be 'in_plane' or 'out_of_plane' for a biaxial "
+            "medium, got 'ordinary'",
+        ),
+        (
+            _dispersive_uniaxial,
+            ("in_plane", "in_plane", "ordinary"),
+            0.0,
+            "branches labels must be 'ordinary' or 'extraordinary' for a uniaxial "
+            "medium, got 'in_plane'",
+        ),
         (_dispersive_uniaxial, ("ordinary", "sideways", "ordinary"), 0.0, "sideways"),
         (_isotropic_by_identity, ("ordinary",) * 3, 0.0, "birefringent"),
         (_dispersive_uniaxial, ("ordinary", "ordinary"), 0.0, "branches"),
