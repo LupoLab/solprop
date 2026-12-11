@@ -23,6 +23,9 @@ Each backend is compared with its own record
 paths -- :meth:`Simulation.run`, a file resumed by :meth:`Simulation.run`, and
 :meth:`Backend.timing_probe` on a backend selected by the registry -- so that a
 restructure behind them leaves the cases valid.
+
+The envelope grids pin ffac 2 (``LEGACY_ENVELOPE``): the corpus was recorded on fine
+grids of twice the band; the default (ffac 4) is tested in ``test_envelope_alias.py``.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ import numpy as np
 
 from builders import grid_at, held_collar
 from capability_routes import general_constant
+from legacy_geometry import LEGACY_ENVELOPE
 from solprop.backends.registry import select
 from solprop.backends.session import Start
 from solprop.boundaries import SpatialAbsorber
@@ -127,7 +131,9 @@ def walking_fibre(
     landing on `planes`, or with `interpolated` on its own edges only, the planes then
     observed by dense output; unscheduled, the march is adaptive at `rtol`.
     """
-    pinned = EnvelopeGrid.from_limits(SPARSE * FIBRE, 1e-6, (0.8e-6, 1.25e-6), 1e-12)
+    pinned = EnvelopeGrid.from_limits(
+        SPARSE * FIBRE, 1e-6, (0.8e-6, 1.25e-6), 1e-12, **LEGACY_ENVELOPE
+    )
     grid = grid_at(pinned, FIBRE)
     omega0 = 2 * np.pi * C / 1e-6
     offset = 0.3e-12 / (FIBRE_BETA2 * FIBRE)
@@ -177,7 +183,7 @@ def capillary(
     limits = (300e-9, 2e-6) if not envelope else (500e-9, 1.3e-6)
     window = 80e-15
     grid = (
-        EnvelopeGrid.from_limits(CAPILLARY, 800e-9, limits, window)
+        EnvelopeGrid.from_limits(CAPILLARY, 800e-9, limits, window, **LEGACY_ENVELOPE)
         if envelope
         else FieldGrid.from_limits(CAPILLARY, 800e-9, limits, window)
     )
@@ -266,7 +272,9 @@ def cartesian(
     asked for (the coarse plane launches into the default safety ramp's band, as the
     catalogue's Cartesian route does).
     """
-    grid = EnvelopeGrid.from_limits(SPATIAL, 800e-9, (700e-9, 900e-9), 100e-15)
+    grid = EnvelopeGrid.from_limits(
+        SPATIAL, 800e-9, (700e-9, 900e-9), 100e-15, **LEGACY_ENVELOPE
+    )
     return Simulation.from_free(
         grid,
         FreeGrid(3e-4, 8, 3e-4, 8, collar_fraction=0),
@@ -289,7 +297,9 @@ def line_edge(
     the collar and the transverse edge's record holds an inward current above
     rounding. Linear, as the edge cases are.
     """
-    grid = EnvelopeGrid.from_limits(SPATIAL, 800e-9, (700e-9, 900e-9), 100e-15)
+    grid = EnvelopeGrid.from_limits(
+        SPATIAL, 800e-9, (700e-9, 900e-9), 100e-15, **LEGACY_ENVELOPE
+    )
     return Simulation.from_free(
         grid,
         LineGrid(300e-6, 40, collar_fraction=1.0),
@@ -314,7 +324,9 @@ def planar(
 
     ``capability_routes.planar`` on a 300 fs window and over 2 mm.
     """
-    grid = EnvelopeGrid.from_limits(SPATIAL, 800e-9, (650e-9, 1000e-9), 300e-15)
+    grid = EnvelopeGrid.from_limits(
+        SPATIAL, 800e-9, (650e-9, 1000e-9), 300e-15, **LEGACY_ENVELOPE
+    )
     half_gap = 63.5e-6
     modes = [SlabMode(half_gap, "Ar", 1.0, order=p) for p in (1, 3)]
     pulse = PlanarPulse(

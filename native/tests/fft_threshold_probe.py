@@ -27,7 +27,7 @@ from solprop.pulses import SechPulse
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate.assembly import assemble
 
-from legacy_geometry import LEGACY_GRID
+from legacy_geometry import LEGACY_ENVELOPE, LEGACY_GRID
 from session_runs import committed_steps, run
 
 BETA2 = -11.83e-27
@@ -38,7 +38,7 @@ LENGTH = 1e-3
 STEPS = 10
 
 grid = EnvelopeGrid.from_limits(
-    LENGTH, WAVELENGTH, (500e-9, 2e-6), 16e-12, **LEGACY_GRID
+    LENGTH, WAVELENGTH, (500e-9, 2e-6), 16e-12, **LEGACY_GRID, **LEGACY_ENVELOPE
 )
 model = problem_from([0.0, 0.0, BETA2], omega_ref=grid.omega0, gamma=GAMMA, shock=False)
 peak = 9 * abs(BETA2) / (GAMMA * TAU0**2)

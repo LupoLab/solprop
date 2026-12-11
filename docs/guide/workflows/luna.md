@@ -276,6 +276,13 @@ error.
   rounds to a power of two); an envelope grid's span is measured on both sides of the
   carrier (Luna's can drop the low-frequency half); the analytic signal keeps its
   Nyquist bin and does not double the zero-frequency bin.
+- **Envelope oversampling**: an envelope grid without third harmonic is oversampled twice
+  by default (`ffac = 4`), its coarse grid cropped from the fine one, so a cubic
+  response's products cannot alias into the band
+  ([building an envelope grid](../setup/grids.md#building-an-envelope-grid)). Luna's
+  envelope grid takes `ffac = 2`, with coincident coarse and fine grids, on which a
+  spectrum that fills the window aliases its Kerr products into it. `ffac=2` reproduces
+  Luna's grid.
 - **Ionisation rate tables** are uniform in $\log E$ and refined to a tolerance (Luna's
   $2^{16}$ uniform samples reach about 1 %); above the table the last value is held
   (Luna raises mid-propagation).
