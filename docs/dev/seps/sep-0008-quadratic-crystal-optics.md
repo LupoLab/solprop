@@ -4215,6 +4215,429 @@ ran 112 phase-matching cases through the helper before and after the change of t
 endpoint rule: the results were identical in every field, apart from the intended
 changes for a constant or monotonic $\Delta k$ inside the tolerance band.
 
+### Phase 1 report
+
+This report is written in parts, as Phase 1 is built. Each part says what it covers.
+
+#### Physics follow-ups
+
+This part was drafted by Opus 5.5 (AI) from the commits, the tests and the measurements
+recorded while the work was done. It is for the author and the maintainers to check.
+Section numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
+
+##### Scope
+
+- What Phase 1 needs from the kernel-independent physics of Phase 0 (§11, Phase 1, *Also
+  builds*, and the Phase 0 *Handoff*): a sample mask that does not raise, branch tables
+  that record where they were solved, the stated uniaxial case, the revised anchor rule,
+  polarisation-following labels, the phase-matching helper's length, curvature and
+  labels, and the estimate of the omitted longitudinal feedback. Implemented on
+  2026-12-11 by Opus 5.5 (AI) for Chris Brahms, the contributor revising this SEP.
+- Branch `feature/sep-0008-quadratic-crystal-optics`, after the Part I revision merged at
+  1ec722d6. The commits of this part run from 938f8eec to 2ab6da9b. Commits interleaved
+  with them that add the plane-wave grid, the thresholds container, the moving frame and
+  the route's tables (f361c09e, 76342de5, 01f62c36, 3bf65f89, 596e3e00, 9a132752) belong
+  to later parts of this report.
+- Files changed: `solprop.crystal`, its tests, the slab reference
+  (`tests/oracles/crystal_slab.py`), the test builders, the package's registrations and
+  changelog fragments. No kernel, backend, translation, output or driver code changed in
+  this part, and no frozen seam table.
+- **The proposal is still not accepted** (Q12).
+
+##### Delivered
+
+- `branches.py`:
+  - `ForwardBranches` gains `omega` (rad/s), `k_x` and `k_y` (1/m): read-only float64
+    copies of the inputs, broadcast to the batch shape.
+  - `source_map(branches)` loses its `omega` argument and takes $\omega$ from the table.
+    It refuses an $\omega$ that is complex, not finite, not positive or of the wrong
+    shape, naming the sample.
+  - `masked_branches(permittivity, omega, k_x, k_y, *, separation_margin,
+    cutoff_fraction)` returns `MaskedBranches(admitted, reason, branches)`. It is the
+    non-raising form of `forward_branches` that the Phase 0 *Handoff* asked for. Each
+    sample gets one reason, the first it fails in the order evanescent, below cutoff,
+    crowded: `BRANCH_ADMITTED` (0), `BRANCH_EVANESCENT` (1), `BRANCH_BELOW_CUTOFF` (2),
+    `BRANCH_CROWDED` (3). Off the mask `k_z`, `electric` and `magnetic` are exactly zero,
+    while $\omega$ and $\mathbf q$ are recorded everywhere. Only malformed arguments
+    refuse the whole call. On the mask the result equals `forward_branches` bit for bit.
+  - `forward_branches` is unchanged in behaviour, order of checks and messages.
+- `medium.py`: `CrystalMedium.optic_class` (`"biaxial"`, `"uniaxial"` or `"isotropic"`,
+  by the identity of the principal models) and `CrystalMedium.uniaxial(*, ordinary,
+  extraordinary, chi2, form, source, symmetry_tolerance, symmetrise=False, chi3=None,
+  chi3_source=None)`, which passes one model object for principal axes 1 and 2.
+- `gauge.py`:
+  - `anchor_signs` follows §6.3 part 3 as revised: the sign is set by the first
+    component clearly above half the largest, and the column is refused only when a
+    component before that one lies within the tolerance of the threshold.
+  - `apply_gauge(branches, anchor, *, anchor_tolerance, sign_bound, admitted=None)`
+    gauges a masked table. Off the mask a sample is returned unchanged and is not judged
+    by the per-sample checks (positive $\omega$, slow first, a non-vanishing column,
+    positive axial flux, the sign bound). Shape, real type and finiteness are still
+    checked over the whole table, so no NaN passes through.
+  - The anchor is checked to lie at $\mathbf q=0$ on its recorded coordinates, exactly.
+    The arrays returned are read-only, and `k_z`, `omega`, `k_x` and `k_y` are copies.
+  - In `check_no_degeneracy` the pair of principal axes 1 and 2 is exempt from the
+    birefringence search exactly when `optic_class` is `"uniaxial"`. A pair found
+    equal at every band sample is refused with a hint to state the uniaxial case.
+  - `GAUGE_RULE` is unchanged, `"sep8-slow-first-anchor-xyz-1"`: the revised rule gives
+    the same signs wherever the earlier one admitted a column (*Findings*).
+- `labels.py` (new): `BranchLabel` (`"ordinary"`, `"extraordinary"`, `"in_plane"`,
+  `"out_of_plane"`), `LabelRule(family, direction, labels)`, `label_rule(medium,
+  orientation, *, plane_normal_axis=None)` and `root_of_label(rule, electric, label)`.
+  The rule's direction is the optic axis of a uniaxial crystal, or the normal of the
+  principal plane of a biaxial one, in the laboratory frame. The ordinary branch is the
+  one with the smaller $|\hat{\mathbf e}\cdot\hat{\mathbf c}|$, and the out-of-plane
+  branch the one with the larger $|\hat{\mathbf e}\cdot\hat{\mathbf n}|$. Where a column
+  vanishes (off the mask) or the two projections tie, branch 0 takes the first label.
+- `phase_matching.py`:
+  - `crystal_phase_matching(medium, *, omega_pair, branches, interval, phi=0.0, length,
+    tangential_fraction, n_scan)`. `tangential_tolerance` is removed. The tolerance is
+    `tangential_fraction` $\cdot\pi/L$ in rad/m, refused unless it lies in
+    $(\sigma,\infty)$, and the refusal names the length and the fraction.
+  - `branches` takes three root indices, as before, or three labels.
+  - `PhaseMatch(theta, kind, mismatch, branches, labels, walk_off, group_delay,
+    mismatch_slope, mismatch_curvature)`. `branches` is each wave's root index at the
+    zero. `labels` holds the labels asked for, or `None`.
+  - `mismatch_curvature` is $\partial^2\Delta k/\partial\theta^2$, a centred second
+    difference with a step of 1e-3 rad.
+  - With labels, every quantity (the scan, the root finding, the slope, the curvature,
+    the walk-off and the group delay at $\omega(1\pm h)$) selects each label's root at
+    its own angle and frequency.
+- `feedback.py` (new): `longitudinal_feedback_index(medium, orientation, *, omega,
+  separation_margin)` returns, per forward branch at $\mathbf q=0$ in slow-first order,
+  $n_{2,j}=-2D_{z,j}^2/(\varepsilon_0c\,\varepsilon_{zz}(2\omega))$ in m²/W, with
+  $D_{z,j}=\sum_{kl}d_{zkl}e_{j,k}e_{j,l}$ from the laboratory tensor and the equal-flux
+  field. The phase rate is $(\omega/c)\,n_{2,j}I$ at the axial flux $I$. A second
+  harmonic outside a model's range is refused by name before anything is evaluated.
+- The slab reference derives $\mu_0=1/(\varepsilon_0c^2)$ instead of importing the
+  tabulated `MU0`, as the crystal code already did.
+- Tests:
+  - new files `tests/crystal/test_crystal_labels.py` and
+    `tests/crystal/test_crystal_feedback.py`;
+  - additions to the tests of the branches, gauge, degeneracy check, medium and
+    phase-matching helper;
+  - the three tests that Phase 0 listed as weaker than they read, rewritten (*Verification*).
+- Registration and records: `labels` and `feedback` in the package, its `__all__`, the
+  layers figure and the API reference's row. Nine changelog fragments, each
+  `sep-0008-` followed by: `branch-table-coordinates.changed`, `masked-branches.added`,
+  `gauge-anchor-rule.changed`, `uniaxial-medium.added`, `branch-labels.added`,
+  `phase-matching-length.changed`, `phase-matching-labels.changed`,
+  `longitudinal-feedback-index.added` and `degeneracy-notes.changed`.
+
+##### Choices where Part I is silent or needs changing
+
+Six choices were made for this part where Part I leaves the point open or says
+something else. Each is listed with the wording Part I would need. Part I is unchanged.
+
+1. **The cutoff fraction (§4.5 condition 2, Appendix E).** Part I says the fraction "has
+   no exact definition yet". A sample now fails condition 2 when either forward root has
+   $k_{z,j}\le f\,\omega/c$, with $f\ge0$ the `cutoff_fraction`. Its units are those of
+   the separation margin, $\omega/c$, not a fraction of each branch's own cutoff. A
+   forward-flux root with $k_z\le0$ is therefore off the mask for every $f$, while
+   `forward_branches`, which has no cutoff, still admits such a root. The comparison
+   uses the eigensolver's roots, the same ones the separation uses, not the returned
+   Ritz values (*Findings*). Wording Part I would need, in §4.5 condition 2: "both
+   forward roots are real and exceed $f\,\omega/c$, with $f\ge0$ the cutoff fraction in
+   units of $\omega/c$; a forward-flux root at or below zero is off the mask for every
+   $f$". The clause "and the fraction has no exact definition yet" would go, and
+   Appendix E's row would give the same definition.
+2. **The uniaxial case is stated by object identity (§5.2, §6.3 part 1).** A medium is
+   uniaxial exactly when the models of principal axes 1 and 2 are the same object, which
+   `CrystalMedium.uniaxial` guarantees. Phase 0's recognition by equality at the band
+   samples and interval midpoints is removed, and with it its blind spot between
+   samples. A medium with two equal but distinct models is biaxial. If the pair is equal
+   at every band sample, the birefringence check refuses it with a hint naming
+   `CrystalMedium.uniaxial` and principal axis 3 as the optic axis. If the equal pair is
+   not (1, 2), the hint adds that the principal axes must be relabelled. Wording Part I
+   would need:
+   - §5.2: "A uniaxial crystal passes one model object for principal axes 1 and 2, as
+     the constructor `CrystalMedium.uniaxial(ordinary=..., extraordinary=..., ...)`
+     does; its optic axis is principal axis 3. Two models equal in value but distinct as
+     objects make a biaxial medium." This replaces "passes its ordinary model twice"
+     and "Phase 1 adds ... `CrystalMedium.uniaxial(n_o, n_e, ...)`".
+   - §6.3 part 1, third bullet: "The pair is exempt exactly when the medium is stated
+     uniaxial (§5.2). It is never recognised by value." This replaces the two sentences
+     on Phase 0's recognition and Phase 1's constructor.
+3. **`source_map` takes its frequency from the branch table.** The table records the
+   $\omega$ and $\mathbf q$ it was solved at, and `source_map(branches)` reads $\omega$
+   from it, so a table can no longer be mapped at another frequency. Part I does not
+   name `source_map`'s arguments and needs no change. This settles the last item of
+   Phase 0's *Limitations* and the decision its *Handoff* left open.
+4. **The label names and the plane rule (§5.4 *Labels*, §6.3 part 2).** The labels are
+   `"ordinary"` and `"extraordinary"` in a uniaxial crystal, and `"in_plane"` and
+   `"out_of_plane"` in a principal plane of a biaxial crystal. Each is decided by the
+   projection of the branch's $\mathbf e$ on one direction: the optic axis, or the
+   normal of the plane. In the helper a biaxial wave normal is in a principal plane when
+   $|\sin\phi|\le10^{-12}$ (the plane of axes 1 and 3, normal axis 2) or
+   $|\cos\phi|\le10^{-12}$ (the plane of axes 2 and 3, normal axis 1). Any other $\phi$
+   is refused, and so is a label of the other family. `label_rule` takes
+   `plane_normal_axis` where the plane is ambiguous, as for a wave normal along axis 3.
+   Wording Part I would need, in §5.4 *Labels*: "...in-plane and out-of-plane
+   (`in_plane`, `out_of_plane`) in a principal plane of a biaxial crystal, decided by
+   the projection of $\mathbf e$ on the optic axis or on the plane's normal; the helper
+   takes $\phi$ within $10^{-12}$ of a multiple of $\pi/2$ as a principal plane". §5.2's
+   branch-aware helpers of the launch (`ordinary`, `extraordinary`, `slow`, `fast`)
+   would need the two in-plane names too, if the launch is to use the same naming
+   (§6.3 part 2).
+5. **No defaults for the thresholds yet (§5.5, Appendix E, §11).** §11 has Phase 1
+   build the defaults of the public constructor's thresholds. They are set from Phase
+   1's measurements, which need the propagator, so this part gives none. Every
+   threshold, the new `cutoff_fraction` and `tangential_fraction` included, is a
+   required keyword argument. Part I needs no change; the item stays open.
+6. **The helper still searches each interval twice.** Making it search once (a Phase 0
+   deferred minor, *Handoff*) would halve a cost of 0.1 to 0.4 s and puts the search's
+   tuned behaviour at risk. It is not done. Part I needs no change.
+
+**Now delivered.** $\partial^2\Delta k/\partial\theta^2$ at each zero, the
+polarisation-following labels and the crystal length as an argument of the helper are
+delivered. So are `CrystalMedium.uniaxial` and the restricted anchor refusal. Where §5.4,
+§6.3 parts 1 to 3 and §11 say "Phase 1 adds" or "Phase 1 changes the code" for these,
+the present tense would now be right.
+
+##### Findings
+
+- **The revised anchor rule (F12, §6.3 part 3).**
+  - *What changed.* Only components up to and including the deciding one can refuse a
+    column. Each is compared with the threshold, half the largest magnitude, within the
+    tolerance.
+  - *Same signs.* Wherever the earlier rule admitted a column, no component was within
+    the tolerance of the threshold. So the first component above half is also the first
+    clearly above it, and the sign is the same. A property test checks this against an
+    independent copy of the earlier rule (*Verification*). The identifier `GAUGE_RULE`
+    is therefore unchanged.
+  - *Observation from one probe, not a proof.* At $\mathbf q=0$ the transverse parts of
+    the two anchor columns are orthogonal. If one column has $|e_x|/|e_y|$ near 1/2,
+    with $x$ before its decider $y$, the other has $|e_y|/|e_x|$ near 1/2, with $y$
+    after its decider $x$. The revised rule admits the second column, but both rules
+    refuse the first, so the anchor is refused either way. The revision therefore
+    admits essentially no physical anchor that the earlier rule refused; it matters for
+    hand-built columns such as $(1,0.5,0.5)$. Anchors whose eigen-polarisation azimuth
+    lies near $\arctan(1/2)$ or $\arctan 2$ from laboratory $x$ stay refused. The remedy
+    for a user is the roll angle `psi` of `from_wave_normal`.
+  - *The probe.* A uniaxial crystal ($n_o=1.7$, $n_e=1.5$, one-pole models), 800 nm,
+    `from_wave_normal(0.5, 0.3, psi)`, tolerance 1e-3.
+    - At `psi` $=\arctan(1/2)$ the normalised columns are $(-0.5,-1,0)$ and
+      $(1,-0.5,-0.037)$. The first is refused by both rules, naming its $x$ component.
+    - At `psi` $=\arctan(1/2)+0.01$ and at 0.2 both rules give the same signs.
+- **The old anchor test on $h_z$ refused every solved table at $\mathbf q\neq0$.** A
+  solved table at $\mathbf q\ne0$ always has one branch whose transverse $\mathbf e$ is
+  normal to $\mathbf q$, and so a nonzero $h_z$. Example: the ordinary column of a
+  uniaxial cut at $k_x=0.1\,\omega/c$ has $h_z=2.07\times10^{-4}$ S, while the
+  extraordinary column has $h_z=0$ exactly. Phase 0 called the test "necessary, not
+  sufficient"; only a hand-built table could pass it off $\mathbf q=0$. The anchor is
+  now checked on its recorded $k_x$ and $k_y$, exactly.
+- **The mask compares the eigensolver's roots (§4.5).** The cutoff and the separation
+  are decided on the roots of the batched general eigensolver, before the Ritz step, not
+  on the returned `k_z`. The two differ by rounding times the conditioning, measured at
+  about 4e-16 relative, so an admitted sample can return a `k_z` at or just below
+  $f\,\omega/c$; the docstrings say so.
+  - A forward-flux root with negative $k_z$ is off the mask for every $f$, but
+    `forward_branches` admits it.
+  - Example: Phase 0's flux-selection crystal ($n_o=2$, $n_e=1.5$, optic axis at 45° in
+    the $xz$ plane). Beyond $k_x\approx1.69\,\omega/c$ both extraordinary roots are
+    negative, the forward one included. At $k_x=1.75\,\omega/c$ they are $-0.25$ and
+    $-0.73$ (units of $\omega/c$) in closed form.
+  - `forward_branches` admits that sample, with the roots to 4.0e-16 relative against a
+    bound of 5.1e-13. `masked_branches` puts it below the cutoff at $f=0$ and $f=0.5$.
+  - §4.5's own example ($k_x=1.8811\,\omega/c$, forward roots $+0.2673$ and $-0.4227$)
+    is put below the cutoff by the mask, at the same two fractions, and refused by
+    `forward_branches` for its separation.
+- **The masked gauge refuses an ambiguous admitted sample (§6.3 part 4).**
+  - The sign bound applies to every admitted sample.
+  - Near an optic axis the branch fields turn quickly with $\mathbf q$, and an admitted
+    sample can lie far from its anchor's direction. On a scan in $k_x$ of a tilted
+    dispersive uniaxial crystal at 750 nm (`from_wave_normal(0.5, 0.3, 0.2)`, anchor at
+    800 nm), the sample at $k_x=-0.9$ (units of $\omega/c$ at 800 nm) is admitted, and
+    its two branches have cosines of magnitude 0.257 and 0.164 to their anchor vectors. The
+    gauge refused it at a sign bound of 0.5. The scan of the test was moved to start at
+    $-0.6\,\omega/c$.
+  - This is §6.3 part 4 as written: a run whose domain contains such a sample is
+    refused. How far the degeneracy check's angular margin keeps such samples out of an
+    admitted domain was not measured.
+- **Labels (§5.4, §6.3 part 2).**
+  - *The rule.* A branch's label is decided by the projection of its unit $\mathbf e$
+    on the rule's direction (above).
+  - *Out of the plane.* In a biaxial principal plane, a transverse wave vector out of
+    the plane turns the two polarisations away from in-plane and out-of-plane. Near an
+    optic axis they turn by about $\tfrac12\arctan(|q_{\rm out}|/(k|\delta|))$, with
+    $\delta$ the in-plane angle from the axis and $k$ the branch's wavenumber. This is
+    the bisector rule of the two planes through $\mathbf k$ and the optic axes.
+  - *Measured.* Principal indices 1.5, 1.6, 1.7, $\phi=0$, the optic axis at 0.83228
+    rad:
+
+    | $\theta$ | $k_y/k_0$ | $\lvert\hat{\mathbf e}\cdot\hat{\mathbf n}\rvert$ | $\cos(\alpha/2)$ |
+    |---|---|---|---|
+    | 0.80 | ±0.05 | 0.9267 | 0.9270 |
+    | 0.83 | ±0.05 | 0.7311 | 0.7324 |
+    | on the axis | ±0.01 | 0.7047 | 0.7071 |
+
+    Here $\hat{\mathbf n}$ is the normal axis, $k_0=\omega/c$ and $\alpha$ is the angle
+    of the estimate. The largest departure from the estimate is 0.0024, on the axis.
+    Away from the axis ($\theta=0.5$ and 1.2, $|k_y|\le0.05\,k_0$) the root index is that
+    of $\mathbf q=0$ and $|\hat{\mathbf e}\cdot\hat{\mathbf n}|\ge0.99878$.
+  - *Consequence.* Over a grid of $\mathbf q$ the labels are meaningful only away from
+    the optic axes; no continuous label exists around a conical point. For a run this is
+    guaranteed by the degeneracy check of §6.3 part 1, which keeps the optic axes out of
+    the domain's cone of directions (§4.5).
+  - *Root order named the wrong process.* In the synthetic biaxial case of the helper's
+    tests, the process is in_plane + out_of_plane → in_plane for second-harmonic
+    generation (SHG), with principal indices (1.50, 1.602, 1.70) at $\omega$ and (1.55,
+    1.60, 1.65) at $2\omega$. The optic axes are at 0.8088 rad ($2\omega$) and 0.8422
+    rad ($\omega$), and the labelled zeros at 0.38150 and 1.24031 rad.
+    - The root-order triple that matches the labels below the axes, (1, 0, 1), reports
+      crossings at 0.38150 rad and at 0.82231 rad. The second lies between the two optic
+      axes and is a zero of a different process.
+    - The labels report 0.38150 and 1.24031 rad, within 1.3e-13 rad of the closed form.
+      This is the hazard of finding F11 that the labels remove.
+- **The estimate of the omitted feedback leaves out the rectified field (§4.6, §5.6).**
+  The zero-frequency part of $P_z$ drives $E_z(0)=-P_z(0)/(\varepsilon_0\varepsilon_{zz}(0))$
+  (open circuit, $\mathbf q=0$), which mixes back at $\omega$ with both orderings.
+  - Its contribution has the same sign as the reported one and is
+    $2\varepsilon_{zz}(2\omega)/\varepsilon_{zz}(0)$ times it. So the reported value can
+    understate the whole omitted phase by more than a factor of two.
+  - It is excluded because $\varepsilon_{zz}(0)$, lattice response included, is not
+    given by the optical index models.
+  - This agrees with the slab reference's closed form ($1/\varepsilon_{zz}(2\omega)+2/\varepsilon_{zz}(0)$)
+    and with measurement 1 of Phase 0: $1+2\cdot2.5/4=2.25$ against $4.7/2.1=2.24$.
+  - The reported value reproduces the slab reference for the $\chi^{(2)}_{zxx}$-only
+    case of §4.6 to 3.1e-6 relative.
+  - Wording Part I would need, in §4.6, in place of "its size has not been assessed in
+    this proposal": "it adds $2\varepsilon_{zz}(2\omega)/\varepsilon_{zz}(0)$ times the
+    $2\omega$ part, with the same sign; the estimate of §5.6 excludes it, since
+    $\varepsilon_{zz}(0)$ is not given by the optical models".
+  - The estimate also assumes Kleinman symmetry: a residual defect within
+    `symmetry_tolerance` changes the back-mixing by about that relative amount. Its
+    docstring says so.
+- **The degeneracy check's gap at $\mathbf q\ne0$ (§6.3 part 1).**
+  - *The claim.* The Notes of `check_no_degeneracy` said that away from $\mathbf q=0$
+    the gap has corrections "of the order of the squared cone angle".
+  - *First order, not second.* The two branches at one $\mathbf q$ have different wave
+    normals. The resulting correction, relative to the gap, is first order in the cone
+    angle $t$, at most about $(n_{\max}-n_{\min})\,t/(2n_{\min})$. The obliquity adds a
+    factor of at most $1/\cos t$.
+  - *Measured, relative correction against $t^2$.*
+
+    | Crystal (indices) | $t$ | Largest relative correction | Ratio to $t^2$ |
+    |---|---|---|---|
+    | biaxial 1.5, 1.9, 2.3 | 0.01 | 2.1e-3 | 21 |
+    | biaxial 1.5, 1.6, 1.7 | 0.05 | 4.2e-3 | 1.7 |
+    | uniaxial 1.6, 1.7, axis 0.5 rad from $z$ | 0.01 | 2.8e-4 | 2.8 |
+
+    Halving $t$ from 0.01 to 0.005 halves the correction (ratio 1.956). Over 3000 random
+    draws the correction reached at most 0.96 of the leading-order estimate.
+  - *The guarantee is unaffected.* The check refuses on geometry only: an optic axis
+    near the cone. Both corrections are relative to the gap, so at $\mathbf q\neq0$ the
+    gap vanishes only where a wave normal lies on an optic axis, which the check
+    excludes. A separate calculation by an independent quartic solver found the least
+    gap over $\mathbf q$ at least the least $\mathbf q=0$ gap over the cone, by a factor
+    of 1.0013 to 2.49, in every worst case it constructed.
+  - *Also corrected.* The Notes' opening sentence, "the forward pair is flux-orthogonal
+    only to about $\epsilon_{\rm mach}\lVert K\rVert/{\rm gap}$", contradicted the Ritz
+    solver, whose pair is flux-orthonormal at every gap. It now says that each branch's
+    own field is determined only to that accuracy.
+- **The slab reference's $\mu_0$.** The slab reference used the tabulated `MU0`, which
+  is inconsistent with `EPS0` and `C` at $\mu_0\varepsilon_0c^2-1=1.2\times10^{-12}$
+  (#1009). It shifted the slab's roots by 6.0e-13 relative, which a phase test at
+  $k_zL\approx51$ rad sees as 3.05e-11 rad (3.08e-11 measured). The reference now
+  derives $\mu_0$, and its tests do the same. No tolerance was changed. Margins (departure over bound), before and after:
+
+  | Test | Before | After |
+  |---|---|---|
+  | linear slab, Poynting flux at each $z$ | 0.00496 | 0.00148 |
+  | linear slab, phase of branch 0 / branch 1 | 0.00062 / 0.00448 | 0.0025 / 0.0089 |
+  | net flux, Kleinman tensor | 0.00673 | 0.00187 |
+  | $\chi^{(2)}_{zxx}$ local phase | 0.00116 | 0.00117 |
+  | first-order harmonic, oblique | 0.0218 | 0.0218 |
+
+  This supersedes the Phase 0 statements (*Decisions*, *Handoff*) that the slab
+  reference uses the tabulated $\mu_0$.
+- **The Phase 0 measurement scripts are no longer in the tree.** The scripts were taken out at 749df8b3: `benchmarks/sep0008_phase0/`
+  (`longitudinal_feedback.py`, `eigen_rate.py`, `carrier_lattice.py`, `record.py`). The
+  reason is that the benchmarks README keeps campaign harnesses with the project's
+  development records, not in the repository, and the scripts imported the slab
+  reference from `tests`. The paths that the Phase 0 report gives for them (*Delivered*,
+  *Data*, *Handoff*) and its command `python -m benchmarks.sep0008_phase0.<script>` no
+  longer exist in the tree. The recorded data files are unaffected.
+
+**Superseded text of the Phase 0 report.** The Phase 0 report is left as written. The
+following parts of it no longer describe the code:
+
+- in *Decisions*, the order and sign rule: `anchor_signs` "refusing a column with any
+  component within the tolerance" and the anchor test on $h_z$;
+- in *Decisions*, the threshold argument `tangential_tolerance`;
+- in the table of Q10, the rows of the tangential tolerance
+  (`crystal_phase_matching(tangential_tolerance=)`) and of the cutoff fraction ("none
+  (no mask)");
+- in *Limitations*, "`source_map` takes $\omega$ again";
+- in the *Handoff*, the non-raising form of `forward_branches`.
+
+What replaces each is under *Delivered* and *Choices* above. Appendix E's row of the
+tangential tolerance still holds: the fraction has no value, and the tests pass
+`length` and `tangential_fraction` as test values.
+
+##### Verification
+
+**Tests, their references and measured errors.** "Worst / bound" is the largest
+departure seen as a fraction of the test's bound; "$x$ against $y$" gives the departure
+and the bound in the test's own measure. Every test of this part is in the fast tier.
+
+| Unit | Test and reference | Worst / bound |
+|---|---|---|
+| Branch table | $\omega$, $\mathbf q$ recorded as given, read-only, not shared with the caller; `source_map` against $\omega/(2\varepsilon_0c)F_E^T$ per sample | Exact |
+| Mask | Equal to `forward_branches` where admitted; each reason in order; no field and no NaN off the mask; zero-dimensional input and no admitted sample; the negative forward root against its closed form; the cutoff inclusive at the computed root (1.4999999999999998 for $n=1.5$); a property test over wide, near-index and tilted uniaxial samples near the extraordinary turning point, with five fixed examples for the rare reasons | Exact; 4.0e-16 against 5.1e-13 relative |
+| Anchor rule | Components after the decider ignored; refusal before the decider; agreement with an independent copy of the earlier rule (property test, tolerances 1e-3 to 0.4) | Exact |
+| Masked gauge | A masked table of 2 frequencies by a $k_x$ scan equals the gauge of its admitted samples alone; each per-sample check skipped off the mask; a non-finite entry refused anywhere | Byte-identical |
+| Uniaxial case | `CrystalMedium.uniaxial` against the $(o,o,e)$ medium; seven identity patterns of `optic_class`; equal but distinct models refused with the hint; a pair equal at every sample and midpoint but 1e-3 apart between them refused | Exact |
+| Labels | Root of each label against closed-form indices: uniaxial at $\mathbf q=0$ and oblique, principal planes on both sides of an optic axis, 13 roll angles, wave normal along axis 3; $q$ out of the plane against $\cos(\alpha/2)$ | Roots 0.0019–0.0055; out of plane 0.0024 against 0.005 |
+| Length and curvature | Curvature against a closed form at the noncritical zero and against a five-point difference of the closed-form $\Delta k$ at a type I crossing; evenness under reflection about $\pi/2$; tangential against near miss at $f\pi/L$ ± a margin; the documented example against an mpmath second derivative | 1.65e-7 and 1.99e-7 against 1e-5 relative; 0.011 against 13.4 rad/m; −1653123.1 against −1653123.6 rad/m per rad² |
+| Labelled helper | Labels against root order in negative and positive uniaxial crystals; crossings and the labelled slope across an optic axis in both principal planes; group delay where a label's root index changes between $\omega(1\pm h)$ | Exact; 2.3e-14 to 1.1e-13 rad against 2.7e-11; slope 2.3e-4 against 0.15 rad/m per rad (root order jumps by 1.26e6); group delay 2.0e-11 against 3.7e-9 relative |
+| Feedback estimate | Closed form of the $\chi^{(2)}_{zxx}$-only case; the slab reference; scaling with the tensor; independence of the roll angle; never positive (property test); a time-domain construction (`quadratic_polarisation` on 16 time samples, FFT phasors, $E_z(2\omega)$ from §4.2, projection by `source_map`) | 3.2e-4; 3.1e-6 against 1e-3 relative; 0.022; ≤ 9.8e-4; —; 3.1e-4 |
+| V-M4 | Each returned branch is an eigenvector of the impedance-scaled $K$: $\lVert K\psi_j-k_{z,j}\psi_j\rVert\le\gamma_{64}\lVert K\rVert\lvert\psi_j\rvert$, on random biaxial samples and on 8 samples whose wave vector lies on an optic axis at $\mathbf q\ne0$ | 0.05; on the axis 0.049 (200 seeds) |
+| On-axis roots | Coincident roots on an optic axis, now bounded by $\gamma_{64}\lVert K\rVert$ without the eigenvector conditioning | 0.036 (400 crystals) |
+| Gap at $\mathbf q\ne0$ | The forward gap against the Fresnel gap at the mean wave normal, with the first-order correction (property test, 3000 draws), and the halving of the correction with $t$ | 0.64 (median 0.21); ratio 1.956 against 2 ± 0.25 |
+| Slab, linear | The Poynting flux of the returned fields at every $z$, with two forward modes present, against $\tfrac12\varepsilon_0c\sum|a|^2$ | 0.0015 |
+| §4.11, SHG | `shg_undepleted_intensity` against the integrated SHG equations at a conversion of 1e-8, $\Delta kL\in\{0,2,\pm3.2,\pm10\}$, with the depletion coefficient computed in the test | 0.66, 0.70, 0.80, 0.80, 0.19, 0.19 |
+
+The three tests that Phase 0 listed as weaker than they read are replaced.
+
+- The second half of V-M4, which checked the eigensolver library, now checks the
+  solver's own vectors.
+- The linear slab test now checks the flux of the fields. Its three earlier assertions
+  held by construction whatever the solver did.
+- The value test of `shg_undepleted_intensity`, which repeated its formula, now
+  integrates the equations. It replaces the earlier sinc² test with a bound 100 times
+  tighter.
+
+Each test group was checked against at least one deliberate error in the code (a
+mutant), and its tests failed on it. Mutants that survived and were argued equivalent:
+
+- in the helper, one rule direction for all angles: the direction does not change with
+  $\theta$ at `psi` $=0$;
+- in V-M4, the real part of a complex eigenvector with a random phase: still an
+  eigenvector of its real root;
+- in the on-axis root test, the general eigensolver's roots and a forward subspace
+  turned by 1e-10 rad: second order in the subspace error.
+
+Not distinguished by any test: `<` against `<=` at the cutoff, an equality that rounding
+decides. Coverage: each module of the package is at 100 % of statements and branches
+(`branches.py` 194 statements, `gauge.py` 266, `labels.py` 87, `medium.py` 145,
+`phase_matching.py` 252, `feedback.py` 31). Run: `tests/crystal` and
+`tests/nonlinear/test_quadratic.py`, 729 passed, at commit 9a132752.
+
+##### Not done
+
+- **Threshold defaults** (choice 5): they wait for Phase 1's measurements (Q10).
+- **The helper's double search** (choice 6).
+- **The behaviour items of Phase 0's *Limitations*** remain as listed there, except
+  that `source_map` now checks the table's $\omega$ and names a sample in its refusal,
+  and a table records its $\omega$ and $\mathbf q$.
+- **`docs/dev/architecture.md` §4**: the row of `crystal/` still describes Phase 0. It
+  lists neither `labels.py`, `feedback.py`, `thresholds.py` nor `frame.py`, and says
+  that no route uses the package.
+- **V-M4 near a degeneracy at $\mathbf q\ne0$** other than on an optic axis is not
+  sampled: the random samples have an eigenvector condition number of at most 2.6. The
+  on-axis samples cover the exact double root.
+
 ## Part III — History
 
 - 2026-09-27: Drafted. Proposed a Maxwell-based vector crystal route, constant
@@ -4416,6 +4839,12 @@ changes for a constant or monotonic $\Delta k$ inside the tolerance band.
   - `absorbed_energy` confirmed (§6.6, §9 C10); V-E2 and V-E3 adopted in Phase 1 (§7,
     §11).
   - Also: the drafting agent added to the header.
+- 2026-12-11: Phase 1 report begun in Part II, with its first part, *Physics
+  follow-ups*: the sample mask, branch tables that record $\omega$ and $\mathbf q$, the
+  stated uniaxial case, the revised anchor rule, polarisation-following labels, the
+  phase-matching helper's length, curvature and labels, and the estimate of the omitted
+  longitudinal feedback, with six choices and the findings against Part I. Part I is
+  unchanged. Drafted by Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
 

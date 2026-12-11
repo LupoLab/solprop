@@ -16,7 +16,8 @@ object that is not a medium, an orientation or a table of branches) may raise
   ``d``, its rotation between frames and its departure from full symmetry.
 - **The medium**: :mod:`~solprop.crystal.medium`,
   :class:`~solprop.crystal.medium.CrystalMedium` (principal permittivities, tensor and
-  its provenance, validated once) and
+  its provenance, validated once; a uniaxial crystal is stated by
+  :meth:`~solprop.crystal.medium.CrystalMedium.uniaxial`) and
   :class:`~solprop.crystal.medium.CrystalOrientation` (the rotation from the principal
   frame to the laboratory).
 - **The branches**: :mod:`~solprop.crystal.branches`, the Berreman matrices
@@ -59,8 +60,9 @@ object that is not a medium, an orientation or a table of branches) may raise
   :func:`~solprop.crystal.phase_matching.crystal_phase_matching`, the angles at which a
   collinear three-wave process is phase matched
   (:class:`~solprop.crystal.phase_matching.PhaseMatch`), tangential zeros and near
-  misses included, with walk-off, group delays and angular sensitivity (sections 4.7 and
-  5.4).
+  misses included, for waves named by root order or by label, with walk-off, group
+  delays, angular sensitivity and curvature; its tolerance follows from the crystal
+  length (sections 4.7 and 5.4).
 - **The omitted feedback**: :mod:`~solprop.crystal.feedback`,
   :func:`~solprop.crystal.feedback.longitudinal_feedback_index`, the nonlinear index
   equivalent to the longitudinal feedback the forward model omits, per branch at normal
