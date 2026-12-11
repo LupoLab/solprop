@@ -218,7 +218,6 @@ def frame_group_delay(
     orientation: CrystalOrientation,
     *,
     separation_margin: float,
-    plane_normal_axis: int | None = None,
 ) -> float:
     r"""Return a frame's group delay per length ``beta1``, in s/m (SEP 8 section 4.8).
 
@@ -258,14 +257,6 @@ def frame_group_delay(
         :func:`~solprop.crystal.branches.forward_branches`, in units of
         ``omega / c``; finite and positive. A threshold of SEP 8 Appendix E, with no
         default; checked for every frame, though only a branch frame solves.
-    plane_normal_axis : int or None, optional
-        For a polarisation label in a biaxial medium, the principal axis normal to
-        the principal plane, passed to :func:`~solprop.crystal.labels.label_rule`;
-        :attr:`CrystalFrame.plane_normal_axis` is the place to name it, and this
-        keyword is kept for callers that name it here. None (the default) takes the
-        frame's. It must be None for a root-order frame ("slow" or "fast") or a
-        direct frame, on which it would have no effect, and must agree with the
-        frame's when both are given.
 
     Returns
     -------
@@ -275,17 +266,14 @@ def frame_group_delay(
     Raises
     ------
     CrystalError
-        If `separation_margin` is not finite and positive; naming
-        `plane_normal_axis`, its value and the frame's kind, if it is given for a
-        root-order or direct frame, and naming both if it disagrees with the
-        frame's; for a branch frame, as
+        If `separation_margin` is not finite and positive; for a branch frame, as
         :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` (a frequency
         outside a model's range) and
         :func:`~solprop.crystal.branches.forward_branches`; and, for a polarisation
         label, as :func:`~solprop.crystal.labels.label_rule` (an isotropic medium, a
-        biaxial one off a principal plane, a wrong `plane_normal_axis`, and a wave
-        normal along a principal axis with no plane named, a refusal that then
-        names the frame's field) and
+        biaxial one off a principal plane, a wrong
+        :attr:`CrystalFrame.plane_normal_axis`, and a wave normal along a principal
+        axis with no plane named, a refusal that then names the frame's field) and
         :func:`~solprop.crystal.labels.root_of_label` (a label of the other family).
 
     Examples
@@ -314,16 +302,6 @@ def frame_group_delay(
     1.6
     """
     margin = positive(separation_margin, "separation_margin", CrystalError)
-    if plane_normal_axis is not None:
-        _refuse_unusable_plane_normal(frame.label, plane_normal_axis)
-    held = frame.plane_normal_axis
-    if plane_normal_axis is not None and held is not None and plane_normal_axis != held:
-        msg = (
-            f"plane_normal_axis={plane_normal_axis!r} disagrees with the frame's "
-            f"plane_normal_axis {held!r}; name the plane once, on the frame"
-        )
-        raise CrystalError(msg)
-    axis = held if plane_normal_axis is None else plane_normal_axis
     if frame.group_delay is not None:
         return frame.group_delay
     label, wavelength = frame.label, frame.wavelength
@@ -343,7 +321,9 @@ def frame_group_delay(
         root = np.full(2, _ROOT_ORDER[label])
     else:
         root = root_of_label(
-            _rule(medium, orientation, label, axis), table.electric, label
+            _rule(medium, orientation, label, frame.plane_normal_axis),
+            table.electric,
+            label,
         )
     k_z = table.k_z[np.arange(2), root]
     # Sterbenz: the two frequencies are within a factor of two, so their difference
@@ -356,7 +336,7 @@ def _refuse_unusable_plane_normal(
 ) -> None:
     """Refuse a plane normal on a frame that has no polarisation label to read it.
 
-    An argument with no effect is refused, as label_rule refuses one for a uniaxial
+    A field with no effect is refused, as label_rule refuses one for a uniaxial
     medium: the caller may have meant a polarisation label.
     """
     if label not in (None, "slow", "fast"):

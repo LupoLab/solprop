@@ -72,12 +72,11 @@ def _delay(
     orientation: CrystalOrientation,
     plane_normal_axis: int | None = None,
 ) -> float:
+    """The frame's group delay, with `plane_normal_axis` named on the frame if given."""
+    if plane_normal_axis is not None:
+        frame = dataclasses.replace(frame, plane_normal_axis=plane_normal_axis)
     return frame_group_delay(
-        frame,
-        medium,
-        orientation,
-        separation_margin=_SEPARATION_MARGIN,
-        plane_normal_axis=plane_normal_axis,
+        frame, medium, orientation, separation_margin=_SEPARATION_MARGIN
     )
 
 
@@ -247,35 +246,6 @@ def test_frame_refusals_of_an_inconsistent_combination(
         CrystalFrame(label, wavelength, group_delay)  # pyright: ignore[reportArgumentType]
 
 
-@pytest.mark.parametrize(
-    "frame",
-    [
-        CrystalFrame.direct(5e-9),
-        CrystalFrame.branch("slow", wavelength=_WAVELENGTH),
-        CrystalFrame.branch("fast", wavelength=_WAVELENGTH),
-    ],
-    ids=["direct", "slow", "fast"],
-)
-def test_frame_refuses_a_plane_normal_it_cannot_use(frame: CrystalFrame) -> None:
-    """Section 5.4: only a polarisation label reads the principal plane's normal.
-
-    An argument with no effect is refused, naming it, its value and the frame kind.
-    """
-    kind = (
-        "direct frame" if frame.label is None else f"root-order frame ('{frame.label}')"
-    )
-    with pytest.raises(
-        CrystalError,
-        match=rf"^plane_normal_axis must be None for a {re.escape(kind)}, got 2",
-    ):
-        _delay(
-            frame,
-            biaxial_medium(1.5, 1.6, 1.7),
-            CrystalOrientation.from_wave_normal(0.5, 0.0),
-            2,
-        )
-
-
 def test_frame_refusals() -> None:
     """Sections 5.2 and 5.4: an unknown label, and a label of the wrong family."""
     # The test session's annotation check would refuse the label before the
@@ -352,28 +322,20 @@ def test_frame_field_refuses_a_plane_normal_it_cannot_use(
         CrystalFrame(label, wavelength, group_delay, 2)  # pyright: ignore[reportArgumentType]
 
 
-def test_frame_plane_normal_gives_the_keyword_delay() -> None:
-    """Section 4.8: the field and the keyword name the same branch, bit for bit."""
+def test_frame_plane_normal_names_the_branch_along_a_principal_axis() -> None:
+    """Section 4.8: along principal axis 1, the frame's plane names the branch.
+
+    In the plane normal to axis 2 the in-plane field lies along axis 3 (index 1.7);
+    in the plane normal to axis 3, along axis 2 (index 1.6).
+    """
     medium = biaxial_medium(1.5, 1.6, 1.7)
     for axis, index in ((2, 1.7), (3, 1.6)):
         held = CrystalFrame.branch(
             "in_plane", wavelength=_WAVELENGTH, plane_normal_axis=axis
         )
-        bare = CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH)
-        through_field = _delay(held, medium, _ALONG_AXIS_1)
-        assert through_field == _delay(bare, medium, _ALONG_AXIS_1, axis)
-        # Both, agreeing, are accepted.
-        assert through_field == _delay(held, medium, _ALONG_AXIS_1, axis)
-        assert through_field == pytest.approx(index / C, rel=_ROUNDING)
-
-
-def test_frame_plane_normal_disagreeing_with_the_keyword_is_refused() -> None:
-    """Section 5.4: two different planes for one branch are refused, naming both."""
-    held = CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH, plane_normal_axis=2)
-    with pytest.raises(
-        CrystalError, match=r"plane_normal_axis=3 .* frame's plane_normal_axis 2"
-    ):
-        _delay(held, biaxial_medium(1.5, 1.6, 1.7), _ALONG_AXIS_1, 3)
+        assert _delay(held, medium, _ALONG_AXIS_1) == pytest.approx(
+            index / C, rel=_ROUNDING
+        )
 
 
 def test_frame_without_a_plane_normal_names_the_frame_field() -> None:
