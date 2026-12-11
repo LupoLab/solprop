@@ -13,6 +13,23 @@ All notable changes to solprop are recorded here. The format follows
 - `TDSEGasResponse` admits argon TDCIS at research status: `model="tdcis"` with `target="argon"` and the new `TDCISBasis` record. `kerr_model="optmat_cubic"` builds the source from the model's total current less its own first and third orders, gated by the atomic window and made edge-free as the native remainder is, plus optmat's linear and Kerr terms; `"tdse_native"` is the control. The consistency check compares with optmat's argon and, with the default bounds, warns at the model's known overestimate of the polarisability. With `optmat_cubic`, `drive_band=TDSEDriveBand(pass_wavelength, stop_wavelength)` low-passes the field that drives the atom, which removes the step limit set by the model's first bound line when the grid reaches it; the Kerr term and the source keep the whole grid. It needs a Pyroraptor build that returns the third order of the closed total current ([TDSE guide](docs/guide/media/tdse.md#argon-tdcis)).
 - The general modal route now runs on an `EnvelopeGrid`, for constant and moving guides, graded-index guides with channels over part of the band among them, on `numpy_ref` and solprop-native (#208). It carries the analytic-signal cubic, the silica tensor Raman model, a gas region's response and SEP 6's number-conserving dispersive cubic. The capillary's coherent wall and its taper coupling run on an envelope grid too. The `kerr_form` keyword of `prop_waveguide`, `Simulation.from_waveguide` and `general_modal_route` now defaults to `None`, which is `"real"` on a field grid, as before, and `"analytic"` on an envelope grid; an explicit `"real"` on an envelope grid is refused by name, since the grid holds no third harmonic. `Grid.active_band` gives the active band's two ends on either grid kind, and the modal reconstructions (`electric_field`, `magnetic_field`, `instantaneous_flux`) restore the carrier for an envelope record ([general modal route](docs/guide/waveguides/general-modal.md#on-an-envelope-grid)).
 - `TDSEExecution(hacc_cache=...)` names Pyroraptor's haCC setup cache directory, so that a restarted or resumed haCC run loads the helium neutral and the order-one kernel instead of building them again; the run's TDSE record keeps whether each was built or loaded, with the entry's key and builder. Without it nothing is passed and the provider's `PYRORAPTOR_HACC_CACHE` environment variable still applies ([TDSE guide](docs/guide/media/tdse.md#keeping-the-hacc-setup-between-starts)).
+- `LowStorageRungeKutta()` on a transverse index profile logs a warning at translation
+  when it takes one step for each interval of the lattice and the run has a nonlinear
+  response: the interval is chosen for the guide's linear propagation, not calibrated as a
+  step for the field, and the march has no error estimate, so its fourth-order error in
+  the nonlinear term shows as a slow gain of energy (#1004). The warning names the interval
+  and the `dz_max` that takes two steps an interval with the planes unchanged; a run given
+  a shorter `dz_max` or its own schedule, a linear run, and `RungeKutta()`, a profile run's
+  default, are not warned.
+- The native backend's low-storage march (`LowStorageRungeKutta()`) forms the stiffness
+  indicator `h rho = 2 ||F3 - F2|| / ||F2 - g1||` (SEP 24 section 6.3) on the radial,
+  mode-set and general modal routes, and logs the reference's warning (once a session),
+  when a replayed step passes RK4's stability interval: a strong nonlinear rate, plasma
+  loss or an in-stage collar near the step's limit, which makes a fixed schedule diverge.
+  It is formed in the register passes the step already makes, from the stage register C
+  those routes hold, and reduced beside the step's norm. The Cartesian and line routes,
+  which elide C, and the planar route form none and stay silent. The warning's text, on
+  both backends, now names a strong nonlinear rate among its causes.
 - A run on a general guide with channels present over part of the band (SEP 55) cuts a
   named-channel launch to each channel's band and warns of what it removed
   (`ChannelSupportWarning`), refusing a launch with nothing left. It refuses an input
