@@ -174,36 +174,6 @@
    "name": "float"
   }
  ],
- "LowStorageRungeKutta": [
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "solprop.stepper.low_storage",
-   "module_short": "solprop.stepper",
-   "name": "LowStorageRungeKutta"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "solprop.stepper",
-   "module_short": "solprop.stepper",
-   "name": "LowStorageRungeKutta"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "LowStorageRungeKutta"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.stepper",
-   "module_short": "solprop.stepper",
-   "name": "LowStorageRungeKutta"
-  }
- ],
  "MaterialRangeWarning": [
   {
    "is_class": true,

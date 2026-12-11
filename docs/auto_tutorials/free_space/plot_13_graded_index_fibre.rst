@@ -54,7 +54,7 @@ the run shows the model, not an experiment. The grid's long limit is 2.4 um, bey
 Stokes sideband, so its active band reaches 4.8 um, where the default silica law is
 extrapolated as transparent (a warning says so); the run puts no light there.
 
-.. GENERATED FROM PYTHON SOURCE LINES 42-65
+.. GENERATED FROM PYTHON SOURCE LINES 42-64
 
 .. code-block:: Python
 
@@ -76,7 +76,6 @@ extrapolated as transparent (a warning says so); the run puts no light there.
     from solprop.pulses import GaussianPulse, SpatialPulse
     from solprop.spatial import SpatialMedium
     from solprop.stats import StatsSpec
-    from solprop.stepper import LowStorageRungeKutta
     from solprop.transverse_profile import PowerLawProfile
 
     started = time.perf_counter()
@@ -88,12 +87,12 @@ extrapolated as transparent (a warning says so); the run puts no light there.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 66-68
+.. GENERATED FROM PYTHON SOURCE LINES 65-67
 
 The fibre and the beam
 ----------------------
 
-.. GENERATED FROM PYTHON SOURCE LINES 68-87
+.. GENERATED FROM PYTHON SOURCE LINES 67-86
 
 .. code-block:: Python
 
@@ -129,20 +128,23 @@ The fibre and the beam
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 88-92
+.. GENERATED FROM PYTHON SOURCE LINES 87-95
 
 The run
 -------
-The low-storage march replays the lattice's own intervals, ``z_p/20`` by default,
-four source evaluations each; the on-axis peak intensity is recorded every unit.
+A run on a profile steps with ``RungeKutta()`` by default: the adaptive march controls
+its error and steps between the lattice's planes, ``z_p/20`` apart by default, never
+across one. The low-storage march would take one step an interval with no estimate of
+its error; it is for states too large for the adaptive march, in practice on a
+Cartesian grid (:doc:`/guide/free-space/guides`). The on-axis peak intensity is
+recorded every unit.
 
-.. GENERATED FROM PYTHON SOURCE LINES 92-109
+.. GENERATED FROM PYTHON SOURCE LINES 95-111
 
 .. code-block:: Python
 
     settings = SimulationSettings(
         n_save=11,
-        integrator=LowStorageRungeKutta(),
         stats=StatsSpec(
             names=("energy", "peak_intensity"),
             periodic=("peak_intensity",),
@@ -172,19 +174,19 @@ four source evaluations each; the on-axis peak intensity is recorded every unit.
       statistics:      energy, peak_intensity
       between planes:  peak_intensity
       run:             RunMetadata(radial, envelope grid of 4096, 0 modes, native,
-                       2026-12-09T13:37:34.319755+00:00)
+                       2026-12-11T12:57:05.002030+00:00)
 
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 110-114
+.. GENERATED FROM PYTHON SOURCE LINES 112-116
 
 Self-imaging
 ------------
 The periodic rows are read at the lattice's unit boundaries, where the state is the
 field. The first few millimetres show the period.
 
-.. GENERATED FROM PYTHON SOURCE LINES 114-125
+.. GENERATED FROM PYTHON SOURCE LINES 116-127
 
 .. code-block:: Python
 
@@ -211,7 +213,7 @@ field. The first few millimetres show the period.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 126-131
+.. GENERATED FROM PYTHON SOURCE LINES 128-133
 
 The GPI pair
 ------------
@@ -219,7 +221,7 @@ The full mismatch of the fundamental mode, ``beta = k sqrt(1 - eps)`` with
 ``eps = 2 sqrt(2 Delta)/(k a)`` (equation (2) of SEP 57), on the silica law of the
 run, against the grid's sidebands.
 
-.. GENERATED FROM PYTHON SOURCE LINES 131-183
+.. GENERATED FROM PYTHON SOURCE LINES 133-185
 
 .. code-block:: Python
 
@@ -290,7 +292,7 @@ run, against the grid's sidebands.
 
     full mismatch: shift 149.0 THz, pair at 696 and 2259 nm
     grid's anti-Stokes line: 690 nm, shift 153.0 THz (partner at 2329 nm); the modal route's 152.3 THz; measured 123.5 THz, 24 % away
-    done in 384 s
+    done in 145 s
 
 
 
@@ -298,7 +300,7 @@ run, against the grid's sidebands.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (6 minutes 23.687 seconds)
+   **Total running time of the script:** (2 minutes 24.763 seconds)
 
 
 .. _sphx_glr_download_auto_tutorials_free_space_plot_13_graded_index_fibre.py:
