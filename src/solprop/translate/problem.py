@@ -777,7 +777,8 @@ class PropagationProblem:
         if self.grid_kind != "field":
             msg = (
                 "a crystal route runs on a field grid; envelope grids wait for their "
-                f"carrier lattice, got {self.grid_kind!r}"
+                f"carrier lattice, got {self.grid_kind!r}. SEP 8 Phase 2 admits an "
+                "envelope grid; until then, use a field grid"
             )
             raise TranslationError(msg)
 
@@ -808,11 +809,13 @@ class PropagationProblem:
             )
             raise TranslationError(msg)
         window = self.grids.omega_window
-        if not np.all(window == 1.0):
+        tapered = np.flatnonzero(window != 1.0)
+        if tapered.size:
+            first = int(tapered[0])
             msg = (
                 "the crystal route refuses the polarisation taper: grids.omega_window "
-                f"must be 1 at every bin; {int(np.count_nonzero(window != 1.0))} "
-                f"bin(s) are not (minimum {float(np.min(window))!r})"
+                f"must be 1 at every bin; {tapered.size} bin(s) are not, the first "
+                f"bin {first} holds {float(window[first])!r}"
             )
             raise TranslationError(msg)
         linear = self.linear
@@ -859,16 +862,24 @@ class PropagationProblem:
             grids.omega, grids.active_mask, grids.crop_scale
         )
         constant = self.responses.prefactor_constant
-        differ = (
-            self.shape[0] * self.shape[1] * self.shape[2]
-            if constant is None
-            else int(np.count_nonzero(constant != expected))
-        )
-        if differ:
+        if constant is None:
+            msg = (
+                "the crystal route needs its constant prefactor, "
+                "responses.prefactor_constant, -i omega crop / (2 eps0 c) per bin; "
+                "responses.prefactor_representation is "
+                f"{self.responses.prefactor_representation!r} with none"
+            )
+            raise TranslationError(msg)
+        differ = constant != expected
+        if np.any(differ):
+            column, branch, bin_ = (int(index) for index in np.argwhere(differ)[0])
             msg = (
                 "the crystal route's responses.prefactor_constant must be -i omega "
                 "crop / (2 eps0 c) on the active band and 0 outside it, exactly, at "
-                f"every column and branch; {differ} sample(s) are not"
+                f"every column and branch; {int(np.count_nonzero(differ))} sample(s) "
+                f"are not, the first (column {column}, branch {branch}, bin {bin_}) "
+                f"holds {complex(constant[column, branch, bin_])!r}, expected "
+                f"{complex(expected[bin_])!r}"
             )
             raise TranslationError(msg)
 
@@ -888,7 +899,8 @@ class PropagationProblem:
         count = int(np.count_nonzero(stray))
         if not count:
             return
-        power = (np.abs(field0) / np.max(np.abs(field0))) ** 2
+        magnitude = np.abs(field0)
+        power = (magnitude / np.max(magnitude)) ** 2
         share = float(np.sum(power[stray]) / np.sum(power))
         msg = (
             "initial.field0 must be exactly zero off the crystal tables' mask and "

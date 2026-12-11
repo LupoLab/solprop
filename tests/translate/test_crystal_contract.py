@@ -250,9 +250,13 @@ def _held(values: np.ndarray) -> np.ndarray:
     return values
 
 
-def _with_window(problem: PropagationProblem) -> PropagationProblem:
+def _taper_bin(problem: PropagationProblem) -> int:
+    return int(np.flatnonzero(problem.grids.active_mask)[3])
+
+
+def _with_window(problem: PropagationProblem, value: float = 0.5) -> PropagationProblem:
     window = problem.grids.omega_window.copy()
-    window[int(np.flatnonzero(problem.grids.active_mask)[3])] = 0.5
+    window[_taper_bin(problem)] = value
     return dataclasses.replace(
         problem, grids=dataclasses.replace(problem.grids, omega_window=_held(window))
     )
@@ -287,11 +291,15 @@ def _with_separable(problem: PropagationProblem) -> PropagationProblem:
     return dataclasses.replace(problem, linear=linear)
 
 
+def _prefactor_bin(problem: PropagationProblem) -> int:
+    return int(np.flatnonzero(problem.grids.active_mask)[5])
+
+
 def _with_prefactor_ulp(problem: PropagationProblem) -> PropagationProblem:
     constant = problem.responses.prefactor_constant
     assert constant is not None
     changed = constant.copy()
-    bin_ = int(np.flatnonzero(problem.grids.active_mask)[5])
+    bin_ = _prefactor_bin(problem)
     value = changed[0, 0, bin_]
     changed[0, 0, bin_] = complex(value.real, np.nextafter(value.imag, -np.inf))
     table = problem.responses.prefactor
@@ -353,7 +361,7 @@ def _kerr(problem: PropagationProblem) -> None:
 
 _REFUSALS = {
     # SEP 8 section 4.9: an envelope grid's carrier lattice is not built yet.
-    "envelope": (_envelope, "runs on a field grid"),
+    "envelope": (_envelope, "use a field grid"),
     # SEP 8 section 6.7: one draw of noise would project onto both branches of every
     # sample; none is defined.
     "noise": (
@@ -414,6 +422,37 @@ def test_crystal_refusals_by_name(kind, change):
     refused, match = _REFUSALS[change]
     with pytest.raises(TranslationError, match=re.escape(match)):
         refused(_problem(kind))
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_prefactor_refusal_names_what_differs(kind):
+    # SEP 8 section 6.4: a missing constant names the representation; a wrong value
+    # names its first sample, held and expected (repr round-trips both exactly).
+    problem = _problem(kind)
+    with pytest.raises(
+        TranslationError, match=re.escape("prefactor_representation is 'table'")
+    ):
+        _with_prefactor_table(problem).validate()
+    changed = _with_prefactor_ulp(problem)
+    bin_ = _prefactor_bin(problem)
+    held = changed.responses.prefactor_constant
+    expected = problem.responses.prefactor_constant
+    assert held is not None and expected is not None
+    sample = (
+        f"(column 0, branch 0, bin {bin_}) holds {complex(held[0, 0, bin_])!r}, "
+        f"expected {complex(expected[0, 0, bin_])!r}"
+    )
+    with pytest.raises(TranslationError, match=re.escape(sample)):
+        changed.validate()
+
+
+@pytest.mark.parametrize("value", [0.5, 1.5])
+def test_the_taper_refusal_names_the_first_bin_that_is_not_one(value):
+    # SEP 8 section 6.7: a taper entry above 1 is named too (the minimum would be 1).
+    problem = _problem("plane_wave")
+    match = f"bin {_taper_bin(problem)} holds {value!r}"
+    with pytest.raises(TranslationError, match=re.escape(match)):
+        _with_window(problem, value).validate()
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -491,7 +530,7 @@ def test_launch_off_the_mask_or_box_is_refused(kind):
 
 
 @pytest.mark.parametrize("kind", _KINDS)
-def test_plane_wave_needs_no_power_weight(kind):
+def test_a_power_weight_is_refused_on_every_crystal_kind(kind):
     # SEP 8 section 6.5: the equal-flux branches carry the common measure, so a crystal
     # problem of every kind carries no power weight, and one attached is refused.
     problem = _problem(kind)
