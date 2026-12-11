@@ -5,7 +5,7 @@
 | **SEP** | 8 |
 | **Title** | Second-order nonlinearity and birefringent crystal optics |
 | **Author** | John Travers |
-| **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route); Fable 5.2 (2026-12-09 focused-beam verification case); Fable 5.2 (2026-12-10 restructure of Part I for readability); Opus 5.5 (2026-12-11 Phase 0 findings applied to Part I) |
+| **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route); Fable 5.2 (2026-12-09 focused-beam verification case); Fable 5.2 (2026-12-10 restructure of Part I for readability); Opus 5.5 (2026-12-11 Phase 0 findings applied to Part I); Opus 5.5 (2026-12-11 decisions for the Phase 1 build recorded in Part I) |
 | **Status** | Draft |
 | **Review status** | In review |
 | **Reviewers** | Fable 5.2 (AI); GPT-6 (AI) |
@@ -152,7 +152,7 @@ glossary of Appendix B.1. The mathematical symbols are in Appendix D.
 | backend | The code that executes the run on the arrays. There are two, both in binary64: `numpy_ref`, the readable reference in NumPy that is the standard for numbers (also called the oracle), and `native`, the compiled CPU build (ADR-068, "Native is the primary backend; `numpy_ref` stays the oracle for numbers"; ADR-077, "Two backends, binary64 only"). |
 | kernel contract, seam | The kernel contract is the one object that passes from translation to a backend (`PropagationProblem`), documented field by field in kernel-contract.md. The seam is that boundary. It has no version number (ADR-068). A change to its fields rewrites the frozen tables of `tests/backends/test_driver.py`, a test that pins the fields. |
 | route, route variant | The route is the part of the kernel contract that says what kind of problem is propagated. It is a closed union of typed variants (kernel-contract.md §1). `SpatialRoute` is the variant for free space on a transverse grid, and "the free-space routes" means its kinds. This proposal adds a variant, `CrystalRoute`. |
-| kind | The transverse grid of a spatial route: radial, Cartesian (two transverse axes), planar (a hybrid slab transform), or line (one transverse axis, with quantities per unit width in the other). The plane-wave case proposed here is a line geometry with one transverse column (Q1, to be confirmed at acceptance). |
+| kind | The transverse grid of a spatial route: radial, Cartesian (two transverse axes), planar (a hybrid slab transform), or line (one transverse axis, with quantities per unit width in the other). The plane-wave case is carried by a separate plane-wave grid on the crystal route, not by a line with one transverse column (Q1). |
 | optmat | solprop's companion optical-materials package, the source of its material models (SEP 3, "Materials, Raman responses and ionisation rates from optmat"). |
 | kernel state, `n_modes`, `n_pol`, `n_omega` | The stored state is a complex array of shape `(n_modes, n_pol, n_omega)` (conventions.md §6). On a free-space route `n_modes` counts transverse wavevector columns, not crystal modes. `n_pol` counts polarisation components (1 or 2), and `n_omega` counts stored frequencies. |
 | sample | One grid point $(\omega,\mathbf q)$: one frequency and one transverse wavevector. |
@@ -208,8 +208,10 @@ issues are touched:
   unchanged: a crystal is constant along $z$.
 - [#277](https://github.com/LupoLab/solprop/issues/277) (spectral responses left open)
   gains dispersive χ⁽²⁾ as a deferred item.
-- [#216](https://github.com/LupoLab/solprop/issues/216) left the aliasing of transverse
-  products to this SEP. It is treated in §6.7.
+- [#216](https://github.com/LupoLab/solprop/issues/216) was closed with a reading of the
+  risk of aliasing and a test, and no padding scheme. It left the padding of transverse
+  products to this SEP. Section 6.7 pads nothing: the band is admitted with a margin, and
+  a reading reports the risk.
 
 The deferred items of §2.4 each have their own issue, listed there. The one added after
 Phase 0 is:
@@ -1336,7 +1338,7 @@ helper function.
 | `CrystalOrientation` | The rotation from the crystal's principal frame to the laboratory (§4.1) |
 | `CrystalFrame` | The reference of the moving frame (§4.8) |
 | `CrystalLaunch` | The launch: laboratory fields inside the crystal, projected onto the forward branches |
-| `Simulation.from_crystal` | Builds the simulation from the medium, the orientation, the length (m), the temporal grid, the transverse grid (`FreeGrid`, `LineGrid`, or the plane-wave case, Q1), the launch, the frame and the backend, with the existing run and output interface |
+| `Simulation.from_crystal` | Builds the simulation from the medium, the orientation, the length (m), the temporal grid, the transverse grid (`FreeGrid`, `LineGrid`, or the plane-wave grid, Q1), the launch, the frame and the backend, with the existing run and output interface |
 | `crystal_phase_matching` | The phase-matching helper: zeros of $\Delta k$ in an interval of angle, with their branches, $\Delta k$, walk-off, each wave's group delay $\partial k_z/\partial\omega$ (from which any group-velocity mismatch follows) and the angular sensitivity $\partial\Delta k/\partial\theta$ (§5.4) |
 
 ```text
@@ -1520,7 +1522,8 @@ frequency derivative of the reference group delay per length (s²/m).
 - a radial grid;
 - an envelope grid without a collar (§4.9);
 - a launch with content outside the sample mask (§4.5);
-- insufficient temporal or transverse product support (§6.7).
+- insufficient temporal product support, or a launch with transverse content beyond the
+  product margin (§6.7).
 
 *Model limits*
 
@@ -1562,6 +1565,11 @@ Four rules govern reading:
 - The resume hash, the digest that identifies a run for a resume, includes the identifier
   of the gauge and labelling rule. A resume or read under another rule is refused.
 - Older processing refuses a crystal file rather than computing a scalar energy from it.
+  The file's simulation kind for this route is `"crystal"`, so that older readers refuse
+  the file by name; today a file of an unknown kind would be read as a modal one. This was
+  taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
+  decided for this build, to be re-worked if required; the maintainers' confirmation is
+  still to come.
 
 **Mask diagnostic.** What the mask changes is reported, not policed (§4.5). The run
 records a diagnostic of $\widetilde{\mathbf P}$ alone, split by where it lands (below the
@@ -1748,7 +1756,9 @@ takes them, and says what the kernel contract must admit for them.
 **The operator.** On this route the kernel's linear operator $D$ (§3.1) is in the dense
 representation. The array `phi_constant` holds one value $D_j$ for each transverse column,
 branch and frequency, in the shape `(n_modes, n_pol, n_omega)`. This is one more
-state-sized complex volume (two complex numbers per sample).
+state-sized complex volume (two complex numbers per sample). The existing constructor of
+the dense constant operator also stores its coefficient arrays beside it, two further
+state volumes (§6.8).
 
 **The kernel's convention.** Section 4 uses the optics convention,
 $e^{i(\mathbf k\cdot\mathbf r-\omega t)}$. Behind the seam the kernel uses the other one
@@ -1836,9 +1846,16 @@ eight changes to `kernel-contract.md` §1 and §3. They are items C2 to C9 of th
    minus the group delay per length relative to the frame. The buckets take nonnegative
    rates (`boundaries.split_rate_buckets`), so the sign drops out.
 7. *The plane-wave case (C8, Q1).* Today `LineGrid`, `FreeGrid` and `SpatialGeometry`
-   refuse fewer than two points on a transverse axis. The crystal route admits a
-   one-column line geometry at $\mathbf q=0$, reporting fluence, with the measure recorded
-   in the output. The free-space kinds keep the minimum.
+   refuse fewer than two points on a transverse axis. The plane-wave case is carried by a
+   separate, small plane-wave grid class at $\mathbf q=0$, not by a one-column line
+   geometry. It reports fluence (J/m²), with the measure recorded in the output, is
+   admitted on the crystal route only, and has no transverse ramp, node collar or edge
+   monitor. The free-space kinds keep the minimum. The reason is that a one-column line
+   grid is refused in four places in the code, its single coordinate is not zero, the
+   transverse ramp divides zero by zero on it, and about ten diagnostics take the spacing
+   of the first two columns. A separate grid keeps these special cases out of the shared
+   line-grid code. The choice is taken forward for this build, to be re-worked if
+   required, with the maintainers' confirmation still to come (Q1, §12).
 8. *The backends' admission (C9).* In both backends `_refuse_unsupported` admits
    `phi_constant` beside a crystal route on a line or Cartesian geometry. The indexing of
    the dense operator is checked for the order of the transverse columns ($x$ fastest).
@@ -1854,8 +1871,8 @@ union. It is not a component on `SpatialRoute` (this settles open question Q7, �
 consumer on a free-space route reads its admittance. A crystal has neither. `CrystalRoute`
 carries:
 
-- the transform with its spatial geometry (kind line or Cartesian, or the one-column
-  plane-wave case);
+- the transform with its spatial geometry (kind line or Cartesian), or the plane-wave
+  grid (§6.4, item 7);
 - the transverse absorber design;
 - a leaf, `CrystalTables`.
 
@@ -1874,7 +1891,8 @@ The two $k_{z,j}$ are not stored: they are $-{\rm Im}\,D+\beta_1\omega$.
 
 **The measure.** With the equal-flux normalisation the plane measure is the common
 $\varepsilon_0c/2$ measure on branch amplitudes with the existing Parseval weights. No
-admittance table therefore replaces `FluxPlan`.
+admittance table therefore replaces `FluxPlan`. On the plane-wave grid the same sum is a
+fluence (J/m²), and the output records the measure (§6.4, item 7).
 
 **Why every consumer changes.** Branch amplitudes transformed to $(t,x,y)$ are not a
 field, because the branch vectors depend on $\mathbf q$. Every consumer of the stored
@@ -1964,7 +1982,9 @@ metre). Each is formed from per-sample power rates in 1/m.
 The node collar and the temporal absorber remove energy in finite steps, not at a rate at
 a plane. They are not folded into any entry. A new statistic, `absorbed_energy`, reports
 the energy that each has removed since the launch, in J, J/m or J/m² as the geometry
-gives.
+gives. The new statistic was confirmed for the build on 2026-12-11 by Chris Brahms, the
+contributor revising this SEP: taken forward as decided for this build, to be re-worked if
+required; the maintainers' confirmation is still to come.
 
 Both statistics are exact with equal flux. One single-channel excitation per mechanism
 checks its slot and its normalisation (test V-E3, §7).
@@ -1989,9 +2009,28 @@ One evaluation of the nonlinear term has four steps.
 **Resolution of the products.** A real quadratic product reaches twice the highest
 frequency present, so the fine temporal grid must hold that support before cropping. The
 same holds in transverse wavevector: two populated wavevectors sum. Temporal padding does
-not prevent transverse aliasing. The transverse product is padded, or the populated band
-is admitted only with a demonstrated margin, in both axes (open question Q4, §12). The
-cubic product of the Kerr term reaches three times the highest frequency (§4.10).
+not prevent transverse aliasing. The cubic product of the Kerr term reaches three times
+the highest frequency (§4.10).
+
+The transverse products are not padded. The populated band is admitted with a margin, and
+a reading reports the risk. On one transverse axis, with $k_{\max}$ the axis's largest
+wavenumber, a quadratic product of a band $|k|\le K$ reaches $2K$, which the grid stores
+at $2K-2k_{\max}$. It folds back into the band when $2K-2k_{\max}\ge-K$, so the products
+stay out of the band when $K<2k_{\max}/3$ on each axis: the two-thirds rule. For the cubic
+Kerr product (Phase 2) the corresponding limit is $k_{\max}/2$, the one-half rule that
+the Cartesian chapter of the manual already states
+([Reading the risk of aliasing](../../guide/free-space/cartesian.md#reading-the-risk-of-aliasing)).
+Construction refuses a launch with content beyond the margin (§5.5). Light generated
+during the run that leaves the margin cannot be refused in advance. A reading reports it:
+the share of the branch energy outside the margin box (the transverse wavevectors within
+the margin on each axis), the crystal route's counterpart of the aliasing reading of the
+free-space manual. The margin's exact value is a threshold of Appendix E, set from the
+Phase 1 measurements; 2/3 (quadratic) and 1/2 (cubic) are the limits of exact
+dealiasing. Issue #216 was closed with that reading and a test, and no
+padding scheme, and left padding to this SEP. This answers the Phase 1 part of Q4 (§12),
+taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
+decided for this build, to be re-worked if required; the maintainers' confirmation is
+still to come.
 
 **The polarisation taper is refused.** The existing taper of the nonlinear polarisation in
 the spectral collar (`omega_window`, `assemble(..., polarisation_taper=True)`) is refused
@@ -2006,8 +2045,8 @@ the dense `phi_constant`.
 existing free-space pattern (`numpy_ref/source.py`, SEP 22). The transverse inverse
 transforms are done first, on the coarse frequency grid, into a work array (scratch). The
 nodes are then taken in chunks: for each chunk the pass applies the temporal transforms
-and forms the response. The products need transverse padding, which the free-space pass
-does not have (#216). The Kerr term adds no transforms. The existing Kerr response is not
+and forms the response. The products are not padded transversely (above), as in the
+free-space pass. The Kerr term adds no transforms. The existing Kerr response is not
 reused on this route, because it acts on the stored state, which here is branch
 amplitudes. The crystal pass computes the term itself.
 
@@ -2018,26 +2057,32 @@ and adds a release-note fragment, in the phase that introduces it. Each backend'
 #### 6.8 Memory and time
 
 **Memory.** Per sample, the real $F_E$ is six real numbers, so the tables are 48 B
-($k_{z,j}$ is not stored, §6.5). The dense $D$ is 32 B and the state 32 B. The default
+($k_{z,j}$ is not stored, §6.5). The state is 32 B. The dense $D$ is 96 B, three state
+volumes: 32 B for the operator itself and 64 B for the coefficient arrays that the
+existing constructor of the dense constant operator stores beside it, as the radial route
+already does. This is accepted for Phase 1, taken forward on 2026-12-11 by Chris Brahms,
+the contributor revising this SEP, as decided for this build, to be re-worked if required;
+the maintainers' confirmation is still to come. A representation without the coefficients
+would be a contract change that touches the radial route, and is left. The default
 Runge–Kutta march (a seven-stage 5(4) pair) holds about nine state volumes (stages, state
 and error). This is an estimate, to be read from the memory ledger in Phase 1.
 
 The pass of the nonlinear evaluation follows the free-space pattern of §6.7. It never
-holds a fine-grid volume. It holds only the three electric components on the transversely
-padded coarse
+holds a fine-grid volume. It holds only the three electric components on the coarse
 grid, overwritten in place by the polarisation one node chunk at a time, plus a bounded
-chunk. With twice each transverse axis that is three state volumes on a line and six on a
-Cartesian grid. Without padding it is one and a half.
+chunk. The transverse products are not padded (§6.7), so that is one and a half state
+volumes on a line and on a Cartesian grid.
 
-| Grid (transverse columns × frequencies) | State | Tables | $D$ | Stepper (≈9 states) | Nonlinear scratch, padded (unpadded) |
+| Grid (transverse columns × frequencies) | State | Tables | $D$ (3 states) | Stepper (≈9 states) | Nonlinear scratch (1.5 states) |
 |---|---|---|---|---|---|
-| line, 256 × 2049 | 16 MiB | 24 MiB | 16 MiB | 144 MiB | 48 MiB (24 MiB) |
-| Cartesian, 64 × 64 × 1025 | 128 MiB | 192 MiB | 128 MiB | 1.1 GiB | 768 MiB (192 MiB) |
-| Cartesian, 256 × 256 × 2049 | 4 GiB | 6 GiB | 4 GiB | 36 GiB | 24 GiB (6 GiB) |
+| line, 256 × 2049 | 16 MiB | 24 MiB | 48 MiB | 144 MiB | 24 MiB |
+| Cartesian, 64 × 64 × 1025 | 128 MiB | 192 MiB | 384 MiB | 1.1 GiB | 192 MiB |
+| Cartesian, 256 × 256 × 2049 | 4 GiB | 6 GiB | 12 GiB | 36 GiB | 6 GiB |
 
 The table is allocation arithmetic on that pattern, not a set of recommended grids. Line
 and small Cartesian problems fit a workstation. The stepper's registers dominate large
-Cartesian ones, then the padded scratch, then the tables. Large Cartesian runs are
+Cartesian ones, then $D$ with its coefficient arrays, then the tables and the scratch,
+which are equal in size. Large Cartesian runs are
 admitted or refused by the memory ledger. Q8 is about the tables alone. The tables are
 built in bounded tiles at translation and counted in the ledger.
 
@@ -2074,12 +2119,12 @@ of §2.1.
 
 **Time per evaluation.** The contraction is $O(N_{\rm fine})$, where $N_{\rm fine}$ is the
 number of points of the fine grid. The cost that matters is the transforms. Three
-components instead of two, and twice each transverse axis for the products, make the pass
-about three vector Kerr passes on a line and six on a Cartesian grid. The physics adds to
-it in three ways: the harmonic or idler band widens the grid, walk-off and noncollinearity
-widen the transverse window, and the mismatched products shorten steps. Benchmarks follow
-`benchmarks.md`: ten steps, field and envelope grids, line and small Cartesian, with
-translation reported separately.
+components instead of two make the pass about one and a half vector Kerr passes, on a line
+and on a Cartesian grid; the products are not padded transversely (§6.7). The physics
+adds to it in three ways: the harmonic or idler band widens the grid, walk-off and
+noncollinearity widen the transverse window, and the mismatched products shorten steps.
+Benchmarks follow `benchmarks.md`: ten steps, field and envelope grids, line and small
+Cartesian, with translation reported separately.
 
 #### 6.9 Backends
 
@@ -2225,8 +2270,8 @@ Notes:
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-E1 | Mask | Content placed off the mask is not driven and decays; the diagnostic's shares against a direct sum | The off-mask content; the diagnostic's shares | Exact; rounding | 1 |
-| V-E2 | Absorbers and mask | A populated sample next to the cutoff with the node collar and the temporal absorber on | Raw $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ against reconstructed E × H energy at an accepted plane; the energy removed by the mask counted in `absorbed_energy` | Rounding | — |
-| V-E3 | Absorbed power | One single-channel excitation per mechanism (spectral collar, ramp, node collar, temporal absorber) | Its slot in `absorbed_power` or `absorbed_energy`, its normalisation in J/m, J/m² or J/m³, and zero in the others | Rounding; quadrature | — |
+| V-E2 | Absorbers and mask | A populated sample next to the cutoff with the node collar and the temporal absorber on | Raw $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ against reconstructed E × H energy at an accepted plane; the energy removed by the mask counted in `absorbed_energy` | Rounding | 1 |
+| V-E3 | Absorbed power | One single-channel excitation per mechanism (spectral collar, ramp, node collar, temporal absorber) | Its slot in `absorbed_power` or `absorbed_energy`, its normalisation in J/m, J/m² or J/m³, and zero in the others | Rounding; quadrature | 1 |
 | V-E4 | Polarisation taper | A seeded SHG case with `polarisation_taper=True` | Refused by name | — | — |
 | V-E5 | Energy | A lossless run, with and without the Kerr term, absorbers off, mask on with a large share of the source off it (note 1) | Total E × H energy | Conservation to the stepper's accuracy envelope | 1 |
 | V-E6 | Statistics | Each statistic of §6.5: whole-plane ones against $\tfrac{\varepsilon_0c}2\sum\lvert a\rvert^2$, real-space ones against a direct E × H synthesis on a small grid; each refused one refused by name | Each statistic, or its refusal | Rounding; Parseval | 1 |
@@ -2341,15 +2386,19 @@ single list. Each item is explained in the section named.
   variant (§6.4, item 5).
 - **C7, the split temporal collar.** Its crossing buckets are formed from the magnitude of
   the dense operator's $\partial_\omega{\rm Im}\,D$ (§6.4, item 6).
-- **C8, the plane-wave case** (Q1). A one-column line geometry at $\mathbf q=0$, admitted
-  on the crystal route only (§6.4, item 7).
+- **C8, the plane-wave case** (Q1). A separate plane-wave grid at $\mathbf q=0$, not a
+  one-column line geometry, admitted on the crystal route only, with no transverse ramp,
+  node collar or edge monitor (§6.4, item 7). Taken forward on 2026-12-11 by Chris
+  Brahms, the contributor revising this SEP, as decided for this build, to be re-worked
+  if required; the maintainers' confirmation is still to come.
 - **C9, the backends' admission.** `_refuse_unsupported` admits `phi_constant` beside a
   crystal route (§6.4, item 8).
 - **C10, the meaning of the state and its consumers.** On this route only, `n_pol = 2`
   indexes forward branches (§6.2). The statistics, absorbers and monitor act as §6.5 and
   §6.6 say: the full mask is re-applied after every absorber update, the polarisation
   taper is refused (§6.7), and a new statistic, `absorbed_energy`, reports the energy
-  removed by the node collar, the temporal absorber and the mask after them.
+  removed by the node collar, the temporal absorber and the mask after them (confirmed for
+  the build, §6.6).
 
 **Changes to `conventions.md`.** On this route the internal amplitude is in the equal-flux
 normalisation: each branch carries the flux of a unit vacuum plane wave. This is a
@@ -2359,13 +2408,18 @@ amplitude at the interface. On this route the interface's true-power amplitude i
 internal one, with a conversion factor of one, as on the route of the generalised
 nonlinear Schrödinger equation (GNLSE). The common $\varepsilon_0c/2$ measure and the
 Parseval weights are unchanged. The two branch entries of the state follow the gauge and
-labelling rule of §6.3.
+labelling rule of §6.3. The equal-flux normalisation was taken forward on 2026-12-11 by
+Chris Brahms, the contributor revising this SEP, as decided for this build, to be
+re-worked if required; the maintainers' confirmation is still to come.
 
-**The output schema.** The output schema gains the crystal record of §5.6, which raises
-`output.SCHEMA_VERSION`. A release reads only its own schema (`output/metadata.py`,
-ADR-058). The release that ships the crystal route therefore cannot read files written by
-earlier releases, as with any schema change. The change should ride with another schema
-change where one is planned, and the release notes say so. The branch amplitudes are the
+**The output schema.** The output schema gains the crystal record of §5.6, with the
+simulation kind `"crystal"`, which raises `output.SCHEMA_VERSION`. A release reads only its
+own schema (`output/metadata.py`, ADR-058). The release that ships the crystal route
+therefore cannot read files written by earlier releases, as with any schema change. No
+other schema change is planned, so the change rides with the crystal route alone, and the
+release notes say so. This was taken forward on 2026-12-11 by Chris Brahms, the
+contributor revising this SEP, as decided for this build, to be re-worked if required;
+the maintainers' confirmation is still to come. The branch amplitudes are the
 raw field, and the interface returns laboratory fields through $F_E$.
 
 **Differences from Luna.jl.** The deliberate differences from Luna.jl's crystal
@@ -2440,7 +2494,7 @@ route. Phase 0 has been implemented; its report is Part II.
 - *Builds:* the contract changes of §9, which are `CrystalRoute`, its tables, the mask and
   the gauge and labelling rule, the dense operator on the line and Cartesian kinds in the
   kernel's convention, the backends' conditions that identify a free geometry (C6) and the
-  one-column plane-wave geometry; the plane-wave, line and Cartesian geometries; launch,
+  plane-wave grid (C8); the plane-wave, line and Cartesian geometries; launch,
   frame and output; the statistics, absorbers and monitor of §6.5 and §6.6; the
   phase-matching helper; refusal by name on native.
 - *Also builds, from the Phase 0 findings:* the estimate of the omitted longitudinal
@@ -2458,6 +2512,10 @@ route. Phase 0 has been implemented; its report is Part II.
   rows of §7". In the order of §7 these are read as V-A1 to V-A4, V-M1, V-M5, V-M6, V-L1,
   V-L3, V-L4, V-N1 to V-N7, V-E1, V-E5, V-E6, V-G1, V-G4 and V-G5. V-N9 (longitudinal
   feedback) is added, because §4.6 has Phase 1 compare the route with the Phase 0 bound.
+  V-E2 and V-E3 are added, because they are the only tests of `absorbed_energy` (§6.6).
+  This was taken forward on 2026-12-11 by Chris Brahms, the contributor revising this
+  SEP, as decided for this build, to be re-worked if required; the maintainers'
+  confirmation is still to come.
 - *Documents:* the manual page and the SHG tutorial.
 
 **Phase 2 — `numpy_ref` envelope grid and isotropic Kerr.**
@@ -2482,10 +2540,11 @@ route. Phase 0 has been implemented; its report is Part II.
 
 **Tests whose phase is to be confirmed.** The proposal does not yet settle the following.
 
-1. *No phase.* Ten tests match no group word: V-A5, V-M2, V-M3, V-M4, V-L2, V-N8, V-E2,
-   V-E3, V-E4 and V-G3. V-M2, V-M4 and the first part of V-M3 run on the physics module
+1. *No phase.* Eight tests match no group word: V-A5, V-M2, V-M3, V-M4, V-L2, V-N8, V-E4
+   and V-G3. V-M2, V-M4 and the first part of V-M3 run on the physics module
    and may fall under Phase 0's "with their tests". A plural group word of Phase 1 could
-   cover V-M2 ("mode"), V-E2 ("mask"), V-N8 ("SFG") and V-E3 ("statistics").
+   cover V-M2 ("mode") and V-N8 ("SFG"). V-E2 and V-E3, formerly in this list, are
+   adopted in Phase 1 (2026-12-11, above).
 2. *A reading of a group word* (asterisk in §7). V-A1 to V-A4 are read as the "tensor"
    rows of Phase 1 and the tests of "tensor handling" in Phase 0. V-G2 and V-G6 are read
    as Phase 0 only. V-N9 is placed in Phase 1 from §4.6, not from a group word. V-K4 is
@@ -2503,13 +2562,22 @@ Q1, Q2, Q5 and Q6 are for the maintainers, at or before acceptance. For Q3, Q4, 
 the proposal names a phase and does not say who decides.
 
 **Q1 — Plane waves; at acceptance.** Which grid carries the plane-wave case? The proposal
-is a one-column line geometry at $\mathbf q=0$, admitted on the crystal route only. It
-reports fluence, with the measure recorded in the output, so that no box area becomes a
-pulse energy. It is a grid and contract change listed in §9 and built first in Phase 1.
-The alternative is a separate plane-wave grid. To confirm at acceptance.
+is a separate, small plane-wave grid class at $\mathbf q=0$, admitted on the crystal route
+only, not a one-column line geometry. It reports fluence (J/m²), with the measure recorded
+in the output, so that no box area becomes a pulse energy. It has no transverse ramp,
+node collar or edge monitor. It is a grid and contract change listed in §9 and built
+first in Phase 1. To confirm at acceptance.
 
-Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
-the one-column grid. The maintainers' confirmation is still to come.
+Superseded recommendation of Chris Brahms, the contributor revising this SEP
+(2026-12-10): the one-column grid.
+
+Decision of Chris Brahms (2026-12-11), taken forward as decided for this build, to be
+re-worked if required: the separate plane-wave grid, which reverses the recommendation of
+2026-12-10. An examination of the code for Phase 1 found that a one-column line grid is
+refused in four places, that its single coordinate is not zero, that the transverse ramp
+divides zero by zero on it, and that about ten diagnostics take the spacing of the first
+two columns. A separate grid keeps these special cases out of the shared line-grid code
+(§6.4, item 7). The maintainers' confirmation is still to come.
 
 **Q2 — Non-symmetric tensors; before acceptance, maintainers' decision.** Is a tensor that
 is not fully symmetric refused unless the user asks for its symmetric part (recommended),
@@ -2518,6 +2586,9 @@ in lossless runs and the energy identity of §4.4.
 
 Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
 keep the refusal. The maintainers' decision is still to come.
+
+On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
+be re-worked if required. The maintainers' confirmation is still to come.
 
 **Q3 — Forward accuracy; Phase 1.** What bounds on angle, intensity and branch separation
 make the omitted backward and longitudinal feedback negligible? The proposal is admission
@@ -2551,6 +2622,13 @@ feedback, that is, the mask's margins.
   is derived, Phase 0 could not resolve the $r^3$ case, and Phase 2 measures the $r^2$
   case.
 - Phase 1: transverse product padding, or admission with a measured margin (§6.7)?
+  Taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
+  decided for this build, to be re-worked if required: no transverse padding. The
+  populated band is admitted with a margin, a launch with content beyond it is refused,
+  and a reading reports the share of the branch energy that leaves it during the run. The
+  margin's value is set from the Phase 1 measurements (Appendix E), with $2k_{\max}/3$
+  (quadratic) and $k_{\max}/2$ (cubic) as the limits of exact dealiasing (§6.7). The
+  maintainers' confirmation is still to come.
 
 **Q5 — Other responses; before acceptance, maintainers' confirmation.** The proposal
 admits one isotropic intrinsic Kerr term on the three-component field, as a labelled
@@ -2561,12 +2639,18 @@ follow-up (#277).
 Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
 keep the isotropic Kerr term. The maintainers' confirmation is still to come.
 
+On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
+be re-worked if required. The maintainers' confirmation is still to come.
+
 **Q6 — Noise; before acceptance, maintainers' decision.** Is noise refused on the crystal
 route? The proposal is to refuse it (recommended). Input shot noise in a crystal is the
 subject of the OPG follow-up (#954).
 
 Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
 refuse noise. The maintainers' decision is still to come.
+
+On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
+be re-worked if required. The maintainers' confirmation is still to come.
 
 **Q7 — Seam shape. Resolved.** A new route variant, `CrystalRoute`, not a component on
 `SpatialRoute`, because the latter's mandatory `FluxPlan` and separable operator do not
@@ -3091,7 +3175,7 @@ decides whether a root is real, are internal constants and are not listed here.
 | Tangential tolerance | Whether a critical point of $\Delta k$ is a tangential zero or a near miss, and whether an interval end is an endpoint zero. It does not decide the sign of $\Delta k$, which is decided against the rounding bound $\sigma$; a tolerance at or below $\sigma$ is refused | §5.4 | From Phase 1 derived from the scale $\pi/L$, with $L$ the crystal length given to the helper; the fraction is not yet set |
 | Birefringence tolerance and sampling density | When a critical point of a principal-index difference counts as a zero of the birefringence, and how finely the band is sampled to bracket the zeros | §6.3 part 1 | Not yet set |
 | Phase-error bound of the longitudinal feedback | The absolute error of the weak cascaded phase | §4.6, V-N9 | Phase 0 measured the omitted rate (§4.6); it is stated as a limitation, with the absolute rate, rather than set as a bound (Q3) |
-| Transverse product margin | The margin with which a populated band is admitted when the products are not padded | §6.7 | Q4, in Phase 1 |
+| Transverse product margin | The margin with which a populated band is admitted; the transverse products are not padded | §5.5, §6.7 | From the Phase 1 measurements (Q4). The limits of exact dealiasing are $2k_{\max}/3$ on each axis for the quadratic product and $k_{\max}/2$ for the cubic Kerr product (Phase 2) |
 | Warning level of the mask diagnostic | Whether, and when, the diagnostic warns | §5.6 | From the Phase 1 measurements |
 
 ## Part II — Implementation record
@@ -4313,6 +4397,25 @@ changes for a constant or monotonic $\Delta k$ inside the tolerance band.
     threshold defaults and the helper's length argument (§5.4, §5.5, Appendix E); the
     slab reference's scope (§7); Phase 1's added items and a pointer to the Phase 0
     report (§11).
+- 2026-12-11: Part I revised to record the decisions for the Phase 1 build. They were
+  taken by Chris Brahms, the contributor revising this SEP, as decided for this build, to
+  be re-worked if required; the maintainers' confirmation is still to come. Drafted by
+  Claude (Opus 5.5), an AI. By decision:
+  - Plane waves (Q1): a separate plane-wave grid class, not a one-column line geometry,
+    reversing the recommendation of 2026-12-10, which is kept as superseded (§3.1, §5.1,
+    §6.4 item 7, §6.5, §9 C8, §11, Q1).
+  - Q2, Q5 and Q6: the recommendations taken forward (§12).
+  - The equal-flux normalisation taken forward (§9).
+  - Transverse products: no padding; admission with a margin, the two-thirds and
+    one-half limits, the refusal of a launch beyond the margin and a reading of the share
+    outside it; the closure of #216 (§3.4, §5.5, §6.7, §6.8, Q4, Appendix E).
+  - The dense operator stores its coefficient arrays, three state volumes in all; the
+    memory table recomputed without the padded scratch (§6.4, §6.8).
+  - The output schema change rides with the crystal route alone; the simulation kind
+    `"crystal"` (§5.6, §9).
+  - `absorbed_energy` confirmed (§6.6, §9 C10); V-E2 and V-E3 adopted in Phase 1 (§7,
+    §11).
+  - Also: the drafting agent added to the header.
 
 ### AI review — 2026-12-01
 
