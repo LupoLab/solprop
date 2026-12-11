@@ -244,27 +244,45 @@ def test_shg_ode_reproduces_the_sinc_squared_law_at_low_conversion(
     assert_within(harmonic, expected, conversion + _ode_bound(solution))
 
 
-def test_shg_undepleted_intensity_has_the_phase_matched_value() -> None:
-    # SEP 8 section 4.11, the sinc^2 law at dk = 0 and its first zero, class R.
-    intensity_1, length = 1e13, 2e-3
-    peak = shg_undepleted_intensity(
-        **_shg_parameters(0.0), intensity_1=intensity_1, length=length
+@pytest.mark.parametrize("phase_mismatch", [0.0, 2.0])
+def test_shg_undepleted_intensity_matches_the_integrated_shg_equations(
+    phase_mismatch: float,
+) -> None:
+    # SEP 8 section 4.11, the sinc^2 law, class T: the value of
+    # shg_undepleted_intensity against solve_ivp on shg_derivative from zero
+    # harmonic, at a phase-matched conversion of 1e-8 and dk L = phase_mismatch.
+    # Amplitude and intensity are linked by I_r = (1/2) eps0 c n_r |A_r|^2 (the
+    # convention of both docstrings, _intensity here), for the input I_1 and for the
+    # integrated harmonic alike.
+    length = 2e-3
+    conversion = 1e-8
+    # (Gamma L)^2 = conversion, Gamma = w_1 d_eff A_1 / (c sqrt(n_1 n_2)) of the
+    # module docstring.
+    amplitude = (
+        math.sqrt(conversion)
+        * C
+        * math.sqrt(_N_1 * _N_2)
+        / (_OMEGA_1 * _D_EFF * length)
     )
-    expected = (
-        2.0
-        * _OMEGA_1**2
-        * _D_EFF**2
-        / (_N_1**2 * _N_2 * EPS0 * C**3)
-        * intensity_1**2
-        * length**2
+    mismatch = phase_mismatch / length
+    # DOP853 at rtol = 1e-11, atol = 1e-17 |A_1(0)| (_integrate); the harmonic grows
+    # to 1e-4 |A_1(0)|, so the absolute tolerance is 1e-13 of it and never binds.
+    solution = _integrate(
+        shg_derivative, np.array([amplitude, 0.0]), length, **_shg_parameters(mismatch)
     )
-    # A dozen roundings.
-    assert_within(peak, expected, gamma(12))
-    zero = shg_undepleted_intensity(
-        **_shg_parameters(2.0 * np.pi / length), intensity_1=intensity_1, length=length
+    harmonic = _intensity(solution.y[1, -1], _N_2)
+    expected = shg_undepleted_intensity(
+        **_shg_parameters(mismatch),
+        intensity_1=float(_intensity(amplitude, _N_1)),
+        length=length,
     )
-    # sinc(pi) is zero in exact arithmetic; sin of the rounded pi is about 1e-16.
-    assert abs(zero) <= gamma(12) * peak
+    # The law neglects pump depletion, a relative correction c eta with eta the
+    # actual conversion and c = -2/3 at dk = 0 (the tanh^2 expansion) and -1.01 at
+    # dk L = 2, so |c eta| <= conversion at both; the integrator adds rtol per step,
+    # doubled since the intensity is quadratic in the amplitude. Measured: -6.7e-9
+    # at dk = 0 (the -2/3 conversion of tanh^2) and -7.2e-9 at dk L = 2, with the
+    # integrator's share below 1e-10 (8 steps at most).
+    assert_within(harmonic, expected, conversion + 2.0 * _ode_bound(solution))
 
 
 def test_shg_conserves_intensity_and_photon_number_combination() -> None:

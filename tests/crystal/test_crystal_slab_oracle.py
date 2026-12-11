@@ -116,13 +116,35 @@ def test_linear_slab_transmits_each_mode_with_its_own_phase():
         length=length,
         incident=incident,
     )
-    # The solver starts on the exact solution and the source is identically zero, so
-    # what remains is the spline's evaluation of constants: a few roundings.
-    assert_within(result.forward[0, -1], incident, 16 * EPS, what="forward at L")
-    assert np.max(np.abs(result.backward)) <= 16 * EPS * np.max(np.abs(incident))
-    assert np.max(np.abs(result.forward[1])) <= 16 * EPS * np.max(np.abs(incident))
-
+    # With d = 0 the oracle's right-hand side is identically zero, so its mode
+    # amplitudes keep their boundary values by construction (forward = incident,
+    # backward and harmonic = 0): asserting them cannot fail. What can fail is how
+    # the amplitudes become fields. The Poynting flux of the returned E and H, with
+    # both forward modes present, must be the unit-flux sum at every z: that ties the
+    # oracle's flux form and mode normalisation to the Poynting vector, and requires
+    # the cross term of the two modes, which oscillates at (k_slow - k_fast) z, to
+    # vanish (their G-orthogonality, SEP 8 section 4.2). It also fails if a backward
+    # mode is taken for a forward one, as its flux is negative.
     roots = _independent_roots(BIAXIAL_1, OMEGA, k_x, k_y)
+    electric, magnetic = result.electric[0], result.magnetic[0]
+    poynting = 0.5 * np.real(
+        electric[:, 0] * np.conj(magnetic[:, 1])
+        - electric[:, 1] * np.conj(magnetic[:, 0])
+    )
+    total = 0.5 * EPS0 * C * np.sum(np.abs(incident) ** 2)
+    # The cross flux is the overlap of two computed eigenvectors, each off by about
+    # EPS ||K|| / gap (the eigenvector perturbation bound); here ||K|| / gap ~ 40
+    # (roots 1.557 k_0 and 1.518 k_0). 100 such units cover the normalisation and
+    # the flux's few roundings. Measured: 20 EPS at worst, 10 EPS normwise, 0.25 % of
+    # the bound; mixing 1e-9 of the slow mode into the fast one exceeds it 250-fold.
+    conditioning = max(roots) / abs(roots[0] - roots[1])
+    assert_within(
+        poynting,
+        np.full(poynting.shape, total),
+        100 * EPS * conditioning,
+        what="Poynting flux of the linear slab",
+    )
+
     for branch, k_z in enumerate(roots):
         single = np.zeros(2, dtype=complex)
         single[branch] = 1.0
