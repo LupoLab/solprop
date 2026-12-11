@@ -4624,6 +4624,26 @@ decides. Coverage: each module of the package is at 100 % of statements and bran
 `phase_matching.py` 252, `feedback.py` 31). Run: `tests/crystal` and
 `tests/nonlinear/test_quadratic.py`, 729 passed, at commit 9a132752.
 
+**Branch check.** Run once at commit 9a132752 by Claude (AI) on a laptop shared with
+other jobs:
+
+- The full suite, `pytest -n auto -q` with the repository's default options (the slow,
+  GPU and benchmark lanes deselected): 22061 passed, 58 skipped, 5 expected failures and
+  **1 failed**, in 11 min 52 s. The failure is the doctest of `masked_branches`. Its
+  example passes `k_x` as a NumPy scalar (`np.float64`), not a zero-dimensional array.
+  The run-time type check, which the test session installs for the whole package,
+  refuses that: "parameter k_x=np.float64(...) violates type hint Float[ndarray,
+  '...']". The doctest passes when run on its own, without the test session, and fails
+  again when run in one session with `tests/crystal/test_crystal_package.py`. The
+  example needs
+  `np.asarray`; the function is right.
+- The medium tier of `tests/crystal`, `pytest -n auto -m medium`: 15 passed in 20.1 s.
+  All 15 are Phase 0's; this part adds no medium test, and its tests of
+  `tests/crystal` take 18.5 s with `-n auto` (714 passed).
+- `tests/test_seps.py`, `tests/test_api_reference.py` and the package test: passed.
+  `codespell` on this document, `poe docstrings` and `poe changelog-check`: each exited
+  0.
+
 ##### Not done
 
 - **Threshold defaults** (choice 5): they wait for Phase 1's measurements (Q10).
