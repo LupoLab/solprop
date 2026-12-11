@@ -293,8 +293,9 @@ transverse scratch, so the stage register is not held either. On a Cartesian Ker
 the march
 [took 1.8 to 2.0 times less time per step](../../dev/benchmarks.md#low-storage-interaction-picture-rk)
 than the IP-DOPRI5 replay on native CPU, in a quarter of the memory; what both marches spend is mostly the
-source evaluation itself. The native backend does not form the stiffness indicator
-below, so the warning is `numpy_ref`'s alone.
+source evaluation itself. The native backend forms the stiffness indicator below on
+the routes that hold the stage register C: radial, mode sets and the general modal
+route ([fixed schedules](fixed-schedules.md#the-low-storage-march)).
 
 **What a failure costs.** Because each step is accepted in place, an exception or a
 signal between a step's first source evaluation and its commit leaves a state that is
@@ -305,8 +306,9 @@ bounds the loss to `k` steps. A file whose last plane kept no field cannot be re
 from there (`resume=True` refuses it by name), so keep the field at some planes
 ([field retention](../results/output.md)). A field that diverges is caught on the accepted state, in
 flight, with the same consequence. The march also watches its own stiffness: when the
-indicator $h\rho$ of SEP 24 §6.3 passes 2.785 on a step -- strong plasma loss near
-the stability limit -- it logs a warning.
+indicator $h\rho$ of SEP 24 §6.3 passes 2.785 on a step -- a strong nonlinear rate or
+plasma loss near the stability limit -- it logs a warning. It watches stability, not
+accuracy.
 
 **The flow.** `propagator_mode="tabulate"`, the default (`"auto"`) for a constant
 operator, holds one copy of $e^{hD/2}$, reused while the step stays within eight ulps of

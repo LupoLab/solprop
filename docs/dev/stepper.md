@@ -298,7 +298,11 @@ stiffness indicator `h rho = 2 ||F3 - F2|| / ||F2 - g1||` (exactly `|h lambda|` 
 `u' = lambda u`) is kept by the host engine and logged when it passes RK4's negative-real
 interval 2.785: measured, it passed it on the step before an ionising replay diverged,
 and read 0.17 to 0.65 of an in-stage collar's `h alpha_max / 2` as the collar held less
-or more of the field; the native backend's resident engine does not form it. The **flow
+or more of the field. The native backend forms it in the register passes on the routes
+that hold the stage register C (radial, mode sets, the general modal route), rebuilding
+`g1` and `F2` from register differences (`native/src/general/trial_low_storage.inc`),
+and `NativeSession._check_stiffness` logs the largest once a session; the Cartesian,
+line and planar routes form none. It watches stability, not accuracy. The **flow
 table** (`"tabulate"`, the default for a constant operator) holds `exp(h_t D / 2)`, built
 from its key alone (from the operator's origin, so no position's rounding enters it):
 the key is the mean step of the step's run of equal steps (`table_steps`), so
