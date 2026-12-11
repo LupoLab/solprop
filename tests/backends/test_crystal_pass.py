@@ -4,7 +4,7 @@
 
 """The reference backend's crystal pass and its sample mask (SEP 8).
 
-The mask ``M`` of SEP 8 section 6 admits a (column, frequency) sample to the two-branch
+The mask ``M`` of SEP 8 section 4.5 admits a (column, frequency) sample to the two-branch
 state or zeroes it; both branches of a sample share it.
 """
 
@@ -14,7 +14,7 @@ from solprop.backends.numpy_ref.passes.stepping import apply_sample_mask
 
 
 def test_apply_sample_mask_zeroes_off_the_mask_per_column():
-    # SEP 8 section 6, the mask M on the two-branch state (V-E1): one sample off the
+    # SEP 8 section 4.5, the mask M on the two-branch state (V-E1): one sample off the
     # mask in each column, at a different frequency in each.
     state = np.ones((3, 2, 5), dtype=complex)
     admitted = np.ones((3, 5), dtype=bool)

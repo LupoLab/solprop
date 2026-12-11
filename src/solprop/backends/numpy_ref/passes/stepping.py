@@ -415,7 +415,7 @@ def apply_sample_mask(
 ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
     r"""Zero the crystal state off its mask, sample by sample.
 
-    The mask ``M`` of SEP 8 section 6: a (column, frequency) sample is admitted to the
+    The mask ``M`` of SEP 8 section 4.5: a (column, frequency) sample is admitted to the
     two-branch state or zeroed, both branches together. It takes the place of
     :func:`apply_hard_mask` on the crystal route, wherever that route would apply the
     active band, and implies it: ``admitted`` is false outside the active band. The

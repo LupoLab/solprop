@@ -260,7 +260,7 @@ def test_polarisations_refuse_malformed_arguments(call, message):
 
 
 def test_contract_quadratic_matches_the_explicit_triple_sum():
-    # SEP 8 section 4.3 and section 7, V-A1: the unchecked core, components on axis -2
+    # SEP 8 section 4.1 and section 7, V-A1: the unchecked core, components on axis -2
     # and time last, against 2 eps0 sum_jk d_ijk E_j E_k from the full tensor.
     rng = np.random.default_rng(31)
     d = random_kleinman_tensor(rng)
@@ -304,7 +304,7 @@ def test_contract_quadratic_matches_the_explicit_triple_sum():
 
 
 def test_quadratic_polarisation_is_the_core_with_checks():
-    # SEP 8 section 4.3, V-A1: the checked function is the core on components moved to
+    # SEP 8 section 4.1, V-A1: the checked function is the core on components moved to
     # axis -2, bit for bit, with its refusals unchanged.
     rng = np.random.default_rng(37)
     d = random_kleinman_tensor(rng)
