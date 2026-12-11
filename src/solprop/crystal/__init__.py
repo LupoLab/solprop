@@ -38,6 +38,12 @@ object that is not a medium, an orientation or a table of branches) may raise
   :data:`~solprop.crystal.gauge.GAUGE_RULE`, which signs the anchor's fields by
   :func:`~solprop.crystal.gauge.anchor_signs` and every sample's by
   :func:`~solprop.crystal.gauge.apply_gauge`.
+- **The labels**: :mod:`~solprop.crystal.labels`, names of the two forward branches
+  that follow their polarisation (:data:`~solprop.crystal.labels.BranchLabel`):
+  :func:`~solprop.crystal.labels.label_rule` fixes the direction they are told apart
+  by (:class:`~solprop.crystal.labels.LabelRule`), and
+  :func:`~solprop.crystal.labels.root_of_label` the root index of a labelled branch
+  at each sample (sections 5.4 and 6.3 part 2).
 - **The memory**: :mod:`~solprop.crystal.memory`,
   :func:`~solprop.crystal.memory.crystal_memory`, the bytes of each allocation of a run
   (:class:`~solprop.crystal.memory.CrystalMemory`), by section 6.8's arithmetic.
@@ -84,6 +90,7 @@ from solprop.crystal.gauge import (
     check_no_degeneracy,
     optic_axes,
 )
+from solprop.crystal.labels import BranchLabel, LabelRule, label_rule, root_of_label
 from solprop.crystal.limits import (
     branch_coupling,
     cascading_phase_rate,
@@ -110,10 +117,12 @@ __all__ = [
     "BRANCH_EVANESCENT",
     "FLUX_FORM",
     "GAUGE_RULE",
+    "BranchLabel",
     "CrystalMedium",
     "CrystalMemory",
     "CrystalOrientation",
     "ForwardBranches",
+    "LabelRule",
     "MaskedBranches",
     "PhaseMatch",
     "anchor_signs",
@@ -129,10 +138,12 @@ __all__ = [
     "expand_contracted",
     "forward_branches",
     "kleinman_defect",
+    "label_rule",
     "longitudinal_feedback_index",
     "masked_branches",
     "opa_gain_coefficient",
     "optic_axes",
+    "root_of_label",
     "rotate_tensor",
     "shg_derivative",
     "shg_undepleted_intensity",

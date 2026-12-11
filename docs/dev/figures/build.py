@@ -697,6 +697,7 @@ MODULES = {
                 "limits",
                 "phase_matching",
                 "feedback",
+                "labels",
             ),
         ),
     ),
