@@ -907,19 +907,22 @@ def _ambiguous_sign(
     angle = math.atan2(math.hypot(q_x, q_y), k_z)
     n_high = math.sqrt(float(np.max(medium.principal_permittivity(np.array(omega)))))
     cutoff, bound = thresholds.cutoff_fraction, thresholds.sign_bound
-    if cutoff < n_high * bound:
+    target = n_high * bound
+    shown = _beside(target, cutoff)
+    if cutoff < target:
         remedy = (
             "wave normals this steep turn the field past the bound: raise "
             f"cutoff_fraction (now {cutoff!r}) to about n_hi sign_bound = "
-            f"{n_high * bound:.3g} (n_hi = {n_high:.4g}), so that they are off the "
+            f"{shown} (n_hi = {n_high:.4g}), so that they are off the "
             "mask, or lower sign_bound"
         )
     else:
+        verb = "equals" if cutoff == target else "already exceeds"
         remedy = (
-            "the field has turned at a moderate tilt (cutoff_fraction = "
-            f"{cutoff!r} already exceeds n_hi sign_bound = {n_high * bound:.3g}, n_hi "
-            f"= {n_high:.4g}), near an optic axis or under strong walk-off: raise "
-            f"angular_margin (now {thresholds.angular_margin!r}) or lower sign_bound"
+            f"the field has turned at a moderate tilt (cutoff_fraction = {cutoff!r} "
+            f"{verb} n_hi sign_bound = {shown}, n_hi = {n_high:.4g}), near an optic "
+            "axis or under strong walk-off: raise angular_margin (now "
+            f"{thresholds.angular_margin!r}) or lower sign_bound"
         )
     msg = (
         f"the sign of branch {branch} at grid column {columns.start + column} and "
@@ -930,3 +933,16 @@ def _ambiguous_sign(
         f"axis; {remedy}"
     )
     return CrystalError(msg)
+
+
+def _beside(value: float, other: float) -> str:
+    """Return `value` to three significant figures, or as many more as it takes.
+
+    The text shows `value` on the same side of `other` as it lies, or equal to it: a
+    remedy that advises a value above the current one must not print it below.
+    """
+    for digits in range(3, 17):
+        text = f"{value:.{digits}g}"
+        if np.sign(float(text) - other) == np.sign(value - other):
+            return text
+    return f"{value:.17g}"  # seventeen significant figures give the float back

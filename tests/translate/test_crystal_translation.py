@@ -20,6 +20,7 @@ Thresholds. Every threshold is a test value: SEP 8 Appendix E sets none yet.
 
 import dataclasses
 import math
+import re
 import tracemalloc
 
 import numpy as np
@@ -608,6 +609,76 @@ def test_a_sign_ambiguity_at_moderate_tilt_names_the_angular_margin(
         assert "raise angular_margin (now 0.05) or lower sign_bound" in message
         assert "raise cutoff_fraction" not in message
     assert isinstance(caught.value.__cause__, SignAmbiguityError)
+
+
+@pytest.mark.parametrize(
+    ("relation", "bound"),
+    [
+        ("below", 0.04002),  # n_hi sign_bound = 0.068034: three figures round down
+        ("equal", 0.04),
+        ("above", 0.0401),  # n_hi sign_bound = 0.06817: three figures round up
+    ],
+)
+def test_a_sign_ambiguity_remedy_shows_its_value_on_the_right_side(
+    monkeypatch, relation, bound
+):
+    # SEP 8 section 6.3 part 4: the remedy compares cutoff_fraction with n_hi
+    # sign_bound, and the value it shows must lie on the same side of the current
+    # cutoff as the value compared, however close the two are: a cutoff one part in
+    # 1e9 below it is advised a value shown above it, one part in 1e9 above it is told
+    # it already exceeds a value shown below it, and an equal one that it equals it.
+    # Each bound is chosen so that three significant figures land on the wrong side.
+    # The gauge is made to refuse the second tile's sample (2, 5), branch 1, as above;
+    # n_hi is taken there as the restatement takes it.
+    omega = np.array(_GRID.omega[_ACTIVE[5]])
+    n_high = math.sqrt(float(np.max(_BIAXIAL.principal_permittivity(omega))))
+    target = n_high * bound
+    cutoff = {
+        "below": target * (1 - 1e-9),
+        "equal": target,
+        "above": target * (1 + 1e-9),
+    }[relation]
+    assert (cutoff < target, cutoff == target) == (
+        relation == "below",
+        relation == "equal",
+    )
+    loose = dataclasses.replace(_THRESHOLDS, sign_bound=bound, cutoff_fraction=cutoff)
+    gauge = crystal.apply_gauge
+    calls = []
+
+    def refuse_second_tile(*args, **kwargs):
+        calls.append(None)
+        if len(calls) == 2:
+            raise SignAmbiguityError("test", sample=(2, 5), branch=1, cosine=-0.004)
+        return gauge(*args, **kwargs)
+
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", 3 * _ACTIVE.size)
+    monkeypatch.setattr(crystal, "apply_gauge", refuse_second_tile)
+    with pytest.raises(CrystalError, match="is ambiguous against the anchor") as caught:
+        _tables(_BIAXIAL, _TILTED, _SPACE, loose)
+    message = str(caught.value)
+    if relation == "below":
+        shown = re.search(r"to about n_hi sign_bound = (\S+) \(", message)
+        assert shown is not None, message
+        assert float(shown.group(1)) > cutoff, message
+    else:
+        verb = "equals" if relation == "equal" else "already exceeds"
+        shown = re.search(
+            rf"cutoff_fraction = (\S+) {verb} n_hi sign_bound = (\S+),", message
+        )
+        assert shown is not None, message
+        assert float(shown.group(1)) == cutoff, message
+        if relation == "equal":
+            assert float(shown.group(2)) == cutoff, message
+        else:
+            assert float(shown.group(2)) < cutoff, message
+
+
+def test_beside_takes_seventeen_figures_where_sixteen_tie():
+    # The remedy's value at one rounding from the current one: 0.1 + 0.2 lies one ulp
+    # above 0.3, and only seventeen significant figures show it above.
+    assert crystal._beside(0.1 + 0.2, 0.3) == "0.30000000000000004"
+    assert crystal._beside(0.068034, 0.068033999) == "0.068034"
 
 
 _TILE_PEAK_PER_SAMPLE = 1112.0
