@@ -212,9 +212,12 @@ def ionises_a_fifth(built: Built) -> bool:
     assembly = problem.responses.envelope_plasma
     assert assembly is not None
     # The launch is on the coarse grid: n_t samples dt apart, which an oversampled
-    # envelope grid's fine grid subdivides.
+    # envelope grid's fine grid subdivides. The synthesis carries the fine grid's
+    # padding scale, which a coarse inverse transform must not.
     modal = np.fft.ifft(problem.initial.field0, axis=-1)
-    physical = (problem.transform.synthesis @ modal.reshape(1, -1)).reshape(2, grid.n_t)
+    physical = (problem.transform.synthesis @ modal.reshape(1, -1)).reshape(
+        2, grid.n_t
+    ) / grid.pad_scale
     response = EnvelopePlasmaResponse(
         "Ar", assembly.channels[0].rate, preionisation=0.1
     )

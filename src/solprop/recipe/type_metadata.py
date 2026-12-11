@@ -652,7 +652,7 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             "ffac",
             _number(minimum=2.0),
             "advanced",
-            "Fine-grid oversampling factor; 6 with third harmonics, else 2.",
+            "Fine-grid oversampling factor; 6 with third harmonics, else 4.",
         ),
     ),
     "FieldGrid.from_limits": _grid(

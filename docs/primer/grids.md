@@ -71,14 +71,17 @@ the carrier, for $\omega_{\max}$):
 - **`ffac=2.2`** is the field-grid minimum: it puts the fine Nyquist frequency at the collar's upper edge,
   $1.1\omega_{\max}$, so the coarse Nyquist bin carries no field. **`ffac=2`** is the envelope-grid minimum. On an envelope grid `ffac`
   multiplies the relative half-span $\Omega=\max(|1.1\omega_{\max}-\omega_0|,|\omega_0-\omega_{\min}/2|)$ instead of
-  $\omega_{\max}$, so the envelope default, `ffac=2` without a harmonic term, puts the Nyquist offset at exactly
-  $\Omega$: the active band and its collars are represented, and the coarse and fine grids coincide.
+  $\omega_{\max}$. At `ffac=2` the Nyquist offset is exactly $\Omega$: the active band and its collars are
+  represented, and the coarse and fine grids coincide.
+- **`ffac=4`** is the envelope default without a harmonic term. The fine grid is twice the coarse one,
+  which is cropped from it, so the state holds the same window while the cubic is evaluated on a period
+  of $4\Omega$: products of the window's ends, which reach $2\Omega$ beyond it, can no longer wrap back
+  into it.
 
-On that last point the protection is different. On an envelope grid with `ffac=2`, the cubic $|A|^2A$ is
-evaluated without oversampling. The products of components near the edges of the window can alias, and
-only the requirement that the spectrum and its collars stay well inside the window keeps them small. That
-is the classic situation Tappert warned about. Check it in an envelope run whose spectrum broadens towards
-the edges by enlarging the wavelength range, not by tightening the tolerance.
+On an envelope grid with `ffac=2`, by contrast, the cubic $|A|^2A$ is evaluated without oversampling. The
+products of components near the edges of the window alias, and only the requirement that the spectrum and
+its collars stay well inside the window keeps them small. That is the classic situation Tappert warned
+about, and a supercontinuum that fills its window gains energy through it.
 
 `ffac` also affects the accuracy of the time integrals in the plasma model (Chapter 10), because the
 trapezoid's error depends on $\omega\,\delta t_{\rm fine}$. Changing `ffac` changes the whole grid: the fine

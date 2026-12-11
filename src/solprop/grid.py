@@ -86,7 +86,8 @@ FIELD_FFAC_MIN = 2.0 * WINDOW_FACTOR
 INVARIANT_RTOL = 1e-12
 
 # The relative slack in a coarse half-size, so that a window of exactly a whole number
-# of bins (the default envelope ffac's half-size crop) is not rounded up by one ulp.
+# of bins (the default envelope ffac's half-size crop, without third harmonic) is not
+# rounded up by one ulp.
 _CROP_TOLERANCE = 1e-9
 
 
@@ -2072,8 +2073,10 @@ class EnvelopeGrid(TimeGrid):
             # At the default ffac the reach is a quarter of the fine window exactly, a
             # tie that a rounding of one ulp must not push to the next bin (and so to
             # the next divisor of the fine size, which may be the fine size itself).
-            bins = reach / d_omega * (1.0 - _CROP_TOLERANCE)
-            return min(max(math.ceil(bins), 1), n_to // 2)
+            # A third-harmonic grid keeps its earlier sizes.
+            bins = reach / d_omega * (1.0 if thg else 1.0 - _CROP_TOLERANCE)
+            # Never below the least coarse size, which a window of a few samples asks.
+            return min(max(math.ceil(bins), fourier.MIN_N_T // 2), n_to // 2)
 
         needed = _needed_window(trange, collar_fraction, collar_placement)
         n_t, n_to = _choose_sizes(_half_bins, needed, dt_fine, fft_size)
