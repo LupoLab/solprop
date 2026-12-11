@@ -132,14 +132,16 @@ This is a declared numerical model of the nonpropagating band, not a material
 absorption coefficient. Propagating material loss and gain are not clamped by it.
 """
 
-NONLINEAR_APERTURE = math.pi / 3
-"""Default nonlinear aperture in rad: 60 degrees from the axis, in the medium.
+NONLINEAR_APERTURE = math.pi / 4
+"""Default nonlinear aperture in rad: 45 degrees from the axis, in the medium.
 
 A propagating column inside it takes the exact nonlinear prefactor
-``-i omega**2 / (2 eps0 c**2 Re k_z)``. Beyond it the prefactor is blended to a bound,
-so that no column's source exceeds ``2 / cos(aperture)`` times the axial one (four
-times, at the default); the exact ``1 / Re k_z`` grows without bound towards grazing
-incidence, where the unidirectional model has also lost its footing. Pass
+``-i omega**2 / (2 eps0 c**2 Re k_z)``. Beyond it the source is switched off smoothly:
+the prefactor is multiplied by ``x**2 (3 - 2 x)``, ``x = Re k_z / a`` with ``a`` the
+aperture's edge, which is one with zero slope at the edge and zero at grazing
+incidence, so that no column's source exceeds ``9 / (8 cos(aperture))`` times the axial
+one (1.59 times, at the default). The exact ``1 / Re k_z`` grows without bound towards
+grazing incidence, where the unidirectional model has also lost its footing. Pass
 ``SimulationSettings(nonlinear_aperture=math.pi / 2)`` for the exact prefactor on
 every propagating column.
 """
@@ -486,7 +488,7 @@ class SpatialDispersion:
         Default 200.
     nonlinear_aperture : float
         Angle from the axis in rad, in ``(0, pi/2]``, beyond which the nonlinear
-        prefactor is bounded (:data:`NONLINEAR_APERTURE`, the default, and
+        source is switched off (:data:`NONLINEAR_APERTURE`, the default, and
         :meth:`aperture_wavenumber`).
 
     Raises
@@ -588,7 +590,7 @@ class SpatialDispersion:
     ) -> Float[np.ndarray, " n_omega"]:
         """Return ``a = cos(nonlinear_aperture) sqrt(Re k^2)``, at the aperture's edge.
 
-        A propagating column with ``Re k_z < a`` takes the blended prefactor of
+        A propagating column with ``Re k_z < a`` takes the tapered prefactor of
         :func:`solprop.translate.spatial.separable_values`; ``a`` is zero at inactive
         bins and at an aperture of ``pi/2``, which keeps the exact prefactor.
 

@@ -2,16 +2,16 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A strong field on a fine radial grid: the bounded prefactor keeps a fixed march.
+"""A strong field on a fine radial grid: the nonlinear aperture keeps a fixed march.
 
 A 6 um beam at 3 MW in silica, on a radial grid of 0.3 um spacing whose transverse
 wavenumbers pass ``k`` across the band, marched by ``LowStorageRungeKutta()`` on a fixed
 50 um schedule. With the exact prefactor ``1 / Re k_z`` the columns just inside the
 propagating cone carry a Kerr rate hundreds of times the axial one, the replayed step
 passes the march's stability interval and the field diverges within a few steps. With
-the default aperture the rate is bounded at four times the axial one and the run
-conserves its energy. A grid that never reaches the aperture runs bit for bit as with
-the exact prefactor.
+the default aperture the source is switched off beyond 45 degrees, never above 1.59
+times the axial rate, and the run conserves its energy. A grid that never reaches the
+aperture runs bit for bit as with the exact prefactor.
 """
 
 import importlib.util
@@ -107,7 +107,7 @@ def test_the_exact_prefactor_diverges_on_the_same_march(backend):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_grid_inside_the_aperture_runs_as_with_the_exact_prefactor(backend):
-    # A 100 um grid reaches k_perp = 0.51 k at most: 31 degrees, inside 60.
+    # A 100 um grid reaches k_perp = 0.51 k at most: 31 degrees, inside 45.
     _, bounded = _run(backend, None, 100e-6, power=1e6)
     _, exact = _run(backend, math.pi / 2, 100e-6, power=1e6)
     assert np.array_equal(bounded, exact)

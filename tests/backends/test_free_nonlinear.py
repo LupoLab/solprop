@@ -125,11 +125,11 @@ def test_cartesian_kerr_matches_physical_column_oracle(
     square = np.real(longitudinal_square(space, grid))
     propagating = (square > 0) & grid.active_mask
     # Beyond the nonlinear aperture, in vacuum where Re k = omega / c, the divisor is
-    # the blend (k_z^2 + a^2) / (2 a) with a = cos(aperture) omega / c.
+    # a^3 / (k_z (3 a - 2 k_z)) with a = cos(aperture) omega / c.
     kz = np.sqrt(np.maximum(square, 0))
     edge = math.cos(NONLINEAR_APERTURE) * np.broadcast_to(grid.omega / C, kz.shape)
     beyond = propagating & (kz < edge)
-    kz[beyond] = (kz[beyond] ** 2 + edge[beyond] ** 2) / (2 * edge[beyond])
+    kz[beyond] = edge[beyond] ** 3 / (kz[beyond] * (3 * edge[beyond] - 2 * kz[beyond]))
     prefactor[:] = 0
     np.divide(
         -0.5j * grid.omega[None, :] ** 2 / (EPS0 * C**2),

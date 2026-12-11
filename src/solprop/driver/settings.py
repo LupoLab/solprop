@@ -344,10 +344,11 @@ class SimulationSettings(Displayed):
         grid; a replayed step it would overflow is refused at translation.
     nonlinear_aperture : float or None
         The angle from the axis in rad, in ``(0, pi/2]`` and in the medium, beyond
-        which a free-space run's nonlinear prefactor ``1 / Re k_z`` is bounded, so
-        that no column's source exceeds ``2 / cos(nonlinear_aperture)`` times the
-        axial one (the [free-space model](../guide/free-space/model.md)). ``None``,
-        the default, keeps :data:`solprop.spatial.NONLINEAR_APERTURE` (60 degrees);
+        which a free-space run's nonlinear source is switched off smoothly, zero at
+        grazing incidence, so that no column's source exceeds
+        ``9 / (8 cos(nonlinear_aperture))`` times the axial one (the
+        [free-space model](../guide/free-space/model.md)). ``None``, the default,
+        keeps :data:`solprop.spatial.NONLINEAR_APERTURE` (45 degrees);
         ``math.pi / 2`` keeps the exact prefactor on every propagating column.
         Refused without a spatial grid; a spatial run records it at its default too.
     spatial_absorber : solprop.boundaries.SpatialAbsorber, False or None

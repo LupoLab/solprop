@@ -204,14 +204,15 @@ struct SpatialCoefficients {
            frequency;
   }
   // The longitudinal wavenumber the nonlinear prefactor divides by, solprop's
-  // `_bounded_kz`: Re k_z at or inside the aperture, and beyond it the blend
-  // (Re k_z^2 + a^2) / (2 a), which meets Re k_z with its slope at the edge and never
-  // falls below a / 2, so no column's source exceeds 2 / cos(aperture) times the axial
+  // `_bounded_kz`: Re k_z at or inside the aperture, and beyond it
+  // a^3 / (Re k_z (3 a - 2 Re k_z)), Re k_z over the smooth step x^2 (3 - 2 x) with
+  // x = Re k_z / a: the source is switched off smoothly, zero at grazing incidence
+  // (a division by infinity) and never above 9 / (8 cos(aperture)) times the axial
   // one. A zero `a` leaves every propagating column's Re k_z.
   KOKKOS_INLINE_FUNCTION double bounded(const std::size_t omega,
                                         const double kz) const {
     const double edge = aperture(omega);
-    return kz < edge ? (kz * kz + edge * edge) / (2.0 * edge) : kz;
+    return kz < edge ? edge * edge * edge / (kz * (3.0 * edge - 2.0 * kz)) : kz;
   }
   // `value`'s prefactor alone, the same arithmetic: what a fold whose flows are
   // tabulated reads of the element.

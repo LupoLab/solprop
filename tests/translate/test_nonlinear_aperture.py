@@ -2,12 +2,13 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The nonlinear aperture: a bounded free-space prefactor.
+"""The nonlinear aperture: a free-space source switched off beyond it.
 
 The free-space prefactor ``-i omega**2 / (2 eps0 c**2 Re k_z)`` grows without bound
-towards grazing columns. Beyond the aperture it divides by the blend
-``(Re k_z**2 + a**2) / (2 a)``, ``a = cos(aperture) Re k``: exact inside, continuous
-with its slope at the edge, and never below ``a / 2``.
+towards grazing columns. Beyond the aperture it is multiplied by the smooth step
+``x**2 (3 - 2 x)``, ``x = Re k_z / a``, ``a = cos(aperture) Re k``: exact inside,
+continuous with its slope at the edge, zero at grazing incidence, and never above
+``9 / (8 a)``.
 """
 
 import math
@@ -72,19 +73,22 @@ def _operator(space, aperture):
     )
 
 
-def test_the_divisor_is_exact_inside_and_a_c1_blend_beyond():
-    edge = np.array([2.0, 2.0, 2.0, 2.0, 0.0])
-    kz = np.array([[3.0, 2.0, 1.0, 1e-300, 0.5]])
+def test_the_divisor_is_exact_inside_and_a_c1_switch_off_beyond():
+    edge = np.array([2.0, 2.0, 2.0, 2.0, 0.0, 2.0])
+    kz = np.array([[3.0, 2.0, 1.0, 1e-300, 0.5, 0.0]])
     bounded = _bounded_kz(kz, edge)
     # Inside (and on) the edge the divisor is Re k_z, bit for bit; a zero edge
     # bounds nothing.
     assert bounded[0, 0] == 3.0
     assert bounded[0, 1] == 2.0
     assert bounded[0, 4] == 0.5
-    assert bounded[0, 2] == pytest.approx((1.0 + 4.0) / 4.0)
-    # Towards grazing it tends to a / 2, never below.
-    assert bounded[0, 3] == pytest.approx(1.0)
-    # The slope meets Re k_z's at the edge: d/dk (k^2 + a^2) / (2a) = k / a = 1.
+    # Halfway, a^3 / (k (3a - 2k)) = 8 / 4: the step is one half there.
+    assert bounded[0, 2] == pytest.approx(2.0, rel=1e-15, abs=0.0)
+    # Towards grazing it grows without bound, and at grazing it is infinite: the
+    # source vanishes there.
+    assert bounded[0, 3] > 1e299
+    assert bounded[0, 5] == math.inf
+    # The slope meets Re k_z's at the edge: d/dk a^3 / (k (3a - 2k)) = 1 at k = a.
     step = 1e-6
     slope = (
         _bounded_kz(np.array([[2.0]]), edge[:1])
@@ -122,17 +126,18 @@ def test_the_prefactor_is_unchanged_inside_the_aperture_and_bounded_beyond():
     assert np.any(inside) and np.any(beyond)
     assert np.array_equal(after[:, 0][inside], before[:, 0][inside])
     assert np.array_equal(after[:, 0][~propagating], before[:, 0][~propagating])
-    # Beyond, the exact prefactor exceeds the axial one by far; the bound by at most
-    # 2 / cos(aperture).
+    # Beyond, the exact prefactor exceeds the axial one by far; the tapered one by at
+    # most 9 / (8 cos(aperture)), and it is below the exact one everywhere.
     active = bounded.active
     axial = np.abs(bounded.prefactor_numerator[active]) / np.sqrt(
         np.real(bounded.k_squared[active])
     )
     ratio_before = np.abs(before[:, 0][:, active]) / axial
     ratio_after = np.abs(after[:, 0][:, active]) / axial
-    limit = 2.0 / math.cos(NONLINEAR_APERTURE)
+    limit = 9.0 / (8.0 * math.cos(NONLINEAR_APERTURE))
     assert np.max(ratio_before[propagating[:, active]]) > 10 * limit
     assert np.max(ratio_after[propagating[:, active]]) <= limit * (1 + 1e-12)
+    assert np.all(ratio_after <= ratio_before * (1 + 1e-12))
 
 
 @pytest.mark.parametrize("aperture", [0.0, -0.1, math.pi / 2 + 1e-9, math.nan])

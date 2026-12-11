@@ -366,7 +366,7 @@ class SeparableOperator:
         The longitudinal wavenumber ``a`` at the nonlinear aperture's edge in m^-1,
         shape ``(n_omega,)``, finite and nonnegative
         (:meth:`solprop.spatial.SpatialDispersion.aperture_wavenumber`). A propagating
-        column with ``Re k_z < a`` takes the blended prefactor of
+        column with ``Re k_z < a`` takes the tapered prefactor of
         :func:`separable_values`. ``None`` (the default) is stored as zeros, which
         keep the exact prefactor on every column.
 
@@ -737,12 +737,14 @@ def _bounded_kz(
 ) -> Float[np.ndarray, "n_columns n_omega"]:
     """Return the longitudinal wavenumber the nonlinear prefactor divides by.
 
-    ``Re k_z`` itself at or inside the aperture (``Re k_z >= a``), and beyond it the
-    blend ``(Re k_z**2 + a**2) / (2 a)``, which meets ``Re k_z`` with its slope at the
-    edge and never falls below ``a / 2``: the prefactor is continuous with a
-    continuous derivative across the edge, which a parameter expansion of a varying
-    medium resolves, and bounded by ``2 / cos(aperture)`` times the axial one. The
-    native kernels form the same expression (``separable_layout.hpp``).
+    ``Re k_z`` itself at or inside the aperture (``Re k_z >= a``), and beyond it
+    ``a**3 / (Re k_z (3 a - 2 Re k_z))``: ``Re k_z`` divided by the smooth step
+    ``x**2 (3 - 2 x)``, ``x = Re k_z / a``, which is one with zero slope at the edge and
+    zero at grazing incidence. The prefactor is continuous with a continuous
+    derivative across the edge, which a parameter expansion of a varying medium
+    resolves, falls to zero at grazing incidence and is bounded by
+    ``9 / (8 cos(aperture))`` times the axial one, its value at ``Re k_z = 3 a / 4``.
+    The native kernels form the same expression (``separable_layout.hpp``).
 
     - ``kz``: the real part of the root on the selected columns, m^-1.
     - ``aperture``: the aperture wavenumber per frequency, m^-1; zeros (or None)
@@ -755,9 +757,10 @@ def _bounded_kz(
     if not np.any(beyond):
         return kz
     bounded = kz.copy()
-    bounded[beyond] = (kz[beyond] * kz[beyond] + edge[beyond] * edge[beyond]) / (
-        2.0 * edge[beyond]
-    )
+    near, rim = kz[beyond], edge[beyond]
+    # A grazing column (Re k_z = 0) divides by infinity: its source is zero.
+    with np.errstate(divide="ignore"):
+        bounded[beyond] = rim * rim * rim / (near * (3.0 * rim - 2.0 * near))
     return bounded
 
 

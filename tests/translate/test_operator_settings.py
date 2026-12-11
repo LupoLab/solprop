@@ -569,7 +569,7 @@ def test_the_loss_clamp_keeps_a_modal_replay_inside_the_budget(integrator):
 
 
 def test_the_nonlinear_aperture_reaches_the_operator_and_the_record():
-    # The line's finest columns pass k0, so the default aperture (60 degrees) acts.
+    # The line's finest columns pass k0, so the default aperture (45 degrees) acts.
     default = line(step=None).translate().linear.separable
     exact = line(step=None, nonlinear_aperture=math.pi / 2)
     widened = exact.translate().linear.separable

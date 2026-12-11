@@ -260,8 +260,8 @@ Python warnings-as-errors settings can promote this diagnostic to an exception.
 
 Accurate arithmetic does not remove the lossless $1/k_z$ singularity at exact
 cutoff. An exact zero remains in the documented evanescent clamp and is warned. The
-nonlinear prefactor is bounded beyond the
-[nonlinear aperture](model.md#exact-longitudinal-operator) (60° by default); the linear
+nonlinear source is switched off beyond the
+[nonlinear aperture](model.md#exact-longitudinal-operator) (45° by default); the linear
 operator is not filtered. A field with significant power at grazing incidence is
 outside this model, and treating it would need a separate derivation.
 

@@ -130,8 +130,9 @@ struct Problem {
     // column, added to the field attenuation on active bins; zeros leave the operator.
     std::vector<double> kperp_rate;
     // solprop's nonlinear aperture: the longitudinal wavenumber `a` at its edge per
-    // bin, m^-1; a propagating column with Re k_z < a divides its prefactor by the
-    // blend (Re k_z^2 + a^2) / (2 a). Zeros leave the exact prefactor.
+    // bin, m^-1; a propagating column with Re k_z < a divides its prefactor by
+    // a^3 / (Re k_z (3 a - 2 Re k_z)), a smooth switch-off. Zeros leave the exact
+    // prefactor.
     std::vector<double> aperture;
     double evanescent_rate{};
     // solprop SEP 23 (free space only): the stored transverse axes k_x (n_x) and k_y

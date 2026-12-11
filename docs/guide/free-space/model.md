@@ -104,21 +104,30 @@ $\kappa=0$, where a strong field's Kerr rate reaches hundreds of times the axial
 fixed schedule, which cannot reject a step, then passes the explicit march's stability
 interval and diverges. That is no physics the model holds: the unidirectional equation
 has lost its footing there, and a resolved run keeps such columns nearly empty. Beyond the
-aperture $\theta_a$, where $\kappa < a = \cos\theta_a\operatorname{Re}k$, the prefactor
-divides by
+aperture $\theta_a$, where $\kappa < a = \cos\theta_a\operatorname{Re}k$, the source is
+switched off smoothly: the prefactor is multiplied by
 
-$$ \kappa_{\rm eff} = \frac{\kappa^2 + a^2}{2a} $$
+$$ w(x) = x^2(3 - 2x), \qquad x = \kappa / a, $$
 
-in place of $\kappa$. The blend meets $\kappa$ with its slope at the edge and never falls
-below $a/2$, so no column's source exceeds $2/\cos\theta_a$ times the axial one, and a
-varying medium's parameter expansion sees a prefactor with a continuous derivative.
-Inside the aperture the prefactor is exact, bit for bit. The default
-{py:data}`~solprop.spatial.NONLINEAR_APERTURE` is 60° in the medium, a bound of four;
-`SimulationSettings(nonlinear_aperture=...)` sets another angle in rad, and `math.pi / 2`
-restores the exact $1/\kappa$ on every propagating column. A column beyond the aperture
-still propagates exactly; only its nonlinear source is bounded, and with it the flux it
-exchanges with the rest of the field: the energy identity of a lossless Kerr response
-holds up to that exchange, which a resolved run keeps small.
+that is, it divides by $\kappa/w = a^3/[\kappa(3a - 2\kappa)]$ in place of $\kappa$. The
+step $w$ is one with zero slope at the edge, so a varying medium's parameter expansion
+sees a prefactor with a continuous derivative, and zero at grazing incidence. The
+prefactor $w/\kappa$ peaks at $\kappa = 3a/4$, so no column's source exceeds
+$9/(8\cos\theta_a)$ times the axial one. Inside the aperture the prefactor is exact, bit
+for bit. The default {py:data}`~solprop.spatial.NONLINEAR_APERTURE` is 45° in the medium,
+a bound of 1.59; `SimulationSettings(nonlinear_aperture=...)` sets another angle in rad,
+and `math.pi / 2` restores the exact $1/\kappa$ on every propagating column.
+
+A source that only bounds the steep columns is not enough. A wide-band continuous wave in
+a graded-index fibre on a fine radial grid, with a rate bounded at about twice the axial
+one beyond 60° (a blend $\kappa_{\rm eff} = (\kappa^2+a^2)/2a$ in place of $\kappa$),
+still built up content near grazing incidence that left through the radial edge, while
+the same run with no source beyond 45° did not. Steep columns lie outside the
+unidirectional model, and outside any guide's acceptance, so the source is taken away
+from them rather than capped. A column beyond the aperture still propagates exactly;
+only its nonlinear source is removed, and with it the flux it exchanges with the rest of
+the field: the energy identity of a lossless Kerr response holds up to that exchange,
+which a resolved run keeps small.
 
 For $\Re q\le0$ the column is evanescent, and the declared numerical model uses the
 attenuation `min(abs(Im(sqrt(q))), 200)` in m⁻¹ and the clamped prefactor `-i*omega/2`.

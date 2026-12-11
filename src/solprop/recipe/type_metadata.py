@@ -1551,8 +1551,8 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             "nonlinear_aperture",
             _number("rad", minimum=0.0, exclusive=True),
             "advanced",
-            "Angle, at most pi/2, beyond which a free-space run's nonlinear prefactor "
-            "is bounded.",
+            "Angle, at most pi/2, beyond which a free-space run's nonlinear source "
+            "is switched off smoothly.",
         ),
         _keyword(
             "index_planes",
