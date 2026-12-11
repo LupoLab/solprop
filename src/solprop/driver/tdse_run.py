@@ -414,7 +414,9 @@ def _refined_tdse_collar(
     boundary = settings.absorber
     if boundary is None or boundary.temporal_rate_fine.shape == (refined.n_to,):
         return settings
-    original = collar(parent, boundary_length=boundary.reference_length)
+    original = collar(
+        parent, boundary_length=boundary.reference_length, temporal=boundary.temporal
+    )
     length = boundary.in_stage_length
 
     def temporal(grid: TimeGrid, axis: np.ndarray) -> np.ndarray:

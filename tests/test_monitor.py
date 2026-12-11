@@ -645,12 +645,13 @@ def test_only_the_quiet_collar_is_part_of_the_resume_key() -> None:
 def _walking_point(point: ScanPoint) -> Simulation:
     """Return a scan point whose pulse walks ``drift`` windows over the fibre.
 
-    On a fixed schedule, and without a collar, so that light that walks out of the
-    window wraps into the opposite guard.
+    On a fixed schedule, and without an absorber, so that light that walks out of the
+    window wraps into the opposite guard. The grid keeps a narrow collar: a periodic
+    window (``collar_fraction=0``) has no guards to watch.
     """
     trange = 3 * TRANGE
     grid = EnvelopeGrid.from_limits(
-        LENGTH, 1e-6, (0.8e-6, 1.25e-6), trange, collar_fraction=0.0
+        LENGTH, 1e-6, (0.8e-6, 1.25e-6), trange, collar_fraction=0.02
     )
     omega0 = 2 * np.pi * C / 1e-6
     offset = cast("float", point.values["drift"]) * trange / (BETA2 * LENGTH)

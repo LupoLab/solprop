@@ -283,7 +283,9 @@ def raman_spectrum(
             "rate(s) were given; a backend damps row k at rate k"
         )
         raise BackendError(msg)
-    delays = np.arange(undamped.shape[1]) * dt
+    # Column m sits at the delay (m mod n_to) dt: zero padding, or the response
+    # repeated on a periodic grid (solprop.translate.raman.undamped_kernels).
+    delays = (np.arange(undamped.shape[1]) % (undamped.shape[1] // 2)) * dt
     total = np.zeros(undamped.shape[1])
     for row, rate in zip(undamped, values, strict=True):
         total += row * np.exp(-rate * delays)
@@ -325,7 +327,12 @@ def mixture_raman_spectrum(
         or len(rates) != sum(c.n_terms for c in components)
     ):
         raise BackendError("Raman component amplitudes and rates must match their rows")
-    delays = np.arange(components[0].undamped.shape[1]) * dt
+    # Column m sits at the delay (m mod n_to) dt: zero padding, or the response
+    # repeated on a periodic grid (solprop.translate.raman.undamped_kernels).
+    delays = (
+        np.arange(components[0].undamped.shape[1])
+        % (components[0].undamped.shape[1] // 2)
+    ) * dt
     total = np.zeros_like(delays)
     offset = 0
     for component, density in zip(components, densities, strict=True):
@@ -376,7 +383,12 @@ def tensor_raman_spectrum(
     ):
         raise BackendError("vector Raman requires matching tensor-capable components")
     n_kernels = 2 if any(np.any(c.tensor_weights[:, 1]) for c in components) else 1
-    delays = np.arange(components[0].undamped.shape[1]) * dt
+    # Column m sits at the delay (m mod n_to) dt: zero padding, or the response
+    # repeated on a periodic grid (solprop.translate.raman.undamped_kernels).
+    delays = (
+        np.arange(components[0].undamped.shape[1])
+        % (components[0].undamped.shape[1] // 2)
+    ) * dt
     total = np.zeros((n_kernels, delays.size))
     offset = 0
     for component, density in zip(components, densities, strict=True):
