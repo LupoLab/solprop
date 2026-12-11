@@ -6,12 +6,12 @@
 | **Title** | Band-filling fields on the free-space grids: the nonlinear aperture and alias-free envelope grids |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | Opus 5.5 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | Opus 5.5 (AI); OpenAI Codex (AI); John Travers (human) |
 | **Type** | Change |
 | **Created** | 2026-12-11 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-12-11 by John Travers in pull request [#1006](https://github.com/LupoLab/solprop/pull/1006), after the two AI reviews and his own review recorded in Part III. |
 | **Requires** | [SEP 57](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0057-transverse-index-structure.md) (the transverse index profile and its lattice); [SEP 24](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0024-low-storage-interaction-picture-runge-kutta.md) (the low-storage march) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -133,8 +133,12 @@ on this SEP's evidence, all of which was taken on such a window.
   drive is the convolution with the periodised kernel $\sum_{p\ge0}h(t+pT)$; the terms
   dropped sum to $e^{-T/T_2}/(1-e^{-T/T_2})$ of the first for a dephasing time $T_2$:
   nothing for silica, 4.5 for $T_2$ = 100 ps in a 20 ps window. A kernel that has not
-  decayed within the window is therefore refused. On a collared window the same kernel
-  is harmless, because the drive is zero outside the window.
+  decayed within the window is therefore refused; the check reads the kernel's size
+  over the trailing tenth of the window, so that an oscillation passing through zero at
+  the window's end does not pass for a decay. (The sum is of the images' envelopes;
+  their phases differ in general, and add when the line has a whole number of periods
+  in the window.) On a collared window the same kernel is harmless, because the drive
+  is zero outside the window.
 - A response with a time-ordered state (an ionisation response, the TDSE response) has
   no periodic form and is refused. The field plasma source's held-current certificate
   would otherwise pass vacuously there: the window's transform is zero at every active
@@ -168,6 +172,10 @@ $$
 \tag{1}
 $$
 
+(1) is written for a transparent medium. In an absorbing one a column's wavenumber is
+$\kappa-i\eta$ in this convention, $\eta>0$, and the routes' linear coefficient is
+$-\eta-i\kappa$; the manual's page writes the same root in the optics convention.
+
 $1/\kappa$ is not an approximation of the projection: a sheet of polarisation radiates
 into a plane wave at angle $\theta$ with amplitude proportional to $1/\cos\theta$. Two
 approximations sit beside it, and they limit it differently.
@@ -176,9 +184,14 @@ approximations sit beside it, and they limit it differently.
   relative to the forward wave's, is of order $\mu_0\omega^2|P|/(4\kappa^2|E|)$: for a
   Kerr index change $\delta n$, about $\delta n/(2n\cos^2\theta)$. The one-way equation
   therefore holds while $\cos^2\theta\gg\delta n/n$. Asking for a backward wave under
-  1 % of the forward one, that is every angle below about 88° for the use case
-  ($\delta n\approx3\times10^{-5}$), and below about 80° for an index change of
-  $10^{-3}$, near the damage threshold of a glass.
+  1 % of the forward field of the same column, that is every angle below about 88° for
+  the use case ($\delta n\approx3\times10^{-5}$), and below about 80° for an index
+  change of $10^{-3}$, near the damage threshold of a glass. The estimate is for a weak,
+  slowly varying drive phased with the forward wave, whose mismatch to the backward wave
+  is $2\kappa$. A polarisation phase-matched to the backward wave (a structure of
+  period $\pi/\kappa$ along z) accumulates over its length, and no local $\delta n$
+  bounds it.
+
 - **A scalar field.** solprop propagates transverse components and takes the response
   from them alone. The vector equation radiates into a plane wave only the part of the
   polarisation perpendicular to its wavevector, $(1-\hat{\mathbf k}\hat{\mathbf k})
@@ -192,6 +205,8 @@ approximations sit beside it, and they limit it differently.
 
   of the scalar one: $\cos^2\theta$ for a column tilted in the plane of polarisation,
   one for a column tilted across it, $(1+\cos^2\theta)/2$ on average over the azimuth.
+  On a line grid whose polarisation lies along its uniform axis every column is of the
+  second kind, and the scalar equation is exact at every angle.
   The scalar source is too large by the inverse. For the in-plane column the true factor
   on the source, with the obliquity, is $\cos^2\theta/\cos\theta=\cos\theta$: it
   *falls* to zero at grazing incidence, where the scalar prefactor diverges. The same
@@ -265,21 +280,43 @@ always had: $F$ is conserved up to the evanescent term.
 **What follows, and under which conditions.**
 
 1. **$G$ is conserved by the nonlinear term, up to the evanescent columns.** $F\le G$
-   because $w\le1$. So $F(z)\le G(0)$, and for a launch with nothing beyond the aperture
-   $G(0)=F(0)$: the reported energy does not rise above its launch value. Below that
-   bound $F$ can move either way, as the columns beyond the aperture exchange energy
-   with the rest.
-2. **$F(0)-F(z)$ equals the weighted energy beyond the aperture,** $G-F$. The weight
+   because $w\le1$, and for a launch with nothing beyond the aperture $G(0)=F(0)$, so
+   that exactly
+
+   $$
+   F(0)-F(z)=\bigl[G(z)-F(z)\bigr]-\bigl[G(z)-G(0)\bigr],
+   \qquad
+   F(z)\le F(0)+\bigl[G(z)-G(0)\bigr].
+   $$
+
+   The last bracket is the work done on the evanescent columns, of either sign. It
+   vanishes on a grid with no evanescent column in the active band, and is otherwise
+   small: in the case of V3 it is 3 to $6\times10^{-4}$ of the energy exchanged with the
+   columns beyond the aperture, on a radial and on a line grid alike, and does not move
+   when the march's tolerance is tightened a hundredfold. So the reported energy does
+   not rise above its launch value by more than that residual. Below the bound $F$ can
+   move either way, as the columns beyond the aperture exchange energy with the rest.
+2. **$F(0)-F(z)$ equals the weighted energy beyond the aperture,** $G-F$, less that
+   residual. The weight
    $1/w-1$ is unbounded towards grazing incidence (as $1/2x$ for the cap, $1/3x^2$ for
    the switch-off), so the loss is not bounded by the flux found there.
 3. **The bound is only as good as the launch.** A launch with content beyond the
    aperture (input noise, a seed spread over $k_\perp$) has $G(0)$ far above $F(0)$,
    because of the same weight, and the bound says nothing.
-4. **The other terms of a run.** The spectral absorber and a per-column transverse rate
-   lower $F$ and $G$ together. A passive delayed response (Raman, on a collared window
-   or with a kernel that has decayed within a periodic one) lowers $G$. A real-space
-   collar and the planes of a profile are not diagonal in the columns: they do not
-   conserve $G$, and can raise $F$.
+4. **The other terms of a run, and what must be fixed.** The identity is for weights
+   that do not change along z and a source that is not gated.
+   - The spectral absorber and a per-column transverse rate lower $F$ and $G$ together.
+   - A passive delayed response (Raman, on a collared window or with a kernel that has
+     decayed within a periodic one) lowers $G$.
+   - A real-space collar and the planes of a profile are not diagonal in the columns:
+     they do not conserve $G$, and can raise $F$.
+   - A medium that varies along z (a radial gas-pressure path) moves the aperture's
+     edge: the linear transport keeps each column's $f_q$ while $w_q$ changes, which
+     adds $\sum_qf_q\,\partial_z(1/w_q)$ to $dG/dz$.
+   - The response is multiplied by the temporal window $g(t)$ on the fine grid. For
+     $P=g\,\chi E^3$ the Parseval sum is $\tfrac14\int g'\chi E^4\,dt$, not zero where
+     the field reaches the window's taper. It vanishes for a field inside the flat part
+     of the window, and on a periodic window.
 5. **With a transverse index profile there is no common invariant.** SEP 57's linear
    generator conserves $E^\dagger\mathsf A_{\rm lin}^{-1}E$ with
    $\mathsf A_{\rm lin}=1+W(k\mathsf K_z^{-1}-1)$: the flux inside the remainder's window
@@ -288,16 +325,18 @@ always had: $F$ is conserved up to the evanescent term.
    aperture, and the flux over $w$ beyond it. Between the two windows they differ, and a
    field with power there has no exact invariant. SEP 57 §4.3 accepted the linear half
    of this ("oscillates, without drift, by an amount bounded by the power outside the
-   window"). The same power bounds the nonlinear half: light between twice the guide's
-   aperture and an angle $\theta$ can move $F$ by at most the fraction $1/\cos\theta-1$
-   of its own flux. The two windows are kept apart deliberately (§10).
+   window"). For light at angle $\theta$ beyond the remainder's window the two
+   quantities differ by the fraction $1/\cos\theta-1$ of its flux. That bounds their
+   difference for a given field. It does not bound what successive linear and nonlinear
+   evolutions, each conserving its own quantity, exchange over a length; nothing here
+   does. The two windows are kept apart deliberately (§10).
 
 None of this constrains a discrete march, whose own error can raise $F$ (§4.4).
 
 **The choice.** The switch-off, as merged, at 45°:
 
 - it removes the source where the scalar model has no claim (§4.1), and nowhere the
-  angle is below 45°, where every result is unchanged bit for bit. The angle is the
+  angle is below 45°, where the prefactor is the same number as before. The angle is the
   one of §4.1, $\cos^2\theta_a=\tfrac12$. For a medium of index $\sqrt2$ or more it is
   also at or beyond the critical angle, so everything a launch through a flat face from
   vacuum can put into the medium lies inside it (43.6° in silica);
@@ -317,19 +356,30 @@ most of the scalar source, and the scalar source there is already too large:
 | 60° | 0.79 | 0.63 |
 | 70° | 0.48 | 0.56 |
 
-Up to about 65° the aperture moves the model towards the vector average; beyond that it
-removes more than the vector model would. Nothing the scalar model has right is lost by
-choosing 45° over 60°, whose own evidence is in any case mixed with the march's (below).
+On average over the azimuth, then, the aperture moves the model towards the vector
+source up to about 65°, and removes more than the vector model would beyond that. The
+average hides a polarisation that pays. For a column tilted *across* the polarisation
+the scalar source is right at every angle (§4.1), and the 45° aperture removes 2 %, 9 %
+and 21 % of it at 50°, 55° and 60°. On a radial or Cartesian grid that is half of the
+steep content of a linearly polarised field. On a line grid polarised along its uniform
+axis it is all of it: there the aperture is a numerical regularisation only, and a run
+that needs steep content keeps it with `nonlinear_aperture=math.pi/2` and an adaptive
+march. The default is one angle for every route, chosen for the mixed case.
 
-What 45° removes should still be stated to users, because it is not always negligible:
+What 45° removes should be stated to users, because it is not always negligible:
 
-- A source smaller than the wavelength radiates mostly at steep angles. For a point-like
-  sheet source the power radiated forward into the cone $\theta<\theta_a$ is the fraction
-  $1-\cos\theta_a$ of the whole: 29 % at 45°. Long-wavelength emission from a narrow
-  filament (terahertz or far-infrared generation) is such a source. Those runs set
+- A source smaller than the wavelength radiates mostly at steep angles. Of the power
+  such a source sends forward, a hard cone $\theta<\theta_a$ would hold the fraction
+  $1-\cos\theta_a$ for the scalar equation's source, which radiates uniformly per solid
+  angle, 29 % at 45°; and $1-(3c+c^3)/4$, $c=\cos\theta_a$, for a dipole along $x$,
+  38 %. The taper keeps part of the source beyond the cone, so these are lower bounds
+  on what is kept. Long-wavelength emission from a narrow filament (terahertz or
+  far-infrared generation) is such a source. Those runs set
   `nonlinear_aperture=math.pi/2` and an adaptive march; the manual says so.
+- A steep field polarised across its plane of tilt, as above.
 - Focusing beyond a numerical aperture of $n\sin45°$ (0.71 in a gas, 1.03 in silica)
-  puts part of the launch beyond the aperture. The scalar model is already poor there.
+  puts part of the launch beyond the aperture. The scalar model is already poor there
+  for the in-plane half of the light.
 
 **What the evidence shows, and what it does not.** The first evidence for 45° over 60°
 was an angle sweep on the use case, on the low-storage march at the default lattice:
@@ -343,9 +393,8 @@ was an angle sweep on the use case, on the low-storage march at the default latt
 The second line is what matters for the default: between 20° and 45° the result does
 not depend on the angle or the form. The first line has two readings that the sweep
 cannot separate. The march used gains energy from its step at this lattice (§4.4), and
-by consequence 5 the model itself can move $F$ by the power between the windows, though
-a rise to 1.04 that way would need of order 8 % of the power beyond 15°, which is
-implausible. Or the cap's own source at grazing incidence, four axial rates at 60°, fed
+by consequence 5 the model itself has no conserved energy for light between the two
+windows, by an amount this SEP does not bound. Or the cap's own source at grazing incidence, four axial rates at 60°, fed
 the columns where the content built up, which the switch-off does not do. The angle no
 longer rests on this sweep; V2 would explain the old failure, and is not required.
 
@@ -360,8 +409,11 @@ P\ge2B .
 \tag{4}
 $$
 
-This is derived here; the corresponding rule for a quadratic term is the padding rule
-of pseudospectral methods [2]. With $P=\mathtt{ffac}\times\Omega$, $\Omega$ the widest
+Here $[a,b]$ is the open active band: its edges are the feet of the spectral collar,
+where the field is zero and which the active mask excludes, so the equality $P=2B$
+puts no returned product on an occupied bin. The rule is for the bare cubic on the
+periodic fine grid. It is derived here; the corresponding rule for a quadratic term is
+the padding rule of pseudospectral methods [2]. With $P=\mathtt{ffac}\times\Omega$, $\Omega$ the widest
 relative frequency, and $B\le2\Omega$, (4) holds for every band at `ffac = 4`; the least
 value for one band is $\max(2,2B/\Omega)$, about 2.8 for the use case.
 
@@ -383,6 +435,21 @@ products of pump, red and blue that fall below the grid return into the blue.
 - A response that is not a cubic polynomial of the envelope: the envelope plasma source,
   whose rate is not polynomial, or any quintic term (which needs $P\ge3B$). These are
   less aliased than before and not alias free.
+
+- A field that reaches the temporal collar. The response is multiplied by the window on
+  the fine grid, which convolves the cubic's spectrum with the window's; (4) covers a
+  field inside the flat part of the window, and a periodic window, whose taper is one.
+
+**Field grids are not affected.** A field grid carries the real field, whose cube
+$E^3$ of a band reaching $\omega_w=1.1\,\omega_{\max}$ reaches $3\omega_w$. The fine grid's
+period is $\mathtt{ffac}\times\omega_{\max}$, and a product returns into the band
+$|\omega|\le\omega_w$ only if the period is below $4\omega_w$, that is `ffac` below 4.4.
+The default there has always been 6, which leaves room for the third harmonic itself:
+products beyond the fine Nyquist frequency $3\omega_{\max}$ return at $2.7\,\omega_{\max}$
+or above, outside the band, and are cropped. So this SEP changes nothing on a field
+grid. An explicit `ffac` below 4.4 there (the least admitted is 2.2) aliases a cubic as
+the coincident envelope grid did, and a response of higher order than cubic, the
+plasma's, is not alias free at 6 either; both were so before.
 
 **Its cost,** measured on the native CPU build (2 × Intel Xeon Gold 6240, the tracked
 cases, five paired rounds; branch over main, the state's size unchanged in each):
@@ -411,10 +478,16 @@ mixing, with a threshold in the spacing [4, 5].
 
 One argument and two measurements bear on that.
 
-*The argument.* The planes are unitary and a Kerr term is conservative. A resonance of
-the lattice can move power between columns; it cannot create it. A gain of energy is the
-integrator's own non-conservation whatever shapes it, and only shortening the step can
-remove it.
+*The argument, and its limit.* For light inside both windows a plane conserves the
+flux and so does a Kerr term. There a resonance of the lattice can move power between
+columns and cannot create it, and a gain of energy is the integrator's whatever shapes
+it. The argument does not reach a field with power outside the remainder's window: a
+unitary plane $\mathsf U$ changes the reported flux by
+$E^\dagger(\mathsf U^\dagger\mathsf Y\mathsf U-\mathsf Y)E$, $\mathsf Y$ the columns'
+admittances, when it mixes columns of different admittance, with either sign (§4.2,
+consequence 5). So the argument makes the step the likely cause; it does not prove it.
+What attaches a gain to the step is a refinement of the step with the planes held
+fixed.
 
 *The use case's own restarts* (Kerr only, from the 45 cm plane of a production run),
 read as differences from the adaptive march on the same planes at 10 mm, which removes
@@ -460,6 +533,9 @@ the planes. The energy change $E/E_0-1$:
   remainder's integration is not the cause. At half the power the error is a quarter.
 - **It is a gain.** The converged change is a small loss (light leaving through the
   collar); the step's error has the opposite sign.
+
+This is the refinement at fixed planes, and in this case it settles the question: an
+energy change that survived it would not be the step's.
 
 The small case is fourteen times weaker in its error than the use case
 ($2.4\times10^{-4}$ against $3.3\times10^{-3}$ per centimetre), on a narrower band, half
@@ -512,19 +588,33 @@ new dependency.
 
 ### 7. Verification and validation
 
-- **V1 (A).** Inside the aperture every result is unchanged bit for bit, on both
-  backends. The prefactor's bound, continuity and slope at the edge. Done in #1000.
+- **V1 (A).** The prefactor of a column inside the aperture is formed by the same
+  arithmetic as before, the divisor being $\operatorname{Re}k_z$ itself; its bound,
+  continuity and slope at the edge. As a check of the code path, a run on a grid lying
+  wholly inside the aperture, on one build and one fixed schedule, reproduces the run
+  with the exact prefactor: a structural comparison of one path with itself, as SEP 57's
+  V1 was, and not a requirement on results between backends or builds, which are
+  compared within rounding budgets as always (SEP 25). A run with populated steep
+  columns changes everywhere, through the next evaluation of the response. Done in
+  #1000.
 - **V2 (A, not required).** The use case's angle sweep on a march V6 shows to be
   converged, or on the adaptive march: the cap from 60°, and the switch-off at 60°, 45°
   and 30°, compared in energy and spectrum at 45 cm. It would say whether the first
   failure at 60° was the angle, the form or the march. The default does not depend on
   it.
-- **V3 (A).** The identity (3), as a test on both backends, in #1000: a lossless Kerr run with a
-  launch inside the aperture, on an adaptive march, conserves $G$ to the march's
-  tolerance and never takes $F$ above $F(0)$ by more than it.
+- **V3 (A).** The identity (3), as a test on both backends, in #1000: a lossless Kerr
+  run in a uniform medium with a launch inside the aperture and inside the window, on an
+  adaptive march. $G$ holds to $1.6\times10^{-7}$ while $F$ falls by $2.9\times10^{-4}$
+  and partly returns. The test allows $10^{-6}$ on $G$: that allowance is for the
+  evanescent residual of consequence 1, six times what is measured, and not for the
+  march, whose tolerance does not move it. $F$ is held below $F(0)$ plus the same
+  allowance, which is the bound with its residual and not a strict one.
 - **V4 (B).** A band-filling Kerr march on the default grid agrees with `ffac = 6` to
   $10^{-9}$ in energy and disagrees with `ffac = 2` by more than $5\times10^{-5}$, on
-  both backends; the parity catalogue's rows on the default grid. Done in #1002.
+  both backends; the parity catalogue's rows on the default grid; and, bin by bin, the
+  cubic formed on the default grid against the direct sum over frequency indices, on
+  every active bin including the band's two ends, where the coincident grid fails. Done
+  in #1002.
 - **V5 (B).** The timings of §4.3. Done; a device is not timed.
 - **V6 (§4.4, not gating; recorded on #1004).** The second table of §4.4 on the use
   case's grid, with Kerr and Raman:
@@ -677,6 +767,10 @@ None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
 - 2026-12-11: The maintainer placed the use case's comparison of step against planes
   (V6) on #1004, not gating this SEP, confirmed the two refusals of #1001, and put the
   identity's test (V3) in #1000. The phases reduce to the fixes and Final.
+- 2026-12-11: Additional AI review by OpenAI Codex, recorded below (R17 to R23), with
+  three review threads on the pull request. Part I revised to each; answered below.
+- 2026-12-11: Reviewed by John Travers and accepted in pull request #1006. Review
+  status Reviewed. Final follows when #1000 to #1003 are merged.
 
 ### AI review — 2026-12-11
 
@@ -1161,3 +1255,72 @@ phases, and the geometric sum in §3 describes their envelope. Can #1001 check d
 independently of the phase at the edge, with this line as a regression case, before
 the SEP records a general refusal? The 20 ps silica use case has a much shorter
 response. [Periodic residual check](https://github.com/LupoLab/solprop/blob/e9eba75d6f07ec19669c0cf7c3841cc7f2cc5b89/src/solprop/translate/raman.py)
+
+### Response to the additional review — 2026-12-11
+
+*Drafting agent: Claude Fable 5.2.* This answers R17 to R23 and the three review threads
+the same reviewer left on the pull request (C1 to C3 below). Part I was revised to each;
+where a point asked for a change in a pull request, the change is there.
+
+- **R17 (accepted).** §4.2, consequence 1, now gives the exact accounting for a launch
+  inside the aperture, $F(0)-F(z)=[G-F](z)-[G(z)-G(0)]$, and the bound with its
+  residual. The residual is the work on the evanescent columns and vanishes on a grid
+  that has none in the active band. What sets the $1.6\times10^{-7}$ of V3 was
+  measured: it does not move with the march's tolerance (the reviewer's finding,
+  repeated); it rises to $6.6\times10^{-7}$ on a radial grid of twice the points, which
+  has more evanescent columns; and on a line grid, whose transform is exactly unitary,
+  the same case leaves $5.6\times10^{-10}$ for an exchange of $1.6\times10^{-6}$. Its
+  ratio to the exchanged energy is 3 to $6\times10^{-4}$ in all three. So it is neither
+  the step nor the Hankel transform; it is the evanescent term. V3 says what the
+  $10^{-6}$ allowance is for, and that the bound on $F$ carries the residual. The
+  test's comments in #1000 say the same.
+- **R18 (accepted).** Consequence 4 now states both conditions: weights fixed along z,
+  with the term $\sum_qf_q\,\partial_z(1/w_q)$ that a radial gas-pressure path adds, and
+  a source that is not gated, with the term $\tfrac14\int g'\chi E^4\,dt$ of the temporal
+  window. V3's case is a uniform medium with the pulse inside the flat part of the
+  window.
+- **R19 and C1 (accepted).** The claim that unitary planes and a conservative Kerr term
+  cannot create energy held only for light inside both windows. §4.4 now says so, gives
+  the plane's change of the reported flux outside the remainder's window, calls the
+  argument an indication and not a proof, and attaches the conclusion to the refinement
+  at fixed planes: the second table for the small case, V6 for the use case.
+  Consequence 5 no longer turns the difference between the two conserved quantities
+  into a bound on what accumulates, and the estimate that a rise to 1.04 would need 8 %
+  of the power beyond the window is withdrawn with it. The manual's advice in #1003 is
+  the refinement itself (two steps an interval against one, or the adaptive march), so
+  a user is not told to shorten the step for a change that survives it.
+- **R20 and C3 (accepted).** §4.1 gives the line-grid case in which every column is
+  tilted across the polarisation and the scalar equation is exact. §4.2 no longer says
+  nothing right is lost: it gives the 2 %, 9 % and 21 % of a correct source that the
+  default removes at 50°, 55° and 60° for that polarisation, says the default is one
+  angle chosen for the mixed case, and lists such a field among the cases that ask for
+  `math.pi/2`. The cone fractions are both given, 29 % for the scalar equation's
+  source and 38 % for a dipole, and labelled as a hard cone's. The manual page in #1000
+  carries the same. The maintainer was told of this qualification when he accepted.
+- **C2 and the last part of R20 (accepted).** V1 no longer asks for results unchanged
+  bit for bit. It states the guarantee on the prefactor of a column inside the aperture,
+  describes the whole-run comparison as a structural check of one code path on a grid
+  lying inside the aperture, and says that a run with populated steep columns changes
+  everywhere.
+- **R21 (accepted).** §4.1 labels the backward-wave estimate (a weak, slowly varying
+  drive phased with the forward wave; relative to the forward field of the same
+  column), names the case it does not cover (a polarisation phase-matched to the
+  backward wave), and says that (1) is written for a transparent medium, with the sign
+  of the root in an absorbing one.
+- **R22 (accepted).** §4.3 says which edges define the band, why the equality is safe,
+  and that the rule is for the bare cubic on the periodic fine grid; a field reaching
+  the temporal collar is listed among what it does not cover. The test the reviewer
+  proposes, the cubic's source bins against the direct sum over frequency indices, is
+  added to #1002 and to V4, and the grids page there carries the conditions.
+- **R23 (accepted).** A defect of #1001, fixed there: the periodic check reads the
+  kernel over the trailing tenth of the window, and the reviewer's line (one period in
+  the window, $T_2=5T$) is its regression case. §3 says how the check reads the decay
+  and that the image sum is of envelopes.
+
+### Human review — 2026-12-11
+
+*Reviewer: John Travers.* Read Part I as revised after the first AI review and the
+decisions of Q1 to Q3, with no further points, and accepted it. He asked whether part B
+covers field grids as well as envelope grids, and whether field grids have the same
+aliasing. §4.3 now answers: they are not affected at their default oversampling, 6,
+which has always left the cubic's products outside the band.
