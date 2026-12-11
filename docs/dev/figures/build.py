@@ -739,6 +739,7 @@ MODULES = {
                 "validation",
                 "routes",
                 "crystal_tables",
+                "crystal",
                 "stage",
                 "linop",
                 "expansion",

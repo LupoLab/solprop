@@ -1,0 +1,533 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Build a crystal run's branch tables on its grid, in tiles of bounded memory (SEP 8).
+
+The translation of a χ⁽²⁾ crystal (:mod:`solprop.crystal`) onto the kernel's grid:
+for every transverse column and active frequency, the gauged map from the two branch
+amplitudes to the laboratory electric field, the sample mask and the axial roots
+(SEP 8 sections 6.3 and 6.4).
+
+- :func:`crystal_columns`: the physical transverse wavevector ``q`` of each stored
+  column, ``0.0 - k^(s)`` (section 6.4: the stored axis is the internal
+  convention's, whose conjugation reverses ``q``).
+- :func:`product_box`: the columns within the product margin of the stored grid's
+  largest ``|k_x|`` and ``|k_y|``, where the launch may put light.
+- :func:`degeneracy_cone`: the half-angle of a cone that holds the wave normal of
+  every sample the grid can admit (section 4.5), which the degeneracy check covers.
+- :func:`anchor_bin`: the active bin of the gauge's anchor, nearest the frame's
+  frequency (section 6.3 part 3).
+- :func:`branch_tiles`: the tables themselves (:class:`BranchTables`), built a tile of
+  whole columns at a time, at most :data:`TILE_SAMPLES` samples each.
+"""
+
+import logging
+import math
+from dataclasses import dataclass
+from typing import Final
+
+import numpy as np
+from jaxtyping import Bool, Float
+
+from solprop._ownership import hold
+from solprop.constants import C
+from solprop.crystal.branches import forward_branches, masked_branches
+from solprop.crystal.frame import CrystalFrame
+from solprop.crystal.gauge import apply_gauge, check_no_degeneracy
+from solprop.crystal.medium import CrystalMedium, CrystalOrientation
+from solprop.crystal.thresholds import CrystalThresholds
+from solprop.exceptions import TranslationError
+from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
+from solprop.translate.masks import build_masks
+
+__all__ = [
+    "TILE_SAMPLES",
+    "BranchTables",
+    "anchor_bin",
+    "branch_tiles",
+    "crystal_columns",
+    "degeneracy_cone",
+    "product_box",
+]
+
+logger = logging.getLogger(__name__)
+
+TILE_SAMPLES: Final = 2**20
+"""The most samples (columns times active bins) one tile of :func:`branch_tiles` solves.
+
+A tile is a whole number of columns, at least one, so a column with more active bins
+than this is solved alone. The tables do not depend on it, bit for bit; it bounds
+the memory of one tile's intermediates (about 30 floats per sample) and nothing else.
+"""
+
+
+@dataclass(frozen=True, eq=False)
+class BranchTables:
+    """The gauged branch tables of a crystal run, on every column and frequency bin.
+
+    Built by :func:`branch_tiles`. Off the sample mask, and outside the active band,
+    every field and root is exactly zero and the sample is not admitted. The arrays
+    are read-only. Two instances compare by identity.
+
+    Attributes
+    ----------
+    field_map : numpy.ndarray
+        ``F_E``, the laboratory electric field of unit amplitude on each branch,
+        dimensionless, shape (n_modes, 3, 2, n_omega): column, field component
+        ``x, y, z``, branch (0 the slow one), bin. Equal-flux and signed by
+        :func:`~solprop.crystal.gauge.apply_gauge`.
+    admitted : numpy.ndarray
+        Whether each sample is on the mask ``M`` (SEP 8 section 4.5), bool, shape
+        (n_modes, n_omega); false outside the active band.
+    k_z : numpy.ndarray
+        The forward roots in rad/m, shape (n_modes, 2, n_omega); zero off
+        `admitted`.
+    anchor_bin : int
+        The bin of the gauge's anchor (:func:`anchor_bin`), whose column 0 is the
+        sample at ``q = 0``.
+    """
+
+    field_map: Float[np.ndarray, "n_modes 3 2 n_omega"]
+    admitted: Bool[np.ndarray, "n_modes n_omega"]
+    k_z: Float[np.ndarray, "n_modes 2 n_omega"]
+    anchor_bin: int
+
+
+def crystal_columns(
+    space: PlaneWaveGrid | FreeGrid,
+) -> tuple[Float[np.ndarray, " n_modes"], Float[np.ndarray, " n_modes"]]:
+    """Return the physical transverse wavevector ``(q_x, q_y)`` of each column.
+
+    The stored transverse axes ``space.k_x`` and ``space.k_y`` are those of the
+    internal (FFT) convention, whose spectra are the optics convention's conjugated,
+    and conjugation reverses the transverse wavevector: column ``c`` with stored
+    ``k^(s)_c = (k_x[i_x], k_y[i_y])`` holds the plane wave of
+    ``q_c = 0.0 - k^(s)_c`` (SEP 8 section 6.4). Subtracting from ``0.0`` rather than
+    negating keeps ``q = +0.0`` at a zero column, and the Nyquist column's
+    ``k^(s) = -pi / dx`` becomes ``+pi / dx``. Columns are ``c = i_x + n_x i_y``,
+    ``x`` fastest.
+
+    Parameters
+    ----------
+    space : PlaneWaveGrid or FreeGrid
+        The transverse grid: the plane wave, a line (:class:`~solprop.grid.LineGrid`)
+        or a Cartesian grid.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        ``q_x`` and ``q_y`` in rad/m, each of shape (n_modes,).
+
+    Examples
+    --------
+    >>> from solprop.grid import FreeGrid, PlaneWaveGrid
+    >>> from solprop.translate.crystal import crystal_columns
+    >>> q_x, q_y = crystal_columns(FreeGrid(2e-6, 4, 2e-6, 2))
+    >>> (q_x * 1e-6).round(4).tolist()  # the Nyquist column -pi/dx becomes +pi/dx
+    [0.0, -1.5708, 3.1416, 1.5708, 0.0, -1.5708, 3.1416, 1.5708]
+    >>> (q_y * 1e-6).round(4).tolist()
+    [0.0, 0.0, 0.0, 0.0, 1.5708, 1.5708, 1.5708, 1.5708]
+    >>> crystal_columns(PlaneWaveGrid())
+    (array([0.]), array([0.]))
+    """
+    k_x, k_y = np.asarray(space.k_x), np.asarray(space.k_y)
+    q_x = 0.0 - np.tile(k_x, k_y.size)
+    q_y = 0.0 - np.repeat(k_y, k_x.size)
+    return hold(q_x), hold(q_y)
+
+
+def product_box(
+    space: PlaneWaveGrid | FreeGrid, product_margin: float
+) -> Bool[np.ndarray, " n_modes"]:
+    """Return the columns within the product margin of the stored grid's extent.
+
+    Column ``c`` is in the box when ``|k^(s)_x| <= f max|k_x|`` and
+    ``|k^(s)_y| <= f max|k_y|``, with ``f`` the product margin: two fields inside it
+    make quadratic products that the grid's period aliases no further in than the
+    box's edge when ``f <= 2/3`` (SEP 8 sections 5.5 and 6.7). The box is where the
+    launch may put light; it is not part of the sample mask. The plane wave's one
+    column is in its box.
+
+    Parameters
+    ----------
+    space : PlaneWaveGrid or FreeGrid
+        The transverse grid.
+    product_margin : float
+        ``f``, in ``(0, 2/3]``, as
+        :attr:`CrystalThresholds.product_margin
+        <solprop.crystal.thresholds.CrystalThresholds.product_margin>` holds it.
+
+    Returns
+    -------
+    numpy.ndarray
+        Whether each column is in the box, bool, shape (n_modes,), column order of
+        :func:`crystal_columns`.
+
+    Raises
+    ------
+    TranslationError
+        If `product_margin` is not finite and in ``(0, 2/3]``.
+
+    Examples
+    --------
+    >>> from solprop.grid import FreeGrid, PlaneWaveGrid
+    >>> from solprop.translate.crystal import product_box
+    >>> product_box(FreeGrid(2e-6, 8, 2e-6, 2), 0.5).reshape(2, 8).astype(int)
+    array([[1, 1, 1, 0, 0, 0, 1, 1],
+           [0, 0, 0, 0, 0, 0, 0, 0]])
+    >>> product_box(PlaneWaveGrid(), 2.0 / 3.0)
+    array([ True])
+    """
+    # The same bound as the thresholds' own check: the float nearest 2/3 is admitted.
+    if not (math.isfinite(product_margin) and 0.0 < product_margin <= 2.0 / 3.0):
+        msg = f"product_margin must be finite and in (0, 2/3], got {product_margin!r}"
+        raise TranslationError(msg)
+    k_x, k_y = np.abs(space.k_x), np.abs(space.k_y)
+    inside_x = k_x <= product_margin * np.max(k_x)
+    inside_y = k_y <= product_margin * np.max(k_y)
+    return hold((inside_y[:, None] & inside_x[None, :]).ravel())
+
+
+def degeneracy_cone(
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,  # noqa: ARG001 - the bound holds for every orientation
+    space: PlaneWaveGrid | FreeGrid,
+    *,
+    omega_low: float,
+    omega_high: float,
+    thresholds: CrystalThresholds,
+) -> float:
+    r"""Return the half-angle of a cone holding every wave normal the grid can admit.
+
+    The degeneracy check (:func:`~solprop.crystal.gauge.check_no_degeneracy`) covers
+    every wave normal within this angle of the laboratory ``z`` axis, over the band
+    ``[omega_low, omega_high]`` (SEP 8 section 4.5). With ``q_max`` the corner of the
+    stored grid, ``sqrt(max k_x^2 + max k_y^2)``, ``n_lo`` and ``n_hi`` the least and
+    greatest principal index over the band's ``n_band_samples`` equally spaced
+    samples, and ``f_c`` the cutoff fraction,
+
+    .. math::
+
+        \theta_c = \min\left(
+            \arcsin\min\left(1, \frac{q_{\max} c}{n_{lo}\,\omega_{low}}\right),\;
+            \arccos\frac{f_c}{n_{hi}}\right).
+
+    The first term bounds every wave normal on the grid: ``sin theta = |q| / |k|``
+    and ``|k| >= n_lo omega / c``, as each branch's index lies between the least and
+    greatest principal index. The second bounds every sample on the mask:
+    ``cos theta = k_z / |k| > f_c / n_hi``, as an admitted forward root exceeds
+    ``f_c omega / c`` and ``|k| <= n_hi omega / c``. The cone covers the whole
+    stored grid, not the product box: light generated outside the box populates
+    admitted samples there. It is one cone for the band, set by its lowest
+    frequency, so it is conservative. The plane wave's cone is 0.
+
+    Parameters
+    ----------
+    medium : CrystalMedium
+        The crystal, whose models must cover the band.
+    orientation : CrystalOrientation
+        The rotation from the principal frame to the laboratory; the bound does not
+        depend on it.
+    space : PlaneWaveGrid or FreeGrid
+        The transverse grid.
+    omega_low : float
+        The lowest active frequency, in rad/s, finite and positive.
+    omega_high : float
+        The highest active frequency, in rad/s, finite and at least `omega_low`.
+    thresholds : CrystalThresholds
+        The run's thresholds: `cutoff_fraction` and `n_band_samples` are read.
+
+    Returns
+    -------
+    float
+        ``theta_c`` in rad, in ``[0, pi / 2)``.
+
+    Raises
+    ------
+    TranslationError
+        If the band is not finite, positive and ordered; and if ``theta_c`` reaches
+        ``pi / 2``, where the grid reaches grazing incidence.
+    CrystalError
+        As :meth:`~solprop.crystal.medium.CrystalMedium.principal_permittivity`, if
+        the band is outside a model's range.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import (
+    ...     CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.grid import FreeGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.translate.crystal import degeneracy_cone
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> band = dict(omega_low=2 * np.pi * C / 2e-6, omega_high=2 * np.pi * C / 5e-7)
+    >>> orientation = CrystalOrientation.from_wave_normal(0.5, 0.0)
+    >>> cone = degeneracy_cone(
+    ...     medium, orientation, FreeGrid(3e-4, 16, 3e-4, 8), **band,
+    ...     thresholds=thresholds)
+    >>> round(cone, 6)  # arcsin(q_max c / (1.5 omega_low))
+    0.019877
+    >>> degeneracy_cone(
+    ...     medium, orientation, PlaneWaveGrid(), **band, thresholds=thresholds)
+    0.0
+    """
+    if not (
+        math.isfinite(omega_low)
+        and math.isfinite(omega_high)
+        and 0.0 < omega_low <= omega_high
+    ):
+        msg = (
+            "the band must be finite with 0 < omega_low <= omega_high, got "
+            f"omega_low={omega_low!r} and omega_high={omega_high!r} rad/s"
+        )
+        raise TranslationError(msg)
+    band = np.linspace(omega_low, omega_high, thresholds.n_band_samples)
+    index = np.sqrt(medium.principal_permittivity(band))
+    n_low, n_high = float(np.min(index)), float(np.max(index))
+    corner = math.hypot(np.max(np.abs(space.k_x)), np.max(np.abs(space.k_y)))
+    on_grid = math.asin(min(1.0, corner * C / (n_low * omega_low)))
+    # A cutoff fraction above n_hi admits no sample at all; the cone is then 0.
+    on_mask = math.acos(min(1.0, thresholds.cutoff_fraction / n_high))
+    cone = min(on_grid, on_mask)
+    if cone >= math.pi / 2.0:
+        msg = (
+            "the grid reaches grazing incidence; raise cutoff_fraction or use a "
+            f"coarser transverse grid: the degeneracy cone's half-angle is {cone!r} "
+            f"rad, with cutoff_fraction = {thresholds.cutoff_fraction!r} and a grid "
+            f"corner of {corner!r} rad/m against n_lo omega_low / c = "
+            f"{n_low * omega_low / C!r} rad/m"
+        )
+        raise TranslationError(msg)
+    return cone
+
+
+def anchor_bin(frame: CrystalFrame, grid: TimeGrid) -> int:
+    """Return the bin of the gauge's anchor: the active bin nearest the frame's.
+
+    The frame's frequency is ``2 pi c / wavelength`` for a branch frame and
+    ``grid.omega0`` for a direct one (SEP 8 section 6.3 part 3). The nearest active
+    bin is taken, the lower index on a tie.
+
+    Parameters
+    ----------
+    frame : CrystalFrame
+        The run's moving frame.
+    grid : TimeGrid
+        The run's time grid.
+
+    Returns
+    -------
+    int
+        The index of the bin on ``grid.omega``.
+
+    Raises
+    ------
+    TranslationError
+        Naming the frequency, if it lies outside the span of the active bins.
+
+    Examples
+    --------
+    >>> from solprop.crystal import CrystalFrame
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.translate.crystal import anchor_bin
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> bin_ = anchor_bin(CrystalFrame.direct(5e-9), grid)
+    >>> bool(abs(grid.omega[bin_] - grid.omega0) <= grid.d_omega / 2)
+    True
+    >>> anchor_bin(CrystalFrame.branch("slow", wavelength=1e-5), grid)
+    Traceback (most recent call last):
+    ...
+    solprop.exceptions.TranslationError: the frame's frequency must lie in the ...
+    """
+    if frame.wavelength is None:
+        target, source = grid.omega0, "grid.omega0 (a direct frame)"
+    else:
+        target = 2.0 * math.pi * C / frame.wavelength
+        source = f"2 pi c / wavelength, wavelength = {frame.wavelength!r} m"
+    active = np.flatnonzero(build_masks(grid).active_mask)
+    omega = grid.omega[active]
+    low, high = float(np.min(omega)), float(np.max(omega))
+    if not low <= target <= high:
+        msg = (
+            f"the frame's frequency must lie in the active band, {low!r} to {high!r} "
+            f"rad/s, got {target!r} rad/s from {source}"
+        )
+        raise TranslationError(msg)
+    # argmin returns the first of equal distances; the active bins are in index
+    # order, so a tie takes the lower index.
+    return int(active[np.argmin(np.abs(omega - target))])
+
+
+def branch_tiles(
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    *,
+    frame: CrystalFrame,
+    thresholds: CrystalThresholds,
+) -> BranchTables:
+    """Return the gauged branch tables of every column and bin, built in tiles.
+
+    In order (SEP 8 sections 6.3 and 6.4):
+
+    1. the active band, from :func:`~solprop.translate.masks.build_masks`;
+    2. the degeneracy check
+       (:func:`~solprop.crystal.gauge.check_no_degeneracy`) over the band and the
+       :func:`degeneracy_cone`, before any branch is solved;
+    3. the anchor: the forward branches at ``q = 0`` on the :func:`anchor_bin`;
+    4. for each tile of whole columns, at most :data:`TILE_SAMPLES` samples and at
+       least one column: the masked branches
+       (:func:`~solprop.crystal.branches.masked_branches`) at each active bin and
+       column's physical ``q`` (:func:`crystal_columns`), signed against the
+       anchor by :func:`~solprop.crystal.gauge.apply_gauge` on the mask, and
+       scattered into the full tables.
+
+    Only one tile's intermediates and the three tables are held at once. The tables
+    do not depend on the tile size, bit for bit.
+
+    Parameters
+    ----------
+    medium : CrystalMedium
+        The crystal, whose models must cover the active band.
+    orientation : CrystalOrientation
+        The rotation from the principal frame to the laboratory.
+    grid : TimeGrid
+        The run's time grid.
+    space : PlaneWaveGrid or FreeGrid
+        The transverse grid.
+    frame : CrystalFrame
+        The run's moving frame, which places the anchor.
+    thresholds : CrystalThresholds
+        The run's thresholds (SEP 8 Appendix E).
+
+    Returns
+    -------
+    BranchTables
+        The field map, mask and roots, with the anchor's bin.
+
+    Raises
+    ------
+    TranslationError
+        As :func:`degeneracy_cone` and :func:`anchor_bin`.
+    CrystalError
+        As :func:`~solprop.crystal.gauge.check_no_degeneracy` (a degeneracy in the
+        band and cone), :func:`~solprop.crystal.branches.forward_branches` (an anchor
+        that is not separated) and :func:`~solprop.crystal.gauge.apply_gauge` (an
+        anchor or a sample whose sign is ambiguous).
+
+    Examples
+    --------
+    A plane wave in a uniaxial crystal cut at 0.5 rad: one column, every active bin
+    on the mask.
+
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.translate.crystal import branch_tiles
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> tables = branch_tiles(
+    ...     medium, CrystalOrientation.from_wave_normal(0.5, 0.0), grid,
+    ...     PlaneWaveGrid(), frame=CrystalFrame.direct(5e-9), thresholds=thresholds)
+    >>> tables.field_map.shape, tables.k_z.shape
+    ((1, 3, 2, 129), (1, 2, 129))
+    >>> bool(np.array_equal(tables.admitted[0], grid.active_mask))
+    True
+    """
+    active = np.flatnonzero(build_masks(grid).active_mask)
+    omega = grid.omega[active]
+    omega_low, omega_high = float(np.min(omega)), float(np.max(omega))
+    anchor_index = anchor_bin(frame, grid)
+    cone = degeneracy_cone(
+        medium,
+        orientation,
+        space,
+        omega_low=omega_low,
+        omega_high=omega_high,
+        thresholds=thresholds,
+    )
+    check_no_degeneracy(
+        medium,
+        orientation,
+        omega_min=omega_low,
+        omega_max=omega_high,
+        cone_half_angle=cone,
+        **thresholds.degeneracy_keywords(),  # pyright: ignore[reportArgumentType] - the view's values are typed float | int
+    )
+
+    permittivity = medium.permittivity_lab(omega, orientation)
+    at_anchor = int(np.flatnonzero(active == anchor_index)[0])
+    anchor = forward_branches(
+        permittivity[at_anchor],
+        np.asarray(omega[at_anchor]),
+        np.asarray(0.0),
+        np.asarray(0.0),
+        separation_margin=thresholds.separation_margin,
+    )
+
+    q_x, q_y = crystal_columns(space)
+    n_modes, n_active = q_x.size, active.size
+    field_map = np.zeros((n_modes, 3, 2, grid.n_omega))
+    admitted = np.zeros((n_modes, grid.n_omega), dtype=bool)
+    k_z = np.zeros((n_modes, 2, grid.n_omega))
+    columns = max(1, TILE_SAMPLES // n_active)
+    logger.debug(
+        "branch tables: %d columns x %d active bins in tiles of %d columns",
+        n_modes,
+        n_active,
+        columns,
+    )
+    for start in range(0, n_modes, columns):
+        tile = slice(start, min(start + columns, n_modes))
+        count = tile.stop - tile.start
+        shape = (count, n_active)
+        masked = masked_branches(
+            np.broadcast_to(permittivity, (*shape, 3, 3)),
+            np.broadcast_to(omega, shape),
+            np.broadcast_to(q_x[tile, None], shape),
+            np.broadcast_to(q_y[tile, None], shape),
+            **thresholds.masked_keywords(),
+        )
+        gauged = apply_gauge(
+            masked.branches,
+            anchor,
+            admitted=masked.admitted,
+            **thresholds.gauge_keywords(),  # pyright: ignore[reportArgumentType] - the view's values are typed float | int
+        )
+        # Bins last, as the kernel's layout has them; inactive bins stay zero.
+        field_map[tile, :, :, active] = np.moveaxis(gauged.electric, 1, -1)
+        admitted[tile, active] = masked.admitted
+        k_z[tile, :, active] = np.moveaxis(gauged.k_z, 1, -1)
+    return BranchTables(
+        field_map=hold(field_map),
+        admitted=hold(admitted),
+        k_z=hold(k_z),
+        anchor_bin=anchor_index,
+    )
