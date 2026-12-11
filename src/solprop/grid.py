@@ -41,6 +41,7 @@ from solprop.hankel import QDHT
 
 __all__ = [
     "DEFAULT_COLLAR_FRACTION",
+    "ENVELOPE_FFAC",
     "FFT_SIZES",
     "Collar",
     "CollarPlacement",
@@ -51,6 +52,7 @@ __all__ = [
     "LineGrid",
     "RadialGrid",
     "TimeGrid",
+    "alias_free_ffac",
     "fft_cost",
     "planck_taper",
     "planck_taper_derivative",
@@ -64,6 +66,17 @@ logger = logging.getLogger(__name__)
 # has somewhere to fall to zero.
 WINDOW_FACTOR = 1.1
 
+ENVELOPE_FFAC = 4.0
+"""The default envelope ``ffac`` without third harmonic: a cubic response cannot alias.
+
+A cubic response's products never wrap into the active band once the fine grid's
+period is twice the band (:func:`alias_free_ffac`, at most 4), and the coarse grid,
+which holds the state, is cropped from a fine grid twice its size: the state keeps the
+window's bins, and only the nonlinear response's temporal transforms are twice as long.
+A response that is not a cubic polynomial of the envelope (the envelope plasma source, a
+quintic term) aliases less than on the coincident grid, but is not alias free.
+"""
+
 # The least field-grid ffac: the fine Nyquist frequency, ffac omega_max / 2, must reach
 # the collar's foot at WINDOW_FACTOR omega_max, so that the coarse Nyquist bin lies at
 # or past it and carries no field.
@@ -73,6 +86,11 @@ FIELD_FFAC_MIN = 2.0 * WINDOW_FACTOR
 # built from products and quotients of a handful of exactly representable integers, so
 # only a few units in the last place separate them from equality.
 INVARIANT_RTOL = 1e-12
+
+# The relative slack in a coarse half-size, so that a window of exactly a whole number
+# of bins (the default envelope ffac's half-size crop, without third harmonic) is not
+# rounded up by one ulp.
+_CROP_TOLERANCE = 1e-9
 
 
 def planck_taper(
@@ -1163,11 +1181,29 @@ def _coarse_size(needed: int, n_to: int) -> int:
     return min(d for d in divisors if d >= needed and d % 2 == 0)
 
 
+def _fine_times(n_to: int, dt_fine: float) -> np.ndarray:
+    """Return the fine time axis in s, centred: ``t = 0`` at sample ``n_to / 2``."""
+    return (np.arange(n_to, dtype=float) - n_to / 2) * dt_fine
+
+
+def _coarse_times(n_t: int, n_to: int, dt_fine: float) -> np.ndarray:
+    """Return the coarse time axis in s: every ``n_to / n_t``-th fine sample, exactly.
+
+    Taken from the fine axis rather than formed as ``(j - n_t / 2) * dt``: the two agree
+    bit for bit when the ratio is a power of two, and for another ratio (three, say)
+    ``dt = ratio * dt_fine`` is rounded, which left the coarse samples an ulp from the
+    fine ones they must coincide with (conventions.md section 3).
+    """
+    return _fine_times(n_to, dt_fine)[:: n_to // n_t].copy()
+
+
 def _choose_sizes(
     half_bins: Callable[[float, int], int],
     trange: float,
     dt_fine: float,
     fft_size: str,
+    *,
+    half_crop: bool = False,
 ) -> tuple[int, int]:
     """Choose the coarse and fine transform sizes together.
 
@@ -1183,6 +1219,9 @@ def _choose_sizes(
       the number of positive-frequency bins the coarse grid must hold.
     - ``trange``: requested time window, s.
     - ``dt_fine``: fine sample spacing, s.
+    - ``half_crop``: whether the window is meant to be exactly half the fine grid (an
+      envelope grid without third harmonic), which admits one bin more before the fine
+      grid is widened.
     - Returns: the coarse and fine numbers of time samples, ``(n_t, n_to)``.
     """
     if fft_size == "auto":
@@ -1192,24 +1231,32 @@ def _choose_sizes(
         ceiling = _fft_size(needed, "pow2")
         pairs = []
         for n_fine in _smooth_sizes(_fft_size(needed, "smooth"), ceiling):
-            pair = _choose_sizes(half_bins, n_fine * dt_fine, dt_fine, "smooth")
+            pair = _choose_sizes(
+                half_bins, n_fine * dt_fine, dt_fine, "smooth", half_crop=half_crop
+            )
             cost = fft_cost(pair[1]) + fft_cost(pair[0])
             pairs.append((cost, pair[1], pair))
         return min(pairs)[2]
     n_to = _fft_size(trange / dt_fine, fft_size)
     half = half_bins(2.0 * np.pi / (n_to * dt_fine), n_to)
     n_t = _coarse_size(2 * half, n_to)
-    if n_t == n_to and 2 * half <= n_to // 2:
+    if n_t == n_to and 2 * half <= n_to // 2 + (1 if half_crop else 0):
         # The fine size's divisors were too coarse and the oversampling was lost, which
         # can happen only for a 2-3-5-smooth size with few divisors (2*5^4, say).
         # Widen the fine grid to a multiple of the coarse size the request implies.
+        #
+        # A half-size crop has one more case: a fine size that is twice an odd number
+        # (2*3^6). A window of exactly half of it needs n_to/2 + 1 bins, and no divisor
+        # lies between that and n_to. Only that caller takes the extra bin: admitted
+        # for every grid, it widened a few field and third-harmonic grids that are not
+        # oversampled either way (1250 to 1280, with no smaller coarse size).
         ideal = _fft_size(float(2 * half), fft_size)
         wider = ideal * _next_size(n_to / ideal, fft_size)
         wider_half = half_bins(2.0 * np.pi / (wider * dt_fine), wider)
         # The widening always leaves some oversampling: `ideal` divides `wider` and is
         # strictly smaller than it, and the entry condition 2*half <= n_to/2 bounds the
         # regrown `wider_half` below ideal/2, so `_coarse_size` can never be driven all
-        # the way back up to `wider`.
+        # the way back up to `wider`. A half-size crop regrows to exactly ideal/2.
         return _coarse_size(2 * wider_half, wider), wider
     return n_t, n_to
 
@@ -1846,9 +1893,9 @@ class FieldGrid(TimeGrid):
         grid = cls(
             length=float(length),
             reference_wavelength=float(reference_wavelength),
-            t=(np.arange(n_t, dtype=float) - n_t / 2) * dt_coarse,
+            t=_coarse_times(n_t, n_to, dt_fine),
             omega=omega,
-            t_fine=(np.arange(n_to, dtype=float) - n_to / 2) * dt_fine,
+            t_fine=_fine_times(n_to, dt_fine),
             omega_fine=np.arange(n_to // 2 + 1, dtype=float) * d_omega,
             dt=dt_coarse,
             dt_fine=float(dt_fine),
@@ -1892,6 +1939,52 @@ class FieldGrid(TimeGrid):
                 raise GridError(msg)
 
 
+def alias_free_ffac(omega_min: float, omega_max: float, omega0: float) -> float:
+    """Return the least envelope ``ffac`` on which a cubic response does not alias.
+
+    An envelope grid's active band runs from ``omega_min / 2`` to the spectral collar's
+    edge, ``WINDOW_FACTOR * omega_max``: ``B`` wide. A cubic response of a field filling
+    it has products over ``[2a - b, 2b - a]`` (``a``, ``b`` the band's ends), and the
+    fine grid, of period ``P = ffac * span`` with ``span`` the widest relative
+    frequency, wraps those beyond its ends back by ``P``; none lands in the band when
+    ``P >= 2 B``; the band's ends are the spectral collar's feet, where the field is
+    zero and which the active mask excludes, so the equality ``P = 2 B`` is safe. So
+    ``ffac = max(2, 2 B / span)``, between 2 and 4, since
+    ``B <= 2 span``. The default, :data:`ENVELOPE_FFAC`, is 4: the coarse size divides
+    the fine one, so any oversampling that keeps the state on the window's bins is at
+    least twice. The rule is for a cubic response only: a quintic term's products reach
+    ``[3a - 2b, 3b - 2a]`` and need ``P >= 3 B``, and the envelope plasma source, whose
+    rate is not a polynomial of the envelope, is less aliased at this ``ffac`` than at 2
+    but not alias free.
+
+    Parameters
+    ----------
+    omega_min, omega_max : float
+        The frequency limits of the request, rad/s.
+    omega0 : float
+        The carrier, rad/s.
+
+    Returns
+    -------
+    float
+        The oversampling factor, at least 2.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import alias_free_ffac
+    >>> c = 299792458.0
+    >>> round(alias_free_ffac(2 * np.pi * c / 2e-6, 2 * np.pi * c / 400e-9,
+    ...                       2 * np.pi * c / 835e-9), 3)
+    3.221
+    """
+    upper = WINDOW_FACTOR * omega_max - omega0
+    lower = omega0 - 0.5 * omega_min
+    span = max(abs(upper), abs(lower))
+    band = WINDOW_FACTOR * omega_max - 0.5 * omega_min
+    return max(2.0, 2.0 * band / span)
+
+
 @dataclass(frozen=True, eq=False, repr=False)
 class EnvelopeGrid(TimeGrid):
     """Grid for propagation of a complex envelope about a carrier.
@@ -1905,7 +1998,7 @@ class EnvelopeGrid(TimeGrid):
     --------
     >>> from solprop.grid import EnvelopeGrid
     >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 20e-12)
-    >>> grid.n_omega == grid.n_t, grid.n_to == grid.n_t
+    >>> grid.n_omega == grid.n_t, grid.n_to == 2 * grid.n_t
     (True, True)
     """
 
@@ -1930,10 +2023,18 @@ class EnvelopeGrid(TimeGrid):
     ) -> "EnvelopeGrid":
         """Build an envelope grid from the wavelength limits and the time window.
 
-        Without third harmonic the grid is sampled at twice the widest relative
-        frequency it must carry, so the fine and coarse grids coincide and there is no
-        oversampling unless a finer ``dt`` is asked for. With ``thg=True`` it is sampled
-        at six times that, and the coarse grid is cropped back to the apodised window.
+        The coarse grid holds the apodised window, the state's bins; the fine grid, on
+        which the nonlinear response is evaluated, is sampled ``ffac`` times the widest
+        relative frequency, and the coarse grid is cropped from it whenever a whole
+        fraction of it, half or less, holds the window (from ``ffac`` 4 up; between 2
+        and 4 the coarse grid is the fine one). A cubic response's products of a band
+        ``[a, b]`` reach ``[2a - b, 2b - a]``, and none wraps back into the band when
+        the fine grid's period ``ffac * span`` is at least ``2 (b - a)``:
+        :func:`alias_free_ffac`, between 2 and 4. Without third harmonic the default is
+        :data:`ENVELOPE_FFAC`, 4, alias free for a cubic response for every band (not
+        for the envelope plasma source or a quintic term); the coarse size must divide
+        the fine one, so the least oversampling that crops is twice, and 4 is it. With
+        ``thg=True`` the default is six, which leaves room for the third harmonic.
 
         The relative-frequency span is measured symmetrically, as the larger of
         ``1.1 omega_max - omega0`` (``omega_max - omega0`` with ``thg=True``, where the
@@ -1959,11 +2060,15 @@ class EnvelopeGrid(TimeGrid):
             frequency window demands, whichever is smaller; a finer value here turns on
             oversampling.
         thg : bool, optional
-            Leave room for third-harmonic generation. Sets the default ``ffac`` to 6
-            instead of 2 and turns on oversampling.
+            Leave room for third-harmonic generation. Sets the default ``ffac`` to 6.
         ffac : float or None, optional
-            Fine-grid oversampling factor, at least 2. Defaults to 6 with ``thg`` and 2
-            without.
+            Fine-grid oversampling factor, at least 2: the fine grid's period is
+            ``ffac`` times the widest relative frequency. Defaults to 6 with ``thg``
+            and to :data:`ENVELOPE_FFAC` (4) without. A value below
+            :func:`alias_free_ffac` is taken as given, and lets a band-filling
+            spectrum's cubic products alias into the band, creating or destroying
+            energy; 2 reproduces the grids of solprop 0.4 and earlier, whose fine and
+            coarse grids coincide.
         fft_size : {'auto', 'pow2', 'smooth'}, optional
             How the transform sizes are rounded up, as for
             :meth:`FieldGrid.from_limits`; ``'auto'`` by default.
@@ -1992,14 +2097,15 @@ class EnvelopeGrid(TimeGrid):
         --------
         >>> from solprop.grid import EnvelopeGrid
         >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 20e-12)
-        >>> grid.n_t == grid.n_to
-        True
+        >>> grid.ffac, grid.n_to // grid.n_t
+        (4.0, 2)
         >>> limits = (400e-9, 2e-6)
         >>> thg = EnvelopeGrid.from_limits(1.0, 835e-9, limits, 20e-12, thg=True)
         >>> thg.n_to // thg.n_t
         2
         """
-        ffac = (6.0 if thg else 2.0) if ffac is None else ffac
+        if ffac is None:
+            ffac = 6.0 if thg else ENVELOPE_FFAC
         _check_common(length, reference_wavelength, trange, dt, ffac, collar_fraction)
         omega_min, omega_max = _frequency_limits(wavelength_limits)
         omega_max_window = WINDOW_FACTOR * omega_max
@@ -2013,7 +2119,11 @@ class EnvelopeGrid(TimeGrid):
         span = max(abs(upper), abs(omega0 - 0.5 * omega_min))
         required = 2.0 * np.pi / (ffac * span)
         dt_fine = required if dt is None else min(required, dt)
-        oversampling = thg or dt_fine < required
+        # Any fine grid finer than the window alone demands (ffac above 2, a finer dt
+        # or the third harmonic) crops the coarse grid back to the window wherever a
+        # whole fraction of the fine size, half or less, holds it; between 2 and 4 none
+        # does, and the coarse grid is the fine one.
+        oversampling = thg or dt_fine < 2.0 * np.pi / (2.0 * span)
 
         def _half_bins(d_omega: float, n_to: int) -> int:
             """Return the coarse half-size needed to hold the apodised window.
@@ -2025,10 +2135,18 @@ class EnvelopeGrid(TimeGrid):
             if not oversampling:
                 return n_to // 2
             reach = max(abs(omega_max_window - omega0), abs(omega0 - 0.5 * omega_min))
-            return min(max(math.ceil(reach / d_omega), 1), n_to // 2)
+            # At the default ffac the reach is a quarter of the fine window exactly, a
+            # tie that a rounding of one ulp must not push to the next bin (and so to
+            # the next divisor of the fine size, which may be the fine size itself).
+            # A third-harmonic grid keeps its earlier sizes.
+            bins = reach / d_omega * (1.0 if thg else 1.0 - _CROP_TOLERANCE)
+            # Never below the least coarse size, which a window of a few samples asks.
+            return min(max(math.ceil(bins), fourier.MIN_N_T // 2), n_to // 2)
 
         needed = _needed_window(trange, collar_fraction, collar_placement)
-        n_t, n_to = _choose_sizes(_half_bins, needed, dt_fine, fft_size)
+        n_t, n_to = _choose_sizes(
+            _half_bins, needed, dt_fine, fft_size, half_crop=not thg
+        )
         trange_even = n_to * dt_fine
         d_omega = 2.0 * np.pi / trange_even
         dt_coarse = dt_fine * (n_to // n_t)
@@ -2040,9 +2158,9 @@ class EnvelopeGrid(TimeGrid):
         grid = cls(
             length=float(length),
             reference_wavelength=float(reference_wavelength),
-            t=(np.arange(n_t, dtype=float) - n_t / 2) * dt_coarse,
+            t=_coarse_times(n_t, n_to, dt_fine),
             omega=omega,
-            t_fine=(np.arange(n_to, dtype=float) - n_to / 2) * dt_fine,
+            t_fine=_fine_times(n_to, dt_fine),
             omega_fine=omega_fine,
             dt=dt_coarse,
             dt_fine=float(dt_fine),
