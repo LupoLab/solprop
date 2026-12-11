@@ -143,7 +143,18 @@ def grid_from_record(record: GridRecord) -> TimeGrid:
             record.omega_max,
             record.omega_max_window,
         ),
-        t_collar=Collar(-half, record.t_window_min, record.t_window_max, half),
+        t_collar=Collar(-half, record.t_window_min, record.t_window_max, half)
+        # A collar's flat edge lies inside the axis, to an ulp of its half-width; a
+        # periodic one at twice that.
+        if record.t_window_min > -1.5 * half
+        # A periodic window (collar_fraction=0): its flat region reaches past both ends,
+        # and its zeros lie half as far again (`grid._temporal_collar`), bit for bit.
+        else Collar(
+            1.5 * record.t_window_min,
+            record.t_window_min,
+            record.t_window_max,
+            1.5 * record.t_window_max,
+        ),
     )
     grid.validate()
     return grid

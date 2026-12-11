@@ -1250,9 +1250,8 @@ def _boundary(
 def default_collar(grid: TimeGrid) -> Absorber:
     """Return a route's default absorbing boundaries on a grid (SEP 21).
 
-    :func:`solprop.boundaries.absorber` at its defaults, spectral-only when the grid
-    leaves too little room outside the request for a temporal collar to taper
-    (``collar_fraction=0`` and no rounding slack).
+    :func:`solprop.boundaries.absorber` at its defaults, spectral-only on a periodic
+    grid (``collar_fraction=0``), which has no temporal collar.
 
     Parameters
     ----------
