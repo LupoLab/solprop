@@ -853,9 +853,10 @@ def apply_gauge(
     norms = np.linalg.norm(branches.electric, axis=-2) * np.linalg.norm(
         signed_anchor, axis=-2
     )
+    # Off the mask the cosine stays 1, which the bound never refuses.
     cosine = np.ones_like(dot)
     np.divide(dot, norms, out=cosine, where=on_mask)
-    ambiguous = on_mask & (np.abs(cosine) < sign_bound)
+    ambiguous = np.abs(cosine) < sign_bound
     if np.any(ambiguous):
         index, branch = _first(ambiguous)
         msg = (
