@@ -13,6 +13,8 @@ the closed form construction reports (section 5.6). Including the feedback is is
 #1008.
 """
 
+import math
+
 import numpy as np
 from jaxtyping import Float
 
@@ -71,10 +73,11 @@ def longitudinal_feedback_index(
     Raises
     ------
     CrystalError
-        If `omega` is not finite and positive; naming the second harmonic, if the
-        permittivity cannot be evaluated at ``2 omega`` (outside a model's range,
-        or not transparent there), which is checked before any branch is solved;
-        or as :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` and
+        If `omega` is not finite and positive; naming the second harmonic, if
+        ``2 omega`` lies outside a principal model's wavelength range (checked
+        before anything is evaluated) or the permittivity's evaluation there fails
+        otherwise (a model that warns, or a crystal not transparent there); or as
+        :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` and
         :func:`~solprop.crystal.branches.forward_branches` at `omega`.
 
     Notes
@@ -103,14 +106,27 @@ def longitudinal_feedback_index(
 
     - It is per ``d``, not per ``chi2 = 2 d``: in terms of ``chi2`` the numerator is
       ``D_z^2 = (sum_kl chi2_zkl e_k e_l)^2 / 4``.
-    - It is never positive: the omitted phase always retards the pump.
+    - It is never positive: a negative, defocusing-like nonlinear index that lowers
+      the branch's effective index.
     - The rectified field ``E_z(0)``, driven by the zero-frequency part of ``P_z``,
-      is not included; nor are the cross terms between the two branches, or the
-      feedback on the harmonic.
+      is not included. The same algebra gives its size: the constant part of
+      ``P_z(t)`` is ``eps0 D_z |a|^2``, so ``D_z(0) = 0`` gives
+      ``E_z(0) = -D_z |a|^2 / eps_zz(0)``; its mixing into ``omega`` keeps both
+      orderings of a static and an oscillating factor,
+      ``P_i(omega) = 4 eps0 d_ikz e_k a E_z(0)``, and
+      ``e . P = -4 eps0 |a|^2 a D_z^2 / eps_zz(0)``. The rectified term thus has
+      the same sign and ``2 eps_zz(2 omega) / eps_zz(0)`` times the value reported
+      here, with ``eps_zz(0)`` the static permittivity, lattice response included,
+      which the medium's optical index models do not give. The reported value can
+      therefore understate the whole omitted phase by more than a factor of two.
+    - Nor are the cross terms between the two branches included, or the feedback
+      on the harmonic.
     - It is an estimate at normal incidence, for one branch carrying the whole pump.
-    - The tensor is taken as the medium holds it; a residual Kleinman defect within
-      its ``symmetry_tolerance`` makes the back-mixing differ from ``D_z`` by that
-      relative amount.
+    - The tensor is taken as the medium holds it. A residual Kleinman defect within
+      its ``symmetry_tolerance`` makes the back-mixing ``e_i d_izk e_k`` differ from
+      ``D_z`` by about the defect times ``max|d| |e|^2``: relative to ``D_z`` that
+      is the defect times ``max|d| |e|^2 / |D_z|``, large where ``D_z`` nearly
+      cancels.
     - The caller ensures that the two forward branches are not degenerate at
       `omega` (a wave normal along an optic axis): there the branch fields are not
       unique, and neither is the index of each.
@@ -146,14 +162,26 @@ def longitudinal_feedback_index(
     """
     omega = positive(omega, "omega", CrystalError, reject_bool=True)
     harmonic = 2.0 * omega
-    # The harmonic is evaluated first, so that a model which does not reach it is
-    # refused by name before any branch is solved.
+    # The range is tested here, before anything is evaluated, so that a model which
+    # does not reach the harmonic is refused by name. The wavelength is formed as
+    # CrystalMedium forms it, so the two tests agree at an endpoint.
+    wavelength = 2.0 * math.pi * C / harmonic
+    for axis, model in enumerate(medium.permittivity, start=1):
+        shortest, longest = model.wavelength_range
+        if not shortest <= wavelength <= longest:
+            msg = (
+                f"the second harmonic 2 omega = {harmonic!r} rad/s (a wavelength of "
+                f"{wavelength!r} m) of omega = {omega!r} rad/s lies outside the range "
+                f"of principal permittivity {axis}, {shortest!r} to {longest!r} m "
+                f"({model.source})"
+            )
+            raise CrystalError(msg)
     try:
         harmonic_permittivity = medium.permittivity_lab(np.array(harmonic), orientation)
     except CrystalError as error:
         msg = (
-            f"the second harmonic 2 omega = {harmonic!r} rad/s of omega = {omega!r} "
-            f"rad/s: the crystal's permittivity cannot be evaluated there: {error}"
+            "evaluating the permittivity at the second harmonic 2 omega = "
+            f"{harmonic!r} rad/s failed: {error}"
         )
         raise CrystalError(msg) from error
     epsilon_zz = float(harmonic_permittivity[2, 2])
