@@ -380,10 +380,13 @@ def test_frame_without_a_plane_normal_names_the_frame_field() -> None:
     """Section 5.4: a principal-axis cut with no plane named says where to name it."""
     bare = CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH)
     with pytest.raises(
-        CrystalError,
+        PlaneNormalRequiredError,
         match=r"either plane is principal.*CrystalFrame\.branch\(.*plane_normal_axis",
-    ):
+    ) as raised:
         _delay(bare, biaxial_medium(1.5, 1.6, 1.7), _ALONG_AXIS_1)
+    # The frame's restatement keeps the class and the candidate axes: along axis 1
+    # either principal plane through it is named by its normal, axis 2 or axis 3.
+    assert raised.value.axes == (2, 3)
 
 
 def test_frame_hint_follows_only_the_plane_normal_refusal() -> None:
