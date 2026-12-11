@@ -4234,10 +4234,11 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
   labels, and the estimate of the omitted longitudinal feedback. Implemented on
   2026-12-11 by Opus 5.5 (AI) for Chris Brahms, the contributor revising this SEP.
 - Branch `feature/sep-0008-quadratic-crystal-optics`, after the Part I revision merged at
-  1ec722d6. The commits of this part run from 938f8eec to 2ab6da9b. Commits interleaved
-  with them that add the plane-wave grid, the thresholds container, the moving frame and
-  the route's tables (f361c09e, 76342de5, 01f62c36, 3bf65f89, 596e3e00, 9a132752) belong
-  to later parts of this report.
+  1ec722d6. The commits of this part run from 938f8eec to 837a28d4, followed by the
+  final revision of this record. Commits interleaved with them that add the plane-wave
+  grid, the thresholds container, the moving frame, the route's tables and its operator
+  (f361c09e, 76342de5, 01f62c36, 3bf65f89, 596e3e00, 9a132752, f4638358, 222e750e,
+  5313d0e3, 0da8040a) belong to later parts of this report.
 - Files changed: `solprop.crystal`, its tests, the slab reference
   (`tests/oracles/crystal_slab.py`), the test builders, the package's registrations and
   changelog fragments. No kernel, backend, translation, output or driver code changed in
@@ -4276,6 +4277,9 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
     checked over the whole table, so no NaN passes through.
   - The anchor is checked to lie at $\mathbf q=0$ on its recorded coordinates, exactly.
     The arrays returned are read-only, and `k_z`, `omega`, `k_x` and `k_y` are copies.
+  - An admitted sample whose field is too near orthogonal to the anchor's for the sign
+    bound is refused with `SignAmbiguityError`, a `CrystalError` that carries the
+    sample's index in the batch, the branch and the cosine, with the message unchanged.
   - In `check_no_degeneracy` the pair of principal axes 1 and 2 is exempt from the
     birefringence search exactly when `optic_class` is `"uniaxial"`. A pair found
     equal at every band sample is refused with a hint to state the uniaxial case.
@@ -4318,11 +4322,12 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
     phase-matching helper;
   - the three tests that Phase 0 listed as weaker than they read, rewritten (*Verification*).
 - Registration and records: `labels` and `feedback` in the package, its `__all__`, the
-  layers figure and the API reference's row. Nine changelog fragments, each
-  `sep-0008-` followed by: `branch-table-coordinates.changed`, `masked-branches.added`,
-  `gauge-anchor-rule.changed`, `uniaxial-medium.added`, `branch-labels.added`,
-  `phase-matching-length.changed`, `phase-matching-labels.changed`,
-  `longitudinal-feedback-index.added` and `degeneracy-notes.changed`.
+  layers figure and the API reference's row. Four changelog fragments, each
+  `sep-0008-` followed by: `masked-branches.added`, `uniaxial-medium.added`,
+  `branch-labels.added` and `longitudinal-feedback-index.added`. As `solprop.crystal`
+  has not been released, the interface changes of this part are written into Phase 0's
+  pending fragments `sep-0008-crystal-branches.added`, `sep-0008-crystal-gauge.added`
+  and `sep-0008-crystal-phase-matching.added`, which describe the interface as it is.
 
 ##### Choices where Part I is silent or needs changing
 
@@ -4629,20 +4634,25 @@ other jobs:
 
 - The full suite, `pytest -n auto -q` with the repository's default options (the slow,
   GPU and benchmark lanes deselected): 22061 passed, 58 skipped, 5 expected failures and
-  **1 failed**, in 11 min 52 s. The failure is the doctest of `masked_branches`. Its
-  example passes `k_x` as a NumPy scalar (`np.float64`), not a zero-dimensional array.
-  The run-time type check, which the test session installs for the whole package,
-  refuses that: "parameter k_x=np.float64(...) violates type hint Float[ndarray,
-  '...']". The doctest passes when run on its own, without the test session, and fails
-  again when run in one session with `tests/crystal/test_crystal_package.py`. The
-  example needs
-  `np.asarray`; the function is right.
+  **1 failed**, in 11 min 52 s. The failure was the doctest of `masked_branches`. Its
+  example passed `k_x` as a NumPy scalar (`np.float64`), not a zero-dimensional array,
+  and the run-time type check refused it: "parameter k_x=np.float64(...) violates type
+  hint Float[ndarray, '...']". That check is installed by `tests/conftest.py`, so it is
+  active whenever any module under `tests/` is in the session; a run of the doctests
+  alone does not load it and so does not exercise the check. The example is fixed: it
+  passes `np.asarray(...)` (commit 79716b9a), and the doctests of the package pass in
+  one session with `tests/crystal/test_crystal_package.py`. The function was right.
 - The medium tier of `tests/crystal`, `pytest -n auto -m medium`: 15 passed in 20.1 s.
   All 15 are Phase 0's; this part adds no medium test, and its tests of
   `tests/crystal` take 18.5 s with `-n auto` (714 passed).
 - `tests/test_seps.py`, `tests/test_api_reference.py` and the package test: passed.
   `codespell` on this document, `poe docstrings` and `poe changelog-check`: each exited
   0.
+- After the corrections of this part (the example above, the refusal wording and units,
+  `SignAmbiguityError`, the fragments), the full suite again at commit 837a28d4 with
+  this record's final text, same options and machine: 22092 passed, 58 skipped and 5
+  expected failures, none failed, in 11 min 21 s. `tests/crystal` with the package's
+  doctests: every module of `solprop.crystal` at 100 % of statements and branches.
 
 ##### Not done
 
@@ -4651,9 +4661,6 @@ other jobs:
 - **The behaviour items of Phase 0's *Limitations*** remain as listed there, except
   that `source_map` now checks the table's $\omega$ and names a sample in its refusal,
   and a table records its $\omega$ and $\mathbf q$.
-- **`docs/dev/architecture.md` §4**: the row of `crystal/` still describes Phase 0. It
-  lists neither `labels.py`, `feedback.py`, `thresholds.py` nor `frame.py`, and says
-  that no route uses the package.
 - **V-M4 near a degeneracy at $\mathbf q\ne0$** other than on an optic axis is not
   sampled: the random samples have an eigenvector condition number of at most 2.6. The
   on-axis samples cover the exact double root.
