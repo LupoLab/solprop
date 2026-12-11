@@ -5,6 +5,7 @@
 """The crystal route's leaf and the plane-wave transform (SEP 8 section 6.5, C1)."""
 
 import dataclasses
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -15,8 +16,11 @@ from crystal_route_cases import (
     TIME_GRID,
     hand_tables,
 )
+from solprop._ownership import hold
 from solprop.crystal import CrystalFrame
 from solprop.exceptions import TranslationError
+from solprop.grid import FreeGrid
+from solprop.translate.crystal import product_box
 from solprop.translate.crystal_tables import CrystalTables, plane_wave_transform
 
 
@@ -121,21 +125,59 @@ def test_crystal_tables_refuse_a_writeable_array_and_check_on_construction():
 
 
 def test_crystal_tables_product_box_follows_the_threshold():
-    """SEP 8 6.7: the box is ``|q| <= f max|q|`` per axis, f the product margin."""
+    """SEP 8 6.7: the box is ``|q| <= f max|q|`` per axis, f the product margin.
+
+    The translation's own box of the 16 x 8 grid at f = 0.5 is the one the tables
+    hold and check: stored indices |i_x| <= 4 of 16 (9) and |i_y| <= 2 of 8 (5), 45
+    columns. A box one column short is refused.
+    """
     tables = hand_tables("cartesian")
-    q = tables.q
-    margin = tables.thresholds.product_margin
-    # Columns 0..15 are the y = 0 row: |q_x| ranges over the whole axis there.
-    expected = np.array(
-        [
-            abs(q[c, 0]) <= margin * np.abs(q[:, 0]).max()
-            and abs(q[c, 1]) <= margin * np.abs(q[:, 1]).max()
-            for c in range(q.shape[0])
-        ]
-    )
+    assert tables.thresholds.product_margin == 0.5
+    expected = product_box(FreeGrid(300e-6, 16, 300e-6, 8), 0.5)
     assert np.array_equal(tables.product_box, expected)
-    assert 0 < np.count_nonzero(expected) < expected.size
+    assert np.count_nonzero(expected) == 45
+    short = expected.copy()
+    short[np.flatnonzero(expected)[-1]] = False
+    short.setflags(write=False)
+    with pytest.raises(TranslationError, match="disagrees in 1 of 128 columns"):
+        dataclasses.replace(tables, product_box=short)
     assert np.array_equal(hand_tables("plane_wave").product_box, [True])
+
+
+def test_crystal_tables_validation_holds_no_copy_of_the_field_map():
+    """SEP 8 6.8: checking the field map's zeros off the mask copies no volume.
+
+    The tables are validated on construction, by the route and by each validation of
+    a problem. tracemalloc's peak over one validation of tables of 1024 columns and
+    128 bins (48 B of field map per sample): the largest term is the finiteness
+    check's bool per entry, 6 B per sample; the check off the mask needs a bool or two
+    per sample. 8 B per sample allows the allocator; a float copy of the field map
+    off the mask, 48 B, fails it.
+    """
+    n_modes, n_omega = 1024, 128
+    tables = hand_tables("plane_wave")
+    admitted = np.zeros((n_modes, n_omega), dtype=bool)
+    admitted[:, n_omega // 4 : 3 * n_omega // 4] = True
+    field_map = np.zeros((n_modes, 3, 2, n_omega))
+    field_map[...] = 0.5 * admitted[:, np.newaxis, np.newaxis, :]
+    large = dataclasses.replace(
+        tables,
+        field_map=hold(field_map),
+        admitted=hold(admitted),
+        q=hold(np.zeros((n_modes, 2))),
+        column_weight=hold(np.ones(n_modes)),
+        product_box=hold(np.ones(n_modes, dtype=bool)),
+        spectral_rate=hold(np.zeros(n_omega)),
+        transverse_rate=hold(np.zeros(n_modes)),
+        anchor_bin=n_omega // 2,
+    )
+    tracemalloc.start()
+    try:
+        large.validate()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak <= 8 * n_modes * n_omega, peak / (n_modes * n_omega)
 
 
 def test_crystal_tables_anchor_and_frame_are_kept():

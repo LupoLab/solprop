@@ -166,8 +166,14 @@ class CrystalTables:
             ("transverse_rate", (n_modes,), np.float64),
         ):
             _check_array(name, getattr(self, name), shape, dtype)
-        off_mask = ~self.admitted[:, np.newaxis, np.newaxis, :]
-        nonzero = int(np.count_nonzero(np.where(off_mask, self.field_map, 0.0)))
+        # One component and branch at a time, so that the check holds a bool or two
+        # per sample, not a copy of the field map.
+        off_mask = ~self.admitted
+        nonzero = sum(
+            int(np.count_nonzero((self.field_map[:, i, j, :] != 0.0) & off_mask))
+            for i in range(3)
+            for j in range(2)
+        )
         if nonzero:
             msg = (
                 "CrystalTables.field_map must be exactly zero where admitted is false; "
