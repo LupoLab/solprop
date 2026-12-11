@@ -169,6 +169,24 @@ class CrystalPass:
         self._transverse = (
             None if geometry is None else (geometry.shape[1], geometry.shape[0])
         )
+        self._admitted = tables.admitted[:, None, :]
+        # The in-stage absorbers' factors on the field: each rate is a power rate,
+        # so the amplitude takes half of it. The node collar is in-stage under both
+        # schemes; the temporal collar only under the "nonlinear" one, the other
+        # applying it to the accepted state.
+        responses = problem.responses
+        collar = None if geometry is None else geometry.absorber_rate
+        self._collar_factor = (
+            -0.5 * collar[:, None, None]
+            if collar is not None and bool(np.any(collar))
+            else None
+        )
+        temporal = responses.temporal_absorber_fine
+        self._temporal_factor = (
+            -0.5 * temporal
+            if temporal is not None and responses.absorber_scheme == "nonlinear"
+            else None
+        )
 
     def polarisation(
         self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]
@@ -258,6 +276,92 @@ class CrystalPass:
         """
         return np.einsum("ckjb,kcb->cjb", self._field_map, polarisation)
 
+    def absorber_term(
+        self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]
+    ) -> Complex[np.ndarray, "n_modes 2 n_omega"] | None:
+        """Return the in-stage absorbers' term on the branch amplitudes, or ``None``.
+
+        ``M (-alpha_node / 2 - alpha_t(t) / 2) a`` (SEP 8 section 6.5): the node
+        collar's power rate ``alpha_node`` at each laboratory node, between the
+        inverse and the forward transverse transforms (none on the plane wave), and,
+        under the ``"nonlinear"`` scheme, the temporal collar's power rate
+        ``alpha_t`` on the fine time grid, per chunk of nodes. The node rate commutes
+        with the temporal transforms, so it is applied to the node spectra. The
+        product in time has content off the sample mask ``M``, which is removed, as
+        the polarisation's is by the field map.
+
+        It holds one two-branch complex volume, 32 B per (column, bin), the result, on
+        which the transverse transforms and the mask run in place; with the temporal
+        collar, per node of a chunk, the two branches' fine time signals (2 ``n_to``
+        reals) beside the fine spectra that
+        :func:`~solprop.backends.numpy_ref.passes.transforms.to_time` and
+        :func:`~solprop.backends.numpy_ref.passes.transforms.to_frequency` hold while
+        they transform. Measured with :mod:`tracemalloc` on a 16 x 8 grid with
+        ``n_to = 512`` and 129 bins, and on a 20 x 20 grid with the node collar, at
+        chunks of 1 and 16 nodes, it peaks at 32 B per (column, bin) plus the larger
+        of 4.1 ``n_to`` reals per node of the chunk and the 127 KiB buffer NumPy
+        casts the mask through, whatever the size.
+
+        Parameters
+        ----------
+        lab : numpy.ndarray
+            The branch amplitudes in the laboratory picture, complex128, shape
+            ``(n_modes, 2, n_omega)``, in V/m.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            The term, complex128, shape ``(n_modes, 2, n_omega)``, in V/m^2, exactly
+            zero off ``M``, a new array; ``None`` when no absorber acts in-stage.
+        """
+        collar, temporal = self._collar_factor, self._temporal_factor
+        if collar is None and temporal is None:
+            return None
+        _, n_branches, n_omega = lab.shape
+        term = lab.copy()
+        shape = self._transverse
+        if shape is not None:
+            view = term.reshape(*shape, n_branches, n_omega)
+            np.fft.ifft2(view, axes=(0, 1), out=view)
+        if temporal is None:
+            # A rate of the node alone needs no temporal pair (SEP 40 section 4.7);
+            # the collar is present, or the term was None above.
+            assert collar is not None
+            term *= collar
+        else:
+            self._timed_term(term, temporal, collar)
+        if shape is not None:
+            view = term.reshape(*shape, n_branches, n_omega)
+            np.fft.fft2(view, axes=(0, 1), out=view)
+        # In place: the masked copy would be a second volume at the return.
+        term *= self._admitted
+        return term
+
+    def _timed_term(
+        self,
+        nodes: Complex[np.ndarray, "n_nodes 2 n_omega"],
+        temporal: Float[np.ndarray, " n_to"],
+        collar: Float[np.ndarray, "n_nodes 1 1"] | None,
+    ) -> None:
+        """Replace node spectra by their absorber term, per chunk of nodes, in place.
+
+        ``temporal`` and ``collar`` are the field factors, minus half the power
+        rates: the temporal one on the fine time grid, the node one per node.
+        """
+        for first in range(0, len(nodes), self._node_chunk):
+            rows = slice(first, first + self._node_chunk)
+            field = to_time(nodes[rows], self._crop_index, self._n_to, kind="field")
+            # In place: a product would be one more fine-grid array per node.
+            field *= temporal
+            timed = to_frequency(field, self._crop_index, kind="field")
+            del field
+            if collar is None:
+                nodes[rows] = timed
+            else:
+                # The node rate commutes with the temporal transforms.
+                nodes[rows] *= collar[rows]
+                nodes[rows] += timed
+
     def evaluate(
         self,
         lab: Complex[np.ndarray, "n_modes 2 n_omega"],
@@ -270,7 +374,9 @@ class CrystalPass:
 
         ``inverse_propagator (prefactor omega_window sum_k F_kj P~_k + absorber)``,
         :func:`~solprop.backends.numpy_ref.passes.stepping.stage_output` of the
-        projection. The scratch is freed before the output is formed.
+        projection. The scratch is freed before the output is formed. An `absorber`
+        is the caller's, 32 B per (column, bin) held beside this method's peak, which
+        it does not raise (measured as above).
 
         Parameters
         ----------

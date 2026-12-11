@@ -57,6 +57,7 @@ from solprop.backends.numpy_ref.general_modal import (
 )
 from solprop.backends.numpy_ref.passes.stepping import (
     apply_hard_mask,
+    apply_sample_mask,
     apply_temporal_rate,
     error_norm,
 )
@@ -194,15 +195,18 @@ class NumpyWorkspace:
         self._wants_launch = holds_launch(request.observation.stats)
         self._launch: _State | None = None
         self._launch_z = 0.0
+        tables = crystal_tables_of(problem.route)
+        # A crystal route's sample mask M, which takes the active band's place.
+        self._admitted = None if tables is None else tables.admitted
         self.stage_source = StageSource(
             problem,
             chunk_plan=chunk_plan,
             prefactor=self.prefactor,
             tdse_binding=tdse_binding,
             crystal=(
-                CrystalPass(problem, node_chunk=chunk_plan.chunk)
-                if crystal_tables_of(problem.route) is not None
-                else None
+                None
+                if tables is None
+                else CrystalPass(problem, node_chunk=chunk_plan.chunk)
             ),
         )
         # The coupled flow's factors, the residual's kept actions, and the one step's
@@ -466,7 +470,10 @@ class NumpyWorkspace:
         return edge.reduction.column_power(state - np.asarray(floor))
 
     def mask(self, state: _State) -> _State:
-        """Zero a state outside the active band.
+        """Zero a state outside the active band, or off the sample mask of a crystal.
+
+        On a crystal route the mask ``M`` of SEP 8 section 4.5 is applied instead,
+        sample by sample; it implies the active band.
 
         Parameters
         ----------
@@ -478,7 +485,19 @@ class NumpyWorkspace:
         numpy.ndarray
             A new masked array.
         """
+        if self._admitted is not None:
+            return self._crystal_mask(state)
         return apply_hard_mask(state, self._problem.grids.active_mask)
+
+    def _crystal_mask(self, state: _State) -> _State:
+        """Zero a crystal state off its sample mask ``M`` (SEP 8 section 4.5).
+
+        The one place a crystal state is masked: at load, at the finish of an
+        accepted step and at the end of every branch of the split collar, each through
+        :meth:`mask`, so what ``M`` removes can be counted here.
+        """
+        assert self._admitted is not None
+        return apply_sample_mask(state, self._admitted)
 
     def committed(self) -> _State:
         """Return the committed state, refusing an unloaded workspace.
@@ -1070,7 +1089,8 @@ class NumpyWorkspace:
 
         The hard band mask and, when the ``"split_step"`` absorber scheme is active,
         the temporal collar, followed by the mask again: its product in time spreads
-        content into every bin, so the band is imposed last. Applied only to a step
+        content into every bin, so the band is imposed last. On a crystal route the
+        mask is the sample mask ``M`` (:meth:`mask`). Applied only to a step
         that is kept, never to one about to be thrown away. While a monitor of that
         scheme is bound, the split collar's sums are taken here from the masked field
         **before** the split, the field the removal and the occupancies describe
@@ -1116,7 +1136,13 @@ class NumpyWorkspace:
         rate: np.ndarray,
         dz: float,
     ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
-        """Apply the split temporal collar to a masked state, and the mask after it."""
+        """Apply the split temporal collar to a masked state, and the mask after it.
+
+        On a crystal route the line and Cartesian kinds take the free branch and the
+        plane wave the last one, each ending in the sample mask. The free branch
+        applies the temporal rate alone: the node collar is an in-stage term under
+        both schemes, so applying it here too would apply it twice.
+        """
         geometry = self._problem.transform.geometry
         if geometry is not None and geometry.kind == "slab":
             # A (p, y) row is a modal amplitude whose time signal is a real field's,

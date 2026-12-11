@@ -249,14 +249,15 @@ class StageSource:
         if self._crystal is not None:
             # First: the crystal route's response order is the accumulation alone,
             # which every branch below reads as no nonlinearity, and its quadratic
-            # source would be dropped (SEP 8 section 6.7).
-            # No in-stage absorber term: the backend refuses absorbers on this route
-            # until the pass applies them to the branch amplitudes.
-            return self._crystal.evaluate(
+            # source would be dropped (SEP 8 section 6.7). Its in-stage absorbers act
+            # on the branch amplitudes, through the pass alone.
+            crystal = self._crystal
+            return crystal.evaluate(
                 lab,
                 self._prefactor(bundle),
                 self._tables.omega_window,
                 inverse_propagator,
+                crystal.absorber_term(lab),
             )
         responses = self._problem.responses
         grids = self._problem.grids

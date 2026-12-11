@@ -36,7 +36,12 @@ from solprop.backends.export import ExportRecipe
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.boundaries import Absorber
 from solprop.constants import EPS0, C
-from solprop.crystal import CrystalFrame, CrystalMedium, CrystalOrientation
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalMedium,
+    CrystalOrientation,
+    CrystalThresholds,
+)
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.spatial_absorber import SpatialAbsorber
@@ -109,6 +114,7 @@ def crystal_case(
     absorber_scheme: AbsorberScheme = DEFAULT_ABSORBER_SCHEME,
     spatial_absorber: SpatialAbsorber | None = None,
     save_planes: Sequence[float] | None = None,
+    thresholds: CrystalThresholds = TEST_THRESHOLDS,
 ) -> CrystalCase:
     """Assemble a crystal problem on `steps` uniform steps over `length`.
 
@@ -119,7 +125,8 @@ def crystal_case(
     (:func:`~solprop.translate.problem.validate_run` refuses a launch off the mask or
     outside the box). Otherwise the transverse design and the split crossing read the
     launch, and the tables are built first for it, as
-    ``crystal_cases.crystal_launch`` does, and again by the assembly.
+    ``crystal_cases.crystal_launch`` does, and again by the assembly. The thresholds
+    are the shared test values unless given.
     """
     grid = nonlinear_grid(length) if grid is None else grid
     reads_launch = spatial_absorber is not None or (
@@ -128,9 +135,9 @@ def crystal_case(
     shape = (space.n_columns, 2, grid.n_omega)
     if reads_launch:
         branch = crystal.branch_tiles(
-            medium, orientation, grid, space, frame=frame, thresholds=TEST_THRESHOLDS
+            medium, orientation, grid, space, frame=frame, thresholds=thresholds
         )
-        box = crystal.product_box(space, TEST_THRESHOLDS.product_margin)
+        box = crystal.product_box(space, thresholds.product_margin)
         launch = launch_spec(branch.admitted, box, grid, space)
     else:
         launch = np.zeros(shape, dtype=complex)
@@ -141,7 +148,7 @@ def crystal_case(
         orientation,
         launch,
         frame=frame,
-        thresholds=TEST_THRESHOLDS,  # test values: SEP 8 Appendix E sets none yet
+        thresholds=thresholds,  # test values: SEP 8 Appendix E sets none yet
         controller=PIController(rtol=1e-8, atol=1e-14),
         save_planes=[length] if save_planes is None else list(save_planes),
         dz_max=length,

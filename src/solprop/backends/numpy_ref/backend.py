@@ -90,7 +90,7 @@ class NumpyRefBackend:
     when an Adams method meets what it does not step, when a declared Raman term meets
     two polarisation components without a tensor kernel, when the transform and the
     state would both carry the transverse components, or when a crystal route meets a
-    multistep integrator or an absorber. A term silently dropped would
+    multistep integrator. A term silently dropped would
     run, converge and be wrong.
 
     **Convention.** Every array held or returned is in the FFT convention of
@@ -667,7 +667,7 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
         ):
             pass
         case CrystalRoute() as route:
-            _refuse_crystal(problem, route, stepper)
+            _refuse_crystal(route, stepper)
         case route:
             msg = f"numpy_ref does not execute the {route_name(route)} route"
             raise BackendError(msg)
@@ -675,9 +675,7 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
     refuse_adams(problem, stepper, "numpy_ref", delivered=frozenset({"scalar"}))
 
 
-def _refuse_crystal(
-    problem: PropagationProblem, route: CrystalRoute, stepper: StepperSettings
-) -> None:
+def _refuse_crystal(route: CrystalRoute, stepper: StepperSettings) -> None:
     """Refuse, by name, what the reference does not run on a crystal route (SEP 8)."""
     name = route_name(route)
     # The explicit Runge-Kutta schemes are the ones measured on this route; the
@@ -685,13 +683,4 @@ def _refuse_crystal(
     # routes, and admitting it would need parity tests of its own.
     if isinstance(stepper.integrator, Multistep):
         msg = f"numpy_ref does not run the {name} route with a multistep integrator"
-        raise BackendError(msg)
-    # The crystal absorbers act on the branch amplitudes, under the sample mask; a
-    # temporal collar or a node collar applied as on the free route would act on the
-    # wrong quantity, so neither runs until the pass applies them.
-    geometry = problem.transform.geometry
-    if problem.responses.temporal_absorber is not None or (
-        geometry is not None and bool(np.any(geometry.absorber_rate))
-    ):
-        msg = f"numpy_ref does not run the {name} route with an absorber yet"
         raise BackendError(msg)

@@ -88,7 +88,7 @@ def test_numpy_ref_does_not_refuse_the_crystal_route_by_name(line_run):
     # the reference refuses it for what it holds, never for its route.
     with pytest.raises(TranslationError):
         validate_run(problem, request)
-    with pytest.raises((BackendError, TranslationError)) as refused:
+    with pytest.raises(TranslationError) as refused:
         NumpyRefBackend(problem, request)
     assert "does not execute" not in str(refused.value)
 

@@ -48,7 +48,6 @@ from solprop.crystal import CrystalFrame, CrystalOrientation, branch_coupling
 from solprop.crystal.limits import shg_undepleted_intensity
 from solprop.exceptions import BackendError, TranslationError
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
-from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stats import StatsSpec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
@@ -362,35 +361,6 @@ def test_crystal_refuses_multistep_by_name():
     case = _shg_case(**_SHORT, integrator=Multistep())
     problem, request = case.translation
     with pytest.raises(BackendError, match=r"plane-wave crystal.*multistep"):
-        NumpyRefBackend(problem, request)
-
-
-@pytest.mark.parametrize("arm", ["temporal", "node collar"])
-def test_crystal_refuses_an_absorber_until_the_pass_applies_it(arm):
-    # SEP 8 section 6.7: a crystal absorber acts on the branch amplitudes, which the
-    # reference does not apply yet: refused by name rather than dropped. Each arm of
-    # the refusal: a temporal collar on the plane wave, a node collar on the line.
-    if arm == "temporal":
-        problem, request = make_crystal_problem("plane_wave", absorber=_collar())
-        name = "plane-wave crystal"
-    else:
-        # A real-space collar needs room outside the requested size.
-        problem, request = crystal_case(
-            LineGrid(300e-6, 32, collar_fraction=1.5),
-            uniaxial_medium(N_O, 1.55),
-            ORIENTATION,
-            _both_branches,
-            frame=FRAME,
-            length=LENGTH,
-            steps=2,
-            grid=_LINEAR_GRID,
-            spatial_absorber=SpatialAbsorber(),
-        ).translation
-        assert problem.responses.temporal_absorber is None
-        assert problem.transform.geometry is not None
-        assert np.any(problem.transform.geometry.absorber_rate)
-        name = "line crystal"
-    with pytest.raises(BackendError, match=rf"{name} route with an absorber"):
         NumpyRefBackend(problem, request)
 
 
