@@ -30,6 +30,8 @@ raw forward transforms, inverse ones divided by their length, the stored transve
 axis ``k^(s) = -q``, columns with x fastest.
 """
 
+import operator
+
 import numpy as np
 from jaxtyping import Complex, Float
 
@@ -59,9 +61,17 @@ class CrystalPass:
     spectra, three ``n_to // 2 + 1`` complex values per node, are held only outside
     the contraction, beside at most two fine-grid arrays, so they do not raise that
     peak. Measured with :mod:`tracemalloc` on a 16 x 8 grid with ``n_to = 512`` and
-    129 bins: the synthesis and transforms peak at 48 B per (column, bin) plus
-    12.0 ``n_to`` reals per node of the chunk (1, 8 and 128 nodes); the projection
-    at 80 B per (column, bin) plus 26 KiB of the einsum's buffers, whatever the size.
+    129 bins, at chunks of 1 and 16 nodes:
+
+    - :meth:`polarisation` peaks at 48 B per (column, bin) plus 12.0 to 12.6 ``n_to``
+      reals per node of the chunk;
+    - :meth:`project` at 80 B per (column, bin), the scratch its caller holds and the
+      result, plus 26 KiB of the einsum's buffers, whatever the size;
+    - :meth:`evaluate` at 96 B per (column, bin) once the scratch is freed: the
+      branch result (32 B) and the temporaries of
+      :func:`~solprop.backends.numpy_ref.passes.stepping.stage_output` (64 B); or at
+      the polarisation's peak, when the chunk's node buffers exceed 48 B per
+      (column, bin).
 
     Parameters
     ----------
@@ -70,8 +80,14 @@ class CrystalPass:
         the pad scale and the temporal window, and its transform the transverse
         geometry (``None`` on the plane wave).
     node_chunk : int
-        The nodes taken to the fine time grid together, positive. A chunk larger than
-        the number of nodes takes them all at once.
+        The nodes taken to the fine time grid together, a positive integer (a NumPy
+        integer is accepted, a ``bool`` is not). A chunk larger than the number of
+        nodes takes them all at once. The result depends on the chunk at rounding
+        level, within the bound of one temporal transform pair: the transform
+        library computes batched rows in pairs and an odd row by another path,
+        whose last bits differ. Equal chunks give identical bits. Results taken
+        with different chunks, as after a resume under another memory budget,
+        compare to a rounding bound, not exactly.
 
     Raises
     ------
@@ -126,7 +142,9 @@ class CrystalPass:
     (True, True)
     """
 
-    def __init__(self, problem: PropagationProblem, *, node_chunk: int) -> None:
+    def __init__(
+        self, problem: PropagationProblem, *, node_chunk: int | np.integer
+    ) -> None:
         tables = crystal_tables_of(problem.route)
         if tables is None:
             msg = (
@@ -134,7 +152,7 @@ class CrystalPass:
                 f"{route_name(problem.route)} route"
             )
             raise BackendError(msg)
-        if not (isinstance(node_chunk, int) and node_chunk >= 1):
+        if isinstance(node_chunk, bool) or not _is_positive_index(node_chunk):
             msg = f"node_chunk must be a positive integer, got {node_chunk!r}"
             raise BackendError(msg)
         grids = problem.grids
@@ -145,7 +163,7 @@ class CrystalPass:
         self._n_to = grids.n_to
         self._pad_scale = grids.pad_scale
         self._t_window = grids.t_window_fine
-        self._node_chunk = node_chunk
+        self._node_chunk = operator.index(node_chunk)
         # The stored columns are (y, x) with x fastest; the geometry's shape is
         # (n_x, n_y). The plane wave has no transverse axis and no transform.
         self._transverse = (
@@ -280,3 +298,11 @@ class CrystalPass:
         return stage_output(
             branch, prefactor, omega_window, inverse_propagator, absorber
         )
+
+
+def _is_positive_index(value: object) -> bool:
+    """Whether `value` is an integer, Python's or NumPy's, of at least one."""
+    try:
+        return operator.index(value) >= 1  # pyright: ignore[reportArgumentType]
+    except TypeError:
+        return False

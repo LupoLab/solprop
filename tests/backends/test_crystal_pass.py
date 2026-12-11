@@ -15,6 +15,8 @@ alone and the full 3 x 3 x 3 tensor, and check the energy identity of section 4.
 """
 
 import dataclasses
+import functools
+import re
 import tracemalloc
 
 import numpy as np
@@ -23,6 +25,7 @@ import pytest
 from backends.crystal_cases import KINDS, make_crystal_problem
 from backends.session_rows import small_loss
 from bounds import assert_within, fft_bound, gamma
+from runtime_types import unchecked
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.backends.numpy_ref.passes.stepping import apply_sample_mask
 from solprop.constants import EPS0, C
@@ -54,10 +57,10 @@ def test_apply_sample_mask_zeroes_off_the_mask_per_column():
     assert np.array_equal(state, np.ones((3, 2, 5), dtype=complex))
 
 
-@pytest.fixture(scope="module", params=KINDS)
-def case(request):
-    """A built problem of each kind and a random state, zero off the mask."""
-    problem = make_crystal_problem(request.param).problem
+@functools.cache
+def _built(kind, off_mask=False):
+    """A built problem and a random state, zero off the mask (cached per case)."""
+    problem = make_crystal_problem(kind, off_mask=off_mask).problem
     tables = crystal_tables_of(problem.route)
     assert tables is not None
     rng = np.random.default_rng(2026)
@@ -65,6 +68,26 @@ def case(request):
     state = AMPLITUDE * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
     state = np.where(tables.admitted[:, None, :], state, 0.0)
     return problem, tables, state
+
+
+# The off-mask configuration has in-band samples off the mask on line and Cartesian
+# grids; a random state on the mask drives products onto them.
+_ALL_CASES = [(kind, False) for kind in KINDS] + [
+    ("line", True),
+    ("cartesian", True),
+]
+
+
+@pytest.fixture(params=KINDS)
+def case(request):
+    """A built problem of each kind and a random state, zero off the mask."""
+    return _built(request.param)
+
+
+@pytest.fixture(params=_ALL_CASES, ids=lambda case: "-".join(map(str, case)))
+def any_case(request):
+    """`case`, and the line and Cartesian off-mask configurations."""
+    return _built(*request.param)
 
 
 def _uniform_state(tables) -> np.ndarray:
@@ -122,13 +145,23 @@ def _unit_evaluate(crystal_pass, problem, state):
     )
 
 
-def test_crystal_pass_matches_brute_force(case):
+def test_crystal_pass_matches_brute_force(any_case):
     # SEP 8 section 6.7, steps 1 to 4: the pass against the brute-force evaluation of
     # the same polarisation, projected the same way (section 4.3, sum_k F_kj P~_k).
-    problem, tables, state = case
+    problem, tables, state = any_case
     n_modes = tables.admitted.shape[0]
     crystal_pass = CrystalPass(problem, node_chunk=n_modes)
-    found = crystal_pass.project(crystal_pass.polarisation(state))
+    scratch = crystal_pass.polarisation(state)
+    off_mask = problem.grids.active_mask & ~tables.admitted
+    if np.any(off_mask):
+        # SEP 8 section 4.5: in-band samples off the mask receive polarisation, so
+        # the case is not vacuous; measured 27 % (line) and 31 % (Cartesian) of the
+        # norm before projection.
+        share = np.linalg.norm(scratch[:, off_mask]) / np.linalg.norm(scratch)
+        assert share > 0.2, share
+    found = crystal_pass.project(scratch)
+    # The projection is zero off the mask, exactly: the field map is (class P).
+    assert not np.any(np.where(tables.admitted[:, None, :], 0.0, found))
     _, polarisation = _brute_force(problem, tables, state)
     expected = np.einsum("ckjb,kcb->cjb", tables.field_map, polarisation)
     # Rounding (class R): the two evaluations differ only by their two transform pairs,
@@ -140,23 +173,30 @@ def test_crystal_pass_matches_brute_force(case):
     assert_within(found, expected, bound, what=problem.route.kind)
 
 
-@pytest.mark.parametrize("chunk", [1, 3, None])
-def test_crystal_pass_is_chunk_invariant(case, chunk):
+@pytest.mark.parametrize(
+    ("kind", "chunk"),
+    [("plane_wave", 1)]
+    + [(kind, chunk) for kind in ("line", "cartesian") for chunk in (1, 2, 3, None)],
+)
+def test_crystal_pass_is_chunk_invariant(kind, chunk):
     # SEP 8 section 6.7: each node row is transformed and contracted on its own, so a
-    # chunk of one node, a chunk that divides neither 16 nor 128, and all nodes agree.
-    # Not to the bit: the batched real transforms of scipy.fft compute rows in pairs of
-    # SIMD lanes and an odd row out by a scalar path, whose last bits differ, so which
-    # path a row takes depends on the chunk. Measured 1.4e-16 to 2.2e-16 relative.
-    problem, tables, state = case
+    # chunk of one node, an even chunk, a chunk that divides neither 16 nor 128, and
+    # all nodes agree. Not to the bit: the batched real transforms of scipy.fft
+    # compute rows in pairs of SIMD lanes and an odd row out by a scalar path, whose
+    # last bits differ, so which path a row takes depends on the chunk. Measured
+    # 1.4e-16 to 2.2e-16 relative for chunks 1 and 3. Chunk 2 is bit-identical to all
+    # nodes on the machine this was written on (every row is paired), but the pairing
+    # is the library's and the lane count the platform's, so it is held to the bound.
+    problem, tables, state = _built(kind)
     n_modes = tables.admitted.shape[0]
-    if n_modes == 1 and chunk is not None:
-        pytest.skip("the plane wave has one node: its chunk is all nodes")
     reference = CrystalPass(problem, node_chunk=n_modes)
     expected = reference.project(reference.polarisation(state))
-    chunked = CrystalPass(problem, node_chunk=n_modes if chunk is None else chunk)
+    chunk = n_modes if chunk is None else chunk
+    chunked = CrystalPass(problem, node_chunk=chunk)
     found = chunked.project(chunked.polarisation(state))
-    if chunk is None:
-        # The same chunking twice: the same operations, the same bits (class P).
+    if chunk == n_modes:
+        # Determinism: the same chunking twice, the same operations, the same bits
+        # (class P). The plane wave has one node, so this is its only chunk.
         assert np.array_equal(found, expected)
         return
     # Rounding (class R): one temporal transform pair of length n_to differs.
@@ -181,11 +221,11 @@ def test_crystal_pass_plane_wave_uses_no_transverse_transform(monkeypatch):
     assert np.any(source != 0.0)
 
 
-def test_crystal_pass_source_is_minus_i_times_source_map(case):
+def test_crystal_pass_source_is_minus_i_times_source_map(any_case):
     # SEP 8 sections 4.4 and 6.4 (V-M5, the end of the pass): the kernel's source on
     # the mask is -i crop times the crystal package's source map, omega/(2 eps0 c)
     # F_E^T, read on the same table, times the polarisation spectrum.
-    problem, tables, state = case
+    problem, tables, state = any_case
     crystal_pass = CrystalPass(problem, node_chunk=tables.admitted.shape[0])
     polarisation = crystal_pass.polarisation(state)
     source = _unit_evaluate(crystal_pass, problem, state)
@@ -281,12 +321,13 @@ def test_crystal_pass_energy_identity_total(case):
     total, scale = _work(
         problem, tables, state, CrystalPass(unwindowed, node_chunk=n_modes)
     )
-    # Rounding (class R): the pass's source carries relative errors near fft_bound
-    # (about 1e-12 at these lengths) only through its cancelling triplets; 1e-12 of the
+    # Rounding (class R): the total cancels triplet by triplet, so what is left is the
+    # rounding of one temporal transform pair, fft_bound(n_to) (1.0e-12 here), of the
     # sum of the magnitudes. Measured 5.0e-18, 7.3e-18 and 2.6e-18 of the magnitudes;
     # with d12 perturbed by 5 % of the largest element (not Kleinman) 2.9e-3, 5.3e-4
     # and 1.4e-4.
-    assert abs(total) <= 1e-12 * scale
+    bound = fft_bound(problem.grids.n_to)
+    assert abs(total) <= bound * scale
 
     # The same total from the brute-force spectra: crop/2 sum w_c w_b omega Im(E~*.P~).
     spectrum, polarisation = _brute_force(unwindowed, tables, state)
@@ -298,15 +339,29 @@ def test_crystal_pass_energy_identity_total(case):
         * problem.grids.omega
         * np.imag(np.sum(np.conj(spectrum) * polarisation, axis=0))
     )
-    assert abs(float(np.sum(side))) <= 1e-12 * float(np.sum(np.abs(side)))
+    assert abs(float(np.sum(side))) <= bound * float(np.sum(np.abs(side)))
 
 
 def test_crystal_pass_refuses_another_route_and_a_bad_chunk():
     # The pass reads a crystal route's tables and walks the nodes in chunks of at
     # least one.
-    problem = make_crystal_problem("line").problem
-    with pytest.raises(BackendError, match="node_chunk must be a positive integer"):
-        CrystalPass(problem, node_chunk=0)
+    problem, _, state = _built("line")
+    for chunk in (0, -1, True, np.int64(0)):
+        message = re.escape(f"positive integer, got {chunk!r}")
+        with pytest.raises(BackendError, match=message):
+            CrystalPass(problem, node_chunk=chunk)
+    # A non-integer is refused by name too where no type checker runs, as in
+    # production.
+    refused = object.__new__(CrystalPass)
+    with pytest.raises(BackendError, match=re.escape("positive integer, got 1.5")):
+        unchecked(CrystalPass.__init__)(refused, problem, node_chunk=1.5)
+    # A NumPy integer is a chunk like the Python one (class P).
+    numpy_chunk = CrystalPass(problem, node_chunk=np.int64(3))
+    python_chunk = CrystalPass(problem, node_chunk=3)
+    assert np.array_equal(
+        numpy_chunk.project(numpy_chunk.polarisation(state)),
+        python_chunk.project(python_chunk.polarisation(state)),
+    )
     other = small_loss().problem
     with pytest.raises(BackendError, match="needs a crystal route, got the cartesian"):
         CrystalPass(other, node_chunk=1)
@@ -347,3 +402,36 @@ def test_crystal_pass_peak_per_node_and_sample():
         node_bound = 48 * samples + chunk * 8 * 12 * n_to
         assert synthesis_peak <= node_bound + 8 * 1024, (chunk, synthesis_peak)
         assert projection_peak <= 80 * samples + 32 * 1024, (chunk, projection_peak)
+
+
+def test_crystal_pass_evaluate_peak():
+    # SEP 8 section 6.8: a whole evaluation frees the scratch before the output, so
+    # once the polarisation is formed it holds the 32 B branch result and the
+    # 64 B of stage_output's two temporaries: 96 B per (column, bin), or the
+    # polarisation's own peak (48 B per sample plus the node buffers) when that is
+    # larger. On the 16 x 8 grid the two are 1.55 and 1.06 MiB at one node, and
+    # 1.55 and 1.54 MiB at 16 nodes.
+    problem = make_crystal_problem("cartesian").problem
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    samples = tables.admitted.size
+    n_to = problem.grids.n_to
+    state = _uniform_state(tables)
+    # The arguments are built before tracing: they are the caller's.
+    prefactor = problem.responses.prefactor_constant
+    assert prefactor is not None
+    window, unit = np.ones(problem.grids.omega.size), np.ones_like(state)
+    for chunk in (1, 16):
+        crystal_pass = CrystalPass(problem, node_chunk=chunk)
+        crystal_pass.evaluate(state, prefactor, window, unit)  # warm-up
+        tracemalloc.start()
+        try:
+            crystal_pass.evaluate(state, prefactor, window, unit)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # Measured 96 B per sample plus 640 B at both chunks. Slack 8 KiB for the
+        # coarse chunk copies; a scratch kept alive into the output (48 B per sample,
+        # 774 KiB) fails it.
+        bound = max(96 * samples, 48 * samples + chunk * 8 * 12 * n_to)
+        assert peak <= bound + 8 * 1024, (chunk, peak, bound)
