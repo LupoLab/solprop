@@ -5,6 +5,7 @@
 """Lowering a transverse index profile, its lattice and its refusals (SEP 57, V13)."""
 
 import dataclasses
+import logging
 import math
 
 import numpy as np
@@ -17,6 +18,7 @@ from solprop.driver import SimulationSettings
 from solprop.driver.simulation import Simulation
 from solprop.exceptions import BackendError, DriverError, TranslationError
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.nonlinear.responses import KerrResponse
 from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
 from solprop.stepper import FixedSchedule, LowStorageRungeKutta, Multistep
@@ -709,3 +711,60 @@ def test_the_modified_noise_model_is_refused_beside_a_profile():
     )
     with pytest.raises(TranslationError, match="'modified' noise model"):
         simulation.translate()
+
+
+LATTICE_STEP_WARNING = "as its step"
+
+
+def _kerr_simulation(**settings):
+    """The fibre's run with a Kerr response, which the step's error needs."""
+    space = RadialGrid(78e-6, 100)
+    field = np.zeros((space.n_columns, 1, GRID.n_omega), dtype=complex)
+    field[0, 0, 0] = 1.0
+    chosen = SimulationSettings(
+        save_planes=[LENGTH], backend="numpy_ref", boundary_check=None, **settings
+    )
+    return Simulation.from_free(
+        GRID,
+        space,
+        SpatialMedium(1.45, profile=FIBRE),
+        [KerrResponse(2.0e-22, thg=False)],
+        field,
+        settings=chosen,
+        noise=None,
+        absorber=False,
+    )
+
+
+def test_a_low_storage_march_at_one_step_an_interval_is_warned_of_its_step(caplog):
+    # The lattice's interval is the guide's, not a step calibrated for the field, and
+    # the march has no error estimate: the translation says so, once, naming the
+    # interval and the half-interval cap that checks it.
+    caplog.set_level(logging.WARNING)
+    request = _kerr_simulation(integrator=LowStorageRungeKutta()).run_request()
+    interval = _lattice(request).longest_interval
+    warned = [one.getMessage() for one in caplog.records]
+    warned = [one for one in warned if LATTICE_STEP_WARNING in one]
+    assert len(warned) == 1
+    assert f"{interval:.4g} m" in warned[0]
+    assert f"dz_max={0.5 * interval:.4g}" in warned[0]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        # Two steps an interval: the user has chosen the step.
+        lambda: _kerr_simulation(integrator=LowStorageRungeKutta(), dz_max=10e-6),
+        # No response: the error is the nonlinear term's, and a linear run has none.
+        lambda: _simulation(integrator=LowStorageRungeKutta()),
+        # The adaptive march controls its error.
+        _kerr_simulation,
+    ],
+    ids=["subdivided", "linear", "adaptive"],
+)
+def test_the_lattice_step_warning_is_for_an_unchosen_nonlinear_step(build, caplog):
+    caplog.set_level(logging.WARNING)
+    build().run_request()
+    assert not [
+        one for one in caplog.records if LATTICE_STEP_WARNING in one.getMessage()
+    ]

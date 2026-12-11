@@ -57,7 +57,6 @@ from solprop.processing.planes import field_plane
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
-from solprop.stepper import LowStorageRungeKutta
 from solprop.transverse_profile import PowerLawProfile
 
 started = time.perf_counter()
@@ -87,11 +86,14 @@ beam = SpatialPulse(
 # %%
 # The run
 # -------
-# The low-storage march replays the lattice's own intervals, ``z_p/20`` by default,
-# four source evaluations each; the on-axis peak intensity is recorded every unit.
+# A run on a profile steps with ``RungeKutta()`` by default: the adaptive march controls
+# its error and steps between the lattice's planes, ``z_p/20`` apart by default, never
+# across one. The low-storage march would take one step an interval with no estimate of
+# its error; it is for states too large for the adaptive march, in practice on a
+# Cartesian grid (:doc:`/guide/free-space/guides`). The on-axis peak intensity is
+# recorded every unit.
 settings = SimulationSettings(
     n_save=11,
-    integrator=LowStorageRungeKutta(),
     stats=StatsSpec(
         names=("energy", "peak_intensity"),
         periodic=("peak_intensity",),

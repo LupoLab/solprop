@@ -95,6 +95,34 @@ decides. Measured on the fibre above with a Kerr response over ten intervals, ag
 the adaptive march at a tolerance of 1e-11, it errs by 5e-7 of the field at 50 kW and
 9e-6 at 500 kW; the remainder alone contributes 1e-7.
 
+Memory decides on a Cartesian grid. A radial run's state is small, about 160 MB a copy
+for 400 radial points by 25 000 bins, so a radial run on a profile stays on
+`RungeKutta()`, which controls its error. The low-storage march takes one step for each
+interval of the lattice, an interval chosen for the guide's linear propagation (a
+fortieth of the shortest ray period) and capped only where the remainder would leave the
+march's stability region: it is not a step calibrated for the field. Its stiffness
+indicator watches stability, not accuracy
+([fixed schedules](../numerics/fixed-schedules.md#the-low-storage-march)), and the march
+has no estimate of its error. That error, fourth order in the nonlinear term, shows as a
+slow gain of energy that grows with the square of the power. A continuous wave of 185 kW in a 52 µm graded-index fibre, once its spectrum
+filled a band from 345 nm to 8 µm, gained 0.3 % of its energy per centimetre at the
+default interval, about a quarter of that at two thirds of the step and about a tenth at
+half the step, with nothing in the stages near stiff: the Kerr rate times the step was
+about 0.05 (#1004). On a GPU an adaptive step on that grid cost 0.17 s against 0.10 s
+for a low-storage step, the ratio of their evaluations, seven to four. Neither march
+steps across a plane, so the adaptive march costs at least 1.75 times the low-storage
+march at the default interval, and about what it costs at half the interval; at 10 mm
+it agreed with the march at a quarter of the interval to
+4e-5 of the launched energy, where the march at half the interval differed by 4e-4.
+
+A low-storage run on a profile that takes one step an interval, with a nonlinear
+response, logs a warning at translation that names the interval and the cap that halves
+the step. To check such a run, repeat a stretch with
+`SimulationSettings(dz_max=...)` at half the interval, which takes two steps an interval
+and leaves the planes where they are, or against `RungeKutta()`; or calibrate the
+observable with `calibrate(..., order=4)`. A finer `index_planes` reduces this error
+only because it shortens the step.
+
 ## Light outside the core
 
 A mode below its cut-off, and whatever the launch puts beyond the guide's aperture,

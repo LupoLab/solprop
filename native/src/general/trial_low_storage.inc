@@ -89,12 +89,13 @@ low_storage_fold(const int stage, const int mode, const double step,
 // A register traversal over the state's elements. The last fold of a step also reduces
 // the accepted state's squared norm per column into `partials(0, column)`, one team per
 // column as the Runge-Kutta accept reduces its own (its sums associate as the team
-// splits them, solprop SEP 25).
+// splits them, solprop SEP 25); the second and third, on a route that holds C, reduce
+// the stiffness indicator's two differences into rows 1 and 2.
 template <bool Crossing = false, class Element>
 void register_traversal(const char* label, const ExecutionSpace& execution,
                         const std::size_t columns, const std::size_t n,
                         const RealView2& partials, const bool reduce,
-                        const Element& element) {
+                        const Element& element, const std::size_t row = 0) {
   const auto traversal_for = [](const char* name, const ExecutionSpace& space,
                                 const std::size_t rows, const std::size_t width,
                                 const auto& body) {
@@ -130,7 +131,7 @@ void register_traversal(const char* label, const ExecutionSpace& execution,
                 totals[offset] += element(first + offset, index);
           }
           for (std::size_t offset = 0; offset < count; ++offset)
-            partials(0, first + offset) = totals[offset];
+            partials(row, first + offset) = totals[offset];
         });
     return;
   }
@@ -150,7 +151,7 @@ void register_traversal(const char* label, const ExecutionSpace& execution,
               update += element(column, static_cast<std::size_t>(index));
             },
             total);
-        Kokkos::single(Kokkos::PerTeam(team), [&]() { partials(0, column) = total; });
+        Kokkos::single(Kokkos::PerTeam(team), [&]() { partials(row, column) = total; });
       });
 #else
   const Policy policy(execution, static_cast<int>(columns),
@@ -165,7 +166,7 @@ void register_traversal(const char* label, const ExecutionSpace& execution,
               update += element(column, index);
             },
             total);
-        Kokkos::single(Kokkos::PerTeam(team), [&] { partials(0, column) = total; });
+        Kokkos::single(Kokkos::PerTeam(team), [&] { partials(row, column) = total; });
       });
 #endif
 }
@@ -194,6 +195,8 @@ double GeneralWorkspace::low_storage_step(const double dz, const TrialScalars& s
   low_storage_flows_formed(rebuild_table);
   if (rebuild_table)
     table_ready_ = true;
+  // The stiffness indicator is formed on a route that holds C (below); NaN elsewhere.
+  low_storage_stiffness_ = Kokkos::Experimental::quiet_NaN_v<double>;
   for (std::size_t pass = 0; pass < 4; ++pass) {
     const auto row = low_storage_rows[pass];
     if (problem_.raman.enabled)
@@ -211,20 +214,48 @@ double GeneralWorkspace::low_storage_step(const double dz, const TrialScalars& s
   stages_ready_ = false;
   stash_is_current_ = false;
   execution_space_.fence("solprop_native low-storage step");
+  const double total = partials_total(0);
+  if (!problem_.separable_geometry()) {
+    // solprop's `NumpyLowStorage._step` (SEP 24 section 6.3, Q1): h rho =
+    // 2 ||F3 - F2|| / ||F2 - g1|| over the norm mask, the passes' rows 2 and 1. A
+    // separable geometry elides C or folds twice a pass, and forms none.
+    const double lower = partials_total(1);
+    const double upper = partials_total(2);
+    low_storage_stiffness_ = lower > 0.0 ? 2.0 * std::sqrt(upper) / std::sqrt(lower)
+                                         : Kokkos::Experimental::quiet_NaN_v<double>;
+  }
+  return total;
+}
+
+void GeneralWorkspace::note_stiffness(const double z, const double dz) {
+  const double value = low_storage_stiffness_;
+  if (std::isfinite(value) && !(value <= stiffness_peak_[0]))
+    stiffness_peak_ = {value, z, dz};
+}
+
+std::array<double, 3> GeneralWorkspace::stiffness_peak() {
+  const auto peak = stiffness_peak_;
+  const double none = Kokkos::Experimental::quiet_NaN_v<double>;
+  stiffness_peak_ = {none, none, none};
+  return peak;
+}
+
+// The sum over columns of one row of the step's partials, on the host.
+double GeneralWorkspace::partials_total(const std::size_t row) {
   double total = 0.0;
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   // One number crosses, not the whole of the partials' table.
   const auto partials = partials_;
   launch::parallel_reduce(
-      "solprop_native.low_storage.norm_total",
+      "solprop_native.low_storage.partials_total",
       Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, problem_.n_columns()),
       KOKKOS_LAMBDA(const std::size_t column, double& sum) {
-        sum += partials(0, column);
+        sum += partials(row, column);
       },
       Kokkos::Sum<double>(total));
 #else
   for (std::size_t column = 0; column < problem_.n_columns(); ++column)
-    total += partials_(0, column);
+    total += partials_(row, column);
 #endif
   return total;
 }
@@ -674,12 +705,16 @@ void GeneralWorkspace::low_storage_modal_pass(const std::size_t pass, const doub
   const auto n_prefactor = problem_.linear.n_prefactor_terms;
   const int stage = static_cast<int>(pass);
   const bool final = pass == 3;
+  // The stiffness indicator's differences (solprop's `NumpyLowStorage._step`): pass 2
+  // reduces F2 - g1, with g1 = 6 (B - A) / h from pass 1's accumulator, into row 1;
+  // pass 3 reduces F3 - F2, with F2 = 2 (C - A) / h from pass 2's register, into row 2.
+  const bool stiffness = stage == 1 || stage == 2;
   const bool flows_here = stage != 1;
   const std::size_t flow_row = stage == 0 ? 0 : 1;
   const double step = dz;
   register_traversal(
       "solprop_native.low_storage.modal_fold", execution_space_, problem_.n_columns(),
-      problem_.dims.n_omega, partials_, final,
+      problem_.dims.n_omega, partials_, final || stiffness,
       KOKKOS_LAMBDA(const std::size_t column, const std::size_t index) {
         Complex source{};
         if (evaluated) {
@@ -707,6 +742,13 @@ void GeneralWorkspace::low_storage_modal_pass(const std::size_t pass, const doub
         Complex a = state(column, index);
         Complex b = stage > 0 ? accumulator(column, index) : Complex{};
         Complex c{};
+        double difference = 0.0;
+        if (stiffness && in_norm(index) != 0U) {
+          const Complex previous =
+              stage == 1 ? (6.0 / step) * (b - a)
+                         : (2.0 / step) * (stage_register(column, index) - a);
+          difference = squared_abs(source - previous);
+        }
         low_storage_fold(stage, fold_complete, step, source, a, b, c, flow, flow);
         if (stage == 0 || stage == 3)
           state(column, index) = a;
@@ -714,8 +756,11 @@ void GeneralWorkspace::low_storage_modal_pass(const std::size_t pass, const doub
           accumulator(column, index) = b;
           stage_register(column, index) = c;
         }
+        if (stiffness)
+          return difference;
         return final && in_norm(index) != 0U ? squared_abs(a) : 0.0;
-      });
+      },
+      stiffness ? static_cast<std::size_t>(stage) : 0);
 }
 
 void GeneralWorkspace::low_storage_modal_input(const std::size_t pass) {

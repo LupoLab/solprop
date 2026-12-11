@@ -197,8 +197,36 @@ noise-driven part of the field wrong by 6 % with `RungeKutta()` and 78 % with
 `integrator=LowStorageRungeKutta()` ([choosing a stepper](choosing-a-stepper.md#the-low-storage-march))
 replays a schedule and does nothing else: it has no embedded estimate, so there is no
 norm to report and none to warn on. Every step's recorded norm is 0.0, meaning "not
-estimated", and `met_tolerance` is then vacuously true. Its accuracy is calibrated from
-outside, on the quantity you will report, with `calibrate(..., order=4)`:
+estimated", and `met_tolerance` is then vacuously true.
+
+What it does watch is its stability. A replayed step cannot be rejected, so a step
+that passes the explicit march's stability interval grows until the field diverges.
+Each step forms the stiffness indicator $h\rho = 2\lVert F_3 - F_2\rVert /
+\lVert F_2 - g_1\rVert$ from its own source evaluations, over the norm mask: for
+$u' = \lambda u$ it is exactly $|h\lambda|$ (SEP 24, §6.3). The run logs a warning naming
+the step when it passes RK4's interval, 2.785 (`numpy_ref` once each replayed stretch
+between observations, `native` once a session): a strong nonlinear rate, plasma
+loss or an in-stage collar is then near the step's limit, and the replay may diverge.
+`numpy_ref` forms it on every route. `native` forms it on the routes that hold the stage
+register C (radial, mode sets, the general modal route), from the registers in the passes
+it already makes; on the Cartesian and line routes, which elide C to save a state's
+memory, and on the planar route, it forms none and stays silent. Built from register
+differences, native's value is noisy far from the limit and accurate near it, where it
+matters: where a step changes the state by less than its rounding it reads up to about 2
+(where `numpy_ref` reads near zero), still short of 2.785.
+
+The indicator watches stability, not accuracy. A replayed step far inside the interval
+can still be inaccurate, and the march has no estimate of that. On a transverse index
+profile it takes one step for each interval of the lattice unless given a schedule, an
+interval chosen for the guide's linear propagation rather than for the field: a strong
+continuous wave filling a broad band gained energy there from the march's own
+fourth-order error with the indicator far below its limit
+([guides on a grid](../free-space/guides.md#the-march-and-the-memory)). There the march
+is for a state too large for `RungeKutta()`, which in practice means a Cartesian grid; a
+radial run's state is small (400 radial points by 25 000 bins is about 160 MB a copy), so
+a radial run on a profile stays on `RungeKutta()`, the default, which controls its
+error. The march's accuracy is calibrated from outside, on the quantity you will report,
+with `calibrate(..., order=4)`:
 
 - **Calibrate the observable, not `rtol`.** The march's `rtol` sets nothing but the
   recorded tolerance and the spatial collar's diagnostic threshold. The observable can be

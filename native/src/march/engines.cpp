@@ -280,6 +280,9 @@ std::vector<double> GeneralResident::boundary_reading() {
 }
 
 double GeneralResident::quadrature_peak() { return state_.quadrature_peak(); }
+std::array<double, 3> GeneralResident::stiffness_peak() {
+  return state_.stiffness_peak();
+}
 
 transverse::Reading GeneralResident::edge_reading(const bool faces, const bool whole,
                                                   const bool totals, const bool strip,
