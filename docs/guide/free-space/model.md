@@ -109,10 +109,18 @@ Two things make a regularisation necessary all the same, and place it at 45°. T
 is numerical. A fine grid (small spacing, a long time window) puts columns ever closer to
 $\kappa=0$, at hundreds of times the axial rate. A fixed schedule, which cannot reject a
 step, then passes the explicit march's stability interval and diverges; an adaptive march
-is held to the step those columns allow. The second is the scalar field. A wave at angle
-$\theta$ has a longitudinal component of relative size $\tan\theta$ in its plane of
-incidence, which the response neither sees nor drives: an error of order one by 45°. So
-the source is removed where the scalar model has no claim. Beyond the aperture
+is held to the step those columns allow. The second is the scalar field. The vector
+equation radiates into a plane wave only the part of the polarisation perpendicular to
+its wavevector; the scalar equation replaces that projector by the identity. For a
+polarisation along $x$ and a column at angle $\theta$ from the axis and azimuth
+$\varphi$ from $x$, the true source is $1-\sin^2\theta\cos^2\varphi$ of the scalar one:
+$\cos^2\theta$ for a column tilted in the plane of polarisation, whose true factor with
+the obliquity is $\cos\theta$ and *falls* to zero at grazing incidence, and one for a
+column tilted across it. The same wave has a longitudinal component of relative size
+$\tan\theta$, which the response neither sees nor drives. At 45°, where
+$\cos^2\theta=\tfrac12$, the scalar source for an in-plane column is wrong by a factor of
+two and the field the model does not carry equals the one it does. So the source is
+removed where the scalar model has no claim. Beyond the aperture
 $\theta_a$, where $\kappa < a = \cos\theta_a\sqrt{\operatorname{Re}k^2}$
 ($\cos\theta_a\,k$ in a lossless medium), the source is switched off smoothly: the
 prefactor is multiplied by
@@ -130,10 +138,14 @@ and `math.pi / 2` restores the exact $1/\kappa$ on every propagating column.
 
 **What it conserves.** A column beyond the aperture still propagates exactly; only its
 nonlinear source is reduced. With the factor $w \le 1$, a lossless instantaneous response
-conserves $\sum \kappa|E|^2/(\omega w)$ exactly, where the exact prefactor conserves the
-reported energy $\sum \kappa|E|^2/\omega$. So for a launch inside the aperture the
-reported energy never rises: it falls by the weighted energy the response sends beyond
-the aperture, which a resolved run keeps small. A rise in a lossless run is numerical.
+conserves $\sum \kappa|E|^2/(\omega w)$ over the propagating columns, where the exact
+prefactor conserves the reported energy $\sum \kappa|E|^2/\omega$ (each up to the small
+share of the evanescent columns, which take the clamped prefactor). So for a launch
+inside the aperture the reported energy does not rise above its launch value: it lies
+below it by the weighted energy the response has sent beyond the aperture, which a
+resolved run keeps small. A rise above the launch value in a lossless run is numerical.
+A launch with content beyond the aperture (noise spread over the transverse
+wavenumbers) is outside this statement, since the weight $1/w$ is large there.
 
 **When to ask for the exact prefactor.** A source narrower than the wavelength radiates
 mostly at steep angles: of the power a point-like source sends forward, the cone inside
@@ -141,7 +153,12 @@ $\theta_a$ holds the fraction $1 - \cos\theta_a$, 29 % at 45°. Long-wavelength 
 from a narrow filament (terahertz, far infrared) is such a source. Run it with
 `nonlinear_aperture=math.pi / 2` and an adaptive march.
 
-**The angle.** In a wide-band continuous-wave run in a graded-index fibre, the source
+**The angle.** 45° is the angle of the argument above, $\cos^2\theta_a=\tfrac12$. In a
+medium of index $\sqrt2$ or more it is also at or beyond the critical angle, so all
+that a launch through a flat face from vacuum can put into the medium lies inside the
+aperture (43.6° in silica). Between 45° and 60° the aperture keeps 98 % to 79 % of the
+scalar source, where the true source, averaged over the azimuth, is 71 % to 63 % of it:
+nothing the scalar model has right is lost by not going wider. In a wide-band continuous-wave run in a graded-index fibre, the source
 bounded beyond 45°, 30° or 20° gave the same energy to 2e-5, so the result does not
 depend on the angle there. An earlier form, which capped the source beyond 60° at up to
 four times the axial rate, stopped with rising energy in the same run. That run used a
