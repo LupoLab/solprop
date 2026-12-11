@@ -126,7 +126,16 @@ class CrystalThresholds:
     cutoff_fraction : float
         A sample whose smaller forward root is at most this fraction of
         ``omega / c`` is off the mask (SEP 8 section 4.5, condition 2);
-        dimensionless, finite and non-negative.
+        dimensionless, finite and non-negative. It also sets the degeneracy cone:
+        once the transverse grid reaches evanescence at the lowest active
+        frequency, as a fine grid does, ``cos(theta_c) = f_c / n_hi``
+        (:func:`~solprop.translate.crystal.degeneracy_cone`), so it acts as the
+        largest wave-normal angle admitted and is chosen with the orientation, the
+        optic axes outside that cone; a small value such as 0.01 then has an
+        anisotropic crystal refused. The gauge's sign rule (section 6.3 part 4)
+        needs it above ``sqrt(n_lo^2 - n_t^2 (1 - b^2))``, with ``n_t`` the index of
+        the branch whose field turns with the tilt and ``b`` the sign bound; in
+        principal-plane geometry ``n_hi b`` is a sufficient value.
     separation_margin : float
         The least admitted separation between the smallest forward-flux root and the
         largest backward-flux root, in units of ``omega / c`` (section 4.5,
