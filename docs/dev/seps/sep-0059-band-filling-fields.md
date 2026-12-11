@@ -1059,3 +1059,105 @@ point is answered below. Section numbers are those of the revised Part I; the ol
 
 Trivial corrections made in passing: reference [4]'s journal is written out, which the
 spelling check asked for.
+
+### Additional AI review — 2026-12-11
+
+*Reviewer: OpenAI Codex (AI).* I reviewed the revised proposal at `aa6e5464`, the four
+sister PRs and the updated comparison on #1004. I ran the new V3 test from #1000
+(`35c14d17`) and the envelope aliasing tests from #1002 (`2a73d10e`) on both
+`numpy_ref` and native CPU. All passed. The questions below concern the interpretation
+of those results and the conditions users can rely on. I did not repeat the GPU campaign.
+
+**R17. Carry the evanescent work into the launch bound (§4.2, V3).** Equation (3)
+gives $F(z)\le G(z)$. To replace the right side by $G(0)$ one needs the integral of
+$dG/dz$, whose evanescent term has either sign. For the stated launch inside the
+aperture, the exact accounting is
+
+$$
+F(0)-F(z)=[G(z)-F(z)]-[G(z)-G(0)] .
+$$
+
+Can the SEP and the free-space manual give the bound with this residual, and identify
+the case in which it vanishes? In V3 the largest relative drop in $F$ at a saved
+plane was $2.92\times10^{-4}$. On `numpy_ref` the largest relative
+change in $G$ was $1.63\times10^{-7}$ at the test's `rtol=1e-8` and
+$1.62\times10^{-7}$ with both controller tolerances tightened a hundredfold. What
+sets the remaining error? The assertion allows $10^{-6}$. Please distinguish that
+allowance from the step tolerance in V3 and from a strict upper bound on $F$.
+[V3 test](https://github.com/LupoLab/solprop/blob/35c14d1728c64ab875147bd8ea58204cd7b09490/tests/backends/test_free_aperture.py)
+
+**R18. State where the weights and the source are fixed (§4.2).** On an admitted
+radial gas-pressure path, the linear amplitude transport preserves each column's
+$f_q$, while its angle and $w_q(z)$ can change. Even in a transparent medium this
+adds $\sum_q f_q\,\partial_z(1/w_q)$ to the transport of $G$. A temporal collar
+introduces a different term. With a real instantaneous response $P=g(t)E^3$,
+integration by parts gives $\int E\,\partial_tP\,dt=\tfrac14\int g' E^4\,dt$
+for vanishing boundary terms. The source stage applies this gate even with the rate
+absorber disabled. Can the conservation statement specify a fixed medium and a
+constant source gate, or account for these terms when the field reaches the taper or
+the aperture moves? [Radial amplitude transport](../../guide/free-space/flux.md#radial-gas-paths-forward-amplitude-transport)
+
+**R19. Separate the measured step error from a bound on profile energy (§4.2, §4.4).**
+At one frequency, let $Y$ be the diagonal matrix of axial admittances. A unitary
+profile plane $U$ changes the reported flux by $E^\dagger(U^\dagger YU-Y)E$ when
+it mixes columns of different admittance, and that change can have either sign.
+The comparison of metrics in §4.2 bounds their difference for a given field. What
+bounds the accumulated exchange when successive linear and Kerr evolutions preserve different
+metrics? In particular, what justifies the estimate that a 4 % rise would require
+about 8 % of the power beyond the profile window? Please attach the conclusion about
+the step to the fixed-plane refinement that measures it. The four runs now specified
+on #1004 provide that comparison for the production case when their results arrive.
+[Related review thread](https://github.com/LupoLab/solprop/pull/1006#discussion_r4888235778),
+[V6 protocol](https://github.com/LupoLab/solprop/issues/1004#issuecomment-7621729714)
+
+**R20. Quantify which polarisation pays for the 45° default (§4.1, §4.2, V1).** On a
+line grid with wavevectors in the $x$–$z$ plane and $\mathbf P$ along $y$, the
+transverse projector leaves the source intact at every angle. At 60° the default
+therefore reduces a correctly projected source amplitude by 20.7 %. Can the manual
+give this example beside the in-plane factor of two? The 29 % cone fraction also
+assumes a scalar source radiating uniformly per solid angle. For an $x$-directed
+electric dipole the azimuthally averaged *power* pattern is proportional to
+$(1+\cos^2\theta)/2$. The forward fraction inside 45° is then
+$1-(3c+c^3)/4=0.381$ with $c=\cos45°$. Both fractions describe a hard cone. The
+implemented taper still radiates beyond it. For V1, can the guarantee inside the
+aperture refer to the prefactor on a given source? Changes to populated steep columns
+can feed back into shallow ones at the next Kerr evaluation. The whole-field comparison
+in #1000 deliberately uses a grid lying entirely inside the aperture.
+[TE review thread](https://github.com/LupoLab/solprop/pull/1006#discussion_r4888235796),
+[V1 tolerance discussion](https://github.com/LupoLab/solprop/pull/1006#discussion_r4888235787)
+
+**R21. Give the longitudinal assumption behind the backward-wave estimate (§4.1).**
+The factor $1/(2\kappa)$ from averaging a backward source along $z$ assumes a
+forward-phased drive, with mismatch about $2\kappa$. A polarisation component
+phase-matched to the backward wave accumulates over its source length. A small local
+$\delta n/n$ alone supplies no bound on that length. Can the 88° and 80° estimates
+be labelled for a weak, slowly varying, forward-phased Kerr drive, including what
+field the quoted 1 % is relative to? Please also state whether (1) assumes a transparent
+medium. For the manual's $k_z=\kappa+i\eta$ with $\eta>0$ for loss, the implemented
+internal linear coefficient is $-\eta-i\kappa$, whereas $-ik_z$ gives gain.
+
+**R22. Specify the support in the alias-free guarantee (§4.3, V4).** At $P=2B$,
+the upper cubic product wraps to $2b-a-P=a$. It lands on an occupied bin if both
+endpoints of the stated closed band carry field. The strict inequalities in
+`TimeGrid.active_mask` exclude the collar feet in #1002, so the equality case works
+with *those* edges. Can (4) say which edges define $B$? Also, multiplication of the
+cubic by a nonconstant temporal gate convolves its spectrum with the gate spectrum.
+The support proof applies to the bare cubic on the periodic time grid. A pulse reaching
+the time collar requires a separate window-convergence check. Please carry those
+conditions into the user-facing guarantee. A band-edge test comparing the retained
+complex source bins with a directly summed cubic convolution could verify this
+distinction independently of V4's integrated energy.
+[Grid and active mask](https://github.com/LupoLab/solprop/blob/2a73d10ea255c7755843d6bb7963217eb8d70fce/src/solprop/grid.py)
+
+**R23. The periodic Raman refusal can accept a long-lived line (§3, Q4).** I tested
+#1001 at `e9eba75d` with a periodic grid of 131072 fine samples, $T=32.768$ ps, and
+one `normalised_damped_oscillator` at angular frequency $2\pi/T$ with $T_2=5T$.
+`raman_coefficients` admitted it at constant positive density. The last five tapered
+samples were below $2.1\times10^{-4}$ of the peak because the sine crosses zero at
+$T$. The decay envelope there is still $e^{-1/5}=0.819$. In this example every omitted
+period is in phase, so the omitted kernel is **4.52 times** the first period's
+untapered kernel. For a general oscillation frequency the images carry different
+phases, and the geometric sum in §3 describes their envelope. Can #1001 check decay
+independently of the phase at the edge, with this line as a regression case, before
+the SEP records a general refusal? The 20 ps silica use case has a much shorter
+response. [Periodic residual check](https://github.com/LupoLab/solprop/blob/e9eba75d6f07ec19669c0cf7c3841cc7f2cc5b89/src/solprop/translate/raman.py)
