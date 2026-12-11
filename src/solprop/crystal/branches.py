@@ -475,9 +475,11 @@ rule 1).
 BRANCH_BELOW_CUTOFF: Final = 2
 """Reason code of a sample with a forward root at or below the cutoff fraction.
 
-Condition 2 of SEP 8 section 4.5: the smaller forward root ``k_z`` is at most the
-cutoff fraction times ``omega / c``. A forward-flux root with a negative ``k_z`` is
-below every cutoff fraction.
+Condition 2 of SEP 8 section 4.5: the smaller forward root is at most the cutoff
+fraction times ``omega / c``. The roots compared are the eigenvalues of ``K`` from the
+general eigensolver, not the Ritz values returned as ``k_z``, which differ from them by
+rounding. A forward-flux root whose eigenvalue is at most zero is below every cutoff
+fraction.
 """
 
 BRANCH_CROWDED: Final = 3
@@ -494,12 +496,12 @@ class MaskedBranches:
     """The forward branches on the sample mask, and why each other sample is off it.
 
     The mask ``M`` of SEP 8 section 4.5, conditions 2 and 3: a sample is on it when
-    both forward roots are propagating, the smaller is above the cutoff fraction and
-    the forward and backward pairs are separated by the margin. Off the mask the
-    table's roots and fields are exactly zero (``F_E = 0``: no field is synthesised
-    and no source is projected there), while its ``omega``, ``k_x`` and ``k_y`` are
-    the inputs at every sample. The arrays are read-only. Two instances compare and
-    hash by identity, as :class:`ForwardBranches` does.
+    both forward roots are propagating, the smaller (as an eigenvalue of ``K``) is
+    above the cutoff fraction and the forward and backward pairs are separated by the
+    margin. Off the mask the table's roots and fields are exactly zero (``F_E = 0``:
+    no field is synthesised and no source is projected there), while its ``omega``,
+    ``k_x`` and ``k_y`` are the inputs at every sample. The arrays are read-only. Two
+    instances compare and hash by identity, as :class:`ForwardBranches` does.
 
     Attributes
     ----------
@@ -555,8 +557,12 @@ def masked_branches(
     `cutoff_fraction` times ``omega / c``; :data:`BRANCH_CROWDED` if its signed
     separation (the smallest forward-flux root minus the largest backward-flux root,
     in units of ``omega / c``) is below `separation_margin`; and admitted otherwise.
-    A forward-flux root with a negative ``k_z`` is therefore off the mask at every
-    cutoff fraction, though :func:`forward_branches`, which has no cutoff, admits it.
+    The roots these conditions compare are the eigenvalues of ``K`` from the general
+    eigensolver, not the Ritz values returned as ``k_z``; the two differ by rounding,
+    so an admitted sample can return a ``k_z`` at or just below `cutoff_fraction`
+    times ``omega / c``. A forward-flux root whose eigenvalue is at most zero is
+    therefore off the mask at every cutoff fraction, though :func:`forward_branches`,
+    which has no cutoff, admits it.
     An admitted sample's branches are those :func:`forward_branches` returns for it;
     the other samples' are zero. No sample raises. All arguments broadcast over their
     leading axes.
@@ -579,9 +585,10 @@ def masked_branches(
         positive. SEP 8 gives it no value yet (its Appendix E), so the caller states
         it.
     cutoff_fraction : float
-        A sample whose smaller forward root ``k_z`` is at most this fraction of
-        ``omega / c`` is off the mask; finite and non-negative. SEP 8 gives it no
-        value yet (its Appendix E), so the caller states it.
+        A sample whose smaller forward root (the eigenvalue of ``K``, not the
+        returned Ritz value) is at most this fraction of ``omega / c`` is off the
+        mask; finite and non-negative. SEP 8 gives it no value yet (its Appendix E),
+        so the caller states it.
 
     Returns
     -------

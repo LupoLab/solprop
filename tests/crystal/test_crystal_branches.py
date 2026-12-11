@@ -26,7 +26,7 @@ from typing import NamedTuple
 
 import numpy as np
 import pytest
-from hypothesis import assume, given
+from hypothesis import assume, event, example, given
 from hypothesis import strategies as st
 
 import solprop.crystal.branches as branches_module
@@ -1110,44 +1110,157 @@ def test_masked_branches_name_a_failed_cholesky_step_on_an_admitted_sample(
         _mask(2.25 * np.eye(3), k_x, 0.0, margin=_SEPARATION_MARGIN, cutoff=0.0)
 
 
+class _TiltedUniaxial(NamedTuple):
+    """A negative uniaxial crystal, optic axis at theta from lab z in the xz plane."""
+
+    n_o: float
+    n_e: float
+    theta: float
+    k_x: float
+    k_y: float
+
+    @property
+    def permittivity(self) -> np.ndarray:
+        return uniaxial_medium(self.n_o, self.n_e).permittivity_lab(
+            np.array(_OMEGA), CrystalOrientation.from_wave_normal(self.theta, 0.0)
+        )
+
+
 @st.composite
-def _wide_biaxial_samples(draw) -> tuple[_Sample, float]:
-    # As _biaxial_samples, with |q| up to 3 omega / c (beyond every index, so every
-    # reason occurs) and a cutoff fraction up to 2, a test value above many of the
-    # roots (at most 2.5 omega / c), so that the cutoff decides often.
-    sample = draw(_biaxial_samples())
-    radius = draw(st.floats(0.0, 3.0)) * _K0
-    azimuth = draw(st.floats(0.0, 2.0 * np.pi))
-    cutoff = draw(st.floats(0.0, 2.0))
-    return (
-        sample._replace(k_x=radius * np.cos(azimuth), k_y=radius * np.sin(azimuth)),
-        cutoff,
+def _mask_samples(draw) -> tuple[_Sample | _TiltedUniaxial, float, float]:
+    # Three kinds of sample, so that every reason and both signs of the smaller
+    # forward root occur (the counts are reported through hypothesis.event):
+    # - "wide": a rotated biaxial sample with |q| up to 3 omega / c, beyond every
+    #   index: admitted, evanescent and below-cutoff samples.
+    # - "near index": |q| = n_i (1 - delta) omega / c for a principal index n_i and
+    #   a small delta, near where some pairs of roots meet.
+    # - "tilted": a negative uniaxial crystal (n_e < n_o) with its optic axis at
+    #   theta in the xz plane. Its extraordinary waves obey
+    #   eps_xx k_x^2 + 2 eps_xz k_x k_z + eps_zz k_z^2 = n_o^2 n_e^2, real up to the
+    #   turning point k_x^2 = eps_zz (omega / c)^2, where both roots are
+    #   -eps_xz k_x / eps_zz: just below it the pair is crowded, with both roots of
+    #   one sign, negative for one sign of k_x (a forward root with k_z < 0, which
+    #   forward_branches admits when the pair is separated) and positive for the
+    #   other. sqrt(eps_zz) < n_o keeps the ordinary pair propagating.
+    # The cutoff fraction is a test value: zero for half the draws, so that a pair of
+    # small positive roots reaches the separation test, else up to 2, above many of
+    # the roots (at most 2.5 omega / c), so that the cutoff decides often. The
+    # separation margin is a test value up to 0.3 omega / c, so that crowded pairs
+    # are common near every turning point.
+    cutoff = draw(st.one_of(st.just(0.0), st.floats(0.0, 2.0)))
+    margin = draw(st.floats(_SEPARATION_MARGIN, 0.3))
+    # Tilted samples are three in five draws: they alone give crowded pairs and
+    # forward roots below zero often.
+    kind = draw(st.sampled_from(["wide", "near index", "tilted", "tilted", "tilted"]))
+    # Log-uniform delta reaches the meeting points; the uniform part keeps pairs well
+    # separated, where forward_branches admits a forward root below zero.
+    delta = draw(
+        st.one_of(st.floats(-8.0, -1.0).map(lambda x: 10.0**x), st.floats(0.01, 0.1))
     )
+    azimuth = draw(st.floats(0.0, 2.0 * np.pi))
+    if kind == "tilted":
+        n_o = draw(st.floats(1.6, 2.5))
+        n_e = n_o - draw(st.floats(0.1, 0.5))
+        theta = draw(st.floats(0.2, 1.4))
+        eps_zz = n_o**2 * np.sin(theta) ** 2 + n_e**2 * np.cos(theta) ** 2
+        side = draw(st.sampled_from([1.0, -1.0]))
+        k_x = side * np.sqrt(eps_zz) * (1.0 - delta) * _K0
+        return _TiltedUniaxial(n_o, n_e, theta, k_x, 0.0), cutoff, margin
+    sample = draw(_biaxial_samples())
+    if kind == "wide":
+        radius = draw(st.floats(0.0, 3.0)) * _K0
+    else:
+        radius = draw(st.sampled_from(sample.indices)) * (1.0 - delta) * _K0
+    k_x, k_y = radius * np.cos(azimuth), radius * np.sin(azimuth)
+    return sample._replace(k_x=k_x, k_y=k_y), cutoff, margin
 
 
-@given(drawn=_wide_biaxial_samples())
+_TURNING_POINT = np.sqrt(3.125) * (1.0 - 1e-6) * _K0
+"""Just below the extraordinary turning point k_x = sqrt(eps_zz) omega / c, in 1/m, of
+the tilted crystal n_o = 2, n_e = 1.5, theta = pi / 4 (eps_zz = 3.125)."""
+
+
+# Every case, pinned so that each run has it whatever the random draws give (cutoff
+# fractions and margins are test values): admitted; evanescent; a crowded pair of
+# positive roots; a crowded pair of negative roots (refused for separation, below
+# the cutoff); a forward root k_z = -0.25 omega / c that forward_branches admits.
+@example(drawn=(_Sample((1.5, 1.6, 1.7), (0.0, 0.0, 0.0), 0.2 * _K0, 0.0), 0.0, 1e-3))
+@example(drawn=(_Sample((1.5, 1.6, 1.7), (0.0, 0.0, 0.0), 3.0 * _K0, 0.0), 0.0, 1e-3))
+@example(drawn=(_TiltedUniaxial(2.0, 1.5, np.pi / 4, -_TURNING_POINT, 0.0), 0.0, 0.1))
+@example(drawn=(_TiltedUniaxial(2.0, 1.5, np.pi / 4, _TURNING_POINT, 0.0), 0.0, 0.1))
+@example(drawn=(_TiltedUniaxial(2.0, 1.5, np.pi / 4, 1.75 * _K0, 0.0), 0.0, 1e-3))
+@given(drawn=_mask_samples())
 def test_masked_branches_admit_exactly_what_the_solver_admits_above_the_cutoff(drawn):
     # SEP 8 section 4.5, conditions 2 and 3, and section 6.1, rule 1: a sample is on
     # the mask exactly when forward_branches accepts it alone and its smaller forward
-    # root is above the cutoff fraction times omega / c. Exact: one core decides both.
-    sample, cutoff = drawn
+    # root is above the cutoff fraction times omega / c, and each sample off the mask
+    # carries the reason the solver's refusal or its root gives.
+    sample, cutoff, margin = drawn
     masked = _mask(
-        sample.permittivity,
-        sample.k_x,
-        sample.k_y,
-        margin=_SEPARATION_MARGIN,
-        cutoff=cutoff,
+        sample.permittivity, sample.k_x, sample.k_y, margin=margin, cutoff=cutoff
     )
+    event(f"reason {int(masked.reason)}")
     try:
-        alone = _solve(sample.permittivity, sample.k_x, sample.k_y)
-    except CrystalError:
+        alone = forward_branches(
+            sample.permittivity,
+            np.asarray(_OMEGA),
+            np.asarray(sample.k_x),
+            np.asarray(sample.k_y),
+            separation_margin=margin,
+        )
+    except CrystalError as error:
         assert not masked.admitted
-        assert masked.reason in (BRANCH_EVANESCENT, BRANCH_BELOW_CUTOFF, BRANCH_CROWDED)
+        if "evanescent" in str(error):
+            assert masked.reason == BRANCH_EVANESCENT
+        else:
+            assert "separated" in str(error)
+            # The root the mask compares, from the core both functions share: the
+            # same arithmetic as the mask's, so the comparison is exact.
+            roots = branches_module._classified_roots(
+                sample.permittivity,
+                np.asarray(_OMEGA),
+                np.asarray(sample.k_x),
+                np.asarray(sample.k_y),
+            )
+            smaller = np.min(roots.forward_roots, axis=-1) / (roots.omega / C)
+            below = bool(smaller[0] <= cutoff)
+            event("refused for separation, " + ("below cutoff" if below else "crowded"))
+            assert masked.reason == (BRANCH_BELOW_CUTOFF if below else BRANCH_CROWDED)
     else:
+        smallest = float(np.min(alone.k_z))
+        if smallest <= 0.0:
+            event("admitted by forward_branches with a forward k_z <= 0")
         # The mask compares the eigensolver's root and the solver returns the Ritz
-        # value; they differ by rounding times conditioning, far below this margin
-        # (a test value), so a draw this close to the cutoff is not decided here.
-        assume(abs(np.min(alone.k_z) - cutoff * _K0) > 1e-9 * _K0)
-        above = bool(np.min(alone.k_z) > cutoff * _K0)
+        # value; they differ by at most the eigenproblem's rounding times its
+        # condition number, so a draw that close to the cutoff is not decided here.
+        window = _EIGEN_ROUNDING * _conditioning(
+            sample.permittivity, sample.k_x, sample.k_y
+        )
+        assume(abs(smallest - cutoff * _K0) > window * _K0)
+        above = smallest > cutoff * _K0
         assert bool(masked.admitted) == above
         assert masked.reason == (BRANCH_ADMITTED if above else BRANCH_BELOW_CUTOFF)
+
+
+def test_masked_branches_cutoff_is_inclusive_at_the_computed_root():
+    # SEP 8 section 4.5, condition 2 ("at most" the cutoff, decision 1 of the plan):
+    # a cutoff fraction equal to the computed smaller forward root, over omega / c,
+    # puts the sample off the mask, and the next float below it admits it. The root
+    # is taken from the private core in the mask's own arithmetic, not as a literal:
+    # isotropic n = 1.5 at q = 0 computes it as 1.4999999999999998, not 1.5.
+    permittivity = 1.5**2 * np.eye(3)
+    roots = branches_module._classified_roots(
+        permittivity, np.asarray(_OMEGA), np.asarray(0.0), np.asarray(0.0)
+    )
+    root = float(np.min(roots.forward_roots, axis=-1)[0] / (roots.omega[0] / C))
+    assert abs(root - 1.5) <= gamma(64) * 1.5  # the root it should be, to rounding
+    at = _mask(permittivity, 0.0, 0.0, margin=_SEPARATION_MARGIN, cutoff=root)
+    below = _mask(
+        permittivity,
+        0.0,
+        0.0,
+        margin=_SEPARATION_MARGIN,
+        cutoff=float(np.nextafter(root, 0.0)),
+    )
+    assert at.reason == BRANCH_BELOW_CUTOFF
+    assert below.reason == BRANCH_ADMITTED
