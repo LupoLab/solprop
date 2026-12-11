@@ -188,7 +188,7 @@ def test_threshold_keywords_call_the_phase_one_functions() -> None:
         np.array(0.0),
         separation_margin=margin,
     )
-    gauged = apply_gauge(table, anchor, **thresholds.gauge_keywords())  # pyright: ignore[reportArgumentType]
+    gauged = apply_gauge(table, anchor, **thresholds.gauge_keywords())
     reference = apply_gauge(
         table,
         anchor,
@@ -198,13 +198,12 @@ def test_threshold_keywords_call_the_phase_one_functions() -> None:
     assert np.array_equal(gauged.electric, reference.electric)
     assert np.array_equal(gauged.magnetic, reference.magnetic)
 
-    # A splatted dict[str, float | int] cannot be matched to typed keywords by the
-    # type checker; the runtime check of the test session checks the call instead.
+    # The views are typed dictionaries, so these splatted calls type-check as well.
     check_no_degeneracy(
         medium,
         orientation,
         omega_min=0.9 * _OMEGA,
         omega_max=1.1 * _OMEGA,
         cone_half_angle=0.1,
-        **thresholds.degeneracy_keywords(),  # pyright: ignore[reportArgumentType]
+        **thresholds.degeneracy_keywords(),
     )

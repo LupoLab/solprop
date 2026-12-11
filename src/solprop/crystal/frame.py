@@ -229,7 +229,8 @@ def frame_group_delay(
     plane_normal_axis : int or None, optional
         For a polarisation label in a biaxial medium, the principal axis normal to
         the principal plane, passed to :func:`~solprop.crystal.labels.label_rule`.
-        Unused by a root order or a direct frame. Default None.
+        It must be None for a root-order frame ("slow" or "fast") or a direct frame,
+        on which it would have no effect. Default None.
 
     Returns
     -------
@@ -239,7 +240,9 @@ def frame_group_delay(
     Raises
     ------
     CrystalError
-        If `separation_margin` is not finite and positive; for a branch frame, as
+        If `separation_margin` is not finite and positive; naming
+        `plane_normal_axis`, its value and the frame's kind, if it is given for a
+        root-order or direct frame; for a branch frame, as
         :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` (a frequency
         outside a model's range) and
         :func:`~solprop.crystal.branches.forward_branches`; and, for a polarisation
@@ -273,6 +276,19 @@ def frame_group_delay(
     1.6
     """
     margin = positive(separation_margin, "separation_margin", CrystalError)
+    if plane_normal_axis is not None and frame.label in (None, "slow", "fast"):
+        # An argument with no effect is refused, as label_rule refuses one for a
+        # uniaxial medium: the caller may have meant a polarisation label.
+        kind = (
+            "a direct frame"
+            if frame.label is None
+            else f"a root-order frame ({frame.label!r})"
+        )
+        msg = (
+            f"plane_normal_axis must be None for {kind}, got {plane_normal_axis!r}: "
+            "it applies only to a polarisation label"
+        )
+        raise CrystalError(msg)
     if frame.group_delay is not None:
         return frame.group_delay
     label, wavelength = frame.label, frame.wavelength

@@ -17,10 +17,16 @@ becomes ``eps / h``, about 2e-11, relative; a factor 50 covers the solver's own
 rounding (its Ritz values carry a few tens of roundings of ``eps ||K||``): 1e-9
 relative. The dispersive case adds the truncation ``h^2 omega^2 |k'''| / (6 |k'|)``,
 evaluated from the closed form and asserted below 1e-9, for 1e-8 in all.
+
+No test has the labelled branch at a different root index at the two frequencies of
+the centred difference. That needs the two roots to cross within ``omega_f (1 +- h)``,
+a degeneracy at ``q = 0`` that the frame excludes (``frame_group_delay``'s docstring)
+and the degeneracy check refuses for a run; the difference is meaningless there.
 """
 
 import dataclasses
 import math
+import re
 
 import numpy as np
 import pytest
@@ -239,6 +245,35 @@ def test_frame_refusals_of_an_inconsistent_combination(
     """Section 5.2: a frame is a branch at a wavelength or a group delay, not both."""
     with pytest.raises(CrystalError, match="a frame is either"):
         CrystalFrame(label, wavelength, group_delay)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        CrystalFrame.direct(5e-9),
+        CrystalFrame.branch("slow", wavelength=_WAVELENGTH),
+        CrystalFrame.branch("fast", wavelength=_WAVELENGTH),
+    ],
+    ids=["direct", "slow", "fast"],
+)
+def test_frame_refuses_a_plane_normal_it_cannot_use(frame: CrystalFrame) -> None:
+    """Section 5.4: only a polarisation label reads the principal plane's normal.
+
+    An argument with no effect is refused, naming it, its value and the frame kind.
+    """
+    kind = (
+        "direct frame" if frame.label is None else f"root-order frame ('{frame.label}')"
+    )
+    with pytest.raises(
+        CrystalError,
+        match=rf"^plane_normal_axis must be None for a {re.escape(kind)}, got 2",
+    ):
+        _delay(
+            frame,
+            biaxial_medium(1.5, 1.6, 1.7),
+            CrystalOrientation.from_wave_normal(0.5, 0.0),
+            2,
+        )
 
 
 def test_frame_refusals() -> None:

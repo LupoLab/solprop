@@ -21,11 +21,16 @@ and :meth:`CrystalThresholds.degeneracy_keywords` to
 import math
 import numbers
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, TypedDict
 
 from solprop.exceptions import CrystalError
 
-__all__ = ["CrystalThresholds"]
+__all__ = [
+    "CrystalThresholds",
+    "DegeneracyKeywords",
+    "GaugeKeywords",
+    "MaskedKeywords",
+]
 
 _PRODUCT_LIMIT = 2.0 / 3.0
 """The largest product margin, the two-thirds rule of a quadratic product (Appendix E).
@@ -49,6 +54,64 @@ _RANGES: Final[dict[str, _Range]] = {
     "product_margin": (0.0, _PRODUCT_LIMIT, False, True, "(0, 2/3]"),
 }
 """The range of every float field (Appendix E and the functions each one feeds)."""
+
+
+class MaskedKeywords(TypedDict):
+    """The threshold keywords of :func:`~solprop.crystal.branches.masked_branches`.
+
+    What :meth:`CrystalThresholds.masked_keywords` returns, typed so that a splatted
+    call type-checks; at run time a plain dict.
+
+    Attributes
+    ----------
+    separation_margin : float
+        In units of ``omega / c``, finite and positive.
+    cutoff_fraction : float
+        Dimensionless, finite and non-negative.
+    """
+
+    separation_margin: float
+    cutoff_fraction: float
+
+
+class GaugeKeywords(TypedDict):
+    """The threshold keywords of :func:`~solprop.crystal.gauge.apply_gauge`.
+
+    What :meth:`CrystalThresholds.gauge_keywords` returns, typed so that a splatted
+    call type-checks; at run time a plain dict.
+
+    Attributes
+    ----------
+    anchor_tolerance : float
+        In ``(0, 1/2)``.
+    sign_bound : float
+        In ``(0, 1)``.
+    """
+
+    anchor_tolerance: float
+    sign_bound: float
+
+
+class DegeneracyKeywords(TypedDict):
+    """The threshold keywords of :func:`~solprop.crystal.gauge.check_no_degeneracy`.
+
+    What :meth:`CrystalThresholds.degeneracy_keywords` returns, typed so that a
+    splatted call type-checks; at run time a plain dict. The band edges and the cone
+    are the run's, not thresholds, and are not included.
+
+    Attributes
+    ----------
+    angular_margin : float
+        In rad, finite and non-negative.
+    birefringence_tolerance : float
+        Dimensionless, finite and non-negative.
+    n_band_samples : int
+        At least 2.
+    """
+
+    angular_margin: float
+    birefringence_tolerance: float
+    n_band_samples: int
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -129,12 +192,12 @@ class CrystalThresholds:
             object.__setattr__(self, name, _in_range(getattr(self, name), name, bounds))
         object.__setattr__(self, "n_band_samples", _band_samples(self.n_band_samples))
 
-    def masked_keywords(self) -> dict[str, float | int]:
+    def masked_keywords(self) -> MaskedKeywords:
         """Return the keywords of :func:`~solprop.crystal.branches.masked_branches`.
 
         Returns
         -------
-        dict of str to float
+        MaskedKeywords
             ``separation_margin`` and ``cutoff_fraction``.
 
         Examples
@@ -152,12 +215,12 @@ class CrystalThresholds:
             "cutoff_fraction": self.cutoff_fraction,
         }
 
-    def gauge_keywords(self) -> dict[str, float | int]:
+    def gauge_keywords(self) -> GaugeKeywords:
         """Return the threshold keywords of :func:`~solprop.crystal.gauge.apply_gauge`.
 
         Returns
         -------
-        dict of str to float
+        GaugeKeywords
             ``anchor_tolerance`` and ``sign_bound``.
 
         Examples
@@ -175,17 +238,15 @@ class CrystalThresholds:
             "sign_bound": self.sign_bound,
         }
 
-    def degeneracy_keywords(self) -> dict[str, float | int]:
-        """Return the threshold keywords of the degeneracy check.
-
-        Those of :func:`~solprop.crystal.gauge.check_no_degeneracy`.
+    def degeneracy_keywords(self) -> DegeneracyKeywords:
+        """Return the threshold keywords of :func:`~.gauge.check_no_degeneracy`.
 
         The band edges and the cone are the run's, not thresholds, and are not
         included.
 
         Returns
         -------
-        dict of str to float or int
+        DegeneracyKeywords
             ``angular_margin``, ``birefringence_tolerance`` and ``n_band_samples``.
 
         Examples

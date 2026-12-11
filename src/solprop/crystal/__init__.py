@@ -68,7 +68,11 @@ object that is not a medium, an orientation or a table of branches) may raise
 - **The thresholds and the frame**: :mod:`~solprop.crystal.thresholds`,
   :class:`~solprop.crystal.thresholds.CrystalThresholds`, every threshold of SEP 8
   Appendix E a run's translation uses, each stated by the caller, with the keywords
-  of the functions above; and :mod:`~solprop.crystal.frame`,
+  of the functions above as typed dictionaries
+  (:class:`~solprop.crystal.thresholds.MaskedKeywords`,
+  :class:`~solprop.crystal.thresholds.GaugeKeywords`,
+  :class:`~solprop.crystal.thresholds.DegeneracyKeywords`); and
+  :mod:`~solprop.crystal.frame`,
   :class:`~solprop.crystal.frame.CrystalFrame`, the reference of the moving frame (a
   branch at a wavelength or a group delay), whose group delay per length
   :func:`~solprop.crystal.frame.frame_group_delay` returns (section 4.8).
@@ -117,7 +121,12 @@ from solprop.crystal.tensor import (
     rotate_tensor,
     symmetric_part,
 )
-from solprop.crystal.thresholds import CrystalThresholds
+from solprop.crystal.thresholds import (
+    CrystalThresholds,
+    DegeneracyKeywords,
+    GaugeKeywords,
+    MaskedKeywords,
+)
 
 __all__ = [
     "BRANCH_ADMITTED",
@@ -132,9 +141,12 @@ __all__ = [
     "CrystalMemory",
     "CrystalOrientation",
     "CrystalThresholds",
+    "DegeneracyKeywords",
     "ForwardBranches",
+    "GaugeKeywords",
     "LabelRule",
     "MaskedBranches",
+    "MaskedKeywords",
     "PhaseMatch",
     "anchor_signs",
     "apply_gauge",
