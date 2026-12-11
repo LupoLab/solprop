@@ -115,7 +115,9 @@ march at the default interval, and about what it costs at half the interval; at 
 it agreed with the march at a quarter of the interval to
 4e-5 of the launched energy, where the march at half the interval differed by 4e-4.
 
-To check a low-storage run on a profile, repeat a stretch with
+A low-storage run on a profile that takes one step an interval, with a nonlinear
+response, logs a warning at translation that names the interval and the cap that halves
+the step. To check such a run, repeat a stretch with
 `SimulationSettings(dz_max=...)` at half the interval, which takes two steps an interval
 and leaves the planes where they are, or against `RungeKutta()`; or calibrate the
 observable with `calibrate(..., order=4)`. A finer `index_planes` reduces this error
