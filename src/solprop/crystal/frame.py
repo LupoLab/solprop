@@ -24,7 +24,7 @@ from solprop.constants import C
 from solprop.crystal.branches import forward_branches
 from solprop.crystal.labels import BranchLabel, LabelRule, label_rule, root_of_label
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
-from solprop.exceptions import CrystalError
+from solprop.exceptions import CrystalError, PlaneNormalRequiredError
 
 __all__ = ["CrystalFrame", "frame_group_delay"]
 
@@ -379,17 +379,14 @@ def _rule(
 
     Only a biaxial wave normal along a principal axis needs the plane named, and the
     rule's refusal then says to name it with ``plane_normal_axis``; a frame user names
-    it on the frame.
+    it on the frame. The refusal stays a
+    :class:`~solprop.exceptions.PlaneNormalRequiredError` with its candidate axes.
     """
     try:
         return label_rule(medium, orientation, plane_normal_axis=axis)
-    except CrystalError as refusal:
-        # The rule's one refusal with no axis given that mentions the keyword is the
-        # principal-axis case (labels.label_rule); every other passes through as is.
-        if axis is not None or "plane_normal_axis" not in str(refusal):
-            raise
+    except PlaneNormalRequiredError as refusal:
         msg = (
             f"{refusal}: on a frame, CrystalFrame.branch({label!r}, wavelength=..., "
             "plane_normal_axis=...)"
         )
-        raise CrystalError(msg) from refusal
+        raise PlaneNormalRequiredError(msg, axes=refusal.axes) from refusal

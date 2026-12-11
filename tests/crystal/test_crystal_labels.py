@@ -42,7 +42,7 @@ from solprop.crystal import (
     masked_branches,
     root_of_label,
 )
-from solprop.exceptions import CrystalError
+from solprop.exceptions import CrystalError, PlaneNormalRequiredError
 
 _OMEGA = 2.0 * np.pi * C / 800e-9
 """800 nm, inside every test model's range, rad/s."""
@@ -496,8 +496,11 @@ def test_label_rule_refusals(medium, angles, plane_normal_axis, message):
     # crystal and for a principal plane of a biaxial one; everything else is refused
     # by name.
     orientation = CrystalOrientation.from_wave_normal(*angles)
-    with pytest.raises(CrystalError, match=re.escape(message)):
+    with pytest.raises(CrystalError, match=re.escape(message)) as raised:
         label_rule(medium, orientation, plane_normal_axis=plane_normal_axis)
+    # Only the unnamed plane along a principal axis is the structured refusal.
+    required = isinstance(raised.value, PlaneNormalRequiredError)
+    assert required == (message.startswith("principal axes"))
 
 
 def test_label_rule_accepts_a_plane_just_inside_the_tolerance():
@@ -623,3 +626,32 @@ def test_label_rule_constructor_refuses_inconsistent_fields():
             direction=np.array([np.nan, 0.0, 1.0]),
             labels=("ordinary", "extraordinary"),
         )
+
+
+@pytest.mark.parametrize(
+    ("angles", "axes"),
+    [
+        ((0.0, 0.0), (1, 2)),
+        ((np.pi / 2, 0.0), (2, 3)),
+        ((np.pi / 2, np.pi / 2), (1, 3)),
+    ],
+    ids=["along axis 3", "along axis 1", "along axis 2"],
+)
+def test_label_rule_names_the_candidate_plane_normals(angles, axes):
+    # SEP 8 section 5.4: along a principal axis either plane is principal; the
+    # refusal is a PlaneNormalRequiredError, a CrystalError, carrying the two axes
+    # normal to z that could name it, in increasing order.
+    orientation = CrystalOrientation.from_wave_normal(*angles)
+    with pytest.raises(PlaneNormalRequiredError) as raised:
+        label_rule(biaxial_medium(*_NORMAL_AXIS_2), orientation)
+    error = raised.value
+    assert isinstance(error, CrystalError)
+    assert error.axes == axes
+    assert str(error) == (
+        f"principal axes {axes[0]} and {axes[1]} are both normal to the laboratory "
+        "z axis (the wave normal is along a principal axis), so either plane is "
+        "principal: name its normal with plane_normal_axis"
+    )
+    # Either candidate, named, is accepted.
+    for axis in axes:
+        label_rule(biaxial_medium(*_NORMAL_AXIS_2), orientation, plane_normal_axis=axis)

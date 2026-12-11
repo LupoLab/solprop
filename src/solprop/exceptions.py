@@ -45,6 +45,7 @@ __all__ = [
     "OutputError",
     "OutputRequestError",
     "ParameterPath",
+    "PlaneNormalRequiredError",
     "PolarisationError",
     "ProcessingError",
     "PulseError",
@@ -281,6 +282,35 @@ class SignAmbiguityError(CrystalError):
         self.sample = sample
         self.branch = branch
         self.cosine = cosine
+
+
+class PlaneNormalRequiredError(CrystalError):
+    """A biaxial label needs its principal plane named (SEP 8 section 5.4).
+
+    Raised by :func:`~solprop.crystal.labels.label_rule` when the laboratory ``z``
+    axis lies along a principal axis of a biaxial medium: two principal axes are then
+    normal to ``z``, either plane is principal, and the caller must name the plane's
+    normal (``plane_normal_axis``). The other refusals of the rule are plain
+    :class:`CrystalError`.
+
+    Parameters
+    ----------
+    message : str
+        What was refused.
+    axes : tuple of int
+        The two principal axes (1, 2 or 3) normal to ``z``, in increasing order:
+        either names a plane the rule accepts.
+
+    Attributes
+    ----------
+    axes : tuple of int
+        As given.
+    """
+
+    def __init__(self, message: str, *, axes: tuple[int, int]) -> None:
+        """Carry the candidate plane normals with the message."""
+        super().__init__(message)
+        self.axes = axes
 
 
 class OpticsGeometryError(MaterialError):

@@ -40,7 +40,7 @@ from solprop.crystal import (
     CrystalOrientation,
     frame_group_delay,
 )
-from solprop.exceptions import CrystalError
+from solprop.exceptions import CrystalError, PlaneNormalRequiredError
 
 _WAVELENGTH = 800e-9
 """The frame wavelength, inside every test model's range, m."""
@@ -384,3 +384,16 @@ def test_frame_without_a_plane_normal_names_the_frame_field() -> None:
         match=r"either plane is principal.*CrystalFrame\.branch\(.*plane_normal_axis",
     ):
         _delay(bare, biaxial_medium(1.5, 1.6, 1.7), _ALONG_AXIS_1)
+
+
+def test_frame_hint_follows_only_the_plane_normal_refusal() -> None:
+    """Section 5.4: another refusal of the label rule passes through unchanged.
+
+    Off a principal plane no plane can be named, so the hint would mislead.
+    """
+    bare = CrystalFrame.branch("in_plane", wavelength=_WAVELENGTH)
+    off_plane = CrystalOrientation.from_wave_normal(0.5, 0.3)
+    with pytest.raises(CrystalError, match="off a principal plane") as raised:
+        _delay(bare, biaxial_medium(1.5, 1.6, 1.7), off_plane)
+    assert "CrystalFrame.branch" not in str(raised.value)
+    assert not isinstance(raised.value, PlaneNormalRequiredError)

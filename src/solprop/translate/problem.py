@@ -39,7 +39,7 @@ from decimal import ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 
 import numpy as np
-from jaxtyping import Complex, Float, Num
+from jaxtyping import Bool, Complex, Float, Num
 
 from solprop._ownership import frozen_copy, is_held
 from solprop.boundaries import (
@@ -842,14 +842,8 @@ class PropagationProblem:
             )
             raise TranslationError(msg)
         self._check_crystal_launch(tables)
-        # A periodic statistic is one of the names: StatsSpec refuses one that is not.
-        if run is not None and run.stats.names:
-            msg = (
-                "statistics on the crystal route arrive with SEP 8 Phase 1's "
-                f"statistics (section 6.5); got names {run.stats.names!r} and "
-                f"periodic {run.stats.periodic!r}"
-            )
-            raise TranslationError(msg)
+        if run is not None:
+            _refuse_crystal_statistics(run.stats)
 
     def _check_crystal_prefactor(self) -> None:
         """Check the crystal prefactor is the one of its bins, exactly (SEP 8 6.4).
@@ -886,28 +880,14 @@ class PropagationProblem:
     def _check_crystal_launch(self, tables: CrystalTables) -> None:
         """Refuse a launch with any sample off the mask or outside the product box.
 
-        Exactly zero there (SEP 8 sections 4.5 and 6.7). The share of ``sum |a|^2`` is
-        formed on the launch scaled by its largest magnitude, so that a launch whose
-        square underflows still states it.
+        Exactly zero there (SEP 8 sections 4.5 and 6.7), as
+        :func:`_refuse_crystal_launch` states it.
         """
         allowed = (
             tables.admitted[:, np.newaxis, :]
             & tables.product_box[:, np.newaxis, np.newaxis]
         )
-        field0 = self.initial.field0
-        stray = (field0 != 0.0) & ~allowed
-        count = int(np.count_nonzero(stray))
-        if not count:
-            return
-        magnitude = np.abs(field0)
-        power = (magnitude / np.max(magnitude)) ** 2
-        share = float(np.sum(power[stray]) / np.sum(power))
-        msg = (
-            "initial.field0 must be exactly zero off the crystal tables' mask and "
-            f"outside their product box; {count} sample(s) are not, share "
-            f"{share:.3e} of the launch's sum |a|^2"
-        )
-        raise TranslationError(msg)
+        _refuse_crystal_launch(self.initial.field0, allowed)
 
     def _check_integrator(self, stepper: StepperSettings) -> None:
         """Refuse what the low-storage march does not step, by name (SEP 24 section 5).
@@ -1220,15 +1200,38 @@ class PropagationProblem:
             )
             raise TranslationError(msg)
         if run is not None and (spatial or crystal):
-            self._check_propagator_mode(
-                "crystal" if crystal else str(kind), run.stepper
-            )
+            self.check_propagator_mode("crystal" if crystal else str(kind), run.stepper)
 
     @staticmethod
-    def _check_propagator_mode(name: str, stepper: StepperSettings) -> None:
+    def check_propagator_mode(name: str, stepper: StepperSettings) -> None:
         """Refuse ``"tabulate"`` on a free, slab or crystal route but under low storage.
 
-        - ``name``: the route's kind, as the refusal names it.
+        Parameters
+        ----------
+        name : str
+            The route's kind, as the refusal names it: ``"free"``, ``"slab"`` or
+            ``"crystal"``.
+        stepper : solprop.stepper.settings.StepperSettings
+            The run's stepper settings.
+
+        Raises
+        ------
+        TranslationError
+            If `stepper` asks for ``propagator_mode="tabulate"`` with an integrator
+            other than :class:`~solprop.stepper.low_storage.LowStorageRungeKutta`.
+
+        Examples
+        --------
+        >>> from solprop.stepper import DOPRI5, PIController
+        >>> from solprop.stepper.settings import StepperSettings
+        >>> from solprop.translate.problem import PropagationProblem
+        >>> stepper = StepperSettings(
+        ...     DOPRI5, PIController(rtol=1e-6, atol=1e-12), 1e-9, 1e-4, 1e-5, 1.1,
+        ...     None, [1e-3], "tabulate")
+        >>> PropagationProblem.check_propagator_mode("crystal", stepper)
+        Traceback (most recent call last):
+        ...
+        solprop.exceptions.TranslationError: crystal propagation refuses ...
         """
         # The low-storage march tabulates one volume, exp(h D / 2), which every
         # step of a fixed schedule reuses (SEP 24 section 4.3); the Runge-Kutta
@@ -2281,6 +2284,45 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
             for j, table in enumerate(term.decay_rates)
         )
     return [(name, table) for name, table in candidates if table is not None]
+
+
+def _refuse_crystal_statistics(stats: StatsSpec) -> None:
+    """Refuse any statistic on the crystal route (SEP 8 section 6.5), by name.
+
+    A periodic statistic is one of the names: StatsSpec refuses one that is not.
+    """
+    if stats.names:
+        msg = (
+            "statistics on the crystal route arrive with SEP 8 Phase 1's "
+            f"statistics (section 6.5); got names {stats.names!r} and "
+            f"periodic {stats.periodic!r}"
+        )
+        raise TranslationError(msg)
+
+
+def _refuse_crystal_launch(
+    field0: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    allowed: Bool[np.ndarray, "..."],
+) -> None:
+    """Refuse a crystal launch with any nonzero sample where `allowed` is false.
+
+    Exactly zero there (SEP 8 sections 4.5 and 6.7); `allowed` broadcasts against the
+    launch. The share of ``sum |a|^2`` is formed on the launch scaled by its largest
+    magnitude, so that a launch whose square underflows still states it.
+    """
+    stray = (field0 != 0.0) & ~allowed
+    count = int(np.count_nonzero(stray))
+    if not count:
+        return
+    magnitude = np.abs(field0)
+    power = (magnitude / np.max(magnitude)) ** 2
+    share = float(np.sum(power[stray]) / np.sum(power))
+    msg = (
+        "initial.field0 must be exactly zero off the crystal tables' mask and "
+        f"outside their product box; {count} sample(s) are not, share "
+        f"{share:.3e} of the launch's sum |a|^2"
+    )
+    raise TranslationError(msg)
 
 
 def _state(

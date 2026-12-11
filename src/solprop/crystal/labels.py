@@ -41,7 +41,7 @@ from jaxtyping import Float, Int
 
 from solprop._validation import choice, first_non_finite, real_array, real_finite
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
-from solprop.exceptions import CrystalError
+from solprop.exceptions import CrystalError, PlaneNormalRequiredError
 
 __all__ = ["BranchLabel", "LabelRule", "label_rule", "root_of_label"]
 
@@ -192,8 +192,9 @@ def label_rule(
         If `medium` is isotropic, whose branches no direction tells apart; if
         `plane_normal_axis` is given for a uniaxial medium or is not 1, 2 or 3; for a
         biaxial medium, if no principal axis is normal to the laboratory ``z`` axis
-        (``z`` is off a principal plane), if two are and `plane_normal_axis` is None,
-        or if the axis it names is not normal to ``z``.
+        (``z`` is off a principal plane), if two are and `plane_normal_axis` is None
+        (a :class:`~solprop.exceptions.PlaneNormalRequiredError`, carrying the two
+        axes), or if the axis it names is not normal to ``z``.
 
     Examples
     --------
@@ -273,7 +274,7 @@ def label_rule(
             "laboratory z axis (the wave normal is along a principal axis), so "
             "either plane is principal: name its normal with plane_normal_axis"
         )
-        raise CrystalError(msg)
+        raise PlaneNormalRequiredError(msg, axes=(normal[0], normal[1]))
     return _rule("principal_plane", rotation[:, axis - 1])
 
 

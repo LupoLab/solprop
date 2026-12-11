@@ -513,8 +513,8 @@ def test_split_crossing_limit_is_the_physical_walk_off_on_the_mask():
     fastest = float(np.max(rate[occupied]))
     pairs = occupied[:, :-1] & occupied[:, 1:]
     phase = branches.k_z[:, 1, :] - beta1 * _GRID.omega
-    slow_rate = np.abs(np.diff(phase, axis=1) / np.diff(_GRID.omega))
-    assert float(np.max(slow_rate[pairs])) < fastest
+    extraordinary_rate = np.abs(np.diff(phase, axis=1) / np.diff(_GRID.omega))
+    assert float(np.max(extraordinary_rate[pairs])) < fastest
     expected = crossing.factor * crossing.width / fastest
     bucket = 10.0 ** (9.0 / 128.0)
     assert expected / bucket <= crossing.launch_limit <= expected * bucket
@@ -575,11 +575,12 @@ def test_assemble_crystal_operator_is_the_branch_operator():
     assert np.array_equal(problem.linear.phi_constant, rebuilt.phi_constant)
 
 
-def test_assemble_crystal_tables_span_the_run_margin():
+@pytest.mark.parametrize("kind", _KINDS)
+def test_assemble_crystal_tables_span_the_run_margin(kind):
     # Every table along z covers the run and the same margin past its end as the
     # linear operator: a margin other than the default reaches every one of them.
     margin = 0.3
-    problem, request = _assemble("line", margin=margin, absorber=absorber(_GRID))
+    problem, request = _assemble(kind, margin=margin, absorber=absorber(_GRID))
     validate_run(problem, request)
     span = float(problem.linear.phi_breakpoints[-1])
     assert span == _LENGTH * (1.0 + margin)
@@ -634,8 +635,10 @@ def _refuse_branch_tiles(*_args: object, **_kwargs: object):
             {"space": LineGrid(3e-4, 16), "spatial_absorber": SpatialAbsorber()},
             "collar_fraction",
         ),
+        ({"stats_spec": StatsSpec(names=("energy",))}, "statistics on the crystal"),
+        ({"launch": "outside the box"}, "outside their product box"),
     ],
-    ids=["tabulate", "dz_init", "dz_min", "transverse design"],
+    ids=["tabulate", "dz_init", "dz_min", "transverse design", "statistics", "box"],
 )
 def test_assemble_crystal_refuses_cheaply_before_the_branch_tables(
     monkeypatch, changes, match
@@ -643,6 +646,12 @@ def test_assemble_crystal_refuses_cheaply_before_the_branch_tables(
     # The refusals that need no branch table are raised before the tables are built,
     # which on a large grid take seconds to minutes and about 1.1 kB per sample.
     monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
+    if changes.get("launch") == "outside the box":
+        space = _space("line")
+        launch = _launch(space)
+        outside = int(np.flatnonzero(~crystal.product_box(space, 0.5))[0])
+        launch[outside, 1, _GRID.active_mask] = 1e-300
+        changes = {"launch": launch}
     with pytest.raises(TranslationError, match=match):
         _assemble("line", **changes)
 

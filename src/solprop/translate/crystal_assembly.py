@@ -92,6 +92,8 @@ from solprop.translate.problem import (
     Initial,
     PropagationProblem,
     Translation,
+    _refuse_crystal_launch,
+    _refuse_crystal_statistics,
     _state,
 )
 from solprop.translate.responses import CompiledResponses, compile_responses
@@ -134,9 +136,10 @@ def assemble_crystal(
 
     In order: the refusals below; the frame's group delay
     (:func:`~solprop.crystal.frame_group_delay`); on a line or Cartesian grid with a
-    `spatial_absorber`, the transverse design (SEP 40); the step sizes and the
-    propagator mode, checked as the stepper settings and the contract check them,
-    so that these refusals come before the costly tables; the branch tables
+    `spatial_absorber`, the transverse design (SEP 40); the step sizes, the
+    propagator mode, the statistics and the launch against the product box, checked
+    as the stepper settings and the contract check them, so that these refusals come
+    before the costly tables; the branch tables
     (:func:`~solprop.translate.crystal.branch_tiles`); the spectral absorber's
     rate; the dense operator
     (:func:`~solprop.translate.crystal.crystal_operator`) and the prefactor
@@ -294,7 +297,7 @@ def assemble_crystal(
         )
     dz_max, dz_init = _crossing_clamped(design, dz_max, dz_init)
     dz_min = default_dz_min(z_max) if dz_min is None else dz_min
-    PropagationProblem._check_propagator_mode(
+    PropagationProblem.check_propagator_mode(
         "crystal",
         StepperSettings(
             tableau,
@@ -309,6 +312,11 @@ def assemble_crystal(
             integrator=integrator,
         ),
     )
+    statistics = StatsSpec() if stats_spec is None else stats_spec
+    _refuse_crystal_statistics(statistics)
+    # The box half of the launch's check; the mask half needs the tables.
+    box = product_box(space, thresholds.product_margin)
+    _refuse_crystal_launch(state, box[:, np.newaxis, np.newaxis])
     branches = branch_tiles(
         medium, orientation, grid, space, frame=frame, thresholds=thresholds
     )
@@ -377,7 +385,7 @@ def assemble_crystal(
         column_weight=space.spectral_weights
         if geometry is None
         else geometry.spectral_weights,
-        product_box=product_box(space, thresholds.product_margin),
+        product_box=box,
         d_lab=hold(np.array(medium.d_lab(orientation), dtype=np.float64)),
         spectral_rate=spectral,
         transverse_rate=transverse,
@@ -428,9 +436,7 @@ def assemble_crystal(
         route=route,
         split_crossing=crossing,
     )
-    request = describe_run(
-        settings, stats=StatsSpec() if stats_spec is None else stats_spec
-    )
+    request = describe_run(settings, stats=statistics)
     _validated(problem, request)
     # After validation, as the general assembly orders it: a schedule the contract's
     # checks refuse names them.
