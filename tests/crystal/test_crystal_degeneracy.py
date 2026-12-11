@@ -33,12 +33,14 @@ from bounds import EPS, assert_within, gamma
 from builders import (
     TEST_INDEX_RANGE,
     biaxial_medium,
+    constant_index,
     polynomial_index,
     uniaxial_medium,
 )
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
+    CrystalMedium,
     CrystalOrientation,
     berreman_matrices,
     check_no_degeneracy,
@@ -332,6 +334,9 @@ def test_birefringence_crossing_in_the_band_is_refused() -> None:
     # Ordinary and extraordinary meet: every wave normal is degenerate, and the
     # one named, along the remaining principal axis, is one of them.
     assert np.count_nonzero(direction) == 1
+    # A pair that differs at the samples is a crossing, not an unstated uniaxial
+    # crystal: no hint to state one (SEP 8 section 6.3 part 1).
+    assert "CrystalMedium.uniaxial" not in message
 
 
 def test_pair_of_crossings_in_the_band_is_refused() -> None:
@@ -462,6 +467,97 @@ def _bumped(base: float, curvature: float, reference: float, *bumps):
 
 def _sample(index: float) -> float:
     return _OMEGA_MIN + index * _SPACING
+
+
+# SEP 8 section 6.3 part 1 and section 5.2: the uniaxial case is stated by passing one
+# model object for principal axes 1 and 2 (CrystalMedium.uniaxial), not recognised
+# from equal values.
+
+_AT_45_DEGREES = CrystalOrientation.from_wave_normal(np.pi / 4, 0.0)
+"""45 degrees from principal axes 1 and 3, 90 from axis 2: every axis a degenerate
+pair of principal indices could make an optic axis lies far outside the cone."""
+
+
+def _stated_uniaxial(ordinary: GlassIndex, extraordinary: GlassIndex):
+    return CrystalMedium.uniaxial(
+        ordinary=ordinary,
+        extraordinary=extraordinary,
+        chi2=np.zeros((3, 6)),
+        form="d",
+        source="no tensor",
+        symmetry_tolerance=0.0,
+    )
+
+
+def test_degeneracy_check_refuses_equal_models_that_are_distinct_objects() -> None:
+    # Two equal-valued but distinct models on axes 1 and 2 are a biaxial medium
+    # whose n_1 - n_2 vanishes everywhere: refused, with the hint to state the
+    # uniaxial case. The same values stated as uniaxial are admitted.
+    medium = biaxial_medium(1.66, 1.66, 1.55)
+    assert medium.optic_class == "biaxial"
+    message, omega, direction = _refusal(medium, _AT_45_DEGREES)
+    assert "n_1 - n_2" in message
+    assert "CrystalMedium.uniaxial" in message
+    assert "principal axis 3" in message
+    np.testing.assert_array_equal(direction, [0.0, 0.0, 1.0])  # exact: axis 3
+    # Exact: the difference is zero at every sample, so the lowest crossing is the
+    # first sample, which brentq returns as it is a zero of its bracket.
+    assert omega == _OMEGA_MIN
+    _check(_stated_uniaxial(constant_index(1.66), constant_index(1.55)), _AT_45_DEGREES)
+
+
+def test_degeneracy_check_refuses_a_unique_axis_other_than_axis_three() -> None:
+    # One object on axes 2 and 3 is not the stated uniaxial case, whose optic axis
+    # is principal axis 3: n_2 - n_3 is searched and refused like any vanishing
+    # birefringence, with the hint to relabel the axes.
+    shared = constant_index(1.66)
+    medium = biaxial_medium(1.55, shared, shared)
+    assert medium.optic_class == "biaxial"
+    message, omega, direction = _refusal(medium, _AT_45_DEGREES)
+    assert "n_2 - n_3" in message
+    assert "CrystalMedium.uniaxial" in message
+    np.testing.assert_array_equal(direction, [1.0, 0.0, 0.0])  # exact: axis 1
+    assert omega == _OMEGA_MIN  # exact, as above
+
+
+def test_degeneracy_check_sees_a_difference_between_the_samples_of_a_biaxial_pair() -> (
+    None
+):
+    # n_2 = 1.5 plus a sin^2 bump on every half interval: equal to n_1 = 1.5 at
+    # every sample and every interval midpoint, and 1e-3 apart between them. The
+    # recognition of a uniaxial pair by equality at those points took it for one and
+    # did not search it; now the pair is searched, and refused where it vanishes.
+    samples = 4
+    spacing = _ACROSS / (samples - 1)
+    half = 0.5 * spacing
+    amplitude = 1e-3
+    second = _BumpIndex(
+        name="bump",
+        source="bump",
+        wavelength_range=TEST_INDEX_RANGE,
+        citation="a test index with bumps",
+        base=1.5,
+        bumps=tuple(
+            (amplitude, _OMEGA_MIN + k * half, half) for k in range(2 * (samples - 1))
+        ),
+    )
+    medium = biaxial_medium(1.5, second, 1.7)
+    band = np.linspace(_OMEGA_MIN, _OMEGA_MAX, samples)
+    judged = np.concatenate([band, 0.5 * (band[:-1] + band[1:])])
+    principal = medium.principal_permittivity(judged)
+    # The premise, at the old recognition's 1e-14: equal at the samples and the
+    # midpoints, and apart by the bump's full height at the quarter points.
+    assert np.all(np.abs(principal[:, 0] - principal[:, 1]) <= 1e-14 * principal[:, 2])
+    quarter = medium.principal_permittivity(np.asarray(_OMEGA_MIN + 0.5 * half))
+    # sin^2(pi / 2) = 1, and a few roundings of the order-one indices, the squares
+    # and the square roots, absolute.
+    assert math.sqrt(quarter[1]) - math.sqrt(quarter[0]) == pytest.approx(
+        amplitude, abs=_INDEX_ROUNDING * 1.5, rel=0.0
+    )
+    message, omega, direction = _refusal(medium, _AT_45_DEGREES, n_band_samples=samples)
+    assert "n_1 - n_2" in message
+    np.testing.assert_array_equal(direction, [0.0, 0.0, 1.0])  # exact: axis 3
+    assert omega == _OMEGA_MIN  # exact: the first sample, a zero of the difference
 
 
 @pytest.mark.parametrize("interval", [5, 6])

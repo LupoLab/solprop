@@ -358,11 +358,18 @@ def uniaxial_medium(
 ) -> CrystalMedium:
     """Build a uniaxial crystal, optic axis along principal axis 3, as biaxial_medium.
 
-    The ordinary model serves axes 1 and 2 as one object.
+    Built by :meth:`CrystalMedium.uniaxial`, so the ordinary model serves axes 1 and 2
+    as one object and the medium's ``optic_class`` is "uniaxial".
     """
-    ordinary = _as_index(n_o)
-    return biaxial_medium(
-        ordinary, ordinary, n_e, d, symmetry_tolerance=symmetry_tolerance, chi3=chi3
+    return CrystalMedium.uniaxial(
+        ordinary=_as_index(n_o),
+        extraordinary=_as_index(n_e),
+        chi2=np.zeros((3, 6)) if d is None else d,
+        form="d",
+        source="a test tensor",
+        symmetry_tolerance=symmetry_tolerance,
+        chi3=chi3,
+        chi3_source=None if chi3 is None else "a test chi3",
     )
 
 

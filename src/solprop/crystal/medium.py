@@ -202,8 +202,10 @@ class CrystalMedium:
     ----------
     permittivity : tuple of GlassIndex
         The index models along principal axes 1, 2 and 3; their squares are the
-        principal relative permittivities. A uniaxial crystal passes its ordinary
-        model twice, for axes 1 and 2.
+        principal relative permittivities. A uniaxial crystal passes one model
+        object, its ordinary index, for axes 1 and 2 (as :meth:`uniaxial` does), and
+        its optic axis is then principal axis 3; two distinct models that happen to
+        be equal make a biaxial medium (see :attr:`optic_class`).
     chi2 : numpy.ndarray
         The tensor as given, shape (3, 6), m/V, finite, in the principal frame.
     form : {"d", "chi2"}
@@ -235,6 +237,13 @@ class CrystalMedium:
         The Kleinman defect of the given tensor when `symmetrise` is set, which is
         the size of the part discarded, relative to the largest entry; 0.0 when
         nothing was discarded.
+    optic_class : {"biaxial", "uniaxial", "isotropic"}
+        The symmetry the models state, by object identity and never by value:
+        "isotropic" if the three are one object, "uniaxial" if axes 1 and 2 share
+        one object and axis 3 has another, and "biaxial" otherwise. The optic axis of
+        a uniaxial medium is principal axis 3. The degeneracy check
+        (:func:`~solprop.crystal.gauge.check_no_degeneracy`) exempts the pair of
+        axes 1 and 2 of a uniaxial medium alone from its birefringence refusal.
 
     Raises
     ------
@@ -277,10 +286,19 @@ class CrystalMedium:
     chi3_source: str | None = None
     d: Float[np.ndarray, "3 6"] = field(init=False, repr=False)
     discarded: float = field(init=False)
+    optic_class: Literal["biaxial", "uniaxial", "isotropic"] = field(init=False)
 
     def __post_init__(self) -> None:
-        """Validate the inputs once and derive the model's tensor."""
+        """Validate the inputs once and derive the model's tensor and optic class."""
         self._check_inputs()
+        first, second, third = self.permittivity
+        # Stated by identity, never inferred from equal values (SEP 8 section 6.3
+        # part 1): two equal models that are distinct objects may differ between
+        # the frequencies at which a check could compare them.
+        optic_class: Literal["biaxial", "uniaxial", "isotropic"] = "biaxial"
+        if first is second:
+            optic_class = "isotropic" if second is third else "uniaxial"
+        object.__setattr__(self, "optic_class", optic_class)
         given = real_finite(self.chi2, "chi2", CrystalError, expected=(3, 6))
         # chi2_ijk = 2 d_ijk (SEP 8 section 4.1); the form is stated, never guessed.
         d = given / 2.0 if self.form == "chi2" else given
@@ -300,6 +318,97 @@ class CrystalMedium:
         object.__setattr__(self, "chi2", _read_only(given))
         object.__setattr__(self, "d", _read_only(d))
         object.__setattr__(self, "discarded", discarded)
+
+    @classmethod
+    def uniaxial(
+        cls,
+        *,
+        ordinary: GlassIndex,
+        extraordinary: GlassIndex,
+        chi2: Float[np.ndarray, "3 6"],
+        form: Literal["d", "chi2"],
+        source: str,
+        symmetry_tolerance: float,
+        symmetrise: bool = False,
+        chi3: float | None = None,
+        chi3_source: str | None = None,
+    ) -> "CrystalMedium":
+        """Return a uniaxial crystal, its optic axis along principal axis 3.
+
+        States the uniaxial case (SEP 8 sections 5.2 and 6.3 part 1): the medium has
+        ``permittivity=(ordinary, ordinary, extraordinary)``, one model object for
+        principal axes 1 and 2, so its :attr:`optic_class` is "uniaxial". The other
+        arguments are passed to the constructor unchanged.
+
+        Parameters
+        ----------
+        ordinary : GlassIndex
+            The ordinary index model, along principal axes 1 and 2.
+        extraordinary : GlassIndex
+            The extraordinary index model, along principal axis 3, the optic axis; a
+            model distinct from `ordinary`.
+        chi2 : numpy.ndarray
+            The tensor in the principal frame, shape (3, 6), m/V, as for the class.
+        form : {"d", "chi2"}
+            Whether `chi2` holds ``d`` or ``chi2 = 2 d``.
+        source : str
+            Where the tensor comes from; not empty.
+        symmetry_tolerance : float
+            Largest Kleinman defect accepted as symmetric, as for the class; a
+            threshold of SEP 8 Appendix E, with no default.
+        symmetrise : bool, optional
+            Whether to take the tensor's fully symmetric part. Default False.
+        chi3 : float or None, optional
+            An isotropic third-order susceptibility in m^2/V^2; None (the default)
+            for none.
+        chi3_source : str or None, optional
+            Where `chi3` comes from, required when it is given.
+
+        Returns
+        -------
+        CrystalMedium
+            The medium, with :attr:`optic_class` "uniaxial".
+
+        Raises
+        ------
+        CrystalError
+            If `ordinary` and `extraordinary` are one object, which would be an
+            isotropic medium; and as the class for the other arguments.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from solprop.crystal import CrystalMedium
+        >>> from solprop.physdata import SellmeierGlass
+        >>> def constant(n):
+        ...     return SellmeierGlass(
+        ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+        ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+        >>> medium = CrystalMedium.uniaxial(
+        ...     ordinary=constant(1.66), extraordinary=constant(1.55),
+        ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+        ...     symmetry_tolerance=0.0)
+        >>> medium.optic_class
+        'uniaxial'
+        >>> medium.permittivity[0] is medium.permittivity[1]
+        True
+        """
+        if ordinary is extraordinary:
+            msg = (
+                "extraordinary must be a model distinct from ordinary (one object for "
+                f"both is an isotropic medium), got the same object {extraordinary!r}"
+            )
+            raise CrystalError(msg)
+        return cls(
+            permittivity=(ordinary, ordinary, extraordinary),
+            chi2=chi2,
+            form=form,
+            source=source,
+            symmetry_tolerance=symmetry_tolerance,
+            symmetrise=symmetrise,
+            chi3=chi3,
+            chi3_source=chi3_source,
+        )
 
     def _check_inputs(self) -> None:
         """Refuse the inputs other than the tensor, each by name."""

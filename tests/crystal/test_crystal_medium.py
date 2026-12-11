@@ -326,6 +326,89 @@ def test_medium_keeps_a_sourced_chi3():
     assert medium.chi3_source == "a test chi3"
 
 
+# --- CrystalMedium: the stated optic class ------------------------------------------
+
+
+def test_uniaxial_constructor_builds_the_same_medium_as_passing_the_ordinary_model_twice():  # noqa: E501 - the name says what is compared
+    # SEP 8 section 5.2: CrystalMedium.uniaxial states the uniaxial case and builds
+    # the medium the ordinary constructor builds from (n_o, n_o, n_e). A tensor that
+    # needs symmetrising, so that d and discarded are not trivially zero.
+    ordinary, extraordinary = constant_index(1.5), constant_index(1.6)
+    arguments: dict[str, Any] = {
+        "chi2": _non_kleinman(),
+        "form": "chi2",
+        "source": "a test tensor",
+        "symmetry_tolerance": 1e-3,
+        "symmetrise": True,
+        "chi3": 2e-22,
+        "chi3_source": "a test chi3",
+    }
+    stated = CrystalMedium.uniaxial(
+        ordinary=ordinary, extraordinary=extraordinary, **arguments
+    )
+    twice = CrystalMedium(permittivity=(ordinary, ordinary, extraordinary), **arguments)
+    # The same models by identity, and the same derived fields: the same operations
+    # on the same input, so exact.
+    assert stated.permittivity[0] is ordinary
+    assert stated.permittivity[1] is ordinary
+    assert stated.permittivity[2] is extraordinary
+    assert np.array_equal(stated.d, twice.d)
+    assert np.array_equal(stated.chi2, twice.chi2)
+    assert stated.discarded == twice.discarded
+    assert stated.discarded > 0.0  # the premise: a part was discarded
+    assert (stated.form, stated.source) == ("chi2", "a test tensor")
+    assert stated.symmetrise is True
+    assert (stated.chi3, stated.chi3_source) == (2e-22, "a test chi3")
+    assert stated.optic_class == twice.optic_class == "uniaxial"
+
+
+_FIRST, _EQUAL, _OTHER = constant_index(1.5), constant_index(1.5), constant_index(1.6)
+"""Three models: `_EQUAL` has `_FIRST`'s values but is a distinct object."""
+
+
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        ((_FIRST, _OTHER, constant_index(1.7)), "biaxial"),
+        ((_FIRST, _FIRST, _OTHER), "uniaxial"),
+        ((_FIRST, _FIRST, _FIRST), "isotropic"),
+        ((_FIRST, _EQUAL, _OTHER), "biaxial"),
+        ((_OTHER, _FIRST, _FIRST), "biaxial"),
+        ((_FIRST, _OTHER, _FIRST), "biaxial"),
+        ((_FIRST, _EQUAL, _FIRST), "biaxial"),
+    ],
+    ids=[
+        "three-models",
+        "one-object-on-axes-1-2",
+        "one-object-on-all-axes",
+        "equal-values-distinct-objects",
+        "one-object-on-axes-2-3",
+        "one-object-on-axes-1-3",
+        "equal-values-on-all-axes",
+    ],
+)
+def test_optic_class_follows_the_identity_of_the_models(models, expected):
+    # SEP 8 sections 5.2 and 6.3 part 1: the uniaxial case is stated by passing one
+    # model object for principal axes 1 and 2, never inferred from equal values.
+    medium = CrystalMedium(**_medium_kwargs(permittivity=models))
+    assert medium.optic_class == expected
+
+
+def test_uniaxial_constructor_refuses_one_model_for_both_indices():
+    # SEP 8 section 5.2: one object for the ordinary and the extraordinary index is
+    # an isotropic medium, not a uniaxial one; refused by name.
+    index = constant_index(1.5)
+    with pytest.raises(CrystalError, match="extraordinary must be a model distinct"):
+        CrystalMedium.uniaxial(
+            ordinary=index,
+            extraordinary=index,
+            chi2=np.zeros((3, 6)),
+            form="d",
+            source="a test tensor",
+            symmetry_tolerance=1e-12,
+        )
+
+
 # --- CrystalMedium: permittivities --------------------------------------------------
 
 

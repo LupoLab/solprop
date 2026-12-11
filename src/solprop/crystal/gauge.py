@@ -89,7 +89,11 @@ _EQUAL_TO_ROUNDING = 1e-14
 
 A uniaxial model returns its two ordinary values from one model, equal exactly, or
 from two equal ones, equal to a few roundings (about 1e-16); a physical birefringence
-is above 1e-8. 1e-14 tells the two apart with room on both sides.
+is above 1e-8. 1e-14 tells the two apart with room on both sides. It places the optic
+axes at one frequency (:func:`optic_axes`) and decides whether a birefringence refusal
+carries the hint to state a uniaxial crystal; it never exempts a pair from the
+degeneracy check, which follows :attr:`CrystalMedium.optic_class
+<solprop.crystal.medium.CrystalMedium.optic_class>`.
 """
 
 _ROOT_RTOL = 4.0 * np.finfo(float).eps
@@ -227,10 +231,15 @@ def check_no_degeneracy(
         its zero by :func:`scipy.optimize.brentq`. A sample or such an extremum
         with ``|n_a - n_b| <= birefringence_tolerance`` counts as a zero too. A
         crossing is named first, the lowest; otherwise the point of least
-        ``|n_a - n_b|``. Two principal permittivities equal to a relative 1e-14 at
-        every sample and every interval midpoint are the symmetry of a uniaxial
-        crystal rather than a crossing: its optic axis is the third principal
-        axis, which (a) checks.
+        ``|n_a - n_b|``. Only the pair of axes 1 and 2 of a medium whose
+        :attr:`~solprop.crystal.medium.CrystalMedium.optic_class` is "uniaxial"
+        (one model object for both, as
+        :meth:`~solprop.crystal.medium.CrystalMedium.uniaxial` builds it) is
+        exempt: that is the symmetry of a uniaxial crystal rather than a crossing,
+        and its optic axis, principal axis 3, is what (a) checks. Two distinct
+        models are searched however equal their values, and when they are equal
+        to a relative 1e-14 at every band sample the refusal adds a hint to state
+        the uniaxial case.
 
     **What the search cannot see.** Every sample interval is searched, but the
     bounded minimiser returns one local minimum per interval: of the axis angle in
@@ -240,10 +249,10 @@ def check_no_degeneracy(
     local minimum of the same quantity that captures the search: an end of the
     interval towards which the quantity falls, a deeper or wider dip, or a flat
     stretch, on which the minimiser settles wherever its first steps land, so that
-    an excursion narrower than those steps is not seen. And a pair of
-    principal permittivities equal to a relative 1e-14 at every sample and every
-    interval midpoint is taken as the uniaxial symmetry and not searched, so a
-    difference between them elsewhere in an interval is not seen. The search is
+    an excursion narrower than those steps is not seen. The uniaxial symmetry is
+    stated, not inferred from values: no pair is skipped for being equal at the
+    points the search compares, so a pair equal there but apart between them is
+    searched like any other. The search is
     therefore not a proof for an arbitrary index model, and `n_band_samples` is to
     be chosen against the model's structure (SEP 8 Appendix E).
 
@@ -334,8 +343,8 @@ def check_no_degeneracy(
     ...     return SellmeierGlass(
     ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
     ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
-    >>> medium = CrystalMedium(
-    ...     permittivity=(constant(1.66), constant(1.66), constant(1.55)),
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.66), extraordinary=constant(1.55),
     ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
     ...     symmetry_tolerance=0.0)
     >>> thresholds = dict(  # illustrative values: SEP 8 sets none yet
@@ -457,21 +466,18 @@ def _check_birefringence(
     """Refuse a principal-index difference that vanishes or nears zero in the band.
 
     A crossing of zero is refused before a point within `tolerance` of it: the
-    lowest-frequency crossing, or, if none, the point of least ``|n_a - n_b|``. A pair
-    equal to rounding over the whole band, the ordinary pair of a uniaxial model, is
-    not a zero.
+    lowest-frequency crossing, or, if none, the point of least ``|n_a - n_b|``. The
+    ordinary pair of a uniaxial medium, stated by one model object for axes 1 and 2,
+    is not searched; `principal` (the band samples' values) only words the refusal.
     """
-    # The uniaxial symmetry is judged at the samples and the interval midpoints, so
-    # that a pair equal at every sample but apart between them is not skipped.
-    midpoints = 0.5 * (band[:-1] + band[1:])
-    judged = np.concatenate([principal, medium.principal_permittivity(midpoints)])
-    scale = _EQUAL_TO_ROUNDING * np.max(judged, axis=1)
     # (rank, |value|, omega, value, c): a crossing first, the lowest; then the
     # point of least |n_a - n_b|, which is the extremum rather than a point on its
     # flank that is also within the tolerance.
     zeros: list[tuple[int, float, float, float, int]] = []
     for a, b, c in _PAIRS:
-        if np.all(np.abs(judged[:, a] - judged[:, b]) <= scale):
+        # The stated symmetry, by identity: values equal at the points a check
+        # could compare need not be equal between them (SEP 8 section 6.3 part 1).
+        if medium.optic_class == "uniaxial" and (a, b) == (0, 1):
             continue
         difference = _index_difference(medium, a, b)
         roots, near = _zeros(difference, band, tolerance)
@@ -480,13 +486,30 @@ def _check_birefringence(
     if zeros:
         _, _, omega, value, c = min(zeros)
         a, b = (axis for axis in range(3) if axis != c)
+        hint = _uniaxial_hint(principal, a, b)
         msg = (
             f"the birefringence n_{a + 1} - n_{b + 1} must not vanish in the band, got "
             f"{value!r} at omega = {omega!r} rad/s (birefringence_tolerance = "
             f"{tolerance!r}), where principal axis {c + 1}, direction "
-            f"{_vector(np.eye(3)[c])}, is an optic axis"
+            f"{_vector(np.eye(3)[c])}, is an optic axis{hint}"
         )
         raise CrystalError(msg)
+
+
+def _uniaxial_hint(principal: np.ndarray, a: int, b: int) -> str:
+    """Return the refusal's hint to state a uniaxial crystal, or "" if it does not fit.
+
+    The hint fits a pair whose two models give equal permittivities, to a relative
+    1e-14, at every band sample: most likely one ordinary index passed as two
+    distinct objects.
+    """
+    scale = _EQUAL_TO_ROUNDING * np.max(principal, axis=1)
+    if np.any(np.abs(principal[:, a] - principal[:, b]) > scale):
+        return ""
+    return (
+        "; if the crystal is uniaxial, pass one model object for principal axes 1 and "
+        "2 (CrystalMedium.uniaxial): its optic axis is principal axis 3"
+    )
 
 
 def _index_difference(
