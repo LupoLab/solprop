@@ -38,16 +38,15 @@ from jaxtyping import Bool, Complex, Float
 from solprop._ownership import hold
 from solprop.constants import EPS0, C
 from solprop.crystal.branches import (
-    ForwardBranches,
     MaskedBranches,
     forward_branches,
     masked_branches,
 )
 from solprop.crystal.frame import CrystalFrame
-from solprop.crystal.gauge import anchor_signs, apply_gauge, check_no_degeneracy
+from solprop.crystal.gauge import apply_gauge, check_no_degeneracy
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
-from solprop.exceptions import CrystalError, TranslationError
+from solprop.exceptions import CrystalError, SignAmbiguityError, TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.linop import (
@@ -463,10 +462,11 @@ def branch_tiles(
         band and cone), :func:`~solprop.crystal.branches.forward_branches` (an anchor
         that is not separated) and :func:`~solprop.crystal.gauge.apply_gauge` (an
         anchor whose sign is ambiguous). An admitted sample whose sign is ambiguous
-        against the anchor (below ``sign_bound``, typically a field tilted with a
-        steep wave normal) is refused naming its grid column and frequency bin, its
-        ``q`` and ``omega``, its wave normal's angle from ``z`` and the remedy: a
-        larger cutoff fraction, about ``n_hi sign_bound``, or a smaller sign bound.
+        against the anchor (a cosine below ``sign_bound``) is refused naming its grid
+        column, frequency bin and branch, its ``q`` and ``omega``, its wave normal's
+        angle from ``z``, the cosine and the remedy: a larger cutoff fraction, about
+        ``n_hi sign_bound``, where the cutoff is below that (a steep wave normal),
+        otherwise a larger angular margin; or a smaller sign bound.
 
     Examples
     --------
@@ -561,14 +561,11 @@ def branch_tiles(
                 admitted=masked.admitted,
                 **thresholds.gauge_keywords(),
             )
-        except CrystalError as refusal:
-            # The gauge raises one error class for every refusal, so its
-            # sign-ambiguity refusal is told apart by its text. It is the one a grid's
-            # extent causes, so it alone is restated with the run's grid sample.
-            if "must have |e_j . e_j^a|" not in str(refusal):
-                raise
+        except SignAmbiguityError as refusal:
+            # The one refusal of the gauge a grid's extent causes: restated with the
+            # run's grid sample. Every other refusal passes through as it is.
             raise _ambiguous_sign(
-                masked, anchor, medium, thresholds, columns=tile, bins=active
+                refusal, masked, medium, thresholds, columns=tile, bins=active
             ) from refusal
         # Bins last, as the kernel's layout has them; inactive bins stay zero.
         field_map[tile, :, :, active] = np.moveaxis(gauged.electric, 1, -1)
@@ -866,7 +863,9 @@ def crystal_prefactor(
     >>> table.coefficients.shape, table.coefficients.flags.c_contiguous
     ((1, 1, 4, 2, 129), True)
     """
-    if n_modes < 1:
+    # bool is an int subclass but no count; a NumPy integer is one.
+    is_integer = isinstance(n_modes, int | np.integer) and not isinstance(n_modes, bool)
+    if not (is_integer and n_modes >= 1):
         msg = f"n_modes must be a positive integer, got {n_modes!r}"
         raise TranslationError(msg)
     span = _checked_span(z_max, margin)
@@ -881,8 +880,8 @@ def crystal_prefactor(
 
 
 def _ambiguous_sign(
+    refusal: SignAmbiguityError,
     masked: MaskedBranches,
-    anchor: ForwardBranches,
     medium: CrystalMedium,
     thresholds: CrystalThresholds,
     *,
@@ -891,39 +890,43 @@ def _ambiguous_sign(
 ) -> CrystalError:
     """Return the gauge's sign-ambiguity refusal restated with the grid's sample.
 
-    The first admitted sample and branch, in C order, whose
-    ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below ``sign_bound``: the cosine
-    :func:`~solprop.crystal.gauge.apply_gauge` refuses, in its arithmetic, so the
-    sample is the one it named. `columns` is the tile's slice of the grid's columns
-    and `bins` the active bins' indices on ``grid.omega``.
+    The gauge names the sample by its tile-local index ``(column, active bin)``;
+    `columns` is the tile's slice of the grid's columns and `bins` the active bins'
+    indices on ``grid.omega``. The remedy depends on the cause: below
+    ``cutoff_fraction = n_hi sign_bound`` the mask admits wave normals steep enough
+    to turn the field past the bound; above it the field has turned at a moderate
+    tilt, near an optic axis or under strong walk-off.
     """
+    column, position = refusal.sample
+    branch = refusal.branch
     branches = masked.branches
-    signed = anchor.electric * anchor_signs(
-        anchor.electric, tolerance=thresholds.anchor_tolerance
-    )
-    dot = np.einsum("...ij,ij->...j", branches.electric, signed)
-    norms = np.linalg.norm(branches.electric, axis=-2) * np.linalg.norm(signed, axis=-2)
-    on_mask = np.broadcast_to(masked.admitted[..., None], dot.shape)
-    cosine = np.ones_like(dot)
-    np.divide(dot, norms, out=cosine, where=on_mask)
-    flagged = np.abs(cosine) < thresholds.sign_bound
-    column, bin_, branch = (
-        int(i) for i in np.unravel_index(int(np.flatnonzero(flagged)[0]), dot.shape)
-    )
-    q_x, q_y = float(branches.k_x[column, bin_]), float(branches.k_y[column, bin_])
-    omega = float(branches.omega[column, bin_])
-    k_z = float(branches.k_z[column, bin_, branch])
+    q_x = float(branches.k_x[column, position])
+    q_y = float(branches.k_y[column, position])
+    omega = float(branches.omega[column, position])
+    k_z = float(branches.k_z[column, position, branch])
     angle = math.atan2(math.hypot(q_x, q_y), k_z)
     n_high = math.sqrt(float(np.max(medium.principal_permittivity(np.array(omega)))))
+    cutoff, bound = thresholds.cutoff_fraction, thresholds.sign_bound
+    if cutoff < n_high * bound:
+        remedy = (
+            "wave normals this steep turn the field past the bound: raise "
+            f"cutoff_fraction (now {cutoff!r}) to about n_hi sign_bound = "
+            f"{n_high * bound:.3g} (n_hi = {n_high:.4g}), so that they are off the "
+            "mask, or lower sign_bound"
+        )
+    else:
+        remedy = (
+            "the field has turned at a moderate tilt (cutoff_fraction = "
+            f"{cutoff!r} already exceeds n_hi sign_bound = {n_high * bound:.3g}, n_hi "
+            f"= {n_high:.4g}), near an optic axis or under strong walk-off: raise "
+            f"angular_margin (now {thresholds.angular_margin!r}) or lower sign_bound"
+        )
     msg = (
         f"the sign of branch {branch} at grid column {columns.start + column} and "
-        f"frequency bin {int(bins[bin_])} (q_x = {q_x!r} rad/m, q_y = {q_y!r} rad/m, "
-        f"omega = {omega!r} rad/s) is ambiguous against the anchor: its field's "
-        f"cosine with the anchor's is {float(cosine[column, bin_, branch])!r}, below "
-        f"sign_bound = {thresholds.sign_bound!r}, as its wave normal lies {angle!r} "
-        "rad from the laboratory z axis; raise cutoff_fraction (now "
-        f"{thresholds.cutoff_fraction!r}) so that wave normals this steep are off the "
-        f"mask, to about n_hi sign_bound = {n_high * thresholds.sign_bound:.3g} "
-        f"(n_hi = {n_high:.4g}), or lower sign_bound"
+        f"frequency bin {int(bins[position])} (q_x = {q_x!r} rad/m, q_y = {q_y!r} "
+        f"rad/m, omega = {omega!r} rad/s) is ambiguous against the anchor: its "
+        f"field's cosine with the anchor's is {refusal.cosine!r}, below sign_bound = "
+        f"{bound!r}, and its wave normal lies {angle!r} rad from the laboratory z "
+        f"axis; {remedy}"
     )
     return CrystalError(msg)

@@ -2502,8 +2502,9 @@ def walk_off_buckets(
     ------
     TranslationError
         If `admitted` is given with a separable operator, which reads its own
-        evanescent bins, or with a shape other than ``(n_modes, n_omega)``; and for a
-        factored coupled flow.
+        evanescent bins, with a coupled flow, whose channels add the flow's own rates,
+        or with a shape other than ``(n_modes, n_omega)``; and for a factored coupled
+        flow.
 
     Examples
     --------

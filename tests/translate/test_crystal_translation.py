@@ -27,6 +27,7 @@ import pytest
 
 from bounds import EPS, gamma
 from builders import biaxial_medium, uniaxial_medium
+from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     BRANCH_BELOW_CUTOFF,
@@ -43,7 +44,7 @@ from solprop.crystal import (
     optic_axes,
     source_map,
 )
-from solprop.exceptions import CrystalError, TranslationError
+from solprop.exceptions import CrystalError, SignAmbiguityError, TranslationError
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.translate import crystal
 from solprop.translate.linop import LinearOperator, delta_phi
@@ -517,16 +518,96 @@ def test_a_sign_ambiguous_sample_is_refused_with_its_grid_sample_and_remedy(
     sample = solve(
         np.array(_GRID.omega[bin_]), np.array(q_x[column]), np.array(q_y[column])
     )
-    angles = [
-        math.atan2(math.hypot(q_x[column], q_y[column]), float(k_z))
-        for k_z in sample.branches.k_z
-    ]
-    assert any(
-        f"lies {angle!r} rad from the laboratory z axis" in message for angle in angles
-    )
-    assert "raise cutoff_fraction (now 0.1)" in message
-    assert "n_hi sign_bound = 0.8 (n_hi = 1.6)" in message
+    # The refused branch, from the gauge on this one sample alone.
+    with pytest.raises(SignAmbiguityError) as alone:
+        apply_gauge(
+            sample.branches,
+            anchor,
+            admitted=sample.admitted,
+            anchor_tolerance=steep.anchor_tolerance,
+            sign_bound=steep.sign_bound,
+        )
+    branch = alone.value.branch
+    assert f"the sign of branch {branch} at grid column {column} " in message
+    k_z = float(sample.branches.k_z[branch])
+    angle = math.atan2(math.hypot(q_x[column], q_y[column]), k_z)
+    assert f"lies {angle!r} rad from the laboratory z axis" in message
+    assert f"cosine with the anchor's is {alone.value.cosine!r}" in message
+    assert "below sign_bound = 0.5" in message
+    # cutoff_fraction 0.1 is below n_hi sign_bound = 0.8: the steep-tilt remedy.
+    assert "raise cutoff_fraction (now 0.1) to about n_hi sign_bound = 0.8" in message
+    assert "(n_hi = 1.6)" in message
     assert "or lower sign_bound" in message
+    assert "angular_margin" not in message
+    assert isinstance(caught.value.__cause__, SignAmbiguityError)
+
+
+@pytest.mark.parametrize(
+    ("sign_bound", "steep"),
+    [
+        (0.01, False),  # cutoff 0.05 exceeds n_hi sign_bound = 1.7 x 0.01
+        (0.04, True),  # 0.05 exceeds sign_bound but not n_hi sign_bound = 0.068
+    ],
+)
+def test_a_sign_ambiguity_at_moderate_tilt_names_the_angular_margin(
+    monkeypatch, sign_bound, steep
+):
+    # SEP 8 section 6.3 part 4: where cutoff_fraction already exceeds n_hi sign_bound
+    # a steep wave normal cannot be the cause, and the remedy names angular_margin;
+    # below it, the cutoff. A real case of the first needs a field turned at moderate
+    # tilt, which the degeneracy check makes rare, so the gauge is made to refuse the
+    # second tile's sample (2, 5), branch 1; the test checks that the tile-local
+    # sample is named by its grid column and bin.
+    loose = dataclasses.replace(_THRESHOLDS, sign_bound=sign_bound)
+    gauge = crystal.apply_gauge
+    calls = []
+
+    def refuse_second_tile(*args, **kwargs):
+        calls.append(None)
+        if len(calls) == 2:
+            raise SignAmbiguityError("test", sample=(2, 5), branch=1, cosine=-0.004)
+        return gauge(*args, **kwargs)
+
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", 3 * _ACTIVE.size)
+    monkeypatch.setattr(crystal, "apply_gauge", refuse_second_tile)
+    with pytest.raises(CrystalError, match="is ambiguous against the anchor") as caught:
+        _tables(_BIAXIAL, _TILTED, _SPACE, loose)
+    message = str(caught.value)
+    column, bin_ = 3 + 2, int(_ACTIVE[5])
+    q_x, q_y = crystal.crystal_columns(_SPACE)
+    omega = _GRID.omega[bin_]
+    assert (
+        f"the sign of branch 1 at grid column {column} and frequency bin {bin_} "
+        in (message)
+    )
+    assert (
+        f"q_x = {float(q_x[column])!r} rad/m, q_y = {float(q_y[column])!r} rad/m"
+        in (message)
+    )
+    assert f"omega = {float(omega)!r} rad/s" in message
+    sample = masked_branches(
+        _BIAXIAL.permittivity_lab(np.array(omega), _TILTED),
+        np.array(omega),
+        np.array(q_x[column]),
+        np.array(q_y[column]),
+        separation_margin=loose.separation_margin,
+        cutoff_fraction=loose.cutoff_fraction,
+    )
+    k_z = float(sample.branches.k_z[1])
+    angle = math.atan2(math.hypot(q_x[column], q_y[column]), k_z)
+    assert f"lies {angle!r} rad from the laboratory z axis" in message
+    assert f"cosine with the anchor's is -0.004, below sign_bound = {sign_bound}" in (
+        message
+    )
+    if steep:
+        assert "raise cutoff_fraction (now 0.05) to about n_hi sign_bound = 0.068" in (
+            message
+        )
+        assert "angular_margin" not in message
+    else:
+        assert "raise angular_margin (now 0.05) or lower sign_bound" in message
+        assert "raise cutoff_fraction" not in message
+    assert isinstance(caught.value.__cause__, SignAmbiguityError)
 
 
 _TILE_PEAK_PER_SAMPLE = 1112.0
@@ -893,10 +974,16 @@ def test_crystal_prefactor_storage():
 
 def test_crystal_prefactor_refuses_invalid_inputs():
     # SEP 8 section 6.4: a prefactor per bin over a positive number of columns.
-    for n_modes in (0, -3):
+    # Past the import hook's checks, as production calls it: the function's own
+    # refusal is what a float or a bool meets there.
+    prefactor = unchecked(crystal.crystal_prefactor)
+    for n_modes in (0, -3, True, 2.0):
         with pytest.raises(TranslationError, match="n_modes") as refused:
-            crystal.crystal_prefactor(_GRID, n_modes, z_max=_Z_MAX, margin=_MARGIN)
-        assert repr(n_modes) in str(refused.value)
+            prefactor(_GRID, n_modes, z_max=_Z_MAX, margin=_MARGIN)
+        assert f"got {n_modes!r}" in str(refused.value)
+    # A NumPy integer is an integer.
+    table = prefactor(_GRID, np.intp(2), z_max=_Z_MAX, margin=_MARGIN)
+    assert table.coefficients.shape[2] == 2
     omega, active = _GRID.omega, _GRID.active_mask
     with pytest.raises(TranslationError, match="active") as refused:
         crystal.crystal_prefactor_values(omega, active[:-1], 0.5)
