@@ -6,7 +6,9 @@ with coincident grids those beyond the fine grid's ends wrapped back into the ba
 creating or destroying energy wherever the spectrum filled the window (a supercontinuum
 reaching both ends of its band gained energy steadily in the blue). They no longer can:
 the fine period is at least `2 (b - a)` for every band (`solprop.grid.alias_free_ffac`
-gives the least `ffac` for a given band, between 2 and 4). The state still holds the
+gives the least `ffac` for a given band, between 2 and 4). The grid is alias free for a
+cubic response only: the envelope plasma source, whose rate is not a polynomial, and a
+quintic term alias less than before but still alias. The state still holds the
 window's bins, and usually the same grid as before: with `fft_size="auto"` the size
 chooser now prices the doubled fine transform too and can round the coarse size
 differently (`(400 nm, 2 um)` about 1550 nm over 1 ps takes 1728 bins instead of 1600),

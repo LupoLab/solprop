@@ -76,7 +76,9 @@ the carrier, for $\omega_{\max}$):
 - **`ffac=4`** is the envelope default without a harmonic term. The fine grid is twice the coarse one,
   which is cropped from it, so the state holds the same window while the cubic is evaluated on a period
   of $4\Omega$: products of the window's ends, which reach $2\Omega$ beyond it, can no longer wrap back
-  into it.
+  into it. That makes the grid alias free for a cubic response only. The envelope plasma source, whose
+  rate is not a polynomial of the envelope, and any quintic term, which would need a period of three band
+  widths, alias less than at `ffac=2` but still alias.
 
 On an envelope grid with `ffac=2`, by contrast, the cubic $|A|^2A$ is evaluated without oversampling. The
 products of components near the edges of the window alias, and only the requirement that the spectrum and

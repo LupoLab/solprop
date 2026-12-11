@@ -67,12 +67,14 @@ logger = logging.getLogger(__name__)
 WINDOW_FACTOR = 1.1
 
 ENVELOPE_FFAC = 4.0
-"""The default envelope ``ffac`` without third harmonic: alias free for every band.
+"""The default envelope ``ffac`` without third harmonic: a cubic response cannot alias.
 
 A cubic response's products never wrap into the active band once the fine grid's
 period is twice the band (:func:`alias_free_ffac`, at most 4), and the coarse grid,
 which holds the state, is cropped from a fine grid twice its size: the state keeps the
 window's bins, and only the nonlinear response's temporal transforms are twice as long.
+A response that is not a cubic polynomial of the envelope (the envelope plasma source, a
+quintic term) aliases less than on the coincident grid, but is not alias free.
 """
 
 # The least field-grid ffac: the fine Nyquist frequency, ffac omega_max / 2, must reach
@@ -1895,7 +1897,10 @@ def alias_free_ffac(omega_min: float, omega_max: float, omega0: float) -> float:
     ``P >= 2 B``. So ``ffac = max(2, 2 B / span)``, between 2 and 4, since
     ``B <= 2 span``. The default, :data:`ENVELOPE_FFAC`, is 4: the coarse size divides
     the fine one, so any oversampling that keeps the state on the window's bins is at
-    least twice.
+    least twice. The rule is for a cubic response only: a quintic term's products reach
+    ``[3a - 2b, 3b - 2a]`` and need ``P >= 3 B``, and the envelope plasma source, whose
+    rate is not a polynomial of the envelope, is less aliased at this ``ffac`` than at 2
+    but not alias free.
 
     Parameters
     ----------
@@ -1971,7 +1976,8 @@ class EnvelopeGrid(TimeGrid):
         ``[a, b]`` reach ``[2a - b, 2b - a]``, and none wraps back into the band when
         the fine grid's period ``ffac * span`` is at least ``2 (b - a)``:
         :func:`alias_free_ffac`, between 2 and 4. Without third harmonic the default is
-        :data:`ENVELOPE_FFAC`, 4, alias free for every band; the coarse size must divide
+        :data:`ENVELOPE_FFAC`, 4, alias free for a cubic response for every band (not
+        for the envelope plasma source or a quintic term); the coarse size must divide
         the fine one, so the least oversampling that crops is twice, and 4 is it. With
         ``thg=True`` the default is six, which leaves room for the third harmonic.
 

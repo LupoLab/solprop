@@ -196,8 +196,17 @@ coarse grid, which holds the window; the nonlinear response is evaluated on the 
 of a band $[a,b]$ reach $[2a-b,\,2b-a]$, and none folds back into the band once the fine
 grid's period is at least $2(b-a)$: {py:func}`~solprop.grid.alias_free_ffac`, between 2 and
 4. Without third harmonic the default is {py:data}`~solprop.grid.ENVELOPE_FFAC`, 4, alias
-free for every band; the coarse size divides the fine one, so the least oversampling that
-keeps the state on the window's bins is twice. With `thg=True` the default is `ffac=6`.
+free for a cubic response for every band; the coarse size divides the fine one, so the
+least oversampling that keeps the state on the window's bins is twice. With `thg=True` the
+default is `ffac=6`.
+
+The rule is for a cubic response. The intermediate $|A|^2$ of a delayed response, such as
+Raman's, spans $[-(b-a),\,b-a]$ and just fits: its Nyquist bin holds only the product of
+the band's two feet, which the spectral collar takes to zero. A response that is not a
+cubic polynomial of the envelope is less aliased on the default grid than on the
+coincident one, but not alias free: the [envelope plasma](../media/envelope-plasma.md)
+source, whose rate is not a polynomial, and any quintic term, whose products reach
+$[3a-2b,\,3b-2a]$ and would need a fine period of $3(b-a)$.
 `ffac=2` reproduces the grids of solprop 0.4 and earlier, whose coarse and fine grids
 coincide: there a spectrum that fills the window aliases its Kerr products into it, which
 creates or destroys energy (a supercontinuum reaching both ends of the band gained energy

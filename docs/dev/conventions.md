@@ -167,9 +167,13 @@ processing shifts for display), with `ω₀ = 2πc/λ_ref`. Construction (Luna `
 - without third harmonic: `ffac = 4` (`grid.ENVELOPE_FFAC`) and `ω_hi = 1.1 ω_max`, with the
   coarse grid cropped to the window from a fine grid twice its size: a cubic response's
   products of the active band `[a, b]` reach `[2a − b, 2b − a]` and wrap into it only when
-  the fine period is below `2(b − a)` (`grid.alias_free_ffac`, at most 4). Luna, and solprop
-  0.4 and earlier, took `ffac = 2`, coincident grids, on which a band-filling spectrum
-  aliases;
+  the fine period is below `2(b − a)` (`grid.alias_free_ffac`, at most 4), so the default
+  is alias free for a cubic response; a delayed response's intermediate `|A|²` just fits
+  (its Nyquist bin holds only the product of the band's feet, which the spectral collar
+  zeroes), while the envelope plasma source (a rate that is not a polynomial) and any
+  quintic term (which needs a period of `3(b − a)`) alias less than on coincident grids but
+  still alias. Luna, and solprop 0.4 and earlier, took `ffac = 2`, coincident grids, on
+  which a band-filling spectrum aliases;
 - with third harmonic: `ffac = 6` and `ω_hi = ω_max`, with a coarse grid cropped to the active
   band through `ω_max_win` (its size an even divisor of `n_to`, not necessarily a power of
   two) and the same invariants as the field grid, plus coincidence of the time samples.
