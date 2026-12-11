@@ -52,8 +52,9 @@ them. Neither is a proposal of this SEP.
   energy. The remedy taken is a warning and the manual. An error control for that march
   is not proposed (§10).
 
-Success is judged by the identity of §4.2 holding in a test on both backends (V3), and
-on the use case by the comparison of V6.
+Success is judged by the identity of §4.2 holding in a test on both backends (V3). The
+use case's own comparison of step against planes (V6) is recorded on #1004 when it is
+run, and does not gate this SEP.
 
 ### 2. Motivation and scope
 
@@ -144,7 +145,7 @@ on this SEP's evidence, all of which was taken on such a window.
 
 - [#1004](https://github.com/LupoLab/solprop/issues/1004), the energy gain on the default
   lattice: §4.4 corrects its reading of the cause, and #1003's warning and manual text
-  answer it.
+  answer it. It stays open for the confirmation on the use case's grid (V6).
 - [#998](https://github.com/LupoLab/solprop/issues/998),
   [#988](https://github.com/LupoLab/solprop/issues/988) and
   [#991](https://github.com/LupoLab/solprop/issues/991): untouched.
@@ -518,14 +519,15 @@ new dependency.
   and 30°, compared in energy and spectrum at 45 cm. It would say whether the first
   failure at 60° was the angle, the form or the march. The default does not depend on
   it.
-- **V3 (A).** The identity (3), as a test on both backends: a lossless Kerr run with a
+- **V3 (A).** The identity (3), as a test on both backends, in #1000: a lossless Kerr run with a
   launch inside the aperture, on an adaptive march, conserves $G$ to the march's
   tolerance and never takes $F$ above $F(0)$ by more than it.
 - **V4 (B).** A band-filling Kerr march on the default grid agrees with `ffac = 6` to
   $10^{-9}$ in energy and disagrees with `ffac = 2` by more than $5\times10^{-5}$, on
   both backends; the parity catalogue's rows on the default grid. Done in #1002.
 - **V5 (B).** The timings of §4.3. Done; a device is not timed.
-- **V6 (§4.4).** The second table of §4.4 on the use case's grid, with Kerr and Raman:
+- **V6 (§4.4, not gating; recorded on #1004).** The second table of §4.4 on the use
+  case's grid, with Kerr and Raman:
   the adaptive march, the low-storage march at 1 and 2 steps an interval on the $z_p/20$
   planes, and at 1 step on $z_p/40$, over 5 cm after the transient. Compared: the energy
   drift with its uncertainty, and the spectrum and the $k_\perp$ distribution at the end,
@@ -533,7 +535,7 @@ new dependency.
   a tenth of the step's error. Decides whether §4.4's reading holds for the use case.
 
 Nothing here runs at full length in the test suite: V6, and V2 if it is run, are
-campaign measurements recorded in the phase reports.
+campaign measurements. Neither gates Final.
 
 ### 8. Documentation
 
@@ -609,9 +611,8 @@ campaign measurements recorded in the phase reports.
 Each phase is reported in Part II.
 
 1. **The fixes.** Pull requests #1000 to #1003, merged by the ruling of §3. Verifies V1,
-   V4 and V5.
-2. **Evidence.** V3's test, and V6 as a campaign run.
-3. **Final.**
+   V3, V4 and V5.
+2. **Final,** in a pull request of documentation alone, once the fixes are merged.
 
 ### 12. Open questions
 
@@ -673,6 +674,9 @@ None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
   factor (§4.1 gained that argument, and §4.2 what 45° gives up against a wider
   aperture); two windows; no statistic. The options that depended on them left §6 for
   §10, and the angle sweep (V2) is no longer required.
+- 2026-12-11: The maintainer placed the use case's comparison of step against planes
+  (V6) on #1004, not gating this SEP, confirmed the two refusals of #1001, and put the
+  identity's test (V3) in #1000. The phases reduce to the fixes and Final.
 
 ### AI review — 2026-12-11
 
