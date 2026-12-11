@@ -325,7 +325,9 @@ def test_a_line_that_crosses_zero_at_a_periodic_window_s_end_is_refused():
     # omitted period adds in phase. Read at the window's last samples the kernel looks
     # decayed; read over its last tenth it does not.
     grid = _envelope(trange=72e-12)
-    assert grid.n_to == 65536
+    # Enough fine samples that the kernel's last ones lie below the tolerance (more
+    # where the envelope grid oversamples, which only lowers them).
+    assert grid.n_to >= 65536
     period = grid.n_to * grid.dt_fine
     frequency = 2.0 * math.pi / period
     line = RamanResponse(
