@@ -698,6 +698,8 @@ MODULES = {
                 "phase_matching",
                 "feedback",
                 "labels",
+                "thresholds",
+                "frame",
             ),
         ),
     ),

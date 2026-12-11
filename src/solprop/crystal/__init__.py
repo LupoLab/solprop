@@ -65,6 +65,13 @@ object that is not a medium, an orientation or a table of branches) may raise
   :func:`~solprop.crystal.feedback.longitudinal_feedback_index`, the nonlinear index
   equivalent to the longitudinal feedback the forward model omits, per branch at normal
   incidence (sections 4.6 and 5.6).
+- **The thresholds and the frame**: :mod:`~solprop.crystal.thresholds`,
+  :class:`~solprop.crystal.thresholds.CrystalThresholds`, every threshold of SEP 8
+  Appendix E a run's translation uses, each stated by the caller, with the keywords
+  of the functions above; and :mod:`~solprop.crystal.frame`,
+  :class:`~solprop.crystal.frame.CrystalFrame`, the reference of the moving frame (a
+  branch at a wavelength or a group delay), whose group delay per length
+  :func:`~solprop.crystal.frame.frame_group_delay` returns (section 4.8).
 
 The polarisations the tensor drives are in :mod:`solprop.nonlinear.quadratic`.
 """
@@ -83,6 +90,7 @@ from solprop.crystal.branches import (
     source_map,
 )
 from solprop.crystal.feedback import longitudinal_feedback_index
+from solprop.crystal.frame import CrystalFrame, frame_group_delay
 from solprop.crystal.gauge import (
     GAUGE_RULE,
     anchor_signs,
@@ -109,6 +117,7 @@ from solprop.crystal.tensor import (
     rotate_tensor,
     symmetric_part,
 )
+from solprop.crystal.thresholds import CrystalThresholds
 
 __all__ = [
     "BRANCH_ADMITTED",
@@ -118,9 +127,11 @@ __all__ = [
     "FLUX_FORM",
     "GAUGE_RULE",
     "BranchLabel",
+    "CrystalFrame",
     "CrystalMedium",
     "CrystalMemory",
     "CrystalOrientation",
+    "CrystalThresholds",
     "ForwardBranches",
     "LabelRule",
     "MaskedBranches",
@@ -137,6 +148,7 @@ __all__ = [
     "crystal_phase_matching",
     "expand_contracted",
     "forward_branches",
+    "frame_group_delay",
     "kleinman_defect",
     "label_rule",
     "longitudinal_feedback_index",
