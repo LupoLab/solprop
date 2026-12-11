@@ -923,7 +923,7 @@ def test_crystal_operator_phase_is_the_branch_wavenumber_in_the_frame():
     omega = _GRID.omega[_ACTIVE]
     ordinary = 1.6 * omega / C
     expected = ordinary - _BETA1 * omega
-    measured = -linear.phi_constant[0, 0, _ACTIVE].imag
+    measured = -np.imag(linear.phi_constant[0, 0, _ACTIVE])
     # Class R: the Ritz root is within gamma(64) ||K|| of the eigenvalue, the solver's
     # bound of tests/crystal/test_crystal_degeneracy.py, and at q = 0 the impedance-
     # scaled Berreman matrix has ||K|| = max(1, eps_max) omega / c = n_o^2 omega / c.
