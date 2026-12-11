@@ -1920,7 +1920,9 @@ def alias_free_ffac(omega_min: float, omega_max: float, omega0: float) -> float:
     it has products over ``[2a - b, 2b - a]`` (``a``, ``b`` the band's ends), and the
     fine grid, of period ``P = ffac * span`` with ``span`` the widest relative
     frequency, wraps those beyond its ends back by ``P``; none lands in the band when
-    ``P >= 2 B``. So ``ffac = max(2, 2 B / span)``, between 2 and 4, since
+    ``P >= 2 B``; the band's ends are the spectral collar's feet, where the field is
+    zero and which the active mask excludes, so the equality ``P = 2 B`` is safe. So
+    ``ffac = max(2, 2 B / span)``, between 2 and 4, since
     ``B <= 2 span``. The default, :data:`ENVELOPE_FFAC`, is 4: the coarse size divides
     the fine one, so any oversampling that keeps the state on the window's bins is at
     least twice. The rule is for a cubic response only: a quintic term's products reach

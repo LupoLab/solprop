@@ -198,7 +198,13 @@ grid's period is at least $2(b-a)$: {py:func}`~solprop.grid.alias_free_ffac`, be
 4. Without third harmonic the default is {py:data}`~solprop.grid.ENVELOPE_FFAC`, 4, alias
 free for a cubic response for every band; the coarse size divides the fine one, so the
 least oversampling that keeps the state on the window's bins is twice. With `thg=True` the
-default is `ffac=6`.
+default is `ffac=6`. The band $[a,b]$ in the rule is the active band, whose ends are the
+spectral collar's feet, where the field is zero and which the active mask excludes, so a
+fine period of exactly $2(b-a)$ is safe. The rule is for the bare cubic on the periodic
+fine time grid: the response is then multiplied by the temporal window, which convolves
+its spectrum with the window's. A pulse that stays inside the flat part of the window is
+unaffected; one that reaches the temporal collar is not covered by the rule and needs the
+usual check that the window is wide enough.
 
 The rule is for a cubic response. The intermediate $|A|^2$ of a delayed response, such as
 Raman's, spans $[-(b-a),\,b-a]$ and just fits: its Nyquist bin holds only the product of

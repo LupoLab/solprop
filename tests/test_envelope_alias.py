@@ -63,6 +63,82 @@ def test_the_default_grid_is_alias_free_and_keeps_the_state(limits):
     assert old.n_to * old.d_omega < 2 * band
 
 
+def _cropped_cubic_and_direct_sum(ffac):
+    """Active bins' relative indices, cropped-transform cubic and direct sum on a grid.
+
+    The spectrum is random on exactly the active bins (fixed seed, unit-scale moduli),
+    zero elsewhere; the band, 400 nm to 2 um about 835 nm, is asymmetric about the
+    carrier.
+    """
+    grid = EnvelopeGrid.from_limits(
+        1.0,
+        835e-9,
+        (400e-9, 2e-6),
+        100e-15,
+        **({} if ffac is None else {"ffac": ffac}),
+    )
+    n_t, n_to, active = grid.n_t, grid.n_to, grid.active_mask
+    rng = np.random.default_rng(20261211)
+    count = int(active.sum())
+    spectrum = np.zeros(n_t, dtype=complex)
+    spectrum[active] = rng.uniform(0.5, 1.5, count) * np.exp(
+        2j * np.pi * rng.random(count)
+    )
+    # The cubic as the grid's layout implies it: pad the coarse spectrum into the fine
+    # bins (n_to / n_t keeps the coincident time samples, pad_scale), cube on the fine
+    # periodic time grid, crop back and undo the scale. The coarse spectrum of
+    # |a|^2 a is then (1/N^2) sum A_i A_j conj(A_k) with N = n_t, over i + j - k = m
+    # modulo n_to.
+    index = grid.crop_index
+    fine = np.zeros(n_to, dtype=complex)
+    fine[index] = spectrum * (n_to / n_t)
+    field = np.fft.ifft(fine)
+    cropped = np.fft.fft(np.abs(field) ** 2 * field)[index] * (n_t / n_to)
+    # The direct sum over integer relative indices, with no wrap. On the signed axis
+    # S[v - low] = A_v (length L), convolve(S, S) holds i + j at entry i + j - 2 low,
+    # and convolving with conj(S)[::-1], whose entry for k is L - 1 - (k - low), puts
+    # m = i + j - k at entry m - low + L - 1. The 1/N^2: the inverse transform's 1/N,
+    # cubed, times the N of the unnormalised forward transform of N samples.
+    relative = np.rint((grid.omega - grid.omega0) / grid.d_omega).astype(int)
+    low, high = relative[active].min(), relative[active].max()
+    length = high - low + 1
+    axis = np.zeros(length, dtype=complex)
+    axis[relative[active] - low] = spectrum[active]
+    direct = np.convolve(np.convolve(axis, axis), np.conj(axis)[::-1]) / n_t**2
+    return (
+        relative[active],
+        cropped[active],
+        direct[relative[active] - low + length - 1],
+    )
+
+
+def test_the_default_grid_gives_the_direct_sum_cubic_on_every_active_bin():
+    # The band is the active mask's: omega_min/2 < omega < 1.1 omega_max, strict at
+    # the spectral collar's feet, where the field is zero. The occupied extremes a, b
+    # therefore lie strictly inside the feet, b - a < B, so even P = 2B puts the
+    # wrapped upper product 2b - a - P below a and the lower one 2a - b + P above b:
+    # the closed-band equality case cannot reach an occupied bin.
+    relative, cropped, direct = _cropped_cubic_and_direct_sum(None)
+    scale = np.abs(direct).max()
+    error = np.abs(cropped - direct) / scale
+    # Measured 3e-16 (128 coarse and 256 fine bins, L = 103 active). Each bin sums
+    # about L^2 unit products into a value of order L, the largest one here, through
+    # three transforms of at most 256 points: eps * L * log2(256) is 2e-13, so 1e-12
+    # bounds rounding and is eleven orders below the coincident grid's alias below.
+    assert error.max() < 1e-12
+    # The band's first and last bins, where a wrapped product lands when the fine
+    # period is exactly twice the closed band b - a, are compared, carry a
+    # non-negligible direct sum (measured 0.59 and 0.40 of the largest) and agree.
+    edges = [np.argmin(relative), np.argmax(relative)]
+    assert np.all(np.abs(direct[edges]) > 0.1 * scale)
+    assert np.all(error[edges] < 1e-12)
+
+    # Non-vacuity: on the coincident grid (P about 1.24 L) wrapped products land on
+    # active bins. Measured 0.28 at most (0.22 and 0.28 at the two edges).
+    _, cropped, direct = _cropped_cubic_and_direct_sum(2.0)
+    assert np.max(np.abs(cropped - direct)) / np.abs(direct).max() > 1e-2
+
+
 @pytest.mark.parametrize(
     ("reference", "limits", "trange"),
     [
