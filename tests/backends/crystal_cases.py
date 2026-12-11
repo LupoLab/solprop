@@ -15,17 +15,31 @@ Gaussian launch on both branches whose equal-flux energy is :data:`LAUNCH_ENERGY
 On these grids the degeneracy cone (SEP 8 section 4.5) is 0, 0.033 and 0.037 rad, set
 by the lowest active frequency, far inside the optic axis's 0.4 rad less the angular
 margin, and every active sample is on the mask.
+
+A second configuration, ``off_mask=True`` (line and Cartesian only), has in-band
+samples off the mask: a 2.5 um grid, whose steep columns are evanescent or below a
+cutoff fraction of 0.9 (:data:`CUTOFF_THRESHOLDS`), in a crystal whose optic axis lies
+along laboratory x, 34 degrees outside the 55.8 degree cone that cutoff admits.
+
+The problems built with the default schedule and no absorber are cached and shared:
+every array they hold is read-only and every record frozen.
 """
 
 import functools
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
 from builders import uniaxial_medium
 from solprop.boundaries import Absorber, SpatialAbsorber
 from solprop.constants import EPS0, C
-from solprop.crystal import CrystalFrame, CrystalOrientation, CrystalThresholds
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalMedium,
+    CrystalOrientation,
+    CrystalThresholds,
+)
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.stepper import FixedSchedule, PIController
@@ -54,7 +68,7 @@ WAVELENGTH = 1030e-9
 """The pulse's and the frame's wavelength, m."""
 
 GRID = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13)
-"""256 time samples over 100 fs; active band about 0.46 to 3.9 um, ffac 6."""
+"""256 time samples over 142 fs (the 100 fs asked, rounded up); band 0.46 to 3.9 um."""
 
 
 def _kleinman_d() -> np.ndarray:
@@ -92,6 +106,47 @@ WAIST = 75e-6
 """The launch's 1/e field radius, m."""
 
 
+CUTOFF_THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none yet
+    cutoff_fraction=0.9,
+    separation_margin=1e-3,
+    angular_margin=0.05,
+    birefringence_tolerance=1e-4,
+    n_band_samples=16,
+    anchor_tolerance=1e-3,
+    sign_bound=0.5,
+    product_margin=0.5,
+)
+"""The off-mask configuration's thresholds: a cutoff of 0.9 bounds the cone at
+``arccos(0.9 / 1.6)`` = 55.8 degrees, inside the grazing incidence its grid reaches."""
+
+CUTOFF_MEDIUM = uniaxial_medium(1.6, 1.5, _kleinman_d())
+"""The off-mask configuration's crystal: constant indices, ordinary 1.6, extraordinary
+1.5."""
+
+CUTOFF_ORIENTATION = CrystalOrientation.from_wave_normal(math.pi / 2, 0.0)
+"""The optic axis along laboratory x: 90 degrees from z, clear of the cone."""
+
+CUTOFF_LAUNCH_ENERGY: dict[CrystalKind, float] = {
+    "line": 1e-6,  # J/m
+    "cartesian": 1e-12,  # J
+}
+"""The off-mask configuration's launch energy."""
+
+
+@dataclass(frozen=True)
+class CrystalCase:
+    """One configuration of a kind: what :func:`make_crystal_problem` assembles."""
+
+    space: PlaneWaveGrid | FreeGrid
+    medium: CrystalMedium
+    orientation: CrystalOrientation
+    thresholds: CrystalThresholds
+    waist: float
+    """The launch's 1/e field radius, m."""
+    energy: float
+    """The launch's equal-flux energy: J/m^2, J/m or J."""
+
+
 def crystal_space(kind: CrystalKind) -> PlaneWaveGrid | FreeGrid:
     """The transverse grid of a kind: the plane wave, a line, a 16 x 8 plane."""
     if kind == "plane_wave":
@@ -99,8 +154,36 @@ def crystal_space(kind: CrystalKind) -> PlaneWaveGrid | FreeGrid:
     return LineGrid(300e-6, 16) if kind == "line" else FreeGrid(300e-6, 16, 300e-6, 8)
 
 
+def crystal_case(kind: CrystalKind, *, off_mask: bool = False) -> CrystalCase:
+    """The configuration of a kind, the default one or the one with samples off M."""
+    if not off_mask:
+        return CrystalCase(
+            crystal_space(kind),
+            MEDIUM,
+            ORIENTATION,
+            TEST_THRESHOLDS,
+            WAIST,
+            LAUNCH_ENERGY[kind],
+        )
+    if kind == "plane_wave":
+        msg = (
+            "the off-mask configuration needs transverse columns: use kind 'line' or "
+            "'cartesian', not the plane wave's one column at q = 0"
+        )
+        raise ValueError(msg)
+    space = LineGrid(2.5e-6, 16) if kind == "line" else FreeGrid(2.5e-6, 16, 2.5e-6, 8)
+    return CrystalCase(
+        space,
+        CUTOFF_MEDIUM,
+        CUTOFF_ORIENTATION,
+        CUTOFF_THRESHOLDS,
+        1e-6,
+        CUTOFF_LAUNCH_ENERGY[kind],
+    )
+
+
 @functools.cache
-def crystal_launch(kind: CrystalKind) -> np.ndarray:
+def crystal_launch(kind: CrystalKind, *, off_mask: bool = False) -> np.ndarray:
     """The launch of a kind, (n_columns, 2, n_omega), equal-flux V/m, read-only.
 
     A Gaussian in frequency about :data:`WAVELENGTH` and in the transverse wavevector,
@@ -108,13 +191,19 @@ def crystal_launch(kind: CrystalKind) -> np.ndarray:
     the phase origin is the first sample), :data:`BRANCH_AMPLITUDES` on the two
     branches, exactly zero off the sample mask and outside the product box. Scaled
     so that ``eps0 c / 2 sum |a|^2`` times the column weight and the field grid's
-    temporal weights is :data:`LAUNCH_ENERGY`.
+    temporal weights is the case's energy.
     """
-    space = crystal_space(kind)
+    case = crystal_case(kind, off_mask=off_mask)
+    space = case.space
     tables = crystal.branch_tiles(
-        MEDIUM, ORIENTATION, GRID, space, frame=FRAME, thresholds=TEST_THRESHOLDS
+        case.medium,
+        case.orientation,
+        GRID,
+        space,
+        frame=FRAME,
+        thresholds=case.thresholds,
     )
-    box = crystal.product_box(space, TEST_THRESHOLDS.product_margin)
+    box = crystal.product_box(space, case.thresholds.product_margin)
 
     omega = GRID.omega
     centre = 2.0 * math.pi * C / WAVELENGTH
@@ -128,7 +217,7 @@ def crystal_launch(kind: CrystalKind) -> np.ndarray:
         k_squared = np.add.outer(k_y**2, k_x**2).ravel()
         # exp(+i k^(s) . r_0), r_0 the first sample: centres the beam at x = y = 0.
         offset = np.add.outer(k_y * space.y[0], k_x * space.x[0]).ravel()
-        transverse = np.exp(-k_squared * WAIST**2 / 4.0 + 1j * offset)
+        transverse = np.exp(-k_squared * case.waist**2 / 4.0 + 1j * offset)
     envelope = transverse[:, None] * spectral[None, :]
     envelope = np.where(tables.admitted & box[:, None], envelope, 0.0)
     launch = np.stack([amplitude * envelope for amplitude in BRANCH_AMPLITUDES], axis=1)
@@ -137,7 +226,7 @@ def crystal_launch(kind: CrystalKind) -> np.ndarray:
         GRID.n_omega, GRID.dt, kind="field"
     )
     energy = 0.5 * EPS0 * C * float(np.sum(weights * np.abs(launch) ** 2))
-    launch *= math.sqrt(LAUNCH_ENERGY[kind] / energy)
+    launch *= math.sqrt(case.energy / energy)
     launch.setflags(write=False)
     return launch
 
@@ -148,16 +237,41 @@ def make_crystal_problem(
     steps: int = 8,
     spatial_absorber: SpatialAbsorber | None = None,
     absorber: Absorber | None = None,
+    off_mask: bool = False,
 ) -> Translation:
-    """Assemble a `kind` crystal problem over :data:`LENGTH` on `steps` fixed steps."""
+    """Assemble a `kind` crystal problem over :data:`LENGTH` on `steps` fixed steps.
+
+    With the defaults of `steps`, `spatial_absorber` and `absorber` the problem is
+    built once per configuration and shared: it is read-only throughout.
+    `off_mask` selects the configuration with in-band samples off the mask (line and
+    Cartesian only; :func:`crystal_case`).
+    """
+    if steps == 8 and spatial_absorber is None and absorber is None:
+        return _shared_problem(kind, off_mask)
+    return _assembled(kind, off_mask, steps, spatial_absorber, absorber)
+
+
+@functools.cache
+def _shared_problem(kind: CrystalKind, off_mask: bool) -> Translation:
+    return _assembled(kind, off_mask, 8, None, None)
+
+
+def _assembled(
+    kind: CrystalKind,
+    off_mask: bool,
+    steps: int,
+    spatial_absorber: SpatialAbsorber | None,
+    absorber: Absorber | None,
+) -> Translation:
+    case = crystal_case(kind, off_mask=off_mask)
     return assemble_crystal(
         GRID,
-        crystal_space(kind),
-        MEDIUM,
-        ORIENTATION,
-        crystal_launch(kind),
+        case.space,
+        case.medium,
+        case.orientation,
+        crystal_launch(kind, off_mask=off_mask),
         frame=FRAME,
-        thresholds=TEST_THRESHOLDS,
+        thresholds=case.thresholds,
         controller=PIController(rtol=1e-8, atol=1e-14),
         save_planes=[LENGTH],
         dz_max=LENGTH,

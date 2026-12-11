@@ -25,12 +25,9 @@ import pytest
 from backends.crystal_cases import (
     GRID,
     KINDS,
-    LAUNCH_ENERGY,
-    MEDIUM,
-    ORIENTATION,
-    TEST_THRESHOLDS,
     WAVELENGTH,
-    crystal_space,
+    crystal_case,
+    crystal_launch,
     make_crystal_problem,
 )
 from bounds import assert_within, fft_bound, gamma
@@ -39,14 +36,22 @@ from crystal_route_cases import hand_route
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.boundaries import SpatialAbsorber
 from solprop.constants import C
-from solprop.crystal import apply_gauge, forward_branches, masked_branches
+from solprop.crystal import (
+    BRANCH_BELOW_CUTOFF,
+    BRANCH_EVANESCENT,
+    apply_gauge,
+    forward_branches,
+    masked_branches,
+)
 from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import BackendError, TranslationError
 from solprop.grid import EnvelopeGrid, LineGrid, PlaneWaveGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stepper import PIController
-from solprop.translate.problem import Translation, validate_run
+from solprop.translate.crystal_tables import CrystalTables
+from solprop.translate.problem import PropagationProblem, Translation, validate_run
+from solprop.translate.routes import CrystalRoute
 
 LENGTH = 1e-3
 
@@ -107,10 +112,25 @@ _EIGEN_ROUNDING = gamma(64)
 (as ``tests/crystal/test_crystal_branches.py`` bounds the flux Gram matrix)."""
 
 
-@pytest.fixture(scope="module", params=KINDS)
-def built(request) -> Translation:
-    """A valid crystal problem of each kind and its run, from the shared builder."""
-    return make_crystal_problem(request.param)
+_CASES = [(kind, False) for kind in KINDS] + [("line", True), ("cartesian", True)]
+"""Each kind's configuration, and the line and Cartesian ones with samples off M."""
+
+
+@pytest.fixture(
+    scope="module",
+    params=_CASES,
+    ids=[f"{kind}{'-off_mask' if off else ''}" for kind, off in _CASES],
+)
+def built_case(request) -> tuple[str, bool]:
+    """A configuration: its kind, and whether it is the one with samples off M."""
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def built(built_case) -> Translation:
+    """A valid crystal problem of the configuration and its run, from the builder."""
+    kind, off_mask = built_case
+    return make_crystal_problem(kind, off_mask=off_mask)
 
 
 def test_built_crystal_problem_passes_validate_run(built):
@@ -158,7 +178,7 @@ def _flux_rounding(permittivity, omega, k_x, k_y) -> float:
     return _EIGEN_ROUNDING * float(np.max(conditioning))
 
 
-def test_built_crystal_problem_launch_energy_is_equal_flux(built):
+def test_built_crystal_problem_launch_energy_is_equal_flux(built, built_case):
     # SEP 8 section 4.4: equal-flux amplitudes a_j in V/m carry the axial flux
     # eps0 c |a_j|^2 / 2 per branch. Independently of the builder's sum of |a_j|^2,
     # the branch fields are re-solved at q = 0.0 - k^(s) on the launch's samples and
@@ -170,8 +190,9 @@ def test_built_crystal_problem_launch_energy_is_equal_flux(built):
     # Both branches are launched, with different amplitudes and one phase, so the
     # cross-branch flux, which vanishes only for flux-orthogonal maps, is exercised.
     problem, _ = built
-    kind = problem.route.kind
-    space = crystal_space(kind)
+    kind, off_mask = built_case
+    case = crystal_case(kind, off_mask=off_mask)
+    space = case.space
     launch = problem.initial.field0
     n_columns = launch.shape[0]
     k_x, k_y = np.asarray(space.k_x), np.asarray(space.k_y)
@@ -180,30 +201,32 @@ def test_built_crystal_problem_launch_energy_is_equal_flux(built):
 
     column, bin_ = np.nonzero(np.any(launch != 0.0, axis=1))
     omega = GRID.omega[bin_]
-    permittivity = MEDIUM.permittivity_lab(omega, ORIENTATION)
+    permittivity = case.medium.permittivity_lab(omega, case.orientation)
     masked = masked_branches(
         permittivity,
         omega,
         q_x[column],
         q_y[column],
-        **TEST_THRESHOLDS.masked_keywords(),
+        **case.thresholds.masked_keywords(),
     )
     assert np.all(masked.admitted)
     anchor_omega = np.asarray(GRID.omega[_anchor_bin()])
     anchor = forward_branches(
-        MEDIUM.permittivity_lab(anchor_omega, ORIENTATION),
+        case.medium.permittivity_lab(anchor_omega, case.orientation),
         anchor_omega,
         np.asarray(0.0),
         np.asarray(0.0),
-        separation_margin=TEST_THRESHOLDS.separation_margin,
+        separation_margin=case.thresholds.separation_margin,
     )
     gauged = apply_gauge(
         masked.branches,
         anchor,
         admitted=masked.admitted,
-        **TEST_THRESHOLDS.gauge_keywords(),
+        **case.thresholds.gauge_keywords(),
     )
     amplitudes = launch[column, :, bin_]  # (samples, branch)
+    # Both branches carry light at the same samples: the cross-branch terms enter.
+    assert np.any(np.all(amplitudes != 0.0, axis=1))
     electric = np.zeros((n_columns, 3, GRID.n_omega), complex)
     magnetic = np.zeros((n_columns, 3, GRID.n_omega), complex)
     electric[column, :, bin_] = np.einsum("sij,sj->si", gauged.electric, amplitudes)
@@ -230,4 +253,97 @@ def test_built_crystal_problem_launch_energy_is_equal_flux(built):
     bound = _flux_rounding(permittivity, omega, q_x[column], q_y[column]) + fft_bound(
         GRID.n_t * n_columns
     )
-    assert_within(energy, LAUNCH_ENERGY[kind], bound, what=f"{kind} launch energy")
+    assert_within(energy, case.energy, bound, what=f"{kind} launch energy")
+
+
+@pytest.mark.parametrize(("kind", "minimum"), [("line", 250), ("cartesian", 2500)])
+def test_off_mask_crystal_case_has_in_band_samples_off_the_mask(kind, minimum):
+    # SEP 8 section 4.5: the off-mask configuration holds in-band samples off M, for
+    # both reasons a 2.5 um grid gives (evanescent, and below the 0.9 cutoff), at
+    # least `minimum` of them (275 and 2831 when written). The mask is re-solved at
+    # each column's q = 0.0 - k^(s) and equals the tables'.
+    problem = make_crystal_problem(kind, off_mask=True).problem
+    case = crystal_case(kind, off_mask=True)
+    tables = _tables(problem)
+    active = np.flatnonzero(GRID.active_mask)
+    k_x, k_y = np.asarray(case.space.k_x), np.asarray(case.space.k_y)
+    shape = (k_x.size * k_y.size, active.size)
+    q_x = np.broadcast_to((0.0 - np.tile(k_x, k_y.size))[:, None], shape)
+    q_y = np.broadcast_to((0.0 - np.repeat(k_y, k_x.size))[:, None], shape)
+    omega = GRID.omega[active]
+    masked = masked_branches(
+        np.broadcast_to(
+            case.medium.permittivity_lab(omega, case.orientation), (*shape, 3, 3)
+        ),
+        np.broadcast_to(omega, shape),
+        q_x,
+        q_y,
+        **case.thresholds.masked_keywords(),
+    )
+    assert np.array_equal(masked.admitted, tables.admitted[:, active])
+    reasons = np.bincount(masked.reason.ravel(), minlength=4)
+    assert reasons[BRANCH_EVANESCENT] > 0 and reasons[BRANCH_BELOW_CUTOFF] > 0
+    assert int(np.count_nonzero(~masked.admitted)) >= minimum
+    # Some of them inside the product box, where the launch could reach.
+    assert np.any(~tables.admitted[:, active] & tables.product_box[:, None])
+
+
+def _tables(problem: PropagationProblem) -> CrystalTables:
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    return route.tables
+
+
+def test_built_crystal_field_map_is_zero_off_the_mask(built):
+    # SEP 8 section 4.5: F_E = 0 exactly off M, inactive bins included.
+    problem, _ = built
+    tables = _tables(problem)
+    off = ~tables.admitted
+    assert np.all(np.moveaxis(tables.field_map, -1, 1)[off] == 0.0)
+    assert np.all(np.any(tables.field_map != 0.0, axis=(1, 2))[tables.admitted])
+
+
+def test_off_mask_crystal_case_refuses_the_plane_wave():
+    with pytest.raises(ValueError, match="needs transverse columns"):
+        make_crystal_problem("plane_wave", off_mask=True)
+
+
+def _mutable_parts(item, path: str, seen: set[int]) -> list[str]:
+    """Every writable array and unfrozen dataclass reachable from `item`."""
+    if id(item) in seen:
+        return []
+    seen.add(id(item))
+    if isinstance(item, np.ndarray):
+        return [path] if item.flags.writeable else []
+    found = []
+    if dataclasses.is_dataclass(item) and not isinstance(item, type):
+        if not type(item).__dataclass_params__.frozen:  # pyright: ignore[reportAttributeAccessIssue]
+            found.append(path)
+        for entry in dataclasses.fields(item):
+            found += _mutable_parts(
+                getattr(item, entry.name), f"{path}.{entry.name}", seen
+            )
+    elif isinstance(item, (tuple, list, dict, set)):
+        if not isinstance(item, tuple):
+            found.append(path)
+        values = item.values() if isinstance(item, dict) else item
+        for index, value in enumerate(values):
+            found += _mutable_parts(value, f"{path}[{index}]", seen)
+    return found
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_shared_crystal_problems_are_read_only(kind):
+    # The default problems are built once and shared between test modules, so none
+    # may be changed in place: every reachable array is read-only, every record frozen.
+    translation = make_crystal_problem(kind)
+    assert make_crystal_problem(kind) is translation
+    assert make_crystal_problem(kind, steps=4) is not translation
+    assert _mutable_parts(translation, "translation", set()) == []
+    assert not crystal_launch(kind).flags.writeable
+    problem = translation.problem
+    phi = problem.linear.phi_constant
+    assert phi is not None
+    for array in (problem.initial.field0, _tables(problem).field_map, phi):
+        with pytest.raises(ValueError, match="read-only"):
+            array.flat[0] = 1.0

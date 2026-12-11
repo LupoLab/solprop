@@ -396,12 +396,12 @@ def test_the_prefactor_refusal_names_what_differs(kind):
     ):
         _with_prefactor_table(problem).validate()
     # The first offending sample in (column, branch, bin) order is named: on branch
-    # 1 and, with more than one column, a column above 0, before a second sample in a
-    # later column at a lower branch and bin, so that an index read in another order
-    # names the second.
+    # 1 and, with more than one column, column 2, so that column and branch swapped
+    # differ, before a second sample in a later column at a lower branch and bin, so
+    # that an index read in another order names the second.
     active = np.flatnonzero(problem.grids.active_mask)
     if problem.shape[0] > 1:
-        first, second = (1, 1, int(active[5])), (3, 0, int(active[2]))
+        first, second = (2, 1, int(active[5])), (3, 0, int(active[2]))
     else:
         first, second = (0, 1, int(active[5])), (0, 1, int(active[7]))
     changed = _with_prefactor_ulp(problem, (second, first))
@@ -575,3 +575,44 @@ def test_crystal_collar_crossing_is_checked():
     with pytest.raises(TranslationError, match="the collar-crossing limit"):
         _run(problem, **_fixed(_LENGTH / 4))
     _run(problem, **_fixed(_LENGTH / 2**10))
+
+
+def _same_record(left: object, right: object) -> bool:
+    """Whether two records hold the same values, arrays bit for bit, recursively."""
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return (
+            isinstance(left, np.ndarray)
+            and isinstance(right, np.ndarray)
+            and left.dtype == right.dtype
+            and np.array_equal(left, right)
+        )
+    if dataclasses.is_dataclass(left) and not isinstance(left, type):
+        return type(left) is type(right) and all(
+            _same_record(getattr(left, entry.name), getattr(right, entry.name))
+            for entry in dataclasses.fields(left)
+        )
+    if isinstance(left, tuple) and isinstance(right, tuple):
+        return len(left) == len(right) and all(
+            map(_same_record, left, right, strict=True)
+        )
+    return left == right
+
+
+def test_with_design_places_a_design_as_the_assembly_does():
+    # SEP 40 on the crystal route: the design attached by hand above is the one the
+    # assembly attaches, so the budget and collar tests read the assembly's operator.
+    assembled = make_crystal_problem(
+        "line", spatial_absorber=SpatialAbsorber(real_space=False)
+    ).problem
+    route = assembled.route
+    assert isinstance(route, CrystalRoute) and route.transverse is not None
+    assert np.any(route.tables.transverse_rate != 0.0)
+    attached = _with_design(_problem("line"), route.transverse)
+    attached_route = attached.route
+    assert isinstance(attached_route, CrystalRoute)
+    assert _same_record(attached.linear.phi_constant, assembled.linear.phi_constant)
+    assert _same_record(
+        attached_route.tables.transverse_rate, route.tables.transverse_rate
+    )
+    assert _same_record(attached_route.tables.column_weight, route.tables.column_weight)
+    assert _same_record(attached_route.transform, route.transform)
