@@ -21,6 +21,8 @@ import warnings
 import numpy as np
 import pytest
 
+from solprop import fourier
+from solprop.constants import C
 from solprop.driver import SimulationSettings
 from solprop.driver.simulation import Simulation
 from solprop.exceptions import ConvergenceError, MaterialRangeWarning
@@ -29,9 +31,15 @@ from solprop.nonlinear.responses import KerrResponse
 from solprop.physdata import fused_silica
 from solprop.physdata.nonlinear_data import chi3_from_n2
 from solprop.pulses import GaussianPulse, SpatialPulse
-from solprop.spatial import SpatialMedium
+from solprop.spatial import (
+    NONLINEAR_APERTURE,
+    SpatialFlux,
+    SpatialMedium,
+    spatial_energy,
+)
 from solprop.stats import StatsSpec
 from solprop.stepper import LowStorageRungeKutta
+from solprop.stepper.controller import PIController
 from solprop.stepper.schedule import FixedSchedule
 
 BACKENDS = [
@@ -111,3 +119,91 @@ def test_a_grid_inside_the_aperture_runs_as_with_the_exact_prefactor(backend):
     _, bounded = _run(backend, None, 100e-6, power=1e6)
     _, exact = _run(backend, math.pi / 2, 100e-6, power=1e6)
     assert np.array_equal(bounded, exact)
+
+
+def _weighted_energies(backend):
+    """Return the reported energy ``F`` and the weighted ``G`` at each saved plane.
+
+    A tight beam (0.6 um, 4 MW) in a lossless, dispersionless medium of index 1.45, its
+    launch emptied beyond the aperture, through 10 um of Kerr response on the adaptive
+    march with no absorber. ``F`` sums each propagating column's flux ``f``; ``G`` sums
+    ``f / w`` with ``w = x**2 (3 - 2 x)``, ``x = Re k_z / a``, beyond the aperture's
+    edge ``a = cos(45 deg) k`` (formed here from ``k`` and ``k_r``, not from the
+    operator under test).
+    """
+    index, length = 1.45, 10e-6
+    grid = EnvelopeGrid.from_limits(
+        length, WAVELENGTH, (1.0e-6, 1.15e-6), 0.6e-12, thg=False
+    )
+    space = RadialGrid(20e-6, 64)
+    medium = SpatialMedium(index)
+    wavenumber = index * np.maximum(np.asarray(grid.omega), 0.0) / C
+    square = wavenumber[None, :] ** 2 - (space.k_r**2)[:, None]
+    propagating = (square > 0) & np.asarray(grid.active_mask)[None, :]
+    kappa = np.sqrt(np.where(propagating, square, 1.0))
+    edge = math.cos(NONLINEAR_APERTURE) * wavenumber[None, :]
+    x = kappa / np.where(edge > 0, edge, 1.0)
+    weight = np.where(x < 1, x * x * (3 - 2 * x), 1.0)
+    pulse = GaussianPulse(wavelength=WAVELENGTH, fwhm=0.1e-12, energy=1.0)
+    field = (
+        np.exp(-((space.k_r * 0.6e-6) ** 2) / 4)[:, None, None]
+        * np.asarray(pulse.build(grid)).reshape(-1)[None, None, :]
+    )
+    # Nothing is launched beyond the aperture, so G starts equal to F.
+    field = field * (propagating & (x >= 1))[:, None, :]
+    flux = SpatialFlux.resolve(grid, space, medium)
+    field = field * np.sqrt(4e6 * 0.1e-12 / spatial_energy(field, flux))
+    settings = SimulationSettings(
+        n_save=5,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        stats=StatsSpec(names=("energy",)),
+        boundary_check=None,
+        spatial_absorber=False,
+        backend=backend,
+    )
+    simulation = Simulation.from_free(
+        grid,
+        space,
+        medium,
+        [KerrResponse(chi3_from_n2(2.7e-20, index), thg=False)],
+        field,
+        settings=settings,
+        noise=None,
+        absorber=False,
+    )
+    planes = np.asarray(simulation.run(progress="none")["field"])
+    measure = (
+        space.spectral_weights[:, None]
+        * fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[None, :]
+        * np.real(flux.admittance())
+    )
+    column = measure * np.sum(np.abs(planes) ** 2, axis=2)
+    reported = np.sum(column, axis=(1, 2), where=propagating)
+    weighted = np.sum(column / weight, axis=(1, 2), where=propagating)
+    return reported, weighted
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_lossless_response_conserves_the_weighted_energy(backend):
+    # With the source factor w <= 1 beyond the aperture, a lossless instantaneous
+    # response conserves G = sum f / w, where the exact prefactor conserves the
+    # reported energy F = sum f (the free-space model page). For a launch inside the
+    # aperture G(0) = F(0), so F never rises above its launch value: it lies below it
+    # by G - F, the weighted energy the response has sent beyond the aperture.
+    reported, weighted = _weighted_energies(backend)
+    assert weighted[0] == pytest.approx(reported[0], rel=1e-14)
+    # G holds to the march's tolerance over its steps, plus the small share of the
+    # evanescent columns, which take the clamped prefactor: 1.6e-7 on numpy_ref.
+    assert np.max(np.abs(weighted / weighted[0] - 1)) < 1e-6
+    # F moves by far more, and only downward: 2.9e-4 at the first plane, part of
+    # which comes back by the last (8.9e-5). The test is not vacuous: were w one, G
+    # would be F and fail the bound above three hundred times over.
+    change = reported / reported[0] - 1
+    assert np.min(change) < -1e-4
+    assert np.max(change) < 1e-6
+    assert change[-1] > np.min(change) + 1e-4
+    # What F has lost is what the columns beyond the aperture hold, weighted.
+    assert np.allclose(
+        (weighted - reported) / reported[0], -change, rtol=0.0, atol=1e-6
+    )
