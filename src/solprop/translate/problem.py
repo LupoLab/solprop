@@ -841,9 +841,78 @@ class PropagationProblem:
                 f"grids.active_mask; {stray} sample(s) are admitted at inactive bins"
             )
             raise TranslationError(msg)
+        self._check_crystal_operator(tables)
         self._check_crystal_launch(tables)
         if run is not None:
             _refuse_crystal_statistics(run.stats)
+
+    def _check_crystal_operator(self, tables: CrystalTables) -> None:
+        """Check the operator carries its tables' rates and group delay (SEP 8 6.4).
+
+        Exactly what the tables fix, in the bits
+        :func:`~solprop.translate.crystal.crystal_operator` builds from them: ``D =
+        -alpha_E - (alpha_T[c] + alpha_S[b]) / 2`` in the active band off the mask,
+        ``-alpha_S[b] / 2`` outside it, and on the mask the real part ``-(alpha_T[c] +
+        alpha_S[b]) / 2``, which is exact there because the frame's difference is real
+        and its product with ``-i`` has a real part of zero. On the mask the imaginary
+        part, ``-(k_z - beta1 omega)``, is not in the tables. ``linear.beta1`` is a
+        constant table of ``tables.beta1``.
+        """
+        linear = self.linear
+        beta1 = linear.beta1
+        if beta1 is None:
+            msg = (
+                "the crystal route's linear.beta1 is None; it must be a constant table "
+                f"of tables.beta1 = {tables.beta1!r} s/m"
+            )
+            raise TranslationError(msg)
+        coefficients = beta1.coefficients
+        if np.any(coefficients[:, 1:] != 0.0):
+            msg = (
+                "the crystal route's linear.beta1 must be constant along z, a table of "
+                f"tables.beta1 = {tables.beta1!r} s/m; it has coefficients of degree "
+                "1 or more that are not zero"
+            )
+            raise TranslationError(msg)
+        differ = np.flatnonzero(coefficients[:, 0] != tables.beta1)
+        if differ.size:
+            msg = (
+                "the crystal route's linear.beta1 must equal tables.beta1 = "
+                f"{tables.beta1!r} s/m; interval {int(differ[0])} holds "
+                f"{float(coefficients[differ[0], 0])!r}"
+            )
+            raise TranslationError(msg)
+        phi = linear.phi_constant
+        assert phi is not None
+        active = self.grids.active_mask
+        # (n_modes, 1, n_omega) over the branches, as crystal_operator forms it.
+        half = ((tables.transverse_rate[:, None] + tables.spectral_rate[None, :]) / 2)[
+            :, None, :
+        ]
+        admitted = tables.admitted[:, None, :]
+        real = np.where(admitted, -half, -tables.evanescent_rate - half)
+        real = np.where(active, real, -tables.spectral_rate / 2)
+        differ = (np.real(phi) != real) | (~admitted & (np.imag(phi) != 0.0))
+        if not np.any(differ):
+            return
+        column, branch, bin_ = (int(index) for index in np.argwhere(differ)[0])
+        expected = complex(real[column, 0, bin_])
+        if not active[bin_]:
+            place, shown = "outside the active band", repr(expected)
+        elif tables.admitted[column, bin_]:
+            place, shown = "on the mask", f"a real part of {expected.real!r}"
+        else:
+            place, shown = "in the active band off the mask", repr(expected)
+        msg = (
+            "the crystal route's linear.phi_constant must be what its tables give, "
+            "exactly: -evanescent_rate - (transverse_rate[c] + spectral_rate[b]) / 2 "
+            "in the active band off the mask, -spectral_rate[b] / 2 outside it, and a "
+            "real part of -(transverse_rate[c] + spectral_rate[b]) / 2 on the mask; "
+            f"{int(np.count_nonzero(differ))} sample(s) are not, the first (column "
+            f"{column}, branch {branch}, bin {bin_}, {place}) holds "
+            f"{complex(phi[column, branch, bin_])!r}, expected {shown}"
+        )
+        raise TranslationError(msg)
 
     def _check_crystal_prefactor(self) -> None:
         """Check the crystal prefactor is the one of its bins, exactly (SEP 8 6.4).

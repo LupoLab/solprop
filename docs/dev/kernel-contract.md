@@ -124,8 +124,9 @@ the grid's own weights. In this release `numpy_ref` executes the crystal route a
 `validate` holds a crystal problem to its tables: two polarisation slots, a field grid,
 no noise, no response beside the χ⁽²⁾ tensor (`response_order` of the accumulation
 stage alone), an `omega_window` of ones (no polarisation taper), the dense constant
-operator of §3 with no power weight, the constant prefactor of §3 exactly, a mask
-false at every inactive bin, and `initial.field0` exactly zero off the mask and outside
+operator of §3 with no power weight, whose values its tables fix exactly (below: the
+real part on the mask, the whole value off it, and `beta1` a constant table of
+`tables.beta1`), the constant prefactor of §5 exactly, a mask false at every inactive bin, and `initial.field0` exactly zero off the mask and outside
 the product box, the refusal naming the count of such samples and their share of
 `sum |a|^2`. `validate_run` refuses any statistic until the route defines its own.
 `split_crossing`'s buckets are read on the mask (`translate.linop.walk_off_buckets`

@@ -452,17 +452,30 @@ def _first_admitted(problem: PropagationProblem, *, in_box: bool) -> tuple[int, 
 def _drop_from_mask(
     problem: PropagationProblem, column: int, bin_: int
 ) -> PropagationProblem:
-    """The problem with one sample left off the mask, its field map zeroed there."""
+    """The problem with one sample left off the mask, as the translation leaves one.
+
+    Its field map is zeroed there and its operator is the evanescent cap's.
+    """
     route = problem.route
     assert isinstance(route, CrystalRoute)
-    admitted = route.tables.admitted.copy()
+    tables = route.tables
+    admitted = tables.admitted.copy()
     admitted[column, bin_] = False
-    field_map = route.tables.field_map.copy()
+    field_map = tables.field_map.copy()
     field_map[column, :, :, bin_] = 0.0
+    phi = problem.linear.phi_constant
+    assert phi is not None
+    phi = phi.copy()
+    half = (tables.transverse_rate[column] + tables.spectral_rate[bin_]) / 2
+    phi[column, :, bin_] = -tables.evanescent_rate - half
     tables = dataclasses.replace(
-        route.tables, admitted=_held(admitted), field_map=_held(field_map)
+        tables, admitted=_held(admitted), field_map=_held(field_map)
     )
-    return dataclasses.replace(problem, route=dataclasses.replace(route, tables=tables))
+    return dataclasses.replace(
+        problem,
+        route=dataclasses.replace(route, tables=tables),
+        linear=dataclasses.replace(problem.linear, phi_constant=_held(phi)),
+    )
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -524,6 +537,195 @@ def test_a_power_weight_is_refused_on_every_crystal_kind(kind):
         TranslationError, match="power_weight must be absent on a crystal route"
     ):
         weighted.validate()
+
+
+def _with_tables(problem: PropagationProblem, **changes: object) -> PropagationProblem:
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    tables = dataclasses.replace(route.tables, **changes)
+    return dataclasses.replace(problem, route=dataclasses.replace(route, tables=tables))
+
+
+def _with_phi(
+    problem: PropagationProblem, sample: tuple[int, int, int], value: complex
+) -> PropagationProblem:
+    phi = problem.linear.phi_constant
+    assert phi is not None
+    phi = phi.copy()
+    phi[sample] = value
+    linear = dataclasses.replace(problem.linear, phi_constant=_held(phi))
+    return dataclasses.replace(problem, linear=linear)
+
+
+def _operator_refusal(
+    problem: PropagationProblem, changed: PropagationProblem, sample: tuple[int, ...]
+) -> str:
+    """The refusal's naming of `sample`, its held and expected values, from `changed`.
+
+    The expected value is formed here from the changed tables, as SEP 8 section 6.4
+    states the operator: on the mask only its real part is fixed by the tables.
+    """
+    route = changed.route
+    assert isinstance(route, CrystalRoute)
+    tables = route.tables
+    phi = changed.linear.phi_constant
+    assert phi is not None
+    column, branch, bin_ = sample
+    half = (tables.transverse_rate[column] + tables.spectral_rate[bin_]) / 2
+    if not problem.grids.active_mask[bin_]:
+        place, expected = (
+            "outside the active band",
+            repr(complex(-tables.spectral_rate[bin_] / 2)),
+        )
+    elif tables.admitted[column, bin_]:
+        place, expected = "on the mask", f"a real part of {float(-half)!r}"
+    else:
+        place = "in the active band off the mask"
+        expected = repr(complex(-tables.evanescent_rate - half))
+    return (
+        f"the first (column {column}, branch {branch}, bin {bin_}, {place}) holds "
+        f"{complex(phi[sample])!r}, expected {expected}"
+    )
+
+
+def _first_off_mask(problem: PropagationProblem) -> tuple[int, int]:
+    """The first in-band ``(column, bin)`` off the mask, in C order."""
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    off = ~route.tables.admitted & problem.grids.active_mask
+    column, bin_ = np.argwhere(off)[0]
+    return int(column), int(bin_)
+
+
+@pytest.mark.parametrize(
+    ("kind", "change"),
+    [
+        ("plane_wave", "spectral_rate"),
+        ("line", "spectral_rate"),
+        ("cartesian", "spectral_rate"),
+        ("line", "transverse_rate"),
+        ("line", "evanescent_rate"),
+        ("cartesian", "evanescent_rate"),
+    ],
+)
+def test_the_operator_must_carry_its_tables_rates(kind, change):
+    # SEP 8 section 6.4: D is -alpha_E - (alpha_T[c] + alpha_S[b]) / 2 in the band off
+    # M, -alpha_S[b] / 2 outside it, and of real part -(alpha_T + alpha_S) / 2 on M,
+    # exactly as crystal_operator builds it from the same bits. Tables whose rates
+    # differ from the operator's are refused, naming the first sample in (column,
+    # branch, bin) order, its value and the one the tables give. The evanescent cap
+    # reaches only samples off the mask, so it is changed on the off-mask cases; the
+    # transverse ramp is the design's, so the design changes with the tables.
+    off_mask = change == "evanescent_rate"
+    problem = (
+        make_crystal_problem(kind, off_mask=True).problem
+        if off_mask
+        else _problem(kind)
+    )
+    if change == "transverse_rate":
+        problem = _with_design(problem, _ramp_design(problem.shape[0], 50.0))
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    tables = route.tables
+    if change == "transverse_rate":
+        assert route.transverse is not None
+        ramp = _held(tables.transverse_rate + 1.0)
+        design = dataclasses.replace(route.transverse, ramp_rate=ramp)
+        changed = dataclasses.replace(
+            problem,
+            route=dataclasses.replace(
+                route,
+                tables=dataclasses.replace(tables, transverse_rate=ramp),
+                transverse=design,
+            ),
+        )
+    else:
+        value = {
+            "spectral_rate": lambda: _held(tables.spectral_rate + 5.0),
+            "evanescent_rate": lambda: tables.evanescent_rate * 1e3,
+        }[change]()
+        changed = _with_tables(problem, **{change: value})
+    if off_mask:
+        column, bin_ = _first_off_mask(problem)
+        first = (column, 0, bin_)
+    elif change == "transverse_rate":  # outside the band the ramp does not enter
+        first = (0, 0, int(np.flatnonzero(problem.grids.active_mask)[0]))
+    else:
+        first = (0, 0, 0)  # every sample's rate changed: the first is the first
+    with pytest.raises(TranslationError, match=r"linear\.phi_constant") as caught:
+        changed.validate()
+    assert _operator_refusal(problem, changed, first) in str(caught.value)
+
+
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_the_operator_refusal_reaches_every_region_by_one_ulp(kind):
+    # SEP 8 section 6.4: one ulp off D's real part on the mask, its value off the mask
+    # in the band, its imaginary part there, or its value outside the band, is
+    # refused, naming the sample; on the mask the imaginary part, -(k_z - beta1
+    # omega), is not fixed by the tables and one ulp there passes.
+    problem = make_crystal_problem(kind, off_mask=True).problem
+    phi = problem.linear.phi_constant
+    assert phi is not None
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    column, bin_ = _first_admitted(problem, in_box=True)
+    on_mask = (column, 1, bin_)
+    value = phi[on_mask]
+    assert value.real == 0.0
+    _with_phi(
+        problem, on_mask, complex(value.real, np.nextafter(value.imag, 0.0))
+    ).validate()
+    column, bin_ = _first_off_mask(problem)
+    inactive = int(np.flatnonzero(~problem.grids.active_mask)[-1])
+    off_value = phi[column, 1, bin_]
+    outside = phi[column, 0, inactive]
+    for sample, changed_value in (
+        # No rate reaches this sample (asserted below), so the real part is zero:
+        # one ulp below it is the smallest negative subnormal.
+        (on_mask, complex(np.nextafter(value.real, -np.inf), value.imag)),
+        ((column, 1, bin_), complex(np.nextafter(off_value.real, 0.0), 0.0)),
+        ((column, 1, bin_), complex(off_value.real, 5e-324)),
+        ((column, 0, inactive), complex(np.nextafter(outside.real, -np.inf), 0.0)),
+    ):
+        changed = _with_phi(problem, sample, changed_value)
+        with pytest.raises(TranslationError, match=r"linear\.phi_constant") as caught:
+            changed.validate()
+        message = str(caught.value)
+        assert "1 sample(s) are not" in message
+        assert _operator_refusal(problem, changed, sample) in message
+
+
+def test_the_operator_must_move_at_the_tables_group_delay():
+    # SEP 8 section 6.4: the frame term is beta1 omega with the tables' beta1, a
+    # constant table along z. A beta1 one ulp from the tables', a table that varies
+    # along z, and none at all are each refused, naming what they hold.
+    problem = _problem("line")
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    beta1 = route.tables.beta1
+    shifted = float(np.nextafter(beta1, np.inf))
+    with pytest.raises(TranslationError, match=r"linear\.beta1") as caught:
+        _with_tables(problem, beta1=shifted).validate()
+    assert f"tables.beta1 = {shifted!r}" in str(caught.value)
+    assert f"holds {beta1!r}" in str(caught.value)
+    table = problem.linear.beta1
+    assert table is not None
+    coefficients = np.zeros((table.coefficients.shape[0], 2))
+    coefficients[:, 0] = beta1
+    coefficients[:, 1] = 1e-20
+    sloped = dataclasses.replace(
+        table,
+        coefficients=_held(coefficients),
+        degrees=_held(np.ones_like(table.degrees)),
+    )
+    with pytest.raises(TranslationError, match="constant along z"):
+        dataclasses.replace(
+            problem, linear=dataclasses.replace(problem.linear, beta1=sloped)
+        ).validate()
+    with pytest.raises(TranslationError, match=r"linear\.beta1 is None"):
+        dataclasses.replace(
+            problem, linear=dataclasses.replace(problem.linear, beta1=None)
+        ).validate()
 
 
 def _ramp_design(n_columns: int, peak: float) -> SpatialAbsorberDesign:
