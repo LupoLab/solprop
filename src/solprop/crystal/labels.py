@@ -20,7 +20,9 @@ direction:
 :func:`label_rule` fixes the direction once for a medium and orientation, as a
 :class:`LabelRule`; :func:`root_of_label` returns the root index of a labelled branch
 at every sample of a branch table. Elsewhere in a biaxial crystal no polarisation is
-fixed by the crystal's symmetry, and the labels are refused.
+fixed by the crystal's symmetry, and the labels are refused. A principal-plane label
+at a wave vector out of the plane names the nearer polarisation, which means
+something only away from an optic axis (:func:`root_of_label`, Notes).
 
 The rotation ``R`` of :class:`~solprop.crystal.medium.CrystalOrientation` maps
 principal components to laboratory ones, ``v_lab = R v_principal``, as
@@ -163,7 +165,9 @@ def label_rule(
       axis lies in a principal plane, that is when a principal axis is normal to
       ``z`` (its ``z`` component at most 1e-12, a rounding constant); the direction
       is that axis. Along a principal axis two axes are normal to ``z`` and either
-      plane is principal: `plane_normal_axis` then names the plane's normal.
+      plane is principal: `plane_normal_axis` then names the plane's normal. At a
+      wave vector out of the plane the labels name the nearer polarisation, and
+      mean something only away from an optic axis (:func:`root_of_label`, Notes).
 
     Parameters
     ----------
@@ -328,11 +332,29 @@ def root_of_label(
     between are equal. Near one, the index follows the polarisation as the solver
     resolves it.
 
+    For a principal-plane rule at a wave vector with a component ``q_out`` out of
+    the plane (``k_y`` for ``phi = 0`` and ``psi = 0``), neither polarisation lies
+    exactly in or normal to the plane, and the label names the branch with the
+    nearer one. Near an optic axis the polarisations bisect the angles between the
+    planes through the wave vector and the two optic axes, so they turn from the
+    plane by about ``atan(|q_out| / (k |delta|)) / 2``, with ``delta`` the in-plane
+    angle from the axis and ``k`` the wavenumber. The label is therefore meaningful
+    while the wave normal is further from an optic axis than about
+    ``|q_out| / k``; within that distance the two polarisations approach 45
+    degrees from the plane (the conical point), the choice rests on margins
+    of rounding size, and the label carries no physical meaning. No continuous
+    polarisation label exists around a conical point. A propagation run keeps
+    every admitted wave normal away from the optic axes by its degeneracy check
+    (:func:`~solprop.crystal.gauge.check_no_degeneracy`), which is what makes the
+    labels usable over a grid of ``q``.
+
     A vanishing column decides nothing and divides nothing: where either column
-    vanishes, branch 0 takes ``rule.labels[0]``. Off the mask of
-    :func:`~solprop.crystal.branches.masked_branches` both columns vanish, so such
-    a sample gives index 0 for ``rule.labels[0]`` and 1 for ``rule.labels[1]``;
-    the index there names no branch.
+    vanishes, branch 0 takes ``rule.labels[0]``, whatever the other column. The
+    solvers never return a single vanishing column: off the mask of
+    :func:`~solprop.crystal.branches.masked_branches` both vanish together, so such
+    a sample gives index 0 for ``rule.labels[0]`` and 1 for ``rule.labels[1]``,
+    and the index there names no branch. A caller holding a masked table combines
+    the index with :attr:`~solprop.crystal.branches.MaskedBranches.admitted`.
 
     Examples
     --------

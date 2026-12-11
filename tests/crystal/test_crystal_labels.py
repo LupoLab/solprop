@@ -29,6 +29,10 @@ from builders import biaxial_medium, constant_index, scaled_berreman, uniaxial_m
 from runtime_types import unchecked
 from solprop.constants import C
 from solprop.crystal import (
+    BRANCH_ADMITTED,
+    BRANCH_BELOW_CUTOFF,
+    BRANCH_CROWDED,
+    BRANCH_EVANESCENT,
     CrystalMedium,
     CrystalOrientation,
     ForwardBranches,
@@ -59,6 +63,10 @@ _EIGEN_ROUNDING = gamma(64)
 # (n_a the other in-plane index): theta = 0.832 rad for both triples below.
 _NORMAL_AXIS_2 = (1.5, 1.6, 1.7)
 _NORMAL_AXIS_1 = (1.6, 1.5, 1.7)
+_OPTIC_AXIS = float(
+    np.arcsin(np.sqrt((1 / 1.5**2 - 1 / 1.6**2) / (1 / 1.5**2 - 1 / 1.7**2)))
+)
+"""The optic axis's angle from axis 3 in the 1-3 plane of _NORMAL_AXIS_2, rad."""
 
 
 def _solve(medium: CrystalMedium, orientation, k_x=0.0, k_y=0.0) -> ForwardBranches:
@@ -280,27 +288,121 @@ def test_root_of_label_compares_unit_fields_and_ignores_their_signs():
         assert int(root_of_label(rule, swapped, "ordinary")) == 1
 
 
+def _extraordinary_k_y(n_o: float, n_e: float, theta: float, root: float) -> float:
+    """Return the k_y (1/m) at which the extraordinary root is `root` omega / c."""
+    # With q = (0, k_y) at phi = psi = 0 the optic axis c = (-sin, 0, cos) in the lab
+    # has k . c = k_z cos(theta), so the extraordinary surface
+    # (|k|^2 - (k . c)^2) / n_e^2 + (k . c)^2 / n_o^2 = k0^2 gives
+    # k_z^2 (sin^2/n_e^2 + cos^2/n_o^2) = k0^2 - k_y^2 / n_e^2: roots +-k_z, so the
+    # signed separation is twice the forward root.
+    weight = np.sin(theta) ** 2 / n_e**2 + np.cos(theta) ** 2 / n_o**2
+    return float(n_e * _K0 * np.sqrt(1.0 - root**2 * weight))
+
+
 def test_vanishing_columns_leave_the_first_label_on_branch_0():
     # The documented choice for a masked table: off the mask both columns are zero,
-    # which decides nothing, so the first label takes index 0 and the second index
-    # 1, without a division by zero.
-    medium = uniaxial_medium(1.66, 1.55)
-    orientation = CrystalOrientation.from_wave_normal(0.6, 0.0)
+    # whatever the reason, which decides nothing, so the first label takes index 0
+    # and the second index 1, without a division by zero. The samples are, in
+    # order, admitted (q = 0), below the cutoff (extraordinary root 0.05 omega / c),
+    # crowded (root 0.2, separation 0.4 < 0.5) and evanescent (|q| = 2 omega / c);
+    # the extraordinary root (n_e < n_o) is the smaller forward root throughout.
+    n_o, n_e, theta = 1.66, 1.55, 0.6
+    medium = uniaxial_medium(n_o, n_e)
+    orientation = CrystalOrientation.from_wave_normal(theta, 0.0)
+    k_y = np.array(
+        [
+            0.0,
+            _extraordinary_k_y(n_o, n_e, theta, 0.05),
+            _extraordinary_k_y(n_o, n_e, theta, 0.2),
+            2.0 * _K0,
+        ]
+    )
     masked = masked_branches(
-        medium.permittivity_lab(np.full(2, _OMEGA), orientation),
-        np.full(2, _OMEGA),
-        np.array([0.0, 2.0 * _K0]),  # the second sample is evanescent
-        np.zeros(2),
-        separation_margin=_SEPARATION_MARGIN,
-        cutoff_fraction=0.01,  # a test value; Appendix E sets none
+        medium.permittivity_lab(np.full(4, _OMEGA), orientation),
+        np.full(4, _OMEGA),
+        np.zeros(4),
+        k_y,
+        # Test values; Appendix E sets neither. Each sample is 0.05 omega / c or
+        # more from both thresholds, far beyond the roots' rounding.
+        separation_margin=0.5,
+        cutoff_fraction=0.1,
     )
-    np.testing.assert_array_equal(masked.admitted, [True, False])
-    rule = label_rule(medium, orientation)
-    electric = masked.branches.electric
-    np.testing.assert_array_equal(root_of_label(rule, electric, "ordinary"), [0, 0])
     np.testing.assert_array_equal(
-        root_of_label(rule, electric, "extraordinary"), [1, 1]
+        masked.reason,
+        [BRANCH_ADMITTED, BRANCH_BELOW_CUTOFF, BRANCH_CROWDED, BRANCH_EVANESCENT],
     )
+    electric = masked.branches.electric
+    assert not np.any(electric[1:])
+    rule = label_rule(medium, orientation)
+    np.testing.assert_array_equal(
+        root_of_label(rule, electric, "ordinary"), [0, 0, 0, 0]
+    )
+    np.testing.assert_array_equal(
+        root_of_label(rule, electric, "extraordinary"), [1, 1, 1, 1]
+    )
+
+
+def test_a_single_vanishing_column_leaves_the_first_label_on_branch_0():
+    # The documented choice: whatever the other column, a zero column gives the
+    # first label to branch 0 (the solvers never return one alone).
+    rule, electric = _uniaxial_rule_and_fields()
+    for column in (0, 1):
+        one_zero = electric.copy()
+        one_zero[:, column] = 0.0
+        assert int(root_of_label(rule, one_zero, "ordinary")) == 0
+        assert int(root_of_label(rule, one_zero, "extraordinary")) == 1
+
+
+@pytest.mark.parametrize(("theta", "index_at_normal"), [(0.5, 0), (1.2, 1)])
+def test_out_of_plane_label_holds_with_q_out_of_the_plane_away_from_the_axis(
+    theta, index_at_normal
+):
+    # SEP 8 section 5.4, Labels; root_of_label's Notes. At phi = psi = 0 the lab y
+    # axis is principal axis 2, the plane's normal, so k_y leaves the plane. At
+    # 0.33 and 0.37 rad from the optic axis (0.832 rad) and |k_y| <= 0.05 omega / c
+    # the polarisations turn by about atan(|k_y| / (k |delta|)) / 2 <= 0.047 rad, so
+    # the label keeps its q = 0 root and the out-of-plane field stays along the
+    # normal: the measured |e_hat . n| is 0.99878 at |k_y| = 0.05 (both angles), so
+    # 0.99 has room above the turn and below 1.
+    medium = biaxial_medium(*_NORMAL_AXIS_2)
+    orientation = CrystalOrientation.from_wave_normal(theta, 0.0)
+    rule = label_rule(medium, orientation)
+    for k_y in (-0.05, -0.03, -0.01, 0.01, 0.03, 0.05):
+        table = _solve(medium, orientation, 0.0, k_y * _K0)
+        index = int(root_of_label(rule, table.electric, "out_of_plane"))
+        assert index == index_at_normal, k_y
+        field = table.electric[:, index]
+        alignment = abs(float(rule.direction @ field)) / np.linalg.norm(field)
+        assert alignment > 0.99, (k_y, alignment)
+
+
+@pytest.mark.parametrize(
+    ("theta", "k_y"),
+    [(0.80, 0.05), (0.80, -0.01), (0.83, 0.01), (0.83, -0.05), (_OPTIC_AXIS, 0.01)],
+)
+def test_out_of_plane_label_loses_its_meaning_near_an_optic_axis(theta, k_y):
+    # The documented limit (root_of_label's Notes): near an optic axis a transverse
+    # wave vector out of the plane turns both polarisations towards 45 degrees from
+    # the plane, by about alpha / 2 with tan(alpha) = |k_y| / (k |theta - theta_oa|)
+    # (the polarisations bisect the planes through k and the two optic axes; the far
+    # axis's plane is nearly the principal plane). Measured |e_hat . n| of the
+    # branch the label picks: 0.9267 and 0.9954 at theta = 0.80, 0.8176 and 0.7311
+    # at 0.83, 0.7047 on the axis, within 0.0024 of cos(alpha / 2) everywhere (the
+    # bisector rule is for D, and E departs from it by the birefringence). The bound
+    # 0.005 covers that first-order departure, and pins the scaling of the limit.
+    medium = biaxial_medium(*_NORMAL_AXIS_2)
+    orientation = CrystalOrientation.from_wave_normal(theta, 0.0)
+    rule = label_rule(medium, orientation)
+    table = _solve(medium, orientation, 0.0, k_y * _K0)
+    index = int(root_of_label(rule, table.electric, "out_of_plane"))
+    field = table.electric[:, index]
+    alignment = abs(float(rule.direction @ field)) / np.linalg.norm(field)
+    alpha = np.arctan2(abs(k_y) * _K0, table.k_z[index] * abs(theta - _OPTIC_AXIS))
+    assert abs(alignment - np.cos(alpha / 2.0)) <= 0.005, alignment
+    # At theta = 0.83 with |k_y| = 0.05 omega / c the field is 43 degrees from the
+    # normal (measured 0.7311): the label no longer names an out-of-plane wave.
+    if (theta, k_y) == (0.83, -0.05):
+        assert alignment < 0.75
 
 
 def test_label_rule_is_frozen_with_a_read_only_unit_direction():
