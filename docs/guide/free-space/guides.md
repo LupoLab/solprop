@@ -104,14 +104,15 @@ march's stability region: it is not a step calibrated for the field. Its stiffne
 indicator watches stability, not accuracy
 ([fixed schedules](../numerics/fixed-schedules.md#the-low-storage-march)), and the march
 has no estimate of its error. That error, fourth order in the nonlinear term, shows as a
-slow gain of energy that grows with the square of the power and with the width of the
-band. A continuous wave of 185 kW in a 52 µm graded-index fibre, once its spectrum
+slow gain of energy that grows with the square of the power. A continuous wave of 185 kW in a 52 µm graded-index fibre, once its spectrum
 filled a band from 345 nm to 8 µm, gained 0.3 % of its energy per centimetre at the
 default interval, about a quarter of that at two thirds of the step and about a tenth at
-half the step, while the indicator read 0.05 (#1004). On a GPU an adaptive step of that
-run cost 0.17 s against 0.10 s for a low-storage step, the ratio of their evaluations,
-seven to four, so the adaptive march cost about what the low-storage march costs at half
-the default interval; at 10 mm it agreed with the march at a quarter of the interval to
+half the step, with nothing in the stages near stiff: the Kerr rate times the step was
+about 0.05 (#1004). On a GPU an adaptive step on that grid cost 0.17 s against 0.10 s
+for a low-storage step, the ratio of their evaluations, seven to four. Neither march
+steps across a plane, so the adaptive march costs at least 1.75 times the low-storage
+march at the default interval, and about what it costs at half the interval; at 10 mm
+it agreed with the march at a quarter of the interval to
 4e-5 of the launched energy, where the march at half the interval differed by 4e-4.
 
 To check a low-storage run on a profile, repeat a stretch with
