@@ -52,6 +52,7 @@ __all__ = [
     "ResponseBudgetError",
     "RunTerminated",
     "SampledPeakWarning",
+    "SignAmbiguityError",
     "SolpropError",
     "SolpropWarning",
     "StepperError",
@@ -239,6 +240,47 @@ class CrystalError(SolpropError, ValueError):
     another type altogether (an object that is not a medium, an orientation or a
     table of branches) may raise ``TypeError`` or ``AttributeError`` instead.
     """
+
+
+class SignAmbiguityError(CrystalError):
+    """A branch field's sign is ambiguous against the anchor's (SEP 8 section 6.3).
+
+    Raised by :func:`~solprop.crystal.gauge.apply_gauge` when, at an admitted sample,
+    the cosine ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` between a branch's electric field
+    and the anchor's signed one is below the sign bound, where the rule of a positive
+    dot product would decide the sign by rounding. It names the first such sample and
+    branch; the other refusals of the gauge are plain :class:`CrystalError`.
+
+    Parameters
+    ----------
+    message : str
+        What was refused and where.
+    sample : tuple of int
+        The index of the first offending sample in the batch the gauge was given, in
+        the order of its leading axes (C order); ``()`` for a single sample.
+    branch : int
+        The branch at that sample, 0 (slow) or 1 (fast).
+    cosine : float
+        The cosine there, of magnitude below the sign bound.
+
+    Attributes
+    ----------
+    sample : tuple of int
+        As given.
+    branch : int
+        As given.
+    cosine : float
+        As given.
+    """
+
+    def __init__(
+        self, message: str, *, sample: tuple[int, ...], branch: int, cosine: float
+    ) -> None:
+        """Carry the offending sample, branch and cosine with the message."""
+        super().__init__(message)
+        self.sample = sample
+        self.branch = branch
+        self.cosine = cosine
 
 
 class OpticsGeometryError(MaterialError):

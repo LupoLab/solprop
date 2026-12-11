@@ -79,7 +79,7 @@ from scipy.optimize import brentq, minimize_scalar
 from solprop._validation import finite, positive, real_finite, shape
 from solprop.crystal.branches import ForwardBranches
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
-from solprop.exceptions import CrystalError
+from solprop.exceptions import CrystalError, SignAmbiguityError
 
 __all__ = [
     "GAUGE_RULE",
@@ -320,7 +320,7 @@ def check_no_degeneracy(
     axis (at most about `cone_half_angle`): the obliquity, a factor of at most
     ``1 / cos(t)``, of order ``t^2 / 2``; and, as the two branches of one ``q``
     have wave normals about ``t gap / n`` apart, a term of at most about
-    ``(n_max - n_min) t / (2 n)``, first order in the cone angle and the larger of
+    ``(n_max - n_min) t / (2 n_min)``, first order in the cone angle and the larger of
     the two when the birefringence exceeds about the angle. Both are relative to the
     gap itself, so at a nonzero transverse wave vector the gap still vanishes only
     where a wave normal lies on an optic axis, which (a) excludes, and the floor
@@ -660,9 +660,8 @@ def anchor_signs(
     ``x``. The sign is ``+1`` if the deciding component is positive, else ``-1``,
     and multiplying the column by it makes that component positive. The sign
     depends on the column only through the sign of that component, so a reversed
-    column gets the reversed sign. Every column the rule admits gets the sign of
-    the first component above half the largest, as under the earlier wording,
-    which also refused a component near the threshold after the deciding one.
+    column gets the reversed sign. Every admitted column gets the sign of its
+    first component above half its largest.
 
     Parameters
     ----------
@@ -776,8 +775,8 @@ def apply_gauge(
         shape (3, 2), ``omega``, ``k_x`` and ``k_y`` of shape (), with the conditions
         on `branches`. ``q = 0`` is checked on the coordinates the table records:
         ``k_x == 0`` and ``k_y == 0`` exactly, with no tolerance, as the anchor is
-        the grid sample at ``q = 0``. The caller is responsible for passing the
-        sample of the anchor's frequency.
+        the grid sample at ``q = 0``. It is the grid sample at the anchor's
+        frequency bin (SEP 8 section 6.3 part 3).
     anchor_tolerance : float
         The `tolerance` of :func:`anchor_signs`, in ``(0, 1/2)``; SEP 8 gives it no
         value yet (Appendix E, "Anchor sign tolerance").
@@ -807,9 +806,11 @@ def apply_gauge(
         applies, if the table is not slow first, an electric column vanishes, a
         column pair's axial flux is not positive or ``omega`` is not positive;
         naming ``k_x`` and ``k_y``, if the anchor is not at ``q = 0`` exactly; as
-        :func:`anchor_signs`; and, naming the branch, the sample and the
-        cosine, if ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below `sign_bound` at an
-        admitted sample, where the sign would be ambiguous.
+        :func:`anchor_signs`.
+    SignAmbiguityError
+        A :class:`~solprop.exceptions.CrystalError`, naming and carrying the branch,
+        the sample and the cosine, if ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below
+        `sign_bound` at an admitted sample, where the sign would be ambiguous.
 
     Examples
     --------
@@ -848,7 +849,7 @@ def apply_gauge(
     if not (anchor.k_x == 0.0 and anchor.k_y == 0.0):
         msg = (
             "anchor must be a sample at q = 0, got anchor.k_x = "
-            f"{float(anchor.k_x)!r} 1/m and anchor.k_y = {float(anchor.k_y)!r} 1/m"
+            f"{float(anchor.k_x)!r} rad/m and anchor.k_y = {float(anchor.k_y)!r} rad/m"
         )
         raise CrystalError(msg)
     signed_anchor = anchor.electric * anchor_signs(
@@ -870,12 +871,13 @@ def apply_gauge(
     ambiguous = np.abs(cosine) < sign_bound
     if np.any(ambiguous):
         index, branch = _first(ambiguous)
+        value = float(cosine[*index, branch])
         msg = (
             f"branch {branch} at sample {index} must have |e_j . e_j^a| / "
             f"(|e_j| |e_j^a|) of at least sign_bound={sign_bound!r}, where its sign is "
-            f"unambiguous, got {float(cosine[*index, branch])!r}"
+            f"unambiguous, got {value!r}"
         )
-        raise CrystalError(msg)
+        raise SignAmbiguityError(msg, sample=index, branch=branch, cosine=value)
     # Off the mask the sign is +1, which returns the sample unchanged in every bit.
     signs = np.where((dot > 0.0) | ~on_mask, 1.0, -1.0)[..., None, :]
     # Bit for bit, signed zeros included: an input (sigma e) with sigma = +-1 gets the

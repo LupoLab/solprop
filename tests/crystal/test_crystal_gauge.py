@@ -27,6 +27,7 @@ import pytest
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
+from bounds import gamma
 from builders import one_pole_index, uniaxial_medium
 from runtime_types import unchecked
 from solprop.constants import C
@@ -40,7 +41,7 @@ from solprop.crystal.branches import (
 )
 from solprop.crystal.gauge import GAUGE_RULE, anchor_signs, apply_gauge
 from solprop.crystal.medium import CrystalOrientation
-from solprop.exceptions import CrystalError
+from solprop.exceptions import CrystalError, SignAmbiguityError
 
 _OMEGA_REF = 2.0 * np.pi * C / 800e-9
 """The anchor's frequency, 800 nm, rad/s."""
@@ -332,9 +333,9 @@ def _phase_0_anchor_sign(column: np.ndarray, tolerance: float) -> int | None:
 def test_anchor_signs_agree_with_the_earlier_rule_where_it_admitted(
     column: list[float], tolerance: float
 ) -> None:
-    # The plan's constraint on SEP 8 section 6.3 part 3: the revised rule admits more
-    # columns and gives every column the earlier rule admitted the same sign, so
-    # GAUGE_RULE keeps its identifier.
+    # SEP 8 section 6.3 part 3 and section 5.6 (the rule's identifier): the revised
+    # rule admits more columns and gives every column the earlier rule admitted the
+    # same sign, so GAUGE_RULE keeps its identifier.
     field = np.array(column)
     assume(np.max(np.abs(field)) >= 1e-3)
     earlier = _phase_0_anchor_sign(field, tolerance)
@@ -408,6 +409,130 @@ def test_ambiguous_sign_is_refused_by_name() -> None:
         CrystalError, match=r"^branch 0 at sample \(1, 2\) must have \|e_j"
     ):
         _gauge(swapped, anchor)
+
+
+def _first_large_positive(column: np.ndarray) -> np.ndarray:
+    # SEP 8 section 6.3 part 3, written out: the first component above half the
+    # column's largest magnitude is made positive.
+    deciding = column[np.flatnonzero(np.abs(column) > 0.5 * np.max(np.abs(column)))[0]]
+    return column if deciding > 0.0 else -column
+
+
+def test_ambiguous_sign_refusal_carries_its_sample_branch_and_cosine() -> None:
+    # SEP 8 section 6.3 part 4: the refusal is a SignAmbiguityError, a CrystalError,
+    # naming the first ambiguous admitted sample in C order of the batch's axes,
+    # its branch and its cosine. Swapped branches at (1, 2) and (1, 0): (1, 0) comes
+    # first, and its branch 0 before branch 1.
+    anchor = _anchor()
+    electric = np.broadcast_to(anchor.electric, (2, 3, 3, 2)).copy()
+    magnetic = np.broadcast_to(anchor.magnetic, (2, 3, 3, 2)).copy()
+    for index in ((1, 2), (1, 0)):
+        electric[index], magnetic[index] = _swapped(anchor)
+    with pytest.raises(SignAmbiguityError) as raised:
+        _gauge(_spread(anchor, electric, magnetic), anchor)
+    error = raised.value
+    assert isinstance(error, CrystalError)
+    assert error.sample == (1, 0)
+    assert error.branch == 0
+    # The cosine of the anchor's branch 1 field (now in column 0) against its signed
+    # branch 0 field, computed here with dot and norm rather than the gauge's einsum.
+    # Each side is a 3-term dot product over a product of norms, so the two agree to
+    # a few roundings of a cosine at most 1 in magnitude: gamma(16) absolute.
+    reference = _first_large_positive(anchor.electric[:, 0])
+    column = anchor.electric[:, 1]
+    expected = float(
+        column @ reference / (np.linalg.norm(column) * np.linalg.norm(reference))
+    )
+    assert abs(expected) < _SIGN_BOUND  # the premise: this sample is ambiguous
+    assert abs(error.cosine - expected) <= gamma(16)
+    assert str(error).startswith("branch 0 at sample (1, 0) must have |e_j")
+
+
+@pytest.mark.parametrize("branch", [0, 1])
+def test_sign_ambiguity_names_the_cosine_just_below_the_bound(branch: int) -> None:
+    # SEP 8 section 6.3 part 4: the field at (0, 1) is built at a cosine just below
+    # the bound to the signed anchor's, so the refusal carries that cosine, to the
+    # few roundings of building the field and of the gauge's dot product and norms
+    # (gamma(16) absolute on a cosine of magnitude below 1).
+    anchor = _anchor()
+    below = _SIGN_BOUND * (1.0 - _STEP)
+    table = _with_column(anchor, branch, _tilted(anchor, branch, below), (0, 1))
+    with pytest.raises(SignAmbiguityError) as raised:
+        _gauge(table, anchor)
+    assert raised.value.sample == (0, 1)
+    assert raised.value.branch == branch
+    assert abs(raised.value.cosine - below) <= gamma(16)
+
+
+def test_sign_ambiguity_of_a_single_sample_names_the_empty_index() -> None:
+    # A table of one sample (leading shape ()) names its sample as ().
+    anchor = _anchor()
+    electric, magnetic = _swapped(anchor)
+    with pytest.raises(SignAmbiguityError) as raised:
+        _gauge(replace(anchor, electric=electric, magnetic=magnetic), anchor)
+    assert raised.value.sample == ()
+    assert raised.value.branch == 0
+
+
+def _refusals() -> dict[str, Callable[[], object]]:
+    # Every other refusal of apply_gauge, each from a table the gauge refuses before
+    # or without judging the sign bound.
+    branches, anchor = _grid(), _anchor()
+    fast_first = _replace(branches, "k_z", (4, 0), branches.k_z[4, 0, ::-1])
+    vanishing = _replace(branches, "electric", (1, 3, slice(None), 1), 0.0)
+    backward = _replace(
+        branches, "magnetic", (3, 6, slice(None), 0), -branches.magnetic[3, 6, :, 0]
+    )
+    off_q_zero = replace(anchor, k_x=np.array(0.1 * _K0))
+    return {
+        "sign_bound": lambda: apply_gauge(
+            branches, anchor, anchor_tolerance=_ANCHOR_TOLERANCE, sign_bound=1.0
+        ),
+        "anchor_tolerance": lambda: apply_gauge(
+            branches, anchor, anchor_tolerance=0.5, sign_bound=_SIGN_BOUND
+        ),
+        "non_finite": lambda: _gauge(
+            _replace(branches, "k_z", (2, 5, 1), np.nan), anchor
+        ),
+        "fast_first": lambda: _gauge(fast_first, anchor),
+        "vanishing": lambda: _gauge(vanishing, anchor),
+        "backward": lambda: _gauge(backward, anchor),
+        "anchor_off_q_zero": lambda: _gauge(branches, off_q_zero),
+        # A tolerance that leaves every nonzero component below the largest too near
+        # half of it: anchor_signs refuses the anchor.
+        "anchor_tie": lambda: apply_gauge(
+            branches, anchor, anchor_tolerance=0.4999, sign_bound=_SIGN_BOUND
+        ),
+        "mask": lambda: apply_gauge(
+            branches,
+            anchor,
+            anchor_tolerance=_ANCHOR_TOLERANCE,
+            sign_bound=_SIGN_BOUND,
+            admitted=np.ones((5,), dtype=bool),
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "sign_bound",
+        "anchor_tolerance",
+        "non_finite",
+        "fast_first",
+        "vanishing",
+        "backward",
+        "anchor_off_q_zero",
+        "anchor_tie",
+        "mask",
+    ],
+)
+def test_other_gauge_refusals_are_not_sign_ambiguities(name: str) -> None:
+    # Only the sign bound of SEP 8 section 6.3 part 4 raises SignAmbiguityError;
+    # every other refusal is a plain CrystalError.
+    with pytest.raises(CrystalError) as raised:
+        _refusals()[name]()
+    assert not isinstance(raised.value, SignAmbiguityError)
 
 
 @pytest.mark.parametrize("branch", [0, 1])
@@ -498,7 +623,7 @@ def test_gauge_refuses_an_anchor_off_q_zero() -> None:
         separation_margin=_SEPARATION_MARGIN,
     )
     value = re.escape(repr(k_x))
-    off_q_zero = rf"^anchor must be a sample at q = 0, got anchor\.k_x = {value} 1/m"
+    off_q_zero = rf"^anchor must be a sample at q = 0, got anchor\.k_x = {value} rad/m"
     with pytest.raises(CrystalError, match=off_q_zero):
         _gauge(anchor_of_cut, oblique)
     # The ordinary branch of that sample has h_z != 0, so the old test refused the
@@ -511,8 +636,8 @@ def test_gauge_refuses_an_anchor_off_q_zero() -> None:
         relabelled = replace(anchor_of_cut, **{name: np.array(k_x)})
         assert np.all(relabelled.magnetic[2] == 0.0)
         named = (
-            rf"^anchor must be a sample at q = 0, got anchor\.k_x = {x_value} 1/m "
-            rf"and anchor\.k_y = {y_value} 1/m$"
+            rf"^anchor must be a sample at q = 0, got anchor\.k_x = {x_value} rad/m "
+            rf"and anchor\.k_y = {y_value} rad/m$"
         )
         with pytest.raises(CrystalError, match=named):
             _gauge(anchor_of_cut, relabelled)
@@ -870,9 +995,10 @@ def test_gauge_refuses_a_mask_of_the_wrong_shape_or_type(
 def test_gauge_with_no_admitted_sample_returns_the_table(
     shape: tuple[int, ...],
 ) -> None:
-    # Review Focus 2 carried through the gauge: every sample evanescent (|q| beyond
-    # every index), so no sample is checked or signed and no warning is raised
-    # (warnings are errors here); the anchor is still checked and signed.
+    # SEP 8 section 4.5 (off the mask there is no field) carried through the gauge:
+    # every sample evanescent (|q| beyond every index), so no sample is checked or
+    # signed and no warning is raised (warnings are errors here); the anchor is
+    # still checked and signed.
     omega = np.full(shape, _OMEGA_REF)
     k_x = np.full(shape, 3.0 * _K0)
     masked = masked_branches(
