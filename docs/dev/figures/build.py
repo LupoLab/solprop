@@ -812,6 +812,7 @@ MODULES = {
                 "general_modal",
                 "session",
                 "session_parts",
+                "crystal_pass",
             ),
         ),
         Module(

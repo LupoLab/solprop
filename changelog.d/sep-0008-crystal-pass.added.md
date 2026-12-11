@@ -1,0 +1,1 @@
+Add `solprop.backends.numpy_ref.crystal_pass.CrystalPass`, the reference backend's nonlinear pass for the crystal route: it synthesises the laboratory field from the two branch amplitudes, forms the quadratic polarisation on the fine time grid in chunks of nodes, and projects it back onto the branches with the same field map (SEP 8). No route runs it yet.

@@ -1,0 +1,282 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The reference backend's nonlinear pass on the crystal route (SEP 8 section 6.7).
+
+:class:`CrystalPass` evaluates the quadratic source of a crystal problem's two-branch
+state. It owns no physics: the branch field map, the sample mask and the laboratory
+tensor are the route's tables
+(:class:`~solprop.translate.crystal_tables.CrystalTables`), the prefactor is the
+compiled responses', and the contraction is
+:func:`~solprop.nonlinear.quadratic.contract_quadratic`. One evaluation:
+
+1. synthesises the laboratory spectrum ``E~_k = sum_j F[c, k, j, b] a_j`` one
+   component at a time into a component-major scratch;
+2. takes each component to the laboratory nodes with the inverse transverse transform
+   (none on the plane wave);
+3. per chunk of nodes, takes the three components to the fine time grid with the pad
+   scale, contracts the tensor, applies the temporal window, and transforms back and
+   crops into the scratch;
+4. takes each component back to the stored columns with the forward transverse
+   transform, and projects onto the branches with the same field map,
+   ``sum_k F[c, k, j, b] P~_k`` (section 4.3);
+5. normalises with the prefactor ``-i omega crop / (2 eps0 c)`` and returns to the
+   interaction picture
+   (:func:`~solprop.backends.numpy_ref.passes.stepping.stage_output`).
+
+Every array is in the kernel's convention (``docs/dev/conventions.md`` section 2):
+raw forward transforms, inverse ones divided by their length, the stored transverse
+axis ``k^(s) = -q``, columns with x fastest.
+"""
+
+import numpy as np
+from jaxtyping import Complex, Float
+
+from solprop.backends.numpy_ref.passes.stepping import stage_output
+from solprop.backends.numpy_ref.passes.transforms import to_frequency, to_time
+from solprop.exceptions import BackendError
+from solprop.nonlinear.quadratic import contract_quadratic
+from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import crystal_tables_of, route_name
+
+__all__ = ["CrystalPass"]
+
+
+class CrystalPass:
+    r"""Evaluate the quadratic source of a crystal route's branch amplitudes.
+
+    Built once per run from a validated crystal problem. The per-stage methods
+    validate nothing: they call NumPy, the temporal transforms and the unchecked
+    contraction core only.
+
+    The pass never holds a fine-grid volume. Per (column, bin) it holds the
+    component-major scratch, three complex values (48 B); the transverse transforms
+    run in place on it, and the projection adds the two-branch result (32 B) beside
+    it. Per node of a chunk it holds the three field components, the core's six
+    products and the three polarisation components: 12 ``n_to`` reals
+    (96 ``n_to`` B), the core's peak with its input. The temporal transforms' fine
+    spectra, three ``n_to // 2 + 1`` complex values per node, are held only outside
+    the contraction, beside at most two fine-grid arrays, so they do not raise that
+    peak. Measured with :mod:`tracemalloc` on a 16 x 8 grid with ``n_to = 512`` and
+    129 bins: the synthesis and transforms peak at 48 B per (column, bin) plus
+    12.0 ``n_to`` reals per node of the chunk (1, 8 and 128 nodes); the projection
+    at 80 B per (column, bin) plus 26 KiB of the einsum's buffers, whatever the size.
+
+    Parameters
+    ----------
+    problem : PropagationProblem
+        A crystal problem: its route carries the tables, its grids the crop indices,
+        the pad scale and the temporal window, and its transform the transverse
+        geometry (``None`` on the plane wave).
+    node_chunk : int
+        The nodes taken to the fine time grid together, positive. A chunk larger than
+        the number of nodes takes them all at once.
+
+    Raises
+    ------
+    BackendError
+        If the problem's route is not a crystal route, or `node_chunk` is not a
+        positive integer.
+
+    Examples
+    --------
+    A plane wave in a uniaxial crystal with ``d22`` alone, one node; a state on the
+    mask gives a source on the mask only:
+
+    >>> import numpy as np
+    >>> from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.crystal_assembly import assemble_crystal
+    >>> from solprop.translate.routes import crystal_tables_of
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> d = np.zeros((3, 6))
+    >>> d[1, 1] = 2e-12  # d22, m/V
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5), chi2=d, form="d",
+    ...     source="a test tensor", symmetry_tolerance=0.0)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> orientation = CrystalOrientation.from_wave_normal(0.5, 0.0)
+    >>> problem, _ = assemble_crystal(
+    ...     grid, PlaneWaveGrid(), medium, orientation,
+    ...     np.zeros((1, 2, grid.n_omega), complex),
+    ...     frame=CrystalFrame.direct(5.4e-9), thresholds=thresholds,
+    ...     controller=PIController(rtol=1e-6, atol=1e-12), save_planes=[1e-3],
+    ...     dz_max=1e-4, dz_init=1e-5)
+    >>> admitted = crystal_tables_of(problem.route).admitted
+    >>> state = np.where(admitted[:, None, :], 1e8 + 0j, 0.0) * np.ones((1, 2, 1))
+    >>> crystal_pass = CrystalPass(problem, node_chunk=1)
+    >>> crystal_pass.polarisation(state).shape
+    (3, 1, 129)
+    >>> source = crystal_pass.evaluate(
+    ...     state, problem.responses.prefactor_constant, np.ones(grid.n_omega),
+    ...     np.ones_like(state))
+    >>> bool(np.any(source != 0)), bool(np.all(source[..., ~admitted[0]] == 0))
+    (True, True)
+    """
+
+    def __init__(self, problem: PropagationProblem, *, node_chunk: int) -> None:
+        tables = crystal_tables_of(problem.route)
+        if tables is None:
+            msg = (
+                "CrystalPass needs a crystal route, got the "
+                f"{route_name(problem.route)} route"
+            )
+            raise BackendError(msg)
+        if not (isinstance(node_chunk, int) and node_chunk >= 1):
+            msg = f"node_chunk must be a positive integer, got {node_chunk!r}"
+            raise BackendError(msg)
+        grids = problem.grids
+        geometry = problem.transform.geometry
+        self._field_map = tables.field_map
+        self._d_lab = tables.d_lab
+        self._crop_index = grids.crop_index
+        self._n_to = grids.n_to
+        self._pad_scale = grids.pad_scale
+        self._t_window = grids.t_window_fine
+        self._node_chunk = node_chunk
+        # The stored columns are (y, x) with x fastest; the geometry's shape is
+        # (n_x, n_y). The plane wave has no transverse axis and no transform.
+        self._transverse = (
+            None if geometry is None else (geometry.shape[1], geometry.shape[0])
+        )
+
+    def polarisation(
+        self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]
+    ) -> Complex[np.ndarray, "3 n_modes n_omega"]:
+        """Return the quadratic polarisation spectrum of a two-branch state.
+
+        Synthesis, the transverse and temporal inverse transforms, the contraction
+        times the temporal window, and the forward transforms and crop (SEP 8 section
+        6.7, steps 1 to 3 and the transforms of step 4).
+
+        Parameters
+        ----------
+        lab : numpy.ndarray
+            The branch amplitudes in the laboratory picture, complex128, shape
+            ``(n_modes, 2, n_omega)``, in V/m (equal-flux, SEP 8 section 4.4), zero
+            off the mask.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``P~`` on the coarse grid, complex128, shape ``(3, n_modes, n_omega)``,
+            component-major: the raw forward transforms of the polarisation in
+            C/m^2, cropped with no scale (the crop scale is in the prefactor). It is
+            the pass's scratch, 48 B per (column, bin), a new array.
+        """
+        n_modes, _, n_omega = lab.shape
+        scratch = np.empty((3, n_modes, n_omega), dtype=np.complex128)
+        for component in range(3):
+            np.einsum(
+                "cjb,cjb->cb",
+                self._field_map[:, component],
+                lab,
+                out=scratch[component],
+            )
+        shape = self._transverse
+        if shape is not None:
+            for component in range(3):
+                # In place (`out` is the input): an assigned result would hold two
+                # component volumes, one per axis of the transform, beside the scratch.
+                view = scratch[component].reshape(*shape, n_omega)
+                np.fft.ifft2(view, axes=(0, 1), out=view)
+        for first in range(0, n_modes, self._node_chunk):
+            rows = slice(first, first + self._node_chunk)
+            field = to_time(
+                scratch[:, rows].transpose(1, 0, 2),
+                self._crop_index,
+                self._n_to,
+                kind="field",
+            )
+            # In place: a scaled copy would be one more fine-grid volume per node.
+            field *= self._pad_scale
+            polarisation = contract_quadratic(self._d_lab, field)
+            polarisation *= self._t_window
+            # Freed here, and the polarisation below, so that neither survives into
+            # the next chunk beside its field and products.
+            del field
+            scratch[:, rows] = to_frequency(
+                polarisation, self._crop_index, kind="field"
+            ).transpose(1, 0, 2)
+            del polarisation
+        if shape is not None:
+            for component in range(3):
+                view = scratch[component].reshape(*shape, n_omega)
+                np.fft.fft2(view, axes=(0, 1), out=view)
+        return scratch
+
+    def project(
+        self, polarisation: Complex[np.ndarray, "3 n_modes n_omega"]
+    ) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
+        """Project a polarisation spectrum onto the two branches.
+
+        ``sum_k F[c, k, j, b] P~_k[c, b]``: the transpose of the synthesis, with the
+        same real field map (SEP 8 section 4.3). Zero off the mask, where the field
+        map is.
+
+        Parameters
+        ----------
+        polarisation : numpy.ndarray
+            ``P~`` from :meth:`polarisation`, complex128, shape
+            ``(3, n_modes, n_omega)``, in the unit it carries there.
+
+        Returns
+        -------
+        numpy.ndarray
+            The projection, complex128, shape ``(n_modes, 2, n_omega)``, in the unit of
+            `polarisation`.
+        """
+        return np.einsum("ckjb,kcb->cjb", self._field_map, polarisation)
+
+    def evaluate(
+        self,
+        lab: Complex[np.ndarray, "n_modes 2 n_omega"],
+        prefactor: Complex[np.ndarray, "n_modes 2 n_omega"],
+        omega_window: Float[np.ndarray, " n_omega"],
+        inverse_propagator: Complex[np.ndarray, "n_modes 2 n_omega"],
+        absorber: Complex[np.ndarray, "n_modes 2 n_omega"] | None = None,
+    ) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
+        """Return the stage derivative of the crystal route's quadratic source.
+
+        ``inverse_propagator (prefactor omega_window sum_k F_kj P~_k + absorber)``,
+        :func:`~solprop.backends.numpy_ref.passes.stepping.stage_output` of the
+        projection. The scratch is freed before the output is formed.
+
+        Parameters
+        ----------
+        lab : numpy.ndarray
+            The branch amplitudes in the laboratory picture, complex128, shape
+            ``(n_modes, 2, n_omega)``, in V/m.
+        prefactor : numpy.ndarray
+            The compiled prefactor ``-i omega crop / (2 eps0 c)``, zero outside the
+            active band, complex128, shape ``(n_modes, 2, n_omega)``, in 1/F.
+        omega_window : numpy.ndarray
+            The spectral collar profile in ``[0, 1]``, float64, shape ``(n_omega,)``.
+        inverse_propagator : numpy.ndarray
+            ``exp(-dPhi_i)``, dimensionless, shape ``(n_modes, 2, n_omega)``.
+        absorber : numpy.ndarray or None, optional
+            An in-stage absorber's rate term on the amplitudes, in V/m^2, added after
+            the prefactor; ``None`` for none.
+
+        Returns
+        -------
+        numpy.ndarray
+            The stage derivative in the interaction variable, complex128, shape
+            ``(n_modes, 2, n_omega)``, in V/m^2.
+        """
+        branch = self.project(self.polarisation(lab))
+        return stage_output(
+            branch, prefactor, omega_window, inverse_propagator, absorber
+        )

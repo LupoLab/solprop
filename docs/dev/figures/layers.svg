@@ -234,6 +234,7 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <text x="578.0" y="1221.5" font-size="12" class="dim">dense · multistep · adams_kernels</text>
 <text x="578.0" y="1237.0" font-size="12" class="dim">adams_tables · general_modal</text>
 <text x="578.0" y="1252.5" font-size="12" class="dim">session · session_parts</text>
+<text x="578.0" y="1268.0" font-size="12" class="dim">crystal_pass</text>
 <rect x="307.0" y="1291.0" width="242.75000000000003" height="66.0" rx="7" ry="7" class="fill-b" />
 <text x="317.0" y="1313.0" font-size="15" class="bold ink-b">backends/numpy_ref/marches/</text>
 <text x="317.0" y="1328.5" font-size="12" class="dim">host · runge_kutta · adams</text>

@@ -105,7 +105,8 @@ def contract_quadratic(
     samples last, so that a node chunk of shape ``(n_nodes, 3, n_t)`` contracts with no
     transposed copy. It validates nothing: a caller in a stage loop has validated `d`
     and builds `field` itself, and a check per evaluation would cost a pass over the
-    fine grid. A complex or non-finite input is not refused here.
+    fine grid. A complex field raises NumPy's casting error, from the real buffer of
+    the products; a non-finite one is not refused.
 
     Beside `field` it allocates the six products and the polarisation, nine reals per
     sample of ``n_t`` and no more: for a field of shape (1, 3, 2**16) the measured
