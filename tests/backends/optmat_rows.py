@@ -99,6 +99,7 @@ from typing import Any
 import numpy as np
 
 from bounds import INTEGRATION_AGREEMENT, rate_log_sensitivity
+from legacy_geometry import ON_THE_DEFAULT_ENVELOPE
 from optmat_parity_cases import build_case, variant
 from parity_ladder import Bound, Built, Row, Statistic, reference
 from solprop import stats
@@ -786,7 +787,7 @@ def material_rows() -> Iterator[Row]:
         route="gnlse",
         stepper="rk",
         response="Raman",
-        features="envelope grid, the silica bundle",
+        features="default envelope grid (ffac 4, cropped), the silica bundle",
         why="The GNLSE with fused silica's bundle, whose sampled row has no decay "
         "path, is the reference's at every rung.",
         switch_off=without_raman,
@@ -799,7 +800,10 @@ def material_rows() -> Iterator[Row]:
         },
         window=8,
         unguarded={"linear": THE_LINEAR_RUNG_IS_THE_OPERATOR_ALONE},
-        expect={"problem.responses.raman_terms": one_leaf_without_a_decay_path},
+        expect={
+            "problem.responses.raman_terms": one_leaf_without_a_decay_path,
+            **ON_THE_DEFAULT_ENVELOPE,
+        },
     )
     yield optmat_row(
         case="bundle_vector",
