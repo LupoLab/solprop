@@ -98,15 +98,24 @@ as the flux measure: independently rounded `mu_0` and `epsilon_0` table entries 
 their defining relation to machine precision, so the coefficient is derived from
 `epsilon_0` and the exact `c`.
 
-**The nonlinear aperture.** $1/\kappa$ grows without bound as a column nears grazing
-incidence. A fine grid (small spacing, a long time window) puts columns ever closer to
-$\kappa=0$, where a strong field's Kerr rate reaches hundreds of times the axial one; a
-fixed schedule, which cannot reject a step, then passes the explicit march's stability
-interval and diverges. That is no physics the model holds: the unidirectional equation
-has lost its footing there, and a resolved run keeps such columns nearly empty. Beyond the
-aperture $\theta_a$, where $\kappa < a = \cos\theta_a\sqrt{\operatorname{Re}k^2}$ ($\cos\theta_a\,k$ in
-a lossless medium), the source is
-switched off smoothly: the prefactor is multiplied by
+**The nonlinear aperture.** $1/\kappa$ is the physics of the one-way equation almost to
+grazing incidence. A sheet of polarisation radiates into a plane wave at angle $\theta$
+with an amplitude proportional to $1/\cos\theta$. The backward wave the equation drops is
+of relative size about $\delta n/(2n\cos^2\theta)$ for a nonlinear index change
+$\delta n$: under 1 % out to within a few degrees of grazing for $\delta n \le 10^{-4}$,
+and out to 79° in glass even at $\delta n = 10^{-3}$.
+
+Two things make a regularisation necessary all the same, and place it at 45°. The first
+is numerical. A fine grid (small spacing, a long time window) puts columns ever closer to
+$\kappa=0$, at hundreds of times the axial rate. A fixed schedule, which cannot reject a
+step, then passes the explicit march's stability interval and diverges; an adaptive march
+is held to the step those columns allow. The second is the scalar field. A wave at angle
+$\theta$ has a longitudinal component of relative size $\tan\theta$ in its plane of
+incidence, which the response neither sees nor drives: an error of order one by 45°. So
+the source is removed where the scalar model has no claim. Beyond the aperture
+$\theta_a$, where $\kappa < a = \cos\theta_a\sqrt{\operatorname{Re}k^2}$
+($\cos\theta_a\,k$ in a lossless medium), the source is switched off smoothly: the
+prefactor is multiplied by
 
 $$ w(x) = x^2(3 - 2x), \qquad x = \kappa / a, $$
 
@@ -119,17 +128,33 @@ for bit. The default {py:data}`~solprop.spatial.NONLINEAR_APERTURE` is 45° in t
 a bound of 1.59; `SimulationSettings(nonlinear_aperture=...)` sets another angle in rad,
 and `math.pi / 2` restores the exact $1/\kappa$ on every propagating column.
 
-The angle matters more than the form beyond it. A wide-band continuous wave in a
-graded-index fibre on a fine radial grid, with the source capped beyond 60° at up to four
-times the axial rate (a blend $\kappa_{\rm eff} = (\kappa^2+a^2)/2a$ in place of
-$\kappa$), built up content near grazing incidence that left through the radial edge;
-the same cap from 45°, 30° or 20° ran cleanly, the three agreeing in energy to 2e-5.
-Steep columns lie outside the unidirectional model, and outside any guide's acceptance,
-so the source is taken away from them, which is weaker than that cap at every column,
-rather than capped. A column beyond the aperture still propagates exactly;
-only its nonlinear source is removed, and with it the flux it exchanges with the rest of
-the field: the energy identity of a lossless Kerr response holds up to that exchange,
-which a resolved run keeps small.
+**What it conserves.** A column beyond the aperture still propagates exactly; only its
+nonlinear source is reduced. With the factor $w \le 1$, a lossless instantaneous response
+conserves $\sum \kappa|E|^2/(\omega w)$ exactly, where the exact prefactor conserves the
+reported energy $\sum \kappa|E|^2/\omega$. So for a launch inside the aperture the
+reported energy never rises: it falls by the weighted energy the response sends beyond
+the aperture, which a resolved run keeps small. A rise in a lossless run is numerical.
+
+**When to ask for the exact prefactor.** A source narrower than the wavelength radiates
+mostly at steep angles: of the power a point-like source sends forward, the cone inside
+$\theta_a$ holds the fraction $1 - \cos\theta_a$, 29 % at 45°. Long-wavelength emission
+from a narrow filament (terahertz, far infrared) is such a source. Run it with
+`nonlinear_aperture=math.pi / 2` and an adaptive march.
+
+**The angle.** In a wide-band continuous-wave run in a graded-index fibre, the source
+bounded beyond 45°, 30° or 20° gave the same energy to 2e-5, so the result does not
+depend on the angle there. An earlier form, which capped the source beyond 60° at up to
+four times the axial rate, stopped with rising energy in the same run. That run used a
+fixed march whose step was later found to gain energy by itself
+([#1004](https://github.com/LupoLab/solprop/issues/1004)); whether 60° fails on a
+converged step has not been measured.
+
+**With a transverse index profile.** The profile's obliquity correction acts only inside
+its own window, twice the guide's numerical aperture
+([a transverse index profile](#a-transverse-index-profile)). Between that window and the
+nonlinear aperture the linear and nonlinear terms conserve different quantities, so the
+reported energy of light there is not exactly conserved. The departure is bounded by the
+power at those angles.
 
 For $\Re q\le0$ the column is evanescent, and the declared numerical model uses the
 attenuation `min(abs(Im(sqrt(q))), 200)` in m⁻¹ and the clamped prefactor `-i*omega/2`.
