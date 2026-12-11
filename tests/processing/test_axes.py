@@ -346,6 +346,13 @@ def _smooth_grids() -> list[TimeGrid]:
         for cls in (FieldGrid, EnvelopeGrid)
         for trange in (0.4e-12, 1.0e-12, 2.0e-12)
     ]
+    # Coincident envelope grids (ratio 1), no longer the default.
+    grids += [
+        EnvelopeGrid.from_limits(
+            1.0, 800e-9, (400e-9, 2e-6), trange, fft_size="smooth", ffac=2.0
+        )
+        for trange in (0.4e-12, 1.0e-12, 2.0e-12)
+    ]
     for cls in (FieldGrid, EnvelopeGrid):
         for _ in range(60):
             trange = float(rng.uniform(0.2e-12, 2e-12))
