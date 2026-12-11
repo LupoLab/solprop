@@ -25,8 +25,9 @@ import tracemalloc
 import numpy as np
 import pytest
 
+from bounds import EPS, gamma
 from builders import biaxial_medium, uniaxial_medium
-from solprop.constants import C
+from solprop.constants import EPS0, C
 from solprop.crystal import (
     BRANCH_BELOW_CUTOFF,
     BRANCH_CROWDED,
@@ -40,10 +41,15 @@ from solprop.crystal import (
     forward_branches,
     masked_branches,
     optic_axes,
+    source_map,
 )
 from solprop.exceptions import CrystalError, TranslationError
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.translate import crystal
+from solprop.translate.linop import LinearOperator, delta_phi
+from solprop.translate.masks import build_masks
+from solprop.translate.problem import PropagationProblem
+from solprop.translate.responses import compile_responses
 
 # Test values (SEP 8 Appendix E sets none). On the 300 um grid the degeneracy cone is
 # about 0.04 rad, so every sample there is far inside the mask and the sign bound.
@@ -567,3 +573,242 @@ def test_other_gauge_refusals_pass_through_unchanged():
     assert "grid column" not in str(caught.value)
     # Raised once, by the gauge: neither chained from nor raised while handling another.
     assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+# The linear operator and the nonlinear prefactor of the crystal route (SEP 8 section
+# 6.4). Test values: a frame group delay of 5.4e-9 s/m (group index about 1.62), an
+# evanescent cap of 200 1/m, and absorber power rates drawn up to 50 1/m.
+_BETA1 = 5.4e-9
+_EVANESCENT = 200.0
+_Z_MAX = 1e-3
+_MARGIN = 0.05
+
+
+def _rates(n_modes: int) -> tuple[np.ndarray, np.ndarray]:
+    """Nonzero spectral (per bin) and transverse (per column) power rates, 1/m."""
+    rng = np.random.default_rng(85)
+    return rng.uniform(1.0, 50.0, _GRID.n_omega), rng.uniform(1.0, 50.0, n_modes)
+
+
+def _operator(
+    tables: crystal.BranchTables, spectral: np.ndarray, transverse: np.ndarray
+) -> LinearOperator:
+    return crystal.crystal_operator(
+        tables.k_z,
+        tables.admitted,
+        omega=_GRID.omega,
+        active=_GRID.active_mask,
+        beta1=_BETA1,
+        spectral_rate=spectral,
+        transverse_rate=transverse,
+        evanescent_rate=_EVANESCENT,
+        z_max=_Z_MAX,
+        margin=_MARGIN,
+    )
+
+
+def test_crystal_operator_values_on_and_off_the_mask():
+    # SEP 8 section 6.4, the operator: on M, D = -i (k_z - beta1 omega) - (alpha_T +
+    # alpha_S) / 2 with both absorbers' power rates halved; in the active band off M,
+    # the real evanescent cap -alpha_E (a field rate, whole) and the same halved rates;
+    # outside the band -alpha_S / 2, as the separable operator gives an inactive bin.
+    medium = uniaxial_medium(1.6, 1.5)
+    tables = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
+    n_modes = tables.admitted.shape[0]
+    spectral, transverse = _rates(n_modes)
+    linear = _operator(tables, spectral, transverse)
+    assert linear.phi_representation == "constant"
+    assert linear.separable is None
+    operator = linear.phi_constant
+    assert operator is not None
+    assert operator.shape == (n_modes, 2, _GRID.n_omega)
+
+    on = np.broadcast_to(tables.admitted[:, None, :], operator.shape)
+    band = np.broadcast_to(_GRID.active_mask, operator.shape)
+    off = band & ~on
+    # Every case is present: on the mask, off it in the band, and out of the band.
+    assert np.any(on) and np.any(off) and np.any(~band)
+    half = np.broadcast_to(
+        ((transverse[:, None] + spectral[None, :]) / 2)[:, None, :], operator.shape
+    )
+    phase = -1j * (tables.k_z - _BETA1 * _GRID.omega) - half
+    assert np.array_equal(operator[on], phase[on])
+    assert np.array_equal(operator[off], (-_EVANESCENT - half)[off])
+    outside = np.broadcast_to(-spectral / 2, operator.shape)
+    assert np.array_equal(operator[~band], outside[~band])
+    assert np.all(np.imag(operator)[~on] == 0.0)  # real off the mask
+    # The phase is the root's: every admitted sample carries a nonzero imaginary part.
+    assert np.all(np.imag(operator)[on] != 0.0)
+
+    # A constant operator's flow is D times the distance, to the last bit.
+    assert np.array_equal(delta_phi(linear, 0.0, _Z_MAX), operator * _Z_MAX)
+    assert linear.z_span == (0.0, _Z_MAX * (1.0 + _MARGIN))
+    assert linear.beta1 is not None
+    assert float(linear.beta1(0.5 * _Z_MAX)) == pytest.approx(_BETA1, rel=EPS, abs=0.0)
+
+
+def test_crystal_operator_refuses_tables_of_mismatched_shapes():
+    # SEP 8 section 6.4: one value per column, branch and bin, each table on its axis.
+    tables = _tables(_BIAXIAL, _TILTED, PlaneWaveGrid())
+    spectral, transverse = _rates(1)
+    with pytest.raises(TranslationError, match="transverse_rate"):
+        _operator(tables, spectral, np.zeros(2))
+    with pytest.raises(TranslationError, match="spectral_rate"):
+        _operator(tables, spectral[:-1], transverse)
+
+
+def test_crystal_operator_phase_is_the_branch_wavenumber_in_the_frame():
+    # SEP 8 section 6.4, the kernel's convention e^{i(omega t - k_z z)}: D = -i (k_z -
+    # beta1 omega), so -Im D is the root less the frame. A uniaxial crystal (n_o 1.6,
+    # n_e 1.5) cut at 0.5 rad, plane wave at q = 0: branch 0, the slow one, is the
+    # ordinary wave, k_z = n_o omega / c at every bin. A sign error turns -Im D
+    # negative and fails by 2 n_o omega / c.
+    medium = uniaxial_medium(1.6, 1.5)
+    orientation = CrystalOrientation.from_wave_normal(0.5, 0.0)
+    tables = _tables(medium, orientation, PlaneWaveGrid())
+    linear = _operator(tables, np.zeros(_GRID.n_omega), np.zeros(1))
+    assert linear.phi_constant is not None
+    omega = _GRID.omega[_ACTIVE]
+    ordinary = 1.6 * omega / C
+    expected = ordinary - _BETA1 * omega
+    measured = -linear.phi_constant[0, 0, _ACTIVE].imag
+    # Class R: the Ritz root is within gamma(64) ||K|| of the eigenvalue, the solver's
+    # bound of tests/crystal/test_crystal_degeneracy.py, and at q = 0 the impedance-
+    # scaled Berreman matrix has ||K|| = max(1, eps_max) omega / c = n_o^2 omega / c.
+    # The frame's product and difference, and the reference's n_o omega / c, add
+    # gamma(4) of their magnitudes.
+    bound = gamma(64) * 1.6**2 * omega / C + gamma(4) * (ordinary + _BETA1 * omega)
+    assert np.all(np.abs(measured - expected) <= bound)
+
+
+def test_crystal_operator_volumes():
+    # SEP 8 section 6.8: the dense operator holds D (32 B per sample: two branches of
+    # complex128) and the exact degree-1 coefficients beside it (64 B per sample), 96 B
+    # per sample of the stored grid in all.
+    tables = _tables(_BIAXIAL, _TILTED)
+    n_modes = tables.admitted.shape[0]
+    linear = _operator(tables, *_rates(n_modes))
+    assert linear.phi_constant is not None and linear.phi_coefficients is not None
+    assert linear.phi_constant.nbytes == 32 * n_modes * _GRID.n_omega
+    assert linear.phi_coefficients.nbytes == 64 * n_modes * _GRID.n_omega
+
+
+def test_crystal_prefactor_is_minus_i_times_the_source_map():
+    # SEP 8 section 6.4 and validation row V-M5 (note 2): the kernel's source of branch
+    # j is the prefactor times F_E^int^T P, and the prefactor -i omega crop / (2 eps0 c)
+    # makes it -i crop times the crystal package's source map omega / (2 eps0 c)
+    # F_E^T on the same sample. Class R: each side is three rounded products of the
+    # same factors (the constant 2 eps0 c is the same bits on both), so the two agree
+    # elementwise within 6 u = 3 eps; 4 eps is allowed.
+    tables = _tables(_BIAXIAL, _TILTED)
+    n_modes = tables.admitted.shape[0]
+    prefactor = crystal.crystal_prefactor(_GRID, n_modes, z_max=_Z_MAX, margin=_MARGIN)
+    values = prefactor(0.5 * _Z_MAX)
+    assert values.shape == (n_modes, 2, _GRID.n_omega)
+    assert np.all(values[..., ~_GRID.active_mask] == 0.0)
+
+    omega = _GRID.omega[_ACTIVE]
+    anchor = forward_branches(
+        _BIAXIAL.permittivity_lab(np.array(_GRID.omega[tables.anchor_bin]), _TILTED),
+        np.array(_GRID.omega[tables.anchor_bin]),
+        np.array(0.0),
+        np.array(0.0),
+        separation_margin=_THRESHOLDS.separation_margin,
+    )
+    q_x, q_y = crystal.crystal_columns(_SPACE)
+    for column in (0, 1, 8, 3 + 16 * 2, 13 + 16 * 5):
+        gauged = apply_gauge(
+            forward_branches(
+                _BIAXIAL.permittivity_lab(omega, _TILTED),
+                omega,
+                np.full(omega.shape, q_x[column]),
+                np.full(omega.shape, q_y[column]),
+                separation_margin=_THRESHOLDS.separation_margin,
+            ),
+            anchor,
+            anchor_tolerance=_THRESHOLDS.anchor_tolerance,
+            sign_bound=_THRESHOLDS.sign_bound,
+        )
+        reference = -1j * _GRID.crop_scale * source_map(gauged)  # (bins, 2, 3)
+        admitted = tables.admitted[column, _ACTIVE]
+        assert np.all(admitted)  # every sample of this grid is on the mask
+        for branch in (0, 1):
+            kernel = (
+                values[column, branch, _ACTIVE][:, None]
+                * tables.field_map[column, :, branch, _ACTIVE]
+            )  # (bins, 3)
+            expected = reference[:, branch, :]
+            assert np.all(np.abs(kernel - expected) <= 4 * EPS * np.abs(expected))
+            assert np.any(expected != 0.0)
+
+
+def _seam(responses: object, grids: object) -> PropagationProblem:
+    """A problem holding only these responses and masks, for its array check alone.
+
+    Built without the constructor, whose validation needs the whole route: every
+    other field is None, which the array walk passes over.
+    """
+    problem = object.__new__(PropagationProblem)
+    for entry in dataclasses.fields(PropagationProblem):
+        object.__setattr__(problem, entry.name, None)
+    object.__setattr__(problem, "responses", responses)
+    object.__setattr__(problem, "grids", grids)
+    return problem
+
+
+def test_crystal_prefactor_storage():
+    # SEP 8 section 6.8: the prefactor is one value per bin broadcast over columns and
+    # branches, held as a C-contiguous copy because every seam array but the initial
+    # state must be (kernel contract section 1); 16 B per sample, and the compiled
+    # responses' prefactor_constant is a second copy of its own: 32 B per sample in
+    # all, 64 B with the operator's D beside it.
+    n_modes = 128
+    prefactor = crystal.crystal_prefactor(_GRID, n_modes, z_max=_Z_MAX, margin=_MARGIN)
+    coefficients = prefactor.coefficients
+    assert coefficients.flags.c_contiguous and not coefficients.flags.writeable
+    assert coefficients.dtype == np.complex128
+    assert coefficients.nbytes == 16 * n_modes * 2 * _GRID.n_omega
+    assert np.array_equal(prefactor.degrees, [0])
+    assert np.array_equal(prefactor.breakpoints, [0.0, _Z_MAX * (1.0 + _MARGIN)])
+    vector = crystal.crystal_prefactor_values(
+        _GRID.omega, _GRID.active_mask, _GRID.crop_scale
+    )
+    assert vector.shape == (_GRID.n_omega,)
+    assert np.array_equal(
+        coefficients[0, 0], np.broadcast_to(vector, (n_modes, 2, _GRID.n_omega))
+    )
+    expected = -1j * _GRID.omega * _GRID.crop_scale / (2.0 * EPS0 * C)
+    active = _GRID.active_mask
+    assert np.all(
+        np.abs(vector[active] - expected[active]) <= 2 * EPS * abs(expected[active])
+    )
+    assert np.all(vector[~active] == 0.0)
+
+    compiled = compile_responses(
+        [],
+        _GRID,
+        None,
+        density=1.0,
+        z_max=_Z_MAX,
+        n_pol=2,
+        mode_averaged=False,
+        margin=_MARGIN,
+        translated_prefactor=prefactor,
+    )
+    assert compiled.prefactor is prefactor
+    assert compiled.prefactor_representation == "constant"
+    constant = compiled.prefactor_constant
+    assert constant is not None
+    assert constant.nbytes == 16 * n_modes * 2 * _GRID.n_omega
+    assert not np.shares_memory(constant, coefficients)
+    assert np.array_equal(constant, coefficients[0, 0])
+    grids = build_masks(_GRID)
+    _seam(compiled, grids)._check_arrays(None)
+
+    # The check bites: a zero-stride view of the vector is refused.
+    view = dataclasses.replace(
+        prefactor,
+        coefficients=np.broadcast_to(vector, coefficients.shape),
+    )
+    with pytest.raises(TranslationError, match="not C-contiguous"):
+        _seam(dataclasses.replace(compiled, prefactor=view), grids)._check_arrays(None)

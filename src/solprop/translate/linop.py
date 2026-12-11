@@ -2449,6 +2449,8 @@ def walk_off_buckets(
     table: LinearOperator,
     omega: Float[np.ndarray, " n_omega"],
     active: Bool[np.ndarray, " n_omega"],
+    *,
+    admitted: Bool[np.ndarray, "n_modes n_omega"] | None = None,
 ) -> tuple[UInt8[np.ndarray, "n_modes n_omega"], float]:
     """Return each bin's walk-off bucket, for the split collar's crossing limit.
 
@@ -2458,19 +2460,20 @@ def walk_off_buckets(
     one-sided at the edges of what may be read (the axis's ends, the active band's
     edges, the last propagating bin before evanescence), the fastest of its
     polarisations, as its bucket
-    (:func:`solprop.boundaries.split_rate_buckets`). Inactive bins, and a separable
-    operator's evanescent bins, are in the slowest bucket: no propagating light sits
-    there. A tabulated operator's columns, modes or a radial grid's, are read as they
-    are, which on a radial grid fine enough to hold an evanescent column reads that
-    column's frame rate. A separable operator is constant along z and is read in
-    chunks of columns; a tabulated one that varies is read at its own nodes, every
-    interval's start, middle and end, and each bin takes its
-    fastest. Between the nodes a smooth guide's rate is the interval's interpolant's,
-    whose excursion from its samples is not bounded here. A coupled flow's operator
-    carries the shared carrier for every channel, so each channel adds the diagonal of
-    the flow's generator, its own ``-i delta beta`` (and loss), read at the flow's
-    sections' starts, middles and ends too; a factored flow, which no backend executes,
-    is refused (:class:`~solprop.exceptions.TranslationError`).
+    (:func:`solprop.boundaries.split_rate_buckets`). Inactive bins, a separable
+    operator's evanescent bins and a dense operator's samples off `admitted` are in
+    the slowest bucket, and their neighbours read one-sided differences: no
+    propagating light sits there. A tabulated operator's columns, modes or a radial
+    grid's, are read as they are, which on a radial grid fine enough to hold an
+    evanescent column reads that column's frame rate. A separable operator is
+    constant along z and is read in chunks of columns; a tabulated one that varies is
+    read at its own nodes, every interval's start, middle and end, and each bin takes
+    its fastest. Between the nodes a smooth guide's rate is the interval's
+    interpolant's, whose excursion from its samples is not bounded here. A coupled
+    flow's operator carries the shared carrier for every channel, so each channel adds
+    the diagonal of the flow's generator, its own ``-i delta beta`` (and loss), read at
+    the flow's sections' starts, middles and ends too; a factored flow, which no
+    backend executes, is refused (:class:`~solprop.exceptions.TranslationError`).
 
     Parameters
     ----------
@@ -2481,6 +2484,11 @@ def walk_off_buckets(
         order.
     active : numpy.ndarray
         Boolean, shape ``(n_omega,)``: the active band's bins.
+    admitted : numpy.ndarray or None, optional
+        Boolean, shape ``(n_modes, n_omega)``, in the state's frequency order: the
+        samples of a dense operator that may be read, the same for every
+        polarisation, such as a crystal's branch mask (SEP 8 section 6.4). ``None``,
+        the default, reads every active bin.
 
     Returns
     -------
@@ -2489,6 +2497,13 @@ def walk_off_buckets(
     fastest : float
         The fastest rate read, s/m, which a rate past the fastest bucket's edge
         takes as that bucket's (:class:`solprop.boundaries.SplitCrossing`).
+
+    Raises
+    ------
+    TranslationError
+        If `admitted` is given with a separable operator, which reads its own
+        evanescent bins, or with a shape other than ``(n_modes, n_omega)``; and for a
+        factored coupled flow.
 
     Examples
     --------
@@ -2506,7 +2521,7 @@ def walk_off_buckets(
     """
     order = np.argsort(omega)
     axis = np.asarray(omega, dtype=np.float64)[order]
-    sorted_active = np.asarray(active, dtype=bool)[order]
+    sorted_active, readable = _readable(table, active, admitted, order)
 
     def _rates(phase: np.ndarray, valid: np.ndarray) -> np.ndarray:
         """Return the slopes of sorted phases, zero where unreadable.
@@ -2573,7 +2588,7 @@ def walk_off_buckets(
         rate = _channel_rate(table, z, before, section)
         n_modes, n_pol, n_omega = rate.shape
         phase = -np.imag(rate.reshape(-1, n_omega))[:, order]
-        valid = np.broadcast_to(sorted_active[None, :], phase.shape)
+        valid = np.broadcast_to(readable, phase.shape)
         each = _rates(phase, valid).reshape(n_modes, n_pol, n_omega)
         each = each.max(axis=1)
         widest = each if widest is None else np.maximum(widest, each)
@@ -2581,6 +2596,39 @@ def walk_off_buckets(
     buckets = np.empty(widest.shape, dtype=np.uint8)
     buckets[:, order] = split_rate_buckets(widest)
     return buckets, float(np.max(widest, initial=0.0))
+
+
+def _readable(
+    table: LinearOperator,
+    active: Bool[np.ndarray, " n_omega"],
+    admitted: Bool[np.ndarray, "n_modes n_omega"] | None,
+    order: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the sorted active band and the samples of a dense operator to read.
+
+    - ``order``: the permutation that sorts the frequency axis.
+    - Returns: the active band, ``(n_omega,)``, and the readable samples on the sorted
+      axis, ``(1, n_omega)`` without `admitted`, else ``(n_modes n_pol, n_omega)`` in
+      the dense rows' mode-major order, each mode's mask serving every polarisation.
+    """
+    sorted_active = np.asarray(active, dtype=bool)[order]
+    if admitted is None:
+        return sorted_active, sorted_active[None, :]
+    if table.separable is not None:
+        msg = (
+            "admitted applies to a dense operator; a separable operator reads its own "
+            "evanescent bins"
+        )
+        raise TranslationError(msg)
+    n_modes, n_pol, _ = table.value_shape
+    if np.shape(admitted) != (n_modes, order.size):
+        msg = (
+            f"admitted must have shape {(n_modes, order.size)}, got "
+            f"{np.shape(admitted)}"
+        )
+        raise TranslationError(msg)
+    rows = np.repeat(np.asarray(admitted, dtype=bool)[:, order], n_pol, axis=0)
+    return sorted_active, sorted_active[None, :] & rows
 
 
 def _rate_positions(

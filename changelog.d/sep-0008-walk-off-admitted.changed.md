@@ -1,0 +1,1 @@
+`solprop.translate.linop.walk_off_buckets` takes a keyword `admitted`, a per-mode mask of the samples of a dense operator that may be read, such as a crystal's branch mask (SEP 8 section 6.4): a sample off it is read as an inactive bin is, in the slowest bucket with its neighbours read one-sided. It is refused with a separable operator. Without it the buckets are unchanged.

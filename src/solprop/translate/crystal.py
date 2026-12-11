@@ -20,6 +20,11 @@ amplitudes to the laboratory electric field, the sample mask and the axial roots
   frequency (section 6.3 part 3).
 - :func:`branch_tiles`: the tables themselves (:class:`BranchTables`), built a tile of
   whole columns at a time, at most :data:`TILE_SAMPLES` samples each.
+- :func:`crystal_operator`: the dense linear operator ``D`` of the branch roots, the
+  absorbers and the evanescent cap (section 6.4).
+- :func:`crystal_prefactor` and :func:`crystal_prefactor_values`: the nonlinear
+  prefactor ``-i omega crop / (2 eps0 c)`` that turns the field map into the kernel's
+  source (sections 4.4 and 6.4).
 """
 
 import logging
@@ -28,10 +33,10 @@ from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
-from jaxtyping import Bool, Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop._ownership import hold
-from solprop.constants import C
+from solprop.constants import EPS0, C
 from solprop.crystal.branches import (
     ForwardBranches,
     MaskedBranches,
@@ -44,6 +49,13 @@ from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
 from solprop.exceptions import CrystalError, TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
+from solprop.translate.chebyshev import PiecewiseChebyshev
+from solprop.translate.linop import (
+    LinearOperator,
+    _checked_span,
+    constant_phi,
+    tabulate,
+)
 from solprop.translate.masks import build_masks
 
 __all__ = [
@@ -52,6 +64,9 @@ __all__ = [
     "anchor_bin",
     "branch_tiles",
     "crystal_columns",
+    "crystal_operator",
+    "crystal_prefactor",
+    "crystal_prefactor_values",
     "degeneracy_cone",
     "product_box",
 ]
@@ -566,6 +581,238 @@ def branch_tiles(
         admitted=hold(admitted),
         k_z=hold(k_z),
         anchor_bin=anchor_index,
+    )
+
+
+def crystal_operator(
+    k_z: Float[np.ndarray, "n_modes 2 n_omega"],
+    # Each table's axes carry their own names, so that the check of their agreement
+    # below, which names the table, is reached in production too.
+    admitted: Bool[np.ndarray, "n_modes_m n_omega_m"],
+    *,
+    omega: Float[np.ndarray, " n_omega_w"],
+    active: Bool[np.ndarray, " n_omega_a"],
+    beta1: float,
+    spectral_rate: Float[np.ndarray, " n_omega_s"],
+    transverse_rate: Float[np.ndarray, " n_modes_t"],
+    evanescent_rate: float,
+    z_max: float,
+    margin: float,
+) -> LinearOperator:
+    r"""Return the crystal route's dense linear operator, constant along z.
+
+    In the kernel's convention, plane waves ``exp(i (omega t - k_z z))``, a branch
+    amplitude in the frame moving at the group delay ``beta1`` evolves as
+    ``exp(D z)`` with, at column ``c``, branch ``j`` and bin ``b`` (SEP 8 section
+    6.4):
+
+    .. math::
+
+        D_{cjb} = \begin{cases}
+            -i\,(k_{z,cjb} - \beta_1\omega_b)
+                - \tfrac12(\alpha_T[c] + \alpha_S[b])
+                & \text{on the mask } M, \\
+            -\alpha_E - \tfrac12(\alpha_T[c] + \alpha_S[b])
+                & \text{in the active band, off } M, \\
+            -\tfrac12\alpha_S[b] & \text{outside the active band.}
+        \end{cases}
+
+    The transverse ramp's ``alpha_T`` and the spectral absorber's ``alpha_S`` are
+    power rates, so the amplitude decays at half of each; the evanescent cap
+    ``alpha_E`` is a field rate and enters whole. Off the mask ``D`` is real, for both
+    branches. Outside the band it is what the separable operator gives an inactive
+    bin. No ``beta0`` is removed: the frame term is ``beta1 omega`` through the origin.
+
+    ``D`` is stored as it is (``phi_constant``, two complex values per sample, 32 B)
+    beside the exact degree-1 coefficients that
+    :func:`~solprop.translate.linop.constant_phi` builds (64 B per sample): 96 B per
+    sample of the stored grid (SEP 8 section 6.8).
+
+    Parameters
+    ----------
+    k_z : numpy.ndarray
+        The forward roots, rad/m, shape (n_modes, 2, n_omega), as
+        :attr:`BranchTables.k_z`; read only on `admitted`.
+    admitted : numpy.ndarray
+        Bool, shape (n_modes, n_omega): the mask ``M``, false outside `active`.
+    omega : numpy.ndarray
+        The angular frequency of each bin, rad/s, shape (n_omega,).
+    active : numpy.ndarray
+        Bool, shape (n_omega,): the active band.
+    beta1 : float
+        The frame's group delay per length, s/m.
+    spectral_rate : numpy.ndarray
+        The spectral absorber's power rate per bin, 1/m, shape (n_omega,).
+    transverse_rate : numpy.ndarray
+        The transverse ramp's power rate per column, 1/m, shape (n_modes,).
+    evanescent_rate : float
+        The field rate of samples off the mask in the band, 1/m, chosen by the caller.
+    z_max : float
+        The run's length, m, positive and finite.
+    margin : float
+        The fraction of `z_max` the table extends past the end, non-negative.
+
+    Returns
+    -------
+    LinearOperator
+        Representation ``"constant"``, value shape (n_modes, 2, n_omega), with
+        ``phi_constant`` the operator ``D`` in 1/m, ``beta1`` a constant table of
+        `beta1` and no separable record.
+
+    Raises
+    ------
+    TranslationError
+        If a table's shape does not match `k_z`'s columns and bins, and as
+        :func:`~solprop.translate.linop.constant_phi` (a span or an operator that is
+        not finite).
+
+    Examples
+    --------
+    One column, three bins: the middle one on the mask, the first in the band but off
+    it, the last outside the band.
+
+    >>> import numpy as np
+    >>> from solprop.translate.crystal import crystal_operator
+    >>> linear = crystal_operator(
+    ...     np.array([[[0.0, 7e6, 0.0], [0.0, 6e6, 0.0]]]),
+    ...     np.array([[False, True, False]]),
+    ...     omega=np.array([1e15, 2e15, 3e15]), active=np.array([True, True, False]),
+    ...     beta1=3e-9, spectral_rate=np.array([0.0, 0.0, 40.0]),
+    ...     transverse_rate=np.array([10.0]), evanescent_rate=200.0, z_max=1e-3,
+    ...     margin=0.05)
+    >>> linear.phi_constant[0, 0]  # -200 - 10 / 2; -i (7e6 - 6e6) - 10 / 2; -40 / 2
+    array([-205.      +0.j,   -5.-1000000.j,  -20.      +0.j])
+    >>> linear.phi_representation, linear.separable is None
+    ('constant', True)
+    """
+    n_modes, n_branches, n_omega = np.shape(k_z)
+    for name, values, shape in (
+        ("admitted", admitted, (n_modes, n_omega)),
+        ("omega", omega, (n_omega,)),
+        ("active", active, (n_omega,)),
+        ("spectral_rate", spectral_rate, (n_omega,)),
+        ("transverse_rate", transverse_rate, (n_modes,)),
+    ):
+        if np.shape(values) != shape:
+            msg = (
+                f"{name} must have shape {shape} to match k_z's shape "
+                f"{(n_modes, n_branches, n_omega)}, got {np.shape(values)}"
+            )
+            raise TranslationError(msg)
+    # Power rates, halved for the amplitude: (n_modes, 1, n_omega) over the branches.
+    half = ((transverse_rate[:, None] + spectral_rate[None, :]) / 2)[:, None, :]
+    on_mask = -1j * (k_z - beta1 * omega) - half
+    in_band = np.where(admitted[:, None, :], on_mask, -evanescent_rate - half)
+    operator = np.where(active, in_band, -spectral_rate / 2)
+    span = _checked_span(z_max, margin)
+    return constant_phi(
+        operator,
+        z_max,
+        n_pol=2,
+        margin=margin,
+        beta1=tabulate(lambda z: np.full_like(z, beta1), 0.0, span),
+    )
+
+
+def crystal_prefactor_values(
+    omega: Float[np.ndarray, " n_omega"],
+    active: Bool[np.ndarray, " n_omega"],
+    crop_scale: float,
+) -> Complex[np.ndarray, " n_omega"]:
+    """Return the crystal route's nonlinear prefactor of each bin.
+
+    ``-i omega crop / (2 eps0 c)`` on the active band and exactly 0 outside it: the
+    kernel's source of branch ``j`` is this times ``sum_k F_E^int_kj P_k``, which is
+    ``-i crop`` times the crystal package's source map
+    (:func:`~solprop.crystal.branches.source_map`) on the internal spectrum (SEP 8
+    sections 4.4 and 6.4). The field map is already zero off the mask, so no mask is
+    folded in here.
+
+    Parameters
+    ----------
+    omega : numpy.ndarray
+        The angular frequency of each bin, rad/s, shape (n_omega,).
+    active : numpy.ndarray
+        Bool, shape (n_omega,): the active band.
+    crop_scale : float
+        The time grid's crop scale ``n_t / n_to``, dimensionless.
+
+    Returns
+    -------
+    numpy.ndarray
+        Complex, shape (n_omega,), in 1/F (s/m over ``eps0`` in F/m), so that the
+        prefactor times the field map times ``P`` in C/m^2 is in V/m^2.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import EPS0, C
+    >>> from solprop.translate.crystal import crystal_prefactor_values
+    >>> values = crystal_prefactor_values(
+    ...     np.array([1e15, 2e15]), np.array([True, False]), 0.5)
+    >>> bool(np.isclose(values[0], -0.5j * 1e15 / (2 * EPS0 * C), rtol=1e-15, atol=0))
+    True
+    >>> complex(values[1])
+    0j
+    """
+    value = -1j * (omega * crop_scale) / (2.0 * EPS0 * C)
+    return np.where(active, value, 0.0)
+
+
+def crystal_prefactor(
+    grid: TimeGrid, n_modes: int, *, z_max: float, margin: float
+) -> PiecewiseChebyshev:
+    """Return the crystal route's nonlinear prefactor as a table constant along z.
+
+    One interval of degree 0 over ``[0, z_max (1 + margin)]``, the span of
+    :func:`crystal_operator`'s table, whose value at every column and branch is
+    :func:`crystal_prefactor_values` of the grid's bins. The coefficients are a
+    C-contiguous copy of that vector broadcast to (n_modes, 2, n_omega), not a
+    zero-stride view: every array crossing the seam but the initial state must be
+    C-contiguous (kernel contract section 1). It is 16 B per sample, and the compiled
+    responses hold a second copy as their constant prefactor: 32 B per sample for the
+    prefactor, 64 B with the operator's ``D`` beside it (SEP 8 section 6.8).
+
+    Parameters
+    ----------
+    grid : TimeGrid
+        The run's time grid: its bins, active band and crop scale.
+    n_modes : int
+        The transverse columns, positive.
+    z_max : float
+        The run's length, m, positive and finite.
+    margin : float
+        The fraction of `z_max` the table extends past the end, non-negative.
+
+    Returns
+    -------
+    PiecewiseChebyshev
+        Complex, value shape (n_modes, 2, n_omega), read-only, for
+        :func:`~solprop.translate.responses.compile_responses`'
+        ``translated_prefactor``.
+
+    Raises
+    ------
+    TranslationError
+        If `z_max` or `margin` is invalid.
+
+    Examples
+    --------
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.translate.crystal import crystal_prefactor
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> table = crystal_prefactor(grid, 4, z_max=1e-3, margin=0.05)
+    >>> table.coefficients.shape, table.coefficients.flags.c_contiguous
+    ((1, 1, 4, 2, 129), True)
+    """
+    span = _checked_span(z_max, margin)
+    vector = crystal_prefactor_values(grid.omega, grid.active_mask, grid.crop_scale)
+    shape = (1, 1, n_modes, 2, grid.n_omega)
+    return PiecewiseChebyshev(
+        hold(np.ascontiguousarray(np.broadcast_to(vector, shape))),
+        hold(np.array([0.0, span])),
+        hold(np.zeros(1, dtype=np.intp)),
+        hold(np.zeros(0)),
     )
 
 
