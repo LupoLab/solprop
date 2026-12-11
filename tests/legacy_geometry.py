@@ -18,7 +18,7 @@ from typing import TypedDict
 import numpy as np
 
 from solprop.boundaries import Absorber, no_absorber
-from solprop.grid import TimeGrid
+from solprop.grid import ENVELOPE_FFAC, TimeGrid
 from solprop.translate.problem import PropagationProblem
 
 LEGACY_GRID = {
@@ -38,8 +38,15 @@ class LegacyEnvelope(TypedDict):
 LEGACY_ENVELOPE: LegacyEnvelope = {"ffac": 2.0}
 """``EnvelopeGrid.from_limits`` keywords for the coincident coarse and fine grids of
 solprop 0.4 and earlier, before the default oversampling (ffac 4, tested in
-``test_envelope_alias.py``): for a test whose stored records, chunks or derived bounds
-were taken on a fine grid of twice the band, not the cubic's aliasing."""
+``test_envelope_alias.py`` and held to backend parity by the catalogue rows that expect
+:data:`ON_THE_DEFAULT_ENVELOPE`): for a test whose stored records, chunks or derived
+bounds were taken on a fine grid of twice the band, not the cubic's aliasing."""
+
+ON_THE_DEFAULT_ENVELOPE = {"grid.ffac": ENVELOPE_FFAC, "grid.pad_scale": 2.0}
+"""A catalogue row's ``expect`` that it runs on the default envelope grid without third
+harmonic, the coarse grid cropped from a fine grid twice its size: the rows that keep
+the backends' parity on the grid every such run gets, so that pinning them to
+:data:`LEGACY_ENVELOPE` fails rather than dropping that coverage."""
 
 
 def bare_absorber(grid: TimeGrid) -> Absorber:
