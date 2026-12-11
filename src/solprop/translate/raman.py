@@ -250,11 +250,11 @@ def check_periodic_window(
     (:func:`undamped_kernels`), which is the exact convolution with a periodic drive
     only when the kernel has decayed within one window. Each term is damped at the
     density among `densities` where it decays slowest, and refused when it still has
-    more than :data:`WINDOW_RESIDUAL_TOLERANCE` of its peak amplitude where the taper
-    starts. The translation layer runs it once per Raman leaf on a periodic grid, at
-    the densities its decay-rate tables are built through; a backend's own damping
-    then needs no check. On a collared grid it only notes such a term in the debug
-    log, as :func:`sample_kernel` does.
+    more than :data:`WINDOW_RESIDUAL_TOLERANCE` of its peak amplitude anywhere in the
+    last tenth of the window. The translation layer runs it once per Raman leaf on a
+    periodic grid, at the densities its decay-rate tables are built through; a
+    backend's own damping then needs no check. On a collared grid it only notes such a
+    term in the debug log, where the taper starts, as :func:`sample_kernel` does.
 
     Parameters
     ----------
@@ -294,7 +294,7 @@ def check_periodic_window(
         return
     n_to = grid.n_to
     delays = np.arange(n_to) * grid.dt_fine
-    flat = _flat_samples(grid)
+    tail = _residual_samples(grid)
     for row, model in enumerate(response.models):
         # The residual grows as the decay rate falls, so the density at which this
         # term decays slowest is the one that decides; terms differ in their laws.
@@ -303,7 +303,7 @@ def check_periodic_window(
         _check_window(
             response,
             model,
-            damped[flat:],
+            damped[tail],
             damped,
             density,
             row,
@@ -328,7 +328,7 @@ def _damped(
     # The delay of column m is (m mod n_to) dt: the padding is zero, or on a periodic
     # grid the response repeated, which is damped at its own delays.
     delays = (np.arange(2 * n_to) % n_to) * grid.dt_fine
-    flat = _flat_samples(grid)
+    tail = _residual_samples(grid)
     total = np.zeros(2 * n_to)
     # At zero density the polarisation is identically zero whatever the kernel says,
     # and a purely collisional linewidth vanishes there, so every such term would be
@@ -340,7 +340,7 @@ def _damped(
             _check_window(
                 response,
                 model,
-                damped[flat:n_to],
+                damped[tail],
                 damped[:n_to],
                 density,
                 row,
@@ -377,6 +377,28 @@ def _flat_samples(grid: TimeGrid) -> int:
     )
 
 
+def _residual_samples(grid: TimeGrid) -> slice:
+    """Return the kernel samples a term's residual amplitude is read from.
+
+    On a collared grid, from where the taper starts to the end. On a periodic grid, the
+    last tenth of the window before its four tapered samples (at least
+    :data:`PERIODIC_TAPER_SAMPLES` samples): a periodic window refuses on this
+    residual, and the instantaneous value at one delay is no measure of an oscillating
+    kernel's envelope, since a line can cross zero there while its envelope is still
+    of order one. A tenth of the window holds enough phase for any line: at angular
+    frequency ``Omega`` its sine cannot stay below ``sin(Omega T / 20)`` in magnitude
+    over ``T / 10``, and a kernel slower than the window is not near zero there at all.
+    The tapered samples are left out, so the rows read are untapered.
+
+    - ``grid``: the grid supplying the fine time axis and the temporal collar.
+    """
+    flat = _flat_samples(grid)
+    if not grid.periodic:
+        return slice(flat, grid.n_to)
+    length = max(grid.n_to // 10, PERIODIC_TAPER_SAMPLES)
+    return slice(max(flat - length, 0), flat)
+
+
 def _check_window(  # noqa: PLR0917 - called positionally
     response: RamanResponse,
     model: RamanModel,
@@ -387,7 +409,7 @@ def _check_window(  # noqa: PLR0917 - called positionally
     *,
     periodic: bool,
 ) -> None:
-    """Note, or on a periodic grid refuse, a term with amplitude where the taper starts.
+    """Note, or on a periodic grid refuse, a term with amplitude left in its tail.
 
     On a collared grid this is a debug-log entry rather than a warning, because nothing
     is wrong with the polarisation: the drive is zero outside the window, so a coherence
@@ -404,9 +426,11 @@ def _check_window(  # noqa: PLR0917 - called positionally
     The measure is the damped kernel itself rather than the dephasing time alone,
     because a glass carries its decay inside the model and its density-dependent
     dephasing is none: judging by the dephasing time would note every glass and
-    nothing else. Reading it off the tapered row understates the residual slightly,
-    since the taper has already begun; that makes the test conservative, and the taper
-    is one at the sample the tail starts from.
+    nothing else. On a collared grid `tail` starts where the taper does, and reading it
+    off the tapered row understates the residual slightly, since the taper has already
+    begun; that makes the note conservative, and the taper is one at the sample the
+    tail starts from. On a periodic grid `tail` is the window's last tenth, untapered
+    (:func:`_residual_samples`).
 
     - ``density``: number density in m^-3, non-negative.
     - ``periodic``: whether the grid's time window is periodic.
@@ -423,7 +447,8 @@ def _check_window(  # noqa: PLR0917 - called positionally
         owner = "" if response.species is None else f" of {response.species!r}"
         msg = (
             f"Raman term {row + 1} of {len(response.models)}{owner} still has "
-            f"{residual:.3g} of its amplitude at the end of the periodic time window: "
+            f"{residual:.3g} of its amplitude over the last tenth of the periodic time "
+            "window: "
             f"its dephasing time is {dephasing_time:.3g} s at {density:.3g} m^-3. A "
             "periodic window wraps the delayed response once, which needs the kernel "
             f"to have decayed within one window; a window of {needed:.3g} s would hold "

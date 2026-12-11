@@ -13,6 +13,8 @@ boundary check reads no temporal guards.
 """
 
 import importlib.util
+import math
+import re
 import warnings
 
 import numpy as np
@@ -29,7 +31,12 @@ from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
 from solprop.modes import MarcatiliMode
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
 from solprop.nonlinear.envelope_plasma import EnvelopePlasmaResponse
-from solprop.nonlinear.raman import SilicaTensorResponse, response_for
+from solprop.nonlinear.raman import (
+    RamanResponse,
+    SilicaTensorResponse,
+    normalised_damped_oscillator,
+    response_for,
+)
 from solprop.nonlinear.responses import KerrResponse, PlasmaResponse
 from solprop.nonlinear.tdse import TDSESampling
 from solprop.output.records import GridRecord
@@ -40,7 +47,13 @@ from solprop.profiles import Constant, Linear
 from solprop.pulses import CWPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
-from solprop.translate.raman import PERIODIC_TAPER_SAMPLES, kernel_taper, sample_kernel
+from solprop.translate.raman import (
+    PERIODIC_TAPER_SAMPLES,
+    WINDOW_RESIDUAL_TOLERANCE,
+    kernel_taper,
+    sample_kernel,
+    undamped_kernels,
+)
 from solprop.translate.responses import (
     compile_responses,
     raman_coefficients,
@@ -304,6 +317,38 @@ def test_a_kernel_that_decays_within_a_periodic_window_is_compiled(response, den
     # it on a collared grid.
     grid = _envelope(trange=2e-12)
     assert _raman_leaf(response, grid, Constant(density)) is not None
+
+
+def test_a_line_that_crosses_zero_at_a_periodic_window_s_end_is_refused():
+    # One period of the line per window, dephasing over five windows: the sine crosses
+    # zero at the window's end, where the envelope is still exp(-1/5), and every
+    # omitted period adds in phase. Read at the window's last samples the kernel looks
+    # decayed; read over its last tenth it does not.
+    grid = _envelope(trange=72e-12)
+    assert grid.n_to == 65536
+    period = grid.n_to * grid.dt_fine
+    frequency = 2.0 * math.pi / period
+    line = RamanResponse(
+        models=(normalised_damped_oscillator(1e-30, frequency, 5.0 * period),)
+    )
+    delays = np.arange(grid.n_to) * grid.dt_fine
+    damping = line.models[0].dephasing.damping(delays, 1.0)
+    damped = undamped_kernels(line, grid)[0, : grid.n_to] * damping
+    peak = np.max(np.abs(damped))
+    # The phase case, not an ordinary long-lived line: the samples from where the taper
+    # starts are below the tolerance, sin(2 pi 5 / n_to) exp(-1/5) over the peak:
+    # 4.1e-4.
+    at_end = np.max(np.abs(damped[-PERIODIC_TAPER_SAMPLES - 1 :])) / peak
+    assert at_end < 0.5 * WINDOW_RESIDUAL_TOLERANCE
+    with pytest.raises(
+        TranslationError, match=r"Raman term 1 of 1 still has .* over the last tenth"
+    ) as refused:
+        _raman_leaf(line, grid, Constant(1.0))
+    found = re.search(r"still has (\S+) of its amplitude", str(refused.value))
+    assert found is not None
+    # Over a tenth of the window the sine reaches at least sin(Omega T / 20) while the
+    # envelope is above exp(-1/5); the peak is below one.
+    assert float(found.group(1)) > math.sin(frequency * period / 20.0) * math.exp(-0.2)
 
 
 def test_sampling_an_outliving_kernel_on_a_periodic_window_is_refused_too():

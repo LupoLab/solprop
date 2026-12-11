@@ -15,7 +15,7 @@ from rest every step, and a continuous wave through Kerr and Raman shed 1.4e-3 o
 energy from its one bin per metre). A general modal guide's tensor Raman response
 wraps the same way. The wrap keeps one period of the kernel, which is exact only for a
 kernel that has decayed within the window, so a Raman term that still has more than
-`translate.raman.WINDOW_RESIDUAL_TOLERANCE` of its amplitude at the window's end, such as
+`translate.raman.WINDOW_RESIDUAL_TOLERANCE` of its amplitude over the window's last tenth, such as
 a molecular gas's rotational coherence on a short window, is refused at translation by
 name, with the window that would hold it; a collared window is unchanged. A field or envelope plasma response refuses a periodic grid: its
 free-electron density integrates from the window's start and has no periodic form. A

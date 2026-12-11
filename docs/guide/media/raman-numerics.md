@@ -96,7 +96,8 @@ doubled grid's padding repeats it, so the convolution wraps around the window on
 is the convolution with the periodic drive only for a kernel that has decayed within one
 window; the terms it drops are of the size of what is left at the window's end. A term
 that still has more than {data}`~solprop.translate.raman.WINDOW_RESIDUAL_TOLERANCE` of
-its amplitude there is refused at translation
+its amplitude anywhere in the window's last tenth (not just at its end, where an
+oscillating kernel can cross zero) is refused at translation
 ({func}`solprop.translate.raman.check_periodic_window`), naming its dephasing time and the
 window that would hold it: a glass passes on any window of a few picoseconds, a molecular
 gas's rotational coherence, of tens of picoseconds to nanoseconds, does not.
