@@ -974,19 +974,14 @@ class PlaneWaveGrid(Displayed):
     --------
     >>> from solprop.grid import PlaneWaveGrid
     >>> grid = PlaneWaveGrid()
-    >>> grid.n_columns, grid.shape, grid.k_x.tolist(), grid.transverse_measure
-    (1, (1, 1), [0.0], 'per_unit_area')
+    >>> grid.n_columns, grid.k_x.tolist(), grid.transverse_measure
+    (1, [0.0], 'per_unit_area')
     """
 
     @property
     def n_columns(self) -> int:  # numpydoc ignore=RT01
         """Number of transverse spectral columns: 1."""
         return 1
-
-    @property
-    def shape(self) -> tuple[int, int]:  # numpydoc ignore=RT01
-        """Shape ``(n_y, n_x)`` of the transverse spectral columns: ``(1, 1)``."""
-        return (1, 1)
 
     @property
     def k_x(self) -> Float[np.ndarray, " 1"]:  # numpydoc ignore=RT01

@@ -791,7 +791,6 @@ def test_the_widening_fallback_keeps_the_oversampling():
 def test_plane_wave_grid_has_one_column_at_zero_wavevector():
     grid = PlaneWaveGrid()
     assert grid.n_columns == 1
-    assert grid.shape == (1, 1)
     # Exact: the one column is q = 0 and carries the whole (unit) measure.
     for name, value in (("k_x", 0.0), ("k_y", 0.0), ("spectral_weights", 1.0)):
         array = getattr(grid, name)
