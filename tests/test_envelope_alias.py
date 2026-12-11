@@ -69,6 +69,17 @@ def test_every_transform_family_crops_the_default_grid_in_half(
     assert grid.n_to == 2 * grid.n_t
 
 
+@pytest.mark.parametrize("fft_size", ["smooth", "pow2", "auto"])
+def test_a_window_of_a_few_samples_keeps_the_least_coarse_size(fft_size):
+    # The half-size crop of the least fine grid would be two samples, fewer than a
+    # transform takes.
+    grid = EnvelopeGrid.from_limits(
+        1.0, 800e-9, (700e-9, 900e-9), 1e-15, fft_size=fft_size
+    )
+    assert grid.n_t >= 4
+    assert grid.n_to >= grid.n_t
+
+
 @pytest.mark.parametrize("limits", LIMITS)
 def test_the_least_alias_free_ffac_lies_between_two_and_four(limits):
     omega_max, omega_min = (2 * math.pi * C / one for one in limits)
