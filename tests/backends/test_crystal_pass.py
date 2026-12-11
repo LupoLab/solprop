@@ -4,8 +4,8 @@
 
 """The reference backend's crystal pass and its sample mask (SEP 8).
 
-The mask ``M`` of SEP 8 section 4.5 admits a (column, frequency) sample to the two-branch
-state or zeroes it; both branches of a sample share it.
+The mask ``M`` of SEP 8 section 4.5 admits a (column, frequency) sample to the
+two-branch state or zeroes it; both branches of a sample share it.
 """
 
 import numpy as np
