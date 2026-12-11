@@ -6,9 +6,9 @@
 
 The reference executes the crystal route from a later release of this SEP's work; until
 then each backend's ``_refuse_unsupported`` names it before ``validate_run`` and before
-anything is allocated (SEP 8 C9). Two forms are held: a valid line problem whose route
-is replaced by a hand-built line crystal route, where the refusal must come first
-whatever the rest holds, and a valid crystal problem of each kind assembled by
+anything is allocated (SEP 8 section 6.7, C9). Two forms are held: a valid line problem
+whose route is replaced by a hand-built line crystal route, where the refusal must come
+first whatever the rest holds, and a valid crystal problem of each kind assembled by
 ``backends/crystal_cases.py``, end to end.
 
 The built problem's launch is checked against the equal-flux energy of SEP 8 section

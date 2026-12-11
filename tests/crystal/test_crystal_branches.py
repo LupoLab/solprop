@@ -762,7 +762,7 @@ def _wave_equation_roots_and_flux_signs(permittivity, k_x, k_y):
 
 
 def _section_4_5_example() -> tuple[np.ndarray, float]:
-    """Return the permittivity and k_x (1/m) of the signed-separation example of 4.5.
+    """Return the permittivity and k_x (rad/m) of the signed-separation example of 4.5.
 
     Principal indices (1.3, 1.9, 2.5), principal axis 2 along lab y, and an optic axis
     (at angle V from principal axis 3 in the 1-3 plane) turned to 0.2 rad past lab x
@@ -939,7 +939,7 @@ _NEAR_CUTOFF_ROOT = 0.05
 
 
 def _isotropic_mask_samples() -> tuple[np.ndarray, np.ndarray]:
-    """Return eps and k_x (1/m) of three samples of an isotropic medium, n = 1.5.
+    """Return eps and k_x (rad/m) of three samples of an isotropic medium, n = 1.5.
 
     At k_x = 0 both forward roots are 1.5 omega / c; at the second k_x the roots are
     +-0.05 omega / c (signed separation 0.1); at k_x = 1.6 omega / c, beyond
@@ -1235,7 +1235,7 @@ def _mask_samples(draw) -> tuple[_Sample | _TiltedUniaxial, float, float]:
 
 
 _TURNING_POINT = np.sqrt(3.125) * (1.0 - 1e-6) * _K0
-"""Just below the extraordinary turning point k_x = sqrt(eps_zz) omega / c, in 1/m, of
+"""Just below the extraordinary turning point k_x = sqrt(eps_zz) omega / c, in rad/m, of
 the tilted crystal n_o = 2, n_e = 1.5, theta = pi / 4 (eps_zz = 3.125)."""
 
 

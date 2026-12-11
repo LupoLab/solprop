@@ -289,7 +289,7 @@ def test_root_of_label_compares_unit_fields_and_ignores_their_signs():
 
 
 def _extraordinary_k_y(n_o: float, n_e: float, theta: float, root: float) -> float:
-    """Return the k_y (1/m) at which the extraordinary root is `root` omega / c."""
+    """Return the k_y (rad/m) at which the extraordinary root is `root` omega / c."""
     # With q = (0, k_y) at phi = psi = 0 the optic axis c = (-sin, 0, cos) in the lab
     # has k . c = k_z cos(theta), so the extraordinary surface
     # (|k|^2 - (k . c)^2) / n_e^2 + (k . c)^2 / n_o^2 = k0^2 gives
