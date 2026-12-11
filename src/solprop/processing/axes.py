@@ -112,8 +112,9 @@ def grid_from_record(record: GridRecord) -> TimeGrid:
     >>> rebuilt.kind, bool((rebuilt.t == grid.t).all())
     ('envelope', True)
     """
-    t = (np.arange(record.n_t, dtype=float) - record.n_t / 2) * record.dt
     t_fine = (np.arange(record.n_to, dtype=float) - record.n_to / 2) * record.dt_fine
+    # Every ratio-th fine sample, as the grid's own constructors take the coarse axis.
+    t = t_fine[:: record.n_to // record.n_t].copy()
     if record.kind == "field":
         omega = np.arange(record.n_omega, dtype=float) * record.d_omega
         omega_fine = np.arange(record.n_omega_fine, dtype=float) * record.d_omega

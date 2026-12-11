@@ -1181,11 +1181,29 @@ def _coarse_size(needed: int, n_to: int) -> int:
     return min(d for d in divisors if d >= needed and d % 2 == 0)
 
 
+def _fine_times(n_to: int, dt_fine: float) -> np.ndarray:
+    """Return the fine time axis in s, centred: ``t = 0`` at sample ``n_to / 2``."""
+    return (np.arange(n_to, dtype=float) - n_to / 2) * dt_fine
+
+
+def _coarse_times(n_t: int, n_to: int, dt_fine: float) -> np.ndarray:
+    """Return the coarse time axis in s: every ``n_to / n_t``-th fine sample, exactly.
+
+    Taken from the fine axis rather than formed as ``(j - n_t / 2) * dt``: the two agree
+    bit for bit when the ratio is a power of two, and for another ratio (three, say)
+    ``dt = ratio * dt_fine`` is rounded, which left the coarse samples an ulp from the
+    fine ones they must coincide with (conventions.md section 3).
+    """
+    return _fine_times(n_to, dt_fine)[:: n_to // n_t].copy()
+
+
 def _choose_sizes(
     half_bins: Callable[[float, int], int],
     trange: float,
     dt_fine: float,
     fft_size: str,
+    *,
+    half_crop: bool = False,
 ) -> tuple[int, int]:
     """Choose the coarse and fine transform sizes together.
 
@@ -1201,6 +1219,9 @@ def _choose_sizes(
       the number of positive-frequency bins the coarse grid must hold.
     - ``trange``: requested time window, s.
     - ``dt_fine``: fine sample spacing, s.
+    - ``half_crop``: whether the window is meant to be exactly half the fine grid (an
+      envelope grid without third harmonic), which admits one bin more before the fine
+      grid is widened.
     - Returns: the coarse and fine numbers of time samples, ``(n_t, n_to)``.
     """
     if fft_size == "auto":
@@ -1210,27 +1231,32 @@ def _choose_sizes(
         ceiling = _fft_size(needed, "pow2")
         pairs = []
         for n_fine in _smooth_sizes(_fft_size(needed, "smooth"), ceiling):
-            pair = _choose_sizes(half_bins, n_fine * dt_fine, dt_fine, "smooth")
+            pair = _choose_sizes(
+                half_bins, n_fine * dt_fine, dt_fine, "smooth", half_crop=half_crop
+            )
             cost = fft_cost(pair[1]) + fft_cost(pair[0])
             pairs.append((cost, pair[1], pair))
         return min(pairs)[2]
     n_to = _fft_size(trange / dt_fine, fft_size)
     half = half_bins(2.0 * np.pi / (n_to * dt_fine), n_to)
     n_t = _coarse_size(2 * half, n_to)
-    if n_t == n_to and 2 * half <= n_to // 2 + 1:
+    if n_t == n_to and 2 * half <= n_to // 2 + (1 if half_crop else 0):
         # The fine size's divisors were too coarse and the oversampling was lost, which
-        # can happen only for a 2-3-5-smooth size with few divisors (2*5^4, say), or
-        # for a half-size crop of a fine size that is twice an odd number (2*3^6: a
-        # window of exactly half of it needs n_to/2 + 1 bins, and no divisor lies
-        # between that and n_to). Widen the fine grid to a multiple of the coarse size
-        # the request implies.
+        # can happen only for a 2-3-5-smooth size with few divisors (2*5^4, say).
+        # Widen the fine grid to a multiple of the coarse size the request implies.
+        #
+        # A half-size crop has one more case: a fine size that is twice an odd number
+        # (2*3^6). A window of exactly half of it needs n_to/2 + 1 bins, and no divisor
+        # lies between that and n_to. Only that caller takes the extra bin: admitted
+        # for every grid, it widened a few field and third-harmonic grids that are not
+        # oversampled either way (1250 to 1280, with no smaller coarse size).
         ideal = _fft_size(float(2 * half), fft_size)
         wider = ideal * _next_size(n_to / ideal, fft_size)
         wider_half = half_bins(2.0 * np.pi / (wider * dt_fine), wider)
         # The widening always leaves some oversampling: `ideal` divides `wider` and is
-        # strictly smaller than it, and the entry condition 2*half <= n_to/2 + 1 bounds
-        # the regrown `wider_half` by ideal/2, so `_coarse_size` can never be driven all
-        # the way back up to `wider`.
+        # strictly smaller than it, and the entry condition 2*half <= n_to/2 bounds the
+        # regrown `wider_half` below ideal/2, so `_coarse_size` can never be driven all
+        # the way back up to `wider`. A half-size crop regrows to exactly ideal/2.
         return _coarse_size(2 * wider_half, wider), wider
     return n_t, n_to
 
@@ -1840,9 +1866,9 @@ class FieldGrid(TimeGrid):
         grid = cls(
             length=float(length),
             reference_wavelength=float(reference_wavelength),
-            t=(np.arange(n_t, dtype=float) - n_t / 2) * dt_coarse,
+            t=_coarse_times(n_t, n_to, dt_fine),
             omega=omega,
-            t_fine=(np.arange(n_to, dtype=float) - n_to / 2) * dt_fine,
+            t_fine=_fine_times(n_to, dt_fine),
             omega_fine=np.arange(n_to // 2 + 1, dtype=float) * d_omega,
             dt=dt_coarse,
             dt_fine=float(dt_fine),
@@ -2086,7 +2112,9 @@ class EnvelopeGrid(TimeGrid):
             return min(max(math.ceil(bins), fourier.MIN_N_T // 2), n_to // 2)
 
         needed = _needed_window(trange, collar_fraction, collar_placement)
-        n_t, n_to = _choose_sizes(_half_bins, needed, dt_fine, fft_size)
+        n_t, n_to = _choose_sizes(
+            _half_bins, needed, dt_fine, fft_size, half_crop=not thg
+        )
         trange_even = n_to * dt_fine
         d_omega = 2.0 * np.pi / trange_even
         dt_coarse = dt_fine * (n_to // n_t)
@@ -2098,9 +2126,9 @@ class EnvelopeGrid(TimeGrid):
         grid = cls(
             length=float(length),
             reference_wavelength=float(reference_wavelength),
-            t=(np.arange(n_t, dtype=float) - n_t / 2) * dt_coarse,
+            t=_coarse_times(n_t, n_to, dt_fine),
             omega=omega,
-            t_fine=(np.arange(n_to, dtype=float) - n_to / 2) * dt_fine,
+            t_fine=_fine_times(n_to, dt_fine),
             omega_fine=omega_fine,
             dt=dt_coarse,
             dt_fine=float(dt_fine),

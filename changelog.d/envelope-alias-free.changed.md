@@ -22,4 +22,7 @@ where its spectrum reached the window's edges, and its nonlinear stage costs mor
 whose coarse grid is still the fine one (the coarse size must be a whole fraction of the
 fine size, half or less, to crop). An explicit `ffac` of 4 or more without third harmonic
 now crops the coarse grid from the fine one, where it used to make the state as large as
-the fine grid.
+the fine grid. The coarse time axis of every grid is now taken from the fine one, every
+`n_to / n_t`-th sample: the two coincide exactly for any ratio, where a crop by three
+(an explicit `ffac` of 6, say) had left them an ulp apart; grids whose ratio is a power
+of two are unchanged bit for bit.
