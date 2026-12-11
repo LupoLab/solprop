@@ -2620,6 +2620,12 @@ def _readable(
             "evanescent bins"
         )
         raise TranslationError(msg)
+    if table.coupled_flow is not None:
+        msg = (
+            "admitted applies to a dense operator without a coupled flow, whose "
+            "channels add the flow's own rates, which the mask does not describe"
+        )
+        raise TranslationError(msg)
     n_modes, n_pol, _ = table.value_shape
     if np.shape(admitted) != (n_modes, order.size):
         msg = (

@@ -657,6 +657,59 @@ def test_crystal_operator_refuses_tables_of_mismatched_shapes():
         _operator(tables, spectral[:-1], transverse)
 
 
+def _call_operator(**changes: object) -> LinearOperator:
+    """crystal_operator on a one-column table with valid scalars, any replaced."""
+    tables = _tables(_BIAXIAL, _TILTED, PlaneWaveGrid())
+    spectral, transverse = _rates(1)
+    arguments: dict[str, object] = {
+        "omega": _GRID.omega,
+        "active": _GRID.active_mask,
+        "beta1": _BETA1,
+        "spectral_rate": spectral,
+        "transverse_rate": transverse,
+        "evanescent_rate": _EVANESCENT,
+        "z_max": _Z_MAX,
+        "margin": _MARGIN,
+    } | changes
+    return crystal.crystal_operator(tables.k_z, tables.admitted, **arguments)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "named"),
+    [
+        ("evanescent_rate", 0.0, "0.0"),
+        ("evanescent_rate", -1.0, "-1.0"),
+        ("evanescent_rate", math.inf, "inf"),
+        ("beta1", math.nan, "nan"),
+        ("z_max", 0.0, "0.0"),
+        ("z_max", math.inf, "inf"),
+    ],
+)
+def test_crystal_operator_refuses_an_invalid_scalar(name, value, named):
+    # SEP 8 section 6.4: the cap is a positive field rate, the frame and the length
+    # finite, the length positive; each refusal names the argument and its value.
+    with pytest.raises(TranslationError, match=name) as refused:
+        _call_operator(**{name: value})
+    assert named in str(refused.value)
+
+
+@pytest.mark.parametrize("name", ["spectral_rate", "transverse_rate"])
+def test_crystal_operator_refuses_a_negative_or_infinite_power_rate(name):
+    # SEP 8 section 6.4: the absorbers' rates are power rates, finite and
+    # non-negative; the refusal names the rate and its minimum.
+    spectral, transverse = _rates(1)
+    rates = {"spectral_rate": spectral, "transverse_rate": transverse}
+    negative = rates[name].copy()
+    negative[0] = -2.5
+    with pytest.raises(TranslationError, match=name) as refused:
+        _call_operator(**{name: negative})
+    assert "-2.5" in str(refused.value)
+    infinite = rates[name].copy()
+    infinite[-1] = math.inf
+    with pytest.raises(TranslationError, match=f"{name} must be finite"):
+        _call_operator(**{name: infinite})
+
+
 def test_crystal_operator_phase_is_the_branch_wavenumber_in_the_frame():
     # SEP 8 section 6.4, the kernel's convention e^{i(omega t - k_z z)}: D = -i (k_z -
     # beta1 omega), so -Im D is the root less the frame. A uniaxial crystal (n_o 1.6,
@@ -691,6 +744,29 @@ def test_crystal_operator_volumes():
     assert linear.phi_constant is not None and linear.phi_coefficients is not None
     assert linear.phi_constant.nbytes == 32 * n_modes * _GRID.n_omega
     assert linear.phi_coefficients.nbytes == 64 * n_modes * _GRID.n_omega
+    # D is held as it was built, read-only, not copied again.
+    assert not linear.phi_constant.flags.writeable
+
+
+def test_crystal_operator_peak_memory_is_bounded():
+    # SEP 8 section 6.8: building the operator holds at its peak D, the two degree-1
+    # coefficient halves constant_phi forms and their stacked table: 32 + 64 + 64 =
+    # 160 B per column and bin, 5/3 of the 96 B held. The slack of 1.1 covers the
+    # scalar tables and the allocator; the bound (176 B) fails a build that keeps one
+    # more full-size complex intermediate (32 B) alive at the peak, or lets
+    # constant_phi copy D. The lower bound checks the measurement sees the tables.
+    tables = _tables(_BIAXIAL, _TILTED)
+    n_modes = tables.admitted.shape[0]
+    rates = _rates(n_modes)
+    held = 96 * n_modes * _GRID.n_omega
+    _operator(tables, *rates)  # warm caches outside the measurement
+    tracemalloc.start()
+    try:
+        _operator(tables, *rates)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert held <= peak <= 1.1 * (5.0 / 3.0) * held, (peak, held)
 
 
 def test_crystal_prefactor_is_minus_i_times_the_source_map():
@@ -803,6 +879,7 @@ def test_crystal_prefactor_storage():
     assert not np.shares_memory(constant, coefficients)
     assert np.array_equal(constant, coefficients[0, 0])
     grids = build_masks(_GRID)
+    # Replaced by an assembled crystal problem once one can be built.
     _seam(compiled, grids)._check_arrays(None)
 
     # The check bites: a zero-stride view of the vector is refused.
@@ -812,3 +889,17 @@ def test_crystal_prefactor_storage():
     )
     with pytest.raises(TranslationError, match="not C-contiguous"):
         _seam(dataclasses.replace(compiled, prefactor=view), grids)._check_arrays(None)
+
+
+def test_crystal_prefactor_refuses_invalid_inputs():
+    # SEP 8 section 6.4: a prefactor per bin over a positive number of columns.
+    for n_modes in (0, -3):
+        with pytest.raises(TranslationError, match="n_modes") as refused:
+            crystal.crystal_prefactor(_GRID, n_modes, z_max=_Z_MAX, margin=_MARGIN)
+        assert repr(n_modes) in str(refused.value)
+    omega, active = _GRID.omega, _GRID.active_mask
+    with pytest.raises(TranslationError, match="active") as refused:
+        crystal.crystal_prefactor_values(omega, active[:-1], 0.5)
+    assert "(128,)" in str(refused.value)
+    with pytest.raises(TranslationError, match="omega"):
+        crystal.crystal_prefactor_values(omega[:-1], active, 0.5)

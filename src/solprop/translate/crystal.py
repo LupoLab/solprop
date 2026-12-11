@@ -626,7 +626,11 @@ def crystal_operator(
     ``D`` is stored as it is (``phi_constant``, two complex values per sample, 32 B)
     beside the exact degree-1 coefficients that
     :func:`~solprop.translate.linop.constant_phi` builds (64 B per sample): 96 B per
-    sample of the stored grid (SEP 8 section 6.8).
+    sample of the stored grid (SEP 8 section 6.8). ``D`` is built in place and handed
+    over without a copy; the peak while building is that of
+    :func:`~solprop.translate.linop.constant_phi`'s coefficients, ``D`` with two
+    degree-1 halves and their stacked table, measured with :mod:`tracemalloc` at 160 B
+    per sample (2000 columns by 513 bins, and 128 by 129).
 
     Parameters
     ----------
@@ -662,9 +666,10 @@ def crystal_operator(
     Raises
     ------
     TranslationError
-        If a table's shape does not match `k_z`'s columns and bins, and as
-        :func:`~solprop.translate.linop.constant_phi` (a span or an operator that is
-        not finite).
+        If a table's shape does not match `k_z`'s columns and bins; if `beta1` is not
+        finite, `evanescent_rate` not finite and positive, or a power rate not finite
+        and non-negative; and as :func:`~solprop.translate.linop.constant_phi` (a
+        span or an operator that is not finite).
 
     Examples
     --------
@@ -699,14 +704,25 @@ def crystal_operator(
                 f"{(n_modes, n_branches, n_omega)}, got {np.shape(values)}"
             )
             raise TranslationError(msg)
+    span = _checked_span(z_max, margin)
+    _check_operator_scalars(beta1, evanescent_rate, spectral_rate, transverse_rate)
     # Power rates, halved for the amplitude: (n_modes, 1, n_omega) over the branches.
     half = ((transverse_rate[:, None] + spectral_rate[None, :]) / 2)[:, None, :]
-    on_mask = -1j * (k_z - beta1 * omega) - half
-    in_band = np.where(admitted[:, None, :], on_mask, -evanescent_rate - half)
-    operator = np.where(active, in_band, -spectral_rate / 2)
-    span = _checked_span(z_max, margin)
+    # D is built in place in the one array the operator holds, so that no other
+    # full-size volume is alive beside it: the frame's difference, then -i, then
+    # the rates; the off-mask cap and the out-of-band rate are written over it.
+    operator = np.empty((n_modes, n_branches, n_omega), dtype=np.complex128)
+    np.subtract(k_z, beta1 * omega, out=operator)
+    np.multiply(operator, -1j, out=operator)
+    np.subtract(operator, half, out=operator)
+    off_mask = ~admitted[:, None, :]
+    np.copyto(operator, -evanescent_rate - half, where=off_mask)
+    # Written last: outside the band nothing is admitted, so the cap was written there.
+    np.copyto(operator, -spectral_rate / 2, where=~active)
+    del half, off_mask
+    # Held, so that constant_phi keeps this array as phi_constant without a copy.
     return constant_phi(
-        operator,
+        hold(operator),
         z_max,
         n_pol=2,
         margin=margin,
@@ -714,9 +730,41 @@ def crystal_operator(
     )
 
 
+def _check_operator_scalars(
+    beta1: float,
+    evanescent_rate: float,
+    spectral_rate: np.ndarray,
+    transverse_rate: np.ndarray,
+) -> None:
+    """Refuse a frame, cap or power rate the operator cannot carry, naming it."""
+    if not math.isfinite(beta1):
+        msg = f"beta1 must be finite, got {beta1!r} s/m"
+        raise TranslationError(msg)
+    if not (math.isfinite(evanescent_rate) and evanescent_rate > 0.0):
+        msg = (
+            f"evanescent_rate must be finite and positive, got {evanescent_rate!r} 1/m"
+        )
+        raise TranslationError(msg)
+    for name, rate in (
+        ("spectral_rate", spectral_rate),
+        ("transverse_rate", transverse_rate),
+    ):
+        if not np.all(np.isfinite(rate)):
+            count = int(np.sum(~np.isfinite(rate)))
+            msg = f"{name} must be finite; {count} of {rate.size} entries are not"
+            raise TranslationError(msg)
+        if np.any(rate < 0.0):
+            msg = (
+                f"{name} is a power rate and must be non-negative, got minimum "
+                f"{float(np.min(rate))!r} 1/m"
+            )
+            raise TranslationError(msg)
+
+
 def crystal_prefactor_values(
     omega: Float[np.ndarray, " n_omega"],
-    active: Bool[np.ndarray, " n_omega"],
+    # Its own axis name, so that the check of the shapes below is reached.
+    active: Bool[np.ndarray, " n_omega_a"],
     crop_scale: float,
 ) -> Complex[np.ndarray, " n_omega"]:
     """Return the crystal route's nonlinear prefactor of each bin.
@@ -743,6 +791,11 @@ def crystal_prefactor_values(
         Complex, shape (n_omega,), in 1/F (s/m over ``eps0`` in F/m), so that the
         prefactor times the field map times ``P`` in C/m^2 is in V/m^2.
 
+    Raises
+    ------
+    TranslationError
+        If `omega` is not one-dimensional or `active` not of its shape.
+
     Examples
     --------
     >>> import numpy as np
@@ -755,6 +808,12 @@ def crystal_prefactor_values(
     >>> complex(values[1])
     0j
     """
+    if np.ndim(omega) != 1 or np.shape(active) != np.shape(omega):
+        msg = (
+            "omega and active must be of one shape (n_omega,), got omega "
+            f"{np.shape(omega)} and active {np.shape(active)}"
+        )
+        raise TranslationError(msg)
     value = -1j * (omega * crop_scale) / (2.0 * EPS0 * C)
     return np.where(active, value, 0.0)
 
@@ -771,7 +830,9 @@ def crystal_prefactor(
     zero-stride view: every array crossing the seam but the initial state must be
     C-contiguous (kernel contract section 1). It is 32 B per sample (one column and
     bin, two branches of complex128), and the compiled responses hold a second copy as
-    their constant prefactor: 64 B per sample in all (SEP 8 section 6.8).
+    their constant prefactor: 64 B per sample in all (SEP 8 section 6.8). Building it
+    holds no other full-size volume: the peak, measured with :mod:`tracemalloc`, is
+    the 32 B per sample held.
 
     Parameters
     ----------
@@ -794,7 +855,7 @@ def crystal_prefactor(
     Raises
     ------
     TranslationError
-        If `z_max` or `margin` is invalid.
+        If `n_modes` is not positive, or `z_max` or `margin` is invalid.
 
     Examples
     --------
@@ -805,6 +866,9 @@ def crystal_prefactor(
     >>> table.coefficients.shape, table.coefficients.flags.c_contiguous
     ((1, 1, 4, 2, 129), True)
     """
+    if n_modes < 1:
+        msg = f"n_modes must be a positive integer, got {n_modes!r}"
+        raise TranslationError(msg)
     span = _checked_span(z_max, margin)
     vector = crystal_prefactor_values(grid.omega, grid.active_mask, grid.crop_scale)
     shape = (1, 1, n_modes, 2, grid.n_omega)

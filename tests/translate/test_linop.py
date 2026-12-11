@@ -42,6 +42,7 @@ from solprop.profiles import (
 from solprop.pulses import GaussianPulse
 from solprop.spatial import SpatialDispersion, SpatialMedium
 from solprop.translate.chebyshev import DEFAULT_TOL, PiecewiseChebyshev
+from solprop.translate.coupled import CoupledFlowTables
 from solprop.translate.free import free_operators
 from solprop.translate.linop import (
     DEFAULT_MARGIN,
@@ -1423,3 +1424,31 @@ def test_walk_off_refuses_admitted_on_a_separable_operator():
     table, omega = _walk_off_example()
     with pytest.raises(TranslationError, match=r"admitted must have shape \(1, 201\)"):
         walk_off_buckets(table, omega, omega > 0, admitted=np.ones((2, 201), bool))
+
+
+def test_walk_off_refuses_admitted_on_a_coupled_flow():
+    # SEP 8 section 6.4 (C7): a coupled flow's channels add the flow's own rates,
+    # which the mask does not describe; admitted is refused by name there.
+    omega = np.linspace(1.0e15, 3.0e15, 4)
+    table = constant_phi(-1j * np.ones((2, 1, 4)), 1.0)
+    flow = CoupledFlowTables(
+        omega,
+        np.array([0.0, 1.0]),
+        None,
+        np.zeros((2, 2, 2, 4), dtype=complex),
+        np.zeros((1, 2, 2), dtype=complex),
+        np.zeros((1, 2, 4), dtype=complex),
+        np.zeros((1, 2, 4), dtype=complex),
+        None,
+        np.zeros((1, 4)),
+        np.zeros((1, 4)),
+        np.ones((1, 4)),
+        ("frozen_residual",),
+        "lab",
+        "factored",
+    )
+    coupled = dataclasses.replace(table, coupled_flow=flow)
+    with pytest.raises(TranslationError, match="admitted applies to a dense operator"):
+        walk_off_buckets(
+            coupled, omega, np.ones(4, bool), admitted=np.ones((2, 4), bool)
+        )
