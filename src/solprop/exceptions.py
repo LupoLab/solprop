@@ -251,15 +251,19 @@ class SignAmbiguityError(CrystalError):
     field and the anchor's signed one is below the sign bound in magnitude, where the
     rule of a positive dot product would decide the sign by rounding. It names the
     first such sample and branch; the other refusals of the gauge are plain
-    :class:`CrystalError`.
+    :class:`CrystalError`. :func:`~solprop.translate.crystal.branch_tiles` restates it
+    with the grid's sample.
 
     Parameters
     ----------
     message : str
         What was refused and where.
     sample : tuple of int
-        The index of the first offending sample in the batch the gauge was given, in
-        the order of its leading axes (C order); ``()`` for a single sample.
+        The index in the batch or grid that was refused: from
+        :func:`~solprop.crystal.gauge.apply_gauge`, the index of the first offending
+        sample in the batch it was given, in the order of its leading axes (C order),
+        ``()`` for a single sample; from
+        :func:`~solprop.translate.crystal.branch_tiles`, the grid's ``(column, bin)``.
     branch : int
         The branch at that sample, 0 (slow) or 1 (fast).
     cosine : float

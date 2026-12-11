@@ -540,7 +540,12 @@ def test_a_sign_ambiguous_sample_is_refused_with_its_grid_sample_and_remedy(
     assert "(n_hi = 1.6)" in message
     assert "or lower sign_bound" in message
     assert "angular_margin" not in message
-    assert isinstance(caught.value.__cause__, SignAmbiguityError)
+    # The restatement keeps the gauge's class, with the grid's sample.
+    refusal = caught.value
+    assert isinstance(refusal, SignAmbiguityError)
+    assert (refusal.sample, refusal.branch) == ((column, bin_), branch)
+    assert refusal.cosine == alone.value.cosine
+    assert isinstance(refusal.__cause__, SignAmbiguityError)
 
 
 @pytest.mark.parametrize(
@@ -608,7 +613,14 @@ def test_a_sign_ambiguity_at_moderate_tilt_names_the_angular_margin(
     else:
         assert "raise angular_margin (now 0.05) or lower sign_bound" in message
         assert "raise cutoff_fraction" not in message
-    assert isinstance(caught.value.__cause__, SignAmbiguityError)
+    refusal = caught.value
+    assert isinstance(refusal, SignAmbiguityError)
+    assert (refusal.sample, refusal.branch, refusal.cosine) == (
+        (column, bin_),
+        1,
+        -0.004,
+    )
+    assert isinstance(refusal.__cause__, SignAmbiguityError)
 
 
 @pytest.mark.parametrize(

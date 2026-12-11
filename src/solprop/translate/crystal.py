@@ -46,7 +46,7 @@ from solprop.crystal.frame import CrystalFrame
 from solprop.crystal.gauge import apply_gauge, check_no_degeneracy
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
-from solprop.exceptions import CrystalError, SignAmbiguityError, TranslationError
+from solprop.exceptions import SignAmbiguityError, TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.linop import (
@@ -462,11 +462,13 @@ def branch_tiles(
         band and cone), :func:`~solprop.crystal.branches.forward_branches` (an anchor
         that is not separated) and :func:`~solprop.crystal.gauge.apply_gauge` (an
         anchor whose sign is ambiguous). An admitted sample whose sign is ambiguous
-        against the anchor (a cosine below ``sign_bound``) is refused naming its grid
-        column, frequency bin and branch, its ``q`` and ``omega``, its wave normal's
-        angle from ``z``, the cosine and the remedy: a larger cutoff fraction, about
-        ``n_hi sign_bound``, where the cutoff is below that (a steep wave normal),
-        otherwise a larger angular margin; or a smaller sign bound.
+        against the anchor (a cosine below ``sign_bound``) is refused with a
+        :class:`~solprop.exceptions.SignAmbiguityError` whose ``sample`` is its grid
+        ``(column, bin)``, naming its grid column, frequency bin and branch, its
+        ``q`` and ``omega``, its wave normal's angle from ``z``, the cosine and the
+        remedy: a larger cutoff fraction, about ``n_hi sign_bound``, where the
+        cutoff is below that (a steep wave normal), otherwise a larger angular
+        margin; or a smaller sign bound.
 
     Examples
     --------
@@ -887,18 +889,20 @@ def _ambiguous_sign(
     *,
     columns: slice,
     bins: np.ndarray,
-) -> CrystalError:
+) -> SignAmbiguityError:
     """Return the gauge's sign-ambiguity refusal restated with the grid's sample.
 
     The gauge names the sample by its tile-local index ``(column, active bin)``;
     `columns` is the tile's slice of the grid's columns and `bins` the active bins'
-    indices on ``grid.omega``. The remedy depends on the cause: below
-    ``cutoff_fraction = n_hi sign_bound`` the mask admits wave normals steep enough
-    to turn the field past the bound; above it the field has turned at a moderate
-    tilt, near an optic axis or under strong walk-off.
+    indices on ``grid.omega``. The restatement's ``sample`` is the grid's
+    ``(column, bin)``; its branch and cosine are the gauge's. The remedy depends on
+    the cause: below ``cutoff_fraction = n_hi sign_bound`` the mask admits wave
+    normals steep enough to turn the field past the bound; above it the field has
+    turned at a moderate tilt, near an optic axis or under strong walk-off.
     """
     column, position = refusal.sample
     branch = refusal.branch
+    grid_column, grid_bin = columns.start + column, int(bins[position])
     branches = masked.branches
     q_x = float(branches.k_x[column, position])
     q_y = float(branches.k_y[column, position])
@@ -925,14 +929,16 @@ def _ambiguous_sign(
             f"{thresholds.angular_margin!r}) or lower sign_bound"
         )
     msg = (
-        f"the sign of branch {branch} at grid column {columns.start + column} and "
-        f"frequency bin {int(bins[position])} (q_x = {q_x!r} rad/m, q_y = {q_y!r} "
+        f"the sign of branch {branch} at grid column {grid_column} and "
+        f"frequency bin {grid_bin} (q_x = {q_x!r} rad/m, q_y = {q_y!r} "
         f"rad/m, omega = {omega!r} rad/s) is ambiguous against the anchor: its "
         f"field's cosine with the anchor's is {refusal.cosine!r}, below sign_bound = "
         f"{bound!r}, and its wave normal lies {angle!r} rad from the laboratory z "
         f"axis; {remedy}"
     )
-    return CrystalError(msg)
+    return SignAmbiguityError(
+        msg, sample=(grid_column, grid_bin), branch=branch, cosine=refusal.cosine
+    )
 
 
 def _beside(value: float, other: float) -> str:
