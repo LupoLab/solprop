@@ -16,7 +16,10 @@ solver. The tests compare it with constructions that do not pass through the sol
   ``(2 omega / c) (n_e(2 omega) - n_o(omega))`` at ``theta = pi / 2``;
 - the uniaxial walk-off and group index in closed form, and the walk-off of a
   biaxial crystal against the gradient ``-grad_q k_z`` (section 4.7);
-- BBO's type I angle for 800 nm from optmat's own closed-form pin.
+- BBO's type I angle for 800 nm from optmat's own closed-form pin;
+- for branches named by polarisation (section 5.4, "Labels"), the integer triple of a
+  uniaxial crystal, and in a principal plane of a biaxial one the closed-form in-plane
+  and out-of-plane indices, with the optic axes from ``optic_axes``.
 
 The media are dispersionless at each frequency where only the index values matter:
 an index linear in ``omega`` through the two values at ``omega`` and ``2 omega``.
@@ -32,6 +35,7 @@ curvature. ``sigma``, the rounding of ``Delta k``, is LAPACK's backward error on
 summed over the three waves.
 """
 
+import dataclasses
 import math
 import re
 from typing import Literal
@@ -39,6 +43,7 @@ from typing import Literal
 import numpy as np
 import pytest
 from optmat.solid.models.registry import default_model
+from scipy.optimize import brentq
 
 import solprop.crystal.phase_matching as phase_matching_module
 from bounds import EPS, gamma
@@ -56,6 +61,9 @@ from solprop.crystal import (
     PhaseMatch,
     crystal_phase_matching,
     forward_branches,
+    label_rule,
+    optic_axes,
+    root_of_label,
 )
 from solprop.exceptions import CrystalError
 from solprop.physdata import OptmatGlass
@@ -1164,7 +1172,7 @@ def test_curvature_is_even_under_reflection_of_the_interval_about_pi_over_two() 
     # so the zero of the reflected interval lies at pi - theta with the same
     # curvature and the opposite slope. Each curvature is within 4 sigma / h^2 of
     # the exact one after the truncation, which is the same on both sides (an even
-    # function's second difference is even): 8 sigma / h^2, about 8 rad/m, bounds
+    # function's second difference is even): 8 sigma / h^2, 13.4 rad/m here, bounds
     # their difference. The angles differ by brentq's tolerance, 1e-12 rad, which
     # moves the curvature by 1e-12 |Delta k'''| = 6e-6 rad/m.
     medium = _type_one(*_TYPE_ONE)
@@ -1185,3 +1193,292 @@ def test_curvature_is_even_under_reflection_of_the_interval_about_pi_over_two() 
     assert mirror.mismatch_slope == pytest.approx(
         -match.mismatch_slope, rel=1e-6, abs=0.0
     )
+
+
+# Branches named by polarisation (SEP 8 section 5.4, "Labels"; Review Focus 4).
+
+_POSITIVE = (1.60, 1.55, 1.62, 1.65)
+"""A positive uniaxial crystal with a type I (o + o -> e) zero near 0.81 rad.
+
+``(n_o(omega), n_o(2 omega), n_e(omega), n_e(2 omega))``: ``n_e > n_o`` at both
+frequencies, so the extraordinary wave is slow (index 0) and the ordinary wave fast;
+the ordinary index falls with frequency, a synthetic choice that puts the zero in
+range.
+"""
+
+
+@pytest.mark.parametrize(
+    ("indices", "integers"),
+    [(_TYPE_ONE, (0, 0, 1)), (_POSITIVE, (1, 1, 0))],
+    ids=["negative", "positive"],
+)
+def test_labels_name_the_same_process_as_root_order_in_a_uniaxial_crystal(
+    indices, integers
+) -> None:
+    # SEP 8 section 5.4, "Labels": in a uniaxial crystal off the optic axis the
+    # ordinary wave is slow in a negative crystal and fast in a positive one at every
+    # angle, so the labels select the same roots as the integer triple at every angle
+    # and frequency the helper evaluates. Both runs make the same solver calls and
+    # select the same roots, so they agree exactly, field by field; the interval
+    # keeps clear of the optic axis (theta = 0), where the two roots coincide.
+    medium = _type_one(*indices)
+    labels = ("ordinary", "ordinary", "extraordinary")
+    by_index = _search(medium, branches=integers)
+    by_label = _search(medium, branches=labels)
+    assert len(by_index) == 1
+    assert by_index[0].kind == "crossing"
+    assert by_index[0].labels is None
+    assert by_label[0].labels == labels
+    assert by_label[0].branches == integers
+    assert by_label == (dataclasses.replace(by_index[0], labels=labels),)
+
+
+_AT_OMEGA = (1.50, 1.602, 1.70)
+"""Principal indices along the plane's first axis, its normal and axis 3 at omega."""
+_AT_HARMONIC = (1.55, 1.60, 1.65)
+"""The same at 2 omega. The middle index is the normal's at both frequencies, so
+both optic axes lie in the plane, at 0.842 rad (omega) and 0.809 rad (2 omega) from
+axis 3; each index is linear in omega between the two values."""
+_PLANE_LABELS = ("in_plane", "out_of_plane", "in_plane")
+"""A synthetic process whose Delta k rises and falls across the plane: two zeros,
+near 0.381 and 1.240 rad, on either side of both optic axes."""
+
+
+def _plane_medium(plane: str):
+    """Return the biaxial crystal of `_AT_OMEGA`, `_AT_HARMONIC` and its ``phi``.
+
+    In the 1-3 plane (``phi = 0``) the plane's first axis is principal axis 1 and the
+    normal axis 2; in the 2-3 plane (``phi = pi / 2``) the two are exchanged, which
+    gives the same waves in the plane, through the other branch of the helper's
+    principal-plane test.
+    """
+    first, normal, third = (
+        _two_point(a, b) for a, b in zip(_AT_OMEGA, _AT_HARMONIC, strict=True)
+    )
+    if plane == "1-3":
+        return biaxial_medium(first, normal, third), 0.0
+    return biaxial_medium(normal, first, third), np.pi / 2
+
+
+def _optic_axis_angle(medium, omega: float) -> float:
+    """Return the polar angle of the optic axes at `omega`, rad, from optic_axes."""
+    axes = optic_axes(medium.principal_permittivity(np.array(omega)))
+    (angle,) = {
+        float(np.arctan2(np.hypot(axis[0], axis[1]), abs(axis[2]))) for axis in axes
+    }
+    return angle
+
+
+def _in_plane_index(indices, theta: float) -> float:
+    """Return the in-plane index, ``1 / n^2 = cos^2 / n_first^2 + sin^2 / n_3^2``."""
+    first, _, third = indices
+    return (math.cos(theta) ** 2 / first**2 + math.sin(theta) ** 2 / third**2) ** -0.5
+
+
+def _plane_mismatch(theta: float) -> float:
+    """Return the closed-form Delta k of `_PLANE_LABELS`, rad/m.
+
+    ``(2 omega / c) n_in(2 omega) - (omega / c) (n_in(omega) + n_normal(omega))``.
+    """
+    harmonic = _in_plane_index(_AT_HARMONIC, theta)
+    fundamental = _in_plane_index(_AT_OMEGA, theta) + _AT_OMEGA[1]
+    return _OMEGA / C * (2.0 * harmonic - fundamental)
+
+
+def _plane_slope(theta: float) -> float:
+    """Return ``d Delta k / d theta`` of `_plane_mismatch`, rad/m per rad.
+
+    From ``1 / n^2 = cos^2 / n_1^2 + sin^2 / n_3^2``,
+    ``dn / dtheta = (n^3 / 2) sin(2 theta) (n_1^-2 - n_3^-2)``.
+    """
+
+    def derivative(indices) -> float:
+        n = _in_plane_index(indices, theta)
+        return 0.5 * n**3 * math.sin(2 * theta) * (indices[0] ** -2 - indices[2] ** -2)
+
+    return _OMEGA / C * (2.0 * derivative(_AT_HARMONIC) - derivative(_AT_OMEGA))
+
+
+_WIDE = 1e5
+"""A test tolerance, rad/m, above ``|Delta k|`` (at most 1.7e4 rad/m) near the axes.
+
+An interval near an axis then has no zero in it and is within the tolerance
+throughout, so each of its ends is an endpoint: the helper reports its slope and
+group delays exactly at the end.
+"""
+
+
+def _at_end(medium, phi: float, branches, interval, end: int) -> PhaseMatch:
+    """Return the match the helper reports at one end of `interval`."""
+    matches = _search(
+        medium, branches=branches, interval=interval, phi=phi, length=_length(_WIDE)
+    )
+    (match,) = (m for m in matches if m.theta == interval[end])
+    assert match.kind == "endpoint"
+    return match
+
+
+@pytest.mark.parametrize("plane", ["1-3", "2-3"])
+def test_labels_follow_one_process_across_an_optic_axis(plane: str) -> None:
+    # SEP 8 section 5.4, "Labels", and Review Focus 4: across the optic axis of the
+    # harmonic the root order of its two waves swaps, so the integer triple names
+    # one process before the axis and another beyond it (a kink in Delta k), while
+    # the labels name one process throughout.
+    medium, phi = _plane_medium(plane)
+    axis = _optic_axis_angle(medium, 2.0 * _OMEGA)
+    assert abs(axis - 0.809) < 1e-3  # the axis the comments describe
+    # Each end 1e-4 rad from the axis, ten slope steps: the slope's centred
+    # difference stays on one side of it. Sixteen samples over 1e-3 rad keep the
+    # ghost steps (6.7e-5 rad) on that side too.
+    offset, width = 1e-4, 1e-3
+    before = (axis - offset - width, axis - offset)
+    beyond = (axis + offset, axis + offset + width)
+    labelled = (
+        _at_end(medium, phi, _PLANE_LABELS, before, 1),
+        _at_end(medium, phi, _PLANE_LABELS, beyond, 0),
+    )
+    # The labelled slope on each side is the closed form's at that angle. Delta k
+    # is near its maximum (about 0.785 rad) here, so the slope is small, 3.7e3 rad/m
+    # per rad, and the bound is absolute: the centred difference (step h = 1e-5 rad)
+    # rounds by sigma / h, about 0.15 rad/m, and truncates by h^2 |Delta k'''| / 6,
+    # with |Delta k'''| = 1.7e5 rad/m from a difference of the closed form (2e5
+    # taken), about 3e-6 rad/m.
+    step = 1e-5
+    for match in labelled:
+        assert match.labels == _PLANE_LABELS
+        expected = _plane_slope(match.theta)
+        sigma = _mismatch_rounding(medium, match.theta)
+        bound = sigma / step + step**2 * 2e5 / 6.0
+        assert abs(match.mismatch_slope - expected) <= bound
+    # The integer triple of the labels before the axis follows the other wave of the
+    # harmonic beyond it: its two slopes differ by the kink, far beyond both the
+    # labelled slopes' difference (2 offset |Delta k''|) and their error.
+    assert labelled[0].branches == (1, 0, 1)
+    assert labelled[1].branches == (1, 0, 0)
+    integer = (
+        _at_end(medium, phi, (1, 0, 1), before, 1),
+        _at_end(medium, phi, (1, 0, 1), beyond, 0),
+    )
+    assert integer[0].mismatch_slope == labelled[0].mismatch_slope
+    smooth = abs(labelled[1].mismatch_slope - labelled[0].mismatch_slope)
+    kink = abs(integer[1].mismatch_slope - integer[0].mismatch_slope)
+    assert kink > 100.0 * smooth
+    # The two zeros of the labelled process lie on either side of both optic axes:
+    # the same labels, the other root of every wave.
+    first, second = _search(
+        medium, branches=_PLANE_LABELS, interval=(0.2, 1.4), phi=phi
+    )
+    for match, bracket in zip((first, second), ((0.2, axis), (axis, 1.4)), strict=True):
+        assert match.kind == "crossing"
+        assert match.labels == _PLANE_LABELS
+        expected = brentq(_plane_mismatch, *bracket, xtol=1e-15)
+        assert abs(match.theta - expected) <= _crossing_tolerance(medium, match)
+    assert first.theta < axis < _optic_axis_angle(medium, _OMEGA) < second.theta
+    assert (first.branches, second.branches) == ((1, 0, 1), (0, 1, 0))
+
+
+@pytest.mark.parametrize("plane", ["1-3", "2-3"])
+def test_group_delay_follows_the_label_where_the_index_changes_with_frequency(
+    plane: str,
+) -> None:
+    # SEP 8 section 5.4, "Labels", and Review Focus 4: at the optic axis of the
+    # fundamental the axis moves with frequency, so the waves of omega swap root
+    # order between omega (1 - h) and omega (1 + h); the group delay still follows
+    # each label. Out of plane, (n_normal + omega dn_normal/domega) / c; in plane,
+    # (n + omega dn/domega) / c with dn/domega = n^3 (cos^2 n_1' / n_1^3 + sin^2 n_3' /
+    # n_3^3), from 1 / n^2 = cos^2 / n_1^2 + sin^2 / n_3^2.
+    medium, phi = _plane_medium(plane)
+    theta = _optic_axis_angle(medium, _OMEGA)
+    # The premise, from the solver and the labels directly: the out-of-plane root
+    # index differs between the two shifted frequencies. Each is decided from the
+    # fields there, whose relative rounding (gamma(64) cond(V) ||K|| / gap, ruling
+    # 4, with the gap opened by the shift) is checked to be far below 1, so the
+    # polarisation, along or normal to the plane's normal, is not in doubt.
+    step = 1e-5
+    shifted = _OMEGA * np.array([1.0 - step, 1.0 + step])
+    orientation = CrystalOrientation.from_wave_normal(theta, phi)
+    table = forward_branches(
+        medium.permittivity_lab(shifted, orientation),
+        shifted,
+        np.zeros(2),
+        np.zeros(2),
+        separation_margin=_SEPARATION_MARGIN,
+    )
+    normal_axis = 2 if plane == "1-3" else 1
+    rule = label_rule(medium, orientation, plane_normal_axis=normal_axis)
+    indices = root_of_label(rule, table.electric, "out_of_plane")
+    assert indices[0] != indices[1]
+    for omega in shifted:
+        assert _field_rounding(medium, float(omega), theta, phi) < 1e-3
+    match = _at_end(medium, phi, _PLANE_LABELS, (theta, theta + 1e-3), 0)
+    # The slopes of the indices in omega, from the two-point models.
+    slopes = [(b - a) / _OMEGA for a, b in zip(_AT_OMEGA, _AT_HARMONIC, strict=True)]
+    cos2, sin2 = math.cos(theta) ** 2, math.sin(theta) ** 2
+
+    def in_plane_group_index(omega: float) -> float:
+        first, _, third = (
+            a + s * (omega - _OMEGA) for a, s in zip(_AT_OMEGA, slopes, strict=True)
+        )
+        n = (cos2 / first**2 + sin2 / third**2) ** -0.5
+        dn = n**3 * (cos2 * slopes[0] / first**3 + sin2 * slopes[2] / third**3)
+        return n + omega * dn
+
+    expected = (
+        in_plane_group_index(_OMEGA) / C,
+        (_AT_OMEGA[1] + _OMEGA * slopes[1]) / C,
+        in_plane_group_index(2.0 * _OMEGA) / C,
+    )
+    # As in test_group_delay_matches_the_group_index_of_each_wave: truncation below
+    # h^2 relative (the out-of-plane k is quadratic in omega and has none), rounding
+    # sigma / (2 h omega k').
+    for wave, omega in enumerate((_OMEGA, _OMEGA, 2.0 * _OMEGA)):
+        sigma = _root_rounding(medium, omega, theta, phi)
+        relative = step**2 + sigma / (step * omega * expected[wave])
+        assert match.group_delay[wave] == pytest.approx(
+            expected[wave], rel=relative, abs=0.0
+        ), wave
+
+
+def _isotropic_by_identity():
+    """Return a medium whose three axes share one model: optic_class "isotropic"."""
+    index = one_pole_index(1.7, 0.1)
+    return biaxial_medium(index, index, index)
+
+
+@pytest.mark.parametrize(
+    ("build", "branches", "phi", "match"),
+    [
+        (_dispersive_uniaxial, ("ordinary", 0, 1), 0.0, "not a mix"),
+        (_dispersive_uniaxial, (0, 0, "extraordinary"), 0.0, "not a mix"),
+        (_biaxial_plane, _PLANE_LABELS, 0.3, "off a principal plane"),
+        (_biaxial_plane, ("ordinary", "ordinary", "extraordinary"), 0.0, "'ordinary'"),
+        (_dispersive_uniaxial, ("in_plane", "in_plane", "ordinary"), 0.0, "'in_plane'"),
+        (_dispersive_uniaxial, ("ordinary", "sideways", "ordinary"), 0.0, "sideways"),
+        (_isotropic_by_identity, ("ordinary",) * 3, 0.0, "birefringent"),
+        (_dispersive_uniaxial, ("ordinary", "ordinary"), 0.0, "branches"),
+    ],
+    ids=[
+        "mixed",
+        "mixed, label last",
+        "biaxial off a principal plane",
+        "uniaxial label in a biaxial crystal",
+        "principal-plane label in a uniaxial crystal",
+        "unknown label",
+        "isotropic",
+        "two labels",
+    ],
+)
+def test_labelled_branches_refusals(build, branches, phi: float, match: str) -> None:
+    # SEP 8 section 5.4, "Labels" ("off a principal plane of a biaxial crystal they
+    # are refused") and section 5.5: each refusal names the offending value.
+    with pytest.raises(CrystalError, match=re.escape(match)):
+        unchecked(crystal_phase_matching)(
+            build(),
+            omega_pair=(_OMEGA, _OMEGA),
+            branches=branches,
+            interval=(0.2, 1.4),
+            phi=phi,
+            length=_length(_TANGENTIAL),
+            tangential_fraction=1.0,
+            n_scan=_N_SCAN,
+        )

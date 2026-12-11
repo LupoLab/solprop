@@ -18,12 +18,13 @@ axial wavenumber ``k_z^(r)``, and
 
     \Delta k(\theta) = k_z^{(3)} - k_z^{(1)} - k_z^{(2)}.
 
-It is built from the roots alone, which are well conditioned at every gap: the
-branches are labelled by their order, and the slow root (the larger of two continuous
-functions) is continuous in ``theta`` even where the two cross at an optic axis. The
-fields of one branch are not: near a degeneracy their condition number is
-``||K|| / gap`` (gap the distance between the two forward roots), and only the
-walk-off uses them.
+It is built from the roots alone, which are well conditioned at every gap. Branches
+named by root order are continuous in ``theta`` (the slow root is the larger of two
+continuous functions) even where the two cross at an optic axis; branches named by a
+polarisation label (:mod:`~solprop.crystal.labels`) follow one wave through the
+crossing. The fields of one branch are not well conditioned: near a degeneracy their
+condition number is ``||K|| / gap`` (gap the distance between the two forward roots).
+The walk-off uses them, and so does the choice of root of a labelled branch.
 
 **Walk-off.** Section 4.7 shows that ``S_perp / S_z = -grad_q k_z``: the Poynting
 vector ``S = Re(E x H^*) / 2`` is normal to the wavenumber surface. At ``q = 0`` the
@@ -42,10 +43,10 @@ The curvature ``d^2 Delta k / d theta^2`` is a centred second difference of step
 ``1e-3`` rad; its rounding grows as the inverse square of the step, and in the tested
 cases it is accurate to about ``1e-6`` relative (see ``_CURVATURE_STEP``).
 
-**Tolerance.** The tangential tolerance is ``tangential_fraction * pi / length``. A
-residual ``Delta k`` has the coherence length ``pi / |Delta k|``, so ``pi / L`` is the
-residual whose coherence length is the crystal's length ``L``. SEP 8 sets no fraction
-(Appendix E), so the caller gives it.
+**Tolerance.** The tangential tolerance is ``tangential_fraction * pi / length``. With
+the coherence length ``pi / |Delta k|`` (SEP 8 section 6.8), ``pi / L`` is the residual
+whose coherence length is the crystal's length ``L``. SEP 8 sets no fraction (Appendix
+E), so the caller gives it.
 """
 
 import math
@@ -61,10 +62,31 @@ from scipy.optimize import brentq, minimize_scalar
 from solprop._validation import finite, positive
 from solprop.constants import C
 from solprop.crystal.branches import ForwardBranches, forward_branches
+from solprop.crystal.labels import BranchLabel, label_rule, root_of_label
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.exceptions import CrystalError
 
 __all__ = ["PhaseMatch", "crystal_phase_matching"]
+
+_PLANE_TOLERANCE = 1e-12
+"""Largest ``|sin phi|`` or ``|cos phi|`` taken as a principal plane (biaxial medium).
+
+A rounding constant, as in :mod:`~solprop.crystal.labels`: ``cos(pi / 2)`` is 6e-17.
+The principal axis normal to the plane then has a laboratory ``z`` component of at
+most ``sin theta`` times it, within the labels' own tolerance of the same value, so the
+helper's test and the rule's agree.
+"""
+
+_LABELS: tuple[BranchLabel, ...] = (
+    "ordinary",
+    "extraordinary",
+    "in_plane",
+    "out_of_plane",
+)
+"""Every branch label, in the order of :data:`~solprop.crystal.labels.BranchLabel`."""
+
+_LABEL_OF: dict[str, BranchLabel] = {label: label for label in _LABELS}
+"""Each label by its name, to look a caller's string up as a label."""
 
 _SEPARATION_MARGIN = 1e-3
 """The separation margin passed to the solver, in units of ``omega / c``.
@@ -133,9 +155,11 @@ bound of ``_Process.rounding``) is about 1e-6 rad/m, and ``|Delta k''''|``, of o
 The balance then lies at 1.5e-3 to 1.9e-3 rad, and at 0.7e-3 to 0.8e-3 rad for the
 measured rounding of ``Delta k``, about 1/30 of ``sigma``. Between them, ``h = 1e-3``
 rad bounds the rounding by about 4 rad/m and the truncation by 0.3 to 0.7 rad/m:
-1e-6 to 3e-6 of the curvatures there (1.5e6 to 4.2e6 rad/m per rad^2), and in general
-of order ``sqrt(eps / B)`` relative for a birefringence ``B``. The error is absolute,
-so it is large relative to a curvature that nearly vanishes.
+1e-6 to 3e-6 of the curvatures there (1.5e6 to 4.2e6 rad/m per rad^2). At the balance
+step the error is of order ``sqrt(eps / B)`` relative for a birefringence ``B``; at this
+fixed step it is that only where the balance lies near 1e-3 rad, as in the cases
+above, and larger elsewhere. The error is absolute, so it is large relative to a
+curvature that nearly vanishes.
 """
 
 
@@ -149,19 +173,26 @@ class PhaseMatch:
         The polar angle of the wave normal from principal axis 3, rad.
     kind : {"crossing", "tangential", "endpoint", "near_miss"}
         "crossing", a sign change of ``Delta k`` refined to its zero; "tangential", a
-        critical point of ``Delta k`` at which ``|Delta k| <= tangential_tolerance``
-        (non-critical phase matching, where ``Delta k`` touches zero); "endpoint", an
-        end of the interval at which ``|Delta k| <= tangential_tolerance``, with no
-        crossing or tangential zero between it and the nearest scan sample beyond
-        the tolerance on its side, or the far end of the interval if no sample lies
-        beyond it (a zero just beyond the end, or one the scan does not resolve);
+        critical point of ``Delta k`` at which ``|Delta k|`` is at most the tolerance
+        ``tangential_fraction * pi / length`` (non-critical phase matching, where
+        ``Delta k`` touches zero); "endpoint", an end of the interval at which
+        ``|Delta k|`` is at most the tolerance, with no crossing or tangential zero
+        between it and the nearest scan sample beyond the tolerance on its side, or
+        the far end of the interval if no sample lies beyond it (a zero just beyond
+        the end, or one the scan does not resolve);
         "near_miss", a critical point at which ``Delta k`` approaches zero but stays
         beyond the tolerance, reported with its residual.
     mismatch : float
         ``Delta k`` at `theta`, rad/m: the residual of a zero, or the closest approach
         of a near miss.
     branches : tuple of int
-        The branch of each wave, 0 (slow) or 1 (fast), as requested.
+        The root index of each wave at `theta`, 0 (slow) or 1 (fast): as requested
+        for an integer triple, and the root each label selects at `theta` for a
+        labelled one. Where a wave's two roots coincide (an optic axis of its
+        frequency) its index is arbitrary.
+    labels : tuple of str or None
+        The polarisation label of each wave, as requested, or None for an integer
+        triple.
     walk_off : tuple of float
         The angle between the Poynting vector and the wavevector of each wave, rad,
         unsigned, in ``[0, pi / 2)``.
@@ -172,8 +203,8 @@ class PhaseMatch:
     mismatch_curvature : float
         ``d^2 Delta k / d theta^2`` at `theta`, rad/m per rad^2, a centred second
         difference of step 1e-3 rad. It sets the angular acceptance at a tangential
-        (noncritical) zero, where the slope vanishes. At a kink of the root-order
-        labels (an optic axis in a biaxial principal plane), or within a step of
+        (noncritical) zero, where the slope vanishes. At a kink of root-order
+        branches (an optic axis in a biaxial principal plane), or within a step of
         one, the value is meaningless: ``Delta k`` has no second derivative there.
     """
 
@@ -181,6 +212,7 @@ class PhaseMatch:
     kind: Literal["crossing", "tangential", "endpoint", "near_miss"]
     mismatch: float
     branches: tuple[int, int, int]
+    labels: tuple[BranchLabel, BranchLabel, BranchLabel] | None
     walk_off: tuple[float, float, float]
     group_delay: tuple[float, float, float]
     mismatch_slope: float
@@ -191,7 +223,7 @@ def crystal_phase_matching(
     medium: CrystalMedium,
     *,
     omega_pair: tuple[float, float],
-    branches: tuple[int, int, int],
+    branches: tuple[int, int, int] | tuple[BranchLabel, BranchLabel, BranchLabel],
     interval: tuple[float, float],
     phi: float = 0.0,
     length: float,
@@ -200,7 +232,8 @@ def crystal_phase_matching(
 ) -> tuple[PhaseMatch, ...]:
     r"""Return the phase-matching angles of a collinear three-wave process.
 
-    For ``omega_3 = omega_1 + omega_2`` and wave ``r`` on branch ``branches[r]``,
+    For ``omega_3 = omega_1 + omega_2`` and wave ``r`` on branch ``branches[r]``
+    (a root index, or a polarisation label that selects one),
     the mismatch is ``Delta k(theta) = k_z^(3) - k_z^(1) - k_z^(2)`` at ``q = 0``
     in the orientation ``CrystalOrientation.from_wave_normal(theta, phi)`` (SEP 8
     section 4.7). Following section 5.4, the helper returns every zero of
@@ -265,9 +298,18 @@ def crystal_phase_matching(
     omega_pair : tuple of float
         ``(omega_1, omega_2)``, the two lower frequencies of the process, rad/s,
         finite and positive; ``omega_3`` is their sum.
-    branches : tuple of int
-        The branch of waves 1, 2 and 3, each 0 (slow) or 1 (fast). Type I SHG in a
-        negative uniaxial crystal (o + o -> e) is ``(0, 0, 1)``.
+    branches : tuple of int or tuple of str
+        The branch of waves 1, 2 and 3: three root indices, each 0 (slow) or 1
+        (fast), or three labels that follow the polarisation, not a mix. A label
+        selects its wave's root by polarisation
+        (:func:`~solprop.crystal.labels.root_of_label`) at every angle and
+        frequency the helper evaluates, those of the derivatives included:
+        "ordinary" or "extraordinary" in a uniaxial medium, at any `phi`;
+        "in_plane" or "out_of_plane" in a biaxial medium, whose scan plane must
+        then be principal, ``|sin phi| <= 1e-12`` (the plane of axes 1 and 3) or
+        ``|cos phi| <= 1e-12`` (axes 2 and 3). Type I SHG in a negative
+        uniaxial crystal (o + o -> e) is ``(0, 0, 1)``, or
+        ``("ordinary", "ordinary", "extraordinary")`` in any uniaxial crystal.
     interval : tuple of float
         ``(theta_min, theta_max)``, the polar angles of the wave normal from principal
         axis 3, rad, finite, ``theta_min < theta_max``.
@@ -296,8 +338,10 @@ def crystal_phase_matching(
     Raises
     ------
     CrystalError
-        If an argument is malformed or outside its range, a tangential tolerance
-        at or below the rounding bound, or one that overflows, included; as
+        If an argument is malformed or outside its range, a mixed or unknown
+        `branches` triple, labels of the other family than the medium's, labels in
+        an isotropic medium or off a principal plane of a biaxial one, a tangential
+        tolerance at or below the rounding bound, or one that overflows, included; as
         :meth:`CrystalMedium.principal_permittivity
         <solprop.crystal.medium.CrystalMedium.principal_permittivity>` if a
         frequency lies outside a model's range; if a principal index is below
@@ -313,12 +357,28 @@ def crystal_phase_matching(
     the interval is not refused. The walk-off of a zero at or near a degeneracy is
     ill-conditioned (``||K|| / gap``), and undefined at one.
 
-    The labels are the order of the roots, not polarisations. Where the two roots
-    of one frequency cross, as at an optic axis in a biaxial principal plane, the
-    slow and fast labels swap physical polarisation, so one `branches` triple names
+    Root indices are the order of the roots, not polarisations. Where the two
+    roots of one frequency cross, as at an optic axis in a biaxial principal plane,
+    the slow and fast roots swap physical polarisation, so one integer triple names
     different physical processes either side of it, and ``Delta k`` has a kink
     there. At a kink `mismatch_slope`, a centred difference, is the mean of the two
-    one-sided slopes, and `mismatch_curvature` is meaningless.
+    one-sided slopes, and `mismatch_curvature` is meaningless. Labels follow one
+    polarisation through the crossing (SEP 8 section 5.4), so a labelled ``Delta
+    k`` has no kink there; the index they select changes instead, between zeros on
+    either side of an axis and, for the group delay at an axis that moves with
+    frequency, between ``omega (1 - h)`` and ``omega (1 + h)``.
+
+    At a coincident pair (a uniaxial wave normal along the optic axis, ``theta =
+    0``, or a biaxial optic axis of one frequency) a label selects either root, as
+    :func:`~solprop.crystal.labels.root_of_label` decides, and the reported index
+    of that wave is arbitrary. The two roots there are equal, so ``Delta k`` does
+    not depend on the choice. The slope and curvature are taken at other angles,
+    and the group delay at other frequencies, where the polarisations are
+    resolved; in a uniaxial medium at ``theta = 0`` the shifted frequencies are on
+    the axis too, but the two roots are equal at every frequency there, so the
+    choice again does not matter. As for the walk-off, a label's choice near a
+    coincidence is as good as the fields, whose error grows as ``||K|| / gap``; a
+    wrong choice costs at most the gap.
 
     The brentq stopping tolerance is ``1e-12 rad + 4 eps |theta|``; the minimiser
     locates an extremum within ``2 (sqrt(eps) |theta| + 1e-12 / 3)`` rad (scipy's
@@ -352,14 +412,28 @@ def crystal_phase_matching(
     '-1.653e+06 rad/m per rad^2'
     >>> [f"{np.degrees(angle):.3f}" for angle in match.walk_off]  # o, o, e
     ['0.000', '0.000', '2.586']
+
+    The same process named by polarisation, which reports the root index each label
+    selects:
+
+    >>> (labelled,) = crystal_phase_matching(
+    ...     medium, omega_pair=(omega, omega),
+    ...     branches=("ordinary", "ordinary", "extraordinary"), interval=(0.2, 1.4),
+    ...     length=1e-2, tangential_fraction=0.1, n_scan=64)
+    >>> labelled.branches, labelled.theta == match.theta
+    ((0, 0, 1), True)
     """
+    lower, upper = _interval(interval)
+    angle = finite(phi, "phi", CrystalError)
+    indices, labels = _branches(branches)
     process = _Process(
         medium=medium,
         frequencies=_frequencies(omega_pair),
-        labels=_branches(branches),
-        phi=finite(phi, "phi", CrystalError),
+        indices=indices,
+        labels=labels,
+        phi=angle,
+        plane_normal_axis=_plane_normal_axis(medium, labels, angle, lower),
     )
-    lower, upper = _interval(interval)
     size = _scan_size(n_scan)
     rounding = process.rounding()
     tolerance = _tolerance(length, tangential_fraction, rounding)
@@ -457,22 +531,88 @@ def _scan_size(n_scan: object) -> int:
     return int(n_scan)
 
 
-def _branches(branches: Sequence[int]) -> tuple[int, int, int]:
-    """Return the three branch labels, refusing anything but 0 or 1 by name."""
+type _Labels = tuple[BranchLabel, BranchLabel, BranchLabel]
+"""Three polarisation labels, one per wave."""
+
+
+def _branches(
+    branches: Sequence[object],
+) -> tuple[tuple[int, int, int], None] | tuple[None, _Labels]:
+    """Return ``(indices, None)`` or ``(None, labels)``, refusing a mix or unknown."""
     values = tuple(branches)
-    if len(values) != 3 or not all(
-        isinstance(value, numbers.Integral)
-        and not isinstance(value, bool)
-        and value in (0, 1)
-        for value in values
-    ):
+    names = [value for value in values if isinstance(value, str)]
+    if len(values) == 3 and len(names) == 3:
+        known: list[BranchLabel] = [_LABEL_OF[n] for n in names if n in _LABEL_OF]
+        if len(known) != 3:
+            unknown = next(name for name in names if name not in _LABEL_OF)
+            msg = (
+                f"branches labels must each be one of {_LABELS!r}, got "
+                f"{unknown!r} in {branches!r}"
+            )
+            raise CrystalError(msg)
+        first, second, third = known
+        return None, (first, second, third)
+    if names:
         msg = (
-            "branches must be three labels, each 0 (slow) or 1 (fast), got "
+            "branches must be three root indices or three labels, not a mix, got "
             f"{branches!r}"
         )
         raise CrystalError(msg)
-    first, second, third = (int(value) for value in values)
-    return first, second, third
+    indices = [
+        int(value)
+        for value in values
+        if isinstance(value, numbers.Integral)
+        and not isinstance(value, bool)
+        and value in (0, 1)
+    ]
+    if len(values) != 3 or len(indices) != 3:
+        msg = (
+            "branches must be three root indices, each 0 (slow) or 1 (fast), or "
+            f"three labels, got {branches!r}"
+        )
+        raise CrystalError(msg)
+    first, second, third = indices
+    return (first, second, third), None
+
+
+def _plane_normal_axis(
+    medium: CrystalMedium, labels: _Labels | None, phi: float, theta: float
+) -> int | None:
+    """Return the principal axis normal to the scan plane of a labelled biaxial scan.
+
+    None for an integer triple and for a uniaxial medium. A biaxial scan plane must be
+    principal, and the axis returned is passed to every
+    :func:`~solprop.crystal.labels.label_rule`, so that its check of the axis and
+    this one of `phi` cannot disagree. The labels are checked against the medium's
+    family here, once, by building the rule at `theta`, a scan angle.
+    """
+    if labels is None:
+        return None
+    axis = None
+    if medium.optic_class == "biaxial":
+        if abs(math.sin(phi)) <= _PLANE_TOLERANCE:
+            axis = 2
+        elif abs(math.cos(phi)) <= _PLANE_TOLERANCE:
+            axis = 1
+        else:
+            msg = (
+                "branches given as labels need a principal plane of the biaxial "
+                f"medium, |sin phi| or |cos phi| at most {_PLANE_TOLERANCE:g}; got "
+                f"phi={phi!r}, off a principal plane, where no label follows the "
+                "polarisation"
+            )
+            raise CrystalError(msg)
+    rule = label_rule(
+        medium, CrystalOrientation.from_wave_normal(theta, phi), plane_normal_axis=axis
+    )
+    wrong = [label for label in labels if label not in rule.labels]
+    if wrong:
+        msg = (
+            f"branches labels must be {rule.labels[0]!r} or {rule.labels[1]!r} for "
+            f"a {medium.optic_class} medium, got {wrong[0]!r} in {labels!r}"
+        )
+        raise CrystalError(msg)
+    return axis
 
 
 def _interval(interval: Sequence[float]) -> tuple[float, float]:
@@ -493,28 +633,61 @@ def _interval(interval: Sequence[float]) -> tuple[float, float]:
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class _Process:
-    """The validated process: medium, ``(omega_1, omega_2, omega_3)``, branches."""
+    """The validated process: medium, ``(omega_1, omega_2, omega_3)``, branches.
+
+    Exactly one of `indices` and `labels` is given; `plane_normal_axis` is the
+    labels' plane normal in a biaxial medium, None otherwise.
+    """
 
     medium: CrystalMedium
     frequencies: Float[np.ndarray, "3"]
-    labels: tuple[int, int, int]
+    indices: tuple[int, int, int] | None
+    labels: _Labels | None
     phi: float
+    plane_normal_axis: int | None
 
-    def branches(
+    def roots(
         self, frequencies: Float[np.ndarray, " n_omega"], thetas: np.ndarray
-    ) -> ForwardBranches:
-        """Return the forward branches at ``q = 0``, shape ``(n_angles, n_omega)``.
+    ) -> tuple[ForwardBranches, np.ndarray]:
+        """Return the forward branches and each wave's root index at ``q = 0``.
 
-        One solver call for the whole batch; the loop over angles only builds each
-        orientation's laboratory permittivity, through the medium's own method.
+        Column ``j`` of `frequencies` belongs to wave ``j % 3``. The branches have
+        shape ``(n_angles, n_omega)``, and so has the integer index of the root of
+        that column's wave: its requested index, or the root its label selects
+        there. One solver call for the whole batch; the loop over angles builds each
+        orientation's laboratory permittivity and label rule.
         """
+        orientations = [
+            CrystalOrientation.from_wave_normal(float(theta), self.phi)
+            for theta in thetas
+        ]
+        table = self._solve(frequencies, orientations)
+        waves = np.arange(frequencies.size) % 3
+        if self.labels is None:
+            chosen = np.array(self.indices)[waves]
+            return table, np.broadcast_to(chosen, table.k_z.shape[:-1])
+        index = np.empty(table.k_z.shape[:-1], dtype=np.intp)
+        for row, orientation in enumerate(orientations):
+            rule = label_rule(
+                self.medium, orientation, plane_normal_axis=self.plane_normal_axis
+            )
+            for wave, label in enumerate(self.labels):
+                columns = waves == wave
+                index[row, columns] = root_of_label(
+                    rule, table.electric[row, columns], label
+                )
+        return table, index
+
+    def _solve(
+        self,
+        frequencies: Float[np.ndarray, " n_omega"],
+        orientations: Sequence[CrystalOrientation],
+    ) -> ForwardBranches:
+        """Return the forward branches at ``q = 0``, shape ``(n_angles, n_omega)``."""
         permittivity = np.stack(
             [
-                self.medium.permittivity_lab(
-                    frequencies,
-                    CrystalOrientation.from_wave_normal(float(theta), self.phi),
-                )
-                for theta in thetas
+                self.medium.permittivity_lab(frequencies, orientation)
+                for orientation in orientations
             ]
         )
         zero = np.zeros(permittivity.shape[:-2])
@@ -557,13 +730,16 @@ class _Process:
         norms = np.maximum(1.0, np.max(principal, axis=-1)) * self.frequencies / C
         return float(_ROOT_ROUNDING * np.finfo(float).eps * np.sum(norms))
 
-    def _chosen(self, k_z: np.ndarray) -> np.ndarray:
-        """Return each wave's root on its own branch, shape ``(..., 3)``."""
-        return k_z[..., np.arange(3), np.array(self.labels)]
+    def chosen(
+        self, frequencies: Float[np.ndarray, " n_omega"], thetas: np.ndarray
+    ) -> np.ndarray:
+        """Return each column's root on its wave's branch, shape (n_angles, n_omega)."""
+        table, index = self.roots(frequencies, thetas)
+        return np.take_along_axis(table.k_z, index[..., np.newaxis], axis=-1)[..., 0]
 
     def mismatches(self, thetas: np.ndarray) -> np.ndarray:
         """Return ``Delta k`` at each angle, rad/m."""
-        chosen = self._chosen(self.branches(self.frequencies, thetas).k_z)
+        chosen = self.chosen(self.frequencies, thetas)
         return chosen[:, 2] - chosen[:, 0] - chosen[:, 1]
 
     def mismatch(self, theta: float) -> float:
@@ -572,11 +748,11 @@ class _Process:
 
     def describe(self, theta: float, kind: _Kind, value: float) -> PhaseMatch:
         """Return a candidate with its walk-off, group delays, slope and curvature."""
-        fields = self.branches(self.frequencies, np.array([theta]))
-        waves, labels = np.arange(3), np.array(self.labels)
+        fields, index = self.roots(self.frequencies, np.array([theta]))
+        waves, here_index = np.arange(3), index[0]
         # Advanced indices on either side of the slice: shape (wave, component).
-        electric = fields.electric[0, waves, :, labels]
-        magnetic = fields.magnetic[0, waves, :, labels]
+        electric = fields.electric[0, waves, :, here_index]
+        magnetic = fields.magnetic[0, waves, :, here_index]
         poynting = 0.5 * np.cross(electric, magnetic)
         walk_off = np.arctan2(np.hypot(poynting[:, 0], poynting[:, 1]), poynting[:, 2])
         # Each wave at omega_r (1 - h) and omega_r (1 + h), in one solver call.
@@ -586,8 +762,10 @@ class _Process:
                 self.frequencies * (1.0 + _OMEGA_STEP),
             ]
         )
-        roots = self.branches(shifted, np.array([theta])).k_z[0]
-        below, above = self._chosen(roots[:3]), self._chosen(roots[3:])
+        # Each shifted frequency's root is selected there: a label's index may
+        # differ between the two, where an optic axis moves with frequency.
+        roots = self.chosen(shifted, np.array([theta]))[0]
+        below, above = roots[:3], roots[3:]
         group_delay = (above - below) / (2.0 * _OMEGA_STEP * self.frequencies)
         slope = (
             self.mismatch(theta + _THETA_STEP) - self.mismatch(theta - _THETA_STEP)
@@ -600,12 +778,19 @@ class _Process:
             theta=theta,
             kind=kind,
             mismatch=value,
-            branches=self.labels,
+            branches=_index_triple(here_index),
+            labels=self.labels,
             walk_off=_triple(walk_off),
             group_delay=_triple(group_delay),
             mismatch_slope=float(slope),
             mismatch_curvature=float(curvature),
         )
+
+
+def _index_triple(values: np.ndarray) -> tuple[int, int, int]:
+    """Return three root indices as a tuple of ints."""
+    first, second, third = (int(value) for value in values)
+    return first, second, third
 
 
 def _triple(values: np.ndarray) -> tuple[float, float, float]:
