@@ -246,8 +246,8 @@ def test_tracked_definitions_change_only_with_a_new_revision():
         ("ctc", 1, "5e88b5b3b60f"),
         ("radial_filament_256", 2, "a7bd268f25df"),
         ("grin_nonlinear", 1, "5a1ddf84368a"),
-        ("kerr_beam_384", 2, "e3fe8efe6b77"),
-        ("kerr_beam_192", 2, "33cc59daa088"),
+        ("kerr_beam_384", 2, "d4cabe38992d"),
+        ("kerr_beam_192", 2, "deab15ce327b"),
     ]
     # Revision 2 for SEP 40: spatial_absorber requests a collar, and the radial
     # filaments' wall moves out to 1.5 mm, which their light no longer reaches.

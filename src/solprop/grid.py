@@ -85,6 +85,10 @@ FIELD_FFAC_MIN = 2.0 * WINDOW_FACTOR
 # only a few units in the last place separate them from equality.
 INVARIANT_RTOL = 1e-12
 
+# The relative slack in a coarse half-size, so that a window of exactly a whole number
+# of bins (the default envelope ffac's half-size crop) is not rounded up by one ulp.
+_CROP_TOLERANCE = 1e-9
+
 
 def planck_taper(
     x: Float[np.ndarray, " n"],
@@ -1210,16 +1214,19 @@ def _choose_sizes(
     n_to = _fft_size(trange / dt_fine, fft_size)
     half = half_bins(2.0 * np.pi / (n_to * dt_fine), n_to)
     n_t = _coarse_size(2 * half, n_to)
-    if n_t == n_to and 2 * half <= n_to // 2:
+    if n_t == n_to and 2 * half <= n_to // 2 + 1:
         # The fine size's divisors were too coarse and the oversampling was lost, which
-        # can happen only for a 2-3-5-smooth size with few divisors (2*5^4, say).
-        # Widen the fine grid to a multiple of the coarse size the request implies.
+        # can happen only for a 2-3-5-smooth size with few divisors (2*5^4, say), or
+        # for a half-size crop of a fine size that is twice an odd number (2*3^6: a
+        # window of exactly half of it needs n_to/2 + 1 bins, and no divisor lies
+        # between that and n_to). Widen the fine grid to a multiple of the coarse size
+        # the request implies.
         ideal = _fft_size(float(2 * half), fft_size)
         wider = ideal * _next_size(n_to / ideal, fft_size)
         wider_half = half_bins(2.0 * np.pi / (wider * dt_fine), wider)
         # The widening always leaves some oversampling: `ideal` divides `wider` and is
-        # strictly smaller than it, and the entry condition 2*half <= n_to/2 bounds the
-        # regrown `wider_half` below ideal/2, so `_coarse_size` can never be driven all
+        # strictly smaller than it, and the entry condition 2*half <= n_to/2 + 1 bounds
+        # the regrown `wider_half` by ideal/2, so `_coarse_size` can never be driven all
         # the way back up to `wider`.
         return _coarse_size(2 * wider_half, wider), wider
     return n_t, n_to
@@ -2062,7 +2069,11 @@ class EnvelopeGrid(TimeGrid):
             if not oversampling:
                 return n_to // 2
             reach = max(abs(omega_max_window - omega0), abs(omega0 - 0.5 * omega_min))
-            return min(max(math.ceil(reach / d_omega), 1), n_to // 2)
+            # At the default ffac the reach is a quarter of the fine window exactly, a
+            # tie that a rounding of one ulp must not push to the next bin (and so to
+            # the next divisor of the fine size, which may be the fine size itself).
+            bins = reach / d_omega * (1.0 - _CROP_TOLERANCE)
+            return min(max(math.ceil(bins), 1), n_to // 2)
 
         needed = _needed_window(trange, collar_fraction, collar_placement)
         n_t, n_to = _choose_sizes(_half_bins, needed, dt_fine, fft_size)

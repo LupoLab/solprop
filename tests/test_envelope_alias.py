@@ -50,6 +50,25 @@ def test_the_default_grid_is_alias_free_and_keeps_the_state(limits):
     assert old.n_to * old.d_omega < 2 * band
 
 
+@pytest.mark.parametrize(
+    ("reference", "limits", "trange"),
+    [
+        # A smooth fine size that is twice an odd number (2 * 3^6): a half-size crop
+        # needs one bin more than half of it, so the fine grid is widened.
+        (800e-9, (300e-9, 2e-6), 1e-12),
+        # Reaches of a whole number of bins, a tie that one ulp must not break upward.
+        (1.55e-6, (400e-9, 2e-6), 50e-15),
+        (1.55e-6, (400e-9, 2e-6), 100e-15),
+    ],
+)
+@pytest.mark.parametrize("fft_size", ["smooth", "pow2", "auto"])
+def test_every_transform_family_crops_the_default_grid_in_half(
+    reference, limits, trange, fft_size
+):
+    grid = EnvelopeGrid.from_limits(1.0, reference, limits, trange, fft_size=fft_size)
+    assert grid.n_to == 2 * grid.n_t
+
+
 @pytest.mark.parametrize("limits", LIMITS)
 def test_the_least_alias_free_ffac_lies_between_two_and_four(limits):
     omega_max, omega_min = (2 * math.pi * C / one for one in limits)

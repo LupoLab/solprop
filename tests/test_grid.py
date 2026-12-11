@@ -289,7 +289,10 @@ def test_envelope_grid_covers_the_low_frequency_edge_for_a_blue_reference():
     # symmetrically,
     # which drops the whole low-frequency half when the carrier sits near the blue edge.
     grid = EnvelopeGrid.from_limits(1.0, 100e-9, (90e-9, 4e-6), 400e-15, thg=True)
-    assert grid.omega.min() <= 0.5 * grid.omega_min
+    # The lowest bin is the collar's foot itself, to rounding: the reach is a whole
+    # number of bins here (ffac 6 of the low side's span), which the coarse size holds
+    # exactly rather than one bin more.
+    assert grid.omega.min() <= 0.5 * grid.omega_min * (1 + 1e-12)
     assert grid.omega.max() >= grid.omega_max_window
 
 
