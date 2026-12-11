@@ -19,6 +19,7 @@ with it.
 """
 
 import re
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -72,10 +73,14 @@ def _anchor() -> ForwardBranches:
     return _solve(np.array(_OMEGA_REF), np.array(0.0))
 
 
+_FIELDS = ("k_z", "electric", "magnetic", "omega", "k_x", "k_y")
+"""The arrays of a table, in the order of ``ForwardBranches``."""
+
+
 def _resign(branches: ForwardBranches, signs: np.ndarray) -> ForwardBranches:
     # One sign per column, applied to e and h together, as the eigensolver's freedom is.
-    return ForwardBranches(
-        k_z=branches.k_z,
+    return replace(
+        branches,
         electric=branches.electric * signs[..., None, :],
         magnetic=branches.magnetic * signs[..., None, :],
     )
@@ -97,11 +102,8 @@ def _gauge(branches: ForwardBranches, anchor: ForwardBranches) -> ForwardBranche
 def _assert_identical(first: ForwardBranches, second: ForwardBranches) -> None:
     # Bit for bit: the rule only multiplies by +-1 (module docstring).
     # tobytes() also tells -0.0 from +0.0, which np.array_equal does not.
-    for one, other in (
-        (first.k_z, second.k_z),
-        (first.electric, second.electric),
-        (first.magnetic, second.magnetic),
-    ):
+    for name in _FIELDS:
+        one, other = getattr(first, name), getattr(second, name)
         assert one.shape == other.shape
         assert one.dtype == other.dtype
         assert one.tobytes() == other.tobytes()
@@ -255,8 +257,20 @@ def _with_column(
     magnetic = np.broadcast_to(anchor.magnetic, (2, 3, 3, 2)).copy()
     electric[(*index, slice(None), branch)] = column[0]
     magnetic[(*index, slice(None), branch)] = column[1]
+    return _spread(anchor, electric, magnetic)
+
+
+def _spread(
+    anchor: ForwardBranches, electric: np.ndarray, magnetic: np.ndarray
+) -> ForwardBranches:
+    # A (2, 3) table of the anchor's sample with the given fields.
     return ForwardBranches(
-        k_z=np.broadcast_to(anchor.k_z, (2, 3, 2)), electric=electric, magnetic=magnetic
+        k_z=np.broadcast_to(anchor.k_z, (2, 3, 2)),
+        electric=electric,
+        magnetic=magnetic,
+        omega=np.broadcast_to(anchor.omega, (2, 3)),
+        k_x=np.broadcast_to(anchor.k_x, (2, 3)),
+        k_y=np.broadcast_to(anchor.k_y, (2, 3)),
     )
 
 
@@ -291,9 +305,7 @@ def test_ambiguous_sign_is_refused_by_name() -> None:
     electric = np.broadcast_to(anchor.electric, (2, 3, 3, 2)).copy()
     magnetic = np.broadcast_to(anchor.magnetic, (2, 3, 3, 2)).copy()
     electric[1, 2], magnetic[1, 2] = _swapped(anchor)
-    swapped = ForwardBranches(
-        k_z=np.broadcast_to(anchor.k_z, (2, 3, 2)), electric=electric, magnetic=magnetic
-    )
+    swapped = _spread(anchor, electric, magnetic)
     with pytest.raises(
         CrystalError, match=r"^branch 0 at sample \(1, 2\) must have \|e_j"
     ):
@@ -326,7 +338,7 @@ def test_single_sample_branches_are_gauged() -> None:
         _gauge(_resign(anchor, np.array([-1.0, -1.0])), anchor), _gauge(anchor, anchor)
     )
     electric, magnetic = _swapped(anchor)
-    swapped = ForwardBranches(k_z=anchor.k_z, electric=electric, magnetic=magnetic)
+    swapped = replace(anchor, electric=electric, magnetic=magnetic)
     with pytest.raises(CrystalError, match=r"^branch 0 at sample \(\) must have \|e_j"):
         _gauge(swapped, anchor)
 
@@ -362,33 +374,98 @@ def test_apply_gauge_refuses_a_sign_bound_outside_its_range(sign_bound: float) -
         )
 
 
-def test_apply_gauge_refuses_an_anchor_off_normal_incidence() -> None:
-    # The anchor is a sample at q = 0, where h_z = (k_x e_y - k_y e_x) / (omega mu0)
-    # is exactly zero (SEP 8 section 6.3 part 3).
-    oblique = _solve(np.array(_OMEGA_REF), np.array(0.1 * _K0))
-    with pytest.raises(CrystalError, match="anchor must be a sample at q = 0"):
-        _gauge(_anchor(), oblique)
+def test_gauge_refuses_an_anchor_off_q_zero() -> None:
+    # SEP 8 section 6.3 part 3: the anchor is the sample at q = 0, which the table
+    # records exactly. The field test h_z = 0 that this replaces was necessary only:
+    # on a principal-plane cut (crystal axis in the lab xz plane) at k_x != 0 the
+    # extraordinary branch, whose e lies in the xz plane, has
+    # h_z = (k_x e_y - k_y e_x) / (omega mu0) = 0 exactly.
+    cut = CrystalOrientation.from_wave_normal(0.5, 0.0)
+    k_x = 0.1 * _K0
+    oblique = forward_branches(
+        _MEDIUM.permittivity_lab(np.array(_OMEGA_REF), cut),
+        np.array(_OMEGA_REF),
+        np.array(k_x),
+        np.array(0.0),
+        separation_margin=_SEPARATION_MARGIN,
+    )
+    extraordinary = int(np.argmax(np.abs(oblique.electric[0])))
+    assert oblique.electric[1, extraordinary] == 0.0
+    assert oblique.magnetic[2, extraordinary] == 0.0
+    anchor_of_cut = forward_branches(
+        _MEDIUM.permittivity_lab(np.array(_OMEGA_REF), cut),
+        np.array(_OMEGA_REF),
+        np.array(0.0),
+        np.array(0.0),
+        separation_margin=_SEPARATION_MARGIN,
+    )
+    value = re.escape(repr(k_x))
+    off_q_zero = rf"^anchor must be a sample at q = 0, got anchor\.k_x = {value} 1/m"
+    with pytest.raises(CrystalError, match=off_q_zero):
+        _gauge(anchor_of_cut, oblique)
+    # The ordinary branch of that sample has h_z != 0, so the old test refused the
+    # solved table too. A table whose fields all have h_z = 0 exactly, the q = 0
+    # fields recorded at k_x != 0 (or k_y != 0), passed it, and is refused here.
+    for name in ("k_x", "k_y"):
+        relabelled = replace(anchor_of_cut, **{name: np.array(k_x)})
+        assert np.all(relabelled.magnetic[2] == 0.0)
+        with pytest.raises(CrystalError, match=rf"anchor\.{name} = "):
+            _gauge(anchor_of_cut, relabelled)
+
+
+def test_gauge_keeps_the_tables_frequency_and_wavevector() -> None:
+    # SEP 8 section 6.3 parts 2-4 change signs only: the gauged table records the
+    # omega and q of its own samples, not the anchor's, unchanged to the bit.
+    branches, anchor = _grid(), _anchor()
+    gauged = _gauge(branches, anchor)
+    for name in ("omega", "k_x", "k_y"):
+        kept, given = getattr(gauged, name), getattr(branches, name)
+        assert kept.shape == given.shape == branches.k_z.shape[:-1]
+        assert kept.tobytes() == given.tobytes()
+        assert not kept.flags.writeable
+    assert not np.all(gauged.omega == anchor.omega)  # the test can tell them apart
+
+
+@pytest.mark.parametrize("value", [0.0, -_OMEGA_REF])
+def test_a_table_with_a_non_positive_frequency_is_refused_by_name(
+    value: float,
+) -> None:
+    # A table's omega is a frequency, positive (SEP 8 section 4.0); the sample named.
+    branches, anchor = _grid(), _anchor()
+    bad = _replace(branches, "omega", (1, 4), value)
+    with pytest.raises(
+        CrystalError,
+        match=r"^branches\.omega must be positive, got .* at sample \(1, 4\)",
+    ):
+        _gauge(bad, anchor)
+    with pytest.raises(CrystalError, match=r"^anchor\.omega must be positive"):
+        _gauge(branches, _replace(anchor, "omega", (), value))
+
+
+@pytest.mark.parametrize("field", ["omega", "k_x", "k_y"])
+def test_a_table_whose_coordinates_have_the_wrong_shape_is_refused(field: str) -> None:
+    branches, anchor = _grid(), _anchor()
+    bad = replace(branches, **{field: getattr(branches, field)[:1]})
+    with pytest.raises(
+        CrystalError,
+        match=rf"^branches\.{field} must have shape \(5, 7\), got \(1, 7\)",
+    ):
+        _gauge(bad, anchor)
 
 
 def test_apply_gauge_refuses_malformed_tables() -> None:
     anchor, branches = _anchor(), _grid()
     with pytest.raises(CrystalError, match=r"anchor\.k_z must have shape \(2,\)"):
         _gauge(branches, branches)
-    bad = ForwardBranches(
-        k_z=branches.k_z, electric=branches.electric[:1], magnetic=branches.magnetic
-    )
+    bad = replace(branches, electric=branches.electric[:1])
     with pytest.raises(CrystalError, match=r"branches\.electric must have shape"):
         _gauge(bad, anchor)
-    bad = ForwardBranches(
-        k_z=branches.k_z, electric=branches.electric, magnetic=branches.magnetic[:1]
-    )
+    bad = replace(branches, magnetic=branches.magnetic[:1])
     with pytest.raises(CrystalError, match=r"branches\.magnetic must have shape"):
         _gauge(bad, anchor)
     electric = branches.electric.copy()
     electric[3, 4, 0, 1] = np.inf
-    bad = ForwardBranches(
-        k_z=branches.k_z, electric=electric, magnetic=branches.magnetic
-    )
+    bad = replace(branches, electric=electric)
     with pytest.raises(CrystalError, match=r"branches\.electric must be finite"):
         _gauge(bad, anchor)
 
@@ -400,9 +477,7 @@ def test_gauge_keeps_exact_zeros_byte_for_byte() -> None:
     branches, anchor = _grid(), _anchor()
     electric = branches.electric.copy()
     electric[..., 2, :] = 0.0
-    zeroed = ForwardBranches(
-        k_z=branches.k_z, electric=electric, magnetic=branches.magnetic
-    )
+    zeroed = replace(branches, electric=electric)
     resigned = _resign(zeroed, _random_signs(branches.k_z.shape[:-1], seed=3))
     assert np.any(np.signbit(resigned.electric[..., 2, :]))
     _assert_identical(_gauge(zeroed, anchor), _gauge(resigned, anchor))
@@ -415,15 +490,10 @@ def _replace(
     value: float | np.ndarray,
 ) -> ForwardBranches:
     # A copy of `branches` with one entry (or slice) of one array replaced.
-    arrays = {
-        "k_z": branches.k_z,
-        "electric": branches.electric,
-        "magnetic": branches.magnetic,
-    }
-    array = arrays[field].astype(np.result_type(arrays[field], value), copy=True)
+    original = getattr(branches, field)
+    array = original.astype(np.result_type(original, value), copy=True)
     array[index] = value
-    arrays[field] = array
-    return ForwardBranches(**arrays)
+    return replace(branches, **{field: array})
 
 
 @pytest.mark.parametrize("size", [0.0, 1e-310])
@@ -438,7 +508,7 @@ def test_vanishing_field_is_refused_by_name(size: float) -> None:
         _gauge(vanishing, anchor)
 
 
-@pytest.mark.parametrize("field", ["k_z", "electric", "magnetic"])
+@pytest.mark.parametrize("field", _FIELDS)
 @pytest.mark.parametrize("table", ["branches", "anchor"])
 def test_complex_tables_are_refused_by_name(field: str, table: str) -> None:
     # A complex field would compare its real part only and pick a sign silently.
@@ -447,7 +517,7 @@ def test_complex_tables_are_refused_by_name(field: str, table: str) -> None:
     # Past the dataclass's annotation check, which the test hook enforces and a
     # production caller does not meet.
     complex_table = object.__new__(ForwardBranches)
-    for name in ("k_z", "electric", "magnetic"):
+    for name in _FIELDS:
         value = getattr(given, name) * (1j if name == field else 1.0)
         object.__setattr__(complex_table, name, value)
     pair = (complex_table, anchor) if table == "branches" else (branches, complex_table)
@@ -455,15 +525,16 @@ def test_complex_tables_are_refused_by_name(field: str, table: str) -> None:
         _gauge(*pair)
 
 
-@pytest.mark.parametrize("field", ["k_z", "electric", "magnetic"])
+@pytest.mark.parametrize("field", _FIELDS)
 @pytest.mark.parametrize("value", [np.nan, np.inf])
 def test_non_finite_tables_are_refused_by_name(field: str, value: float) -> None:
     branches, anchor = _grid(), _anchor()
-    index = (2, 5, 1) if field == "k_z" else (2, 5, 0, 1)
+    trailing = {"k_z": (1,), "electric": (0, 1), "magnetic": (0, 1)}
+    index = (2, 5, *trailing.get(field, ()))
     bad = _replace(branches, field, index, value)
     with pytest.raises(
         CrystalError,
-        match=rf"branches\.{field} must be finite, got .* at index \(2, 5,",
+        match=rf"branches\.{field} must be finite, got .* at index \(2, 5",
     ):
         _gauge(bad, anchor)
     bad_anchor = _replace(anchor, field, index[2:], value)

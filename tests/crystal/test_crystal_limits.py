@@ -569,7 +569,7 @@ def _projected_x_derivative(
     phasor = 2.0 * np.fft.ifft(polarisation, axis=0)[harmonic]
     omega = harmonic * _BASE_OMEGA
     branches = _branches(medium, orientation, omega)
-    drive = 1j * (source_map(branches, np.array(omega)) @ phasor)
+    drive = 1j * (source_map(branches) @ phasor)
     return complex((branches.electric @ drive)[0]), float(branches.k_z[0] / (omega / C))
 
 
@@ -683,7 +683,7 @@ def test_projected_equation_reproduces_the_sfg_coupled_wave_coefficient(
     # The phasor at w_3: twice NumPy's ifft at its bin (the phasor convention of
     # tests/crystal/test_crystal_identities.py).
     phasor = 2.0 * np.fft.ifft(polarisation, axis=0)[first + second]
-    drive = (source_map(branches_3, np.array(omega_3)) @ phasor)[j3]
+    drive = (source_map(branches_3) @ phasor)[j3]
     multiplicity = 0.5 if first == second else 1.0
     coupling = branch_coupling(d_lab, e_3=e3, e_1=e1, e_2=e2)
     expected = multiplicity * omega_3 / C * coupling * a1 * a2

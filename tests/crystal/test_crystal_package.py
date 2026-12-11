@@ -20,6 +20,7 @@ from solprop.constants import C
 from solprop.crystal import (
     CrystalMedium,
     CrystalOrientation,
+    ForwardBranches,
     branch_coupling,
     contract,
     expand_contracted,
@@ -75,6 +76,20 @@ def _construct(cls, **fields):
     return instance
 
 
+def _complex_frequency_table() -> ForwardBranches:
+    # A hand-built table whose recorded omega is complex: source_map reads it.
+    table = _branches()
+    return _construct(
+        ForwardBranches,
+        k_z=table.k_z,
+        electric=table.electric,
+        magnetic=table.magnetic,
+        omega=table.omega + 0j,
+        k_x=table.k_x,
+        k_y=table.k_y,
+    )
+
+
 # forward_branches and permittivity_lab pass their arrays to berreman_matrices and
 # principal_permittivity first, whose refusals are in the table and in
 # test_crystal_berreman.py.
@@ -113,8 +128,8 @@ _COMPLEX_CALLS = {
         "omega",
     ),
     "source_map": (
-        lambda: unchecked(source_map)(_branches(), np.array(_OMEGA + 0j)),
-        "omega",
+        lambda: unchecked(source_map)(_complex_frequency_table()),
+        "branches.omega",
     ),
     "optic_axes": (
         lambda: unchecked(optic_axes)(np.array([2.25, 2.25, 2.56 + 0j])),

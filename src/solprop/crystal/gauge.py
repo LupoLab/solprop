@@ -704,16 +704,17 @@ def apply_gauge(
         The branches of every sample, as
         :func:`~solprop.crystal.branches.forward_branches` returns them, any leading
         shape: real and finite, slow first (``k_z[..., 0] >= k_z[..., 1]``), every
-        electric column nonvanishing and every column pair carrying a positive axial
-        flux, ``e_x h_y - e_y h_x > 0``.
+        electric column nonvanishing, every column pair carrying a positive axial
+        flux, ``e_x h_y - e_y h_x > 0``, and ``omega`` positive.
     anchor : ForwardBranches
         The branches of the anchor, the single grid sample at ``q = 0`` (SEP 8
         section 6.3 part 3): ``k_z`` of shape (2,), ``electric`` and ``magnetic`` of
-        shape (3, 2), with the conditions on `branches`. The caller is responsible for
-        passing the ``q = 0`` sample of the anchor's frequency. ``h_z = 0``, which
-        ``q = 0`` gives exactly, is checked, but it is necessary, not sufficient: an
-        extraordinary branch on a principal-plane cut has ``h_z = 0`` exactly at
-        ``q != 0`` too, and it says nothing about the frequency.
+        shape (3, 2), ``omega``, ``k_x`` and ``k_y`` of shape (), with the conditions
+        on `branches`. ``q = 0`` is checked exactly on the ``k_x`` and ``k_y`` the
+        table records, which a field test cannot replace: ``h_z = 0``, which
+        ``q = 0`` gives exactly, is necessary only, as an extraordinary branch on a
+        principal-plane cut has ``h_z = 0`` exactly at ``q != 0`` too. The caller is
+        responsible for passing the sample of the anchor's frequency.
     anchor_tolerance : float
         The `tolerance` of :func:`anchor_signs`, in ``(0, 1/2)``; SEP 8 gives it no
         value yet (Appendix E, "Anchor sign tolerance").
@@ -725,7 +726,7 @@ def apply_gauge(
     -------
     ForwardBranches
         `branches` with each column's sign fixed, read-only arrays of the same
-        shapes; ``k_z`` is `branches`' own.
+        shapes; ``k_z``, ``omega``, ``k_x`` and ``k_y`` are `branches`' own.
 
     Raises
     ------
@@ -733,9 +734,10 @@ def apply_gauge(
         If a threshold is outside its range; if an array of `branches` or `anchor`
         has the wrong shape or is complex or not finite; naming the first offending
         sample in C order (its index in the leading shape) and the branch where one
-        applies, if the table is not slow first, an electric column vanishes or a
-        column pair's axial flux is not positive; if the anchor's ``h_z`` is not
-        zero; as :func:`anchor_signs`; and, naming the branch, the sample and the
+        applies, if the table is not slow first, an electric column vanishes, a
+        column pair's axial flux is not positive or ``omega`` is not positive;
+        naming ``k_x`` and ``k_y``, if the anchor is not at ``q = 0`` exactly; as
+        :func:`anchor_signs`; and, naming the branch, the sample and the
         cosine, if ``|e_j . e_j^a| / (|e_j| |e_j^a|)`` is below `sign_bound`
         somewhere, where the sign would be ambiguous.
 
@@ -758,7 +760,8 @@ def apply_gauge(
     >>> thresholds = dict(anchor_tolerance=1e-3, sign_bound=0.5)  # illustrative
     >>> gauged = apply_gauge(table, anchor, **thresholds)
     >>> reversed_table = ForwardBranches(
-    ...     table.k_z, -table.electric, -table.magnetic)
+    ...     table.k_z, -table.electric, -table.magnetic,
+    ...     table.omega, table.k_x, table.k_y)
     >>> again = apply_gauge(reversed_table, anchor, **thresholds)
     >>> bool(np.array_equal(gauged.electric, again.electric))
     True
@@ -766,12 +769,12 @@ def apply_gauge(
     sign_bound = _fraction(sign_bound, "sign_bound", upper=1.0)
     _check_table(anchor, "anchor", ())
     _check_table(branches, "branches", branches.k_z.shape[:-1])
-    # h_z = (k_x e_y - k_y e_x) / (omega mu0) is computed as exactly zero at q = 0. A
-    # necessary sign of q = 0 only (the docstring): the caller passes the sample.
-    if np.any(anchor.magnetic[2] != 0.0):
+    # Exactly: the table records the q it was solved at, and the anchor is the grid
+    # sample at q = 0, so no tolerance is needed or wanted.
+    if not (anchor.k_x == 0.0 and anchor.k_y == 0.0):
         msg = (
-            "anchor must be a sample at q = 0, where h_z vanishes, got h_z = "
-            f"{anchor.magnetic[2]!r} S"
+            "anchor must be a sample at q = 0, got anchor.k_x = "
+            f"{float(anchor.k_x)!r} 1/m and anchor.k_y = {float(anchor.k_y)!r} 1/m"
         )
         raise CrystalError(msg)
     signed_anchor = anchor.electric * anchor_signs(
@@ -803,7 +806,14 @@ def apply_gauge(
     magnetic = branches.magnetic * signs
     for array in (electric, magnetic):
         array.setflags(write=False)
-    return ForwardBranches(k_z=branches.k_z, electric=electric, magnetic=magnetic)
+    return ForwardBranches(
+        k_z=branches.k_z,
+        electric=electric,
+        magnetic=magnetic,
+        omega=branches.omega,
+        k_x=branches.k_x,
+        k_y=branches.k_y,
+    )
 
 
 def _fraction(value: float, name: str, *, upper: float) -> float:
@@ -818,19 +828,31 @@ def _fraction(value: float, name: str, *, upper: float) -> float:
 def _check_table(table: ForwardBranches, name: str, leading: tuple[int, ...]) -> None:
     """Refuse a malformed table of branches by name and first offending sample.
 
-    Real and finite arrays of the shapes ``leading + (2,)`` and ``leading + (3, 2)``;
-    slow first; every electric column above the least normal number in norm; every
-    column pair with a positive axial flux ``e_x h_y - e_y h_x``, which an ``h``
-    reversed without its ``e`` would turn negative.
+    Real and finite arrays of the shapes ``leading + (2,)``, ``leading + (3, 2)`` and
+    ``leading`` (``omega``, ``k_x``, ``k_y``); ``omega`` positive; slow first; every
+    electric column above the least normal number in norm; every column pair with a
+    positive axial flux ``e_x h_y - e_y h_x``, which an ``h`` reversed without its
+    ``e`` would turn negative.
     """
     for field, expected in (
         ("k_z", (*leading, 2)),
         ("electric", (*leading, 3, 2)),
         ("magnetic", (*leading, 3, 2)),
+        ("omega", leading),
+        ("k_x", leading),
+        ("k_y", leading),
     ):
         real_finite(
             getattr(table, field), f"{name}.{field}", CrystalError, expected=expected
         )
+    non_positive = ~(table.omega > 0.0)
+    if np.any(non_positive):
+        index, _ = _first(non_positive[..., None])
+        msg = (
+            f"{name}.omega must be positive, got {float(table.omega[index])!r} rad/s "
+            f"at sample {index}"
+        )
+        raise CrystalError(msg)
     fast_first = table.k_z[..., 0] < table.k_z[..., 1]
     if np.any(fast_first):
         index, _ = _first(fast_first[..., None])

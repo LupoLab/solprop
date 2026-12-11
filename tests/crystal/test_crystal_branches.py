@@ -417,7 +417,7 @@ def test_maps_are_real(sample):
     branches = _solve(sample.permittivity, sample.k_x, sample.k_y)
     for array in (branches.k_z, branches.electric, branches.magnetic):
         assert array.dtype == np.float64
-    assert source_map(branches, np.asarray(_OMEGA)).dtype == np.float64
+    assert source_map(branches).dtype == np.float64
     k_matrix, _ = berreman_matrices(
         sample.permittivity,
         np.asarray(_OMEGA),
@@ -447,7 +447,7 @@ def test_source_map_equals_the_projected_berreman_source(sample):
     balanced = _SCALE[:, None] * full
     left = np.linalg.inv(balanced) * _SCALE[None, :]
     projected = (left @ c_matrix)[:2]
-    expected = source_map(branches, np.asarray(_OMEGA))
+    expected = source_map(branches)
     bound = _EIGEN_ROUNDING * np.linalg.cond(balanced)
     assert_within(np.real(projected), expected, bound, what="L+ C")
     assert np.all(np.abs(np.imag(projected)) <= bound * np.linalg.norm(expected))
@@ -481,7 +481,7 @@ def test_scalar_limit_has_e_squared_one_over_n_and_the_scalar_prefactor():
     # omega P / (2 eps0 c n) as the field E = e_j a_j sees it.
     n = 1.5
     branches = _solve(n**2 * np.eye(3), 0.0, 0.0)
-    sources = source_map(branches, np.asarray(_OMEGA))
+    sources = source_map(branches)
     amplitude = 2.0e-3  # C/m^2, any value
     for j in range(2):
         e = branches.electric[:, j]
@@ -578,7 +578,7 @@ def test_forward_branches_broadcast_over_leading_axes():
     assert branches.k_z.shape == (2, 3, 2)
     assert branches.electric.shape == (2, 3, 3, 2)
     assert branches.magnetic.shape == (2, 3, 3, 2)
-    assert source_map(branches, np.asarray(_OMEGA)).shape == (2, 3, 2, 3)
+    assert source_map(branches).shape == (2, 3, 2, 3)
     for i in range(2):
         for j in range(3):
             single = _solve(permittivity[i, 0], k_x[j], 0.1 * _K0)
@@ -734,7 +734,8 @@ def test_an_empty_batch_returns_empty_branches():
     branches = _solve(np.zeros((0, 3, 3)), np.zeros(0), np.zeros(0), np.zeros(0))
     assert branches.k_z.shape == (0, 2)
     assert branches.electric.shape == branches.magnetic.shape == (0, 3, 2)
-    assert source_map(branches, np.asarray(_OMEGA)).shape == (0, 2, 3)
+    assert branches.omega.shape == branches.k_x.shape == branches.k_y.shape == (0,)
+    assert source_map(branches).shape == (0, 2, 3)
 
 
 _NOT_SYMMETRIC = np.diag([2.25, 2.4, 2.6]) + np.array(
@@ -768,15 +769,72 @@ def test_forward_branches_refuse_malformed_arguments(permittivity, margin, messa
 
 
 @pytest.mark.parametrize(
+    ("omega", "k_x", "k_y"),
+    [
+        (_OMEGA, 0.1 * _K0, -0.2 * _K0),
+        (
+            _OMEGA * np.array([[0.9], [1.0], [1.1]]),
+            np.array([0.0, 0.2, -0.3]) * _K0,
+            0.1 * _K0,
+        ),
+    ],
+    ids=["scalar", "broadcast"],
+)
+def test_branch_table_records_where_it_was_solved(omega, k_x, k_y):
+    # SEP 8 sections 4.4 and 6.1: a table carries the omega and q = (k_x, k_y) it was
+    # solved at, so that its maps cannot be read at another frequency. Exact: the
+    # recorded arrays are the inputs broadcast, with no arithmetic on them.
+    permittivity = np.diag([2.25, 2.4, 2.6])
+    branches = _solve(permittivity, k_x, k_y, omega)
+    leading = np.broadcast_shapes(np.shape(omega), np.shape(k_x), np.shape(k_y))
+    assert branches.k_z.shape == (*leading, 2)
+    for name, value in (("omega", omega), ("k_x", k_x), ("k_y", k_y)):
+        recorded = getattr(branches, name)
+        assert recorded.shape == leading, name
+        assert recorded.dtype == np.float64, name
+        assert np.array_equal(recorded, np.broadcast_to(value, leading)), name
+        assert not recorded.flags.writeable, name
+
+
+def test_source_map_takes_its_frequency_from_the_table():
+    # SEP 8 section 4.4: S = omega / (2 eps0 c) F_E^T with the omega of each sample's
+    # own table. Every sample has its own frequency here, so a map read at any one
+    # frequency differs. Exact: the same one division and one product per entry.
+    rng = np.random.default_rng(7)
+    n_samples = 6
+    permittivity = np.diag([2.25, 2.4, 2.6])
+    omega = _OMEGA * rng.uniform(0.8, 1.2, size=n_samples)
+    k_x, k_y = rng.uniform(-0.3, 0.3, size=(2, n_samples)) * _K0
+    branches = _solve(permittivity, k_x, k_y, omega)
+    expected = (
+        omega[..., None, None]
+        / (2.0 * EPS0 * C)
+        * np.swapaxes(branches.electric, -1, -2)
+    )
+    assert np.array_equal(source_map(branches), expected)
+
+
+@pytest.mark.parametrize(
     ("omega", "message"),
     [
-        (np.asarray(0.0), "omega must be positive"),
-        (np.asarray(np.nan), "omega must be finite"),
-        (np.full(3, _OMEGA), "must broadcast"),
+        (np.zeros(2), "branches.omega must be positive"),
+        (np.full(2, -_OMEGA), "branches.omega must be positive"),
+        (np.array([_OMEGA, np.nan]), "branches.omega must be finite"),
+        (np.full(3, _OMEGA), r"branches.omega must have shape \(2,\), got \(3,\)"),
     ],
+    ids=["zero", "negative", "nan", "shape"],
 )
-def test_source_map_refuses_malformed_arguments(omega, message):
-    # SEP 8 section 4.4, the source map at the frequency of its branches.
-    branches = _solve(2.25 * np.eye(3), np.zeros(2), np.zeros(2), np.full(2, _OMEGA))
+def test_source_map_refuses_a_hand_built_table_with_a_bad_frequency(omega, message):
+    # SEP 8 section 4.4: the map is evaluated at the table's own frequency, which must
+    # be a real, finite, positive omega per sample of the table.
+    solved = _solve(2.25 * np.eye(3), np.zeros(2), np.zeros(2), np.full(2, _OMEGA))
+    branches = ForwardBranches(
+        k_z=solved.k_z,
+        electric=solved.electric,
+        magnetic=solved.magnetic,
+        omega=omega,
+        k_x=solved.k_x,
+        k_y=solved.k_y,
+    )
     with pytest.raises(CrystalError, match=message):
-        unchecked(source_map)(branches, omega)
+        source_map(branches)

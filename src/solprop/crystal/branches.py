@@ -34,9 +34,11 @@ reads as the equation it comes from. For a real symmetric ``eps`` and real ``q``
 ``G K`` is real and symmetric.
 
 - :func:`forward_branches` solves the eigenproblem of ``K`` and returns the two
-  forward roots with their equal-flux fields, :class:`ForwardBranches`.
+  forward roots with their equal-flux fields, :class:`ForwardBranches`, which also
+  records the ``omega`` and ``q`` of each sample.
 - :func:`source_map` is ``omega / (2 eps0 c) F_E^T``, which turns a polarisation
-  into the drive of each branch (SEP 8 sections 4.3 and 4.4).
+  into the drive of each branch (SEP 8 sections 4.3 and 4.4), at the ``omega`` the
+  table records.
 
 The branches and their maps, re-derived from the definitions of SEP 8 sections 4.2 to
 4.4 (they agree with the spec):
@@ -300,9 +302,10 @@ class ForwardBranches:
     ``E = e_j a_j`` and ``H = h_j a_j`` and carries the axial flux
     ``eps0 c |a_j|^2 / 2``, as a vacuum plane wave of field ``a_j`` would (SEP 8
     section 4.4). Branch 0 is the slow one, ``k_z[..., 0] >= k_z[..., 1]``. The
-    sign of each column is the eigensolver's; no gauge is applied. The arrays are
-    read-only. Two tables compare by identity and hash by it, as arrays have no
-    single truth value to compare by.
+    sign of each column is the eigensolver's; no gauge is applied. The table records
+    the frequency and transverse wavevector of each sample, so that its maps are
+    read where they were solved. The arrays are read-only. Two tables compare by
+    identity and hash by it, as arrays have no single truth value to compare by.
 
     Attributes
     ----------
@@ -314,6 +317,15 @@ class ForwardBranches:
     magnetic : numpy.ndarray
         ``h_j = k_j x e_j / (omega mu0)`` with ``k_j = (k_x, k_y, k_{z,j})``, in S,
         shape (..., 3, 2), real.
+    omega : numpy.ndarray
+        The angular frequency each sample was solved at, in rad/s, shape (...),
+        real, finite and positive.
+    k_x : numpy.ndarray
+        The ``x`` component of each sample's ``q`` in 1/m (optics convention), shape
+        (...), real and finite.
+    k_y : numpy.ndarray
+        The ``y`` component of each sample's ``q`` in 1/m, shape (...), real and
+        finite.
 
     Examples
     --------
@@ -330,6 +342,8 @@ class ForwardBranches:
     ... )
     >>> table.k_z.shape, table.electric.shape, table.magnetic.shape
     ((2, 2), (2, 3, 2), (2, 3, 2))
+    >>> table.omega.shape, table.k_x.shape, table.k_y.shape
+    ((2,), (2,), (2,))
     >>> np.round(table.k_z[0] / (omega[0] / C), 6)  # slow (n = 1.6) first
     array([1.6, 1.5])
     >>> table == table, hash(table) == hash(table)
@@ -339,6 +353,9 @@ class ForwardBranches:
     k_z: Float[np.ndarray, "... 2"]
     electric: Float[np.ndarray, "... 3 2"]
     magnetic: Float[np.ndarray, "... 3 2"]
+    omega: Float[np.ndarray, "..."]
+    k_x: Float[np.ndarray, "..."]
+    k_y: Float[np.ndarray, "..."]
 
 
 def forward_branches(
@@ -384,7 +401,7 @@ def forward_branches(
     -------
     ForwardBranches
         The roots and fields, with the leading shape of all four arguments
-        broadcast together.
+        broadcast together, and `omega`, `k_x` and `k_y` broadcast to it.
 
     Raises
     ------
@@ -438,10 +455,13 @@ def forward_branches(
 
     batch = k_matrix.shape[:-2]
     eps = np.broadcast_to(eps_input, (*batch, 3, 3)).reshape(-1, 3, 3)
-    omega, k_x, k_y = (
-        np.broadcast_to(np.asarray(value, dtype=np.float64), batch).reshape(-1)
+    # The table records the samples' coordinates as given, broadcast, in copies of
+    # their own so that the caller's arrays can change without changing the table.
+    solved_at = tuple(
+        np.array(np.broadcast_to(np.asarray(value, dtype=np.float64), batch))
         for value in (omega, k_x, k_y)
     )
+    omega, k_x, k_y = (value.reshape(-1) for value in solved_at)
     k_0 = omega / C
     # Rule 2 of SEP 8 section 6.1: with Z0 H in place of H every entry of K is of
     # order omega / c, so the eigensolver's balancing and error are on one scale.
@@ -496,32 +516,23 @@ def forward_branches(
         )
         raise CrystalError(msg) from error
     electric, magnetic = _branch_fields(branch_vectors, eps, omega, k_x, k_y)
-    electric = electric.reshape(*batch, 3, 2)
-    magnetic = magnetic.reshape(*batch, 3, 2)
-    k_z = k_z.reshape(*batch, 2)
-    for array in (k_z, electric, magnetic):
-        array.setflags(write=False)
-    return ForwardBranches(k_z=k_z, electric=electric, magnetic=magnetic)
+    return _read_only_table(batch, k_z, electric, magnetic, solved_at)
 
 
-def source_map(
-    branches: ForwardBranches, omega: Float[np.ndarray, "..."]
-) -> Float[np.ndarray, "... 2 3"]:
+def source_map(branches: ForwardBranches) -> Float[np.ndarray, "... 2 3"]:
     """Return the source map ``omega / (2 eps0 c) F_E^T`` of each sample.
 
     With the equal-flux branches the forward amplitudes obey
     ``d a / dz = i k_z a + i S P`` in the optics convention, where ``S`` is this
     matrix and ``P`` the nonlinear polarisation spectrum (SEP 8 section 4.4). It
     equals the forward rows of ``L_+ C``, the Berreman source projected on the
-    forward branches.
+    forward branches. ``omega`` is the one each sample was solved at, as the table
+    records it, so the map cannot be read at another frequency.
 
     Parameters
     ----------
     branches : ForwardBranches
         The forward branches, as :func:`forward_branches` returns them.
-    omega : numpy.ndarray
-        The angular frequency in rad/s at which they were solved, finite and
-        positive, broadcasting against the leading shape of `branches`.
 
     Returns
     -------
@@ -532,8 +543,8 @@ def source_map(
     Raises
     ------
     CrystalError
-        If `omega` is complex, not finite or not positive, or does not broadcast
-        against the leading shape of `branches`.
+        If the table's ``omega`` is complex, not finite, not positive or not of its
+        leading shape, as a table built by hand can be.
 
     Examples
     --------
@@ -545,23 +556,42 @@ def source_map(
     ...     1.5**2 * np.eye(3), omega, np.array(0.0), np.array(0.0),
     ...     separation_margin=1e-3,
     ... )
-    >>> source_map(branches, omega).shape
+    >>> source_map(branches).shape
     (2, 3)
     """
-    omega = real_finite(omega, "omega", CrystalError)
+    omega = real_finite(
+        branches.omega,
+        "branches.omega",
+        CrystalError,
+        expected=np.shape(branches.k_z)[:-1],
+    )
     if not np.all(omega > 0.0):
-        msg = f"omega must be positive, got {omega!r}"
+        msg = f"branches.omega must be positive, got {omega!r}"
         raise CrystalError(msg)
-    try:
-        np.broadcast_shapes(omega.shape, branches.k_z.shape[:-1])
-    except ValueError:
-        msg = (
-            f"omega must broadcast against the branches' leading shape "
-            f"{branches.k_z.shape[:-1]}, got shape {omega.shape}"
-        )
-        raise CrystalError(msg) from None
     prefactor = omega / (2.0 * EPS0 * C)
     return prefactor[..., None, None] * np.swapaxes(branches.electric, -1, -2)
+
+
+def _read_only_table(
+    batch: tuple[int, ...],
+    k_z: np.ndarray,
+    electric: np.ndarray,
+    magnetic: np.ndarray,
+    solved_at: tuple[np.ndarray, ...],
+) -> ForwardBranches:
+    """Return the flat solver results, shaped to `batch`, as a read-only table.
+
+    `solved_at` holds ``omega``, ``k_x`` and ``k_y``, already of shape `batch`.
+    """
+    k_z = k_z.reshape(*batch, 2)
+    electric = electric.reshape(*batch, 3, 2)
+    magnetic = magnetic.reshape(*batch, 3, 2)
+    for array in (k_z, electric, magnetic, *solved_at):
+        array.setflags(write=False)
+    omega, k_x, k_y = solved_at
+    return ForwardBranches(
+        k_z=k_z, electric=electric, magnetic=magnetic, omega=omega, k_x=k_x, k_y=k_y
+    )
 
 
 def _flux_products(left: np.ndarray, right: np.ndarray) -> np.ndarray:

@@ -128,7 +128,7 @@ def test_energy_rate_per_sample_equals_minus_half_omega_im_e_conj_p() -> None:
     k_x, k_y = radius * np.cos(azimuth), radius * np.sin(azimuth)
     omega = np.full(n_samples, _OMEGA)
     branches = _solve(np.stack(permittivities), omega, k_x, k_y)
-    source = source_map(branches, omega)
+    source = source_map(branches)
 
     amplitude = 1e9 * (
         rng.standard_normal((n_samples, 2)) + 1j * rng.standard_normal((n_samples, 2))
