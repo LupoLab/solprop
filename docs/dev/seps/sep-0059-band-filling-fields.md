@@ -1,9 +1,9 @@
-# SEP 59 — Band-filling fields on the free-space grids: the nonlinear aperture, alias-free envelope grids, periodic windows and the fixed march's step
+# SEP 59 — Band-filling fields on the free-space grids: the nonlinear aperture and alias-free envelope grids
 
 | | |
 |---|---|
 | **SEP** | 59 |
-| **Title** | Band-filling fields on the free-space grids: the nonlinear aperture, alias-free envelope grids, periodic windows and the fixed march's step |
+| **Title** | Band-filling fields on the free-space grids: the nonlinear aperture and alias-free envelope grids |
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
 | **Status** | Draft |
@@ -12,7 +12,7 @@
 | **Type** | Change |
 | **Created** | 2026-12-11 |
 | **Resolution** | — |
-| **Requires** | [SEP 57](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0057-transverse-index-structure.md) (the transverse index profile and its lattice); [SEP 24](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0024-low-storage-interaction-picture-runge-kutta.md) (the low-storage march); [SEP 21](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0021-absorbing-boundaries.md) (the temporal collar) |
+| **Requires** | [SEP 57](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0057-transverse-index-structure.md) (the transverse index profile and its lattice); [SEP 24](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0024-low-storage-interaction-picture-runge-kutta.md) (the low-storage march) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
 | **Implementation** | — |
@@ -25,27 +25,36 @@
 A continuous wave of 185 kW in a graded-index fibre, followed until its supercontinuum
 fills a band of four and a half octaves, found four weaknesses in solprop in one run. Each
 appears only when a strong field fills the whole of the grid: its band, its time window
-and its transverse wavenumbers. This SEP sets down the model behind each remedy and
-decides what the first pull requests left open.
+and its transverse wavenumbers. All four were repaired in pull requests written before
+this SEP, and the maintainer has ruled that those merge as fixes (§3). Two of them
+change a physics default and a convention, which SEP 0 §2 places under a SEP. This is
+that SEP: it sets down the model of each, says what the evidence does and does not show,
+and decides what the fixes left open.
 
 - **A. The nonlinear aperture.** The free-space prefactor $1/\operatorname{Re}k_z$ is
   unbounded at grazing incidence. The source is switched off smoothly beyond an aperture
-  angle, 45° by default. This SEP derives what that conserves, states where the exact
-  prefactor is still the physics, and asks for the measurement that separates the
-  aperture from the step error of part D, with which its first evidence was mixed.
+  angle, 45° by default. This SEP derives what that conserves and under which
+  conditions, states where the exact prefactor is still the physics, and asks for the
+  measurement that separates the aperture's angle and form from the step error with
+  which its first evidence was mixed.
 - **B. Alias-free envelope grids.** An envelope grid without third harmonic is
   oversampled twice by default (`ffac = 4`), so that a cubic response's products cannot
-  fold into the band. A changed convention of [conventions](../conventions.md) §3.
-- **C. Periodic windows.** `collar_fraction=0` is a periodic time window. Delayed
-  responses wrap around it; responses with a time-ordered state have no meaning on it.
-- **D. The fixed march's step on a lattice.** `LowStorageRungeKutta()` on a transverse
-  index profile takes the lattice's intervals as its steps. That step was qualified for
-  the linear guide only. With a strong band-filling field its fourth-order error in the
-  nonlinear term is a steady gain of energy. An accuracy control is proposed.
+  fold into the band. A changed convention of [conventions](../conventions.md) §3, with
+  its measured cost.
 
-Success is judged by the graded-index case itself: with the defaults this SEP fixes, its
-energy on a fixed march agrees with an adaptive march's to a stated tolerance over the
-lengths of §7, at a stated cost.
+Two further findings of the same run are recorded here because A's evidence depends on
+them. Neither is a proposal of this SEP.
+
+- **The periodic window** (§3): a bug fix, decided in its pull request.
+- **The fixed march's step on a lattice** (§4.4): `LowStorageRungeKutta()` on a
+  transverse index profile takes the lattice's interval as its step, a step no one
+  calibrated for the field, and its error in the nonlinear term is a steady gain of
+  energy. The remedy taken is a warning and the manual. An error control for that march
+  is not proposed (§10).
+
+Success is judged on the use case: with apertures of 30°, 45° and 60° on a converged
+march its energy at 45 cm agrees to $10^{-4}$ (V2), and the identity of §4.2 holds in a
+test (V3).
 
 ### 2. Motivation and scope
 
@@ -53,42 +62,43 @@ lengths of §7, at a stated cost.
 into a parabolic graded-index fibre (GeO₂-doped core, $a$ = 26 µm, $\Delta$ = 0.0088),
 propagated for up to 2 m with Kerr and Raman responses. The grids: 400 radial points over
 78 µm; an envelope grid of 345 nm to 7990 nm with 24 576 bins; a periodic window of
-20 ps. The run uses `LowStorageRungeKutta()` on the profile's lattice, on a GPU, because
-the state is large. Every part of this SEP was found there:
+20 ps. The run used `LowStorageRungeKutta()` on the profile's lattice, on a GPU. It did
+not need to: a state is 157 MB, and `RungeKutta()`, the default of a profile run, fits
+many times over (§4.4).
 
-| Part | What happened |
-|---|---|
-| A | With the exact prefactor the run diverged within 2 mm, sooner on a finer grid |
-| B | On coincident envelope grids the energy rose to 2.24 times the launch by 1.94 m, the growth in the blue |
-| C | A "collar-free" window damped the wave, zeroed its first sample, and started the Raman response from rest at every step |
-| D | On the default lattice the energy rose by 0.33 % per centimetre once the spectrum filled the band |
+| What happened | Found to be | Fixed in |
+|---|---|---|
+| With the exact prefactor the run diverged within 2 mm, sooner on a finer grid | A | #1000 |
+| On coincident envelope grids the energy rose to 2.24 times the launch by 1.94 m, the growth in the blue | B | #1002 |
+| A "collar-free" window damped the wave, zeroed its first sample, and started the Raman response from rest at every step | the periodic window | #1001 |
+| On the default lattice the energy rose by 0.33 % per centimetre once the spectrum filled the band | the fixed march's step | #1003 (a warning) |
 
 **In scope.**
 
 - The model and default of the nonlinear aperture on the radial, Cartesian, line and
   planar routes, with and without a transverse index profile.
 - The default oversampling of an envelope grid without third harmonic.
-- The meaning of `collar_fraction=0`, and which responses a periodic window admits.
-- The accuracy of a fixed low-storage march between the planes of a profile's lattice.
 
 **Out of scope.**
 
-- The native stiffness indicator ([#1003](https://github.com/LupoLab/solprop/pull/1003)):
-  a diagnostic that changes no model. It is cited where part D needs it.
+- The periodic window. It repairs defects and adds refusals, which SEP 0 §2 leaves to a
+  pull request. §3 records what it decided.
+- An error control for the low-storage march (§10). The finding is recorded in §4.4
+  because A's evidence was taken on that march.
+- The native stiffness indicator: a diagnostic that changes no model.
 - Recipes and the GUI for a profile ([#998](https://github.com/LupoLab/solprop/issues/998)).
 - A vector or bidirectional model for light near grazing incidence. Part A regularises
   that region; it does not model it.
-- Envelope responses that are not cubic (the envelope plasma source, a quintic term): part
-  B does not make them alias free, and says so.
-- An adaptive lattice. The planes stay a fixed map (SEP 57 §4.4).
+- Envelope responses that are not cubic: part B does not make them alias free, and says
+  so.
 
 ### 3. Context
 
-**What exists.**
+**What existed.**
 
-- *The prefactor.* The [free-space model](../../guide/free-space/model.md) gives every
+- *The prefactor.* The [free-space model](../../guide/free-space/model.md) gave every
   propagating column the prefactor $-i\omega^2/(2\varepsilon_0c^2\kappa)$,
-  $\kappa=\operatorname{Re}k_z$, and clamps only evanescent columns. SEP 57 §4.4 met the
+  $\kappa=\operatorname{Re}k_z$, and clamped only evanescent columns. SEP 57 §4.4 met the
   same factor in the profile's linear polarisation and windowed it: the obliquity
   correction $\mathsf R=(k\mathsf K_z^{-1}-1)U$ acts only on transverse wavenumbers below
   twice the guide's numerical aperture. SEP 57 §4.3 kept the nonlinear term's
@@ -96,9 +106,6 @@ the state is large. Every part of this SEP was found there:
 - *The envelope grid.* [Conventions](../conventions.md) §3 gave an envelope grid without
   third harmonic `ffac = 2`, coincident coarse and fine grids, as Luna.jl's envelope grid
   has.
-- *The window.* SEP 21 put the temporal collar outside the request. `collar_fraction=0`
-  was documented as "no room for a temporal collar"; it built a collar of zero width at
-  the ends of the realised window.
 - *The fixed march.* SEP 24's low-storage march replays a schedule and has no error
   estimate. Elsewhere it is refused without a schedule, and its accuracy is calibrated
   from outside ([fixed schedules](../../guide/numerics/fixed-schedules.md)). SEP 57's
@@ -106,23 +113,42 @@ the state is large. Every part of this SEP was found there:
   the remainder's stability bound, `h max|R| <= 1`
   (`translate.index_profile.remainder_step`).
 
-**The pull requests.** Parts A to C were written as fixes, at the maintainer's request,
-before this SEP; each is open and passes CI:
+**The pull requests, and the ruling on them.**
 [#1000](https://github.com/LupoLab/solprop/pull/1000) (A),
-[#1001](https://github.com/LupoLab/solprop/pull/1001) (C),
-[#1002](https://github.com/LupoLab/solprop/pull/1002) (B) and
-[#1003](https://github.com/LupoLab/solprop/pull/1003) (the indicator). This SEP is
-written against them: where it says "as implemented" it means those branches, and §11
-lists what it would change in them.
+[#1002](https://github.com/LupoLab/solprop/pull/1002) (B),
+[#1001](https://github.com/LupoLab/solprop/pull/1001) (the periodic window) and
+[#1003](https://github.com/LupoLab/solprop/pull/1003) (the native stiffness indicator,
+and the warning of §4.4) were written as fixes at the maintainer's request, before this
+SEP. On 2026-12-11 the maintainer ruled that all four merge as fixes ahead of it. For A
+and B that makes this SEP a record after the fact, which SEP 0 §1 otherwise excludes; the
+ruling is the maintainers' under SEP 0 §2, taken because the alternative was a default
+on which a fixed march diverges and an envelope run gains energy. What this SEP still
+decides is listed in §12.
+
+**The periodic window (decided in #1001).** `collar_fraction=0` builds a periodic
+window, whose taper is one on every sample. Three statements of that pull request bear
+on this SEP's evidence, all of which was taken on such a window.
+
+- A delayed response wraps once around the window. The exact response to a periodic
+  drive is the convolution with the periodised kernel $\sum_{p\ge0}h(t+pT)$; the terms
+  dropped sum to $e^{-T/T_2}/(1-e^{-T/T_2})$ of the first for a dephasing time $T_2$:
+  nothing for silica, 4.5 for $T_2$ = 100 ps in a 20 ps window. A kernel that has not
+  decayed within the window is therefore refused. On a collared window the same kernel
+  is harmless, because the drive is zero outside the window.
+- A response with a time-ordered state (an ionisation response, the TDSE response) has
+  no periodic form and is refused. The field plasma source's held-current certificate
+  would otherwise pass vacuously there: the window's transform is zero at every active
+  frequency.
+- The Raman kernel of the use case, silica's, has decayed long before 20 ps.
 
 **Issues.**
 
 - [#1004](https://github.com/LupoLab/solprop/issues/1004), the energy gain on the default
-  lattice: part D answers it, and corrects its reading of the cause (§4.5).
-- [#998](https://github.com/LupoLab/solprop/issues/998): untouched. The recipe form of
-  `nonlinear_aperture` (§5) is independent of it.
-- [#988](https://github.com/LupoLab/solprop/issues/988) and
-  [#991](https://github.com/LupoLab/solprop/issues/991), SEP 57's follow-ups: untouched.
+  lattice: §4.4 corrects its reading of the cause, and #1003's warning and manual text
+  answer it.
+- [#998](https://github.com/LupoLab/solprop/issues/998),
+  [#988](https://github.com/LupoLab/solprop/issues/988) and
+  [#991](https://github.com/LupoLab/solprop/issues/991): untouched.
 
 ### 4. Theory
 
@@ -160,8 +186,8 @@ approximations sit beside it, and they limit it differently.
 
 So the exact prefactor is the physics of the one-way model almost to grazing incidence,
 and it is the scalar model, not the one-way model, that has no claim on steep columns.
-Both statements matter in §4.2: the first says a regularisation near $\kappa=0$ removes
-nothing the model describes; the second gives the reason to place it well inside.
+The first statement says a regularisation near $\kappa=0$ removes nothing the model
+describes; the second gives the reason to place it well inside.
 
 **Why it must be regularised.** The linearised rate of a Kerr term on column $q$ is the
 axial rate times $k/\kappa_q$. A grid's nearest approach to $\kappa=0$ shrinks with its
@@ -180,70 +206,87 @@ $$
 $$
 
 with $w=1$ inside the aperture, $\kappa\ge a=\cos\theta_a\sqrt{\operatorname{Re}k^2}$.
-The forms considered are functions of $x=\kappa/a$ beyond it:
+The forms considered are functions of $x=\kappa/a$ beyond it. The source's strength is
+$w/\kappa$, so its rate over the axial one is $w/(x\cos\theta_a)$.
 
-| Form | $w(x)$, $x<1$ | Source at grazing incidence | Largest rate over the axial one |
-|---|---|---|---|
-| Exact | 1 | unbounded | unbounded |
-| Cap (first version of #1000) | $2x/(1+x^2)$ | $2/\cos\theta_a$ | $2/\cos\theta_a$ |
-| Switch-off (as implemented) | $x^2(3-2x)$ | 0 | $9/(8\cos\theta_a)$ |
-| Constant beyond | $x$ | $1/\cos\theta_a$ | $1/\cos\theta_a$ |
+| Form | $w(x)$, $x<1$ | Rate at grazing incidence | Largest rate | At the edge |
+|---|---|---|---|---|
+| Exact | 1 | unbounded | unbounded | smooth |
+| Cap (first version of #1000) | $2x/(1+x^2)$ | $2/\cos\theta_a$ | $2/\cos\theta_a$ | $C^1$ |
+| Constant beyond | $x$ | $1/\cos\theta_a$ | $1/\cos\theta_a$ | a kink |
+| Switch-off (as merged) | $x^2(3-2x)$ | 0 | $9/(8\cos\theta_a)$ | $C^1$ |
 
-**The energy.** The reported energy is the axial flux,
-$F=\sum_q(\kappa_q/\omega)|E_q|^2$ up to a constant (SEP 34). From (2), in a lossless
-medium,
+Any form with $w=1$ at the edge has a largest rate of at least $1/\cos\theta_a$, its
+value just inside. The constant form attains that floor; the switch-off is 12.5 % above
+it, and is the lowest of the forms that vanish at grazing incidence with a continuous
+slope at the edge.
 
-$$
-\frac{dF}{dz}=\mu_0\sum_q\omega\,w_q\operatorname{Im}\bigl(E_q^*P_q\bigr).
-$$
-
-With $w\equiv1$ the sum is, by Parseval, $\int\!\!\int E\,\partial_tP$, which vanishes for
-an instantaneous lossless response: the identity the routes have always had. With an
-aperture it does not vanish, but a second quantity is conserved exactly wherever $w>0$:
+**An identity.** The reported energy is the axial flux,
+$F=\sum_q f_q$ with $f_q=(\kappa_q/\omega)|E_q|^2$ up to a constant (SEP 34), over the
+propagating columns. Define
 
 $$
-G=\sum_q\frac{\kappa_q}{\omega\,w_q}\,|E_q|^2,
+G=\sum_q\frac{f_q}{w_q},
 \qquad
-\frac{dG}{dz}=\mu_0\sum_q\omega\operatorname{Im}\bigl(E_q^*P_q\bigr)=0 .
+G-F=\sum_{\rm beyond}\Bigl(\frac1{w_q}-1\Bigr)f_q ,
 \tag{3}
 $$
 
-Since $w\le1$, $F\le G$, and $G-F=\sum_{\rm beyond}(1/w_q-1)(\kappa_q/\omega)|E_q|^2$ is
-carried only by columns beyond the aperture. Three consequences, for every form of the
-table with $w\le1$:
+over the propagating columns with $w>0$. For a lossless instantaneous response,
+$\sum\omega\operatorname{Im}(E_q^*P_q)$ over *all* columns vanishes by Parseval (it is
+$\int\!\!\int E\,\partial_tP$). From (2), the nonlinear term alone then gives
 
-1. **The reported energy cannot rise above $G(0)$.** A launch with nothing beyond the
-   aperture has $G(0)=F(0)$, so in the continuous model a lossless instantaneous response
-   can only *lower* the reported energy, by what it sends beyond the aperture. A rise is
-   numerical.
-2. **The loss is bounded by the content beyond the aperture.** $F(0)-F(z)$ is the
-   weighted energy there. A resolved run keeps it small, and an edge statistic can
-   report it.
-3. **The forms differ in what a grazing column receives, not in this bound.** The
-   weight $1/w-1$ grows towards grazing incidence for each of them (as $1/2x$ for the
-   cap, as $1/3x^2$ for the switch-off). The cap feeds a grazing column at up to
-   $2/\cos\theta_a$ axial rates, the switch-off not at all.
+$$
+\frac{dG}{dz}=-\mu_0\sum_{\rm evan}\omega\operatorname{Im}\bigl(E_q^*P_q\bigr),
+\qquad
+\frac{dF}{dz}=\frac{dG}{dz}-\mu_0\sum_{\rm beyond}\omega\,(1-w_q)\operatorname{Im}\bigl(E_q^*P_q\bigr).
+$$
 
-A passive delayed response (Raman) can only lower $G$. Result 1 therefore holds for Kerr
-with Raman too.
+The evanescent columns appear because they take the clamped prefactor and not (2); their
+term is small and of either sign. With $w\equiv1$ this is the identity the routes have
+always had: $F$ is conserved up to the evanescent term.
 
-**With a transverse index profile.** SEP 57's linear generator conserves
-$E^\dagger\mathsf A_{\rm lin}^{-1}E$ with $\mathsf A_{\rm lin}=1+W(k\mathsf K_z^{-1}-1)$:
-the flux inside the remainder's window $W$ (twice the guide's numerical aperture, about
-15° for the use case) and the plain norm outside it. The nonlinear term conserves $G$,
-which is the flux out to the nonlinear aperture. Between the two windows the linear and
-nonlinear terms conserve different quantities, so a field with power there has no exact
-invariant. SEP 57 §4.3 accepted the linear half of this ("oscillates, without drift, by an
-amount bounded by the power outside the window"). This SEP records that the same power
-bounds the nonlinear half, and §12 Q2 asks whether the two windows should be one.
+**What follows, and under which conditions.**
 
-**The choice proposed.** The switch-off, as implemented, at 45°:
+1. **$G$ is conserved by the nonlinear term, up to the evanescent columns.** $F\le G$
+   because $w\le1$. So $F(z)\le G(0)$, and for a launch with nothing beyond the aperture
+   $G(0)=F(0)$: the reported energy does not rise above its launch value. Below that
+   bound $F$ can move either way, as the columns beyond the aperture exchange energy
+   with the rest.
+2. **$F(0)-F(z)$ equals the weighted energy beyond the aperture,** $G-F$. The weight
+   $1/w-1$ is unbounded towards grazing incidence (as $1/2x$ for the cap, $1/3x^2$ for
+   the switch-off), so the loss is not bounded by the flux found there.
+3. **The bound is only as good as the launch.** A launch with content beyond the
+   aperture (input noise, a seed spread over $k_\perp$) has $G(0)$ far above $F(0)$,
+   because of the same weight, and the bound says nothing.
+4. **The other terms of a run.** The spectral absorber and a per-column transverse rate
+   lower $F$ and $G$ together. A passive delayed response (Raman, on a collared window
+   or with a kernel that has decayed within a periodic one) lowers $G$. A real-space
+   collar and the planes of a profile are not diagonal in the columns: they do not
+   conserve $G$, and can raise $F$.
+5. **With a transverse index profile there is no common invariant.** SEP 57's linear
+   generator conserves $E^\dagger\mathsf A_{\rm lin}^{-1}E$ with
+   $\mathsf A_{\rm lin}=1+W(k\mathsf K_z^{-1}-1)$: the flux inside the remainder's window
+   $W$ (twice the guide's numerical aperture, about 15° for the use case) and the plain
+   norm outside it. The nonlinear term conserves $G$: the flux inside the nonlinear
+   aperture, and the flux over $w$ beyond it. Between the two windows they differ, and a
+   field with power there has no exact invariant. SEP 57 §4.3 accepted the linear half
+   of this ("oscillates, without drift, by an amount bounded by the power outside the
+   window"). The same power bounds the nonlinear half: light between twice the guide's
+   aperture and an angle $\theta$ can move $F$ by at most the fraction $1/\cos\theta-1$
+   of its own flux.
+
+None of this constrains a discrete march, whose own error can raise $F$ (§4.4).
+
+**The choice proposed.** The switch-off, as merged, at 45°:
 
 - it removes the source where the scalar model has no claim (§4.1), and nowhere the
   angle is below 45°, where every result is unchanged bit for bit;
-- its prefactor meets the evanescent clamp continuously in practice (both are zero or
-  negligible at $\kappa=0$), where the exact one and the cap jump;
-- its rate bound, 1.59 axial rates, is the lowest of the bounded forms at a given angle.
+- it vanishes at grazing incidence, so its prefactor meets the evanescent clamp without
+  a jump of consequence, and a grazing column is fed nothing;
+- it has a continuous slope at the edge, which the radial route's expansion of the
+  prefactor in a varying medium's parameters needs. The constant form, whose bound is
+  lower, has a kink there and feeds a grazing column at $1/\cos\theta_a$ axial rates.
 
 What 45° removes should be stated to users, because it is not always negligible:
 
@@ -255,14 +298,24 @@ What 45° removes should be stated to users, because it is not always negligible
 - Focusing beyond a numerical aperture of $n\sin45°$ (0.71 in a gas, 1.03 in silica)
   puts part of the launch beyond the aperture. The scalar model is already poor there.
 
-**What is not yet known.** The first evidence for 45° over 60° was an angle sweep on the
-use case at the default lattice: the cap from 60° stopped at 27 cm with the energy at
-1.04, and caps from 45°, 30° and 20° and the switch-off at 45° ran to 45 cm and agreed
-to $2\times10^{-5}$. By result 1 the rise at 60° was numerical, and §4.5 shows that the
-march used gains energy from its step at this lattice. The sweep therefore shows that
-the result is insensitive to the aperture between 20° and 45°, which is what matters
-for the default, but not that 60° fails for a reason of its own. V2 repeats it at a
-converged step.
+**What the evidence shows, and what it does not.** The first evidence for 45° over 60°
+was an angle sweep on the use case, on the low-storage march at the default lattice:
+
+- the cap from 60° stopped at 27 cm on a radial-edge boundary error with the energy at
+  1.04, its content building up near grazing incidence in the outer quarter of
+  $k_\perp$, at 700 to 1000 nm;
+- caps from 45°, 30° and 20°, and the switch-off at 45°, ran to 45 cm and agreed in
+  energy to $2\times10^{-5}$.
+
+The second line is what matters for the default: between 20° and 45° the result does
+not depend on the angle or the form. The first line has two readings that the sweep
+cannot separate. The march used gains energy from its step at this lattice (§4.4), and
+by consequence 5 the model itself can move $F$ by the power between the windows, though
+a rise to 1.04 that way would need of order 8 % of the power beyond 15°, which is
+implausible. Or the cap's own source at grazing incidence, four axial rates at 60°, fed
+the columns where the content built up, which the switch-off does not do. V2 repeats
+the sweep on a converged march with the switch-off at 60° beside the cap, which
+separates the form from the angle.
 
 #### 4.3 A cubic response on an envelope grid
 
@@ -275,12 +328,16 @@ P\ge2B .
 \tag{4}
 $$
 
-This is the padding rule of pseudospectral methods for a cubic term [2]. With
-$P=\mathtt{ffac}\times\Omega$, $\Omega$ the widest relative frequency, and $B\le2\Omega$,
-(4) holds for every band at `ffac = 4`; the least value for one band is
-$\max(2,2B/\Omega)$. The coarse grid must divide the fine one for their time samples to
-coincide, so a cropped state is at most half the fine grid: any `ffac` between 2 and 4
-would enlarge the state instead of cropping it. Hence 4.
+This is derived here; the corresponding rule for a quadratic term is the padding rule
+of pseudospectral methods [2]. With $P=\mathtt{ffac}\times\Omega$, $\Omega$ the widest
+relative frequency, and $B\le2\Omega$, (4) holds for every band at `ffac = 4`; the least
+value for one band is $\max(2,2B/\Omega)$, about 2.8 for the use case.
+
+Aliasing itself does not ask the coarse size to divide the fine one. solprop's grids do:
+the coarse time samples are fine ones ([conventions](../conventions.md) §3), which the
+crop and the response's window rely on. A cropped state is then at most half the fine
+grid, and any `ffac` between 2 and 4 would enlarge the state instead of cropping it.
+Hence 4, at a nonlinear stage 1.44 times the least alias-free one for the use case.
 
 The coincident grids had $B\le P<2B$: a spectrum reaching both ends of its band folded
 its products into the band. Folding conserves photon number but not energy, and the
@@ -295,44 +352,41 @@ products of pump, red and blue that fall below the grid return into the blue.
   whose rate is not polynomial, or any quintic term (which needs $P\ge3B$). These are
   less aliased than before and not alias free.
 
-#### 4.4 A periodic window
+**Its cost,** measured on the native CPU build (2 × Intel Xeon Gold 6240, the tracked
+cases, five paired rounds; branch over main, the state's size unchanged in each):
 
-A window is periodic when its taper is one on every sample. The field is then one period
-of a periodic wave, and a response must be the response to that wave.
+| Case | One thread | 18 threads |
+|---|---|---|
+| `gnlse_raman_shock` (16 384 bins) | 1.83 | 2.05 |
+| `gnlse_soliton` | 1.55 | 1.54 |
+| `argon_blueshift_envelope` | 1.55 | 1.75 |
+| `kerr_beam_192` (free space, Cartesian) | 1.18 | 0.97 |
 
-- **Instantaneous responses** are unchanged.
-- **A delayed response** $R=h\ast D$ of a drive $D$ of period $T$ is exactly the circular
-  convolution of $D$ with the *periodised* kernel
-  $h_T(t)=\sum_{p\ge0}h(t+pT)$, $0\le t<T$. As implemented, the doubled-grid product uses
-  the single term $p=0$, wrapped once. The terms dropped are of relative size
-  $e^{-T/T_2}$ for a kernel of dephasing time $T_2$: nothing for silica in any useful
-  window, and of order one for a molecular gas whose coherence outlives the window (tens
-  to hundreds of picoseconds at a bar). On a collared window the same kernel is harmless,
-  because the drive is zero outside the window; that argument, which the kernel's window
-  check relies on, does not hold on a periodic one.
-- **A response with a time-ordered state** has no periodic form: the electron density of
-  an ionisation response, the gain of SEP 7, the atom of the TDSE response. Its state at
-  the window's end is not its state at the start, and the jump is a spurious broadband
-  source at the wrap. As implemented only the TDSE response refuses a periodic window.
+A fibre or capillary envelope run costs 1.5 to 2 times as much; a free-space run, whose
+transverse transforms dominate, little. A device was not timed: there a free-space
+envelope Kerr run also loses the single rank-3 transform, which needs coincident grids.
 
-#### 4.5 A fixed step between the planes of a lattice
+#### 4.4 The fixed march's step on a lattice
 
 Between two planes the low-storage march integrates the nonlinear terms and the
 remainder $\mathsf R$ in the interaction picture of $\mathsf K_z$, with the classical
 fourth-order tableau [3], at one step an interval unless `dz_max` subdivides it. In that
 picture a product of columns oscillates along z at the mismatch of their $\kappa$, so the
 step's error grows with the spread of $\kappa$ over the populated columns as well as
-with the nonlinear rate. Two readings of the measured gain were possible:
+with the nonlinear rate. Issue #1004 read the measured gain of energy differently: as a
+resonance of the lattice, whose planes are a periodic kick that phase-matches four-wave
+mixing, with a threshold in the spacing [4, 5].
 
-- **H1, the step.** The gain is the march's own error, of fourth order in $h$.
-- **H2, the lattice.** The planes are a periodic kick that phase-matches four-wave mixing,
-  an instability with a threshold in the spacing [4, 5]. Issue #1004 proposed this.
+One argument and two measurements bear on that.
 
-They differ in what cures the gain: under H1 the number of steps, under H2 the number of
-planes. Two measurements decide for H1.
+*The argument.* The planes are unitary and a Kerr term is conservative. A resonance of
+the lattice can move power between columns; it cannot create it. A gain of energy is the
+integrator's own non-conservation whatever shapes it, and only shortening the step can
+remove it.
 
-*The use case's own restarts*, read as differences from the adaptive march on the same
-planes at 10 mm (which removes the start-up transient common to all):
+*The use case's own restarts* (Kerr only, from the 45 cm plane of a production run),
+read as differences from the adaptive march on the same planes at 10 mm, which removes
+the start-up transient common to all:
 
 | Interval | Step | Energy minus the adaptive march's, at 10 mm |
 |---|---|---|
@@ -341,14 +395,22 @@ planes at 10 mm (which removes the start-up transient common to all):
 | $z_p/40$ | 15 µm | $+4.1\times10^{-4}$ |
 | $z_p/80$ | 8 µm | $+4\times10^{-5}$ |
 
-A power law in $h$ of exponent 3.3 through all four, with no threshold. Beyond 10 mm the
-$z_p/40$ run read as flat because its gain, a few parts in $10^4$ per centimetre, is
-close to the true loss to the radial collar (0.75 % in 45 cm); it is not converged.
+A power law in $h$ of exponent 3.3 through all four, with no threshold. This table
+cannot separate the step from the planes, since they change together, and a dense set of
+resonances could also give a smooth law. It does show that $z_p/40$ is not converged.
+(Its later readings, flat to about $3\times10^{-5}$ per centimetre from 10 to 25 mm,
+are what a gain near the radial collar's loss, $1.7\times10^{-4}$ per centimetre, would
+give; the power law predicts 2 to $3\times10^{-4}$. The reading shows neither
+convergence nor an exact cancellation.) The exponent is below four, so the use case is
+not in the march's asymptotic range at these steps.
 
-*A small case made for the purpose* (`numpy_ref`; the same fibre; 200 radial points; a
-band of 400 nm to 2.4 µm; a periodic 1 ps window; Kerr only; 185 kW with a tenth of the
-energy in a random-phase continuum; eight self-imaging periods, 4.9 mm). The energy
-change $E/E_0-1$:
+*A small case made to separate them.* `numpy_ref`, with the four pull requests merged;
+the same fibre; 200 radial points over 78 µm; an envelope grid of 400 nm to 2.4 µm; a
+periodic 1 ps window; Kerr only; a Gaussian beam of 10 µm radius carrying 185 kW, nine
+tenths of the energy in the bin at 1064 nm and a tenth in a continuum of equal amplitude
+and independent uniform random phase in every bin from 500 nm to 1.8 µm; eight
+self-imaging periods, 4.9 mm. `dz_max` subdivides the lattice's intervals without moving
+the planes. The energy change $E/E_0-1$:
 
 | Planes every | Steps an interval | Step | 185 kW | 92.5 kW | Linear |
 |---|---|---|---|---|---|
@@ -359,198 +421,127 @@ change $E/E_0-1$:
 | $z_p/20$ | 4 | 8 µm | $-1.2644\times10^{-4}$ | $-9.34\times10^{-5}$ | $-8.3385\times10^{-5}$ |
 | $z_p/80$ | 1 | 8 µm | $-1.2643\times10^{-4}$ | | |
 
-- **The plane spacing plays no part.** Rows with the same step agree to $10^{-8}$
-  whether the planes are $z_p/20$ or finer.
-- **The error is the step's.** Against the finest row it is $+1.17\times10^{-4}$,
-  $+2.6\times10^{-5}$ and $+7.7\times10^{-6}$ at 31, 21 and 15 µm: an exponent of 3.7 to
-  4.2.
+- **In this case the plane spacing plays no part in the energy.** Rows with the same
+  step agree to $10^{-8}$ whether the planes are $z_p/20$ or finer.
+- **The error is the step's,** of order 3.7 to 4.2 against the finest row.
 - **It is nonlinear.** In the linear limit the three steps agree to five figures, so the
-  remainder's integration is not the cause. At half the power the error is a quarter:
-  it scales as $P^2h^4$.
+  remainder's integration is not the cause. At half the power the error is a quarter.
 - **It is a gain.** The converged change is a small loss (light leaving through the
   collar); the step's error has the opposite sign.
 
-So the default lattice is as good a linear guide as SEP 57 measured, and the defect is
-that a march without an error estimate was given a step no one had calibrated for the
-field it carries. The dependence on the band's top that #1004 observed is real, but it
-enters through the step's error constant (the spread of $\kappa$ grows as $k\Delta$),
-not through the planes. The small case is a weaker field on a narrower band than the
-use case; V6 repeats the comparison there.
+The small case is fourteen times weaker in its error than the use case
+($2.4\times10^{-4}$ against $3.3\times10^{-3}$ per centimetre), on a narrower band, half
+the radial points, a shorter window, a seeded field and one backend. It shows what the
+march does there; V6 puts the same comparison to the use case, with the spectrum beside
+the energy, before the reading of #1004 is set aside for it. Unguided light populates
+columns out to the aperture, where the spread of $\kappa$ is $k(1-\cos\theta_a)$, 0.29 $k$
+at 45° against $k\Delta\approx0.009\,k$ for guided light, so the step a run needs also
+depends on the aperture's angle.
 
-**Why the low-storage march is not simply made adaptive.** An adaptive march rejects a
-step whose error is too large and takes it again, which needs the state the step
-started from. The low-storage march overwrites that state in place; keeping it is the
-state of memory the march exists to save. What it can have is an error *estimate* with
-no rejection, used to choose the steps of the intervals that follow. Two are available.
+**The defect and the remedy taken.** The default lattice is as good a linear guide as
+SEP 57 measured. The defect is that a march without an error estimate was given a step
+no one had calibrated for the field it carries. The remedy, in #1003:
 
-- *Step doubling over one unit*: march it at $h$ and again at $h/2$ from a kept copy, and
-  compare. It needs the copy only while it probes.
-- *An embedded estimate* [6]. Add to the four stages a fifth, $F_5=F(z+h,\,y_{n+1})$, the
-  source at the accepted state. A third-order solution on those five stages must satisfy
-  the four order conditions with nodes $(0,\tfrac12,\tfrac12,1,1)$, and they leave one
-  family: the fourth-order weights with $\lambda$ moved from the fourth stage to the
-  fifth. The two solutions therefore differ by exactly
-
-  $$
-  y_{n+1}-\hat y_{n+1}=\lambda\,h\,(F_4-F_5),
-  \tag{5}
-  $$
-
-  an estimate of the local error of the third-order solution, of order $h^4$. $F_5$ is
-  the first stage of the next step, so it costs no evaluation where one step follows
-  another directly. At a plane it does not: the next step's first stage is formed after
-  the plane's phase, which does not commute with the prefactor, so (5) is available
-  between the steps inside an interval and not across a plane.
+- translation warns when `LowStorageRungeKutta()` on a profile takes one step an
+  interval and the run has a nonlinear response, naming the interval and the `dz_max`
+  that takes two steps an interval;
+- the manual says that the indicator watches stability and not accuracy, how to check a
+  run, and that a radial run stays on `RungeKutta()`: its state is small, an adaptive
+  step costs seven evaluations against four, and on the use case's grid the adaptive
+  march cost about what the low-storage march costs at half the interval, with its
+  error controlled;
+- the graded-index gallery example on a radial grid runs the adaptive march.
 
 ### 5. Proposed interface
 
 - **A.** `SimulationSettings(nonlinear_aperture=...)` in rad, in $(0,\pi/2]$, default
   `solprop.spatial.NONLINEAR_APERTURE` (45°); `math.pi/2` is the exact prefactor. Refused
-  without a spatial grid. Recorded in the configuration at its default too. As
-  implemented. The recipe metadata gains a form for a range open below and closed above.
+  without a spatial grid. Recorded in the configuration at its default too. As merged.
+  The recipe metadata gives the lower bound; the settings' own refusal names the range.
 - **B.** `EnvelopeGrid.from_limits(..., ffac=None)` takes `ENVELOPE_FFAC = 4` without
   third harmonic; `ffac=2` rebuilds the coincident grids; `alias_free_ffac` reports the
-  least value for a band. As implemented.
-- **C.** `collar_fraction=0` builds a periodic window; `TimeGrid.periodic` reports it. On
-  a periodic window:
-  - the default absorbers are spectral only, and a temporal collar is refused by name;
-  - the boundary check reads no temporal guard;
-  - a delayed response wraps (as implemented), and one whose kernel has not fallen below
-    `translate.raman.WINDOW_RESIDUAL_TOLERANCE` within the window is refused by name
-    until the periodised kernel of §4.4 is implemented (Q4);
-  - an ionisation response, like the TDSE response, is refused by name (Q5).
-- **D.** `LowStorageRungeKutta()` on a profile without a schedule keeps the lattice as
-  its landing points. `index_planes` remains the spacing of the linear guide and nothing
-  else. The number of equal steps in an interval is chosen by the march's accuracy
-  control (§6, D), within `dz_max`; a run that passes its own schedule keeps it and is
-  warned when the control's estimate exceeds the tolerance. Nothing is rejected: the
-  estimate sets the steps of the intervals that follow.
+  least value for a band. As merged.
+- If Q3 is decided for it: a statistic reporting $G-F$, the weighted energy beyond the
+  aperture, on the free-space routes.
 
 ### 6. Implementation strategies
 
 **A. The aperture.** One per-bin vector on the separable operator, the edge wavenumber
-$a(\omega)$, and one branch in the prefactor, on both backends (as implemented; the
-radial route's tables are formed from the same function). Options still open:
+$a(\omega)$ (`aperture_edge`), and one branch in the prefactor, on both backends; the
+radial route's tables are formed from the same function. As merged. Options still open:
 
-- *A1, as implemented:* the switch-off of §4.2. Recommended.
+- *A1, as merged:* the switch-off of §4.2 at 45°. Recommended.
 - *A2, one window:* the nonlinear factor follows the profile's window where a profile is
   present, $w\kappa^{-1}k=\mathsf A_{\rm lin}$, so that linear and nonlinear terms share
-  one invariant. It makes the source paraxial beyond twice the guide's aperture. Cost:
-  none at run time. To be measured against A1 (V3) before it is taken or dropped.
+  one invariant (consequence 5). It makes the source paraxial beyond twice the guide's
+  aperture. Cost: none at run time. To be measured against A1 (V3) before it is taken or
+  dropped.
 - *A3, a symmetric projection:* multiply the field entering the responses by $\sqrt w$
-  as well as the source leaving them. $F$ is then conserved exactly, and steep columns
-  neither drive nor are driven. Cost: one more factor per element where the state is
-  carried to real space. Kept as the fallback if V2 finds the exchange of A1 is not
-  negligible in a resolved run.
+  as well as the source leaving them. $F$ is then conserved by the nonlinear term, and
+  steep columns neither drive nor are driven. Cost: one more factor per element where
+  the state is carried to real space. Kept as the fallback if V2 finds the exchange of
+  A1 is not negligible in a resolved run.
 
-**B. The grid.** No new machinery: the crop path of third-harmonic grids. Costs to
-record (V5): the nonlinear stage's temporal transforms and scratch double; on CUDA and
-HIP a free-space envelope Kerr run loses the single rank-3 transform, which needs
-coincident grids.
+**B. The grid.** No new machinery: the crop path of third-harmonic grids. As merged.
 
-**C. The window.** As implemented, with two refusals added in translation (Q4, Q5) and
-the kernel's window check made a refusal on a periodic grid. The periodised kernel, if
-wanted, is a sum over images at translation for a kernel whose damping does not vary
-along z, and a closed form per term otherwise; it is not needed for a glass.
+Layers: A and B are physics and translation. The kernel contract gained the aperture
+vector in #1000. A statistic for Q3 would be one reduction beside the energy's.
 
-**D. The step.** Options:
-
-- *D1, documentation and a warning.* Say that the lattice's interval is not a calibrated
-  step, and point to `calibrate(..., order=4)`. No protection for a field that develops
-  along the fibre, which is the use case.
-- *D2, a probe at launch.* March one unit at $h$ and at $h/2$ from the launch and choose
-  the steps an interval from their difference. Blind to a spectrum that broadens later.
-- *D3, a running probe.* Every $M$ units, repeat one unit at half the step
-  from a kept copy of the state and compare. The fourth-order estimate raises the steps
-  an interval when it passes the tolerance and never lowers them inside a run. Cost: one
-  state's memory while probing, and two extra unit marches a probe, about
-  $2/M$ of the run. The planes do not move, so SEP 57's fixed linear map is kept. Where
-  the extra state does not fit (the Cartesian route's largest runs), the probe is
-  refused by name and the user supplies `dz_max` or a schedule.
-- *D5, the embedded estimate (5).* $\lVert F_4-F_5\rVert$ over the norm mask, reduced
-  where the next step forms its first stage. It needs $F_4$ kept until then: free on the
-  routes that hold the stage register C (radial, mode sets, the general modal route),
-  which is idle between steps, and a state of memory on the Cartesian and line routes,
-  which elide it. No extra evaluation and no repeated march, but nothing across a plane:
-  with one step an interval it is blind, so a run starts at two. It raises the steps an
-  interval as D3 does. Phase 3 measures D3 and D5 against V6 and takes one; D5 is
-  preferred on the routes where it is free, if its estimate tracks the measured error.
-- *D4, a band-aware plane spacing* (the proposal of #1004). Rejected: §4.5 shows the
-  planes are not the cause, and extra planes cost transforms that extra steps do not.
-
-Layers: A and B are physics and translation; C is translation; D is the low-storage
-march of both backends, with one new field on the run request (the probe's period and
-tolerance). The kernel contract gains the aperture vector (done in #1000), the periodic
-kernel layout (done in #1001) and D's request field.
-
-**Cost.** Parts A to C and the indicator as implemented: about 2 000 lines added in all
-(source, tests and pages). This SEP adds, by estimate, 150 lines of source and 250 of tests for the
-refusals, the parity rows and the recipe form, and 400 and 400 for the accuracy control on both backends.
-No new dependency.
+**Cost.** The four pull requests added about 2 700 lines in all (source, tests and
+pages). What this SEP adds is the evidence runs, V3's test (about 80 lines), and, by
+decision, A2 or the statistic of Q3 (each under 150 lines of source and as many of
+tests). No new dependency.
 
 ### 7. Verification and validation
 
 - **V1 (A).** Inside the aperture every result is unchanged bit for bit, on both
-  backends (done in #1000). The prefactor's bound, continuity and slope at the edge
-  (done).
-- **V2 (A).** The use case's angle sweep repeated at a step V6 shows to be converged, or
-  with the adaptive march: the cap from 60°, and the switch-off at 60°, 45° and 30°.
-  Compared: the energy and the spectrum at 45 cm. Decides whether 60° fails of itself.
-  The same runs report $G-F$, the weighted energy beyond the aperture, which sets the
-  tolerance on "a resolved run keeps it small".
-- **V3 (A).** The identity (3): a lossless Kerr run with a launch inside the aperture
-  conserves $G$ to the march's tolerance and never raises $F$. With a profile, the drift
-  of $F$ against the power between the two windows, for A1 and A2.
-- **V4 (B).** A band-filling Kerr march on the default grid agrees with `ffac = 6` and
-  disagrees with `ffac = 2` (done in #1002, on `numpy_ref`); the same on native, and
-  parity rows of the catalogue on the default grid for one modal, one radial and one
-  Cartesian case.
-- **V5 (B).** Timings: the tracked envelope cases at `ffac` 2 and 4 on the native CPU
-  build, and one free-space envelope Kerr case on a CUDA or HIP device.
-- **V6 (D).** The table of §4.5 on the use case's grid: energy against the adaptive
-  march over 5 cm after the transient, at 1, 2 and 4 steps an interval on the $z_p/20$
-  planes and at 1 step on $z_p/40$, at two powers. Confirms the plane spacing's
-  independence, and fits the error's law in $h$ and $P$.
-- **V7 (D).** The estimates of D3 and D5 against the measured error of V6: the one taken
-  tracks it within a factor of two over the range of steps and powers of V6; a run
-  under it holds the energy to its tolerance from a continuous wave to a filled
-  band.
-- **V8 (C).** A constant drive gives a flat delayed response on a periodic window (done
-  in #1001); a kernel that outlives the window is refused; an ionisation response on a
-  periodic window is refused.
+  backends. The prefactor's bound, continuity and slope at the edge. Done in #1000.
+- **V2 (A).** The use case's angle sweep on a march V6 shows to be converged, or on the
+  adaptive march: the cap from 60°, and the switch-off at 60°, 45° and 30°. Compared: the
+  energy and the spectrum at 45 cm. Tolerances: the three switch-off runs agree in
+  $E/E_0$ to $10^{-4}$, five times the agreement the first sweep already showed between
+  20° and 45°; and $G-F$ stays below $10^{-4}$ of $F$, the level at which it would show
+  in that comparison. The pair at 60° decides whether the first failure was the angle,
+  the form or the march.
+- **V3 (A).** The identity (3), as a test on both backends: a lossless Kerr run with a
+  launch inside the aperture, on an adaptive march, conserves $G$ to the march's
+  tolerance and never takes $F$ above $F(0)$ by more than it. With a profile, as a
+  campaign measurement: the drift of $F$ against the power between the two windows, for
+  A1 and A2.
+- **V4 (B).** A band-filling Kerr march on the default grid agrees with `ffac = 6` to
+  $10^{-9}$ in energy and disagrees with `ffac = 2` by more than $5\times10^{-5}$, on
+  both backends; the parity catalogue's rows on the default grid. Done in #1002.
+- **V5 (B).** The timings of §4.3. Done; a device is not timed.
+- **V6 (§4.4).** The second table of §4.4 on the use case's grid, with Kerr and Raman:
+  the adaptive march, the low-storage march at 1 and 2 steps an interval on the $z_p/20$
+  planes, and at 1 step on $z_p/40$, over 5 cm after the transient. Compared: the energy
+  drift with its uncertainty, and the spectrum and the $k_\perp$ distribution at the end,
+  between the two runs of equal step. Tolerance: the equal-step runs agree in energy to
+  a tenth of the step's error. Decides whether §4.4's reading holds for the use case and
+  gives V2 its converged march.
 
-Nothing here runs at full length in the test suite: V2 and V6 are campaign measurements
-recorded in the phase reports, and the tests are the short cases named "done" and their
-additions.
+Nothing here runs at full length in the test suite: V2, V6 and the second half of V3 are
+campaign measurements recorded in the phase reports.
 
 ### 8. Documentation
 
-- [The free-space model](../../guide/free-space/model.md): §4.1 and §4.2 replace the
-  present justification of the aperture ("the unidirectional equation has lost its
-  footing"), with the invariant, the bound and the two cases that need the exact
-  prefactor.
+- [The free-space model](../../guide/free-space/model.md): §4.1 and §4.2, with the
+  conditions of the identity. #1000 carries most of it; phase 3 adds what V2 and V3
+  decide.
 - [Grids](../../guide/setup/grids.md) and [conventions](../conventions.md) §3: the
-  periodic window beside the oversampling, and what is not alias free.
-- [Fixed schedules](../../guide/numerics/fixed-schedules.md) and
-  [guides on a free-space grid](../../guide/free-space/guides.md): the lattice's interval
-  is the guide's, the step is the march's; the probe.
+  oversampling, what is not alias free, and its cost.
 - [Differences from Luna](../../guide/workflows/luna.md): the envelope oversampling and
-  the nonlinear aperture, neither of which Luna.jl has.
+  the nonlinear aperture, neither of which Luna.jl has. In #1000 and #1002.
 
 ### 9. Compatibility and impact
 
 - **A.** Every free-space run with columns beyond 45° changes, by the source it sent
   there. The configuration hash of every spatial run changes.
 - **B.** Every envelope run without third harmonic changes where its spectrum reached
-  the window's ends, and its nonlinear stage costs about twice as much. With
+  the window's ends, and its nonlinear stage costs up to twice as much (§4.3). With
   `fft_size="auto"` the coarse size can round differently.
-- **C.** `collar_fraction=0` changes meaning; a run that used it for "guards but no
-  collar" takes a small fraction and `absorber=False`.
-- **D.** A profile run on `LowStorageRungeKutta()` without a schedule takes more steps
-  where its field needs them. Results change towards the adaptive march's.
-- **The kernel contract:** the aperture vector and the periodic kernel layout (in the
-  pull requests), and D's request field.
-- **Luna.jl:** B and A are deliberate differences, recorded on the differences page.
+- **The kernel contract:** the aperture vector (#1000).
+- **Luna.jl:** A and B are deliberate differences, recorded on the differences page.
 - SEP 57 is Final and is not edited. Its §4.3 sentence that the nonlinear term keeps
   $\mathsf K_z^{-1}$ is superseded by §4.2 here.
 
@@ -565,41 +556,44 @@ additions.
 - **The least alias-free `ffac` for each band.** It would enlarge the state (§4.3).
 - **Leaving `ffac = 2` and asking users to widen the band.** The previous advice. A
   supercontinuum fills whatever band it is given.
-- **Treating `collar_fraction=0` as an error and adding a `periodic=True` keyword.**
-  Clearer at the call, but the option existed and promised this.
-- **An energy-conserving fixed march.** No explicit scheme of this storage conserves
-  the flux; the collar and Raman remove energy in any case, so a conserved energy would
-  not be a usable monitor.
+- **A band-aware plane spacing** (the proposal of #1004). Extra planes shorten the step
+  and so reduce the gain, but in the small case of §4.4 the planes are not its cause,
+  and extra planes cost transforms that extra steps do not. Set aside subject to V6.
+- **An error control for the low-storage march.** Not proposed. The use case does not
+  need the march (§4.4), and no memory-bound run has yet shown that the adaptive march
+  is too costly for it. A later proposal would have to settle what the review of this
+  draft found (Part III, R1, R2 and R9):
+  - an embedded third-order solution on the march's four stages and the next step's
+    first [6] gives $\lambda h(F_4-F_5)$, the local error of the *third-order* companion.
+    Over a fixed length it falls as $h^3$ where the march's error falls as $h^4$, so it
+    can steer a controller but is not an estimate of the error;
+  - step doubling over one unit compares the two marches' energies directly, and needs a
+    kept copy of the state, which is the memory a rejecting march would also need;
+  - the steps chosen are run state: a resume and a parity test must replay them, and a
+    control that cannot reject lags a fast-growing error.
 
 ### 11. Phases
 
 Each phase is reported in Part II.
 
-1. **The fixes as they stand.** Pull requests #1000 to #1003, with what the review of
-   2026-12-11 asked of them: the model page's justification (§4.1), the Luna page, the
-   refusals of part C (Q4, Q5 as decided), parity rows on the default envelope grid, the
-   recipe form. Verifies V1, V4 and V8.
-2. **Evidence.** V2, V3, V5 and V6, as campaign runs. Decides Q1 to Q3 and fixes the
-   accuracy control's tolerance and period.
-3. **The step's accuracy control** (D3 or D5) on `numpy_ref` and the native CPU build,
-   with V7. Closes #1004.
-4. **Documentation and Final.**
+1. **The fixes.** Pull requests #1000 to #1003, merged by the ruling of §3. Verifies V1,
+   V4 and V5.
+2. **Evidence.** V6, then V2, as campaign runs; V3's test. Decides Q1 to Q3.
+3. **What the evidence decides,** on `numpy_ref` and the native CPU build: A2 or the
+   statistic of Q3 if taken, the model page, and Final.
 
 ### 12. Open questions
 
-- **Q1 (phase 2).** The aperture's default angle: 45° as proposed, or 60° if V2 shows it
-  runs at a converged step. The argument of §4.1 favours 45° either way.
+- **Q1 (phase 2).** The aperture's default angle: 45° as proposed, or 60° if V2 shows
+  the switch-off runs there on a converged march. The argument of §4.1 favours 45°
+  either way.
 - **Q2 (phase 2).** One window or two with a profile: A1 or A2 (V3).
-- **Q3 (phase 2).** Whether the exchange $G-F$ becomes a reported statistic.
-- **Q4 (before acceptance).** A delayed kernel that outlives a periodic window: refused,
-  as proposed, or periodised now.
-- **Q5 (before acceptance).** An ionisation response on a periodic window: refused, as
-  proposed, or admitted for a pulse train with a warning.
-- **Q6 (phase 3).** D3 or D5; the tolerance, and D3's period $M$; whether the estimate
-  also runs on a user's schedule (a warning only, as proposed).
-- **Q7 (before acceptance).** Whether parts A to C merge before this SEP is accepted.
-  They were asked for as fixes and three of them repair outright defects; A and B change
-  a physics default and a convention, which SEP 0 §2 places under a SEP.
+- **Q3 (phase 2).** Whether $G-F$ becomes a reported statistic.
+- Q4 and Q5, a delayed kernel that outlives a periodic window and an ionisation response
+  on one, were decided in #1001: both are refused.
+- Q6, the low-storage march's error control, is withdrawn with that part (§10).
+- Q7, whether the fixes merge before acceptance, was ruled by the maintainer on
+  2026-12-11: they do (§3).
 
 ### 13. References
 
@@ -613,8 +607,8 @@ Each phase is reported in Part II.
    supercontinuum generation in optical fibers," *J. Lightwave Technol.* **25**, 3770
    (2007). doi:10.1109/JLT.2007.909373
 4. J. A. C. Weideman and B. M. Herbst, "Split-step methods for the solution of the
-   nonlinear Schrödinger equation," *SIAM J. Numer. Anal.* **23**, 485 (1986).
-   doi:10.1137/0723033
+   nonlinear Schrödinger equation," *SIAM Journal on Numerical Analysis* **23**, 485
+   (1986). doi:10.1137/0723033
 5. G. Bosco, A. Carena, V. Curri, R. Gaudino, P. Poggiolini and S. Benedetto,
    "Suppression of spurious tones induced by the split-step method in fiber systems
    simulation," *IEEE Photon. Technol. Lett.* **12**, 489 (2000). doi:10.1109/68.841262
@@ -639,6 +633,11 @@ Each phase is reported in Part II.
   derived here from the order conditions and its $\lambda$ is not taken from [6].
   Tracking issue: [#1005](https://github.com/LupoLab/solprop/issues/1005).
 - 2026-12-11: AI review by Opus 5.5, recorded below (R1 to R16). Part I is unchanged.
+- 2026-12-11: Scope narrowed by the maintainer after the review, and Part I revised: the
+  nonlinear aperture and the envelope grid stay; the periodic window is recorded as a
+  fix decided in #1001; the fixed march's step keeps its finding and the warning of
+  #1003, and the error control is withdrawn. The maintainer ruled that #1000 to #1003
+  merge as fixes ahead of acceptance. Every review point is answered below.
 
 ### AI review — 2026-12-11
 
@@ -941,3 +940,83 @@ case does not show that the adaptive march it replaces is too costly (R3). The i
 that rejects a lattice cause rests on one weaker, narrower case and on energy alone (R4).
 R1 to R4, R10 and R11 block acceptance. The others are corrections the drafting agent
 can make in the response.
+
+### Response to review — 2026-12-11
+
+*Drafting agent: Claude Fable 5.2.* The maintainer decided the scope the review asked
+about (R10) on the same day: this SEP covers the aperture and the envelope grid; the
+periodic window is recorded as a fix decided in its pull request; the fixed march's step
+keeps its finding and a small remedy, and the error control is withdrawn. He also ruled
+that the four pull requests merge as fixes. Part I was revised accordingly, and every
+point is answered below. Section numbers are those of the revised Part I; the old §4.4
+(the periodic window) is now part of §3 and the old §4.5 is §4.4.
+
+- **R1 (accepted).** The estimate (5) is the third-order companion's local error and
+  falls a power of $h$ more slowly than the march's. The error control is withdrawn
+  (§10), and (5) with its derivation left Part I; §10 keeps the finding in one
+  sentence, for whoever proposes a control later. V7 is gone with it.
+- **R2 (accepted).** Step doubling needs the kept state a rejecting march would also
+  need, so memory does not separate them, and "starts at two" was the costly way round
+  the planes. §10 records the first; the options table the review asks for belongs to a
+  later proposal and is not attempted here.
+- **R3 (accepted).** The use case did not need the low-storage march: a state is
+  157 MB. §2 no longer says "because the state is large", and §4.4 gives the comparison
+  that exists (seven evaluations a step against four; on the use case's grid the
+  adaptive march cost about what the low-storage march costs at half the interval). The
+  remedy is the review's D1: a warning at translation and the manual, both in #1003,
+  with the radial gallery example moved to the adaptive march.
+- **R4 (accepted in part).** §4.4 now says that the first table cannot separate the
+  step from the planes, that a smooth law is not evidence against a lattice effect, and
+  that the small case is fourteen times weaker and differs in band, grid, window, field
+  and backend. It adds the review's own argument as the strongest one: unitary planes
+  and a conservative Kerr term cannot create energy, so a gain is the integrator's
+  whatever shapes it. "Two measurements decide" became "one argument and two
+  measurements bear on that". V6 gained the spectrum and the $k_\perp$ distribution
+  between equal-step runs, Raman, and a tolerance; the band-aware plane spacing is set
+  aside subject to V6 rather than rejected (§10). Not taken: a variation of the band's
+  top in V6. With the control withdrawn, the band's part in the error constant no
+  longer decides anything here, and §4.4 states it as an expectation, not a result.
+- **R5 (accepted).** §4.4 gives the reading's numbers and says it shows neither
+  convergence nor an exact cancellation. V6 reports drift with its uncertainty.
+- **R6 (accepted).** The table of §4.2 has the edge's smoothness as a column, the text
+  gives the floor $1/\cos\theta_a$ and says the switch-off is the lowest of the forms
+  that vanish at grazing incidence with a continuous slope, and the constant form's
+  kink and its grazing source are the reasons given for not taking it.
+- **R7 (accepted).** §4.2 is rewritten around the identity with its conditions: the
+  evanescent columns' term in $dG/dz$; $F\le G(0)$ as the statement, with $F$ free to
+  move below it; the loss as an equality with an unbounded weight; the launch condition
+  and why noise defeats it; which linear terms lower $F$ and $G$ and which do not
+  conserve $G$; the Raman condition on a periodic window; no common invariant with a
+  profile, with the bound $1/\cos\theta-1$ on what light between the windows can do to
+  $F$; and $G$ described as what it is. V3 reads "never takes $F$ above $F(0)$". The
+  60° rise is discussed with the 8 % figure.
+- **R8 (accepted).** §3 cites the vacuous certificate as the reason the ionisation
+  refusal is needed and gives the image sum as $e^{-T/T_2}/(1-e^{-T/T_2})$, 4.5 in the
+  review's example. #1001 implements both refusals with tests.
+- **R9 (accepted).** Recorded in §10 as what a later control must settle: the chosen
+  steps are run state, and a control that cannot reject lags a fast-growing error.
+- **R10 (decided by the maintainer).** See the first paragraph. The periodic window is
+  out of scope under SEP 0 §2; the control is withdrawn rather than split off, since no
+  run yet needs it. §3 states that the ruling makes the SEP a record after the fact for
+  A and B and why. B's cost is now measured (§4.3, V5).
+- **R11 (accepted).** §1 names the criterion; V2, V4 and V6 carry numbers with the rule
+  that sets each.
+- **R12 (accepted).** §4.3 names the invariant (coincident time samples) as the reason
+  for the divisor, and gives the use case's least value, about 2.8, and the overhead,
+  1.44.
+- **R13 (accepted).** §4.3 says (4) is derived here and cites [2] for the quadratic
+  rule only.
+- **R14 (accepted).** The small case is specified in full in §4.4 (the continuum's
+  band, amplitude and phase, the beam, the split of the energy). Phase 1 no longer
+  cites a review. The first table is labelled Kerr only, from the 45 cm plane. §4.2
+  gives the 60° run's signature and both readings of it, and V2 has the switch-off at
+  60° beside the cap. The small case's script stays with the project's development
+  records, as the index of this folder says campaign harnesses are.
+- **R15 (accepted).** §4.4 says the step a run needs depends on the aperture's angle,
+  with the two spreads.
+- **R16 (moot).** The estimate for the control is gone with it. §6 gives the four pull
+  requests' size as measured (about 2 700 lines added) and small figures for what
+  remains.
+
+Trivial corrections made in passing: reference [4]'s journal is written out, which the
+spelling check asked for.
