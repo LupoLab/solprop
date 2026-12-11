@@ -732,16 +732,12 @@ class PropagationProblem:
                     msg = "the plane measure's active mask must match the temporal grid"
                     raise TranslationError(msg)
             case CrystalRoute(tables=tables):
-                self._check_crystal(tables, run)
+                self._check_crystal(tables)
             case _:  # pragma: no cover - the union is closed and every variant is above
                 msg = f"a problem carries a route of type {type(self.route).__name__}"
                 raise TranslationError(msg)
 
-    def _check_crystal(
-        self,
-        tables: CrystalTables,
-        run: _RunPolicy | None,  # noqa: ARG002 - the run's checks need the shapes first
-    ) -> None:
+    def _check_crystal(self, tables: CrystalTables) -> None:
         """Check a crystal route's tables against the state (SEP 8 section 6.5, C1).
 
         Before the shapes' own check, which runs later: the state's two polarisation
