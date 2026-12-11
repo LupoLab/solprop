@@ -160,6 +160,20 @@ def _write_synthetic_suite(directory):
         + """
 
 
+def _with_group(item):
+    # The node id with its xdist group after an "@". pytest-xdist before 3.9 wrote
+    # the group into the id itself under loadgroup; from 3.9 it leaves the id alone
+    # and sends the group beside it, formed from the same markers.
+    names = {
+        str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
+        for mark in item.iter_markers("xdist_group")
+    }
+    group = "_".join(sorted(names))
+    if not group or item.nodeid.endswith(f"@{group}"):
+        return item.nodeid
+    return f"{item.nodeid}@{group}"
+
+
 def pytest_sessionfinish(session):
     import json
     from pathlib import Path
@@ -168,7 +182,7 @@ def pytest_sessionfinish(session):
         worker = session.config.workerinput["workerid"]
         Path(f"collected-{worker}.json").write_text(json.dumps({
             "tiers": _COLLECTED_TIERS,
-            "selected": [item.nodeid for item in session.items],
+            "selected": [_with_group(item) for item in session.items],
         }))
 """
     )
