@@ -855,14 +855,16 @@ so it refuses an order that omits a response the problem holds.
 **Each member of `raman_terms` is a leaf**, like a plasma channel, so its fields are not
 rows of this document; they are `undamped` (`(n_terms, n_to_doubled) float64`: each
 independently damped term's undamped response, causal from `t = 0`, tapered by the grid's
-temporal collar, zero-padded to the doubled grid, sampled once per grid by
+temporal collar, zero-padded to the doubled grid (on a periodic grid the padding repeats
+the response instead, column `n_to + j` holding column `j` for `j >= 1`, so the doubled
+product is the circular convolution over one window), sampled once per grid by
 `translate.raman.undamped_kernels`; `n_terms` is 1 for a glass or a vibration-only gas
 and 2 for a gas with a rotation and a vibration), `decay_rates` (one `ZProfile` table per
 row: the decay rate `1/τ₂` along z, composed by the translation layer from the term's
 dephasing and the density path, `translate.raman.decay_rate_profiles`, finite everywhere
 and capped at `MAX_DECAY_EXPONENT / dt_fine`), `fraction` (`f_R` multiplying the summed
 kernel, in `(0, 1]`; 1 for an absolute molecular response) and `thg`, the drive form. The
-kernel damps row `k` by `exp(−γ_k(z) t)`, sums, scales by `fraction` and transforms
+kernel damps row `k` by `exp(−γ_k(z) t)`, with column `m` at `t = (m mod n_to) dt_fine`, sums, scales by `fraction` and transforms
 (`rfft · dt`, one real transform of `n_to_doubled`) whenever a rate changes, memoising the
 spectrum; the convolution is `irfft(spectrum · rfft(drive padded))` on the doubled grid.
 Each leaf also carries `label` and `density`, the component identity and its amplitude

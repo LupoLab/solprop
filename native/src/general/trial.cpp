@@ -712,7 +712,8 @@ void GeneralWorkspace::prepare_raman_stage(const std::size_t stage, const double
   const bool multiple = problem_.raman.n_components > 1;
   const bool tensor = problem_.effective_node_pol() == 2;
   const auto terms = problem_.raman.n_terms;
-  const auto doubled = 2 * problem_.dims.n_to;
+  const auto n_to = problem_.dims.n_to;
+  const auto doubled = 2 * n_to;
   const double fraction = problem_.raman.fraction;
   const double dt = problem_.grid.dt_fine;
   launch::parallel_for(
@@ -720,7 +721,9 @@ void GeneralWorkspace::prepare_raman_stage(const std::size_t stage, const double
       Range2(raman_rebuild_space_, {0, 0}, {problem_.raman_kernels(), doubled}),
       KOKKOS_LAMBDA(const std::size_t channel, const std::size_t time) {
         double total = 0.0;
-        const double delay = static_cast<double>(time) * dt;
+        // Column m sits at the delay (m mod n_to) dt: the zero padding, or on a
+        // periodic grid the response repeated (solprop's undamped_kernels).
+        const double delay = static_cast<double>(time % n_to) * dt;
         if (multiple) {
           for (std::size_t component = 0; component < amplitudes.extent(1);
                ++component) {

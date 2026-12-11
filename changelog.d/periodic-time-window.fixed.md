@@ -6,6 +6,12 @@ energy in a few millimetres), and with no slack the window was zero at the first
 which the nonlinear stage multiplies in at every step. On a periodic grid the default
 absorbers are spectral only, `absorber(grid)` refuses a temporal collar by name, the
 boundary check reads no temporal guards (a continuous wave fills them by design, and the
-launch was refused), and `warn_walkoff` returns without a warning. A periodic grid's Raman kernel is kept whole but for its last four fine samples
-(`translate.raman.PERIODIC_TAPER_SAMPLES`), and a saved periodic grid is rebuilt from its
-record exactly.
+launch was refused), and `warn_walkoff` returns without a warning. The delayed Raman
+response wraps around a periodic window: its kernel is kept whole but for its last four
+fine samples (`translate.raman.PERIODIC_TAPER_SAMPLES`) and repeated in the doubled
+transform's padding, so the convolution is circular and the response at the window's
+start sees the light at its end, one period earlier (a linear convolution started it
+from rest every step, and a continuous wave through Kerr and Raman shed 1.4e-3 of its
+energy from its one bin per metre). A TDSE response refuses a periodic grid, whose atom
+the absent temporal collar would never switch on. A saved periodic grid is rebuilt from
+its record exactly.

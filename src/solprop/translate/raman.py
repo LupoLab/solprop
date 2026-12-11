@@ -121,13 +121,7 @@ def kernel_taper(grid: TimeGrid) -> Float[np.ndarray, " n_to"]:
     """
     delays = np.arange(grid.n_to) * grid.dt_fine
     span = float(delays[-1])
-    # A periodic window has no boundary to share: the kernel is kept whole but for its
-    # last few samples, where a taper still needs a non-degenerate edge.
-    width = (
-        PERIODIC_TAPER_SAMPLES * grid.dt_fine
-        if grid.periodic
-        else grid.t_collar.width_high
-    )
+    width = _taper_width(grid)
     if not 0.0 < width < span:
         raise TranslationError(
             f"the temporal collar's falling edge is {width} s, which is not a taper "
@@ -165,7 +159,12 @@ def undamped_kernels(
     numpy.ndarray
         Shape ``(n_terms, 2 n_to)``, m^5 V^-2 s^-1. The first ``n_to`` columns hold the
         response from zero delay; the rest is the zero padding the linear convolution
-        needs.
+        needs. On a periodic grid (:attr:`solprop.grid.TimeGrid.periodic`) the rest
+        repeats the response instead, ``K[n_to + j] = K[j]`` for ``j >= 1`` (and
+        ``K[n_to] = 0``): the doubled transform product is then the circular
+        convolution over one window, so the drive at the window's end, one period
+        earlier, reaches its start. A backend damps column ``m`` at the delay
+        ``(m mod n_to) dt``, which is the delay of every non-zero column either way.
 
     Raises
     ------
@@ -188,6 +187,8 @@ def undamped_kernels(
     kernels = np.zeros((len(response.models), 2 * n_to))
     for row, model in enumerate(response.models):
         kernels[row, :n_to] = model.undamped(delays) * taper
+    if grid.periodic:
+        kernels[:, n_to + 1 :] = kernels[:, 1:n_to]
     return kernels
 
 
@@ -212,7 +213,8 @@ def sample_kernel(
     Returns
     -------
     numpy.ndarray
-        Shape ``(2 n_to,)``, m^5 V^-2 s^-1, zero in its second half.
+        Shape ``(2 n_to,)``, m^5 V^-2 s^-1, zero in its second half (the response
+        again, from one sample's delay, on a periodic grid: :func:`undamped_kernels`).
 
     Raises
     ------
@@ -248,7 +250,9 @@ def _damped(
     - ``density``: number density in m^-3, non-negative.
     """
     n_to = grid.n_to
-    delays = np.arange(n_to) * grid.dt_fine
+    # The delay of column m is (m mod n_to) dt: the padding is zero, or on a periodic
+    # grid the response repeated, which is damped at its own delays.
+    delays = (np.arange(2 * n_to) % n_to) * grid.dt_fine
     flat = _flat_samples(grid)
     total = np.zeros(2 * n_to)
     # At zero density the polarisation is identically zero whatever the kernel says,
@@ -256,13 +260,29 @@ def _damped(
     # noted for a truncation that changes nothing.
     checking = check and density > 0.0
     for row, model in enumerate(response.models):
-        damped = kernels[row, :n_to] * model.dephasing.damping(delays, density)
+        damped = kernels[row] * model.dephasing.damping(delays, density)
         if checking:
-            _check_window(response, model, damped[flat:], damped, density, row)
-        total[:n_to] += damped
+            _check_window(
+                response, model, damped[flat:n_to], damped[:n_to], density, row
+            )
+        total += damped
     # The fraction multiplies the sum, not each term, so that this matches
     # RamanResponse.impulse operation for operation and the two agree to the last bit.
     return response.scale * total
+
+
+def _taper_width(grid: TimeGrid) -> float:
+    """Return the duration in s over which the kernel's tail is tapered.
+
+    The temporal collar's falling edge; a periodic window has no boundary to share, and
+    the kernel is kept whole but for its last :data:`PERIODIC_TAPER_SAMPLES` samples,
+    where a taper still needs a non-degenerate edge.
+
+    - ``grid``: the grid supplying the fine time axis and the temporal collar.
+    """
+    if grid.periodic:
+        return PERIODIC_TAPER_SAMPLES * grid.dt_fine
+    return grid.t_collar.width_high
 
 
 def _flat_samples(grid: TimeGrid) -> int:
@@ -272,9 +292,7 @@ def _flat_samples(grid: TimeGrid) -> int:
     """
     span = (grid.n_to - 1) * grid.dt_fine
     return int(
-        np.searchsorted(
-            np.arange(grid.n_to) * grid.dt_fine, span - grid.t_collar.width_high
-        )
+        np.searchsorted(np.arange(grid.n_to) * grid.dt_fine, span - _taper_width(grid))
     )
 
 
@@ -688,6 +706,6 @@ def build_raman_kernels(response: RamanResponse, grid: TimeGrid) -> RamanKernels
             kernels.shape[0],
             kernels.shape[1],
             grid.dt_fine,
-            grid.t_collar.width_high,
+            _taper_width(grid),
         )
     return RamanKernels(undamped=kernels, response=response, grid=grid)

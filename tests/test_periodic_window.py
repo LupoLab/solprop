@@ -12,7 +12,7 @@ one on every coarse and fine sample, the default absorbers are spectral only, an
 boundary check reads no temporal guards.
 """
 
-import dataclasses
+import importlib.util
 import warnings
 
 import numpy as np
@@ -22,10 +22,10 @@ from solprop.boundaries import absorber, warn_walkoff
 from solprop.driver import SimulationSettings
 from solprop.driver.settings import default_collar
 from solprop.driver.simulation import Simulation
-from solprop.driver.tdse_run import _refined_tdse_collar
-from solprop.exceptions import GridError, MaterialRangeWarning
+from solprop.exceptions import GridError, MaterialRangeWarning, TranslationError
 from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
+from solprop.nonlinear.raman import response_for
 from solprop.nonlinear.responses import KerrResponse
 from solprop.nonlinear.tdse import TDSESampling
 from solprop.output.records import GridRecord
@@ -35,7 +35,7 @@ from solprop.processing.axes import grid_from_record
 from solprop.pulses import CWPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
-from solprop.translate.raman import PERIODIC_TAPER_SAMPLES, kernel_taper
+from solprop.translate.raman import PERIODIC_TAPER_SAMPLES, kernel_taper, sample_kernel
 from solprop.translate.tdse import refine_response_grid
 
 WAVELENGTH = 1.064e-6
@@ -146,14 +146,80 @@ def test_a_periodic_raman_kernel_is_kept_whole_but_for_its_last_samples():
     assert taper[-1] == 0.0
 
 
-def test_a_spectral_only_collar_is_refined_for_a_tdse_run_on_a_periodic_grid():
+BACKENDS = [
+    "numpy_ref",
+    pytest.param(
+        "native",
+        marks=pytest.mark.skipif(
+            importlib.util.find_spec("solprop_native") is None,
+            reason="the native backend is not installed",
+        ),
+    ),
+]
+
+
+def _raman_of_a_constant_drive(grid):
+    """The Raman convolution of a drive of one over the window, relative to its end."""
+    kernel = sample_kernel(response_for("SiO2"), grid, 1.0)
+    drive = np.zeros(2 * grid.n_to)
+    drive[: grid.n_to] = 1.0
+    spectrum = np.fft.rfft(kernel) * grid.dt_fine * np.fft.rfft(drive)
+    convolved = np.fft.irfft(spectrum, n=2 * grid.n_to)[: grid.n_to]
+    return convolved / convolved[-1]
+
+
+def test_a_periodic_raman_convolution_wraps_around_the_window():
+    # A constant drive on a periodic window is a continuous wave: the delayed response
+    # at the window's start has the drive of the window's end behind it, one period
+    # earlier, and is the steady one everywhere. Silica's response has decayed long
+    # before 5 ps, so the four tapered samples do not show.
+    periodic = EnvelopeGrid.from_limits(
+        1e-3, WAVELENGTH, (0.9e-6, 1.3e-6), 5e-12, thg=False, collar_fraction=0.0
+    )
+    assert periodic.periodic
+    wrapped = _raman_of_a_constant_drive(periodic)
+    assert np.max(np.abs(wrapped - 1.0)) < 1e-12
+    # A collared window's linear convolution starts from rest: a response that has
+    # seen no drive yet at its first sample (the defect the wrap removes).
+    collared = EnvelopeGrid.from_limits(
+        1e-3, WAVELENGTH, (0.9e-6, 1.3e-6), 5e-12, thg=False
+    )
+    assert _raman_of_a_constant_drive(collared)[0] < 0.01
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_continuous_wave_keeps_a_uniform_phase_with_raman_in_a_periodic_window(
+    backend,
+):
+    # Kerr and Raman rotate a continuous wave's phase uniformly; a Raman history cut
+    # off at the window's start would rotate its first ~20 fs less.
+    grid = EnvelopeGrid.from_limits(
+        1.0, WAVELENGTH, (0.9e-6, 1.3e-6), 5e-12, thg=False, collar_fraction=0.0
+    )
+    simulation = Simulation.from_gnlse(
+        0.01,
+        1.0,
+        [0.0, 0.0, -2e-26],
+        wavelength=WAVELENGTH,
+        grid=grid,
+        pulses=[CWPulse(wavelength=WAVELENGTH, average_power=300.0)],
+        shock=False,
+        raman=True,
+        noise=None,
+        n_save=2,
+        backend=backend,
+    )
+    spectrum = np.abs(np.asarray(simulation.run(progress="none")["field"][-1])) ** 2
+    # Three radians of nonlinear phase, the same at every sample: the wave stays in its
+    # one bin. A history cut off at the window's start put 1.4e-3 of the energy in
+    # others.
+    assert 1.0 - spectrum.max() / spectrum.sum() < 1e-12
+
+
+def test_a_tdse_response_refuses_a_periodic_grid():
+    # The collar switches the atom on; a periodic window has none to do it.
     grid = FieldGrid.from_limits(
         1e-3, WAVELENGTH, (450e-9, 2.5e-6), 2e-12, collar_fraction=0
     )
-    refined = refine_response_grid(grid, TDSESampling(2))
-    boundary = absorber(grid, temporal=False)
-    settings = dataclasses.replace(SimulationSettings(), absorber=boundary)
-    resolved = _refined_tdse_collar(settings, grid, refined).absorber
-    assert resolved is not None
-    assert resolved.temporal_rate_fine.shape == (refined.n_to,)
-    assert not np.any(resolved.temporal_rate_fine)
+    with pytest.raises(TranslationError, match="periodic window"):
+        refine_response_grid(grid, TDSESampling(2))
