@@ -9,6 +9,7 @@ and ``P3 = eps0 chi3 (E.E) E``, each the gradient of its energy density when the
 is fully symmetric.
 """
 
+import tracemalloc
 from fractions import Fraction
 
 import numpy as np
@@ -320,3 +321,51 @@ def test_quadratic_polarisation_is_the_core_with_checks():
         unchecked(quadratic_polarisation)(d, np.moveaxis(field, -1, -2))
     with pytest.raises(CrystalError, match=r"^field must be real"):
         unchecked(quadratic_polarisation)(d, field.astype(complex))
+
+
+def test_contract_quadratic_holds_only_its_products_and_output():
+    # SEP 8 section 4.1, V-A1: beside the field the core holds the six products and
+    # the polarisation, 9 reals per sample, the node chunk's budget with the field's 3.
+    rng = np.random.default_rng(41)
+    n_t = 2**16
+    d = random_kleinman_tensor(rng)
+    field = rng.standard_normal((1, 3, n_t)) * 1e9  # V/m
+    contract_quadratic(d, field)  # warm-up: first-call allocations are not the core's
+    tracemalloc.start()
+    try:
+        contract_quadratic(d, field)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # Measured 1792 B above 9 n_t reals; 16 KiB of slack for interpreter objects is
+    # far below one product row (n_t reals, 512 KiB) or one output-size temporary
+    # (3 n_t reals), either of which fails this.
+    assert peak <= 9 * 8 * n_t + 16 * 1024
+
+
+@pytest.mark.parametrize("shape", [(3,), (1, 3), (7, 3), (4, 5, 3)])
+def test_quadratic_polarisation_returns_a_c_contiguous_array(shape):
+    # SEP 8 section 4.1: the moved axes of the core's layout do not reach the caller.
+    rng = np.random.default_rng(43)
+    field = rng.standard_normal(shape) * 1e9  # V/m
+    polarisation = quadratic_polarisation(random_kleinman_tensor(rng), field)
+    assert polarisation.shape == shape
+    assert polarisation.flags.c_contiguous
+
+
+def test_contract_quadratic_doubles_a_mixed_voigt_column():
+    # SEP 8 section 4.1, V-A1, pinned apart from the pair table the triple-sum test's
+    # reference shares: d[0, 4] = d_xxz = d_xzx = 1 m/V alone gives P_x = 4 eps0 Ex Ez.
+    d = np.zeros((3, 6))
+    d[0, 4] = 1.0
+    field = np.random.default_rng(47).standard_normal((2, 3, 8)) * 1e9  # V/m
+    polarisation = contract_quadratic(d, field)
+    expected = 4 * EPS0 * field[:, 0] * field[:, 2]
+    # Structural: every other term is an exact zero.
+    assert np.array_equal(polarisation[:, 1:], np.zeros((2, 2, 8)))
+    # Core: one rounding of Ex Ez and one of 2 eps0 (the twos and d = 1 are exact);
+    # reference: two roundings after the exact 4 eps0. About 4 u in all, inside
+    # gamma(3) of the EPS ladder (6 u) with the second-order terms.
+    assert_within(
+        polarisation[:, 0], expected, gamma(3) * np.abs(expected), elementwise=True
+    )

@@ -419,12 +419,14 @@ def apply_sample_mask(
     two-branch state or zeroed, both branches together. It takes the place of
     :func:`apply_hard_mask` on the crystal route, wherever that route would apply the
     active band, and implies it: ``admitted`` is false outside the active band. The
-    result is a new array, so a state aliased elsewhere is never zeroed in place.
+    result is a new complex array of the state's dtype, so a state aliased elsewhere
+    is never zeroed in place. Like the neighbouring passes it is unchecked: a mask of
+    the wrong shape may broadcast rather than be refused.
 
     Parameters
     ----------
     state : numpy.ndarray
-        The two-branch state, complex128, shape ``(n_modes, n_pol, n_omega)``: the
+        The two-branch state, complex, shape ``(n_modes, n_pol, n_omega)``: the
         transverse columns, the two forward branches, the frequencies.
     admitted : numpy.ndarray
         The mask, Boolean, shape ``(n_modes, n_omega)``: true where a sample is
@@ -433,7 +435,8 @@ def apply_sample_mask(
     Returns
     -------
     numpy.ndarray
-        The masked state, same shape and units, exactly zero off the mask.
+        The masked state, complex, same shape, dtype and units, exactly zero off the
+        mask.
 
     Examples
     --------
