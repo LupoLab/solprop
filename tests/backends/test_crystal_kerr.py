@@ -81,6 +81,7 @@ from backends.crystal_runs import (
     run_final,
     sum_launches,
 )
+from backends.test_crystal_nonlinear import _edge_level
 from bounds import fft_bound, gamma
 from builders import biaxial_medium, uniaxial_medium
 from solprop.backends.numpy_ref.crystal_pass import (
@@ -1022,20 +1023,34 @@ def _ve5_drift(case: CrystalCase) -> tuple[float, np.ndarray]:
 
 _VE5_TERMS = [pytest.param(0.0, id="chi3"), pytest.param(2e-12, id="chi2-chi3")]
 
+_VE5_SHARES = [
+    pytest.param(0.0, 2e-3, id="chi3"),
+    pytest.param(2e-12, 0.08, id="chi2-chi3"),
+]
+"""d (m/V) and the least off-M share of the in-band source the case must have."""
+
 
 @pytest.mark.medium
-@pytest.mark.parametrize("d", _VE5_TERMS)
-def test_v_e5_energy_is_conserved_with_the_kerr_term_off_the_mask(d):
+@pytest.mark.parametrize(("d", "least_share"), _VE5_SHARES)
+def test_v_e5_energy_is_conserved_with_the_kerr_term_off_the_mask(d, least_share):
     # 5.3 s per case: 16 and 32 steps on 128 columns at n_to = 2048.
     coarse, fine = _ve5_case(d, 16), _ve5_case(d, 32)
     problem = fine.translation.problem
     launch = problem.initial.field0
-    # The source with the cubic in it falls partly off M in the band: off-M shares of
-    # the in-band source of 3.4e-3 (chi3 alone) and 0.11 (both), measured.
+    # The support condition of the conservation, as in V-E5's test in
+    # test_crystal_nonlinear.py: a windowed cubic is not a gradient, so the launch
+    # must be absent where the fine temporal window is below one. Measured 1.9e-16 of
+    # the peak there.
+    assert _edge_level(launch, fine) < 1e-6
+    # There is a source, and part of it in the band falls off M: off-M shares of the
+    # in-band source of 3.4e-3 (chi3 alone) and 0.11 (both), measured. The cubic alone
+    # puts little in-band source off M; the quadratic's products of the two colours
+    # put much more. Each case is held to its own share (0.6 and 0.7 of the measured).
     shares = CrystalPass(problem, node_chunk=fine.tables.admitted.shape[0]).mask_shares(
         launch
     )
-    assert shares.off_mask >= 1e-3 * (shares.off_mask + shares.on_mask)
+    assert shares.on_mask > 0.0 and shares.off_mask > 0.0, shares
+    assert shares.off_mask >= least_share * (shares.off_mask + shares.on_mask), shares
     drift_coarse, _ = _ve5_drift(coarse)
     drift, state = _ve5_drift(fine)
     weights = energy_weights(fine.grid.n_omega, fine.grid.dt, kind="field")
@@ -1046,7 +1061,11 @@ def test_v_e5_energy_is_conserved_with_the_kerr_term_off_the_mask(d):
     # them rising to 130 by 128 steps). A defect that does not fall with the step
     # shows in the two-level check above |drift(16)| / 2^4 = 4e-9. The bound on
     # drift(32) is empirical, about 25 times the measured 1.2e-9: a guard against a
-    # gross change; the claim, no floor, is the two-level check's.
+    # gross change; the claim, no floor, is the two-level check's. The coarse drift
+    # must be the stepper's error on a source that is there: a run with no nonlinear
+    # term has a drift of rounding size (at most 2.2e-16 measured), which the
+    # two-level check alone could pass.
+    assert abs(drift_coarse) > 1e-9, drift_coarse
     assert abs(drift) < 3e-8
     assert abs(drift) <= abs(drift_coarse) / 2**4
 
