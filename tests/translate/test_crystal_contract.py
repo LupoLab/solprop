@@ -30,12 +30,13 @@ from backends.crystal_cases import (
     ORIENTATION,
     TEST_THRESHOLDS,
     crystal_space,
+    kerr_tables,
     make_crystal_problem,
 )
 from solprop._ownership import hold
 from solprop.boundaries import SpatialAbsorber
 from solprop.exceptions import TranslationError
-from solprop.grid import FreeGrid, LineGrid
+from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid
 from solprop.nonlinear.responses import KerrResponse
 from solprop.spatial import EVANESCENT_RATE
 from solprop.spatial_absorber import (
@@ -51,13 +52,22 @@ from solprop.stepper.settings import StepperSettings
 from solprop.translate import crystal
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_envelope import (
+    _axis_lattice,
+    carrier_lattice,
+    envelope_support_refusal,
+    kerr_harmonics_on_band,
+    moved_grid,
+)
 from solprop.translate.free import free_transform
 from solprop.translate.linop import DEFAULT_MARGIN
+from solprop.translate.masks import Grids, build_masks
 from solprop.translate.problem import (
     LOG_DBL_MAX,
     Flags,
     Initial,
     PropagationProblem,
+    _envelope_product_refusal,
     validate_run,
 )
 from solprop.translate.radial import radial_rate_bounds
@@ -316,21 +326,29 @@ def _as_envelope(problem: PropagationProblem, **tables: object) -> PropagationPr
 def test_contract_envelope_needs_a_carrier(kind):
     # SEP 8 section 4.9: on an envelope grid the products carry the carrier factor,
     # which crosses the seam in the tables. Without it the route is refused by name;
-    # with one on the fine axis the route's own check passes, with the Kerr term's
-    # harmonic groups formed or skipped.
+    # with one on the fine axis the route's own check passes. Without a Kerr term
+    # the flag for its harmonic groups keeps its default, True, as on a field grid,
+    # so that two tables of the same physics do not differ in it.
     problem = _problem(kind)
     n_to = problem.grids.n_to
     route = problem.route
     assert isinstance(route, CrystalRoute)
     assert route.tables.carrier is None  # the premise: field-grid tables
+    assert route.tables.chi3 == 0.0  # the premise: no Kerr term
     with pytest.raises(TranslationError, match=re.escape(_NO_CARRIER)) as refused:
         _as_envelope(problem)._check_route(None)
     assert f"grids.n_to = {n_to}" in str(refused.value)
-    for harmonics in (True, False):
-        admitted = _as_envelope(
-            problem, carrier=_carrier(n_to), kerr_harmonics=harmonics
-        )
-        assert admitted._check_route(None) is None
+    admitted = _as_envelope(problem, carrier=_carrier(n_to))
+    assert admitted._check_route(None) is None
+    with pytest.raises(
+        TranslationError,
+        match=re.escape(
+            "tables.kerr_harmonics must be True without a Kerr term (tables.chi3 = 0.0)"
+        ),
+    ):
+        _as_envelope(
+            problem, carrier=_carrier(n_to), kerr_harmonics=False
+        )._check_route(None)
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -372,6 +390,253 @@ def test_contract_carrier_length_is_n_to(kind):
         ):
             _as_envelope(problem, carrier=_carrier(length))._check_route(None)
     assert _as_envelope(problem, carrier=_carrier(n_to))._check_route(None) is None
+
+
+# --- the temporal rules on an envelope grid (SEP 8 sections 4.9, 4.10, 6.7) -----------
+
+_CHI3 = 5e-22
+"""A Kerr coefficient, m^2/V^2: the temporal rules do not depend on its value."""
+
+
+def _envelope_grid(
+    limits: tuple[float, float],
+    *,
+    move: bool = True,
+    reference: float = 800e-9,
+    thg: bool = False,
+    ffac: float | None = None,
+) -> EnvelopeGrid:
+    """An envelope grid, its carrier moved onto the lattice by default."""
+    grid = EnvelopeGrid.from_limits(1e-4, reference, limits, 1e-13, thg=thg, ffac=ffac)
+    return moved_grid(grid) if move else grid
+
+
+_THG = _envelope_grid((400e-9, 1000e-9), thg=True)
+"""n_to 288; active band on absolute bins 20 to 105, 3 x 105 - 20 = 295."""
+
+_THG_FFAC7 = _envelope_grid((400e-9, 1000e-9), thg=True, ffac=7.0)
+"""n_to 384; active band on absolute bins 22 to 120, 3 x 120 - 22 = 338."""
+
+_NARROW_THG = _envelope_grid((700e-9, 900e-9), thg=True)
+"""n_to 160; active band on absolute bins 22 to 60, so 3 x 22 > 60."""
+
+_NARROW = _envelope_grid((700e-9, 900e-9))
+"""n_to 64; active band on absolute bins 26 to 72, 2 x 72 - 26 = 118."""
+
+_OFF_LATTICE = _envelope_grid(
+    (400e-9, 1000e-9), move=False, reference=1030e-9, thg=True
+)
+"""About 1030 nm, 0.365 bins off the lattice: n_to 384 and 3 h - l = 322.270."""
+
+_OFF_LATTICE_FFAC2 = _envelope_grid(
+    (400e-9, 1000e-9), move=False, reference=1030e-9, thg=True, ffac=2.0
+)
+"""The same with ffac 2: n_to 128 against 2 h - l = 185.635."""
+
+
+def _absolute_bins(grids: Grids) -> np.ndarray:
+    """Each coarse bin's absolute bin omega / d_omega, from the frequencies alone."""
+    return grids.omega * grids.n_to * grids.dt_fine / (2.0 * np.pi)
+
+
+def _edges(grids: Grids) -> tuple[float, float, int]:
+    """The active band's lowest and highest absolute bins, and n_to."""
+    active = _absolute_bins(grids)[grids.active_mask]
+    return float(active.min()), float(active.max()), grids.n_to
+
+
+def _band(grids: Grids, lowest: int, highest: int) -> Grids:
+    """`grids` with the active band set to the absolute bins `lowest` to `highest`."""
+    bins = np.rint(_absolute_bins(grids))
+    assert bins.min() <= lowest and highest <= bins.max()  # both on the axis
+    return dataclasses.replace(grids, active_mask=(bins >= lowest) & (bins <= highest))
+
+
+def _refusal(
+    grids: Grids, chi3: float = _CHI3, *, harmonics: bool = True
+) -> str | None:
+    return _envelope_product_refusal(grids, chi3, kerr_harmonics=harmonics)
+
+
+@pytest.mark.parametrize(
+    "grid",
+    [
+        _THG,
+        _THG_FFAC7,
+        _NARROW_THG,
+        _NARROW,
+        _OFF_LATTICE,
+        _OFF_LATTICE_FFAC2,
+    ],
+    ids=[
+        "thg",
+        "thg-ffac7",
+        "narrow-thg",
+        "narrow",
+        "off-lattice",
+        "off-lattice-ffac2",
+    ],
+)
+@pytest.mark.parametrize("chi3", [0.0, _CHI3])
+def test_the_envelope_seam_rule_is_the_assembly_s(grid, chi3):
+    # The problem holds Grids, not the grid: from them it finds the same lattice,
+    # bit for bit, and, with the Kerr groups evaluated exactly when they can reach
+    # the band (as the assembly sets the tables), refuses exactly as the assembly's
+    # rule does, in its words, on and off the lattice.
+    grids = build_masks(grid)
+    d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
+    lattice = carrier_lattice(grid)
+    assert lattice == _axis_lattice(
+        grids.omega, grids.omega0, d_omega, grids.active_mask
+    )
+    harmonics = kerr_harmonics_on_band(lattice) if chi3 else True
+    expected = envelope_support_refusal(grid, chi3, 0.45)
+    assert _refusal(grids, chi3, harmonics=harmonics) == expected
+
+
+def test_the_envelope_seam_admits_a_kerr_grid_above_the_cubic_rule():
+    # n_to = 384 > 3 h - l = 338 with the Kerr groups on the band (3 x 22 <= 120).
+    grids = build_masks(_THG_FFAC7)
+    assert _edges(grids) == pytest.approx((22.0, 120.0, 384), abs=1e-9)
+    assert _refusal(grids) is None
+    # The field grid's rule read on these grids would refuse them: its "highest
+    # active bin" is the fine array's last index, the most negative offset.
+    assert int(grids.crop_index[np.flatnonzero(grids.active_mask)[-1]]) == 383
+
+
+def test_the_envelope_seam_s_cubic_rule_is_strict():
+    # At n_to = 3 h - l the third harmonic of the band's top edge aliases onto its
+    # bottom edge: refused, naming the numbers; one bin narrower is admitted.
+    grids = build_masks(_THG_FFAC7)
+    assert grids.n_to == 384
+    at_limit = _band(grids, 24, 136)
+    assert 3 * 136 - 24 == 384
+    refusal = _refusal(at_limit)
+    assert refusal is not None
+    for words in (
+        f"insufficient temporal product support for the Kerr term (chi3 = {_CHI3!r}",
+        "the fine window's n_to = 384 samples are not more than 3 x 136 - 24 = 384 "
+        "bins",
+        "absolute bins 24 to 136",
+    ):
+        assert words in refusal, words
+    assert _refusal(_band(grids, 25, 136)) is None
+    # The default ffac's grid: its bottom edge, mu plus an offset, is 20 less a few
+    # units in the last place; on the lattice the rule reads the integer bin.
+    grids = build_masks(_THG)
+    lowest, _, _ = _edges(grids)
+    assert lowest != 20.0 and lowest == pytest.approx(20.0, abs=1e-9)
+    refusal = _refusal(grids)
+    assert refusal is not None
+    assert "n_to = 288 samples are not more than 3 x 105 - 20 = 295 bins" in refusal
+
+
+def test_the_envelope_seam_s_quadratic_rule_is_strict_without_a_kerr_term():
+    # n_to > 2 h - l always: the narrow grid without its third-harmonic room fails it
+    # (64 against 118); at the limit 2 x 45 - 26 = 64 it is refused, one bin narrower
+    # admitted.
+    grids = build_masks(_NARROW)
+    assert _edges(grids) == pytest.approx((26.0, 72.0, 64), abs=1e-9)
+    refusal = _refusal(grids, 0.0)
+    assert refusal is not None
+    assert "n_to = 64 samples are not more than 2 x 72 - 26 = 118 bins" in refusal
+    at_limit = _refusal(_band(grids, 26, 45), 0.0)
+    assert at_limit is not None
+    assert "not more than 2 x 45 - 26 = 64 bins" in at_limit
+    assert _refusal(_band(grids, 27, 45), 0.0) is None
+
+
+def test_the_envelope_seam_skips_the_cubic_rule_with_the_kerr_groups():
+    # Off the band (3 l > h) the Kerr groups may be skipped, and then the products
+    # need only n_to > 2 h - l: 160 > 98. On a band where the cubic rule fails
+    # (bins 30 to 80: 3 h - l = 210 > 160 > 130 = 2 h - l) the skipped groups are
+    # admitted and the evaluated ones refused.
+    grids = build_masks(_NARROW_THG)
+    assert _edges(grids) == pytest.approx((22.0, 60.0, 160), abs=1e-9)
+    assert _refusal(grids, harmonics=False) is None
+    band = _band(grids, 30, 80)
+    assert _refusal(band, harmonics=False) is None
+    refusal = _refusal(band)
+    assert refusal is not None
+    assert "not more than 3 x 80 - 30 = 210 bins" in refusal
+    # Without a Kerr term there are no groups to evaluate.
+    assert _refusal(band, 0.0) is None
+
+
+def test_the_envelope_seam_refuses_skipping_kerr_groups_on_the_band():
+    # kerr_harmonics False drops both groups; they are skipped only when they lie off
+    # the band, 3 l > h, on the integer edges: at 3 l = h they touch it.
+    grids = build_masks(_THG_FFAC7)
+    refusal = _refusal(grids, harmonics=False)
+    assert refusal is not None
+    for words in (
+        "tables.kerr_harmonics is False, but the Kerr term's groups at +/- 2 omega0 "
+        "reach the active band, absolute bins 22 to 120",
+        "SEP 8 section 4.10",
+    ):
+        assert words in refusal, words
+    touching = _refusal(_band(grids, 40, 120), harmonics=False)
+    assert touching is not None
+    assert "absolute bins 40 to 120" in touching
+    assert _refusal(_band(grids, 41, 120), harmonics=False) is None
+
+
+def test_the_envelope_seam_holds_an_incommensurate_grid_to_the_real_bins():
+    # A grid whose carrier is not on the lattice, as a measurement hands one to the
+    # assembly on purpose, is not refused for that: its edges are real bins and the
+    # rules compare them as they stand (384 > 3 h - l = 322.27 with Kerr), as the
+    # assembly does; with ffac 2 (128 samples) the quadratic rule fails against the
+    # real 2 h - l = 185.635.
+    grids = build_masks(_OFF_LATTICE)
+    lowest, highest, n_to = _edges(grids)
+    assert not carrier_lattice(_OFF_LATTICE).on_lattice
+    assert abs(lowest - round(lowest)) > 0.1  # the premise: real, not integer, edges
+    assert n_to == 384 and 3 * highest - lowest == pytest.approx(322.270, abs=1e-3)
+    assert _refusal(grids) is None
+    coarse = build_masks(_OFF_LATTICE_FFAC2)
+    refusal = _refusal(coarse, 0.0)
+    assert refusal is not None
+    assert "n_to = 128 samples are not more than 2 x " in refusal
+    assert "= 185.635 bins" in refusal
+
+
+def test_the_envelope_seam_reads_no_band_without_active_bins():
+    grids = build_masks(_THG)
+    empty = dataclasses.replace(grids, active_mask=np.zeros(grids.n_omega, bool))
+    assert _refusal(empty) is None
+
+
+def test_an_envelope_problem_takes_the_envelope_rule():
+    # Through the problem: a plane-wave problem declared on an envelope grid with a
+    # Kerr term passes the envelope rule; skipping the Kerr groups on its band, which
+    # spans more than a factor three, is refused.
+    problem = _problem("plane_wave")
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    n_to = problem.grids.n_to
+    kerr = dataclasses.replace(
+        problem,
+        grid_kind="envelope",
+        route=dataclasses.replace(
+            route, tables=kerr_tables(route.tables, _CHI3, carrier=_carrier(n_to))
+        ),
+    )
+    lowest, highest, _ = _edges(kerr.grids)
+    assert 3 * lowest <= highest  # the premise: the Kerr groups reach the band
+    assert kerr.validate() is None
+    skipped = dataclasses.replace(
+        kerr,
+        route=dataclasses.replace(
+            route,
+            tables=kerr_tables(
+                route.tables, _CHI3, carrier=_carrier(n_to), kerr_harmonics=False
+            ),
+        ),
+    )
+    with pytest.raises(
+        TranslationError, match=re.escape("tables.kerr_harmonics is False")
+    ):
+        skipped.validate()
 
 
 def _kerr(problem: PropagationProblem) -> None:

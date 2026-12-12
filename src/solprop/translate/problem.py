@@ -70,6 +70,11 @@ from solprop.translate.admission import check_general_route, check_leaf_types
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.coupled import flow_edge_slack
 from solprop.translate.crystal import crystal_prefactor_values
+from solprop.translate.crystal_envelope import (
+    _axis_lattice,
+    _temporal_rules_refusal,
+    kerr_harmonics_on_band,
+)
 from solprop.translate.crystal_tables import CrystalTables, _kerr_temporal_refusal
 from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.linop import LinearOperator
@@ -747,8 +752,9 @@ class PropagationProblem:
         state's columns and bins. The tables' carrier follows the grid kind: an
         envelope grid needs one of ``grids.n_to`` samples (SEP 8 section 4.9); a field
         grid carries none and forms the Kerr term's harmonics whole
-        (``tables.kerr_harmonics``). What the route admits beside its tables, the run's
-        statistics included, is checked once the shapes are
+        (``tables.kerr_harmonics``). Without a Kerr term ``tables.kerr_harmonics`` keeps
+        its default, True, on either kind. What the route admits beside its tables, the
+        run's statistics included, is checked once the shapes are
         (:meth:`_check_crystal_contract`).
         """
         n_modes, n_pol, n_omega = self.shape
@@ -792,6 +798,14 @@ class PropagationProblem:
                     f"{n_to} (SEP 8 section 4.9)"
                 )
                 raise TranslationError(msg)
+            if tables.chi3 == 0.0 and not tables.kerr_harmonics:
+                msg = (
+                    "tables.kerr_harmonics must be True without a Kerr term "
+                    "(tables.chi3 = 0.0): it says whether the Kerr term's "
+                    "carrier-harmonic groups are formed, and tables without one "
+                    "carry the default"
+                )
+                raise TranslationError(msg)
         else:
             if carrier is not None:
                 msg = (
@@ -816,24 +830,34 @@ class PropagationProblem:
         After the shapes, which every check here indexes by. The field map's zeros off
         the mask are the tables' own check (:meth:`CrystalTables.validate`).
 
-        A Kerr term (``tables.chi3`` nonzero) needs the fine grid's Nyquist bin above
-        twice the highest active bin, the assembly's strict rule in its words (SEP 8
-        section 6.7); the one-half rule on the margin is the tables' own.
+        The temporal rules follow the grid kind. On a field grid a Kerr term
+        (``tables.chi3`` nonzero) needs the fine grid's Nyquist bin above twice the
+        highest active bin, the assembly's strict rule in its words (SEP 8 section
+        6.7). On an envelope grid the products obey the assembly's rules in absolute
+        bins (:func:`_envelope_product_refusal`). The one-half rule on the margin is
+        the tables' own.
 
         - ``run``: a statistic the route does not admit is refused by name, and any
           periodic one; ``None`` leaves them to :func:`validate_run`.
         """
-        if tables.chi3 != 0.0:
-            grids = self.grids
-            kerr = _kerr_temporal_refusal(
-                tables.chi3,
-                n_to=grids.n_to,
-                crop_index=grids.crop_index,
-                active_mask=grids.active_mask,
-                ffac=grids.ffac,
+        if self.grid_kind == "field":
+            if tables.chi3 != 0.0:
+                grids = self.grids
+                kerr = _kerr_temporal_refusal(
+                    tables.chi3,
+                    n_to=grids.n_to,
+                    crop_index=grids.crop_index,
+                    active_mask=grids.active_mask,
+                    ffac=grids.ffac,
+                )
+                if kerr is not None:
+                    raise TranslationError(kerr)
+        else:
+            refusal = _envelope_product_refusal(
+                self.grids, tables.chi3, kerr_harmonics=tables.kerr_harmonics
             )
-            if kerr is not None:
-                raise TranslationError(kerr)
+            if refusal is not None:
+                raise TranslationError(refusal)
         initial = self.initial
         if initial.noise0 is not None or initial.noise_model != "none":
             msg = (
@@ -2394,6 +2418,41 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
             for j, table in enumerate(term.decay_rates)
         )
     return [(name, table) for name, table in candidates if table is not None]
+
+
+def _envelope_product_refusal(
+    grids: Grids, chi3: float, *, kerr_harmonics: bool
+) -> str | None:
+    """Return why an envelope grid cannot hold a crystal route's products, or None.
+
+    The assembly's temporal rules
+    (:func:`~solprop.translate.crystal_envelope.envelope_support_refusal`, SEP 8
+    sections 4.9, 4.10 and 6.7), applied from the grids alone: with ``l`` and ``h``
+    the lowest and highest active bins in absolute bins ``omega / d_omega``, ``d_omega
+    = 2 pi / (n_to dt_fine)``, the quadratic products need ``n_to > 2 h - l`` always,
+    and the Kerr term's ``+/- 2 omega0`` groups, when ``chi3`` is nonzero and
+    ``kerr_harmonics`` says they are evaluated, ``n_to > 3 h - l``. They may be
+    skipped (``kerr_harmonics`` False) only when they lie wholly off the band,
+    ``3 l > h``. On a grid whose carrier is on the lattice the edges are integers;
+    off it they are the real bins the assembly compares, so an incommensurate grid is
+    held to the same, necessary, rules and is not refused for its carrier. No active
+    bin leaves nothing to alias onto.
+    """
+    if not grids.active_mask.any():
+        return None
+    d_omega = 2.0 * math.pi / (grids.n_to * grids.dt_fine)
+    lattice = _axis_lattice(grids.omega, grids.omega0, d_omega, grids.active_mask)
+    if not kerr_harmonics and kerr_harmonics_on_band(lattice):
+        return (
+            "tables.kerr_harmonics is False, but the Kerr term's groups at +/- 2 "
+            "omega0 reach the active band, absolute bins "
+            f"{lattice.lowest:.6g} to {lattice.highest:.6g} (omega / d_omega): "
+            "three times the lowest is not above the highest; they may be skipped "
+            "only when they lie off the band (SEP 8 section 4.10)"
+        )
+    return _temporal_rules_refusal(
+        grids.n_to, lattice, chi3, harmonics=chi3 != 0.0 and kerr_harmonics
+    )
 
 
 def _refuse_crystal_statistics(

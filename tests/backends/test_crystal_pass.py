@@ -37,11 +37,15 @@ from backends.crystal_cases import (
 from backends.session_rows import small_loss
 from bounds import assert_within, fft_bound, gamma
 from runtime_types import unchecked
+from sessions.executors import IDENTITY
+from sessions.runs import run
 from solprop._ownership import hold
 from solprop.backends.numpy_ref import crystal_pass as crystal_pass_module
+from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.backends.numpy_ref.passes.responses import kerr_polarisation
 from solprop.backends.numpy_ref.passes.stepping import apply_sample_mask
+from solprop.backends.session import ExecutionOptions
 from solprop.constants import EPS0, C
 from solprop.crystal import source_map
 from solprop.crystal.branches import ForwardBranches
@@ -51,6 +55,7 @@ from solprop.grid import FieldGrid, PlaneWaveGrid
 from solprop.nonlinear.responses import KerrResponse
 from solprop.stepper import PIController
 from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.problem import validate_run
 from solprop.translate.responses import kerr_coefficients
 from solprop.translate.routes import crystal_tables_of
 
@@ -391,6 +396,40 @@ def test_crystal_pass_refuses_another_route_and_a_bad_chunk():
     other = small_loss().problem
     with pytest.raises(BackendError, match="needs a crystal route, got the cartesian"):
         CrystalPass(other, node_chunk=1)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_crystal_pass_refuses_an_envelope_grid(kind):
+    # The pass's transforms are those of a field grid. A crystal problem declared on
+    # an envelope grid, with a carrier of n_to samples (odd bin 49, the kernel's
+    # exp(+i omega0 t) on a centred axis), passes the problem's own checks, so the
+    # pass refuses it by name, at construction and through a run, rather than
+    # computing it as the field problem it was built from.
+    translation = make_crystal_problem(kind)
+    problem, request = translation.problem, translation.request
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    n_to = problem.grids.n_to
+    turns = (49 * np.arange(n_to)) % n_to
+    carrier = hold(-np.exp(2j * np.pi * turns / n_to))
+    route = dataclasses.replace(
+        problem.route, tables=dataclasses.replace(tables, carrier=carrier)
+    )
+    envelope = dataclasses.replace(problem, grid_kind="envelope", route=route)
+    validate_run(envelope, request)  # the premise: the problem's checks admit it
+    refusal = re.escape(
+        "the reference backend's crystal pass runs on a field grid and does not run "
+        "envelope grids; got grid_kind 'envelope'"
+    )
+    with pytest.raises(BackendError, match=refusal):
+        CrystalPass(envelope, node_chunk=1)
+    with pytest.raises(BackendError, match=refusal):
+        run(
+            NumpyRefBackend(envelope, request, options=ExecutionOptions(node_chunk=1)),
+            envelope,
+            request,
+            export=IDENTITY,
+        )
 
 
 def test_crystal_pass_peak_per_node_and_sample():

@@ -175,18 +175,22 @@ class CrystalTables:
         section 6.7).
     carrier : numpy.ndarray or None, optional
         The carrier factor of an envelope grid's products (SEP 8 section 4.9),
-        complex128, one-dimensional, read-only, a pure phase (modulus 1 within four
-        ``eps``): the kernel's ``exp(+i omega0 t)`` on the fine time axis, ``n_to``
-        samples, the conjugate of the optics convention's factor, since the kernel
-        holds the envelope as ``A exp(+i omega0 t)``.
+        complex128, one-dimensional, read-only and C-contiguous, a pure phase (modulus
+        1 within four ``eps``): the kernel's ``exp(+i omega0 t)`` on the grid's own
+        ``t_fine``, the centred fine time axis ``t_n = (n - n_to / 2) dt_fine``,
+        ``n_to`` samples, the conjugate of the optics convention's factor, since the
+        kernel holds the envelope as ``A exp(+i omega0 t)``.
+        :func:`~solprop.translate.crystal_envelope.carrier_samples` returns it so, held,
+        and the tables take that array as it stands.
         ``None``, the default, on a field grid, which resolves the carrier. Its length
         is the problem's to check against the grid (``PropagationProblem.validate``).
     kerr_harmonics : bool, optional
         Whether the Kerr term's two carrier-harmonic groups are formed on an envelope
         grid: the third-harmonic group, ``2 omega0`` above the carrier, and the doubly
-        conjugated one, ``2 omega0`` below it. ``False`` skips both. ``True``, the
-        default, and the only value a field grid admits, whose real cubic is
-        evaluated whole.
+        conjugated one, ``2 omega0`` below it. ``False`` skips both, which the problem
+        admits only with a Kerr term whose groups lie off the active band. ``True`` is
+        the default, and the only value the problem admits on a field grid, whose real
+        cubic is evaluated whole, and in tables without a Kerr term.
 
     Raises
     ------

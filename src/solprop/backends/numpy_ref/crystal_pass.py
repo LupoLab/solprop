@@ -193,6 +193,12 @@ class CrystalPass:
         if isinstance(node_chunk, bool) or not _is_positive_index(node_chunk):
             msg = f"node_chunk must be a positive integer, got {node_chunk!r}"
             raise BackendError(msg)
+        if problem.grid_kind != "field":
+            msg = (
+                "the reference backend's crystal pass runs on a field grid and does "
+                f"not run envelope grids; got grid_kind {problem.grid_kind!r}"
+            )
+            raise BackendError(msg)
         grids = problem.grids
         geometry = problem.transform.geometry
         self._field_map = tables.field_map

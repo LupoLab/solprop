@@ -19,11 +19,16 @@ from crystal_route_cases import (
     TIME_GRID,
     hand_tables,
 )
-from solprop._ownership import hold
+from solprop._ownership import hold, is_held
 from solprop.crystal import CrystalFrame
 from solprop.exceptions import TranslationError
-from solprop.grid import FreeGrid
+from solprop.grid import EnvelopeGrid, FreeGrid
 from solprop.translate.crystal import product_box
+from solprop.translate.crystal_envelope import (
+    carrier_lattice,
+    carrier_samples,
+    moved_grid,
+)
 from solprop.translate.crystal_tables import CrystalTables, plane_wave_transform
 
 
@@ -110,6 +115,7 @@ MUTATIONS = {
     "carrier empty": ("carrier", lambda t: np.zeros(0, np.complex128)),
     "carrier NaN": ("carrier", lambda t: _nan_at_first(_carrier(64))),
     "carrier off the unit circle": ("carrier", lambda t: 2.0 * _carrier(64)),
+    "carrier inside the unit circle": ("carrier", lambda t: 0.5 * _carrier(64)),
     "kerr_harmonics int": ("kerr_harmonics", lambda t: 1),
     "kerr_harmonics NumPy bool": ("kerr_harmonics", lambda t: np.True_),
     "kerr_harmonics None": ("kerr_harmonics", lambda t: None),
@@ -368,30 +374,55 @@ def test_tables_refuse_a_carrier_off_the_unit_circle():
 
     Built from integers on a lattice, or as ``exp(1j omega0 t)``, its modulus departs
     from 1 by at most 1.0 EPS (measured over n_to up to 98304); 4 EPS leaves a factor
-    4. A sample of modulus ``1 + 4 EPS`` is admitted and one of ``1 + 5 EPS``
-    refused by name; both moduli are exact in binary. A writeable carrier is refused:
-    arrays crossing the seam are frozen.
+    4. A sample of modulus ``1 +/- 4 EPS`` is admitted and one of ``1 +/- 5 EPS``
+    refused by name, on either side of 1 and wherever it sits: the first, a middle
+    and the last sample. Each spoiled sample is the real number itself, so its
+    modulus is exact in binary (the spacing is EPS above 1 and EPS / 2 below). A
+    writeable carrier is refused: arrays crossing the seam are frozen.
     """
-    eps = np.finfo(float).eps
+    eps = float(np.finfo(float).eps)
     carrier = _carrier(432)
     assert np.max(np.abs(np.abs(carrier) - 1.0)) <= 1.0 * eps  # the premise
     assert carrier[0] == -1.0  # m = 49 is odd: the first sample is exactly -1
-    for scale, refused in ((1.0 + 4 * eps, False), (1.0 + 5 * eps, True)):
-        spoiled = carrier.copy()
-        spoiled[0] *= scale
-        assert abs(abs(spoiled[0]) - 1.0) == (scale - 1.0)  # exact, so the edge holds
-        spoiled.setflags(write=False)
-        if refused:
-            with pytest.raises(
-                TranslationError,
-                match=r"CrystalTables\.carrier must lie on the unit circle",
-            ):
-                hand_tables("line", carrier=spoiled)
-        else:
-            assert hand_tables("line", carrier=spoiled).carrier is spoiled
+    for sample in (0, 216, 431):
+        for departure, refused in ((4 * eps, False), (5 * eps, True)):
+            for modulus in (1.0 + departure, 1.0 - departure):
+                spoiled = carrier.copy()
+                spoiled[sample] = modulus
+                # Exact, so that the edge holds.
+                assert abs(abs(spoiled[sample]) - 1.0) == departure
+                spoiled.setflags(write=False)
+                if refused:
+                    with pytest.raises(
+                        TranslationError,
+                        match=r"CrystalTables\.carrier must lie on the unit circle",
+                    ) as refusal:
+                        hand_tables("line", carrier=spoiled)
+                    assert f"departs from 1 by up to {departure!r}" in str(
+                        refusal.value
+                    )
+                else:
+                    assert hand_tables("line", carrier=spoiled).carrier is spoiled
     writeable = carrier.copy()
     with pytest.raises(TranslationError, match=r"CrystalTables\.carrier must be read"):
         hand_tables("line", carrier=writeable)
+
+
+def test_tables_take_the_carrier_samples_as_they_stand():
+    """The envelope lattice's carrier, read-only and held, crosses the seam uncopied.
+
+    On a grid whose carrier is on the lattice (odd bin, so the sign shows) and on one
+    whose carrier is not: what the tables validate is what the builder returns.
+    """
+    off = EnvelopeGrid.from_limits(1e-4, 1030e-9, (400e-9, 1e-6), 1e-13)
+    on = moved_grid(off)
+    assert not carrier_lattice(off).on_lattice and carrier_lattice(on).on_lattice
+    assert carrier_lattice(on).bin % 2 == 1  # the premise: an odd carrier bin
+    for grid in (on, off):
+        carrier = carrier_samples(grid)
+        assert not carrier.flags.writeable and is_held(carrier)
+        tables = hand_tables("line", carrier=carrier)
+        assert tables.carrier is carrier
 
 
 def test_crystal_tables_anchor_and_frame_are_kept():

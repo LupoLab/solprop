@@ -119,13 +119,14 @@ resource, the atomic binding, is the driver's and crosses explicitly (§6).
 §6.5) on the plane wave, a line or a Cartesian grid: the state's two polarisation slots are
 the two forward branches of each column, read through the route's tables. It carries no
 plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
-the grid's own weights. In this release `numpy_ref` executes the crystal route and
-`native` refuses it by name.
+the grid's own weights. In this release `numpy_ref` executes the crystal route on a field
+grid and refuses it by name on an envelope grid, and `native` refuses it by name.
 `validate` holds a crystal problem to its tables: two polarisation slots, the carrier
-its grid kind needs (`tables.carrier`, below), no noise, no response beside the χ⁽²⁾ tensor (`response_order` of the accumulation
-stage alone), an `omega_window` of ones (no polarisation taper), the dense constant
-operator of §3 with no power weight, whose values its tables fix exactly (as §3's
-*The crystal route's operator* states: the real part on the mask, the whole value off
+its grid kind needs (`tables.carrier`, below), the temporal rules of its grid kind
+(`tables.chi3`, below), no noise, no response beside the χ⁽²⁾ tensor (`response_order`
+of the accumulation stage alone), an `omega_window` of ones (no polarisation taper), the
+dense constant operator of §3 with no power weight, whose values its tables fix exactly
+(as §3's *The crystal route's operator* states: the real part on the mask, the whole value off
 it, and `beta1` a constant table of `tables.beta1`), the constant prefactor of §5
 exactly, a mask false at every inactive bin, and `initial.field0` exactly zero off the
 mask and outside the product box, the refusal naming the count of such samples and
@@ -160,9 +161,9 @@ read-only, C-contiguous and finite; columns are the transform's, one on the plan
 | `gauge_rule` | `str` | the gauge and labelling rule, equal to `crystal.GAUGE_RULE` |
 | `frame` | `CrystalFrame` | the frame as requested: a branch at a wavelength or a group delay |
 | `thresholds` | `CrystalThresholds` | the SEP 8 Appendix E thresholds the tables were built with |
-| `chi3` | `float` | m²/V²: the coefficient of the isotropic instantaneous Kerr term `P = eps0 chi3 (E.E) E` on the laboratory field, finite and real, either sign; `0.0` (the default) for none, and nonzero only with a `product_margin` below 1/2 (SEP 8 §6.7: at exactly 1/2 the box holds the column at half the Nyquist index, whose cube folds onto the opposite edge column); `-0.0` is held as `0.0` and any other real value as a Python float. With a nonzero `chi3` the problem's own validation also requires the fine grid's Nyquist bin `n_to // 2` above twice the highest active bin, strictly (SEP 8 §6.7, the assembly's rule and text), so that the cubic products of the active band fold above it |
-| `carrier` | `(n_to,) complex128` or `None` | the carrier factor of an envelope grid's products (SEP 8 §4.9): the kernel's `exp(+i omega0 t)` on the fine time axis, the conjugate of the optics convention's factor, since the kernel holds the envelope as `A exp(+i omega0 t)`; a pure phase, its modulus 1 within 4 `eps`. `None` (the default) on a field grid, which resolves the carrier. The problem's own validation requires it, of exactly `grids.n_to` samples, when `grid_kind` is `"envelope"`, and refuses it on a field grid |
-| `kerr_harmonics` | `bool` | whether the Kerr term's two carrier-harmonic groups are formed on an envelope grid: the third-harmonic group `2 omega0` above the carrier and the doubly conjugated group `2 omega0` below it; `False` skips both. `True` (the default) and the only value the problem's validation admits on a field grid, whose real cubic is evaluated whole; a `bool`, not a NumPy bool |
+| `chi3` | `float` | m²/V²: the coefficient of the isotropic instantaneous Kerr term `P = eps0 chi3 (E.E) E` on the laboratory field, finite and real, either sign; `0.0` (the default) for none, and nonzero only with a `product_margin` below 1/2 (SEP 8 §6.7: at exactly 1/2 the box holds the column at half the Nyquist index, whose cube folds onto the opposite edge column); `-0.0` is held as `0.0` and any other real value as a Python float. On a field grid a nonzero `chi3` makes the problem's own validation also require the fine grid's Nyquist bin `n_to // 2` above twice the highest active bin, strictly (SEP 8 §6.7, the assembly's rule and text), so that the cubic products of the active band fold above it. On an envelope grid the window holds absolute bins `omega / d_omega` modulo `n_to`, and with `l` and `h` the lowest and highest active bins the validation requires `n_to > 2 h - l` always and, when `chi3` is nonzero and `kerr_harmonics` is `True`, `n_to > 3 h - l`, strictly (SEP 8 §4.9, §4.10, §6.7, the assembly's rules and text, `translate.crystal_envelope.envelope_support_refusal`); `l` and `h` are integers when the carrier is on the frequency lattice and the real bins otherwise |
+| `carrier` | `(n_to,) complex128` or `None` | the carrier factor of an envelope grid's products (SEP 8 §4.9): the kernel's `exp(+i omega0 t)` on the grid's own `t_fine`, the centred fine time axis `t_n = (n - n_to/2) dt_fine`, read-only and C-contiguous as `translate.crystal_envelope.carrier_samples` returns it, the conjugate of the optics convention's factor, since the kernel holds the envelope as `A exp(+i omega0 t)`; a pure phase, its modulus 1 within 4 `eps`. `None` (the default) on a field grid, which resolves the carrier. The problem's own validation requires it, of exactly `grids.n_to` samples, when `grid_kind` is `"envelope"`, and refuses it on a field grid |
+| `kerr_harmonics` | `bool` | whether the Kerr term's two carrier-harmonic groups are formed on an envelope grid: the third-harmonic group `2 omega0` above the carrier and the doubly conjugated group `2 omega0` below it; `False` skips both. `True` (the default) and the only value the problem's validation admits on a field grid, whose real cubic is evaluated whole, and without a Kerr term (`chi3` 0); `False` only on an envelope grid whose groups lie wholly off the active band, `3 l > h` in the absolute bins of the `chi3` row; a `bool`, not a NumPy bool |
 
 **How a stage is evaluated, and why `device_ready` exists.** Three of the quantities a
 stage needs are *arrays* that depend on z — the propagator's exponent ΔΦ, the response
