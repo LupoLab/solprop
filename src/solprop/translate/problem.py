@@ -62,7 +62,7 @@ from solprop.spatial_absorber import (
     SpatialAbsorberDesign,
 )
 from solprop.stats import StatsSpec
-from solprop.stats.catalogue import crystal_refusal
+from solprop.stats.catalogue import CATALOGUE, crystal_refusal
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.settings import StepperSettings
@@ -2356,12 +2356,21 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
 def _refuse_crystal_statistics(stats: StatsSpec, kind: CrystalKind) -> None:
     """Refuse a statistic the crystal route does not admit (SEP 8 section 6.5), by name.
 
-    And any periodic statistic: nothing routes the between-planes channel to the
+    And a windowed statistic asked for with no energy window: the other routes refuse
+    it as they collect it, with this text, and the crystal route's collector is its
+    own. And any periodic statistic: nothing routes the between-planes channel to the
     crystal statistics yet.
     """
     refusal = crystal_refusal(stats.names, kind)
     if refusal is not None:
         raise TranslationError(refusal)
+    for name in stats.names:
+        if "windows" in CATALOGUE[name].requires and stats.n_windows == 0:
+            msg = (
+                f"the {name!r} statistic needs at least one energy window: give "
+                "StatsSpec(energy_windows=...) a row (omega_low, omega_high) in rad/s"
+            )
+            raise TranslationError(msg)
     if stats.periodic:
         msg = (
             "periodic statistics on the crystal route are not built in SEP 8 Phase 1; "

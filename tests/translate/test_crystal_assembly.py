@@ -57,6 +57,7 @@ from solprop.translate import crystal_assembly as assembly
 from solprop.translate.linop import walk_off_buckets
 from solprop.translate.problem import LOG_DBL_MAX, _walk_arrays, validate_run
 from solprop.translate.routes import CrystalKind, crystal_tables_of
+from solprop.translate.run_request import describe_run
 from solprop.translate.transverse import checked_design, resolve_transverse
 
 _THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none yet
@@ -802,6 +803,29 @@ def test_assemble_crystal_refuses_a_windowed_statistic_without_a_window(
         kind, stats_spec=StatsSpec(names=(name,), energy_windows=windows)
     )
     assert problem.shape[1] == 2
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("name", ["energy_window", "peak_power_window"])
+def test_validate_run_refuses_a_windowed_crystal_statistic_without_a_window(kind, name):
+    # SEP 8 section 6.5: a request built for an assembled problem without the
+    # assembler, as a backend's caller may, meets the same refusal at validation;
+    # unrefused, the run would fail in the file writer on a dataset with no rows.
+    problem, request = _assemble(kind)
+    asked = describe_run(request.stepper, stats=StatsSpec(names=("energy", name)))
+    with pytest.raises(TranslationError) as refused:
+        validate_run(problem, asked)
+    assert str(refused.value) == (
+        f"the {name!r} statistic needs at least one energy window: give "
+        "StatsSpec(energy_windows=...) a row (omega_low, omega_high) in rad/s"
+    )
+    windows = np.array([[2.0e15, 3.0e15]])
+    validate_run(
+        problem,
+        describe_run(
+            request.stepper, stats=StatsSpec(names=(name,), energy_windows=windows)
+        ),
+    )
 
 
 @pytest.mark.parametrize("kind", _KINDS)
