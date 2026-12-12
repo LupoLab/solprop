@@ -36,7 +36,7 @@ import math
 import numbers
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, final
+from typing import Literal, TypeIs, final
 
 import numpy as np
 from jaxtyping import Float
@@ -308,7 +308,7 @@ def _band_weight_values(weight: object, count: int) -> list[float]:
     return values
 
 
-def _real(value: object) -> bool:
+def _real(value: object) -> TypeIs[numbers.Real]:
     """Whether `value` is a real number other than a bool."""
     return isinstance(value, numbers.Real) and not isinstance(value, bool | np.bool_)
 
