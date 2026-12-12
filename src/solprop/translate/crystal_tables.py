@@ -32,6 +32,11 @@ from solprop.translate.modal import Transform
 
 __all__ = ["CrystalTables", "plane_wave_transform"]
 
+# The largest product margin with a Kerr term, the cubic product's limit of exact
+# dealiasing: SEP 8 section 6.7's one-half rule, the counterpart of the quadratic's two
+# thirds (`solprop.crystal.thresholds.PRODUCT_LIMIT`).
+_KERR_PRODUCT_LIMIT = 0.5
+
 
 @dataclass(frozen=True, eq=False)
 class CrystalTables:
@@ -86,6 +91,11 @@ class CrystalTables:
         The frame as requested.
     thresholds : solprop.crystal.CrystalThresholds
         The thresholds the tables were built with.
+    chi3 : float, optional
+        The coefficient of the isotropic instantaneous Kerr term
+        ``P = eps0 chi3 (E.E) E`` on the laboratory field (SEP 8 section 4.10), m^2/V^2,
+        finite and real, of either sign; ``0.0``, the default, for none. Nonzero only
+        with a product margin of at most one half (SEP 8 section 6.7).
 
     Raises
     ------
@@ -131,6 +141,7 @@ class CrystalTables:
     gauge_rule: str
     frame: CrystalFrame
     thresholds: CrystalThresholds
+    chi3: float = 0.0
 
     def __post_init__(self) -> None:
         """Check the tables on construction (:meth:`validate`).
@@ -147,8 +158,9 @@ class CrystalTables:
 
         Shapes, dtypes, frozen storage and finiteness; the field map exactly zero off
         the mask; the rates' signs; the anchor on an admitted bin; the gauge rule; the
-        frame's and thresholds' types; and the product box reproduced exactly from
-        `q` and the thresholds' product margin.
+        frame's and thresholds' types; the product box reproduced exactly from `q` and
+        the thresholds' product margin; and the Kerr coefficient finite and real, and
+        zero unless that margin is at most one half.
 
         Raises
         ------
@@ -202,6 +214,7 @@ class CrystalTables:
         self._check_anchor(n_omega)
         self._check_records()
         self._check_product_box()
+        self._check_chi3()
 
     def _check_field_map(self) -> tuple[int, int]:
         """Check the field map, whose shape sets ``(n_modes, n_omega)``."""
@@ -279,6 +292,28 @@ class CrystalTables:
             msg = (
                 f"CrystalTables.product_box disagrees in {disagree} of "
                 f"{inside.size} columns with |q| <= {margin!r} max|q| per axis"
+            )
+            raise TranslationError(msg)
+
+    def _check_chi3(self) -> None:
+        """Check the Kerr coefficient, and the transverse margin its products need.
+
+        A cubic product of a band ``|k| <= K`` on an axis of largest wavenumber
+        ``k_max`` reaches ``3K`` and is stored at ``3K - 2 k_max``, outside the band
+        exactly when ``K <= k_max / 2`` (SEP 8 section 6.7). A ``bool``, a complex
+        number or an array is refused, never truncated.
+        """
+        chi3 = self.chi3
+        if not (_is_real(chi3) and math.isfinite(chi3)):
+            msg = f"CrystalTables.chi3 must be a finite real number, got {chi3!r}"
+            raise TranslationError(msg)
+        margin = self.thresholds.product_margin
+        if chi3 != 0.0 and margin > _KERR_PRODUCT_LIMIT:
+            msg = (
+                f"CrystalTables.chi3 is {chi3!r} with a product margin of {margin!r}: "
+                "a cubic Kerr product folds back into the band beyond one half of each "
+                "transverse axis (the one-half rule); state product_margin <= "
+                f"{_KERR_PRODUCT_LIMIT!r}"
             )
             raise TranslationError(msg)
 

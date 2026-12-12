@@ -1071,6 +1071,7 @@ CRYSTAL_TABLES_FIELDS = (
     "gauge_rule",
     "frame",
     "thresholds",
+    "chi3",
 )
 """The crystal route's leaf (SEP 8 section 6.5), its fields in order."""
 CRYSTAL_KINDS = ("plane_wave", "line", "cartesian")

@@ -13,6 +13,7 @@ import pytest
 from crystal_route_cases import (
     ANCHOR_BIN,
     LENGTH,
+    THRESHOLDS,
     TIME_GRID,
     hand_tables,
 )
@@ -77,6 +78,14 @@ MUTATIONS = {
     "gauge_rule": ("gauge_rule", lambda t: "sep8-another-rule"),
     "frame": ("frame", lambda t: "slow"),
     "thresholds": ("thresholds", lambda t: {"product_margin": 0.5}),
+    "chi3 NaN": ("chi3", lambda t: np.nan),
+    "chi3 infinite": ("chi3", lambda t: -np.inf),
+    "chi3 complex": ("chi3", lambda t: 1e-22 + 0j),
+    "chi3 NumPy complex": ("chi3", lambda t: np.complex128(1e-22)),
+    "chi3 bool": ("chi3", lambda t: True),
+    "chi3 array": ("chi3", lambda t: np.array(1e-22)),
+    "chi3 vector": ("chi3", lambda t: np.array([1e-22])),
+    "chi3 string": ("chi3", lambda t: "1e-22"),
 }
 
 
@@ -178,6 +187,43 @@ def test_crystal_tables_validation_holds_no_copy_of_the_field_map():
     finally:
         tracemalloc.stop()
     assert peak <= 8 * n_modes * n_omega, peak / (n_modes * n_omega)
+
+
+def test_crystal_tables_kerr_coefficient_defaults_to_none_and_keeps_real_values():
+    """SEP 8 6.5 item 7: the Kerr coefficient is a real number, zero for none.
+
+    It is the last field and has a default, so that tables built without it carry
+    none. A negative value (a self-defocusing medium) and a NumPy float are real
+    coefficients and are kept as given.
+    """
+    assert hand_tables("line").chi3 == 0.0
+    for chi3 in (5e-22, -5e-22, np.float64(5e-22), 0.0):
+        tables = hand_tables("cartesian", chi3=chi3)
+        assert tables.chi3 is chi3
+    refused = hand_tables("line")
+    object.__setattr__(refused, "chi3", 1e-22 + 0j)
+    with pytest.raises(
+        TranslationError, match=r"finite real number, got \(1e-22\+0j\)"
+    ):
+        refused.validate()
+
+
+def test_crystal_tables_refuse_kerr_above_the_one_half_margin():
+    """SEP 8 6.7: a cubic product needs the margin at most one half on each axis.
+
+    Without a Kerr coefficient the quadratic's limit holds; with one, 0.5 is admitted
+    and the next float above it is refused by name with the value and the remedy.
+    """
+    above = float(np.nextafter(0.5, 1.0))
+    wide = dataclasses.replace(THRESHOLDS, product_margin=above)
+    assert hand_tables("plane_wave", thresholds=wide).chi3 == 0.0
+    assert hand_tables("plane_wave", chi3=5e-22).thresholds.product_margin == 0.5
+    message = (
+        rf"CrystalTables\.chi3 is 5e-22 with a product margin of {above!r}.*one-half "
+        r"rule.*product_margin <= 0\.5"
+    )
+    with pytest.raises(TranslationError, match=message):
+        hand_tables("plane_wave", thresholds=wide, chi3=5e-22)
 
 
 def test_crystal_tables_anchor_and_frame_are_kept():

@@ -160,6 +160,7 @@ read-only, C-contiguous and finite; columns are the transform's, one on the plan
 | `gauge_rule` | `str` | the gauge and labelling rule, equal to `crystal.GAUGE_RULE` |
 | `frame` | `CrystalFrame` | the frame as requested: a branch at a wavelength or a group delay |
 | `thresholds` | `CrystalThresholds` | the SEP 8 Appendix E thresholds the tables were built with |
+| `chi3` | `float` | m²/V²: the coefficient of the isotropic instantaneous Kerr term `P = eps0 chi3 (E.E) E` on the laboratory field, finite and real, either sign; `0.0` (the default) for none, and nonzero only with a `product_margin` of at most 1/2 (SEP 8 §6.7) |
 
 **How a stage is evaluated, and why `device_ready` exists.** Three of the quantities a
 stage needs are *arrays* that depend on z — the propagator's exponent ΔΦ, the response
