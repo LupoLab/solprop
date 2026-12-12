@@ -1100,7 +1100,7 @@ def _kerr(chi3: float | None, *, space=None, indices=(1.66, 1.55)) -> Simulation
     pulse = _pulse()
     return _build(
         PlaneWaveGrid() if space is None else space,
-        uniaxial_medium(*indices, MEDIUM.d, chi3=chi3),
+        uniaxial_medium(indices[0], indices[1], MEDIUM.d, chi3=chi3),
         ORIENTATION,
         CrystalLaunch.ordinary(pulse if space is None else SpatialPulse(pulse, 60e-6)),
         thresholds=KERR_TEST_THRESHOLDS,
