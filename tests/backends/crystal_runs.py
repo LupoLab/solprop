@@ -10,7 +10,11 @@ thresholds of ``backends/crystal_cases.py``; :func:`run_final` runs it on the
 reference backend. The readers reconstruct fields with NumPy alone, independently of
 the backend's pass:
 
-- :func:`quasi_cw_launch` builds the branch amplitudes of a Gaussian pulse;
+- :func:`quasi_cw_launch` builds the branch amplitudes of a Gaussian pulse,
+  :func:`both_branch_pulses` one on each branch and :func:`sum_launches` several
+  together;
+- :func:`d22_medium` is the ``d22`` crystal and :func:`extraordinary_index` the
+  extraordinary index of a uniaxial one;
 - :func:`band` selects the bins of a frequency band;
 - :func:`branch_signal` returns one branch's optics-convention analytic signal at each
   node;
@@ -33,6 +37,7 @@ import numpy as np
 import scipy.signal
 
 from backends.crystal_cases import TEST_THRESHOLDS
+from builders import uniaxial_medium
 from sessions.executors import IDENTITY
 from sessions.runs import final_field
 from solprop.backends.export import ExportRecipe
@@ -47,6 +52,7 @@ from solprop.crystal import (
 )
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
+from solprop.physdata.glasses import GlassIndex
 from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stepper import FixedSchedule, PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
@@ -64,16 +70,20 @@ __all__ = [
     "CrystalCase",
     "LaunchSpec",
     "band",
+    "both_branch_pulses",
     "branch_signal",
     "centroid",
     "crystal_case",
+    "d22_medium",
     "energy",
+    "extraordinary_index",
     "nonlinear_grid",
     "peak_amplitude",
     "peak_ratio",
     "quasi_cw_launch",
     "run_final",
     "second_moment",
+    "sum_launches",
     "with_method",
 ]
 
@@ -258,6 +268,71 @@ def quasi_cw_launch(
         return launch
 
     return spec
+
+
+def sum_launches(*specs: LaunchSpec) -> LaunchSpec:
+    """Return the launch spec of several launches together."""
+
+    def spec(
+        admitted: np.ndarray,
+        box: np.ndarray,
+        grid: FieldGrid,
+        space: PlaneWaveGrid | FreeGrid,
+    ) -> np.ndarray:
+        return np.sum([each(admitted, box, grid, space) for each in specs], axis=0)
+
+    return spec
+
+
+def both_branch_pulses(*, fwhm: float, wavelength: float = 1030e-9) -> LaunchSpec:
+    """Return a pulse on each branch, 75 um waist, 1e7 V/m peak, zero phase.
+
+    The two are built alike (:func:`quasi_cw_launch`): `fwhm` is the intensity FWHM,
+    s, and `wavelength` the carrier's, m.
+    """
+    ordinary, extraordinary = (
+        quasi_cw_launch(
+            branch=branch,
+            wavelength=wavelength,
+            fwhm=fwhm,
+            peak_field=1e7,
+            waist=75e-6,
+        )
+        for branch in (0, 1)
+    )
+
+    def spec(
+        admitted: np.ndarray,
+        box: np.ndarray,
+        grid: FieldGrid,
+        space: PlaneWaveGrid | FreeGrid,
+    ) -> np.ndarray:
+        return ordinary(admitted, box, grid, space) + extraordinary(
+            admitted, box, grid, space
+        )
+
+    return spec
+
+
+def d22_medium(
+    n_o: float | GlassIndex = 1.66, n_e: float = 1.55, *, d22: float = 2e-12
+) -> CrystalMedium:
+    """A uniaxial crystal with ``d22`` alone (m/V; 2 pm/V is a test value).
+
+    ``d22`` drives ``P_y`` from ``E_y^2`` only. The ordinary field is ``y`` and the
+    extraordinary field has no ``y`` component at ``q = 0`` with the optic axis in the
+    xz plane, so on the plane wave the only product is ``o + o -> o``.
+    """
+    d = np.zeros((3, 6))
+    d[1, 1] = d22
+    return uniaxial_medium(n_o, n_e, d)
+
+
+def extraordinary_index(n_o: float, n_e: float, theta: float) -> float:
+    """The extraordinary index of a wave normal at `theta` (rad) from the optic axis."""
+    return 1.0 / math.sqrt(
+        math.cos(theta) ** 2 / n_o**2 + math.sin(theta) ** 2 / n_e**2
+    )
 
 
 def run_final(case: CrystalCase, *, export: ExportRecipe = IDENTITY) -> np.ndarray:

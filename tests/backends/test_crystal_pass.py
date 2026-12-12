@@ -67,6 +67,8 @@ def _built(kind, off_mask=False):
     shape = (tables.admitted.shape[0], 2, tables.admitted.shape[1])
     state = AMPLITUDE * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
     state = np.where(tables.admitted[:, None, :], state, 0.0)
+    # Shared by every test of the case: read-only, so that no test can change another's.
+    state.setflags(write=False)
     return problem, tables, state
 
 

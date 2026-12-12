@@ -53,16 +53,18 @@ from backends.crystal_cases import (
 )
 from backends.crystal_runs import (
     CrystalCase,
-    LaunchSpec,
     band,
     branch_signal,
     crystal_case,
+    d22_medium,
     energy,
+    extraordinary_index,
     nonlinear_grid,
     peak_amplitude,
     peak_ratio,
     quasi_cw_launch,
     run_final,
+    sum_launches,
 )
 from bounds import assert_within, fft_bound, gamma
 from builders import biaxial_medium, one_pole_index, uniaxial_medium
@@ -131,13 +133,6 @@ def _product_width(*fwhms: float) -> float:
     return 2.0 * math.sqrt(2.0 * b * math.log(2.0))
 
 
-def _d22_medium(n_o: float | GlassIndex = 1.66, n_e: float = 1.55) -> CrystalMedium:
-    """``d22`` alone: ``P_y`` from ``E_y^2``, ``o + o -> o`` at ``q = 0``."""
-    d = np.zeros((3, 6))
-    d[1, 1] = D_ELEMENT
-    return uniaxial_medium(n_o, n_e, d)
-
-
 def _type_one_medium(n_o: float, n_e: float) -> CrystalMedium:
     """``d12 = d26`` alone: ``o + o -> e`` and ``e - o -> o`` at ``q = 0``.
 
@@ -150,30 +145,9 @@ def _type_one_medium(n_o: float, n_e: float) -> CrystalMedium:
     return uniaxial_medium(n_o, n_e, d)
 
 
-def _n_theta(n_o: float, n_e: float, theta: float) -> float:
-    """The extraordinary index of a wave normal at `theta` from the optic axis."""
-    return 1.0 / math.sqrt(
-        math.cos(theta) ** 2 / n_o**2 + math.sin(theta) ** 2 / n_e**2
-    )
-
-
 def _ordinary_branch(n_o: float, n_e: float, theta: float) -> int:
     """The ordinary branch's index: the branches are ordered slow first."""
-    return 0 if n_o >= _n_theta(n_o, n_e, theta) else 1
-
-
-def _sum(*specs: LaunchSpec) -> LaunchSpec:
-    """The launch of several pulses together."""
-
-    def spec(
-        admitted: np.ndarray,
-        box: np.ndarray,
-        grid: FieldGrid,
-        space: PlaneWaveGrid | FreeGrid,
-    ) -> np.ndarray:
-        return np.sum([each(admitted, box, grid, space) for each in specs], axis=0)
-
-    return spec
+    return 0 if n_o >= extraordinary_index(n_o, n_e, theta) else 1
 
 
 def _bin(case: CrystalCase, omega: float) -> int:
@@ -196,7 +170,7 @@ def _vector_bound(n_o: float, n_e: float, theta: float) -> float:
     ``||K|| / gap``, ``n_hi / |n_o - n(theta)|`` at ``q = 0`` in index units (92 at
     theta = 0.4 and 157 at 0.3 for indices 1.66 and 1.55). Measured: 2e-16 to 4e-16.
     """
-    gap = abs(n_o - _n_theta(n_o, n_e, theta))
+    gap = abs(n_o - extraordinary_index(n_o, n_e, theta))
     return gamma(64) * max(1.0, max(n_o, n_e) / gap)
 
 
@@ -339,7 +313,7 @@ def _type_one_coupling(case: CrystalCase, *, n_o: float, n_e: float, theta: floa
         e_1=_vector(case, ordinary, OMEGA_1),
         e_2=_vector(case, ordinary, OMEGA_1),
     )
-    n_theta = _n_theta(n_o, n_e, theta)
+    n_theta = extraordinary_index(n_o, n_e, theta)
     magnitude = D_ELEMENT * math.cos(theta) * n_theta**1.5 / n_o**3
     return _signed(magnitude, tabulated, bound=_vector_bound(n_o, n_e, theta))
 
@@ -365,7 +339,7 @@ def _shg_reading(theta: float, length: float):
     fundamental = (ordinary, band(case.grid, *_FUNDAMENTAL_BAND))
     harmonic = (1 - ordinary, band(case.grid, *_HARMONIC_BAND))
     coupling = _type_one_coupling(case, n_o=n_o, n_e=n_e, theta=theta)
-    n_theta = _n_theta(n_o, n_e, theta)
+    n_theta = extraordinary_index(n_o, n_e, theta)
     mismatch = 2.0 * OMEGA_1 * (n_theta - n_o) / C
     walk_off = (n_theta - n_o) / C
     return case, state, fundamental, harmonic, coupling, mismatch, walk_off
@@ -393,13 +367,10 @@ def _walk_off_factor(*, mismatch: float, walk_off: float, length: float) -> comp
             * complex(math.cos(mismatch * s), math.sin(mismatch * s))
         )
 
-    def integral(function: Callable[[float], complex]) -> complex:
-        real = quad(lambda s: function(s).real, 0.0, length, epsabs=0.0, epsrel=1e-13)
-        imag = quad(lambda s: function(s).imag, 0.0, length, epsabs=0.0, epsrel=1e-13)
-        return complex(real[0], imag[0])
-
-    plain = integral(lambda s: complex(math.cos(mismatch * s), math.sin(mismatch * s)))
-    return integral(integrand) / plain
+    plain = _complex_integral(
+        lambda s: complex(math.cos(mismatch * s), math.sin(mismatch * s)), length
+    )
+    return _complex_integral(integrand, length) / plain
 
 
 @pytest.mark.parametrize(("theta", "length"), _SINC_CASES)
@@ -492,7 +463,7 @@ def _type_two_coupling_magnitude() -> float:
     n_e^2``, so ``|C| = d n(theta)^3 sin(2 theta) / (n_o^2.5 n_e^2)``: 7.44e-13 m/V.
     The factor 2 is the doubled cross-component product.
     """
-    n_theta = _n_theta(1.66, 1.55, _TYPE_TWO_THETA)
+    n_theta = extraordinary_index(1.66, 1.55, _TYPE_TWO_THETA)
     return (
         D_ELEMENT * n_theta**3 * math.sin(2.0 * _TYPE_TWO_THETA) / (1.66**2.5 * 1.55**2)
     )
@@ -530,7 +501,7 @@ def _type_two_run(
         PlaneWaveGrid(),
         _type_two_medium(),
         CrystalOrientation.from_wave_normal(_TYPE_TWO_THETA, 0.0),
-        _sum(*launches),
+        sum_launches(*launches),
         frame=CrystalFrame.branch(frame_label, wavelength=WAVELENGTH),
         length=_TYPE_TWO_LENGTH,
         steps=_SINC_STEPS,
@@ -575,7 +546,7 @@ def test_type_two_sum_frequency():
         tabulated,
         bound=_vector_bound(n_o, n_e, theta),
     )
-    n_theta = _n_theta(n_o, n_e, theta)
+    n_theta = extraordinary_index(n_o, n_e, theta)
     mismatch = OMEGA_1 * (n_theta - n_o) / C
     walk_off = (n_theta - n_o) / C
     fundamental = band(case.grid, *_FUNDAMENTAL_BAND)
@@ -657,7 +628,7 @@ def test_shg_with_positive_mismatch():
         tabulated,
         bound=_vector_bound(n_o, n_e, theta),
     )
-    n_theta = _n_theta(n_o, n_e, theta)
+    n_theta = extraordinary_index(n_o, n_e, theta)
     mismatch = 2.0 * OMEGA_1 * (n_o - n_theta) / C
     assert mismatch > 0.0
     fundamental = (_EXTRAORDINARY, band(case.grid, *_FUNDAMENTAL_BAND))
@@ -710,9 +681,9 @@ def _sfg_run() -> tuple[CrystalCase, np.ndarray]:
     """1030 nm and 1550 nm pulses of 300 fs at 1e7 V/m over 20 um, 8 steps."""
     case = crystal_case(
         PlaneWaveGrid(),
-        _d22_medium(),
+        d22_medium(),
         CrystalOrientation.from_wave_normal(0.4, 0.0),
-        _sum(
+        sum_launches(
             quasi_cw_launch(
                 branch=0,
                 wavelength=WAVELENGTH,
@@ -802,7 +773,7 @@ def test_undepleted_sfg():
     # compared amplitudes at second order, (Gamma L)^2 = 3.6e-6 with
     # Gamma = omega_3 C peak / c = 94 1/m; the pulse adds nothing at first order at a
     # symmetric peak without walk-off. 1e-5 is three times that bound (measured
-    # -4.5e-7 in magnitude and 1.5e-10 rad in phase).
+    # -4.5e-7 in magnitude and 1.1e-10 rad in phase).
     assert abs(measured) == pytest.approx(abs(expected), rel=1e-5, abs=0.0)
     assert abs(np.angle(measured / expected)) < 1e-5
 
@@ -820,7 +791,7 @@ def _depletion_run() -> tuple[CrystalCase, np.ndarray]:
     """A 150 fs pulse at 1030 nm in the d22 medium, Gamma L = 1 over 100 um."""
     case = crystal_case(
         PlaneWaveGrid(),
-        _d22_medium(),
+        d22_medium(),
         CrystalOrientation.from_wave_normal(0.4, 0.0),
         quasi_cw_launch(
             branch=0,
@@ -953,12 +924,12 @@ def _opa_pump_field() -> float:
 def _opa_run(*, dispersive: bool) -> tuple[CrystalCase, np.ndarray]:
     """A 515 nm pump and an 800 nm seed of 1e-4 of its field, 400 fs, 64 steps."""
     pump = _opa_pump_field()
-    medium = _d22_medium(_one_pole() if dispersive else 1.66)
+    medium = d22_medium(_one_pole() if dispersive else 1.66)
     case = crystal_case(
         PlaneWaveGrid(),
         medium,
         CrystalOrientation.from_wave_normal(0.4, 0.0),
-        _sum(
+        sum_launches(
             quasi_cw_launch(
                 branch=0,
                 wavelength=_PUMP_WAVELENGTH,
@@ -1107,9 +1078,9 @@ def _degenerate_run(quadrature: int) -> tuple[CrystalCase, np.ndarray]:
     """A 515 nm pump and a 1030 nm seed of 1e-4 of its field, 150 fs, 64 steps."""
     case = crystal_case(
         PlaneWaveGrid(),
-        _d22_medium(),
+        d22_medium(),
         CrystalOrientation.from_wave_normal(0.4, 0.0),
-        _sum(
+        sum_launches(
             quasi_cw_launch(
                 branch=0,
                 wavelength=_PUMP_WAVELENGTH,
@@ -1240,7 +1211,7 @@ def _cascade_reading(n_o: float, n_e: float, theta: float):
     # smallest phase measured. The launch stands for the linear run.
     phase = float(np.angle(first / _CASCADE_FIELD) - _LAUNCH_PHASE)
     coupling = _type_one_coupling(case, n_o=n_o, n_e=n_e, theta=theta)
-    mismatch = 2.0 * OMEGA_1 * (_n_theta(n_o, n_e, theta) - n_o) / C
+    mismatch = 2.0 * OMEGA_1 * (extraordinary_index(n_o, n_e, theta) - n_o) / C
     return phase, coupling, mismatch
 
 
@@ -1288,9 +1259,19 @@ def test_cascaded_phase_sign_and_scaling(name):
     # Envelope: the walk-off term above (6e-4) and the conversion's second-order
     # correction to this first-order law, which the two-wave ODE holds: ODE / law - 1
     # = -8.8e-5, -1.16e-3 and -7.5e-4 here, 2 to 8 (omega_1 C a_1 / (c dk))^2;
-    # together at most 1.8e-3. Measured -3.9e-4, -8.8e-4 and -1.0e-3.
+    # together at most 1.76e-3 over the three cases. 2e-3 is that envelope rounded
+    # up, not a margin over it: the departure is deterministic physics (no rounding
+    # enters at this level), so it cannot move between platforms, only with the grid,
+    # the step or the case. Measured -3.9e-4, -8.8e-4 and -1.0e-3 (0.22 to 0.58 of
+    # 1.76e-3).
     finite = 1.0 - math.sin(mismatch * _CASCADE_LENGTH) / (mismatch * _CASCADE_LENGTH)
-    assert phase == pytest.approx(rate * _CASCADE_LENGTH * finite, rel=2e-3, abs=0.0)
+    law = rate * _CASCADE_LENGTH * finite
+    assert phase == pytest.approx(law, rel=2e-3, abs=0.0)
+    # Per case, the conversion term is the ODE's own, so the envelope is that term
+    # plus the walk-off's 6e-4 of the phase: 6.9e-4, 1.76e-3 and 1.35e-3, against
+    # measured departures of 0.56, 0.50 and 0.76 of them.
+    held = reference / law
+    assert abs(phase / law - 1.0) <= abs(held - 1.0) + 6e-4 * abs(held)
 
 
 # Medium tier: on a fresh worker it makes two 64-step runs of its own, 1.06 s, and 32
@@ -1309,10 +1290,11 @@ def test_cascaded_phase_scales_as_one_over_the_mismatch():
             mismatch * _CASCADE_LENGTH
         )
         scaled.append(phase * mismatch / coupling**2 / finite)
-    # Envelope: each is within 1.8e-3 of the law (the walk-off and conversion terms
+    # Envelope: each is within 1.76e-3 of the law (the walk-off and conversion terms
     # above; measured -3.9e-4 and -8.8e-4), and the conversion term has one sign at
     # both angles (the ODE's -8.8e-5 and -1.16e-3), so their difference stays below
-    # the larger; 2e-3 (measured 4.9e-4).
+    # the larger, 1.76e-3; 2e-3 is that envelope rounded up, and the departure is
+    # deterministic, not rounding (measured 4.9e-4, 0.28 of the envelope).
     assert scaled[0] == pytest.approx(scaled[1], rel=2e-3, abs=0.0)
 
 
@@ -1345,7 +1327,7 @@ _ORDINARY = 0
 def _mixed_tensor() -> np.ndarray:
     """``d22`` and ``d12 = d26``, each :data:`D_ELEMENT`, Kleinman-symmetric.
 
-    ``d22`` drives ``o + o -> o`` (:func:`_d22_medium`), ``d12`` ``o + o -> e`` and
+    ``d22`` drives ``o + o -> o`` (:func:`d22_medium`), ``d12`` ``o + o -> e`` and
     ``d26`` its back-conversion (:func:`_type_one_medium`).
     """
     d = np.zeros((3, 6))
@@ -1707,7 +1689,9 @@ def test_energy_is_conserved_with_source_off_the_mask():
     # dk = 0 and these ratios at dk h of 0.2 to 2). A conservation defect would leave
     # a floor that does not fall with the step: the two-level check below catches
     # one above |drift(32)| / 2^5 = 1.2e-10. The bound on drift(32) is empirical,
-    # 27 times the measured value.
+    # not an envelope: no truncation constant of the scheme is at hand, and it was
+    # set at 27 times the value measured, 3.7e-9. It only guards against a gross
+    # change; the claim, no floor, is carried by the two-level check.
     assert abs(drift_coarse) < 1e-7
     assert abs(drift) <= abs(drift_coarse) / 2**5
 
@@ -1748,7 +1732,7 @@ def _off_mask_case(steps: int) -> CrystalCase:
         FreeGrid(2.5e-6, 16, 2.5e-6, 8),
         uniaxial_medium(1.6, 1.5, _mixed_tensor()),
         CUTOFF_ORIENTATION,
-        _sum(*pulses),
+        sum_launches(*pulses),
         frame=FRAME,
         length=_OFF_MASK_LENGTH,
         steps=steps,
@@ -1779,10 +1763,13 @@ def test_energy_is_conserved_with_in_band_source_off_the_mask():
     drift_coarse, _ = _energy_drift(coarse)
     drift, state = _energy_drift(fine)
     weights = energy_weights(fine.grid.n_omega, fine.grid.dt, kind="field")
-    # The state stays on M, exactly (class P). This catches a missing mask on the
-    # accepted state; it cannot catch a projection that leaks source off M, since
-    # nothing off M feeds back and the mask removes it, so the drift does not see it
-    # either: the pass's own test that the source is exactly zero off M covers that.
+    # The state stays on M, exactly (class P). This records that the run stays on M;
+    # it cannot catch a missing mask on the accepted state, since in a lossless run
+    # nothing puts content off M (the propagator is diagonal per sample, the source
+    # is projected through the field map, which is zero off M, and the launch is
+    # masked at load), and the drift does not see one either. The finish's mask is
+    # held by `test_finish_and_split_hold_the_mask`, and a projection leaking source
+    # off M by the pass's own test that the source is exactly zero off M.
     assert off_mask_energy(state, fine.tables, weights) == 0.0
     # Energy moves: 1.6e-3 of it ends outside the two pulses' bands (+-15 % in
     # wavelength), where the launch holds 6.4e-7.
@@ -1799,9 +1786,12 @@ def test_energy_is_conserved_with_in_band_source_off_the_mask():
     # (an inference from a model of the coupled-wave equations). A conservation
     # defect would leave a floor that does not fall with the step: the two-level
     # check catches one above |drift(32)| / 2^5 = 1.1e-11. The bound on drift(32) is
-    # empirical, 28 times the measured value. The final state reaches 1.2e-3 of its
-    # peak where the fine time window is below one (ringing of light generated at
-    # the mask's edge); harmless, as the fall to 2.4e-14 at 128 steps shows.
+    # empirical, not an envelope: no truncation constant of the scheme is at hand,
+    # and it was set at 28 times the value measured, 3.6e-10. It only guards against
+    # a gross change; the claim, no floor, is carried by the two-level check. The
+    # final state reaches 1.2e-3 of its peak where the fine time window is below one
+    # (ringing of light generated at the mask's edge); harmless, as the fall to
+    # 2.4e-14 at 128 steps shows.
     assert abs(drift_coarse) < 1e-8
     assert abs(drift) <= abs(drift_coarse) / 2**5
 
@@ -1900,19 +1890,22 @@ def test_energy_identity_through_the_workspace():
     # and the field has both the ordinary (y) and the extraordinary (x, z)
     # components at both frequencies, so the total sees the tensor's symmetry: with
     # a field along one axis any d is Kleinman-symmetric on it. A non-Kleinman error
-    # of 1e-9 of the largest element at Voigt [0, 1], [1, 5], [0, 5], [1, 0],
-    # [1, 3], [2, 1], [1, 4], [0, 3] or [2, 5] gives a total of 5.6e-10 down to
-    # 2.5e-12 of the magnitudes, above the bound (1.6e-12). Not detected: elements
-    # the populated fields barely reach ([1, 2] and [2, 3] at 1.3e-13; [0, 2],
-    # [0, 4], [2, 0], [2, 4] below 5e-16); and the diagonal elements [0, 0], [1, 1],
-    # [2, 2], each its own Kleinman partner, so no vanishing-total test can detect an
-    # error in them.
+    # of 1e-9 of the largest element at the laboratory Voigt indices (of the tensor
+    # the pass contracts, `d_lab`, not the medium's principal-frame d) [0, 1],
+    # [1, 5], [0, 5], [1, 0], [1, 3], [2, 1], [1, 4], [0, 3] or [2, 5] gives a total
+    # of 5.6e-10 down to 2.5e-12 of the magnitudes, above the bound (1.6e-12): by 1.6
+    # times only at [0, 3] and [2, 5], where an error below about 6e-10 of the
+    # largest element is not caught. Not detected: elements the populated fields
+    # barely reach ([1, 2] and [2, 3] at 1.3e-13; [0, 2], [0, 4], [2, 0], [2, 4]
+    # below 5e-16); and the diagonal elements [0, 0], [1, 1], [2, 2], each its own
+    # Kleinman partner, so no vanishing-total test can detect an error in them. (A
+    # probe's measurements, not asserted here.)
     length = 1e-4
     case = crystal_case(
         FreeGrid(300e-6, 8, 300e-6, 4),
         uniaxial_medium(1.66, 1.55, _mixed_tensor()),
         CrystalOrientation.from_wave_normal(0.4, 0.0),
-        _sum(
+        sum_launches(
             quasi_cw_launch(
                 branch=0,
                 wavelength=WAVELENGTH,

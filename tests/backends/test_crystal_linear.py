@@ -37,9 +37,11 @@ from backends.crystal_runs import (
     branch_signal,
     centroid,
     crystal_case,
+    extraordinary_index,
     quasi_cw_launch,
     run_final,
     second_moment,
+    sum_launches,
 )
 from bounds import EPS, assert_within, fft_bound
 from builders import one_pole_index, uniaxial_medium
@@ -51,6 +53,10 @@ from solprop.crystal import (
     CrystalOrientation,
     masked_branches,
 )
+
+# Private, imported deliberately: FRAME_STEP's copy is tested against it, so that a
+# change to the frame's step cannot leave the tolerances it sets stale unnoticed.
+from solprop.crystal.frame import _OMEGA_STEP  # pyright: ignore[reportPrivateUsage]
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.physdata.glasses import GlassIndex
@@ -71,6 +77,9 @@ N_O, N_E, THETA = 1.66, 1.55, 0.4
 ORDINARY, EXTRAORDINARY = 0, 1
 """The branches at ``q = 0``: slow first, and ``n(theta) < n_o``."""
 
+N_THETA = extraordinary_index(N_O, N_E, THETA)
+"""The extraordinary index at ``q = 0``: 1.641805."""
+
 ORIENTATION = CrystalOrientation.from_wave_normal(THETA, 0.0)
 """The optic axis 0.4 rad from laboratory z, in the xz plane."""
 
@@ -81,7 +90,8 @@ FRAME_STEP = 1e-5
 """The relative frequency step of a branch frame's centred difference.
 
 Stated in SEP 8's Phase 1 report (The seam, choices where Part I is silent, item 3,
-the frame); it mirrors the private step of ``solprop/crystal/frame.py``.
+the frame); it copies the private step of ``solprop/crystal/frame.py``, and
+``test_frame_step_is_the_frames_own`` holds the copy to it.
 """
 
 FRAME_ROUNDING = 4.0 * EPS / FRAME_STEP
@@ -98,13 +108,6 @@ def _medium(
     n_o: float | GlassIndex = N_O, d: np.ndarray | None = None
 ) -> CrystalMedium:
     return uniaxial_medium(n_o, N_E, d)
-
-
-def _n_theta() -> float:
-    """The extraordinary index at ``q = 0``: 1.641805."""
-    return 1.0 / math.sqrt(
-        math.cos(THETA) ** 2 / N_O**2 + math.sin(THETA) ** 2 / N_E**2
-    )
 
 
 def _branches(
@@ -138,7 +141,7 @@ def _gradient(
     has no truncation error, only the rounding of two roots, ``eps k_z / h``.
     """
     medium = _medium()
-    h = step * _n_theta() * omega / C
+    h = step * N_THETA * omega / C
 
     def k_z(d_x, d_y):
         return _branches(medium, ORIENTATION, omega, q_x + d_x, q_y + d_y).k_z[
@@ -179,6 +182,13 @@ def _populated(state: np.ndarray, case: CrystalCase, *, branch: int):
 
 def _launch(case: CrystalCase) -> np.ndarray:
     return case.translation.problem.initial.field0
+
+
+def test_frame_step_is_the_frames_own():
+    # FRAME_ROUNDING, and through it the V-L2 and V-L3 tolerances, are set by the
+    # branch frame's step, which the library keeps private: the copy must follow it.
+    # (The private name is imported for this test alone.)
+    assert FRAME_STEP == _OMEGA_STEP
 
 
 def test_walk_off_follows_minus_grad_q_k_z():
@@ -269,9 +279,7 @@ def test_walk_off_follows_minus_grad_q_k_z():
     # run's shift, the phase rounding the centroid's tolerance already carries
     # (measured 3.1e-14).
     axis = ORIENTATION.rotation[:, 2]
-    tan_rho = (
-        _n_theta() ** 2 / 2.0 * (1.0 / N_E**2 - 1.0 / N_O**2) * math.sin(2.0 * THETA)
-    )
+    tan_rho = N_THETA**2 / 2.0 * (1.0 / N_E**2 - 1.0 / N_O**2) * math.sin(2.0 * THETA)
     walk = -math.copysign(tan_rho, float(axis[0]))
     assert_within(direction[0], walk, 1e-13, what="tan rho")
     assert_within(shift[0], walk * length, tolerance, what="walk-off against tan rho")
@@ -403,10 +411,10 @@ def test_extraordinary_pulse_arrives_by_its_group_delay(frame):
     shift = _time_centroid(
         run_final(case), case, branch=EXTRAORDINARY, bins=bins
     ) - _time_centroid(_launch(case), case, branch=EXTRAORDINARY, bins=bins)
-    expected = (_n_theta() - N_O) * length / C
+    expected = (N_THETA - N_O) * length / C
     assert expected < 0.0  # earlier: the extraordinary branch is the fast one
     tolerance = (
-        FRAME_ROUNDING * N_O / abs(_n_theta() - N_O) if frame == "branch" else 1e-11
+        FRAME_ROUNDING * N_O / abs(N_THETA - N_O) if frame == "branch" else 1e-11
     )
     assert_within(shift, expected, tolerance, what=f"group delay, {frame} frame")
 
@@ -483,20 +491,6 @@ def test_transverse_moments_refuse_the_plane_wave():
             moment(_launch(case), case, branch=ORDINARY)
 
 
-def _sum(*specs: LaunchSpec) -> LaunchSpec:
-    """The launch of several pulses together."""
-
-    def spec(
-        admitted: np.ndarray,
-        box: np.ndarray,
-        grid: FieldGrid,
-        space: PlaneWaveGrid | FreeGrid,
-    ) -> np.ndarray:
-        return np.sum([each(admitted, box, grid, space) for each in specs], axis=0)
-
-    return spec
-
-
 def test_changing_the_reference_shifts_every_band_by_the_group_delay_difference():
     """V-L3: changing the frame's branch moves every band by ``(beta1_o - beta1_e) L``.
 
@@ -510,7 +504,7 @@ def test_changing_the_reference_shifts_every_band_by_the_group_delay_difference(
     Measured 3.9e-9 on both pulses; tolerance 1.6e-8.
     """
     length = 300e-6
-    launch = _sum(
+    launch = sum_launches(
         quasi_cw_launch(
             branch=ORDINARY, wavelength=WAVELENGTH, fwhm=FWHM, peak_field=1.0
         ),
@@ -534,8 +528,8 @@ def test_changing_the_reference_shifts_every_band_by_the_group_delay_difference(
             )
             for branch, (low, high) in pulses
         ]
-    expected = (N_O - _n_theta()) * length / C
-    tolerance = 2.0 * FRAME_ROUNDING * N_O / abs(N_O - _n_theta())
+    expected = (N_O - N_THETA) * length / C
+    tolerance = 2.0 * FRAME_ROUNDING * N_O / abs(N_O - N_THETA)
     for index, (branch, _) in enumerate(pulses):
         moved = arrivals["extraordinary"][index] - arrivals["ordinary"][index]
         assert_within(moved, expected, tolerance, what=f"branch {branch}")

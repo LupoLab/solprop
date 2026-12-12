@@ -45,7 +45,9 @@ from backends.crystal_cases import (
 )
 from backends.crystal_runs import (
     CrystalCase,
+    both_branch_pulses,
     crystal_case,
+    d22_medium,
     energy,
     quasi_cw_launch,
     run_final,
@@ -175,23 +177,6 @@ def _absorbing(
     )
 
 
-def _both_branches(admitted, box, grid, space):
-    """A 10 fs pulse at 1030 nm on each branch, 75 um waist, 1e7 V/m peak."""
-    ordinary, extraordinary = (
-        quasi_cw_launch(
-            branch=branch,
-            wavelength=WAVELENGTH,
-            fwhm=10e-15,
-            peak_field=1e7,
-            waist=75e-6,
-        )
-        for branch in (0, 1)
-    )
-    return ordinary(admitted, box, grid, space) + extraordinary(
-        admitted, box, grid, space
-    )
-
-
 @functools.cache
 def _collared(
     kind: CrystalKind, scheme: AbsorberScheme, *, temporal: bool = True
@@ -201,7 +186,7 @@ def _collared(
         COLLAR_SPACES[kind],
         uniaxial_medium(1.66, 1.55),
         ORIENTATION,
-        _both_branches,
+        both_branch_pulses(fwhm=10e-15, wavelength=WAVELENGTH),
         frame=FRAME,
         length=LENGTH,
         steps=8,
@@ -816,13 +801,6 @@ SH_WAVELENGTH = WAVELENGTH / 2.0
 """The second harmonic of the 1030 nm pulse, m: inside the nonlinear grid's band."""
 
 
-def _d22_medium():
-    """Constant indices 1.66 and 1.55, ``d22 = 2 pm/V`` alone (a test value)."""
-    d = np.zeros((3, 6))
-    d[1, 1] = 2e-12
-    return uniaxial_medium(1.66, 1.55, d)
-
-
 def _fundamental_and_harmonic(admitted, box, grid, space):
     """150 fs ordinary pulses at 1030 nm and 515 nm, 1e8 V/m peak each."""
     fundamental, harmonic = (
@@ -839,7 +817,7 @@ def _d22_case() -> CrystalCase:
     """The plane wave in the d22 medium on the nonlinear grid (409 to 5908 nm)."""
     return crystal_case(
         PlaneWaveGrid(),
-        _d22_medium(),
+        d22_medium(),
         ORIENTATION,
         _fundamental_and_harmonic,
         frame=crystal_cases.FRAME,
@@ -913,7 +891,9 @@ def test_mask_shares_memory_peak(kind, chunk):
     # do not grow with the grid: measured 156 kB on the line and 203 kB on the
     # Cartesian grid at a chunk of one, so a fixed term of 256 KiB, rather than 200
     # KiB, which left the Cartesian case 1 % of headroom and depends on NumPy's
-    # buffer size. Never a fine volume. 5 % slack for the allocator's bookkeeping.
+    # buffer size. Never a fine volume. 15 % slack for the allocator's bookkeeping
+    # and NumPy's fixed buffers, as for the absorber term's peak: measured 0.71 and
+    # 0.83 of the limit on the line, 0.94 and 0.98 on the Cartesian grid.
     problem, _ = make_crystal_problem(kind, off_mask=True)
     n_modes, _, n_omega = problem.shape
     state = _on_mask_state(problem, seed=10)
@@ -929,7 +909,7 @@ def test_mask_shares_memory_peak(kind, chunk):
     samples = n_modes * n_omega
     nodes = 12.6 * 8 * problem.grids.n_to * chunk
     limit = 48 * samples + max(nodes, samples + 256 * 1024)
-    assert peak <= 1.05 * limit
+    assert peak <= 1.15 * limit
 
 
 def _helper_case(kind: CrystalKind, off_mask: bool) -> CrystalCase:

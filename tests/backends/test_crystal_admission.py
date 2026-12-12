@@ -28,8 +28,10 @@ from backends.crystal_cases import GRID, KINDS, LENGTH, make_crystal_problem
 from backends.crystal_runs import (
     CrystalCase,
     band,
+    both_branch_pulses,
     branch_signal,
     crystal_case,
+    d22_medium,
     energy,
     quasi_cw_launch,
     run_final,
@@ -85,25 +87,12 @@ N_O = 1.66
 """The ordinary index, constant."""
 
 
-def _d22_medium():
-    """Constant indices 1.66 and 1.55, ``d22 = 2 pm/V`` alone (a test value).
-
-    ``d22`` drives ``P_y`` from ``E_y^2`` only. The ordinary field is ``y`` and the
-    extraordinary field has no ``y`` component at ``q = 0`` with the optic axis in the
-    xz plane, so on the plane wave the only product is ``o + o -> o``, phase-matched
-    with no group-velocity mismatch.
-    """
-    d = np.zeros((3, 6))
-    d[1, 1] = D22
-    return uniaxial_medium(N_O, 1.55, d)
-
-
 @functools.cache
 def _shg_problem(*, peak_field: float, length: float, steps: int) -> CrystalCase:
     """A plane-wave ordinary 150 fs pulse at 1030 nm in the ``d22`` medium."""
     return crystal_case(
         PlaneWaveGrid(),
-        _d22_medium(),
+        d22_medium(N_O, d22=D22),
         ORIENTATION,
         quasi_cw_launch(
             branch=ORDINARY, wavelength=WAVELENGTH, fwhm=FWHM, peak_field=peak_field
@@ -179,23 +168,6 @@ _LINEAR_SPACES = {
 }
 
 
-def _both_branches(admitted, box, grid, space):
-    """An ordinary pulse beside an extraordinary one, each with a 75 um waist."""
-    ordinary, extraordinary = (
-        quasi_cw_launch(
-            branch=branch,
-            wavelength=WAVELENGTH,
-            fwhm=FWHM,
-            peak_field=1e7,
-            waist=75e-6,
-        )
-        for branch in (0, 1)
-    )
-    return ordinary(admitted, box, grid, space) + extraordinary(
-        admitted, box, grid, space
-    )
-
-
 @pytest.mark.parametrize("kind", KINDS)
 def test_crystal_linear_run_is_the_exponential(kind):
     # V-L, the linear core (SEP 8 section 6.4): with d = 0 every stage's source is
@@ -208,7 +180,7 @@ def test_crystal_linear_run_is_the_exponential(kind):
         _LINEAR_SPACES[kind],
         uniaxial_medium(1.66, 1.55),
         ORIENTATION,
-        _both_branches,
+        both_branch_pulses(fwhm=FWHM, wavelength=WAVELENGTH),
         frame=FRAME,
         length=LENGTH,
         steps=steps,
@@ -314,10 +286,15 @@ def test_crystal_auto_propagator_recomputes():
 
 
 def test_crystal_low_storage_matches_dopri5():
-    # SEP 8 section 6.4: the low-storage march on the crystal route. An accuracy
-    # envelope (class T): schemes of order 4 and 5 at h = 1.6 um against a conversion
-    # rate of 1.1e3 1/m (Gamma h = 1.7e-3). The truncation constants are not at hand,
-    # so the bound is 100 times the measured difference, 2.2e-13.
+    # SEP 8 section 6.4: the low-storage march on the crystal route, schemes of order
+    # 4 and 5 at h = 1.6 um against a conversion rate of 1.1e3 1/m (Gamma h =
+    # 1.7e-3). The bound is empirical, a regression guard and not an accuracy
+    # envelope: the truncation constants are not at hand, and it was set at 100 times
+    # the difference measured, 2.2e-13. That difference is the low-storage scheme's
+    # own truncation error (in a probe, DOPRI5 at 64 steps is within 5e-16 of 128
+    # steps of the band's peak, and the low-storage error falls 16 times per halving).
+    # That the march's flows are right is carried by the tabulate-against-recompute
+    # test below, which a wrong held flow fails.
     case = _shg_case(**_LONG)
     harmonic = band(case.grid, *SH_BAND)
     dopri5 = _final(**_LONG)
@@ -390,7 +367,7 @@ def test_crystal_case_refuses_a_launch_off_the_mask():
     with pytest.raises(TranslationError, match="mask"):
         crystal_case(
             PlaneWaveGrid(),
-            _d22_medium(),
+            d22_medium(N_O, d22=D22),
             ORIENTATION,
             off_mask,
             frame=FRAME,
