@@ -6086,7 +6086,11 @@ differs), on macOS arm64, the part's targeted tests (`pytest -n auto tests/backe
 tests/crystal tests/output tests/processing tests/translate
 tests/driver/test_crystal_estimate.py tests/test_seps.py -k "crystal or seps"`) gave
 2038 passed, 3 skipped and 3 expected failures in 45 s; the structure tests, the
-figures (no change), the docstring lint and the native statistics tests passed.
+figures (no change), the docstring lint and the native statistics tests passed. At commit
+46c8e8ec the fast suite (`pytest -n auto`) gave 22862 passed, 58 skipped, 5 expected
+failures and 1 failure in 629 s (10 min 29 s), the failure the tolerance lint refusing
+a default `np.allclose` in a crystal record test; with that line corrected (53d2601e)
+the lint and the record tests passed, and the full suite was not run again.
 
 ##### Not done
 
