@@ -246,7 +246,7 @@ from solprop.pulses import (
     TimeDataPulse,
 )
 from solprop.stats import StatsSpec
-from solprop.stepper import Multistep, PIController, RungeKutta
+from solprop.stepper import Multistep, PIController, RungeKutta, band_weights
 from solprop.tools import (
     RDW,
     ZDW,
@@ -389,6 +389,7 @@ __all__ = [
     "apply_transfer",
     "arrival_time",
     "band_coherence",
+    "band_weights",
     "bandpass",
     "barium_fluoride",
     "beam_params",

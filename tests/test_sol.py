@@ -267,6 +267,9 @@ def test_the_crystal_session_names_are_exported_as_their_homes_define_them():
     # The crystal route takes no default controller; its refusal names this class.
     assert "PIController" in sol.__all__
     assert sol.PIController is stepper.PIController
+    # So is the helper that weights its norm per band.
+    assert "band_weights" in sol.__all__
+    assert sol.band_weights is stepper.band_weights
     for name in crystal_readers.__all__:
         assert getattr(processing, name) is getattr(crystal_readers, name), name
 
