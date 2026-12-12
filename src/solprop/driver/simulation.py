@@ -2332,15 +2332,16 @@ class Simulation(Displayed):
         thresholds : solprop.crystal.CrystalThresholds
             Every threshold of SEP 8 Appendix E.
         settings : SimulationSettings
-            With ``backend="numpy_ref"`` and ``controller=PIController(...)``; the
-            settings the route does not take left at their defaults.
+            Required: ``backend="numpy_ref"`` and a stated ``controller`` (SEP 8 Q9);
+            the settings the route does not take left at their defaults.
         mask_warning : float or None
-            The share of a plane's energy off the sample mask above which the run
-            warns, finite and positive, or ``None``; its record keeps the same value.
+            Required, no default (SEP 8 Appendix E, section 5.6): the share of a
+            plane's energy off the sample mask above which the run warns, finite and
+            positive, or ``None``; its record keeps the same value.
         launch_budget : float
-            The share of a launch member's field norm, in ``[0, 1)``, that may lie off
-            the mask or outside the product box, zeroed and not made up
-            (:func:`~solprop.translate.crystal_launch.crystal_launch_state`).
+            Required, no default (SEP 8 sections 4.5, 5.5): the share of a launch
+            member's field norm, in ``[0, 1)``, that may lie off the mask or outside
+            the product box, zeroed and not made up.
         frame : solprop.crystal.CrystalFrame or None, optional
             The moving frame. None takes the branch of a launch of one labelled member
             at the grid's reference wavelength. A labelled launch along a biaxial
@@ -2352,20 +2353,12 @@ class Simulation(Displayed):
         Returns
         -------
         Simulation
-            The run, untranslated; :meth:`with_input`, :meth:`with_mixture` and
-            :meth:`input_port` are refused on it in SEP 8 Phase 1.
+            The run, untranslated.
 
         Raises
         ------
-        DriverError
-            Before any table is built: the native backend (``"auto"`` resolves to
-            it), a missing or defaulted controller, settings resolved for another
-            route, a multistep integrator, a setting the route does not take (the
-            polarisation taper among them), ``chi3``, a plane-wave spatial absorber,
-            an envelope, radial or planar grid, a missing frame, a bad
-            `mask_warning`; then an optic axis inside the cone.
-        TranslationError, CrystalError
-            As :func:`~solprop.translate.crystal_launch.crystal_launch_state`.
+        DriverError, TranslationError, CrystalError
+            As :func:`solprop.driver.routes.crystal.from_crystal_body`.
 
         Examples
         --------

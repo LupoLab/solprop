@@ -472,7 +472,8 @@ def _cone_refusal(
         )
         text += (
             f"raise cutoff_fraction above {report.cutoff_to_clear:.4g} "
-            "(cutoff_fraction_for_angle computes one from an angle), or coarsen the "
+            "(cutoff_fraction_for_angle(medium, grid, angle, n_band_samples=..., "
+            "orientation=orientation) computes one from an angle), or coarsen the "
             f"transverse spacing above {coarser}; keep cutoff_fraction at or above "
             f"n_hi sign_bound = {report.gauge_cutoff:.4g} for the gauge's sign rule "
             "(the manual's crystal page explains both)"
@@ -624,14 +625,29 @@ def _refuse_inputs(
         raise DriverError(msg, parameter="spatial_absorber")
 
 
+def _check_budget(launch_budget: object) -> None:
+    """Refuse a launch budget that is not a finite share in ``[0, 1)``, by name."""
+    if (
+        isinstance(launch_budget, bool)
+        or not isinstance(launch_budget, numbers.Real)
+        or not 0.0 <= float(launch_budget) < 1.0
+    ):
+        msg = f"launch_budget must be finite and in [0, 1), got {launch_budget!r}"
+        raise DriverError(msg, parameter="launch_budget")
+
+
 def _default_frame(launch: CrystalLaunch, grid: TimeGrid) -> CrystalFrame:
     """Return the frame of a launch's one branch at the grid's reference wavelength."""
     label = launch.single_label
     if label is None:
+        what = (
+            f"a launch of {len(launch.members)} members"
+            if len(launch.members) > 1
+            else "a launch of laboratory fields"
+        )
         msg = (
-            f"a launch of {len(launch.members)} members, or of laboratory fields, "
-            "has no single branch to default the frame to (SEP 8 section 5.2): "
-            "give frame=CrystalFrame.branch(...) or CrystalFrame.direct(...)"
+            f"{what} has no single branch to default the frame to (SEP 8 section "
+            "5.2): give frame=CrystalFrame.branch(...) or CrystalFrame.direct(...)"
         )
         raise DriverError(msg, parameter="frame")
     return CrystalFrame.branch(label, wavelength=grid.reference_wavelength)
@@ -660,7 +676,9 @@ def resolved_settings(
 
     In order: :func:`refuse_settings` on the settings as given; the statistics,
     ``default_spec("crystal")`` when they name none; the boundary keywords; the
-    default collars and the route's row; the adoption over ``[0, grid.length]``; then
+    default collars and the route's row; the adoption over ``[0, grid.length]``,
+    with ``auto_init`` cleared, since the crystal translation has no start-up rule
+    and starts at ``dz_init`` (the default first step when it was ``None``); then
     :func:`refuse_settings` again, on what a keyword added (a boundary check asking
     for a transverse edge), and the plane wave's refusal of a spatial absorber.
     Settings already resolved are returned as they are, so settings assigned to a
@@ -700,6 +718,8 @@ def resolved_settings(
     )
     settings = _spatial_settings(_spatial_default(settings, grid), "crystal")
     settings = _adopted(settings, entrance=0.0, length=float(grid.length))
+    if settings.auto_init:
+        settings = dataclasses.replace(settings, auto_init=False)
     refuse_settings(settings)
     if isinstance(space, PlaneWaveGrid) and isinstance(
         settings.spatial_absorber, SpatialAbsorber
@@ -814,7 +834,13 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     Raises
     ------
     DriverError
-        As :meth:`~solprop.driver.simulation.Simulation.from_crystal` lists.
+        Before any table is built: the native backend (``"auto"`` resolves to it), a
+        missing or defaulted controller, settings resolved for another route, a
+        multistep integrator, a setting the route does not take (the polarisation
+        taper among them), a boundary check asking for a transverse edge, ``chi3``, a
+        plane-wave spatial absorber, an envelope, radial or planar grid, a missing
+        frame, a bad `mask_warning` or `launch_budget`; then an optic axis inside the
+        cone.
     TranslationError
         As :func:`~solprop.translate.crystal_launch.crystal_launch_state`.
     CrystalError
@@ -823,6 +849,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     """
     _refuse_inputs(grid, space, medium, launch, spatial_absorber)
     level = _checked_level(mask_warning)
+    _check_budget(launch_budget)
     settings = resolved_settings(
         settings,
         grid,
@@ -1357,6 +1384,9 @@ def refuse_session_method(method: str) -> None:
     DriverError
         Always, naming the method.
     """
+    # Simulation.runner is among these: driver/runner.py's run_problem call passes no
+    # mask_warning (run_options), so a crystal run through it would warn at no level;
+    # lifting this refusal for runner() must pass run_options(spec) there as well.
     msg = (
         f"Simulation.{method} is not offered on the crystal route in SEP 8 Phase 1: "
         "build a new simulation with Simulation.from_crystal"

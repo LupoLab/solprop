@@ -19,6 +19,7 @@ test values: SEP 8 Appendix E sets none.
 
 import dataclasses
 import math
+import os
 import subprocess
 import sys
 import textwrap
@@ -50,6 +51,7 @@ from solprop.crystal import (
     frame_group_delay,
 )
 from solprop.driver import Simulation, SimulationSettings
+from solprop.driver.defaults import default_step
 from solprop.driver.routes.crystal import (
     cone_report,
     crystal_kind_name,
@@ -60,7 +62,6 @@ from solprop.exceptions import (
     CrystalError,
     DriverError,
     PlaneNormalRequiredError,
-    TranslationError,
 )
 from solprop.grid import (
     EnvelopeGrid,
@@ -306,7 +307,12 @@ def test_from_crystal_translation_equals_assemble_crystal(kind):
     assert np.array_equal(ours.field_map, theirs.field_map)
     assert np.array_equal(ours.admitted, theirs.admitted)
     assert ours.beta1 == theirs.beta1
-    assert crystal_translation is not None
+    # The driver's translation function, called again, gives the cached problem.
+    again, _ = crystal_translation(spec, GRID, spec.launch_state.state, settings)
+    assert np.array_equal(again.initial.field0, problem.initial.field0)
+    assert np.array_equal(
+        np.asarray(again.linear.phi_constant), np.asarray(problem.linear.phi_constant)
+    )
 
 
 def _free_settings() -> SimulationSettings:
@@ -495,9 +501,12 @@ def test_from_crystal_refuses_inputs():
             )
 
 
-def test_from_crystal_refuses_a_bad_launch_budget():
-    with pytest.raises(TranslationError, match="launch_budget must be finite"):
-        _simulation(launch_budget=1.0)
+@pytest.mark.parametrize("budget", [1.0, -1e-9, math.nan, math.inf, True])
+def test_from_crystal_refuses_a_bad_launch_budget(budget, no_tables):
+    # Refused at the boundary, as mask_warning is, before any table or realisation.
+    with pytest.raises(DriverError, match="launch_budget must be finite") as refused:
+        _simulation(launch_budget=budget)
+    assert refused.value.parameter == "launch_budget"
 
 
 def test_from_crystal_frame_default_and_requirement(no_tables):
@@ -510,7 +519,7 @@ def test_from_crystal_frame_default_and_requirement(no_tables):
     with pytest.raises(DriverError, match="a launch of 2 members"):
         _simulation(launch=two)
     fields = CrystalLaunch.fields(_beam("plane_wave"), jones=(0.6, 0.8j))
-    with pytest.raises(DriverError, match="a launch of 1 members, or of laboratory"):
+    with pytest.raises(DriverError, match=r"^a launch of laboratory fields has no"):
         _simulation(launch=fields)
 
 
@@ -709,13 +718,19 @@ _HASH_SCRIPT = textwrap.dedent(
 
 @pytest.mark.medium
 def test_configuration_hash_is_the_same_across_processes(request):
-    tests = str(request.config.rootpath / "tests")
+    root = request.config.rootpath
+    environment = dict(os.environ)
+    # The repository's sources and tests first, the caller's path kept after them.
+    environment["PYTHONPATH"] = os.pathsep.join(
+        [str(root / "src"), str(root / "tests")]
+        + ([environment["PYTHONPATH"]] if environment.get("PYTHONPATH") else [])
+    )
     result = subprocess.run(
         [sys.executable, "-c", _HASH_SCRIPT],
         capture_output=True,
         text=True,
         check=True,
-        env={**__import__("os").environ, "PYTHONPATH": tests},
+        env=environment,
     )
     assert result.stdout.strip() == _hash(_simulation())
 
@@ -799,11 +814,16 @@ def test_cone_refusal_names_the_cone_and_its_remedies():
     assert f"{math.radians(29.0):.4g} rad from z" in message
     assert f"raise cutoff_fraction above {cutoff:.4g}" in message
     assert f"{spacing * 1e6:.3g} um in x" in message
+    assert "orientation=orientation) computes one" in message
     assert isinstance(refused.value.__cause__, CrystalError)
     # A cutoff fraction that admits wave normals up to 29 deg less the margin and
     # 0.01 rad keeps the axis clear: the run builds.
     fraction = cutoff_fraction_for_angle(
-        medium, grid, clear - 0.01, n_band_samples=thresholds.n_band_samples
+        medium,
+        grid,
+        clear - 0.01,
+        n_band_samples=thresholds.n_band_samples,
+        orientation=orientation,
     )
     clearing = dataclasses.replace(thresholds, cutoff_fraction=fraction)
     report = cone_report(medium, orientation, grid, space, thresholds=clearing)
@@ -971,6 +991,19 @@ def test_settings_assigned_later_take_the_route_or_are_refused():
     with pytest.raises(DriverError, match="spatial_absorber would be ignored"):
         line.settings = _settings(spatial_absorber=False)
     assert line.crystal is not None and line.crystal.spatial_absorber is boundary
+
+
+def test_default_first_step_is_recorded_as_used():
+    # The crystal translation has no start-up rule: a first step left None takes the
+    # default fraction of the length, used literally, and the settings, the request
+    # and the record all say auto_init False.
+    simulation = _simulation(settings=_settings(dz_init=None))
+    settings = simulation.settings
+    assert settings.auto_init is False
+    assert settings.dz_init == default_step("dz_init", LENGTH)
+    assert simulation.run_request().error_control.auto_init is False
+    limits = simulation.metadata().stepper.limits
+    assert (limits.auto_init, limits.dz_init) == (False, settings.dz_init)
 
 
 @pytest.mark.usefixtures("as_production")
