@@ -27,6 +27,7 @@ from solprop.exceptions import CrystalError
 from solprop.nonlinear.quadratic import (
     contract_cubic,
     contract_quadratic,
+    contract_quadratic_envelope,
     kerr_polarisation,
     quadratic_polarisation,
 )
@@ -444,3 +445,170 @@ def test_contract_cubic_holds_two_reals_per_sample():
     # 16 KiB of slack for interpreter objects is far below one more row (n_t reals,
     # 512 KiB), which fails this.
     assert peak <= 2 * 8 * n_t + 16 * 1024
+
+
+# The complex core on an envelope grid (SEP 8 section 4.9). The real field is
+# E = Re(A c) with c = exp(+i w0 t) in the kernel convention, and the envelope
+# polarisation is 2 Pi_+[P(E)] c*: the positive-frequency part of the real response,
+# shifted back by the carrier. The tests build both sides from integer bins on one
+# window of length T, so every phase below is exact before its one rounding.
+
+
+def _tone(offset: int, samples: int) -> np.ndarray:
+    # exp(2 pi i offset t_n / T) on the centred axis t_n = (n - samples/2) T/samples,
+    # from integers: the phase is 2 pi ((offset n) mod samples)/samples - pi offset.
+    n = np.arange(samples)
+    sign = 1.0 if offset % 2 == 0 else -1.0
+    return sign * np.exp(2j * np.pi * ((offset * n) % samples) / samples)
+
+
+def _synthesise(amplitudes: np.ndarray, offsets: np.ndarray, samples: int):
+    # sum_k amplitudes[:, k] exp(2 pi i offsets[k] t / T) on `samples` centred samples.
+    tones = np.array([_tone(int(offset), samples) for offset in offsets])
+    return amplitudes @ tones
+
+
+def _envelope_oracle_case(rng, low, high, carrier_bin, n_to):
+    # Random complex spectra on absolute bins [low, high], three components, and a
+    # random d (jk symmetry only, as every contracted tensor has).
+    bins = np.arange(low, high + 1)
+    spectra = (
+        rng.standard_normal((3, bins.size)) + 1j * rng.standard_normal((3, bins.size))
+    ) * 1e9  # V/m
+    d = rng.standard_normal((3, 6)) * 1e-12  # m/V
+    n_f = 16 * high
+    field = np.real(_synthesise(spectra, bins, n_f))
+    envelope = _synthesise(spectra, bins - carrier_bin, n_to)
+    carrier = _tone(carrier_bin, n_to)
+    return d, field, envelope, carrier, n_f
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "carrier_bin", "n_to"),
+    [
+        (40, 90, 65, 141),  # n_to = 2h - l + 1, the smallest the band allows
+        (40, 90, 65, 256),  # every term apart: the whole support is checked
+        (20, 90, 55, 161),  # 3l < h: sum and difference overlap in frequency
+        (20, 90, 55, 512),
+    ],
+)
+def test_envelope_quadratic_matches_the_real_field(low, high, carrier_bin, n_to):
+    # SEP 8 section 4.9: P_A = 2 Pi_+[P(Re(A c))] c*, against the real core on a real
+    # grid of n_f = 16 h samples that holds every product without folding. The carrier
+    # bin is odd, so its sign (-1)^m on the centred axis is visible.
+    rng = np.random.default_rng(61 + n_to)
+    d, field, envelope, carrier, n_f = _envelope_oracle_case(
+        rng, low, high, carrier_bin, n_to
+    )
+    actual = np.fft.fft(contract_quadratic_envelope(d, envelope, carrier), axis=-1)
+    real = np.fft.rfft(contract_quadratic(d, field), axis=-1)
+    # The core keeps every term but the doubly conjugated one, whose support is
+    # [-2h, -2l]: its support is [-(h - l), 2h] in absolute bins. A coarse bin is
+    # compared when one absolute bin of that support lands on it (no folding) and
+    # that bin is above -2l (the real spectrum there is the core's alone). At a
+    # negative bin the real field's spectrum is the conjugate of the positive one.
+    support = np.arange(-(high - low), 2 * high + 1)
+    coarse = (support - carrier_bin) % n_to
+    alone = np.bincount(coarse, minlength=n_to)[coarse] == 1
+    checked = support[alone & (support > -2 * low)]
+    # Premises: the band itself is always compared, unfolded; with room for the whole
+    # support every bin of it above -2l is compared, negative and zero included.
+    assert set(range(low, high + 1)) <= set(checked.tolist())
+    if n_to > 3 * high - low:
+        assert checked.size == np.count_nonzero(support > -2 * low)
+        assert checked.min() < 0
+    reference = np.where(
+        checked >= 0, real[:, np.abs(checked)], np.conj(real[:, np.abs(checked)])
+    )
+    # The map from the real spectrum to the envelope's, kernel convention, centred
+    # axes: fft(P_A)[j mod n_to] = 2 (n_to / n_f) (-1)^m rfft(P)[m + j].
+    expected = 2 * (n_to / n_f) * (-1.0) ** carrier_bin * reference
+    scale = np.max(np.abs(expected))
+    # Two syntheses of up to 71 tones, the two contractions and a transform of each
+    # side, held to eight FFT round trips of the ladder relative to the largest bin,
+    # fixed before the comparison (measured at most 1e-15 of it). Every mutant of a
+    # factor, conjugate or carrier departs by order one.
+    assert_within(
+        actual[:, (checked - carrier_bin) % n_to],
+        expected,
+        8 * fft_bound(n_f) * scale,
+        elementwise=True,
+    )
+
+
+def test_envelope_quadratic_terms_sit_at_their_offsets():
+    # SEP 8 section 4.9: with c = 1 and one tone a exp(2 pi i j t/T), the sum-frequency
+    # term is eps0 d_ijk a_j a_k at offset 2j and the difference-frequency term
+    # 2 eps0 d_ijk Re(a_j a_k*) at offset 0, each alone; values from the full tensor.
+    rng = np.random.default_rng(67)
+    n_to, offset = 64, 5
+    d = rng.standard_normal((3, 6)) * 1e-12  # m/V
+    amplitude = (rng.standard_normal(3) + 1j * rng.standard_normal(3)) * 1e9  # V/m
+    envelope = amplitude[:, None] * _tone(offset, n_to)
+    spectrum = np.fft.fft(
+        contract_quadratic_envelope(d, envelope, np.ones(n_to, dtype=complex)), axis=-1
+    )
+    d3 = expand_contracted(d)
+    # A tone at offset k has the raw DFT n_to (-1)^k at bin k; both offsets are even.
+    sum_frequency = n_to * EPS0 * np.einsum("ijk,j,k->i", d3, amplitude, amplitude)
+    difference = (
+        n_to
+        * 2
+        * EPS0
+        * np.einsum("ijk,j,k->i", d3, amplitude, np.conj(amplitude)).real
+    )
+    scale = np.max(np.abs(spectrum))
+    bound = fft_bound(n_to) * scale
+    # Premise: each term is far above the bound.
+    assert np.min(np.abs(sum_frequency)) > 1e6 * bound
+    assert np.min(np.abs(difference)) > 1e6 * bound
+    assert_within(spectrum[:, 2 * offset], sum_frequency, bound, scale=1.0)
+    assert_within(spectrum[:, 0], difference, bound, scale=1.0)
+    others = np.delete(spectrum, [0, 2 * offset], axis=-1)
+    assert np.max(np.abs(others)) <= bound
+
+
+def test_envelope_quadratic_writes_into_out():
+    # SEP 8 sections 4.9 and 6.7: given `out`, the core overwrites it with the
+    # polarisation and returns it; whatever it held before is gone.
+    rng = np.random.default_rng(71)
+    n_to = 32
+    d = rng.standard_normal((3, 6)) * 1e-12  # m/V
+    envelope = (
+        rng.standard_normal((2, 3, n_to)) + 1j * rng.standard_normal((2, 3, n_to))
+    ) * 1e9  # V/m
+    carrier = _tone(7, n_to)
+    fresh = contract_quadratic_envelope(d, envelope, carrier)
+    out = np.full(envelope.shape, np.nan + 1j, dtype=complex)
+    returned = contract_quadratic_envelope(d, envelope, carrier, out=out)
+    assert returned is out
+    # Structural: the same operations in the same order, so the bits agree.
+    assert np.array_equal(out, fresh)
+    # A batch of nodes is the nodes one at a time, to the contraction's rounding.
+    for node in range(2):
+        single = contract_quadratic_envelope(d, envelope[node], carrier)
+        assert_within(fresh[node], single, gamma(16))
+
+
+def test_envelope_quadratic_holds_its_products_and_one_row():
+    # SEP 8 sections 4.9 and 6.8: written into `out`, the core holds the six complex
+    # products and the three real sums (15 reals per sample), one complex row of
+    # temporaries and the scaled carrier (2 reals each): 19 reals per sample here.
+    rng = np.random.default_rng(73)
+    n_to = 2**16
+    d = random_kleinman_tensor(rng)
+    envelope = (
+        rng.standard_normal((1, 3, n_to)) + 1j * rng.standard_normal((1, 3, n_to))
+    ) * 1e9  # V/m
+    carrier = _tone(9, n_to)
+    out = np.empty_like(envelope)
+    contract_quadratic_envelope(d, envelope, carrier, out=out)  # warm-up
+    tracemalloc.start()
+    try:
+        contract_quadratic_envelope(d, envelope, carrier, out=out)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # Measured 130 KiB above 19 n_to reals, the contraction's iteration buffers;
+    # 256 KiB of slack is a quarter of one more complex row (1 MiB), which fails this.
+    assert peak <= 19 * 8 * n_to + 256 * 1024

@@ -20,10 +20,16 @@ Both are the gradients of an energy density when the response conserves energy:
 ``V3 = (2/3) eps0 d_ijk E_i E_j E_k`` for a fully symmetric ``d`` and
 ``V4 = (1/4) eps0 chi3 (E.E)^2`` always. The tensor and the field must be in the same
 frame; :func:`solprop.crystal.tensor.rotate_tensor` carries a tensor between frames.
+
+On an envelope grid the real field is not sampled; SEP 8 section 4.9 evaluates its
+response through the complex envelope instead:
+
+- :func:`contract_quadratic_envelope`, the envelope of the quadratic polarisation
+  from the envelope of the field and the carrier, unchecked, in the real core's layout.
 """
 
 import numpy as np
-from jaxtyping import Float
+from jaxtyping import Complex, Float
 
 from solprop._validation import finite_real, real_array, real_finite
 from solprop.constants import EPS0
@@ -32,6 +38,7 @@ from solprop.exceptions import CrystalError
 __all__ = [
     "contract_cubic",
     "contract_quadratic",
+    "contract_quadratic_envelope",
     "kerr_polarisation",
     "quadratic_polarisation",
 ]
@@ -158,6 +165,100 @@ def contract_quadratic(
     polarisation = np.einsum("ij,...jt->...it", d, products)
     polarisation *= 2.0 * EPS0
     return polarisation
+
+
+def contract_quadratic_envelope(
+    d: Float[np.ndarray, "3 6"],
+    envelope: Complex[np.ndarray, "*batch 3 n_to"],
+    carrier: Complex[np.ndarray, " n_to"],
+    out: Complex[np.ndarray, "*batch 3 n_to"] | None = None,
+) -> Complex[np.ndarray, "*batch 3 n_to"]:
+    """Return the envelope of ``2 eps0 d:EE`` from the envelope of ``E``, unchecked.
+
+    SEP 8 section 4.9 in the FFT convention of the kernel, where the real field is
+    ``E = Re(A c)`` with the carrier ``c = exp(+i w0 t)`` and the envelope of the
+    polarisation is ``P_A = 2 Pi_+[P(E)] c*``. Expanding ``E_j E_k`` gives
+
+    ``P_A = 0.5 Q(A, A) c + Q_s(A, A*) c*``,
+
+    with ``Q(X, Y) = 2 eps0 d (X_x Y_x, X_y Y_y, X_z Y_z, 2 X_y Y_z, 2 X_x Y_z,
+    2 X_x Y_y)^T`` as in :func:`contract_quadratic`, and ``Q_s(A, A*)`` the same with
+    the real products ``(|A_x|^2, |A_y|^2, |A_z|^2, 2 Re(A_y A_z*), 2 Re(A_x A_z*),
+    2 Re(A_x A_y*))``. The first term is the sum frequency, the second the difference
+    frequency (optical rectification included). The doubly conjugated term
+    ``0.5 Q(A*, A*) c*^3`` lies at strictly negative frequencies for a band above zero
+    and is not formed; the projection ``Pi_+`` on the rest is the caller's. In the
+    optics convention of the SEP, whose envelope is the conjugate of this one, the two
+    carrier factors are ``exp(-i w0 t)`` and ``exp(+i w0 t)``.
+
+    Like :func:`contract_quadratic` it validates nothing: a caller in a stage loop has
+    validated `d` and builds `envelope` and `carrier` itself. A non-finite sample is
+    not refused.
+
+    Beside its arguments it allocates the six complex products and the three real
+    difference-frequency sums, 15 reals per sample of ``n_to`` and node, one complex
+    row of temporaries at a time and the scaled carrier, and the polarisation (6 reals
+    per sample and node) unless `out` is given: for an envelope of shape
+    (1, 3, 2**16) the measured peak is 19 reals per sample plus 130 KiB of the
+    contraction's buffers with `out`, 25 reals per sample without.
+
+    Parameters
+    ----------
+    d : numpy.ndarray
+        The contracted tensor in m/V, shape (3, 6), columns in the order
+        (xx, yy, zz, yz, xz, xy), in the frame of `envelope`.
+    envelope : numpy.ndarray
+        The complex envelope ``A`` of the electric field in V/m, shape (..., 3, n_to):
+        any leading axes, the Cartesian components (x, y, z) on axis -2, the samples
+        of the fine time grid last.
+    carrier : numpy.ndarray
+        ``exp(+i w0 t)`` on the same samples, shape (n_to,).
+    out : numpy.ndarray or None, optional
+        A complex128 array of the shape of `envelope` that the polarisation is
+        written into, overwriting what it held; ``None`` for a new array.
+
+    Returns
+    -------
+    numpy.ndarray
+        The envelope of the polarisation in C/m^2, shape (..., 3, n_to), in the frame
+        of `envelope`: `out` when given.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.nonlinear.quadratic import contract_quadratic_envelope
+    >>> d = np.zeros((3, 6))
+    >>> d[2, 5] = 1e-12  # d_zxy = d36, as in KDP
+    >>> envelope = np.array([[1e9 + 0j], [1e9 + 0j], [0j]])  # (3, n_to = 1)
+    >>> p = contract_quadratic_envelope(d, envelope, np.ones(1, dtype=complex))
+    >>> f"{p[2, 0].real:.4e}"  # eps0 d36 (2 Ax Ay) + 2 eps0 d36 (2 Re(Ax Ay*)), c = 1
+    '5.3125e-05'
+    """
+    x, y, z = envelope[..., 0, :], envelope[..., 1, :], envelope[..., 2, :]
+    pairs = ((y, z), (x, z), (x, y))
+    products = np.empty((*envelope.shape[:-2], 6, envelope.shape[-1]), dtype=complex)
+    # Sum frequency: 0.5 Q(A, A) c = eps0 d (Voigt products of A with itself) c.
+    for row, component in enumerate((x, y, z)):
+        np.multiply(component, component, out=products[..., row, :])
+    for row, (first, second) in enumerate(pairs, start=3):
+        np.multiply(first, second, out=products[..., row, :])
+        products[..., row, :] *= 2.0
+    if out is None:
+        out = np.empty(envelope.shape, dtype=complex)
+    np.einsum("ij,...jt->...it", d, products, out=out)
+    out *= EPS0 * carrier
+    # Difference frequency: Q_s(A, A*) c* = 2 eps0 d (real Voigt products) c*. Only
+    # the real parts enter: Re(A_j A_k*) is the symmetrised (A_j A_k* + A_j* A_k)/2.
+    for row, component in enumerate((x, y, z)):
+        np.multiply(component, np.conj(component), out=products[..., row, :])
+    for row, (first, second) in enumerate(pairs, start=3):
+        np.multiply(first, np.conj(second), out=products[..., row, :])
+        products[..., row, :] *= 2.0
+    difference = np.einsum("ij,...jt->...it", d, np.real(products))
+    scaled_carrier = 2.0 * EPS0 * np.conj(carrier)
+    for component in range(3):
+        out[..., component, :] += difference[..., component, :] * scaled_carrier
+    return out
 
 
 def contract_cubic(
