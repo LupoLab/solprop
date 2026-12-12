@@ -31,7 +31,9 @@ kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisf
 2. A labelled member's root at each bin, decided at ``q = 0`` (column 0) by
    :func:`~solprop.crystal.labels.root_of_label`, or fixed for "slow" (0) and "fast"
    (1), and used for every column: with no degeneracy in the domain the root order
-   is constant over a frequency's cone (SEP 8 section 4.5).
+   is constant over a frequency's cone (SEP 8 section 4.5). Along a principal axis
+   of a biaxial crystal a label names its principal plane by that plane's normal
+   axis: `plane_normal_axis`, or the frame's.
 3. `propz`, on each sample of ``M``: ``a exp(D propz)`` with
    ``D = -i (k_{z,j} - beta1 omega)`` the run's linear operator (SEP 8 section 6.4)
    and ``beta1`` the frame's group delay per length; the laboratory-field member is
@@ -122,7 +124,7 @@ from solprop.crystal.labels import BranchLabel, label_rule, root_of_label
 from solprop.crystal.launch import CrystalLaunch, LaunchLabel, LaunchMember
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
-from solprop.exceptions import TranslationError
+from solprop.exceptions import PlaneNormalRequiredError, TranslationError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 from solprop.pulses import (
     _EDGE_FLUENCE,
@@ -184,6 +186,7 @@ def crystal_launch_state(
     frame: CrystalFrame,
     thresholds: CrystalThresholds,
     launch_budget: float,
+    plane_normal_axis: int | None = None,
 ) -> LaunchState:
     """Return a crystal launch's branch amplitudes on a run's grid (SEP 8 5.2; V-G4).
 
@@ -217,6 +220,12 @@ def crystal_launch_state(
         off the mask or outside the box, to be zeroed; finite, in ``[0, 1)``. It has
         no default: SEP 8 sets no level (module docstring, step 5, for sizing a
         grid against it).
+    plane_normal_axis : int or None, optional
+        For a biaxial crystal whose laboratory ``z`` lies along a principal axis,
+        the principal axis (1, 2 or 3) normal to the principal plane its labels
+        name, as :func:`~solprop.crystal.labels.label_rule` takes it. None (the
+        default) takes the frame's; given beside a frame that names another, it is
+        refused. One axis serves the whole run.
 
     Returns
     -------
@@ -285,6 +294,7 @@ def crystal_launch_state(
     """
     _refuse_grids(launch, grid, space)
     _check_budget(launch_budget)
+    axis = _plane_normal_axis(plane_normal_axis, frame)
     tables = branch_tiles(
         medium, orientation, grid, space, frame=frame, thresholds=thresholds
     )
@@ -310,7 +320,7 @@ def crystal_launch_state(
         aligned = spatial is not None and _refuse_alignment(spatial, grid, free, index)
         keep = kept
         if member.label is not None:
-            root = _roots(member.label, tables, medium, orientation)
+            root = _roots(member.label, tables, medium, orientation, axis)
             # A bin whose root is not admitted at q = 0 names no branch.
             keep = kept & tables.admitted[0][None, :]
             if spatial is not None and spatial.propz != 0:
@@ -413,13 +423,41 @@ def _roots(
     tables: BranchTables,
     medium: CrystalMedium,
     orientation: CrystalOrientation,
+    plane_normal_axis: int | None,
 ) -> Int[np.ndarray, " n_omega"]:
-    """Return a label's root at each bin, decided at ``q = 0`` (column 0)."""
+    """Return a label's root at each bin, decided at ``q = 0`` (column 0).
+
+    A missing plane normal is refused with a remedy written for the launch.
+    """
     if label in _ROOT_ORDER:
         return np.full(tables.k_z.shape[-1], _ROOT_ORDER[label], dtype=np.intp)
     electric = np.moveaxis(tables.field_map[0], -1, 0)
-    rule = label_rule(medium, orientation)
+    try:
+        rule = label_rule(medium, orientation, plane_normal_axis=plane_normal_axis)
+    except PlaneNormalRequiredError as error:
+        first, second = error.axes
+        msg = (
+            f"the launch label {label!r} names a principal plane, and the laboratory "
+            f"z axis lies along a principal axis of this biaxial crystal, so either "
+            f"plane is principal: state its normal, plane_normal_axis={first} or "
+            f"{second} (in the frame, CrystalFrame.branch(..., plane_normal_axis=...),"
+            ' or to the launch\'s realisation), or launch on "slow" or "fast"'
+        )
+        raise PlaneNormalRequiredError(msg, axes=error.axes) from error
     return root_of_label(rule, electric, cast("BranchLabel", label))
+
+
+def _plane_normal_axis(given: int | None, frame: CrystalFrame) -> int | None:
+    """Return the run's one plane normal: the one given, else the frame's."""
+    framed = frame.plane_normal_axis
+    if given is not None and framed is not None and given != framed:
+        msg = (
+            f"plane_normal_axis={given!r} differs from the frame's "
+            f"plane_normal_axis={framed!r}: one plane serves the whole run, state it "
+            "once"
+        )
+        raise TranslationError(msg)
+    return framed if given is None else given
 
 
 def _refuse_alignment(

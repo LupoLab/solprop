@@ -39,19 +39,20 @@ from backends.crystal_cases import (
 from backends.crystal_runs import centroid, crystal_case, quasi_cw_launch, run_final
 from backends.crystal_runs import second_moment as variance
 from bounds import EPS, assert_within, fft_bound, gamma
-from builders import scaled_berreman, uniaxial_medium
+from builders import biaxial_medium, scaled_berreman, uniaxial_medium
 from runtime_types import unchecked
 from solprop import fourier
 from solprop.backends.crystal_statistics import crystal_energy
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     CrystalFrame,
+    CrystalOrientation,
     apply_gauge,
     forward_branches,
     masked_branches,
 )
 from solprop.crystal.launch import CrystalLaunch
-from solprop.exceptions import PulseError, TranslationError
+from solprop.exceptions import PlaneNormalRequiredError, PulseError, TranslationError
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
@@ -200,6 +201,56 @@ def test_launch_label_populates_only_its_root(space, n_o, n_e, label, empty):
         populated = state[0, 1 - empty] != 0
         ordinary = tables.field_map[0, :, 1 - empty][:, populated]
         assert np.all(np.abs(ordinary[1]) == np.max(np.abs(ordinary), axis=0))
+
+
+def test_launch_label_along_a_biaxial_principal_axis():
+    # Non-critical geometry: z along principal axis 3 of a biaxial crystal (n =
+    # 1.55, 1.60, 1.66), where axes 1 and 2 are both normal to z and either plane
+    # is principal. A label names its plane by its normal: with normal 2 the
+    # "in_plane" wave's e lies along axis 1 (n = 1.55, the fast root 1), with
+    # normal 1 along axis 2 (n = 1.60, the slow root 0); "out_of_plane" is the
+    # other. The axis comes from the frame or from the realisation's keyword, once;
+    # missing, the refusal names both candidates and the root-order labels.
+    medium = biaxial_medium(1.55, 1.60, 1.66)
+    along = CrystalOrientation.from_wave_normal(0.0, 0.0)
+    pulse = _pulse(ENERGY["plane_wave"])
+
+    def realised(label, frame, **axis):
+        return crystal_launch_state(
+            CrystalLaunch.branch(label, pulse),
+            GRID,
+            PlaneWaveGrid(),
+            medium,
+            along,
+            frame=frame,
+            thresholds=TEST_THRESHOLDS,
+            launch_budget=0.0,
+            **axis,
+        ).state
+
+    slow = CrystalFrame.branch("slow", wavelength=WAVELENGTH)
+    for normal, label, root in (
+        (2, "in_plane", 1),
+        (1, "in_plane", 0),
+        (2, "out_of_plane", 0),
+    ):
+        framed = CrystalFrame.branch(
+            "in_plane", wavelength=WAVELENGTH, plane_normal_axis=normal
+        )
+        for state in (
+            realised(label, framed),
+            realised(label, slow, plane_normal_axis=normal),
+        ):
+            assert np.any(state[:, root] != 0.0)
+            assert np.all(state[:, 1 - root] == 0.0)
+    with pytest.raises(PlaneNormalRequiredError, match="plane_normal_axis=1 or 2"):
+        realised("in_plane", slow)
+    with pytest.raises(TranslationError, match="differs from the frame's"):
+        realised(
+            "in_plane",
+            CrystalFrame.branch("in_plane", wavelength=WAVELENGTH, plane_normal_axis=2),
+            plane_normal_axis=1,
+        )
 
 
 def _round_trip_residual(state, tables, built, keep) -> tuple[float, float]:
