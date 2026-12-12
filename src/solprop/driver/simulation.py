@@ -798,6 +798,8 @@ class Simulation(Displayed):
         """The crystal, its grids, frame, thresholds and realised launch, or None."""
         return self._crystal
 
+    crystal_report = crystal_route.crystal_report
+
     def _kind(self) -> str:
         """Return what kind of run this is, for printing."""
         if self._crystal is not None:

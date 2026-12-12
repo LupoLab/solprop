@@ -13,7 +13,10 @@ settings onto :func:`~solprop.translate.crystal_assembly.assemble_crystal`.
 :func:`cone_report` states the degeneracy cone a grid admits against the crystal's
 optic axes, with the cutoff fraction and the spacing that would clear the nearest one
 (SEP 8 section 4.5): a launch refused for an optic axis inside the cone is re-raised
-with those numbers. Layer D of ``docs/dev/architecture.md`` section 3.
+with those numbers. :func:`crystal_report` (``Simulation.crystal_report``) gives what
+construction found: the longitudinal-feedback estimate and its limit, the cone, the
+band, the launch and, on request, the phase-matching angles (SEP 8 sections 4.6, 5.4
+and 5.6). Layer D of ``docs/dev/architecture.md`` section 3.
 """
 
 import dataclasses
@@ -22,10 +25,11 @@ import math
 import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import numpy as np
 
+from solprop._display import Displayed, engineering, line
 from solprop.boundaries import Absorber, SpatialAbsorber
 from solprop.constants import C
 from solprop.crystal import (
@@ -33,6 +37,9 @@ from solprop.crystal import (
     CrystalMedium,
     CrystalOrientation,
     CrystalThresholds,
+    PhaseMatch,
+    crystal_phase_matching,
+    longitudinal_feedback_index,
     optic_axes,
 )
 from solprop.crystal.launch import CrystalLaunch
@@ -64,7 +71,7 @@ from solprop.translate.crystal_launch import (
     _principal_band,
     crystal_launch_state,
 )
-from solprop.translate.masks import AbsorberScheme
+from solprop.translate.masks import AbsorberScheme, build_masks
 from solprop.translate.problem import PropagationProblem, Translation
 from solprop.translate.routes import crystal_tables_of, route_name
 
@@ -74,11 +81,13 @@ if TYPE_CHECKING:
 __all__ = [
     "RESPONSES",
     "ConeReport",
+    "CrystalReport",
     "CrystalSpec",
     "adopted_settings",
     "check_crystal",
     "cone_report",
     "crystal_kind_name",
+    "crystal_report",
     "crystal_translation",
     "describe",
     "from_crystal_body",
@@ -216,8 +225,10 @@ class ConeReport:
         the angular margin. The degeneracy check refuses a clearance of zero or less.
     cutoff_to_clear : float or None
         ``n_hi cos(angle - angular_margin)`` for the nearest axis: a cutoff fraction
-        above it keeps the mask term clear of the axis. ``None`` when the axis lies
-        within the margin of ``z``, where no cutoff fraction clears it.
+        above it, and below `least_normal_index`, keeps the mask term clear of the
+        axis. ``None`` when the axis lies within the margin of ``z``, or when the
+        fraction reaches `least_normal_index`: then no usable cutoff fraction
+        clears it.
     spacing_to_clear : tuple of float or None
         The transverse spacings, m, ``(x, y)``, above which the grid term clears the
         nearest axis, scaled together from the grid's own (``0.0`` for an axis the
@@ -229,6 +240,22 @@ class ConeReport:
     gauge_cutoff : float
         ``n_hi sign_bound``: a cutoff fraction at or above it keeps the cone inside
         that limit in principal-plane geometry.
+    least_normal_index : float
+        The least index of a forward branch at normal incidence over the band
+        samples. A cutoff fraction at or above it leaves bins of the band with no
+        sample on the mask, so `cutoff_to_clear` is ``None`` when it would reach it.
+    branch_reach : tuple of float
+        Per forward branch, slow first: the angle from ``z`` of its wave normal at
+        the edge of the mask, the least over the band samples. The mask compares a
+        sample's smaller forward root with ``cutoff_fraction omega / c`` (SEP 8
+        section 4.5, condition 2), so both branches stop at the transverse
+        wavenumber ``q_e = (omega / c) sqrt(n_f^2 - cutoff_fraction^2)``, ``n_f``
+        the smaller forward index, and branch ``j`` of index ``n_j`` reaches
+        ``arcsin(q_e c / (n_j omega))``: ``arccos(cutoff_fraction / n_f)`` for the
+        smaller root, less for the larger, and both within the cone. The indices
+        are those at normal incidence: exact for a branch whose index does not turn
+        with the wave normal (an ordinary wave), an estimate otherwise. The grid's
+        corner can stop a branch sooner (the grid term).
 
     Examples
     --------
@@ -243,6 +270,8 @@ class ConeReport:
     spacing_to_clear: tuple[float, float] | None
     gauge_tilt_limit: float
     gauge_cutoff: float
+    least_normal_index: float
+    branch_reach: tuple[float, float]
 
 
 def crystal_kind_name(space: PlaneWaveGrid | LineGrid | FreeGrid) -> str:
@@ -372,9 +401,14 @@ def cone_report(
     axes = _axis_angles(medium, orientation, band, cone + margin)
     nearest = min(axes, key=lambda axis: axis[3])
     clear = nearest[1] - margin
+    normal = _normal_indices(medium, orientation, band)
+    least_normal = float(np.min(normal))
     cutoff = spacing = None
     if clear > 0.0:
-        cutoff = n_high * math.cos(clear)
+        fraction = n_high * math.cos(clear)
+        # At or above the smaller forward index the mask empties bins of the band
+        # (cutoff_fraction_for_angle refuses such a fraction for the same reason).
+        cutoff = fraction if fraction < least_normal else None
         scale = corner * C / (n_low * omega_low * math.sin(clear))
         spacing = cast(
             "tuple[float, float]", tuple(scale * one for one in _spacings(space))
@@ -388,7 +422,35 @@ def cone_report(
         spacing_to_clear=spacing,
         gauge_tilt_limit=math.acos(thresholds.sign_bound),
         gauge_cutoff=n_high * thresholds.sign_bound,
+        least_normal_index=least_normal,
+        branch_reach=_branch_reach(normal, thresholds.cutoff_fraction),
     )
+
+
+def _normal_indices(
+    medium: CrystalMedium, orientation: CrystalOrientation, band: np.ndarray
+) -> np.ndarray:
+    """Return the two forward indices at normal incidence per band sample, slow first.
+
+    For a wave normal along ``z`` they are ``1 / sqrt(lambda)`` for the eigenvalues
+    ``lambda`` of the ``xy`` block of the inverse laboratory permittivity (the
+    transverse ``D`` field's); shape ``(n_band, 2)``.
+    """
+    impermeability = np.linalg.inv(medium.permittivity_lab(band, orientation))
+    # eigvalsh sorts ascending, so the larger index, the slow branch, comes first.
+    return 1.0 / np.sqrt(np.linalg.eigvalsh(impermeability[..., :2, :2]))
+
+
+def _branch_reach(normal: np.ndarray, cutoff_fraction: float) -> tuple[float, float]:
+    """Return each branch's least wave-normal angle from z at the mask's edge, rad.
+
+    - ``normal``: the forward indices at normal incidence, ``(n_band, 2)``, slow
+      first; the second column is the smaller root's, which the mask compares.
+    """
+    # q_e c / omega; zero where the cutoff reaches the smaller index (no sample).
+    edge = np.sqrt(np.maximum(normal[:, 1] ** 2 - cutoff_fraction**2, 0.0))
+    reach = np.min(np.arcsin(np.minimum(1.0, edge[:, None] / normal)), axis=0)
+    return float(reach[0]), float(reach[1])
 
 
 def _axis_angles(
@@ -460,18 +522,27 @@ def _cone_refusal(
         f"omega = {omega:.4g} rad/s, a clearance of {clearance:.4g} rad after "
         f"angular_margin = {thresholds.angular_margin!r} rad: "
     )
-    if report.cutoff_to_clear is None or report.spacing_to_clear is None:
+    if report.spacing_to_clear is None:
         text += (
             "no cutoff fraction or spacing clears an axis that close to z; choose "
             "another orientation"
         )
-    else:
-        spacing_x, spacing_y = report.spacing_to_clear
-        coarser = f"{spacing_x * 1e6:.3g} um in x" + (
-            f" and {spacing_y * 1e6:.3g} um in y" if spacing_y > 0.0 else ""
-        )
+        return DriverError(text, parameter="thresholds")
+    spacing_x, spacing_y = report.spacing_to_clear
+    coarser = f"{spacing_x * 1e6:.3g} um in x" + (
+        f" and {spacing_y * 1e6:.3g} um in y" if spacing_y > 0.0 else ""
+    )
+    if report.cutoff_to_clear is None:
         text += (
-            f"raise cutoff_fraction above {report.cutoff_to_clear:.4g} "
+            f"coarsen the transverse spacing above {coarser}; no cutoff fraction "
+            f"clears it, as one would reach {report.least_normal_index:.4g}, the "
+            "least forward index at normal incidence, and leave bins of the band "
+            "with no sample on the mask"
+        )
+    else:
+        text += (
+            f"raise cutoff_fraction above {report.cutoff_to_clear:.4g} and below "
+            f"{report.least_normal_index:.4g} "
             "(cutoff_fraction_for_angle(medium, grid, angle, n_band_samples=..., "
             "orientation=orientation) computes one from an angle), or coarsen the "
             f"transverse spacing above {coarser}; keep cutoff_fraction at or above "
@@ -484,6 +555,487 @@ def _cone_refusal(
 def _vector(values: tuple[float, float, float]) -> str:
     """Return a unit vector as a short tuple of rounded components."""
     return "(" + ", ".join(f"{one:.4g}" for one in values) + ")"
+
+
+_PHASE_MATCHING_KEYS: Final = (
+    "omega_pair",
+    "branches",
+    "interval",
+    "tangential_fraction",
+    "n_scan",
+)
+"""The keywords of :func:`~solprop.crystal.crystal_phase_matching` a report needs."""
+
+_FEEDBACK_LIMIT: Final = (
+    "The 2 omega part only of the self-phase the forward model omits by not feeding "
+    "the driven E_z(2 omega) = -P_z(2 omega) / (eps0 eps_zz(2 omega)) back into the "
+    "polarisation (SEP 8 section 4.6), as a local, Kerr-like index per d (not "
+    "chi2 = 2 d).\n"
+    "It holds at normal incidence (q = 0), for one branch carrying the whole pump at "
+    "the reference wavelength, with the harmonic driven but not converted.\n"
+    "A negative value lowers the branch's index (self-defocusing).\n"
+    "Not included: the cross terms between the branches, the feedback on the "
+    "harmonic, and "
+)
+"""What every feedback note states, one sentence a line: the limit of the estimate."""
+
+_FEEDBACK_MANUAL: Final = (
+    "\nThe manual's crystal page compares the estimate with the Maxwell slab "
+    "reference (SEP 8 section 7, V-N9)."
+)
+
+
+@dataclass(frozen=True)
+class CrystalReport(Displayed):
+    """What a crystal run's construction reports before it runs (SEP 8 5.4, 5.6).
+
+    Every reading stands beside the threshold the caller stated for it; no level is
+    filled in. Angles are in rad, from the laboratory ``z`` axis.
+
+    Attributes
+    ----------
+    feedback_index : tuple of float or None
+        The longitudinal-feedback estimate of each forward branch, slow first, m^2/W
+        (:func:`~solprop.crystal.longitudinal_feedback_index` at the grid's reference
+        wavelength): the ``2 omega`` part of the self-phase the forward model omits,
+        at normal incidence, never positive. It excludes the rectified field, the
+        cross terms between the branches and the feedback on the harmonic. ``None``
+        where the estimate cannot be formed, `feedback_note` saying why.
+    feedback_wavelength : float
+        The pump wavelength of the estimate, m: the grid's reference wavelength.
+    feedback_note : str
+        The limit in which the estimate holds and what it leaves out, always
+        present; with the rectified part's factor ``2 eps_zz(2 omega) /
+        eps_zz(0)`` evaluated when the static permittivity was stated, and saying
+        that it was not evaluated otherwise.
+    rectified_factor : float or None
+        ``2 eps_zz(2 omega) / eps_zz(0)``, the rectified field's index over
+        `feedback_index` (same sign), from the stated static permittivity; ``None``
+        when none was stated or the estimate has none.
+    cone : ConeReport
+        The degeneracy cone, its terms, each optic axis's least angle from ``z``
+        over the band samples and its clearance, each branch's reach under the
+        mask, and the cutoff fraction and spacing that would clear the nearest axis
+        (:func:`cone_report`).
+    least_birefringence : float
+        The least ``|n_a - n_b|`` over the pairs of principal indices and the band
+        samples, dimensionless, beside ``birefringence_tolerance``. A uniaxial
+        crystal's pair of ordinary axes is left out, as the degeneracy check leaves
+        it out; the check also searches between the samples, which this does not.
+    admitted_share : float
+        The share of the samples of every column in the active band that lie on the
+        sample mask, in ``[0, 1]``. Samples outside the active band are not counted.
+    launch_removed_share : float
+        The largest share of a launch member's weighted squared field norm zeroed
+        off the mask or outside the product box, spectral content outside the
+        active band included; the launch was not rescaled to make it up.
+    launch_condition : float
+        The largest 2 x 2 condition number of the ``F_xy`` solves that project a
+        laboratory-field member onto the branches; 1.0 when every member is
+        labelled, since a labelled member is placed on its branch without a solve.
+    phase_matching : tuple of solprop.crystal.PhaseMatch or None
+        The zeros :func:`~solprop.crystal.crystal_phase_matching` finds over the
+        run's length, when asked for; ``None`` otherwise.
+    thresholds : solprop.crystal.CrystalThresholds
+        The thresholds as the caller stated them.
+    launch_budget : float
+        The launch budget as the caller stated it.
+
+    Examples
+    --------
+    See :func:`crystal_report`.
+    """
+
+    feedback_index: tuple[float, float] | None
+    feedback_wavelength: float
+    feedback_note: str
+    rectified_factor: float | None
+    cone: ConeReport
+    least_birefringence: float
+    admitted_share: float
+    launch_removed_share: float
+    launch_condition: float
+    phase_matching: tuple[PhaseMatch, ...] | None
+    thresholds: CrystalThresholds
+    launch_budget: float
+
+    def __repr__(self) -> str:
+        """Return a one-line description: the feedback, the cone and its clearance.
+
+        Returns
+        -------
+        str
+            For example ``CrystalReport(feedback index -1.2e-22, 0 m^2/W, cone
+            0.1339 rad, least clearance 0.2161 rad, admitted 100 %)``.
+        """
+        return line(
+            "CrystalReport",
+            [
+                ("", f"feedback index {_feedback_text(self.feedback_index)}"),
+                ("", f"cone {self.cone.cone:.4g} rad"),
+                ("", f"least clearance {_least_clearance(self.cone):.4g} rad"),
+                ("", f"admitted {100.0 * self.admitted_share:.4g} %"),
+            ],
+        )
+
+    def _describe(self) -> tuple[str, list[tuple[str, object]]]:
+        """Return the title and the rows of the printed block."""
+        cone, stated = self.cone, self.thresholds
+        rows: list[tuple[str, object]] = [
+            (
+                "feedback index",
+                f"{_feedback_text(self.feedback_index)} (slow, fast) at "
+                f"{engineering(self.feedback_wavelength, 'm')}",
+            ),
+            ("feedback note", self.feedback_note),
+            (
+                "degeneracy cone",
+                f"{_angle(cone.cone)}: grid term {_angle(cone.grid_term)}, mask "
+                f"term {_angle(cone.mask_term)} at cutoff_fraction "
+                f"{stated.cutoff_fraction!r} (stated)",
+            ),
+        ]
+        for number, (direction, angle, omega, clearance) in enumerate(cone.axes, 1):
+            rows.append(
+                (
+                    f"optic axis {number}",
+                    f"along {_vector(direction)}, {_angle(angle)} from z at "
+                    f"{omega:.4g} rad/s; clearance {_angle(clearance)} after "
+                    f"angular_margin {stated.angular_margin!r} rad (stated)",
+                )
+            )
+        slow, fast = cone.branch_reach
+        rows += [
+            (
+                "branch reach",
+                f"slow {_angle(slow)}, fast {_angle(fast)} under the mask; least "
+                f"forward index at normal incidence {cone.least_normal_index:.6g}",
+            ),
+            ("to clear", _remedy_text(cone)),
+            (
+                "gauge",
+                f"tilt limit {_angle(cone.gauge_tilt_limit)} at sign_bound "
+                f"{stated.sign_bound!r} (stated); a cutoff_fraction at or above "
+                f"{cone.gauge_cutoff:.4g} keeps the cone inside it",
+            ),
+            (
+                "birefringence",
+                f"least |n_a - n_b| {self.least_birefringence:.4g} over "
+                f"{stated.n_band_samples} band samples; birefringence_tolerance "
+                f"{stated.birefringence_tolerance!r} (stated)",
+            ),
+            (
+                "admitted",
+                f"{100.0 * self.admitted_share:.4g} % of the active band's samples",
+            ),
+            (
+                "launch",
+                f"removed share {self.launch_removed_share:.4g}, launch_budget "
+                f"{self.launch_budget!r} (stated); 2 x 2 condition number "
+                f"{self.launch_condition:.4g}",
+            ),
+            ("phase matching", _matches_text(self.phase_matching)),
+        ]
+        return "CrystalReport: what the crystal run's construction found", rows
+
+
+def _angle(value: float) -> str:
+    """Return an angle in rad and in degrees."""
+    return f"{value:.4g} rad ({math.degrees(value):.4g} deg)"
+
+
+def _feedback_text(index: tuple[float, float] | None) -> str:
+    """Return the feedback estimate of both branches in m^2/W, or why it has none."""
+    if index is None:
+        return "not evaluated"
+    return f"{index[0]:.4g}, {index[1]:.4g} m^2/W"
+
+
+def _least_clearance(cone: ConeReport) -> float:
+    """Return the least clearance of an optic axis, rad."""
+    return min(axis[3] for axis in cone.axes)
+
+
+def _remedy_text(cone: ConeReport) -> str:
+    """Return the cutoff fraction and the spacing that would clear the nearest axis."""
+    if cone.spacing_to_clear is None:
+        return "no cutoff fraction or spacing: the axis lies within the margin of z"
+    spacings = [
+        f"{engineering(value, 'm')} in {axis}"
+        for axis, value in zip("xy", cone.spacing_to_clear, strict=True)
+        if value > 0.0
+    ]
+    spacing = (
+        f"a spacing above {' and '.join(spacings)}"
+        if spacings
+        else "no spacing (the grid has no transverse axis)"
+    )
+    if cone.cutoff_to_clear is None:
+        return f"{spacing}; no cutoff_fraction below the least forward index"
+    return f"cutoff_fraction above {cone.cutoff_to_clear:.6g}, or {spacing}"
+
+
+def _matches_text(matches: tuple[PhaseMatch, ...] | None) -> str:
+    """Return the phase-matching zeros, one line each, or that none was asked for."""
+    if matches is None:
+        return "not requested"
+    if not matches:
+        return "none in the interval"
+    return "\n".join(
+        f"{match.kind} at theta {_angle(match.theta)}, mismatch "
+        f"{match.mismatch:.4g} rad/m, branches "
+        f"{match.branches if match.labels is None else match.labels}"
+        for match in matches
+    )
+
+
+def crystal_report(
+    simulation: "Simulation",
+    *,
+    phase_matching: Mapping[str, object] | None = None,
+    static_permittivity_zz: float | None = None,
+) -> CrystalReport:
+    r"""Return what a crystal run's construction found (SEP 8 sections 4.6, 5.4, 5.6).
+
+    Bound as ``Simulation.crystal_report``. Computed when called: the feedback
+    estimate, the cone and the band from the crystal; the admitted share from the
+    run's branch tables, which the first call builds by translating the simulation
+    (the run then reuses them), so a report adds no table to a run's cost. A summary
+    line is logged at construction.
+
+    The phase-matching helper runs only when `phase_matching` is given:
+    ``crystal_phase_matching(medium, length=grid.length, **phase_matching)``. It is
+    not an input of the run.
+
+    Parameters
+    ----------
+    simulation : Simulation
+        A crystal simulation (:meth:`Simulation.from_crystal
+        <solprop.driver.simulation.Simulation.from_crystal>`).
+    phase_matching : collections.abc.Mapping or None, optional
+        The keywords of :func:`~solprop.crystal.crystal_phase_matching` other than
+        the medium and the length: ``omega_pair``, ``branches``, ``interval``,
+        ``tangential_fraction`` and ``n_scan``, and optionally ``phi``. Default
+        None: no search.
+    static_permittivity_zz : float or None, optional
+        The laboratory ``zz`` static relative permittivity, lattice response
+        included, finite and positive, which the medium's optical models do not
+        give. Given, the note states the rectified part's factor
+        ``2 eps_zz(2 omega) / eps_zz(0)``; default None, it states that the
+        rectified part was not evaluated.
+
+    Returns
+    -------
+    CrystalReport
+        The report.
+
+    Raises
+    ------
+    DriverError
+        If `simulation` is not a crystal run; naming the keyword, if
+        `phase_matching` holds one the helper does not take here (``length`` is
+        the run's) or lacks a required one; if `static_permittivity_zz` is not a
+        finite positive number.
+    CrystalError
+        As :func:`~solprop.crystal.crystal_phase_matching`.
+
+    Notes
+    -----
+    The feedback estimate's sign, re-derived by eliminating the longitudinal field.
+    With ``chi_zxx = chi_xzx = chi_xxz = gamma`` and an ``x``-polarised pump at
+    ``q = 0``, ``D_z = 0`` gives ``E_z = -P_z / (eps0 eps_zz)`` with ``P_z = eps0
+    gamma E_x^2``, and ``P_x = 2 eps0 gamma E_x E_z = -2 eps0 gamma^2 E_x^3 /
+    eps_zz``: in the limit where ``eps_zz`` does not disperse, an instantaneous
+    Kerr term of ``chi3 = -2 gamma^2 / eps_zz``, of index
+    ``3 chi3 / (4 n_x^2 eps0 c) = -3 gamma^2 / (2 n_x^2 eps0 c eps_zz)``. The
+    ``2 omega`` part of that is ``-gamma^2 / (2 n_x^2 eps0 c eps_zz)``, the
+    reported value, and the rest, twice it, the rectified part: negative, so
+    self-defocusing, and ``2 eps_zz(2 omega) / eps_zz(0)`` at equal
+    permittivities.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalLaunch, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.driver import Simulation, SimulationSettings
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.pulses import GaussianPulse
+    >>> from solprop.stepper import PIController
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> d = np.zeros((3, 6))
+    >>> d[2, 0] = d[0, 4] = 1e-12  # d_zxx = d_xxz, an illustrative tensor
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.66), extraordinary=constant(1.55), chi2=d,
+    ...     form="d", source="an illustrative tensor", symmetry_tolerance=1e-12)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> simulation = Simulation.from_crystal(
+    ...     FieldGrid.from_limits(1e-4, 1030e-9, (5e-7, 2e-6), 1e-13),
+    ...     PlaneWaveGrid(), medium, CrystalOrientation.from_wave_normal(0.4, 0.0),
+    ...     CrystalLaunch.ordinary(
+    ...         GaussianPulse(wavelength=1030e-9, fwhm=30e-15, energy=1.0)),
+    ...     thresholds=thresholds,
+    ...     settings=SimulationSettings(  # an illustrative tolerance
+    ...         backend="numpy_ref", controller=PIController(rtol=1e-6, atol=0.0)),
+    ...     mask_warning=1e-3, launch_budget=1e-6)  # illustrative
+    >>> report = simulation.crystal_report()
+    >>> report.cone.cone, round(report.cone.axes[0][1], 6)  # a plane wave: q = 0
+    (0.0, 0.4)
+    >>> report.admitted_share, report.phase_matching is None
+    (1.0, True)
+    >>> "2 omega part only" in report.feedback_note
+    True
+    """
+    spec = simulation.crystal
+    if spec is None:
+        msg = (
+            "Simulation.crystal_report reports on a crystal run: build one with "
+            "Simulation.from_crystal"
+        )
+        raise DriverError(msg)
+    static = _checked_static(static_permittivity_zz)
+    arguments = None if phase_matching is None else _phase_matching(phase_matching)
+    grid = simulation.grid
+    index, note, factor = _feedback(spec, grid, static)
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None  # a crystal simulation translates to the crystal route
+    active = build_masks(grid).active_mask
+    admitted = np.asarray(tables.admitted)[:, active]
+    return CrystalReport(
+        feedback_index=index,
+        feedback_wavelength=float(grid.reference_wavelength),
+        feedback_note=note,
+        rectified_factor=factor,
+        cone=cone_report(
+            spec.medium, spec.orientation, grid, spec.space, thresholds=spec.thresholds
+        ),
+        least_birefringence=_least_birefringence(spec, grid),
+        admitted_share=float(np.count_nonzero(admitted)) / admitted.size,
+        launch_removed_share=spec.launch_state.removed_share,
+        launch_condition=spec.launch_state.condition,
+        phase_matching=None
+        if arguments is None
+        else crystal_phase_matching(
+            spec.medium, length=float(grid.length), **arguments
+        ),
+        thresholds=spec.thresholds,
+        launch_budget=spec.launch_budget,
+    )
+
+
+def _checked_static(value: object) -> float | None:
+    """Return a stated static permittivity as a float, or ``None``; refuse the rest."""
+    if value is None:
+        return None
+    if isinstance(value, numbers.Real) and not isinstance(value, bool):
+        number = float(value)
+        if math.isfinite(number) and number > 0.0:
+            return number
+    msg = f"static_permittivity_zz must be finite and positive, or None, got {value!r}"
+    raise DriverError(msg, parameter="static_permittivity_zz")
+
+
+def _phase_matching(given: Mapping[str, object]) -> dict[str, Any]:
+    """Return the phase-matching keywords as given; refuse a foreign or missing one."""
+    unknown = sorted(set(given) - {*_PHASE_MATCHING_KEYS, "phi"})
+    if unknown:
+        msg = (
+            f"phase_matching takes {', '.join(_PHASE_MATCHING_KEYS)} and phi, got "
+            f"{', '.join(map(repr, unknown))}"
+            + (" (the length is the run's grid.length)" if "length" in unknown else "")
+        )
+        raise DriverError(msg, parameter="phase_matching")
+    missing = [key for key in _PHASE_MATCHING_KEYS if key not in given]
+    if missing:
+        msg = f"phase_matching needs {', '.join(missing)}: SEP 8 sets no default"
+        raise DriverError(msg, parameter="phase_matching")
+    # The helper checks each value and type itself, by name.
+    return dict(given)
+
+
+def _feedback(
+    spec: CrystalSpec, grid: TimeGrid, static: float | None
+) -> tuple[tuple[float, float] | None, str, float | None]:
+    """Return the feedback estimate, its note and the rectified factor.
+
+    The estimate is the record's (taken at the grid's reference frequency); a refusal
+    of it (a harmonic outside a model's range) is its note's reason.
+    """
+    omega = 2.0 * math.pi * C / grid.reference_wavelength
+    try:
+        index = longitudinal_feedback_index(
+            spec.medium,
+            spec.orientation,
+            omega=omega,
+            separation_margin=spec.thresholds.separation_margin,
+        )
+    except CrystalError as refusal:
+        note = (
+            f"Not evaluated: {refusal}.\n{_FEEDBACK_LIMIT}the rectified field "
+            f"E_z(0).{_FEEDBACK_MANUAL}"
+        )
+        return None, note, None
+    harmonic = float(
+        spec.medium.permittivity_lab(np.array(2.0 * omega), spec.orientation)[2, 2]
+    )
+    note = (
+        f"{_FEEDBACK_LIMIT}the rectified field E_z(0), of the same sign and "
+        f"2 eps_zz(2 omega) / eps_zz(0) = {2.0 * harmonic:.6g} / eps_zz(0) times this "
+        "value.\n"
+    )
+    if static is None:
+        note += (
+            "eps_zz(0) is the static permittivity, lattice response included, which "
+            "the medium's optical models do not give: the rectified part was not "
+            "evaluated (state static_permittivity_zz). The whole omitted index "
+            "exceeds twice this value where eps_zz(0) < 2 eps_zz(2 omega)."
+            f"{_FEEDBACK_MANUAL}"
+        )
+        return (float(index[0]), float(index[1])), note, None
+    factor = 2.0 * harmonic / static
+    note += (
+        f"With the stated eps_zz(0) = {static!r} the factor is {factor:.6g}, so the "
+        f"whole omitted index is {1.0 + factor:.6g} times this value."
+        f"{_FEEDBACK_MANUAL}"
+    )
+    return (float(index[0]), float(index[1])), note, factor
+
+
+def _least_birefringence(spec: CrystalSpec, grid: TimeGrid) -> float:
+    """Return the least principal-index difference over the band samples.
+
+    The pairs are those the degeneracy check compares: a uniaxial crystal's axes 1
+    and 2 share one model, a symmetry rather than a crossing, and are left out.
+    """
+    band, _, _ = _principal_band(spec.medium, grid, spec.thresholds.n_band_samples)
+    index = np.sqrt(spec.medium.principal_permittivity(band))
+    pairs = [(0, 1), (0, 2), (1, 2)]
+    if spec.medium.optic_class == "uniaxial":
+        pairs.remove((0, 1))
+    return float(min(np.min(np.abs(index[:, a] - index[:, b])) for a, b in pairs))
+
+
+def _construction_summary(spec: CrystalSpec, grid: TimeGrid) -> str:
+    """Return the line logged at construction: the feedback, the cone, the clearance."""
+    index, _, _ = _feedback(spec, grid, None)
+    cone = cone_report(
+        spec.medium, spec.orientation, grid, spec.space, thresholds=spec.thresholds
+    )
+    wavelength = engineering(grid.reference_wavelength, "m")
+    return (
+        f"longitudinal-feedback index {_feedback_text(index)} (slow, fast; the "
+        f"2 omega part at normal incidence, at {wavelength}; see the report's "
+        f"note), degeneracy cone {_angle(cone.cone)}, least "
+        f"optic-axis clearance {_angle(_least_clearance(cone))} after angular_margin "
+        f"{spec.thresholds.angular_margin!r} rad"
+    )
 
 
 def _checked_level(mask_warning: object) -> float | None:
@@ -906,10 +1458,11 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         crystal=spec,
     )
     logger.info(
-        "built a %s run of %d column(s); its construction report is "
+        "built a %s run of %d column(s): %s; the full report is "
         "Simulation.crystal_report()",
         kind,
         space.n_columns,
+        _construction_summary(spec, grid),
     )
     return simulation
 

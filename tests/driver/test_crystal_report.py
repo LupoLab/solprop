@@ -1,0 +1,819 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The construction report of a crystal run (SEP 8 sections 4.6, 5.4 and 5.6).
+
+``Simulation.crystal_report`` states what construction found before the run: the
+longitudinal-feedback estimate and the limit it holds in, the degeneracy cone against
+the optic axes with each branch's reach and the remedies, the least birefringence,
+the admitted share of the band, what the launch removed and, on request, the
+phase-matching angles. Each reading is checked against an independent construction:
+closed forms written out here, the Maxwell slab reference
+(``tests/oracles/crystal_slab.py``), the per-sample mask of ``solprop.crystal`` and
+the index ellipsoid.
+
+Thresholds, budgets and warning levels are test values: SEP 8 Appendix E sets none.
+"""
+
+import dataclasses
+import logging
+import math
+
+import numpy as np
+import pytest
+from optmat.solid.models.registry import default_model
+
+from backends.crystal_cases import (
+    CUTOFF_MEDIUM,
+    CUTOFF_ORIENTATION,
+    CUTOFF_THRESHOLDS,
+    GRID,
+    LENGTH,
+    MEDIUM,
+    ORIENTATION,
+    TEST_THRESHOLDS,
+)
+from bounds import EPS, assert_within, gamma
+from builders import biaxial_medium, polynomial_index, uniaxial_medium
+from oracles.crystal_slab import solve_slab
+from solprop.constants import EPS0, C
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalLaunch,
+    CrystalOrientation,
+    crystal_phase_matching,
+    longitudinal_feedback_index,
+    masked_branches,
+)
+from solprop.driver import Simulation, SimulationSettings
+from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes.crystal import CrystalReport, cone_report
+from solprop.exceptions import (
+    CrystalError,
+    DriverError,
+    SignAmbiguityError,
+    TranslationError,
+)
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.physdata import OptmatGlass
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.stepper import FixedSchedule, PIController
+from solprop.translate.crystal import degeneracy_cone
+from solprop.translate.crystal_launch import cutoff_fraction_for_angle
+from solprop.translate.masks import build_masks
+from solprop.translate.routes import crystal_tables_of
+
+LINE = LineGrid(300e-6, 64)
+"""A 600 um line of 64 samples (spacing 9.4 um): cone 0.134 rad on GRID."""
+
+BUDGET = 1e-6
+"""The launch budget (a test value): a 30 fs pulse leaks 1.9e-9 out of GRID's band."""
+
+OMEGA = 2.0 * math.pi * C / 1e-6
+"""The section 4.6 crystal's pump, rad/s: 1 um, its harmonic at 500 nm."""
+
+FEEDBACK_GRID = FieldGrid.from_limits(LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
+"""GRID's band with the reference wavelength at the section 4.6 pump, 1 um."""
+
+ZXX_GAMMA = 4e-12
+"""chi_zxx of the section 4.6 crystal, m/V (d = chi / 2)."""
+
+ZXX_INDICES = ((1.50, 1.53), (1.45, 1.47), (1.55, 1.60))
+"""The section 4.6 crystal's principal indices at omega and 2 omega: dispersive, so a
+permittivity read at the wrong frequency changes the estimate."""
+
+
+SMALL_GRID = FieldGrid.from_limits(LENGTH, 1030e-9, (8e-7, 1.4e-6), 3e-13)
+"""A band of 0.8 to 1.4 um for the 5 um square, whose corner lies beyond grazing."""
+
+
+def _small_beam(**beam) -> SpatialPulse:
+    """A beam the 5 um square holds: a 0.8 um waist, 60 fs, 1 pJ.
+
+    The mask removes about 0.9 % of its norm at a cutoff of 0.8 (a test budget of 5 %
+    admits it); a wider waist or a shorter pulse puts more of it into columns that do
+    not propagate at the launch plane, which SpatialPulse refuses.
+    """
+    pulse = GaussianPulse(wavelength=1030e-9, fwhm=60e-15, energy=1e-12)
+    return SpatialPulse(pulse, 0.8e-6, **beam)
+
+
+def _settings() -> SimulationSettings:
+    # Test values: a stated tolerance, recorded under the fixed schedule.
+    return SimulationSettings(
+        backend="numpy_ref",
+        controller=PIController(rtol=1e-6, atol=0.0),
+        n_save=2,
+        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / 8),
+        dz_init=LENGTH / 8,
+        dz_max=LENGTH / 8,
+    )
+
+
+def _pulse(wavelength: float = 1030e-9, energy: float = 1.0) -> GaussianPulse:
+    return GaussianPulse(wavelength=wavelength, fwhm=30e-15, energy=energy)
+
+
+def _build(space, medium, orientation, launch, *, grid=GRID, **keywords):
+    arguments = {
+        "thresholds": TEST_THRESHOLDS,
+        "settings": _settings(),
+        "mask_warning": 1e-3,  # a test value
+        "launch_budget": BUDGET,
+    }
+    arguments.update(keywords)
+    return Simulation.from_crystal(
+        grid, space, medium, orientation, launch, **arguments
+    )
+
+
+def _line(**keywords) -> Simulation:
+    """The uniaxial 1.66 / 1.55 crystal 0.4 rad from z on the 64-sample line."""
+    beam = SpatialPulse(_pulse(energy=1e-3), 60e-6)
+    return _build(LINE, MEDIUM, ORIENTATION, CrystalLaunch.ordinary(beam), **keywords)
+
+
+def _zxx_medium():
+    """The section 4.6 crystal: distinct diagonal indices, only chi_zxx and its kin."""
+    d = np.zeros((3, 6))
+    d[2, 0] = d[0, 4] = ZXX_GAMMA / 2.0  # d_zxx, and d_xzx = d_xxz
+    models = [
+        polynomial_index((low, (high - low) / OMEGA), OMEGA)
+        for low, high in ZXX_INDICES
+    ]
+    return biaxial_medium(models[0], models[1], models[2], d)
+
+
+def _zxx(**keywords) -> Simulation:
+    """The section 4.6 crystal on the plane wave, principal axes along the lab's."""
+    return _build(
+        PlaneWaveGrid(),
+        _zxx_medium(),
+        CrystalOrientation(np.eye(3)),
+        CrystalLaunch.slow(_pulse(1e-6)),
+        grid=FEEDBACK_GRID,
+        **keywords,
+    )
+
+
+def _band(grid: FieldGrid = GRID, samples: int = 16) -> np.ndarray:
+    """The band samples the report reads: equally spaced over the active bins."""
+    omega = np.asarray(grid.omega)[build_masks(grid).active_mask]
+    return np.linspace(float(np.min(omega)), float(np.max(omega)), samples)
+
+
+# --- the longitudinal feedback (section 4.6) -------------------------------------
+
+
+def test_report_feedback_matches_closed_form():
+    # SEP 8 sections 4.6 and 5.6: the report's estimate is the closed form the record
+    # keeps, at the grid's reference wavelength, for each branch.
+    simulation = _zxx()
+    report = simulation.crystal_report()
+    crystal = simulation.crystal
+    assert crystal is not None
+    expected = longitudinal_feedback_index(
+        crystal.medium,
+        crystal.orientation,
+        omega=OMEGA,
+        separation_margin=TEST_THRESHOLDS.separation_margin,
+    )
+    assert report.feedback_index == (float(expected[0]), float(expected[1]))
+    assert report.feedback_wavelength == 1e-6
+    record = crystal_route.record(crystal, simulation.translate(), simulation.grid)
+    assert np.array_equal(np.asarray(record["longitudinal_feedback_n2"]), expected)
+    # The section 4.6 closed form: e_x = x / sqrt(n_x) at equal flux, so the x
+    # (slow) branch has n2 = -gamma^2 / (2 n_x^2 eps0 c eps_zz(2w)). The branch field
+    # carries gamma(64) times its condition number ||K|| / gap, about n_z / (n_x -
+    # n_y) = 31 here, and the index is its fourth power, plus gamma(16) of its own.
+    n_x, epsilon_zz = ZXX_INDICES[0][0], ZXX_INDICES[2][1] ** 2
+    closed = -(ZXX_GAMMA**2) / (2.0 * n_x**2 * EPS0 * C * epsilon_zz)
+    bound = 4.0 * gamma(64) * 1.60 / (1.50 - 1.45) + gamma(16)
+    assert report.feedback_index is not None
+    assert_within(report.feedback_index[0], closed, bound, what="slow branch")
+    assert report.feedback_index[0] < 0.0
+
+
+def test_report_feedback_note_states_the_rectified_factor():
+    # SEP 8 section 4.6: the estimate is the 2w part only; the rectified field adds
+    # 2 eps_zz(2w) / eps_zz(0) times it, of the same sign. eps_zz(0) is a static
+    # permittivity the optical models cannot give: stated, the factor is computed;
+    # not stated, the note says the rectified part was not evaluated.
+    simulation = _zxx()
+    plain = simulation.crystal_report()
+    assert plain.rectified_factor is None
+    assert "the rectified part was not evaluated" in plain.feedback_note
+    harmonic_zz = float(_zxx_medium().principal_permittivity(np.array(2.0 * OMEGA))[2])
+    assert f"= {2.0 * harmonic_zz:.6g} / eps_zz(0)" in plain.feedback_note
+    for words in ("2 omega part only", "normal incidence", "self-defocusing", "V-N9"):
+        assert words in plain.feedback_note
+    static = 4.0
+    stated = simulation.crystal_report(static_permittivity_zz=static)
+    # A product and a quotient on the medium's own value: two roundings.
+    assert stated.rectified_factor == pytest.approx(
+        2.0 * harmonic_zz / static, rel=gamma(2), abs=0.0
+    )
+    assert f"the factor is {stated.rectified_factor:.6g}" in stated.feedback_note
+    assert stated.feedback_index == plain.feedback_index
+
+    # The sign and the size, against the slab reference, which keeps the rectified
+    # field when given eps_zz(0) (q = 0, an open circuit): its phase over L is
+    # (w / c) (1 + factor) n2 I L, I = eps0 c |a|^2 / 2. As in the slab oracle's own
+    # tests the closed form drops relative corrections of order phase / (k L), about
+    # 2e-6, and the solver puts about 1e-10 rad on 1e-4 rad: 1e-3 leaves a margin.
+    assert stated.feedback_index is not None and stated.rectified_factor is not None
+    total = (1.0 + stated.rectified_factor) * stated.feedback_index[0]
+    length, target_phase = 5.25e-6, 1e-4
+    amplitude = math.sqrt(
+        target_phase / (-(OMEGA / C) * total * 0.5 * EPS0 * C * length)
+    )
+    medium = _zxx_medium()
+    orientation = CrystalOrientation(np.eye(3))
+    result = solve_slab(
+        permittivity_1=medium.permittivity_lab(np.array(OMEGA), orientation),
+        permittivity_2=medium.permittivity_lab(np.array(2.0 * OMEGA), orientation),
+        d=medium.d_lab(orientation),
+        omega=OMEGA,
+        k_x=0.0,
+        k_y=0.0,
+        length=length,
+        incident=np.array([amplitude, 0.0]),
+        static_permittivity_zz=static,
+    )
+    phase = float(np.angle(result.forward[0, -1, 0] / amplitude))
+    assert phase == pytest.approx(-target_phase, rel=1e-3)
+    assert phase < 0.0
+
+    # The factor 2, from eliminating E_z in the time domain (crystal_report's Notes):
+    # P_x = -2 eps0 gamma^2 E_x^3 / eps_zz, an instantaneous chi3 of index
+    # -3 gamma^2 / (2 n_x^2 eps0 c eps_zz) when eps_zz(0) = eps_zz(2w). The estimate
+    # carries the branch bound of the closed-form test; the factor two roundings.
+    equal = simulation.crystal_report(static_permittivity_zz=harmonic_zz)
+    assert equal.rectified_factor == pytest.approx(2.0, rel=gamma(2), abs=0.0)
+    assert equal.feedback_index is not None
+    n_x = ZXX_INDICES[0][0]
+    kerr = -3.0 * ZXX_GAMMA**2 / (2.0 * n_x**2 * EPS0 * C * harmonic_zz)
+    bound = 4.0 * gamma(64) * 1.60 / (1.50 - 1.45) + gamma(16)
+    assert_within(3.0 * equal.feedback_index[0], kerr, bound, what="instantaneous")
+
+
+def test_report_feedback_not_evaluated_names_the_reason(caplog):
+    # SEP 8 section 5.6: a harmonic outside a model's range has no estimate; the note
+    # says why, and still states the limit. An 800 nm reference has its harmonic at
+    # 400 nm, below models that start at 450 nm, while GRID's band (0.46 to 3.9 um)
+    # lies inside them.
+    narrow = (450e-9, 5e-6)
+    medium = uniaxial_medium(
+        polynomial_index((1.66,), OMEGA, wavelength_range=narrow),
+        polynomial_index((1.55,), OMEGA, wavelength_range=narrow),
+    )
+    grid = FieldGrid.from_limits(LENGTH, 800e-9, (5e-7, 2e-6), 1e-13)
+    with caplog.at_level(logging.INFO, logger=crystal_route.__name__):
+        simulation = _build(
+            PlaneWaveGrid(),
+            medium,
+            ORIENTATION,
+            CrystalLaunch.ordinary(_pulse(800e-9)),
+            grid=grid,
+        )
+    report = simulation.crystal_report(static_permittivity_zz=4.0)
+    assert report.feedback_index is None and report.rectified_factor is None
+    assert report.feedback_note.startswith("Not evaluated: the second harmonic")
+    assert "2 omega part only" in report.feedback_note
+    assert "feedback index not evaluated" in repr(report)
+    assert "longitudinal-feedback index not evaluated" in caplog.text
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, math.nan, math.inf, True])
+def test_report_refuses_a_static_permittivity_that_is_not_positive(value):
+    simulation = _build(
+        PlaneWaveGrid(), MEDIUM, ORIENTATION, CrystalLaunch.ordinary(_pulse())
+    )
+    with pytest.raises(DriverError, match="static_permittivity_zz must be finite"):
+        simulation.crystal_report(static_permittivity_zz=value)
+
+
+def test_report_is_refused_on_another_route():
+    simulation = Simulation.from_gnlse(
+        0.11,
+        0.01,
+        [0.0, 0.0, -1.183e-26],
+        wavelength=835e-9,
+        wavelength_limits=(500e-9, 2e-6),
+        trange=1e-12,
+        width=100e-15,
+        peak_power=9.8,
+        shape="sech",
+        n_save=3,
+    )
+    with pytest.raises(DriverError, match="reports on a crystal run"):
+        simulation.crystal_report()
+
+
+# --- the cone, the axes and the band (sections 4.5, 5.5) --------------------------
+
+
+def test_report_clearances_against_direct_computation():
+    # SEP 8 section 4.5: on the 64-sample line the cone is the grid term, 0.134 rad,
+    # and the optic axis (principal axis 3) lies 0.4 rad from z at every band
+    # sample: a clearance of 0.4 - 0.134 - 0.05 = 0.216 rad.
+    report = _line().crystal_report()
+    band = _band()
+    cone = degeneracy_cone(
+        MEDIUM,
+        ORIENTATION,
+        LINE,
+        omega_low=float(band[0]),
+        omega_high=float(band[-1]),
+        thresholds=TEST_THRESHOLDS,
+    )
+    assert report.cone.cone == cone
+    assert round(cone, 3) == 0.134
+    # The axis's laboratory direction is the rotation's third column; its angle the
+    # arccos of a dot product of three terms: gamma(8) on the cosine, over sin.
+    rotation = np.asarray(ORIENTATION.rotation)
+    angle = math.acos(abs(float(rotation[2, 2])))
+    ((direction, axis_angle, _, clearance),) = report.cone.axes
+    tolerance = gamma(8) / math.sin(angle)
+    assert abs(axis_angle - angle) <= tolerance
+    assert abs(clearance - (angle - cone - 0.05)) <= tolerance + gamma(4)
+    assert round(clearance, 3) == 0.216
+    assert_within(np.array(direction), rotation[:, 2], gamma(8), what="axis")
+    # The least birefringence: the uniaxial pair of ordinary axes is a symmetry, not
+    # a crossing, and is left out; |n_o - n_e| = 0.11 at every sample.
+    index = np.sqrt(MEDIUM.principal_permittivity(band))
+    birefringence = np.min(np.abs(index[:, 2] - index[:, 0]))
+    assert report.least_birefringence == pytest.approx(
+        birefringence, rel=gamma(2), abs=0.0
+    )
+    # The remedies' closed forms at the nearest axis, theta - m = 0.35 rad: the mask
+    # term arccos(f / n_hi) clears it once f > n_hi cos(0.35); the grid term
+    # arcsin(q_max c / (n_lo omega_lo)) once the spacing grows by q_max c /
+    # (n_lo omega_lo sin(0.35)).
+    n_low, n_high = float(np.min(index)), float(np.max(index))
+    clear = angle - 0.05
+    assert report.cone.cutoff_to_clear == pytest.approx(
+        n_high * math.cos(clear), rel=gamma(8), abs=0.0
+    )
+    q_max = float(np.max(np.abs(LINE.k_x)))
+    spacing = float(LINE.x[1] - LINE.x[0])
+    expected = spacing * q_max * C / (n_low * band[0] * math.sin(clear))
+    assert report.cone.spacing_to_clear is not None
+    assert report.cone.spacing_to_clear[0] == pytest.approx(
+        expected, rel=gamma(16), abs=0.0
+    )
+    assert report.cone.spacing_to_clear[1] == 0.0
+    # Either side of the remedy, by 1e-3: degeneracy_cone with the fraction just
+    # above keeps the axis clear; just below, not.
+    assert report.cone.cutoff_to_clear is not None
+    for shift, clears in ((1e-3, True), (-1e-3, False)):
+        fraction = report.cone.cutoff_to_clear + shift
+        cone_at = degeneracy_cone(
+            MEDIUM,
+            ORIENTATION,
+            LineGrid(300e-6, 1024),
+            omega_low=float(band[0]),
+            omega_high=float(band[-1]),
+            thresholds=dataclasses.replace(TEST_THRESHOLDS, cutoff_fraction=fraction),
+        )
+        assert (cone_at < clear) is clears
+    # The least forward index at normal incidence is the extraordinary one at 0.4 rad
+    # from the axis, from the index ellipsoid; each branch's reach under the mask
+    # (cutoff 0.05) at the smaller root's edge q_e c / omega = sqrt(n_e^2 - f^2).
+    n_e = (math.cos(0.4) ** 2 / 1.66**2 + math.sin(0.4) ** 2 / 1.55**2) ** -0.5
+    assert report.cone.least_normal_index == pytest.approx(n_e, rel=gamma(16), abs=0.0)
+    edge = math.sqrt(n_e**2 - 0.05**2)
+    slow, fast = report.cone.branch_reach
+    # An arcsin near 81 and 88 degrees: gamma(32) on its argument over cos.
+    assert abs(slow - math.asin(edge / 1.66)) <= gamma(32) / math.cos(slow)
+    assert abs(fast - math.acos(0.05 / n_e)) <= gamma(32) / math.cos(fast)
+
+
+def test_report_least_birefringence_of_a_biaxial_crystal():
+    # A biaxial crystal has no pair left out: the least is |n_x - n_y| of the
+    # section 4.6 crystal, smallest at the band's low edge.
+    report = _zxx().crystal_report()
+    band = _band(FEEDBACK_GRID)
+    index = np.sqrt(_zxx_medium().principal_permittivity(band))
+    least = min(
+        float(np.min(np.abs(index[:, a] - index[:, b])))
+        for a, b in ((0, 1), (0, 2), (1, 2))
+    )
+    assert report.least_birefringence == pytest.approx(least, rel=gamma(2), abs=0.0)
+    assert least < 0.05  # the x - y pair, 0.05 at omega, narrows below it
+
+
+def test_report_branch_reach_against_the_mask():
+    # SEP 8 section 4.5, condition 2: the mask compares the smaller forward root with
+    # f omega / c, so both branches stop at q_e = (omega / c) sqrt(n_f^2 - f^2). With
+    # the optic axis along x and q along y every wave normal is normal to the axis,
+    # so the indices do not turn (1.6 ordinary, 1.5 extraordinary) and the estimate
+    # is exact: the mask, sample by sample, admits just inside q_e and not just
+    # outside, and there each branch's wave normal lies at its reported reach.
+    space = FreeGrid(2.5e-6, 16, 2.5e-6, 8)
+    report = cone_report(
+        CUTOFF_MEDIUM, CUTOFF_ORIENTATION, GRID, space, thresholds=CUTOFF_THRESHOLDS
+    )
+    fraction = CUTOFF_THRESHOLDS.cutoff_fraction
+    omega = float(_band()[8])
+    edge = omega / C * math.sqrt(1.5**2 - fraction**2)
+    relative = 1e-9
+    q_y = edge * np.array([1.0 - relative, 1.0 + relative])
+    masked = masked_branches(
+        CUTOFF_MEDIUM.permittivity_lab(np.full(2, omega), CUTOFF_ORIENTATION),
+        np.full(2, omega),
+        np.zeros(2),
+        q_y,
+        separation_margin=CUTOFF_THRESHOLDS.separation_margin,
+        cutoff_fraction=fraction,
+    )
+    assert masked.admitted.tolist() == [True, False]
+    k_z = masked.branches.k_z[0]
+    # Moving q by a relative 1e-9 turns a wave normal by about 1e-9 tan(theta), at
+    # most 1.5e-9 here; the roots add a few roundings of ||K||.
+    for reach, root in zip(report.branch_reach, k_z, strict=True):
+        assert abs(reach - math.atan2(q_y[0], root)) <= 1e-8
+    assert report.branch_reach[1] == pytest.approx(
+        math.acos(fraction / 1.5), rel=gamma(16), abs=0.0
+    )
+    assert report.branch_reach[0] < report.branch_reach[1] < report.cone
+
+
+def test_report_withholds_a_cutoff_above_a_branch():
+    # A positive uniaxial crystal (n_o 1.55 < n_e 1.66) with its axis 0.3 rad from z:
+    # the cutoff that clears it, n_hi cos(0.25) = 1.608, exceeds the ordinary index
+    # 1.55, so it would leave bins with no sample on the mask
+    # (cutoff_fraction_for_angle refuses it); only the spacing remains. On a 2 um
+    # line the cone (0.668 rad) holds the axis and the refusal names that remedy.
+    medium = uniaxial_medium(1.55, 1.66)
+    orientation = CrystalOrientation.from_wave_normal(0.3, 0.0)
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (4e-7, 2e-6), 200e-15)
+    space = LineGrid(64e-6, 64)
+    report = cone_report(medium, orientation, grid, space, thresholds=TEST_THRESHOLDS)
+    assert report.cutoff_to_clear is None and report.spacing_to_clear is not None
+    assert report.least_normal_index == pytest.approx(1.55, rel=gamma(16), abs=0.0)
+    assert 1.66 * math.cos(0.25) > report.least_normal_index
+    # The withheld fraction is the helper's refusal: just below the least index it
+    # is returned, at an angle just above it refused.
+    largest = math.acos(report.least_normal_index / 1.66)
+    for angle, refused in ((largest + 1e-6, False), (largest - 1e-6, True)):
+        if refused:
+            with pytest.raises(TranslationError, match="the least index"):
+                cutoff_fraction_for_angle(
+                    medium, grid, angle, n_band_samples=16, orientation=orientation
+                )
+        else:
+            cutoff_fraction_for_angle(
+                medium, grid, angle, n_band_samples=16, orientation=orientation
+            )
+    beam = SpatialPulse(
+        GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 15e-6
+    )
+    with pytest.raises(DriverError) as refusal:
+        _build(
+            space,
+            medium,
+            orientation,
+            CrystalLaunch.ordinary(beam),
+            grid=grid,
+            settings=dataclasses.replace(
+                _settings(),
+                schedule=None,
+                dz_init=grid.length / 8,
+                dz_max=grid.length / 8,
+            ),
+        )
+    message = str(refusal.value)
+    assert "coarsen the transverse spacing above" in message
+    assert "no cutoff fraction clears it" in message
+    assert "raise cutoff_fraction" not in message
+    assert isinstance(refusal.value.__cause__, CrystalError)
+
+
+def test_report_gauge_limit():
+    # SEP 8 section 6.3 part 4: the sign rule refuses an in-plane branch tilted past
+    # about arccos(sign_bound), so the cutoff fraction must be at least n_hi
+    # sign_bound = 1.6 x 0.5. Uniaxial 1.6 / 1.5, optic axis along lab x, a 5 um
+    # square of 16 x 8 samples (grazing at every band sample, so the mask term sets
+    # the cone), separation margin 0.3, a direct frame: at 0.1 (cone 1.51 rad) the
+    # gauge refuses, unchanged; at 0.8 (cone 1.05 rad) the run builds.
+    space = FreeGrid(2.5e-6, 16, 2.5e-6, 8)
+    grid = SMALL_GRID
+
+    def build(fraction):
+        return _build(
+            space,
+            CUTOFF_MEDIUM,
+            CUTOFF_ORIENTATION,
+            CrystalLaunch.ordinary(_small_beam()),
+            grid=grid,
+            thresholds=dataclasses.replace(
+                CUTOFF_THRESHOLDS, cutoff_fraction=fraction, separation_margin=0.3
+            ),
+            launch_budget=0.05,
+            frame=CrystalFrame.direct(1.6 / C),
+        )
+
+    with pytest.raises(SignAmbiguityError, match="ambiguous against the anchor"):
+        build(0.1)
+    report = build(0.8).crystal_report()
+    n_high = float(np.max(np.sqrt(CUTOFF_MEDIUM.principal_permittivity(_band(grid)))))
+    assert report.cone.gauge_cutoff == n_high * 0.5
+    assert report.cone.gauge_cutoff == pytest.approx(0.8, rel=gamma(2), abs=0.0)
+    assert report.cone.gauge_tilt_limit == math.acos(0.5)
+    assert report.cone.mask_term == math.acos(0.8 / n_high)
+
+
+def test_report_admitted_share_against_the_mask():
+    # The share of the active band's samples on the mask, counted here sample by
+    # sample with masked_branches at every column's q (the tables are not read):
+    # the 5 um square of the gauge case at a cutoff of 0.9 leaves high-q columns
+    # off the mask.
+    simulation = _build(
+        FreeGrid(2.5e-6, 16, 2.5e-6, 8),
+        CUTOFF_MEDIUM,
+        CUTOFF_ORIENTATION,
+        CrystalLaunch.fields(_small_beam(jones=(0.6, 0.8))),
+        grid=SMALL_GRID,
+        thresholds=CUTOFF_THRESHOLDS,
+        launch_budget=0.05,
+        frame=CrystalFrame.direct(1.6 / C),
+    )
+    report = simulation.crystal_report()
+    active = np.asarray(SMALL_GRID.omega)[build_masks(SMALL_GRID).active_mask]
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None
+    q = np.asarray(tables.q)
+    omega = np.broadcast_to(active[None, :], (q.shape[0], active.size))
+    masked = masked_branches(
+        CUTOFF_MEDIUM.permittivity_lab(omega, CUTOFF_ORIENTATION),
+        omega,
+        np.broadcast_to(q[:, :1], omega.shape),
+        np.broadcast_to(q[:, 1:], omega.shape),
+        separation_margin=CUTOFF_THRESHOLDS.separation_margin,
+        cutoff_fraction=CUTOFF_THRESHOLDS.cutoff_fraction,
+    )
+    expected = np.count_nonzero(masked.admitted) / masked.admitted.size
+    assert report.admitted_share == expected
+    assert 0.0 < report.admitted_share < 1.0
+    # A laboratory-field member is projected by 2 x 2 solves: their largest
+    # condition number is reported, as the launch recorded it; and the removed share.
+    crystal = simulation.crystal
+    assert crystal is not None
+    assert report.launch_condition == crystal.launch_state.condition
+    assert report.launch_condition > 1.0
+    assert report.launch_removed_share == crystal.launch_state.removed_share
+
+
+def test_report_launch_of_a_labelled_member():
+    # A labelled member is placed on its branch without a solve: condition 1.0. The
+    # removed share is the launch's, here GRID's spectral leak of a 30 fs pulse.
+    simulation = _line()
+    report = simulation.crystal_report()
+    crystal = simulation.crystal
+    assert crystal is not None
+    assert report.launch_condition == 1.0
+    assert report.launch_removed_share == crystal.launch_state.removed_share
+    assert 0.0 < report.launch_removed_share <= BUDGET
+    assert report.launch_budget == BUDGET
+    assert report.thresholds is TEST_THRESHOLDS
+
+
+def test_report_reuses_the_translation(monkeypatch):
+    # The branch tables are built in the launch and once in the translation; the
+    # report reads the translation's and builds none of its own. Before translation
+    # it translates, once, and the run reuses that.
+    simulation = _line()
+    calls = []
+
+    def counted(original):
+        def tiles(*args, **kwargs):
+            calls.append(1)
+            return original(*args, **kwargs)
+
+        return tiles
+
+    for module in (
+        "solprop.translate.crystal_assembly",
+        "solprop.translate.crystal_launch",
+    ):
+        original = __import__(module, fromlist=["branch_tiles"]).branch_tiles
+        monkeypatch.setattr(f"{module}.branch_tiles", counted(original))
+    first = simulation.crystal_report()
+    assert len(calls) == 1
+    problem = simulation.translate()
+    second = simulation.crystal_report()
+    assert len(calls) == 1 and simulation.translate() is problem
+    assert first.admitted_share == second.admitted_share == 1.0
+
+
+# --- phase matching (section 5.4) ----------------------------------------------
+
+
+def _bbo(axis: str) -> OptmatGlass:
+    return OptmatGlass.from_model(default_model("BBO", axis=axis))
+
+
+@pytest.mark.medium
+def test_report_phase_matching_on_request():
+    # SEP 8 section 5.4: BBO type I SHG at 800 nm, from optmat's models (no tensor
+    # is transcribed). The report runs the helper over the run's length with the
+    # caller's keywords and returns its zeros unchanged; without the mapping, none.
+    ordinary, extraordinary = _bbo("o"), _bbo("e")
+    medium = uniaxial_medium(ordinary, extraordinary)
+    grid = FieldGrid.from_limits(LENGTH, 800e-9, (5e-7, 2e-6), 1e-13)
+    simulation = _build(
+        PlaneWaveGrid(),
+        medium,
+        CrystalOrientation.from_wave_normal(0.5, 0.0),
+        CrystalLaunch.ordinary(_pulse(800e-9)),
+        grid=grid,
+    )
+    omega = 2.0 * math.pi * C / 800e-9
+    keywords = {
+        "omega_pair": (omega, omega),
+        "branches": ("ordinary", "ordinary", "extraordinary"),
+        "interval": (0.3, 0.7),
+        "tangential_fraction": 0.1,  # a test value: SEP 8 Appendix E sets none
+        "n_scan": 16,
+    }
+    assert simulation.crystal_report().phase_matching is None
+    report = simulation.crystal_report(phase_matching=keywords)
+    expected = crystal_phase_matching(medium, length=grid.length, **keywords)
+    assert report.phase_matching == expected
+    assert report.phase_matching is not None
+    (match,) = report.phase_matching
+    assert match.kind == "crossing"
+    # The index ellipsoid's closed form, sin^2 theta = (n_o1^-2 - n_o2^-2) /
+    # (n_e2^-2 - n_o2^-2), of the same models. The helper stops brentq at
+    # 1e-12 rad + 4 eps theta, and Delta k's rounding (SEP 8 section 5.4's sigma,
+    # 64 eps sum max(1, eps_max) omega_r / c) shifts the zero by sigma / slope.
+    n_o1 = float(np.real(ordinary.index(np.array(omega))))
+    n_o2 = float(np.real(ordinary.index(np.array(2.0 * omega))))
+    n_e2 = float(np.real(extraordinary.index(np.array(2.0 * omega))))
+    closed = math.asin(math.sqrt((n_o1**-2 - n_o2**-2) / (n_e2**-2 - n_o2**-2)))
+    sigma = (
+        64.0
+        * EPS
+        * sum(
+            max(1.0, float(np.max(medium.principal_permittivity(np.array(w))))) * w / C
+            for w in (omega, omega, 2.0 * omega)
+        )
+    )
+    tolerance = 1e-12 + 4.0 * EPS * closed + sigma / abs(match.mismatch_slope)
+    assert abs(match.theta - closed) <= tolerance
+    assert "crossing at theta" in str(report)
+
+
+def test_report_phase_matching_of_root_order_branches():
+    # SEP 8 section 5.4 with root-order branches and phi given, on a type I crystal
+    # whose indices are linear in omega through (n_o, n_e) = (1.66, 1.55) at omega
+    # and (1.69, 1.57) at 2 omega: the closed form of the index ellipsoid,
+    # sin^2 theta = (n_o1^-2 - n_o2^-2) / (n_e2^-2 - n_o2^-2), to brentq's stop
+    # (1e-12 rad + 4 eps theta) and sigma / slope as in the BBO case. An interval
+    # holding no zero gives none, and prints so.
+    omega = 2.0 * math.pi * C / 1030e-9
+
+    def index(at_omega, at_harmonic):
+        return polynomial_index((at_omega, (at_harmonic - at_omega) / omega), omega)
+
+    medium = uniaxial_medium(index(1.66, 1.69), index(1.55, 1.57))
+    simulation = _build(
+        PlaneWaveGrid(), medium, ORIENTATION, CrystalLaunch.ordinary(_pulse())
+    )
+    keywords: dict[str, object] = {
+        "omega_pair": (omega, omega),
+        "branches": (0, 0, 1),
+        "interval": (0.2, 1.4),
+        "phi": 0.0,
+        "tangential_fraction": 0.1,  # a test value: SEP 8 Appendix E sets none
+        "n_scan": 16,
+    }
+    report = simulation.crystal_report(phase_matching=keywords)
+    assert report.phase_matching is not None
+    (match,) = report.phase_matching
+    closed = math.asin(math.sqrt((1.66**-2 - 1.69**-2) / (1.57**-2 - 1.69**-2)))
+    sigma = 64.0 * EPS * (1.66**2 * 2.0 * omega + 1.69**2 * 2.0 * omega) / C
+    tolerance = 1e-12 + 4.0 * EPS * closed + sigma / abs(match.mismatch_slope)
+    assert abs(match.theta - closed) <= tolerance
+    assert "branches (0, 0, 1)" in str(report)
+    # The run's length sets the tangential tolerance, 0.1 pi / L = 3.1e3 rad/m: an
+    # interval ending where |Delta k| is about 2.3e3 rad/m short of the zero has an
+    # endpoint at this length, and would have none at twice it (1.6e3 rad/m).
+    end = closed - 2.3e3 / abs(match.mismatch_slope)
+    shorter = {**keywords, "interval": (0.2, end)}
+    short = simulation.crystal_report(phase_matching=shorter)
+    assert short.phase_matching is not None
+    (endpoint,) = short.phase_matching
+    assert endpoint.kind == "endpoint" and endpoint.theta == end
+    none = simulation.crystal_report(
+        phase_matching={**keywords, "interval": (1.0, 1.4)}
+    )
+    assert none.phase_matching == ()
+    assert "none in the interval" in str(none)
+
+
+@pytest.mark.parametrize(
+    ("change", "drop", "match"),
+    [
+        ({"length": 1e-3}, (), r"got 'length' \(the length is the run's grid.length\)"),
+        ({"medium": MEDIUM}, (), r"got 'medium'$"),
+        ({}, ("n_scan", "interval"), r"phase_matching needs interval, n_scan:"),
+    ],
+)
+def test_report_phase_matching_refuses_a_keyword_by_name(change, drop, match):
+    simulation = _build(
+        PlaneWaveGrid(), MEDIUM, ORIENTATION, CrystalLaunch.ordinary(_pulse())
+    )
+    omega = 2.0 * math.pi * C / 1030e-9
+    keywords: dict[str, object] = {
+        "omega_pair": (omega, omega),
+        "branches": (0, 0, 1),
+        "interval": (0.3, 0.7),
+        "tangential_fraction": 0.1,
+        "n_scan": 16,
+    }
+    keywords.update(change)
+    keywords = {key: value for key, value in keywords.items() if key not in drop}
+    with pytest.raises(DriverError, match=match):
+        simulation.crystal_report(phase_matching=keywords)
+
+
+# --- display and the construction log --------------------------------------------
+
+
+def test_report_shown_at_construction(caplog):
+    # A summary is logged once at construction, at INFO: the feedback estimate, the
+    # cone and the least clearance, the numbers the report gives.
+    with caplog.at_level(logging.INFO, logger=crystal_route.__name__):
+        simulation = _line()
+    lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == crystal_route.__name__ and record.levelno == logging.INFO
+    ]
+    assert len(lines) == 1
+    report = simulation.crystal_report()
+    assert report.feedback_index is not None
+    (message,) = lines
+    assert f"{report.feedback_index[0]:.4g}, {report.feedback_index[1]:.4g} m^2/W" in (
+        message
+    )
+    assert "2 omega part at normal incidence" in message
+    assert f"degeneracy cone {report.cone.cone:.4g} rad" in message
+    assert f"clearance {report.cone.axes[0][3]:.4g} rad" in message
+
+
+def test_report_text_states_each_reading_beside_its_threshold():
+    # The block gives every reading with its unit, angles in rad and degrees, and
+    # each threshold as stated; the repr is one line.
+    report = _line().crystal_report()
+    text = str(report)
+    assert "\n" not in repr(report)
+    assert repr(report).startswith("CrystalReport(feedback index ")
+    rows = {
+        "feedback index": "m^2/W (slow, fast) at 1.03 um",
+        "degeneracy cone": "0.1339 rad (7.67 deg)",
+        "optic axis 1": "clearance 0.2161 rad (12.38 deg) after angular_margin 0.05 rad"
+        " (stated)",
+        "branch reach": "least forward index at normal incidence 1.6418",
+        "to clear": "cutoff_fraction above 1.55936, or a spacing above 3.649 um in x",
+        "gauge": "at sign_bound 0.5 (stated)",
+        "birefringence": "birefringence_tolerance 0.0001 (stated)",
+        "admitted": "100 % of the active band's samples",
+        "launch": f"launch_budget {BUDGET!r} (stated)",
+        "phase matching": "not requested",
+    }
+    flat = " ".join(text.split())
+    for key, value in rows.items():
+        assert f"{key}:" in text
+        assert " ".join(value.split()) in flat, key
+    assert "cutoff_fraction 0.05 (stated)" in flat
+    # The remedies' other forms: none for an axis within the margin of z; a spacing
+    # alone when no cutoff fraction is usable; none on a grid without an axis.
+    within = cone_report(
+        MEDIUM,
+        CrystalOrientation.from_wave_normal(0.02, 0.0),
+        GRID,
+        LINE,
+        thresholds=TEST_THRESHOLDS,
+    )
+    withheld = dataclasses.replace(report.cone, cutoff_to_clear=None)
+    for cone, words in (
+        (within, "the axis lies within the margin of z"),
+        (withheld, "no cutoff_fraction below the least forward index"),
+    ):
+        assert words in " ".join(str(dataclasses.replace(report, cone=cone)).split())
+    plane = cone_report(
+        MEDIUM, ORIENTATION, GRID, PlaneWaveGrid(), thresholds=TEST_THRESHOLDS
+    )
+    words = "no spacing (the grid has no transverse axis)"
+    assert words in " ".join(str(dataclasses.replace(report, cone=plane)).split())
+
+
+def test_report_is_a_frozen_dataclass():
+    report = _line().crystal_report()
+    assert isinstance(report, CrystalReport)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        report.admitted_share = 0.0  # pyright: ignore[reportAttributeAccessIssue]

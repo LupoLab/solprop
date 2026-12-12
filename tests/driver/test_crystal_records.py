@@ -527,6 +527,7 @@ def _members(kind):
     refused = r"Simulation\.{} is not offered on the crystal route"
     expected = {
         "calibrate": (lambda: simulation.calibrate(1.0), CalibrationError, "native"),
+        "crystal_report": (simulation.crystal_report, None, None),
         "estimate": (simulation.estimate, None, None),
         "input_port": (simulation.input_port, DriverError, refused),
         "material_manifest": (simulation.material_manifest, None, None),
