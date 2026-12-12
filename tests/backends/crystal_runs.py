@@ -359,26 +359,38 @@ def _node_energy(
 def centroid(
     state: np.ndarray, case: CrystalCase, *, branch: int
 ) -> tuple[float, float]:
-    """One branch's energy-weighted centroid ``(x, y)`` over the nodes, m.
+    """One branch's energy-weighted centroid ``(x, y)`` on the periodic window, m.
 
-    The first moments of the energy density at each node (``sum_b w_b |ifft2(a_j)|^2``,
-    ``w_b`` the field grid's energy weights) against ``space.x`` and ``space.y``,
-    which are centred on zero. The window is periodic: this is the beam's centroid
-    only while the beam stays near the centre and its energy near the window's edges
-    is negligible, which the caller asserts. A line's ``y`` is zero. The plane wave
-    is refused with a ``ValueError``.
+    The circular mean of the energy density ``rho`` at each node
+    (``sum_b w_b |ifft2(a_j)|^2``, ``w_b`` the field grid's energy weights): on each
+    axis of period ``W = n dx``, ``(W / 2 pi) arg sum rho exp(2 pi i x / W)``, the
+    phase of the density's first spatial harmonic, in ``[-W/2, W/2)``. It is defined
+    however the beam wraps, a tail far from the beam moves it only by that tail's
+    share of the energy, and it equals the first moment for any beam symmetric about
+    its centre (the harmonic's magnitude falls with the beam's width, its phase does
+    not). A line's ``y`` is zero. The plane wave is refused with a ``ValueError``.
     """
     density, x, y = _node_energy(state, case, branch=branch)
-    total = float(np.sum(density))
-    return float(np.sum(density * x)) / total, float(np.sum(density * y)) / total
+
+    def circular(axis: np.ndarray) -> float:
+        if axis.size == 1:
+            return 0.0
+        flat = axis.ravel()
+        period = flat.size * float(flat[1] - flat[0])
+        harmonic = np.sum(density * np.exp(2j * math.pi * axis / period))
+        return period / (2.0 * math.pi) * float(np.angle(harmonic))
+
+    return circular(x), circular(y)
 
 
 def second_moment(state: np.ndarray, case: CrystalCase, *, branch: int) -> float:
-    """One branch's energy-weighted variance in ``x`` about its centroid, m^2.
+    """One branch's energy-weighted variance in ``x`` about its first moment, m^2.
 
-    ``sum (x - x_c)^2 rho / sum rho`` over the nodes, with ``rho`` and ``x_c`` the
-    energy density and centroid of :func:`centroid`, under the same caveat on the
-    periodic window.
+    ``sum (x - x_m)^2 rho / sum rho`` over the nodes, ``x_m = sum x rho / sum rho``,
+    with ``rho`` the energy density of :func:`centroid` and ``x`` the centred axis
+    ``space.x``. Unlike the centroid it reads the window as the interval
+    ``[-W/2, W/2)``: the beam must stay clear of the edges, and its energy there is a
+    lever arm of ``(W/2)^2``, which the caller bounds.
     """
     density, x, _ = _node_energy(state, case, branch=branch)
     total = float(np.sum(density))
