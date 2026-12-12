@@ -15,6 +15,8 @@ the backend's pass:
 - :func:`branch_signal` returns one branch's optics-convention analytic signal at each
   node;
 - :func:`peak_amplitude` and :func:`peak_ratio` read that signal at the pulse peak;
+- :func:`centroid` and :func:`second_moment` are a branch's energy-weighted moments
+  over the transverse nodes;
 - :func:`energy` is the equal-flux energy of SEP 8 section 4.4.
 
 Every array is in the kernel's convention: raw forward transforms (temporal ``rfft``,
@@ -63,6 +65,7 @@ __all__ = [
     "LaunchSpec",
     "band",
     "branch_signal",
+    "centroid",
     "crystal_case",
     "energy",
     "nonlinear_grid",
@@ -70,6 +73,7 @@ __all__ = [
     "peak_ratio",
     "quasi_cw_launch",
     "run_final",
+    "second_moment",
     "with_method",
 ]
 
@@ -328,6 +332,58 @@ def peak_ratio(
     top = peak_amplitude(state, case, branch=numerator[0], band=numerator[1])
     bottom = peak_amplitude(state, case, branch=denominator[0], band=denominator[1])
     return top / bottom**2
+
+
+def _node_energy(
+    state: np.ndarray, case: CrystalCase, *, branch: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One branch's energy density at each node, and the axes ``x`` and ``y``.
+
+    ``sum_b w_b |ifft2(a_j)[node, b]|^2``, shape ``(n_y, n_x)``, ``w_b`` the field
+    grid's energy weights: up to a constant factor, the branch's fluence at each
+    node. The axes are returned shaped ``(1, n_x)`` and ``(n_y, 1)``. The plane wave,
+    with no node to weigh, is refused with a ``ValueError``.
+    """
+    space = case.space
+    if isinstance(space, PlaneWaveGrid):
+        msg = "a transverse moment needs nodes; got a PlaneWaveGrid"
+        raise ValueError(msg)
+    grid = case.grid
+    values = state[:, branch, :].reshape(space.n_y, space.n_x, -1)
+    nodes = np.fft.ifft2(values, axes=(0, 1))
+    weights = energy_weights(grid.n_omega, grid.dt, kind="field")
+    density = np.sum(weights * np.abs(nodes) ** 2, axis=-1)
+    return density, np.asarray(space.x)[None, :], np.asarray(space.y)[:, None]
+
+
+def centroid(
+    state: np.ndarray, case: CrystalCase, *, branch: int
+) -> tuple[float, float]:
+    """One branch's energy-weighted centroid ``(x, y)`` over the nodes, m.
+
+    The first moments of the energy density at each node (``sum_b w_b |ifft2(a_j)|^2``,
+    ``w_b`` the field grid's energy weights) against ``space.x`` and ``space.y``,
+    which are centred on zero. The window is periodic: this is the beam's centroid
+    only while the beam stays near the centre and its energy near the window's edges
+    is negligible, which the caller asserts. A line's ``y`` is zero. The plane wave
+    is refused with a ``ValueError``.
+    """
+    density, x, y = _node_energy(state, case, branch=branch)
+    total = float(np.sum(density))
+    return float(np.sum(density * x)) / total, float(np.sum(density * y)) / total
+
+
+def second_moment(state: np.ndarray, case: CrystalCase, *, branch: int) -> float:
+    """One branch's energy-weighted variance in ``x`` about its centroid, m^2.
+
+    ``sum (x - x_c)^2 rho / sum rho`` over the nodes, with ``rho`` and ``x_c`` the
+    energy density and centroid of :func:`centroid`, under the same caveat on the
+    periodic window.
+    """
+    density, x, _ = _node_energy(state, case, branch=branch)
+    total = float(np.sum(density))
+    mean = float(np.sum(density * x)) / total
+    return float(np.sum(density * (x - mean) ** 2)) / total
 
 
 def energy(state: np.ndarray, case: CrystalCase) -> float:
