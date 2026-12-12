@@ -911,9 +911,14 @@ class HostSession:
         return None if self._monitor is None else self._monitor.summary()
 
     def close(self) -> None:
-        """Release the backend when the session owns it; idempotent."""
+        """Release the backend when the session owns it; idempotent.
+
+        The crystal statistics' warning level bound for this run is forgotten, so a
+        later session on the same backend states its own.
+        """
         if self._ledger.close():
             self._stop = None
+            self._workspace.forget_crystal_statistics()
             if self._owns:
                 self._backend.close()
 

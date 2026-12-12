@@ -567,7 +567,8 @@ def _catalogue() -> dict[str, StatDefinition]:
                 "rectification dominates: the parts below the band, above it and in "
                 "band off the mask, each relative to the part on the mask, then the "
                 "part on the mask as a share of the total (a share of the total is "
-                "r_i r_3; inf where the part on the mask is zero)."
+                "r_i r_3; inf where the part on the mask is zero; the off-mask part "
+                "is 0 on a plane wave)."
             ),
             shape="(4,)",
             units="1",

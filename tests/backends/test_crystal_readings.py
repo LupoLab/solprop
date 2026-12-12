@@ -36,6 +36,7 @@ from solprop.backends.crystal_statistics import (
     warn_mask_share,
 )
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
+from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.backends.numpy_ref.session import HostPrepared, HostSession
 from solprop.backends.registry import select
 from solprop.backends.session import Start
@@ -551,3 +552,99 @@ def test_crystal_reading_rows_are_counted_at_their_shapes(kind):
     for name, size in (("mask_shares", 4), ("product_margin_share", 2)):
         spec = StatsSpec(names=("energy", name))
         assert plane_bytes(problem, spec) - plane_bytes(problem, base) == 8 * size
+
+
+# --- A stated level takes the diagnostic at every plane (SEP 8 section 5.6) ----------
+
+
+def _cutoff_run(level: float | None, names: tuple[str, ...]) -> MemoryOutput:
+    """Run the cutoff line through run_problem with `names` and the level."""
+    from backends.crystal_cases import crystal_case as builder_case  # noqa: PLC0415
+
+    problem, request = _with_stats(make_crystal_problem("line", off_mask=True), names)
+    case = builder_case("line", off_mask=True)
+    record = crystal_record(
+        problem,
+        _tables(problem),
+        medium=case.medium,
+        orientation=case.orientation,
+        space=case.space,
+        feedback_omega=None,
+        mask_warning=level,
+    )
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    handler = MemoryOutput()
+    run_problem(
+        problem,
+        backend,
+        handler,
+        start=Start.entrance(problem),
+        metadata=metadata_for(problem, request, GRID, crystal=record),
+        mask_warning=level,
+    )
+    backend.close()
+    return handler
+
+
+def test_a_stated_level_warns_without_mask_shares(caplog, monkeypatch):
+    # A run that states a level and collects ("energy",) alone takes the diagnostic
+    # at every saved plane and warns once (the cutoff line's launch puts 2.7e-13 of
+    # its on-M part off M, above a test level of 1e-13); with None it takes none (no
+    # source pass is counted); and the level changes nothing the run records.
+    calls: list[int] = []
+    original = CrystalPass.mask_shares
+
+    def spy(self, lab):
+        calls.append(1)
+        return original(self, lab)
+
+    monkeypatch.setattr(CrystalPass, "mask_shares", spy)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        plain = _cutoff_run(None, ("energy",))
+        assert calls == []
+        assert not _warning_records(caplog)
+        warned = _cutoff_run(1e-13, ("energy",))
+    assert len(calls) == warned.n_saved
+    assert len(_warning_records(caplog)) == 1
+    for key in ("field", "z", "stats/energy"):
+        assert np.array_equal(plain[key], warned[key])
+
+
+def test_a_stated_level_warns_at_a_plane_with_no_statistics(caplog):
+    # A plane that collects nothing still takes the diagnostic when a level is
+    # stated, and returns no statistic for it.
+    problem, request = make_crystal_problem("line", off_mask=True)
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    workspace = backend.workspace
+    workspace.load(problem.initial.field0, None, z=0.0, resume=False)
+    workspace.bind_crystal_statistics(mask_warning=1e-13)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert "mask_shares" not in workspace.stats(StatsSpec(), 0.0)
+    assert len(_warning_records(caplog)) == 1
+    backend.close()
+
+
+def test_a_stated_level_is_forgotten_when_the_session_ends():
+    # A level bound by run_problem for one run does not serve a session started
+    # directly afterwards on the same backend: that session's statistics meet the
+    # unbound-level refusal.
+    problem, request = _with_stats(make_crystal_problem("plane_wave"), ("energy",))
+    record = crystal_record(
+        problem, _tables(problem), **_record_arguments("plane_wave")
+    )
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    run_problem(
+        problem,
+        backend,
+        MemoryOutput(),
+        start=Start.entrance(problem),
+        metadata=metadata_for(problem, request, GRID, crystal=record),
+        mask_warning=LEVEL,
+    )
+    session = HostSession(
+        backend, problem, request, Start.entrance(problem), owns=False
+    )
+    with pytest.raises(BackendError, match="bind_crystal_statistics"):
+        drive(Started(session), export=IDENTITY)
+    session.close()
+    backend.close()

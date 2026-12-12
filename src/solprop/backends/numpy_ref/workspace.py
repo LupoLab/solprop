@@ -43,6 +43,7 @@ from solprop.backends.crystal_statistics import (
     crystal_energy,
     crystal_monitor_refusal,
     crystal_split_sums,
+    mask_share_ratios,
     off_mask_energy,
     warn_mask_share,
 )
@@ -492,6 +493,11 @@ class NumpyWorkspace:
             return
         self._interpolated = (state, position - start, dz)
 
+    def _warn_mask(self, ratios: Float[np.ndarray, "4"], z: float) -> None:
+        """Log the mask-share warning at the first plane above the level, once."""
+        if not self._mask_warned:
+            self._mask_warned = warn_mask_share(ratios, self._mask_warning, z=z)
+
     def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
         """State the crystal statistics' mask-share warning level, for :meth:`stats`.
 
@@ -517,6 +523,16 @@ class NumpyWorkspace:
             raise BackendError(msg)
         self._mask_warning = check_mask_warning(mask_warning)
         self._mask_warning_bound = True
+
+    def forget_crystal_statistics(self) -> None:
+        """Forget the bound warning level, as before :meth:`bind_crystal_statistics`.
+
+        A session calls this when it ends, so that a level bound for one run never
+        serves another: the next run's crystal statistics are refused until a level
+        is stated again.
+        """
+        self._mask_warning = None
+        self._mask_warning_bound = False
 
     def bind_monitor(self, monitor: BoundaryMonitor | None) -> None:
         """Read a boundary monitor's energies from now on, or stop with ``None``.
@@ -1610,10 +1626,12 @@ class NumpyWorkspace:
         """Collect the requested statistics of the committed state at a position.
 
         On a crystal problem the level bound by :meth:`bind_crystal_statistics` is
-        passed on, and the first plane whose ``mask_shares[2]`` exceeds it since the
-        last :meth:`load` logs the warning
+        passed on. With a level stated (not ``None``) the mask diagnostic is taken at
+        every plane, whether or not ``mask_shares`` is asked, and the first plane whose
+        off-mask ratio (``mask_shares[2]``) exceeds the level since the last
+        :meth:`load` logs the warning
         (:func:`~solprop.backends.crystal_statistics.warn_mask_share`); later planes
-        do not.
+        do not. With ``None`` the diagnostic is taken only for ``mask_shares``.
 
         Parameters
         ----------
@@ -1629,7 +1647,11 @@ class NumpyWorkspace:
             (:meth:`~solprop.backends.numpy_ref.statistics.ReferenceStatistics.collect`).
         """
         state = self.committed()
-        if self._crystal is not None and spec.names:
+        crystal = self._crystal
+        if crystal is not None and not spec.names and self._mask_warning is not None:
+            # The warning stated for the run reads the diagnostic at every plane.
+            self._warn_mask(mask_share_ratios(crystal.mask_shares(state)), z)
+        if crystal is not None and spec.names:
             if not self._mask_warning_bound:
                 msg = (
                     f"statistics {list(spec.names)!r} on the "
@@ -1641,14 +1663,15 @@ class NumpyWorkspace:
                 raise BackendError(msg)
             # The absorbed-energy account where the run keeps one; a statistic that
             # reads a reading not kept is refused by name. The mask diagnostic is one
-            # more pass over the state, taken only where it is asked.
+            # more pass of the quadratic source, taken where it is asked or a warning
+            # level is stated.
+            diagnose = "mask_shares" in spec.names or self._mask_warning is not None
+            shares = crystal.mask_shares(state) if diagnose else None
             readings = CrystalReadings(
                 absorbed_energy=None
                 if self._ledger is None
                 else self.absorbed_energy(),
-                mask_shares=self._crystal.mask_shares(state)
-                if "mask_shares" in spec.names
-                else None,
+                mask_shares=shares,
             )
             values = self.statistics.collect(
                 spec,
@@ -1658,10 +1681,8 @@ class NumpyWorkspace:
                 mask_warning=self._mask_warning,
                 readings=readings,
             )
-            if "mask_shares" in values and not self._mask_warned:
-                self._mask_warned = warn_mask_share(
-                    values["mask_shares"], self._mask_warning, z=z
-                )
+            if shares is not None:
+                self._warn_mask(mask_share_ratios(shares), z)
             return values
         nonlinear = None
         if self._launch is not None and holds_launch(spec):

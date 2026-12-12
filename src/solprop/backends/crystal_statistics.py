@@ -68,6 +68,7 @@ __all__ = [
     "crystal_monitor_refusal",
     "crystal_split_sums",
     "magnetic_field_map",
+    "mask_share_ratios",
     "off_mask_energy",
     "warn_mask_share",
 ]
@@ -692,7 +693,33 @@ def _mask_ratios(
             "given one"
         )
         raise BackendError(msg)
-    shares = readings.mask_shares
+    return mask_share_ratios(readings.mask_shares)
+
+
+def mask_share_ratios(shares: MaskShares) -> Float[np.ndarray, "4"]:
+    """Return the ``mask_shares`` statistic of a mask diagnostic.
+
+    The parts below the band, above it and in band off the mask relative to the part
+    on the mask, then that part's share of the total; with nothing on the mask, each
+    of the first three is ``inf`` where its part is nonzero and 0.0 where it is
+    zero, and the fourth is 0.0 (:func:`collect_crystal`).
+
+    Parameters
+    ----------
+    shares : MaskShares
+        The diagnostic's four parts.
+
+    Returns
+    -------
+    numpy.ndarray
+        The four ratios, float64, shape ``(4,)``.
+
+    Examples
+    --------
+    >>> from solprop.backends.crystal_statistics import MaskShares, mask_share_ratios
+    >>> mask_share_ratios(MaskShares(5.0, 0.0, 1.0, 4.0)).tolist()
+    [1.25, 0.0, 0.25, 0.4]
+    """
     parts = (shares.below, shares.above, shares.off_mask)
     on_mask, total = shares.on_mask, shares.total
     if on_mask > 0.0:

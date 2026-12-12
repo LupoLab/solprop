@@ -326,8 +326,14 @@ across the seam to reconstruct them.
        it is zero, and :math:`r_3` is 0 (four zeros for a zero polarisation).
        :math:`r_2`, the in-band part off the mask beside the part on it, is the
        informative one: a crystal run warns once, in its log, when it exceeds the
-       level the run states (``mask_warning``; SEP 8 Appendix E sets none). A
-       diagnostic recorded at saved planes; it stops nothing.
+       level the run states (``mask_warning``; SEP 8 Appendix E sets none). A stated
+       level takes the diagnostic at every saved plane even when ``mask_shares`` is
+       not asked: one more pass of the quadratic source on the fine grid, about 30
+       times the cost of ``energy`` (2.6 ms against 0.09 ms per plane measured on
+       16 x 8 columns with 256 time samples). On the plane wave :math:`r_2` is
+       identically 0, since its one column admits the whole active band, so the
+       warning cannot fire there. A diagnostic recorded at saved planes; it stops
+       nothing.
    * - ``product_margin_share``
      - ``(2,)``
      - dimensionless

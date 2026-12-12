@@ -412,7 +412,14 @@ def run_problem(
         Finite and positive, or ``None`` for no warning. Required on a crystal
         problem whose run collects statistics, since SEP 8 Appendix E sets no level;
         refused on any other problem. It reaches the backend's
-        ``bind_crystal_statistics`` before the session starts.
+        ``bind_crystal_statistics`` before the session starts, and is forgotten when
+        the session ends. A stated level takes the mask diagnostic at every saved
+        plane, whether or not ``mask_shares`` is among the statistics: one more pass
+        of the quadratic source on the fine grid per plane, about 30 times the cost
+        of ``energy`` (measured 2.6 ms against 0.09 ms per plane on 16 x 8 columns
+        with 256 time samples); ``None`` takes it only for ``mask_shares``. On the
+        plane wave the off-mask ratio is identically 0 (its one column admits the
+        whole active band), so the warning cannot fire there.
 
     Raises
     ------
