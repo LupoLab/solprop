@@ -1242,8 +1242,10 @@ def test_cascaded_phase_sign_and_scaling(name):
     reference = float(np.angle(expected[0] / _CASCADE_FIELD))
     # Envelope: the free harmonic, 1 / (|dk| L) <= 2.6 % of the phase, walks off by
     # nu L = 11 to 18 fs, which changes that part by a nu^2 L^2 = 1.4 to 4 %: at most
-    # 6e-4 of the phase. Measured -3.0e-4, 2.9e-4 and -2.8e-4.
-    assert phase == pytest.approx(reference, rel=2e-3, abs=0.0)
+    # 6e-4 of the phase, of either sign. The ODE holds the conversion term too, so
+    # nothing else enters this comparison; the departure is deterministic physics,
+    # not rounding. Measured -3.0e-4, 2.9e-4 and -2.8e-4 (0.47 to 0.50 of it).
+    assert phase == pytest.approx(reference, rel=6e-4, abs=0.0)
     rate = cascading_phase_rate(
         omega_1=OMEGA_1,
         n_1=1.0,
