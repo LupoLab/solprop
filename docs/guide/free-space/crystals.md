@@ -244,6 +244,36 @@ total, so only $r_2$, the in-band part off the mask over the part on it, is info
 $r_2$ at every saved plane once a level is stated, even when `mask_shares` is not asked
 for. Nothing stops a run on it.
 
+### What has been measured
+
+The thresholds were measured on seven cases inside the crystal, all with model tensors,
+not a crystal's measured coefficients, and optmat's BBO indices: type I second-harmonic
+generation in BBO at 800 nm (30 and 100 fs) and at 1030 nm, type II SHG in BBO at 800 nm,
+type I SFG of 800 and 400 nm to 267 nm in BBO, a collinear optical parametric amplifier
+(OPA) in BBO pumped at 400 nm and seeded at 1.3 µm, SHG and SFG in a model biaxial crystal
+at 1030 nm, and 8 fs SHG in BBO at 800 nm. None of the readings below is a recommended
+value. The values marked *rule output* are what the SEP's Appendix E rule gives on these
+cases, not proposals. The detail is in the [SEP's implementation record](../../dev/seps/sep-0008-quadratic-crystal-optics.md).
+
+| threshold | what was measured, on what | status |
+|---|---|---|
+| `cutoff_fraction` | The forward model's phase error against an exact slab reference, in the 800 nm type I case, at internal angles whose root fraction falls from 1.6 to 0.05: −2.6e-7 to −1.2e-5 rad. The window of usable wave-normal angles on all seven cases ([below](#the-admitted-cone-and-the-gauges-tilt-limit)) | open; the window narrowed |
+| `separation_margin` | — | open |
+| `angular_margin` | The change of the branch fields under a 1e-12 perturbation of the permittivity near an optic axis: in BBO at 800 nm 0.35, 2.4e-2 and 2.6e-6 at 1e-7, 1e-5 and 1e-3 rad from the axis; in the model biaxial crystal 2.5e-5 to 2.5e-9 over the same range. A left-eigenvector check cannot detect it | open |
+| `birefringence_tolerance` | rule output 9.4e-6 on the seven cases' bands | rule output |
+| `n_band_samples` | rule output 8; on the seven cases the least birefringence lies at a band edge, so the value rests on one synthetic dip | rule output |
+| `anchor_tolerance` | rule output 7.1e-12: twice a computed rounding scale over 4320 orientations in two media, not a measurement | rule output |
+| `sign_bound` | not measured | open |
+| `product_margin` | One case, type I SHG in BBO at 1030 nm on a line, 50 µm long: the on-axis error is 1.5–2 times the harmonic's share outside the product box, and reaches 1e-6 where $f\,q_{\max}w_0$ is between about 5 and 10 | narrowed, one case |
+| `tangential_fraction` | rule output 0.1; one reading, a near miss over 1 mm, changes kind between fractions 0.056 and 0.1 | rule output |
+| `mask_warning` | No level can be read: in a fine line run of the 800 nm type I case the in-flight off-mask ratio stayed at or below 5e-6 | open |
+| the controller's `rtol` | The whole-state error stayed within 0.28 × rtol of the state's norm on all seven cases, at 0.27–100 GW/cm² and rtol 1e-3 to 1e-9; a weak band is held only relative to the whole state ([error control](#error-control)) | the norm's promise met; no value chosen |
+
+What to watch: the launch budget. Test beams of waist 2.5 grid spacings had a removed share
+of at least 4.6e-6 on a line and 1.4e-6 on a Cartesian grid, more than a budget of 1e-6
+admits: a narrow beam needs a wider margin or a finer grid. The medium's
+`symmetry_tolerance` has not been measured.
+
 ## The construction report
 
 `simulation.crystal_report()` states what construction found, each reading beside the
@@ -265,7 +295,8 @@ print(report)
 
 - **Feedback index**, m²/W, one per forward branch, slow first: an estimate of the
   self-phase the forward model omits ([below](#longitudinal-feedback)), at the grid's
-  reference wavelength. Never positive.
+  reference wavelength. Never positive. A lower-bound indicator, not an error bar: it
+  leaves out the backward-harmonic cascade, which can be several times larger.
 - **Degeneracy cone**: a half-angle from laboratory $z$, the lesser of the grid term and
   the mask term; each optic axis's least angle from $z$ over the band samples and its
   clearance after `angular_margin`; each branch's reach under the mask; and, to clear the
@@ -302,6 +333,14 @@ $E_z=-P_z/(\varepsilon_0\varepsilon_{zz})$, is not fed back into it, and the run
 self-phase that feedback makes (§4.6). The route does not include it
 ([#1008](https://github.com/LupoLab/solprop/issues/1008)); the report estimates it:
 
+- **It leaves out the backward-harmonic cascade**, a term of the same order that the
+  forward model also drops. On a model tensor of the 3m form in BBO at the measured
+  type I and type II angles that term is 0.8 to 56 times the reported index, and for one
+  checked type I case the two together were 4.15 times the reported value. The index can
+  therefore understate the forward model's omitted phase severalfold or more, and far
+  more where the longitudinal drive is small: it is a lower-bound indicator, not an
+  error bar. With the cascade added, the estimate agreed with an exact slab reference to
+  1.5e-3 over 22 tensors at $\mathbf q=0$ and 800 nm.
 - The **feedback index** is the $2\omega$ part only: at normal incidence, for one branch
   carrying the whole pump at the reference wavelength, with the harmonic driven but not
   converted. It is an omitted local index, not the material's Kerr $n_2$, and it does
@@ -314,7 +353,7 @@ self-phase that feedback makes (§4.6). The route does not include it
   optical models do not give. It assumes an open circuit at zero frequency ($D_z=0$, as
   in an isolated slab) and mixes through the optical tensor, so an ionic (electro-optic)
   part of the quasi-static response is left out.
-- Against the Maxwell slab reference, the estimate holds: on the $\chi^{(2)}_{zxx}$-only
+- Against the Maxwell slab reference, on the $\chi^{(2)}_{zxx}$-only
   case of §4.6 at $\mathbf q=0$ and a phase of 1e-4 rad, the slab's phase and the phase
   the report's index predicts differ by 3.1e-6 relative, within the second-order term
   the estimate leaves out, and the route's own fundamental phase equals that of a run without the
@@ -477,8 +516,20 @@ On the 2 µm line the grid term sets a cone of 38°, past the axis at 29°, and 
 refused with the cone, the axis and both remedies. On a square Cartesian grid of the same
 spacing the corner is $\sqrt2$ further out and the cone is 61°. The run builds with a
 spacing above 2.81 µm on the line or 3.98 µm on the Cartesian grid, or with a cutoff
-fraction above 1.490 and below 1.632, the least forward index, on either; `cutoff_fraction_for_angle` gives one for an angle 0.01
-rad inside the margin.
+fraction above 1.490 and below 1.632, the least forward index, on either;
+`cutoff_fraction_for_angle` gives one for an angle 0.01 rad inside the margin.
+
+`cutoff_fraction_for_angle` cannot give a cone narrower than
+$\arccos(n_{s,\min}/n_{hi})$, with $n_{s,\min}$ the least forward index at normal
+incidence over the band, since the mask term uses the band-wide $n_{hi}$. The usable
+`max_angle` therefore runs from there to the optic axis's angle less the angular margin.
+For the model case above that window is 10.5° to 26.1° ($\arccos(1.632/1.66)$, and
+$29°$ less 0.05 rad). On the seven measured cases its lower end lay at 19.5–30°; the
+windows were, for example, 21.0–29.2° for type I SHG in BBO at 800 nm, 19.5–23.4° at
+1030 nm, 0.37° wide for 8 fs SHG at 800 nm, and empty for the model biaxial crystal,
+whose optic axis lies 8.6° from $z$. Inside the window the cone check passes; the window
+is necessary, not sufficient, since the launch budget and the sign rule can still refuse
+(in the model case above, at 10.6° the launch puts a third of its norm off the mask).
 
 ### The transverse window and walk-off
 
@@ -498,7 +549,7 @@ By default a line or Cartesian run carries only the safety ramp in transverse wa
 removes no light that walks to the window's edge. A real-space collar,
 `spatial_absorber=SpatialAbsorber()`, needs a grid built with room outside its requested
 size (`collar_fraction > 0`, wide enough for the collar's band; a narrower one is refused
-with the fraction that would do), and the `absorbed_energy` statistic reports what it
+when the run is translated, with the fraction that would do), and the `absorbed_energy` statistic reports what it
 removes. An aligned launch is refused if its own fluence reaches the window's edge, and the
 boundary monitor watches only the time window's edges
 ([below](#reading-the-output)): nothing watches the transverse edge during the run.
@@ -506,17 +557,43 @@ Check that the beam stays clear by forming its fluence at the saved planes, as t
 tutorial does, and by widening the window: `beam_radius` and `fwhm_r` are taken about the
 fluence centroid, so they do not show a beam walking towards the edge.
 
+### Error control
+
+The adaptive controller scores one norm of the whole state over the in-band bins and
+holds that norm's error to the stated tolerance: on the seven measured cases the
+whole-state error stayed within 0.28 × rtol of the state's norm. A weak generated band
+that holds a fraction $r$ of the state's norm is therefore held only to about rtol$/r$
+relative to itself. In the 800 nm type I case at $\varphi=75°$ a weak o + o → o band held
+2.7e-4 of the norm, and its own error was 35–75 times rtol at rtol 1e-6 and below.
+Per-bin weights tighten such a band: on that case a weight $w$ acted exactly as a
+tolerance of rtol × $w$ (rtol 1e-3 to 1e-7, $w$ 1e-2 and 1e-3).
+
+```python
+omega_bins = simulation.grid.omega  # rad/s, one per frequency bin
+harmonic = np.abs(omega_bins - 2 * omega) < 0.2 * omega
+weights = np.where(harmonic, 1e-2, 1.0)  # illustrative: the harmonic 100 times tighter
+controller = PIController(rtol=1e-6, atol=0.0, weights=weights)  # illustrative
+```
+
+Content in bins outside the in-band mask is not error-controlled: in the 8 fs case it
+carried 3.1e-6 of the norm with an error of 1.4e-3 relative to itself. At loose
+tolerances (rtol 1e-4 and above on the measured cases) a short run's step count is set
+by the start-up ramp from the first step, not by the tolerance.
+
 ### Memory
 
 A crystal run holds dense operators. Section 6.8 of SEP 8 gives the allocation arithmetic
 (state, field-map tables, the dense operator with its coefficients, the stepper's
 registers and the nonlinear scratch), which
-{py:func}`~solprop.crystal.memory.crystal_memory` evaluates for a grid: 448 B per
-transverse column and frequency bin. The process's peak resident memory, measured on
-crystal runs of 576 and 1024 transverse columns by 513 frequency bins, was 0.96 and
-1.48 GB: about 2.3 kB per column and bin plus 0.3 GB by a two-point fit, about five
-times the arithmetic. That is a measurement on one machine, not a law: size a large
-Cartesian run from a short run of its own.
+{py:func}`~solprop.crystal.memory.crystal_memory` evaluates for a grid; it counts the
+operator at 32 B per transverse column and frequency bin, where a run holds 96 B. The
+run's memory ledger is what admits or refuses a run; `simulation.estimate().memory`
+reports it, in bytes, before running. The peak resident memory, measured one build per
+process with a baseline process subtracted, was about 2.4 kB per column and bin on lines
+of 32–512 columns and about 1.9 kB per column and bin plus 0.14 GB on Cartesian grids of
+16² to 88² columns: 1.7–2.3 times the ledger. A step took about 1.35 µs per column and
+bin, on one machine under some load from other work. These are measurements, not laws:
+size a large Cartesian run from a short run of its own.
 
 ### Reference backend only
 
@@ -545,8 +622,8 @@ where their results are kept. What has been measured so far:
 - **Focused SHG with walk-off** (V-N3), through `from_crystal`: to 4e-6 on the line and
   5.7e-5 in one Cartesian case ($\xi=1$, $B=2$) against a pulsed paraxial reference that
   includes the walk-off's coupling term, and to about 4e-3 against Boyd and Kleinman's
-  $h$, a difference dominated by that coupling term, which the SEP's Appendix A note 2
-  does not list; on the line at $\xi=2.84$ and $B=0$ to 4 only. Not covered: $\sigma=0$
+  $h$, a difference dominated by that coupling term, which note 2 of SEP 8 §7 (the V-N3
+  set-up) does not list; on the line at $\xi=2.84$ and $B=0$ to 4 only. Not covered: $\sigma=0$
   with $B<4$, other $\xi$ with walk-off on the line, walk-off along $y$, a real dispersive
   crystal.
 
