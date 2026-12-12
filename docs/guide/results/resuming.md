@@ -117,8 +117,7 @@ the exact inputs ([a crystal run's record](output.md#a-crystal-runs-record)). Th
 the transverse grid and its columns, the permittivity at the active frequencies, the
 orientation, the medium and its laboratory tensor, and the frame as requested. They
 also include the gauge rule and its anchor, the label family and the label names, the
-thresholds, the rates
-and the frequency of the feedback estimate.
+thresholds, the rates and the frequency of the feedback estimate.
 
 What the solver derives is stored but not keyed: the field map, the sample mask, the
 axial wavenumbers, the frame's group delay, the label direction and the feedback index.

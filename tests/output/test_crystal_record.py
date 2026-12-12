@@ -37,6 +37,7 @@ from solprop.backends.session import Start
 from solprop.constants import C
 from solprop.crystal import (
     CrystalFrame,
+    CrystalMedium,
     CrystalOrientation,
     longitudinal_feedback_index,
 )
@@ -50,6 +51,7 @@ from solprop.output import hdf5 as hdf5_module
 from solprop.output import serialisation
 from solprop.output.hdf5 import HDF5Output
 from solprop.output.metadata import RunMetadata, _example_metadata
+from solprop.physdata.glasses import GlassIndex
 from solprop.spatial import _synthesise
 from solprop.stepper import PIController
 from solprop.translate import crystal
@@ -256,7 +258,7 @@ def test_crystal_record_keys_the_request_and_the_exact_inputs(path):
     ("medium", "orientation", "match"),
     [
         # Another crystal of the same tensor: its wavenumbers at q = 0 differ.
-        (uniaxial_medium(1.6, 1.5, MEDIUM.d), ORIENTATION, "at q = 0"),
+        (uniaxial_medium(1.6, 1.5, MEDIUM.d), ORIENTATION, "beyond rounding"),
         # The run's crystal turned: its laboratory tensor differs.
         (
             MEDIUM,
@@ -319,7 +321,7 @@ def test_crystal_record_refuses_a_crystal_right_at_the_anchor_alone(kind):
     _, tables, _ = _zero_tensor_problem(kind)
     anchor = GRID.omega[tables.anchor_bin]
     medium = uniaxial_medium(polynomial_index((1.66, 3e-17), anchor), 1.55)
-    with pytest.raises(DriverError, match="at q = 0 their axial wavenumbers differ"):
+    with pytest.raises(DriverError, match="beyond rounding"):
         _zero_tensor_record(kind, medium, ORIENTATION)
 
 
@@ -336,8 +338,71 @@ def test_crystal_record_refuses_a_mirrored_orientation(kind, mirrored):
     # With d = 0 and the same wavenumbers at q = 0, a mirror reverses each branch's
     # E_z against its E_x (and, off the axis, the wavenumbers): refused on every
     # kind, the plane wave's one column included.
-    with pytest.raises(DriverError, match="at the anchor bin"):
+    with pytest.raises(DriverError, match="beyond rounding"):
         _zero_tensor_record(kind, ZERO_TENSOR, mirrored)
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True, eq=False)
+class _InverseSquareIndex(GlassIndex):
+    """``n = (eta + slope (omega - reference)^2)^(-1/2)``: an inverse permittivity
+    quadratic in frequency about `reference`, in rad/s."""
+
+    eta: float
+    slope: float
+    reference: float
+
+    def _index_and_derivative(self, omega: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        offset = np.asarray(omega, dtype=np.float64) - self.reference
+        inverse = self.eta + self.slope * offset**2
+        index = inverse**-0.5
+        derivative = -self.slope * offset * inverse**-1.5
+        return index.astype(complex), derivative.astype(complex)
+
+
+def _right_transversely_alone(kind: CrystalKind) -> CrystalMedium:
+    """A crystal whose inverse laboratory permittivity has the run's transverse block
+    at every frequency, and is the run's at the anchor bin alone.
+
+    With the wave normal at ``theta`` from axis 3 in the plane of axes 1 and 3,
+    ``eta_xx = cos^2 theta eta_1 + sin^2 theta eta_3``: moving ``eta_1`` by
+    ``delta`` and ``eta_3`` by ``-delta cot^2 theta`` leaves it, and ``eta_yy =
+    eta_2``, unchanged. ``delta = a (omega - omega_anchor)^2`` is 0.5 % of ``eta_1``
+    at the active band's farther edge.
+    """
+    _, tables, _ = _zero_tensor_problem(kind)
+    omega = GRID.omega
+    anchor = omega[tables.anchor_bin]
+    active = omega[build_masks(GRID).active_mask]
+    edge = np.max(np.abs(active - anchor))
+    eta_1, eta_3 = 1.66**-2, 1.55**-2
+    slope = 0.005 * eta_1 / edge**2
+    cot2 = 1.0 / math.tan(0.4) ** 2
+
+    def index(eta: float, factor: float) -> GlassIndex:
+        return _InverseSquareIndex(
+            name="inverse square",
+            source="a test index",
+            wavelength_range=(2e-7, 5e-6),
+            citation="a test index",
+            eta=eta,
+            slope=factor * slope,
+            reference=anchor,
+        )
+
+    return biaxial_medium(index(eta_1, 1.0), 1.66, index(eta_3, -cot2))
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_crystal_record_refuses_a_crystal_right_transversely_and_at_the_anchor(kind):
+    # The transverse block of eta is the run's at every bin, and the whole tensor at
+    # the anchor; eta_xz is not, away from it: the field products at q = 0 (E_z)
+    # refuse it on every kind, the plane wave included.
+    medium = _right_transversely_alone(kind)
+    with pytest.raises(DriverError, match="beyond rounding") as refused:
+        _zero_tensor_record(kind, medium, ORIENTATION)
+    if kind == "plane_wave":
+        # The one column: E_z, with k_z the run's to rounding.
+        assert "column q = [0.0, 0.0]" in str(refused.value)
 
 
 def _differs_in_eta_zz_alone():
@@ -361,7 +426,7 @@ def test_crystal_record_sees_eta_zz_off_the_axis_only(kind):
         record = _zero_tensor_record(kind, medium, orientation)
         assert np.array_equal(record["rotation"], orientation.rotation)
         return
-    with pytest.raises(DriverError, match="at the anchor bin"):
+    with pytest.raises(DriverError, match="beyond rounding"):
         _zero_tensor_record(kind, medium, orientation)
 
 
@@ -448,7 +513,11 @@ def _laboratory_field(path, plane: int) -> np.ndarray:
 
 
 def _optics_field(path, plane: int) -> np.ndarray:
-    """E(r, t) as :func:`_laboratory_field`, but in the optics convention throughout."""
+    """E(r, t) as :func:`_laboratory_field`, but in the optics convention throughout.
+
+    The transverse factor exp(+1j q_c . (r - r_0)) and the time factor
+    exp(-1j omega_k t) on the stored plane itself, as the recipe states them.
+    """
     with h5py.File(path, "r") as file:
         stored = _dataset(file, "field")[plane]
         field_map = _dataset(file, "crystal/field_map")
@@ -456,12 +525,21 @@ def _optics_field(path, plane: int) -> np.ndarray:
         n_t = int(_dataset(file, "crystal/synthesis/n_t"))
         x = _dataset(file, "crystal/synthesis/x")
         y = _dataset(file, "crystal/synthesis/y")
+        omega = _dataset(file, "crystal/synthesis/omega")
+        dt = float(_dataset(file, "crystal/synthesis/dt"))
+        t_first = float(_dataset(file, "crystal/synthesis/t_first"))
+        t_origin = float(_dataset(file, "crystal/synthesis/t_origin"))
     columns = np.einsum("cijk,cjk->cik", field_map, stored)
     nodes_x, nodes_y = np.meshgrid(x - x[0], y - y[0])
     offsets = np.column_stack((nodes_x.ravel(), nodes_y.ravel()))
     optics = np.einsum("nc,cik->nik", np.exp(1j * (offsets @ q.T)) / len(q), columns)
-    bins = np.arange(stored.shape[-1])
-    return np.fft.irfft((-1.0) ** bins * np.conj(optics), n_t, axis=-1)
+    # The optics time factor exp(-1j omega_k t), t from the window centre, as a real
+    # sum: weight 1 at the zero and Nyquist bins, 2 elsewhere, over n_t.
+    times = t_first - t_origin + dt * np.arange(n_t)
+    weights = np.full(omega.size, 2.0)
+    weights[0] = weights[-1] = 1.0
+    factor = weights[:, None] * np.exp(-1j * np.outer(omega, times)) / n_t
+    return np.real(np.einsum("nik,kt->nit", optics, factor))
 
 
 @pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
@@ -490,9 +568,12 @@ def test_crystal_file_forms_the_laboratory_field_without_solprop(kind, crystal_r
         text = recipe.asstr()[()]
     assert "exp(-1j q_c . (r - r_0))" in text
     assert "exp(+1j q_c . (r - r_0))" in text
-    # The optics form the text states, on the stored plane itself: the conjugate
-    # transverse factor, then (-1)^k conj back to the kernel's spectrum.
-    assert np.max(np.abs(_optics_field(path, -1) - expected)) <= 16 * EPSILON * peak
+    # The optics form the text states, on the stored plane itself: its transverse
+    # and time factors. A direct sum over bins whose phases omega_k t reach
+    # pi n_t / 2 rounds at eps times that (measured 40 eps of the peak at most).
+    phases = math.pi * GRID.n_t / 2
+    optics = _optics_field(path, -1)
+    assert np.max(np.abs(optics - expected)) <= 4 * phases * EPSILON * peak
 
 
 def test_crystal_record_tables_are_the_run_s():
