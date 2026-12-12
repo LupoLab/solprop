@@ -205,7 +205,9 @@ def test_launch_label_populates_only_its_root(space, n_o, n_e, label, empty):
         assert np.all(np.abs(ordinary[1]) == np.max(np.abs(ordinary), axis=0))
 
 
+@pytest.mark.medium
 def test_launch_label_along_a_biaxial_principal_axis():
+    # Medium tier: eight biaxial realisations, 2.3 s when written.
     # Non-critical geometry: z along principal axis 3 of a biaxial crystal (n =
     # 1.55, 1.60, 1.66), where axes 1 and 2 are both normal to z and either plane
     # is principal. A label names its plane by its normal: with normal 2 the
@@ -572,33 +574,57 @@ def test_launch_budget_zeroes_a_stated_share_without_rescaling():
     assert_within(launched, expected, gamma(samples), what="launched energy")
 
 
-def test_launch_counts_content_outside_the_band_as_off_the_mask():
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_launch_counts_content_outside_the_band_as_off_the_mask(kind):
     # A sample outside the active band is off M (SEP 8 section 4.5, the mask's
     # first condition), so a launch's spectrum outside the band is judged by the
-    # budget, where SpatialPulse.build on the free-space route cuts it silently.
-    # The 30 fs Gaussian, cut by the 142 fs window, leaks its share (the test's
-    # own sum of w_b |E|^2 outside the band) there: refused at a test budget of 0,
-    # launched at 1e-8 with the request less that share. A 400 nm pulse, almost
-    # wholly below the band's 500 nm edge, is refused for nearly all of its norm.
-    pulse = GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1.0)
+    # budget on every kind, where SpatialPulse.build on the free-space route cuts it
+    # silently. The 30 fs Gaussian, cut by the 142 fs window, leaks its share L (the
+    # test's own sum of w_b |E|^2 outside the band). A spatial beam's shape is built
+    # on the band, so its transverse share T is of the in-band part, and the
+    # removed share is L + T - L T: on the 64-sample line T is the waist's tail
+    # beyond the box, 7e-24 when written, so plane wave and line remove the same
+    # share to T plus rounding. Refused at a test budget of 0, launched at 1e-8 with
+    # the request less that share (gamma of the samples apart: the test's sums and
+    # the realisation's in other orders). A 400 nm pulse, almost wholly below the
+    # band's 500 nm edge, is refused on each kind with the band's remedy.
+    space = _space(kind)
+    pulse = GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=ENERGY[kind])
     spectrum = np.abs(pulse.build(GRID)[0, 0]) ** 2 * _weights()
     leak = math.fsum(spectrum[~GRID.active_mask]) / math.fsum(spectrum)
     assert 1e-10 < leak < 1e-8
-    with pytest.raises(TranslationError, match=f"puts {leak:.3e} of its"):
-        _realised(CrystalLaunch.ordinary(pulse), PlaneWaveGrid())
-    realised = _realised(
-        CrystalLaunch.ordinary(pulse), PlaneWaveGrid(), launch_budget=1e-8
+    transverse = 0.0
+    beam = pulse
+    if kind != "plane_wave":
+        beam = SpatialPulse(pulse, WAIST)
+        tables = _tables(space)
+        keep = (
+            tables.admitted
+            & product_box(space, TEST_THRESHOLDS.product_margin)[:, None]
+        )
+        transverse = _own_share(SpatialPulse(_InBand(pulse), WAIST), space, keep)
+        assert transverse < 1e-20
+    share = leak + transverse - leak * transverse
+    samples = space.n_columns * GRID.n_omega
+    with pytest.raises(TranslationError, match=f"puts {share:.3e} of its"):
+        _realised(CrystalLaunch.ordinary(beam), space)
+    realised = _realised(CrystalLaunch.ordinary(beam), space, launch_budget=1e-8)
+    assert_within(realised.removed_share, share, gamma(samples), what="share")
+    assert_within(
+        realised.removed_share, leak, gamma(samples) + transverse / leak, what="leak"
     )
-    assert_within(realised.removed_share, leak, gamma(GRID.n_omega), what="leak")
+    weights = np.asarray(space.spectral_weights)[:, None, None] * _weights()
     launched = (
-        0.5 * EPS0 * C * math.fsum((_weights() * np.abs(realised.state) ** 2).ravel())
+        0.5 * EPS0 * C * math.fsum((weights * np.abs(realised.state) ** 2).ravel())
     )
     assert_within(
-        launched, _requested(pulse) * (1.0 - leak), gamma(GRID.n_omega), what="energy"
+        launched, _requested(pulse) * (1.0 - share), gamma(samples), what="energy"
     )
-    violet = GaussianPulse(wavelength=400e-9, fwhm=30e-15, energy=1.0)
-    with pytest.raises(TranslationError, match=r"puts (9\.\d+e-01|1\.000e\+00) of"):
-        _realised(CrystalLaunch.ordinary(violet), PlaneWaveGrid(), launch_budget=0.5)
+    violet = GaussianPulse(wavelength=400e-9, fwhm=30e-15, energy=ENERGY[kind])
+    if kind != "plane_wave":
+        violet = SpatialPulse(violet, WAIST)
+    with pytest.raises(TranslationError, match="outside the field grid's active band"):
+        _realised(CrystalLaunch.ordinary(violet), space, launch_budget=0.5)
 
 
 @pytest.mark.parametrize("budget", [-1e-9, 1.0, math.nan, math.inf, True, "0"])
@@ -990,8 +1016,9 @@ def test_launch_realisation_refusals():
     # the product box and the beam inside the window.
     fine = LineGrid(600e-6, 256)
     short = FieldGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 4e-14)
+    # Band-limited: the bare 10 fs pulse puts 6.9e-11 outside this band.
     tilted = SpatialPulse(
-        GaussianPulse(wavelength=WAVELENGTH, fwhm=10e-15, energy=1e-3),
+        _InBand(GaussianPulse(wavelength=WAVELENGTH, fwhm=10e-15, energy=1e-3)),
         150e-6,
         tilt=(0.012, 0.0),
     )
@@ -1139,6 +1166,7 @@ def test_fields_launch_enters_at_its_displacement(jones, branch):
     assert_within(entry, 20e-6, rounding, scale=FOCUS_LINE.radius_x, what="entry")
 
 
+@pytest.mark.medium
 def test_launch_refuses_a_beam_at_the_y_edge():
     # A Cartesian grid checks the y edge as well: 250 um up a 300 um half-window
     # puts exp(-2 (50 / 60)^2) = 0.25 of the peak fluence there.

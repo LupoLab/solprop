@@ -126,8 +126,13 @@ from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
 from solprop.exceptions import PlaneNormalRequiredError, TranslationError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
+
+# The private alignment and edge test are SpatialPulse's own: a crystal launch is
+# refused exactly where SpatialPulse would refuse the same beam, by the same code,
+# rather than by a copy that could drift from it.
 from solprop.pulses import (
     _EDGE_FLUENCE,
+    Pulse,
     SpatialPulse,
     _Aligner,
     _edge,
@@ -312,6 +317,11 @@ def crystal_launch_state(
     removed, condition = 0.0, 1.0
     bins = np.arange(grid.n_omega)
     for member in launch.members:
+        # A spatial beam's shape is built on the band alone, so the pulse's own
+        # share outside it is measured from its temporal spectrum and joins the
+        # transverse share: every kind judges and removes it alike.
+        spectral = _spectral_share(member.beam, grid)
+        _refuse_share(spectral, budget, member, spectral=spectral)
         formed = _shape(member, grid, space, index)
         beam = member.beam
         # A spatial beam lies on a FreeGrid: _refuse_grids keeps the plane wave's
@@ -331,13 +341,17 @@ def crystal_launch_state(
                 formed = _recentred(formed * carry[:, None, :], free)
             if spatial is not None:
                 formed = _aligned(formed, spatial, free, tables.k_z[0, root, bins])
-            share = _removed_share(formed, keep, grid, column_weight)
-            _refuse_share(share, budget, member)
+            share = _joined(
+                formed, keep, grid, column_weight, spectral=spectral, spatial=spatial
+            )
+            _refuse_share(share, budget, member, spectral=spectral)
             amplitudes = np.zeros_like(state)
             amplitudes[:, root, bins] = np.where(keep, formed[:, 0, :], 0.0)
         else:
-            share = _removed_share(formed, keep, grid, column_weight)
-            _refuse_share(share, budget, member)
+            share = _joined(
+                formed, keep, grid, column_weight, spectral=spectral, spatial=spatial
+            )
+            _refuse_share(share, budget, member, spectral=spectral)
             formed = np.where(keep[:, None, :], formed, 0.0)
             amplitudes, member_condition = _projected(formed, tables, keep)
             condition = max(condition, member_condition)
@@ -700,18 +714,76 @@ def _check_budget(launch_budget: object) -> None:
         raise TranslationError(msg)
 
 
-def _refuse_share(share: float, budget: float, member: LaunchMember) -> None:
-    """Refuse a member that puts more than the budget off the mask or box."""
+def _refuse_share(
+    share: float, budget: float, member: LaunchMember, *, spectral: float
+) -> None:
+    """Refuse a member that puts more than the budget off the mask or box.
+
+    `spectral` is the part of `share` outside the active band; when it is at least
+    half the share, the remedy is the band's, else the transverse sampling's.
+    """
     if share > budget:
+        if 2.0 * spectral >= share:
+            remedy = (
+                f"{spectral:.3e} of it lies outside the field grid's active band: "
+                "widen the band (the grid's wavelength limits) or move the pulse's "
+                "spectrum inside it"
+            )
+        else:
+            remedy = (
+                "sample each transverse axis more finely, widen the waist against "
+                "the spacing, or raise product_margin (a Gaussian of waist w puts "
+                "about erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per "
+                "axis)"
+            )
         msg = (
             f"the launch member {_name(member)} puts {share:.3e} of its field norm "
-            "off the sample mask (below cutoff, crowded or evanescent) or outside "
-            f"the product box, above the launch budget of {budget:.3e}: sample "
-            "each transverse axis more finely, widen the waist against the "
-            "spacing, or raise product_margin (a Gaussian of waist w puts about "
-            "erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per axis)"
+            "off the sample mask (outside the active band, below cutoff, crowded "
+            "or evanescent) or outside the product box, above the launch budget of "
+            f"{budget:.3e}: {remedy}"
         )
         raise TranslationError(msg)
+
+
+def _spectral_share(beam: SpatialPulse | Pulse, grid: TimeGrid) -> float:
+    """Return the share of a beam's temporal spectrum outside the active band.
+
+    ``sum_b w_b |E_b|^2`` over the bins off the band of
+    :func:`~solprop.translate.masks.build_masks`, over the same sum on every bin, with
+    ``w_b`` the field grid's energy weights; zero for a pulse with no spectrum.
+    """
+    temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
+    power = np.sum(np.abs(np.reshape(temporal, (-1, grid.n_omega))) ** 2, axis=0)
+    norm = weights * power
+    total = float(np.sum(norm))
+    if total == 0.0:
+        return 0.0
+    band = np.asarray(build_masks(grid).active_mask)
+    return float(np.sum(norm[~band])) / total
+
+
+def _joined(
+    formed: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    keep: Bool[np.ndarray, "n_modes n_omega"],
+    grid: TimeGrid,
+    column_weight: Float[np.ndarray, " n_modes"],
+    *,
+    spectral: float,
+    spatial: SpatialPulse | None,
+) -> float:
+    """Return a member's removed share of its whole requested norm.
+
+    A temporal pulse's field holds its whole spectrum, so its share off `keep`
+    already counts the band. A spatial beam's shape is built on the band alone: its
+    share off `keep` is of the in-band part, ``1 - spectral`` of the whole, and the
+    two join as ``1 - (1 - spectral)(1 - transverse)``, summed term by term.
+    """
+    transverse = _removed_share(formed, keep, grid, column_weight)
+    if spatial is None:
+        return transverse
+    # The product expanded: 1 - (1 - a)(1 - b) would round a share of 1e-12 away.
+    return spectral + transverse - spectral * transverse
 
 
 def _removed_share(
