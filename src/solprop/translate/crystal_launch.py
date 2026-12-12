@@ -154,7 +154,10 @@ def crystal_launch_state(
     The branch tables are built here by
     :func:`~solprop.translate.crystal.branch_tiles`, exactly as the run's assembly
     builds them; the steps, the conventions and the energy are in the module
-    docstring.
+    docstring. Beside the tables it holds the state and, for the member being
+    realised, arrays of the state's size: its shape (and a masked copy), its
+    amplitudes and, with `propz`, the exponent and its exponential; at most about
+    190 B per column and bin, counted from the array sizes.
 
     Parameters
     ----------
