@@ -68,10 +68,10 @@ CRYSTAL_LEDGER_ROWS = (
 """The crystal route's memory-ledger rows, named on every route.
 
 Grouped by lifetime (:func:`crystal_ledger`): first the buffers a stage allocates and
-frees, in the order a stage holds them (the scratch, the node buffers, the
-projection, and the in-stage absorber term, which exists only when an absorber acts
-in-stage but is a stage buffer all the same), then the arrays the route holds for
-the whole run (its tables, operator and prefactor)."""
+frees, the source pass's in the order it holds them (the scratch, the node buffers,
+the projection), then the in-stage absorber term, which is formed before them and held
+beside them, and exists only when an absorber acts in-stage; then the arrays the route
+holds for the whole run (its tables, operator and prefactor)."""
 
 
 @dataclass(frozen=True)
@@ -295,6 +295,27 @@ class CrystalPass:
             C/m^2, cropped with no scale (the crop scale is in the prefactor). It is
             the pass's scratch, 48 B per (column, bin), a new array.
         """
+        scratch = self._synthesise(lab)
+        for first in range(0, len(lab), self._node_chunk):
+            rows = slice(first, first + self._node_chunk)
+            polarisation = self._node_polarisation(scratch, rows)
+            scratch[:, rows] = to_frequency(
+                polarisation, self._crop_index, kind="field"
+            ).transpose(1, 0, 2)
+            # Freed here, so that it does not survive into the next chunk beside its
+            # field and products.
+            del polarisation
+        self._to_columns(scratch)
+        return scratch
+
+    def _synthesise(
+        self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]
+    ) -> Complex[np.ndarray, "3 n_modes n_omega"]:
+        """Return the laboratory field's spectrum per node, the pass's scratch.
+
+        Synthesis through the field map, then the inverse transverse transform in
+        place: component-major, 48 B per (column, bin), a new array.
+        """
         n_modes, _, n_omega = lab.shape
         scratch = np.empty((3, n_modes, n_omega), dtype=np.complex128)
         for component in range(3):
@@ -311,30 +332,38 @@ class CrystalPass:
                 # component volumes, one per axis of the transform, beside the scratch.
                 view = scratch[component].reshape(*shape, n_omega)
                 np.fft.ifft2(view, axes=(0, 1), out=view)
-        for first in range(0, n_modes, self._node_chunk):
-            rows = slice(first, first + self._node_chunk)
-            field = to_time(
-                scratch[:, rows].transpose(1, 0, 2),
-                self._crop_index,
-                self._n_to,
-                kind="field",
-            )
-            # In place: a scaled copy would be one more fine-grid volume per node.
-            field *= self._pad_scale
-            polarisation = contract_quadratic(self._d_lab, field)
-            polarisation *= self._t_window
-            # Freed here, and the polarisation below, so that neither survives into
-            # the next chunk beside its field and products.
-            del field
-            scratch[:, rows] = to_frequency(
-                polarisation, self._crop_index, kind="field"
-            ).transpose(1, 0, 2)
-            del polarisation
-        if shape is not None:
-            for component in range(3):
-                view = scratch[component].reshape(*shape, n_omega)
-                np.fft.fft2(view, axes=(0, 1), out=view)
         return scratch
+
+    def _node_polarisation(
+        self, scratch: Complex[np.ndarray, "3 n_modes n_omega"], rows: slice
+    ) -> Float[np.ndarray, "n_nodes 3 n_to"]:
+        """Return the windowed polarisation in time of a chunk of nodes, C/m^2.
+
+        The field to the fine time grid times the pad scale, the contraction, and the
+        temporal window. The field and its products are freed at the return, so only
+        the polarisation leaves.
+        """
+        field = to_time(
+            scratch[:, rows].transpose(1, 0, 2),
+            self._crop_index,
+            self._n_to,
+            kind="field",
+        )
+        # In place: a scaled copy would be one more fine-grid volume per node.
+        field *= self._pad_scale
+        polarisation = contract_quadratic(self._d_lab, field)
+        polarisation *= self._t_window
+        return polarisation
+
+    def _to_columns(self, scratch: Complex[np.ndarray, "3 n_modes n_omega"]) -> None:
+        """Take a node-major scratch back to the stored columns, in place."""
+        shape = self._transverse
+        if shape is None:
+            return
+        n_omega = scratch.shape[-1]
+        for component in range(3):
+            view = scratch[component].reshape(*shape, n_omega)
+            np.fft.fft2(view, axes=(0, 1), out=view)
 
     def project(
         self, polarisation: Complex[np.ndarray, "3 n_modes n_omega"]
@@ -431,7 +460,9 @@ class CrystalPass:
             np.fft.fft2(view, axes=(0, 1), out=view)
         # In place, and by a write where M is false: the masked copy would be a second
         # volume at the return, and a product with the Boolean mask is cast through
-        # a NumPy buffer of up to 8192 complex values.
+        # a NumPy buffer of up to 8192 complex values. Besides the workspace's
+        # `_crystal_mask`, this is the one other place M removes content (SEP 8
+        # section 6.6's accounting reads both).
         np.copyto(term, 0.0, where=~self._admitted)
         return term
 
@@ -568,20 +599,9 @@ class CrystalPass:
             The four sums, in (C/m^2)^2 times m^2 (Cartesian), m (line) or 1 (plane
             wave).
         """
-        n_modes, _, n_omega = lab.shape
-        scratch = np.empty((3, n_modes, n_omega), dtype=np.complex128)
-        for component in range(3):
-            np.einsum(
-                "cjb,cjb->cb",
-                self._field_map[:, component],
-                lab,
-                out=scratch[component],
-            )
-        shape = self._transverse
-        if shape is not None:
-            for component in range(3):
-                view = scratch[component].reshape(*shape, n_omega)
-                np.fft.ifft2(view, axes=(0, 1), out=view)
+        # The same synthesis and node polarisation as the stage (`polarisation`), so
+        # the diagnostic measures the polarisation the stage projects.
+        scratch = self._synthesise(lab)
         # n_to is even (the real transforms of a field grid take 2 (n_fo - 1)
         # samples), so the last bin is the Nyquist bin, which has no partner.
         # The classes below assume the active band is one interval of fine bins: it
@@ -594,18 +614,9 @@ class CrystalPass:
         lowest = int(self._crop_index[active[0]])
         highest = int(self._crop_index[active[-1]])
         below = above = 0.0
-        for first in range(0, n_modes, self._node_chunk):
+        for first in range(0, len(lab), self._node_chunk):
             rows = slice(first, first + self._node_chunk)
-            field = to_time(
-                scratch[:, rows].transpose(1, 0, 2),
-                self._crop_index,
-                self._n_to,
-                kind="field",
-            )
-            field *= self._pad_scale
-            polarisation = contract_quadratic(self._d_lab, field)
-            polarisation *= self._t_window
-            del field
+            polarisation = self._node_polarisation(scratch, rows)
             spectrum = fourier.forward(polarisation, kind="field")
             del polarisation
             weight = self._node_weight[rows]
@@ -615,10 +626,7 @@ class CrystalPass:
             )
             scratch[:, rows] = spectrum[..., self._crop_index].transpose(1, 0, 2)
             del spectrum
-        if shape is not None:
-            for component in range(3):
-                view = scratch[component].reshape(*shape, n_omega)
-                np.fft.fft2(view, axes=(0, 1), out=view)
+        self._to_columns(scratch)
         # Zero outside the active band, so the mask's two sides below are in band.
         in_band = np.where(self._active, one_sided[self._crop_index], 0.0)
         admitted = self._admitted[:, 0, :]

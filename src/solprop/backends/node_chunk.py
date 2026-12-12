@@ -151,10 +151,10 @@ def crystal_node_bytes(n_to: int) -> int:
     components' fine one-sided spectra, ``3 (n_to // 2 + 1)`` complex128. Measured
     with :mod:`tracemalloc`, the source pass adds 12.0 to 12.6 ``n_to`` reals per
     node (its fine spectra are not live beside the products) and the in-stage
-    absorber term, two branches per node, 5.0 to 5.9; the two are never live
-    together, since the absorber term is formed before the source pass starts. So
-    the larger, the source pass, sizes the chunk, and the sum of its two parts
-    bounds it with room to spare.
+    absorber term, two branches per node, 4.3 to 5.94, at most 6.0; the two are
+    never live together, since the absorber term is formed before the source pass
+    starts. So the larger, the source pass, sizes the chunk, and the sum of its two
+    parts bounds it with room to spare.
 
     Parameters
     ----------
