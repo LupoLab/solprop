@@ -458,7 +458,7 @@ figure is this page's estimate, not the paper's.
 
 `chi3=None` and `chi3=0.0` both mean no Kerr term and give the same fields, but they
 are different stated inputs, with different configuration hashes: a file written with
-one does not resume under the other.
+one does not resume under the other. `chi3=-0.0` is held as `0.0`.
 
 The first example's crystal with BBO's Kerr term, on the same grid:
 

@@ -7581,7 +7581,11 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
     very objects (compared by identity).
   - The driver keeps the tables in a one-shot holder on `CrystalSpec`. The first
     translation takes them, a failed translation gives them back, and a pickled holder is
-    empty.
+    empty. A specification copied with `dataclasses.replace` shares the holder; its
+    translation takes the tables only if its six inputs are the very objects they were
+    built from, and otherwise builds its own and leaves them to the original. The
+    holder and the two memory fields of `CrystalSpec` have defaults (an empty holder, an
+    unknown limit), so that the public dataclass can be built without the private one.
 - **The memory check.**
   - `solprop.crystal.ConstructionMemory` and `construction_memory(*, n_columns,
     n_omega)`.
@@ -7589,12 +7593,19 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   - `solprop.driver.executors.pool.memory_limit()` is public, with the body of the
     private function it was.
   - `CrystalReport.memory`, `.memory_limit` and `.memory_unknown`.
+  - `ConstructionMemory.held` and `.total` read the translated rows, the larger set at
+    any size; the construction rows are listed for information.
 - **The cubic core.** `solprop.nonlinear.quadratic.contract_cubic(chi3, field,
   out=None)`, unchecked, beside `contract_quadratic`, in the layout `(..., 3, n_t)`. It
   adds into `out` in place.
 - **The seam.** `CrystalTables.chi3: float = 0.0` is a fifteenth field, in m²/V², with
   0.0 for none. It is validated as a finite real number, and a nonzero value is refused
-  with a product margin of one half or more.
+  with a product margin of one half or more. `-0.0` is held as `0.0`, in the tables as
+  in the medium, so that it is one keyed input with 0.0. With a nonzero `chi3` the
+  problem's own validation also applies the strict temporal rule, in the assembly's
+  words (one function, `_kerr_temporal_refusal` in `translate/crystal_tables.py`,
+  serves both), so that a problem from another assembler cannot carry aliased cubic
+  products to a kernel. The quadratic rule $N\ge2h$ stays at assembly only.
 - **The pass.** `CrystalPass` adds the cubic into the quadratic polarisation in place. It
   acts on the three-component field after the pad scale and before the temporal window.
   `mask_shares` reads the same source.
@@ -7603,7 +7614,11 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   - `solprop.translate.crystal_assembly.kerr_support_refusal(grid, chi3,
     product_margin) -> str | None`. `assemble_crystal` calls it and raises
     `TranslationError`; `Simulation.from_crystal` calls it before any table is built and
-    raises `DriverError`.
+    raises `DriverError`, naming `grid` as the parameter for the temporal rule and
+    `thresholds` for the one-half rule.
+  - Where $3h>2N$ the temporal refusal names the bin the product lands on modulo the
+    period $2N$, whether that bin is in the active band, and that the grid cannot hold
+    the quadratic products either.
   - Phase 1's refusals of a medium with χ⁽³⁾ are lifted.
 - **The medium.** `CrystalMedium` checks `chi3` as a finite real number other than a
   bool and holds it as a float, by the same check as `kerr_polarisation`. Its docstring
@@ -7627,7 +7642,8 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   - The launch's refusal of a member too faint to rescale names the member's in-band
     energy in the unit of the grid's kind.
 - **Band weights.** `solprop.stepper.band_weights(grid, bands, weight)`, also in
-  `solprop.sol`.
+  `solprop.sol`. It returns a read-only array, and refuses bands given as a generator
+  or a string.
 - **Documentation.**
   - The manual page: *The Kerr term* replaces *No Kerr term*; the error-control section
     uses `band_weights`; the memory paragraph is updated.
@@ -7787,7 +7803,11 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
    - Also refused: tables without inputs, inputs without tables, and inputs that are not
      six objects.
    - A failed first translation gives the tables back.
-   - Cost: none found. Tables built for other inputs are refused, never silently rebuilt.
+   - At the assembly, tables built for other inputs are refused. In the driver, a
+     specification copied with other inputs does not take the tables (it builds its
+     own), so that such a copy translates rather than being refused for a mechanism the
+     user cannot see.
+   - Cost: such a copy builds the tables a second time, as a new simulation would.
 10. **`band_weights`.**
     - It compares in wavelength and includes both ends of a band.
     - It takes a band in either order, and lists, tuples or one-dimensional arrays.
@@ -7805,7 +7825,11 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
     $\max(\lceil10\,\text{ffac}\,(2h+1)/N\rceil/10,\ 4.5)$. A scan of `from_limits` over
     `ffac` from 2.2 to 8.0 in steps of 0.01, on four windows, found every `ffac` above 4.4
     passing. The ratio alone sometimes suggests 4.4, which lands on $N=2h$; hence the
-    floor of 4.5.
+    floor of 4.5. Following the suggestion was then checked on 4715 refused grids (six
+    bands, six windows, `ffac` from 2.2 to 8.0 in steps of 0.05, the three transform-size
+    rules): every rebuilt grid passes, 1035 of them with a suggestion above the floor.
+    Cost: the suggestion is a sufficient value, not always the least one, since
+    `from_limits` rounds its transform size up.
 
 ##### Findings
 
