@@ -152,9 +152,9 @@ def test_the_reference_backend_refuses_crystal_statistics_by_name(kind):
     # and says which, rather than failing in a branch written for another route.
     problem, request = make_crystal_problem(kind)
     statistics = NumpyRefBackend(problem, request, grid=GRID).workspace.statistics
-    names = ("energy", "peak_power", "absorbed_power")
+    names = ("energy", "peak_power", "mask_shares")
     with pytest.raises(
-        BackendError, match=r"\['absorbed_power'\] on the .* not built yet"
+        BackendError, match=r"\['mask_shares'\] on the .* not built yet"
     ):
         statistics.collect(
             StatsSpec(names=names),
@@ -1140,12 +1140,15 @@ _REAL_SPACE = (
     "beam_radius",
 )
 
-_NOT_BUILT = ("absorbed_power", "mask_shares", "product_margin_share")
+_NOT_BUILT = ("mask_shares", "product_margin_share")
 
 
 def test_the_built_and_unbuilt_statistics_partition_the_admitted_set():
     built = (
-        set(_WHOLE_PLANE) | set(_TIME_DOMAIN) | set(_REAL_SPACE) | {"absorbed_energy"}
+        set(_WHOLE_PLANE)
+        | set(_TIME_DOMAIN)
+        | set(_REAL_SPACE)
+        | {"absorbed_power", "absorbed_energy"}
     )
     assert built.isdisjoint(_NOT_BUILT)
     assert built | set(_NOT_BUILT) == CRYSTAL_STATISTICS

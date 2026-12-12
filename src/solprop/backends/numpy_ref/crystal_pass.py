@@ -31,6 +31,7 @@ axis ``k^(s) = -q``, columns with x fastest.
 """
 
 import operator
+from typing import Literal
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float
@@ -351,7 +352,10 @@ class CrystalPass:
         return np.einsum("ckjb,kcb->cjb", self._field_map, polarisation)
 
     def absorber_term(
-        self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]
+        self,
+        lab: Complex[np.ndarray, "n_modes 2 n_omega"],
+        *,
+        channel: Literal["node_collar", "temporal"] | None = None,
     ) -> Complex[np.ndarray, "n_modes 2 n_omega"] | None:
         """Return the in-stage absorbers' term on the branch amplitudes, or ``None``.
 
@@ -389,20 +393,43 @@ class CrystalPass:
         collar allocates a temporary of one more two-branch volume: about 64 B per
         (column, bin) in all (63.4 measured on a 32-node line).
 
+        A `channel` asks for one absorber's term alone, ``M (-alpha_node / 2) a`` or
+        ``M (-alpha_t(t) / 2) a``, with the same transforms and the same memory: the
+        energy account of SEP 8 section 6.6 reads each absorber's power from it.
+        Without one the term is the sum, formed as one pass.
+
         Parameters
         ----------
         lab : numpy.ndarray
             The branch amplitudes in the laboratory picture, complex128, shape
             ``(n_modes, 2, n_omega)``, in V/m.
+        channel : {'node_collar', 'temporal'} or None, optional
+            The one in-stage absorber whose term is wanted; both by default.
 
         Returns
         -------
         numpy.ndarray or None
             The term, complex128, shape ``(n_modes, 2, n_omega)``, in V/m^2, exactly
-            zero off ``M``, a new array; ``None`` when no absorber acts in-stage.
+            zero off ``M``, a new array; ``None`` when no absorber of `channel` (or,
+            without one, none at all) acts in-stage.
+
+        Raises
+        ------
+        BackendError
+            If `channel` names no in-stage absorber.
         """
         collar, temporal = self._collar_factor, self._temporal_factor
-        if not self.absorbing:
+        if channel == "node_collar":
+            temporal = None
+        elif channel == "temporal":
+            collar = None
+        elif channel is not None:
+            msg = (
+                "absorber_term's channel is 'node_collar', 'temporal' or None, got "
+                f"{channel!r}"
+            )
+            raise BackendError(msg)
+        if collar is None and temporal is None:
             return None
         _, n_branches, n_omega = lab.shape
         term = lab.copy()

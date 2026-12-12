@@ -470,6 +470,20 @@ def collect_crystal(
     ``peak_power_total``, the same number, and the on-axis statistics are the
     column's; it has no widths, which are refused.
 
+    The absorbers (section 6.6):
+
+    - ``absorbed_power``, ``(5,)``, J/m^3, J/m^2 or J/m by kind, the energy each
+      channel of the operator removes per metre at the plane, in the order of
+      :data:`solprop.spatial.ABSORBED_CHANNELS`: ``spectral`` and ``transverse``,
+      ``(eps0 c / 2) sum alpha |a|^2 w`` with the tables' spectral collar and ramp
+      rates; ``evanescent``, ``eps0 c alpha_E sum |a|^2 w`` over the in-band samples
+      off the mask (a field rate, so twice it as a power rate), zero at an accepted
+      plane; ``material`` and ``custom`` zero (a transparent crystal; a user's rate
+      is refused at translation);
+    - ``absorbed_energy``, ``(2,)``, J/m^2, J/m or J: the run's account of what the
+      node collar and the temporal absorber removed since the launch, read from
+      `readings`.
+
     Memory (:mod:`tracemalloc`, a 16 x 8 grid of 129 bins and 256 time samples):
 
     - ``energy`` is :func:`crystal_energy` on the whole state, for bit-for-bit
@@ -578,6 +592,8 @@ def collect_crystal(
     values |= _real_space(
         wanted, state, grid=grid, problem=problem, tables=tables, node_chunk=node_chunk
     )
+    if "absorbed_power" in wanted:
+        values["absorbed_power"] = _absorbed_power(state, grid, tables, node_chunk)
     if "absorbed_energy" in wanted:
         values["absorbed_energy"] = _absorbed_reading(readings, route_name(route))
     for name, value in values.items():
@@ -592,7 +608,7 @@ def collect_crystal(
 _WIDTHS = frozenset({"beam_radius", "fwhm_r"})
 """The widths: NaN where the fluence defines none, as ``cartesian_fluence_widths``."""
 
-_NOT_BUILT_YET = frozenset({"absorbed_power", "mask_shares", "product_margin_share"})
+_NOT_BUILT_YET = frozenset({"mask_shares", "product_margin_share"})
 """Admitted statistics the reference backend does not form on the crystal route yet."""
 
 
@@ -612,10 +628,53 @@ def _absorbed_reading(
         msg = (
             f"absorbed_energy on the {route} route reads the run's absorbed-energy "
             "reading (CrystalReadings.absorbed_energy), and this collection was not "
-            "given one; the reference backend does not record it yet"
+            "given one: the reference backend keeps the account only for a run whose "
+            "request asks for absorbed_energy"
         )
         raise BackendError(msg)
     return readings.absorbed_energy.copy()
+
+
+def _absorbed_power(
+    state: Complex[np.ndarray, "n_columns 2 n_omega"],
+    grid: TimeGrid,
+    tables: CrystalTables,
+    node_chunk: int,
+) -> Float[np.ndarray, "5"]:
+    """Return the power each channel of the operator ``D`` removes at the plane.
+
+    In the order of :data:`solprop.spatial.ABSORBED_CHANNELS`, from the power rates
+    the tables hold: the spectral collar's ``alpha_S`` per bin and the transverse
+    ramp's ``alpha_T`` per column, each ``(eps0 c / 2) sum alpha |a|^2 w``; the
+    evanescent cap's ``alpha_E``, a field rate, so twice it as a power rate, on the
+    in-band samples off ``M``; nothing for the transparent crystal (``material``)
+    or a user's rate, which translation refuses (``custom``). Chunked over the
+    columns as the whole-plane statistics are.
+    """
+    conversion = 0.5 * EPS0 * C
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    spectral_rate = tables.spectral_rate * weights
+    # Off M in the active band: where D holds the cap (outside the band it does not).
+    capped = ~tables.admitted & grid.active_mask
+    sums = np.zeros(3)
+    for first in range(0, len(state), node_chunk):
+        stop = min(first + node_chunk, len(state))
+        # sum_j |a_j|^2 per column and bin, times the column weight.
+        power = tables.column_weight[first:stop, None] * np.sum(
+            np.abs(state[first:stop]) ** 2, axis=1
+        )
+        sums[0] += np.sum(power @ spectral_rate)
+        sums[1] += tables.transverse_rate[first:stop] @ (power @ weights)
+        sums[2] += np.sum(np.where(capped[first:stop], power, 0.0) @ weights)
+    return np.array(
+        [
+            conversion * sums[0],
+            conversion * sums[1],
+            conversion * 2.0 * tables.evanescent_rate * sums[2],
+            0.0,
+            0.0,
+        ]
+    )
 
 
 def _whole_plane(
