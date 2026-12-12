@@ -44,8 +44,10 @@ import numpy as np
 from jaxtyping import Complex
 
 from solprop import fourier
+from solprop._ownership import hold
 from solprop.constants import C
 from solprop.crystal.thresholds import CUBIC_PRODUCT_LIMIT
+from solprop.exceptions import GridError
 from solprop.grid import EnvelopeGrid, _fft_order
 
 __all__ = [
@@ -67,7 +69,12 @@ LATTICE_TOLERANCE: Final = 1e-9
 Absolute, in bins. A grid whose carrier was put on the lattice carries the rounding of
 ``2 pi c / (2 pi c / (m d_omega))``, a few units in the last place of ``m``, far below
 this; a carrier a billionth of a bin off makes a phase jump at the window's wrap of at
-most ``2 pi 1e-9`` of the product there, below any effect section 4.9 describes."""
+most ``2 pi 1e-9`` of the product there, below any effect section 4.9 describes.
+
+The tolerance is absolute while the rounding of a moved carrier grows like ``m`` times
+a few ``EPS`` (about ``6e-11`` at ``m = 4e5``, a window of about a nanosecond at 1 um),
+so it holds for carrier bins up to a few million: windows up to tens of nanoseconds at
+1 um. A longer window's moved grid would not count as on the lattice."""
 
 QUALIFIED_COLLAR_FRACTION: Final = 0.1
 """The least width of each temporal collar, as a fraction of the realised window.
@@ -185,6 +192,12 @@ def moved_grid(grid: EnvelopeGrid) -> EnvelopeGrid:
         A validated grid whose carrier is on the lattice: ``grid`` itself if it already
         was.
 
+    Raises
+    ------
+    GridError
+        If the nearest lattice bin is zero: the window is shorter than half a carrier
+        period, and no carrier bin exists to move to.
+
     Examples
     --------
     >>> from solprop.grid import EnvelopeGrid
@@ -199,6 +212,15 @@ def moved_grid(grid: EnvelopeGrid) -> EnvelopeGrid:
     lattice = carrier_lattice(grid)
     if lattice.on_lattice:
         return grid
+    if lattice.bin < 1:
+        msg = (
+            f"the carrier sits at mu = {lattice.mu!r} bins of the window, nearest the "
+            f"lattice bin 0: the realised window n_to dt_fine = "
+            f"{grid.n_to * grid.dt_fine!r} s is shorter than half a carrier period, so "
+            "the carrier cannot be put on the frequency lattice (SEP 8 section 5.5); "
+            "build the grid with a longer time window"
+        )
+        raise GridError(msg)
     wavelength = 2.0 * math.pi * C / (lattice.bin * grid.d_omega)
     omega0 = 2.0 * math.pi * C / wavelength
     # The axes come from the class's own formula, offset times d_omega plus omega0:
@@ -232,7 +254,12 @@ def carrier_samples(grid: EnvelopeGrid) -> Complex[np.ndarray, " n_to"]:
     Returns
     -------
     numpy.ndarray
-        Complex unit-modulus samples, shape ``(n_to,)``.
+        Complex unit-modulus samples, shape ``(n_to,)``, read-only and held as
+        solprop's own (``solprop._ownership.hold``): a fresh array on every call,
+        which :class:`~solprop.translate.crystal_tables.CrystalTables` takes as its
+        ``carrier`` as it stands. The tables refuse a writeable array, so a caller who
+        changes the samples works on a copy and freezes it with ``hold`` (or
+        ``solprop._ownership.frozen_copy``) before building the tables.
 
     Examples
     --------
@@ -248,14 +275,14 @@ def carrier_samples(grid: EnvelopeGrid) -> Complex[np.ndarray, " n_to"]:
     """
     lattice = carrier_lattice(grid)
     if not lattice.on_lattice:
-        return np.exp(1j * grid.omega0 * grid.t_fine)
+        return hold(np.exp(1j * grid.omega0 * grid.t_fine))
     m = lattice.bin
     n_to = grid.n_to
     # Reduced modulo n_to in integers, so the phase never carries the rounding of a
     # large product: omega0 t_n = 2 pi m n / n_to - pi m on the centred axis.
     turns = (m * np.arange(n_to)) % n_to
     sign = -1.0 if m % 2 else 1.0
-    return sign * np.exp(2j * np.pi * turns / n_to)
+    return hold(sign * np.exp(2j * np.pi * turns / n_to))
 
 
 def collar_qualifies(grid: EnvelopeGrid) -> bool:

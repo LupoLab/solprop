@@ -19,6 +19,8 @@ import pytest
 
 from bounds import EPS, assert_within, fft_bound
 from envelope_grids import active_bins, parity_tolerance, state_map, twin_envelope_grid
+from solprop._ownership import is_held
+from solprop.exceptions import GridError
 from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.pulses import GaussianPulse
 from solprop.translate.crystal_assembly import kerr_support_refusal
@@ -80,9 +82,13 @@ def test_move_changes_only_the_carrier(reference, limits):
     assert abs(moved.omega0 - grid.omega0) <= 0.5 * grid.d_omega * (1 + 1e-12)
     assert moved_grid(moved) is moved
 
-    # No lattice bin of the active band is lost: the moved coarse axis holds every
-    # integer bin strictly inside (omega_min/2, 1.1 omega_max), and the active set's
-    # edges sit within a bin of the requested grid's rounded ones.
+    # On these nine grids the moved coarse axis holds every integer bin strictly
+    # inside (omega_min/2, 1.1 omega_max). That is not a property of the move: on
+    # other grids (without thg, or oversampled) the axis ends one lattice bin short of
+    # that interval, as the requested axis did by a fraction of a bin, and the bin it
+    # lacks lies in the spectral collar. What holds in general is checked after it:
+    # the active set's edges sit within a bin of the requested grid's rounded ones,
+    # and the requested in-band bins are kept.
     requested, kept = active_bins(grid), active_bins(moved)
     low = 0.5 * grid.omega_min / grid.d_omega
     high = grid.omega_max_window / grid.d_omega
@@ -108,6 +114,25 @@ def test_move_validates_with_a_bin_at_absolute_zero():
     offsets = np.rint((moved.omega - moved.omega0) / moved.d_omega)
     assert (lattice.bin + offsets == 0).any()
     assert lattice.on_lattice
+
+
+def test_a_carrier_below_one_bin_is_refused_by_name():
+    # A window shorter than half a carrier period: the nearest lattice bin is 0.
+    grid = EnvelopeGrid.from_limits(1e-4, 1e-3, (400e-9, 1000e-9), 2e-14)
+    assert carrier_lattice(grid).bin == 0
+    with pytest.raises(GridError, match=r"mu = .* lattice bin 0"):
+        moved_grid(grid)
+
+
+def test_carrier_samples_are_held():
+    for grid in (
+        moved_grid(_grid(1030e-9, (400e-9, 1000e-9))),
+        _grid(1030e-9, (400e-9, 1000e-9)),
+    ):
+        carrier = carrier_samples(grid)
+        assert not carrier.flags.writeable
+        assert carrier.flags.c_contiguous
+        assert is_held(carrier)
 
 
 def test_a_grid_on_the_lattice_is_not_copied():
@@ -171,6 +196,15 @@ def test_default_collar_qualifies_and_a_narrow_one_does_not():
         1e-4, 800e-9, limits, 1e-13, thg=True, collar_fraction=0.0
     )
     assert not collar_qualifies(narrow)
+    # A collar placed inside the window is 0.1 T less a rounding: the slack admits it.
+    inside = EnvelopeGrid.from_limits(
+        1e-4, 616e-9, (300e-9, 2e-6), 3e-14, thg=True, collar_placement="inside"
+    )
+    period = inside.n_to * inside.dt_fine
+    least = min(inside.t_collar.width_low, inside.t_collar.width_high)
+    assert least < QUALIFIED_COLLAR_FRACTION * period
+    assert least >= QUALIFIED_COLLAR_FRACTION * period * (1 - 1e-15)
+    assert collar_qualifies(inside)
     # The measured case: a request of 133.9 fs in a realised period of 167.4 fs.
     assert (
         pytest.approx((167.4 - 133.9) / 2 / 167.4, abs=1e-3)
@@ -198,6 +232,11 @@ def test_twin_grid_shares_the_lattice(m):
     assert twin.d_omega == field.d_omega
     assert carrier_lattice(twin).bin == m
     assert np.array_equal(active_bins(twin), field_bins)
+    # The temporal window, the spectral collar and the oversampling are the field
+    # grid's, so the two grids window and absorb alike.
+    assert twin.t_collar == field.t_collar
+    assert twin.omega_collar == field.omega_collar
+    assert twin.ffac == field.ffac
 
     pulse = GaussianPulse(wavelength=800e-9, fwhm=10e-15, energy=1.0)
     built = pulse.build(twin)
@@ -220,8 +259,40 @@ def test_twin_grid_sizes_follow_the_order_and_the_request():
     field = _field_grid()
     # 2h - l = 190: the smallest multiple of n_t = 116 above it is 232.
     assert twin_envelope_grid(field, order=2).n_to == 232
+    # Strictly above the limit: with n_t = 2h - l = 190 the default is 2 x 190.
+    assert twin_envelope_grid(field, order=2, n_t=190).n_to == 380
     given = twin_envelope_grid(field, m=48, n_t=120, n_to=360)
     assert (given.n_t, given.n_to) == (120, 360)
+
+
+def test_state_map_keeps_the_field_amplitude_at_dc_and_nyquist():
+    field = _field_grid()
+    twin = twin_envelope_grid(field, n_t=240, n_to=720)
+    nyquist = field.n_t // 2
+    targets = carrier_lattice(twin).bin + np.rint(
+        (twin.omega - twin.omega0) / twin.d_omega
+    )
+    assert {0, nyquist, 30} <= set(targets.astype(int).tolist())  # premise
+    t = twin.t
+    k = np.arange(field.n_omega)
+    offsets = targets - carrier_lattice(twin).bin
+    for bin_, amplitude in ((0, 0.7), (nyquist, -0.4), (30, 1.3 - 0.2j)):
+        # The real field Re(a exp(i k d_omega t)) on the centred axis: a raw forward
+        # DFT stores n_t (-1)^k a, halved for an interior bin's analytic pair.
+        state = np.zeros(field.n_omega, dtype=complex)
+        whole = bin_ in {0, nyquist}
+        state[bin_] = field.n_t * (-1.0) ** bin_ * amplitude * (1.0 if whole else 0.5)
+        # One transform each, against float phases of up to about pi bin_: the
+        # repository's per-transform ladder bound (measured below 1e-13).
+        own = np.fft.irfft(state * (-1.0) ** k, field.n_t)
+        own_expected = np.real(amplitude * np.exp(1j * bin_ * field.d_omega * field.t))
+        bound = fft_bound(field.n_t)
+        assert_within(own, own_expected, bound, scale=1, what=f"field bin {bin_}")
+        stored = state_map(state, field, twin) * (-1.0) ** offsets
+        mapped = np.real(np.fft.ifft(stored) * np.exp(1j * twin.omega0 * t))
+        expected = np.real(amplitude * np.exp(1j * bin_ * field.d_omega * t))
+        bound = fft_bound(twin.n_t)
+        assert_within(mapped, expected, bound, scale=1, what=f"envelope, bin {bin_}")
 
 
 def test_twin_grid_refuses_a_split_active_set():

@@ -40,7 +40,9 @@ def _carrier_bin(grid: EnvelopeGrid) -> int:
 def active_bins(grid: TimeGrid) -> np.ndarray:
     """Sorted absolute lattice bins of the active band.
 
-    Field grid: the indices; envelope grid: m + offsets.
+    Field grid: the indices; envelope grid: m + offsets, with m = rint(mu). These are
+    the absolute bins only for an envelope grid on the lattice (a twin or a moved
+    grid); off the lattice the bins are mu + offsets, not integers.
     """
     if isinstance(grid, EnvelopeGrid):
         return np.sort(_carrier_bin(grid) + _offsets(grid)[grid.active_mask])
@@ -112,15 +114,19 @@ def state_map(
 ) -> np.ndarray:
     """The envelope state a field state maps to.
 
-    2 (n_te/n_tf) (-1)^m S_f[..., m + j], zero where m + j is off the field axis; last
-    axis n_omega of the envelope grid, kernel convention.
+    2 (n_te/n_tf) (-1)^m S_f[..., m + j] for 0 < m + j < n_tf/2, zero where m + j is
+    off the field axis; last axis n_omega of the envelope grid, kernel convention. At
+    the field grid's DC bin (m + j = 0) and Nyquist bin (m + j = n_tf/2) the factor 2
+    is 1: the real field's content there is a real cosine stored whole, not one half
+    of an analytic pair, so its envelope tone has the field's amplitude.
     """
     m = _carrier_bin(envelope_grid)
     target = m + _offsets(envelope_grid)
     inside = (target >= 0) & (target < field_grid.n_omega)
     scale = 2.0 * envelope_grid.n_t / field_grid.n_t * (-1.0) ** m
+    weight = np.where((target == 0) | (2 * target == field_grid.n_t), 0.5, 1.0)
     out = np.zeros((*field_state.shape[:-1], envelope_grid.n_omega), dtype=complex)
-    out[..., inside] = scale * field_state[..., target[inside]]
+    out[..., inside] = scale * weight[inside] * field_state[..., target[inside]]
     return out
 
 
