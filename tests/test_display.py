@@ -641,11 +641,12 @@ def without_optmat_release(value: object, *, materials: bool = False) -> object:
     return value
 
 
-RUN_RECORD_SKELETON = "ecc736158d08fd6e400e8c519e89c7622db9ca10b5d64d0c2c3de75e658ff1f8"
+RUN_RECORD_SKELETON = "25fc0f07ee352d8477f228a788dfc40c880bf0ef40b218abe5e2f9f81b7fe05b"
 """The structure of the example run's record, without what an optmat release writes.
 
 A CoolProp release moves it: the backend version is part of each equation-of-state and
-transport record's digest."""
+transport record's digest. So does the output schema's number, an integer of the
+structure: output schema 4 moved it from ecc73615 (schema 3), and nothing else did."""
 
 
 def test_the_run_record_keeps_its_structure_and_numbers(examples):
@@ -670,7 +671,7 @@ def test_the_run_record_names_its_power_convention(examples):
     # The amplitude label is part of what a file means, so the block prints it beside
     # the spectral convention and the output schema.
     metadata = quiet(examples["Simulation"].metadata)
-    assert "optics spectra, poynting amplitudes, schema 3" in str(metadata)
+    assert "optics spectra, poynting amplitudes, schema 4" in str(metadata)
 
 
 def test_a_mode_built_over_a_mixture_names_its_fill():

@@ -57,6 +57,10 @@ def kept(field: np.ndarray | None) -> np.ndarray:
     return field
 
 
+RELEASES = {1: "0.1", 2: "0.2", 3: "0.3 or 0.4"}
+"""The releases that wrote each earlier output schema, as its refusal names them."""
+
+
 def item(parent, *names) -> Any:
     """Return one h5py object, loosely typed so that a test may inspect it."""
     value = parent
@@ -1426,9 +1430,9 @@ def test_a_plane_whose_channel_changes_its_statistics_is_refused(grid, metadata)
 
 
 def test_a_run_record_declares_the_current_output_schema(metadata):
-    """Schema 3 is schema 1, the first released layout, plus three changes."""
-    assert SCHEMA_VERSION == 3
-    assert metadata.schema_version == 3
+    """Schema 4 is schema 1, the first released layout, plus four changes."""
+    assert SCHEMA_VERSION == 4
+    assert metadata.schema_version == 4
 
 
 def test_five_columns_continue_as_before(grid, metadata, tmp_path):
@@ -1444,8 +1448,8 @@ def test_five_columns_continue_as_before(grid, metadata, tmp_path):
 
 @pytest.mark.parametrize(
     "declared",
-    [1, 2, 10, 28, SCHEMA_VERSION + 1],
-    ids=["0.1.0", "0.2.0", "ten", "last", "later"],
+    [1, 2, 3, 10, 28, SCHEMA_VERSION + 1],
+    ids=["0.1.0", "0.2.0", "0.3.0 or 0.4.0", "ten", "last", "later"],
 )
 def test_a_file_of_another_output_schema_is_refused_by_name(
     grid, metadata, tmp_path, declared
@@ -1473,11 +1477,11 @@ def test_a_file_of_another_output_schema_is_refused_by_name(
     # Every door names the file, and the refusal the release that wrote a released one.
     refusal = (
         rf"^{re.escape(str(path))}: this record declares output schema_version "
-        rf"{declared}.*reads output schema 3 only.*"
+        rf"{declared}.*reads output schema 4 only.*"
         + (
-            rf"; output schema {declared} is solprop 0\.{declared}\.x's: read it with "
-            "that release$"
-            if declared in {1, 2}
+            rf"; output schema {declared} was written by solprop "
+            rf"{re.escape(RELEASES[declared])}: read it with that release$"
+            if declared in RELEASES
             else "; read it with the solprop version that wrote it$"
         )
     )

@@ -347,6 +347,48 @@ handler["step_stats/energy"]      # (n_rows, n_modes, n_pol); empty without a ch
 handler.fields(convention="fft")  # the internal arrays, exactly as they went in
 ```
 
+### A crystal run's record
+
+A χ⁽²⁾ crystal run (SEP 8) writes `simulation_kind = "crystal"`. Its `field` holds the
+equal-flux amplitudes of the two forward branches in V/m, one transverse column per
+mode index, in the kernel's DFT convention, and a crystal file says so in its root
+attributes: `field_units = "V/m"`,
+`field_convention = "equal-flux branch amplitudes, kernel DFT samples"`,
+`transverse_spectral_axis` (the physical `q_x, q_y` of each column, `x` fastest, then
+the branch, slow before fast; the stored spectral axes are the kernel's, `-q`) and
+`transverse_measure`: `"per_unit_area"` on the plane wave (energies in J/m²),
+`"per_unit_width"` on a line (J/m) and `"area"` on a Cartesian grid (J). Its run record
+has no `spatial` entry; it has a `crystal` one
+({py:func}`~solprop.driver.crystal_record.crystal_record`), which is also written as the
+group `/crystal`, one dataset per entry, each with `units` and `description` attributes,
+so that `h5py` alone reads it:
+
+```
+/crystal/               attrs: description
+  field_map             (n_columns, 3, 2, n_omega)   1      the gauged branch field map
+  admitted              (n_columns, n_omega)         1      the sample mask
+  k_z                   (n_columns, 2, n_omega)      rad/m  the branches' axial wavenumbers
+  q, column_weight, product_box, space               the transverse grid and its columns
+  active, omega_active, principal_permittivity, rotation    the permittivity the run used
+  medium/, frame/, label_rule/, thresholds/          the crystal, frame, labels, thresholds
+  beta1, anchor_bin, gauge_rule, ...                 the frame's delay, the gauge
+  longitudinal_feedback_n2  (2,)                     m^2/W  the omitted feedback's estimate
+```
+
+The laboratory field of a stored column is `E = F_E a`: the map is what the run used,
+stored rather than rebuilt, so that the file is read without the solver. It costs
+48 bytes per transverse-spectral sample (three components of two branches, float64),
+once per file however many planes are saved: about one and a half saved planes. The
+map, the mask and the wavenumbers are stored beside the run record
+(`/meta/arrays/<name>`, linked from `/crystal`, so held once) and are left out of the
+configuration hash, which covers what determines them instead: the permittivity at
+the active frequencies, the grids, the thresholds, the gauge rule and the frame. A
+resume on a build whose eigensolver rounds the map's last bit differently is therefore
+not refused. An entry that cannot be formed is an empty dataset whose description says
+why: the longitudinal-feedback estimate when its second harmonic lies outside a model's
+range (`longitudinal_feedback_refused`), the labels of a medium that has none
+(`label_rule/refused`), or the mask-share warning level of a run that asked for none.
+
 ### The recipe a run was built from
 
 A run built from a [recipe](../setup/recipes.md) writes a top-level `recipe` group at
@@ -439,16 +481,22 @@ it with `open_tdse_archive` ([the TDSE response](../media/tdse.md#the-raw-respon
 ## The schema version
 
 Every file records its `schema_version`; this release writes and reads output
-schema **3** (`solprop.output.SCHEMA_VERSION`). Schema 1 was the first released layout,
+schema **4** (`solprop.output.SCHEMA_VERSION`). Schema 1 was the first released layout,
 that of 0.1.0; schema 2, that of 0.2.0, adds `spectral_phase` to the record of a
-{py:class}`~solprop.pulses.DataPulse`; schema 3 makes two changes. It stores a march
-snapshot's `state` and its engine `rows` without the leading axis of one they kept
-before, and it records no basis identity in the plane-reference record, whose
-`basis` entry is gone: a plane's basis is derived when it is read
-([coupling simulations](../workflows/coupling.md)). A file of any other schema is
+{py:class}`~solprop.pulses.DataPulse`; schema 3, that of 0.3.0 and 0.4.0, makes two
+changes. It stores a march snapshot's `state` and its engine `rows` without the leading
+axis of one they kept before, and it records no basis identity in the plane-reference
+record, whose `basis` entry is gone: a plane's basis is derived when it is read
+([coupling simulations](../workflows/coupling.md)). Schema 4 adds a simulation kind,
+`"crystal"`, whose file holds equal-flux branch amplitudes rather than modal or spatial
+columns, with its run record ([a crystal run's record](#a-crystal-runs-record)); it is
+the only change of the file format in its release, and the record and resume key of
+every other kind are unchanged but for the schema number. A file of any other schema is
 refused by name wherever it is opened, read or resumed, and the refusal names the file:
-a file of an earlier or a later release is not read. Read such a file with the solprop version that wrote it: a 0.1.0 file (schema 1) with
-solprop 0.1.x, a 0.2.0 file (schema 2) with solprop 0.2.x. A scan file is refused the
+a file of an earlier or a later release is not read. Read such a file with the solprop
+version that wrote it: a 0.1.0 file (schema 1) with solprop 0.1.x, a 0.2.0 file
+(schema 2) with solprop 0.2.x, a 0.3.0 or 0.4.0 file (schema 3) with solprop 0.4.x. A
+scan file is refused the
 same way, by the output schema each point's run record declares, whether it is read or
 resumed; its own `scan_schema_version` versions the scan container, not the records in
 it, and is still 1. A resume needs the file's schema to be this one, and checks that

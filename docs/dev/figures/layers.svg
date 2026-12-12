@@ -279,7 +279,7 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <text x="317.0" y="1711.5" font-size="12" class="dim">material_output · tdse</text>
 <text x="317.0" y="1727.0" font-size="12" class="dim">tdse_consistency · scan · defaults</text>
 <text x="317.0" y="1742.5" font-size="12" class="dim">estimate · plane_view</text>
-<text x="317.0" y="1758.0" font-size="12" class="dim">session_loop</text>
+<text x="317.0" y="1758.0" font-size="12" class="dim">session_loop · crystal_record</text>
 <rect x="561.4" y="1612.0" width="237.8" height="159.0" rx="7" ry="7" class="fill-d" />
 <text x="571.4" y="1634.0" font-size="15" class="bold ink-d">recipe/</text>
 <text x="571.4" y="1649.5" font-size="12" class="dim">core · document · errors · export</text>

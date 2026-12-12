@@ -39,7 +39,14 @@ from solprop import fourier
 from solprop._display import Displayed, line, tail
 from solprop.exceptions import OutputError
 from solprop.output._writer_lock import WriterLock
-from solprop.output.metadata import RunMetadata
+from solprop.output.metadata import (
+    _COLUMN_WEIGHT_UNITS,
+    _CRYSTAL_ENTRIES,
+    _CRYSTAL_FIELD_CONVENTION,
+    _CRYSTAL_GROUPS,
+    _CRYSTAL_SPECTRAL_AXIS,
+    RunMetadata,
+)
 from solprop.output.records import (
     HISTORY_FIELDS,
     STEP_STATS_INDEX,
@@ -53,7 +60,13 @@ from solprop.output.records import (
     StoredField,
     TerminalCheckpoint,
 )
-from solprop.output.serialisation import JsonValue, _rebuild
+from solprop.output.serialisation import (
+    _RECORD_ARRAY,
+    JsonValue,
+    _ArrayReference,
+    _rebuild,
+    serialise,
+)
 from solprop.output.store import (
     FieldRetention,
     FieldsChoice,
@@ -92,6 +105,9 @@ _RECORD_ARRAYS_KEY = "meta/arrays"
 
 _ANNOTATIONS_KEY = "meta/annotations"
 """Group of the post-run annotations, one JSON string dataset each; optional."""
+
+_CRYSTAL_KEY = "crystal"
+"""The group holding a crystal run's record, one described dataset per entry."""
 
 _OUTCOME_KEY = "meta/outcome"
 _CHECKPOINT_KEY = "terminal_checkpoint"
@@ -432,6 +448,84 @@ def _write_record(file: h5py.File, metadata: RunMetadata) -> None:
     )
     for name, array in metadata.record_arrays().items():
         file.create_dataset(f"{_RECORD_ARRAYS_KEY}/{name}", data=array)
+
+
+def _crystal_dataset(
+    file: h5py.File, group: h5py.Group, name: str, value: object
+) -> h5py.Dataset:
+    """Write one entry of a crystal record as a dataset of `group`.
+
+    A table already stored beside the record (``meta/arrays``) is linked, not copied,
+    so that the field map is held once per file; ``None`` is an empty dataset, a
+    mapping (the transverse grid's record) its JSON text.
+    """
+    if isinstance(value, np.ndarray):
+        reference = serialise(value)
+        if isinstance(reference, _ArrayReference):
+            stored = file.get(f"{_RECORD_ARRAYS_KEY}/{reference[_RECORD_ARRAY]}")
+            # One link per stored array: two entries of equal bytes would otherwise
+            # share one set of attributes.
+            if isinstance(stored, h5py.Dataset) and "description" not in stored.attrs:
+                group[name] = stored
+                return stored
+    text = h5py.string_dtype()
+    if value is None:
+        return group.create_dataset(name, data=h5py.Empty("f8"))
+    if isinstance(value, Mapping):
+        return group.create_dataset(
+            name, data=json.dumps(serialise(value), sort_keys=True), dtype=text
+        )
+    if isinstance(value, str | list):
+        # A label or a list of labels; every list a crystal record holds is text.
+        labels = np.array(value, dtype=object)
+        return group.create_dataset(name, data=labels, dtype=text)
+    return group.create_dataset(name, data=value)
+
+
+def _write_crystal_group(
+    file: h5py.File,
+    group: h5py.Group,
+    record: Mapping[str, object],
+    prefix: str,
+    kind: str,
+) -> None:
+    """Write a crystal record's entries into `group`, each with units and meaning."""
+    group.attrs["description"] = _CRYSTAL_GROUPS[prefix]
+    for name, value in record.items():
+        path = f"{prefix}.{name}" if prefix else name
+        if path in _CRYSTAL_GROUPS and isinstance(value, Mapping):
+            child = group.create_group(name)
+            _write_crystal_group(
+                file, child, cast("Mapping[str, object]", value), path, kind
+            )
+            continue
+        if path not in _CRYSTAL_ENTRIES:
+            msg = (
+                f"the crystal record's entry {path!r} has no stated units or meaning, "
+                "and a crystal file describes every dataset it holds"
+            )
+            raise OutputError(msg)
+        units, description = _CRYSTAL_ENTRIES[path]
+        dataset = _crystal_dataset(file, group, name, value)
+        dataset.attrs["units"] = (
+            _COLUMN_WEIGHT_UNITS[kind] if path == "column_weight" else units
+        )
+        dataset.attrs["description"] = description
+
+
+def _write_crystal(file: h5py.File, metadata: RunMetadata) -> None:
+    """Write, or replace, the ``crystal`` group of a crystal run's file.
+
+    The record is also in ``meta/json``; the group is what ``h5py`` alone reads: every
+    dataset carries ``units`` and ``description`` attributes (SEP 8 section 5.6).
+    """
+    if _CRYSTAL_KEY in file:
+        del file[_CRYSTAL_KEY]
+    crystal = metadata.crystal
+    if crystal is None:
+        return
+    group = file.create_group(_CRYSTAL_KEY)
+    _write_crystal_group(file, group, crystal, "", str(crystal["kind"]))
 
 
 def _read_record(file: h5py.File) -> RunMetadata:
@@ -1205,16 +1299,20 @@ class HDF5Output(PlaneStore):
         file.attrs["grid_kind"] = metadata.grid.kind
         # A modal amplitude is the square root of a power, which on a run uniform
         # in y is a power per metre of y; area runs keep the
-        # attribute they always had.
+        # attribute they always had. A crystal run stores equal-flux amplitudes.
         file.attrs["field_units"] = (
-            str(metadata.spatial["stored_field_units"])
+            str(metadata.crystal["field_units"])
+            if metadata.crystal is not None
+            else str(metadata.spatial["stored_field_units"])
             if metadata.spatial is not None
             else "sqrt(W/m)"
             if metadata.transverse_measure == "per_unit_width"
             else "sqrt(W)"
         )
         file.attrs["transverse_spectral_axis"] = (
-            "mode"
+            _CRYSTAL_SPECTRAL_AXIS
+            if metadata.crystal is not None
+            else "mode"
             if metadata.spatial is None
             else "k_r"
             if metadata.simulation_kind == "radial"
@@ -1222,6 +1320,9 @@ class HDF5Output(PlaneStore):
             if metadata.simulation_kind == "slab"
             else "k_x,k_y (x fastest)"
         )
+        if metadata.crystal is not None:
+            file.attrs["field_convention"] = _CRYSTAL_FIELD_CONVENTION
+            file.attrs["transverse_measure"] = metadata.transverse_measure
         file.attrs["created"] = metadata.created
         integration = metadata.configuration.get("plasma_integration")
         if isinstance(integration, Mapping):
@@ -1245,6 +1346,7 @@ class HDF5Output(PlaneStore):
             # backend produced the file. The rest of the group is in `meta/json`.
             file.attrs["backend"] = metadata.backend.name
         _write_record(file, metadata)
+        _write_crystal(file, metadata)
         logger.debug("opened %s for %s", self._path, metadata.configuration_hash()[:12])
 
     def _new_dataset(

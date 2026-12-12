@@ -112,6 +112,15 @@ For a TDSE response the identity includes the resolved atomic window, the source
 and its breakpoints, so a run never resumes under another gate or window
 ([the edge-free gated source](../media/tdse.md#the-edge-free-gated-source)).
 
+A χ⁽²⁾ crystal run (SEP 8) keys on its crystal record
+([a crystal run's record](output.md#a-crystal-runs-record)): the transverse grid and its
+columns, the permittivity at the active frequencies, the orientation, the medium and
+its tensor, the frame, the gauge and label rules, the thresholds, the rates and the
+mask-share warning level. Its field map, sample mask and axial wavenumbers are stored
+but not keyed: what determines them is, and an eigensolver on another build may round
+the map's last bit differently. The record and key of every other kind of run carry no
+crystal entry at all, so output schema 4 changed nothing in them but the schema number.
+
 Four things are deliberately outside it: the wall-clock start time, the package
 versions, the git provenance and the backend record. An unrelated commit or a change of
 backend does not refuse to resume a run that is otherwise the same run, and nor does a

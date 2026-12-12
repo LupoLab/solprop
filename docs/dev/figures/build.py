@@ -882,6 +882,7 @@ MODULES = {
                 "estimate",
                 "plane_view",
                 "session_loop",
+                "crystal_record",
             ),
         ),
         Module(
