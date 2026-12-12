@@ -38,6 +38,7 @@ import numpy as np
 from jaxtyping import Complex, Float
 
 from solprop import fourier
+from solprop.backends.spatial import _axis_statistics, _local_statistics
 from solprop.constants import EPS0, C
 from solprop.crystal import magnetic_map
 from solprop.exceptions import BackendError
@@ -50,6 +51,7 @@ from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalRoute, route_name
 
 __all__ = [
+    "REAL_SPACE_STATISTICS",
     "TIME_DOMAIN_STATISTICS",
     "WHOLE_PLANE_STATISTICS",
     "CrystalReadings",
@@ -78,6 +80,11 @@ TIME_DOMAIN_STATISTICS: frozenset[str] = frozenset(
     {"peak_power", "peak_power_window", "peak_power_total", "analytic_flux"}
 )
 """The statistics :func:`collect_crystal` forms from each column's analytic signals."""
+
+REAL_SPACE_STATISTICS: frozenset[str] = frozenset(
+    {"peak_intensity", "on_axis_intensity", "on_axis_spectrum", "fwhm_r", "beam_radius"}
+)
+"""The statistics :func:`collect_crystal` forms from E and H at the nodes."""
 
 
 @dataclass(frozen=True)
@@ -437,6 +444,28 @@ def collect_crystal(
       the cross-frequency and cross-branch terms. It reads the state at every
       sample, on the mask or off it, as ``energy`` does; the fields are zero off it.
 
+    The real-space statistics of :data:`REAL_SPACE_STATISTICS` synthesise the
+    transverse ``E`` and ``H`` at the nodes (section 6.5 note 3) by the kernel's
+    inverse transverse transform of the columns, which sit at ``q = -k^(s)`` as
+    stored, and reduce them as the free-space routes do, with the local axial flux
+    ``S_z = Re(E_x H_y* - E_y H_x*) / 2`` as the intensity, never
+    ``eps0 c n |E|^2 / 2``:
+
+    - ``peak_intensity``, ``()``, W/m^2: the peak of ``S_z`` over the nodes and the
+      ``n_t`` time samples;
+    - ``on_axis_intensity``, ``()``, W/m^2, and ``on_axis_spectrum``, ``(n_omega,)``,
+      J s/(rad m^2): the peak in time and the spectral density of ``S_z`` on the
+      axis, laboratory ``z`` through the window centre, reconstructed there from the
+      columns (``FreeGrid.on_axis``);
+    - ``beam_radius``, ``(2,)``, and ``fwhm_r``, ``()``, m: the fluence's
+      second-moment and 1/e^2 radii and its full width at half maximum, as the
+      free-space routes define them (:func:`solprop.spatial.cartesian_fluence_widths`;
+      one-dimensional on a line), NaN where the fluence does not define them.
+
+    On the plane wave the one column is the axis: ``peak_intensity`` is
+    ``peak_power_total``, the same number, and the on-axis statistics are the
+    column's; it has no widths, which are refused.
+
     Memory (:mod:`tracemalloc`, a 16 x 8 grid of 129 bins and 256 time samples):
 
     - ``energy`` is :func:`crystal_energy` on the whole state, for bit-for-bit
@@ -451,7 +480,14 @@ def collect_crystal(
       that is below what the crystal pass holds per node of its chunk, 96 B per fine
       time sample, 192 B per time sample here (padded twice). At a chunk of one the
       fixed accumulators, ``(n_windows + 3)`` arrays of ``n_t`` reals, add to it:
-      200 B per time sample, 290 B with three windows.
+      200 B per time sample, 290 B with three windows;
+    - the real-space statistics hold the pair ``(E_x, E_y)`` and
+      ``Z0 (H_y, -H_x)`` of every column, two state-sized complex volumes, and the
+      pair synthesised at the nodes, two more: four times the state. The peak of
+      ``peak_intensity``, ``beam_radius`` or ``fwhm_r``, with the node chunk's
+      analytic signals, is measured at 5.0 times the state at a chunk of one node,
+      5.6 at a chunk of 16 and 14 with every node in one chunk; the on-axis
+      statistics alone synthesise nothing at the nodes: 2.1, 2.7 and 5.8 times.
 
     Parameters
     ----------
@@ -461,7 +497,7 @@ def collect_crystal(
         The committed branch amplitudes, complex128, shape
         ``(n_columns, 2, n_omega)``, in V/m, kernel convention.
     z : float
-        The state's position, m. No whole-plane statistic depends on it.
+        The state's position, m. No statistic formed here depends on it.
     grid : solprop.grid.TimeGrid
         The temporal grid the state lives on: its spacing and kind fix the temporal
         weights and the spectral density's prefactor.
@@ -488,9 +524,10 @@ def collect_crystal(
         If a name is not admitted on the route (naming it), is admitted but not
         built here yet, or reads a reading not supplied; if the state, the grid and
         the tables disagree in shape; if `node_chunk` is below 1 or `mask_warning`
-        is invalid; or if a value is not finite.
+        is invalid; or if a value is not finite, other than a width NaN where the
+        fluence does not define it.
     """
-    del z  # The whole-plane statistics do not depend on the position.
+    del z  # No statistic here depends on the position.
     route = problem.route
     if not isinstance(route, CrystalRoute):
         msg = (
@@ -516,31 +553,42 @@ def collect_crystal(
             f"the crystal statistics' column chunk must be at least 1, got {node_chunk}"
         )
         raise BackendError(msg)
+    wanted = set(spec.names)
+    plane_wave = problem.transform.geometry is None
     values = _whole_plane(spec, state, grid, tables, node_chunk)
-    values |= _time_domain(
-        spec, state, grid=grid, problem=problem, tables=tables, node_chunk=node_chunk
+    # The plane wave's peak intensity is its peak_power_total: one computation.
+    timed = wanted | (
+        {"peak_power_total"} if plane_wave and "peak_intensity" in wanted else set()
     )
-    if "absorbed_energy" in spec.names:
+    values |= _time_domain(
+        timed,
+        spec.energy_windows,
+        state,
+        grid=grid,
+        problem=problem,
+        tables=tables,
+        node_chunk=node_chunk,
+    )
+    if plane_wave and "peak_intensity" in wanted:
+        values["peak_intensity"] = values["peak_power_total"]
+    values |= _real_space(
+        wanted, state, grid=grid, problem=problem, tables=tables, node_chunk=node_chunk
+    )
+    if "absorbed_energy" in wanted:
         values["absorbed_energy"] = _absorbed_reading(readings, route_name(route))
     for name, value in values.items():
-        if not np.all(np.isfinite(value)):
+        # A width the profile does not define is NaN by the catalogue's definition.
+        undefined = np.isnan(value) if name in _WIDTHS else False
+        if not np.all(np.isfinite(value) | undefined):
             msg = f"the crystal statistic {name} is not finite at this plane"
             raise BackendError(msg)
     return {name: values[name] for name in spec.names}
 
 
-_NOT_BUILT_YET = frozenset(
-    {
-        "peak_intensity",
-        "on_axis_intensity",
-        "on_axis_spectrum",
-        "fwhm_r",
-        "beam_radius",
-        "absorbed_power",
-        "mask_shares",
-        "product_margin_share",
-    }
-)
+_WIDTHS = frozenset({"beam_radius", "fwhm_r"})
+"""The widths: NaN where the fluence defines none, as ``cartesian_fluence_widths``."""
+
+_NOT_BUILT_YET = frozenset({"absorbed_power", "mask_shares", "product_margin_share"})
 """Admitted statistics the reference backend does not form on the crystal route yet."""
 
 
@@ -622,7 +670,8 @@ def _whole_plane(
 
 
 def _time_domain(
-    spec: StatsSpec,
+    names: set[str],
+    energy_windows: Float[np.ndarray, "n_windows 2"],
     state: Complex[np.ndarray, "n_columns 2 n_omega"],
     *,
     grid: TimeGrid,
@@ -631,14 +680,12 @@ def _time_domain(
     node_chunk: int,
 ) -> dict[str, np.ndarray]:
     """Form the requested time-domain statistics in one pass over column chunks."""
-    wanted = set(spec.names) & TIME_DOMAIN_STATISTICS
+    wanted = names & TIME_DOMAIN_STATISTICS
     if not wanted:
         return {}
-    operator = problem.linear.phi_constant
-    # A crystal problem's operator is constant in z; validation refuses any other.
-    assert operator is not None
+    operator = _operator(problem)
     fields = wanted - {"analytic_flux"}
-    windows = spec.energy_windows if "peak_power_window" in wanted else np.zeros((0, 2))
+    windows = energy_windows if "peak_power_window" in wanted else np.zeros((0, 2))
     gates = (grid.omega >= windows[:, :1]) & (grid.omega < windows[:, 1:])
     # sum_c w_c S_c(t): of both branches, per branch, per window and branch; and the
     # branch-diagonal sum_c w_c sum_j |a_j(t)|^2.
@@ -687,6 +734,85 @@ def _time_domain(
         "analytic_flux": np.asarray(conversion * np.max(diagonal)),
     }
     return {name: values[name] for name in wanted}
+
+
+def _operator(
+    problem: PropagationProblem,
+) -> Complex[np.ndarray, "n_columns 2 n_omega"]:
+    """Return the route's constant operator ``D``, whose imaginary part holds k_z."""
+    operator = problem.linear.phi_constant
+    # A crystal problem's operator is constant in z; validation refuses any other.
+    assert operator is not None
+    return operator
+
+
+def _real_space(
+    names: set[str],
+    state: Complex[np.ndarray, "n_columns 2 n_omega"],
+    *,
+    grid: TimeGrid,
+    problem: PropagationProblem,
+    tables: CrystalTables,
+    node_chunk: int,
+) -> dict[str, np.ndarray]:
+    """Form the requested real-space statistics from the transverse E and its closure.
+
+    The free route's reductions read a pair of spectra, ``field`` and ``closure``, and
+    form ``(eps0 c / 2) Re(field . closure*)``. With ``field = (E_x, E_y)`` and
+    ``closure = Z0 (H_y, -H_x)``, ``Z0 = 1 / (eps0 c)``, that is
+    ``Re(E_x H_y* - E_y H_x*) / 2 = S_z``. Their syntheses are the kernel's inverse
+    transverse transform of the stored columns, which already sit at ``q = -k^(s)``:
+    nothing is negated.
+    """
+    wanted = names & REAL_SPACE_STATISTICS
+    geometry = problem.transform.geometry
+    if geometry is None:
+        # The plane wave's peak intensity is formed with peak_power_total.
+        wanted -= {"peak_intensity"}
+    if not wanted:
+        return {}
+    operator = _operator(problem)
+    impedance = 1.0 / (EPS0 * C)
+    field = np.empty_like(state)
+    closure = np.empty_like(state)
+    for first in range(0, len(state), node_chunk):
+        columns = slice(first, min(first + node_chunk, len(state)))
+        amplitudes = state[columns]
+        electric = tables.field_map[columns]
+        magnetic = magnetic_field_map(tables, operator, grid.omega, columns=columns)
+        # Sum over the branches j of a component's map times the amplitudes.
+        field[columns] = np.einsum("ckjb,cjb->ckb", electric[:, :2], amplitudes)
+        closure[columns, 0] = impedance * np.einsum(
+            "cjb,cjb->cb", magnetic[:, 1], amplitudes
+        )
+        closure[columns, 1] = -impedance * np.einsum(
+            "cjb,cjb->cb", magnetic[:, 0], amplitudes
+        )
+    if geometry is None:
+        # The one column is the axis.
+        values, _ = _axis_statistics(wanted, grid, field[0], closure[0])
+        return values
+    values: dict[str, np.ndarray] = {}
+    axis_fluence = 0.0
+    if wanted & {"on_axis_intensity", "on_axis_spectrum"}:
+        values, axis_fluence = _axis_statistics(
+            wanted,
+            grid,
+            np.einsum("r,rpw->pw", geometry.on_axis, field),
+            np.einsum("r,rpw->pw", geometry.on_axis, closure),
+        )
+    if wanted & {"peak_intensity", "beam_radius", "fwhm_r"}:
+        values |= _local_statistics(
+            wanted,
+            grid,
+            problem.transform,
+            field,
+            closure,
+            physical=None,
+            axis_fluence=axis_fluence,
+            chunk=node_chunk,
+        )
+    return values
 
 
 def _product(

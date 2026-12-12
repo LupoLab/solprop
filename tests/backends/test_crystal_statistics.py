@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 
 from backends.crystal_cases import (
+    FRAME,
     GRID,
     KINDS,
     LENGTH,
@@ -31,7 +32,7 @@ from backends.crystal_cases import (
     crystal_space,
     make_crystal_problem,
 )
-from backends.crystal_runs import quasi_cw_launch
+from backends.crystal_runs import crystal_case, quasi_cw_launch
 from backends.spatial_cases import make_problem
 from bounds import EPS, fft_bound, gamma
 from builders import biaxial_medium, run_python, scaled_berreman
@@ -63,7 +64,7 @@ from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
-from solprop.spatial import SpatialMedium
+from solprop.spatial import SpatialMedium, cartesian_fluence_widths
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CATALOGUE, CRYSTAL_STATISTICS
 from solprop.stepper import FixedSchedule, PIController
@@ -543,18 +544,30 @@ def _analytic(spectra: np.ndarray) -> np.ndarray:
     return np.fft.ifft(full, axis=-1)
 
 
-def _pulses(problem, *pulses, waist: float = 75e-6) -> np.ndarray:
+def _pulses(
+    problem,
+    *pulses,
+    waist: float = 75e-6,
+    shift: tuple[float, float] = (0.0, 0.0),
+    tilt: tuple[float, float] = (0.0, 0.0),
+) -> np.ndarray:
     """Gaussian pulses on the branches, V/m, on the mask and in the product box.
 
     Each pulse is ``(branch, amplitude, phase, delay, chirp, width)``: the spectral
     amplitude ``amplitude exp(-((omega - omega_c) / width)^2)`` times
     ``exp(i (phase + omega delay + chirp (omega - omega_c)^2))``, centred in the window,
-    and a Gaussian in q of 1/e field radius `waist`.
+    and a Gaussian in q of 1/e field radius `waist`, centred at the physical
+    wavevector `tilt` (rad/m). The beam sits at `shift` (m) from the first node: the
+    kernel's inverse transverse transform is exp(+i k^(s) . r) with k^(s) = -q, so a
+    beam at r_0 carries exp(-i k^(s) . r_0) = exp(+i q . r_0).
     """
     tables = _tables(problem)
     omega = GRID.omega
-    q_squared = np.sum(np.asarray(tables.q) ** 2, axis=1)
+    q = np.asarray(tables.q)
+    q_squared = np.sum((q - np.asarray(tilt)) ** 2, axis=1)
     transverse = np.exp(-q_squared * waist**2 / 4.0)
+    if any(shift):
+        transverse = transverse * np.exp(1j * (q @ np.asarray(shift)))
     state = np.zeros((len(q_squared), 2, GRID.n_omega), dtype=complex)
     to_centre = (-1.0) ** np.arange(GRID.n_omega)
     for branch, amplitude, phase, delay, chirp, width in pulses:
@@ -828,24 +841,286 @@ def test_crystal_power_units_by_kind():
     assert abs(per_width - expected) <= fft_bound(GRID.n_t) * expected
 
 
+# --- The real-space statistics (SEP 8 section 6.5 note 3, V-E6) ----------------------
+#
+# The references synthesise E and H at the nodes here: each column's E from the
+# tables' gauged F_E and H from the solver's own h (forward_branches, see
+# _solved_fields), the kernel's inverse transverse transform np.fft.ifft2 over the
+# columns reshaped (n_y, n_x) (x fastest; it divides by the node count; node i sits at
+# x[0] + i dx), and in time _analytic. The intensity is the local axial flux
+# S_z = Re(E_x H_y* - E_y H_x*) / 2, never eps0 c n |E|^2 / 2.
+
+_BROAD = (
+    (0, 1e8, 0.7, 0.0, 0.0, 3e14),
+    (1, 8e7, -1.1, 6e-15, 1e-30, 3e14),
+)
+"""Two broadband pulses, one per branch, with distinct phases, delays and chirps."""
+
+
+@functools.cache
+def _square_problem():
+    """A Cartesian problem on an 8 x 8 grid at a 300 um half-width (75 um spacing).
+
+    The shared uniaxial crystal, the ordinary-branch frame, the test thresholds and the
+    statistics' time grid. Degeneracy cone on this grid: 0.024 rad (degeneracy_cone),
+    far inside the optic axis's 0.4 rad less the angular margin.
+    """
+    space = FreeGrid(300e-6, 8, 300e-6, 8)
+
+    def dark(admitted, _box, grid, _space):
+        return np.zeros((admitted.shape[0], 2, grid.n_omega), dtype=complex)
+
+    case = crystal_case(
+        space,
+        MEDIUM,
+        ORIENTATION,
+        dark,
+        frame=FRAME,
+        length=LENGTH,
+        steps=8,
+        grid=GRID,
+    )
+    return case.translation.problem, space
+
+
+def _nodes(columns: np.ndarray, space) -> np.ndarray:
+    """The kernel's inverse transverse transform of columns, to (n_y, n_x, ...)."""
+    grid = columns.reshape(space.n_y, space.n_x, *columns.shape[1:])
+    return np.fft.ifft2(grid, axes=(0, 1))
+
+
+def _real_space(problem, state, space, medium=MEDIUM, orientation=ORIENTATION):
+    """E and H of both branches together at the nodes, (n_y, n_x, 3, n_omega) each.
+
+    Also returns the largest eigenproblem conditioning over the admitted samples.
+    """
+    electric, magnetic, conditioning = _solved_fields(
+        problem, state, medium, orientation
+    )
+    return (
+        _nodes(electric.sum(axis=1), space),
+        _nodes(magnetic.sum(axis=1), space),
+        conditioning,
+    )
+
+
+def _centre(space) -> tuple[float, float]:
+    """The window centre's offset from the first node, m: the beam's ``shift``."""
+    return -float(space.x[0]), -float(space.y[0])
+
+
+@pytest.mark.parametrize("name", ["8 x 8", "16 x 8 tilted and displaced"])
+def test_crystal_peak_intensity_matches_real_space_synthesis(name):
+    # V-E6, SEP 8 section 6.5 note 3: the peak over the nodes and times of the local
+    # S_z of E and H synthesised in real space.
+    if name == "8 x 8":
+        problem, space = _square_problem()
+        shift, tilt, node = _centre(space), (0.0, 0.0), (4, 4)
+    else:
+        # Displaced in x alone by three nodes and tilted in x on a non-square grid: a
+        # magnetic field formed at q = +k^(s), the stored axis unnegated, differs from
+        # the solver's by its walk-off term, and a transposed node layout moves the
+        # beam.
+        problem, _ = make_crystal_problem("cartesian")
+        space = crystal_space("cartesian")
+        assert isinstance(space, FreeGrid)
+        dx = float(space.x[1] - space.x[0])
+        centre_x, centre_y = _centre(space)
+        shift, tilt, node = (centre_x + 3 * dx, centre_y), (1.5e4, 0.0), (4, 11)
+    assert isinstance(space, FreeGrid)
+    state = _pulses(problem, *_BROAD, waist=100e-6, shift=shift, tilt=tilt)
+    electric, magnetic, conditioning = _real_space(problem, state, space)
+    flux = _axial_flux(_analytic(electric), _analytic(magnetic))
+    peak = float(np.max(flux))
+    # The reference's own convention: the beam is where its phase put it.
+    assert np.unravel_index(np.argmax(flux), flux.shape)[:2] == node
+    spec = StatsSpec(names=("peak_intensity", "peak_power_total"))
+    values = _collect(problem, spec, state)
+    # The transverse and temporal round trips and their products; the statistic's h
+    # is k x e, the reference's the solver's eigenvector: the eigen-rounding.
+    size = GRID.n_t * space.n_x * space.n_y
+    bound = (fft_bound(size) + gamma(64) * conditioning) * peak
+    assert abs(float(values["peak_intensity"]) - peak) <= bound
+    assert values["peak_intensity"].shape == ()
+    # The column chunk changes the order of the sums alone.
+    for chunk in (1, state.shape[0]):
+        again = _collect(problem, spec, state, node_chunk=chunk)
+        assert abs(float(again["peak_intensity"]) - peak) <= bound, chunk
+
+
+def test_crystal_on_axis_is_the_window_centre():
+    # SEP 8 section 6.5 note 3: the axis is laboratory z through the window centre,
+    # which on the 16 x 8 grid is the node (i_x, i_y) = (8, 4), column 8 + 16 * 4 = 72
+    # (FreeGrid.on_axis, the free route's reconstruction at x = y = 0).
+    problem, _ = make_crystal_problem("cartesian")
+    space = crystal_space("cartesian")
+    assert isinstance(space, FreeGrid)
+    i_x, i_y = space.n_x // 2, space.n_y // 2
+    assert (i_x + space.n_x * i_y, space.x[i_x], space.y[i_y]) == (72, 0.0, 0.0)
+    dx = float(space.x[1] - space.x[0])
+    centre_x, centre_y = _centre(space)
+    names = ("on_axis_intensity", "on_axis_spectrum", "peak_intensity")
+    density = energy_weights(GRID.n_omega, GRID.dt, kind="field") / GRID.d_omega
+    found = []
+    for offset in (0.0, 2 * dx):
+        # A linear phase in q displaces the beam in x; the tilt keeps a phase on
+        # every column.
+        state = _pulses(
+            problem,
+            *_TWO_PULSES,
+            waist=60e-6,
+            shift=(centre_x + offset, centre_y),
+            tilt=(1.5e4, 0.0),
+        )
+        electric, magnetic, conditioning = _real_space(problem, state, space)
+        axis = _axial_flux(_analytic(electric[i_y, i_x]), _analytic(magnetic[i_y, i_x]))
+        size = GRID.n_t * space.n_x * space.n_y
+        rounding = fft_bound(size) + gamma(64) * conditioning
+        values = _collect(problem, StatsSpec(names=names), state)
+        expected = float(np.max(axis))
+        intensity = float(values["on_axis_intensity"])
+        assert abs(intensity - expected) <= rounding * float(values["peak_intensity"])
+        spectrum = values["on_axis_spectrum"]
+        assert spectrum.shape == (GRID.n_omega,)
+        # Per bin, (eps0 c / 2) Re(E . C*) / d_omega times the bin's energy weight.
+        reference = density * _axial_flux(electric[i_y, i_x], magnetic[i_y, i_x])
+        scale = float(np.max(np.abs(reference)))
+        assert np.all(np.abs(spectrum - reference) <= rounding * scale)
+        found.append((intensity, rounding * float(values["peak_intensity"])))
+    # Displaced by two nodes, the axis sees the beam's wing, not its centre.
+    (centred, bound), (displaced, _) = found
+    assert centred - displaced > 1e3 * bound
+    assert displaced > 1e3 * bound
+
+
+def test_crystal_plane_wave_peak_intensity_is_peak_power_total():
+    # The plane wave's one column is the axis: peak_intensity is peak_power_total,
+    # the same computation, bit for bit, and the on-axis statistics are the column's.
+    plane, _ = make_crystal_problem("plane_wave")
+    state = _pulses(plane, *_TWO_PULSES)
+    names = (
+        "peak_intensity",
+        "peak_power_total",
+        "on_axis_intensity",
+        "on_axis_spectrum",
+        "beam_spectrum",
+    )
+    values = _collect(plane, StatsSpec(names=names), state)
+    assert values["peak_intensity"] == values["peak_power_total"]
+    alone = _collect(plane, StatsSpec(names=("peak_intensity",)), state)
+    assert tuple(alone) == ("peak_intensity",)
+    assert alone["peak_intensity"] == values["peak_power_total"]
+    _, _, conditioning = _solved_fields(plane, state)
+    total = float(values["peak_power_total"])
+    # The same flux, its branches' signals summed before or after the products.
+    bound = (fft_bound(GRID.n_t) + gamma(64) * conditioning) * total
+    assert abs(float(values["on_axis_intensity"]) - total) <= bound
+    # Per bin, E x H of two branches at one q is the equal-flux sum: the branches are
+    # flux-orthogonal and each carries eps0 c |a|^2 / 2, to the eigen-rounding.
+    beam = values["beam_spectrum"]
+    interior = _interior()
+    spectral = (gamma(64) * conditioning + gamma(16)) * beam[interior]
+    assert np.all(
+        np.abs(values["on_axis_spectrum"][interior] - beam[interior]) <= (spectral)
+    )
+
+
+def _second_moment(space, fluence: np.ndarray) -> float:
+    """The free route's second-moment width of a nodal fluence, written out here.
+
+    ``sqrt(2 <r^2>)`` about the centroid on a plane, ``2 sqrt(<x^2>)`` on a line,
+    the 1/e^2 radius (half-width) of a Gaussian fluence either way.
+    """
+    x, y = np.meshgrid(np.asarray(space.x), np.asarray(space.y))
+    weights = fluence / np.sum(fluence)
+    dx2 = np.sum(weights * (x - np.sum(weights * x)) ** 2)
+    if space.n_y == 1:
+        return 2.0 * math.sqrt(dx2)
+    dy2 = np.sum(weights * (y - np.sum(weights * y)) ** 2)
+    return math.sqrt(2.0 * (dx2 + dy2))
+
+
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_crystal_beam_radius_of_a_gaussian(kind):
+    # V-E6: a single-branch Gaussian of 1/e^2 intensity radius 60 um; the widths
+    # against the discrete fluence on the same nodes, from the solver's E x H.
+    problem, _ = make_crystal_problem(kind)
+    space = crystal_space(kind)
+    assert isinstance(space, FreeGrid)
+    tables = _tables(problem)
+    launch = quasi_cw_launch(
+        branch=1, wavelength=WAVELENGTH, fwhm=30e-15, peak_field=1e8, waist=60e-6
+    )
+    state = launch(tables.admitted, tables.product_box, GRID, space)
+    names = ("beam_radius", "fwhm_r")
+    values = _collect(problem, StatsSpec(names=names), state)
+    assert values["beam_radius"].shape == (2,)
+    assert values["fwhm_r"].shape == ()
+    electric, magnetic, conditioning = _real_space(problem, state, space)
+    # Fluence by Parseval in time: the analytic signal's dt sum over t of
+    # Re(E H*) is sum_b w_b Re(E_b H_b*) with the field grid's energy weights.
+    weights = energy_weights(GRID.n_omega, GRID.dt, kind="field")
+    fluence = _axial_flux(electric, magnetic) @ weights
+    # Rounding in the wings, read as zero as the statistic reads it.
+    fluence = np.maximum(fluence, 0.0)
+    size = GRID.n_t * space.n_x * space.n_y
+    rounding = fft_bound(size) + gamma(64) * conditioning
+    moment = _second_moment(space, fluence)
+    assert abs(float(values["beam_radius"][0]) - moment) <= rounding * moment
+    # The threshold widths read the same fluence through the free route's helper.
+    _, radius, fwhm = cartesian_fluence_widths(space.x, space.y, fluence.ravel())
+    assert abs(float(values["beam_radius"][1]) - radius) <= rounding * radius
+    assert abs(float(values["fwhm_r"]) - fwhm) <= rounding * fwhm
+    # Not compared with the analytic 60 um: the product box keeps |k| up to half the
+    # grid's largest, where this waist's spectrum is still 0.67 (y) and 0.20 (x) of
+    # its peak on the plane, so the launch is a clipped Gaussian whose ringing widens
+    # the discrete moment.
+
+
+def test_crystal_plane_wave_refuses_the_widths():
+    # A plane wave has no transverse profile (SEP 8 section 6.5).
+    problem, _ = make_crystal_problem("plane_wave")
+    state = _random_on_mask(problem, 24)
+    for name in ("fwhm_r", "beam_radius"):
+        with pytest.raises(BackendError, match=rf"^{name} is unavailable on the"):
+            _collect(problem, StatsSpec(names=("energy", name)), state)
+
+
+def test_crystal_widths_of_a_dark_plane_are_nan():
+    # The catalogue's widths are NaN where the fluence defines none, as on the
+    # free-space routes; every other statistic must still be finite.
+    problem, _ = make_crystal_problem("cartesian")
+    dark = np.zeros((_tables(problem).admitted.shape[0], 2, GRID.n_omega), complex)
+    names = ("beam_radius", "fwhm_r", "peak_intensity")
+    values = _collect(problem, StatsSpec(names=names), dark)
+    assert np.all(np.isnan(values["beam_radius"]))
+    assert np.isnan(values["fwhm_r"])
+    assert values["peak_intensity"] == 0.0
+    broken = dark.copy()
+    broken[0, 0, 1] = np.inf
+    with pytest.raises(BackendError, match="statistic on_axis_intensity is not finite"):
+        _collect(problem, StatsSpec(names=("on_axis_intensity",)), broken)
+
+
 # --- The refusals of the collector ---------------------------------------------------
 
 _TIME_DOMAIN = ("peak_power", "peak_power_window", "peak_power_total", "analytic_flux")
 
-_NOT_BUILT = (
+_REAL_SPACE = (
     "peak_intensity",
     "on_axis_intensity",
     "on_axis_spectrum",
     "fwhm_r",
     "beam_radius",
-    "absorbed_power",
-    "mask_shares",
-    "product_margin_share",
 )
+
+_NOT_BUILT = ("absorbed_power", "mask_shares", "product_margin_share")
 
 
 def test_the_built_and_unbuilt_statistics_partition_the_admitted_set():
-    built = set(_WHOLE_PLANE) | set(_TIME_DOMAIN) | {"absorbed_energy"}
+    built = (
+        set(_WHOLE_PLANE) | set(_TIME_DOMAIN) | set(_REAL_SPACE) | {"absorbed_energy"}
+    )
     assert built.isdisjoint(_NOT_BUILT)
     assert built | set(_NOT_BUILT) == CRYSTAL_STATISTICS
 
@@ -857,11 +1132,7 @@ def test_crystal_statistics_not_built_yet_are_refused_by_name(kind, name):
     state = _random_on_mask(problem, 22)
     windows = np.array([[-np.inf, np.inf]])
     spec = StatsSpec(names=("energy", name), energy_windows=windows)
-    pattern = (
-        "plane-wave crystal route: a plane wave has no transverse profile"
-        if kind == "plane_wave" and name in ("fwhm_r", "beam_radius")
-        else rf"\['{name}'\] on the .* route are not built yet"
-    )
+    pattern = rf"\['{name}'\] on the .* route are not built yet"
     with pytest.raises(BackendError, match=pattern):
         _collect(problem, spec, state)
 
