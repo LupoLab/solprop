@@ -15,9 +15,10 @@
 - :func:`output` returns an :class:`OutputCapabilities`: a results file's basis, what
   each derived quantity is (:class:`Quantity`, :data:`QuantityKind`), which planes keep
   their field, which :data:`OPERATIONS` its readers admit or refuse, the readers that
-  refuse a spatial file (``refused_readers``), and whether it records a recipe and can
-  continue. Its refusals are read from the gates of :mod:`solprop.output.capability`
-  the readers raise from, so the statement and the refusal cannot drift.
+  refuse a spatial or crystal file (``refused_readers``), and whether it records a
+  recipe and can continue. Its refusals are read from the gates of
+  :mod:`solprop.output.capability` the readers raise from, so the statement and the
+  refusal cannot drift.
 
 The manual sections are "What a route and a species admit" in
 ``docs/guide/setup/recipes.md`` and "What a file can give" in
@@ -93,8 +94,8 @@ class OutputCapabilities:
 
     Attributes
     ----------
-    basis : {'modal', 'general_modal', 'spatial'}
-        The file's basis.
+    basis : {'modal', 'general_modal', 'spatial', 'crystal'}
+        The file's basis; ``'crystal'`` for a crystal run (SEP 8 section 5.6).
     simulation_kind : str
         The kind of run, as its record names it.
     quantities : collections.abc.Mapping
@@ -104,6 +105,8 @@ class OutputCapabilities:
         Cartesian or line grid, sqrt(W/m) per y frequency on a planar one); the
         readers of its power, energy and spectral density (``get_power``,
         ``energy`` and ``get_spectral_density``) refuse it, in ``refused_readers``.
+        A crystal file has only ``field`` too: equal-flux branch amplitudes in V/m,
+        a coordinate quantity.
     field_planes : tuple of int
         The saved planes that keep their field.
     statistics_planes : tuple of int
@@ -111,12 +114,19 @@ class OutputCapabilities:
     refused : collections.abc.Mapping
         For each of :data:`OPERATIONS` the file's basis refuses, its refusal. A
         spatial file admits ``energy``: its statistic is the beam's physical energy.
+        A crystal file admits ``energy``, ``peak_power`` and ``peak_intensity``, its
+        statistics of the laboratory fields, and refuses the rest.
     refused_readers : collections.abc.Mapping
         For each processing or plotting reader of
         :data:`~solprop.output.capability.COLUMN_READINGS` that refuses the file, its
         refusal: on a spatial file every one of them, which would read its columns as
         modes, and on a general modal file the per-channel ``energy`` and
-        ``peak_power``.
+        ``peak_power``. On a crystal file every one of them too; the table lists only
+        these column readers, and every other processing and plotting reader refuses
+        a crystal file as well, but for those of
+        :data:`~solprop.output.capability.CRYSTAL_READERS` (the readers of
+        :mod:`solprop.processing.crystal`, ``grid_of``, ``nearest_plane`` and
+        ``layout``).
     needs : collections.abc.Mapping
         For an operation a reader admits only with something the file does not hold,
         what it needs: a general modal file's reconstruction needs its guide and

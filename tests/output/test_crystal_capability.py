@@ -17,12 +17,14 @@ import pytest
 
 from backends.crystal_cases import make_crystal_problem
 from solprop.backends.numpy_ref import statistics as reference_statistics
+from solprop.capabilities import output as capabilities_output
 from solprop.driver import Simulation
 from solprop.exceptions import BackendError, DriverError
 from solprop.output import capability
 from solprop.output.capability import (
     ACCESSOR_WHITELIST,
     CAPABILITIES,
+    COLUMN_READINGS,
     CRYSTAL_READERS,
     Quantity,
     capability_of,
@@ -33,6 +35,7 @@ from solprop.output.capability import (
     refusal_for,
 )
 from solprop.output.metadata import _example_metadata
+from solprop.processing._examples import example_crystal_output
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CRYSTAL_STATISTICS
 
@@ -218,3 +221,24 @@ def test_the_driver_gate_admits_general_names_on_a_crystal_problem():
             1,
             metadata=_crystal_record(),
         )
+
+
+def test_the_output_statement_of_a_crystal_file():
+    # SEP 8 section 5.6: the statement a front end shows says what the gates say. A
+    # crystal file admits its statistics of the laboratory fields, refuses the
+    # general modal accessors and compression, and every column reader refuses it;
+    # its own readers are not among the refusals.
+    statement = capabilities_output(example_crystal_output())
+    assert statement.basis == "crystal"
+    assert statement.simulation_kind == "crystal"
+    assert set(statement.quantities) == {"field"}
+    assert set(statement.refused) == {
+        "physical_energy",
+        "reconstructed_flux",
+        "electric_field",
+        "compression",
+    }
+    assert set(statement.refused_readers) == set(COLUMN_READINGS)
+    assert not set(statement.refused_readers) & CRYSTAL_READERS
+    for text in statement.refused_readers.values():
+        assert "solprop.processing.crystal" in text
