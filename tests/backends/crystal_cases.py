@@ -105,6 +105,17 @@ def kerr_tables(tables: CrystalTables, chi3: float, **changes: object) -> Crysta
     )
 
 
+def kerr_bins(grid: FieldGrid) -> tuple[int, int]:
+    """The fine Nyquist bin and the highest active bin, from the frequencies alone.
+
+    The Kerr term's temporal rule (SEP 8 section 6.7) compares these two indices.
+    """
+    spacing = grid.omega[1] - grid.omega[0]
+    nyquist = round(float(grid.omega_fine[-1]) / spacing)
+    highest = round(float(grid.omega[grid.active_mask].max()) / spacing)
+    return nyquist, highest
+
+
 WAVELENGTH = 1030e-9
 """The pulse's and the frame's wavelength, m."""
 

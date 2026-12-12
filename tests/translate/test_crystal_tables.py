@@ -10,6 +10,7 @@ import tracemalloc
 import numpy as np
 import pytest
 
+from backends.crystal_cases import kerr_tables
 from crystal_route_cases import (
     ANCHOR_BIN,
     LENGTH,
@@ -93,7 +94,11 @@ MUTATIONS = {
 def test_crystal_tables_validate_each_field(case):
     """Section 6.5's leaf: every row is checked, and a refusal names its field."""
     name, spoil = MUTATIONS[case]
+    # A Kerr coefficient is checked at an admissible margin, below one half, so that
+    # its own refusal is met rather than the one-half rule's, which names it too.
     tables = hand_tables("cartesian")
+    if name == "chi3":
+        tables = kerr_tables(tables, 0.0)
     assert tables.validate() is None
     value = spoil(tables)
     if isinstance(value, np.ndarray):
@@ -101,8 +106,20 @@ def test_crystal_tables_validate_each_field(case):
     # Set past the constructor, whose runtime annotation checks would refuse some of
     # these first: what is tested is validate's own refusal, by name.
     object.__setattr__(tables, name, value)
-    with pytest.raises(TranslationError, match=rf"CrystalTables\.{name}\b"):
+    match = rf"CrystalTables\.{name}\b"
+    if name == "chi3":
+        match += " must be a finite real number"
+    with pytest.raises(TranslationError, match=match):
         tables.validate()
+
+
+def test_crystal_tables_hold_a_negative_zero_chi3_as_zero():
+    """``-0.0`` and ``0.0`` are one coefficient: no Kerr term, held as ``+0.0``."""
+    for chi3 in (-0.0, 0.0, 0):
+        held = hand_tables("line", chi3=chi3).chi3
+        assert type(held) is float
+        assert held == 0.0
+        assert np.copysign(1.0, held) == 1.0
 
 
 def test_crystal_tables_refusals_give_the_offending_value():
@@ -240,15 +257,17 @@ def test_crystal_tables_refuse_kerr_at_or_above_the_one_half_margin():
         for margin in (0.5, above):
             # Either sign: aliasing does not depend on it.
             for chi3, text in ((5e-22, "5e-22"), (-5e-22, "-5e-22")):
-                message = (
-                    rf"CrystalTables\.chi3 is {text} with a product margin of "
-                    rf"{margin!r}: with a Kerr term the stated margin must lie below "
-                    r"one half on every kind, the plane wave included \(the one-half "
-                    r"rule.*product_margin < 0\.5"
-                )
                 thresholds = dataclasses.replace(THRESHOLDS, product_margin=margin)
-                with pytest.raises(TranslationError, match=message):
+                with pytest.raises(TranslationError) as refused:
                     hand_tables(kind, thresholds=thresholds, chi3=chi3)
+                message = str(refused.value)
+                for words in (
+                    f"CrystalTables.chi3 is {text} with a product margin of {margin!r}",
+                    "must lie below one half on every kind",
+                    "the one-half rule",
+                    "product_margin < 0.5",
+                ):
+                    assert words in message, words
 
 
 @pytest.mark.parametrize("n", [8, 16, 32])

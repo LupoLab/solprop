@@ -70,7 +70,7 @@ from solprop.translate.admission import check_general_route, check_leaf_types
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.coupled import flow_edge_slack
 from solprop.translate.crystal import crystal_prefactor_values
-from solprop.translate.crystal_tables import CrystalTables
+from solprop.translate.crystal_tables import CrystalTables, _kerr_temporal_refusal
 from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.linop import LinearOperator
 from solprop.translate.masks import Grids
@@ -788,9 +788,24 @@ class PropagationProblem:
         After the shapes, which every check here indexes by. The field map's zeros off
         the mask are the tables' own check (:meth:`CrystalTables.validate`).
 
+        A Kerr term (``tables.chi3`` nonzero) needs the fine grid's Nyquist bin above
+        twice the highest active bin, the assembly's strict rule in its words (SEP 8
+        section 6.7); the one-half rule on the margin is the tables' own.
+
         - ``run``: a statistic the route does not admit is refused by name, and any
           periodic one; ``None`` leaves them to :func:`validate_run`.
         """
+        if tables.chi3 != 0.0:
+            grids = self.grids
+            kerr = _kerr_temporal_refusal(
+                tables.chi3,
+                n_to=grids.n_to,
+                crop_index=grids.crop_index,
+                active_mask=grids.active_mask,
+                ffac=grids.ffac,
+            )
+            if kerr is not None:
+                raise TranslationError(kerr)
         initial = self.initial
         if initial.noise0 is not None or initial.noise_model != "none":
             msg = (

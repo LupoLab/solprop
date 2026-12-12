@@ -487,8 +487,22 @@ def test_band_weights_give_the_controller_rtol_times_the_weight_on_the_band():
     assert isinstance(scale, np.ndarray)
     band = weights == 1e-2
     assert np.any(band) and not np.all(band)
+    # Equal to the bit because the controller forms rtol * w * m left to right, as
+    # here; a reordered product, rtol * (w * m), would differ by an ulp and is not
+    # what this checks.
     assert np.all(scale[band] == 1e-6 * 1e-2 * 3.0)
     assert np.all(scale[~band] == 1e-6 * 3.0)
+
+
+def test_band_weights_are_read_only():
+    # The weights are returned frozen, as the package's arrays are: a caller
+    # combines them into a new array rather than editing these in place.
+    weights = band_weights(BAND_GRID, [(380e-9, 420e-9)], 1e-2)
+    assert not weights.flags.writeable
+    with pytest.raises(ValueError, match="read-only"):
+        weights[0] = 2.0
+    combined = weights * band_weights(BAND_GRID, [(760e-9, 840e-9)], 1e-1)
+    assert combined.flags.writeable
 
 
 @pytest.mark.parametrize(
@@ -528,6 +542,46 @@ def test_band_weights_give_the_controller_rtol_times_the_weight_on_the_band():
             [1e-2, 1e-3],
             "bands 0 and 1 share frequency bins but have different weights",
         ),
+        ("380e-9 420e-9", 1e-2, "bands must be a sequence of pairs"),
+        (
+            ((380e-9, 420e-9) for _ in range(1)),
+            1e-2,
+            "bands must be a sequence of pairs .* got a generator",
+        ),
+    ],
+    ids=[
+        "no-band",
+        "equal-ends",
+        "zero-end",
+        "nan-first",
+        "nan-second",
+        "zero-first",
+        "negative-end",
+        "infinite-end",
+        "nan-first-again",
+        "second-band-off-grid",
+        "band-off-grid",
+        "one-end",
+        "string-band",
+        "bool-end",
+        "zero-weight",
+        "negative-weight",
+        "infinite-weight",
+        "nan-weight",
+        "bool-weight",
+        "string-weight",
+        "2d-weight",
+        "numpy-bool-weight",
+        "too-many-weights",
+        "nan-weight-array",
+        "three-ends-row",
+        "flat-pair",
+        "0d-band",
+        "two-weights-one-band",
+        "none-weight",
+        "overlap-different-weights",
+        "string-bands",
+        "generator-bands",
     ],
 )
 def test_band_weights_refuse_by_name(bands, weight, message):

@@ -44,6 +44,7 @@ from backends.crystal_cases import (
     ORIENTATION,
     TEST_THRESHOLDS,
     WAVELENGTH,
+    kerr_bins,
 )
 from bounds import gamma
 from builders import biaxial_medium, uniaxial_medium
@@ -65,6 +66,7 @@ from solprop.driver.defaults import default_step
 from solprop.driver.executors import pool
 from solprop.driver.routes import crystal as crystal_route
 from solprop.driver.routes.crystal import (
+    CrystalSpec,
     cone_report,
     crystal_kind_name,
     crystal_translation,
@@ -1373,6 +1375,8 @@ def _same_problem(ours, theirs) -> None:
         assert one.tobytes() == two.tobytes(), name
 
 
+# A crash and a resume: a propagation test, 1.4 s.
+@pytest.mark.medium
 def test_translation_builds_the_branch_tables_once(builds, tmp_path):
     # The tables the launch built at construction are the ones its first translation
     # uses: one build per simulation. A second translation returns the cached
@@ -1439,18 +1443,24 @@ def test_a_spec_replaced_by_adopted_settings_still_hands_the_tables_over(builds)
     assert after.handover.take() is None
 
 
-def test_a_failed_translation_gives_the_tables_back(builds, monkeypatch):
-    # A first translation that raises after taking the tables leaves them in the
-    # holder: the retry takes them and builds none, and empties the holder.
+@pytest.fixture
+def failing_once(monkeypatch):
+    """Make the route's next assembly raise once; installed by calling the result."""
     failures = [RuntimeError("an assembly made to fail once")]
     assemble = crystal_route.assemble_crystal
 
-    def failing_once(*arguments, **keywords):
+    def failing(*arguments, **keywords):
         if failures:
             raise failures.pop()
         return assemble(*arguments, **keywords)
 
-    monkeypatch.setattr(crystal_route, "assemble_crystal", failing_once)
+    return lambda: monkeypatch.setattr(crystal_route, "assemble_crystal", failing)
+
+
+def test_a_failed_translation_gives_the_tables_back(builds, failing_once):
+    # A first translation that raises after taking the tables leaves them in the
+    # holder: the retry takes them and builds none, and empties the holder.
+    failing_once()
     simulation = _simulation("line")
     spec = simulation.crystal
     assert spec is not None
@@ -1463,21 +1473,13 @@ def test_a_failed_translation_gives_the_tables_back(builds, monkeypatch):
 
 
 def test_a_failed_translation_of_a_pickled_copy_keeps_its_own_error(
-    builds, monkeypatch
+    builds, failing_once
 ):
     # A pickled copy's holder is empty: its first translation takes nothing, and if
     # it fails, nothing is given back, the original error propagates and the holder
     # stays empty (no TypeError from putting back nothing); the retry builds.
-    failures = [RuntimeError("an assembly made to fail once")]
-    assemble = crystal_route.assemble_crystal
-
-    def failing_once(*arguments, **keywords):
-        if failures:
-            raise failures.pop()
-        return assemble(*arguments, **keywords)
-
     copy = pickle.loads(pickle.dumps(_simulation("line")))
-    monkeypatch.setattr(crystal_route, "assemble_crystal", failing_once)
+    failing_once()
     spec = copy.crystal
     assert spec is not None
     with pytest.raises(RuntimeError, match="made to fail once"):
@@ -1485,6 +1487,72 @@ def test_a_failed_translation_of_a_pickled_copy_keeps_its_own_error(
     assert spec.handover.take() is None
     copy.translate()
     assert len(builds) == 2
+
+
+def test_a_pickled_kerr_simulation_keeps_its_coefficient(builds):
+    # A pickled simulation of a Kerr medium carries chi3, its source and the
+    # thresholds it needs; its translation builds its own tables, which carry the
+    # coefficient, to the original's problem bit for bit.
+    simulation = _simulation(medium=KERR_MEDIUM, thresholds=KERR_TEST_THRESHOLDS)
+    copy = pickle.loads(pickle.dumps(simulation))
+    assert copy.crystal is not None
+    assert copy.crystal.medium.chi3 == KERR
+    assert copy.crystal.medium.chi3_source == KERR_MEDIUM.chi3_source
+    assert copy.crystal.thresholds.product_margin == KERR_TEST_THRESHOLDS.product_margin
+    copied = copy.translate()
+    assert len(builds) == 2
+    tables = crystal_tables_of(copied.route)
+    assert tables is not None and tables.chi3 == KERR
+    _same_problem(copied, simulation.translate())
+    assert len(builds) == 2
+
+
+def test_a_specification_copied_with_another_medium_builds_its_own_tables(builds):
+    # dataclasses.replace shares the holder: a copy whose medium was replaced
+    # cannot use the tables built for the original's, so its translation builds
+    # its own (for the new medium) and leaves the original's tables to the
+    # original, whose translation then builds none. The copy's problem is the one a
+    # simulation of the new medium translates to.
+    simulation = _simulation()
+    spec = simulation.crystal
+    assert spec is not None
+    other = uniaxial_medium(1.66, 1.55, MEDIUM.d)
+    replaced = dataclasses.replace(spec, medium=other)
+    assert replaced.handover is spec.handover
+    copy = Simulation(
+        GRID,
+        (),
+        (),
+        spec.launch,
+        settings=simulation.settings,
+        configuration=dict(simulation._configuration),  # pyright: ignore[reportPrivateUsage]
+        crystal=replaced,
+    )
+    copied = copy.translate()
+    assert len(builds) == 2
+    assert spec.handover._tables is not None  # pyright: ignore[reportPrivateUsage]
+    simulation.translate()
+    assert len(builds) == 2
+    _same_problem(copied, _simulation(medium=other).translate())
+
+
+def test_a_crystal_specification_defaults_its_internal_fields():
+    # The holder, the checked limit and its reason default, so that the public
+    # specification can be built without naming the private holder: an empty
+    # holder, an unknown limit and a reason that says the check was not made.
+    spec = _simulation().crystal
+    assert spec is not None
+    fields = {field.name: field for field in dataclasses.fields(spec)}
+    built = CrystalSpec(
+        **{
+            name: getattr(spec, name)
+            for name in fields
+            if name not in {"handover", "memory_limit", "memory_unknown"}
+        }
+    )
+    assert built.handover.take() is None
+    assert built.memory_limit is None
+    assert "not built by Simulation.from_crystal" in built.memory_unknown
 
 
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
@@ -1668,14 +1736,6 @@ def test_the_medium_row_states_the_kerr_coefficient_and_its_source(chi3, printed
     assert printed_row == summary_row == expected
 
 
-def _kerr_bins(grid: FieldGrid) -> tuple[int, int]:
-    """The fine Nyquist bin and the highest active bin, from the frequencies alone."""
-    spacing = grid.omega[1] - grid.omega[0]
-    nyquist = round(float(grid.omega_fine[-1]) / spacing)
-    highest = round(float(grid.omega[grid.active_mask].max()) / spacing)
-    return nyquist, highest
-
-
 def _on(grid: FieldGrid, medium, kind: str = "plane_wave", **keywords) -> Simulation:
     """A `kind` simulation on `grid` of `medium`."""
     arguments = {
@@ -1702,8 +1762,8 @@ def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch, kind, sign):
     # sign, a fine Nyquist bin at twice the highest active bin is refused by name on
     # every kind; one bin more builds (no Kerr term at equality: the next test).
     kerr = uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=sign * KERR)
-    assert _kerr_bins(EDGE) == (192, 96)
-    assert _kerr_bins(ABOVE_EDGE) == (81, 40)
+    assert kerr_bins(EDGE) == (192, 96)
+    assert kerr_bins(ABOVE_EDGE) == (81, 40)
     realise = crystal_route.crystal_launch_state
 
     def refused(*_arguments, **_keywords):
@@ -1712,6 +1772,7 @@ def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch, kind, sign):
     monkeypatch.setattr(crystal_route, "crystal_launch_state", refused)
     with pytest.raises(DriverError) as refusal:
         _on(EDGE, kerr, kind, thresholds=KERR_TEST_THRESHOLDS)
+    assert refusal.value.parameter == "grid"  # the remedy is the grid's ffac
     message = str(refusal.value)
     for words in (
         "Nyquist bin index 192 is not above twice the highest active bin index, "
@@ -1731,7 +1792,7 @@ def test_from_crystal_builds_without_kerr_at_the_nyquist_edge(kind, chi3):
     # 1.3 s each on the Cartesian grid, 0.2 to 0.3 s on the others.
     # SEP 8 section 6.7: without a Kerr term (None or 0.0) the quadratic's rule
     # admits the fine Nyquist bin at twice the highest active bin.
-    assert _kerr_bins(EDGE) == (192, 96)
+    assert kerr_bins(EDGE) == (192, 96)
     _on(EDGE, uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=chi3), kind).translate()
 
 
@@ -1746,6 +1807,7 @@ def test_from_crystal_refuses_a_kerr_margin_of_one_half(kind, sign):
     kerr = uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=sign * KERR)
     with pytest.raises(DriverError) as refusal:
         _simulation(kind, medium=kerr, thresholds=TEST_THRESHOLDS)
+    assert refusal.value.parameter == "thresholds"  # the remedy is the margin
     message = str(refusal.value)
     assert TEST_THRESHOLDS.product_margin == 0.5
     assert "product_margin = 0.5" in message
@@ -1755,18 +1817,25 @@ def test_from_crystal_refuses_a_kerr_margin_of_one_half(kind, sign):
     assert message.endswith("state product_margin < 0.5")
 
 
-def test_from_crystal_admits_the_margins_each_term_allows():
+@pytest.mark.parametrize(
+    ("chi3", "margin"),
+    [
+        (KERR, math.nextafter(0.5, 0.0)),
+        (None, 0.5),
+        (None, 2.0 / 3.0),
+        (0.0, 0.5),
+        (0.0, 2.0 / 3.0),
+    ],
+)
+def test_from_crystal_admits_the_margins_each_term_allows(chi3, margin):
     # The float below 0.5 with chi3; 0.5 and 2/3 without (None or 0.0).
-    below = dataclasses.replace(
-        TEST_THRESHOLDS, product_margin=math.nextafter(0.5, 0.0)
-    )
-    _simulation(medium=KERR_MEDIUM, thresholds=below).translate()
-    two_thirds = dataclasses.replace(TEST_THRESHOLDS, product_margin=2.0 / 3.0)
-    for none in (MEDIUM, uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)):
-        for thresholds in (TEST_THRESHOLDS, two_thirds):
-            _simulation(medium=none, thresholds=thresholds).translate()
+    thresholds = dataclasses.replace(TEST_THRESHOLDS, product_margin=margin)
+    medium = uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=chi3)
+    _simulation(medium=medium, thresholds=thresholds).translate()
 
 
+# 1.9 s under tracemalloc.
+@pytest.mark.medium
 def test_construction_memory_is_a_lower_bound_on_the_measured_peak():
     # tracemalloc over construction and the first translation of the 64-sample line.
     # Held at the end: the translated rows (field map and mask, operator, prefactor,
@@ -1802,6 +1871,21 @@ def limit(monkeypatch) -> list[int]:
         crystal_route, "_memory_limit", lambda: given[-1] if given else true()
     )
     return given
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_the_memory_refusal_comes_before_any_table_on_every_kind(builds, limit, kind):
+    # One byte below the bound, construction is refused on each kind, naming its
+    # samples, before the launch is realised; the check reads only the counts.
+    space = _space(kind)
+    memory = construction_memory(n_columns=space.n_columns, n_omega=GRID.n_omega)
+    limit.append(memory.total - 1)
+    with pytest.raises(DriverError) as refused:
+        _simulation(kind)
+    _no_launch(builds)
+    samples = space.n_columns * GRID.n_omega
+    assert f"= {samples} samples" in str(refused.value)
+    assert f"({memory.total} B)" in str(refused.value)
 
 
 def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, limit):
@@ -2010,5 +2094,9 @@ def test_a_band_weight_on_every_active_bin_runs_as_rtol_times_the_weight():
     # Not vacuous: the weight changes the march (measured 22 steps against 20 at
     # rtol alone).
     assert weighted["z"].size > loose["z"].size
+    # Equal to the bit because the controller forms rtol * w * m left to right, so a
+    # weight w on every bin is the tolerance rtol * w in the same floating-point
+    # products; a reordered product, rtol * (w * m), would move the histories by
+    # an ulp, which is not what this checks.
     for name in ("z", "h", "norm"):
         assert np.array_equal(weighted[name], plain[name]), name

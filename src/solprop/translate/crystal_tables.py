@@ -19,11 +19,13 @@ crystal route's executor does not read.
 import math
 import numbers
 from dataclasses import dataclass
+from typing import Final
 
 import numpy as np
 from jaxtyping import Bool, Float
 
 from solprop._ownership import hold
+from solprop._validation import is_real
 from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
 from solprop.crystal.thresholds import CUBIC_PRODUCT_LIMIT
 from solprop.exceptions import TranslationError
@@ -32,6 +34,75 @@ from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.modal import Transform
 
 __all__ = ["CrystalTables", "plane_wave_transform"]
+
+_KERR_LEAST_FFAC: Final = 4.5
+"""The least ``ffac`` the Kerr term's temporal rule suggests, a tenth above 4.4.
+
+:meth:`~solprop.grid.FieldGrid.from_limits` puts the fine Nyquist frequency at
+``ffac omega_max / 2`` and keeps active bins out to just past ``1.1 omega_max``, so its
+grids meet the strict rule for ``ffac`` above 4.4; at 4.4 they can sit at equality."""
+
+
+def _kerr_temporal_refusal(
+    chi3: float,
+    *,
+    n_to: int,
+    crop_index: np.ndarray,
+    active_mask: np.ndarray,
+    ffac: float,
+) -> str | None:
+    """Return why a fine grid cannot hold the Kerr term's cubic products, or ``None``.
+
+    The temporal rule of SEP 8 section 6.7, strict: a cubic product of the highest
+    active bin ``h`` reaches bin ``3 h``, which the fine grid's ``n_to`` samples, with
+    Nyquist bin ``N = n_to // 2``, store at ``3 h`` modulo ``2 N``, folded onto
+    ``[0, N]``; that lies above the band exactly when ``N > 2 h``. The text names both
+    indices, the bin the product lands on and an ``ffac`` that suffices: the least
+    tenth that puts ``N`` above ``2 h`` at the same bin spacing, and at least
+    :data:`_KERR_LEAST_FFAC`. One rule for the assembly and for the problem's own
+    check, so that both refuse alike.
+
+    - ``chi3``: nonzero (the caller's condition for a Kerr term).
+    - ``crop_index``, ``active_mask``: each coarse bin's fine index and the active
+      bins, of a field grid or of a problem's grids.
+    """
+    active = np.flatnonzero(active_mask)
+    if active.size == 0:  # nothing to fold; the grid's own checks refuse it
+        return None
+    nyquist = n_to // 2
+    highest = int(crop_index[active[-1]])
+    if nyquist > 2 * highest:
+        return None
+    lowest = int(crop_index[active[0]])
+    if 3 * highest <= 2 * nyquist:
+        lands = 2 * nyquist - 3 * highest
+        fold = f"folds back to bin 2 x {nyquist} - 3 x {highest} = {lands}"
+    else:  # the product wraps past the whole period before it folds
+        wrapped = (3 * highest) % (2 * nyquist)
+        lands = min(wrapped, 2 * nyquist - wrapped)
+        fold = f"folds back, modulo the period 2 x {nyquist}, to bin {lands}"
+    where = (
+        "onto the band"
+        if lowest <= lands <= highest
+        else f"outside the active bins {lowest} to {highest}"
+    )
+    quadratic = (
+        "; the grid cannot hold the quadratic products either, which need the "
+        "Nyquist bin at twice the highest active bin or above"
+        if nyquist < 2 * highest
+        else ""
+    )
+    suffices = max(
+        math.ceil(10.0 * ffac * (2 * highest + 1) / nyquist) / 10.0, _KERR_LEAST_FFAC
+    )
+    return (
+        f"insufficient temporal product support for the Kerr term (chi3 = "
+        f"{chi3!r} m^2/V^2): the fine grid's Nyquist bin index {nyquist} is not "
+        f"above twice the highest active bin index, 2 x {highest} = "
+        f"{2 * highest}; a cubic product of the highest active frequency reaches "
+        f"bin 3 x {highest} and {fold}, {where} (SEP 8 section 6.7){quadratic}; the "
+        f"grid has ffac = {ffac!r}: build it with ffac of about {suffices:g} or more"
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -90,8 +161,9 @@ class CrystalTables:
     chi3 : float, optional
         The coefficient of the isotropic instantaneous Kerr term
         ``P = eps0 chi3 (E.E) E`` on the laboratory field (SEP 8 section 4.10), m^2/V^2,
-        finite and real, of either sign; ``0.0``, the default, for none. Nonzero only
-        with a product margin of at most one half (SEP 8 section 6.7).
+        finite and real, of either sign; ``0.0``, the default, for none (``-0.0`` is
+        held as ``0.0``). Nonzero only with a product margin below one half (SEP 8
+        section 6.7).
 
     Raises
     ------
@@ -156,7 +228,7 @@ class CrystalTables:
         the mask; the rates' signs; the anchor on an admitted bin; the gauge rule; the
         frame's and thresholds' types; the product box reproduced exactly from `q` and
         the thresholds' product margin; and the Kerr coefficient finite and real, and
-        zero unless that margin is at most one half.
+        zero unless that margin is below one half.
 
         Raises
         ------
@@ -204,7 +276,7 @@ class CrystalTables:
                 raise TranslationError(msg)
         for name in ("evanescent_rate", "beta1"):
             value = getattr(self, name)
-            if not (_is_real(value) and math.isfinite(value) and value > 0.0):
+            if not (is_real(value) and math.isfinite(value) and float(value) > 0.0):
                 msg = f"CrystalTables.{name} must be finite and positive, got {value!r}"
                 raise TranslationError(msg)
         self._check_anchor(n_omega)
@@ -304,17 +376,17 @@ class CrystalTables:
         :data:`~solprop.crystal.thresholds.CUBIC_PRODUCT_LIMIT`. A ``bool``, a
         complex number or an array is refused, never truncated; a real value is held
         as a Python float, so that a single-precision one does not lower the
-        coefficient's precision.
+        coefficient's precision, and ``-0.0`` as ``0.0``.
         """
         chi3 = self.chi3
         try:
-            finite = _is_real(chi3) and math.isfinite(chi3)
+            finite = is_real(chi3) and math.isfinite(chi3)
         except OverflowError:  # an int beyond the float range
             finite = False
         if not finite:
             msg = f"CrystalTables.chi3 must be a finite real number, got {chi3!r}"
             raise TranslationError(msg)
-        object.__setattr__(self, "chi3", float(chi3))
+        object.__setattr__(self, "chi3", float(chi3) + 0.0)
         margin = self.thresholds.product_margin
         if chi3 != 0.0 and margin >= CUBIC_PRODUCT_LIMIT:
             msg = (
@@ -325,11 +397,6 @@ class CrystalTables:
                 f"or more of it); state product_margin < {CUBIC_PRODUCT_LIMIT!r}"
             )
             raise TranslationError(msg)
-
-
-def _is_real(value: object) -> bool:
-    """Whether `value` is a real number and not a ``bool``."""
-    return isinstance(value, numbers.Real) and not isinstance(value, bool)
 
 
 def _check_array(

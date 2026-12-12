@@ -160,7 +160,7 @@ read-only, C-contiguous and finite; columns are the transform's, one on the plan
 | `gauge_rule` | `str` | the gauge and labelling rule, equal to `crystal.GAUGE_RULE` |
 | `frame` | `CrystalFrame` | the frame as requested: a branch at a wavelength or a group delay |
 | `thresholds` | `CrystalThresholds` | the SEP 8 Appendix E thresholds the tables were built with |
-| `chi3` | `float` | m²/V²: the coefficient of the isotropic instantaneous Kerr term `P = eps0 chi3 (E.E) E` on the laboratory field, finite and real, either sign; `0.0` (the default) for none, and nonzero only with a `product_margin` below 1/2 (SEP 8 §6.7: at exactly 1/2 the box holds the column at half the Nyquist index, whose cube folds onto the opposite edge column); a real value is held as a Python float |
+| `chi3` | `float` | m²/V²: the coefficient of the isotropic instantaneous Kerr term `P = eps0 chi3 (E.E) E` on the laboratory field, finite and real, either sign; `0.0` (the default) for none, and nonzero only with a `product_margin` below 1/2 (SEP 8 §6.7: at exactly 1/2 the box holds the column at half the Nyquist index, whose cube folds onto the opposite edge column); `-0.0` is held as `0.0` and any other real value as a Python float. With a nonzero `chi3` the problem's own validation also requires the fine grid's Nyquist bin `n_to // 2` above twice the highest active bin, strictly (SEP 8 §6.7, the assembly's rule and text), so that the cubic products of the active band fold above it |
 
 **How a stage is evaluated, and why `device_ready` exists.** Three of the quantities a
 stage needs are *arrays* that depend on z — the propagator's exponent ΔΦ, the response

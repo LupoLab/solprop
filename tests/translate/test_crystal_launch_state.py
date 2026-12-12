@@ -1221,9 +1221,12 @@ def test_launch_refuses_a_remnant_too_small_to_scale():
     assert np.all(np.isfinite(realised.state))
 
 
-def test_launch_refusals_name_the_energy_unit_of_the_kind():
+def test_the_launch_s_energy_unit_of_each_kind():
     # A crystal run's energies are fluences on the plane wave, energies per metre of
-    # y on a line and energies on a Cartesian grid (SEP 8 section 6.5).
+    # y on a line and energies on a Cartesian grid (SEP 8 section 6.5). The private
+    # helper is read directly: the overflow refusal that prints it is reached on the
+    # plane wave only (test_launch_refuses_a_remnant_too_small_to_scale, above), so
+    # the line's and the Cartesian grid's refusal texts are not met by a test.
     assert _energy_unit(PlaneWaveGrid()) == "J/m^2"
     assert _energy_unit(LINE) == "J/m"
     assert _energy_unit(CARTESIAN) == "J"

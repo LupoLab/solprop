@@ -38,7 +38,12 @@ from backends.crystal_cases import (
     TEST_THRESHOLDS,
 )
 from bounds import EPS, assert_within, gamma
-from builders import biaxial_medium, polynomial_index, uniaxial_medium
+from builders import (
+    biaxial_medium,
+    polynomial_index,
+    uniaxial_medium,
+    uniaxial_walk_off,
+)
 from oracles.crystal_slab import solve_slab
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
@@ -1118,8 +1123,7 @@ def _uniaxial_kerr_indices(chi3: float) -> tuple[float, float]:
     |e|^2 = 1 / (n cos^2 rho), so the index is 3 chi3 / (4 eps0 c n^2 cos^4 rho).
     """
     n_o, n_e, theta = 1.66, 1.55, 0.4
-    n = (math.cos(theta) ** 2 / n_o**2 + math.sin(theta) ** 2 / n_e**2) ** -0.5
-    rho = math.atan(0.5 * n**2 * math.sin(2 * theta) * abs(1 / n_e**2 - 1 / n_o**2))
+    n, rho = uniaxial_walk_off(theta, n_o, n_e)
     transverse = 3.0 * chi3 / (4.0 * EPS0 * C)
     return transverse / n_o**2, transverse / (n**2 * math.cos(rho) ** 4)
 
@@ -1145,6 +1149,65 @@ def test_report_kerr_index_against_the_closed_form_of_each_branch(chi3):
     n = (math.cos(0.4) ** 2 / 1.66**2 + math.sin(0.4) ** 2 / 1.55**2) ** -0.5
     transverse = kerr_index_transverse(chi3, index=n)
     assert report.kerr_index[1] / transverse - 1.0 > 5e-3
+
+
+def _normal_incidence_kerr_indices(
+    medium, orientation: CrystalOrientation, chi3: float
+) -> list[tuple[float, float]]:
+    """Each forward wave's phase index and Kerr index at ``q = 0``, slowest first.
+
+    Solved here from the medium's laboratory permittivity alone: for the wave normal
+    ``z``, ``D`` is transverse and ``P eps^-1 P D = D / n^2`` (``P`` the projector
+    off ``z``); the field is ``E = eps^-1 D``, scaled to equal flux, whose axial
+    Poynting flux ``(n / (2 mu0 c)) (|E|^2 - E_z^2)`` is ``eps0 c / 2``, that is
+    ``|E_perp|^2 = 1 / n``. The Kerr index is ``3 chi3 |e|^4 / (4 eps0 c)``.
+    """
+    omega = np.array([2.0 * math.pi * C / GRID.reference_wavelength])
+    epsilon = np.real(medium.permittivity_lab(omega, orientation)[0])
+    inverse = np.linalg.inv(epsilon)
+    project = np.diag([1.0, 1.0, 0.0])
+    values, vectors = np.linalg.eigh(project @ inverse @ project)
+    waves = []
+    for value, d in zip(values, vectors.T, strict=True):
+        if value < 1e-12:  # the longitudinal null of the projector
+            continue
+        index = value**-0.5
+        field = inverse @ d
+        field *= (1.0 / (index * float(field[0] ** 2 + field[1] ** 2))) ** 0.5
+        size = float(field @ field)
+        waves.append((index, 3.0 * chi3 * size**2 / (4.0 * EPS0 * C)))
+    return sorted(waves, reverse=True)
+
+
+@pytest.mark.parametrize("chi3", [KERR, -KERR])
+def test_report_kerr_index_of_a_biaxial_crystal_off_its_principal_planes(chi3):
+    # A biaxial crystal (1.5, 1.6, 1.7) turned off every principal plane, so that
+    # both waves' fields have a longitudinal part: the report's (slow, fast) indices
+    # are those of the waves of larger and smaller phase index, each the model's
+    # index of its own equal-flux field, solved here without the route's branches.
+    # Rounding, relative: an eigensolve and a few tens of operations on each side;
+    # gamma(64) = 7.1e-15 bounds both (measured 6.7e-16 on each branch). The two
+    # indices differ by 9.2 %, and lie 0.38 % and 1.8 % above the transverse n2.
+    medium = biaxial_medium(1.5, 1.6, 1.7, MEDIUM.d, chi3=chi3)
+    orientation = CrystalOrientation.from_wave_normal(0.6, 0.4, 0.3)
+    report = _build(
+        PlaneWaveGrid(),
+        medium,
+        orientation,
+        CrystalLaunch.slow(_pulse()),
+        thresholds=KERR_TEST_THRESHOLDS,
+    ).crystal_report()
+    assert report.kerr_index is not None
+    (slow_n, slow), (fast_n, fast) = _normal_incidence_kerr_indices(
+        medium, orientation, chi3
+    )
+    assert slow_n > fast_n
+    assert report.kerr_index[0] == pytest.approx(slow, rel=gamma(64))
+    assert report.kerr_index[1] == pytest.approx(fast, rel=gamma(64))
+    # Not vacuous: the two waves' indices differ, and neither is transverse.
+    assert abs(slow / fast - 1.0) > 1e-2
+    for index, value in ((slow_n, slow), (fast_n, fast)):
+        assert abs(value / kerr_index_transverse(chi3, index=index) - 1.0) > 1e-6
 
 
 def test_report_kerr_index_is_taken_at_the_reference_wavelength():

@@ -668,6 +668,8 @@ def _in_band_error(grid, state):
     return float(error / np.linalg.norm(expected[:, active])), bound
 
 
+# 1.3 s: a cube four times padded on every kind.
+@pytest.mark.medium
 def test_cubic_products_do_not_alias_into_the_active_band():
     # SEP 8 section 6.7: a cubic product of in-band frequencies reaches 3 h and, past
     # the fine Nyquist bin N, folds once to 2 N - 3 h, strictly above the band when

@@ -81,7 +81,11 @@ from solprop.translate.crystal import (
     crystal_prefactor,
     product_box,
 )
-from solprop.translate.crystal_tables import CrystalTables, plane_wave_transform
+from solprop.translate.crystal_tables import (
+    CrystalTables,
+    _kerr_temporal_refusal,
+    plane_wave_transform,
+)
 from solprop.translate.free import free_transform
 from solprop.translate.linop import DEFAULT_MARGIN, LinearOperator, walk_off_buckets
 from solprop.translate.masks import (
@@ -106,13 +110,6 @@ from solprop.translate.transverse import checked_design, resolve_transverse
 from solprop.translate.validation import _refuse_split_crossing, _validated
 
 __all__ = ["assemble_crystal", "kerr_support_refusal"]
-
-_KERR_LEAST_FFAC: Final = 4.5
-"""The least ``ffac`` the Kerr term's temporal rule suggests, a tenth above 4.4.
-
-:meth:`~solprop.grid.FieldGrid.from_limits` puts the fine Nyquist frequency at
-``ffac omega_max / 2`` and keeps active bins out to just past ``1.1 omega_max``, so its
-grids meet the strict rule for ``ffac`` above 4.4; at 4.4 they can sit at equality."""
 
 logger = logging.getLogger(__name__)
 
@@ -514,9 +511,11 @@ def kerr_support_refusal(
     (SEP 8 sections 4.10 and 6.7):
 
     - in time: a cubic product of the highest active bin ``h`` reaches bin ``3 h``,
-      which the fine grid's Nyquist bin ``N`` folds back to ``2 N - 3 h``; that lies
-      above the band exactly when ``N > 2 h``. The rule compares the bin indices as
-      integers. At ``N = 2 h`` the fold lands on bin ``h`` itself.
+      which the fine grid's Nyquist bin ``N`` folds back to ``2 N - 3 h`` (modulo the
+      period ``2 N`` when ``3 h > 2 N``); that lies above the band exactly when
+      ``N > 2 h``. The rule compares the bin indices as integers. At ``N = 2 h`` the
+      fold lands on bin ``h`` itself. The problem's own check applies the same rule
+      (:meth:`~solprop.translate.problem.PropagationProblem.validate`).
     - across: three fields within the product box ``|k| <= f k_max`` of a transverse
       axis make a product reaching ``3 f k_max``, which the period ``2 k_max`` folds
       back into the box unless ``f < 1/2``
@@ -542,9 +541,9 @@ def kerr_support_refusal(
     Returns
     -------
     str or None
-        The refusal's text, naming both bin indices and an ``ffac`` that suffices, or
-        the margin and the one-half rule; ``None`` when both rules hold or there is
-        no Kerr term.
+        The refusal's text, naming both bin indices and an ``ffac`` that suffices
+        (starting "insufficient temporal product support"), or the margin and the
+        one-half rule; ``None`` when both rules hold or there is no Kerr term.
 
     Examples
     --------
@@ -560,24 +559,15 @@ index, 2 x 96 = 192
     """
     if chi3 is None or chi3 == 0.0:
         return None
-    nyquist = grid.n_to // 2
-    # On a field grid the coarse bins are the fine grid's leading bins.
-    highest = int(grid.crop_index[np.flatnonzero(grid.active_mask)[-1]])
-    if nyquist <= 2 * highest:
-        suffices = max(
-            math.ceil(10.0 * grid.ffac * (2 * highest + 1) / nyquist) / 10.0,
-            _KERR_LEAST_FFAC,
-        )
-        return (
-            f"insufficient temporal product support for the Kerr term (chi3 = "
-            f"{chi3!r} m^2/V^2): the fine grid's Nyquist bin index {nyquist} is not "
-            f"above twice the highest active bin index, 2 x {highest} = "
-            f"{2 * highest}; a cubic product of the highest active frequency reaches "
-            f"bin 3 x {highest} and folds back to bin 2 x {nyquist} - 3 x {highest} = "
-            f"{2 * nyquist - 3 * highest}, onto the band (SEP 8 section 6.7); the "
-            f"grid has ffac = {grid.ffac!r}: build it with ffac of about "
-            f"{suffices:g} or more"
-        )
+    temporal = _kerr_temporal_refusal(
+        chi3,
+        n_to=grid.n_to,
+        crop_index=grid.crop_index,
+        active_mask=grid.active_mask,
+        ffac=grid.ffac,
+    )
+    if temporal is not None:
+        return temporal
     if product_margin >= CUBIC_PRODUCT_LIMIT:
         return (
             f"chi3 is {chi3!r} m^2/V^2 with product_margin = {product_margin!r}: "

@@ -183,11 +183,27 @@ class _TableHandover:
         self._tables = tables
         self._inputs = inputs
 
-    def take(self) -> tuple[BranchTables, tuple[object, ...]] | None:
-        """Return the tables and their inputs, once; then ``None``."""
-        tables, inputs = self._tables, self._inputs
+    def take(
+        self, inputs: tuple[object, ...] | None = None
+    ) -> tuple[BranchTables, tuple[object, ...]] | None:
+        """Return the tables and their inputs, once; then ``None``.
+
+        - ``inputs``: the six objects of the translation that asks, in the same
+          order; when given and not the very objects the tables were built from (a
+          specification copied with another medium, say), ``None`` is returned and
+          the tables stay for the translation they belong to.
+        """
+        if inputs is not None and (
+            len(inputs) != len(self._inputs)
+            or any(
+                given is not built
+                for given, built in zip(inputs, self._inputs, strict=False)
+            )
+        ):
+            return None
+        tables, recorded = self._tables, self._inputs
         self._tables, self._inputs = None, ()
-        return None if tables is None else (tables, inputs)
+        return None if tables is None else (tables, recorded)
 
     def give_back(self, taken: tuple[BranchTables, tuple[object, ...]] | None) -> None:
         """Keep what :meth:`take` returned again, for a translation that failed."""
@@ -236,16 +252,22 @@ class CrystalSpec:
         `launch_budget` (0.0 by default) and the grid's rounding share
         (:func:`~solprop.pulses.rounding_share`).
     handover : object
-        The branch tables the launch was realised on, kept for the first
+        Internal: the branch tables the launch was realised on, kept for the first
         translation, which takes them rather than build them again; empty from
-        then on, and in a pickled copy, whose translation builds its own. A copy
-        made with :func:`dataclasses.replace` shares it.
+        then on, and in a pickled copy, whose translation builds its own. Until
+        then an untranslated simulation holds them, about 65 B per sample beside
+        its launch state; only its translation (which the construction report
+        makes) releases them. A copy made with :func:`dataclasses.replace` shares
+        it, and builds its own tables if any of their six inputs was replaced.
+        Empty by default.
     memory_limit : int or None
         The machine's memory limit construction checked the run against, bytes;
-        ``None`` when it was unknown and construction skipped the check.
+        ``None`` (the default) when it was unknown and construction skipped the
+        check.
     memory_unknown : str
         Why the limit was unknown (the memory query's failure, or the non-positive
-        value it returned); empty when it was known.
+        value it returned); empty when it was known. By default, that the
+        specification was not built by construction's memory check.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -258,9 +280,11 @@ class CrystalSpec:
     launch_state: LaunchState
     mask_warning: float | None
     launch_budget: float
-    handover: _TableHandover = dataclasses.field(repr=False)
-    memory_limit: int | None
-    memory_unknown: str
+    handover: _TableHandover = dataclasses.field(
+        default_factory=_TableHandover, repr=False
+    )
+    memory_limit: int | None = None
+    memory_unknown: str = "the specification was not built by Simulation.from_crystal"
 
 
 @dataclass(frozen=True)
@@ -1714,7 +1738,9 @@ def _refuse_inputs(
         raise DriverError(msg, parameter="spatial_absorber")
     reason = kerr_support_refusal(grid, medium.chi3, thresholds.product_margin)
     if reason is not None:
-        raise DriverError(reason, parameter="medium")
+        # The temporal rule's remedy is the grid, the one-half rule's the margin.
+        temporal = reason.startswith("insufficient temporal product support")
+        raise DriverError(reason, parameter="grid" if temporal else "thresholds")
 
 
 def _check_budget(launch_budget: object) -> None:
@@ -2061,7 +2087,8 @@ def crystal_translation(
     the steps as adopted. The settings it does not take were refused when the
     simulation was built. The first call on a spec takes the branch tables its launch
     was realised on (the spec's ``handover``), and gives them back if it fails; a later
-    call builds them again.
+    call builds them again, and so does a spec copied with other inputs than those the
+    tables were built from.
 
     Parameters
     ----------
@@ -2081,8 +2108,18 @@ def crystal_translation(
         The problem and the request of a fresh run of it.
     """
     # The first translation takes the tables the launch was realised on; any later
-    # one (a pickled copy's, or a caller's own) builds them.
-    handed = spec.handover.take()
+    # one (a pickled copy's, or a caller's own) builds them, as does a spec whose
+    # inputs were replaced (dataclasses.replace shares the holder).
+    handed = spec.handover.take(
+        (
+            spec.medium,
+            spec.orientation,
+            grid,
+            spec.space,
+            spec.frame,
+            spec.thresholds,
+        )
+    )
     try:
         return _assembled(spec, grid, field0, settings, handed)
     except BaseException:

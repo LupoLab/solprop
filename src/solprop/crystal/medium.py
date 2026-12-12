@@ -268,11 +268,11 @@ class CrystalMedium:
         the polarisation ``P = eps0 chi3 (E.E) E`` on the real three-component field
         (SEP 8 section 4.10), an approximation to the crystal's anisotropic
         third-order response, which it replaces by one scalar. Finite and real, of
-        either sign; held as a float (a 0-d real array is taken as its value).
-        ``None`` (the default) for no Kerr term. ``0.0`` gives the same fields as
-        ``None``, but is a different stated input, with a different configuration
-        hash. A quoted ``n2`` of a quadratic crystal may contain the cascaded
-        χ⁽²⁾ part, which the χ⁽²⁾ term already models.
+        either sign; held as a float (a 0-d real array is taken as its value, and
+        ``-0.0`` is held as ``0.0``). ``None`` (the default) for no Kerr term.
+        ``0.0`` gives the same fields as ``None``, but is a different stated input,
+        with a different configuration hash. A quoted ``n2`` of a quadratic crystal
+        may contain the cascaded χ⁽²⁾ part, which the χ⁽²⁾ term already models.
     chi3_source : str or None, optional
         Where `chi3` comes from, required when it is given.
     d : numpy.ndarray
@@ -493,7 +493,10 @@ class CrystalMedium:
             raise CrystalError(msg)
         if self.chi3 is not None:
             object.__setattr__(
-                self, "chi3", finite_real(self.chi3, "chi3", CrystalError)
+                # + 0.0 holds -0.0 as 0.0: one stated value, one configuration hash.
+                self,
+                "chi3",
+                finite_real(self.chi3, "chi3", CrystalError) + 0.0,
             )
             source = self.chi3_source
             if not isinstance(source, str) or not source.strip():

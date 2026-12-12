@@ -21,7 +21,7 @@ import math
 import numbers
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final
+from typing import Final, TypeIs
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -34,6 +34,7 @@ __all__ = [
     "finite",
     "finite_real",
     "first_non_finite",
+    "is_real",
     "positive",
     "real_array",
     "real_finite",
@@ -89,6 +90,16 @@ def finite(
     return number
 
 
+def is_real(value: object) -> TypeIs[numbers.Real]:
+    """Whether `value` is a real number and not a boolean, Python's or NumPy's.
+
+    Any :class:`numbers.Real` passes (``int``, ``float``, :class:`fractions.Fraction`,
+    NumPy integer and floating scalars); ``bool``, ``numpy.bool_``, complex numbers,
+    :class:`decimal.Decimal`, strings and arrays do not.
+    """
+    return isinstance(value, numbers.Real) and not isinstance(value, bool | np.bool_)
+
+
 def finite_real(
     value: object,
     name: str,
@@ -109,9 +120,8 @@ def finite_real(
     item = value
     if isinstance(value, np.ndarray) and value.ndim == 0:
         item = value[()]
-    real = isinstance(item, numbers.Real) and not isinstance(item, bool | np.bool_)
     try:
-        number = float(item) if real else math.nan  # pyright: ignore[reportArgumentType]
+        number = float(item) if is_real(item) else math.nan
     except OverflowError:  # an int beyond the float range
         number = math.inf
     if not math.isfinite(number):

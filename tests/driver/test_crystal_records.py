@@ -707,10 +707,19 @@ def test_no_kerr_term_and_a_zero_one_run_alike_under_two_hashes(kind, tmp_path):
     # chi3 = None and chi3 = 0.0 both mean no Kerr term: the fields of a run are the
     # same to the bit on each saved plane, on every kind. They stay distinct stated
     # inputs, keyed by the configuration hash; a nonzero chi3 changes the fields.
+    # All three runs share the Kerr thresholds and budget, so that they differ in
+    # chi3 alone. The Kerr term's change of the final field, relative to its norm,
+    # measured: 7.4e-4 (plane wave), 7.5e-3 (line), 1.4e-3 (Cartesian); the floor
+    # 1e-4 is far above the bit-level differences a stray input would leave.
+    same = {
+        "thresholds": KERR_TEST_THRESHOLDS,
+        "launch_budget": KERR_CARTESIAN_BUDGET if kind == "cartesian" else BUDGET,
+        "settings": _planed(),
+    }
     runs = {
-        "none": _crystal(kind, settings=_planed(), medium=MEDIUM),
-        "zero": _crystal(kind, settings=_planed(), medium=_with_chi3(0.0)),
-        "kerr": _crystal(kind, settings=_planed(), medium=KERR_MEDIUM),
+        "none": _crystal(kind, medium=MEDIUM, **same),
+        "zero": _crystal(kind, medium=_with_chi3(0.0), **same),
+        "kerr": _crystal(kind, medium=KERR_MEDIUM, **same),
     }
     hashes = {name: run.metadata().configuration_hash() for name, run in runs.items()}
     assert len(set(hashes.values())) == 3, hashes
@@ -720,7 +729,19 @@ def test_no_kerr_term_and_a_zero_one_run_alike_under_two_hashes(kind, tmp_path):
         _quietly(run, path)
         fields[name] = _read(path, "field")
     assert fields["none"].tobytes() == fields["zero"].tobytes()
-    assert not np.array_equal(fields["kerr"][-1], fields["none"][-1])
+    change = np.linalg.norm(fields["kerr"][-1] - fields["none"][-1])
+    assert change > 1e-4 * np.linalg.norm(fields["none"][-1])
+
+
+def test_a_negative_zero_chi3_is_the_zero_one():
+    # -0.0 is held as 0.0 by the medium: one stated input, one configuration hash,
+    # and the record stores +0.0.
+    zero = _crystal(medium=_with_chi3(0.0)).metadata().configuration_hash()
+    negative = _with_chi3(-0.0)
+    assert negative.chi3 is not None and negative.chi3 == 0.0
+    assert math.copysign(1.0, negative.chi3) == 1.0
+    assert _crystal(medium=negative).metadata().configuration_hash() == zero
+    assert _crystal(medium=MEDIUM).metadata().configuration_hash() != zero
 
 
 def _budgeted(**budget) -> Simulation:

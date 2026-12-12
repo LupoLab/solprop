@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from backends.crystal_cases import kerr_bins
 from builders import biaxial_medium, uniaxial_medium
 from solprop.boundaries import SplitCrossing, absorber, split_bucket_rates
 from solprop.constants import C
@@ -315,14 +316,6 @@ _ABOVE_EDGE = FieldGrid.from_limits(_LENGTH, 1030e-9, (5e-7, 2e-6), 48e-15, ffac
 """A grid whose fine Nyquist bin is one above twice its highest active bin (81, 40)."""
 
 
-def _bins(grid: FieldGrid) -> tuple[int, int]:
-    """The fine Nyquist bin and the highest active bin, from the frequencies alone."""
-    spacing = grid.omega[1] - grid.omega[0]
-    nyquist = round(float(grid.omega_fine[-1]) / spacing)
-    highest = round(float(grid.omega[grid.active_mask].max()) / spacing)
-    return nyquist, highest
-
-
 @pytest.mark.parametrize("kind", _KINDS)
 @pytest.mark.parametrize("chi3", [_KERR, -_KERR, 0.0, None])
 def test_assemble_crystal_admits_a_kerr_coefficient(kind, chi3):
@@ -347,8 +340,8 @@ def test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge(sign):
     # chi3 of either sign (aliasing does not depend on it), naming both indices and
     # an ffac that suffices; one bin more is admitted; without chi3 (None or 0.0)
     # the quadratic rule admits equality, as before.
-    assert _bins(_EDGE) == (192, 96)
-    assert _bins(_ABOVE_EDGE) == (81, 40)
+    assert kerr_bins(_EDGE) == (192, 96)
+    assert kerr_bins(_ABOVE_EDGE) == (81, 40)
     kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=sign * _KERR)
     with pytest.raises(TranslationError) as refused:
         _assemble_kerr("plane_wave", grid=_EDGE, medium=kerr)
@@ -363,7 +356,7 @@ def test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge(sign):
     ):
         assert words in message, words
     suggested = FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, ffac=4.5)
-    nyquist, highest = _bins(suggested)
+    nyquist, highest = kerr_bins(suggested)
     assert nyquist > 2 * highest
     problem, _ = _assemble_kerr("plane_wave", grid=_ABOVE_EDGE, medium=kerr)
     tables = crystal_tables_of(problem.route)
@@ -375,6 +368,119 @@ def test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge(sign):
             medium=biaxial_medium(1.5, 1.6, 1.7, chi3=none),
             launch=_launch(PlaneWaveGrid(), _EDGE),
         )
+
+
+_FEW_BINS = FieldGrid.from_limits(_LENGTH, 8e-7, (7e-7, 9e-7), 1e-14, ffac=2.9)
+"""A grid of nine bins, active 3 to 6, whose Nyquist bin 8 is far below 2 x 6."""
+
+
+def _aliased_bin(grid: FieldGrid, index: int) -> int:
+    """The bin a real tone at bin `index` lands on when sampled on the fine grid.
+
+    Independent of the code under test: a cosine of that frequency is sampled on the
+    grid's ``n_to`` fine times and the bin of its largest spectral magnitude read.
+    """
+    spacing = float(grid.omega[1] - grid.omega[0])
+    tone = np.cos(index * spacing * np.asarray(grid.t_fine))
+    return int(np.argmax(np.abs(np.fft.rfft(tone))))
+
+
+def _suggested_ffac(message: str) -> float:
+    found = re.search(r"build it with ffac of about ([0-9.]+) or more", message)
+    assert found is not None, message
+    return float(found.group(1))
+
+
+def test_following_the_kerr_term_s_suggested_ffac_is_admitted():
+    # SEP 8 section 6.7: away from its 4.5 floor the suggestion is the least tenth
+    # that, at the grid's bin spacing, puts the Nyquist bin N above 2 h (N scales
+    # with ffac: N ffac' / ffac > 2 h, that is ffac' >= ffac (2 h + 1) / N); and a
+    # grid rebuilt with it is admitted. On nine bins (N = 8, h = 6) it is 4.8, where
+    # ffac 2 h / N would give 4.4, below the floor.
+    nyquist, highest = kerr_bins(_FEW_BINS)
+    assert (nyquist, highest) == (8, 6)
+    kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=_KERR)
+    with pytest.raises(TranslationError) as refused:
+        _assemble_kerr("plane_wave", grid=_FEW_BINS, medium=kerr)
+    suggested = _suggested_ffac(str(refused.value))
+    assert suggested == 4.8
+    assert suggested * nyquist / _FEW_BINS.ffac >= 2 * highest + 1
+    assert (suggested - 0.1) * nyquist / _FEW_BINS.ffac < 2 * highest + 1
+    rebuilt = FieldGrid.from_limits(_LENGTH, 8e-7, (7e-7, 9e-7), 1e-14, ffac=suggested)
+    nyquist, highest = kerr_bins(rebuilt)
+    assert nyquist > 2 * highest
+    problem, _ = _assemble_kerr("plane_wave", grid=rebuilt, medium=kerr)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None and tables.chi3 == _KERR
+
+
+@pytest.mark.parametrize(
+    ("grid", "lands", "where"),
+    [
+        (
+            FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, ffac=3.0),
+            "folds back, modulo the period 2 x 128, to bin 23, onto the band",
+            (11, 93),
+        ),
+        (
+            _FEW_BINS,
+            "folds back, modulo the period 2 x 8, to bin 2, outside the active bins "
+            "3 to 6",
+            (3, 6),
+        ),
+    ],
+    ids=["onto-the-band", "below-the-band"],
+)
+def test_the_kerr_refusal_names_the_bin_a_wrapped_product_lands_on(grid, lands, where):
+    # Where 3 h exceeds the period 2 N the cubic product wraps before it folds: the
+    # refusal names the bin it lands on, the one a sampled tone at 3 h shows (never
+    # the negative 2 N - 3 h), whether that bin is in the active band, and that the
+    # grid cannot hold the quadratic products either (N < 2 h).
+    nyquist, highest = kerr_bins(grid)
+    lowest = round(float(grid.omega[grid.active_mask].min() / grid.omega[1]))
+    assert (lowest, highest) == where
+    assert 3 * highest > 2 * nyquist
+    landed = _aliased_bin(grid, 3 * highest)
+    assert f"to bin {landed}," in lands
+    kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=_KERR)
+    with pytest.raises(TranslationError) as refused:
+        _assemble_kerr("plane_wave", grid=grid, medium=kerr)
+    message = str(refused.value)
+    assert lands in message
+    assert "cannot hold the quadratic products either" in message
+    assert " - 3 x " not in message
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_problem_s_own_check_applies_the_kerr_term_s_temporal_rule(kind):
+    # SEP 8 section 6.7 at the seam: tables given a Kerr coefficient on a problem
+    # whose grid has N = 2 h are refused by the problem's validation, with the
+    # assembly's text, so that a second assembler cannot hand the kernel aliased
+    # cubic products; with no Kerr term, or one bin more, the problem stands.
+    space = _space(kind)
+    edge, _ = _assemble(
+        kind,
+        grid=_EDGE,
+        thresholds=_KERR_THRESHOLDS,
+        launch=_launch(space, _EDGE, _KERR_THRESHOLDS.product_margin),
+    )
+    above, _ = _assemble_kerr(kind, grid=_ABOVE_EDGE)
+
+    def with_chi3(problem, chi3: float):
+        tables = crystal_tables_of(problem.route)
+        assert tables is not None
+        route = dataclasses.replace(
+            problem.route, tables=dataclasses.replace(tables, chi3=chi3)
+        )
+        return dataclasses.replace(problem, route=route)
+
+    with pytest.raises(TranslationError) as refused:
+        with_chi3(edge, _KERR).validate()
+    expected = assembly.kerr_support_refusal(_EDGE, _KERR, 0.45)
+    assert expected is not None
+    assert str(refused.value) == expected
+    with_chi3(edge, 0.0).validate()
+    with_chi3(above, -_KERR).validate()
 
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])

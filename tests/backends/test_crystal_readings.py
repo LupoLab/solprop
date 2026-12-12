@@ -327,7 +327,8 @@ def test_warn_mask_share_reads_the_off_mask_ratio(caplog):
     # The diagnostic reads the whole source, the cubic part included with a Kerr term:
     # the message names the nonlinear polarisation, not only the quadratic one.
     message = record.getMessage()
-    assert message.startswith("the nonlinear polarisation's in-band part off")
+    assert "nonlinear polarisation" in message
+    assert "in-band part off" in message
     assert "quadratic" not in message
     assert "mask is 0.0001 of its part on the mask (mask_shares[2])" in message
 

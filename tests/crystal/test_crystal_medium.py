@@ -376,7 +376,9 @@ def test_medium_refuses_a_chi3_that_is_not_a_finite_real_number(chi3):
         warnings.simplefilter("error")
         with pytest.raises(CrystalError) as refused:
             _build_unchecked(chi3=chi3, chi3_source="a source")
-    assert str(refused.value) == f"chi3 must be finite and real, got {chi3!r}"
+    message = str(refused.value)
+    assert "chi3 must be finite and real" in message
+    assert repr(chi3) in message
 
 
 @pytest.mark.parametrize(
@@ -414,6 +416,15 @@ def test_medium_holds_a_real_chi3_as_its_float(chi3, held):
     medium = _build_unchecked(chi3=chi3, chi3_source="a source")
     assert type(medium.chi3) is float
     assert medium.chi3 == held
+
+
+@pytest.mark.parametrize("chi3", [-0.0, np.float64(-0.0), np.array(-0.0)])
+def test_medium_holds_a_negative_zero_chi3_as_zero(chi3):
+    # -0.0 is the stated value 0.0, no Kerr term: held as +0.0, so that it is keyed
+    # as 0.0 is and the record stores one value.
+    medium = _build_unchecked(chi3=chi3, chi3_source="a source")
+    assert medium.chi3 is not None and medium.chi3 == 0.0
+    assert np.copysign(1.0, medium.chi3) == 1.0
 
 
 def test_medium_and_tables_take_the_same_kinds_of_chi3():

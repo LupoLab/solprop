@@ -215,21 +215,17 @@ class ConstructionMemory:
 
     @property
     def held(self) -> tuple[tuple[str, int], ...]:  # numpydoc ignore=RT01
-        """The rows of the set with the larger sum, largest row first.
+        """The rows of `translated`, largest first: the larger of the two sets.
 
-        That set is always `translated`: its 273 B per sample exceed the 97 B of
-        `construction` whatever the counts, which both scale with the samples.
+        Its 273 B per sample exceed the 97 B of `construction` whatever the counts,
+        since both scale with the samples; `construction` is listed for information.
         """
-        larger = max((self.construction, self.translated), key=_sum)
-        return tuple(sorted(larger, key=lambda row: row[1], reverse=True))
+        return tuple(sorted(self.translated, key=lambda row: row[1], reverse=True))
 
     @property
     def total(self) -> int:  # numpydoc ignore=RT01
-        """The larger of the two sets' sums, in bytes: the lower bound.
-
-        Always the sum of `translated`, 273 B per sample (see `held`).
-        """
-        return max(_sum(self.construction), _sum(self.translated))
+        """The sum of `translated`, 273 B per sample, in bytes: the lower bound."""
+        return _sum(self.translated)
 
 
 def _sum(rows: tuple[tuple[str, int], ...]) -> int:

@@ -10,6 +10,7 @@ pinned, when it was migrated, by the configuration hash of what the old copies b
 """
 
 import dataclasses
+import math
 import subprocess
 import sys
 import textwrap
@@ -413,3 +414,21 @@ def scaled_berreman(
     )
     scaled = k_matrix * _IMPEDANCE_SCALE[:, None] / _IMPEDANCE_SCALE[None, :]
     return scaled, c_matrix
+
+
+def uniaxial_walk_off(theta: float, n_o: float, n_e: float) -> tuple[float, float]:
+    """The extraordinary phase index and walk-off angle at ``theta`` from the axis.
+
+    A closed form, independent of the crystal package. In the principal frame
+    ``k = (sin, 0, cos)``, ``D`` is along ``(cos, 0, -sin)`` and
+    ``E = eps^-1 D = (cos / n_o^2, 0, -sin / n_e^2)``: ``E . D = 1 / n^2`` gives
+    ``1 / n^2 = cos^2 / n_o^2 + sin^2 / n_e^2``, and
+    ``|E x D| = sin cos |1 / n_o^2 - 1 / n_e^2|`` gives
+    ``tan rho = (n^2 / 2) sin 2 theta |1 / n_e^2 - 1 / n_o^2|``. ``D`` is transverse,
+    so ``rho`` is also the field's tilt out of the plane normal to ``k``.
+    """
+    index = (math.cos(theta) ** 2 / n_o**2 + math.sin(theta) ** 2 / n_e**2) ** -0.5
+    rho = math.atan(
+        0.5 * index**2 * math.sin(2.0 * theta) * abs(1.0 / n_e**2 - 1.0 / n_o**2)
+    )
+    return index, rho

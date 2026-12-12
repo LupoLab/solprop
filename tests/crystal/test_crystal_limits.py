@@ -40,6 +40,7 @@ from builders import (
     one_pole_index,
     random_kleinman_tensor,
     uniaxial_medium,
+    uniaxial_walk_off,
 )
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
@@ -862,18 +863,10 @@ def _uniaxial_branches(theta: float):
 def _walk_off(theta: float) -> tuple[float, float]:
     """The extraordinary index and walk-off angle at ``theta`` from the optic axis.
 
-    In the principal frame ``k = (sin, 0, cos)``, ``D`` is along ``(cos, 0, -sin)`` and
-    ``E = eps^-1 D = (cos / n_o^2, 0, -sin / n_e^2)``: ``E . D = 1 / n^2`` and
-    ``|E x D| = sin cos |1 / n_o^2 - 1 / n_e^2|``, so ``tan rho = (n^2 / 2) sin 2 theta
-    |1 / n_e^2 - 1 / n_o^2|``. ``D`` is transverse, so ``rho`` is also the field's tilt
-    out of the plane normal to ``k``.
+    The closed form :func:`builders.uniaxial_walk_off` (derived there) for this
+    module's indices.
     """
-    inverse = math.cos(theta) ** 2 / _N_O**2 + math.sin(theta) ** 2 / _N_E**2
-    index = 1.0 / math.sqrt(inverse)
-    rho = math.atan(
-        0.5 * index**2 * math.sin(2.0 * theta) * abs(1.0 / _N_E**2 - 1.0 / _N_O**2)
-    )
-    return index, rho
+    return uniaxial_walk_off(theta, _N_O, _N_E)
 
 
 def test_kerr_index_of_a_transverse_field_is_the_textbook_n2() -> None:

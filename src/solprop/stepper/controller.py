@@ -33,14 +33,14 @@ References
 """
 
 import math
-import numbers
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, TypeIs, final
+from typing import Literal, final
 
 import numpy as np
 from jaxtyping import Float
 
+from solprop._validation import is_real
 from solprop.constants import C
 from solprop.exceptions import ConvergenceError, StepperError
 from solprop.grid import TimeGrid
@@ -214,13 +214,15 @@ def band_weights(
     Returns
     -------
     numpy.ndarray
-        The weights, float64, shape ``(n_omega,)``, ``grid.omega``'s order.
+        The weights, float64, shape ``(n_omega,)``, ``grid.omega``'s order;
+        read-only (combine them into a new array rather than edit them).
 
     Raises
     ------
     StepperError
         Naming the band or weight: if `grid` has no one-dimensional frequency axis;
-        if `bands` is empty; if a band is not two finite positive wavelengths, has
+        if `bands` is not a sequence or an array (a generator, a string), or is
+        empty; if a band is not two finite positive wavelengths, has
         two equal ends, holds no bin of the grid or holds no active bin; if a weight
         is not a finite positive number, or their count is not the number of bands;
         or if two bands that share a bin have different weights.
@@ -255,7 +257,16 @@ def band_weights(
             f"the controller's weights are indexed by; got {type(grid).__name__}"
         )
         raise StepperError(msg, parameter="grid")
-    rows = [bands] if isinstance(bands, np.ndarray) and bands.ndim == 0 else bands
+    if isinstance(bands, np.ndarray):
+        rows = [bands] if bands.ndim == 0 else list(bands)
+    elif isinstance(bands, Sequence) and not isinstance(bands, str | bytes):
+        rows = list(bands)
+    else:  # a generator would be spent by one reading, a string is no band
+        msg = (
+            "bands must be a sequence of pairs of wavelengths (a list or a tuple) or "
+            f"an array of shape (n_bands, 2), got a {type(bands).__name__}"
+        )
+        raise StepperError(msg, parameter="bands")
     ranges = [_band(given, number) for number, given in enumerate(rows)]
     if not ranges:
         raise StepperError("bands must name at least one band", parameter="bands")
@@ -297,6 +308,7 @@ def band_weights(
                 raise StepperError(msg, parameter="weight")
         taken.append((number, inside))
         weights[inside] = value
+    weights.setflags(write=False)
     return weights
 
 
@@ -304,7 +316,7 @@ def _band(given: object, number: int) -> tuple[float, float]:
     """Return a band's two wavelengths, m, shorter first, or refuse it by its index."""
     ends = _listed(given) or []
     low, high = ends if len(ends) == 2 else (None, None)
-    if _real(low) and _real(high):
+    if is_real(low) and is_real(high):
         first, second = float(low), float(high)
         if not all(math.isfinite(end) and end > 0.0 for end in (first, second)):
             msg = (
@@ -330,8 +342,8 @@ def _band(given: object, number: int) -> tuple[float, float]:
 def _band_weight_values(weight: object, count: int) -> list[float]:
     """Return one weight per band, each finite and positive, or refuse them."""
     if isinstance(weight, np.ndarray) and weight.ndim == 0:
-        weight = weight[()]  # a NumPy scalar, which `_real` judges
-    given = [weight] * count if _real(weight) else _listed(weight)
+        weight = weight[()]  # a NumPy scalar, which `is_real` judges
+    given = [weight] * count if is_real(weight) else _listed(weight)
     if given is None:
         msg = (
             "weight must be a number or a sequence of numbers (a list, a tuple or a "
@@ -343,7 +355,7 @@ def _band_weight_values(weight: object, count: int) -> list[float]:
         raise StepperError(msg, parameter="weight")
     values = []
     for value in given:
-        number = float(value) if _real(value) else math.nan
+        number = float(value) if is_real(value) else math.nan
         if not (math.isfinite(number) and number > 0.0):
             msg = f"band weights must be finite and positive, got {value!r}"
             raise StepperError(msg, parameter="weight")
@@ -358,11 +370,6 @@ def _listed(value: object) -> list[object] | None:
     if isinstance(value, np.ndarray) and value.ndim == 1:
         return list(value)
     return None
-
-
-def _real(value: object) -> TypeIs[numbers.Real]:
-    """Whether `value` is a real number other than a bool."""
-    return isinstance(value, numbers.Real) and not isinstance(value, bool | np.bool_)
 
 
 def limit_step(dz: float, factor: float, dz_min: float, dz_max: float) -> float:

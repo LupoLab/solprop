@@ -83,7 +83,7 @@ from backends.crystal_runs import (
 )
 from backends.test_crystal_nonlinear import _edge_level
 from bounds import fft_bound, gamma
-from builders import biaxial_medium, uniaxial_medium
+from builders import biaxial_medium, uniaxial_medium, uniaxial_walk_off
 from solprop.backends.numpy_ref.crystal_pass import (
     CrystalPass,
     crystal_energy,
@@ -357,6 +357,13 @@ def test_v_k1_self_phase_against_the_b_integral(b_integral, steps):
     assert kerr_index(CHI3, field=e) == pytest.approx(
         kerr_index_transverse(CHI3, index=_SLOW_INDEX), rel=1e-13
     )
+    # The premise that the series has no third-harmonic term: 3 omega0 lies more
+    # than twenty of the cube's spectral widths (the FWHM of its power spectrum,
+    # 4 sqrt(3) ln 2 / FWHM, as V-K4 takes it) above the top active bin.
+    grid = _grid()
+    omega_top = float(np.max(np.asarray(grid.omega)[grid.active_mask]))
+    cube_width = 4.0 * math.sqrt(3.0) * math.log(2.0) / FWHM
+    assert 3.0 * OMEGA - 20.0 * cube_width > omega_top
     # The phase at the peak, optics convention: advancing for chi3 > 0, retarding
     # for chi3 < 0. Measured 4.4e-12 rad against 2.4e-11 (B = 0.1; stepper estimate
     # 2.2e-14), -4.4e-12 against 2.4e-11 (B = -0.1, a phase of -0.09999964 rad) and
@@ -403,18 +410,10 @@ def test_v_k1_self_phase_against_the_b_integral(b_integral, steps):
 def _walk_off() -> tuple[float, float]:
     """The walk-off case's extraordinary phase index and walk-off angle, closed forms.
 
-    ``n_o = 1.7``, ``n_e = 1.5``, ``theta = pi / 4``; ``tan rho = (n^2 / 2)
-    sin 2 theta |1 / n_e^2 - 1 / n_o^2|`` (derived in
-    ``tests/crystal/test_crystal_limits.py``): 1.591 and 0.124 rad.
+    ``n_o = 1.7``, ``n_e = 1.5``, ``theta = pi / 4``
+    (:func:`builders.uniaxial_walk_off`): 1.591 and 0.124 rad.
     """
-    theta, n_o, n_e = math.pi / 4, 1.7, 1.5
-    index = 1.0 / math.sqrt(
-        math.cos(theta) ** 2 / n_o**2 + math.sin(theta) ** 2 / n_e**2
-    )
-    rho = math.atan(
-        0.5 * index**2 * math.sin(2.0 * theta) * (1.0 / n_e**2 - 1.0 / n_o**2)
-    )
-    return index, rho
+    return uniaxial_walk_off(math.pi / 4, 1.7, 1.5)
 
 
 @pytest.mark.medium
@@ -533,7 +532,7 @@ def test_v_k2_pairing_through_the_pass(plane):
 
     # (i) The full cubic: zero to the rounding of one transform pair and its
     # pointwise operations, of the sum of the magnitudes (exact in exact arithmetic,
-    # N > 2 h). Measured 2.3e-17 and 8e-18 of them.
+    # N > 2 h). Measured 2.3e-17 (launch) and 2.5e-17 (end) of them.
     magnitude = float(np.sum(omega * np.abs(spectrum) * np.abs(polarisation)))
     total = float(np.sum(omega * np.imag(np.conj(spectrum) * polarisation)))
     assert abs(total) <= fft_bound(grid.n_to) * magnitude
@@ -561,7 +560,7 @@ def test_v_k2_pairing_through_the_pass(plane):
     )
     in_time = 0.5 * grid.n_t * float(np.sum(np.real(signal) * rate))
     # Class R: the zero of (i) plus one more transform pair on the product's
-    # magnitudes. Measured 2.5e-17 of the magnitudes.
+    # magnitudes. Measured 2.0e-17 (launch) and 1.6e-17 (end) of the magnitudes.
     removed_magnitude = float(np.sum(omega * np.abs(spectrum) * np.abs(removed)))
     assert abs(modified - in_time) <= fft_bound(grid.n_to) * (
         magnitude + removed_magnitude
@@ -600,7 +599,7 @@ def test_v_k2_pairing_through_the_pass(plane):
     correction = -bandwidth / (4.0 * _PAIR_OMEGA * overlap)
     # The narrowband statement: 3/4 to the bandwidth term, bounded by the triangle
     # inequality, int |A_3| |d/dt((A_1 . A_1) A_1)| dt / (4 w |O|) (4.3e-3 and 7.1e-3).
-    # Measured |ratio - 3/4| 3e-16 at the launch (the symmetric cancellation the
+    # Measured |ratio - 3/4| 1.1e-16 at the launch (the symmetric cancellation the
     # bound does not see; so far below it) and 6.9e-5 after 100 um.
     bound = (
         step
