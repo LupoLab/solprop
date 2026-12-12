@@ -241,7 +241,7 @@ from solprop.pulses import (
     TimeDataPulse,
 )
 from solprop.stats import StatsSpec
-from solprop.stepper import Multistep, RungeKutta
+from solprop.stepper import Multistep, PIController, RungeKutta
 from solprop.tools import (
     RDW,
     ZDW,
@@ -330,6 +330,7 @@ __all__ = [
     "Multistep",
     "NonlinearPhase",
     "OptmatRate",
+    "PIController",
     "Passband",
     "PathVariation",
     "PiecewiseLinear",

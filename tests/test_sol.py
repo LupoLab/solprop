@@ -22,6 +22,7 @@ from solprop import (
     processing,
     profiles,
     sol,
+    stepper,
     tools,
 )
 from solprop.driver import interface
@@ -261,6 +262,9 @@ def test_the_crystal_session_names_are_exported_as_their_homes_define_them():
     for name, home in homes.items():
         assert name in sol.__all__, name
         assert getattr(sol, name) is getattr(home, name), name
+    # The crystal route takes no default controller; its refusal names this class.
+    assert "PIController" in sol.__all__
+    assert sol.PIController is stepper.PIController
     for name in crystal_readers.__all__:
         assert getattr(processing, name) is getattr(crystal_readers, name), name
 
