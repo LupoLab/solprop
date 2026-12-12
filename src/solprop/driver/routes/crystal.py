@@ -1227,7 +1227,8 @@ def resolved_settings(
     """Resolve settings for a crystal run, at construction or assigned later.
 
     In order: :func:`refuse_settings` on the settings as given; the statistics,
-    ``default_spec("crystal")`` when they name none; the boundary keywords; the
+    ``default_spec("crystal")`` when they name none; the boundary keywords, the
+    settings' ``absorber=False`` read as the keyword's (the hard window); the
     default collars and the route's row; the adoption over ``[0, grid.length]``,
     with ``auto_init`` cleared, since the crystal translation has no start-up rule
     and starts at ``dz_init`` (the default first step when it was ``None``); then
@@ -1259,6 +1260,16 @@ def resolved_settings(
         As :func:`refuse_settings`, or for a spatial absorber on the plane wave.
     """
     refuse_settings(settings)
+    if settings.absorber is False:
+        # absorber=False in the settings is the keyword's spelling: the hard window.
+        if absorber is not None and absorber is not False:
+            msg = (
+                "the settings already declare absorber=False; give it there or as "
+                "the absorber keyword, not both"
+            )
+            raise DriverError(msg)
+        settings = dataclasses.replace(settings, absorber=None)
+        absorber = False
     if settings.stats is None:
         settings = dataclasses.replace(settings, stats=default_spec("crystal"))
     settings = settings.with_boundaries(

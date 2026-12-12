@@ -41,7 +41,7 @@ from backends.crystal_cases import (
 from bounds import gamma
 from builders import biaxial_medium, uniaxial_medium
 from solprop import fourier
-from solprop.boundaries import SpatialAbsorber, absorber
+from solprop.boundaries import SpatialAbsorber, absorber, no_absorber
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     CrystalFrame,
@@ -1042,3 +1042,47 @@ def test_thresholds_are_required():
         one.default is dataclasses.MISSING
         for one in dataclasses.fields(CrystalThresholds)
     )
+
+
+def _switched_off(**off) -> SimulationSettings:
+    """Settings holding ``absorber=False``, as a run without the test suite's type
+    checker accepts them: the field's annotation admits an Absorber or None."""
+    settings = _settings(
+        **{name: value for name, value in off.items() if name != "absorber"}
+    )
+    object.__setattr__(settings, "absorber", off["absorber"])
+    return settings
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["plane_wave", "line", pytest.param("cartesian", marks=pytest.mark.medium)],
+)
+def test_switched_off_boundaries_in_the_settings_equal_the_keywords(kind):
+    # absorber=False (and on a transverse grid spatial_absorber=False) written in
+    # the settings switches the boundary off as the keyword does: the same hash,
+    # request and run, to the bit.
+    off = {"absorber": False}
+    if kind != "plane_wave":
+        off["spatial_absorber"] = False
+    keyword = _simulation(kind, **off)
+    in_settings = _simulation(kind, settings=_switched_off(**off))
+    assert repr(in_settings.settings.absorber) == repr(keyword.settings.absorber)
+    assert in_settings.settings.spatial_absorber == keyword.settings.spatial_absorber
+    assert _hash(in_settings) == _hash(keyword)
+    assert _request_text(in_settings) == _request_text(keyword)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ours = cast("MemoryOutput", in_settings.run()).planes()
+        theirs = cast("MemoryOutput", keyword.run()).planes()
+    assert ours[-1].z == theirs[-1].z
+    assert np.array_equal(np.asarray(ours[-1].field), np.asarray(theirs[-1].field))
+    # Settings assigned later resolve it the same way.
+    assigned = _simulation(kind)
+    assigned.settings = _switched_off(**off)
+    assert _hash(assigned) == _hash(keyword)
+
+
+def test_switched_off_absorber_in_the_settings_and_a_keyword_absorber_refused():
+    with pytest.raises(DriverError, match=r"already declare absorber=False"):
+        _simulation(settings=_switched_off(absorber=False), absorber=no_absorber(GRID))
