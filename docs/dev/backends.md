@@ -353,7 +353,9 @@ docstring stating the formula. It is slow (tens of separate array operations per
 that is acceptable; it is the reference against which every other backend is validated, and
 the supported executor of any feature `native` does not run yet, of which there is none
 since the TDSE response joined the native CPU build (SEP 49, ADR-078;
-[the list](../guide/performance/backends.md#features-that-run-on-the-reference-backend)).
+[the list](../guide/performance/backends.md#features-that-run-on-the-reference-backend)),
+apart from the χ⁽²⁾ crystal route of SEP 8, which runs on `numpy_ref` alone while that
+proposal is built and which no public entry point reaches yet (§9).
 A new feature joins the list only as an accepted exception (§10).
 
 **The fused-pass route.** `backends/numpy_ref/passes/` holds one pure
@@ -448,6 +450,64 @@ at every stage as the weighted sum of their coefficients over the stage bundle's
 them (`GeneralMaps.at`). It admits them only beside a `"frozen_residual"` flow carrying the
 connection on every section; moving maps with no flow beside them are refused by name.
 
+**The crystal route** ([SEP 8](seps/sep-0008-quadratic-crystal-optics.md) §6.4 to §6.8).
+A problem whose route carries `CrystalTables` (`translate.routes.crystal_tables_of`)
+goes through `CrystalPass` (`backends/numpy_ref/crystal_pass.py`), built once per run
+by the workspace. Its check comes first in `StageSource.evaluate`: a crystal problem
+has a single response stage, which the other paths read as "no nonlinearity". The
+pass owns no physics; the field map, the mask, the laboratory tensor and the prefactor
+are the route's.
+
+- *One evaluation.* It synthesises the laboratory spectrum one component at a time into
+  a component-major scratch, `(3, n_modes, n_omega)` complex, 48 B per (column, bin);
+  takes each component to the laboratory nodes with an in-place `ifft2` (none on the
+  plane wave, which has no transverse transform); per chunk of nodes takes the three
+  components to the fine time grid with the pad scale, contracts the tensor with
+  `nonlinear.quadratic.contract_quadratic` and applies `t_window_fine`; returns them
+  cropped into the scratch; runs the forward `fft2` in place; projects onto the branches
+  with the transpose of the same field map; and forms the output with `stage_output`
+  and the compiled prefactor. Per node of a chunk it holds 12 `n_to` reals (the field,
+  the six products and the polarisation; 12.0 to 12.6 measured), and never a fine-grid
+  volume; `evaluate` peaks at 96 B per (column, bin).
+- *Node chunk.* The temporal transforms (`scipy.fft`) take batched rows in pairs and an
+  odd row by another path, so a result depends on the node chunk at rounding level:
+  equal chunks give identical bits, different chunks (as after a resume under another
+  memory budget) agree within a transform pair's rounding bound, not bit for bit.
+- *The mask `M`.* `tables.admitted`, applied by `passes.stepping.apply_sample_mask`
+  wherever the other routes apply the active band: at load, after every accepted step
+  (`finish`) and on every branch of `_split`, all through `NumpyWorkspace._crystal_mask`,
+  and on the in-stage absorber term. Content off `M` is therefore exactly zero throughout
+  a run; the operator's cap off `M` is never exercised.
+- *Absorbers act on the branch amplitudes.* The node collar (`geometry.absorber_rate`,
+  a power rate per laboratory node) is an in-stage term under both schemes:
+  `ifft2`, `-alpha/2` per node, `fft2`, `M`. It acts on each branch amplitude at each
+  node and is not a local absorber of the laboratory field. The temporal collar is
+  in-stage under `"nonlinear"` (`CrystalPass.absorber_term`) and on the coarse grid once
+  per accepted step under `"split_step"` (`_split`, whose plane-wave case is the modal
+  branch followed by `M`). In-stage it is applied per laboratory node, never per stored
+  column, even without a node collar: a node's one-sided spectrum is that of a real
+  signal, whereas a column's, completed as if it were real, would pair `omega` at `q`
+  with `-omega` at `q` instead of at `-q` (SEP 8's Phase 1 report records the departure
+  from §6.5 item 3's "per transverse column").
+- *Integrators.* The Runge–Kutta tableaux run with `propagator_mode="auto"` resolved to
+  `recompute`; `LowStorageRungeKutta` resolves `auto` to `tabulate`, its one held
+  volume of `exp(h D / 2)`, as on every constant operator (a departure from SEP 8 §6.4
+  item 3 and C4 that the Phase 1 report records). `Multistep` is refused by name.
+- *Statistics and export.* Every statistic is refused (`validate_run`, and
+  `ReferenceStatistics.collect` on a non-empty request); a run reads its planes through
+  an export, which on this route makes no power conversion (factor 1, and the usual
+  `(-1)^k conj` under `optics=True`).
+- *Diagnostic and energy.* `CrystalPass.mask_shares(lab)` returns a `MaskShares`, four
+  sums of the windowed polarisation's spectral energy: below the active band, above it,
+  in band off `M`, on `M`, in (C/m²)² times the transverse measure, meant as ratios. It
+  runs only on request, outside any stage, and is not in the ledger: it holds the
+  scratch and the larger of the source pass's node buffers and about 200 KiB of the
+  einsum's cast buffers. `crystal_energy` and `off_mask_energy` give a state's
+  equal-flux energy and the part `M` would remove (J, J/m or J/m², with
+  `fourier.energy_weights(..., kind="field")`).
+
+The memory ledger's crystal rows are in §8.
+
 The anatomy of one stage — the node chunks, mode-averaged propagation as the one-node
 case (ADR-010), the transverse components, the dual synthesis–projection pair, the fused
 response pass and the quadrature alarm — is [stepper.md §1](stepper.md#one-step-pass-by-pass).
@@ -466,8 +526,9 @@ It consumes the contract only through `linop.delta_phi`, `linop.unitary_phase`,
 `responses.prefactor_at` and the scalar tables `responses.density`,
 `transform.taper_scale`, `transform.aeff`, the plasma group's `preionisation` and the Raman
 decay rates, so a change of the operator's representation cannot reach it. It refuses, by
-name and with `BackendError`, only a route variant it does not know and what an Adams march
-does not step (`_refuse_unsupported`, `refuse_adams`). The problem's own validation refuses
+name and with `BackendError`, only a route variant it does not know, what an Adams march
+does not step (`_refuse_unsupported`, `refuse_adams`) and a multistep integrator on the
+crystal route. The problem's own validation refuses
 the rest with `TranslationError` before any backend sees it: scalar-only Raman on a
 two-component problem (`PropagationProblem._check_raman`), and a transform and a state that
 would both carry the transverse components.
@@ -2096,12 +2157,18 @@ one acts; and the route's held arrays, `crystal_tables` (the field map 48 B, the
 coefficients and the compiled constant). `crystal_node_buffers` is the chunk times
 `crystal_node_bytes(n_to)` = `96 n_to + 48 (n_to // 2 + 1)` B: the source pass's three
 field components, six products and three polarisation components, and its three fine
-spectra; the absorber term's own node buffers (about 45 `n_to` B) are smaller and never
-live beside them. The node-chunk planner sizes a crystal problem's chunk by the same
-function, not by the free route's two-component inventory. `tracemalloc` holds one
-stage's absorber term and evaluation within the pass's rows and one state volume (the
-returned derivative), plus tens of KiB of NumPy buffers
-(`tests/backends/test_crystal_memory.py`).
+spectra; the absorber term's own node buffers (at most 48 `n_to` B, 47.5 measured on
+the plane wave at a chunk of one node) are smaller and never live beside them. The
+node-chunk planner sizes a crystal problem's chunk by the same function, not by the
+free route's two-component inventory. `tracemalloc` holds one stage's absorber term and
+evaluation within the pass's rows and one state volume (the returned derivative), plus
+tens of KiB of NumPy buffers (`tests/backends/test_crystal_memory.py`). Not in any row:
+the launch (`problem.initial`, 32 B per sample), which the problem holds for the whole
+run, as on every route, and the off-mask diagnostic `CrystalPass.mask_shares`, which
+runs outside the stage (§2). Measured on the test builder's grids, the route's held
+arrays with the launch are 241 B per sample; the design-time model
+`crystal.crystal_memory` counts the operator as 32 B and has no prefactor or pass
+projection row, and SEP 8's Phase 1 report compares the two.
 
 **Statistics.** The modal power weight enters the statistics alone: `numpy_ref` evaluates
 the analytic Poynting functional, and `native` consumes the weights in its
@@ -2134,7 +2201,7 @@ that execution space.
 | field-free observation (a plane without its field, SEP 22), the runner, a transverse collar's rate and a set evanescent rate on the separable element | yes | yes (field-free observation needs no native change; the rate is one view in `SpatialCoefficients`) | compiles; not qualified |
 | materials from optmat: gas Raman leaves of many rows on gradients, rate tables, optmat walls, the silica bundles | yes | yes | not qualified |
 | coupling between runs (`field_plane`, `regrid`, `couple`, `Outcouple`, `transport`, `with_input`; SEP 31) | host-side: any source and receiving backend | host-side | receiving runs not qualified |
-| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian | yes, with the Runge-Kutta and low-storage marches; a multistep integrator is refused by name | refused by name (the route's type, without the kind); SEP 8 Phase 1 records the exception | refused by name |
+| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes (§2); a multistep integrator and every statistic are refused by name | refused by name (the route's type, without the kind); SEP 8 Phase 1 records the exception | refused by name |
 
 **Materials from optmat** ([SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md), a run under
 `MaterialSelection`) reach the backends as the arrays any other run carries: index and
