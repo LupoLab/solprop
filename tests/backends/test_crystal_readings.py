@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from backends.crystal_cases import FRAME, GRID, KINDS, make_crystal_problem
+from backends.crystal_cases import crystal_case as builder_case
 from backends.crystal_runs import (
     crystal_case,
     d22_medium,
@@ -377,8 +378,8 @@ def test_crystal_statistics_need_the_warning_level():
     stub = types.SimpleNamespace(request=request, name="stub")
     with pytest.raises(DriverError, match="stub backend takes no mask_warning"):
         # Past the runtime check of the annotations, as production calls it.
-        unchecked(driver_run._bind_crystal_statistics)(
-            problem, stub, request.observation.stats, LEVEL
+        unchecked(driver_run._crystal_binding)(
+            problem, stub, request.observation.stats, LEVEL, metadata
         )
     # An invalid level is refused by the backend, by name.
     with pytest.raises(BackendError, match="mask-share warning level"):
@@ -408,8 +409,8 @@ def test_crystal_statistics_need_the_warning_level():
 
 
 def test_run_problem_binds_the_level_where_the_session_reads_it(monkeypatch):
-    # The level reaches bind_crystal_statistics before the session starts; a crystal
-    # run without statistics needs none.
+    # The level reaches bind_crystal_statistics once the session exists; a crystal
+    # run without statistics needs none beside a record that states none.
     problem, request = _with_stats(make_crystal_problem("plane_wave"), ("energy",))
     record = crystal_record(
         problem,
@@ -440,21 +441,63 @@ def test_run_problem_binds_the_level_where_the_session_reads_it(monkeypatch):
     backend.close()
     plain, plain_request = make_crystal_problem("plane_wave")
     assert not plain_request.observation.stats.names
+    arguments = _record_arguments("plane_wave") | {"mask_warning": None}
+    unstated = crystal_record(plain, _tables(plain), **arguments)
     backend = NumpyRefBackend(plain, plain_request, grid=GRID)
     run_problem(
         plain,
         backend,
         MemoryOutput(),
         start=Start.entrance(plain),
-        metadata=metadata_for(plain, plain_request, GRID, crystal=record),
+        metadata=metadata_for(plain, plain_request, GRID, crystal=unstated),
     )
     backend.close()
 
 
-def _record_arguments(kind):
-    from backends.crystal_cases import crystal_case as builder_case  # noqa: PLC0415
+@pytest.mark.parametrize(
+    ("recorded", "stated", "match"),
+    [
+        (LEVEL, 2.0 * LEVEL, r"mask_warning = 0\.002 is not .* states, 0\.001"),
+        (LEVEL, None, r"mask_warning = None is not .* states, 0\.001"),
+        (None, LEVEL, r"mask_warning = 0\.001 is not .* states, None"),
+        (LEVEL, "unstated", r"mask_warning was not stated.* level 0\.001"),
+    ],
+)
+def test_run_problem_refuses_a_level_its_record_does_not_state(
+    recorded, stated, match, monkeypatch
+):
+    # Section 5.6: the file records the level the run used. A stated level that is
+    # not the record's, or a level left out beside a record that states one, is
+    # refused by name before the session starts, and nothing is bound.
+    plain, plain_request = make_crystal_problem("plane_wave")
+    record = crystal_record(
+        plain,
+        _tables(plain),
+        **(_record_arguments("plane_wave") | {"mask_warning": recorded}),
+    )
+    backend = NumpyRefBackend(plain, plain_request, grid=GRID)
+    bound = []
+    monkeypatch.setattr(
+        backend.workspace, "bind_crystal_statistics", lambda **kw: bound.append(kw)
+    )
+    stated_level = {} if stated == "unstated" else {"mask_warning": stated}
+    handler = MemoryOutput()
+    with pytest.raises(DriverError, match=match):
+        run_problem(
+            plain,
+            backend,
+            handler,
+            start=Start.entrance(plain),
+            metadata=metadata_for(plain, plain_request, GRID, crystal=record),
+            **stated_level,
+        )
+    assert bound == []
+    assert handler.metadata is None
+    backend.close()
 
-    case = builder_case(kind)
+
+def _record_arguments(kind, **options):
+    case = builder_case(kind, **options)
     return {
         "medium": case.medium,
         "orientation": case.orientation,
@@ -559,8 +602,6 @@ def test_crystal_reading_rows_are_counted_at_their_shapes(kind):
 
 def _cutoff_run(level: float | None, names: tuple[str, ...]) -> MemoryOutput:
     """Run the cutoff line through run_problem with `names` and the level."""
-    from backends.crystal_cases import crystal_case as builder_case  # noqa: PLC0415
-
     problem, request = _with_stats(make_crystal_problem("line", off_mask=True), names)
     case = builder_case("line", off_mask=True)
     record = crystal_record(
@@ -650,6 +691,72 @@ def test_a_stated_level_is_forgotten_when_the_session_ends():
     backend.close()
 
 
+class _FailingOutput(MemoryOutput):
+    """A memory output whose second saved plane raises, inside the run's session."""
+
+    def save(self, plane, *args, **kwargs):
+        if self.n_saved == 1:
+            msg = "a failure inside the run"
+            raise RuntimeError(msg)
+        return super().save(plane, *args, **kwargs)
+
+
+@pytest.mark.parametrize("path", ["refused", "raised"])
+def test_no_path_leaves_a_stated_level_bound(path, caplog, monkeypatch):
+    # A run that states a level and is refused before its session starts (a start
+    # plane outside the run), or raises inside its session, leaves no level bound: a
+    # later run on the same backend that states none and asks no statistics neither
+    # warns nor takes the diagnostic, and statistics asked directly meet the
+    # unbound-level refusal. The level, 1e-30, is below the off-mask ratio of the
+    # cutoff line's launch (2.7e-13), so a level left bound would warn. The normal
+    # end is test_a_stated_level_is_forgotten_when_the_session_ends.
+    problem, request = make_crystal_problem("line", off_mask=True)
+    tables = _tables(problem)
+    arguments = _record_arguments("line", off_mask=True)
+    stated = crystal_record(problem, tables, **(arguments | {"mask_warning": 1e-30}))
+    unstated = crystal_record(problem, tables, **(arguments | {"mask_warning": None}))
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    start = Start.entrance(problem)
+    output = MemoryOutput()
+    if path == "refused":
+        start.plane_index = 99
+        error, match = DriverError, "start_plane must be a save plane"
+    else:
+        output = _FailingOutput()
+        error, match = RuntimeError, "a failure inside the run"
+    with pytest.raises(error, match=match):
+        run_problem(
+            problem,
+            backend,
+            output,
+            start=start,
+            metadata=metadata_for(problem, request, GRID, crystal=stated),
+            mask_warning=1e-30,
+        )
+    calls: list[int] = []
+    original = CrystalPass.mask_shares
+
+    def spy(self, lab):
+        calls.append(1)
+        return original(self, lab)
+
+    monkeypatch.setattr(CrystalPass, "mask_shares", spy)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        run_problem(
+            problem,
+            backend,
+            MemoryOutput(),
+            start=Start.entrance(problem),
+            metadata=metadata_for(problem, request, GRID, crystal=unstated),
+        )
+    assert calls == []
+    assert not _warning_records(caplog)
+    with pytest.raises(BackendError, match="bind_crystal_statistics"):
+        backend.workspace.stats(StatsSpec(names=("energy",)), 0.0)
+    backend.close()
+
+
 def _laboratory_off_mask_ratio(problem, state, space) -> float:
     """``mask_shares[2]`` synthesised here, for a line or a Cartesian grid.
 
@@ -695,8 +802,6 @@ def test_off_mask_ratio_against_a_laboratory_synthesis(kind):
     # of the transforms of the two passes, each within fft_bound of the norm: measured
     # 4.0e-16 (line) and 1.4e-16 (Cartesian) relative, for ratios of 0.41
     # and 0.79.
-    from backends.crystal_cases import crystal_case as builder_case  # noqa: PLC0415
-
     problem, request = make_crystal_problem(kind, off_mask=True)
     tables = _tables(problem)
     state = _off_mask_state(problem, 7) * tables.admitted[:, None, :]

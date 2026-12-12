@@ -64,6 +64,9 @@ from solprop.translate.routes import CrystalKind, crystal_tables_of
 
 KINDS: tuple[CrystalKind, ...] = ("plane_wave", "line", "cartesian")
 
+LEVEL = 0.5
+"""A test value of the mask-share warning level: SEP 8 Appendix E sets none yet."""
+
 
 def _record(kind: CrystalKind, **changes: Any) -> dict[str, Any]:
     """The crystal record of a shared test problem of `kind`."""
@@ -76,7 +79,7 @@ def _record(kind: CrystalKind, **changes: Any) -> dict[str, Any]:
         "orientation": case.orientation,
         "space": case.space,
         "feedback_omega": None,
-        "mask_warning": 0.5,  # a test value: SEP 8 Appendix E sets none yet
+        "mask_warning": LEVEL,
     }
     return crystal_record(problem, tables, **(arguments | changes))
 
@@ -487,6 +490,7 @@ def crystal_runs(tmp_path_factory):
                     handler,
                     start=Start.entrance(problem),
                     metadata=_metadata(kind),
+                    mask_warning=LEVEL,  # the level the record states
                 )
         finally:
             backend.close()
@@ -705,7 +709,7 @@ def test_crystal_record_medium_frame_labels_and_feedback():
     assert record["longitudinal_feedback_refused"] is None
     assert record["flux_convention"] == "equal-flux"
     assert record["field_units"] == "V/m"
-    assert record["mask_warning"] == 0.5
+    assert record["mask_warning"] == LEVEL
     assert record["space"] == {"__class__": "solprop.grid.PlaneWaveGrid"}
 
 
