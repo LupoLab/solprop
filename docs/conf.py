@@ -172,6 +172,9 @@ nitpick_ignore = [
     # The transverse edge's verdict literal, named in a signature as the run records
     # import it for type checking only (solprop.backends.records).
     ("py:class", "TransverseStatus"),
+    # The one-shot holder of a crystal run's branch tables, named in the signature of
+    # the crystal specification that carries it; private for the reason above.
+    ("py:class", "solprop.driver.routes.crystal._TableHandover"),
 ]
 # Array annotations are written with jaxtyping on numpy arrays (ADR-018). Neither
 # jaxtyping nor numpy's private typing aliases publish an inventory Sphinx can resolve,
