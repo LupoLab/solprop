@@ -41,7 +41,7 @@ from solprop.output import MemoryOutput
 from solprop.output.capability import CRYSTAL_READERS
 from solprop.output.store import Output
 from solprop.processing._examples import example_crystal_output, example_output
-from solprop.processing.axes import _refuse_crystal
+from solprop.processing.axes import refuse_crystal
 
 READERS_AT_LEAST = 67
 """The enumerated readers when the crystal readers arrived: 62 others and five."""
@@ -274,7 +274,7 @@ def test_every_reader_refuses_a_crystal_file_among_others(crystal_output):
 def test_crystal_refusal_passes_what_is_not_a_crystal_file(crystal_output):
     # The refusal reads only a crystal record: no handler, a handler without a
     # record, a file of another kind and a reader a crystal file admits all pass.
-    _refuse_crystal(None, "compress_taylor")
-    _refuse_crystal(MemoryOutput(), "get_field")
-    _refuse_crystal([example_output()], "g12_of")
-    _refuse_crystal(crystal_output, "grid_of")
+    refuse_crystal(None, "compress_taylor")
+    refuse_crystal(MemoryOutput(), "get_field")
+    refuse_crystal([example_output()], "g12_of")
+    refuse_crystal(crystal_output, "grid_of")

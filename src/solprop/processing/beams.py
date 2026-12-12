@@ -32,8 +32,8 @@ from solprop.output.store import Output
 from solprop.processing.axes import (
     SpectralAxis,
     _plane_index,
-    _refuse_crystal,
     grid_of,
+    refuse_crystal,
     spatial_grid_of,
     spectral_axis,
 )
@@ -149,7 +149,7 @@ def on_axis_spectra(
         The density in J/m^2 per unit of ``x``, shape ``(n_planes, n_x)``, one row per
         plane that kept its field.
     """
-    _refuse_crystal(output, "on_axis_spectra")
+    refuse_crystal(output, "on_axis_spectra")
     grid = grid_of(output)
     bins, x, jacobian = _on_axis(np.asarray(grid.omega), axis)
     rows = []
@@ -191,7 +191,7 @@ def radial_spectrum(
         The density in J/m^2 per unit of ``x``, shape ``(n_r, n_x)``; signed, as
         :func:`solprop.spatial.node_spectrum` says.
     """
-    _refuse_crystal(output, "radial_spectrum")
+    refuse_crystal(output, "radial_spectrum")
     spectrum, flux = _measured_plane(output, plane, z)
     bins, x, jacobian = _on_axis(np.asarray(flux.grid.omega), axis)
     space = cast("RadialGrid", flux.space)
@@ -243,7 +243,7 @@ def far_field(
     values : numpy.ndarray
         The energy in J/sr per unit of ``x``, shape ``(n_theta, n_x)``.
     """
-    _refuse_crystal(output, "far_field")
+    refuse_crystal(output, "far_field")
     spectrum, flux = _measured_plane(output, plane, z)
     grid = flux.grid
     omega = np.asarray(grid.omega)
@@ -317,7 +317,7 @@ def fluence_along(
     values : numpy.ndarray
         The signed fluence in J/m^2, shape ``(n_planes, n_r)``.
     """
-    _refuse_crystal(output, "fluence_along")
+    refuse_crystal(output, "fluence_along")
     space = _radial_space(output)
     positions = np.asarray(output["z"], dtype=float)
     kept = np.asarray(output["field_planes"])
@@ -353,7 +353,7 @@ def radial_intensity(
     values : numpy.ndarray
         The signed flux in W/m^2, shape ``(n_r, n_t)``.
     """
-    _refuse_crystal(output, "radial_intensity")
+    refuse_crystal(output, "radial_intensity")
     spectrum, flux = _measured_plane(output, plane, z)
     space = cast("RadialGrid", flux.space)
     return (
@@ -391,7 +391,7 @@ def on_axis_power(
     values : numpy.ndarray
         The flux in W/m^2.
     """
-    _refuse_crystal(output, "on_axis_power")
+    refuse_crystal(output, "on_axis_power")
     spectrum, flux = _measured_plane(output, plane, z)
     values = on_axis_trace(spectrum, flux, oversampling=oversampling)
     return time_axis(flux.grid, oversampling), values
@@ -448,7 +448,7 @@ def on_axis_spectrogram(
         If the beam has two polarisations, or as
         :func:`~solprop.processing.fields.field_spectrogram` does.
     """
-    _refuse_crystal(output, "on_axis_spectrogram")
+    refuse_crystal(output, "on_axis_spectrogram")
     spectrum, flux = _measured_plane(output, plane, z)
     field = on_axis_field(spectrum, flux)
     if field.shape[0] != 1:

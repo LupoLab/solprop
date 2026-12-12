@@ -226,7 +226,7 @@ def spatial_grid_of(output: Output) -> RadialGrid | FreeGrid | PlanarGrid:
         ...
     solprop.exceptions.ProcessingError: this run's record carries no transverse grid
     """
-    _refuse_crystal(output, "spatial_grid_of", "grid")
+    refuse_crystal(output, "spatial_grid_of", "grid")
     metadata = output.metadata
     if metadata is None:
         msg = (
@@ -343,7 +343,7 @@ def transverse_units(output: Output) -> TransverseUnits:
     >>> transverse_units(example_output()).power
     'W'
     """
-    _refuse_crystal(output, "transverse_units", "measure")
+    refuse_crystal(output, "transverse_units", "measure")
     metadata = output.metadata
     # Only a crystal record measures per unit area, and it is refused above.
     measure = cast(
@@ -616,23 +616,43 @@ _CRYSTAL_REASONS: Mapping[str, str] = {
 """The refusal of each reason but ``"columns"``, which is the capability gate's."""
 
 
-def _refuse_crystal(
+def refuse_crystal(
     output: Output | Sequence[Output] | None,
     name: str,
     reason: _CrystalReason = "columns",
 ) -> None:
     """Refuse a crystal file to a reader of modal or spatial runs, by name and reason.
 
-    The crystal half of :func:`_refuse_by_basis`, for the readers that do not ask the
+    The crystal half of the basis whitelist, for the readers that do not ask the
     whitelist of other bases: a crystal file holds equal-flux branch amplitudes in V/m
     per transverse column (SEP 8 section 5.6), which none of them interprets, so each
-    calls this once, under its own name, with what it reads: ``"columns"`` (the
-    capability gate's text, :func:`~solprop.output.capability.reading_refusal`),
-    or one of :data:`_CRYSTAL_REASONS`. A file of any other kind, or no handler,
-    passes unchanged: nothing else these readers do is gated here.
+    calls this once, under its own name, with what it reads. A file of any other
+    kind, or no handler, passes unchanged: nothing else these readers do is gated
+    here.
 
-    - ``output``: the reader's handler, several handlers, or ``None`` (a compression
-      of a spectrum given directly).
+    Parameters
+    ----------
+    output : solprop.output.Output, sequence of Output, or None
+        The reader's handler, several handlers, or ``None`` (a compression of a
+        spectrum given directly).
+    name : str
+        The reader's name, which the refusal starts with.
+    reason : {'columns', 'modes', 'measure', 'grid', 'species', 'statistics', \
+'plot_range'}, optional
+        What the reader reads that a crystal file is not: ``'columns'`` (the
+        default) gives the capability gate's text
+        (:func:`~solprop.output.capability.reading_refusal`), the others their own.
+
+    Raises
+    ------
+    solprop.exceptions.OutputError
+        For a crystal file, naming the reader and what it should use instead.
+
+    Examples
+    --------
+    >>> from solprop.processing.axes import refuse_crystal
+    >>> refuse_crystal(None, "compress_taylor") is None
+    True
     """
     handlers = (
         () if output is None else (output,) if isinstance(output, Output) else output

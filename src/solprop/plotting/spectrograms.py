@@ -29,7 +29,7 @@ from solprop.processing.axes import (
     ModeSelection,
     SpectralAxis,
     _plane_index,
-    _refuse_crystal,
+    refuse_crystal,
 )
 from solprop.processing.fields import (
     DEFAULT_GATE_POSITIONS,
@@ -126,7 +126,7 @@ def spectrogram(
     'Time (fs)'
     >>> plt.close(figure)
     """
-    _refuse_crystal(output, "spectrogram")
+    refuse_crystal(output, "spectrogram")
     plane = _plane_index(output, plane, z)
     if time_range is None:
         time_range = _plane_time_range(output, plane, modes, transfer)

@@ -32,7 +32,7 @@ from solprop.plotting.style import (
     power_unit,
     subplot_grid,
 )
-from solprop.processing.axes import _refuse_crystal
+from solprop.processing.axes import refuse_crystal
 
 __all__ = ["OTHER_STATISTICS", "PULSE_STATISTICS", "plot_stats"]
 
@@ -124,7 +124,7 @@ def plot_stats(output: Output, **kwargs: Any) -> list[Figure]:
     (1, 5)
     >>> plt.close("all")
     """
-    _refuse_crystal(output, "plot_stats", "statistics")
+    refuse_crystal(output, "plot_stats", "statistics")
     stored = output.stat_names
     figures = []
     for title, names in (

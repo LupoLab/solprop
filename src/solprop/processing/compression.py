@@ -56,8 +56,8 @@ from solprop.processing.axes import (
     _keep_index,
     _plane_field,
     _plane_index,
-    _refuse_crystal,
     grid_of,
+    refuse_crystal,
 )
 from solprop.processing.fields import _fft_norm, _to_time
 
@@ -508,7 +508,7 @@ def apply_transfer(
     >>> spectrum.shape[-1] == omega.size
     True
     """
-    _refuse_crystal(output, "apply_transfer")
+    refuse_crystal(output, "apply_transfer")
     grid = grid_of(output)
     index = _plane_index(output, plane, z)
     stored = _select_modes(
@@ -574,7 +574,7 @@ def transform_limit(
     >>> fwhm > 0.0 and peak > 0.0
     True
     """
-    _refuse_crystal(output, "transform_limit")
+    refuse_crystal(output, "transform_limit")
     pulse = _pulse_of(
         output,
         grid,
@@ -717,7 +717,7 @@ def compress_taylor(
     >>> found.success and found.quality > 0.999
     True
     """
-    _refuse_crystal(output, "compress_taylor")
+    refuse_crystal(output, "compress_taylor")
     if order < 2:
         raise ProcessingError(f"order must be at least 2, got {order}")
     if not bound_factor > 0.0:
@@ -859,7 +859,7 @@ def compress_material(
     >>> found.kind
     'material'
     """
-    _refuse_crystal(output, "compress_material")
+    refuse_crystal(output, "compress_material")
     low, high = thickness_range
     if not low < high:
         raise ProcessingError(f"thickness_range must be ordered, got {thickness_range}")
@@ -984,7 +984,7 @@ def compress_mirrors(
     >>> 0 <= found.reflections <= 4
     True
     """
-    _refuse_crystal(output, "compress_mirrors")
+    refuse_crystal(output, "compress_mirrors")
     if max_reflections < 1:
         raise ProcessingError(
             f"max_reflections must be at least 1, got {max_reflections}"
@@ -1090,7 +1090,7 @@ def optimise_cep(
     >>> -3.1416 < found.phase <= 3.1416
     True
     """
-    _refuse_crystal(output, "optimise_cep")
+    refuse_crystal(output, "optimise_cep")
     pulse = _pulse_of(
         output,
         grid,
@@ -1425,7 +1425,7 @@ def compress_gratings(
     MaterialError
         If the optical or material inputs are invalid.
     """
-    _refuse_crystal(output, "compress_gratings")
+    refuse_crystal(output, "compress_gratings")
     low, high = _pair_range(separation_range, "separation_range")
     pulse = _pair_pulse(
         output,
@@ -1518,7 +1518,7 @@ def compress_prisms(
     MaterialError
         If an optical input or material model is invalid; material errors propagate.
     """
-    _refuse_crystal(output, "compress_prisms")
+    refuse_crystal(output, "compress_prisms")
     names, bounds = [], []
     for name, interval in (
         ("insertion", insertion_range),

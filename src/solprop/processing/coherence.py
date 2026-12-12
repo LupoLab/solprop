@@ -24,7 +24,7 @@ from jaxtyping import Complex, Float
 
 from solprop.exceptions import OutputError, ProcessingError
 from solprop.output.store import Output
-from solprop.processing.axes import Band, ModeSelection, _refuse_crystal
+from solprop.processing.axes import Band, ModeSelection, refuse_crystal
 from solprop.processing.fields import get_spectrum
 
 __all__ = ["band_coherence", "g12", "g12_of", "spectral_bands"]
@@ -141,7 +141,7 @@ def g12_of(
     >>> bool(np.all(coherence[np.isfinite(coherence)] == 1.0))
     True
     """
-    _refuse_crystal(outputs, "g12_of")
+    refuse_crystal(outputs, "g12_of")
     if len(outputs) < 2:
         msg = f"the first-order coherence needs at least two runs, got {len(outputs)}"
         raise OutputError(msg)
