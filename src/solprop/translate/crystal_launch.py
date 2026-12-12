@@ -193,13 +193,16 @@ def crystal_launch_state(
     thresholds: CrystalThresholds,
     launch_budget: float = 0.0,
     plane_normal_axis: int | None = None,
-) -> LaunchState:
+) -> tuple[LaunchState, BranchTables]:
     """Return a crystal launch's branch amplitudes on a run's grid (SEP 8 5.2; V-G4).
 
     The branch tables are built here by
     :func:`~solprop.translate.crystal.branch_tiles`, exactly as the run's assembly
-    builds them; the steps, the conventions and the energy are in the module
-    docstring. Beside the tables it holds the state and, for the member being
+    builds them, and returned beside the launch, so that the run's assembly can take
+    them rather than build them again
+    (:func:`~solprop.translate.crystal_assembly.assemble_crystal`'s `branches`); the
+    steps, the conventions and the energy are in the module docstring. Beside the
+    tables it holds the state and, for the member being
     realised, arrays of the state's size: its shape (and a masked copy), its
     amplitudes and, with `propz`, the exponent and its exponential; at most about
     190 B per column and bin, counted from the array sizes.
@@ -240,6 +243,12 @@ def crystal_launch_state(
     -------
     LaunchState
         The amplitudes, the largest removed share and the largest condition number.
+        It holds no branch table.
+    BranchTables
+        The branch tables the launch was realised on: those
+        :func:`~solprop.translate.crystal.branch_tiles` builds from `medium`,
+        `orientation`, `grid`, `space`, `frame` and `thresholds`, about 65 B per
+        column and bin. A caller that does not hand them on drops them.
 
     Raises
     ------
@@ -294,7 +303,7 @@ def crystal_launch_state(
     ...     sign_bound=0.5, product_margin=0.5)
     >>> grid = FieldGrid.from_limits(1e-4, 1030e-9, (5e-7, 2e-6), 1e-13)
     >>> pulse = GaussianPulse(wavelength=1030e-9, fwhm=30e-15, energy=1.0)
-    >>> realised = crystal_launch_state(
+    >>> realised, tables = crystal_launch_state(
     ...     CrystalLaunch.ordinary(pulse), grid, PlaneWaveGrid(), medium,
     ...     CrystalOrientation.from_wave_normal(0.4, 0.0),
     ...     frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
@@ -302,6 +311,8 @@ def crystal_launch_state(
     >>> state = realised.state
     >>> int(np.count_nonzero(state[:, 1]))  # the ordinary wave is the slow one here
     0
+    >>> tables.k_z.shape  # one column, two branches, every bin
+    (1, 2, 129)
     >>> weights = energy_weights(grid.n_omega, grid.dt, kind="field")
     >>> f"{0.5 * EPS0 * C * np.sum(weights * np.abs(state) ** 2):.6f} J/m^2"
     '1.000000 J/m^2'
@@ -371,7 +382,7 @@ def crystal_launch_state(
             _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
         removed = max(removed, share)
         state += _scaled(amplitudes, member, grid, column_weight)
-    return LaunchState(state, removed, condition, budget)
+    return LaunchState(state, removed, condition, budget), tables
 
 
 def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:

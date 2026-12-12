@@ -68,7 +68,7 @@ from solprop.stepper.controller import PIController
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.tableau import DOPRI5
-from solprop.translate.crystal import degeneracy_cone
+from solprop.translate.crystal import BranchTables, degeneracy_cone
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_launch import (
     LaunchState,
@@ -158,6 +158,37 @@ _NO_TOLERANCE = (
 )
 
 
+class _TableHandover:
+    """The launch's branch tables, kept for the run's first translation to take.
+
+    The launch is realised on the tables the assembly needs, about 65 B per sample
+    and the costliest part of construction, so they are built once per simulation:
+    :meth:`take` returns them, with the six objects they were built from (medium,
+    orientation, grid, space, frame, thresholds, which the assembly checks by
+    identity), once, and ``None`` afterwards. Taken, they are held by nothing here.
+    A pickled or deep-copied holder is empty, so a copy builds its own: the tables
+    are a cache of the run's description, not part of it.
+    """
+
+    def __init__(
+        self,
+        tables: BranchTables | None = None,
+        inputs: tuple[object, ...] = (),
+    ) -> None:
+        self._tables = tables
+        self._inputs = inputs
+
+    def take(self) -> tuple[BranchTables, tuple[object, ...]] | None:
+        """Return the tables and their inputs, once; then ``None``."""
+        tables, inputs = self._tables, self._inputs
+        self._tables, self._inputs = None, ()
+        return None if tables is None else (tables, inputs)
+
+    def __getstate__(self) -> dict[str, object]:
+        """Drop the tables from a pickled or copied holder."""
+        return {"_tables": None, "_inputs": ()}
+
+
 @dataclass(frozen=True, eq=False)
 class CrystalSpec:
     """What a crystal simulation is built from beside its time grid and settings.
@@ -194,6 +225,11 @@ class CrystalSpec:
         the mask or outside the product box: the larger of the stated
         `launch_budget` (0.0 by default) and the grid's rounding share
         (:func:`~solprop.pulses.rounding_share`).
+    handover : object
+        The branch tables the launch was realised on, kept for the first
+        translation, which takes them rather than build them again; empty from
+        then on, and in a pickled copy, whose translation builds its own. A copy
+        made with :func:`dataclasses.replace` shares it.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -206,6 +242,7 @@ class CrystalSpec:
     launch_state: LaunchState
     mask_warning: float | None
     launch_budget: float
+    handover: _TableHandover = dataclasses.field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -1652,7 +1689,8 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     member; the statistics, ``default_spec("crystal")`` when the settings name none;
     the boundary keywords, the default collars and the route's row; the launch's
     realisation, a refusal of an optic axis inside the degeneracy cone re-raised with
-    :func:`cone_report`'s numbers; and the simulation.
+    :func:`cone_report`'s numbers; and the simulation, whose spec keeps the branch
+    tables of the realisation for its first translation.
 
     Parameters
     ----------
@@ -1741,7 +1779,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     if frame is None:
         frame = _default_frame(launch, grid)
     try:
-        realised = crystal_launch_state(
+        realised, tables = crystal_launch_state(
             launch,
             grid,
             space,
@@ -1771,6 +1809,9 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         launch_state=realised,
         mask_warning=level,
         launch_budget=realised.budget,
+        handover=_TableHandover(
+            tables, (medium, orientation, grid, space, frame, thresholds)
+        ),
     )
     simulation = cls(
         grid,
@@ -1807,7 +1848,8 @@ def crystal_translation(
     :func:`~solprop.translate.assembly.assemble`: a ``RungeKutta()`` integrator as its
     tableau, any other as the integrator beside DOPRI5; the collar scheme resolved;
     the steps as adopted. The settings it does not take were refused when the
-    simulation was built.
+    simulation was built. The first call on a spec takes the branch tables its launch
+    was realised on (the spec's ``handover``); a later call builds them again.
 
     Parameters
     ----------
@@ -1828,6 +1870,9 @@ def crystal_translation(
     """
     integrator = settings.integrator
     runge_kutta = isinstance(integrator, RungeKutta)
+    # The first translation takes the tables the launch was realised on; any later
+    # one (a pickled copy's, or a caller's own) builds them.
+    handed = spec.handover.take()
     return assemble_crystal(
         grid,
         spec.space,
@@ -1850,6 +1895,8 @@ def crystal_translation(
         absorber_scheme=_scheme(settings),
         spatial_absorber=spec.spatial_absorber,
         stats_spec=settings.stats,
+        branches=None if handed is None else handed[0],
+        branches_inputs=None if handed is None else handed[1],
     )
 
 

@@ -2323,8 +2323,8 @@ class Simulation(Displayed):
         the angular margin; a launch refused for one is reported with the cutoff
         fraction or spacing that would clear it (the manual's crystal page).
         Construction realises the launch, building the branch tables (about 1.2 kB
-        per column and bin) before any estimate can be asked for; translation builds
-        them again.
+        per column and bin) before any estimate can be asked for; the first
+        translation takes them, and builds none of its own.
 
         Parameters
         ----------

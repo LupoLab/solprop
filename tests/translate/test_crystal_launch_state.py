@@ -59,7 +59,13 @@ from solprop.exceptions import PlaneNormalRequiredError, PulseError, Translation
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
 from solprop.spatial import SpatialMedium
-from solprop.translate.crystal import degeneracy_cone, product_box
+from solprop.translate import crystal_launch as crystal_launch_module
+from solprop.translate.crystal import (
+    BranchTables,
+    branch_tiles,
+    degeneracy_cone,
+    product_box,
+)
 from solprop.translate.crystal_launch import (
     _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
     _removed_share,  # pyright: ignore[reportPrivateUsage]
@@ -127,7 +133,7 @@ def _realised(launch, space, *, medium=MEDIUM, launch_budget=None):
         frame=FRAME,
         thresholds=TEST_THRESHOLDS,
         **stated,
-    )
+    )[0]
 
 
 def _clearance(space) -> float:
@@ -234,7 +240,7 @@ def test_launch_label_along_a_biaxial_principal_axis():
             thresholds=TEST_THRESHOLDS,
             launch_budget=0.0,
             **axis,
-        ).state
+        )[0].state
 
     slow = CrystalFrame.branch("slow", wavelength=WAVELENGTH)
     for normal, label, root in (
@@ -998,7 +1004,7 @@ def test_launch_enters_at_its_displacement_and_finds_its_waist(label):
         frame=frame,
         thresholds=TEST_THRESHOLDS,
         launch_budget=0.0,
-    ).state
+    )[0].state
     branch = 0 if label == "ordinary" else 1  # negative uniaxial: o is slow
     case = crystal_case(
         FOCUS_LINE,
@@ -1253,7 +1259,7 @@ def test_fields_launch_enters_at_its_displacement(jones, branch):
         frame=frame,
         thresholds=TEST_THRESHOLDS,
         launch_budget=0.0,
-    ).state
+    )[0].state
     norms = [float(np.sum(np.abs(state[:, one]) ** 2)) for one in (0, 1)]
     rounding = fft_bound(FOCUS_LINE.n_columns * GRID.n_omega)
     assert norms[1 - branch] <= rounding**2 * norms[branch]
@@ -1278,3 +1284,35 @@ def test_launch_refuses_a_beam_at_the_y_edge():
     pulse = SpatialPulse(_pulse(ENERGY["cartesian"]), WAIST, displacement=(0.0, 250e-6))
     with pytest.raises(TranslationError, match="edge at the launch plane"):
         _realised(CrystalLaunch.ordinary(pulse), CARTESIAN)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_launch_returns_the_tables_it_built(kind, monkeypatch):
+    # The launch builds the branch tables once and returns them beside its state, for
+    # the run's assembly to use: they are the tables branch_tiles builds from the same
+    # inputs, to the bit, and the state the run keeps holds none of them.
+    space = _space(kind)
+    built = []
+
+    def counting(*arguments, **keywords):
+        built.append(branch_tiles(*arguments, **keywords))
+        return built[-1]
+
+    monkeypatch.setattr(crystal_launch_module, "branch_tiles", counting)
+    realised, tables = crystal_launch_state(
+        CrystalLaunch.ordinary(_beam(kind, ENERGY[kind])),
+        GRID,
+        space,
+        MEDIUM,
+        ORIENTATION,
+        frame=FRAME,
+        thresholds=TEST_THRESHOLDS,
+    )
+    assert len(built) == 1
+    assert tables is built[0]
+    rebuilt = _tables(space)
+    for name in ("field_map", "admitted", "k_z"):
+        assert getattr(tables, name).tobytes() == getattr(rebuilt, name).tobytes()
+    assert tables.anchor_bin == rebuilt.anchor_bin
+    assert realised._fields == ("state", "removed_share", "condition", "budget")
+    assert not any(isinstance(value, BranchTables) for value in realised)

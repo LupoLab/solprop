@@ -38,6 +38,7 @@ import logging
 import math
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Final
 
 import numpy as np
 from jaxtyping import Bool, Complex
@@ -72,6 +73,7 @@ from solprop.translate.assembly import (
     _stepper_settings,
 )
 from solprop.translate.crystal import (
+    BranchTables,
     branch_tiles,
     crystal_columns,
     crystal_operator,
@@ -131,6 +133,8 @@ def assemble_crystal(
     spatial_absorber: SpatialAbsorber | None = None,
     stats_spec: StatsSpec | None = None,
     margin: float = DEFAULT_MARGIN,
+    branches: BranchTables | None = None,
+    branches_inputs: tuple[object, ...] | None = None,
 ) -> Translation:
     r"""Turn a χ⁽²⁾ crystal and its launch into a validated kernel problem (SEP 8).
 
@@ -140,7 +144,8 @@ def assemble_crystal(
     propagator mode, the statistics and the launch against the product box, checked
     as the stepper settings and the contract check them, so that these refusals come
     before the costly tables; the branch tables
-    (:func:`~solprop.translate.crystal.branch_tiles`); the spectral absorber's
+    (:func:`~solprop.translate.crystal.branch_tiles`), or those handed over in
+    `branches`; the spectral absorber's
     rate; the dense operator
     (:func:`~solprop.translate.crystal.crystal_operator`) and the prefactor
     (:func:`~solprop.translate.crystal.crystal_prefactor`); the transform; the
@@ -221,6 +226,19 @@ def assemble_crystal(
         between planes; ``None`` collects none.
     margin : float, optional
         Fraction of the run length the tables extend beyond its end.
+    branches : solprop.translate.crystal.BranchTables or None, optional
+        Branch tables already built for this run, as
+        :func:`~solprop.translate.crystal_launch.crystal_launch_state` returns them,
+        to be used instead of a new build; ``None`` (the default) builds them. The
+        problem is the same to the bit either way. The problem keeps the field map
+        and the mask and not the roots ``k_z``, which are freed once no caller
+        holds the tables.
+    branches_inputs : tuple or None, optional
+        With `branches`, the six objects they were built from, in this order:
+        `medium`, `orientation`, `grid`, `space`, `frame` and `thresholds`. Each
+        must be the very object given here (compared by identity, not value), so
+        that tables built for another crystal, cut, grid, frame or threshold are
+        never used.
 
     Returns
     -------
@@ -237,7 +255,9 @@ def assemble_crystal(
         highest active frequency; no positive save plane; a statistic the route does
         not admit, or a periodic one (SEP 8 section 6.5); ``energy_window`` or
         ``peak_power_window`` with no energy window; a nonzero
-        ``absorber.user_rate``; and as
+        ``absorber.user_rate``; `branches` without `branches_inputs` or the
+        reverse, a record of other than six inputs, or one whose input is not the
+        object given here, naming it; and as
         :func:`~solprop.translate.crystal.branch_tiles`, the transverse design and
         :func:`~solprop.translate.problem.validate_run`, which refuses a launch that
         is not exactly zero off the mask and outside the product box. The box half
@@ -283,6 +303,11 @@ def assemble_crystal(
     ((1, 2, 129), 'plane_wave')
     """
     _refuse_inputs(grid, space, medium, launch, spatial_absorber)
+    _refuse_branches(
+        branches,
+        branches_inputs,
+        (medium, orientation, grid, space, frame, thresholds),
+    )
     planes = np.asarray(save_planes, dtype=np.float64).reshape(-1)
     z_max = float(np.max(planes)) if planes.size else 0.0
     if not z_max > 0.0:
@@ -328,8 +353,12 @@ def assemble_crystal(
     # covers the samples outside the box alone; the mask half needs the tables.
     box = product_box(space, thresholds.product_margin)
     _refuse_crystal_launch(state, box[:, np.newaxis, np.newaxis])
-    branches = branch_tiles(
-        medium, orientation, grid, space, frame=frame, thresholds=thresholds
+    branches = (
+        branch_tiles(
+            medium, orientation, grid, space, frame=frame, thresholds=thresholds
+        )
+        if branches is None
+        else branches
     )
     transverse = hold(
         np.zeros(n_columns)
@@ -521,6 +550,61 @@ def _refuse_inputs(
             f"{math.ceil(10.0 * grid.ffac * 2.0 * highest / nyquist) / 10.0:g} or more"
         )
         raise TranslationError(msg)
+
+
+_BRANCH_INPUTS: Final = (
+    "medium",
+    "orientation",
+    "grid",
+    "space",
+    "frame",
+    "thresholds",
+)
+"""The inputs of the branch tables, in the order ``branches_inputs`` records them."""
+
+
+def _refuse_branches(
+    branches: BranchTables | None,
+    recorded: tuple[object, ...] | None,
+    given: tuple[object, ...],
+) -> None:
+    """Refuse handed-over branch tables that are not this problem's own.
+
+    Compared by identity: the inputs are frozen objects that the driver passes on
+    unchanged, and equal values (a medium whose models compare equal) need not mean
+    equal tables, so only the very objects vouch for the tables.
+    """
+    if branches is None and recorded is None:
+        return
+    if recorded is None:
+        msg = (
+            "branches_inputs is missing: handed-over branch tables need the six "
+            f"objects they were built from ({', '.join(_BRANCH_INPUTS)}), so that "
+            "tables built for other inputs are refused; the tables are not used"
+        )
+        raise TranslationError(msg)
+    if branches is None:
+        msg = (
+            "branches is missing: branches_inputs records the inputs of tables that "
+            "were not given; give both or neither"
+        )
+        raise TranslationError(msg)
+    if len(recorded) != len(_BRANCH_INPUTS):
+        msg = (
+            "branches_inputs must hold six objects "
+            f"({', '.join(_BRANCH_INPUTS)}), got {len(recorded)}; the tables are "
+            "not used"
+        )
+        raise TranslationError(msg)
+    for name, built, used in zip(_BRANCH_INPUTS, recorded, given, strict=True):
+        if built is not used:
+            msg = (
+                f"the handed-over branch tables were built for another {name} "
+                f"(a {type(built).__name__}) than the {type(used).__name__} given, "
+                "compared by identity; the tables are not used: hand over tables "
+                "built from this problem's own objects, or none, to build them here"
+            )
+            raise TranslationError(msg)
 
 
 def _refuse_custom_rate(absorber: Absorber | None) -> None:

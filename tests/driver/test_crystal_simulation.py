@@ -18,12 +18,15 @@ test values: SEP 8 Appendix E sets none.
 """
 
 import dataclasses
+import gc
 import math
 import os
+import pickle
 import subprocess
 import sys
 import textwrap
 import warnings
+import weakref
 from fractions import Fraction
 from typing import cast
 
@@ -42,6 +45,7 @@ from backends.crystal_cases import (
 )
 from bounds import gamma
 from builders import biaxial_medium, uniaxial_medium
+from driver.test_resume import CrashError, Interrupt
 from runtime_types import unchecked
 from solprop import fourier
 from solprop.boundaries import SpatialAbsorber, absorber, no_absorber
@@ -66,6 +70,7 @@ from solprop.driver.routes.crystal import (
 from solprop.driver.settings import keyword_settings
 from solprop.driver.summary import run_summary
 from solprop.exceptions import (
+    BoundaryWarning,
     CrystalError,
     DriverError,
     PlaneNormalRequiredError,
@@ -92,9 +97,10 @@ from solprop.stepper import PIController
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.schedule import FixedSchedule
-from solprop.translate.crystal import degeneracy_cone
+from solprop.translate.crystal import BranchTables, branch_tiles, degeneracy_cone
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.masks import build_masks
+from solprop.translate.problem import _walk_arrays
 from solprop.translate.routes import crystal_tables_of, route_name
 
 LINE = LineGrid(300e-6, 64)
@@ -1339,3 +1345,110 @@ def test_printed_collar_is_resolved_at_translation():
         "wall or wrap, no safety ramp; not watched (a crystal run's monitor watches "
         "the time window's edges only)"
     )
+
+
+# --- one build of the branch tables ------------------------------------------------
+
+
+@pytest.fixture
+def builds(monkeypatch) -> list[int]:
+    """Count the branch-table builds, at the launch's and the assembly's import."""
+    counted: list[int] = []
+
+    def counting(*arguments, **keywords):
+        counted.append(1)
+        return branch_tiles(*arguments, **keywords)
+
+    monkeypatch.setattr("solprop.translate.crystal_launch.branch_tiles", counting)
+    monkeypatch.setattr("solprop.translate.crystal_assembly.branch_tiles", counting)
+    return counted
+
+
+def _same_problem(ours, theirs) -> None:
+    """Every array of the two problems equal to the bit, under the same names."""
+    mine, other = _walk_arrays(ours, None), _walk_arrays(theirs, None)
+    assert [name for name, _ in mine] == [name for name, _ in other]
+    for (name, one), (_, two) in zip(mine, other, strict=True):
+        assert (one.dtype, one.shape) == (two.dtype, two.shape), name
+        assert one.tobytes() == two.tobytes(), name
+
+
+def test_translation_builds_the_branch_tables_once(builds, tmp_path):
+    # The tables the launch built at construction are the ones its first translation
+    # uses: one build per simulation. A second translation returns the cached
+    # problem; a new simulation builds its own; a resume builds the resuming
+    # simulation's one, at its construction, and none more.
+    simulation = _simulation("line")
+    assert len(builds) == 1
+    problem = simulation.translate()
+    assert len(builds) == 1
+    assert simulation.translate() is problem
+    assert len(builds) == 1
+    other = _simulation("line")
+    assert len(builds) == 2
+    _same_problem(other.translate(), problem)
+    assert len(builds) == 2
+    path = tmp_path / "stopped.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        with pytest.raises(CrashError):
+            _simulation("line").run(path, progress=Interrupt(1))
+        assert len(builds) == 3
+        resumed = _simulation("line")
+        assert len(builds) == 4
+        resumed.run(path, resume=True)
+    assert len(builds) == 4
+
+
+def test_the_tables_are_released_after_the_first_translation():
+    # Between construction and the first translation the spec's holder keeps the
+    # tables; the realised launch the run keeps holds none. The translation takes
+    # them, and afterwards nothing but the problem keeps their arrays: the roots,
+    # which the problem does not store, are freed.
+    simulation = _simulation("line")
+    spec = simulation.crystal
+    assert spec is not None
+    fields = ("state", "removed_share", "condition", "budget")
+    assert spec.launch_state._fields == fields
+    assert not any(isinstance(value, BranchTables) for value in spec.launch_state)
+    held = spec.handover._tables  # pyright: ignore[reportPrivateUsage]
+    assert held is not None
+    roots = weakref.ref(held.k_z)
+    field_map = held.field_map
+    del held
+    problem = simulation.translate()
+    gc.collect()
+    assert roots() is None
+    assert spec.handover.take() is None
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None and tables.field_map is field_map
+
+
+def test_a_spec_replaced_by_adopted_settings_still_hands_the_tables_over(builds):
+    # Settings that change the transverse boundary replace the spec (through
+    # dataclasses.replace): the copy carries the same holder, so its translation
+    # takes the tables the launch built.
+    simulation = _simulation("line")
+    before = simulation.crystal
+    simulation.settings = _settings(spatial_absorber=False)
+    after = simulation.crystal
+    assert before is not None and after is not None and after is not before
+    assert after.handover is before.handover
+    simulation.translate()
+    assert len(builds) == 1
+    assert after.handover.take() is None
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_a_pickled_simulation_rebuilds_its_tables(kind, builds):
+    # A pickled copy does not carry the tables (they are a large, rebuildable cache):
+    # its translation builds them again, to the same problem bit for bit, and the
+    # original keeps its own for its translation.
+    simulation = _simulation(kind)
+    copy = pickle.loads(pickle.dumps(simulation))
+    assert copy.crystal is not None and copy.crystal.handover.take() is None
+    assert len(builds) == 1
+    copied = copy.translate()
+    assert len(builds) == 2
+    _same_problem(copied, simulation.translate())
+    assert len(builds) == 2

@@ -792,9 +792,9 @@ def test_report_launch_of_a_labelled_member():
 
 
 def test_report_reuses_the_translation(monkeypatch):
-    # The branch tables are built in the launch and once in the translation; the
-    # report reads the translation's and builds none of its own. Before translation
-    # it translates, once, and the run reuses that.
+    # The branch tables are built once, in the launch, and the translation takes
+    # them; the report reads the translation's and builds none of its own. Before
+    # translation it translates, once, and the run reuses that.
     simulation = _line()
     calls = []
 
@@ -812,10 +812,10 @@ def test_report_reuses_the_translation(monkeypatch):
         original = __import__(module, fromlist=["branch_tiles"]).branch_tiles
         monkeypatch.setattr(f"{module}.branch_tiles", counted(original))
     first = simulation.crystal_report()
-    assert len(calls) == 1
+    assert not calls
     problem = simulation.translate()
     second = simulation.crystal_report()
-    assert len(calls) == 1 and simulation.translate() is problem
+    assert not calls and simulation.translate() is problem
     assert first.admitted_share == second.admitted_share == 1.0
 
 

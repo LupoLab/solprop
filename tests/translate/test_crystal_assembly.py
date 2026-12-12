@@ -24,6 +24,7 @@ import math
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -843,3 +844,105 @@ def test_assemble_crystal_refuses_a_custom_absorber_rate(kind):
         tables = crystal_tables_of(problem.route)
         assert tables is not None
         assert np.array_equal(tables.spectral_rate, collar.spectral_rate)
+
+
+# --- branch tables handed over -----------------------------------------------------
+
+
+def _inputs(space: PlaneWaveGrid | FreeGrid) -> tuple[object, ...]:
+    """The six objects the tables are built from, in the order the assembly reads."""
+    return (_MEDIUM, _ORIENTATION, _GRID, space, _FRAME, _THRESHOLDS)
+
+
+def _built(inputs: tuple[Any, ...]) -> crystal.BranchTables:
+    # Any: the record holds the six inputs of the tables, each of its own type.
+    medium, orientation, grid, space, frame, thresholds = inputs
+    return crystal.branch_tiles(
+        medium, orientation, grid, space, frame=frame, thresholds=thresholds
+    )
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_handed_over_tables_give_the_same_problem(kind, monkeypatch):
+    # The tables a launch built, handed to the assembly with the objects they were
+    # built from, are used as they are (none is built again) and give the problem the
+    # assembly builds without them, every array of it to the bit: the tables are a
+    # deterministic function of those inputs.
+    space = _space(kind)
+    tables = _built(_inputs(space))
+    built, built_request = _assemble(kind, space=space)
+
+    def unbuilt(*_arguments, **_keywords):
+        raise AssertionError("the assembly built tables it was handed")
+
+    monkeypatch.setattr(assembly, "branch_tiles", unbuilt)
+    handed, handed_request = _assemble(
+        kind, space=space, branches=tables, branches_inputs=_inputs(space)
+    )
+    assert handed.route.tables.field_map is tables.field_map
+    assert handed.route.tables.admitted is tables.admitted
+    ours, theirs = _walk_arrays(handed, None), _walk_arrays(built, None)
+    assert [name for name, _ in ours] == [name for name, _ in theirs]
+    for (name, mine), (_, other) in zip(ours, theirs, strict=True):
+        assert mine.dtype == other.dtype, name
+        assert mine.shape == other.shape, name
+        assert mine.tobytes() == other.tobytes(), name
+    assert handed.route.tables.anchor_bin == built.route.tables.anchor_bin
+    assert handed.route.tables.beta1 == built.route.tables.beta1
+    assert handed_request.stepper.dz_max == built_request.stepper.dz_max
+    assert handed_request.stepper.dz_init == built_request.stepper.dz_init
+
+
+_NAMES = ("medium", "orientation", "grid", "space", "frame", "thresholds")
+"""The inputs of the branch tables, in the order of ``branches_inputs``."""
+
+_OTHERS: dict[str, tuple[object, object]] = {
+    # Each input's stand-ins: an equal-valued distinct object, and another value.
+    "medium": (biaxial_medium(1.5, 1.6, 1.7), biaxial_medium(1.5, 1.6, 1.75)),
+    "orientation": (
+        CrystalOrientation.from_wave_normal(0.6, 0.4, 0.3),
+        CrystalOrientation.from_wave_normal(0.6, 0.4, 0.31),
+    ),
+    "grid": (
+        FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13),
+        FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1.2e-13),
+    ),
+    "space": (LineGrid(3e-4, 16), LineGrid(3e-4, 32)),
+    "frame": (CrystalFrame.direct(_BETA1), CrystalFrame.direct(1.01 * _BETA1)),
+    "thresholds": (
+        dataclasses.replace(_THRESHOLDS),
+        dataclasses.replace(_THRESHOLDS, cutoff_fraction=0.06),
+    ),
+}
+
+
+@pytest.mark.parametrize("value", ["equal", "different"])
+@pytest.mark.parametrize("name", _NAMES)
+def test_assembly_refuses_tables_built_for_other_inputs(name, value):
+    # The tables belong to the very objects they were built from: a stand-in, even
+    # one equal in value, is refused by name, and the tables are never used. The
+    # assembly runs on a line, so that the space has a stand-in of its kind.
+    space = _space("line")
+    stand_in = _OTHERS[name][0 if value == "equal" else 1]
+    assert stand_in is not _inputs(space)[_NAMES.index(name)]
+    inputs = list(_inputs(space))
+    inputs[_NAMES.index(name)] = stand_in
+    tables = _built(tuple(inputs))
+    with pytest.raises(TranslationError, match=rf"for another {name}\b") as refused:
+        _assemble("line", space=space, branches=tables, branches_inputs=tuple(inputs))
+    assert "the tables are not used" in str(refused.value)
+
+
+def test_assembly_refuses_tables_without_their_inputs():
+    # Tables without the record of their inputs, or a record without tables, or a
+    # record of the wrong length, cannot be checked: refused by name.
+    space = _space("line")
+    tables = _built(_inputs(space))
+    with pytest.raises(TranslationError, match="branches_inputs is missing"):
+        _assemble("line", space=space, branches=tables)
+    with pytest.raises(TranslationError, match="branches is missing"):
+        _assemble("line", space=space, branches_inputs=_inputs(space))
+    with pytest.raises(TranslationError, match=r"six objects.*got 5"):
+        _assemble(
+            "line", space=space, branches=tables, branches_inputs=_inputs(space)[:5]
+        )

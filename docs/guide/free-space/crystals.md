@@ -629,9 +629,10 @@ registers and the nonlinear scratch), which
 operator at 32 B per transverse column and frequency bin, where a run holds 96 B.
 `simulation.estimate().memory` reports the backend's memory ledger, in bytes, before
 running; nothing refuses a run on it. Constructing the simulation already realises the
-launch: it builds the branch tables once, about 1.2 kB per column and bin at a measured
-32 × 32 × 433 size, before any estimate can be asked for, and translation builds them
-again. The peak resident memory, measured one build per process with a baseline process
+launch: it builds the branch tables, about 1.2 kB per column and bin at a measured
+32 × 32 × 433 size, before any estimate can be asked for, and the first translation
+takes those tables rather than build them again (a pickled copy of an untranslated
+simulation builds its own). The peak resident memory, measured one build per process with a baseline process
 subtracted, was about 2.4 kB per column and bin on lines of 32–512 columns and about
 1.9 kB per column and bin plus 0.14 GB on Cartesian grids of 16² to 88² columns:
 1.7–2.3 times the ledger. A step took about 1.35 µs per column and bin, on one machine
