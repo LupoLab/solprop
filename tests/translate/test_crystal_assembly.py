@@ -933,6 +933,22 @@ def test_assembly_refuses_tables_built_for_other_inputs(name, value):
     assert "the tables are not used" in str(refused.value)
 
 
+def test_assembly_refuses_tables_built_for_an_equal_plane_wave_grid():
+    # Of the six inputs' types only PlaneWaveGrid compares by value (the others
+    # compare by identity, so their equal-valued stand-ins above are distinct by any
+    # comparison): tables built for another PlaneWaveGrid, equal to the one given,
+    # are refused all the same. A value comparison would accept them.
+    space, stand_in = _space("plane_wave"), PlaneWaveGrid()
+    assert stand_in == space and stand_in is not space
+    inputs = list(_inputs(space))
+    inputs[_NAMES.index("space")] = stand_in
+    tables = _built(tuple(inputs))
+    with pytest.raises(TranslationError, match=r"for another space\b"):
+        _assemble(
+            "plane_wave", space=space, branches=tables, branches_inputs=tuple(inputs)
+        )
+
+
 def test_assembly_refuses_tables_without_their_inputs():
     # Tables without the record of their inputs, or a record without tables, or a
     # record of the wrong length, cannot be checked: refused by name.

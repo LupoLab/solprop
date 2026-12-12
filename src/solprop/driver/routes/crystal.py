@@ -186,6 +186,11 @@ class _TableHandover:
         self._tables, self._inputs = None, ()
         return None if tables is None else (tables, inputs)
 
+    def give_back(self, taken: tuple[BranchTables, tuple[object, ...]] | None) -> None:
+        """Keep what :meth:`take` returned again, for a translation that failed."""
+        if taken is not None:
+            self._tables, self._inputs = taken
+
     def __getstate__(self) -> dict[str, object]:
         """Drop the tables from a pickled or copied holder."""
         return {"_tables": None, "_inputs": ()}
@@ -1928,7 +1933,8 @@ def crystal_translation(
     tableau, any other as the integrator beside DOPRI5; the collar scheme resolved;
     the steps as adopted. The settings it does not take were refused when the
     simulation was built. The first call on a spec takes the branch tables its launch
-    was realised on (the spec's ``handover``); a later call builds them again.
+    was realised on (the spec's ``handover``), and gives them back if it fails; a later
+    call builds them again.
 
     Parameters
     ----------
@@ -1947,11 +1953,26 @@ def crystal_translation(
     solprop.translate.problem.Translation
         The problem and the request of a fresh run of it.
     """
-    integrator = settings.integrator
-    runge_kutta = isinstance(integrator, RungeKutta)
     # The first translation takes the tables the launch was realised on; any later
     # one (a pickled copy's, or a caller's own) builds them.
     handed = spec.handover.take()
+    try:
+        return _assembled(spec, grid, field0, settings, handed)
+    except BaseException:
+        spec.handover.give_back(handed)  # a retry takes them, rather than build them
+        raise
+
+
+def _assembled(
+    spec: CrystalSpec,
+    grid: FieldGrid,
+    field0: np.ndarray,
+    settings: SimulationSettings,
+    handed: tuple[BranchTables, tuple[object, ...]] | None,
+) -> Translation:
+    """Return :func:`crystal_translation`'s assembly, given the tables taken or none."""
+    integrator = settings.integrator
+    runge_kutta = isinstance(integrator, RungeKutta)
     return assemble_crystal(
         grid,
         spec.space,

@@ -651,7 +651,9 @@ report prints the sum and the limit.
 Constructing the simulation realises the launch: it builds the branch tables, about
 1.2 kB per column and bin at a measured 32 × 32 × 433 size, before any estimate can be
 asked for, and the first translation takes those tables rather than build them again (a
-pickled copy of an untranslated simulation builds its own). The peak resident memory,
+pickled copy of an untranslated simulation builds its own). Until then a constructed
+simulation holds them, 65 B per column and bin beside its 32 B launch state, which counts
+when many simulations are built before any is run. The peak resident memory,
 measured one build per process with a baseline process subtracted, was about 2.4 kB per column and bin on lines of 32–512 columns and about
 1.9 kB per column and bin plus 0.14 GB on Cartesian grids of 16² to 88² columns:
 1.7–2.3 times the ledger. A step took about 1.35 µs per column and bin, on one machine

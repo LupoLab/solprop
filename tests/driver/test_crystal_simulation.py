@@ -1443,6 +1443,29 @@ def test_a_spec_replaced_by_adopted_settings_still_hands_the_tables_over(builds)
     assert after.handover.take() is None
 
 
+def test_a_failed_translation_gives_the_tables_back(builds, monkeypatch):
+    # A first translation that raises after taking the tables leaves them in the
+    # holder: the retry takes them and builds none, and empties the holder.
+    failures = [RuntimeError("an assembly made to fail once")]
+    assemble = crystal_route.assemble_crystal
+
+    def failing_once(*arguments, **keywords):
+        if failures:
+            raise failures.pop()
+        return assemble(*arguments, **keywords)
+
+    monkeypatch.setattr(crystal_route, "assemble_crystal", failing_once)
+    simulation = _simulation("line")
+    spec = simulation.crystal
+    assert spec is not None
+    with pytest.raises(RuntimeError, match="made to fail once"):
+        simulation.translate()
+    assert spec.handover._tables is not None  # pyright: ignore[reportPrivateUsage]
+    simulation.translate()
+    assert len(builds) == 1
+    assert spec.handover.take() is None
+
+
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
 def test_a_pickled_simulation_rebuilds_its_tables(kind, builds):
     # A pickled copy does not carry the tables (they are a large, rebuildable cache):
