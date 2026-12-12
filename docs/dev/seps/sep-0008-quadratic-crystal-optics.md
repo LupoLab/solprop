@@ -4693,8 +4693,8 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
   c2a6678c, 8d8a9e5f, 544afcb3, a05396c6) belong to a later part of this report.
 - Files changed: `solprop.crystal` (`thresholds.py` and `frame.py`, new; `labels.py`,
   whose plane-normal refusal is `PlaneNormalRequiredError`, and `__init__.py`'s
-  exports), `solprop.grid` (`PlaneWaveGrid`), `solprop.exceptions` (`PlaneNormalRequiredError`),
-  `solprop.translate` (`crystal_tables.py`, `crystal.py` and `crystal_assembly.py`, new;
+  exports), `solprop.grid` (`PlaneWaveGrid`), `solprop.exceptions`
+  (`PlaneNormalRequiredError`), `solprop.translate` (`crystal_tables.py`, `crystal.py` and `crystal_assembly.py`, new;
   `routes.py`, `problem.py`, and `linop.walk_off_buckets`), the reference backend's
   `_refuse_unsupported` (one case), the frozen seam tables of
   `tests/backends/test_driver.py`, the design pages `kernel-contract.md`, `backends.md`
@@ -4979,8 +4979,9 @@ need. Part I is unchanged.
   the grid. On grids of many tiles the full-volume terms set it instead. Measured after
   the corrections below with `tracemalloc`, on Cartesian grids of the builder's spacing
   and crystal with 129 bins and an empty launch, counting the launch: 841 B per sample
-  on 16 × 8 columns (809 B beside the launch, as above), 677 B on 64 × 64, and 322 B on 128 × 128, 256 × 128 and 512 × 256
-  ($2.1\times10^6$ to $1.7\times10^7$ samples, 0.65 to 5.2 GB). Step by step at
+  on 16 × 8 columns (809 B beside the launch, as above), 677 B on 64 × 64, and 322 B on
+  128 × 128, 256 × 128 and 512 × 256 ($2.1\times10^6$ to $1.7\times10^7$ samples, 0.68
+  to 5.4 GB, or 0.63 to 5.1 GiB). Step by step at
   128 × 128, not counting the caller's launch but counting the problem's 32 B copy of
   it: the tables' tiles reach 234 B, the operator's construction 257 B, the compilation
   of the responses 274 B, and the validation 290 B, the problem's 242 B held plus the
@@ -5092,8 +5093,8 @@ wave's column weight `ones(n_columns)` (one column); a column weight dropped fro
 plane wave's energy (weight 1); a quadrature branch phase in the energy test (an
 orthogonal pair's energy does not depend on it); the off-mask case's cutoff fraction
 0.85 for 0.9 (still a valid off-mask case; its counts are not pinned); `crop_scale`
-against `1 / pad_scale` (equal by definition). Not distinguishable on the plane wave by construction: a transposed index
-in the prefactor check (one column); the line and Cartesian kinds carry it. Three
+against `1 / pad_scale` (equal by definition). Not distinguishable on the plane wave by
+construction: a transposed index in the prefactor check (one column); the line and Cartesian kinds carry it. Three
 mutants that had survived now fail: the cone's mask term taken with $n_{\rm lo}$, the
 reference index taken at the grid's $\omega_0$ for a branch frame, and the split
 collar's width taken as the wider edge. Coverage: `thresholds.py`,
@@ -5175,6 +5176,463 @@ its test files were edited but not committed when the run began): the full suite
 - **The memory ledger.** The extension procedure of `kernel-contract.md` §10 asks a
   route addition to update the memory ledger (`backends.md` §8, `backends/memory.py`);
   that belongs to the backend part of this report.
+
+#### The reference pass
+
+This part was drafted by Opus 5.5 (AI) from the commits, the tests and the measurements
+recorded while the work was done, with the numbers marked "re-measured" below rechecked
+by a probe or a test run when this record was written; every other number is as
+reported when its test was written or last changed. It is for the author and the
+maintainers to check. Section numbers (§) and test identifiers are those of Part I as
+revised on 2026-12-11.
+
+##### Scope
+
+- The reference backend's execution of the crystal route, which *The seam* left refused:
+  the quadratic source pass (§6.7), its dispatch and integrators (§6.4 items 3 and 5,
+  C4, C6), the sample mask $M$ and the absorbers on the branch amplitudes (§4.5, §6.5),
+  the memory ledger and the node chunk (§6.8), the off-mask diagnostic (§5.6) and the
+  energy functions (§4.4, §6.6), with the validation rows of §7 that need no statistic.
+  Implemented on 2026-12-11 and 2026-12-12 by Opus 5.5 (AI) for Chris Brahms, the
+  contributor revising this SEP. The native backend still refuses the route by name;
+  statistics, output and the public entry point are later parts.
+- Commits: 0c9aec45, 5a1faf73, 60ed8019, c2a6678c, 8d8a9e5f, 544afcb3, a05396c6,
+  9dc22223, b3ab45fe, 9b266442, 607bc34b, f25f4e67, 9ec7f29c (the pass, the mask and
+  absorbers, the ledger and the diagnostic); 975d4c40, 4acb8e73, ea11e2b4, 8c4551d0,
+  96ebdfd4, 54c12f1b, 14e204da, 22e04221 and cb2e8e66 (the validation tests and their
+  helpers); 6f368378, e07a98b0 and 89e72ea0 (small corrections and the design pages);
+  then this record. They interleave with commits of *The seam*.
+- Files changed: `nonlinear/quadratic.py` (`contract_quadratic`) and its package's
+  exports; in the reference backend `crystal_pass.py` (new), `source.py`,
+  `workspace.py`, `backend.py`, `statistics.py`, `session_parts.py` and
+  `passes/stepping.py` (`apply_sample_mask`); in the shared backend modules
+  `ledger.py` (`source_absent`), `records.py` (`collar_rests`), `node_chunk.py`
+  (`crystal_node_bytes`) and `memory.py` (the generic pass rows); one docstring of
+  `translate/crystal.py`; the design pages `backends.md`, `architecture.md` and
+  `kernel-contract.md`; the layers and stage figures; changelog fragments. Nothing in
+  `crystal/`, `driver/`, `output/` or `native/` changed, and no frozen seam table.
+- Size: `crystal_pass.py` holds 937 lines; the other source modules gained about 290
+  lines net. The new and extended test files and helpers hold about 5600 lines
+  (`tests/backends/test_crystal_*.py`, `crystal_runs.py`, and additions to
+  `tests/nonlinear/test_quadratic.py`).
+- **The proposal is still not accepted** (Q12).
+
+##### Delivered
+
+- `nonlinear.quadratic.contract_quadratic(d, field)`: the unchecked contraction core,
+  components on axis −2 and time last, so a node chunk contracts without a transpose
+  copy; it holds the six products and the output, 9 `n_t` reals above its input.
+  `quadratic_polarisation` is now "check, move the axis, call the core".
+- `backends.numpy_ref.crystal_pass`:
+  - `CrystalPass(problem, *, node_chunk)`, built once per run by the workspace, with
+    `polarisation`, `project`, `evaluate`, `absorber_term`, `mask_shares` and the
+    property `absorbing`;
+  - `MaskShares(below, above, off_mask, on_mask)` and its `total`;
+  - `crystal_energy(state, tables, weights)` and `off_mask_energy(state, tables,
+    weights)`, in J, J/m or J/m², which refuse a state or weights of another shape than
+    the tables' samples;
+  - `CRYSTAL_LEDGER_ROWS` and `crystal_ledger(problem, *, node_chunk, absorbing)`.
+- `passes.stepping.apply_sample_mask(state, admitted)`, the two-dimensional mask;
+  `apply_hard_mask` keeps its one-dimensional annotation.
+- `node_chunk.crystal_node_bytes(n_to)` = `96 n_to + 48 (n_to // 2 + 1)` B, which both
+  the ledger and the node-chunk planner use.
+- The reference backend executes the route on the plane wave, a line and a Cartesian
+  grid: the dispatch to the pass comes first in `StageSource.evaluate`; the mask is
+  applied at load, after every accepted step and on every branch of the split absorber
+  through `NumpyWorkspace._crystal_mask`; DOPRI5 and the other Runge–Kutta tableaux and
+  `LowStorageRungeKutta` run; `Multistep` is refused by name ("numpy_ref does not run
+  the {kind} crystal route with a multistep integrator"); `source_absent` and
+  `collar_rests` are false on the route; the statistics buffer is empty and a non-empty
+  statistics request is refused; the export makes no power conversion.
+- Test helpers, `tests/backends/crystal_runs.py`: `crystal_case`, `with_method`,
+  `quasi_cw_launch`, `nonlinear_grid`, `run_final`, `band`, `branch_signal`,
+  `peak_amplitude`, `peak_ratio`, `centroid`, `second_moment` and `energy`. They
+  reconstruct fields with NumPy alone, independently of the pass.
+
+##### Choices where Part I is silent or needs changing
+
+Each is listed with what Part I says, what the build does and the wording Part I would
+need. Part I is unchanged.
+
+1. **The pass's home and its dispatch (§6.1, §6.7, C6).** Part I places the pass in the
+   backend and names the predicates of C6. The pass is one module of the reference
+   backend, `crystal_pass.py`, which owns no physics: it reads the tables, the prefactor
+   and the contraction core. Its dispatch precedes every other branch of the stage
+   source, because the general path and the free-space path both read a single response
+   stage as "no nonlinearity", and a crystal problem has exactly one; without it the
+   source would be silently zero (the plane-wave SHG test fails on that mutant). Wording
+   for C6: "a backend's check for a single response stage, read as no nonlinearity,
+   must come after the crystal dispatch".
+2. **The contraction core is public and unchecked (§4.1, §6.1).** `contract_quadratic`
+   sits beside `quadratic_polarisation` in layer P and validates nothing, so no check
+   runs in a stage. `quadratic_polarisation` now goes through it: against the previous
+   implementation its results differ by at most 1.5 eps on very small inputs, are
+   bit-identical on larger C-ordered ones, and differ by up to 3e-14 relative for
+   Fortran-ordered input, on which the old result depended (as *The seam* noted). Part I
+   needs no change.
+3. **The scratch (§6.8).** One component-major complex array `(3, n_modes, n_omega)`,
+   48 B per (column, bin), as §6.8's 1.5 state volumes. Its transverse transforms run in
+   place (`out=`); an assigned `ifft2` holds two component volumes (32 B per sample)
+   while it computes, so §6.8's figure holds only with the in-place form. The projection
+   adds a 32 B result beside it, which §6.8 does not count. Wording for §6.8: "1.5 state
+   volumes of scratch, transformed in place, and one state volume of projection".
+4. **The mask (§4.5, §6.5).** $M$ is `tables.admitted` over both branches, applied by a
+   new pass function wherever the free routes apply the active band: at load, after
+   every accepted step, on every branch of the split absorber and on the in-stage
+   absorber term. The existing one-dimensional `apply_hard_mask` is not widened, which
+   would weaken its check on every other route. Part I needs no change.
+5. **Absorbers on the branch amplitudes (§6.5).** The node collar is an in-stage term
+   under both absorber schemes, as on the free routes; the temporal collar is in-stage
+   under the `"nonlinear"` scheme and on the coarse grid once per accepted step under
+   `"split_step"`; the plane wave, which has no node collar, takes the split's modal
+   branch and then $M$. The temporal product is per laboratory node, not per transverse
+   column (*Findings*).
+6. **The temporal collar never rests (§6.5, SEP 21 D15).** `collar_rests` is false on
+   every crystal kind, so the temporal collar term stays in every stage, as SEP 21
+   requires for the Cartesian, line and planar routes; the plane wave would otherwise
+   qualify through `geometry is None`. Part I is silent. Wording for §6.5: "the temporal
+   collar is evaluated in every stage on every crystal kind".
+7. **The multistep integrator is refused (§6.8, §11).** Part I measures the Runge–Kutta
+   march and does not say whether the multistep integrator runs. The reference refuses
+   `Multistep` on this route by name: its delivered set of carrier frames and the test
+   for an absent source were written for scalar routes, and admitting it needs parity
+   tests that this part does not have. `LowStorageRungeKutta` runs, with one parity test
+   against DOPRI5. Wording for §11: "Phase 1 runs the Runge–Kutta tableaux and the
+   low-storage march; the multistep integrator is refused by name until its own tests".
+8. **`"auto"` under the low-storage march (§6.4 item 3, C4).** A departure (*Findings*).
+9. **Statistics stay refused (§6.5, V-E6).** This part builds no statistic, so the
+   translation's refusal of every statistic stands. The backend gets only what a run
+   with none needs: the statistics' power-weight buffer is empty on every crystal kind
+   (it would otherwise be allocated on the plane wave, which has no geometry) and
+   `ReferenceStatistics.collect` refuses a non-empty request. Tests read planes through
+   an export and compute energies with `crystal_energy`.
+10. **Export (§5.6).** A crystal state exports with factor 1 (the amplitudes are
+    equal-flux already) and, under `optics=True`, the usual `(−1)^k` conjugate; on the
+    plane wave the export would otherwise ask for a power weight and refuse. Part I needs
+    no change.
+11. **The diagnostic is computed on request (§5.6, §6.5).** `CrystalPass.mask_shares`
+    reruns the pass on one state and returns four sums of
+    $\nu_m w|\widetilde P_k|^2$ over the un-cropped fine spectrum, with $\nu_m$ 1 at the
+    zero and Nyquist bins and 2 elsewhere, and $w$ the node weight out of band, the column
+    weight in band; they add to $n_{to}\sum_{\rm nodes}w\sum_t\sum_kP_k(t)^2$. Unit:
+    (C/m²)² times the transverse measure, meant as ratios. No stage calls it, and it is
+    not in the ledger. Its output, threshold and warning are a later part's; Appendix E
+    gives the threshold no value. See *Findings* for what the shares measure.
+12. **The `absorbed_energy` hook (§6.6).** `crystal_energy`, `off_mask_energy` and
+    `CrystalPass.absorber_term` are public, and the workspace forms the unmasked state
+    before it applies $M$ in one private method, the single place where a later part adds
+    the accounting. No accounting is done in this part.
+13. **The ledger (§6.8).** Seven rows named on every route and zero off a crystal route:
+    the stage's buffers `crystal_scratch` (48 B per sample), `crystal_node_buffers`
+    (`min(node_chunk, n_modes)` times `crystal_node_bytes`), `crystal_projection` (32 B)
+    and `crystal_absorber` (32 B when an absorber acts in-stage), then the held
+    `crystal_tables` (the field map 48 B, the mask 1 B and the small vectors),
+    `crystal_operator` (96 B) and `crystal_prefactor` (64 B). The generic pass's rows are
+    zero on the route, since the crystal pass allocates none of them; they were 318 B per
+    sample of phantom rows before. Every counted array is held and C-contiguous, so its
+    `nbytes` is resident (asserted). No row is needed for a component transient: the
+    transforms run in place. The operator row assumes the constant representation,
+    the only one translation admits on this route. This also satisfies the memory-ledger
+    clause of the extension procedure of `kernel-contract.md` §10, which *The seam* left
+    to this part.
+14. **The node chunk (§6.8).** The planner sizes a crystal column at
+    `crystal_node_bytes(n_to)`, 15 `n_to` reals: the source pass's three field
+    components, six products and three polarisation components, and three fine spectra
+    that the measurement shows are not live at the peak. The free route's inventory
+    assumes two components; a crystal column is 120 `n_to` B against its 640 `n_to` B, so
+    an explicit budget admits about 5.3 times the chunk. The absorber term's node buffers
+    are smaller and never live beside the source pass's. Part I needs no change.
+15. **V-L1's width on its own grid (§7).** On the builder's 16-column grid the Rayleigh
+    range dwarfs the crystal, so the width is tested on a 64-sample line with a 40 µm
+    waist over 1 mm. A 15 µm waist is cut by the product box (the grid's window is
+    600 µm, spacing 9.4 µm) and misses the variance law by 7.2 %; the miss scales as the
+    inverse window (3.7 % at 1200 µm, 1.9 % at 2400 µm), a periodic-window effect of the
+    hard spectral edge.
+
+##### Findings
+
+- **The temporal absorber acts per laboratory node, not per transverse column (§6.5
+  item 3).**
+  - *Part I.* "It is applied to each branch's amplitude in time, per transverse column."
+  - *The build found.* The two are not equivalent on a field grid. A node's one-sided
+    spectrum is that of a real signal, so $\alpha(t)$ couples its positive and negative
+    frequencies correctly; a stored column's signal, completed as if it were real, pairs
+    $\omega$ at $\mathbf q$ with $-\omega$ at $\mathbf q$, where the correct partner is
+    $-\omega$ at $-\mathbf q$. On random states over every bin the per-column term departs
+    from the per-node one by 8.1e-4 (line) and 9.1e-4 (Cartesian) relative; with content
+    in the lowest 8 active bins, by 1.40e-3 and 1.47e-3; on a 1030 nm launch by 1.6e-14.
+    The departure sits where $\alpha$'s bandwidth reaches across zero frequency.
+  - *What the build does.* Per node, with the transverse transforms taken even without a
+    node collar (about 9 % of a stage with a temporal absorber only). A test holds the
+    per-node term to 2.1e-16 against a bound of 5.9e-12 and asserts that the per-column
+    form departs by more than 1e6 times the bound.
+  - *Proposal for the authors.* In §6.5 item 3, "per laboratory node (after the inverse
+    transverse transform), never per stored column".
+- **`"auto"` under the low-storage march tabulates one volume (§6.4 item 3, C4).**
+  - *Part I.* "On this route `"auto"` resolves to `"recompute"`", with no exception.
+  - *The build.* Under the Runge–Kutta tableaux `"auto"` resolves to `"recompute"`, as
+    Part I says (before, the reference would have resolved it to `"tabulate"`, six
+    exponent volumes, and nothing refused its own resolution). Under
+    `LowStorageRungeKutta` `"auto"` keeps its existing rule, `"tabulate"` for a constant
+    operator: one held volume of $\exp(hD/2)$, 32 B per sample, which
+    `low_storage_flows` (the ledger rule that native's admission shares) already assumes
+    for every constant operator.
+  - *Cost of Part I's rule.* Either `_propagator_mode` and `low_storage_flows` change
+    together for this route (one more exponential per stage under the low-storage
+    march), or the low-storage march is refused on the route.
+  - *The test that states it.* `test_crystal_low_storage_auto_tabulates_one_flow_volume`:
+    the ledger's `propagators` row is one state volume under the low-storage march with
+    `"auto"`, two under DOPRI5. The low-storage march agrees with DOPRI5 to 2.2e-13
+    (second-harmonic band, 64 steps), and its tabulated and recomputed forms to 1.4e-23.
+  - *Proposal for the authors.* In §6.4 item 3 and C4: "`"auto"` resolves to
+    `"recompute"` under the Runge–Kutta tableaux and to `"tabulate"`, one volume of
+    $\exp(hD/2)$, under the low-storage march", or decide the other rule.
+- **Content off $M$ is exactly zero (V-E1, §4.5).** V-E1 asks that content placed off
+  the mask "decays". In a run it never exists: translation refuses a launch off $M$, and
+  $M$ is applied at load, after every accepted step, after the split collar and on the
+  in-stage absorber term, so the operator's cap off $M$ is never exercised by a run. The
+  tests place content off $M$ by handing a state to the workspace and find it exactly zero
+  after each of these, and the source and the absorber term exactly zero off $M$.
+  Proposal: V-E1's reference reads "is not driven and is removed exactly at load and at
+  each accepted step".
+- **The mask diagnostic's shares (§5.6, §6.5).**
+  - *Part I.* The diagnostic records $\widetilde{\mathbf P}$ below the band, above it and
+    beyond the cutoff in $\mathbf q$, relative to the part on $M$; whether it warns is
+    decided from Phase 1's measurements.
+  - *The build found.* Shares of $\sum|\widetilde P|^2$ are dominated by optical
+    rectification. For one narrowband carrier, below : on-mask = 2.0 (2/3 of the total
+    below the band, 1/3 at $2\omega$); on random states on $M$, 1.8 to 3.5. So a warning
+    on the below-band share, or on below, above and off-mask together, would fire on
+    every run. Only the in-band off-mask share relative to the on-mask one is
+    informative: 0.082 (line) and 0.113 (Cartesian) of the total on the builder's
+    off-mask configurations, 0.31 of the in-band source in the V-E5 off-mask case.
+  - *A weighting that would make the others informative.* The source is
+    $-i\omega\widetilde P/(2\varepsilon_0c)$, so shares of $\omega^2|\widetilde P|^2$
+    measure what drives the field: for one 1030 nm carrier, below : on-mask = 1.8e-5; for
+    1030 and 515 nm together, below : on 3.7e-5 and above : on 6.5 (one probe each).
+  - *Also.* χ⁽²⁾ of a single carrier has content only at zero frequency and $2\omega$ at
+    first order, so a test expecting content above the band from one pulse cannot be
+    met; the test of the diagnostic adds a 515 nm pulse, which puts $3\omega$ and
+    $4\omega$ above the band (shares 4/9, 5/18, 0, 5/18, met to about 1e-16).
+  - *What the build does.* The diagnostic is unweighted, as §5.6 defines it.
+  - *Proposal for the authors.* Define the shares with the weight $\omega^2$, or state
+    that only the off-mask share is read.
+- **Memory (§6.8).** Per sample, that is per column and bin, as built and measured on
+  the builder's grids (`tracemalloc` and the ledger's `nbytes`):
+
+  | Item | §6.8 | Built |
+  |---|---|---|
+  | State | 32 B | 32 B |
+  | Tables | 48 B | 49 B (the mask 1 B), plus small vectors |
+  | $D$ | 96 B | 96 B; 160 B while built |
+  | Prefactor | — | 64 B (two held copies) |
+  | Launch (`problem.initial`) | — | 32 B, held for the run, in no route's ledger |
+  | Stepper, DOPRI5 recompute | about 9 state volumes | 11 rows beside the state (7 stages, 2 accumulators, 2 propagators), 352 B |
+  | Nonlinear scratch | 48 B | 48 B, transforms in place |
+  | Projection | — | 32 B |
+  | In-stage absorber term | — | 32 B when one acts |
+  | Node buffers | — | per node, 96 `n_to` B measured, 120 `n_to` B counted |
+
+  - The design-time model `crystal.crystal_memory` omits 129 B per sample of held
+    arrays (the operator's coefficients 64 B, the prefactor 64 B, the small tables about
+    1 B) and the pass's projection and absorber rows, and refuses the plane wave
+    (`transverse_axes` must be 1 or 2), so §6.8's plane-wave row has no model. Where the
+    two count the same allocation (state, stepper, scratch) they agree exactly.
+  - *Scaled to 256 × 256 columns and 4096 bins* ($2.68\times10^8$ samples): the problem's
+    arrays, launch included, are 241 B per sample, 64.7 GB, against the model's 80 B
+    (tables and operator), 21.5 GB; the ledger's rows for DOPRI5 with an in-stage absorber
+    are 705 B per sample, 189 GB; under an 8 GB node budget the planner takes 3856 nodes
+    per pass (17 passes), 7.6 GB of node buffers, so the run needs about 197 GB in all.
+    (Arithmetic on the ledger's formulas, rechecked for this record; the chunk from
+    `crystal_node_bytes(16380)` = 1965648 B per node.)
+  - On the builder's grids one stage's absorber term and evaluation peak at 0.77 (plane
+    wave), 0.67 (line) and 0.81 (Cartesian) of the ledger's stage rows plus the returned
+    derivative.
+  - *Proposal for the authors.* Add the prefactor, the projection, the absorber term,
+    the launch and the operator's construction peak to §6.8's table, give the stepper as
+    eleven volumes beside the state, and replace the model's operator figure (or retire
+    the model for the ledger, as its docstring anticipates). The model itself was not
+    changed.
+- **The transverse Nyquist row and column (§4.5, §6.7).** They lie outside the product
+  box, so a launch never populates them, but a nonlinear run does: in a probe (8 × 8
+  columns, half-width 300 µm, $d_{22}=2$ pm/V with $d_{32}=d_{24}=1$ pm/V, a random
+  launch at 1e7 V/m per sample on $M$ and in the box, one 100 µm step) 9.8e-11 of the
+  energy reached them. The tables solve one alias there ($+\pi/\Delta x$), so the physics
+  on those samples is not invariant under a 90° turn of crystal and beam: the turned run
+  departs by 1.4e-2 on those columns (laboratory spectrum) against about 1e-11 on every
+  other column. A probe result, not a committed test; whether it matters for a user is
+  an inference **[CJ]**: the content there is second order and small. Proposal: say in
+  §6.7 that the Nyquist samples carry one alias, or exclude them from $M$.
+- **The branch frame's group delay limits a delay comparison.** $\beta_1$ of a branch
+  frame is a centred difference with a relative step of 1e-5 (*The seam*, choice 3), so
+  its rounding is about 2e-11 relative (2.06e-11 measured on the ordinary branch). A
+  relative delay $\Delta n/n$ amplifies it by $n/|\Delta n|$: V-L2 in the ordinary frame
+  ($n/\Delta n=91$) measures 1.9e-9 against the closed form, and 3.6e-13 with a direct
+  frame. A test of a delay to better than about 2e-11 $n/|\Delta n|$ needs a direct
+  frame. Part I needs no change; §4.8 could state the frame's precision.
+- **Quasi-continuous references at the pulse peak (§4.11, V-N1, V-N4).** The source
+  carries each bin's own frequency, so the second-harmonic amplitude at the peak of a
+  Gaussian pulse carries a bandwidth term $4\ln2/(\tau^2(2\omega)^2)$ (9.2e-6 at 150 fs
+  and 1030 nm in fluence), and with mismatch and walk-off a first-order cross term up to
+  1e-4. Manley–Rowe at the peak time slice holds only to that order (−4.3e-5 measured at
+  $\Gamma L=1$), while the pulse energy is conserved to the stepper's error (4.4e-13). A
+  row written with 1e-6 at the peak needs the pulse factor or a pulse-integrated
+  statement; the tests derive the factor and hold the residual to 1e-5 or better.
+- **Energy drift of the fixed-step fifth-order scheme (V-E5).** In both V-E5 cases the
+  drift falls by about $2^7$ per halving of the step over the tested range, where the
+  phase rates times the step are 0.3 to 2 (below-band case: 4.3e-7, 3.7e-9, 2.8e-11,
+  1.9e-13 at 16, 32, 64, 128 steps). That this is pre-asymptotic behaviour of the scheme
+  on the interaction picture's oscillating coefficients, not its asymptotic order, is an
+  inference from a coupled-wave model. A conservation defect would leave a
+  step-independent floor; none is seen down to 2.4e-14.
+- **The temporal window and exact conservation.** The pass multiplies $\mathbf P$ by the
+  fine temporal window, as the free-space pass does. A windowed $\mathbf P$ is not the
+  gradient of a cubic, so the source conserves energy exactly (V-M6 in total, V-E5) only
+  for a field that vanishes where the window is below one. The tests assert the launch's
+  support there first: below 1.6e-7 of the peak in V-E5 and 3.0e-16 in the V-M6 run (the
+  transform's floor). Part I needs no change; §4.4 could say so.
+- **Results depend on the node chunk at rounding level.** `scipy.fft` transforms batched
+  rows in pairs and an odd row by another path, whose last bits differ, so a source
+  computed with another node chunk agrees to within a transform pair's bound (1.4e-16 to
+  2.2e-16 relative measured, against 1e-12), not bit for bit. Equal chunks give
+  identical bits; a resume under another memory budget is not bit-identical. This is
+  consistent with SEP 25; the free route has no chunk-invariance test either.
+- **Grid constructors take half-widths.** `LineGrid(300e-6, ...)` and
+  `FreeGrid(300e-6, ...)` are 600 µm windows. A note for whoever writes the examples; the
+  test grids' docstrings now say so.
+- **The time grids of the nonlinear tests.** With the second harmonic of 1030 nm in band
+  and pulses of 150 to 400 fs, `n_t` ≤ 2048 is not reachable: the tests use `n_t` = 2560
+  (1 ps window, `n_to` = 5120) and 5120 (2 ps, 10240); the active band runs from 409 nm to
+  5908 nm and 5953 nm respectively (re-measured). A run with $d=0$ still pays the full
+  pass per stage, so the linear tests take one step.
+
+**A defect in shared code, found and not changed.** The reference backend's Runge–Kutta
+engine (`backends/numpy_ref/engines.py`, its `_trial` attribute) keeps the previous
+trial's end state and stages referenced while the next trial is computed, eight state
+volumes for DOPRI5. A free-space Cartesian run with the adaptive fifth-order scheme peaks
+at 33.6 state volumes against a memory-ledger total of 18.0 (25.6 with the held trial
+cleared at the start of a trial, in a probe). The crystal route inherits it: a whole
+Cartesian crystal run on the builder's grid, with a node chunk of 4, peaked at 27.5 state
+volumes against 15.0 in its rows. Measured on the code as it was before this work too;
+it is reported for an issue, not patched here.
+
+##### Part I and *The seam* against the code
+
+1. §6.8 and the model `crystal_memory` count the operator as one volume and no
+   prefactor; the build holds 160 B per sample beyond the state and tables: *Findings*,
+   memory.
+2. `crystal_memory` cannot model the plane wave, so §6.8's plane-wave case has no model:
+   *Findings*, memory.
+3. The reference's general path and its free-space shortcut both read a single response
+   stage as no nonlinearity, which on this route is false: choice 1.
+4. `apply_hard_mask` and the free route's absorber term take a one-dimensional mask;
+   $M$ is two-dimensional: choice 4.
+5. `source_absent` (backends' ledger) would call a crystal problem source-free, which
+   feeds the multistep engine and the memory rows: it is false on the route.
+6. The statistics' power-weight buffer is allocated whenever there is no geometry, the
+   plane wave included, and the export asked the plane wave for a power weight it does
+   not have: choices 9 and 10.
+7. The node-chunk planner sized Cartesian columns for two components; the pass has three
+   and six products: choice 14.
+8. V-N7's note 3 wants a step controller that resolves the weak band; without step
+   statistics only a fixed-step version can be checked (*Verification*, V-N7).
+9. *The seam*'s degeneracy cone covers the whole stored grid, so generated light outside
+   the product box meets valid branch labels; this part relies on that only through the
+   mask and the field map (and see the Nyquist finding).
+10. The temporal window makes $\mathbf P$ not the gradient of a cubic: *Findings*.
+11. `n_t` ≤ 2048 cannot hold with the second harmonic in band and these pulses:
+    *Findings*.
+
+##### Verification
+
+**Tests, their references and measured errors.** "Measured / tolerance" gives the
+departure and the bound in the test's own measure, as reported when the test was written
+or last changed; every test passed again in the branch check below. Grids: the builder's
+(129 bins, `n_to` = 512; plane wave, 16-column line, 16 × 8 Cartesian, half-width 300 µm,
+and their off-mask configurations on a 2.5 µm half-width) unless a row says otherwise;
+the nonlinear rows on the plane wave with `n_t` = 2560 or 5120. Media are synthetic
+uniaxial crystals with constant or one-pole indices and tensor elements of 2 pm/V (test
+values); the thresholds are test values (Appendix E sets none). Times are one test's call
+on a laptop shared with other jobs, under `-n 4`.
+
+| Row | Case and regime | Reference | Measured / tolerance | Time, tier | Not covered |
+|---|---|---|---|---|---|
+| V-A1 (core) | `contract_quadratic` on a random Kleinman tensor, field (4, 3, 16); one mixed Voigt element | The triple sum in exact rational arithmetic; $P_x=4\varepsilon_0E_xE_z$ | 0.169 of 8 eps elementwise; within 6u | < 0.01 s, fast | — |
+| Pass | One evaluation on each kind, random state on $M$, and on the off-mask configurations (27 to 31 % of $\lVert\widetilde P\rVert$ in band on samples off $M$) | A brute-force evaluation on the whole fine grid (inverse transverse, then temporal) | 3.2e-16 to 3.9e-16 normwise against 4(fft bound($n_{to}$) + fft bound($n_{\rm modes}$)), 5.4e-5 to 7.7e-5 of it | ≤ 0.6 s, fast | — |
+| Node chunk | Chunks of 1, 2, 3 and all nodes | All nodes; the same chunk twice | 1.4e-16 to 2.2e-16 against fft bound($n_{to}$) ≈ 1e-12; identical bits for equal chunks | ≤ 0.6 s, fast | Other platforms' SIMD pairing |
+| V-M5 (pass) | Each kind | $-i\,{\rm crop}$ × `source_map` (§6.4) | 0.21 / 0.23 / 0.31 of 8 eps elementwise; exactly 0 off $M$ | fast | — |
+| V-M6 (pass) | Each kind, random state on $M$ | $\varepsilon_0c\sum_j{\rm Re}(a_j^*S_j)=(\omega\,{\rm crop}/2){\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample; its total zero for a Kleinman tensor | Per sample 0.09 / 0.13 / 0.18 of 16 eps of the six summands; total 2.6e-18 to 7.3e-18 of the magnitudes against 1.02e-12 | fast | A windowed $\mathbf P$ (see *Findings*) |
+| V-M6 (run) | Through `NumpyWorkspace.nonlinear`, Cartesian 8 × 4, 1030 nm pulses on both branches and a 515 nm extraordinary seed, $d_{22}$, $d_{12}=d_{26}$ and further elements | As above | Per sample 0.18 of the bound; total 9.1e-18 of the magnitudes against 1.6e-12; a non-Kleinman change of 1e-9 of the largest element caught on nine coupled Voigt elements | 0.7 s, fast | Kerr; the line; absorbers; elements the populated fields barely reach; diagonal elements (their own Kleinman partners) |
+| V-M3 (run) | Diagonal biaxial 1.60/1.70/1.80, $d_{11}$, plane wave at $\mathbf q=0$, 150 fs, 20 µm, undepleted ($x$ = 1.2e-4), 2 ps window | The scalar undepleted SHG law with $n=1.6$, $d_{\rm eff}=d_{11}$ in physical form, times the exact depletion factor | 3.3e-13 in intensity, 6.8e-14 rad in phase, against 1e-10 | 0.4 s, fast | $\mathbf q\ne0$ |
+| Dispatch | Plane wave, $d_{22}$, 1030 nm 150 fs | Undepleted SHG energy with the derived bandwidth (+9.2e-6) and depletion (−1.77e-7) factors and an independent coupling | −1.25e-11 against 1e-9 | fast | — |
+| Linear run | Each kind, $d=0$, both branches | $\exp(DL)$ of the launch | About 1e-2 of the elementwise bound (8 steps × 7 × 4 eps + 4 eps max$\lvert{\rm Im}\,\phi L\rvert$), as first reported | ≤ 0.4 s, fast | — |
+| Integrators | DOPRI5 and `LowStorageRungeKutta` (auto, tabulate, recompute) on the plane-wave SHG case, 64 steps; `Multistep` | Each other | 2.2e-13 against 2.2e-11; 1.4e-23 against 5.7e-14; the refusal by name | ≤ 0.7 s, fast | The adaptive controller under the low-storage march |
+| V-L1 | Uniaxial 1.66/1.55 at $\theta=0.4$, extraordinary 150 fs at 1030 nm, waist 60 µm, Cartesian 16 × 8, 100 µm, $d=0$ | $-\nabla_{\mathbf q}k_zL$ by centred differences; $\mathbf S_\perp/S_z$ from the branch fields; $\tan\rho$ in closed form ($+0.0515663$, away from the optic axis) | Centroid 1.0e-12 and $S_\perp/S_z$ 1.0e-12 against 2e-11; direction 1.3e-16 against 1e-13; shift against $\tan\rho\,L$ 3.1e-14 against 2e-11 | 0.8 s, fast | Dispersive or biaxial media, where the mean gradient is not the gradient at $\mathbf q=0$; walk-off along $y$; walk-off in a nonlinear run (V-N3) |
+| V-L1 width | 64-sample line, waist 40 µm, 1 mm (walk-off 51.6 µm, 8.6 % of the window) | $L^2$ times the spectral variance of $\partial k_z/\partial q_x$ | 1.02e-8 against 1e-7 (the centred difference's $h^2$ term) | 0.5 s, fast | Waists the product box truncates (choice 15) |
+| V-L2 | Plane wave, ordinary frame, extraordinary 150 fs pulse, 300 µm | $(n(\theta)-n_o)L/c$ = −18.208 fs | Branch frame 1.87e-9 against 8.1e-9; direct frame 3.6e-13 against 1e-11 | ≤ 0.3 s, fast | Dispersive group index off the frame's branch; transverse kinds |
+| V-L3 | Plane wave: a one-pole ordinary pulse in its own frame, 300 µm; constant indices, 1030 nm o and 515 nm e under both frames | $L(\langle k'\rangle-\beta_1)$ = 0.72 as (third-order dispersion); the group-delay difference +18.208 fs | 1.27e-23 s against 1.5e-22 s; 3.9e-9 against 1.6e-8 | ≤ 0.5 s, fast | Frames at another wavelength than the pulse; transverse kinds |
+| V-L4 | Line 16 against $y$-invariant Cartesian 16 × 8, $d_{22}$, 1e8 V/m, 8 steps | The Cartesian $k_y=0$ row equals $n_y$ times the line; other rows zero; energy per width | Exact (bound 3.2e-12); energy 2.8e-16 | 3.4 s, medium | — |
+| V-L4 parity | Cartesian 8 × 8, $d=0$, a quarter turn of crystal and beam, direct frame | The turned run, columns mapped | 2.4e-13 against 2.7e-12 | 0.6 s, fast | $d\ne0$; non-square grids; the Nyquist samples (*Findings*) |
+| V-N1 | o + o → e SHG, 150 fs, $\theta$ 0.3 and 0.4, $L$ 5 to 20 µm, $\lvert\Delta k\rvert L$ 0.64 to 4.4; e + e → o with $\Delta k>0$ ($\Delta kL=2.2$); o + o → o SFG at $\Delta k=0$; type II o + e → e SFG ($d_{14}$, $\Delta k=-1.11\times10^5$ 1/m) | `limits.py` in equal-flux form with the tables' coupling, times a derived pulse factor | Sinc law ≤ 9.4e-7 and phase ≤ 7.2e-7 rad against 1e-5; $\Delta k>0$ 1.2e-7 and 1.2e-7 rad; SFG −4.5e-7 and 1.1e-10 rad; type II 4.6e-8 and 3.7e-8 rad | 0.3 s each, fast | Group-velocity dispersion; SFG against length or mismatch |
+| V-N4 | $d_{22}$, $\Delta k=0$, 150 fs, $\Gamma L=1$ (58 % conversion), 64 steps | Coupled-wave ODE (DOP853, 1e-12) | $A_1$ 1.43e-5, $A_2$ 2.71e-5 against 1e-4; Manley–Rowe at the peak −4.3e-5 against 1e-4; pulse energy 4.4e-13 against 1e-11 | 0.5 s, fast | Depletion with mismatch or group-velocity mismatch; $\Gamma L>1$ |
+| V-N5 | Pump 515 nm, seed 800 nm, 400 fs, 5 µm, $\Gamma L=1.5$; one-pole index with $\Delta k=+4.05\times10^5$ 1/m; degenerate at $\Gamma L=1$ | $\cosh^2\Gamma L$ = 5.5338; $1+(\Gamma/g)^2\sinh^2gL$ = 4.2620; the idler phase; the seeded ODE (gains 7.389, 0.1353) | −1.3e-5 against 1e-4; −3.4e-5 against 5e-4; idler phase 4.3e-6 rad against 1e-4; −5.0e-5 and −1.4e-4 against 1e-3 | 0.5 to 0.7 s, fast | Idler amplitude and photon balance; below threshold; pump depletion |
+| V-N6 | o + o → e, 150 fs, 3e8 V/m, 300 µm, $\Delta kL$ −66.6, −38.6, +55.9 | The ODE; `cascading_phase_rate` × $L$ × the finite-length factor; the $1/\Delta k$ scaling | ODE −3.0e-4, +2.9e-4, −2.8e-4; law −3.9e-4, −8.8e-4, −1.0e-3; scaling 4.9e-4; each against 2e-3 | 0.6 s each, fast; scaling 1.1 s, medium | Intensity dependence; a wider $\Delta k$ range |
+| V-N7 | One-pole uniaxial, $d_{22}$ with $d_{12}=d_{26}$, plane wave, 300 fs, matched e harmonic ($\theta$ = 0.818 rad) beside the o + o → o harmonic at $\lvert\Delta k\rvert L=15\pi$ ($L$ = 107 µm, a maximum of the sinc law), 64 fixed steps | The undepleted integral with each wave's group delay and the bin-frequency term | e magnitude 9.5e-6 against 1e-4, its phase 2.5e-4 rad against 1e-3; o complex ratio 2.25e-4 against 1e-3, unchanged at 128 and 256 steps (the reference's omitted dispersion); at 4 steps the o ratio is off by 10.3 (asserted > 2) | 1.0 s, medium | The step controller (note 3): open; depletion; transverse kinds |
+| V-E1 | $M$ at load, `finish`, both branches of the split, both schemes; the source and the absorber term | Exact zero off $M$ | Exact | fast | — |
+| V-E1 shares | Each kind and the off-mask configurations; a white $\mathbf P$ for the zero and Nyquist bins; 1030 nm and 1030 + 515 nm pulses | A direct sum from the two-sided spectrum; the real-space total; the analytic shares 2/3, 1/3 and 4/9, 5/18, 5/18 | ≤ 3.0e-16 of the total against 8(fft bounds) ≈ 1e-11; about 1e-16 | ≤ 0.6 s, fast | Weighted shares (*Findings*) |
+| §6.5 absorbers | Node collar on a 32-sample line and on Cartesian 20 × 22; temporal collar in both schemes; $d=0$ | Brute force with the collar in time; the node rate's energy rate; the split replayed in NumPy; the in-stage generator's exact exponential; the derived second-order deficit | 2.1e-16 to 3.1e-16 against 4.1e-12 to 8.2e-12; 2.2e-16 against 1e-12; 8.1e-16 against 7.3e-12; 3.4e-16 against 1.3e-10; deficit within 0.05 and 0.10 of its prediction | ≤ 1.1 s; Cartesian collar medium | The two-dimensional collar design and a march on it; a populated sample next to the cutoff (V-E2) |
+| V-E5 | Below-band case: Cartesian 8 × 4, uniaxial 1.66/1.55, $d_{22}$ with $d_{12}=d_{26}$, 150 fs, 1e9 V/m, 100 µm, $\Gamma L=0.57$ (2/3 of the source below the band); off-mask case: 2.5 µm half-width, 650 and 900 nm 20 fs pulses (31 % of the in-band source off $M$, 1.6e-3 of the energy moved between bands) | Equal-flux energy at launch | 2.8e-11 and 3.1e-12 at 64 steps; drift falling about $2^7$ per halving, against empirical bounds on 32 steps (1e-7, 1e-8) and a halving check | 6.1 s and 9.3 s, medium | Kerr; absorbers; the line; dispersive media; the controller |
+| §6.8 memory | Ledger rows on each kind; a stage's traced peak; the node formula per node at chunks 1 and 16; the node phase against a fine volume | `nbytes` of the held arrays; `tracemalloc` | Peaks 0.77 / 0.67 / 0.81 of the rows; the node phase 0.13 of a fine volume (allowance 0.20; re-measured) | ≤ 0.6 s, fast | Grids beyond the builder's |
+| §6.8 absorber term | Each kind at chunks 1 to 128, temporal in-stage | `tracemalloc` | At most 5.94 `n_to` reals per node (plane wave, chunk 1) against 6.0 with 15 % slack; node collar alone 63.4 B per sample (re-measured) | ≤ 0.3 s, fast | — |
+
+Each test group was checked against at least one deliberate error (a mutant), run on a
+copy or restored before the next step, and its tests failed on it: among them the
+dispatch removed, the prefactor conjugated or its sign flipped, the source conjugated,
+$d$ scaled by 1 + 1e-4 or by 2, the cross products not doubled, the operator's sign on
+either branch, the branches swapped, $\mathbf q$ mirrored in the column map, $x$ and $y$
+exchanged in the column map or the node layout, the mask removed from each place it is
+applied, the temporal product taken per column, the zero and Nyquist weights doubled,
+and a pass taking all nodes at once. Survivors, argued equivalent or out of the test's
+reach: a conjugated prefactor and a uniform source scale in the energy rows (both keep
+$\sum{\rm Re}(a^*S)=0$); a uniform scale of 1e-5 in V-N7 (below its 1e-4); the operator
+sign in the parity test (it acts alike in both orientations). Coverage: `crystal_pass.py`
+at 100 % of statements and branches; every line added to the other backend modules and
+to `quadratic.py` covered.
+
+**Rows of Part I not validated.** By this part: V-N2 and V-N3 (focused SHG, the launch
+builder's part), V-N8, V-N9 in a run, V-E2, V-E3 and V-E6 (they need statistics and
+`absorbed_energy`), V-G1, V-G2, V-G4 and V-G5 in a run, the Kerr rows (Phase 2) and the
+parity rows (V-P1 in Phase 2, V-P2 with the native backend). Of §7's convergence studies
+(three levels in step, band and window, and transverse spacing and window) none is run:
+the two-level checks of V-E5 guard against a conservation floor and are not convergence
+studies. V-N7's step-controller clause (note 3) **stays open until step statistics
+exist**: the test checks resolution on a fixed schedule, and its adaptive form, with the
+step count reported, is a later part's.
+
+**Branch check.** At commit 89e72ea0, with this record's text in the working tree (no code
+differs), on macOS arm64 under `pytest -n auto`, the fast suite gave 22443 passed, 58
+skipped and 5 expected failures in 637 s (10 min 37 s wall). The crystal medium tier
+(`pytest -m medium tests/backends -k crystal`, serial) gave 7 passed in 24.5 s, its test
+calls summing to 21.9 s, against the medium tier's budget of 3500 s in all. The SEP
+checks, the structure tests, the figures (no change), the docstring lint and the
+changelog check passed.
+
+##### Not done
+
+- **Statistics and output**, `absorbed_energy`'s accounting at `_crystal_mask`, the mask
+  diagnostic's output and warning (its threshold has no value, Appendix E), the boundary
+  monitor on the branch amplitudes, and any reading of the energy outside the product
+  box: the next part.
+- **The public entry point `Simulation.from_crystal`, the launch builder and the driver**,
+  which should refuse `Multistep` before translation with the backend's wording: later.
+- **The native backend** still refuses the route by name; **the Kerr term** is Phase 2.
+- **The Cartesian two-dimensional absorber design** is exercised only at translation
+  level and by one node-rate test on a 20 × 22 grid, with no march on it.
+- **Bit-exact independence** of the branch tables from the tile size, and the pass's
+  identical bits for equal chunks, were observed on macOS arm64 only.
+- **The model `crystal_memory`** is unchanged (*Findings*, memory), and **the engine's
+  held trial** is not patched.
+- **Validation rows** as listed under *Verification*.
 
 ## Part III — History
 
@@ -5390,6 +5848,13 @@ its test files were edited but not committed when the run began): the full suite
   Part I (the cutoff fraction as a maximum angle, the sign rule's tilt limit, memory and
   time) and the statements of Part I that could not be built as written. Part I is
   unchanged. Drafted by Opus 5.5 (AI).
+- 2026-12-12: Phase 1 report continued in Part II with its third part, *The reference
+  pass*: the quadratic source pass of the reference backend, the sample mask and the
+  absorbers on the branch amplitudes, the integrators, the memory ledger and node chunk,
+  the off-mask diagnostic and the energy functions, with the validation rows that need no
+  statistic, fifteen choices and the findings against Part I (the temporal absorber per
+  laboratory node, `"auto"` under the low-storage march, content off the mask, the
+  diagnostic's weighting, memory). Part I is unchanged. Drafted by Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
 
