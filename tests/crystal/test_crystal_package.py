@@ -9,6 +9,7 @@ second-order crystals, and every refusal in it raises :class:`CrystalError`.
 """
 
 import importlib
+import pickle
 
 import numpy as np
 import pytest
@@ -31,12 +32,47 @@ from solprop.crystal import (
     source_map,
     symmetric_part,
 )
-from solprop.exceptions import CrystalError, SolpropError
+from solprop.exceptions import (
+    CrystalError,
+    PlaneNormalRequiredError,
+    SignAmbiguityError,
+    SolpropError,
+)
 
 
 def test_crystal_error_is_a_solprop_error():
     assert issubclass(CrystalError, SolpropError)
     assert issubclass(CrystalError, ValueError)
+
+
+_CRYSTAL_ERRORS = {
+    CrystalError: ({}, ()),
+    SignAmbiguityError: (
+        {"sample": (3, 7), "branch": 1, "cosine": -0.25},
+        ("sample", "branch", "cosine"),
+    ),
+    PlaneNormalRequiredError: ({"axes": (1, 2)}, ("axes",)),
+}
+"""Each crystal error, the keywords it is built with, and the attributes they set."""
+
+
+def test_every_crystal_error_survives_pickling():
+    # A refusal raised in a scan worker returns by pickle as itself: its class, its
+    # message, its keyword-only fields and the parameter every SolpropError carries.
+    # The table must name every subclass, so a new one is not left out.
+    def _subclasses(cls):
+        return {cls} | {one for sub in cls.__subclasses__() for one in _subclasses(sub)}
+
+    assert _subclasses(CrystalError) == set(_CRYSTAL_ERRORS)
+    for cls, (keywords, names) in _CRYSTAL_ERRORS.items():
+        error = cls("refused here", **keywords)
+        error.parameter = "thresholds"
+        copy = pickle.loads(pickle.dumps(error))
+        assert type(copy) is cls
+        assert str(copy) == "refused here" and copy.args == error.args
+        assert copy.parameter == "thresholds"
+        for name in names:
+            assert getattr(copy, name) == getattr(error, name), name
 
 
 def test_crystal_package_imports():

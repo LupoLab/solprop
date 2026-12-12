@@ -16,6 +16,8 @@ end a run from outside are not errors: :class:`RunTerminated` (SIGTERM) is a
 :class:`Exception`, and never return a sentinel where raising is correct.
 """
 
+import functools
+
 __all__ = [
     "AdiabaticTaperWarning",
     "ApertureEdgeWarning",
@@ -288,6 +290,23 @@ class SignAmbiguityError(CrystalError):
         self.branch = branch
         self.cosine = cosine
 
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle the error with its sample, branch and cosine.
+
+        They are keyword-only, which the default exception pickling (the class
+        called with ``args``) would drop, and a refusal in a scan worker crosses a
+        process.
+
+        Returns
+        -------
+        tuple
+            The class with the keywords bound, the message and the attributes.
+        """
+        rebuild = functools.partial(
+            type(self), sample=self.sample, branch=self.branch, cosine=self.cosine
+        )
+        return rebuild, self.args, self.__dict__
+
 
 class PlaneNormalRequiredError(CrystalError):
     """A biaxial label needs its principal plane named (SEP 8 section 5.4).
@@ -316,6 +335,18 @@ class PlaneNormalRequiredError(CrystalError):
         """Carry the candidate plane normals with the message."""
         super().__init__(message)
         self.axes = axes
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle the error with its candidate plane normals.
+
+        As :meth:`SignAmbiguityError.__reduce__`: `axes` is keyword-only.
+
+        Returns
+        -------
+        tuple
+            The class with `axes` bound, the message and the attributes.
+        """
+        return functools.partial(type(self), axes=self.axes), self.args, self.__dict__
 
 
 class OpticsGeometryError(MaterialError):
