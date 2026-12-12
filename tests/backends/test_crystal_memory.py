@@ -251,26 +251,31 @@ def test_crystal_pass_peak_is_within_the_ledger(kind):
 
 
 def test_crystal_pass_never_holds_a_fine_volume():
-    # SEP 8 section 6.7: the pass's fine-grid arrays are node-chunk-sized. With a
-    # chunk of 4 of the 128 nodes, the peak less the coarse rows (scratch, projection
-    # and the returned stage derivative) is within four nodes' buffers and SLACK, and
-    # that is below one fine three-component volume. The raw peak cannot be compared
-    # with the fine volume: with n_to = 2 n_t the coarse rows alone (112 B per coarse
-    # sample) exceed it (96 B per coarse sample). Measured: the peak, 1585792 B, is
-    # the coarse 96 B per sample of the output; four nodes' buffers and the slack,
-    # 311488 B, are 0.20 of the fine volume, 1579008 B. A pass that takes all 128
-    # nodes at once holds 6.6 MB and fails the first assertion.
+    # SEP 8 section 6.7: the pass's fine-grid arrays are node-chunk-sized. The node
+    # phase is the source pass's polarisation, which holds the scratch and, per node
+    # of a chunk, the fine-grid buffers; nothing else of the stage is live then. With
+    # a chunk of 4 of the 128 nodes, its peak less the scratch is within four nodes'
+    # buffers and SLACK, and that allowance is below one fine three-component volume.
+    # Measured: the peak less the scratch, 199192 B, is 0.13 of the fine volume,
+    # 1579008 B; the allowance, 311488 B, is 0.20 of it. A pass that takes all 128
+    # nodes at once holds 6.3 MB beside the scratch and fails the first assertion.
     problem, request = make_crystal_problem("cartesian")
     n_modes = problem.shape[0]
     n_to = problem.grids.n_to
-    ledger = _ledger(problem, request, chunk=4)
-    coarse = sum(
-        ledger[name] for name in ("crystal_scratch", "crystal_projection", "state")
-    )
-    peak = _traced_evaluation(problem, chunk=4)
+    scratch = _ledger(problem, request, chunk=4)["crystal_scratch"]
+    crystal_pass = CrystalPass(problem, node_chunk=4)
+    state = _state(problem)
+    crystal_pass.polarisation(state)  # warm-up: the transform library's plan caches
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        crystal_pass.polarisation(state)
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
     allowance = 4 * crystal_node_bytes(n_to) + SLACK
     fine_volume = 16 * 3 * n_modes * (n_to // 2 + 1)
-    assert peak - coarse <= allowance, (peak, coarse, allowance)
+    assert peak - scratch <= allowance, (peak, scratch, allowance)
     assert allowance < fine_volume, (allowance, fine_volume)
 
 

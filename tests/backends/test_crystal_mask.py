@@ -52,6 +52,7 @@ from backends.crystal_runs import (
 )
 from bounds import assert_within, fft_bound
 from builders import uniaxial_medium
+from runtime_types import unchecked
 from solprop.backends.numpy_ref import crystal_pass as crystal_pass_module
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import (
@@ -61,6 +62,7 @@ from solprop.backends.numpy_ref.crystal_pass import (
 )
 from solprop.boundaries import absorber
 from solprop.constants import EPS0, C
+from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.spatial_absorber import SpatialAbsorber
@@ -402,13 +404,17 @@ def test_temporal_absorber_acts_per_node():
 
 
 @pytest.mark.parametrize(
-    ("kind", "chunk"), [("line", 1), ("line", 4), ("line", 16), ("cartesian", 16)]
+    ("kind", "chunk"),
+    [("plane_wave", 1), ("line", 1), ("line", 4), ("line", 16), ("cartesian", 16)],
 )
 def test_crystal_absorber_term_memory_peak(kind, chunk):
     # SEP 8 section 6.8: the term holds one two-branch volume and a Boolean of M
     # (33 B per (column, bin)) and, per node of a chunk, the two branches' fine time
-    # signals beside the transforms' fine spectra: measured 5.0 to 5.6 n_to reals,
-    # bounded here at 5.6 with 5 % slack for the allocator's bookkeeping.
+    # signals beside the transforms' fine spectra: measured 5.94 n_to reals on the
+    # plane wave (chunk 1, where fixed overheads count most), 5.6 on the line at
+    # chunk 1, 5.0 to 5.2 at four or more nodes, 4.8 on the 16 x 8 grid at 16.
+    # Bounded at 6.0 n_to reals per node with 15 % slack for the allocator's
+    # bookkeeping and NumPy's fixed buffers, which weigh most at a chunk of one.
     problem, _ = make_crystal_problem(kind, absorber=ABSORBER)
     n_modes, _, n_omega = problem.shape
     state = np.where(_admitted(problem), _random_state(problem, seed=6), 0.0)
@@ -421,8 +427,8 @@ def test_crystal_absorber_term_memory_peak(kind, chunk):
         peak = tracemalloc.get_traced_memory()[1] - base
     finally:
         tracemalloc.stop()
-    limit = 33 * n_modes * n_omega + 5.6 * 8 * problem.grids.n_to * chunk
-    assert peak <= 1.05 * limit
+    limit = 33 * n_modes * n_omega + 6.0 * 8 * problem.grids.n_to * chunk
+    assert peak <= 1.15 * limit
 
 
 def test_node_collar_removes_energy_at_its_rate():
@@ -830,7 +836,7 @@ def _fundamental_and_harmonic(admitted, box, grid, space):
 
 @functools.cache
 def _d22_case() -> CrystalCase:
-    """The plane wave in the d22 medium on the nonlinear grid (409 to 5953 nm)."""
+    """The plane wave in the d22 medium on the nonlinear grid (409 to 5908 nm)."""
     return crystal_case(
         PlaneWaveGrid(),
         _d22_medium(),
@@ -852,7 +858,7 @@ def _single_band(problem, state: np.ndarray, wavelength: float) -> np.ndarray:
 
 def test_mask_shares_see_rectification_and_the_third_harmonic():
     # SEP 8 V-E1 (second half), section 6.7: on the plane wave with d22, a 1030 nm
-    # pulse alone drives rectification (below the band, which starts at 5953 nm) and
+    # pulse alone drives rectification (below the band, which starts at 5908 nm) and
     # its second harmonic (515 nm, in band); a quadratic response has no third
     # harmonic of one pulse. With the 515 nm pulse beside it the sum frequency,
     # 343 nm, lies above the band's top (409 nm).
@@ -903,8 +909,11 @@ def test_mask_shares_memory_peak(kind, chunk):
     # bin)) and the larger of: per node of a chunk the source pass's buffers (field,
     # products, polarisation), bounded at 12.6 n_to reals, the pass's own measured
     # peak; or a Boolean of the samples off M (1 B per (column, bin)) beside the
-    # einsum's casting buffers, a fixed 200 KiB (measured 151 to 198 KiB). Never a
-    # fine volume. 5 % slack for the allocator's bookkeeping.
+    # einsum's buffers that cast the Boolean, which are NumPy's iterator buffers and
+    # do not grow with the grid: measured 156 kB on the line and 203 kB on the
+    # Cartesian grid at a chunk of one, so a fixed term of 256 KiB, rather than 200
+    # KiB, which left the Cartesian case 1 % of headroom and depends on NumPy's
+    # buffer size. Never a fine volume. 5 % slack for the allocator's bookkeeping.
     problem, _ = make_crystal_problem(kind, off_mask=True)
     n_modes, _, n_omega = problem.shape
     state = _on_mask_state(problem, seed=10)
@@ -919,7 +928,7 @@ def test_mask_shares_memory_peak(kind, chunk):
         tracemalloc.stop()
     samples = n_modes * n_omega
     nodes = 12.6 * 8 * problem.grids.n_to * chunk
-    limit = 48 * samples + max(nodes, samples + 200 * 1024)
+    limit = 48 * samples + max(nodes, samples + 256 * 1024)
     assert peak <= 1.05 * limit
 
 
@@ -999,3 +1008,25 @@ def test_off_mask_energy_counts_only_off_mask(kind, off_mask):
     assert crystal_energy(mixed, tables, weights) == pytest.approx(
         expected + crystal_energy(launch, tables, weights), rel=1e-13, abs=0.0
     )
+
+
+@pytest.mark.parametrize("function", [crystal_energy, off_mask_energy])
+@pytest.mark.parametrize("wrong", ["weights", "columns", "bins"])
+def test_crystal_energy_refuses_mismatched_shapes(function, wrong):
+    # SEP 8 section 4.4: the energy is a sum over the tables' (column, bin) samples.
+    # A state or weights of another shape is refused by name rather than broadcast:
+    # a state of one column against the line's 16 column weights would otherwise
+    # broadcast silently to a wrong energy. Called past the import hook, as in
+    # production, whose shape checks would refuse first.
+    case = _helper_case("line", True)
+    tables = case.tables
+    state = np.array(case.translation.problem.initial.field0)
+    weights = _energy_weights()
+    if wrong == "weights":
+        weights = weights[:-1]
+    elif wrong == "columns":
+        state = state[:1]
+    else:
+        state = np.concatenate([state, state[..., :1]], axis=-1)
+    with pytest.raises(BackendError, match=r"state.*weights|weights.*state"):
+        unchecked(function)(state, tables, weights)

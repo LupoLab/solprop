@@ -97,10 +97,12 @@ class CrystalCase:
 
 
 def nonlinear_grid(length: float, trange: float = 1e-12) -> FieldGrid:
-    """The nonlinear tests' time grid: active band 409 to 5953 nm about 1030 nm.
+    """The nonlinear tests' time grid: an active band from 409 nm about 1030 nm.
 
-    The second harmonic of 1030 nm (515 nm) is inside the active band, the third
-    (343 nm) outside, and the fine Nyquist frequency reaches twice the band's top.
+    The band's long edge is the first bin above half the lowest requested frequency:
+    5908 nm at the default ``trange`` of 1 ps, 5953 nm at 2 ps. The second harmonic
+    of 1030 nm (515 nm) is inside the active band, the third (343 nm) outside, and
+    the fine Nyquist frequency reaches twice the band's top.
     """
     return FieldGrid.from_limits(length, 1030e-9, (450e-9, 3000e-9), trange)
 

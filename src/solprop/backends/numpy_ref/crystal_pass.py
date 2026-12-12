@@ -67,8 +67,11 @@ CRYSTAL_LEDGER_ROWS = (
 )
 """The crystal route's memory-ledger rows, named on every route.
 
-The pass's buffers first, then the route's held tables, operator and prefactor
-(:func:`crystal_ledger`)."""
+Grouped by lifetime (:func:`crystal_ledger`): first the buffers a stage allocates and
+frees, in the order a stage holds them (the scratch, the node buffers, the
+projection, and the in-stage absorber term, which exists only when an absorber acts
+in-stage but is a stage buffer all the same), then the arrays the route holds for
+the whole run (its tables, operator and prefactor)."""
 
 
 @dataclass(frozen=True)
@@ -375,9 +378,9 @@ class CrystalPass:
         branch amplitude at a node is not that field. The temporal product is taken
         per node, never per stored column, even without a node collar: a node's
         one-sided spectrum is that of a real signal, so ``alpha_t(t)`` couples its
-        positive and negative frequencies correctly, whereas a column's real time
-        signal would pair the frequency ``omega`` at ``q`` with ``-omega`` at ``q``
-        instead of at ``-q``.
+        positive and negative frequencies correctly, whereas a column's signal,
+        completed as if it were real, would pair the frequency ``omega`` at ``q``
+        with ``-omega`` at ``q`` instead of at ``-q``.
 
         It holds one two-branch complex volume, 32 B per (column, bin), the result, on
         which the transverse transforms and the mask run in place, and while it masks
@@ -386,11 +389,14 @@ class CrystalPass:
         (2 ``n_to`` reals) beside the fine spectra that
         :func:`~solprop.backends.numpy_ref.passes.transforms.to_time` and
         :func:`~solprop.backends.numpy_ref.passes.transforms.to_frequency` hold while
-        they transform. Measured with :mod:`tracemalloc` on a 16-node line and a
-        16 x 8 grid with ``n_to = 512`` and 129 bins, at chunks of 1 to 128 nodes, it
-        peaks at 33 B per (column, bin) plus at most 5.6 ``n_to`` reals per node of
-        the chunk: 5.0 to 5.2 for a chunk of four or more nodes, 5.6 for a chunk of
-        one, where fixed overheads count.
+        they transform. Measured with :mod:`tracemalloc` with ``n_to = 512`` and 129
+        bins, it peaks at 33 B per (column, bin) plus at most 6.0 ``n_to`` reals per
+        node of the chunk: 5.94 on the plane wave (a chunk of one node, where fixed
+        overheads count most), 5.6 on a 16-node line at a chunk of one and 5.0 to 5.2
+        at four or more, 4.3 to 5.0 on a 16 x 8 grid at four or more. With the node
+        collar alone it holds no node buffer, but the in-place product with the
+        collar allocates a temporary of one more two-branch volume: about 64 B per
+        (column, bin) in all (63.4 measured on a 32-node line).
 
         Parameters
         ----------
@@ -578,6 +584,10 @@ class CrystalPass:
                 np.fft.ifft2(view, axes=(0, 1), out=view)
         # n_to is even (the real transforms of a field grid take 2 (n_fo - 1)
         # samples), so the last bin is the Nyquist bin, which has no partner.
+        # The classes below assume the active band is one interval of fine bins: it
+        # is, since `TimeGrid.active_mask` (solprop.grid) is an open interval of the
+        # field grid's increasing omega, and a field grid's crop index is
+        # arange(n_omega) (`solprop.fourier.crop_index`), the fine grid's own bins.
         one_sided = np.full(self._n_to // 2 + 1, 2.0)
         one_sided[0] = one_sided[-1] = 1.0
         active = np.flatnonzero(self._active)
@@ -711,6 +721,9 @@ def crystal_ledger(
             tables.spectral_rate,
             tables.transverse_rate,
         ),
+        # The constant operator and its coefficients are all the operator holds:
+        # `PropagationProblem.validate` refuses any other representation on a crystal
+        # route. A z-varying one would hold expansion terms this row does not count.
         "crystal_operator": _held(linear.phi_constant, linear.phi_coefficients),
         "crystal_prefactor": _held(
             None if table is None else table.coefficients,
@@ -749,6 +762,12 @@ def crystal_energy(
     float
         The energy: J (Cartesian), J/m (line) or J/m^2 (plane wave).
 
+    Raises
+    ------
+    BackendError
+        If `state` is not ``(n_modes, 2, n_omega)`` of the tables' mask, or
+        `weights` is not ``(n_omega,)``.
+
     Examples
     --------
     The plane wave's one column, of unit measure, and four bins, the middle two on
@@ -780,6 +799,7 @@ def crystal_energy(
     >>> f"{crystal_energy(state, tables, np.full(4, 1e-15)):.4e} J/m^2"
     '1.3272e-18 J/m^2'
     """
+    _check_energy_shapes(state, tables, weights)
     column = np.asarray(tables.column_weight)[:, None, None]
     return 0.5 * EPS0 * C * float(np.sum(column * weights * np.abs(state) ** 2))
 
@@ -809,6 +829,11 @@ def off_mask_energy(
     -------
     float
         The energy off ``M``: J (Cartesian), J/m (line) or J/m^2 (plane wave).
+
+    Raises
+    ------
+    BackendError
+        As :func:`crystal_energy`.
 
     Examples
     --------
@@ -843,8 +868,27 @@ def off_mask_energy(
     ...      == crystal_energy(state, tables, weights) / 2.0)
     True
     """
+    _check_energy_shapes(state, tables, weights)
     off = np.where(~tables.admitted[:, None, :], state, 0.0)
     return crystal_energy(off, tables, weights)
+
+
+def _check_energy_shapes(
+    state: np.ndarray, tables: CrystalTables, weights: np.ndarray
+) -> None:
+    """Refuse a state or weights that would broadcast against the tables' samples.
+
+    A state of one column against many column weights would otherwise give a wrong
+    energy silently.
+    """
+    n_modes, n_omega = tables.admitted.shape
+    if np.shape(state) != (n_modes, 2, n_omega) or np.shape(weights) != (n_omega,):
+        msg = (
+            f"the crystal energy needs a state of shape {(n_modes, 2, n_omega)} and "
+            f"weights of shape {(n_omega,)}, the tables' (n_modes, 2, n_omega); got "
+            f"state {np.shape(state)} and weights {np.shape(weights)}"
+        )
+        raise BackendError(msg)
 
 
 def _weighted_power(
