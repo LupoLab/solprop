@@ -744,6 +744,7 @@ MODULES = {
                 "crystal",
                 "crystal_assembly",
                 "crystal_launch",
+                "crystal_envelope",
                 "stage",
                 "linop",
                 "expansion",
