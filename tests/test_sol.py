@@ -242,20 +242,26 @@ def test_every_name_is_the_object_its_home_module_defines():
     assert sol.ChirpedMirror is optics.ChirpedMirror
 
 
-def test_the_crystal_session_names_are_the_objects_their_homes_define():
+def test_the_crystal_session_names_are_exported_as_their_homes_define_them():
     # SEP 8 section 5: what a session types to build a crystal run. The rest of
-    # solprop.crystal is physics, reached from its home.
-    assert sol.CrystalMedium is crystal.CrystalMedium
-    assert sol.CrystalOrientation is crystal.CrystalOrientation
-    assert sol.CrystalFrame is crystal.CrystalFrame
-    assert sol.CrystalLaunch is crystal.CrystalLaunch
-    assert sol.CrystalThresholds is crystal.CrystalThresholds
-    assert sol.crystal_phase_matching is crystal.crystal_phase_matching
-    assert sol.PlaneWaveGrid is grid.PlaneWaveGrid
-    assert sol.cutoff_fraction_for_angle is crystal_launch.cutoff_fraction_for_angle
-    # A crystal file's readers come through solprop.processing, a home checked below.
+    # solprop.crystal is physics, reached from its home. Each name must be in
+    # `__all__`, or `from solprop.sol import *` loses it.
+    homes = {
+        "CrystalMedium": crystal,
+        "CrystalOrientation": crystal,
+        "CrystalFrame": crystal,
+        "CrystalLaunch": crystal,
+        "CrystalThresholds": crystal,
+        "crystal_phase_matching": crystal,
+        "PlaneWaveGrid": grid,
+        "cutoff_fraction_for_angle": crystal_launch,
+    }
+    # A crystal file's readers come through solprop.processing.
+    homes |= dict.fromkeys(crystal_readers.__all__, crystal_readers)
+    for name, home in homes.items():
+        assert name in sol.__all__, name
+        assert getattr(sol, name) is getattr(home, name), name
     for name in crystal_readers.__all__:
-        assert getattr(sol, name) is getattr(crystal_readers, name), name
         assert getattr(processing, name) is getattr(crystal_readers, name), name
 
 
