@@ -493,20 +493,36 @@ are the route's.
   `recompute`; `LowStorageRungeKutta` resolves `auto` to `tabulate`, its one held
   volume of `exp(h D / 2)`, as on every constant operator (a departure from SEP 8 §6.4
   item 3 and C4 that the Phase 1 report records). `Multistep` is refused by name.
-- *Boundary monitor.* A run that binds one is refused by name where it is prepared
-  (`NumpyRefBackend.prepare`), since the monitor on the branch amplitudes (SEP 8 §6.5)
-  is not built yet.
-- *Statistics and export.* Every statistic is refused (`validate_run`, and
-  `ReferenceStatistics.collect` on a non-empty request); a run reads its planes through
-  an export, which on this route makes no power conversion (factor 1, and the usual
-  `(-1)^k conj` under `optics=True`).
+- *Boundary monitor.* The monitor reads the branch amplitudes' cycle-averaged power,
+  `(1/2) sum_c w_c sum_j |z_jc(t)|^2` with `z` the per-column analytic signal and `w`
+  the column weight (`crystal_monitor_power`, `crystal_boundary_energies` and
+  `crystal_split_sums` in `backends/crystal_statistics.py`, called by the workspace on
+  this route only). A column's real signal would pair `omega` at `q` with `-omega` at
+  `q`, so its instantaneous power moves with the beam's transverse position; the
+  cycle-averaged one does not. Only a monitor built with `columns=tables.column_weight`
+  and no transverse edge is admitted (`crystal_monitor_refusal`), checked in
+  `HostPrepared` and in `NumpyWorkspace.bind_monitor`, so a directly built session
+  cannot bypass it; a transverse edge is refused by name.
+- *Statistics and export.* `ReferenceStatistics.collect` hands a crystal problem to
+  `collect_crystal` (`backends/crystal_statistics.py`), which forms every statistic SEP
+  8 §6.5 admits and refuses the rest by name: whole-plane sums of `|a_j|^2`, the
+  time-domain flux of the laboratory fields synthesised per column from `F_E` and the
+  magnetic map `F_H` (`solprop.crystal.magnetic_map`, never tabulated), and the
+  real-space statistics through the free route's reductions. The level of the
+  mask-share warning is bound to the workspace before any statistic is collected
+  (`bind_crystal_statistics`); it has no default. The workspace keeps the
+  `absorbed_energy` account only for a run that asks for it. A run's planes export
+  with no power conversion (factor 1, and the usual `(-1)^k conj` under
+  `optics=True`).
 - *Diagnostic and energy.* `CrystalPass.mask_shares(lab)` returns a `MaskShares`, four
   sums of the windowed polarisation's spectral energy: below the active band, above it,
   in band off `M`, on `M`, in (C/m²)² times the transverse measure, meant as ratios. It
-  runs only on request, outside any stage, and is not in the ledger: it holds the
-  scratch and the larger of the source pass's node buffers and about 200 KiB of the
-  einsum's cast buffers. `crystal_energy` and `off_mask_energy` give a state's
-  equal-flux energy and the part `M` would remove (J, J/m or J/m², with
+  runs on request, outside any stage, and is not in the ledger: it holds the scratch
+  and the larger of the source pass's node buffers and about 200 KiB of the einsum's
+  cast buffers. `MaskShares`, `crystal_energy` and `off_mask_energy` live in
+  `backends/crystal_statistics.py`, which imports no backend, and are re-exported by
+  `crystal_pass.py`: `crystal_energy` gives a state's equal-flux energy and
+  `off_mask_energy` the part `M` would remove (J, J/m or J/m², with
   `fourier.energy_weights(..., kind="field")`).
 
 The memory ledger's crystal rows are in §8.

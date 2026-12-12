@@ -445,13 +445,55 @@ the same for the light in each half-open window, in W/m², W/m or W.
 $\tfrac{\varepsilon_0c}{2}\lvert a_j(t)\rvert^2$: it leaves out the flux carried by
 the cross-frequency and cross-branch terms, which `peak_power_total` includes.
 
+The units follow the kind, since a plane wave is per unit area and a line per unit
+width: an energy is in J/m², J/m or J, a power in W/m², W/m or W, `absorbed_power` in
+J/m³, J/m² or J/m, and a spectrum in J s/(rad m²), J s/(rad m) or J s/rad (plane wave,
+line, Cartesian); the catalogue's units column gives the Cartesian ones. Intensities
+are in W/m² and widths in m on every kind.
+
+The real-space statistics read the laboratory fields at the transverse nodes.
+`peak_intensity` is the largest cycle-averaged axial flux over the nodes and the time
+samples; on a plane wave it is `peak_power_total`. `on_axis_intensity` and
+`on_axis_spectrum` read the node at the window's centre, $x=y=0$, which is not where a
+beam displaced or walked off lies. `fwhm_r` and `beam_radius` are taken about the
+fluence centroid, so that walk-off moves a beam without widening it: `beam_radius`
+holds the second-moment radius, $\sqrt{2\langle r^2angle}$ on a Cartesian grid and
+$2\sqrt{\langle x^2angle}$ on a line, and the first radius where the fluence falls to
+$1/e^2$ of its peak, and `fwhm_r` is a full width. A width that is not defined, as on a
+dark plane, is NaN. Every peak is read at the grid's time samples, not between them, so
+a Gaussian of intensity FWHM $	au$ whose peak lies $\delta\le dt/2$ from a sample is
+underestimated by $1-\exp(-4\ln2\,\delta^2/	au^2)\le4\ln2\,\delta^2/	au^2$. The
+$1/e^2$ radius and the FWHM are interpolated between nodes, which costs them about 0.5
+to 2 % on a resolved beam; the second-moment radius of a resolved equal-flux Gaussian of
+waist $w$ is $w$ to order $1/(kw)^4$, the change of the field with $\mathbf q$ at fixed
+flux. A beam that a coarse grid does not resolve (a waist of the order of the node
+spacing, or a spectrum the product box cuts) gives the widths of the state on the grid,
+not of the continuous beam.
+
+`absorbed_power` (shape `(5,)`) holds the rates at the plane of the spectral collar,
+the transverse ramp, the cap on content in band off the mask, the material loss and a
+custom rate: the last two are 0.0, since a crystal has no material loss here and a
+custom rate is refused. `absorbed_energy` (shape `(2,)`) integrates the node collar and
+the temporal absorber since the launch: an in-stage absorber by the trapezoid rule over
+the accepted steps, which overestimates a step of a constant rate $lpha$ by about
+$(lpha\,dz)^2/12$, and the split temporal absorber exactly, the mask's removal after
+it included. At a plane the run interpolates rather than lands on, it is the account
+at the step's start plus a trapezoid to the plane with the interpolated state's power.
+The run keeps the account only when the statistic is asked, and a resumed run refuses
+it: the account is kept from the launch and a resumed start does not carry it.
+
 The two readings are dimensionless and have the same shape on every kind.
 `mask_shares` (shape `(4,)`) reads the mask diagnostic of the state at the plane, one
-more pass of the quadratic source, taken only when it is asked; its entries are ratios
-to the part on the mask, as the table above says. `product_margin_share` (shape
-`(2,)`) is each branch's energy in the columns outside the product box, where
-`branch_energy`'s weights are used, divided by the branch's energy; 0 for an empty
-branch.
+more pass of the quadratic source; its entries are ratios to the part on the mask, as
+the table above says. On a plane wave the off-mask ratio is identically 0: its one
+column, $\mathbf q=0$, is never off the mask. The diagnostic is taken where
+`mask_shares` is asked and at every saved plane of a run that states a warning level:
+the run then logs one warning when the off-mask ratio exceeds the level. A stated level
+costs that pass at every saved plane (2.6 ms against 0.09 ms for the plane's other
+statistics on a 16 × 8 grid with 256 time samples); `None` costs nothing.
+`product_margin_share` (shape `(2,)`) is each branch's energy in the columns outside
+the product box, where `branch_energy`'s weights are used, divided by the branch's
+energy; 0 for an empty branch, and exactly 0 on a plane wave.
 
 ### Spatial width requirements
 
