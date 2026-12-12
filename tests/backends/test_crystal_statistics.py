@@ -28,11 +28,13 @@ from backends.crystal_cases import (
     ORIENTATION,
     TEST_THRESHOLDS,
     WAVELENGTH,
+    crystal_space,
     make_crystal_problem,
 )
+from backends.crystal_runs import quasi_cw_launch
 from backends.spatial_cases import make_problem
-from bounds import EPS, gamma
-from builders import biaxial_medium, run_python
+from bounds import EPS, fft_bound, gamma
+from builders import biaxial_medium, run_python, scaled_berreman
 from runtime_types import unchecked
 from solprop._ownership import hold
 from solprop.backends.crystal_statistics import (
@@ -59,7 +61,7 @@ from solprop.crystal import (
 from solprop.driver import Simulation
 from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
-from solprop.grid import FieldGrid, FreeGrid
+from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
@@ -151,8 +153,7 @@ def test_the_reference_backend_refuses_crystal_statistics_by_name(kind):
     statistics = NumpyRefBackend(problem, request, grid=GRID).workspace.statistics
     names = ("energy", "peak_power", "absorbed_power")
     with pytest.raises(
-        BackendError,
-        match=r"\['peak_power', 'absorbed_power'\] on the .* not built yet",
+        BackendError, match=r"\['absorbed_power'\] on the .* not built yet"
     ):
         statistics.collect(
             StatsSpec(names=names),
@@ -254,8 +255,10 @@ def test_crystal_branch_energy_sums_to_energy(kind):
     values = _collect(problem, StatsSpec(names=("energy", "branch_energy")), state)
     assert values["branch_energy"].shape == (2,)
     energy = float(values["energy"])
-    # Two sums of the same non-negative terms in different orders.
-    assert abs(float(values["branch_energy"].sum()) - energy) <= 4 * EPS * energy
+    # Two summation orders over the same non-negative terms, each within
+    # gamma(n + 3) of the exact sum (n terms, a product of three each).
+    rounding = 2 * gamma(state.size + 3)
+    assert abs(float(values["branch_energy"].sum()) - energy) <= rounding * energy
     for branch in (0, 1):
         single = _random_on_mask(problem, 13, branches=(branch,))
         alone = _collect(problem, StatsSpec(names=("branch_energy",)), single)
@@ -292,6 +295,20 @@ def test_crystal_beam_spectrum_density(kind):
     assert branch.shape == (2, GRID.n_omega)
     # p B_0 + p B_1 against p (B_0 + B_1): three roundings against two.
     assert np.all(np.abs(branch.sum(axis=0) - beam) <= 4 * EPS * beam)
+    # Each row against its own branch's sum, so that a swap of the rows shows: the
+    # two branches of the random state differ by far more than the bound.
+    weight = _tables(problem).column_weight[:, None, None]
+    per_branch = np.sum(weight * np.abs(state) ** 2, axis=0)
+    expected = _CONVERSION * per_branch * 2.0 * GRID.dt**2 / math.pi
+    rows = gamma(n_columns + 8) * expected[:, interior]
+    assert np.all(np.abs(branch[:, interior] - expected[:, interior]) <= rows)
+    assert np.max(np.abs(expected[0] - expected[1])) > 1e3 * np.max(rows)
+    # One branch alone: the other row is exactly zero.
+    for alone in (0, 1):
+        single = _random_on_mask(problem, 20, branches=(alone,))
+        spectrum = _collect(problem, StatsSpec(names=("branch_spectrum",)), single)
+        assert np.all(spectrum["branch_spectrum"][1 - alone] == 0.0)
+        assert np.any(spectrum["branch_spectrum"][alone] > 0.0)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -321,6 +338,13 @@ def test_crystal_energy_window_is_per_branch(kind):
     assert np.all(np.abs(state[:, :, split]).sum(axis=0) > 0.0)
 
 
+_BIAXIAL = (
+    biaxial_medium(1.5, 1.6, 1.7),
+    CrystalOrientation.from_wave_normal(0.4, 0.3, 0.7),
+)
+"""A biaxial crystal of constant indices, tilted off every laboratory axis."""
+
+
 @functools.cache
 def _biaxial_problem():
     """A Cartesian problem in a biaxial crystal tilted off every laboratory axis.
@@ -329,8 +353,7 @@ def _biaxial_problem():
     axes' distance from z less the angular margin.
     """
     space = FreeGrid(300e-6, 16, 300e-6, 8)
-    medium = biaxial_medium(1.5, 1.6, 1.7)
-    orientation = CrystalOrientation.from_wave_normal(0.4, 0.3, 0.7)
+    medium, orientation = _BIAXIAL
     frame = CrystalFrame.branch("slow", wavelength=WAVELENGTH)
     tables = crystal.branch_tiles(
         medium, orientation, GRID, space, frame=frame, thresholds=TEST_THRESHOLDS
@@ -365,7 +388,9 @@ def test_crystal_region_spectrum_uses_physical_q():
     big = 10.0 * float(np.max(np.abs(tables.q)))
     # The Nyquist column: stored k^(s) = -pi/dx, solved at +pi/dx, with no partner.
     nyquist = math.pi / (space.x[1] - space.x[0])
-    assert float(np.max(q_x)) == pytest.approx(nyquist, rel=8 * EPS, abs=0.0)
+    # q = 0.0 - k^(s) is exact; k^(s) = -pi/dx is the axis' own few roundings
+    # (2 pi / (n dx) times n / 2, and dx from the grid's half-width): gamma(8).
+    assert float(np.max(q_x)) == pytest.approx(nyquist, rel=gamma(8), abs=0.0)
     assert float(np.min(q_x)) > -nyquist * (1.0 - 1e-6)
     edge = float(np.unique(q_x[q_x > 0.0])[1])
     regions = np.array(
@@ -496,13 +521,318 @@ def _free_problem():
     return problem, request, initial, grid
 
 
+# --- The time-domain statistics (SEP 8 section 6.5 note 1, V-E6) --------------------
+#
+# The references synthesise each column's analytic signals here with np.fft, not with
+# the package's analytic_field: the stored spectrum is the kernel's raw forward
+# transform (exp(-i omega t) kernel), so the inverse is np.fft.ifft over n_t samples
+# with the positive bins doubled. That is the conjugate of the optics-convention
+# analytic signal, and the cycle-averaged flux Re(E x H*) / 2 is the same for both.
+
+_CENTRE = 2.0 * math.pi * C / WAVELENGTH
+"""The carrier, rad/s."""
+
+
+def _analytic(spectra: np.ndarray) -> np.ndarray:
+    """The analytic signal of kernel spectra (..., n_omega): positive bins doubled."""
+    # The zero-frequency and Nyquist bins are not doubled; every state here is zero
+    # there, which the callers assert, so the convention does not enter.
+    full = np.zeros((*spectra.shape[:-1], GRID.n_t), dtype=complex)
+    full[..., : GRID.n_omega] = spectra
+    full[..., 1 : GRID.n_omega - 1] *= 2.0
+    return np.fft.ifft(full, axis=-1)
+
+
+def _pulses(problem, *pulses, waist: float = 75e-6) -> np.ndarray:
+    """Gaussian pulses on the branches, V/m, on the mask and in the product box.
+
+    Each pulse is ``(branch, amplitude, phase, delay, chirp, width)``: the spectral
+    amplitude ``amplitude exp(-((omega - omega_c) / width)^2)`` times
+    ``exp(i (phase + omega delay + chirp (omega - omega_c)^2))``, centred in the window,
+    and a Gaussian in q of 1/e field radius `waist`.
+    """
+    tables = _tables(problem)
+    omega = GRID.omega
+    q_squared = np.sum(np.asarray(tables.q) ** 2, axis=1)
+    transverse = np.exp(-q_squared * waist**2 / 4.0)
+    state = np.zeros((len(q_squared), 2, GRID.n_omega), dtype=complex)
+    to_centre = (-1.0) ** np.arange(GRID.n_omega)
+    for branch, amplitude, phase, delay, chirp, width in pulses:
+        offset = omega - _CENTRE
+        spectral = (
+            amplitude
+            * np.exp(-((offset / width) ** 2))
+            * np.exp(1j * (phase + omega * delay + chirp * offset**2))
+            * to_centre
+        )
+        state[:, branch] += transverse[:, None] * spectral[None, :]
+    state *= (tables.admitted & tables.product_box[:, None])[:, None, :]
+    assert np.all(state[..., [0, -1]] == 0.0)
+    return state
+
+
+# Branch 0 in phase 0.7; branch 1 at -1.1, 12 fs later and chirped: the cross terms of
+# a zero phase, one branch or a common envelope would cancel or vanish.
+_TWO_PULSES = (
+    (0, 1e8, 0.7, 0.0, 0.0, 1.2e14),
+    (1, 6e7, -1.1, 12e-15, 2e-30, 1.6e14),
+)
+
+
+def _solved_fields(problem, state, medium=MEDIUM, orientation=ORIENTATION):
+    """E and H of each column's spectrum, (n_columns, 2 branches, 3, n_omega).
+
+    E from the tables' gauged F_E; H from the solver's own h (forward_branches),
+    signed by the gauge's sign of each sample, so not from k x e. Returns the two and
+    the largest eigenproblem conditioning over the admitted samples.
+    """
+    tables = _tables(problem)
+    admitted = tables.admitted
+    columns, bins = np.nonzero(admitted)
+    omega = GRID.omega[bins]
+    q = np.asarray(tables.q)[columns]
+    permittivity = medium.permittivity_lab(omega, orientation)
+    solved = forward_branches(
+        permittivity,
+        omega,
+        q[:, 0],
+        q[:, 1],
+        separation_margin=TEST_THRESHOLDS.separation_margin,
+    )
+    gauged = np.moveaxis(np.asarray(tables.field_map), -1, 1)[columns, bins]
+    electric = np.asarray(solved.electric)
+    signs = np.sign(np.sum(electric * gauged, axis=-2))  # (n, 2), +-1 per branch
+    assert np.all(np.abs(signs) == 1.0)
+    magnetic = np.asarray(solved.magnetic) * signs[:, None, :]
+    scaled, _ = scaled_berreman(permittivity, omega, q[:, 0], q[:, 1])
+    _, vectors = np.linalg.eig(scaled)
+    conditioning = float(
+        np.max(
+            np.linalg.cond(vectors)
+            * np.linalg.norm(scaled, 2, axis=(-2, -1))
+            / (omega / C)
+        )
+    )
+    # The gauged map is the solver's up to its sign, to the eigen-rounding.
+    assert np.max(np.abs(electric * signs[:, None, :] - gauged)) <= (
+        gamma(64) * conditioning
+    )
+    shape = (*admitted.shape, 3, 2)
+    e_map = np.zeros(shape)
+    h_map = np.zeros(shape)
+    e_map[columns, bins] = gauged
+    h_map[columns, bins] = magnetic
+    # (column, bin, component, branch) times a (column, branch, bin).
+    fields = [np.einsum("cbkj,cjb->cjkb", table, state) for table in (e_map, h_map)]
+    return fields[0], fields[1], conditioning
+
+
+def _axial_flux(electric: np.ndarray, magnetic: np.ndarray) -> np.ndarray:
+    """Re(E_x H_y* - E_y H_x*) / 2 over a component axis of length 3 at -2."""
+    return 0.5 * np.real(
+        electric[..., 0, :] * np.conj(magnetic[..., 1, :])
+        - electric[..., 1, :] * np.conj(magnetic[..., 0, :])
+    )
+
+
+def _synthesis_case(name: str):
+    """A problem, its transverse grid, crystal and whether branches share flux.
+
+    In the uniaxial case of the shared builder, with its optic axis in the xz plane and
+    q along x, the ordinary field is along y and the extraordinary H has no x part, so
+    (e_0 x h_1)_z vanishes at every sample and the branches exchange no flux even
+    across frequencies. The tilted biaxial crystal has no such symmetry.
+    """
+    if name == "uniaxial line":
+        problem, _ = make_crystal_problem("line")
+        return problem, crystal_space("line"), MEDIUM, ORIENTATION, False
+    problem, space = _biaxial_problem()
+    return problem, space, *_BIAXIAL, True
+
+
+@pytest.mark.parametrize("name", ["uniaxial line", "biaxial Cartesian"])
+def test_crystal_peak_power_total_matches_a_direct_synthesis(name):
+    # V-E6, SEP 8 section 6.5 note 1: per column, E = F_E a and H = F_H a in time,
+    # S_z = Re(E x H*)_z / 2 summed over columns with their weights.
+    problem, space, medium, orientation, exchanged = _synthesis_case(name)
+    tables = _tables(problem)
+    state = _pulses(problem, *_TWO_PULSES)
+    electric, magnetic, conditioning = _solved_fields(
+        problem, state, medium, orientation
+    )
+    e_t, h_t = _analytic(electric), _analytic(magnetic)
+    weight = np.asarray(tables.column_weight)
+    branch_flux = np.einsum("c,cjt->jt", weight, _axial_flux(e_t, h_t))
+    total_flux = weight @ _axial_flux(e_t.sum(axis=1), h_t.sum(axis=1))
+    values = _collect(
+        problem, StatsSpec(names=("peak_power", "peak_power_total")), state
+    )
+    peak = float(np.max(total_flux))
+    # One FFT round trip and its pointwise products; the statistic's h is k x e, the
+    # reference's the solver's eigenvector, which differ by the eigen-rounding.
+    bound = (fft_bound(GRID.n_t) + gamma(64) * conditioning) * peak
+    assert abs(float(values["peak_power_total"]) - peak) <= bound
+    assert values["peak_power"].shape == (2,)
+    branch_peaks = np.max(branch_flux, axis=1)
+    # The two branches' peaks differ by far more than the bound, so a swap shows.
+    assert abs(branch_peaks[0] - branch_peaks[1]) > 1e3 * bound
+    assert np.all(np.abs(values["peak_power"] - branch_peaks) <= bound)
+    # The cross-branch flux in time: zero by symmetry in the uniaxial case, not in
+    # the biaxial one, where the total is not the branches' sum.
+    cross = abs(peak - float(np.max(branch_flux.sum(axis=0))))
+    assert (cross > 1e3 * bound) if exchanged else (cross <= bound)
+    # Transverse Parseval: the flux of the real-space analytic field at the nodes,
+    # integrated over the window (the kernel's inverse transverse transform divides
+    # by the node count), against the column sum.
+    assert isinstance(space, FreeGrid)
+    n_x, n_y = space.n_x, space.n_y
+    area = float(np.diff(np.asarray(space.x))[0]) * (
+        float(np.diff(np.asarray(space.y))[0]) if n_y > 1 else 1.0
+    )
+
+    def nodes(columns: np.ndarray) -> np.ndarray:
+        grid = columns.reshape(n_y, n_x, *columns.shape[1:])
+        return np.fft.ifft2(grid, axes=(0, 1))
+
+    integrated = area * np.sum(
+        _axial_flux(nodes(e_t.sum(axis=1)), nodes(h_t.sum(axis=1))), axis=(0, 1)
+    )
+    assert np.all(np.abs(integrated - total_flux) <= fft_bound(GRID.n_t) * peak)
+
+
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_crystal_peak_power_is_per_branch(kind):
+    # A branch alone: the other's peak is exactly zero, its own is the total's.
+    problem, _ = make_crystal_problem(kind)
+    names = ("peak_power", "peak_power_total")
+    for branch, pulse in enumerate(_TWO_PULSES):
+        state = _pulses(problem, pulse)
+        values = _collect(problem, StatsSpec(names=names), state)
+        total = float(values["peak_power_total"])
+        assert total > 0.0
+        assert values["peak_power"][1 - branch] == 0.0
+        # The same products summed in another grouping: one round trip's rounding.
+        assert abs(values["peak_power"][branch] - total) <= fft_bound(GRID.n_t) * total
+    # The column chunk changes the order of the sums alone.
+    state = _pulses(problem, *_TWO_PULSES)
+    spec = StatsSpec(names=names)
+    one, whole = (
+        _collect(problem, spec, state, node_chunk=chunk)
+        for chunk in (1, state.shape[0])
+    )
+    for name in names:
+        scale = float(np.max(whole[name]))
+        assert np.all(np.abs(one[name] - whole[name]) <= fft_bound(GRID.n_t) * scale), (
+            name
+        )
+
+
+def _diagonal_peak(problem, state) -> float:
+    """max_t sum_c w_c eps0 c / 2 sum_j |a_{j,c}(t)|^2, synthesised here."""
+    weight = np.asarray(_tables(problem).column_weight)
+    power = np.sum(np.abs(_analytic(state)) ** 2, axis=1)
+    return float(np.max(_CONVERSION * (weight @ power)))
+
+
+def test_crystal_analytic_flux_is_the_diagonal_peak():
+    # SEP 8 section 6.5: the branch-diagonal flux, each branch eps0 c |a_j(t)|^2 / 2,
+    # what equal-flux bookkeeping gives in time without the cross-frequency terms.
+    names = ("analytic_flux", "peak_power_total")
+    problem, _ = make_crystal_problem("line")
+    state = _pulses(problem, *_TWO_PULSES)
+    found = float(_collect(problem, StatsSpec(names=names), state)["analytic_flux"])
+    expected = _diagonal_peak(problem, state)
+    assert abs(found - expected) <= fft_bound(GRID.n_t) * expected
+    # Alone, it synthesises no field, and is the same number.
+    alone = _collect(problem, StatsSpec(names=("analytic_flux",)), state)
+    assert float(alone["analytic_flux"]) == found
+    # One branch on the plane wave of a crystal of constant indices: at q = 0 the
+    # branch's e and h are the same at every frequency, so the cross-frequency flux
+    # is the diagonal one, even under a chirp.
+    plane, _ = make_crystal_problem("plane_wave")
+    chirped = _pulses(plane, (1, 1e8, -1.1, 12e-15, 2e-30, 1.6e14))
+    _, _, conditioning = _solved_fields(plane, chirped)
+    values = _collect(plane, StatsSpec(names=names), chirped)
+    total = float(values["peak_power_total"])
+    bound = (fft_bound(GRID.n_t) + gamma(64) * conditioning) * total
+    assert abs(float(values["analytic_flux"]) - total) <= bound
+    # Two broadband branches across the tilted biaxial crystal's columns: the
+    # cross-frequency and cross-branch flux separate the two peaks.
+    cartesian, _ = _biaxial_problem()
+    broad = _pulses(
+        cartesian,
+        (0, 1e8, 0.7, 0.0, 0.0, 3e14),
+        (1, 8e7, -1.1, 6e-15, 1e-30, 3e14),
+        waist=40e-6,
+    )
+    values = _collect(cartesian, StatsSpec(names=names), broad)
+    total = float(values["peak_power_total"])
+    difference = abs(float(values["analytic_flux"]) - total) / total
+    assert difference > 1e3 * fft_bound(GRID.n_t)
+
+
+def test_crystal_peak_power_window_filters_in_frequency():
+    # Half-open spectral gates, lo <= omega < hi, per branch, as energy_window's.
+    problem, _ = make_crystal_problem("line")
+    state = _pulses(problem, *_TWO_PULSES)
+    # The edge is a bin's own frequency, where light is: a closed upper edge counts it.
+    split = int(np.searchsorted(GRID.omega, _CENTRE))
+    edge = float(GRID.omega[split])
+    assert np.all(np.abs(state[:, :, split]).sum(axis=0) > 0.0)
+    windows = np.array([[-np.inf, np.inf], [0.0, 1e14], [edge, np.inf], [0.0, edge]])
+    spec = StatsSpec(names=("peak_power", "peak_power_window"), energy_windows=windows)
+    values = _collect(problem, spec, state)
+    window = values["peak_power_window"]
+    assert window.shape == (4, 2)
+    peak = values["peak_power"]
+    assert np.all(np.abs(window[0] - peak) <= fft_bound(GRID.n_t) * peak)
+    # Below the band: no light, exactly.
+    assert np.all(window[1] == 0.0)
+    # Either half of the band: the gated state's own peak power.
+    for row, gate in ((2, GRID.omega >= edge), (3, GRID.omega < edge)):
+        gated = np.where(gate, state, 0.0)
+        expected = _collect(problem, StatsSpec(names=("peak_power",)), gated)
+        own = expected["peak_power"]
+        assert np.all(np.abs(window[row] - own) <= fft_bound(GRID.n_t) * own), row
+        assert np.all(window[row] < 0.9 * peak)
+
+
+def test_crystal_power_units_by_kind():
+    # SEP 8 section 4.4: a branch amplitude of peak F carries eps0 c F^2 / 2, W/m^2.
+    # quasi_cw_launch's equal-flux real field is F exp(-2 ln2 t^2 / fwhm^2)
+    # cos(omega t - phase), whose analytic signal is F exp(-2 ln2 t^2 / fwhm^2)
+    # exp(-i (omega t - phase)) up to the envelope spectrum's reach below zero
+    # frequency, exp(-(omega fwhm)^2 / (8 ln2)) ~ 1e-190 here: the peak is F, at
+    # t = 0, which is a sample of the window. 1C's launch-energy check holds it at
+    # 1e-10: at 16 fs the envelope falls to 1e-12 of F at the window's edges and the
+    # spectrum to 1e-36 at the band's long edge; the rest is rounding.
+    peak_field = 1e8
+    launch = quasi_cw_launch(
+        branch=0, wavelength=WAVELENGTH, fwhm=16e-15, peak_field=peak_field, phase=0.7
+    )
+    plane, _ = make_crystal_problem("plane_wave")
+    tables = _tables(plane)
+    state = launch(tables.admitted, tables.product_box, GRID, PlaneWaveGrid())
+    spec = StatsSpec(names=("peak_power_total",))
+    found = float(_collect(plane, spec, state)["peak_power_total"])
+    intensity = 0.5 * EPS0 * C * peak_field**2
+    assert found == pytest.approx(intensity, rel=1e-10, abs=0.0)
+    # The same amplitudes in the line's q = 0 column alone: times its width, W/m.
+    line, _ = make_crystal_problem("line")
+    line_tables = _tables(line)
+    assert np.array_equal(line_tables.admitted[0], tables.admitted[0])
+    column = np.zeros((line_tables.admitted.shape[0], 2, GRID.n_omega), complex)
+    column[0] = state[0]
+    per_width = float(_collect(line, spec, column)["peak_power_total"])
+    expected = found * float(line_tables.column_weight[0])
+    assert abs(per_width - expected) <= fft_bound(GRID.n_t) * expected
+
+
 # --- The refusals of the collector ---------------------------------------------------
 
+_TIME_DOMAIN = ("peak_power", "peak_power_window", "peak_power_total", "analytic_flux")
+
 _NOT_BUILT = (
-    "peak_power",
-    "peak_power_window",
-    "peak_power_total",
-    "analytic_flux",
     "peak_intensity",
     "on_axis_intensity",
     "on_axis_spectrum",
@@ -515,7 +845,7 @@ _NOT_BUILT = (
 
 
 def test_the_built_and_unbuilt_statistics_partition_the_admitted_set():
-    built = set(_WHOLE_PLANE) | {"absorbed_energy"}
+    built = set(_WHOLE_PLANE) | set(_TIME_DOMAIN) | {"absorbed_energy"}
     assert built.isdisjoint(_NOT_BUILT)
     assert built | set(_NOT_BUILT) == CRYSTAL_STATISTICS
 

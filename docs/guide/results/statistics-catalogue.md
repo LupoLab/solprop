@@ -419,8 +419,18 @@ energies in J/m², J/m or J (plane wave, line, Cartesian), spectra in J s/(rad m
 J s/(rad m) or J s/rad. A region collects the columns whose solved transverse
 wavevector lies in its half-open box. The reference backend asks the caller for the
 mask-share warning level, or `None` for no warning, before it collects any of them,
-since SEP 8 sets no default. It does not build the other statistics yet, and
-refuses them by name.
+since SEP 8 sets no default.
+
+It also forms the time-domain statistics from each column's analytic signals of the
+transverse electric and magnetic fields, $\mathbf E=F_Ea$ and $\mathbf H=F_Ha$, with
+the cycle-averaged axial flux $S_z=\tfrac12{\rm Re}(E_xH_y^*-E_yH_x^*)$ summed over the
+columns with their weights: `peak_power_total` is its peak, `peak_power` (shape `(2,)`)
+the peak of each branch's field alone and `peak_power_window` (shape `(n_windows, 2)`)
+the same for the light in each half-open window, in W/m², W/m or W.
+`analytic_flux` is the branch-diagonal peak, each branch counted as
+$\tfrac{\varepsilon_0c}{2}\lvert a_j(t)\rvert^2$: it leaves out the flux carried by
+the cross-frequency and cross-branch terms, which `peak_power_total` includes. It does
+not build the other statistics yet, and refuses them by name.
 
 ### Spatial width requirements
 

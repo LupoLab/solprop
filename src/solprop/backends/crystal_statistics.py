@@ -29,6 +29,7 @@ magnetic field map ``F_H`` from the route's tables and operator, which the table
 hold (section 6.5).
 """
 
+import itertools
 import math
 import numbers
 from dataclasses import dataclass
@@ -43,11 +44,13 @@ from solprop.exceptions import BackendError
 from solprop.grid import TimeGrid
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import crystal_refusal
+from solprop.stats.definitions import analytic_field
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalRoute, route_name
 
 __all__ = [
+    "TIME_DOMAIN_STATISTICS",
     "WHOLE_PLANE_STATISTICS",
     "CrystalReadings",
     "MaskShares",
@@ -70,6 +73,11 @@ WHOLE_PLANE_STATISTICS: frozenset[str] = frozenset(
     }
 )
 """The statistics :func:`collect_crystal` forms as sums of ``|a_j|^2`` per sample."""
+
+TIME_DOMAIN_STATISTICS: frozenset[str] = frozenset(
+    {"peak_power", "peak_power_window", "peak_power_total", "analytic_flux"}
+)
+"""The statistics :func:`collect_crystal` forms from each column's analytic signals."""
 
 
 @dataclass(frozen=True)
@@ -409,9 +417,41 @@ def collect_crystal(
       m^2), J s/(rad m) or J s/rad. Summed times ``d_omega`` it is the energy on every
       interior bin; it overcounts the two end bins, as that function says.
 
-    Besides a chunk's temporaries (8 B per sample of the chunk, a few times over), it
-    holds :func:`crystal_energy`'s when ``energy`` is asked: a real array the size of
-    the state and its weighted product, 16 B per sample.
+    The time-domain statistics of :data:`TIME_DOMAIN_STATISTICS` synthesise, per
+    column and `node_chunk` columns at a time, the analytic signals of the transverse
+    components of ``E = F_E a`` and ``H = F_H a``
+    (:func:`solprop.stats.definitions.analytic_field`), with ``F_H`` from
+    :func:`magnetic_field_map`, and sum the cycle-averaged axial flux
+    ``S_c(t) = Re(E_x H_y* - E_y H_x*) / 2`` over the columns with the column weights
+    (transverse Parseval; section 6.5 note 1). No transverse transform is taken. Each
+    is a peak over the grid's ``n_t`` time samples, in W/m^2, W/m or W by kind:
+
+    - ``peak_power_total``, ``()``: the peak of ``sum_c w_c S_c(t)`` of both
+      branches' fields together, the cross-branch and cross-frequency flux included;
+    - ``peak_power``, ``(2,)``: the same of each branch's field alone;
+    - ``peak_power_window``, ``(n_windows, 2)``: ``peak_power`` of the light in each
+      window ``lo <= omega < hi``;
+    - ``analytic_flux``, ``()``: the branch-diagonal peak
+      ``max_t sum_c w_c (eps0 c / 2) sum_j |a_{j,c}(t)|^2``, what equal-flux
+      bookkeeping gives in time; it differs from ``peak_power_total`` by the flux of
+      the cross-frequency and cross-branch terms. It reads the state at every
+      sample, on the mask or off it, as ``energy`` does; the fields are zero off it.
+
+    Memory (:mod:`tracemalloc`, a 16 x 8 grid of 129 bins and 256 time samples):
+
+    - ``energy`` is :func:`crystal_energy` on the whole state, for bit-for-bit
+      agreement with it: about 23 B per sample (1.5 times the state) at a chunk of
+      16 columns;
+    - the other whole-plane statistics are chunked: 0.26 times the state at a chunk of
+      16 columns, a few real arrays of the chunk's size;
+    - the time-domain statistics hold, per column of a chunk, four complex signals of
+      ``n_t`` samples and the analytic signal's temporaries: measured at 140 B per
+      column and time sample at a chunk of 16 (76 B for ``analytic_flux`` alone,
+      184 B with every time-domain statistic and three windows). At a chunk of 16
+      that is below what the crystal pass holds per node of its chunk, 96 B per fine
+      time sample, 192 B per time sample here (padded twice). At a chunk of one the
+      fixed accumulators, ``(n_windows + 3)`` arrays of ``n_t`` reals, add to it:
+      200 B per time sample, 290 B with three windows.
 
     Parameters
     ----------
@@ -477,6 +517,9 @@ def collect_crystal(
         )
         raise BackendError(msg)
     values = _whole_plane(spec, state, grid, tables, node_chunk)
+    values |= _time_domain(
+        spec, state, grid=grid, problem=problem, tables=tables, node_chunk=node_chunk
+    )
     if "absorbed_energy" in spec.names:
         values["absorbed_energy"] = _absorbed_reading(readings, route_name(route))
     for name, value in values.items():
@@ -488,10 +531,6 @@ def collect_crystal(
 
 _NOT_BUILT_YET = frozenset(
     {
-        "peak_power",
-        "peak_power_window",
-        "peak_power_total",
-        "analytic_flux",
         "peak_intensity",
         "on_axis_intensity",
         "on_axis_spectrum",
@@ -580,6 +619,82 @@ def _whole_plane(
     if "energy" in wanted:
         values["energy"] = np.asarray(crystal_energy(state, tables, weights))
     return {name: values[name] for name in wanted}
+
+
+def _time_domain(
+    spec: StatsSpec,
+    state: Complex[np.ndarray, "n_columns 2 n_omega"],
+    *,
+    grid: TimeGrid,
+    problem: PropagationProblem,
+    tables: CrystalTables,
+    node_chunk: int,
+) -> dict[str, np.ndarray]:
+    """Form the requested time-domain statistics in one pass over column chunks."""
+    wanted = set(spec.names) & TIME_DOMAIN_STATISTICS
+    if not wanted:
+        return {}
+    operator = problem.linear.phi_constant
+    # A crystal problem's operator is constant in z; validation refuses any other.
+    assert operator is not None
+    fields = wanted - {"analytic_flux"}
+    windows = spec.energy_windows if "peak_power_window" in wanted else np.zeros((0, 2))
+    gates = (grid.omega >= windows[:, :1]) & (grid.omega < windows[:, 1:])
+    # sum_c w_c S_c(t): of both branches, per branch, per window and branch; and the
+    # branch-diagonal sum_c w_c sum_j |a_j(t)|^2.
+    total = np.zeros(grid.n_t)
+    branches = np.zeros((2, grid.n_t))
+    windowed = np.zeros((len(windows), 2, grid.n_t))
+    diagonal = np.zeros(grid.n_t)
+    for first in range(0, len(state), node_chunk):
+        columns = slice(first, min(first + node_chunk, len(state)))
+        weight = tables.column_weight[columns]
+        amplitudes = state[columns]
+        for branch in (0, 1) if "analytic_flux" in wanted else ():
+            signal = analytic_field(grid, amplitudes[:, branch])
+            diagonal += weight @ (np.real(signal) ** 2 + np.imag(signal) ** 2)
+        if not fields:
+            continue
+        electric = tables.field_map[columns]
+        magnetic = magnetic_field_map(tables, operator, grid.omega, columns=columns)
+        # S_z = Re(E_x H_y*) / 2 - Re(E_y H_x*) / 2, one product of components and
+        # one branch at a time: a chunk holds four of its columns' signals at most.
+        for e_component, h_component, half in ((0, 1, 0.5), (1, 0, -0.5)):
+            pair = (electric[:, e_component], magnetic[:, h_component])
+            summed = [np.zeros((len(amplitudes), grid.n_t), np.complex128)] * 2
+            for branch in (0, 1):
+                e_t, h_t = (
+                    analytic_field(grid, table[:, branch] * amplitudes[:, branch])
+                    for table in pair
+                )
+                branches[branch] += half * (weight @ _product(e_t, h_t))
+                summed = [summed[0] + e_t, summed[1] + h_t]
+                del e_t, h_t
+            if "peak_power_total" in wanted:
+                total += half * (weight @ _product(*summed))
+            del summed
+            for (row, gate), branch in itertools.product(enumerate(gates), (0, 1)):
+                gated = np.where(gate, amplitudes[:, branch], 0.0)
+                e_t, h_t = (
+                    analytic_field(grid, table[:, branch] * gated) for table in pair
+                )
+                windowed[row, branch] += half * (weight @ _product(e_t, h_t))
+    conversion = 0.5 * EPS0 * C
+    values = {
+        "peak_power_total": np.asarray(np.max(total)),
+        "peak_power": np.max(branches, axis=-1),
+        "peak_power_window": np.max(windowed, axis=-1),
+        "analytic_flux": np.asarray(conversion * np.max(diagonal)),
+    }
+    return {name: values[name] for name in wanted}
+
+
+def _product(
+    electric: Complex[np.ndarray, "n_chunk n_t"],
+    magnetic: Complex[np.ndarray, "n_chunk n_t"],
+) -> Float[np.ndarray, "n_chunk n_t"]:
+    """``Re(E H*)`` of an electric and a magnetic component's signals."""
+    return np.real(electric) * np.real(magnetic) + np.imag(electric) * np.imag(magnetic)
 
 
 def magnetic_field_map(
