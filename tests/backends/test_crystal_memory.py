@@ -184,8 +184,8 @@ def test_crystal_ledger_matches_crystal_memory_where_it_applies(kind):
     # - tables: the model counts the field map alone (48 B per sample); the build also
     #   holds the mask M (1 B per sample), the per-column q, column weight, product
     #   box and transverse rate, the per-frequency spectral rate and the 3 x 6 tensor;
-    # - operator: the model counts the constant D (32 B per sample); the build also
-    #   holds its expansion coefficients (64 B per sample);
+    # - operator: no difference; both count the constant D (32 B per sample) and its
+    #   expansion coefficients (64 B per sample), 96 B per sample;
     # - prefactor: a row the model lacks, 64 B per sample (the table's coefficients
     #   and the compiled constant);
     # - the pass's projection (32 B per sample), node buffers and in-stage absorber
@@ -217,7 +217,7 @@ def test_crystal_ledger_matches_crystal_memory_where_it_applies(kind):
             tables.spectral_rate,
         )
     )
-    assert ledger["crystal_operator"] - model.operator == 64 * n_modes * n_omega
+    assert ledger["crystal_operator"] == model.operator == 96 * n_modes * n_omega
 
 
 def test_crystal_memory_has_no_plane_wave():
