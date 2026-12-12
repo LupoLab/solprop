@@ -36,6 +36,7 @@ from solprop.spatial import (
     ABSORBED_CHANNELS,
     FAR_FIELD_STATISTICS,
     ApertureTables,
+    _aperture_divisor,
     attenuation_extremes,
 )
 from solprop.stats import StatsSpec
@@ -362,6 +363,13 @@ class SeparableOperator:
         The user's share of `spectral_rate`, in m^-1, shape ``(n_omega,)``; only
         ``absorbed_power`` reads it, since the operator takes the total. ``None`` (the
         default) is stored as zeros.
+    aperture_edge : numpy.ndarray or None
+        The longitudinal wavenumber ``a`` at the nonlinear aperture's edge in m^-1,
+        shape ``(n_omega,)``, finite and nonnegative
+        (:meth:`solprop.spatial.SpatialDispersion.aperture_wavenumber`). A propagating
+        column with ``Re k_z < a`` takes the tapered prefactor of
+        :func:`separable_values`. ``None`` (the default) is stored as zeros, which
+        keep the exact prefactor on every column.
 
     Raises
     ------
@@ -386,6 +394,7 @@ class SeparableOperator:
     kappa_sq: Complex[np.ndarray, "n_channels n_kappa"] | None = None
     kperp_rate: Float[np.ndarray, " n_kperp_rate"] | None = None
     user_rate: Float[np.ndarray, " n_user_rate"] | None = None
+    aperture_edge: Float[np.ndarray, " n_aperture_edge"] | None = None
 
     def __post_init__(self) -> None:
         """Own immutable coefficients and validate the separable representation."""
@@ -467,6 +476,26 @@ class SeparableOperator:
             object.__setattr__(self, "kappa_sq", kappa)
         self._adopt_kperp_rate()
         self._adopt_user_rate()
+        self._adopt_aperture_edge()
+
+    def _adopt_aperture_edge(self) -> None:
+        """Own the aperture's edge wavenumber, zeros when absent; refuse a bad one."""
+        edge = (
+            hold(np.zeros(self.k_squared.size))
+            if self.aperture_edge is None
+            else _frozen_array(self.aperture_edge, np.float64)
+        )
+        if (
+            edge.shape != self.k_squared.shape
+            or not np.all(np.isfinite(edge))
+            or np.any(edge < 0)
+        ):
+            msg = (
+                "separable aperture_edge must be finite and nonnegative, shape "
+                f"{self.k_squared.shape}"
+            )
+            raise TranslationError(msg)
+        object.__setattr__(self, "aperture_edge", edge)
 
     def _adopt_user_rate(self) -> None:
         """Own the user's share of the spectral rate, zeros when absent.
@@ -688,10 +717,11 @@ def separable_values(
         (-attenuation - 0.5 * transverse_rate)
         - 1j * (np.real(root) - coefficients.frame)
     ) * coefficients.active - 0.5 * coefficients.spectral_rate
+    assert coefficients.aperture_edge is not None  # adopted as zeros in __post_init__
     prefactor = np.broadcast_to(coefficients.prefactor_clamped, root.shape).copy()
     np.divide(
         coefficients.prefactor_numerator,
-        np.real(root),
+        _aperture_divisor(np.real(root), coefficients.aperture_edge),
         out=prefactor,
         where=propagating,
     )

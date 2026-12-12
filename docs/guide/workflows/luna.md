@@ -71,6 +71,10 @@ Four conventions change what the numbers mean:
   reaching the edge and stops the run, naming a size to try, carries a safety ramp at the
   grid's highest transverse wavenumbers, and offers a designed real-space collar on
   request ([transverse boundaries](../free-space/model.md#transverse-boundaries)).
+- **The free-space nonlinear source stops at a nonlinear aperture.** solprop switches the
+  source off smoothly beyond 45° from the axis by default, where Luna.jl keeps the exact
+  $1/\operatorname{Re}k_z$ on every propagating column; `nonlinear_aperture=math.pi / 2`
+  restores it ([the nonlinear aperture](../free-space/model.md#exact-longitudinal-operator)).
 - **The unrotated `HE_1m` mode is polarised along x**; Luna's is polarised along y. The
   two are the two members of the degenerate pair, a quarter turn apart
   ($\phi_\text{solprop} = \pi/(2n) - \phi_\text{Luna}$ for a family of order $n$).
@@ -276,6 +280,13 @@ error.
   rounds to a power of two); an envelope grid's span is measured on both sides of the
   carrier (Luna's can drop the low-frequency half); the analytic signal keeps its
   Nyquist bin and does not double the zero-frequency bin.
+- **Envelope oversampling**: an envelope grid without third harmonic is oversampled twice
+  by default (`ffac = 4`), its coarse grid cropped from the fine one, so a cubic
+  response's products cannot alias into the band
+  ([building an envelope grid](../setup/grids.md#building-an-envelope-grid)). Luna's
+  envelope grid takes `ffac = 2`, with coincident coarse and fine grids, on which a
+  spectrum that fills the window aliases its Kerr products into it. `ffac=2` reproduces
+  Luna's grid.
 - **Ionisation rate tables** are uniform in $\log E$ and refined to a tolerance (Luna's
   $2^{16}$ uniform samples reach about 1 %); above the table the last value is held
   (Luna raises mid-propagation).

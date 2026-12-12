@@ -28,3 +28,16 @@ LEGACY_GRID: LegacyGrid = {
     "collar_placement": "inside",
 }
 """``from_limits`` keywords that rebuild a grid as solprop built it before SEP 21."""
+
+
+class LegacyEnvelope(TypedDict):
+    """The ``EnvelopeGrid.from_limits`` keyword of the coincident grids."""
+
+    ffac: float
+
+
+LEGACY_ENVELOPE: LegacyEnvelope = {"ffac": 2.0}
+"""``EnvelopeGrid.from_limits`` keywords for the coincident coarse and fine grids of
+solprop 0.4 and earlier, before the default oversampling: for a test whose transform
+sizes are its subject (a thread count's invariance at a pinned length, subnormal
+arithmetic, an eligibility threshold), not the cubic's aliasing."""

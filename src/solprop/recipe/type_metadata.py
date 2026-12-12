@@ -652,7 +652,7 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             "ffac",
             _number(minimum=2.0),
             "advanced",
-            "Fine-grid oversampling factor; 6 with third harmonics, else 2.",
+            "Fine-grid oversampling factor; 6 with third harmonics, else 4.",
         ),
     ),
     "FieldGrid.from_limits": _grid(
@@ -1546,6 +1546,13 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             _number("m^-1", minimum=0.0, exclusive=True),
             "advanced",
             "Cap on the evanescent field attenuation.",
+        ),
+        _keyword(
+            "nonlinear_aperture",
+            _number("rad", minimum=0.0, exclusive=True),
+            "advanced",
+            "Angle, at most pi/2, beyond which a free-space run's nonlinear source "
+            "is switched off smoothly.",
         ),
         _keyword(
             "index_planes",

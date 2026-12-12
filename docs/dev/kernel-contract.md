@@ -409,13 +409,19 @@ m^-1 (`solprop.spatial_absorber.SpatialAbsorberDesign.ramp_rate`, kernel schema 
 is stored as zeros. On the hybrid planar kind it acts per `(p, k_y)` column, and the
 slab element takes it as its `transverse_rate`. `evanescent_rate` is
 `solprop.spatial.EVANESCENT_RATE` unless the run sets `SimulationSettings.evanescent_rate`.
+`aperture_edge` is float64, `n_omega` entries, finite and nonnegative: the longitudinal
+wavenumber `cos(nonlinear_aperture) sqrt(Re k²)` at the nonlinear aperture's edge in
+m^-1 (`solprop.spatial.SpatialDispersion.aperture_wavenumber`); `None` is stored as zeros.
 
 For each column and frequency form
 `q=(k_squared-kperp_sq)+(k_squared_low-kperp_sq_low)` in that order, then, when
 `kappa_sq` is present, `q = q - kappa_sq[c % n_channels]`, and its principal
 complex square root `s`. Where `Re(q)>0`,
 `D=-Im(s)-i*(Re(s)-frame)` and the prefactor is
-`prefactor_numerator/Re(s)`. Else the attenuation is
+`prefactor_numerator/b`, with `e = aperture_edge`, `b = Re(s)` where `Re(s) >= e` and
+`b = e*e*e / (Re(s)*(3*e - 2*Re(s)))` where not: `Re(s)` over the smooth step
+`x*x*(3 - 2*x)`, `x = Re(s)/e`, infinite (a zero prefactor) at `Re(s) = 0`
+(`spatial._aperture_divisor`; a zero edge switches nothing off). Else the attenuation is
 `min(abs(Im(s)), evanescent_rate)` and the prefactor is `prefactor_clamped`.
 Subtract `kperp_rate[c]/2` from the attenuation term, `D = -(a + kperp_rate/2) - i*(...)`,
 formed as `-a - kperp_rate/2` so that a zero rate leaves `D` exactly as it was. Multiply both
@@ -754,7 +760,7 @@ held without its stage.
 | `temporal_absorber_fine` | `(n_to,) float64` or `None` | the same rate on the fine grid, for ADR-025's in-the-nonlinear-term scheme; both are carried so that switching schemes is not a retranslation |
 | `absorber_scheme` | `"split_step" \| "nonlinear"` | the temporal-absorber application: the in-stage term (`"nonlinear"`), the default on modal routes, or the first-order split (`"split_step"`), the default on the radial, free-space and planar routes unless planes are interpolated. ADR-025 records the comparison and stability limits, ADR-057 the spatial routes' default |
 | `separable` | `SeparableOperator` or `None` | present exactly for `"separable"`, shared by identity with `linear.separable`; the prefactor table, constant and expansion are then absent |
-| `regional_responses` | `RegionalResponseTables` or `None` | which material responds at each node of `transform.modal_tables`, and with what rank-four tensor and delayed kernel. `response_region` is an `int32` node-region index and never a species or plasma channel index; `chi3` is in m²/V² as Chebyshev coefficients along z, the tensors are dimensionless over 1, 2 or 3 Cartesian components, the kernels are in 1/s on the doubled fine axis and the temporal weight in s. The component count is the one `transform.modal_tables` resolves. The existing response owners remain the source of every law. The record carries the **instantaneous Kerr term** and, when its term axis is non-empty, **delayed terms**: the silica tensor Raman model's two channels. Every backend executes it as part of the general modal route — `chi3` at one interval of degree zero, the component count of `transform.modal_tables`, and each region's declared delayed response as well as its instantaneous one — and refuses every other by name, before it allocates. **`model_id` is normative.** It is a `MODEL_ID_SEPARATOR`-joined (`"+"`) list of model tags whose **first** tag names the instantaneous cubic's form, one of `KERR_FORM_MODEL_IDS` (`"isotropic-kerr"` for the analytic-signal form, `"isotropic-kerr-real"` for the real-field one), and whose remaining tags name the delayed models in compilation order, `DELAYED_MODEL_ID` (`"silica-tensor-raman"`) being the only one so far; `instantaneous_model_id` composes it and a backend reads the form back from the first tag. A backend **must refuse an identity outside the vocabulary by name rather than executing it as a neighbour**, and must refuse a record whose tags and term axis disagree: the backends genuinely branch their physics on this string — the real and analytic cubics contract different tensors against different fields — so the identity is part of the contract even though no schema field carries it. On an envelope grid only `"isotropic-kerr"` is admitted: the real cubic's harmonic has no band there |
+| `regional_responses` | `RegionalResponseTables` or `None` | which material responds at each node of `transform.modal_tables`, and with what rank-four tensor and delayed kernel. `response_region` is an `int32` node-region index and never a species or plasma channel index; `chi3` is in m²/V² as Chebyshev coefficients along z, the tensors are dimensionless over 1, 2 or 3 Cartesian components, the kernels are in 1/s on the doubled fine axis (causal half, then zeros; on a periodic grid column `n_to + j` holds column `j` for `j >= 1`, so the product is the circular convolution over one window) and the temporal weight in s. The component count is the one `transform.modal_tables` resolves. The existing response owners remain the source of every law. The record carries the **instantaneous Kerr term** and, when its term axis is non-empty, **delayed terms**: the silica tensor Raman model's two channels. Every backend executes it as part of the general modal route — `chi3` at one interval of degree zero, the component count of `transform.modal_tables`, and each region's declared delayed response as well as its instantaneous one — and refuses every other by name, before it allocates. **`model_id` is normative.** It is a `MODEL_ID_SEPARATOR`-joined (`"+"`) list of model tags whose **first** tag names the instantaneous cubic's form, one of `KERR_FORM_MODEL_IDS` (`"isotropic-kerr"` for the analytic-signal form, `"isotropic-kerr-real"` for the real-field one), and whose remaining tags name the delayed models in compilation order, `DELAYED_MODEL_ID` (`"silica-tensor-raman"`) being the only one so far; `instantaneous_model_id` composes it and a backend reads the form back from the first tag. A backend **must refuse an identity outside the vocabulary by name rather than executing it as a neighbour**, and must refuse a record whose tags and term axis disagree: the backends genuinely branch their physics on this string — the real and analytic cubics contract different tensors against different fields — so the identity is part of the contract even though no schema field carries it. On an envelope grid only `"isotropic-kerr"` is admitted: the real cubic's harmonic has no band there |
 
 The envelope source leaves are frozen in
 `tests/translate/test_envelope_plasma_compilation.py`. The full field route keeps
@@ -855,14 +861,16 @@ so it refuses an order that omits a response the problem holds.
 **Each member of `raman_terms` is a leaf**, like a plasma channel, so its fields are not
 rows of this document; they are `undamped` (`(n_terms, n_to_doubled) float64`: each
 independently damped term's undamped response, causal from `t = 0`, tapered by the grid's
-temporal collar, zero-padded to the doubled grid, sampled once per grid by
+temporal collar, zero-padded to the doubled grid (on a periodic grid the padding repeats
+the response instead, column `n_to + j` holding column `j` for `j >= 1`, so the doubled
+product is the circular convolution over one window), sampled once per grid by
 `translate.raman.undamped_kernels`; `n_terms` is 1 for a glass or a vibration-only gas
 and 2 for a gas with a rotation and a vibration), `decay_rates` (one `ZProfile` table per
 row: the decay rate `1/τ₂` along z, composed by the translation layer from the term's
 dephasing and the density path, `translate.raman.decay_rate_profiles`, finite everywhere
 and capped at `MAX_DECAY_EXPONENT / dt_fine`), `fraction` (`f_R` multiplying the summed
 kernel, in `(0, 1]`; 1 for an absolute molecular response) and `thg`, the drive form. The
-kernel damps row `k` by `exp(−γ_k(z) t)`, sums, scales by `fraction` and transforms
+kernel damps row `k` by `exp(−γ_k(z) t)`, with column `m` at `t = (m mod n_to) dt_fine`, sums, scales by `fraction` and transforms
 (`rfft · dt`, one real transform of `n_to_doubled`) whenever a rate changes, memoising the
 spectrum; the convolution is `irfft(spectrum · rfft(drive padded))` on the doubled grid.
 Each leaf also carries `label` and `density`, the component identity and its amplitude

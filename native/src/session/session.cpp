@@ -1052,6 +1052,15 @@ double Session::quadrature_peak() {
   return resident_->quadrature_peak();
 }
 
+std::array<double, 3> Session::stiffness_peak() {
+  const std::scoped_lock lock(mutex_);
+  if (closed()) {
+    const double none = std::numeric_limits<double>::quiet_NaN();
+    return {none, none, none};
+  }
+  return resident_->stiffness_peak();
+}
+
 void Session::acknowledge(const std::uint64_t sequence) {
   const std::scoped_lock lock(mutex_);
   require_open();

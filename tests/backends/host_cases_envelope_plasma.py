@@ -27,6 +27,7 @@ import numpy as np
 if importlib.util.find_spec("solprop_native") is not None:
     importlib.import_module("solprop_native")
 
+from legacy_geometry import LEGACY_ENVELOPE
 from mixture_cases import AnalyticRate, mixture_case
 from solprop.backends.session import ExecutionOptions
 from solprop.grid import EnvelopeGrid, FreeGrid, RadialGrid
@@ -68,7 +69,11 @@ def build_envelope_mixture():
 def geometry_case(envelope_mixture, geometry, n_pol):
     mixture, responses = envelope_mixture
     length = 8e-6
-    grid = EnvelopeGrid.from_limits(length, 800e-9, (500e-9, 1.2e-6), 80e-15)
+    # ffac 2: the stored node chunks and the geometry bounds were derived on a fine
+    # grid of twice the band; the default (ffac 4) is tested in test_envelope_alias.py.
+    grid = EnvelopeGrid.from_limits(
+        length, 800e-9, (500e-9, 1.2e-6), 80e-15, **LEGACY_ENVELOPE
+    )
     pulse = GaussianPulse(wavelength=800e-9, fwhm=20e-15, energy=1e-7)
     jones = (1,) if n_pol == 1 else (1, 0.35j)
     kwargs = {}

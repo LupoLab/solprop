@@ -4,6 +4,7 @@
 
 """Cartesian cutoff certificates from an independent decimal oracle."""
 
+import math
 from fractions import Fraction
 
 import numpy as np
@@ -32,7 +33,13 @@ def test_cartesian_square_and_prefactor_meet_the_predeclared_certificate(
     constructor = FieldGrid.from_limits if kind == "field" else EnvelopeGrid.from_limits
     grid = constructor(1e-4, 800e-9, (600e-9, 1.2e-6), 150e-15)
     space = FreeGrid(3e-7, 9, 4e-7, 12, collar_fraction=0)
-    dispersion = SpatialDispersion(SpatialMedium(index), grid, Frame.comoving(grid))
+    # The exact prefactor (a right-angle aperture): the certificate is the quotient's.
+    dispersion = SpatialDispersion(
+        SpatialMedium(index),
+        grid,
+        Frame.comoving(grid),
+        nonlinear_aperture=math.pi / 2,
+    )
     high, low, transverse_low = dispersion.cartesian_squares(space)
     actual = (high[None] - space.kperp_sq[:, None]) + (
         low[None] - transverse_low[:, None]

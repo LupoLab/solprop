@@ -14,7 +14,7 @@ from bounds import gamma, ladder_bound, record_backend
 from builders import load_reference
 from convergence_records import record
 from convergence_studies import BACKEND_EQUIVALENCE
-from legacy_geometry import LEGACY_GRID
+from legacy_geometry import LEGACY_ENVELOPE, LEGACY_GRID
 from rate_oracles import adk_oracle
 from sessions.executors import committed_steps
 from sessions.runs import native_trial, run
@@ -38,10 +38,16 @@ N_RADIAL = 24
 @pytest.fixture(scope="module", params=["field_real", "field_analytic", "envelope"])
 def polarised_case(request):
     family = request.param
-    grid_class = EnvelopeGrid if family == "envelope" else FieldGrid
-    grid = grid_class.from_limits(
-        LENGTH, 800e-9, (300e-9, 2e-6), 100e-15, **LEGACY_GRID
-    )
+    if family == "envelope":
+        # ffac 2: the stored records and their bounds were derived on a fine grid of
+        # twice the band; the default (ffac 4) is tested in test_envelope_alias.py.
+        grid = EnvelopeGrid.from_limits(
+            LENGTH, 800e-9, (300e-9, 2e-6), 100e-15, **LEGACY_GRID, **LEGACY_ENVELOPE
+        )
+    else:
+        grid = FieldGrid.from_limits(
+            LENGTH, 800e-9, (300e-9, 2e-6), 100e-15, **LEGACY_GRID
+        )
     # Vacuum index and fixed cladding make this an analytic propagation test without
     # extrapolating any gas's index fit. The specified chi3 is absolute (density=1).
     mode = MarcatiliMode(125e-6, cladding=1.45, loss_scale=0.0)

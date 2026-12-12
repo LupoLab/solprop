@@ -190,14 +190,33 @@ indices need not represent equal frequencies.
 
 ### Building an envelope grid
 
-The envelope uses relative frequencies $\nu=\omega-\omega_0$. Without third
-harmonic, the default `ffac=2` gives coincident coarse and fine grids unless a
-finer `dt` is requested. With `thg=True`, the default is `ffac=6` and the fine grid
-is oversampled. Without oversampling, the cubic $|A|^2A$ is evaluated on the coarse grid itself, so its
-products of components near the edges of the window can fold back into it; what keeps that
-aliasing small is the requirement that the spectrum, with its collars, stays well inside the
-window. If an envelope run broadens towards the edges, check it by widening the wavelength
-range, not by tightening the tolerance.
+The envelope uses relative frequencies $\nu=\omega-\omega_0$. The state lives on the
+coarse grid, which holds the window; the nonlinear response is evaluated on the fine grid,
+`ffac` times the widest relative frequency, and cropped back. A cubic response's products
+of a band $[a,b]$ reach $[2a-b,\,2b-a]$, and none folds back into the band once the fine
+grid's period is at least $2(b-a)$: {py:func}`~solprop.grid.alias_free_ffac`, between 2 and
+4. Without third harmonic the default is {py:data}`~solprop.grid.ENVELOPE_FFAC`, 4, alias
+free for a cubic response for every band; the coarse size divides the fine one, so the
+least oversampling that keeps the state on the window's bins is twice. With `thg=True` the
+default is `ffac=6`. The band $[a,b]$ in the rule is the active band, whose ends are the
+spectral collar's feet, where the field is zero and which the active mask excludes, so a
+fine period of exactly $2(b-a)$ is safe. The rule is for the bare cubic on the periodic
+fine time grid: the response is then multiplied by the temporal window, which convolves
+its spectrum with the window's. A pulse that stays inside the flat part of the window is
+unaffected; one that reaches the temporal collar is not covered by the rule and needs the
+usual check that the window is wide enough.
+
+The rule is for a cubic response. The intermediate $|A|^2$ of a delayed response, such as
+Raman's, spans $[-(b-a),\,b-a]$ and just fits: its Nyquist bin holds only the product of
+the band's two feet, which the spectral collar takes to zero. A response that is not a
+cubic polynomial of the envelope is less aliased on the default grid than on the
+coincident one, but not alias free: the [envelope plasma](../media/envelope-plasma.md)
+source, whose rate is not a polynomial, and any quintic term, whose products reach
+$[3a-2b,\,3b-2a]$ and would need a fine period of $3(b-a)$.
+`ffac=2` reproduces the grids of solprop 0.4 and earlier, whose coarse and fine grids
+coincide: there a spectrum that fills the window aliases its Kerr products into it, which
+creates or destroys energy (a supercontinuum reaching both ends of the band gained energy
+steadily in the blue).
 
 The required relative span must cover both sides of the carrier:
 
@@ -261,7 +280,11 @@ these profiles become absorption rates during propagation.
 The temporal profile is flat over the whole request, $|t|\leq\mathtt{trange}/2$:
 the realised window is at least $\mathtt{trange}/(1-2f_c)$, with
 $f_c=\mathtt{collar\_fraction}$ 0.1 by default, so each collar occupies at least that
-fraction of it, outside the request. `collar_fraction=0` leaves no collar room;
+fraction of it, outside the request. `collar_fraction=0` is no collar at all: a periodic
+window of the realised length ({py:attr}`~solprop.grid.TimeGrid.periodic`), whose window is
+one on every sample, as a continuous wave needs. It admits instantaneous responses and a
+delayed one whose kernel has decayed within the window (the kernel wraps around it once,
+and one that has not decayed is refused), but no ionisation or TDSE response;
 `collar_placement="inside"` rebuilds the geometry used before SEP 21, in which the
 collar could extend inside the request when FFT rounding left too little room. The
 [boundary model](../numerics/boundaries.md#geometry-and-the-collar-that-is-not-one) says

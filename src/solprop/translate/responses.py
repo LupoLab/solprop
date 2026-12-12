@@ -99,7 +99,11 @@ from solprop.translate.masks import (
     temporal_rates,
 )
 from solprop.translate.plasma_integration import design_running_integral
-from solprop.translate.raman import build_raman_kernels, decay_rate_profiles
+from solprop.translate.raman import (
+    build_raman_kernels,
+    check_periodic_window,
+    decay_rate_profiles,
+)
 from solprop.translate.spatial import SeparableOperator, separable_values
 
 __all__ = [
@@ -140,7 +144,8 @@ THG_OVERSAMPLING = 6.0
 
 ``conventions.md`` section 3: a cubic response reaching ``3 omega_max`` needs ``ffac =
 6``, and ``4`` suffices without the harmonic. A grid built with ``thg=False`` has
-``ffac = 2`` on an envelope grid, so a harmonic term on it would alias silently.
+``ffac = 4`` on an envelope grid, alias free for the cubic but not for its harmonic, so
+a harmonic term on it would alias silently.
 """
 
 type KerrForm = Literal["analytic", "real"]
@@ -1195,12 +1200,15 @@ class RegionalResponseTables(Displayed):
         Causal response kernels in 1/s on the doubled fine time axis, shape
         ``(n_intervals, n_deg, n_responses, n_terms, 2 * n_to)``: the causal half
         carries the kernel and the second half is the zero padding that makes a
-        transform product the linear convolution. The Raman fraction is already in
-        them, so a record multiplies by ``chi3`` alone.
+        transform product the linear convolution (on a periodic window it repeats
+        the causal half after its zero delay, so the product is the circular one).
+        The Raman fraction is already in them, so a record multiplies by ``chi3``
+        alone.
     kernel_valid_samples : numpy.ndarray
         Int32 count of kernel samples inside each term's support, shape
         ``(n_responses, n_terms)``: the length of the causal half, beyond which the
-        stored kernel is the zero padding and not the response.
+        stored kernel is the padding (or, on a periodic window, its wrap) and not
+        the response's own causal samples.
     temporal_weight : numpy.ndarray
         Non-negative quadrature weight in s per fine time sample, shape ``(n_to,)``.
     model_id, policy_id : str
@@ -1624,6 +1632,7 @@ def regional_responses(
     dt_fine: float,
     form: KerrForm = "analytic",
     policy_id: str = "dense-nodes",
+    periodic: bool = False,
 ) -> RegionalResponseTables:
     """Compile one material region's declared responses into the seam's leaf.
 
@@ -1671,6 +1680,10 @@ def regional_responses(
         (:data:`KERR_FORM_MODEL_IDS`).
     policy_id : str, optional
         Numeric-policy identity recorded on the leaf.
+    periodic : bool, optional
+        Whether the run's window is periodic: the delayed kernels then wrap around it,
+        so the transform product is the circular convolution over one window rather
+        than the linear one. ``False`` by default.
 
     Returns
     -------
@@ -1718,7 +1731,7 @@ def regional_responses(
         [1.0 if one is None else one.instantaneous_share for one in delayed]
     )
     instantaneous = shares[:, None, None, None, None] * tensor
-    terms = _delayed_terms(delayed, n_to=n_to, dt_fine=dt_fine)
+    terms = _delayed_terms(delayed, n_to=n_to, dt_fine=dt_fine, periodic=periodic)
     return RegionalResponseTables(
         index,
         values.reshape(1, 1, values.size),
@@ -1747,18 +1760,25 @@ class _DelayedTerms:
 
 
 def _delayed_terms(
-    declared: Sequence[SilicaTensorResponse | None], *, n_to: int, dt_fine: float
+    declared: Sequence[SilicaTensorResponse | None],
+    *,
+    n_to: int,
+    dt_fine: float,
+    periodic: bool = False,
 ) -> _DelayedTerms:
     """Sample each region's delayed response onto the doubled fine time axis.
 
     The kernels are stored causal-half-then-zeros so that a transform product is the
     **linear** convolution and the response's tail cannot wrap onto the head of the
-    drive, exactly as :mod:`solprop.translate.raman` stores the scalar one.
+    drive, exactly as :mod:`solprop.translate.raman` stores the scalar one. On a
+    periodic window the second half repeats the first after its zero delay instead, so
+    the product is the circular convolution over one window.
 
     - ``declared``: one :class:`solprop.nonlinear.raman.SilicaTensorResponse` or
       ``None`` per response, in the record's own order.
     - ``n_to``: fine time samples of the run's grid, positive.
     - ``dt_fine``: fine sample spacing in s, positive.
+    - ``periodic``: whether the kernels wrap around a periodic window.
     - Returns: the tensors, the kernels and the support counts, with an empty term axis
       when no region declares a delayed response.
     """
@@ -1780,6 +1800,8 @@ def _delayed_terms(
             continue
         tensors[row] = one.tensors()
         kernels[0, 0, row, :, :n_to] = one.kernels(delays)
+        if periodic:
+            kernels[0, 0, row, :, n_to + 1 :] = kernels[0, 0, row, :, 1:n_to]
         support[row] = n_to
     logger.debug(
         "regional responses: %d delayed term(s) on %d region(s), %d fine samples",
@@ -2858,7 +2880,9 @@ def compile_responses(
     declared would run, converge and be wrong.
 
     A plasma response carries its own ionisation rate, so it supplies the run's
-    `ionisation_table`; without one there is no rate table.
+    `ionisation_table`; without one there is no rate table. A plasma response, field
+    or envelope, is refused on a periodic grid (``collar_fraction=0``): its electron
+    density integrates from the window's start and has no periodic form.
 
     A Raman response fills the three rows of section 5 from
     :func:`solprop.translate.raman.build_raman_kernels` and
@@ -2867,7 +2891,8 @@ def compile_responses(
     every term declares a tensor contraction (``tensor_capable``), and on a
     field grid it is refused without a Kerr response beside it, or beside one that
     disagrees about ``thg``: the drive form is a property of the problem and reaches a
-    backend through the Kerr row.
+    backend through the Kerr row. On a periodic grid a term whose kernel has not
+    decayed within the window is refused, because the kernel wraps around it once.
 
     Parameters
     ----------
@@ -2965,8 +2990,10 @@ def compile_responses(
     ------
     TranslationError
         If a response cannot be compiled, more than one response of a kind is given, a
-        Raman response arrives on a problem this layer cannot compile it for, a field
-        range arrives without a plasma response, or an argument is out of range.
+        Raman response arrives on a problem this layer cannot compile it for or with
+        a kernel that outlives a periodic window, a plasma response arrives on a
+        periodic window, a field range arrives without a plasma response, or an
+        argument is out of range.
 
     Examples
     --------
@@ -3196,7 +3223,13 @@ def _declared(
 
     A response that cannot be compiled is refused by name rather than dropped, and one
     that declares it is undefined on this grid is refused with that reason -- the
-    plasma model is written for a resolved carrier and has no envelope form.
+    plasma model is written for a resolved carrier and has no envelope form. A plasma
+    response, field or envelope, is refused on a periodic window: its free-electron
+    density integrates from the window's start, so its value at the end is not its
+    value at the start, and the held field-plasma source takes its gate from the
+    temporal collar such a window does not have. Every route compiles its responses
+    through here, so the one refusal covers the modal, radial, Cartesian and planar
+    routes.
 
     - ``grid``: the grid, whose ``kind`` every response must support.
     - Returns: the Kerr, plasma, Raman, envelope-plasma and dispersive Kerr responses,
@@ -3265,6 +3298,16 @@ def _declared(
                 "than adapted"
             )
             raise TranslationError(msg)
+        if grid.periodic and isinstance(
+            response, PlasmaResponse | EnvelopePlasmaResponse
+        ):
+            msg = (
+                f"{type(response).__name__} of {label!r} integrates a free-electron "
+                "density from the window's start and has no periodic form, and the "
+                "time window is periodic (collar_fraction=0); give the grid "
+                "collar_fraction > 0"
+            )
+            raise TranslationError(msg)
         found[key] = response
     return (
         tuple(value for value in found.values() if isinstance(value, KerrResponse)),
@@ -3315,6 +3358,10 @@ def raman_coefficients(
     contract's row promises rather than a ``None`` the other two rows would then have to
     match.
 
+    On a periodic grid the kernel wraps once around the window, so a term whose kernel
+    has not decayed within it at the densities of the path is refused
+    (:func:`solprop.translate.raman.check_periodic_window`).
+
     Parameters
     ----------
     raman : solprop.nonlinear.raman.RamanResponse or None
@@ -3343,8 +3390,9 @@ def raman_coefficients(
     Raises
     ------
     TranslationError
-        If two physical components request a scalar-only declaration, or a field
-        grid has no compatible Kerr response to establish the drive form.
+        If two physical components request a scalar-only declaration, a field grid
+        has no compatible Kerr response to establish the drive form, or a term's
+        kernel outlives a periodic window.
 
     Examples
     --------
@@ -3405,6 +3453,11 @@ def raman_coefficients(
         profile_table(path, 0.0, span, tol=tol)
         for path in decay_rate_profiles(raman, density, grid)
     )
+    if grid.periodic:
+        # The kernel wraps once around a periodic window, which is exact only for one
+        # that decays within it; checked at the densities the rate tables pass through.
+        edges = np.unique(np.concatenate([table.breakpoints for table in tables]))
+        check_periodic_window(raman, samples, grid, np.unique(density(edges)))
     weights = np.array(
         [
             (0.25, 0.75) if term.contraction == "rank2" else (1.0, 0.0)
