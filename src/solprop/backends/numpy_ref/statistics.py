@@ -218,10 +218,12 @@ class ReferenceStatistics:
         nonlinear : numpy.ndarray or None, optional
             The state less the launch field carried by the linear flow, which the
             apertures of a set with ``field="nonlinear"`` reduce (SEP 53).
-        mask_warning : float or None, optional
+        mask_warning : float or None
             On a crystal route, the mask-share warning level, or ``None`` for no
-            warning, which the caller must state there (SEP 8 Appendix E sets no
-            value); not read on any other route.
+            warning: required there whenever a statistic is asked, and omitting it
+            raises ``BackendError`` (SEP 8 Appendix E sets no value, and ``None`` is
+            an explicit "no warning", not a default). Not read on any other route,
+            where it may be omitted. Its default is a private marker of omission.
         readings : solprop.backends.crystal_statistics.CrystalReadings or None
             On a crystal route, what the run recorded beside the state.
 

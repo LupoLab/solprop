@@ -387,16 +387,21 @@ def test_crystal_export_stored_is_conjugate_with_alternating_sign():
     assert np.array_equal(stored, sign * np.conj(identity))
 
 
-def test_crystal_statistics_buffer_is_empty():
-    # SEP 8 section 6.7: no statistic is built on the crystal route, and the modal
-    # power weight would be a plane-wave crystal's only state-sized statistics buffer.
+def test_crystal_statistics_hold_no_power_weight():
+    # SEP 8 sections 6.5 and 6.7: the crystal statistics read the branch amplitudes
+    # with the equal-flux measure, so the modal power weight, which would be a
+    # plane-wave crystal's only state-sized statistics buffer, is never built; the
+    # statistics are formed all the same.
     problem, request = make_crystal_problem("plane_wave")
-    statistics = NumpyRefBackend(problem, request).workspace.statistics
+    statistics = NumpyRefBackend(problem, request, grid=GRID).workspace.statistics
     assert statistics.power_weight_bytes == 0
     state = problem.initial.field0
     assert statistics.collect(StatsSpec(), state, 0.0, alarm=math.nan) == {}
-    with pytest.raises(BackendError, match="plane-wave crystal route"):
-        statistics.collect(StatsSpec(names=("energy",)), state, 0.0, alarm=math.nan)
+    values = statistics.collect(
+        StatsSpec(names=("energy",)), state, 0.0, alarm=math.nan, mask_warning=None
+    )
+    assert float(values["energy"]) > 0.0
+    assert statistics.power_weight_bytes == 0
 
 
 @pytest.mark.parametrize("kind", KINDS)
