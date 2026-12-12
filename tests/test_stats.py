@@ -1036,6 +1036,7 @@ def test_crystal_refusal_names_each_group(name, reason):
         ("reconstructed_flux", "nodes and stored E/H reference"),
         ("plane_nodes", "nodes and stored E/H reference"),
         ("electric_field", "solprop.processing.crystal"),
+        ("channel_labels", "two forward branches per transverse sample"),
         ("get_power", "not a statistic of the crystal route"),
     ],
 )

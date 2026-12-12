@@ -919,6 +919,12 @@ def crystal_refusal(
             continue
         if name in CRYSTAL_REFUSALS:
             reason = CRYSTAL_REFUSALS[name]
+        elif name == "channel_labels":
+            reason = (
+                "it names a general modal guide's mode channels, and a crystal "
+                "file's column axis holds two forward branches per transverse sample, "
+                "not channels"
+            )
         elif name in GENERAL_MODAL_ACCESSORS:
             reason = _CRYSTAL_GENERAL_READER
         else:
