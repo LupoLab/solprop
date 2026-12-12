@@ -255,7 +255,7 @@ def test_the_output_statement_of_a_crystal_file():
     assert statement.admitted_readers == CRYSTAL_READERS
     record = _crystal_record()
     for reader in ("get_field", "fluence_map", "energy", "species_ionisation"):
-        assert reader not in statement.admitted_readers
+        assert reader not in CRYSTAL_READERS
         assert reading_refusal(record, reader) is not None
     for reader in ("get_field", "fluence_map", "species_ionisation"):
         with pytest.raises(
