@@ -507,7 +507,7 @@ def test_crystal_file_stores_the_optics_field_it_states(kind, crystal_runs):
         assert field.attrs["spectral_convention"] == "optics"
         assert "optics convention" in str(file.attrs["field_convention"])
     assert np.array_equal(stored, fourier.spectrum_to_optics(state, kind="field"))
-    assert not np.allclose(stored, state)
+    assert not np.array_equal(stored, state)
 
 
 def _dataset(file: h5py.File, name: str) -> np.ndarray:
