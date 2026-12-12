@@ -10,6 +10,7 @@ per-node buffers, and agrees with the design-time model
 :func:`solprop.crystal.crystal_memory` where the two count the same allocation.
 """
 
+import dataclasses
 import math
 import tracemalloc
 
@@ -383,3 +384,55 @@ def test_ledger_rows_are_named_on_every_route():
     )
     assert base["node_field"] > 0
     assert math.prod(problem.shape) * 16 == ledger["state"]
+
+
+def _with_kerr(problem):
+    """The problem with a Kerr coefficient in its tables (a test value, m^2/V^2)."""
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    tables = dataclasses.replace(tables, chi3=5e-22)
+    return dataclasses.replace(
+        problem, route=dataclasses.replace(problem.route, tables=tables)
+    )
+
+
+def _source_peak(problem, chunk: int) -> int:
+    """The source pass's traced peak above its 48 B per sample of scratch, bytes."""
+    n_modes, _, n_omega = problem.shape
+    state = _state(problem)
+    crystal_pass = CrystalPass(problem, node_chunk=chunk)
+    crystal_pass.polarisation(state)  # warm-up
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        crystal_pass.polarisation(state)
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+    return peak - 48 * n_modes * n_omega
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_crystal_node_bytes_bound_the_pass_with_kerr(kind):
+    # SEP 8 sections 6.7 and 6.8: the Kerr term adds no transform and is added into
+    # the polarisation once the quadratic core's products are freed, holding E.E and
+    # one product (2 n_to reals) beside the field and the polarisation (6): 8 n_to
+    # reals per node against the core's 12. So the pass's peak is the same with the
+    # term as without it, crystal_node_bytes (whose value does not depend on the
+    # term) still bounds it per node, and a run's node chunk is the same. Measured
+    # per node, at chunks of 1 and 16, with and without the term alike: 13.08 n_to
+    # reals on the plane wave (one node), 13.46 and 12.07 on the line, against 15.
+    problem, _ = make_crystal_problem(kind)
+    kerr = _with_kerr(problem)
+    n_to = problem.grids.n_to
+    for chunk in (1, 16):
+        plain = _source_peak(problem, chunk)
+        with_kerr = _source_peak(kerr, chunk)
+        nodes = min(chunk, problem.shape[0])
+        assert with_kerr <= nodes * crystal_node_bytes(n_to), (chunk, with_kerr)
+        # 2 KiB for small objects; a cubic formed beside the polarisation and summed
+        # into a new array (3 more n_to reals per node, 12 KiB here) fails it.
+        assert with_kerr <= plain + 2048, (chunk, plain, with_kerr)
+    budget = 3 * crystal_node_bytes(n_to)
+    options = ExecutionOptions(node_budget=budget)
+    assert plan_node_chunk(kerr, options) == plan_node_chunk(problem, options)
