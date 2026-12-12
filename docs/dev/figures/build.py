@@ -859,7 +859,15 @@ MODULES = {
         Module("driver/executors/", ("local", "pool", "queue", "slurm")),
         Module(
             "driver/routes/",
-            ("gnlse", "hollow", "general", "spatial", "materials", "keywords"),
+            (
+                "gnlse",
+                "hollow",
+                "general",
+                "spatial",
+                "materials",
+                "keywords",
+                "crystal",
+            ),
         ),
         Module(
             "driver/",

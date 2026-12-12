@@ -270,7 +270,7 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <rect x="521.8" y="1551.5" width="244.4" height="66.0" rx="7" ry="7" class="fill-d" />
 <text x="531.8" y="1573.5" font-size="15" class="bold ink-d">driver/routes/</text>
 <text x="531.8" y="1589.0" font-size="12" class="dim">gnlse · hollow · general · spatial</text>
-<text x="531.8" y="1604.5" font-size="12" class="dim">materials · keywords</text>
+<text x="531.8" y="1604.5" font-size="12" class="dim">materials · keywords · crystal</text>
 <rect x="307.0" y="1627.5" width="244.4" height="159.0" rx="7" ry="7" class="fill-d" />
 <text x="317.0" y="1649.5" font-size="15" class="bold ink-d">driver/</text>
 <text x="317.0" y="1665.0" font-size="12" class="dim">simulation · settings · inputs</text>
