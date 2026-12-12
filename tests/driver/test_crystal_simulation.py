@@ -1629,36 +1629,43 @@ def test_the_run_summary_names_the_responses_it_holds():
     assert responses(uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)) == plain
 
 
-def test_the_medium_row_states_the_kerr_coefficient_and_its_source():
-    # The printed simulation and the run summary state chi3 in m^2/V^2 with its
-    # source, naming the term an approximation; with chi3 None or 0.0 the row is the
-    # chi(2)-only text, unchanged.
-    def rows(medium) -> tuple[str | None, str]:
-        simulation = _simulation(medium=medium, thresholds=KERR_TEST_THRESHOLDS)
-        summary = run_summary(
-            simulation.translate(),
-            simulation.run_request(),
-            simulation.metadata(),
-            backend="numpy_ref",
-            execution={},
-            output=MemoryOutput(),
-            boundary_check=simulation.settings.boundary_check,
-        )
-        return _printed_row(simulation, "medium"), dict(summary.rows)["medium"]
+def _medium_rows(medium) -> tuple[str | None, str]:
+    """The medium row of the printed simulation and of the run summary."""
+    simulation = _simulation(medium=medium, thresholds=KERR_TEST_THRESHOLDS)
+    summary = run_summary(
+        simulation.translate(),
+        simulation.run_request(),
+        simulation.metadata(),
+        backend="numpy_ref",
+        execution={},
+        output=MemoryOutput(),
+        boundary_check=simulation.settings.boundary_check,
+    )
+    return _printed_row(simulation, "medium"), dict(summary.rows)["medium"]
 
-    plain = rows(MEDIUM)
+
+def test_the_medium_row_without_a_kerr_term_is_the_chi2_text():
+    # With chi3 None or 0.0 the row is the chi(2)-only text, unchanged.
+    plain = _medium_rows(MEDIUM)
     assert plain[0] == plain[1]
     assert "Kerr" not in plain[1]
-    assert rows(uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)) == plain
-    for chi3, printed in ((KERR, "5e-22"), (-KERR, "-5e-22")):
-        printed_row, summary_row = rows(
-            uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=chi3)
-        )
-        expected = (
-            f"{plain[1]}; isotropic instantaneous Kerr term (an approximation): chi3 "
-            f"{printed} m^2/V^2 (a test chi3)"
-        )
-        assert printed_row == summary_row == expected
+    assert _medium_rows(uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)) == plain
+
+
+@pytest.mark.parametrize(("chi3", "printed"), [(KERR, "5e-22"), (-KERR, "-5e-22")])
+def test_the_medium_row_states_the_kerr_coefficient_and_its_source(chi3, printed):
+    # The printed simulation and the run summary state chi3 in m^2/V^2 with its
+    # source, naming the term an approximation, after the chi(2)-only text.
+    printed_row, summary_row = _medium_rows(
+        uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=chi3)
+    )
+    plain = str(_printed_row(_simulation(), "medium"))
+    assert "Kerr" not in plain
+    expected = (
+        f"{plain}; isotropic instantaneous Kerr term (an approximation): chi3 "
+        f"{printed} m^2/V^2 (a test chi3)"
+    )
+    assert printed_row == summary_row == expected
 
 
 def _kerr_bins(grid: FieldGrid) -> tuple[int, int]:

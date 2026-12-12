@@ -1188,7 +1188,14 @@ def test_report_prints_every_sentence_of_the_kerr_term_whole():
     assert f"{slow:.4g}".startswith("-")
 
 
-@pytest.mark.parametrize("space", [None, LINE], ids=["plane_wave", "line"])
+@pytest.mark.parametrize(
+    "space",
+    [
+        pytest.param(None, id="plane_wave"),
+        # Three line constructions take about 0.8 s, near the fast tier's limit.
+        pytest.param(LINE, id="line", marks=pytest.mark.medium),
+    ],
+)
 def test_report_without_a_kerr_term_has_no_kerr_lines(monkeypatch, space):
     # chi3 None and 0.0: no Kerr field and no Kerr line, and the text is the Kerr
     # run's with its two Kerr rows taken out (same tensor, launch and thresholds;

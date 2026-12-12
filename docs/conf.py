@@ -172,8 +172,8 @@ nitpick_ignore = [
     # The transverse edge's verdict literal, named in a signature as the run records
     # import it for type checking only (solprop.backends.records).
     ("py:class", "TransverseStatus"),
-    # The one-shot holder of a crystal run's branch tables, named in the signature of
-    # the crystal specification that carries it; private for the reason above.
+    # The one-shot holder of a crystal run's branch tables: private, named only in the
+    # annotation of the crystal specification's field that carries it.
     ("py:class", "solprop.driver.routes.crystal._TableHandover"),
 ]
 # Array annotations are written with jaxtyping on numpy arrays (ADR-018). Neither
