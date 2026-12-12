@@ -15,7 +15,7 @@
 | **Requires** | [SEP 57](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0057-transverse-index-structure.md) (the transverse index profile and its lattice); [SEP 24](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0024-low-storage-interaction-picture-runge-kutta.md) (the low-storage march) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Claude Fable 5.2 and Opus 5.5 (AI) for John Travers. Phase 1, merged 2026-12-11: [#1001](https://github.com/LupoLab/solprop/pull/1001) (`fix/periodic-time-window`), [#1003](https://github.com/LupoLab/solprop/pull/1003) (`feat/native-stiffness-indicator`), [#1002](https://github.com/LupoLab/solprop/pull/1002) (`fix/envelope-alias-free`) and [#1000](https://github.com/LupoLab/solprop/pull/1000) (`fix/free-space-grazing-prefactor`). Phase 2, this record, on `docs/sep-0059-final`; complete 2026-12-12. The device builds compiled, not run. Left over: [#1004](https://github.com/LupoLab/solprop/issues/1004) |
+| **Implementation** | Claude Fable 5.2 and Opus 5.5 (AI) for John Travers. Phase 1, merged 2026-12-11: [#1001](https://github.com/LupoLab/solprop/pull/1001) (`fix/periodic-time-window`), [#1003](https://github.com/LupoLab/solprop/pull/1003) (`feat/native-stiffness-indicator`), [#1002](https://github.com/LupoLab/solprop/pull/1002) (`fix/envelope-alias-free`) and [#1000](https://github.com/LupoLab/solprop/pull/1000) (`fix/free-space-grazing-prefactor`). Phase 2, this record, on `docs/sep-0059-final`; complete 2026-12-12. The device builds compiled, not run; V6 run on an AMD Instinct MI300X after the merge ([#1004](https://github.com/LupoLab/solprop/issues/1004), closed). Nothing left over |
 | **Manual pages** | [The free-space model](../../../guide/free-space/model.md#exact-longitudinal-operator) (the nonlinear aperture), [Grids and Fourier conventions](../../../guide/setup/grids.md#building-an-envelope-grid) (the envelope oversampling), [Fixed schedules](../../../guide/numerics/fixed-schedules.md#the-low-storage-march) and [Guides on a free-space grid](../../../guide/free-space/guides.md#the-march-and-the-memory) (the fixed march's step on a profile's lattice), [Differences from Luna](../../../guide/workflows/luna.md) and the gallery example `plot_13_graded_index_fibre`; developer pages [Conventions](../../conventions.md) and [Kernel contract](../../kernel-contract.md) |
 
 ## Part I — Proposal
@@ -801,8 +801,8 @@ None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
   - §4.4: the indicator's value agrees between the backends to $5\times10^{-3}$ on one
     step above the limit. The gallery example's energy gain fell from $4.6\times10^{-4}$
     to $1.2\times10^{-5}$ on the adaptive march, its other printed numbers unchanged.
-  - Not run: V2, which is not required; V6, which is recorded on #1004 and does not gate
-    this SEP; a run on a device.
+  - Not run in this phase: V2, which is not required; V6, which does not gate this SEP
+    and was run after the merge (phase 2); a run on a device.
 - **Sources checked:** as recorded in Part III at drafting. [1] was read again for §4.1:
   its scalar equation replaces the transverse projector by the identity.
 - **Limitations:**
@@ -815,10 +815,10 @@ None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
     backend.
   - `LowStorageRungeKutta()` has no error control: the warning and the manual are the
     remedy (§4.4, §10).
-- **Open questions:** none of Q1 to Q7 is open (§12). Left over, on
+- **Open questions:** none of Q1 to Q7 is open (§12). Left for after the merge, on
   [#1004](https://github.com/LupoLab/solprop/issues/1004): V6, the four runs on the use
-  case's grid that would show whether §4.4's reading of the fixed march's energy gain
-  holds there.
+  case's grid that show whether §4.4's reading of the fixed march's energy gain holds
+  there. Phase 2 reports them.
 - **Cost:** the four pull requests added 3 002 lines and removed 255, generated gallery
   output apart: 695 in `src/`, 246 in `native/`, 1 660 in `tests/`, 278 in the pages.
   §6 estimated about 2 700 with V3's test; the difference is the review round's tests
@@ -835,12 +835,39 @@ None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
   a lattice, and on the differences page; the SEP cited in the release-note fragments
   `nonlinear-aperture.changed.md`, `envelope-alias-free.changed.md` and
   `low-storage-lattice-step.added.md`.
-- **Deviations from the proposal:** none.
+- **Deviations from the proposal:** one, in how V6 is read. V6 compares "the spectrum"
+  between the two runs of equal step and gives a tolerance for the energy alone. On
+  single bins the spectra of a noise-like continuum differ between any two lattices by
+  the decorrelation of their fine structure, so the comparison is made on a spectrum
+  summed in blocks of 13 THz or more.
 - **Decisions:** none.
 - **Verification:** `tests/test_seps.py` and the documentation checks. No code changed.
+  V6 was run on 2026-12-12 on the merged tree (`main` at 0d1952c3, native backend, HIP
+  build on an AMD Instinct MI300X), on the use case's grid with Kerr and Raman, 5 cm
+  from the 45 cm plane, and is recorded [on #1004](https://github.com/LupoLab/solprop/issues/1004#issuecomment-7653742689), which is closed:
+  - *The step's error.* `LowStorageRungeKutta()` at one step an interval on the
+    $z_p/20$ planes ends $5.9\times10^{-3}$ above the adaptive march in energy, having
+    lost a third of what that march loses; at two steps an interval it is within
+    $6\times10^{-4}$.
+  - *Planes moved at equal step* ($z_p/20$ at two steps against $z_p/40$ at one), as a
+    fraction of the step's error: energy 0.02, the $k_\perp$ distribution 0.09, the
+    spectrum in blocks of 12.8 THz 0.064. V6's tolerance, a tenth, is met by each. On
+    single bins the spectrum gives 0.65, for the reason above.
+  - *The lattice,* from two added adaptive runs at $z_p/40$ and $z_p/80$: the energy and
+    the $k_\perp$ distribution converge at second order in the plane spacing (ratios of
+    successive differences 3.59 and 3.22, against 3.73 for second order on these
+    lattices), as SEP 57 §4.4 states. The adaptive march at $z_p/20$ is within
+    $5\times10^{-5}$ of $z_p/80$ in energy.
+  - So §4.4's reading holds for the use case: the gain is the fixed step's error and not
+    the planes' spacing, and the band-aware plane spacing set aside in §10 subject to V6
+    is not taken.
+  - Not shown: the smoothed spectral difference between lattices, $2.8\times10^{-4}$,
+    does not fall from $z_p/40$ to $z_p/80$ and may be what is left of the fine
+    structure; the comparison is at one plane and on intensities; no linear control was
+    run.
 - **Sources checked:** nothing new.
 - **Limitations:** those of phase 1.
-- **Open questions:** none; #1004 as above.
+- **Open questions:** none, and nothing is left over: #1004 is closed with V6's numbers.
 - **Cost:** no code. The totals are phase 1's.
 - **Handoff:** none. Tracking issue
   [#1005](https://github.com/LupoLab/solprop/issues/1005) closes with this phase.
@@ -876,6 +903,8 @@ None is open. The maintainer decided Q1 to Q3 on 2026-12-11.
   status Reviewed. Final follows when #1000 to #1003 are merged.
 - 2026-12-11: #1001, #1003, #1002 and #1000 merged, in that order, after CI had run the
   four together with this SEP. Phase 1 reported in Part II.
+- 2026-12-12: V6 run on the use case's grid and recorded on #1004, which is closed:
+  §4.4's reading holds there (phase 2 report).
 - 2026-12-12: Final. Phase 2 reported; Manual pages filled in; archived.
 
 ### AI review — 2026-12-11
