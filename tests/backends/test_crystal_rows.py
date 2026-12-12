@@ -712,7 +712,10 @@ def test_v_n7_controller_resolves_the_weak_band(record_property):
     # fundamental's peak against the same undepleted reference with the group
     # delay, to the same tolerances (1e-4 in magnitude, 1e-3 in phase and in the
     # complex ratio; that row measured 2.25e-4 on the o harmonic from the
-    # reference's omitted dispersion).
+    # reference's omitted dispersion). The tolerances are stated estimates, not
+    # derived bounds: measured here 9.5e-6 (magnitude), 2.52e-4 rad (phase) and
+    # 2.25e-4 (complex ratio). The reference shares the branch tables and coupling
+    # with the code.
     #
     # The run saves its two ends only: the default planes (every L / 200) would cap
     # the step at 0.24 rad of the mismatch and resolve the weak band whatever the
@@ -732,7 +735,9 @@ def test_v_n7_controller_resolves_the_weak_band(record_property):
     # the weak o harmonic is not resolved, and the comparison above sees it. The
     # floor is that comparison's own tolerance, 1e-3 (measured 5.7e-3); the phase-
     # matched e harmonic is still resolved, to the row's complex-ratio tolerance
-    # (measured 2e-8 against the tight run).
+    # (measured 2e-8 against the tight run). This assertion holds the controller as
+    # built: a better controller that resolved the weak band at rtol 1e-2 would trip
+    # it by design, and the test would then be changed with it.
     loose_e, loose_o, loose_steps, _ = _controlled_ratios(_LOOSE_RTOL)
     record_property("loose_steps", loose_steps)
     assert loose_steps < steps
@@ -925,10 +930,17 @@ def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside 
     #   (2.1e-11 m), and the inputs' unequal diffraction, which moves the product's
     #   centre off the real axis by about tilt z^2 / z_R and the intensity centroid
     #   by that times L / z_R, z_R = k w^2 / 2 of the faster-diffracting input
-    #   (8.8e-12 m); both are order estimates with coefficient one;
+    #   (8.8e-12 m); both are order estimates with coefficient one. The second
+    #   over-states its term: to first order in z / z_R the product of the two
+    #   Gaussians has its intensity centroid at tilt z^3 (1 / z_R2^2 - 1 / z_R1^2) / 4,
+    #   which averaged over the length gives tilt L^3 (1 / z_R2^2 - 1 / z_R1^2) / c,
+    #   c between 8 and 16 by how the generated field's centroid is averaged (3e-13
+    #   to 6e-13 m); the estimate is kept as the conservative one;
     # - rounding of the circular mean, (W / 2 pi) gamma(n) over the summed nodes,
     #   W = 2 pi / dk_x the window (7e-16 m).
-    # Measured: 8.2e-12 m against 3.3e-11 m. A flipped transverse momentum would put
+    # Measured: 8.2e-12 m against 3.3e-11 m. Beyond the overlap term, 4.8e-12 m of
+    # the residual is not accounted for by a derived term: the mismatch term, an
+    # order estimate, is what covers it. A flipped transverse momentum would put
     # x_3 at -0.1 um, a wave carried at either input's angle at +-0.5 um.
     tolerance = _sfg_departure(
         angle,

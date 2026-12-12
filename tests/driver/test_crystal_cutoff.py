@@ -17,11 +17,11 @@ import pytest
 
 from backends.crystal_cases import GRID, MEDIUM, ORIENTATION, TEST_THRESHOLDS
 from bounds import assert_within, gamma
-from builders import uniaxial_medium
+from builders import polynomial_index, uniaxial_medium
 from runtime_types import unchecked
 from solprop.constants import C
 from solprop.crystal import CrystalOrientation, masked_branches
-from solprop.driver.routes.crystal import cutoff_fraction_for_angle
+from solprop.driver.routes.crystal import cone_report, cutoff_fraction_for_angle
 from solprop.exceptions import DriverError
 from solprop.grid import FieldGrid, LineGrid
 from solprop.translate.crystal import degeneracy_cone
@@ -54,6 +54,49 @@ def test_cutoff_fraction_for_angle_sets_the_cone():
         # relative error of cot(a) / a units of the product's rounding.
         bound = gamma(8) * (1.0 + 1.0 / (angle * math.tan(angle)))
         assert_within(cone, angle, bound, what=f"cone at {angle} rad")
+
+
+def test_cone_and_fraction_take_the_index_extremes_over_the_whole_band():
+    # A dispersive crystal: n_o = 1.66 + 2e-17 (omega - omega_0) and n_e = 1.55 +
+    # 1.5e-17 (omega - omega_0), s/rad (test values), rise by 0.07 and 0.05 over
+    # GRID's active band, so the least principal index lies at the band's lowest
+    # sample (n_e) and the greatest at its highest (n_o). The references are the
+    # closed forms over the n_band_samples equally spaced samples from the lowest to
+    # the highest active bin, the indices evaluated from the polynomials here, not
+    # by the medium: f_c = n_hi cos(a), the grid term arcsin(q c / (n_lo omega_lo))
+    # with q the grid's corner, the mask term arccos(f_c / n_hi) and the cone their
+    # lesser. Each is a handful of roundings; arccos and arcsin amplify their
+    # argument's by 1 / sin and 1 / cos of the angle (the bound below).
+    omega_0 = 2.0 * math.pi * C / GRID.reference_wavelength
+    slopes = {"o": (1.66, 2e-17), "e": (1.55, 1.5e-17)}
+    medium = uniaxial_medium(
+        *(polynomial_index(slopes[ray], omega_0) for ray in ("o", "e"))
+    )
+    samples = TEST_THRESHOLDS.n_band_samples
+    active = np.asarray(GRID.omega)[build_masks(GRID).active_mask]
+    band = np.linspace(float(np.min(active)), float(np.max(active)), samples)
+    n_o, n_e = (base + slope * (band - omega_0) for base, slope in slopes.values())
+    n_hi, n_lo = float(np.max(n_o)), float(np.min(n_e))
+    assert n_hi - (1.66 + 2e-17 * (band[0] - omega_0)) > 0.05  # n_hi is not band[0]'s
+    angle = 0.3
+    fraction = cutoff_fraction_for_angle(medium, GRID, angle, n_band_samples=samples)
+    assert_within(fraction, n_hi * math.cos(angle), gamma(4), what="fraction")
+    thresholds = dataclasses.replace(TEST_THRESHOLDS, cutoff_fraction=fraction)
+    for space in (LineGrid(300e-6, 64), LineGrid(16e-6, 64)):
+        report = cone_report(medium, ORIENTATION, GRID, space, thresholds=thresholds)
+        corner = math.hypot(np.max(np.abs(space.k_x)), np.max(np.abs(space.k_y)))
+        grid_term = math.asin(min(1.0, corner * C / (n_lo * band[0])))
+        mask_term = math.acos(fraction / n_hi)
+        # Relative to the angle, a rounding of the argument becomes tan(t) / t
+        # through arcsin and 1 / (t tan(t)) through arccos (arcsin(1) is exact).
+        grid_bound = gamma(8) * (1.0 + math.tan(grid_term) / grid_term)
+        if grid_term == math.pi / 2:
+            grid_bound = gamma(8)
+        mask_bound = gamma(8) * (1.0 + 1.0 / (mask_term * math.tan(mask_term)))
+        assert_within(report.grid_term, grid_term, grid_bound, what="grid term")
+        assert_within(report.mask_term, mask_term, mask_bound, what="mask term")
+        cone, bound = min((grid_term, grid_bound), (mask_term, mask_bound))
+        assert_within(report.cone, cone, bound, what="cone")
 
 
 @pytest.mark.parametrize(

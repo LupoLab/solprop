@@ -240,10 +240,11 @@ def test_crystal_monitor_reads_the_cycle_averaged_flux(kind):
     # so the guards' share departs by about 4 times the energy-weighted mean of
     # sin^2 theta (_turning_share; an estimate, not a proof): measured 1.36e-8 of the
     # total against 1.6e-7 (11 times), and 3.1e-8 against 6.9e-7 at 5 fs and 2.2e-9
-    # against 4.1e-8 at 20 fs (probes). On the line the turn is in the plane of
-    # incidence, which leaves S_z's pairing as it is (4.6e-15 measured against a
-    # share of 2.4e-9). The beam displaced
-    # by one and two waists reads the same guard shares to rounding (measured 6e-17):
+    # against 4.1e-8 at 20 fs (the same case at those durations, measured once when
+    # this test was written; this test does not repeat them). On the line the turn
+    # is in the plane of incidence, which leaves S_z's pairing as it is (4.6e-15
+    # measured against a share of 2.4e-9). The beam displaced by one and two waists
+    # reads the same guard shares to rounding (measured 6e-17):
     # a displacement is a phase per column, which |z|^2 does not see, where the
     # columns' instantaneous power moves the guard shares by 8.6e-4 (low) and 1.6e-3
     # (high) at two waists.

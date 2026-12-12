@@ -83,6 +83,7 @@ from solprop.output import MemoryOutput, open_file
 from solprop.physdata import _optmat
 from solprop.physdata.glasses import OptmatGlass
 from solprop.physdata.mixtures import Mixture
+from solprop.processing import crystal as processing_crystal
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec, default_spec
@@ -461,6 +462,52 @@ def test_every_setting_is_classified():
     assert not (refused & (taken | execution))
 
 
+@pytest.mark.medium  # 2.3 s measured: two plane-wave builds and translations
+def test_every_taken_setting_reaches_the_request():
+    # The classification above is by name: here each setting the translation takes,
+    # given away from what the route would resolve, must arrive in the translated
+    # request unchanged (test values throughout). A setting dropped on the way would
+    # leave the route's own value, which each is first shown to differ from.
+    adaptive = {
+        "controller": PIController(rtol=3e-5, atol=1e-9),
+        "save_planes": [LENGTH / 3.0, LENGTH],
+        "dz_min": LENGTH / 4096.0,
+        "dz_max": LENGTH / 3.0,
+        "dz_init": LENGTH / 7.0,
+        "integrator": RungeKutta(),
+        "propagator_mode": "recompute",
+        "absorber_scheme": "nonlinear",
+        "stats": StatsSpec(names=("energy", "branch_energy")),
+    }
+    given = SimulationSettings(backend="numpy_ref", **adaptive)
+    plain = SimulationSettings(
+        backend="numpy_ref", controller=PIController(rtol=1e-6, atol=0.0)
+    )
+    requests = [_simulation(settings=one).run_request() for one in (given, plain)]
+    for request in requests:
+        assert request.replay is None
+    taken, resolved = requests
+    control, default = taken.error_control, resolved.error_control
+    for name in ("dz_min", "dz_max", "dz_init"):
+        assert getattr(control, name) == adaptive[name] != getattr(default, name), name
+    assert control.controller == adaptive["controller"] != default.controller
+    assert control.auto_init is False
+    assert taken.integration.propagator_mode == "recompute"
+    assert resolved.integration.propagator_mode != "recompute"
+    assert taken.observation.save_planes.tolist() == adaptive["save_planes"]
+    assert taken.observation.stats.names == ("energy", "branch_energy")
+    assert resolved.observation.stats.names != taken.observation.stats.names
+    schemes = [
+        _simulation(settings=one).translate().responses.absorber_scheme
+        for one in (given, plain)
+    ]
+    assert schemes[0] == "nonlinear" != schemes[1]
+    # A fixed schedule is replayed as given.
+    schedule = FixedSchedule.uniform(0.0, LENGTH, LENGTH / 5.0)
+    replayed = _simulation(settings=_settings(schedule=schedule)).run_request()
+    assert replayed.replay is not None and replayed.replay.schedule == schedule
+
+
 @pytest.mark.usefixtures("as_production", "no_tables")
 def test_from_crystal_refuses_inputs():
     pulse = _beam("plane_wave")
@@ -830,6 +877,50 @@ def test_record_and_run_share_the_warning_level(level, tmp_path, monkeypatch):
     assert bound == [level]
 
 
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_a_file_from_the_constructor_reads_with_every_crystal_reader(kind, tmp_path):
+    # End to end through the public path: from_crystal, run into an HDF5 file,
+    # open_file, and each reader of solprop.processing.crystal on what it wrote. The
+    # stored map is the run's tables', and the rebuild from the record equals it
+    # (the same function on the same inputs, on this machine); the laboratory field
+    # is F_E a at the last plane, written out over the two branches (products and
+    # one addition: exact); the energy statistic is the file's, one value per plane.
+    simulation = _simulation(
+        kind, settings=_settings(stats=StatsSpec(names=("energy",)))
+    )
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None
+    path = tmp_path / "run.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        simulation.run(path)
+    with open_file(path) as output:
+        stored = processing_crystal.crystal_field_map(output)
+        assert np.array_equal(stored, tables.field_map)
+        assert np.any(stored != 0.0)
+        assert np.array_equal(processing_crystal.rebuilt_field_map(output), stored)
+        state = processing_crystal.branch_amplitudes(
+            output, LENGTH, convention="kernel"
+        )
+        assert state.shape == (tables.field_map.shape[0], 2, GRID.n_omega)
+        assert np.any(state != 0.0)
+        sign = (-1.0) ** np.arange(GRID.n_omega)
+        assert np.array_equal(
+            processing_crystal.branch_amplitudes(output, LENGTH), sign * np.conj(state)
+        )
+        expected = (
+            stored[:, :, 0, :] * state[:, np.newaxis, 0, :]
+            + stored[:, :, 1, :] * state[:, np.newaxis, 1, :]
+        )
+        assert np.array_equal(
+            processing_crystal.laboratory_field(output, LENGTH, optics=False), expected
+        )
+        z, energy = processing_crystal.crystal_statistic(output, "energy")
+        assert z.tolist() == [0.0, LENGTH]
+        assert energy.shape == (2,)
+        assert np.all(energy > 0.0)
+
+
 def test_cone_refusal_names_the_cone_and_its_remedies():
     # The type-I model case: uniaxial 1.66 / 1.55 with its optic axis 29 deg from z,
     # on a 2 um line. The cone is the mask term arccos(f_c / n_hi) at f_c = 0.05
@@ -1159,9 +1250,9 @@ def test_absorber_false_in_the_settings_is_refused(kind):
     "kind",
     [
         "line",
-        # Slow: two Cartesian builds (5 s); the resolution does not depend on the
-        # kind, and the line covers it in the medium tier.
-        pytest.param("cartesian", marks=pytest.mark.slow),
+        # Medium: two Cartesian builds (5.3 s measured); the resolution does not
+        # depend on the kind, and the line covers the run.
+        pytest.param("cartesian", marks=pytest.mark.medium),
     ],
 )
 def test_spatial_absorber_false_in_the_settings_equals_the_keyword(kind):

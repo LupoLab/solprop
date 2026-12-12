@@ -599,8 +599,8 @@ def energy(state: np.ndarray, case: CrystalCase) -> float:
 
 # --- The mixed-process case of V-N7 -------------------------------------------------
 #
-# Shared by the fixed-step row (tests/backends/test_crystal_nonlinear.py, which keeps
-# its own copies) and the controller row (tests/backends/test_crystal_rows.py): a
+# Shared by the fixed-step row (tests/backends/test_crystal_nonlinear.py) and the
+# controller row (tests/backends/test_crystal_rows.py): a
 # one-pole uniaxial crystal with d22 and d12 = d26, cut for type I o + o -> e at
 # 1030 nm, where o + o -> o is mismatched.
 
@@ -653,7 +653,7 @@ def mixed_branches(theta: float, omega: float) -> ForwardBranches:
     )
 
 
-def _mixed_k_z(theta: float, omega: float, branch: int) -> float:
+def mixed_k_z(theta: float, omega: float, branch: int) -> float:
     """A branch's axial wavenumber at ``q = 0``, rad/m."""
     return float(mixed_branches(theta, omega).k_z[0, branch])
 
@@ -666,8 +666,7 @@ def mixed_group_delay(theta: float, omega: float, branch: int) -> float:
     """
     step = 1e-3 * omega
     return (
-        _mixed_k_z(theta, omega + step, branch)
-        - _mixed_k_z(theta, omega - step, branch)
+        mixed_k_z(theta, omega + step, branch) - mixed_k_z(theta, omega - step, branch)
     ) / (2.0 * step)
 
 
@@ -676,8 +675,8 @@ def mixed_matching_angle() -> float:
     """The ``theta`` of type I ``o + o -> e`` phase matching at 1030 nm: 0.818 rad."""
 
     def mismatch(theta: float) -> float:
-        return _mixed_k_z(theta, 2.0 * MIXED_OMEGA, 1 - MIXED_ORDINARY) - 2.0 * (
-            _mixed_k_z(theta, MIXED_OMEGA, MIXED_ORDINARY)
+        return mixed_k_z(theta, 2.0 * MIXED_OMEGA, 1 - MIXED_ORDINARY) - 2.0 * (
+            mixed_k_z(theta, MIXED_OMEGA, MIXED_ORDINARY)
         )
 
     return brentq(mismatch, 0.3, 1.5, xtol=1e-15, rtol=1e-15)
@@ -686,14 +685,24 @@ def mixed_matching_angle() -> float:
 def mixed_mismatch_o() -> float:
     """``dk`` of ``o + o -> o`` at the matching angle, from the branches' roots, 1/m."""
     theta = mixed_matching_angle()
-    return _mixed_k_z(theta, 2.0 * MIXED_OMEGA, MIXED_ORDINARY) - 2.0 * _mixed_k_z(
+    return mixed_k_z(theta, 2.0 * MIXED_OMEGA, MIXED_ORDINARY) - 2.0 * mixed_k_z(
         theta, MIXED_OMEGA, MIXED_ORDINARY
     )
 
 
 @functools.cache
 def mixed_length() -> float:
-    """``15 pi / |dk|`` of ``o + o -> o``, 107.0 um: a maximum of the sinc law."""
+    """``15 pi / |dk|`` of ``o + o -> o``, 107.0 um: a maximum of the sinc law.
+
+    There ``|e^{i dk L} - 1| = 2``, so the mismatched harmonic is as large as it gets
+    and its magnitude is stationary in ``L``. Its sensitivity to ``dk`` is of order
+    one (the ``1 / dk`` prefactor remains: ``d ln|A_2| / d ln dk = -1``), and so is
+    its sensitivity to what the reference omits. Its phase is
+    ``arg(i C) + dk L / 2 + pi`` (the ``pi`` is the sign of ``sin(dk L / 2)``, -1 at
+    ``15 pi``), which carries the mismatch. Near a zero of the sinc law (100 um is
+    14 pi + 0.06 rad) the harmonic is the small difference of its two ends'
+    contributions, and every omitted term is magnified by their ratio, about 25.
+    """
     return 15.0 * math.pi / abs(mixed_mismatch_o())
 
 

@@ -57,7 +57,7 @@ computed:
 - with walk-off, a term the notes do not list: the coupling's dependence on the
   harmonic's direction. ``C`` follows the extraordinary field's component along the
   optic axis, which turns with the wave normal, so ``C(q) = C(0) (1 + s q_x)`` with
-  ``s = (cot theta - rho) / k_2``
+  ``s = (cot theta - tan rho) / k_2``
   (:func:`~oracles.focused_shg.extraordinary_coupling_slope`). The walk-off makes the
   generated wave's ``q_x`` spectrum asymmetric (it phase-matches at
   ``q_x ~ dk / rho``), so the term is first order in the divergence: up to 4.1e-3 at
@@ -201,7 +201,9 @@ residual against the pulsed overlap is second order in it: ``-2.575``, ``-2.575`
 ``xi`` down to 0.1, so it comes from the fields, not the propagation: the equal-flux
 field vectors and flux weights of the three waves, which tilt with ``q``. Its
 coefficient is not derived here; measured -0.15 to -2.6 on the line and -1.0 to
--1.7 on the Cartesian grid. The bound takes 4."""
+-1.7 on the Cartesian grid. The bound takes 4: an allowance calibrated on those
+measurements, 1.55 times the largest, not a derived bound. The ``rho^2`` term added
+with walk-off is likewise an order estimate."""
 
 STEP_CENTRE = 1.5 * OMEGA_1
 """Where the stepped indices change, between the fundamental's and harmonic's bands."""
@@ -843,7 +845,8 @@ def test_focused_shg_at_no_walk_off_is_v_n2_turned(record_property):
     # size: run at xi = 1 (1024 columns). Their harmonic energies agree to rounding,
     # held to the a-priori bound of 16 steps of 6 stages, each a time transform
     # (2048 points) and a transverse one, fft_bound each: 2.3e-10 (a rounding bound,
-    # not an estimate; measured 1.2e-12 at xi = 2.84 when written).
+    # not an estimate; the measured difference is recorded as the test's
+    # "turned against V-N2" property).
     from bounds import fft_bound  # noqa: PLC0415
 
     readings = [run(v_n2("cartesian", 1.0, -1, axis=axis)) for axis in "yx"]

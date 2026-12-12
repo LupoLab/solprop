@@ -44,7 +44,6 @@ from typing import Literal
 import numpy as np
 import pytest
 from scipy.integrate import quad, solve_ivp
-from scipy.optimize import brentq
 
 from backends.crystal_cases import (
     CUTOFF_ORIENTATION,
@@ -52,13 +51,24 @@ from backends.crystal_cases import (
     TEST_THRESHOLDS,
 )
 from backends.crystal_runs import (
+    MIXED_FIELD,
+    MIXED_FWHM,
+    MIXED_ORDINARY,
     CrystalCase,
     band,
     branch_signal,
     crystal_case,
     d22_medium,
+    delayed_generation,
     energy,
     extraordinary_index,
+    mixed_branches,
+    mixed_group_delay,
+    mixed_k_z,
+    mixed_length,
+    mixed_matching_angle,
+    mixed_medium,
+    mixed_mismatch_o,
     nonlinear_grid,
     peak_amplitude,
     peak_ratio,
@@ -79,8 +89,6 @@ from solprop.crystal import (
     CrystalFrame,
     CrystalMedium,
     CrystalOrientation,
-    ForwardBranches,
-    forward_branches,
 )
 from solprop.crystal.limits import (
     branch_coupling,
@@ -1313,17 +1321,9 @@ def test_peak_amplitude_refuses_transverse_grids():
 
 # --- V-N7: mixed processes --------------------------------------------------------
 
-_MIXED_FWHM = 300e-15
-_MIXED_FIELD = 1e7
-"""Undepleted: Gamma L = omega_1 |C| peak L / c is below 1e-5 for either process."""
-
 _MIXED_STEPS = 64
 """1.67 um steps: 0.74 rad of the mismatched process's dk per step, 4.3 steps per
 pi / |dk| = 7.13 um."""
-
-_ORDINARY = 0
-"""The ordinary branch's index in the mixed run, the slow one at omega_1 and at
-2 omega_1 (asserted); the extraordinary branch is the other."""
 
 
 def _mixed_tensor() -> np.ndarray:
@@ -1338,145 +1338,28 @@ def _mixed_tensor() -> np.ndarray:
 
 
 @functools.cache
-def _mixed_medium() -> CrystalMedium:
-    """One-pole indices: ordinary (1.7, 0.15 um), extraordinary (1.5, 0.15 um)."""
-    return uniaxial_medium(_one_pole(), one_pole_index(1.5, 0.15), _mixed_tensor())
-
-
-def _mixed_branches(theta: float, omega: float) -> ForwardBranches:
-    """The crystal package's forward branches at ``q = 0``, solved apart from the run.
-
-    From the medium's own permittivity, not from the run's tables.
-    """
-    frequencies = np.array([omega])
-    zero = np.zeros(1)
-    return forward_branches(
-        _mixed_medium().permittivity_lab(
-            frequencies, CrystalOrientation.from_wave_normal(theta, 0.0)
-        ),
-        frequencies,
-        zero,
-        zero,
-        separation_margin=TEST_THRESHOLDS.separation_margin,
-    )
-
-
-def _k_z(theta: float, omega: float, branch: int) -> float:
-    """A branch's axial wavenumber at ``q = 0``, rad/m."""
-    return float(_mixed_branches(theta, omega).k_z[0, branch])
-
-
-def _group_delay(theta: float, omega: float, branch: int) -> float:
-    """``d k_z / d omega`` at ``q = 0`` by a centred difference, s/m.
-
-    A step of 1e-3 omega: the truncation, of relative order 1e-7, and the rounding,
-    about 1e-12 relative, are far below what the delay's correction needs.
-    """
-    step = 1e-3 * omega
-    return (_k_z(theta, omega + step, branch) - _k_z(theta, omega - step, branch)) / (
-        2.0 * step
-    )
-
-
-@functools.cache
-def _matching_angle() -> float:
-    """The ``theta`` of ``n_e(theta, 2 omega_1) = n_o(omega_1)``, by root-finding.
-
-    Type I ``o + o -> e`` phase matching on the crystal package's branches: 0.818 rad.
-    """
-
-    def mismatch(theta: float) -> float:
-        return _k_z(theta, 2.0 * OMEGA_1, 1 - _ORDINARY) - 2.0 * _k_z(
-            theta, OMEGA_1, _ORDINARY
-        )
-
-    return brentq(mismatch, 0.3, 1.5, xtol=1e-15, rtol=1e-15)
-
-
-def _mismatch_o() -> float:
-    """``dk`` of ``o + o -> o`` at the matching angle, from the branches' roots, 1/m."""
-    theta = _matching_angle()
-    return _k_z(theta, 2.0 * OMEGA_1, _ORDINARY) - 2.0 * _k_z(theta, OMEGA_1, _ORDINARY)
-
-
-@functools.cache
-def _mixed_length() -> float:
-    """``15 pi / |dk|`` of ``o + o -> o``, 107.0 um: a maximum of the sinc law.
-
-    There ``|e^{i dk L} - 1| = 2``, so the mismatched harmonic is as large as it gets
-    and its magnitude is stationary in ``L``. Its sensitivity to ``dk`` is of order
-    one (the ``1 / dk`` prefactor remains: ``d ln|A_2| / d ln dk = -1``), and so is
-    its sensitivity to what the reference omits. Its phase is
-    ``arg(i C) + dk L / 2 + pi`` (the ``pi`` is the sign of ``sin(dk L / 2)``, -1 at
-    ``15 pi``), which carries the mismatch. Near a zero of the sinc law (100 um is
-    14 pi + 0.06 rad) the harmonic is the small difference of its two ends'
-    contributions, and every omitted term is magnified by their ratio, about 25.
-    """
-    return 15.0 * math.pi / abs(_mismatch_o())
-
-
-@functools.cache
 def _mixed_run(steps: int) -> tuple[CrystalCase, np.ndarray]:
-    """A 300 fs ordinary pulse at 1030 nm over :func:`_mixed_length` at the matching
+    """A 300 fs ordinary pulse at 1030 nm over :func:`mixed_length` at the matching
     angle."""
     case = crystal_case(
         PlaneWaveGrid(),
-        _mixed_medium(),
-        CrystalOrientation.from_wave_normal(_matching_angle(), 0.0),
+        mixed_medium(),
+        CrystalOrientation.from_wave_normal(mixed_matching_angle(), 0.0),
         quasi_cw_launch(
-            branch=_ORDINARY,
+            branch=MIXED_ORDINARY,
             wavelength=WAVELENGTH,
-            fwhm=_MIXED_FWHM,
-            peak_field=_MIXED_FIELD,
+            fwhm=MIXED_FWHM,
+            peak_field=MIXED_FIELD,
             phase=_LAUNCH_PHASE,
         ),
         frame=FRAME,
-        length=_mixed_length(),
+        length=mixed_length(),
         steps=steps,
-        grid=nonlinear_grid(_mixed_length(), 2e-12),
+        grid=nonlinear_grid(mixed_length(), 2e-12),
     )
     state = run_final(case)
     state.setflags(write=False)
     return case, state
-
-
-def _delayed_generation(*, mismatch: float, delay: float) -> complex:
-    """The undepleted harmonic's integral at the fundamental's peak, with group delay.
-
-    ``int_0^L (1 + i a delta s / omega_1) exp(-a delta^2 s^2) exp(i dk s) ds`` over
-    the distance ``s`` from the exit, ``a`` the curvature of the 300 fs pulse's
-    square and ``delta`` the harmonic's group delay per length against the
-    fundamental's: the harmonic made at ``s`` from the exit left the fundamental's
-    peak ``delta s`` earlier, and its bin carries its own frequency (derived in
-    :func:`_walk_off_factor`). By weighted quadrature (``weight="cos"``/``"sin"``),
-    which takes the oscillation exactly.
-    """
-    curvature = _curvature(_MIXED_FWHM)
-
-    def envelope(s: float) -> float:
-        return math.exp(-curvature * delay**2 * s**2)
-
-    def slope(s: float) -> float:
-        return curvature * delay * s / OMEGA_1 * envelope(s)
-
-    def weighted(
-        function: Callable[[float], float], weight: Literal["cos", "sin"]
-    ) -> float:
-        return quad(
-            function,
-            0.0,
-            _mixed_length(),
-            weight=weight,
-            wvar=mismatch,
-            epsabs=1e-14 * _mixed_length(),
-            epsrel=1e-12,
-        )[0]
-
-    # (1 + i x)(cos + i sin) = cos - x sin + i (sin + x cos).
-    return complex(
-        weighted(envelope, "cos") - weighted(slope, "sin"),
-        weighted(envelope, "sin") + weighted(slope, "cos"),
-    )
 
 
 def _mixed_ratios(steps: int) -> tuple[complex, complex]:
@@ -1484,10 +1367,12 @@ def _mixed_ratios(steps: int) -> tuple[complex, complex]:
     case, state = _mixed_run(steps)
     harmonic = band(case.grid, *_HARMONIC_BAND)
     first = peak_amplitude(
-        state, case, branch=_ORDINARY, band=band(case.grid, *_FUNDAMENTAL_BAND)
+        state, case, branch=MIXED_ORDINARY, band=band(case.grid, *_FUNDAMENTAL_BAND)
     )
-    extraordinary = peak_amplitude(state, case, branch=1 - _ORDINARY, band=harmonic)
-    ordinary = peak_amplitude(state, case, branch=_ORDINARY, band=harmonic)
+    extraordinary = peak_amplitude(
+        state, case, branch=1 - MIXED_ORDINARY, band=harmonic
+    )
+    ordinary = peak_amplitude(state, case, branch=MIXED_ORDINARY, band=harmonic)
     return extraordinary / first**2, ordinary / first**2
 
 
@@ -1499,7 +1384,7 @@ def test_mixed_processes_resolve_the_weak_band():
     # fundamental's peak against the undepleted solution with the group delay,
     # a_2' = i (omega_1 / c) C a_1^2 e^{-i dk z}, read as
     # A_2 / A_1^2 = i (omega_1 / c) C int_0^L [A_1(-delta s) / A_1(0)]^2 e^{i dk s} ds.
-    theta = _matching_angle()
+    theta = mixed_matching_angle()
     orientation = CrystalOrientation.from_wave_normal(theta, 0.0)
     case, _ = _mixed_run(_MIXED_STEPS)
     # The orientation is admissible on the plane wave: its cone is zero (q = 0 only,
@@ -1509,7 +1394,7 @@ def test_mixed_processes_resolve_the_weak_band():
         np.asarray(case.translation.problem.grids.active_mask)
     ]
     cone = degeneracy_cone(
-        _mixed_medium(),
+        mixed_medium(),
         orientation,
         PlaneWaveGrid(),
         omega_low=float(active.min()),
@@ -1519,45 +1404,49 @@ def test_mixed_processes_resolve_the_weak_band():
     assert cone + TEST_THRESHOLDS.angular_margin < theta
     _assert_disjoint(
         {"fundamental": _FUNDAMENTAL_BAND, "harmonic": _HARMONIC_BAND},
-        _shg_products(_MIXED_FWHM),
+        _shg_products(MIXED_FWHM),
     )
-    fundamental = _mixed_branches(theta, OMEGA_1)
-    harmonic = _mixed_branches(theta, 2.0 * OMEGA_1)
+    fundamental = mixed_branches(theta, OMEGA_1)
+    harmonic = mixed_branches(theta, 2.0 * OMEGA_1)
     # The ordinary branch is the slow one at both frequencies: its field is y (0.78
     # and 0.77, about 1 / sqrt(n_o)), and the other's has no y component beyond the
     # eigenvector solve's rounding times ||K|| / gap, about 1.7 / 0.035 (measured 0).
     for branches in (fundamental, harmonic):
-        assert abs(branches.electric[0, 1, 1 - _ORDINARY]) <= gamma(64) * 50.0
-        assert abs(branches.electric[0, 1, _ORDINARY]) > 0.7
+        assert abs(branches.electric[0, 1, 1 - MIXED_ORDINARY]) <= gamma(64) * 50.0
+        assert abs(branches.electric[0, 1, MIXED_ORDINARY]) > 0.7
     # The mismatches from the branches' roots: zero (to the root's rounding) for
-    # o + o -> e and 4.40e5 1/m for o + o -> o, so dk L = 15 pi (_mixed_length).
-    length = _mixed_length()
-    k_o = _k_z(theta, OMEGA_1, _ORDINARY)
-    assert abs(harmonic.k_z[0, 1 - _ORDINARY] - 2.0 * k_o) * length < 1e-6
-    mismatch = _mismatch_o()
+    # o + o -> e and 4.40e5 1/m for o + o -> o, so dk L = 15 pi (mixed_length).
+    length = mixed_length()
+    k_o = mixed_k_z(theta, OMEGA_1, MIXED_ORDINARY)
+    assert abs(harmonic.k_z[0, 1 - MIXED_ORDINARY] - 2.0 * k_o) * length < 1e-6
+    mismatch = mixed_mismatch_o()
     assert 4.3e5 < mismatch < 4.5e5
     # The harmonics' group delays against the fundamental's: delta L = 26.6 fs (e) and
     # 41.1 fs (o), against the 212 fs of the pulse's square.
-    delay_fundamental = _group_delay(theta, OMEGA_1, _ORDINARY)
-    delay_e = _group_delay(theta, 2.0 * OMEGA_1, 1 - _ORDINARY) - delay_fundamental
-    delay_o = _group_delay(theta, 2.0 * OMEGA_1, _ORDINARY) - delay_fundamental
+    delay_fundamental = mixed_group_delay(theta, OMEGA_1, MIXED_ORDINARY)
+    delay_e = (
+        mixed_group_delay(theta, 2.0 * OMEGA_1, 1 - MIXED_ORDINARY) - delay_fundamental
+    )
+    delay_o = (
+        mixed_group_delay(theta, 2.0 * OMEGA_1, MIXED_ORDINARY) - delay_fundamental
+    )
     # C from the branch vectors and the medium's tensor in the laboratory: -6.15e-13
     # (e) and 9.30e-13 m/V (o) in the package's signs. The harmonic vector's sign is
     # the gauge's (SEP 8 section 6.3): taken from the tables' vector at the nearest
     # bin, which agrees with this one in all but sign (the fundamental's enters
     # squared).
-    d_lab = _mixed_medium().d_lab(orientation)
-    e_1 = fundamental.electric[0, :, _ORDINARY]
+    d_lab = mixed_medium().d_lab(orientation)
+    e_1 = fundamental.electric[0, :, MIXED_ORDINARY]
     couplings = []
-    for branch in (1 - _ORDINARY, _ORDINARY):
+    for branch in (1 - MIXED_ORDINARY, MIXED_ORDINARY):
         e_3 = harmonic.electric[0, :, branch]
         sign = np.sign(e_3 @ _vector(case, branch, 2.0 * OMEGA_1))
         couplings.append(sign * branch_coupling(d_lab, e_3=e_3, e_1=e_1, e_2=e_1))
     coupling_e, coupling_o = couplings
     scale = 1j * OMEGA_1 / C
-    reference_e = scale * coupling_e * _delayed_generation(mismatch=0.0, delay=delay_e)
+    reference_e = scale * coupling_e * delayed_generation(mismatch=0.0, delay=delay_e)
     reference_o = (
-        scale * coupling_o * _delayed_generation(mismatch=mismatch, delay=delay_o)
+        scale * coupling_o * delayed_generation(mismatch=mismatch, delay=delay_o)
     )
     ratio_e, ratio_o = _mixed_ratios(_MIXED_STEPS)
     # What the reference leaves out: the group-delay dispersion of both waves and the

@@ -714,7 +714,7 @@ def _bbo(axis: str) -> OptmatGlass:
 
 # Slow: optmat's BBO models under the test suite's type checker (5 s); the helper's
 # equality and the closed form are checked in the medium tier on linear models.
-@pytest.mark.slow
+@pytest.mark.medium  # 4.7 s measured: optmat's BBO models over the scan
 def test_report_phase_matching_on_request():
     # SEP 8 section 5.4: BBO type I SHG at 800 nm, from optmat's models (no tensor
     # is transcribed). The report runs the helper over the run's length with the

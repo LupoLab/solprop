@@ -485,14 +485,17 @@ def test_crystal_resume_continues_the_account_adaptively(tmp_path):
     # unbroken fields differ by at most e_resumed + e_unbroken, about 2 e when the two
     # step sequences are alike; e is estimated by the unbroken run against one at
     # rtol / 100. Measured: 1.42e-5 resumed against unbroken and 3.83e-5 unbroken
-    # against refined, so the test holds the first below the second, inside the
-    # derived bound. (In-stage both are smaller, 6.9e-8 and 3.7e-8, inside the factor
-    # 2 but not below 1; the split case is the one tested here.)
+    # against refined (ratio 0.37). The test asks for "of the order of the
+    # discretisation error": at most 2 e, the triangle bound for alike step
+    # sequences. That factor is empirical for this case, not a guarantee: in-stage
+    # the two are 6.9e-8 and 3.7e-8 (ratio 1.9), and an adaptive two-colour line run
+    # gave 1.5; the split case is the one tested here.
     #
     # The energy closes: the launch energy less the state's and the account is what
     # the account does not integrate (the spectral collar's removal, 4.4e-7 of the
-    # launch here), the same physics in both runs. The factor 2 below is empirical,
-    # not derived: measured 4.447e-7 resumed against 4.370e-7 unbroken. An account
+    # launch here), the same physics in both runs. The factor 2 below is empirical
+    # and specific to this case, not derived: measured 4.447e-7 resumed against
+    # 4.370e-7 unbroken. An account
     # restarted at zero would leave the first leg's removal, 2.9e-5 of the launch,
     # 65 times the unbroken closure, unclosed.
     def settings(rtol):
@@ -520,7 +523,7 @@ def test_crystal_resume_continues_the_account_adaptively(tmp_path):
     scale = float(np.linalg.norm(last(whole)))
     resumed = float(np.linalg.norm(last(part) - last(whole))) / scale
     discretisation = float(np.linalg.norm(last(refined) - last(whole))) / scale
-    assert 0.0 < resumed <= discretisation
+    assert 0.0 < resumed <= 2.0 * discretisation
 
     def unclosed(path):
         energy = _read(path, "stats/energy")

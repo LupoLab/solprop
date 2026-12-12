@@ -334,7 +334,11 @@ def crystal_launch_state(
         keep = kept
         if member.label is not None:
             root = _roots(member.label, tables, medium, orientation, axis)
-            # A bin whose root is not admitted at q = 0 names no branch.
+            # A bin whose root is not admitted at q = 0 names no branch. In every
+            # launch the tests build and do not refuse, admitted[0] holds the whole
+            # active band, so this changes nothing there and no test through the
+            # constructor reaches it; it keeps a table admitted off axis but not at
+            # q = 0 from naming a root it never decided.
             keep = kept & tables.admitted[0][None, :]
             if spatial is not None and spatial.propz != 0:
                 carry = _carried(

@@ -354,7 +354,7 @@ def test_extraordinary_coupling_slope_matches_the_branch_fields(theta, n_o, n_e)
     # The centred difference's truncation is (h / k)^2 of the next derivative, about
     # 1e-8 relative; the fields' rounding, about 1e-15, over 2 h / k gives 1e-11.
     # Bound 1e-6 of the slope's scale 1 / k; measured at most 1.3e-9. (The oracle's
-    # value is (cot theta - rho) / k to 1e-9.)
+    # value is (cot theta - tan rho) / k to 1e-9.)
     medium = uniaxial_medium(n_o, n_e)
     orientation = CrystalOrientation.from_wave_normal(theta, 0.0)
     omega = 2.0 * OMEGA_1

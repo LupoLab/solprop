@@ -555,10 +555,10 @@ def extraordinary_coupling_slope(
     ``q_x``), the equal-flux coupling to the extraordinary harmonic is proportional to
     ``c . E`` of its unit-flux field, which turns with the wave normal: a tilt
     ``q_x / k`` (`wavenumber` ``k``, rad/m) changes it at first order, by
-    ``cot(theta)`` and the index's own slope ``-rho``. Appendix A neglects it. By
-    centred differences of :func:`_extraordinary_coupling` over a tilt of ``1e-4``
-    rad: truncation ``1e-8``, rounding ``1e-12``. Axes as
-    :func:`extraordinary_paraxial`.
+    ``cot(theta)`` and the walk-off's ``-tan(rho)``: ``s = (cot theta - tan rho) /
+    k``. Appendix A neglects it. By centred differences of
+    :func:`_extraordinary_coupling` over a tilt of ``1e-4`` rad: truncation ``1e-8``,
+    rounding ``1e-12``. Axes as :func:`extraordinary_paraxial`.
     """
     step = 1e-4
     ahead = _extraordinary_coupling(n_o, n_e, theta, step)
