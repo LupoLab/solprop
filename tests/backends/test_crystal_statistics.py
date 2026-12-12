@@ -1273,6 +1273,7 @@ def test_every_statistic_is_the_same_at_any_node_chunk(name):
     else:
         problem, space = _odd_problem(name)
     # The beam at the window's centre, where its widths are defined.
+    assert not isinstance(space, PlaneWaveGrid)
     centre = (-float(space.x[0]), -float(space.y[0]))
     state = _pulses(problem, *_TWO_PULSES, shift=centre)
     windows = np.array([[-np.inf, 2e15], [2e15, np.inf]])
