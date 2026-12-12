@@ -443,8 +443,8 @@ def _wavelengths(grid) -> np.ndarray:
 @pytest.mark.parametrize("grid", [BAND_GRID, ENVELOPE_GRID], ids=["field", "envelope"])
 def test_band_weights_put_the_weight_on_the_band_s_bins_and_one_elsewhere(grid):
     wavelength = _wavelengths(grid)
-    finite = np.sort(wavelength[np.isfinite(wavelength)])
-    # A band whose ends are the wavelengths of two bins: both ends are included.
+    finite = np.sort(wavelength[np.isfinite(wavelength) & grid.active_mask])
+    # A band whose ends are the wavelengths of two active bins: both ends are included.
     low, high = float(finite[3]), float(finite[9])
     weights = band_weights(grid, [(low, high)], 1e-2)
     expected = np.where((wavelength >= low) & (wavelength <= high), 1e-2, 1.0)
@@ -495,8 +495,10 @@ def test_band_weights_give_the_controller_rtol_times_the_weight_on_the_band():
     ("bands", "weight", "message"),
     [
         ([], 1e-2, "bands must name at least one band"),
-        ([(420e-9, 380e-9)], 1e-2, r"band 0, .* is empty"),
-        ([(400e-9, 400e-9)], 1e-2, r"band 0, .* is empty"),
+        ([(400e-9, 400e-9)], 1e-2, r"band 0, .* has two equal ends"),
+        ([(400e-9, 0.0)], 1e-2, "band 0 must be two finite positive wavelengths"),
+        ([(math.nan, 400e-9)], 1e-2, "band 0 must be two finite positive"),
+        ([(400e-9, math.nan)], 1e-2, "band 0 must be two finite positive"),
         ([(0.0, 400e-9)], 1e-2, "band 0 must be two finite positive wavelengths"),
         ([(-1e-7, 400e-9)], 1e-2, "band 0 must be two finite positive wavelengths"),
         ([(380e-9, math.inf)], 1e-2, "band 0 must be two finite positive"),
@@ -512,6 +514,13 @@ def test_band_weights_give_the_controller_rtol_times_the_weight_on_the_band():
         ([(380e-9, 420e-9)], math.nan, "band weights must be finite and positive"),
         ([(380e-9, 420e-9)], True, "weight must be a number or a sequence"),
         ([(380e-9, 420e-9)], "1", "weight must be a number or a sequence"),
+        ([(380e-9, 420e-9)], np.array([[1e-2]]), "weight must be a number or a seq"),
+        ([(380e-9, 420e-9)], np.array(True), "weight must be a number or a sequence"),
+        ([(380e-9, 420e-9)], np.array([1e-2, 1e-3]), "weight holds 2 values for 1"),
+        ([(380e-9, 420e-9)], np.array([np.nan]), "band weights must be finite and po"),
+        (np.array([[380e-9, 400e-9, 420e-9]]), 1e-2, r"band 0 must be a pair"),
+        (np.array([380e-9, 420e-9]), 1e-2, r"band 0 must be a pair"),
+        (np.array(400e-9), 1e-2, r"band 0 must be a pair"),
         ([(380e-9, 420e-9)], [1e-2, 1e-3], "weight holds 2 values for 1 bands"),
         ([(380e-9, 420e-9)], [None], "band weights must be finite and positive"),
         (
@@ -524,6 +533,45 @@ def test_band_weights_give_the_controller_rtol_times_the_weight_on_the_band():
 def test_band_weights_refuse_by_name(bands, weight, message):
     with pytest.raises(StepperError, match=message):
         unchecked(band_weights)(BAND_GRID, bands, weight)
+
+
+def test_band_weights_take_a_reversed_band_as_the_same_band():
+    forward = band_weights(BAND_GRID, [(380e-9, 420e-9)], 1e-2)
+    assert np.array_equal(band_weights(BAND_GRID, [(420e-9, 380e-9)], 1e-2), forward)
+    assert np.array_equal(band_weights(BAND_GRID, [[420e-9, 380e-9]], 1e-2), forward)
+
+
+def test_band_weights_take_numpy_arrays_and_scalars():
+    first, second = (380e-9, 420e-9), (760e-9, 840e-9)
+    expected = band_weights(BAND_GRID, [first, second], [1e-2, 1e-3])
+    rows = np.array([first, second])
+    for bands in (rows, list(rows), [tuple(np.float32(end) for end in first), second]):
+        weights = band_weights(BAND_GRID, bands, np.array([1e-2, 1e-3]))
+        assert np.array_equal(weights, expected), bands
+    # Integer wavelengths are not physical here, but integers are numbers: 1 m.
+    single = band_weights(BAND_GRID, rows[:1], [1e-2])
+    for scalar in (np.float64(1e-2), np.array(1e-2), np.float32(1e-2)):
+        weights = band_weights(BAND_GRID, rows[:1], scalar)
+        assert np.array_equal(weights == 1.0, single == 1.0)
+        assert np.all(weights[single != 1.0] == float(scalar))
+
+
+def test_band_weights_refuse_a_band_without_an_active_bin():
+    # The controller scores the active bins only (either region), so a weight on a
+    # band of bins outside them would have no effect: such a band is refused, and
+    # a band reaching past the active band is weighted on all of its bins.
+    wavelength = _wavelengths(BAND_GRID)
+    active = BAND_GRID.active_mask
+    shortest_active = float(np.min(wavelength[active]))
+    # The bins above the active band, in frequency.
+    outside = np.sort(wavelength[wavelength < shortest_active])
+    assert outside.size > 1 and not np.any(active[wavelength < shortest_active])
+    with pytest.raises(StepperError, match=r"band 0, .* holds no active bin"):
+        band_weights(BAND_GRID, [(float(outside[0]), float(outside[-1]))], 1e-2)
+    reaching = band_weights(BAND_GRID, [(float(outside[0]), shortest_active)], 1e-2)
+    inside = (wavelength >= float(outside[0])) & (wavelength <= shortest_active)
+    assert np.count_nonzero(inside & active) == 1
+    assert np.array_equal(reaching, np.where(inside, 1e-2, 1.0))
 
 
 def test_band_weights_refuse_a_band_beyond_an_envelope_grid_s_longest_wavelength():
