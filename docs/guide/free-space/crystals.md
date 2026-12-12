@@ -664,8 +664,12 @@ fraction = cutoff_fraction_for_angle(
     n_band_samples=limits.n_band_samples,
     orientation=tilted,
 )
-cleared = build(LineGrid(64e-6, 64), dataclasses.replace(limits, cutoff_fraction=fraction))
-print(f"cutoff_fraction {fraction:.4f}: cone {cleared.crystal_report().cone.cone:.3f} rad")
+cleared = build(
+    LineGrid(64e-6, 64), dataclasses.replace(limits, cutoff_fraction=fraction)
+)
+print(
+    f"cutoff_fraction {fraction:.4f}: cone {cleared.crystal_report().cone.cone:.3f} rad"
+)
 ```
 
 On the 2 µm line the grid term sets a cone of 38°, past the axis at 29°, and the build is
@@ -806,10 +810,14 @@ largest rows; a sum equal to the limit is admitted. The sum is a lower bound, so
 check never refuses a run that would fit. It leaves out the stepper's registers (for
 DOPRI5, 11 state volumes beside the state, 352 B per column and bin), the nonlinear
 pass's scratch and node buffers, and the transients of the table build, measured below;
-these set the peak. When the memory query fails (the operating system refuses it, or an
-environment variable it reads is malformed) or returns no positive limit, the check is
-skipped and the construction report says that the limit is unknown, and why; otherwise
-the report prints the sum and the limit construction checked it against.
+these set the peak. An admitted run can therefore exceed the limit several times over:
+admitted with a limit just above its sum, a 32 × 32 Cartesian construction grew the
+process by 4.5 times that limit, and on the grids measured the peak resident memory of a
+run was 6.7–9.3 times the sum. Check the limit against the peak, not against the sum.
+When the memory query fails (the operating system refuses it, or an environment variable
+it reads is malformed) or returns no positive limit, the check is skipped and the
+construction report says that the limit is unknown, and why; otherwise the report prints
+the sum and the limit construction checked it against.
 
 A Kerr term adds no held array and does not change these figures: its cubic is formed
 in the nonlinear pass's node buffers, whose peak the quadratic products already set.

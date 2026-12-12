@@ -7896,6 +7896,14 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
     Phase 1's fits put at 1.9 to 2.4 kB per sample.
   - A 2048² × 129 problem (bound 138 GiB against a limit of 64 GiB) is refused in about
     1 ms, before any table is built.
+- **An admitted construction can exceed the limit several times over.** The check
+  compares a lower bound on held memory with the limit, so a problem admitted near its
+  limit is not held to it. In the measured case (Cartesian 32², *Measurements*, time and
+  memory), admitted with a limit 1 MiB above its bound, construction alone grew the
+  process to 4.5 times that limit (2.6 times in traced memory), and the run's peak
+  resident memory is 7.4 to 9.3 times the bound on the grids measured. The manual says
+  so. Whether the check should bound the run's peak too is a question for the authors
+  (below).
 - **One build of the tables.**
   - The case: 32 × 32 Cartesian columns × 433 bins, the constant-index test medium. This
     is Phase 1's size but not its medium (Phase 1 used optmat's BBO), so the times are
@@ -7995,6 +8003,26 @@ against 8a95b9ff on the three kinds:
   `/z` and `/stats` are identical;
 - a file differs only in the description attribute of `medium.chi3` (from 5fe3bd06 on),
   and in run-instance items (creation time, provenance, timings).
+
+*Closing checks*, on 2e29a4fb (the source of this part's last commit) on 2026-12-12:
+
+- χ⁽²⁾-only runs against 8a95b9ff, each tree a clean copy of its commit, on the plane
+  wave, the line and the Cartesian grid, each with 8 fixed steps and with the default
+  adaptive settings (six runs): the six configuration hashes are equal, and every
+  dataset under `/field`, `/z` and `/stats` is identical to the bit. The files differ
+  only in the description attribute of `medium.chi3` and in run-instance items
+  (creation time, the output path in the run summary, the resources used, the steps'
+  wall times).
+- `poe docstrings`, `poe size-check`, `poe changelog-check`, `poe lint`, `poe spell`,
+  `poe reuse` and `poe docs` (no warnings) pass. `ruff format --check .` passes after
+  one code block of the manual, unformatted since Phase 1, was formatted.
+- `basedpyright` reports 7 errors and 2 warnings, the same as at 8a95b9ff: all 7 are in
+  tests from before this part (a `GlassIndex` passed as a tensor, and launch unions
+  that include `CrystalLaunch` passed where a coupling launch is typed), and both
+  warnings are the native module's missing source. None is in code this part changed.
+- The default lane (`pytest -n 8 --dist loadgroup`, one thread per worker):
+  "23549 passed, 58 skipped, 5 xfailed in 925.99s (0:15:25)", against
+  23267 passed, 58 skipped and 5 expected failures at the start of this part.
 
 **Row coverage of §7 after this part.** The rows this part touches; the others are as at
 the end of Phase 1.
@@ -8192,6 +8220,50 @@ the end of Phase 1.
   other crystals and lengths; a case in which the bands' shares of the estimate vary
   strongly along the crystal; a weight per branch.
 
+**Time and memory.**
+
+- *Case.* Phase 1's U1 (the model tensor, as above) at 10 GW/cm², product margin 0.45,
+  three fixed DOPRI5 steps of 25 µm, in three media: χ⁽²⁾ alone, χ⁽³⁾ alone ($d=0$) and
+  both, χ⁽³⁾ being decision 15's value. Grids: the plane wave (865 bins); lines of 64,
+  256 and 512 columns; Cartesian grids of 16², 32², 64² and 104² columns. Each figure is
+  compared with the start of this part, 8a95b9ff, which runs χ⁽²⁾ alone.
+- *How.* Each measurement ran in its own fresh process with one thread, on one laptop
+  (18 cores, 64 GiB) under load from other work (one-minute load 2.7 to 4.5). Times are
+  ratios of the medians of five processes, interleaved; they are ratios, not benchmarks.
+  Memory was traced in a separate process per grid and medium, one each, with a baseline
+  process subtracted from the resident figures.
+- *Time per step.* The Kerr term multiplies the time of a step by 1.07 on the line of 256
+  columns and by 1.06 on the Cartesian 32² grid. On the plane wave (2 ms steps) its 1.02
+  lies inside the spread (0.98 to 1.11). χ⁽³⁾ alone costs as much as both terms. The
+  time of a χ⁽²⁾-only step did not change against 8a95b9ff (0.996 to 1.002).
+- *Construction and translation.* Construction plus the first translation take 0.50 to
+  0.51 of their former time on the three timed grids. Construction is unchanged;
+  translation itself takes 0.4 to 1.5 % of its former time, since it no longer builds
+  the tables.
+- *Memory with the Kerr term.* It adds no held memory and no traced peak: 0 ± 0.1 B per
+  sample on every grid.
+- *Memory with one build.* The traced peak during translation falls by 356 to 405 B per
+  sample on the lines and on Cartesian grids up to 32². On 64² it does not: there the
+  former translation's peak was already low, and the difference is +16 B. The run's peak
+  is unchanged (within 0.2 B per sample), and the run sets the process's peak on every
+  grid.
+- *Against the bound.* The memory traced as held after translation is 1.005 to 1.038
+  times the bound's translated set (273 B per sample), and the construction report's
+  figure equals the bound's total on every grid. The peak resident memory after a run is
+  7.4 to 9.3 times the bound's total on grids of 16² columns or more (6.7 at 104²). The
+  bound is a lower bound on what construction holds, not on what the run needs.
+- *The refusal* (Cartesian 32², both terms, bound 115.44 MiB, the limit set through the
+  SLURM allocation, three processes per side). At a limit of 115 MiB, just below the
+  bound, construction is refused in about 2 ms, with no table built and at most
+  0.2 MB of resident growth. At 116 MiB, just above, it is admitted, and the
+  construction then grew the process by 540 MB resident and a 318 MB traced peak: 4.5
+  and 2.6 times the limit that admitted it (*Findings*).
+- *Largest grid tried.* A Cartesian 104² run (construction, translation and three steps,
+  traced) took 50 s and 8.6 GB above the baseline. Larger grids were not tried.
+- *Not covered:* other machines, other media, intensities and lengths, adaptive steps,
+  more than one thread; timing on Cartesian 64²; repeats of the memory figures; why
+  χ⁽³⁾ alone costs as much per step as both terms.
+
 **Not covered by the measurements.**
 
 - Other cases, lengths, durations and tensors; a real BBO d tensor.
@@ -8201,6 +8273,7 @@ the end of Phase 1.
   on the line.
 - A beam whose in-band light reaches off-mask wavevectors (the warning's ratio);
   adaptive steps on the line.
+- A memory limit that bounds the run's peak (the check bounds a lower bound only).
 - The cause of the remaining 0.2 to 0.6 % in the second-harmonic comparison.
 
 ##### Proposed corrections to Part I
@@ -8333,6 +8406,8 @@ and a memory check before the launch is realised.
   - backends other than the reference backend;
   - self-focusing near collapse, and on Cartesian grids;
   - a real crystal's d tensor: every conversion uses a model tensor.
+  - a memory check on the run's peak: the check bounds what construction holds, and an
+    admitted run can exceed the limit several times over.
 - **Not run:** the slow lane as a whole, `poe check`, the native backends, Linux and
   Windows.
 
@@ -8378,6 +8453,9 @@ Raised by the build:
 15. The docstring of `weighted_norm_scale` says that a whole-field norm leaves a weak
     observable with "no error control at all". It is controlled, relative to the whole
     state (to rtol/$r$ at most). Should the wording be softened?
+16. Should the memory check bound the run's peak too? Admitted just above its lower
+    bound, one construction grew the process to 4.5 times the limit, and runs peak at 7
+    to 9 times the bound (*Findings*).
 
 ## Part III — History
 
