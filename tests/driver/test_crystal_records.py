@@ -12,7 +12,9 @@ test values: SEP 8 Appendix E sets none.
 """
 
 import dataclasses
+import logging
 import math
+import shutil
 import warnings
 from typing import Any, cast
 
@@ -21,6 +23,9 @@ import numpy as np
 import pytest
 
 from backends.crystal_cases import (
+    CUTOFF_MEDIUM,
+    CUTOFF_ORIENTATION,
+    CUTOFF_THRESHOLDS,
     GRID,
     LENGTH,
     MEDIUM,
@@ -55,7 +60,7 @@ from solprop.exceptions import (
     DriverError,
     OutputError,
 )
-from solprop.grid import FreeGrid, PlaneWaveGrid
+from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.monitor import BoundaryCheck
 from solprop.output import MemoryOutput, open_file
 from solprop.pulses import GaussianPulse, SpatialPulse
@@ -64,6 +69,9 @@ from solprop.stepper import PIController
 from solprop.stepper.schedule import FixedSchedule
 
 KINDS = ("plane_wave", "line", "cartesian")
+
+MASK_LOGGER = "solprop.backends.crystal_statistics"
+"""The logger the mask-share warning is written to."""
 
 SMALL_CARTESIAN = FreeGrid(300e-6, 16, 300e-6, 8)
 """A 16 x 8 Cartesian grid: a state on the grid, not a resolved beam."""
@@ -335,44 +343,30 @@ def _quietly(simulation, *arguments, **keywords):
         return simulation.run(*arguments, **keywords)
 
 
-@pytest.mark.medium
-@pytest.mark.parametrize(
-    ("kind", "scheme"),
-    [
-        ("plane_wave", "split_step"),
-        ("plane_wave", "nonlinear"),
-        ("line", "split_step"),
-        ("line", "nonlinear"),
-        ("cartesian", "split_step"),
-    ],
-)
-def test_crystal_resume_equals_unbroken(kind, scheme, tmp_path, monkeypatch):
-    # SEP 8 section 6.6 and the resume contract: a run of fixed steps with the
-    # temporal absorber on (8 under the split scheme; 40 in-stage, whose explicit
-    # stages need h alpha / 2 below 3.3 at the collar's 2.52e6 1/m), interrupted
-    # after its second saved plane and resumed from the file, is the unbroken run bit
-    # for bit: the field, every statistic, and the absorbed-energy account, which the
-    # resumed run continues from the file's outcome. A fixed schedule takes the same
-    # steps either way, the stored field is the state to a conjugation and a sign
-    # flip, and the account restored is the one committed with that state, its
-    # start-of-step powers included, so every later trapezoid and split difference is
-    # the unbroken run's own. The plane wave stores
-    # its amplitudes as they are: the modal power conversion would fail on it.
-    def guarded(*arguments, **keywords):
-        raise AssertionError("a crystal resume took the modal power conversion")
+@pytest.fixture(scope="module")
+def fixed_files(tmp_path_factory):
+    """A plane-wave run of 8 fixed split steps: unbroken, and stopped after plane 2.
 
-    monkeypatch.setattr(resume_module, "power_amplitude", guarded)
+    One simulation writes both, as a caller runs one simulation into two files;
+    tests resume copies of the stopped file.
+    """
+    root = tmp_path_factory.mktemp("fixed")
+    simulation = _crystal(settings=_planed())
+    whole, part = root / "whole.h5", root / "part.h5"
+    _quietly(simulation, whole)
+    _interrupted(lambda: simulation, part)
+    return whole, part
 
-    steps = 8 if scheme == "split_step" else 40
 
-    def build():
-        return _crystal(kind, settings=_planed(steps), absorber_scheme=scheme)
+def _copy(path, tmp_path):
+    """A copy of `path` in this test's directory, for a resume to append to."""
+    copy = tmp_path / path.name
+    shutil.copyfile(path, copy)
+    return copy
 
-    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
-    _quietly(build(), whole)
-    _interrupted(build, part)
-    assert _read(part, "z").size == 3  # the entrance and two planes
-    _quietly(build(), part, resume=True)
+
+def _assert_same_run(part, whole) -> None:
+    """Every dataset of the two files is equal to the bit: field, z, statistics."""
     keys = ["field", "z", *_stat_keys(whole)]
     assert "stats/absorbed_energy" in keys
     assert _stat_keys(part) == _stat_keys(whole)
@@ -384,36 +378,116 @@ def test_crystal_resume_equals_unbroken(kind, scheme, tmp_path, monkeypatch):
     assert absorbed[-1, 1] > absorbed[2, 1] > 0.0
 
 
+@pytest.fixture
+def no_power_conversion(monkeypatch):
+    """Fail if a crystal resume takes the modal power conversion."""
+
+    def guarded(*arguments, **keywords):
+        raise AssertionError("a crystal resume took the modal power conversion")
+
+    monkeypatch.setattr(resume_module, "power_amplitude", guarded)
+
+
+@pytest.mark.medium
+@pytest.mark.usefixtures("no_power_conversion")
+def test_crystal_resume_equals_unbroken_twice_interrupted(fixed_files, tmp_path):
+    # SEP 8 section 6.6 and the resume contract, on the plane wave under the split
+    # scheme: a run of 8 fixed steps with the temporal absorber on, stopped after its
+    # second saved plane, resumed, stopped again after one more and resumed again, is
+    # the unbroken run bit for bit: the field, every statistic, and the absorbed-energy
+    # account, which each resumed run continues from the file's outcome. A fixed
+    # schedule takes the same steps either way, the stored field is the state to a
+    # conjugation and a sign flip, and the account restored is the one committed with
+    # that state, its start-of-step powers included, so every later trapezoid and
+    # split difference is the unbroken run's own. The plane wave stores its
+    # amplitudes as they are: the modal power conversion would fail on it.
+    whole, stopped = fixed_files
+    part = _copy(stopped, tmp_path)
+    assert _read(part, "z").size == 3  # the entrance and two planes
+    simulation = _crystal(settings=_planed())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        with pytest.raises(CrashError):
+            simulation.run(part, resume=True, progress=Interrupt(1))
+    assert _read(part, "z").size == 4
+    _quietly(simulation, part, resume=True)
+    _assert_same_run(part, whole)
+
+
+@pytest.mark.medium
+@pytest.mark.usefixtures("no_power_conversion")
+@pytest.mark.parametrize(
+    ("kind", "scheme"),
+    [("plane_wave", "nonlinear"), ("line", "split_step"), ("cartesian", "split_step")],
+)
+def test_crystal_resume_equals_unbroken(kind, scheme, tmp_path):
+    # As above, on each other kind once under the split scheme, and once under the
+    # in-stage scheme on the cheapest kind, the plane wave: 40 fixed steps, whose
+    # explicit stages need h alpha / 2 below 3.3 at the collar's 2.52e6 1/m. A fresh
+    # simulation resumes, as a new process would.
+    steps = 8 if scheme == "split_step" else 40
+
+    def build():
+        return _crystal(kind, settings=_planed(steps), absorber_scheme=scheme)
+
+    simulation = build()
+    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
+    _quietly(simulation, whole)
+    _interrupted(lambda: simulation, part)
+    assert _read(part, "z").size == 3  # the entrance and two planes
+    _quietly(build(), part, resume=True)
+    _assert_same_run(part, whole)
+
+
 @pytest.mark.medium
 def test_crystal_resume_continues_the_account_adaptively(tmp_path):
     # Under a controller the resumed run starts afresh at dz_init, so its steps are
     # not the unbroken run's, and the account, like the field, follows its own steps:
     # the split collar is first order in the step, and the two totals differ by
-    # measured 9e-4 of the account on the plane wave. What is exact is
-    # continuity: the resumed file holds the interrupted run's values at the planes
-    # it kept. What closes is the energy: the launch energy less the state's and the
-    # account is what the account does not integrate (the spectral collar's removal,
-    # 4.5e-7 of the launch here), the same physics in both runs; measured, the
-    # resumed run's closes to within 2 % of the unbroken run's, held at a factor 2.
-    # An account restarted at zero would leave the first leg's removal, 2.9e-5 of the
-    # launch, 65 times the unbroken closure, unclosed.
-    settings = _settings(
-        n_save=N_PLANES + 1,
-        schedule=None,
-        controller=PIController(rtol=1e-6, atol=0.0),  # a test tolerance
-        dz_init=LENGTH / 64,
-        dz_max=LENGTH / 4,
-    )
+    # measured 9e-4 of the account on the plane wave. What is exact is continuity:
+    # the resumed file holds the interrupted run's values at the planes it kept.
+    #
+    # What is bounded is set by the run's own discretisation error. Each run is within
+    # its error e of the exact solution, so by the triangle inequality the resumed and
+    # unbroken fields differ by at most e_resumed + e_unbroken, about 2 e when the two
+    # step sequences are alike; e is estimated by the unbroken run against one at
+    # rtol / 100. Measured: 1.42e-5 resumed against unbroken and 3.83e-5 unbroken
+    # against refined, so the test holds the first below the second, inside the
+    # derived bound. (In-stage both are smaller, 6.9e-8 and 3.7e-8, inside the factor
+    # 2 but not below 1; the split case is the one tested here.)
+    #
+    # The energy closes: the launch energy less the state's and the account is what
+    # the account does not integrate (the spectral collar's removal, 4.4e-7 of the
+    # launch here), the same physics in both runs. The factor 2 below is empirical,
+    # not derived: measured 4.447e-7 resumed against 4.370e-7 unbroken. An account
+    # restarted at zero would leave the first leg's removal, 2.9e-5 of the launch,
+    # 65 times the unbroken closure, unclosed.
+    def settings(rtol):
+        return _settings(
+            n_save=N_PLANES + 1,
+            schedule=None,
+            controller=PIController(rtol=rtol, atol=0.0),  # test tolerances
+            dz_init=LENGTH / 64,
+            dz_max=LENGTH / 4,
+        )
 
-    def build():
-        return _crystal(settings=settings)
-
+    simulation = _crystal(settings=settings(1e-6))
     whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
-    _quietly(build(), whole)
-    _interrupted(build, part)
+    refined = tmp_path / "refined.h5"
+    _quietly(simulation, whole)
+    _interrupted(lambda: simulation, part)
     kept = _read(part, "stats/absorbed_energy")
-    _quietly(build(), part, resume=True)
+    _quietly(_crystal(settings=settings(1e-6)), part, resume=True)
     assert np.array_equal(_read(part, "stats/absorbed_energy")[:3], kept)
+    _quietly(_crystal(settings=settings(1e-8)), refined)
+
+    def last(path):
+        return _read(path, "field")[-1]
+
+    scale = float(np.linalg.norm(last(whole)))
+    resumed = float(np.linalg.norm(last(part) - last(whole))) / scale
+    discretisation = float(np.linalg.norm(last(refined) - last(whole))) / scale
+    assert 0.0 < resumed <= discretisation
 
     def unclosed(path):
         energy = _read(path, "stats/energy")
@@ -427,11 +501,12 @@ def test_crystal_resume_continues_the_account_adaptively(tmp_path):
 
 
 @pytest.mark.medium
-def test_crystal_resume_without_the_account_is_refused(tmp_path, monkeypatch):
+def test_crystal_resume_without_the_account_is_refused(
+    fixed_files, tmp_path, monkeypatch
+):
     # A resumed start that keeps the account but is handed none (a file whose outcome
     # does not carry it) is refused by name, rather than restarted at zero.
-    path = tmp_path / "part.h5"
-    _interrupted(lambda: _crystal(settings=_planed()), path)
+    path = _copy(fixed_files[1], tmp_path)
     monkeypatch.setattr(resume_module, "resumed_ledgers", lambda *arguments: {})
     with pytest.raises(BackendError, match="absorbed_energy is accounted from a run"):
         _quietly(_crystal(settings=_planed()), path, resume=True)
@@ -487,28 +562,29 @@ def test_crystal_account_is_not_recorded_for_an_interpolated_plane():
 
 
 @pytest.mark.medium
-def test_crystal_resume_refuses_another_configuration(tmp_path):
+def test_crystal_resume_refuses_another_configuration(fixed_files, tmp_path):
     # Each input the entry point keys refuses a resume under another value through the
     # configuration hash, by name of what differs: the temporal absorber, the launch,
     # its budget, the thresholds, the orientation and the frame on the plane wave; the
     # spatial absorber on the line.
-    path = tmp_path / "run.h5"
-    _quietly(_crystal(), path)
+    path = _copy(fixed_files[0], tmp_path)
+    fixed = _planed()
     other = dataclasses.replace(TEST_THRESHOLDS, product_margin=0.45)
     variants = {
         "configuration.absorber.temporal": _crystal(
-            absorber=absorber(GRID, temporal=False)
+            settings=fixed, absorber=absorber(GRID, temporal=False)
         ),
         "configuration.initial.members[0].beam.energy": _crystal(
-            launch=CrystalLaunch.ordinary(_beam("plane_wave", energy=2.0))
+            settings=fixed,
+            launch=CrystalLaunch.ordinary(_beam("plane_wave", energy=2.0)),
         ),
-        "configuration.launch_budget": _crystal(launch_budget=2e-6),
-        "crystal.thresholds.product_margin": _crystal(thresholds=other),
+        "configuration.launch_budget": _crystal(settings=fixed, launch_budget=2e-6),
+        "crystal.thresholds.product_margin": _crystal(settings=fixed, thresholds=other),
         "crystal.rotation": _crystal(
-            orientation=CrystalOrientation.from_wave_normal(0.41, 0.0)
+            settings=fixed, orientation=CrystalOrientation.from_wave_normal(0.41, 0.0)
         ),
         "crystal.frame.label": _crystal(
-            frame=CrystalFrame.branch("slow", wavelength=WAVELENGTH)
+            settings=fixed, frame=CrystalFrame.branch("slow", wavelength=WAVELENGTH)
         ),
     }
     for field, simulation in variants.items():
@@ -522,13 +598,12 @@ def test_crystal_resume_refuses_another_configuration(tmp_path):
 
 
 @pytest.mark.medium
-def test_crystal_resume_refuses_another_warning_level(tmp_path):
+def test_crystal_resume_refuses_another_warning_level(fixed_files, tmp_path):
     # The level is not keyed (it changes what the run reports, not what it computes),
     # but an appended run keeps the file's record, level included: a resume under
     # another level, or under none where one is recorded, is refused by name; the
     # recorded level resumes.
-    path = tmp_path / "part.h5"
-    _interrupted(lambda: _crystal(settings=_planed()), path)
+    path = _copy(fixed_files[1], tmp_path)
     for level in (2e-3, None):
         with pytest.raises(DriverError, match=r"mask_warning = .* records, 0\.001"):
             _quietly(
@@ -639,12 +714,17 @@ def test_crystal_takes_no_modal_or_flux_branch(kind, monkeypatch):
     assert metadata.spatial is None
 
 
-@pytest.mark.medium
-def test_mask_warning_reaches_the_run(monkeypatch):
-    # SEP 8 section 5.6: the stated level reaches the run's warning at every saved
-    # plane, and None reaches it as None (never warn). The off-mask share is exactly
-    # 0 on a plane wave and on this line, so the warning's own threshold is the
-    # backend's to test; this is the level's path from the constructor to the check.
+CUTOFF_LINE = LineGrid(5e-6, 32)
+"""The backend tests' cutoff spacing, 0.3125 um, on a 10 um line: in-band samples lie
+off the mask, and the quadratic product puts a little of the polarisation there."""
+
+
+def test_mask_warning_reaches_the_run(monkeypatch, caplog):
+    # SEP 8 section 5.6, through the driver: the stated level reaches the run's check
+    # at every saved plane, and None reaches it as None. On the cutoff line the
+    # off-mask ratio mask_shares[2] grows from 5.9e-14 at the launch to 2.0e-10 (a
+    # 1.5 um beam at 1030 nm; the 300 um grids hold no in-band sample off the mask),
+    # so a level of 1e-12 (a test value) warns, once per run, and None never does.
     seen: list[float | None] = []
     check = workspace_module.warn_mask_share
 
@@ -653,7 +733,39 @@ def test_mask_warning_reaches_the_run(monkeypatch):
         return check(shares, level, z=z)
 
     monkeypatch.setattr(workspace_module, "warn_mask_share", spy)
-    for level in (2e-3, None):  # test values
+    beam = SpatialPulse(
+        GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1e-6), 1.5e-6
+    )
+    shares = {}
+    for level in (1e-12, None):
         seen.clear()
-        _quietly(_crystal("line", settings=_planed(), mask_warning=level))
-        assert seen == [level] * (N_PLANES + 1)
+        simulation = Simulation.from_crystal(
+            GRID,
+            CUTOFF_LINE,
+            CUTOFF_MEDIUM,
+            CUTOFF_ORIENTATION,
+            CrystalLaunch.ordinary(beam),
+            thresholds=CUTOFF_THRESHOLDS,
+            settings=_planed(),
+            mask_warning=level,
+            launch_budget=BUDGET,
+        )
+        with caplog.at_level(logging.WARNING, logger=MASK_LOGGER):
+            caplog.clear()
+            output = cast("MemoryOutput", _quietly(simulation))
+            warned = [
+                record
+                for record in caplog.records
+                if record.name == MASK_LOGGER
+                and "mask_shares[2]" in record.getMessage()
+            ]
+        shares[level] = np.array(
+            [plane.stats["mask_shares"][2] for plane in output.planes()]
+        )
+        # The run checks each saved plane until it has warned once.
+        crossed = np.flatnonzero(shares[level] > (math.inf if level is None else level))
+        checked = N_PLANES + 1 if crossed.size == 0 else int(crossed[0]) + 1
+        assert seen == [level] * checked
+        assert len(warned) == (0 if level is None else 1)
+    assert np.array_equal(shares[1e-12], shares[None])
+    assert shares[None][0] < 1e-12 < shares[None][-1]
