@@ -25,7 +25,10 @@ On an envelope grid the real field is not sampled; SEP 8 section 4.9 evaluates i
 response through the complex envelope instead:
 
 - :func:`contract_quadratic_envelope`, the envelope of the quadratic polarisation
-  from the envelope of the field and the carrier, unchecked, in the real core's layout.
+  from the envelope of the field and the carrier, unchecked, in the real core's layout;
+- :func:`contract_cubic_envelope`, the envelope of the isotropic Kerr polarisation
+  (SEP 8 section 4.10 and Appendix C), unchecked, which adds into a given array as
+  :func:`contract_cubic` does.
 """
 
 import numpy as np
@@ -37,6 +40,7 @@ from solprop.exceptions import CrystalError
 
 __all__ = [
     "contract_cubic",
+    "contract_cubic_envelope",
     "contract_quadratic",
     "contract_quadratic_envelope",
     "kerr_polarisation",
@@ -320,6 +324,134 @@ def contract_cubic(
     for component in range(3):
         np.multiply(squared, field[..., component, :], out=product)
         out[..., component, :] += product
+    return out
+
+
+def contract_cubic_envelope(
+    chi3: float,
+    envelope: Complex[np.ndarray, "*batch 3 n_to"],
+    carrier: Complex[np.ndarray, " n_to"],
+    *,
+    harmonics: bool = True,
+    out: Complex[np.ndarray, "*batch 3 n_to"] | None = None,
+) -> Complex[np.ndarray, "*batch 3 n_to"]:
+    """Return the envelope of ``eps0 chi3 (E.E) E`` from that of ``E``, or add it.
+
+    SEP 8 section 4.10 and Appendix C in the FFT convention of the kernel, where the
+    real field is ``E = Re(A c)`` with the carrier ``c = exp(+i w0 t)`` and the
+    envelope of the polarisation is ``P_A = 2 Pi_+[P(E)] c*``. With ``s = A.A`` and
+    ``n = A.A*`` (real), ``E.E = (s c^2 + 2 n + s* c*^2) / 4``, and multiplying by
+    ``E = (A c + A* c*) / 2`` gives
+
+    ``(E.E) E = [s A c^3 + G c + conj(G) c* + s* A* c*^3] / 8``,
+    ``G = s A* + 2 n A``,
+
+    so that
+
+    ``P_A = eps0 chi3 / 4 [ s A c^2 + G + conj(G) c*^2 ]``.
+
+    The three groups are the third harmonic, the self and cross group at the carrier,
+    and the doubly conjugated group ``conj(G) c*^2 = (s* A + 2 n A*) c*^2``: for one
+    component it is ``(3/4) eps0 chi3 |A|^2 A* c*^2`` as a whole, the half of the
+    exchange with the third harmonic that the energy identity needs (Appendix C.2).
+    The fourth group ``s* A* c*^4`` lies at strictly negative frequencies for a band
+    above zero and is not formed; the projection ``Pi_+`` on the rest is the
+    caller's. In the optics convention of the SEP, whose envelope is the conjugate of
+    this one, the carrier factors are ``exp(-2i w0 t)`` and ``exp(+2i w0 t)``.
+
+    With `harmonics` false only the self group ``eps0 chi3 / 4 G`` is formed. That
+    is exact in band only when both carrier groups lie off it, which on a band of
+    absolute bins ``[l, h]`` holds exactly when ``3 l > h`` (third harmonic from
+    ``3 l``, doubly conjugated group up to ``h - 2 l``); SEP 8 section 4.10 evaluates
+    the full cubic otherwise.
+
+    Like :func:`contract_cubic` it validates nothing, and given `out` it adds the
+    polarisation into it in place and returns it, so that a pass can add the Kerr
+    term to the quadratic polarisation in one array (SEP 8 section 6.7, step 3).
+
+    Beside its arguments it allocates, per sample of ``n_to`` and node, two complex
+    rows of working space and ``s`` and ``2 n`` (7 reals), with the harmonics ``s c^2``
+    as well (2 reals), and once the carrier squared and its conjugate (4 reals);
+    without `out`, the returned array as well (6 reals per node). For an envelope of
+    shape (1, 3, 2**16) with `out` the measured peak is 13 reals per sample (7
+    without the harmonics) plus 128 KiB of NumPy's casting buffers.
+
+    Parameters
+    ----------
+    chi3 : float
+        The third-order susceptibility in m^2/V^2, finite (any sign).
+    envelope : numpy.ndarray
+        The complex envelope ``A`` of the electric field in V/m, shape (..., 3, n_to):
+        any leading axes, the Cartesian components (x, y, z) on axis -2, the samples
+        of the fine time grid last.
+    carrier : numpy.ndarray
+        ``exp(+i w0 t)`` on the same samples, shape (n_to,).
+    harmonics : bool, optional
+        Whether to form the third-harmonic and doubly conjugated groups; true by
+        default.
+    out : numpy.ndarray or None, optional
+        A complex128 array of the shape of `envelope` into which the polarisation is
+        added; ``None`` for a new array.
+
+    Returns
+    -------
+    numpy.ndarray
+        The envelope of the polarisation in C/m^2, shape (..., 3, n_to): `out` when
+        given, holding its former values plus the cubic.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.nonlinear.quadratic import contract_cubic_envelope
+    >>> envelope = np.array([[0j], [0j], [1e10 + 0j]])  # (3, n_to = 1), along z
+    >>> carrier = np.ones(1, dtype=complex)
+    >>> p = contract_cubic_envelope(1e-22, envelope, carrier, harmonics=False)
+    >>> f"{p[2, 0].real:.4e}"  # (3/4) eps0 chi3 |A|^2 A, the self-phase term
+    '6.6406e-04'
+    >>> p = contract_cubic_envelope(1e-22, envelope, carrier)
+    >>> f"{p[2, 0].real:.4e}"  # (1/4 + 3/4 + 3/4) eps0 chi3 A^3 at c = 1
+    '1.5495e-03'
+    """
+    rows = (*envelope.shape[:-2], envelope.shape[-1])
+    components = [envelope[..., component, :] for component in range(3)]
+    # Two rows per node of working space, written in place throughout, so that no
+    # product allocates a temporary of its own.
+    group = np.empty(rows, dtype=complex)
+    term = np.empty(rows, dtype=complex)
+    # s = A.A (complex) and 2 n = 2 A.A* (real), summed x, y, z.
+    square = np.zeros(rows, dtype=complex)
+    double_norm = np.zeros(rows)
+    for component in components:
+        np.multiply(component, component, out=group)
+        square += group
+        np.conjugate(component, out=group)
+        group *= component
+        double_norm += np.real(group)
+    double_norm *= 2.0
+    # The carrier factors of the two carrier groups: c*^2, and s c^2.
+    carrier_groups = None
+    if harmonics:
+        carrier_squared = carrier * carrier
+        carrier_groups = (np.conj(carrier_squared), square * carrier_squared)
+    if out is None:
+        out = np.zeros(envelope.shape, dtype=complex)
+    scale = 0.25 * EPS0 * chi3
+    for index, component in enumerate(components):
+        # G = s A* + 2 n A.
+        np.conjugate(component, out=group)
+        group *= square
+        np.multiply(double_norm, component, out=term)
+        group += term
+        if carrier_groups is not None:
+            # conj(G) c*^2 + s c^2 A, the two carrier groups.
+            conjugate_carrier_squared, harmonic = carrier_groups
+            np.conjugate(group, out=term)
+            term *= conjugate_carrier_squared
+            group += term
+            np.multiply(harmonic, component, out=term)
+            group += term
+        group *= scale
+        out[..., index, :] += group
     return out
 
 

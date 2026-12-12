@@ -18,7 +18,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
-from bounds import assert_within, fft_bound, gamma
+from bounds import EPS, assert_within, fft_bound, gamma
 from builders import random_kleinman_tensor
 from runtime_types import unchecked
 from solprop.constants import EPS0
@@ -26,6 +26,7 @@ from solprop.crystal.tensor import contract, expand_contracted, symmetric_part
 from solprop.exceptions import CrystalError
 from solprop.nonlinear.quadratic import (
     contract_cubic,
+    contract_cubic_envelope,
     contract_quadratic,
     contract_quadratic_envelope,
     kerr_polarisation,
@@ -612,3 +613,232 @@ def test_envelope_quadratic_holds_its_products_and_one_row():
     # Measured 130 KiB above 19 n_to reals, the contraction's iteration buffers;
     # 256 KiB of slack is a quarter of one more complex row (1 MiB), which fails this.
     assert peak <= 19 * 8 * n_to + 256 * 1024
+
+
+# The Kerr core on an envelope grid (SEP 8 section 4.10 and Appendix C). With
+# E = Re(A c), E.E = (s c^2 + 2 n + s* c*^2)/4 for s = A.A and n = A.A*, so
+# (E.E) E = [s A c^3 + G c + conj(G) c* + s* A* c*^3]/8 with G = s A* + 2 n A, and
+# 2 (E.E) E c* holds the third-harmonic, self, doubly conjugated and -3 w0 groups.
+
+
+def _kerr_oracle_case(rng, low, high, carrier_bin, n_to):
+    # Random complex spectra on absolute bins [low, high], three components, as the
+    # real field on n_f = 16 h samples (its rfft holds 3 h unfolded) and as the
+    # envelope on n_to samples about the carrier bin.
+    bins = np.arange(low, high + 1)
+    spectra = rng.standard_normal((3, bins.size)) + 1j * rng.standard_normal(
+        (3, bins.size)
+    )  # V/m
+    n_f = 16 * high
+    field = np.real(_synthesise(spectra, bins, n_f))
+    envelope = _synthesise(spectra, bins - carrier_bin, n_to)
+    return field, envelope, _tone(carrier_bin, n_to), n_f
+
+
+@pytest.mark.parametrize("n_to", [251, 512])  # 251 = 3h - l + 1, the smallest allowed
+def test_envelope_cubic_matches_the_real_field(n_to):
+    # SEP 8 section 4.10: P_A = 2 Pi_+[eps0 chi3 (E.E) E] c* for E = Re(A c), against
+    # the real core on a real grid that holds every product without folding. On
+    # [20, 90] h > 3l, so both carrier groups reach the band; the carrier bin is odd,
+    # so its sign (-1)^m on the centred axis is visible.
+    low, high, carrier_bin, chi3 = 20, 90, 55, 0.7  # chi3 in m^2/V^2
+    rng = np.random.default_rng(79 + n_to)
+    field, envelope, carrier, n_f = _kerr_oracle_case(rng, low, high, carrier_bin, n_to)
+    polarisation = contract_cubic_envelope(chi3, envelope, carrier)
+    actual = np.fft.fft(polarisation, axis=-1)
+    real = np.fft.rfft(contract_cubic(chi3, field), axis=-1)
+    # The core's support in absolute bins is the hull [l - 2h, 3h] of the third
+    # harmonic [3l, 3h], the self group [2l - h, 2h - l] and the doubly conjugated
+    # group [l - 2h, h - 2l]; the -3 w0 group [-3h, -3l] is not formed. A coarse bin
+    # is compared when one absolute bin of the hull lands on it and that bin is above
+    # -3l, where the real spectrum is the core's alone.
+    support = np.arange(low - 2 * high, 3 * high + 1)
+    coarse = (support - carrier_bin) % n_to
+    alone = np.bincount(coarse, minlength=n_to)[coarse] == 1
+    checked = support[alone & (support > -3 * low)]
+    band = np.arange(low, high + 1)
+    # Premises: the band is always compared unfolded; with room for the whole hull,
+    # every bin above -3l is compared, negative ones included.
+    assert set(band.tolist()) <= set(checked.tolist())
+    if n_to >= support.size:
+        assert checked.size == np.count_nonzero(support > -3 * low)
+        assert checked.min() < 0
+    # Premise: each carrier group reaches the band, each at least 1e-2 of the cubic's
+    # in-band norm (formed here from the expansion above, for this premise only).
+    square = np.sum(envelope * envelope, axis=0)
+    norm = np.sum(envelope * np.conj(envelope), axis=0)
+    self_group = square * np.conj(envelope) + 2 * norm * envelope
+    groups = {
+        "third harmonic": square * envelope * carrier**2,
+        "doubly conjugated": np.conj(self_group) * np.conj(carrier) ** 2,
+    }
+    on_band = (band - carrier_bin) % n_to
+    cubic = np.linalg.norm(actual[:, on_band]) / (0.25 * EPS0 * chi3)
+    for name, group in groups.items():
+        share = np.linalg.norm(np.fft.fft(group, axis=-1)[:, on_band]) / cubic
+        assert share >= 1e-2, f"{name}: in-band share {share:.2e}"
+    reference = np.where(
+        checked >= 0, real[:, np.abs(checked)], np.conj(real[:, np.abs(checked)])
+    )
+    # fft(P_A)[j mod n_to] = 2 (n_to / n_f) (-1)^m rfft(P)[m + j], kernel convention.
+    expected = 2 * (n_to / n_f) * (-1.0) ** carrier_bin * reference
+    scale = np.max(np.abs(expected))
+    # Two syntheses of 71 tones, the two cores and a transform of each side, held to
+    # eight FFT round trips of the ladder relative to the largest bin, fixed before the
+    # comparison (measured at most 1e-15 of it). A mutant of a factor, conjugate,
+    # carrier sign or group departs by at least 6e-2 of it.
+    assert_within(
+        actual[:, (checked - carrier_bin) % n_to],
+        expected,
+        8 * fft_bound(n_f) * scale,
+        elementwise=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("carrier_bin", "n_to"),
+    [(40, 161), (20, 161), (47, 256)],  # 161 = 3h - l + 1 for the band [20, 60]
+)
+def test_envelope_cubic_pairing_two_tones(carrier_bin, n_to):
+    # SEP 8 Appendix C.2 (V-K2): optics amplitudes a1 = 1 at bin p and a3 = i at 3p,
+    # scalar along x, in units eps0 chi3 = 1 and w = 1 at bin p. The sum
+    # sum_k (k/p) Im(conj(E_k) P_k) is 0 for the full cubic: +3/4 on the w band from
+    # the doubly conjugated group, -3/4 on the 3w band from the third harmonic. With
+    # the third-harmonic product of the w band alone removed it is +3/4.
+    p, chi3 = 20, 0.7
+    tones = {p: 1.0 + 0j, 3 * p: 1j}
+    # The kernel envelope holds the conjugate optics amplitude at offset k - m.
+    envelope = np.zeros((3, n_to), dtype=complex)
+    for k, amplitude in tones.items():
+        envelope[0] += np.conj(amplitude) * _tone(k - carrier_bin, n_to)
+    carrier = _tone(carrier_bin, n_to)
+
+    def halves(polarisation):
+        # A kernel bin j = k - m holds n_to (-1)^(k - m) conj(a) for the optics
+        # amplitude a at bin k: a = (-1)^(k - m) conj(bin) / n_to.
+        field_bins = np.fft.fft(envelope[0])
+        polarisation_bins = np.fft.fft(polarisation[0])
+        found = []
+        for k in tones:
+            j, sign = (k - carrier_bin) % n_to, (-1.0) ** (k - carrier_bin)
+            field_k = sign * np.conj(field_bins[j]) / n_to
+            polarisation_k = sign * np.conj(polarisation_bins[j]) / n_to
+            found.append((k / p) * float(np.imag(np.conj(field_k) * polarisation_k)))
+        return found
+
+    polarisation = contract_cubic_envelope(chi3, envelope, carrier) / (EPS0 * chi3)
+    # Premise: the amplitudes read back are the given ones.
+    for k, amplitude in tones.items():
+        j, sign = (k - carrier_bin) % n_to, (-1.0) ** (k - carrier_bin)
+        read = sign * np.conj(np.fft.fft(envelope[0])[j]) / n_to
+        assert abs(read - amplitude) <= 64 * EPS
+    fundamental, harmonic = halves(polarisation)
+    # Each half is a sum of a few O(1) products over n_to bins: 64 EPS absolute.
+    assert abs(fundamental - 0.75) <= 64 * EPS
+    assert abs(harmonic + 0.75) <= 64 * EPS
+    assert abs(fundamental + harmonic) <= 64 * EPS
+    first = np.conj(tones[p]) * _tone(p - carrier_bin, n_to)
+    reduced = polarisation.copy()
+    reduced[0] -= 0.25 * first**3 * carrier**2  # 1/4 (A1.A1) A1 c^2
+    assert abs(sum(halves(reduced)) - 0.75) <= 64 * EPS
+
+
+def test_envelope_cubic_without_harmonics_is_the_self_group():
+    # SEP 8 Appendix C.1: with the harmonics off only the group at +w0 is formed,
+    # 1/4 eps0 chi3 [(A.A) A* + 2 (A.A*) A], with no carrier factor; on [20, 90] the
+    # dropped groups reach the band, so the switch changes the in-band result.
+    low, high, carrier_bin, n_to, chi3 = 20, 90, 55, 512, 0.7
+    rng = np.random.default_rng(83)
+    _, envelope, carrier, _ = _kerr_oracle_case(rng, low, high, carrier_bin, n_to)
+    without = contract_cubic_envelope(chi3, envelope, carrier, harmonics=False)
+    square = np.sum(envelope * envelope, axis=0)
+    norm = np.sum(np.abs(envelope) ** 2, axis=0)
+    expected = 0.25 * EPS0 * chi3 * (square * np.conj(envelope) + 2 * norm * envelope)
+    # |G_c| <= 3 n |A_c|; each side rounds the sums of three products, the products,
+    # the factor and the scale, a few complex roundings each: gamma(16) of that
+    # magnitude, elementwise (measured at most 5e-16 of it).
+    magnitude = 0.25 * EPS0 * chi3 * 3 * norm * np.abs(envelope)
+    assert_within(without, expected, gamma(16) * magnitude, elementwise=True)
+    full = contract_cubic_envelope(chi3, envelope, carrier)
+    on_band = (np.arange(low, high + 1) - carrier_bin) % n_to
+    dropped = np.fft.fft(full - without, axis=-1)[:, on_band]
+    whole = np.fft.fft(full, axis=-1)[:, on_band]
+    assert np.linalg.norm(dropped) >= 1e-2 * np.linalg.norm(whole)
+
+
+@pytest.mark.parametrize(("high", "vanishes"), [(119, True), (121, False)])
+def test_envelope_cubic_harmonics_vanish_in_band_when_3l_exceeds_h(high, vanishes):
+    # SEP 8 section 4.10: both carrier groups lie off the band [l, h] exactly when
+    # 3l > h (third harmonic from 3l, doubly conjugated up to h - 2l); there the
+    # switch changes nothing in band. One bin past, at h = 3l + 1, it does.
+    low, carrier_bin, n_to, chi3 = 40, 79, 512, 0.7  # n_to > 3h - l
+    rng = np.random.default_rng(89)
+    _, envelope, carrier, _ = _kerr_oracle_case(rng, low, high, carrier_bin, n_to)
+    on_band = (np.arange(low, high + 1) - carrier_bin) % n_to
+    full = np.fft.fft(contract_cubic_envelope(chi3, envelope, carrier), axis=-1)
+    without = np.fft.fft(
+        contract_cubic_envelope(chi3, envelope, carrier, harmonics=False), axis=-1
+    )
+    largest = np.max(np.abs(full[:, on_band]))
+    difference = np.max(np.abs(full[:, on_band] - without[:, on_band]))
+    if vanishes:
+        # The two results differ by the dropped groups, which leak into the band
+        # only through rounding: eight FFT round trips of the ladder relative to the
+        # largest in-band bin (measured 3e-16 of it).
+        assert difference <= 8 * fft_bound(n_to) * largest
+    else:
+        # Measured 3.2e-3 of the largest bin; the bound above is 8e-12 of it.
+        assert difference > 1e-4 * largest
+
+
+@pytest.mark.parametrize("harmonics", [True, False])
+def test_envelope_cubic_adds_into_out(harmonics):
+    # SEP 8 sections 4.10 and 6.7: given `out`, the core adds the cubic into it in
+    # place and returns it, as the real core does, so that a pass sums the quadratic
+    # and Kerr polarisations in one array.
+    rng = np.random.default_rng(97)
+    n_to, chi3 = 32, 0.7
+    envelope = rng.standard_normal((2, 3, n_to)) + 1j * rng.standard_normal(
+        (2, 3, n_to)
+    )
+    carrier = _tone(7, n_to)
+    prior = rng.standard_normal((2, 3, n_to)) + 1j * rng.standard_normal((2, 3, n_to))
+    out = prior.copy()
+    returned = contract_cubic_envelope(
+        chi3, envelope, carrier, harmonics=harmonics, out=out
+    )
+    assert returned is out
+    fresh = contract_cubic_envelope(chi3, envelope, carrier, harmonics=harmonics)
+    # Structural: one addition of the same term per sample on either side.
+    assert np.array_equal(out, prior + fresh)
+    assert not np.array_equal(out, prior)
+    # A batch of nodes is the nodes one at a time, to the products' rounding.
+    for node in range(2):
+        single = contract_cubic_envelope(
+            chi3, envelope[node], carrier, harmonics=harmonics
+        )
+        assert_within(fresh[node], single, gamma(16))
+
+
+def test_envelope_cubic_holds_two_rows_and_its_sums():
+    # SEP 8 sections 4.10 and 6.8: added into `out`, the core holds two complex rows
+    # of working space, s, 2n and s c^2 (9 reals per sample and node) and the carrier
+    # squared and its conjugate (4 reals): 13 reals per sample for one node.
+    rng = np.random.default_rng(101)
+    n_to = 2**16
+    envelope = rng.standard_normal((1, 3, n_to)) + 1j * rng.standard_normal(
+        (1, 3, n_to)
+    )
+    carrier = _tone(9, n_to)
+    out = np.zeros_like(envelope)
+    contract_cubic_envelope(0.7, envelope, carrier, out=out)  # warm-up
+    tracemalloc.start()
+    try:
+        contract_cubic_envelope(0.7, envelope, carrier, out=out)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # Measured 128 KiB above 13 n_to reals, NumPy's casting buffers for the real
+    # times complex products; 256 KiB of slack is a quarter of one more complex row
+    # (1 MiB), which fails this.
+    assert peak <= 13 * 8 * n_to + 256 * 1024
