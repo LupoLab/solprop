@@ -178,6 +178,19 @@ def test_crystal_summary_states_the_crystal(kind):
     )
     rows = dict(summary.rows)
     assert "transverse edge" not in rows
+    assert rows["frame"] == (
+        "CrystalFrame(label='ordinary', wavelength=1.03e-06, group_delay=None, "
+        "plane_normal_axis=None)"
+    )
+    assert rows["mask warning"] == "0.001"
+    if kind == "plane_wave":
+        assert "transverse boundary" not in rows
+    else:
+        # The default boundary: the safety ramp, no requested collar.
+        assert rows["transverse boundary"] == (
+            "wall or wrap with the safety ramp; not watched (a crystal run's monitor "
+            "watches the time window's edges only)"
+        )
     assert "mode" not in rows["representation"]
     assert rows["medium"] == (
         "uniaxial crystal; principal indices constant (constant/1.66), constant "
@@ -201,7 +214,14 @@ def test_crystal_summary_states_the_crystal(kind):
     )
     assert rows["responses"] == "χ⁽²⁾ of the crystal's d tensor; no χ⁽³⁾, no Raman"
     printed = dict(simulation._describe()[1])
-    for key in ("medium", "orientation", "launch", "thresholds"):
+    for key in (
+        "medium",
+        "orientation",
+        "frame",
+        "launch",
+        "thresholds",
+        "mask warning",
+    ):
         assert printed[key] == rows[key], key
 
 
