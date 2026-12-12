@@ -431,6 +431,15 @@ def crystal_record(
     from the record would give. A permittivity that is the run's at some bins only is
     refused by the comparison at ``q = 0`` at every admitted active bin.
 
+    At one frequency the ``q = 0`` sample sees the transverse block of the inverse
+    laboratory permittivity ``eta`` (through ``k_z``) and ``eta_xz``, ``eta_yz``
+    (through ``E_z``); a column off the axis in ``x`` sees ``eta_zz`` as well, so on
+    a line or a Cartesian grid the comparison covers the whole tensor. On the plane
+    wave it does not: a crystal that differs from the run's in ``eta_zz`` alone is
+    accepted and recorded. Nothing a plane-wave run computes depends on ``eta_zz``
+    (its fields at ``q = 0`` are ``E = eta D`` with ``D`` transverse), but a field map
+    rebuilt from the record off the axis, and the record's feedback estimate, would.
+
     Examples
     --------
     >>> import numpy as np

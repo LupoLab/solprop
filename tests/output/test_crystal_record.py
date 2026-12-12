@@ -340,6 +340,31 @@ def test_crystal_record_refuses_a_mirrored_orientation(kind, mirrored):
         _zero_tensor_record(kind, ZERO_TENSOR, mirrored)
 
 
+def _differs_in_eta_zz_alone():
+    """A crystal and orientation whose inverse laboratory permittivity is the run's
+    but for ``eta_zz``, 5 % larger: what a ``q = 0`` sample cannot see."""
+    omega = np.array([GRID.omega0])
+    eta = np.linalg.inv(ZERO_TENSOR.permittivity_lab(omega, ORIENTATION)[0])
+    eta[2, 2] *= 1.05
+    principal, axes = np.linalg.eigh(np.linalg.inv(eta))
+    if np.linalg.det(axes) < 0.0:
+        axes[:, 0] *= -1.0
+    return biaxial_medium(*np.sqrt(principal)), CrystalOrientation(axes)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_crystal_record_sees_eta_zz_off_the_axis_only(kind):
+    # The column of the largest |q_x| sees eta_zz; the plane wave's one column does
+    # not, and nothing its run computes depends on it: it is accepted there.
+    medium, orientation = _differs_in_eta_zz_alone()
+    if kind == "plane_wave":
+        record = _zero_tensor_record(kind, medium, orientation)
+        assert np.array_equal(record["rotation"], orientation.rotation)
+        return
+    with pytest.raises(DriverError, match="at the anchor bin"):
+        _zero_tensor_record(kind, medium, orientation)
+
+
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
 def test_crystal_record_accepts_a_rotation_that_is_the_same_crystal(kind):
     # A uniaxial crystal turned by pi about its optic axis (azimuth pi) has the run's
