@@ -1063,58 +1063,63 @@ def test_thresholds_are_required():
     )
 
 
-def _switched_off(**off) -> SimulationSettings:
+def _switched_off() -> SimulationSettings:
     """Settings holding ``absorber=False``, as a run without the test suite's type
-    checker accepts them: the field's annotation admits an Absorber or None."""
-    settings = _settings(
-        **{name: value for name, value in off.items() if name != "absorber"}
-    )
-    object.__setattr__(settings, "absorber", off["absorber"])
+    checker lets them through: the field's annotation admits an Absorber or None."""
+    settings = _settings()
+    object.__setattr__(settings, "absorber", False)
     return settings
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_absorber_false_in_the_settings_is_refused(kind):
+    # absorber=False is the from_crystal keyword's value, not a value of the
+    # settings' field: given there it is refused by name, at construction and when
+    # assigned, with the supported spelling as the remedy.
+    match = r"got False: .*pass absorber=False to Simulation\.from_crystal"
+    with pytest.raises(DriverError, match=match) as refused:
+        _simulation(kind, settings=_switched_off())
+    assert refused.value.parameter == "absorber"
+    simulation = _simulation(kind)
+    with pytest.raises(DriverError, match=match):
+        simulation.settings = _switched_off()
+    # The keyword still switches the collar off.
+    assert repr(_simulation(kind, absorber=False).settings.absorber) == repr(
+        no_absorber(GRID)
+    )
 
 
 @pytest.mark.parametrize(
     "kind",
     [
-        "plane_wave",
         "line",
         # Slow: two Cartesian builds (5 s); the resolution does not depend on the
-        # kind, and the line covers spatial_absorber=False in the medium tier.
+        # kind, and the line covers it in the medium tier.
         pytest.param("cartesian", marks=pytest.mark.slow),
     ],
 )
-def test_switched_off_boundaries_in_the_settings_equal_the_keywords(kind):
-    # absorber=False (and on a transverse grid spatial_absorber=False) written in
-    # the settings switches the boundary off as the keyword does: the same hash,
+def test_spatial_absorber_false_in_the_settings_equals_the_keyword(kind):
+    # spatial_absorber=False is a value of the settings' field, and written there
+    # switches the transverse boundary off as the keyword does: the same hash,
     # request and run, to the bit. On the Cartesian grid the request, which the run
     # reads and nothing else, is compared; the run and a later assignment are left
-    # to the other kinds.
-    off = {"absorber": False}
-    if kind != "plane_wave":
-        off["spatial_absorber"] = False
-    keyword = _simulation(kind, **off)
-    in_settings = _simulation(kind, settings=_switched_off(**off))
-    assert repr(in_settings.settings.absorber) == repr(keyword.settings.absorber)
-    assert in_settings.settings.spatial_absorber == keyword.settings.spatial_absorber
+    # to the line.
+    keyword = _simulation(kind, spatial_absorber=False)
+    in_settings = _simulation(kind, settings=_settings(spatial_absorber=False))
+    assert in_settings.settings.spatial_absorber is False
     assert _hash(in_settings) == _hash(keyword)
     assert _request_text(in_settings) == _request_text(keyword)
-    if kind != "cartesian":
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ours = cast("MemoryOutput", in_settings.run()).planes()
-            theirs = cast("MemoryOutput", keyword.run()).planes()
-        assert ours[-1].z == theirs[-1].z
-        field = np.asarray(ours[-1].field)
-        assert np.array_equal(field, np.asarray(theirs[-1].field))
-        # Settings assigned later resolve it the same way.
-        assigned = _simulation(kind)
-        assigned.settings = _switched_off(**off)
-        assert _hash(assigned) == _hash(keyword)
-
-
-def test_switched_off_absorber_in_the_settings_and_a_keyword_absorber_refused():
-    with pytest.raises(DriverError, match=r"already declare absorber=False"):
-        _simulation(settings=_switched_off(absorber=False), absorber=no_absorber(GRID))
+    if kind == "cartesian":
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ours = cast("MemoryOutput", in_settings.run()).planes()
+        theirs = cast("MemoryOutput", keyword.run()).planes()
+    assert ours[-1].z == theirs[-1].z
+    assert np.array_equal(np.asarray(ours[-1].field), np.asarray(theirs[-1].field))
+    assigned = _simulation(kind)
+    assigned.settings = _settings(spatial_absorber=False)
+    assert _hash(assigned) == _hash(keyword)
 
 
 def _printed_row(simulation: Simulation, key: str) -> str | None:
