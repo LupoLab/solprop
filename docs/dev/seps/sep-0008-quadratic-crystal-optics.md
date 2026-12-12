@@ -3493,7 +3493,8 @@ record (ADR).
 - **The memory model** counts the five allocations of §6.8 only, in exact bytes: state
   $32N$, tables $48N$, operator $32N$, stepper $32N$ times the number of registers
   (nine by default), nonlinear scratch $3\cdot16\cdot2^{t}N$ padded on $t$ transverse
-  axes and $48N$ unpadded, for $N$ samples.
+  axes and $48N$ unpadded, for $N$ samples. (As first built; the operator has counted
+  $96N$ since *Kerr on field grids* (Phase 2).)
 - **Measurement conventions.** In the measurements, $\gamma=\chi^{(2)}=2d$, and a generic
   tensor is normalised to $\max|\chi_{ijk}|=\gamma$ in the principal frame. The intensity
   is the pumped branch's axial flux inside the crystal, $\tfrac12\varepsilon_0c|a|^2$,
@@ -4805,7 +4806,9 @@ need. Part I is unchanged.
    column, the column weights, the product box, the laboratory tensor, the spectral and
    transverse rates, the evanescent cap, $\beta_1$, the anchor bin, the gauge rule, the
    frame and the thresholds. It stores no Kerr coefficient: a medium with χ⁽³⁾ is
-   refused by name until Phase 2. Neither $k_z$ nor the mask's reason codes are stored.
+   refused by name until Phase 2 (as first built; since *Kerr on field grids* (Phase 2)
+   the tables hold `chi3`, a fifteenth field). Neither $k_z$ nor the mask's reason codes
+   are stored.
    Wording: replace §6.5's list by the fourteen fields of the `CrystalTables` table of
    `kernel-contract.md`, and item 7 by "(Phase 2) the Kerr coefficient".
 7. **The product box and the launch (§5.5, §6.7).** The box is per column and per axis,
@@ -5468,12 +5471,15 @@ need. Part I is unchanged.
 
   - The design-time model `crystal.crystal_memory` omits 129 B per sample of held
     arrays (the operator's coefficients 64 B, the prefactor 64 B, the small tables about
-    1 B) and the pass's projection and absorber rows, and refuses the plane wave
+    1 B; as first built: since *Kerr on field grids* (Phase 2) it counts the operator's
+    coefficients, and omits 65 B) and the pass's projection and absorber rows, and
+    refuses the plane wave
     (`transverse_axes` must be 1 or 2), so §6.8's plane-wave row has no model. Where the
     two count the same allocation (state, stepper, scratch) they agree exactly.
   - *Scaled to 256 × 256 columns and 4096 bins* ($2.68\times10^8$ samples): the problem's
     arrays, launch included, are 241 B per sample, 64.7 GB, against the model's 80 B
-    (tables and operator), 21.5 GB; the ledger's rows for DOPRI5 with an in-stage absorber
+    (tables and operator; 144 B since *Kerr on field grids* (Phase 2)), 21.5 GB; the
+    ledger's rows for DOPRI5 with an in-stage absorber
     are 705 B per sample, 189 GB; under an 8 GB node budget the planner takes 3856 nodes
     per pass (17 passes), 7.6 GB of node buffers. The ledger's rows and the node buffers
     come to about 197 GB; the launch, in no ledger row (above), adds 8.6 GB, and the
@@ -5556,7 +5562,8 @@ it is reported for an issue, not patched here.
 ##### Part I and *The seam* against the code
 
 1. The model `crystal_memory` counts the operator as one volume (32 B), where §6.8
-   counts 96 B (the operator and its coefficient arrays); neither counts the prefactor
+   counts 96 B (the operator and its coefficient arrays; as first built: 96 B since
+   *Kerr on field grids* (Phase 2)); neither counts the prefactor
    (64 B, two held copies). The build holds 160 B per sample beyond the state and
    tables: *Findings*, memory.
 2. `crystal_memory` cannot model the plane wave, so §6.8's plane-wave case has no model:
@@ -6279,7 +6286,9 @@ check. Section numbers (§) and test identifiers are those of Part I as revised 
     `crystal_launch_state(launch, grid, space, medium, orientation, *, frame,
     thresholds, launch_budget=0.0, plane_normal_axis=None) -> LaunchState(state,
     removed_share, condition, budget)` (as first built, `launch_budget` had no
-    default and `LaunchState` no `budget`; *Amendments after the closing record*);
+    default and `LaunchState` no `budget`; *Amendments after the closing record*;
+    since *Kerr on field grids* (Phase 2) it returns the branch tables beside the
+    `LaunchState`);
   - the entry point: `Simulation.from_crystal(grid, space, medium, orientation, launch,
     *, thresholds, settings, mask_warning, launch_budget=0.0, frame=None, absorber=None,
     absorber_scheme=None, spatial_absorber=None, boundary_check=DEFAULT_BOUNDARY_CHECK)`,
@@ -6466,7 +6475,9 @@ Part I is unchanged.
     `branch_tiles` call, and `assemble_crystal` builds the tables again: passing tables
     into assembly would add a path on which the tables and the inputs could disagree.
     Translation time is doubled; whether both sets of tables are held at once is not
-    measured (*Findings*).
+    measured (*Findings*). (As first built; since *Kerr on field grids* (Phase 2) the
+    launch's tables are handed to the assembly once, checked by identity against their
+    inputs.)
 19. **No keyword interface and no recipe route.** There is no `prop_crystal` and no
     recipe or service route to the crystal; a crystal run is built only through
     `Simulation.from_crystal`. §8 and §11 do not ask for one.
@@ -6600,7 +6611,9 @@ Part I or on later phases, with where each is recorded, and then this part's.
   edges. The refusal states the reason: the monitor reads each column's cycle-averaged
   power, summed over the transverse wavevectors, which has no edge in node space (its
   first wording named the walk-off).
-- **The branch tables are built twice** (choice 18). Extrapolated linearly from the
+- **The branch tables are built twice** (choice 18; as first built: since *Kerr on
+  field grids* (Phase 2) they are built once, and memory is checked before the
+  launch). Extrapolated linearly from the
   measured cost, a 256 × 256 × 4096 grid takes about 25 min per build and about 17 GB
   of tables; the launch's realisation peaks at about 775 B per sample in traced
   allocations (`tracemalloc`; 160 MB at about 40 × 40 × 130), about 200 GB at that size by the same extrapolation. Not measured at
@@ -6628,7 +6641,8 @@ Part I or on later phases, with where each is recorded, and then this part's.
   (`test_crystal_resume_continues_the_account_adaptively`). In-stage the two are
   6.9e-8 and 3.7e-8: within the factor 2 the triangle inequality allows, not below 1,
   and not asserted. The free-space radial route with Kerr differs by 9.3e-7 alike.
-- **The memory estimate's operator entry under-counts by 64 B per sample.**
+- **The memory estimate's operator entry under-counts by 64 B per sample** (as first
+  built; corrected in *Kerr on field grids* (Phase 2)).
   `crystal_memory` counts the dense operator at 32 B per sample (`_OPERATOR_BYTES`,
   "two complex128"), $D$ alone, so its total is 448 B per sample. A run holds
   `phi_constant` (32 B) and `phi_coefficients` (64 B), 96 B, as the backend's operator
@@ -6819,8 +6833,8 @@ The slow focused-SHG and ladder tests ran once, outside the default lane: 29 pas
 | V-N7 | *The reference pass* (fixed schedule); this part (the controller clause) | atol > 0; Cartesian |
 | V-N8 | This part | Above |
 | V-N9 | Phase 0 (the slab); this part (in a run); the index's cascade part against the slab (*Amendments after the closing record*) | The cascade in a run; $\mathbf q\neq0$; the rectified field |
-| V-K1, V-K3, V-K4 | Not run | Phase 2 |
-| V-K2 | Phase 0 (its identities) | In a run: Phase 2 |
+| V-K1, V-K3, V-K4 | Not run (at the end of Phase 1; V-K1 and V-K4 since *Kerr on field grids* (Phase 2)) | Phase 2 |
+| V-K2 | Phase 0 (its identities) | In a run: Phase 2 (on field grids since *Kerr on field grids* (Phase 2)) |
 | V-E1 | *The reference pass*; *The statistics and output* | — |
 | V-E2, V-E3, V-E6 | *The statistics and output* | V-E2 on a configuration other than Part I's, which cannot be built (recorded there); V-E2 on Cartesian or with $d\neq0$; biaxial and single-branch statistics cases; $n_t$ not a power of two |
 | V-E4 | *The seam* (at translation); this part (through `from_crystal`) | Only the refusal |
@@ -7053,7 +7067,8 @@ margin, the mask warning level and the symmetry tolerance.
   2.4 to 3.0; an earlier timing at load 2.2 to 6.4 gave 1.37 to 1.65. No timing free of
   load exists. Per sample, the build (`Simulation.from_crystal`, which realises the
   launch on its own branch tables) took 5.4 to 8.4 µs and the translation (which builds
-  the tables again and assembles) 5.3 to 7.3 µs, re-timed (5.4 to 7.6 µs in the loaded
+  the tables again and assembles, as first built; it builds none since *Kerr on field
+  grids* (Phase 2)) 5.3 to 7.3 µs, re-timed (5.4 to 7.6 µs in the loaded
   timing), from 221 440 to 1 773 568 samples. §6.8 left the rate to be measured.
 - *Memory.* Peak resident memory, one build per child process with the baseline child
   (imports only, 134 MB) subtracted: on the line, 2360 B per sample plus 8 MB (five
@@ -7062,14 +7077,16 @@ margin, the mask warning level and the symmetry tolerance.
   window, 433 bins). The backend's memory estimate, 913 to 1153 B per sample, is
   reported by `simulation.estimate().memory`; nothing refuses a run on it. Peak resident
   memory is 1.7 to 2.3 times it (one size at 1.69). §6.8's table counts 512 B per sample (state 32, tables 48, $D$ 96, stepper
-  288, scratch 48); `crystal_memory` counts 448 B (below). The estimate is 1.8 to 2.3
+  288, scratch 48); `crystal_memory` counts 448 B (below; 512 B since *Kerr on field
+  grids* (Phase 2)). The estimate is 1.8 to 2.3
   times §6.8's arithmetic, and the fitted slopes of peak resident memory 3.7 to 4.6
   times it (3.7 to 5.1 per size, with the offsets).
 - *Node buffers.* min(node chunk, columns) × 120 × $n_{to}$ bytes, to 1.0002 at all
   thirteen sizes, bounded by the 1 GiB default node budget: a sawtooth, the chunk halving
   past 5184 columns (850 MB at 4096 columns, 538 MB at 5184).
 - *The operator.* `phi_constant` (32 B) and `phi_coefficients` (64 B) are resident: 96 B
-  per sample, as §6.8 and the backend's estimate say. `crystal_memory` counts 32 B per
+  per sample, as §6.8 and the backend's estimate say. As first built (96 B since
+  *Kerr on field grids* (Phase 2)), `crystal_memory` counts 32 B per
   sample, the dense operator $D$ alone (its `_OPERATOR_BYTES`, "two complex128", in
   `crystal/memory.py`), so its total is 448 B per sample against §6.8's 512 B: an
   under-count of 64 B per sample, in that function only; the backend's estimate counts
@@ -7219,7 +7236,8 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
 *Phase 2.*
 
 - Kerr on the crystal route: V-K1, V-K3, V-K4, and V-K2 in a run; a medium with χ⁽³⁾ is
-  refused by name until then.
+  refused by name until then. (Done on field grids in *Kerr on field grids* (Phase 2);
+  V-K3 and the envelope half of V-K2 remain.)
 - Envelope grids (V-P1) and the carrier lattice; every envelope grid is refused today.
 - The thresholds (*Measurements*). Open: the cutoff fraction, the separation margin,
   the angular margin, the sign ambiguity bound, the product margin beyond one case, the
@@ -7232,7 +7250,7 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
 - Launches requested by peak power or average power.
 - `with_input` and the other input-replacing session methods on the crystal route.
 - The doubled translation: one build of the branch tables shared by the launch and the
-  assembly.
+  assembly (done in *Kerr on field grids* (Phase 2)).
 - A degeneracy cone per frequency (one cone serves the band today; it does not help a
   uniaxial crystal).
 - A run setting of the evanescent rate reaching the crystal route.
@@ -7241,8 +7259,9 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
 - An identity key that holds the realised launch, not only the requested one.
 - An interior launch: a crystal run started from a saved plane.
 - From *Findings*: a sign rule
-  on the transverse field; the operator's memory entry; a memory check before the
-  launch is realised; the public plumbing names; one source for the cone's terms;
+  on the transverse field; the operator's memory entry and a memory check before the
+  launch is realised (both done in *Kerr on field grids* (Phase 2)); the public
+  plumbing names; one source for the cone's terms;
   `ResponseBudgetError`'s pickling.
 
 *Phase 3.* The native backend on the crystal route, and V-P2.
@@ -7275,7 +7294,7 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
     coefficients are derived in writing (*Findings*); until then the allowance stays
     calibrated;
   - `crystal_memory`'s operator entry (*Findings*), and a memory check before
-    construction realises the launch;
+    construction realises the launch (both done in *Kerr on field grids* (Phase 2));
   - statistic datasets carry neither units nor channel-name attributes (every route);
   - the items recorded under *Findings* for the maintainers: the public plumbing names,
     the cone's terms computed in two places, the unchecked wide centred beam and angles
@@ -7468,6 +7487,824 @@ also counted spectrum outside the band.
   time-domain construction takes the backward field from the function's *Notes*, so its
   cascade leg checks the mixing back, not the backward solution; the slab tests are the
   independent check of that. The test comments say so.
+
+### Phase 2 report
+
+Phase 2 builds the envelope grids and the isotropic Kerr term (§11). The SEP's author
+group decided on 2026-12-12 to build it in two parts: first the Kerr term on the field
+grids, then the envelope grids, the carrier lattice and the rows that need them (V-K3,
+V-P1 and the envelope half of V-K2). The first part does not wait for the maintainers'
+reading of Phase 1, whose decisions stand. This report holds the first part; the second
+will follow it.
+
+#### Kerr on field grids
+
+This part was drafted by Opus 5.5 (AI) from the commits, the tests and the notes kept
+while the work was done, and from the measurements and their independent check
+(*Measurements*). Every number is as reported when its test was written or last changed,
+unless it says otherwise. It is for the author and the maintainers to check. Section
+numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
+
+##### Scope
+
+- Two items that Phase 1 left to Phase 2 (*What later phases inherit*), done before the
+  Kerr term: one build of the branch tables, shared by the launch and the assembly; and a
+  memory check before construction realises the launch, with the operator entry of
+  `crystal_memory` corrected.
+- The isotropic, instantaneous Kerr term of §4.10 on the crystal route's field grids
+  (`PlaneWaveGrid`, `LineGrid`, and `FreeGrid` with a `FieldGrid`) on `numpy_ref`. This
+  covers the cubic core, the coefficient across the seam, the pass, the admission rules
+  for its products, record and resume, and the statement of the term in the construction
+  report, the run summary and the output.
+- The validation rows that need no envelope grid: V-K1, V-K2 in a run on a field grid,
+  V-K4, and V-E5 and V-M6 with the Kerr term. Beside them, a test on an extraordinary
+  branch whose field has a longitudinal component, and a self-focusing case on a line.
+- For Q9, a helper: `band_weights`, which gives per-band weights for the step
+  controller's norm. The controller and its defaults are not changed.
+- The measurements (*Measurements*): step counts under the Kerr term, its effect on
+  second-harmonic generation in one case, and the mask and product-box readings under
+  self-focusing on a line.
+- Not in this part:
+  - the envelope grids and the carrier lattice, V-K3, V-P1 and the envelope half of V-K2
+    (the second part of Phase 2);
+  - the native backend (Phase 3);
+  - the separate items of Phase 1's *What later phases inherit*: `prop_crystal`,
+    peak-power launches, `with_input`, an interior launch, a degeneracy cone per
+    frequency and the public plumbing names;
+  - any change to the controller's default norm.
+- Implemented on 2026-12-12 by Opus 5.5 (AI) for Chris Brahms, the contributor revising
+  this SEP.
+- Commits, from 8a95b9ff (the last commit of Phase 1's record) to 8df89216:
+  - one build of the tables: 5557e292, d49844a8;
+  - the memory check: 6e9f9aaa, de97d654, 638ca8ab;
+  - the cubic core, the seam and the pass: f057e404, 73d5c94e, 85203dd8, 5eac0665,
+    7150a1db;
+  - admission, record and resume: 05d2937d, 5be9c6ff, 5fe3bd06, bbdf7452;
+  - the closed forms and the validation tests: 8cd4ed48, fc7c3b47, e80e5e46, 39ac878f,
+    4dabcca1, 5db3a56f, 52a46259, ef10cbda, 11a7f781, 65d3b270, eb22d8d8;
+  - the report, the summary, the band weights and the manual: a4ed80d9, ccc1adea,
+    1791d8a0, 38a36955, 8aca763d, c0503e91, b03296d6, 4d35290c, d25ab7c9, c2e2ebe2,
+    45df0ba1, 6f2ca832, 8df89216;
+  - then this record.
+- Changed across 8a95b9ff..8df89216 (`git diff --shortstat`):
+  - 22 source files, +1514 and −129 lines;
+  - 24 test files, +3991 and −87;
+  - 21 documentation, changelog and configuration files, +235 and −45.
+
+  No source module is new. The tests gain `tests/backends/test_crystal_kerr.py`.
+
+##### Delivered
+
+- **One build of the branch tables.**
+  - `crystal_launch_state(...)` returns `(LaunchState, BranchTables)`; as first built it
+    returned the `LaunchState` alone.
+  - `assemble_crystal(..., branches=None, branches_inputs=None)` takes the launch's
+    tables with the six objects they were built from: medium, orientation, grid, space,
+    frame and thresholds. It refuses, naming the input, tables whose inputs are not those
+    very objects (compared by identity).
+  - The driver keeps the tables in a one-shot holder on `CrystalSpec`. The first
+    translation takes them, a failed translation gives them back, and a pickled holder is
+    empty.
+- **The memory check.**
+  - `solprop.crystal.ConstructionMemory` and `construction_memory(*, n_columns,
+    n_omega)`.
+  - `crystal_memory` counts the operator at 96 B per sample.
+  - `solprop.driver.executors.pool.memory_limit()` is public, with the body of the
+    private function it was.
+  - `CrystalReport.memory`, `.memory_limit` and `.memory_unknown`.
+- **The cubic core.** `solprop.nonlinear.quadratic.contract_cubic(chi3, field,
+  out=None)`, unchecked, beside `contract_quadratic`, in the layout `(..., 3, n_t)`. It
+  adds into `out` in place.
+- **The seam.** `CrystalTables.chi3: float = 0.0` is a fifteenth field, in m²/V², with
+  0.0 for none. It is validated as a finite real number, and a nonzero value is refused
+  with a product margin of one half or more.
+- **The pass.** `CrystalPass` adds the cubic into the quadratic polarisation in place. It
+  acts on the three-component field after the pad scale and before the temporal window.
+  `mask_shares` reads the same source.
+- **Admission.**
+  - `solprop.crystal.thresholds.CUBIC_PRODUCT_LIMIT = 0.5`.
+  - `solprop.translate.crystal_assembly.kerr_support_refusal(grid, chi3,
+    product_margin) -> str | None`. `assemble_crystal` calls it and raises
+    `TranslationError`; `Simulation.from_crystal` calls it before any table is built and
+    raises `DriverError`.
+  - Phase 1's refusals of a medium with χ⁽³⁾ are lifted.
+- **The medium.** `CrystalMedium` checks `chi3` as a finite real number other than a
+  bool and holds it as a float, by the same check as `kerr_polarisation`. Its docstring
+  names the model.
+- **Record and resume.**
+  - `chi3` and `chi3_source` were already in the record and the resume key, so there is
+    no schema change.
+  - A crystal file's description of `medium.chi3` names the model.
+  - `crystal_record` refuses a medium whose `chi3` is not the tables' coefficient, with
+    `None` counting as 0.0.
+- **Closed forms** in `solprop.crystal`: `kerr_index(chi3, *, field)`,
+  `kerr_index_transverse(chi3, *, index)`, `kerr_phase_rate(chi3, *, field, intensity,
+  omega)` and `kerr_cross_phase_rate(chi3, *, field, pump_field, pump_intensity,
+  omega)`.
+- **Text.**
+  - The construction report gains `kerr_chi3`, `kerr_source` and `kerr_index` (per
+    forward branch, slow first), with two printed rows.
+  - In `driver.routes.crystal`, the run summary's medium row (`medium_text(...,
+    chi3=None, chi3_source=None)`) and responses row (`responses_text(problem)`) name the
+    term.
+  - The launch's refusal of a member too faint to rescale names the member's in-band
+    energy in the unit of the grid's kind.
+- **Band weights.** `solprop.stepper.band_weights(grid, bands, weight)`, also in
+  `solprop.sol`.
+- **Documentation.**
+  - The manual page: *The Kerr term* replaces *No Kerr term*; the error-control section
+    uses `band_weights`; the memory paragraph is updated.
+  - Also updated: `nonlinear.md`, `statistics-catalogue.md`, `provenance.md`,
+    `backends.md`, `kernel-contract.md` and the API index.
+
+##### Decisions and choices
+
+*Decided by the SEP's author group on 2026-12-12, before the build.* Where Part I says
+otherwise, the wording proposed for it is under *Proposed corrections to Part I*.
+
+1. **Two parts**, as above.
+2. **The Kerr coefficient across the seam (§6.5 item 7).** It is the fifteenth field
+   `CrystalTables.chi3`, a float defaulting to 0.0 so that existing constructions stand.
+   A declared `KerrResponse` on a crystal problem stays refused (§6.7, §5.5).
+3. **The temporal rule under the Kerr term (§4.10, *Resolution*).** With the term, the
+   fine grid's Nyquist bin index $N$ must be strictly greater than twice the highest
+   active bin index $h$, compared as integers. χ⁽²⁾-only runs keep $N\ge2h$.
+   - Reason: a cubic of in-band bins reaches $3h$, which a real grid of $2N$ samples
+     stores at $2N-3h$. That bin lies above the band if and only if $N>2h$. The discrete
+     energy identity of the cubic is exact under the same condition.
+   - At $N=2h$ a tone at $h$ has a polarisation one third too large (*Findings*).
+   - §4.10's "three times the highest populated frequency", read literally, would refuse
+     the default `ffac = 6` grid ($N=2.75h$) and is not needed.
+4. **The transverse rule (§6.7, Appendix E).** With a Kerr term the product margin must
+   lie below one half; choice 1 below makes the bound strict. χ⁽²⁾-only runs keep two
+   thirds. The rule bounds the launch and the product-margin reading, not the run: light
+   the run generates, by self-focusing in particular, can leave the box, and only the
+   reading reports it.
+5. **The core.** An unchecked `contract_cubic` beside `contract_quadratic`, added in place.
+   `crystal_node_bytes` is unchanged, so that χ⁽²⁾-only runs keep their node chunk and
+   with it their bits.
+6. **The input.** `chi3` with `chi3_source`, as before. There is no `n2` input and no
+   conversion helper (§4.10: "The conversion states this"). Instead, the manual gives
+   the relation with the index that applies, and says that a quoted $n_2$ of a χ⁽²⁾
+   crystal may contain the cascade.
+7. **V-K1 as two tests.** One compares the pass with the field grid's existing Kerr
+   response; the other compares a run with the $B$-integral. A third test has
+   $E_z\neq0$, which V-K1's own case cannot see (*Findings*).
+8. **The report.**
+   - It names the term "isotropic instantaneous Kerr term, an approximation to the
+     crystal's anisotropic third-order response", and prints χ⁽³⁾ with its source.
+   - It prints the index the model applies to each forward branch at the reference
+     wavelength and $\mathbf q=0$, $3\chi^{(3)}\lvert\mathbf e\rvert^4/(4\varepsilon_0c)$
+     with $\mathbf e$ the branch's equal-flux field. It prints this beside the feedback
+     index, and says the two are different things: one is modelled, the other is the
+     size of what the forward model omits.
+   - A crystal file's description of `medium.chi3` names the model. A description
+     attribute changes; no value or hash does.
+9. **V-K2 in a run on a field grid.** It uses two narrowband pulses at $\omega$ and
+   $3\omega$ that vanish where the fine temporal window is below one. The product removed
+   by hand is one product: the third-harmonic product of the $\omega$ band (Appendix
+   C.2's $\tfrac14A_1^3$ term).
+10. **V-K4.**
+    - Three runs per intensity on the plane wave: χ⁽³⁾ alone, χ⁽²⁾ alone at large
+      mismatch, and both.
+    - The residual's linear term must be zero, and its quadratic coefficient must match
+      a derived term.
+    - The third harmonic is kept off the band.
+    - The derived term the decision named turned out to be about a third of the leading
+      term (*Findings*).
+11. **One build of the branch tables**, handed over once and checked by identity (above).
+    A resume or a new simulation builds its own.
+12. **The memory check.**
+    - Before the tables are built, construction refuses a problem whose itemised lower
+      bound on the memory held at one time exceeds the machine's memory limit. The limit
+      is the executor pool's: the least of the physical memory, the control group's
+      limit and SLURM's.
+    - There is no tunable fraction and no override.
+    - When the query fails, the check is skipped and the report says so.
+13. **Q9.** The controller and its defaults are not changed. `band_weights` returns
+    per-bin weights for `PIController(weights=...)`.
+14. **The record.** There is no new key and no schema change. `chi3 = 0.0` and
+    `chi3 = None` give bit-identical fields and stay distinct keyed inputs, with different
+    configuration hashes.
+15. **The value the manual gives for BBO.**
+    - χ⁽³⁾ = 5.0e-22 m²/V² (±15 %) at 800 nm, in the convention
+      $\mathbf P=\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\mathbf E$ on the real
+      field; $n_2=5.1\times10^{-20}$ m²/W at $n_o=1.66$.
+    - It is the ordinary wave's self-phase component, electronic only, from a Miller's
+      rule fit valid from 532 to 1064 nm, and is not to be used below 400 nm.
+    - Source: Bache et al., Opt. Mater. Express 3, 357 (2013),
+      doi:[10.1364/ome.3.000357](https://doi.org/10.1364/ome.3.000357). The value and
+      its description are as the SEP's author group gave them; this record's author has
+      not read the paper.
+    - It is the only material value in committed text. The tests use model values,
+      labelled as such.
+
+*Choices of the build*, each with its reason and what it costs if wrong.
+
+1. **The one-half rule is strict.** With a Kerr term a product margin of exactly one half
+   is refused (margin `>= CUBIC_PRODUCT_LIMIT`), where decision 4's first wording refused
+   only a margin above it.
+   - Reason: the product box includes its edge. An axis of $n$ samples, $n$ a multiple of
+     four, then holds the column $J=n/4$ at the box's edge. Its cube reaches $3J$, which
+     the grid stores at $3J-n=-J$: the opposite edge, inside the box. On axes of 8, 16
+     and 32 samples the discrete amplitude there is 4/3 of the true one.
+   - The temporal rule is strict for the same reason.
+   - Cost: a user who states 0.5 with a Kerr term is refused and must state a smaller
+     margin. The tests use 0.45.
+2. **The one-half rule applies on every kind, the plane wave included.** There the single
+   column is always in the box, so the margin changes nothing computed; the refusal says
+   that the rule applies on every kind. Reason: the tables, the assembly and the driver
+   apply one rule, and the margin is a stated, keyed threshold. Cost: a plane-wave Kerr
+   run must state a margin below one half.
+3. **The bound counts the launch twice.** It is 273 B per sample after translation, where
+   decision 12's rows give 241. The problem's initial field is a copy of the launch state
+   the simulation keeps, and both are held for the simulation's life. Reason: both are
+   measured and held, so the bound stays a lower bound. Cost: 32 B per sample, which
+   sharing one array would save (not done).
+4. **A memory limit of zero or less is unknown.** So is a limit whose query fails on a
+   malformed CPU-slice variable of a scan instance. In both cases the check is skipped,
+   and the report says why.
+   - Reason: a limit of zero, which the pool's query returns under `SLURM_MEM_PER_NODE=0`
+     or with no CPUs left in a slice, would refuse every run, which a lower bound must
+     never do.
+   - Cost: no check in such an environment.
+   - The pool's own admission is unchanged.
+5. **The report prints the limit that construction checked**, stored on the
+   specification, rather than querying it a second time.
+6. **The Kerr rules at construction.** The driver checks both before any table is built.
+   The χ⁽²⁾ temporal rule stays where Phase 1 put it, at assembly.
+7. **`chi3` takes any real number but a bool** and holds it as a Python float.
+   - Accepted: `int`, `float`, NumPy integers and floats, `Fraction`, and, in the medium,
+     a 0-d real array.
+   - Refused by name: complex values, NaN, ±inf, strings, arrays of one dimension or
+     more, `Decimal`, and integers beyond the float range. The medium raises
+     `CrystalError`, the tables `TranslationError`.
+   - Reason: a `float32` held as given would round the pass's coefficient to single
+     precision. With one rule, the medium, the tables and `kerr_polarisation` agree.
+   - Cost: a `Decimal`, which the medium's earlier check took through `float()`, is
+     refused.
+8. **`crystal_record` compares the coefficient exactly** (both sides hold the same Python
+   float) and refuses a mismatch, naming both values. Reason: before this part `chi3` was
+   always `None`. Now a direct caller could record a Kerr term the run did not have,
+   under the wrong configuration hash. `from_crystal` cannot reach the mismatch.
+9. **Handing the tables over.**
+   - Also refused: tables without inputs, inputs without tables, and inputs that are not
+     six objects.
+   - A failed first translation gives the tables back.
+   - Cost: none found. Tables built for other inputs are refused, never silently rebuilt.
+10. **`band_weights`.**
+    - It compares in wavelength and includes both ends of a band.
+    - It takes a band in either order, and lists, tuples or one-dimensional arrays.
+    - It refuses a band with no active bin, naming the active span. The controller
+      scores only active bins (in either region), so such a band would do nothing.
+    - It refuses overlapping bands with different weights.
+    - Cost: a band beyond the active band is refused where it could have been taken as
+      a no-op.
+11. **The mask warning is unchanged.** It reads only the in-band off-mask ratio
+    (*Findings*).
+12. **The run summary** names the Kerr term in its medium and responses rows. With `chi3`
+    `None` or 0.0, every printed text is byte-identical to Phase 1's.
+13. **The temporal refusal suggests a grid.** It names the least `ffac` that passes,
+    $\max(\lceil10\,\text{ffac}\,(2h+1)/N\rceil/10,\ 4.5)$. A scan of `from_limits` over
+    `ffac` from 2.2 to 8.0 in steps of 0.01, on four windows, found every `ffac` above 4.4
+    passing. The ratio alone sometimes suggests 4.4, which lands on $N=2h$; hence the
+    floor of 4.5.
+
+##### Findings
+
+- **V-K4's leading term is about 2.8 times the term first derived.** The additivity
+  residual of the nonlinear phase, $R=\varphi_{\rm both}-\varphi_K-\varphi_c$, is second
+  order in the intensity: its linear terms cancel.
+  - The derivation works in equal-flux amplitudes $a_1$ (fundamental, field
+    $\mathbf e_1$) and $a_2$ (harmonic, $\mathbf e_2$, orthogonal to $\mathbf e_1$), with
+    the linear phases removed, undepleted, per time slice. Its symbols:
+    - $\kappa$, the coupling;
+    - $s=3\omega\chi^{(3)}\lvert\mathbf e_1\rvert^4/(8c)$, the self-phase rate per
+      $\lvert a_1\rvert^2$;
+    - $x_1=\omega\chi^{(3)}\lvert\mathbf e_1\rvert^2\lvert\mathbf e_2\rvert^2/(4c)$, the
+      cross-phase rate on the fundamental per $\lvert a_2\rvert^2$;
+    - $x_2=2x_1$, that on the harmonic;
+    - $A$, the fundamental's amplitude;
+    - $\delta=A^2(x_2-2s)$, the Kerr shift of the mismatch;
+    - $\Phi(D)=-\kappa^2A^2Lf(DL)/D$, the cascade's phase at mismatch $D$, with
+      $f(x)=1-\sin x/x$ and $\varphi_c=\Phi(\Delta k)$;
+    - $b$, the harmonic's undepleted amplitude.
+  - Three terms of order $\chi^{(3)}\kappa^2I^2$ remain in $R$:
+    - the shift acting on the cascade, $\delta\,\Phi'(\Delta k)$;
+    - the harmonic's cross-phase on the fundamental;
+    - the fundamental's self-phase lost to depletion.
+
+    The last two together are $(x_1-s)\int\lvert b\rvert^2dz$. With $x=\Delta kL$,
+
+    $$
+    R_2=-\varphi_c\frac{\delta}{\Delta k}\,
+    \frac{2+\cos x-3\sin x/x}{1-\sin x/x},
+    $$
+
+    whose leading term is $-\varphi_c(\delta/\Delta k)(2+\cos\Delta kL)$. The $\cos$
+    term comes from the derivative of the cascade's finite-length law, and is not
+    suppressed by $1/(\Delta kL)$.
+  - In the test's case, the shift is 0.645 of $R_2$ and the cross-phase with the
+    depletion 0.355. $R_2$ is 2.82 times $-\varphi_c\delta/\Delta k$, the term the
+    decision named.
+  - The derivation was made twice, independently. A continuous-wave solver of the two
+    equations gives the quadratic coefficient to 2e-6. A pulse solver with walk-off
+    agrees with the run to about 1e-5 of $R$, once the run's measured stepper share is
+    taken off.
+  - With the cross-phase bracket of parallel fields, the predicted $R$ would be −2.9
+    times the true one. V-K4 is the only run test that sees the cross-phase between
+    orthogonal branches. Wording: item 9 of the corrections.
+- **The mask warning does not see a Kerr run's third harmonic above the band.**
+  - The warning reads only the in-band off-mask ratio (`mask_shares[2]`). Content above
+    the band goes to the above-band ratio, which it does not read.
+  - For one linearly polarised carrier,
+    $(\mathbf E\cdot\mathbf E)\mathbf E=\lvert\mathbf e\rvert^2\mathbf e\,{\rm Re}
+    [\tfrac34\lvert a\rvert^2a\,e^{-i\omega t}+\tfrac14a^3e^{-3i\omega t}]$. So where the
+    cubic dominates the source and $3\omega$ lies above the band, the above-band ratio
+    is exactly $(1/4)^2/(3/4)^2=1/9$ of the on-mask part, for any pulse shape, and the
+    on-mask share of the total is 0.9. Measured on a line: $\lvert r_1-1/9\rvert\le
+    1.2\times10^{-16}$ at every plane.
+  - At BBO's value and ordinary intensities the quadratic source still dominates. In one
+    plane-wave case at 1 J/m², the above-band ratio is 1.2e-3 without the term and
+    8.5e-4 with it.
+  - So a level read off χ⁽²⁾ runs for the above-band ratio does not carry over to Kerr
+    runs; the warning's own level does.
+  - No Kerr run has exercised the warning: the beam measured on a line had no in-band
+    light off the mask (*Measurements*). Whether the warning should also read the
+    above-band share under a Kerr term is a question for the authors (below).
+- **The temporal edge occurs on real grids.**
+  `FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13, ffac=4.4)` gives $N=192$ and
+  $h=96$ exactly; `ffac=4.42` gives (192, 95). A tone at $h$ is in error by 1/3 at
+  $N=2h$ (exactly, to rounding) and within 5e-16 at $N=2h+1$
+  (`test_cubic_products_do_not_alias_into_the_active_band`).
+- **The Kerr index of an extraordinary branch is larger by exactly $1/\cos^4\rho$.**
+  - The model's self-phase index on a branch of equal-flux field $\mathbf e$ is
+    $3\chi^{(3)}\lvert\mathbf e\rvert^4/(4\varepsilon_0c)$. A transverse field has
+    $\lvert\mathbf e\rvert^2=1/n$, which gives §4.10's $n_2$. A field tilted out of the
+    transverse plane by $\rho$ has $\lvert\mathbf e\rvert^2=1/(n\cos^2\rho)$, so its index
+    is $n_2(n)/\cos^4\rho$. Checked on 14 branches of uniaxial and biaxial media to
+    1.8e-15.
+  - §4.10 says that the conversion from $n_2$ "is in error by a relative amount of order
+    $\rho^2$". The amount is $1/\cos^4\rho-1\approx2\rho^2$.
+  - A Kerr term evaluated on the transverse field alone misses it, and passes V-K1, whose
+    case has $E_z=0$. The added test catches it at 2.8e6 times its tolerance.
+- **The cross-phase rate.** On a probe of field $\mathbf e$, a pump of field
+  $\mathbf e_p$ and intensity $I_p$ gives the rate
+  $\omega\chi^{(3)}[\lvert\mathbf e_p\rvert^2\lvert\mathbf e\rvert^2+2(\mathbf e_p\cdot
+  \mathbf e)^2]I_p/(2\varepsilon_0c^2)$. That is twice the self-phase rate for parallel
+  fields, and a third of that for orthogonal ones (`kerr_cross_phase_rate`).
+- **Self-focusing on a line has a non-paraxial correction that the paraxial variance
+  identity omits.**
+  - For the route's propagator ($\sqrt{k^2-q^2}$, field factor $\sqrt{k/k_z}$) and a
+    Gaussian of waist $w$, the Kerr part of $V''(0)$ is the paraxial value times
+    $1+31/(4(kw)^2)$: 2.33e-4 at $kw=182$.
+  - A term of second order in χ⁽³⁾, even in its sign, is not derived here. It is about
+    7.6e-6 of the Kerr term in the test, which reads it from the two signs.
+- **V-K1 needs a linear run as its phase reference.** The branch frame's group delay is a
+  centred difference. At $B=0.1$ the linear phase it leaves, about 3e-9 rad on the
+  biaxial case, is above the test's tolerance, so V-K1 subtracts a run without the term.
+  A direct frame would be exact.
+- **The memory bound against what is held.**
+  - The bound's rows (B per sample, a sample being one column and one frequency bin):
+    - after translation, 273: field map 48, mask 1, operator 96, prefactor 64, launch
+      state 32, initial field 32;
+    - during construction, 97: tables 65, launch state 32.
+
+    Each row equals the size of a distinct live array on every kind.
+  - Traced on a 64-column line, in B per sample:
+
+    | Stage | Held | Traced peak |
+    |---|---|---|
+    | after construction | 101.5 | 782.6 |
+    | after translation | 354.6 | 491.4 |
+    | after a run | 488.8 | 1592 |
+
+  - So the check never refuses a run that would fit. It says nothing of the peak, which
+    Phase 1's fits put at 1.9 to 2.4 kB per sample.
+  - A 2048² × 129 problem (bound 138 GiB against a limit of 64 GiB) is refused in about
+    1 ms, before any table is built.
+- **One build of the tables.**
+  - The case: 32 × 32 Cartesian columns × 433 bins, the constant-index test medium. This
+    is Phase 1's size but not its medium (Phase 1 used optmat's BBO), so the times are
+    not comparable with Phase 1's 2.7 s + 5.6 s and 1.16 GB.
+  - Construction plus first translation fell from about 4.4 s to 2.3 s; the translation
+    alone from 2.2 s to 0.05 s.
+  - Peak resident memory fell from 695 to 666 MB. The peak is the launch's build.
+  - On 40 × 40 × 129, the traced peak during translation fell from 808 to 329 B per
+    sample.
+  - An untranslated simulation now holds its tables: 65 B per sample beside its 32 B
+    launch state. $k_z$ (16 B) lives until the assembly returns.
+- **The node budget is unchanged with the term.**
+  - The cubic's transient is eight $n_{to}$ reals live per node, under the quadratic
+    core's. The source pass's per-node peak above its scratch is the same with and
+    without the term: 12.0 to 13.5 $n_{to}$ reals, against the constant's 15.09, on the
+    plane wave, the line and the Cartesian grid at chunks 1 to 16.
+  - χ⁽²⁾-only node chunks and bits are unchanged.
+  - The docstrings' "12.0 to 12.6" understates two states, measured at 13.08 and 13.46.
+    Both are inside the constant.
+- **V-K2's 3/4 tests the pass only through the pass's two halves.** The test forms the
+  removed product and its time-domain twin itself. Since the pass's own sum is zero, the
+  3/4 then holds for any conservative polarisation, none included. So the test also
+  asserts the two halves of the pass's own sum: +3/4 on the $\omega$ band and −3/4 on the
+  $3\omega$ band (Appendix C.2, read off the pass).
+- **A negative χ⁽³⁾** (self-defocusing) is admitted. The rules, V-K1, the pass test and
+  the self-focusing test run both signs, and a pass that took $\lvert\chi^{(3)}\rvert$
+  or skipped negative values fails them.
+- **Thin cover.** Each of two deliberate errors is caught by one pass-level test only:
+  the cubic added after the temporal window, and the cubic left out of the mask
+  diagnostic. A run whose pulses vanish where the window is below one cannot see the
+  order of the cubic and the window.
+- **The report's Kerr index is computed without the feedback estimate's guard.** No case
+  that passes construction was found to make it raise.
+
+*Shared code, observed and unchanged.* `copy.deepcopy` of a crystal simulation fails at
+translation, as before this part: the deep copy drops the read-only flags the seam checks
+(`LineGrid.x`, the tableau's nodes). `pickle` works. It was not checked on the other
+routes.
+
+##### Verification and the validation record
+
+Each row gives its case, reference, result against its tolerance and what it does not
+cover. Test values of χ⁽³⁾ are model values chosen to make the term large on the test
+fields.
+
+| Row | Case | Reference | Result | Not covered |
+|---|---|---|---|---|
+| V-K1, the pass (`test_pass_polarisation_with_kerr_equals_the_existing_field_kerr_response`) | Plane wave, line, Cartesian, and the off-mask line and Cartesian, both signs (10 cases); χ⁽³⁾ = ±1e-18 | The existing field-grid Kerr response on the same fine grid, from a field built with NumPy alone | 4.4e-5 to 8.4e-5 of a rounding bound, absolute | — |
+| V-K1, a run (`test_v_k1_self_phase_against_the_b_integral`) | Diagonal biaxial medium, slow branch, normal incidence ($E_z=0$), 100 fs at 1030 nm; $B$ = 0.1 and −0.1 (8 steps), 1 (16 steps) | The $B$-integral through second order in $1/(\omega_0\tau)$ (self-steepening), against a run without the term | Peak phase 4.4e-12, −4.4e-12 and 4.4e-7 rad against 2.4e-11, 2.4e-11 and 1.3e-6; spectrum 7.6e-9, 7.6e-9 and 9.5e-6 against 2.2e-8, 2.2e-8 and 2.8e-5. The tolerance is twice the step-halving difference plus ten times the squared second-order term over $B$; at $B=0.1$ an independent carrier-resolved solver agrees with the run to 3e-14 rad | $E_z\neq0$ (next row); $\mathbf q\neq0$ |
+| $E_z\neq0$ (`test_self_phase_of_an_extraordinary_branch_sees_its_longitudinal_field`) | Uniaxial 1.7/1.5, $\theta=\pi/4$, extraordinary branch, $\rho=0.124$ rad, $B=0.3$ | `kerr_phase_rate` with the branch's field | 1.0e-9 rad against 3.2e-9; a transverse-only term would be short by 9.1e-3 rad | Biaxial branches in a run |
+| V-K2, zero (`test_v_k2_pairing_through_the_pass`) | Plane wave; 1500 nm at 1e9 V/m and 500 nm at 5e8 V/m, vanishing where the window is below one; $N=2304$, top active index 844 | $\sum\omega\,{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})=0$ | −2.3e-17 (launch) and +2.5e-17 (after 100 µm) of the sum's magnitude, against a rounding bound of 1.5e-12 | Envelope grids |
+| V-K2, +3/4 (same test) | The same; the third-harmonic product of the $\omega$ band removed | 3/4 with the bandwidth term written out; the pass's halves ±3/4 | With the bandwidth term, the ratio to rounding (1.2e-16 and 8e-17, against 9.9e-12 and 1.7e-11); without it, within 3e-16 and 6.9e-5 of 3/4 against a triangle bound of 4.3e-3 and 7.1e-3; halves ±0.7500000 and ±0.7500399 against the same numbers, which for the halves are an estimate | Part I's tolerance "Rounding" holds for the zero only (*Proposed corrections*) |
+| V-K2, energy (`test_v_k2_pair_conserves_energy_while_the_harmonic_takes_it`) | The same, 0.307 of the energy moving to the harmonic | Conservation under step halving | Drift +3.34e-7 (16 steps), −5.10e-9 (32); asserted: a fall by at least 8 and $\lvert$drift(32)$\rvert\le$ 1e-7 | — |
+| V-K4 (`test_v_k4_kerr_and_cascade_add_with_a_second_order_residual`) | V-N6's cascading crystal with $\Delta k>0$ ($n_o=1.55$, $n_e=1.66$, $\theta=0.4$, $d_{12}=d_{26}=2$ pm/V), 300 µm, 150 fs at 1030 nm, plane wave, 64 steps, $\Delta kL=55.9$; χ⁽³⁾ = 1.98e-22 cancels the cascade's phase at the lowest field (3.5e8 V/m); intensities 1, 2, 4 and 8 times the lowest | $R_2$ (*Findings*) | $R/R_2$ = 1.0050, 1.0076, 1.0121, 1.0187; log–log slope 2.0065 against $2\pm0.05$; linear coefficient −5.3e-12 rad against the stepper envelope 8.4e-9; quadratic coefficient within 2.2e-3 of $R_2$ against 0.0298 (walk-off bound 0.029 plus the stepper share 2.2e-4 and the fit's spread); cancellation case within 5.0e-3 against 0.0327 | One case; $\Delta k<0$; the third harmonic on the band |
+| V-E5 with the Kerr term (`test_v_e5_energy_is_conserved_with_the_kerr_term_off_the_mask`, `test_v_e5_kerr_drift_falls_at_the_stepper_s_order`) | Phase 1's off-mask case (two 20 fs pulses at 650 and 900 nm, 0.5 µm waist, 16 × 8 Cartesian, cutoff fraction 0.9), margin 0.45, χ⁽³⁾ = 1e-21, with and without χ⁽²⁾ | Energy conserved; the drift falls at the stepper's order | Share of the in-band source off the mask 3.42e-3 (χ⁽³⁾ alone) and 0.110 (both), asserted at least 2e-3 and 0.08; field where the window is below one 1.9e-16 of the peak; drift at 16 and 32 steps 4.54e-8 and 1.08e-9 (χ⁽³⁾ alone), 5.94e-8 and 1.24e-9 (both), asserted below 3e-8 at 32 and falling by 16; slow tier, 16 to 128 steps: 1.07e-11 and 8.17e-14 at 64 and 128 (χ⁽³⁾ alone), 1.20e-11 and 9.1e-14 (both), each halving from 32 on dividing by at least 32 | The 3e-8 bound is empirical, as Phase 1's |
+| V-M6 with the Kerr term (`test_energy_identity_through_the_workspace_with_kerr`) | Cartesian 8 × 4 at margin 0.45, χ⁽³⁾ = 4e-21, with and without χ⁽²⁾; $N=5120>2h=3754$ | The per-sample identity and its total | Per sample 0.17 and 0.14 of the bound; total 1.7e-5 and 4.9e-3 of the bound; the term changes the stage derivative by 0.052 (with χ⁽²⁾) and 0.999 (alone) of the χ⁽²⁾ derivative | — |
+| The temporal rule (`test_cubic_products_do_not_alias_into_the_active_band`) | Plane wave, $d=0$, window removed; $N=2h+1$ and $N=2h$ | The same spectrum cubed on a grid four times finer | $N=2h+1$: in-band error 2.8e-16 (random state) and 5.0e-16 (tone at $h$) against 8.2e-12; $N=2h$: 1/3 for the tone | — |
+| Self-focusing (`test_kerr_self_focusing_bends_the_beam_width_by_the_virial_identity`; not a row of §7) | Line of 64 nodes over 200 µm, waist 18 µm, ordinary branch, 100 fs at 1030 nm, 0.4 mm, χ⁽³⁾ = ±1e-20 at 0.2 of the line's critical intensity ($B=0.07$) | The variance identity with the non-paraxial factor $1+31/(4(kw)^2)$ | $V''/K-1$ = 2.2636e-4 (+) and 2.4337e-4 (−) against 2.333e-4: residuals −6.9e-6 and +1.0e-5 against 1.7e-5 and 7.0e-5 (calibrated: they are mostly the even term); the mean of the two signs within 1.59e-6 against 5.8e-6; the product-margin reading at the end 6.8e-10 and 9.0e-10, guarded at 1e-8 | Cartesian grids, where collapse is possible; powers near collapse |
+
+Further tests, by kind:
+
+- *Admission.*
+  - Both rules are tested at their edges on every kind, at assembly and at
+    construction, with both signs of χ⁽³⁾.
+  - Refused with the term: $N=2h$, and a margin of 0.5. Admitted: the next grid up, and
+    the float below 0.5.
+  - Without the term, $N=2h$ and a margin of 0.5 are admitted.
+- *Record and resume.*
+  - A Kerr run resumes bit for bit on each kind (split scheme, 8 fixed steps).
+  - A resume under another χ⁽³⁾, its negative, the next float, `None`, 0.0 or another
+    source is refused, naming the field.
+  - `None` and 0.0 give byte-identical fields under two different hashes, on three
+    kinds.
+  - `crystal_record` refuses a χ⁽³⁾ one ulp from the tables'.
+- *The report.* The Kerr index matches a closed form from the indices and the angle to
+  2.2e-16 and 3.3e-16, against $\gamma_{64}=7.1\times10^{-15}$. It is read at the
+  reference wavelength: a dispersive case tells it from $2\omega$.
+- *Band weights.* A weight $w$ on every active bin gives a run whose step history equals
+  that of a run at rtol × $w$, bit for bit (22 steps, against 20 unweighted).
+- *Memory.* The check's tests are exact integer comparisons:
+  - the limit at the bound less one byte is refused, at the bound it is admitted;
+  - a limit of zero or less is unknown;
+  - no table is built before a refusal.
+- *Pass-level tests* of the cubic core against `kerr_polarisation` (bit-identical in a
+  probe), the sum of the two terms (1.0e-4 to 1.7e-4 of the bound), and the term skipped
+  bit for bit at 0.0.
+
+Every test group was checked against deliberate errors in a scratch copy, each of which
+failed at least one test of its group; the thin cover is under *Findings*. The added
+medium-tier time is about 27 s (V-K4 9.0 s, V-E5 with the Kerr term 2 × 5.4 s,
+self-focusing 2.7 s), and the slow V-E5 order tests take 2 × 24.5 s.
+
+*χ⁽²⁾-only runs.* Results did not change while this part was built. At each stage that
+touched the pass or the tables (5557e292, d49844a8, 7150a1db and 5fe3bd06), checked
+against 8a95b9ff on the three kinds:
+- the configuration hashes, the planned node chunk and every dataset under `/field`,
+  `/z` and `/stats` are identical;
+- a file differs only in the description attribute of `medium.chi3` (from 5fe3bd06 on),
+  and in run-instance items (creation time, provenance, timings).
+
+**Row coverage of §7 after this part.** The rows this part touches; the others are as at
+the end of Phase 1.
+
+| Row | Where validated | Not covered, or the limit |
+|---|---|---|
+| V-K1 | This part: the pass against the field grid's Kerr response; a run against the $B$-integral; the $E_z\neq0$ test | Envelope grids |
+| V-K2 | Phase 0 (its identities); this part, in a run on a field grid | The envelope half (second part of Phase 2) |
+| V-K3 | Not run | Second part of Phase 2 (envelope grids) |
+| V-K4 | This part | One case |
+| V-E5 | Phase 1 (two-level checks); this part, with the Kerr term (two levels, and the order in the slow tier) | Envelope grids |
+| V-M6 | Phase 0; *The reference pass*; this part, with the Kerr term | — |
+| V-P1 | Not run | Second part of Phase 2 |
+
+##### Measurements
+
+*How they were taken.*
+
+- On a frozen copy of commit bbdf7452, on the reference backend with DOPRI5. The commits
+  after it change refusal and report texts and docstrings, and add `band_weights` and a
+  closed form; none changes what a run computes.
+- The raw HDF5 files, one per script run with its commit, script and units, and the
+  scripts are kept outside the repository.
+- Every number below was recomputed from the raw files by an independent check, which
+  corrected four statements of the first reading; each correction is given where it
+  applies.
+
+*Their assumptions.*
+
+- **All conversions use a model d tensor:** Phase 1's 3m form, $d_{22}=1$,
+  $d_{31}=d_{15}=0.1$ pm/V, not BBO's measured coefficients. Conversion figures are
+  therefore model numbers; they scale as $d^2I$.
+- The Kerr coefficient is decision 15's BBO value, isotropic and instantaneous by
+  construction, known to ±15 %.
+- The indices are optmat's BBO models (§3.3).
+- Intensities are peak values inside the crystal, as the branch's axial flux, with no
+  Fresnel loss. The launched energy equals the request to 3e-16.
+
+**Step counts under the Kerr term** (plane wave).
+
+- *Case.* Phase 1's U1: type I o + o → e, 800 nm, 30 fs, $\theta=29.2256°$, $\phi=75°$,
+  200 µm, the frame on the ordinary branch. Product margin 0.45; `PIController(rtol,
+  atol=0)` at rtol 1e-4, 1e-5, 1e-6 and 1e-8. Peak intensities 1, 3, 10, 30 and
+  100 GW/cm², that is $B$ = 8.0e-4 to 0.080 rad. Three configurations: χ⁽²⁾ alone,
+  χ⁽³⁾ alone ($d=0$), and both.
+- *Two bands.*
+  - Phase 1's: the third harmonic above the band; active 0.333 to 2.512 $\omega_0$,
+    $N=1728$, $h=633$.
+  - One with a 240 nm lower limit: the third harmonic on the band; active 0.336 to
+    3.664 $\omega_0$, $N=2560$, $h=938$.
+- *Baseline.* Phase 1's thirteen baseline runs are reproduced exactly: equal step counts
+  and bit-identical final states.
+- *The Kerr term alone, third harmonic above the band, never limits the step.* Every run
+  takes 74 steps, which is the start-up ramp: a linear run takes 74 too.
+  - Its largest scaled error norm is 5.9e-6 (rtol 1e-8, 100 GW/cm²), 1e4 below the
+    0.06 to 0.08 at which the controller holds the χ⁽²⁾ runs.
+  - Nothing is shown about a crystal long enough for the ramp to end, or for
+    $B>0.08$ rad. (The first reading said "Kerr alone costs no steps"; the check found
+    that the count is the ramp's.)
+- *With χ⁽²⁾*, the Kerr term multiplies the accepted steps by 1.000 to 1.011 with the
+  third harmonic above the band, and by up to 1.022 with it on the band. At rtol 1e-4 and
+  1e-5 the χ⁽²⁾ counts on Phase 1's band are themselves near the ramp, so only rtol 1e-6
+  and 1e-8 test anything.
+- *A third harmonic on the band costs steps.* At rtol 1e-8 and 100 GW/cm²:
+  - χ⁽³⁾ alone takes 561 steps, against the 74-step floor;
+  - χ⁽²⁾ alone 646 against 266 above the band (2.43×), since $\omega+2\omega$ light
+    lands at $3\omega$;
+  - both 660 against 267 (2.47×).
+
+  No step was rejected in any run.
+- *The third harmonic's energy* (χ⁽³⁾ alone, on the band, rtol 1e-8) agrees with the
+  mismatched closed form to 0.03 to 0.27 % over 1 to 100 GW/cm². The fall with
+  intensity was not examined.
+- *Peak self-phase.* χ⁽³⁾ alone gives 0.9978 of $B$ at 1 GW/cm² and 0.9966 at 100. The
+  shortfall is the group-velocity dispersion's, $(L/L_D)^2=2.2\times10^{-3}$: an
+  independent model gives 1.0000 without dispersion and the shortfall scales as $L^2$.
+- *Energy balance* (end over start, less one), worst per rtol from 1e-4 to 1e-8:
+  1.8e-5, 1.1e-6, 5.8e-8 and 1.1e-10. For χ⁽³⁾ alone with the third harmonic above the
+  band it is at most 4.8e-14.
+
+**The Kerr term's effect on second-harmonic generation** (one case).
+
+- *Case.* The plane wave and band of the step counts above, exactly phase matched at the
+  carrier, fixed steps of $L/4000$ (step-halving error 2e-12).
+- *Result.* Adding the Kerr term changes the phase-matched harmonic's energy by
+  −2.86e-6, −8.81e-6, −3.21e-5, −1.20e-4 and −6.68e-4 (relative) at 1, 3, 10, 30 and
+  100 GW/cm². This change is linear in the intensity, about −2.8e-6 per GW/cm², up to
+  about 10 GW/cm².
+- *Not the quasi-continuous-wave law.* The change is not the mismatch law
+  $-(\Delta k_{NL}L)^2/12$, which is quadratic and, at 1 GW/cm², 170 times smaller. That
+  law omits dispersion, the group-velocity mismatch and the frequency dependence of the
+  coefficients.
+- *Independent model.* A two-envelope coupled-wave model, written independently of the
+  package, reproduces the package to 0.2 to 0.6 % at all five intensities. Three further
+  package runs, with χ⁽³⁾ of the other sign, a 1 ps pulse and a 100 fs pulse, are
+  reproduced to 0.1 to 0.7 %. The remaining 0.2 to 0.6 % is unresolved.
+- *Mechanism.* The linear term is the sum of two first-order effects of opposite sign:
+  - the Kerr phase acting through group-velocity dispersion, −1.14e-5 per GW/cm²
+    ($-(\sqrt{3/2}/3)\,B\,L/L_D$ in the simplest limit);
+  - the frequency dependence of the nonlinear coefficients (self-steepening) acting
+    through the 38.6 fs group-velocity walk-off, +8.5e-6 per GW/cm².
+- *Specific to this pulse and length.* Because the change is a near-cancellation, its
+  sign and size belong to this pulse and length. The model gives a positive change at
+  100 fs (the package: +9.7e-7 at 1 GW/cm²), and for crystals of 100 µm or less.
+- *Kerr alone, the peak self-phase* is 0.9978 of $B$, because of dispersion (above).
+- *The cross-phase term is tested by this comparison.* With the contraction of a parallel
+  harmonic the model would give −1.78e-3 at 100 GW/cm², and without cross-phase
+  −1.10e-3, against the measured −6.68e-4.
+- *Corrections to the first reading.* The first reading had left the linear change
+  unexplained, and had compared it with the quadratic law. A rotation of the crystal by
+  ±1.5 µrad, which the first reading took for a uniform detuning, also changes the
+  coupling and the harmonic's group velocity, and is not quoted here.
+- *Scale.* The change is at most 0.07 % of the harmonic. It is not a BBO number: the
+  tensor is a model and χ⁽³⁾ is ±15 %.
+
+**Mask and product-box readings under self-focusing** (line).
+
+- *Case.* U1 on `LineGrid(64e-6, 128)` (1 µm spacing), waist 10 µm ($L/L_D=0.15$),
+  200 µm, 200 fixed DOPRI5 steps. Product margins 0.25, 0.35 and 0.45; cutoff fraction
+  1.5424.
+- *Powers.* 10 GW/cm² ($B=0.008$) and 360 GW/cm² ($B=0.29$ rad).
+- *How close to collapse.* On a line the measure is $N^2/(2\sqrt2)$ with
+  $N^2=kw_0^2(\omega_0/c)n_2I$: 1 is where a Gaussian's variance stops growing. Here it
+  is 0.67 at the pulse's peak and 0.47 energy-weighted. (The first reading quoted a
+  circular beam's critical power, which is not the line's criterion.)
+- *Width.* With the Kerr term alone at 360 GW/cm², the fundamental's rms width at the
+  exit is 2.05 % below the linear run's. The one-dimensional variance estimate for a
+  Gaussian gives 2.050 %; at 10 GW/cm², −0.0568 % against −0.0564 %.
+- *Outside the box.*
+  - The linear run leaves 7e-30 of the branch energy outside the box: everything outside
+    is made in flight.
+  - Under the Kerr term alone at 360 GW/cm² and margin 0.25, the ordinary branch's share
+    grows monotonically from 7.6e-10 at 20 µm to 5.2e-8 at 200 µm. At 10 GW/cm² it is
+    4.4e-12 at the exit.
+  - Tightening the margin by 0.1 raises the share by 2.7 decades at the strong power and
+    by 4.6 to 5.6 at the weak one. (The first reading's power laws, $z^{1.8}$ and
+    $I^{2.6}$, are not supported as laws: the local slope in $z$ falls from 2.0 to 1.0
+    along the run.)
+- *Mask shares.*
+  - The Kerr term alone reads an above-band ratio of exactly 1/9 and an on-mask share of
+    0.9 (*Findings*).
+  - The in-band off-mask ratio, the only one the warning reads, is at most 4e-20 in every
+    run. That value is real (it is reproduced with 400 steps), and negligible. So this
+    beam does not test the warning. (The first reading called it rounding.)
+- *Harmonic.* With the strong Kerr term the harmonic on the line grows by 0.7 %, from
+  2.301e-4 to 2.317e-4 J/m.
+- *Energy and steps.* Energy, absorbed energy included, is conserved to 7.2e-10. Halving
+  the step changes the shares by at most 3.3e-8 and the energies by at most 1e-9
+  (relative).
+
+**Not covered by the measurements.**
+
+- Other cases, lengths, durations and tensors; a real BBO d tensor.
+- $B$ above 0.08 rad on the plane wave; crystals long enough for the start-up ramp to
+  end; step counts with `dz_init` stated.
+- Cartesian grids, where collapse is possible; powers between 10 and 360 GW/cm² or above
+  on the line.
+- A beam whose in-band light reaches off-mask wavevectors (the warning's ratio);
+  adaptive steps on the line.
+- The cause of the remaining 0.2 to 0.6 % in the second-harmonic comparison.
+
+##### Proposed corrections to Part I
+
+Each gives the section, the present text where there is one, the proposed text and the
+evidence. None is applied: Part I is unchanged.
+
+1. **§11, Phase 2.** *Present:* "*Builds:* the envelope products, the projection, the
+   carrier lattice and the carrier-mixing frame; the isotropic Kerr term on field grids
+   and envelope grids." *Proposed:* "Phase 2 is built in two parts. The first builds the
+   isotropic Kerr term on field grids, with V-K1, V-K2 on a field grid, V-K4, and V-E5
+   and V-M6 with the Kerr term. The second builds the envelope products, the projection,
+   the carrier lattice and the carrier-mixing frame, and the Kerr term on envelope
+   grids, with V-K3, V-P1 and V-K2 on an envelope grid." *Evidence:* decision 1.
+2. **§4.10, *Resolution*.** *Present:* "A cubic product reaches three times the highest
+   populated frequency. When the Kerr term is present, this sets the fine temporal
+   support and the transverse product margin (§6.7)." *Proposed:* "A cubic product of
+   the band reaches three times its highest active frequency. On a real field grid,
+   whose Nyquist bin is $N$, a product at bin $3h$ is stored at $2N-3h$, which lies above
+   the band if and only if $N>2h$. With the Kerr term, the fine grid's Nyquist bin must
+   therefore lie strictly above twice the highest active bin, compared as integers,
+   where χ⁽²⁾ alone needs $N\ge2h$. The default `ffac = 6` satisfies it; a grid from
+   `ffac` 4.4 or below can fail it. Transversely the product margin must lie strictly
+   below one half (§6.7)." *Evidence:* decision 3; *Findings*, the temporal edge;
+   `test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge`.
+3. **§6.7, Appendix E's row *Transverse product margin*, Q4.** *Present:* "For the cubic
+   Kerr product (Phase 2) the corresponding limit is $k_{\max}/2$"; "$k_{\max}/2$ for the
+   cubic Kerr product". *Proposed:* add "The limit is strict: the box includes its edge,
+   and at exactly one half an even axis's edge column folds onto the opposite edge,
+   inside the box. The rule applies on every kind, the plane wave included, where the
+   margin is a stated threshold. It bounds the launch and the product-margin reading,
+   not the run: light generated during the run, by self-focusing in particular, can
+   leave the box, and only the reading reports it." *Evidence:* decision 4, choices 1
+   and 2; `test_the_one_half_rule_is_strict_because_the_edge_column_folds_into_the_box`.
+4. **§6.5, item 7.** *Present:* "the Kerr coefficient." *Proposed:* "`chi3`, the Kerr
+   coefficient in m²/V², a float, 0.0 for none (a medium's `None` is carried as 0.0); the
+   fifteenth field of `CrystalTables` in `kernel-contract.md`." This replaces the
+   wording *The seam*'s choice 6 proposed for item 7. *Evidence:* decision 2.
+5. **§4.10, the nonlinear index on an extraordinary branch; §5.6.** *Present:* "the
+   conversion from $n_2$ is in error by a relative amount of order $\rho^2$. The
+   conversion states this." *Proposed:* "The model's self-phase index on a branch of
+   equal-flux field $\mathbf e$ is $3\chi^{(3)}\lvert\mathbf e\rvert^4/(4\varepsilon_0c)$:
+   $n_2$ for a transverse field, and $n_2(n)/\cos^4\rho$ on a branch whose field is
+   tilted by $\rho$. The input is χ⁽³⁾; there is no conversion from $n_2$. The manual
+   gives the relation, and the construction report prints the index of each forward
+   branch at the reference wavelength and $\mathbf q=0$, beside the feedback index."
+   *Evidence:* decisions 6 and 8; *Findings*;
+   `test_report_kerr_index_against_the_closed_form_of_each_branch`.
+6. **§5.2 and §5.3, the coefficient as an input.** *Proposed addition:* "`chi3` is any
+   finite real number other than a bool, either sign, held as a float. `None` and 0.0
+   run the same fields but are different stated inputs, with different configuration
+   hashes." *Evidence:* decision 14, choice 7;
+   `test_no_kerr_term_and_a_zero_one_run_alike_under_two_hashes`.
+7. **§7, V-K1 and its note 1.** *Present:* "The existing route has no $E_z$". *Proposed
+   addition:* "V-K1's case has $E_z=0$ and cannot tell the three-component field from the
+   transverse one. A further test drives an extraordinary branch with walk-off and
+   compares its self-phase with $3\chi^{(3)}\lvert\mathbf e\rvert^4/(4\varepsilon_0c)$,
+   which differs from the transverse value by $1/\cos^4\rho$." Possibly as its own row.
+   *Evidence:* decision 7; *Findings*.
+8. **§7, V-K2; §11, *Tests whose phase is to be confirmed*, item 3.** *Proposed:*
+   - On ownership: "Phase 0 owns V-K2's identities; Phase 2 owns V-K2 in a run, on field
+     grids in its first part and on envelope grids in its second."
+   - On the tolerance: "On a field grid the pulses must vanish where the fine temporal
+     window is below one, which continuous tones cannot. The zero is then held to
+     rounding. The $+3/4$ is held to rounding when the bandwidth term of the removed
+     product is written out, and otherwise to that term's bound. The test also asserts
+     the pass's own halves, $\pm3/4$ on the $\omega$ and $3\omega$ bands."
+
+   *Evidence:* decision 9; *Findings*; the validation table.
+9. **§7, V-K4.** *Present:* "the nonlinear phases add at leading order"; tolerance "The
+   $1/\Delta k$ expansion's remainder". *Proposed:* "the nonlinear phases add at first
+   order in the intensity; the residual is second order, with the leading term
+   $-\varphi_c(\delta/\Delta k)(2+\cos\Delta kL)$ (the Kerr shift of the mismatch acting
+   on the cascade, the harmonic's cross-phase on the fundamental and the self-phase lost
+   to depletion); tolerance: the third order in the intensity and the walk-off." The
+   proposed text carries the formula of *Findings* in full. *Evidence:* *Findings*, V-K4.
+10. **§5.5 and §6.8, the memory check.** *Proposed addition:* "Before the launch is
+    realised, construction refuses a problem whose itemised lower bound on held memory
+    exceeds the machine's memory limit, naming the bound, the limit and the sample
+    count. It never refuses a problem that would fit. When the limit is unknown (the
+    query fails, or reports zero or less) the check is skipped and the report says so."
+    *Evidence:* decision 12, choices 3 to 5.
+11. **Q9.** *Proposed addition:* "Answered for Phase 2 without a controller change:
+    `band_weights` gives per-band weights for the norm; a weight $w$ acts as rtol ×
+    $w$ on its bins. Per-bin weights cannot separate two branches at one frequency."
+    *Evidence:* decision 13; the band-weight run test.
+12. **§11, *Tests whose phase is to be confirmed*, item 4.** *Present:* "V-E5 is in Phase
+    1 'with and without the Kerr term', which Phase 2 builds." *Proposed:* "V-E5 runs
+    without the Kerr term in Phase 1 and with it in Phase 2." *Evidence:* the validation
+    table.
+
+##### What later parts inherit
+
+*The second part of Phase 2.*
+
+- The envelope grids, the carrier lattice and the carrier-mixing frame; the Kerr term on
+  envelope grids, with Appendix C's products and the carrier lattice for the
+  $e^{\pm2i\omega_0t}$ factors.
+- V-K3, V-P1 and V-K2 on an envelope grid.
+- The temporal rule's form on an envelope grid. `band_weights` already gives values on an
+  envelope grid's frequency order.
+
+*Phase 3.*
+
+- The native backend on the crystal route must carry `CrystalTables.chi3`, the
+  fifteenth field, and the cubic with both strict rules.
+- V-P2.
+
+*For the maintainers*, beside the questions below:
+
+- the anisotropic third-order tensor (#277) and a Raman response;
+- whether a Kerr run should warn or stop on the product-margin reading;
+- default band weights, or per-band relative norms (Q9);
+- one array for the launch state and the initial field (32 B per sample).
+
+*From Phase 1's list, now done:* the doubled translation, the operator's memory entry
+and a memory check before the launch is realised.
+
+##### Not done and not covered
+
+- **Not covered by this part:**
+  - envelope grids;
+  - a Raman response;
+  - the anisotropic third-order tensor;
+  - any measured validation against an experiment;
+  - backends other than the reference backend;
+  - self-focusing near collapse, and on Cartesian grids;
+  - a real crystal's d tensor: every conversion uses a model tensor.
+- **Not run:** the slow lane as a whole, `poe check`, the native backends, Linux and
+  Windows.
+
+##### Questions for the SEP's authors and the maintainers
+
+The first seven were decided by the SEP's author group for this build (decisions 3, 4,
+9, 8, 8, 14 and 12, in order). The maintainers' confirmation is still to come.
+
+1. **The temporal rule under Kerr:** is $N>2h$ accepted in place of §4.10's literal
+   "three times", which would refuse the default grid?
+2. **The transverse rule:** is the one-half bound on the launch, with the reading, enough
+   while self-focusing moves light out of the box during the run? Or should a Kerr run
+   warn or stop on the reading?
+3. **V-K2:** does a field-grid test in a run, with pulses and a bandwidth tolerance on
+   the $+3/4$, satisfy the row, whose stated tolerance is "Rounding"? Which phase owns
+   V-K2?
+4. **Naming the approximation in the output:** amend the description attribute (done),
+   add a key (a schema change), or leave the file as it was?
+5. **The report's index on an extraordinary branch:** print the model's exact
+   $3\chi^{(3)}\lvert\mathbf e\rvert^4/(4\varepsilon_0c)$ (done), or $n_2$ for
+   $\mathbf E\perp\mathbf k$?
+6. **`chi3 = 0.0`:** keep it as an input distinct from `None` (done), or normalise it to
+   `None`?
+7. **The memory check:** refuse (done) or warn; skip when the limit is unknown (done);
+   and should a pool's per-worker share count?
+
+Raised by the build:
+
+8. Should the mask warning also read the above-band share when the run has a Kerr term
+   (*Findings*)?
+9. Should `band_weights` refuse a band with no active bin (done), or accept it as a no-op?
+10. Is the strict one-half rule, and its application on the plane wave, accepted (choices
+    1 and 2)?
+11. Is a malformed scan variable that makes the memory query fail to be treated as an
+    unknown limit (done), or raised?
+12. Is `Decimal` to be refused for `chi3` (done) while `Fraction` is taken?
 
 ## Part III — History
 
@@ -7719,6 +8556,17 @@ also counted spectrum outside the band.
   rounding share as its default) and the reported feedback index includes the
   backward-harmonic cascade; with corrections from a check of the record. Part I is
   unchanged. Drafted by Opus 5.5 (AI).
+- 2026-12-12: Phase 2 report begun in Part II with its first part, *Kerr on field
+  grids*, built in two parts as decided by the SEP's author group: one build of the
+  branch tables, a memory check before the launch is realised, and the isotropic
+  instantaneous Kerr term on the plane-wave, line and Cartesian grids of the reference
+  backend, with its admission rules (strict in time and across the transverse axes),
+  record and resume, its statement in the report, the summary and the output, and
+  `band_weights` for Q9; the validation rows V-K1, V-K2 in a run on a field grid and
+  V-K4, and V-E5 and V-M6 with the Kerr term; the decisions and the choices of the
+  build, the findings (among them V-K4's full leading term), the measurements, twelve
+  proposed corrections to Part I and what the second part of Phase 2 and Phase 3
+  inherit. Part I is unchanged. Drafted by Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
 
