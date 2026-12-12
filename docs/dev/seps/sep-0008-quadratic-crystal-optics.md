@@ -6205,12 +6205,12 @@ check. Section numbers (§) and test identifiers are those of Part I as revised 
 - The closing record of Phase 1: what was built across the four earlier parts and this
   one, every departure from Part I, the findings, the validation record, the corrections
   proposed to Part I, and what later phases inherit.
-- **Not in this part yet: the measurements.** The measurements of Appendix E's
-  thresholds, of Q3, Q4 (its Phase 1 part) and Q9, of the Phase 0 report's Q10, and the
-  step counts and costs of §6.8 are added later as a section *Measurements* of this
-  part. No threshold has a default: the SEP's author group decided for this build that
-  Phase 1 sets none. The record gives readings and the ranges tested; any value it
-  proposes awaits the maintainers.
+- The measurements (*Measurements*): readings for Appendix E's thresholds, for Q3, Q4
+  (its Phase 1 part) and Q9, for the Phase 0 report's Q10, and §6.8's step counts and
+  costs, taken on seven use cases inside the crystal with model tensors. No threshold
+  has a default: the SEP's author group decided for this build that Phase 1 sets none.
+  The record gives readings and the ranges tested, and labels the outputs of the
+  measurements' rule as such; no value is proposed.
 - Commits, from f2dbbb4c (the end of *The statistics and output*) to 20cf4398:
   - the defaults row and the plane-wave refusal elsewhere: 60687075, 6a055374;
   - the launch: 4834739a, 8b81a868, f679cfc1, then 0616958c (alignment at the launch
@@ -6527,7 +6527,10 @@ Part I or on later phases, with where each is recorded, and then this part's.
   - V-N9's tensor ($\chi^{(2)}_{zxx}$ only) has $G_m=0$ and cannot see the term.
   - *Consequence.* The reported index understates the omitted phase wherever $G_m\neq0$:
     by a factor 4.15 in the one case checked here, and by a factor that varies with the
-    orientation and the tensor; it grows without bound as $D_z\to0$. The formula
+    orientation and the tensor; it grows without bound as $D_z\to0$. Measured
+    (*Measurements*): at $\mathbf q=0$ and 800 nm, $R=$ slab / (closed form + cascade)
+    $=$ 0.9985 to 1.0000001 over 22 model tensors, and on the 3m form at the U1 to U4
+    orientations the cascade term is 0.8 to 56 times the reported index. The formula
     is unchanged in the code, as §4.6 defines it; the docstring, the manual and §4.6 do
     not yet state the omission. A two-term estimate is a design change for the
     maintainers. Wording: item 9 below.
@@ -6552,7 +6555,12 @@ Part I or on later phases, with where each is recorded, and then this part's.
   200e-15)`), $n_e(29°)=1.63205$, so the narrowest cone is 0.1838 rad (10.53°). With
   `orientation=`, `max_angle` 0.1 and 0.18 rad are refused, 0.19 rad returns 1.63013
   and 0.3 rad 1.58586; without it, 0.1 rad returns 1.65171, above the fast branch's
-  index (light checks for this record).
+  index (light checks for this record). Measured windows
+  $[\arccos(n_{s,\min}/n_{\rm hi}),\ \text{axis}-\text{angular margin}]$: U1 21.0–29.2°,
+  U2 19.5–23.4°, U3 22.8–42.2°, U4 30.0–44.1°, U5 22.4–27.2°, U7 28.86–29.23°, none on
+  U6 (*Measurements*). Those builds used a launch budget opened to 0.999 and test beams
+  of 2.5 grid spacings, which a 1e-6 budget refuses; inside a window the build can still
+  be refused (one sign-rule refusal in 221 builds).
 - **The gauge's tilt limit (§6.3 part 4).** The sign rule compares each branch's full
   field with the anchor's, and tilt alone turns the in-plane polarisation, so an
   admitted sample is refused once its wave normal passes about
@@ -6578,7 +6586,10 @@ Part I or on later phases, with where each is recorded, and then this part's.
   measured cost, a 256 × 256 × 4096 grid takes about 25 min per build and about 17 GB
   of tables; the launch's realisation peaks at about 775 B per sample (160 MB at about
   40 × 40 × 130), about 200 GB at that size by the same extrapolation. Not measured at
-  that size.
+  that size. The measured times (*Measurements*, §6.8) agree: the build, which builds
+  the tables for the launch, took 5.4 to 8.4 µs per sample and the translation, which
+  builds them again, 5.3 to 7.3 µs, from 221 440 to 1 773 568 samples under load; at
+  that size's 2.7e8 samples, 24 to 38 min for each if linear.
 - **The identity key holds the requested launch, not its realisation.** A file written
   before the out-of-band launch correction resumed after it, though the realised launch
   had moved by 9.6e-10 relative, under the same hash. The resuming page says a commit
@@ -6593,17 +6604,34 @@ Part I or on later phases, with where each is recorded, and then this part's.
   (`test_crystal_resume_continues_the_account_adaptively`). In-stage the two are
   6.9e-8 and 3.7e-8: within the factor 2 the triangle inequality allows, not below 1,
   and not asserted. The free-space radial route with Kerr differs by 9.3e-7 alike.
-- **The memory estimate's operator entry disagrees with the backend's memory rows.**
-  `crystal.memory` counts the dense operator at 32 B per sample (two complex128), the
-  backend's operator row at 96 B, and §6.8 and the decision of 2026-12-11 at three state
-  volumes (96 B). To be checked; a light reading of the code for this record.
-- **Peak memory is about three times the earlier per-sample estimate.** A crystal run's
-  peak resident memory measured 0.956 GB at 576 columns × 513 bins and 1.477 GB at 1024
-  columns: about 2.27 kB per (column × bin) plus 0.29 GB, against about 700 B per
-  sample estimated before (two branches per sample; the unit is to be reconciled with
-  §6.8). The V-N2 Cartesian run at $\xi=2.84$ (4624 × 513) peaks at 4.9 to 5.3 GB per
-  worker. These are the focused-SHG work's readings; the measurements section
-  reconciles them.
+- **The memory estimate's operator entry under-counts by 64 B per sample.**
+  `crystal_memory` counts the dense operator at 32 B per sample (`_OPERATOR_BYTES`,
+  "two complex128"), $D$ alone, so its total is 448 B per sample. A run holds
+  `phi_constant` (32 B) and `phi_coefficients` (64 B), 96 B, as the backend's operator
+  row and §6.8 say (checked by reading the code for this record). The backend's
+  estimate, which admits a run, is right; `crystal_memory` is not (the manual page
+  says so).
+- **Peak memory is about four times §6.8's arithmetic and twice the backend's
+  estimate.** Fitted over sizes, one build per process with a baseline process's 134 MB
+  subtracted (*Measurements*, §6.8): 2360 B per sample plus 8 MB on lines of 32 to 512
+  columns, 1878 B per sample plus 141 MB on Cartesian grids of 16² to 88² columns
+  (a sample is one column and one frequency bin). §6.8's table counts 512 B per sample;
+  the backend's estimate, 913 to 1152 B, is 1.7 to 2.3 times below the peak. The
+  focused-SHG work's earlier figure was a two-point fit on two Cartesian runs of 513
+  bins without a baseline subtracted, 0.956 GB at 576 columns and 1.477 GB at 1024:
+  2.27 kB per sample plus 0.29 GB, consistent with the fit once the baseline is added.
+  The V-N2 Cartesian run at $\xi=2.84$ (4624 × 513) peaks at 4.9 to 5.3 GB per
+  worker.
+- **The controller holds the whole state, not each band** (*Measurements*, Q9). The PI
+  controller scores one norm of the whole state over the in-band bins and keeps it:
+  the whole-state error is at most 0.28 × rtol‖y‖ over U1 to U7, 0.067 to 100 GW/cm²
+  and rtol 1e-3 to 1e-9. A band holding a share $r$ of ‖y‖ is held only to about
+  rtol/$r$ relative to itself: U1's weak o + o → o band, 2.7e-4 of ‖y‖, has an own
+  error 35 to 75 × rtol at rtol ≤ 1e-6. A per-bin weight $w$ is exactly equivalent to
+  rtol × $w$ (rtol 1e-3 with $w=10^{-2}$ takes the 84 steps of rtol 1e-5 unweighted).
+  Bins outside the in-band mask are not scored and so not error-controlled: on U7 the
+  error there is 4.27 × rtol‖y‖ on content 3.1e-6 of ‖y‖ (1.4e-3 relative to itself).
+  Whether they should be scored is a design question for the maintainers.
 - **The degeneracy check is slow with optmat media**: about 18 ms per band sample (0.3 s
   at 16 samples, 0.6 s at 32). Its message for an isotropic crossing names "principal
   axis 1 is an optic axis", which reads wrongly for a crossing.
@@ -6652,9 +6680,14 @@ Part I or on later phases, with where each is recorded, and then this part's.
 - **The leading non-paraxial correction.** As $\xi\to0$, for a Gaussian launch in
   equal-flux amplitudes and a tensor driving the polarisation along the optic axis, the
   harmonic energy ratio is $1-\tfrac94/(k_1w_0)^2$ on the line and $1-1/(k_1w_0)^2$ on
-  Cartesian, from the fields' rotation and the flux normalisation. The line coefficient
-  was derived and then re-derived independently; the Cartesian one is stated as derived
-  in the notes of the focused-SHG work and checked only against the runs. The runs
+  Cartesian, from the fields' rotation and the flux normalisation. Both are derived,
+  for weak birefringence, $k_2\approx2k_1$ and a Gaussian beam. The Cartesian
+  coefficient's terms: the flux factors, $+\tfrac78$ per axis ($+\tfrac74$); the field's
+  rotation in $x$, $-2$; the harmonic's $y$ term, $-\tfrac14$; the change of the mean
+  coupling, $-\tfrac12$. The line's $-\tfrac94$ was re-derived independently. Both values were re-checked for this record by evaluating
+  the zero-length overlap with the solver's own branch fields ($n_o=1.5$,
+  $n_e=1.5005$, optic axis along $y$): $-1.003$ and $-1.001$ (Cartesian) and $-2.252$
+  and $-2.251$ (line) at $k_1w_0=40$ and 80. The runs
   give −2.246, −2.230, −2.253, −2.206 (line, $\xi=0.01$) and −0.98, −1.17 (Cartesian,
   $\xi=0.1$) in units of $1/(k_1w_0)^2$. The $\xi$-dependent remainder, to −2.575 at
   $\xi=1$, is not derived; the tests bound it by $4/(k_1w_0)^2$.
@@ -6766,6 +6799,206 @@ the focused-SHG and ladder files, above), `poe check`, the native backend, Linux
 Windows. The documentation build gave 0 warnings in 1 min 9 s after this part corrected
 33 warnings from its own docstrings (main's build: 0 warnings, 56 s).
 
+##### Measurements
+
+Readings for Appendix E's thresholds, for Part I's Q3, Q4 and Q9 and the Phase 0 report's
+Q10, and for §6.8's step counts and costs. **None is a default and none is proposed.**
+Where a value is given as a rule's output, the rule is the one these measurements
+applied to Appendix E's rows, which state none themselves: a protective limit P (where
+the quantity the threshold guards reaches a chosen error level) and a safe limit S
+(beyond which a use case is refused or loses energy), with the output taken a factor 2
+from P towards S. The factor 2 and every error level are choices made for these
+measurements, for the maintainers to accept or change; an output is a reading on the
+tested cases only.
+
+*Use cases.* Inside the crystal, on optmat's BBO indices (§3.3, [12]; optmat 0.10.0,
+valid 0.188 to 5.2 µm) or on a model biaxial medium whose principal models
+are BBO's extraordinary model, the mean of BBO's two models and BBO's ordinary model.
+Every tensor is a model, not a crystal's measured coefficients: the 3m form with
+$d_{22}=1$, $d_{31}=d_{15}=0.1$ pm/V unless stated. Each orientation is the first
+crossing that `crystal_phase_matching` finds for the process. The BBO type I cases take
+$\phi=75°$, where the 3m form keeps the weak o + o → o product (which goes as
+$\cos3\phi$ and vanishes at the usual 90°).
+
+| Case | Process | Medium | Pulses | Length | Peak intensity |
+|---|---|---|---|---|---|
+| U1 | type I SHG, o + o → e | BBO | 800 nm, 30 fs (also 100 fs) | 200 µm | 0.27 GW/cm²; also 10, 30, 100 |
+| U2 | type I SHG, o + o → e | BBO | 1030 nm, 100 fs | 200 µm | 0.45 GW/cm² |
+| U3 | type II SHG, o + e → e ($\phi=0$) | BBO | 800 nm, 50 fs on each branch | 200 µm | 0.27 GW/cm² |
+| U4 | type I SFG, 800 + 400 → 267 nm, o + o → e | BBO | 50 fs each | 200 µm | 0.27 GW/cm² |
+| U5 | collinear OPA: pump 400 nm (e), seed 1.3 µm (o, 1 % of the peak intensity), idler about 578 nm (o) | BBO | 100 fs each | 200 µm | 0.067 GW/cm² |
+| U6 | type I SHG, in-plane + in-plane → out-of-plane ($\phi=0$) | model biaxial | 1030 nm, 100 fs | 200 µm | 0.45 GW/cm² |
+| U7 | few-cycle type I SHG, o + o → e | BBO | 800 nm, 8 fs | 100 µm | 1.08 GW/cm² |
+
+The base intensities give an undepleted continuous-wave conversion $(\Gamma L)^2=5\times
+10^{-3}$; the launch's realised peak intensity, read back by the `peak_intensity`
+statistic, is 1.0000 of the intended on the plane wave and the line and 0.9984 to
+0.99998 on Cartesian grids. Most runs are plane waves; the window scan, the product
+margin and the costs use line and Cartesian grids, stated where used. Thresholds not
+under test take baseline test values, not proposals: cutoff fraction 0.01, separation
+margin 1e-3, angular margin 1e-3 rad, birefringence tolerance 1e-6, 32 band samples,
+anchor tolerance 1e-3, sign bound 0.5, product margin 0.5. Every run uses
+`PIController(rtol, atol=0)` on the reference backend unless a fixed schedule is
+stated. A further case is
+the constant-index model of the cone example above (1.66 and 1.55, optic axis at 29°).
+
+*Data.* Raw HDF5 files, one per script run and named by script and UTC time, and the
+scripts that wrote them are kept outside the repository; each file records its commit,
+whether the working tree was clean, the machine's load and its wall time. The files
+cited were taken at commits f2e1865b to 30968676, over which the source changes only in
+docstrings and `__all__` declarations; four (m1_mask_margins-20261212T094155Z,
+m3_weak_band_steps-20261212T094832Z, m4_product_margin-20261212T110318Z,
+m7_tangential-20261212T100100Z) record a working tree that differed from their commit.
+The processed file is process-20261212T114536Z. The measurements took two passes: an
+independent check of the scripts found four conclusions of the first pass wrong (a
+cone rule with no solution, a controller norm blind to the weak band, no finite bound on
+the feedback ratio, and an angular margin of 2e-7 rad), and they were withdrawn and
+measured again; the readings below are the second pass's, each recomputed from the raw
+files by that check.
+
+**Appendix E's thresholds.**
+
+- **Cutoff fraction** (m1_mask_margins-20261212T094155Z, …T105843Z). Inside the window
+  $[\arccos(n_{s,\min}/n_{\rm hi}),\ \text{axis angle}-\text{angular margin}]$, with
+  $n_{s,\min}$ the least forward index at normal incidence over the band and $n_{\rm hi}$
+  the band-wide highest index, the cone check passes and the route builds. Windows: U1
+  21.0–29.2°, U2 19.5–23.4°, U3 22.8–42.2°, U4 30.0–44.1°, U5 22.4–27.2°, U7
+  28.86–29.23° (0.37° wide; clearance at most 0.006 rad); U6 has none (the floor, 22.1°,
+  lies above its axis at 8.6°); the constant-index model 10.53–29.00° (the upper end is the axis less the
+baseline's 1e-3 rad; with *The seam*'s 0.05 rad it is 26.1°). Eight angles in
+  each window on line and 12 × 12 Cartesian grids at 1 and 4 µm spacing built 32 of 32
+  for U1 to U5, 30 of 32 for U7 (29.18° on the 1 µm grids: the axis too close) and 31 of
+  32 for the model (26.95° Cartesian at 1 µm: `SignAmbiguityError`): the window is
+  necessary, not sufficient. Every build used a launch budget opened to 0.999 and test
+  beams with a waist of 2.5 spacings: the removed share was at least 4.6e-6 (line) and
+  1.4e-6 (Cartesian) at all 221 built points, so a 1e-6 budget would refuse every one
+  with these beams. The forward model's fundamental phase error against the slab
+  (U1 at 800 nm, 10.5 µm, 10 GW/cm²) grows smoothly and monotonically from −2.6e-7 rad to
+  −1.2e-5 rad as the smaller root falls from 1.6 to 0.05 in units of $\omega/c$. The
+  census of the mask never reached fractions below 1.59, so S was withdrawn. *Narrowed;
+  P not settled.* Settled by a census on grids that reach low fractions, and by stating
+  the threshold as a maximum wave-normal angle (*Findings*).
+- **Separation margin** (same files). The census never reached separations below 3.20
+  $\omega/c$. *Open*, as the cutoff fraction.
+- **Angular margin** (m2_degeneracy_gauge-20261212T104037Z). Under an additive symmetric
+  perturbation of size $\eta\lVert\varepsilon\rVert$, $\eta=10^{-12}$, the branch fields
+  change by 0.353, 2.44e-2 and 2.59e-6 at 1e-7, 1e-5 and 1e-3 rad from BBO's optic axis
+  at 800 nm, and by 2.47e-5, 2.47e-7 and 2.47e-9 on the model biaxial: the change goes
+  as $\eta/\text{gap}$, the gap as $\delta^2$ near a uniaxial axis and as $\delta$ near a
+  biaxial one. It reaches 1e-6 at 1.55–1.67e-3 rad (BBO, $\eta=10^{-12}$), 0.049–0.053
+  rad (BBO, $\eta=10^{-9}$) and 2.3–2.7e-6 rad (biaxial). V-M2's left-vector check cannot
+  see this: its error stays at most 7.9e-16 against a bound of 2.4–2.7e-14 throughout.
+  *Open:* the size of the perturbation to guard against is the question.
+- **Anchor sign tolerance** (m2_degeneracy_gauge-20261212T100657Z, 4320 orientations, two
+  media). The rule's output, 7.1e-12, is twice a computed rounding scale, not a
+  measurement. *Open.*
+- **Sign ambiguity bound.** Not measured. Settled by the least overlap at which the sign
+  rule still agrees with a reference that follows the fields continuously from the
+  anchor's direction over the admitted cones.
+- **Birefringence tolerance and sampling density** (same file). P 4.7e-6 and S 0.041 for
+  the tolerance (rule output 9.4e-6). On U1 to U7 the least $\lvert\Delta n\rvert$ lies
+  at the band's low-frequency end, so its location is trivial; a synthetic smooth dip is
+  found at any density by the per-interval refinement, while the sampled minima alone
+  miss it below 128 samples. The rule's output for the density, 8, rests on that one
+  dip. *Narrowed for the tolerance; the density not settled.*
+- **Tangential tolerance** (m7_tangential-20261212T100100Z). U1 and U6 are clean crossings
+  at every fraction from 1e-3 to 1 and both lengths. The one reading: a near miss of
+  $\delta=2.5\times10^{-5}$ at 1 mm (loss 0.82 %) switches from near miss to tangential
+  between fractions 0.056 and 0.1, where $1-{\rm sinc}^2(f\pi/2)$ passes 0.82 % at 0.1,
+  as that loss predicts. Rule output 0.1, from a 1 % loss. *Narrowed.*
+- **Phase-error bound of the longitudinal feedback** (m6_feedback-20261212T095503Z, at
+  $\mathbf q=0$, 800 nm). The slab's omitted phase equals the closed form plus the
+  backward-harmonic cascade (*Findings*) to $R=$ slab / (closed form + cascade) $=$
+  0.9985 to 1.0000001, median 0.99962, over 22 model tensors (the $\chi^{(2)}_{zxx}$-only
+  one, the 3m form and 20 random Kleinman tensors). The cascade term is 0.8 to 56 times
+  the reported index on the 3m form at the U1 to U4 orientations (U1 3.2 and 1.1 on its
+  two branches, U2 6.0 and 1.5, U3 43 and 56, U4 1.1 and 0.81). The largest omitted rate,
+  1.09e-5 rad/mm per GW/cm² per (pm/V)², is a maximum over 21 tensors at one orientation,
+  not a bound. *Narrowed:* the omitted phase is predicted, not bounded, by closed form
+  plus cascade at $\mathbf q=0$.
+- **Transverse product margin** (m4_product_margin-20261212T110318Z; U2 on a 64-node line
+  over 200 µm, $L=50$ µm, 100 fixed steps, against 128 nodes at margin 2/3; one case,
+  one length). The on-axis error is 1.5 to 2 times the harmonic's share outside the box
+  in eight of nine rows (4.8 in one), monotone in $f$. An on-axis error of 1e-6 is
+  crossed at $f\,q_{\max}w_0$ between 5.7 and 7.0 with the waist fixed, and between 4.9
+  and 9.8 with $f=0.5$. The rows at $f\,q_{\max}w_0=4.4$ and 3.5 remove 3.7e-6 and
+  3.0e-4 of the launch, which a 1e-6 budget refuses. One row ($w_0=27.9$ µm: 3.4e-8 on
+  axis at a share of 8e-16) is unexplained. *Narrowed* (Q4's Phase 1 part); settled by
+  more cases and lengths.
+- **Warning level of the mask diagnostic** (m5_mask_warning-20261212T105210Z; U1 on a fine
+  line, $L=20$ µm, 0.2 µm spacing, waists 0.8 and 1.2 µm, angles 21.5–28° in its window,
+  launch budget 0.1). No level can be read: the launch's truncation dominated the change
+  of the result, a 1e-6 launch budget would refuse every run, and the off-mask share in
+  flight stayed at most 5e-6. On the plane wave (U1, U3, U4, U5, U7) the share is 0.
+  *Open;* settled by a launch within a 1e-6 budget whose generated product spreads off
+  the mask in flight.
+- **Symmetry tolerance of the tensor.** Not measured.
+
+Outputs of the rule on the tested cases, not proposals: birefringence tolerance 9.4e-6,
+band samples 8, anchor tolerance 7.1e-12, tangential fraction 0.1. Not settled: the
+cutoff fraction, the separation margin, the angular margin, the sign bound, the product
+margin, the mask warning level and the symmetry tolerance.
+
+**The open questions.**
+
+- *Q3 (forward accuracy).* Narrowed: at $\mathbf q=0$ the omitted feedback is the closed
+  form plus the backward-harmonic cascade, to 1.5e-3 over 22 tensors; away from
+  $\mathbf q=0$ the phase error is measured along one path to cutoff (to −1.2e-5 rad at
+  root 0.05 on U1). The bounds on angle and band that Q3 asks for are not set.
+- *Q4 (transverse support, Phase 1 part).* Narrowed: one case relates the product margin
+  to the on-axis error (above); no margin is set.
+- *Q9 (weak-band error control)* (m3_weak_band_steps-20261212T094832Z, …T100243Z,
+  m3b_q9_norm-20261212T104726Z). Answered as to what the controller does, open as to
+  whether it should do more. It scores one norm of the whole state over the in-band bins,
+  and keeps that promise: the whole-state error is at most 0.28 × rtol‖y‖ over U1 to U7,
+  0.067 to 100 GW/cm² and rtol 1e-3 to 1e-9. A band holding a share $r$ of ‖y‖ is held
+  only to about rtol/$r$ relative to itself: on U1 ($\phi=75°$) the weak o + o → o band
+  is 2.7e-4 of ‖y‖ and its own error is 35 to 75 × rtol at rtol ≤ 1e-6. A per-bin
+  weight $w$ on a band is exactly equivalent to running at rtol × $w$, in step counts
+  and errors (U1 30 fs, rtol 1e-3 to 1e-7, $w$ 1e-2 and 1e-3). Bins outside the in-band
+  mask are not scored, so their content is not error-controlled: on U7 the error there
+  is 4.27 × rtol‖y‖ on content 3.1e-6 of ‖y‖ (relative error 1.4e-3, against a reference
+  error of 2.0e-10‖y‖ there), where in band it is 0.006 × rtol‖y‖. Whether those bins
+  should be scored is a design question for the maintainers. U5's idler (branch 0) is
+  within 0.05 × rtol at rtol 1e-9.
+- *Q10 of the Phase 0 report (threshold values).* Narrowed as listed above; no value is
+  set.
+
+**§6.8: steps, time and memory** (m3 files above; m8_cost-20261212T111118Z, …T111603Z,
+…T114236Z).
+
+- *Step counts* (U1 30 fs, plane wave, 200 µm, $\phi=75°$): 74, 76, 84, 98, 124, 168 and
+  240 steps at rtol 1e-3 to 1e-9; at 1e-9 the cases take 114 to 577. The counts at rtol
+  1e-3 and 1e-4, and at every rtol at $\phi=90°$ (74), are set by the start-up ramp, not
+  by the tolerance or the physics: the first step is $L/10^4$ (`STEP_FRACTIONS` in
+  `driver/defaults.py`) and `PIController` grows a step by at most `max_factor` = 1.1,
+  which needs 73 steps to cover $L$. Counts free of the ramp were not measured.
+- *Step time.* About 1.35 µs per sample per step on a 256-column line and 32² and 64²
+  Cartesian grids (1.31–1.47 µs over the three), all measured under a machine load of
+  2.4 to 3.0; an earlier timing at load 2.2 to 6.4 gave 1.37 to 1.65. No timing free of
+  load exists. Per sample, the build (`Simulation.from_crystal`, which realises the
+  launch on its own branch tables) took 5.4 to 8.4 µs and the translation (which builds
+  the tables again and assembles) 5.3 to 7.3 µs, re-timed (5.4 to 7.6 µs in the loaded
+  timing), from 221 440 to 1 773 568 samples. §6.8 left the rate to be measured.
+- *Memory.* Peak resident memory, one build per child process with the baseline child
+  (imports only, 134 MB) subtracted: on the line, 2360 B per sample plus 8 MB (five
+  sizes, residuals at most 15 MB; 0.5 ps window, 865 bins); on Cartesian grids, 1878 B
+  per sample plus 141 MB (eight sizes from 16² to 88², residuals at most 96 MB; 0.25 ps
+  window, 433 bins). The backend's memory estimate, 913 to 1152 B per sample, is what
+  admits or refuses a run; peak resident memory is 1.7 to 2.3 times it (one size at
+  1.69). §6.8's table counts 512 B per sample (state 32, tables 48, $D$ 96, stepper
+  288, scratch 48); `crystal_memory` counts 448 B (below). The estimate is 1.8 to 2.3
+  times §6.8's arithmetic, and peak resident memory 3.7 to 4.6 times it.
+- *Node buffers.* min(node chunk, columns) × 120 × $n_{to}$ bytes, to 1.0002 at all
+  thirteen sizes, bounded by the 1 GiB default node budget: a sawtooth, the chunk halving
+  past 5184 columns (850 MB at 4096 columns, 538 MB at 5184).
+- *The operator.* `phi_constant` (32 B) and `phi_coefficients` (64 B) are resident: 96 B
+  per sample, as §6.8 and the backend's estimate say. `crystal_memory` counts 32 B per
+  sample, the dense operator $D$ alone (its `_OPERATOR_BYTES`, "two complex128", in
+  `crystal/memory.py`), so its total is 448 B per sample against §6.8's 512 B: an
+  under-count of 64 B per sample, in that function only; the backend's estimate counts
+  96 B.
+
 ##### Proposed corrections to Part I
 
 Each gives the section, the present text, the proposed text and the evidence. The
@@ -6843,9 +7076,13 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
    alone understates the omitted phase wherever $G_m\neq0$: by a factor 4.15 in one
    checked case (optmat's BBO indices, type I at 800 nm, $\theta=29.2256°$,
    $\phi=75°$, $\mathbf q=0$, a 3m-form model tensor with $d_{31}/d_{22}=0.1$), and by a
-   factor that varies with the orientation and the tensor." *Evidence:* *Findings*, the
-   cascade; the two-line derivation above, made independently for this record, gives
-   the coefficient that the slab check confirms to 8e-4.
+   factor that varies with the orientation and the tensor: on the 3m form at the
+   measured type I and type II orientations the cascade term is 0.8 to 56 times the
+   estimate. With the cascade added, the estimate agrees with the slab to
+   $R=0.9985$ to $1.0000001$ over 22 model tensors at $\mathbf q=0$, 800 nm."
+   *Evidence:* *Findings*, the cascade; the two-line derivation above, made
+   independently for this record, gives the coefficient that the slab check confirms to
+   8e-4; *Measurements*, the feedback bound.
 10. **Appendix A.1 and A.3, the optimum.** *Present:* "maximum 1.068 at $L/b=2.84$ and
     $\lvert\Delta k\rvert L=3.2$" (A.1); "$\Delta kL=-3.2$"; "At $B=0$, $h$ … maximum
     1.068 at $\xi=2.84$" (A.3). *Proposed:* "maximum $h=1.0677$ at $\xi=2.838$,
@@ -6869,8 +7106,9 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
     $-\tfrac94/(k_1w_0)^2$ on the line and $-1/(k_1w_0)^2$ on Cartesian; at larger
     $\xi$ a remainder ($-2.575/(k_1w_0)^2$ at $\xi=1$ on the line) is measured, not
     derived. Depletion is bounded in the tests by $4\eta_pR$." *Evidence:* as item 12;
-    the line coefficient is derived and re-derived independently, the Cartesian one is
-    checked against the runs only.
+    both coefficients are derived, as the line's (weak birefringence,
+    $k_2\approx2k_1$, a Gaussian beam), and re-checked by the zero-length overlap with
+    the solver's branch fields.
 14. **§4.5 and Appendix E, the cutoff fraction.** *Present:* §4.5 condition 2, "both
     forward roots are real, with $k_{z,j}$ above a stated fraction of the branch's
     cutoff"; Appendix E's row, "Condition 2 of the mask, which also covers the refusal of
@@ -6895,8 +7133,13 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
 - Kerr on the crystal route: V-K1, V-K3, V-K4, and V-K2 in a run; a medium with χ⁽³⁾ is
   refused by name until then.
 - Envelope grids (V-P1) and the carrier lattice; every envelope grid is refused today.
-- The open thresholds: every value of Appendix E, the mask warning level, the launch
-  budget and the route's controller tolerance (Q9).
+- The thresholds (*Measurements*). Open: the cutoff fraction, the separation margin,
+  the angular margin, the sign ambiguity bound, the product margin beyond one case, the
+  mask warning level, the tensor's symmetry tolerance, the launch budget and the route's
+  controller tolerance. With a rule output on the tested cases only, awaiting the
+  maintainers: the birefringence tolerance and band samples, the anchor tolerance and
+  the tangential fraction. Whether bins outside the in-band mask are scored by the
+  controller (Q9).
 - A keyword interface (`prop_crystal`) and a recipe route, if wanted.
 - Launches requested by peak power or average power.
 - `with_input` and the other input-replacing session methods on the crystal route.
@@ -6916,7 +7159,6 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
 
 ##### Not done
 
-- **The measurements** (*Scope*): to be added to this part.
 - **§8, the how-to** "a crystal from optmat models and a cited tensor": no separate page.
   The manual page's *Stating a run* covers it: it builds the medium with
   `OptmatGlass.from_model(default_model("BBO", axis=...))` and tells the user to take the
@@ -6937,10 +7179,8 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
     to the polarisation's turn, where nine tenths is the field map's dependence on
     $\mathbf q$ and one tenth $k_z$ through $F_H$ (*The statistics and output*,
     *Findings*);
-  - the manual page's V-N3 bullet cites "the SEP's Appendix A note 2", which is §7's
-    note 2;
   - the cascade (*Findings*) is not yet stated in `longitudinal_feedback_index`'s
-    docstring or on the manual page;
+    docstring (the manual page states it since 02b1a9c9);
   - the transverse-budget refusal's stated reason (*Findings*, the edge monitor);
   - the name `beam_alignment_checked`;
   - V-N8's unequal-diffraction estimate, to be replaced by the derived term;
@@ -6960,7 +7200,7 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
     $\xi=2.84$", stale: the test runs at $\xi=1$;
   - the two tests moved to the slow tier (the Cartesian `spatial_absorber=False` case
     and the BBO report test) have not run since;
-  - the numbers the manual page quotes are to be reconciled with the measurements;
+  - `crystal_memory`'s operator entry (*Findings*);
   - statistic datasets carry neither units nor channel-name attributes (every route).
 - **Not run:** the slow lane as a whole; `poe check`; the native backends; Linux and
   Windows.
@@ -7203,9 +7443,10 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
   page and the tutorial;
   then the departures from Part I across the phase, the findings (among them a
   backward-harmonic cascade that §4.6's feedback estimate omits), the row coverage of
-  §7, sixteen proposed corrections to Part I and what Phases 2 and 3 inherit. The
-  measurements of Appendix E's thresholds are to be added to that part; no threshold
-  has a default, as decided for this build. Corrections to the fourth part's record.
+  §7, sixteen proposed corrections to Part I and what Phases 2 and 3 inherit; then
+  the measurements of Appendix E's thresholds, the open questions and §6.8's costs, as
+  readings and rule outputs, with no threshold given a default, as decided for this
+  build. Corrections to the fourth part's record.
   Part I is unchanged and the status stays Draft; the maintainers' confirmation is
   still to come. Drafted by Opus 5.5 (AI).
 
