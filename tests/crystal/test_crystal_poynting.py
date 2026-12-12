@@ -137,11 +137,12 @@ def test_magnetic_map_equal_flux():
     assert np.all(np.abs(cross) / unit <= bound), np.max(np.abs(cross) / unit / bound)
 
 
-def test_magnetic_map_obeys_amperes_law_in_a_uniaxial_crystal():
+@pytest.mark.parametrize("transverse", [0.2, 0.7, 1.2])
+def test_magnetic_map_obeys_amperes_law_in_a_uniaxial_crystal(transverse):
     # SEP 8 section 4.2's plane-wave Maxwell equations: given k and e of each wave in
     # closed form, h must satisfy k x h = -omega eps0 eps e, a law that involves the
     # permittivity, which magnetic_map never sees. A uniaxial crystal, its optic axis
-    # along laboratory x, k in the xz plane at q = (k_x, 0):
+    # along laboratory x, k in the xz plane at q = (k_x, 0), k_x = transverse k0:
     # - ordinary: e = (0, 1, 0), k_z = sqrt(n_o^2 k0^2 - k_x^2);
     # - extraordinary: e = (-k_x k_z, 0, n_e^2 k_x^2 / n_o^2), from the x row of
     #   k (k . e) - |k|^2 e + k0^2 eps e = 0, k_z = n_e sqrt(k0^2 - k_x^2 / n_o^2)
@@ -149,7 +150,7 @@ def test_magnetic_map_obeys_amperes_law_in_a_uniaxial_crystal():
     n_o, n_e = 1.66, 1.55
     omega = 2.0 * np.pi * C / 1030e-9
     k0 = omega / C
-    k_x = 0.7 * k0
+    k_x = transverse * k0
     k_z = np.array(
         [np.sqrt(n_o**2 * k0**2 - k_x**2), n_e * np.sqrt(k0**2 - k_x**2 / n_o**2)]
     )
@@ -173,6 +174,16 @@ def test_magnetic_map_obeys_amperes_law_in_a_uniaxial_crystal():
             scale=scale,
             what=f"Ampere's law, wave {j}",
         )
+    # Walk-off (SEP 8 section 4.7): the Poynting vector of the extraordinary wave is
+    # normal to its index surface k_x^2 / n_o^2 + k_z^2 / n_e^2 = k0^2, whose
+    # gradient is 2 (k_x / n_o^2, 0, k_z / n_e^2); so S_x / S_z =
+    # k_x n_e^2 / (k_z n_o^2). The ordinary wave's S is along k, S_x / S_z = k_x / k_z.
+    poynting = np.cross(electric, magnetic, axisa=0, axisb=0) / 2.0
+    expected = np.array([k_x / k_z[0], k_x * n_e**2 / (k_z[1] * n_o**2)])
+    # A few roundings in each S component and the closed forms.
+    assert_within(
+        poynting[:, 0] / poynting[:, 2], expected, gamma(16), what="S_x / S_z"
+    )
 
 
 def test_magnetic_map_is_zero_off_mask():
@@ -220,6 +231,54 @@ def test_magnetic_map_broadcasts_over_leading_axes():
     single = magnetic_map(branches.electric, branches.k_z, omega, k_x, k_y)
     assert stacked.shape == (2, 20, 3, 2)
     assert np.array_equal(stacked[1], single)
+
+
+def test_magnetic_map_takes_a_route_tables_layout_with_the_frequency_axis_moved():
+    # The tables keep F_E as (n_columns, 3, 2, n_omega) and k_z as
+    # (n_columns, 2, n_omega). With n_columns == n_omega a q of shape (n_columns,)
+    # would broadcast along the frequency axis without an error; the correct call
+    # moves the frequency axis and passes q as (n_columns, 1). Reference: one call
+    # per sample.
+    count = 4
+    omega = 2.0 * np.pi * C / np.linspace(1.4e-6, 700e-9, count)
+    q_x = np.linspace(0.0, 0.3, count) * omega[0] / C
+    q_y = np.linspace(0.1, -0.2, count) * omega[0] / C
+    columns, bins = np.meshgrid(np.arange(count), np.arange(count), indexing="ij")
+    branches = forward_branches(
+        _MEDIUM.permittivity_lab(omega[bins], _ORIENTATION),
+        omega[bins],
+        q_x[columns],
+        q_y[columns],
+        separation_margin=_SEPARATION_MARGIN,
+    )
+    field_map = np.moveaxis(np.asarray(branches.electric), 1, -1)
+    k_z = np.moveaxis(np.asarray(branches.k_z), 1, -1)
+    assert field_map.shape == (count, 3, 2, count)
+    assert k_z.shape == (count, 2, count)
+
+    magnetic = magnetic_map(
+        np.moveaxis(field_map, -1, 1),
+        np.moveaxis(k_z, -1, 1),
+        omega,
+        q_x[:, np.newaxis],
+        q_y[:, np.newaxis],
+    )
+    looped = np.empty((count, count, 3, 2))
+    for column in range(count):
+        for bin_ in range(count):
+            looped[column, bin_] = magnetic_map(
+                field_map[column, :, :, bin_],
+                k_z[column, :, bin_],
+                np.array(omega[bin_]),
+                np.array(q_x[column]),
+                np.array(q_y[column]),
+            )
+    assert np.array_equal(magnetic, looped)
+    # The silent mistake this layout avoids.
+    misplaced = magnetic_map(
+        np.moveaxis(field_map, -1, 1), np.moveaxis(k_z, -1, 1), omega, q_x, q_y
+    )
+    assert not np.allclose(misplaced, looped, rtol=1e-3, atol=0.0)
 
 
 def test_magnetic_map_refuses_a_non_positive_frequency_where_a_field_is():

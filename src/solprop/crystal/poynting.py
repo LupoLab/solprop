@@ -47,11 +47,24 @@ def magnetic_map(
     branches at one sample. `k_z` is taken as given: it must be the real forward root
     each column of `electric` belongs to. A crystal route's tables do not store it;
     on the sample mask it is ``-Im D + beta1 omega`` of the operator ``D`` the route
-    stores, whose real part (the absorbers' rates) is not part of it. A sample whose
-    `electric` is zero, as off the sample mask, gets a zero `h` whatever its `omega`,
-    `k_z` or ``q``. All arguments broadcast over their leading axes. The result is
-    one new array of the broadcast shape, formed with a few temporaries of a third of
-    its size; no sample is visited in a Python loop.
+    stores, whose real part (the absorbers' rates) is not part of it. That recovery
+    is exact only while ``1/2 <= k_z / (beta1 omega) <= 2``, where the subtraction
+    that formed ``D`` was exact; near the transverse cutoff, with a small cutoff
+    fraction, ``k_z`` falls below that range and the recovered root is accurate to
+    about one rounding of ``beta1 omega``, so a caller compares it with a rounding
+    tolerance, never bit for bit. A sample whose `electric` is zero, as off the
+    sample mask, gets a zero `h` whatever its `omega`, `k_z` or ``q``. All arguments
+    broadcast over their leading axes. The result is one new array of the broadcast
+    shape, formed with a few temporaries of a third of its size; no sample is visited
+    in a Python loop.
+
+    A caller holding a route's tables, whose field map is laid out
+    (n_columns, 3, 2, n_omega) and whose roots (n_columns, 2, n_omega), moves the
+    frequency axis first, ``np.moveaxis(field_map, -1, 1)`` and
+    ``np.moveaxis(k_z, -1, 1)``, passes `omega` of shape (n_omega,) and ``q`` of
+    shape (n_columns, 1). A ``q`` of shape (n_columns,) would broadcast along the
+    frequency axis instead, and is accepted without an error when n_columns equals
+    n_omega: the result is then wrong.
 
     Parameters
     ----------
