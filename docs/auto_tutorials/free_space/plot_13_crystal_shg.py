@@ -18,8 +18,10 @@ indices.
 The indices are optmat's BBO models, one per ray. The nonlinear tensor is a **model
 tensor for illustration (d22 = 1 pm/V)**, not BBO's measured coefficients: take a
 measured tensor from its cited source for real work. The thresholds, the controller's
-tolerance, the mask-warning level and the launch budget are illustrative values for this
-example; SEP 8 sets none of them, and none of them is a recommendation.
+tolerance and the mask-warning level are illustrative values for this example; SEP 8
+sets none of them, and none of them is a recommendation. The launch budget is left at
+its default, which admits only rounding off the sample mask, as the free-space route's
+launch does: the 20 µm waist on this grid needs no more.
 
 The run takes about ten seconds on the reference backend.
 """
@@ -118,7 +120,6 @@ simulation = Simulation.from_crystal(
         stats=StatsSpec(names=("energy", "branch_energy")),
     ),
     mask_warning=1e-3,  # illustrative
-    launch_budget=1e-6,  # illustrative
 )
 
 # %%

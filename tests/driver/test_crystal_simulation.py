@@ -112,7 +112,7 @@ STEPS = 8
 """The fixed schedule's uniform steps over LENGTH."""
 
 BUDGET = 1e-6
-"""The launch budget (a test value): the 30 fs pulse leaks 1.9e-9 out of the band."""
+"""The launch budget (a test value), stated where a test reads it back."""
 
 NO_TENSOR = uniaxial_medium(1.66, 1.55)
 """MEDIUM's indices with no tensor: a linear run, whose energy only rounding moves."""
@@ -241,16 +241,10 @@ def test_from_crystal_runs_each_kind(kind):
     samples = _space(kind).n_columns * GRID.n_omega
     assert abs(energy[0] - launched) <= gamma(samples) * launched
     assert abs(energy[-1] - launched) <= gamma(6 * STEPS * samples) * launched
-    # The request less the removed share (the out-of-band leak on the plane wave).
-    share = simulation.crystal.launch_state.removed_share  # pyright: ignore[reportOptionalMemberAccess]
-    requested = fourier.energy_omega(
-        GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=ENERGY[kind]).build(
-            GRID
-        )[0, 0],
-        GRID.dt,
-        kind="field",
-    )
-    assert abs(launched - requested * (1 - share)) <= gamma(samples) * launched
+    # The request, the pulse's stated energy, whatever share the launch zeroed (the
+    # pulse's 1.9e-9 outside the band on every kind, and the beam's tail beyond the
+    # box on a line or Cartesian grid): each member is rescaled to it.
+    assert abs(launched - ENERGY[kind]) <= gamma(samples) * launched
 
 
 @pytest.mark.medium
@@ -1208,12 +1202,14 @@ def test_crystal_kind_name_refuses_another_grid():
 
 
 def test_thresholds_are_required():
-    # No threshold, warning level or budget has a default.
+    # No threshold or warning level has a default. The launch budget's is 0.0,
+    # which leaves the rounding share in force, as the free-space route's launch.
     import inspect  # noqa: PLC0415
 
     parameters = inspect.signature(Simulation.from_crystal).parameters
-    for name in ("thresholds", "mask_warning", "launch_budget", "settings"):
+    for name in ("thresholds", "mask_warning", "settings"):
         assert parameters[name].default is inspect.Parameter.empty
+    assert parameters["launch_budget"].default == 0.0
     assert all(
         one.default is dataclasses.MISSING
         for one in dataclasses.fields(CrystalThresholds)

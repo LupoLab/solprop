@@ -33,12 +33,14 @@ indices.
 The indices are optmat's BBO models, one per ray. The nonlinear tensor is a **model
 tensor for illustration (d22 = 1 pm/V)**, not BBO's measured coefficients: take a
 measured tensor from its cited source for real work. The thresholds, the controller's
-tolerance, the mask-warning level and the launch budget are illustrative values for this
-example; SEP 8 sets none of them, and none of them is a recommendation.
+tolerance and the mask-warning level are illustrative values for this example; SEP 8
+sets none of them, and none of them is a recommendation. The launch budget is left at
+its default, which admits only rounding off the sample mask, as the free-space route's
+launch does: the 20 µm waist on this grid needs no more.
 
 The run takes about ten seconds on the reference backend.
 
-.. GENERATED FROM PYTHON SOURCE LINES 26-49
+.. GENERATED FROM PYTHON SOURCE LINES 28-51
 
 .. code-block:: Python
 
@@ -72,13 +74,13 @@ The run takes about ten seconds on the reference backend.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 50-53
+.. GENERATED FROM PYTHON SOURCE LINES 52-55
 
 The crystal: optmat's BBO index for each ray, and a model tensor in the contracted
 (Voigt) form of the principal frame, in m/V: ``d22`` with ``d21 = d16 = -d22``. The
 medium refuses a tensor that is not fully symmetric beyond the stated tolerance.
 
-.. GENERATED FROM PYTHON SOURCE LINES 53-67
+.. GENERATED FROM PYTHON SOURCE LINES 55-69
 
 .. code-block:: Python
 
@@ -103,14 +105,14 @@ medium refuses a tensor that is not fully symmetric beyond the stated tolerance.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 68-72
+.. GENERATED FROM PYTHON SOURCE LINES 70-74
 
 The phase-matching angle. At ``phi = 90°`` the ordinary wave is polarised along
 principal axis 1, where this tensor drives the extraordinary harmonic with
 ``d_eff = d22 cos(theta)``. The helper returns the angle from principal axis 3 and
 the walk-off of each wave.
 
-.. GENERATED FROM PYTHON SOURCE LINES 72-86
+.. GENERATED FROM PYTHON SOURCE LINES 74-88
 
 .. code-block:: Python
 
@@ -141,14 +143,14 @@ the walk-off of each wave.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 87-91
+.. GENERATED FROM PYTHON SOURCE LINES 89-93
 
 The run: a 64-column line of half-width 100 µm (3.1 µm spacing), a 20 µm waist on the
 ordinary branch, 200 µm of crystal. The laboratory ``x`` axis lies in the plane of
 the wave normal and the optic axis, so the walk-off is along ``x``. The launch's
 energy is per metre of ``y``.
 
-.. GENERATED FROM PYTHON SOURCE LINES 91-124
+.. GENERATED FROM PYTHON SOURCE LINES 93-125
 
 .. code-block:: Python
 
@@ -182,7 +184,6 @@ energy is per metre of ``y``.
             stats=StatsSpec(names=("energy", "branch_energy")),
         ),
         mask_warning=1e-3,  # illustrative
-        launch_budget=1e-6,  # illustrative
     )
 
 
@@ -192,14 +193,14 @@ energy is per metre of ``y``.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 125-129
+.. GENERATED FROM PYTHON SOURCE LINES 126-130
 
 The construction report states what the grid admits before the run. The degeneracy
 cone, the widest wave-normal angle the grid and the mask admit, is set here by the
 grid's spacing at the lowest active frequency; the optic axis must lie outside it by
 the angular margin.
 
-.. GENERATED FROM PYTHON SOURCE LINES 129-138
+.. GENERATED FROM PYTHON SOURCE LINES 130-139
 
 .. code-block:: Python
 
@@ -221,18 +222,18 @@ the angular margin.
  .. code-block:: none
 
     cone 14.4 deg; optic axis 29.2 deg from z; clearance 11.9 deg after the angular margin
-    launch: removed share 2.3e-22
+    launch: removed share 6.9e-24
 
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 139-142
+.. GENERATED FROM PYTHON SOURCE LINES 140-143
 
 The run, and its harmonic. The branches are ordered slow first: the ordinary wave is
 the slower at both the pump and the harmonic here, so branch 0 holds the pump and
 branch 1, the extraordinary branch, the harmonic.
 
-.. GENERATED FROM PYTHON SOURCE LINES 142-146
+.. GENERATED FROM PYTHON SOURCE LINES 143-147
 
 .. code-block:: Python
 
@@ -253,7 +254,7 @@ branch 1, the extraordinary branch, the harmonic.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 147-152
+.. GENERATED FROM PYTHON SOURCE LINES 148-153
 
 The laboratory field at the exit nodes, branch by branch, from the record's
 synthesis recipe (:doc:`/guide/results/output`): the kernel's amplitudes ``a``, then
@@ -261,7 +262,7 @@ synthesis recipe (:doc:`/guide/results/output`): the kernel's amplitudes ``a``, 
 transverse wavenumbers ``q_c``. Equal-flux amplitudes give a fluence proportional to
 ``sum |a(x)|^2`` over the bins of each branch.
 
-.. GENERATED FROM PYTHON SOURCE LINES 152-158
+.. GENERATED FROM PYTHON SOURCE LINES 153-159
 
 .. code-block:: Python
 
@@ -278,13 +279,13 @@ transverse wavenumbers ``q_c``. Equal-flux amplitudes give a fluence proportiona
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 159-162
+.. GENERATED FROM PYTHON SOURCE LINES 160-163
 
 The closed form: the extraordinary harmonic's walk-off ``rho`` at ``theta``,
 ``tan(rho) = n_e(theta)^2 (1 / n_e^2 - 1 / n_o^2) sin(2 theta) / 2`` with the indices
 at ``2 omega``, from the same optmat models.
 
-.. GENERATED FROM PYTHON SOURCE LINES 162-179
+.. GENERATED FROM PYTHON SOURCE LINES 163-180
 
 .. code-block:: Python
 
@@ -319,7 +320,7 @@ at ``2 omega``, from the same optmat models.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 180-186
+.. GENERATED FROM PYTHON SOURCE LINES 181-187
 
 The harmonic's centre agrees with ``tan(rho) L / 2`` to about one part in a thousand
 (printed above). The closed form leaves out diffraction (the crystal is under a tenth
@@ -328,7 +329,7 @@ band; the run includes both. The harmonic grows along the crystal and comes out
 displaced towards ``+x``, away from the optic axis, which leans towards ``-x``; the
 pump does not move.
 
-.. GENERATED FROM PYTHON SOURCE LINES 186-202
+.. GENERATED FROM PYTHON SOURCE LINES 187-203
 
 .. code-block:: Python
 
@@ -360,7 +361,7 @@ pump does not move.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 203-208
+.. GENERATED FROM PYTHON SOURCE LINES 204-209
 
 Related reading
 ---------------
@@ -371,7 +372,7 @@ file and its readers.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 7.935 seconds)
+   **Total running time of the script:** (0 minutes 7.894 seconds)
 
 
 .. _sphx_glr_download_auto_tutorials_free_space_plot_13_crystal_shg.py:

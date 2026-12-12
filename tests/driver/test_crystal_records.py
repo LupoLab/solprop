@@ -212,8 +212,9 @@ def test_crystal_summary_states_the_crystal(kind):
     beam = simulation.crystal.launch.members[0].beam  # pyright: ignore[reportOptionalMemberAccess]
     budget = simulation.crystal.launch_budget  # pyright: ignore[reportOptionalMemberAccess]
     assert rows["launch"] == (
-        f"ordinary branch: {beam!r}; energies read in {unit}; launch budget "
-        f"{budget!r} of a member's field norm"
+        f"ordinary branch: {beam!r}; energies read in {unit}, each member rescaled "
+        f"to its request; launch budget in force {budget!r} of a member's in-band "
+        "field norm"
     )
     assert rows["thresholds"] == (
         "cutoff_fraction 0.05, separation_margin 0.001 omega/c, angular_margin 0.05 "
@@ -627,6 +628,10 @@ def test_crystal_resume_refuses_another_configuration(fixed_files, tmp_path):
         with pytest.raises(OutputError, match="cannot be resumed") as error:
             _quietly(simulation, path, resume=True)
         assert field in str(error.value), str(error.value)
+    # The budget in force is keyed: the default (the grid's rounding share) is not
+    # the budget the file was written under, so a resume under it is refused.
+    with pytest.raises(OutputError, match=r"configuration\.launch_budget"):
+        _quietly(_crystal(settings=fixed, launch_budget=0.0), path, resume=True)
     line = tmp_path / "line.h5"
     _quietly(_crystal("line"), line)
     with pytest.raises(OutputError, match="spatial_absorber"):

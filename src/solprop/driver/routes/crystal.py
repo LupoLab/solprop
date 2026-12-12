@@ -190,8 +190,10 @@ class CrystalSpec:
         The mask-share warning level the run and its record use, finite and
         positive, or ``None`` for no warning.
     launch_budget : float
-        The share of a launch member's field norm that may be zeroed off the mask
-        or outside the product box, as stated.
+        The budget in force for a launch member's in-band field norm zeroed off
+        the mask or outside the product box: the larger of the stated
+        `launch_budget` (0.0 by default) and the grid's rounding share
+        (:func:`~solprop.pulses.rounding_share`).
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -812,9 +814,10 @@ class CrystalReport(Displayed):
         The share of the samples of every column in the active band that lie on the
         sample mask, in ``[0, 1]``. Samples outside the active band are not counted.
     launch_removed_share : float
-        The largest share of a launch member's weighted squared field norm zeroed
-        off the mask or outside the product box, spectral content outside the
-        active band included; the launch was not rescaled to make it up.
+        The largest share of a launch member's weighted squared field norm in the
+        active band zeroed off the mask or outside the product box; each member was
+        then rescaled to its requested energy. Spectrum outside the active band is
+        cut and not counted, as on the free-space route.
     launch_condition : float
         The largest 2 x 2 condition number of the ``F_xy`` solves that project a
         laboratory-field member onto the branches; 1.0 when every member is
@@ -831,7 +834,8 @@ class CrystalReport(Displayed):
     thresholds : solprop.crystal.CrystalThresholds
         The thresholds as the caller stated them.
     launch_budget : float
-        The launch budget as the caller stated it.
+        The launch budget in force: the larger of the stated one (0.0 by default)
+        and the grid's rounding share.
 
     Examples
     --------
@@ -930,8 +934,9 @@ class CrystalReport(Displayed):
             ),
             (
                 "launch",
-                f"removed share {self.launch_removed_share:.4g}, launch_budget "
-                f"{self.launch_budget!r} (stated); 2 x 2 condition number "
+                f"removed share {self.launch_removed_share:.4g} of the band's "
+                f"norm, launch budget in force {self.launch_budget:.4g}; rescaled to "
+                "the requested energy; 2 x 2 condition number "
                 f"{self.launch_condition:.4g}",
             ),
             (
@@ -1115,7 +1120,7 @@ def crystal_report(
     ...     thresholds=thresholds,
     ...     settings=SimulationSettings(  # an illustrative tolerance
     ...         backend="numpy_ref", controller=PIController(rtol=1e-6, atol=0.0)),
-    ...     mask_warning=1e-3, launch_budget=1e-6)  # illustrative
+    ...     mask_warning=1e-3)  # illustrative
     >>> report = simulation.crystal_report()
     >>> report.cone.cone, round(report.cone.axes[0][1], 6)  # a plane wave: q = 0
     (0.0, 0.4)
@@ -1648,8 +1653,10 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     mask_warning : float or None
         The mask-share warning level, finite and positive, or ``None`` for none.
     launch_budget : float
-        The launch's budget for content off the mask or outside the box, in
-        ``[0, 1)``: recorded in the run's configuration, as it sets the launch.
+        The launch's budget for in-band content off the mask or outside the box,
+        in ``[0, 1)``; the budget in force, the larger of it and the grid's
+        rounding share, is recorded in the run's configuration, as it sets the
+        launch.
     frame : solprop.crystal.CrystalFrame or None
         The moving frame, or ``None`` for the default above.
     absorber : solprop.boundaries.Absorber, False or None
@@ -1736,7 +1743,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         spatial_absorber=_transverse_boundary(space, settings),
         launch_state=realised,
         mask_warning=level,
-        launch_budget=float(launch_budget),
+        launch_budget=realised.budget,
     )
     simulation = cls(
         grid,
@@ -1746,7 +1753,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         settings=settings,
         configuration={
             "energy_unit": _ENERGY_UNITS[kind],
-            "launch_budget": float(launch_budget),
+            "launch_budget": realised.budget,
         },
         crystal=spec,
     )
@@ -2228,7 +2235,7 @@ def launch_text(launch: CrystalLaunch, energy_unit: str, budget: float) -> str:
     energy_unit : str
         The unit a member's requested energy is read in on the run's grid.
     budget : float
-        The launch budget, a share of a member's field norm.
+        The launch budget in force, a share of a member's in-band field norm.
 
     Returns
     -------
@@ -2242,8 +2249,8 @@ def launch_text(launch: CrystalLaunch, energy_unit: str, budget: float) -> str:
         for member in launch.members
     )
     return (
-        f"{members}; energies read in {energy_unit}; launch budget {budget!r} of a "
-        "member's field norm"
+        f"{members}; energies read in {energy_unit}, each member rescaled to its "
+        f"request; launch budget in force {budget!r} of a member's in-band field norm"
     )
 
 

@@ -71,7 +71,7 @@ LINE = LineGrid(300e-6, 64)
 """A 600 um line of 64 samples (spacing 9.4 um): cone 0.134 rad on GRID."""
 
 BUDGET = 1e-6
-"""The launch budget (a test value): a 30 fs pulse leaks 1.9e-9 out of GRID's band."""
+"""The launch budget (a test value), stated so that the report's reading of it shows."""
 
 OMEGA = 2.0 * math.pi * C / 1e-6
 """The section 4.6 crystal's pump, rad/s: 1 um, its harmonic at 500 nm."""
@@ -705,7 +705,8 @@ def test_report_admitted_share_against_the_mask():
 
 def test_report_launch_of_a_labelled_member():
     # A labelled member is placed on its branch without a solve: condition 1.0. The
-    # removed share is the launch's, here GRID's spectral leak of a 30 fs pulse.
+    # removed share is the launch's, here the 60 um beam's rounding-level tail
+    # outside the box; the budget reported is the one in force, here the stated one.
     simulation = _line()
     report = simulation.crystal_report()
     crystal = simulation.crystal
@@ -934,7 +935,8 @@ def test_report_text_states_each_reading_beside_its_threshold():
         "gauge": "at sign_bound 0.5 (stated)",
         "birefringence": "birefringence_tolerance 0.0001 (stated)",
         "admitted": "100 % of the active band's samples",
-        "launch": f"launch_budget {BUDGET!r} (stated)",
+        "launch": f"launch budget in force {BUDGET:.4g}; rescaled to the requested "
+        "energy",
         "phase matching": "not requested",
     }
     flat = " ".join(text.split())

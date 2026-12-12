@@ -12,8 +12,9 @@ up a run, what the run reports, and the limits of the model as built. The
 [type I SHG tutorial](../../auto_tutorials/free_space/plot_13_crystal_shg.rst) runs a
 complete case on a line and compares the harmonic's walk-off with its closed form.
 
-Every threshold of the route, the controller's tolerance, the mask-warning level and the
-launch budget are stated by the caller: **none has a default**. The values in the
+Every threshold of the route, the controller's tolerance and the mask-warning level are
+stated by the caller: **none has a default**. The launch budget has one, the rounding
+level the free-space route's launch allows ([below](#the-launch)). The values in the
 examples on this page are illustrative for those examples, not recommendations.
 
 ## What the route solves
@@ -75,7 +76,8 @@ A run needs a medium, an orientation, the grids, a launch and the thresholds:
   ([below](#thresholds-have-no-defaults)).
 - **The settings**: `backend="numpy_ref"` and a stated `controller`; the crystal row of
   the [route defaults](../numerics/choosing-a-stepper.md#the-defaults) holds no tolerance.
-  `mask_warning` (a level, or `None` for never) and `launch_budget` are required keywords.
+  `mask_warning` (a level, or `None` for never) is a required keyword; `launch_budget`
+  is optional ([below](#the-launch)).
 
 This builds and runs type I second-harmonic generation on a plane wave, with optmat's
 BBO indices (Tamošauskas *et al.*,
@@ -157,7 +159,6 @@ simulation = Simulation.from_crystal(
         stats=StatsSpec(names=("energy", "branch_energy", "mask_shares")),
     ),
     mask_warning=1e-3,  # illustrative
-    launch_budget=1e-6,  # illustrative
 )
 output = simulation.run(progress="none")
 print(f"theta {math.degrees(match.theta):.2f} deg")
@@ -199,29 +200,38 @@ operator, so that an extraordinary beam's waist lands displaced by its walk-off 
 the distance between the waist and the launch plane. `tilt` is the internal wave-normal
 angle, applied with each branch's own $k_z$. The launch lies inside the crystal: no Fresnel factor is applied.
 
-**The launch budget.** Content off the sample mask or outside the product box is zeroed
-and **not** made up: the beam's transverse tails beyond the box, and its spectrum outside
-the active band. A member whose removed share exceeds `launch_budget` is refused,
-with a remedy that names the band or the transverse sampling. Each member's launched
-energy is its request less its own removed share; the
-[construction report](#the-construction-report) gives the largest as
-`launch_removed_share`. For a Gaussian, if the share of its squared norm beyond the box,
-and beyond the window, is $\operatorname{erfc}(a)$ on each axis, the grid needs about
-$2a^2/(f\pi)$ samples per axis at product margin $f$: for example about 32 at $f=0.5$ for
-a share of 1e-12. The window is checked separately: a beam whose launch-plane fluence
-exceeds 1e-6 of its peak at the window's edge is refused. A pulse whose spectrum the
-band truncates needs a budget at least as large as its leak. The budget judges the
-**active** band, which reaches beyond the requested wavelength limits: content between a
-requested limit and the active band's edge is launched, then removed in flight by the
-spectral collar, whose removal `absorbed_energy` does not integrate. A 390 nm, 30 fs
-pulse on a grid requested from 400 nm to 2 µm is admitted with a removed share of 4e-19,
-and then keeps 0.236 of its energy over 100 µm. Keep the pulse's spectrum inside the
+**The launch budget.** The launch is built as the free-space route builds
+{py:class}`~solprop.pulses.SpatialPulse`: what the grid and the mask cannot hold is
+zeroed, and then each member is rescaled to its requested energy. Spectrum outside the
+active band is cut and rescaled away, as on the free-space route, and not judged. The
+transverse content off the sample mask or outside the product box is judged: its share of
+the member's in-band norm may not exceed the budget in force, the larger of
+`launch_budget` and the rounding share $8\,n_{\rm columns}n_\omega\epsilon$ the forming
+transforms leave ({py:func}`~solprop.pulses.rounding_share`, the free-space route's own
+allowance). The default, `launch_budget=0.0`, admits that rounding only; a member above
+the budget is refused, with a remedy that names the transverse sampling or the mask, and
+a larger budget may be stated. The
+[construction report](#the-construction-report) gives the largest share as
+`launch_removed_share`, and the budget in force. For a Gaussian, if the share of its
+squared norm beyond the box, and beyond the window, is $\operatorname{erfc}(a)$ on each
+axis, the grid needs about $2a^2/(f\pi)$ samples per axis at product margin $f$: for
+example about 32 at $f=0.5$ for a share of 1e-12. On a 16-sample line no Gaussian fits
+the default: a 120 µm waist on a 600 µm window leaves 2.5e-7 outside the box. The window
+is checked separately: a beam whose launch-plane fluence exceeds 1e-6 of its peak at the
+window's edge is refused. The launch cuts at the **active** band, which reaches beyond
+the requested wavelength limits: content between a requested limit and the active
+band's edge is launched, then removed in flight by the spectral collar, whose removal
+`absorbed_energy` does not integrate. A 390 nm, 30 fs
+pulse on a grid requested from 400 nm to 2 µm, almost wholly inside the active band, is
+admitted and then kept 0.236 of its energy over 100 µm (measured as the launch was first
+built). Keep the pulse's spectrum inside the
 requested limits.
 
 ## Thresholds have no defaults
 
 SEP 8's Appendix E lists the tolerances, margins and bounds its rules use without giving
-a value, and none has one yet. A crystal run states each. The construction report prints
+a value, and none has one yet. A crystal run states each; the launch budget alone has a
+default, the free-space route's rounding level. The construction report prints
 the cutoff fraction, angular margin, sign bound, band samples, birefringence tolerance and
 launch budget beside the readings they limit; the table's last column says where each
 other one shows. What each decides:
@@ -239,7 +249,7 @@ other one shows. What each decides:
 | `symmetry_tolerance` (of the medium) | The largest departure from full symmetry accepted in the tensor | relative | not in the report; a tensor beyond it is refused |
 | `tangential_fraction` (of phase matching) | Whether a critical point of $\Delta k$ is a tangential zero, as a fraction of $\pi/L$ (§5.4) | dimensionless | the kind of each zero |
 | `mask_warning` | The level of the in-band off-mask ratio $r_2$ of the polarisation above which the run warns once, in its log, or `None` | dimensionless | not in the report; the `mask_shares` statistic |
-| `launch_budget` | The share of a launch member's norm that may be zeroed | dimensionless | `launch_removed_share` |
+| `launch_budget` | The share of a launch member's in-band norm that may be zeroed off the mask or outside the box; default 0.0, leaving the rounding share in force | dimensionless | `launch_removed_share` and the budget in force |
 | the controller's `rtol`, `atol` | The step error; no tolerance is qualified on this route (SEP 8 Q9) | — | not in the report; the run's step history |
 
 `mask_shares` ([statistics](../results/statistics-catalogue.md#the-crystal-route)) is the
@@ -279,7 +289,9 @@ is in {ref}`the SEP's measurements <sep-0008-measurements>`.
 
 What to watch: the launch budget. Test beams of waist 2.5 grid spacings had a removed share
 of at least 4.6e-6 on a line and 1.4e-6 on a Cartesian grid, more than a budget of 1e-6
-admits: a narrow beam needs a wider margin or a finer grid. The medium's
+admits, and far more than the default: a narrow beam needs a wider margin or a finer
+grid. (Those shares were measured as the launch was first built, when the share also
+counted spectrum outside the band.) The medium's
 `symmetry_tolerance` has not been measured.
 
 ## The construction report
@@ -314,9 +326,10 @@ print(report)
 - **Least birefringence** over the band samples, beside `birefringence_tolerance`. The
   degeneracy check also searches between the samples; this reading does not.
 - **Admitted share**: the share of the active band's samples on the mask.
-- **Launch**: the removed share, the largest of any member, out-of-band spectrum
-  included and not made up; and the largest 2 × 2 condition number of a laboratory-field
-  member's projection, 1 when every member is labelled.
+- **Launch**: the removed share of the band's norm, the largest of any member, and the
+  budget in force; each member was rescaled to its requested energy. Also the largest
+  2 × 2 condition number of a laboratory-field member's projection, 1 when every member
+  is labelled.
 - **Phase matching**, when asked: the zeros of
   {py:func}`~solprop.crystal.phase_matching.crystal_phase_matching` over the run's length, with their
   angle `theta` from principal axis 3 at the given `phi`, whatever the run's orientation,
@@ -504,7 +517,6 @@ def build(space, thresholds):
             controller=PIController(rtol=1e-6, atol=0.0),  # illustrative
         ),
         mask_warning=None,
-        launch_budget=1e-6,  # illustrative
     )
 
 

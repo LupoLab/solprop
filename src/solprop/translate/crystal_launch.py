@@ -60,19 +60,23 @@ kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisf
    a y tilt or displacement on a line, and an aligned beam whose launch-plane
    fluence reaches the window's edge (above ``1e-6`` of its peak, read on the
    branch amplitudes).
-5. The share of the member's weighted squared field norm
-   ``sum_c w_c sum_b w_b sum_pol |.|^2`` (``w_b`` the field grid's energy weights)
-   over every bin that lies off ``M`` or outside
-   the box (``w_c`` the column weight; the labelled member's field at the launch
-   plane, or the laboratory ``E_x``, ``E_y`` at the waist, whose share the diagonal
-   `propz` and displacement do not change), which is then zeroed. The launch is
-   refused above `launch_budget`, a threshold the caller states (SEP 8 section 5.5
-   refuses a launch with content outside the sample mask and sets no level), or
-   above the rounding budget ``8 n_columns n_omega eps`` if that is larger: the
-   transforms that formed the beam leave a few rounding units of its norm per bin
-   they sum (the budget :meth:`~solprop.pulses.SpatialPulse.build` applies to
-   nonpropagating columns), which is never refused. A Gaussian of waist ``w`` (the
-   1/e^2 intensity radius, so ``|E(q)|^2 ~ exp(-q^2 w^2 / 2)``) puts about
+5. What the grid and the mask cannot hold is zeroed: every sample off ``M`` or
+   outside the product box. A sample outside the active band is off ``M`` (SEP 8
+   section 4.5), so a spectrum reaching beyond the band is cut there, as
+   :meth:`~solprop.pulses.SpatialPulse.build` cuts it on the free-space route; that
+   part is not judged. The transverse part is: the share of the member's weighted
+   squared field norm ``sum_c w_c sum_b w_b sum_pol |.|^2`` (``w_b`` the field
+   grid's energy weights, ``w_c`` the column weight) on the samples of the active
+   band that lie off ``M`` or outside the box, over the same sum on every sample of
+   the band (the labelled member's field at the launch plane, or the laboratory
+   ``E_x``, ``E_y`` at the waist, whose share the diagonal `propz` and displacement
+   do not change). The launch is refused when that share exceeds the budget in
+   force: ``max(launch_budget, 8 n_columns n_omega eps)``, the second term
+   :func:`~solprop.pulses.rounding_share`, the share of its norm the forming
+   transforms may leave there in rounding, which
+   :meth:`~solprop.pulses.SpatialPulse.build` allows in its nonpropagating columns
+   (the default `launch_budget` of 0 leaves exactly it). A Gaussian of waist ``w``
+   (the 1/e^2 intensity radius, so ``|E(q)|^2 ~ exp(-q^2 w^2 / 2)``) puts about
    ``erfc(Q w / sqrt(2))`` of its norm beyond the box's half-width
    ``Q = product_margin pi / dx`` on each sampled axis, the continuum's value (the
    sampled sum is smaller where the spacing in ``q``, ``2 pi / (n dx)``, is not
@@ -83,16 +87,12 @@ kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisf
    at each kept sample, ``F_xy`` the ``x`` and ``y`` rows of the field map, solved in
    batches of at most :data:`~solprop.translate.crystal.TILE_SAMPLES` samples, with
    the largest 2 x 2 condition number recorded.
-6. The scale: the member's requested energy, its temporal pulse's
-   ``fourier.energy_omega``, times one less the removed share, over
-   ``(eps0 c / 2) sum w_c w_b |a|^2``, with ``w_c`` the grid's spectral weights and
-   ``w_b`` the field grid's energy weights. What was zeroed is not made up: the
-   launched energy is the request less the removed share of it. For a labelled
-   member this is the energy of its field before the zeroing, scaled to the
-   request. A sample outside the active band is off ``M`` (SEP 8 section 4.5), so
-   a pulse whose spectrum reaches beyond the band is judged by the budget too,
-   where :meth:`~solprop.pulses.SpatialPulse.build` on the free-space route cuts it
-   at the band and launches the rest at the full request.
+6. The scale, after the zeroing, as :meth:`~solprop.pulses.SpatialPulse.build`
+   scales after its hard mask: the member's requested energy, its temporal pulse's
+   ``fourier.energy_omega``, over ``(eps0 c / 2) sum w_c w_b |a|^2``, so that each
+   member's launched energy is its request: J/m^2 on the plane wave, J/m (per metre
+   of ``y``) on a line, J on a Cartesian grid. A member with no light left is
+   refused.
 
 The members are then summed; each is normalised alone, so two members on one branch
 with overlapping spectra interfere, and their energies do not simply add.
@@ -138,6 +138,7 @@ from solprop.pulses import (
     SpatialPulse,
     beam_is_moved,
     reaches_window_edge,
+    rounding_share,
 )
 from solprop.spatial import SpatialMedium
 from solprop.translate.crystal import (
@@ -149,11 +150,6 @@ from solprop.translate.crystal import (
 from solprop.translate.masks import build_masks
 
 __all__ = ["LaunchState", "crystal_launch_state", "launch_budget_refusal"]
-
-_ROUNDING_UNITS: Final = 8
-"""Rounding units of a beam's norm per summed bin the forming transforms may leave
-off the mask or box: :meth:`~solprop.pulses.SpatialPulse.build`'s budget for
-nonpropagating columns, a rounding constant and not a threshold."""
 
 _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 """The root of each root-order label."""
@@ -170,18 +166,20 @@ class LaunchState(NamedTuple):
         sample mask and outside the product box.
     removed_share : float
         The largest share, over the members, of a member's weighted squared field
-        norm that was zeroed off the mask or outside the box; at most the launch
-        budget, or the rounding budget ``8 n_columns n_omega eps`` if that is
-        larger. Each member's launched energy is its request times one less its
-        own share.
+        norm in the active band that was zeroed off the mask or outside the box;
+        at most `budget`. Each member was then rescaled to its requested energy.
     condition : float
         The largest 2 x 2 condition number of ``F_xy`` used to project a
         laboratory-field member; 1.0 if there is none.
+    budget : float
+        The budget in force: the larger of the stated launch budget and
+        :func:`~solprop.pulses.rounding_share` of the grid.
     """
 
     state: Complex[np.ndarray, "n_modes 2 n_omega"]
     removed_share: float
     condition: float
+    budget: float
 
 
 def crystal_launch_state(
@@ -193,7 +191,7 @@ def crystal_launch_state(
     *,
     frame: CrystalFrame,
     thresholds: CrystalThresholds,
-    launch_budget: float,
+    launch_budget: float = 0.0,
     plane_normal_axis: int | None = None,
 ) -> LaunchState:
     """Return a crystal launch's branch amplitudes on a run's grid (SEP 8 5.2; V-G4).
@@ -223,11 +221,14 @@ def crystal_launch_state(
         delay of `propz`'s operator.
     thresholds : CrystalThresholds
         The run's thresholds (SEP 8 Appendix E).
-    launch_budget : float
-        The largest share of a member's weighted squared field norm that may lie
-        off the mask or outside the box, to be zeroed; finite, in ``[0, 1)``. It has
-        no default: SEP 8 sets no level (module docstring, step 5, for sizing a
-        grid against it).
+    launch_budget : float, optional
+        The largest share of a member's weighted squared field norm in the active
+        band that may lie off the mask or outside the box, to be zeroed before the
+        member is rescaled to its request; finite, in ``[0, 1)``. The budget in
+        force is the larger of it and :func:`~solprop.pulses.rounding_share`, so
+        the default, 0.0, admits rounding only, as
+        :meth:`~solprop.pulses.SpatialPulse.build` does (module docstring, step 5,
+        for sizing a grid against it).
     plane_normal_axis : int or None, optional
         For a biaxial crystal whose laboratory ``z`` lies along a principal axis,
         the principal axis (1, 2 or 3) normal to the principal plane its labels
@@ -245,10 +246,11 @@ def crystal_launch_state(
     TranslationError
         If the grid is an envelope grid; if a member's beam does not suit the
         transverse grid (a temporal pulse on a line or Cartesian grid, a
-        :class:`~solprop.pulses.SpatialPulse` on the plane wave); if an aligned
-        beam reaches the window's edge at the launch plane; if a member puts more
-        than `launch_budget` of its norm off the mask or outside the box,
-        naming the share and the budget; if `launch_budget` is not finite and in
+        :class:`~solprop.pulses.SpatialPulse` on the plane wave); if a member's
+        carrier lies outside the grid's frequency axis; if an aligned beam reaches
+        the window's edge at the launch plane; if a member puts more than the
+        budget in force of its in-band norm off the mask or outside the box, naming
+        the share and the budget; if `launch_budget` is not finite and in
         ``[0, 1)``; or if a member puts no light on the mask in the box.
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`,
@@ -291,8 +293,7 @@ def crystal_launch_state(
     ...     CrystalLaunch.ordinary(pulse), grid, PlaneWaveGrid(), medium,
     ...     CrystalOrientation.from_wave_normal(0.4, 0.0),
     ...     frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
-    ...     thresholds=thresholds,
-    ...     launch_budget=1e-6)  # an illustrative value: SEP 8 sets none
+    ...     thresholds=thresholds)
     >>> state = realised.state
     >>> int(np.count_nonzero(state[:, 1]))  # the ordinary wave is the slow one here
     0
@@ -312,18 +313,13 @@ def crystal_launch_state(
     )
     kept = tables.admitted & box[:, None]
     column_weight = np.asarray(space.spectral_weights, dtype=np.float64)
-    rounding = _ROUNDING_UNITS * space.n_columns * grid.n_omega * np.finfo(float).eps
-    budget = max(float(launch_budget), rounding)
+    budget = max(float(launch_budget), rounding_share(space.n_columns, grid.n_omega))
+    band = np.asarray(build_masks(grid).active_mask) & (np.asarray(grid.omega) > 0.0)
     index = _largest_index(medium, grid)
     state = np.zeros((space.n_columns, 2, grid.n_omega), dtype=np.complex128)
     removed, condition = 0.0, 1.0
     bins = np.arange(grid.n_omega)
     for member in launch.members:
-        # A spatial beam's shape is built on the band alone, so the pulse's own
-        # share outside it is measured from its temporal spectrum and joins the
-        # transverse share: every kind judges and removes it alike.
-        spectral = _spectral_share(member.beam, grid)
-        _refuse_share(spectral, budget, member, spectral=spectral, outside=0.0)
         formed = _shape(member, grid, space, index)
         beam = member.beam
         # A spatial beam lies on a FreeGrid: _refuse_grids keeps the plane wave's
@@ -347,32 +343,14 @@ def crystal_launch_state(
                 formed = _recentred(formed * carry[:, None, :], free)
             if spatial is not None:
                 formed = _aligned(formed, spatial, free, tables.k_z[0, root, bins])
-            share = _joined(
-                formed, keep, grid, column_weight, spectral=spectral, spatial=spatial
-            )
-            _refuse_share(
-                share,
-                budget,
-                member,
-                spectral=spectral,
-                outside=_outside_box(
-                    formed, box, grid, column_weight, share=share, budget=budget
-                ),
+            share = _judged(
+                formed, keep, band, box, grid, column_weight, budget, member
             )
             amplitudes = np.zeros_like(state)
             amplitudes[:, root, bins] = np.where(keep, formed[:, 0, :], 0.0)
         else:
-            share = _joined(
-                formed, keep, grid, column_weight, spectral=spectral, spatial=spatial
-            )
-            _refuse_share(
-                share,
-                budget,
-                member,
-                spectral=spectral,
-                outside=_outside_box(
-                    formed, box, grid, column_weight, share=share, budget=budget
-                ),
+            share = _judged(
+                formed, keep, band, box, grid, column_weight, budget, member
             )
             formed = np.where(keep[:, None, :], formed, 0.0)
             amplitudes, member_condition = _projected(formed, tables, keep)
@@ -387,8 +365,8 @@ def crystal_launch_state(
         if aligned:
             _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
         removed = max(removed, share)
-        state += _scaled(amplitudes, member, grid, column_weight, 1.0 - share)
-    return LaunchState(state, removed, condition)
+        state += _scaled(amplitudes, member, grid, column_weight)
+    return LaunchState(state, removed, condition, budget)
 
 
 def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:
@@ -436,7 +414,8 @@ def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
     """Refuse a member whose carrier lies beyond the grid's frequency axis.
 
     Built on the grid's time samples, such a carrier aliases to a lower frequency,
-    which can lie inside the active band and pass the launch budget.
+    which can lie inside the active band, and would be launched there at the full
+    request.
     """
     omega = np.asarray(grid.omega)
     lowest, highest = float(np.min(omega)), float(np.max(omega))
@@ -692,137 +671,87 @@ def _check_budget(launch_budget: object) -> None:
         raise TranslationError(reason)
 
 
-def _outside_box(
+def _judged(  # noqa: PLR0917 - a private helper called positionally
     formed: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    keep: Bool[np.ndarray, "n_modes n_omega"],
+    band: Bool[np.ndarray, " n_omega"],
     box: Bool[np.ndarray, " n_modes"],
     grid: TimeGrid,
     column_weight: Float[np.ndarray, " n_modes"],
-    *,
-    share: float,
     budget: float,
+    member: LaunchMember,
 ) -> float:
-    """Return the share of a member's formed field outside the product box.
+    """Return a member's in-band share off `keep`, refusing it above `budget`.
 
-    Formed only for a member about to be refused, whose remedy it chooses; 0.0
-    otherwise.
+    The share of the box's outside is formed only for a refused member, whose remedy
+    it chooses.
     """
-    if share <= budget:
-        return 0.0
-    inside = np.broadcast_to(box[:, None], (box.size, grid.n_omega))
-    return _removed_share(formed, inside, grid, column_weight)
+    share = _removed_share(formed, keep, band, grid, column_weight)
+    if share > budget:
+        inside = np.broadcast_to(box[:, None], keep.shape)
+        outside = _removed_share(formed, inside, band, grid, column_weight)
+        _refuse_share(share, budget, member, outside=outside)
+    return share
 
 
 def _refuse_share(
-    share: float,
-    budget: float,
-    member: LaunchMember,
-    *,
-    spectral: float,
-    outside: float,
+    share: float, budget: float, member: LaunchMember, *, outside: float
 ) -> None:
     """Refuse a member that puts more than the budget off the mask or box.
 
-    `spectral` is the part of `share` outside the active band, `outside` the share of
-    the formed field outside the product box. The remedy is the band's when
-    `spectral` is at least half the share; else the box's when `outside` is at least
-    half the rest; else the mask's, whose samples inside the box the cutoff fraction
-    or the separation margin remove.
+    `outside` is the share of the formed field's in-band norm outside the product
+    box. The remedy is the box's when `outside` is at least half the share; else the
+    mask's, whose samples inside the box the cutoff fraction or the separation
+    margin remove.
     """
-    if share > budget:
-        transverse = share - spectral
-        if 2.0 * spectral >= share:
-            remedy = (
-                f"{spectral:.3e} of it lies outside the field grid's active band: "
-                "widen the band (the grid's wavelength limits) or move the pulse's "
-                "spectrum inside it"
-            )
-        elif 2.0 * outside >= transverse:
-            remedy = (
-                f"{outside:.3e} of it lies outside the product box: sample each "
-                "transverse axis more finely, widen the waist against the spacing, "
-                "or raise product_margin (a Gaussian of waist w puts about "
-                "erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per axis); "
-                "a tilt moves the beam's spectrum towards the box's edge, so reduce "
-                "it"
-            )
-        else:
-            remedy = (
-                f"{outside:.3e} of it lies outside the product box and the rest on "
-                "samples inside it that the mask removes: a branch is cut off "
-                "there (the cutoff fraction, or a crowded or evanescent sample), "
-                "which a tilt beyond the branch's reach under the mask also meets; "
-                "lower cutoff_fraction (the construction report gives each "
-                "branch's reach) or reduce the tilt, as finer sampling does not "
-                "help"
-            )
-        msg = (
-            f"the launch member {_name(member)} puts {share:.3e} of its field norm "
-            "off the sample mask (outside the active band, below cutoff, crowded "
-            "or evanescent) or outside the product box, above the launch budget of "
-            f"{budget:.3e}: {remedy}"
+    if 2.0 * outside >= share:
+        remedy = (
+            f"{outside:.3e} of it lies outside the product box: sample each "
+            "transverse axis more finely, widen the waist against the spacing, "
+            "or raise product_margin (a Gaussian of waist w puts about "
+            "erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per axis); "
+            "a tilt moves the beam's spectrum towards the box's edge, so reduce "
+            "it; or state a larger launch_budget"
         )
-        raise TranslationError(msg)
-
-
-def _spectral_share(beam: SpatialPulse | Pulse, grid: TimeGrid) -> float:
-    """Return the share of a beam's temporal spectrum outside the active band.
-
-    ``sum_b w_b |E_b|^2`` over the bins off the band of
-    :func:`~solprop.translate.masks.build_masks`, over the same sum on every bin, with
-    ``w_b`` the field grid's energy weights; zero for a pulse with no spectrum.
-    """
-    temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
-    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
-    power = np.sum(np.abs(np.reshape(temporal, (-1, grid.n_omega))) ** 2, axis=0)
-    norm = weights * power
-    total = float(np.sum(norm))
-    if total == 0.0:
-        return 0.0
-    band = np.asarray(build_masks(grid).active_mask)
-    return float(np.sum(norm[~band])) / total
-
-
-def _joined(
-    formed: Complex[np.ndarray, "n_modes n_pol n_omega"],
-    keep: Bool[np.ndarray, "n_modes n_omega"],
-    grid: TimeGrid,
-    column_weight: Float[np.ndarray, " n_modes"],
-    *,
-    spectral: float,
-    spatial: SpatialPulse | None,
-) -> float:
-    """Return a member's removed share of its whole requested norm.
-
-    A temporal pulse's field holds its whole spectrum, so its share off `keep`
-    already counts the band. A spatial beam's shape is built on the band alone: its
-    share off `keep` is of the in-band part, ``1 - spectral`` of the whole, and the
-    two join as ``1 - (1 - spectral)(1 - transverse)``, summed term by term.
-    """
-    transverse = _removed_share(formed, keep, grid, column_weight)
-    if spatial is None:
-        return transverse
-    # The product expanded: 1 - (1 - a)(1 - b) would round a share of 1e-12 away.
-    return spectral + transverse - spectral * transverse
+    else:
+        remedy = (
+            f"{outside:.3e} of it lies outside the product box and the rest on "
+            "samples inside it that the mask removes: a branch is cut off "
+            "there (the cutoff fraction, or a crowded or evanescent sample), "
+            "which a tilt beyond the branch's reach under the mask also meets; "
+            "lower cutoff_fraction (the construction report gives each "
+            "branch's reach) or reduce the tilt, as finer sampling does not "
+            "help"
+        )
+    msg = (
+        f"the launch member {_name(member)} puts {share:.3e} of its field norm in "
+        "the active band off the sample mask (below cutoff, crowded or evanescent) "
+        f"or outside the product box, above the launch budget of {budget:.3e}: "
+        f"{remedy}"
+    )
+    raise TranslationError(msg)
 
 
 def _removed_share(
     field: Complex[np.ndarray, "n_modes n_pol n_omega"],
     keep: Bool[np.ndarray, "n_modes n_omega"],
+    band: Bool[np.ndarray, " n_omega"],
     grid: TimeGrid,
     column_weight: Float[np.ndarray, " n_modes"],
 ) -> float:
-    """Return the share of the weighted squared norm off `keep`, over every bin.
+    """Return the share of the weighted squared norm in `band` that lies off `keep`.
 
-    ``sum_c w_c sum_b w_b sum_pol |field|^2``, with ``w_b`` the field grid's energy
-    weights: a sample outside the active band is off the mask (SEP 8 section 4.5).
-    Zero for a field with no norm.
+    ``sum_c w_c sum_b w_b sum_pol |field|^2`` over the bins of `band`, with ``w_b``
+    the field grid's energy weights, as :meth:`~solprop.pulses.SpatialPulse.build`
+    judges its nonpropagating columns against its in-band norm: what lies outside
+    the band is cut and not judged. Zero for a field with no norm there.
     """
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
     norm = column_weight[:, None] * weights[None, :] * np.sum(np.abs(field) ** 2, 1)
-    total = float(np.sum(norm))
+    total = float(np.sum(norm[:, band]))
     if total == 0.0:
         return 0.0
-    return float(np.sum(norm[~keep])) / total
+    return float(np.sum(norm[~keep & band[None, :]])) / total
 
 
 def _projected(
@@ -855,9 +784,8 @@ def _scaled(
     member: LaunchMember,
     grid: TimeGrid,
     column_weight: Float[np.ndarray, " n_modes"],
-    kept: float,
 ) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
-    """Scale a member's amplitudes to `kept` of its requested energy (step 6)."""
+    """Scale a member's amplitudes to its requested energy (step 6)."""
     beam = member.beam
     temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
     target = float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
@@ -870,7 +798,7 @@ def _scaled(
             "propagating samples"
         )
         raise TranslationError(msg)
-    return amplitudes * math.sqrt(kept * target / measured)
+    return amplitudes * math.sqrt(target / measured)
 
 
 def _equal_flux_energy(

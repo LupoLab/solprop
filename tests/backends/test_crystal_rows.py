@@ -803,7 +803,7 @@ def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside 
         thresholds=FEW_SAMPLES,
     )
     assert simulation.crystal is not None
-    # Off the box and outside the band the launch lost 7.5e-10 of its norm.
+    # Off the box the launch zeroed a share of its in-band norm below the budget.
     assert simulation.crystal.launch_state.removed_share < BUDGET
     output = simulation.run(MemoryOutput())
     case = _case(simulation)
@@ -871,10 +871,11 @@ def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside 
     # (dk L up to 0.25 rad, sigma_3 1.42e4 rad/m). The bound is 1.5e3 times the
     # residual because the covariance bound ignores that eta is nearly even about the
     # centre, which cancels most of the shift; it is still a tenth of a column.
-    # Each input carries its own tilt. The launch removed a share r of the norm (off
-    # the box and the band), which moves a mean by at most r (max |q_x| + |mean|) /
-    # (1 - r); the sums' rounding is far below (measured 7e-10 and 2e-9 relative,
-    # against bounds of 3.3e-9 and 4.5e-9).
+    # Each input carries its own tilt. The launch removed a share r of its in-band
+    # norm off the box (the band's cut, in frequency alone, moves no transverse
+    # mean), which moves a mean by at most r (max |q_x| + |mean|) / (1 - r), the
+    # rescaling to the request none; the sums' rounding is far below (measured 7e-10
+    # and 2e-9 relative, against bounds of 3.3e-9 and 4.5e-9).
     removed = simulation.crystal.launch_state.removed_share
     for (mean, _, _), omega, tilt in (
         (first, omega_1, _TILT),

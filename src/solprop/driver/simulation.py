@@ -2305,7 +2305,7 @@ class Simulation(Displayed):
         thresholds: CrystalThresholds,
         settings: SimulationSettings,
         mask_warning: float | None,
-        launch_budget: float,
+        launch_budget: float = 0.0,
         frame: CrystalFrame | None = None,
         absorber: Absorber | Literal[False] | None = None,
         absorber_scheme: AbsorberScheme | None = None,
@@ -2346,10 +2346,10 @@ class Simulation(Displayed):
             quadratic polarisation's in-band part off the mask over its part on the
             mask (``mask_shares[2]``) above which the run warns, finite and positive,
             or ``None``; its record keeps the same value.
-        launch_budget : float
-            Required, no default (SEP 8 sections 4.5, 5.5): the share of a launch
-            member's field norm, in ``[0, 1)``, that may lie off the mask or outside
-            the product box, zeroed and not made up.
+        launch_budget : float, optional
+            The share of a member's in-band field norm, in ``[0, 1)``, that may lie off
+            the mask or outside the product box, zeroed before the member is rescaled
+            to its request; 0.0, the default, admits rounding only (as ``from_free``).
         frame : solprop.crystal.CrystalFrame or None, optional
             The moving frame. None takes the branch of a launch of one labelled member
             at the grid's reference wavelength. A labelled launch along a biaxial
@@ -2400,8 +2400,7 @@ class Simulation(Displayed):
         ...     thresholds=thresholds,
         ...     settings=SimulationSettings(  # an illustrative tolerance
         ...         backend="numpy_ref", controller=PIController(rtol=1e-6, atol=0.0)),
-        ...     mask_warning=1e-3,  # illustrative
-        ...     launch_budget=1e-6)  # illustrative
+        ...     mask_warning=1e-3)  # illustrative
         >>> simulation
         Simulation(FieldGrid(...), plane-wave crystal, responses=[], backend=numpy_ref)
         """

@@ -78,6 +78,7 @@ __all__ = [
     "beam_is_moved",
     "load_spectrum",
     "reaches_window_edge",
+    "rounding_share",
 ]
 
 logger = logging.getLogger(__name__)
@@ -882,6 +883,37 @@ def beam_is_moved(
     return _Aligner.of(beam, grid, space, medium, at) is not None
 
 
+def rounding_share(n_columns: int, n_omega: int) -> float:
+    """Return the share of a beam's norm that rounding may leave where it cannot go.
+
+    ``8 n_columns n_omega eps``: the transforms that formed a beam carry a few rounding
+    units of its norm per bin they sum, so a launch's content in columns that do not
+    propagate is refused only above this share of its norm, and zeroed below it.
+    :meth:`SpatialPulse.build` judges its nonpropagating columns against it, and a
+    crystal launch's default budget for content off its sample mask is the same
+    share.
+
+    Parameters
+    ----------
+    n_columns : int
+        The transverse columns (modes) the beam is formed on.
+    n_omega : int
+        The frequency bins.
+
+    Returns
+    -------
+    float
+        The share, dimensionless.
+
+    Examples
+    --------
+    >>> from solprop.pulses import rounding_share
+    >>> f"{rounding_share(64, 385):.3e}"
+    '4.377e-11'
+    """
+    return float(8 * n_columns * n_omega * np.finfo(float).eps)
+
+
 def reaches_window_edge(fluence: Float[np.ndarray, "n_y n_x"], space: FreeGrid) -> bool:
     """Return whether a fluence map reaches the transverse window's edge.
 
@@ -1309,7 +1341,7 @@ def _hard_masked(
     total = math.fsum(part[1] for part in parts)
     # The transforms that formed the beam carry a few rounding units of its norm
     # per bin they sum; content above that is physical.
-    budget = 8 * field.shape[0] * grid.n_omega * np.finfo(float).eps
+    budget = rounding_share(field.shape[0], grid.n_omega)
     if total > 0 and removed > budget * total:
         msg = (
             f"the beam puts {removed / total:.3e} of its field norm into columns "
