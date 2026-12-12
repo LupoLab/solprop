@@ -23,6 +23,7 @@ its own route, {py:meth}`Simulation.from_crystal
 <solprop.driver.simulation.Simulation.from_crystal>`, which takes the crystal's tensor
 from its medium and no response list ([χ⁽²⁾ crystals](../free-space/crystals.md)). That
 route holds no Kerr term yet.
+
 Where solprop's choices differ from Luna.jl's, the differences are listed in
 [Noteworthy differences from Luna](../workflows/luna.md).
 

@@ -18,13 +18,14 @@ a problem that wants another one.
 
 ## The defaults
 
-Each interface has its own default integrator and tolerances. All but one were chosen by
+Each interface has its own default integrator and tolerances. All but two were chosen by
 [SEP 37](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0037-noise-and-stepper-defaults.md)'s rule: the fastest
 method at matched accuracy on the benchmark suite's cases for that interface, with noise
-on and off, among the methods every route of the interface admits. The capillary is the
+on and off, among the methods every route of the interface admits. The capillary is one
 exception: the rule prefers `RungeKutta()` there, and `prop_capillary` keeps
 `Multistep()` by the maintainer's decision ([ADR-055](../../dev/decisions.md); the reasons
-are below). A default integrator or tolerance never depends on the physics a run switches
+are below). The crystal route, with no qualified tolerance, is the other. A default
+integrator or tolerance never depends on the physics a run switches
 on; pass `integrator=`, `rtol=` or `atol=` to choose another.
 
 | Interface | Integrator | `rtol` | `atol` | Shot noise |
@@ -41,15 +42,18 @@ on; pass `integrator=`, `rtol=` or `atol=` to choose another.
 The crystal route ([χ⁽²⁾ crystals](../free-space/crystals.md)) has no qualified
 tolerance: SEP 37's protocol has not been run on it and the error control of its weak,
 mismatched bands is open (SEP 8 Q9), so its row holds none and a crystal run states its
-controller. It refuses the multistep integrator and any noise model. The spatial interfaces' tolerances apply where their `SimulationSettings` give no
+controller. It refuses the multistep integrator and any noise model.
+
+The spatial interfaces' tolerances apply where their `SimulationSettings` give no
 controller; a free-space run that names no integrator takes `RungeKutta()`. A default
 noise that resolves to none says why in the run record and the start-of-run summary,
 and asking for noise beside the TDSE response is warned on: TDSE and Cartesian runs
 are slow and rarely about noise sensitivity.
 
 The table lives in one place, `solprop.driver.defaults.ROUTE_DEFAULTS`, with the temporal
-collar's scheme beside it (`"split_step"` on the radial, free-space and planar routes
-unless planes are interpolated, `"nonlinear"` elsewhere). The run record's `defaults`
+collar's scheme beside it (`"split_step"` on the radial, free-space, planar and crystal
+routes unless planes are interpolated, which the crystal route refuses; `"nonlinear"`
+elsewhere). The run record's `defaults`
 entry and the start-of-run summary say which of the integrator, `rtol` and the scheme
 took the route's default, and a copy of the settings made with `dataclasses.replace`
 keeps taking the route's default for each of them.
