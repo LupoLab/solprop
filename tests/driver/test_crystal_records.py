@@ -276,15 +276,22 @@ def test_crystal_monitor_is_bound(kind, monkeypatch):
     assert record["removed_fraction"] > 1e-5  # pyright: ignore[reportIndexIssue]
 
 
-def test_crystal_monitor_refuses_a_transverse_edge():
+def test_crystal_monitor_refuses_a_transverse_edge(monkeypatch):
     # A transverse edge reads the columns as a free-space beam's and spaces its reads
     # by the diffraction reach, which the beam's walk-off does not enter: asked for
     # by a transverse budget, it is refused by name, at construction and on settings
-    # assigned later.
-    check = BoundaryCheck(transverse_budget=1e-3)  # a test value
-    with pytest.raises(DriverError, match=r"transverse_budget = 0\.001.*walk-off"):
-        _crystal("line", boundary_check=check)
+    # assigned later. Given as the boundary_check keyword, it is refused once the
+    # keyword is applied and before the launch is realised (no table is built).
     simulation = _crystal("line")
+    check = BoundaryCheck(transverse_budget=1e-3)  # a test value
+
+    def realised(*_args, **_kwargs):
+        raise AssertionError("a table was built before the refusal")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(crystal_route, "crystal_launch_state", realised)
+        with pytest.raises(DriverError, match=r"transverse_budget = 0\.001.*walk-off"):
+            _crystal("line", boundary_check=check)
     with pytest.raises(DriverError, match="transverse_budget"):
         simulation.settings = dataclasses.replace(
             simulation.settings, boundary_check=check
