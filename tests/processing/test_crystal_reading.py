@@ -35,7 +35,6 @@ from backends.crystal_cases import (
 from backends.crystal_runs import crystal_case as assembled_case
 from bounds import fft_bound
 from runtime_types import unchecked
-from sessions.runs import final_field
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
 from solprop.constants import EPS0, C
@@ -70,8 +69,11 @@ EPSILON = np.finfo(np.float64).eps
 """The float64 rounding unit."""
 
 
-def _write(path, problem, request, *, space) -> None:
-    """Run a crystal problem to its planes into an HDF5 file at `path`."""
+def _write(path, problem, request, *, space) -> np.ndarray:
+    """Run a crystal problem to its planes into an HDF5 file at `path`.
+
+    Returns the run's final state, the backend's committed one, a copy.
+    """
     tables = crystal_tables_of(problem.route)
     assert tables is not None
     record = crystal_record(
@@ -94,6 +96,7 @@ def _write(path, problem, request, *, space) -> None:
                 metadata=metadata_for(problem, request, GRID, crystal=record),
                 mask_warning=None,
             )
+        return np.array(backend.workspace.committed())
     finally:
         backend.close()
 
@@ -105,8 +108,7 @@ def shared_runs(tmp_path_factory):
     for kind in KINDS:
         problem, request = make_crystal_problem(kind)
         path = tmp_path_factory.mktemp(kind) / "crystal.h5"
-        _write(path, problem, request, space=crystal_case(kind).space)
-        state = final_field(NumpyRefBackend(problem, request), problem, request)
+        state = _write(path, problem, request, space=crystal_case(kind).space)
         runs[kind] = (path, state)
     return runs
 
@@ -487,7 +489,9 @@ def test_laboratory_field_is_the_file_s_and_places_the_beam_and_the_delay(
     weights = np.abs(centre) ** 2
     arrival = np.sum(weights * times, axis=-1) / np.sum(weights, axis=-1)
     # A Gaussian of 12 fs sampled every 0.55 fs: the mean is its centre to 1.1e-12 of
-    # the delay at most (measured), the spectrum's tail beyond the band.
+    # the delay at most (measured), the spectrum's tail beyond the band. Held at
+    # 1e-10 of the delay, 90 times that and ten orders inside what a reversed or
+    # conjugated delay would move it by (the whole delay).
     assert arrival[1] == pytest.approx(0.0, abs=1e-10 * DELAY)
     assert arrival[0] == pytest.approx(DELAY, abs=1e-10 * DELAY)
     # Each branch's own amplitude at its peak carries its launch phase; its laboratory
@@ -500,7 +504,8 @@ def test_laboratory_field_is_the_file_s_and_places_the_beam_and_the_delay(
     carrier = int(np.argmin(np.abs(GRID.omega - CARRIER)))
     for branch, component in ((0, 1), (1, 0)):
         value = amplitudes[row, column, branch, branch]
-        # Measured 1.8e-12 rad at most: the pulse's spectrum beyond the band.
+        # Measured 1.8e-12 rad at most: the pulse's spectrum beyond the band. Held at
+        # 1e-10 rad, 56 times that, against 1.4 and 2.2 rad for a conjugated phase.
         assert np.angle(value) == pytest.approx(PHASES[branch], abs=1e-10)
         sign = np.sign(field_map[0, component, branch, carrier])
         assert np.angle(fields[component, branch] * sign) == pytest.approx(
@@ -547,9 +552,8 @@ def framed_runs(tmp_path_factory):
 def test_v_g2_anchor_sign_reversal_on_read_both_frames(frame, framed_runs, monkeypatch):
     # V-G2: every sign the eigensolver returns reversed, the anchor's included, in the
     # rebuild of a file under a branch frame placed between bins and under a direct
-    # frame. The rebuilt map is the stored one bit for bit; the laboratory fields of a
-    # coherent two-branch launch formed from it, and the slow branch's phase against
-    # the fast one at the anchor sample, are unchanged to rounding.
+    # frame. The rebuilt map is the stored one bit for bit, so every laboratory field
+    # formed from it, and every branch's phase against another, is the stored map's.
     output = open_file(framed_runs[frame])
     metadata = output.metadata
     assert metadata is not None and metadata.crystal is not None
@@ -562,28 +566,6 @@ def test_v_g2_anchor_sign_reversal_on_read_both_frames(frame, framed_runs, monke
     assert len(calls) >= 2  # the anchor and at least one tile
     stored = crystal_field_map(output)
     assert np.array_equal(rebuilt, stored)
-    amplitudes = branch_amplitudes(output, LENGTH)
-    fields = [
-        np.einsum("cujk,cjk->cuk", each, amplitudes) for each in (stored, rebuilt)
-    ]
-    times = GRID.t
-    synthesised = [
-        _optics_synthesis(each, crystal_space("line"), times) for each in fields
-    ]
-    peak = np.max(np.abs(synthesised[0]))
-    assert np.max(np.abs(synthesised[1] - synthesised[0])) <= fft_bound(GRID.n_t) * peak
-    # The slow branch's laboratory field on its largest component against the fast
-    # one's, at q = 0 and the anchor bin.
-    slow = int(np.argmax(np.abs(stored[0, :, 0, anchor])))
-    fast = int(np.argmax(np.abs(stored[0, :, 1, anchor])))
-    relative = [
-        np.angle(
-            (each[0, slow, 0, anchor] * amplitudes[0, 0, anchor])
-            * np.conj(each[0, fast, 1, anchor] * amplitudes[0, 1, anchor])
-        )
-        for each in (stored, rebuilt)
-    ]
-    assert abs(relative[1] - relative[0]) <= fft_bound(GRID.n_t)
 
 
 # --------------------------------------------------------------- the readers' refusals

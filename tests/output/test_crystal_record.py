@@ -125,7 +125,9 @@ EPSILON = np.finfo(np.float64).eps
 
 @pytest.mark.parametrize("kind", ["plane_wave", "cartesian"])
 def test_crystal_record_round_trips_through_hdf5(kind, tmp_path):
-    # V-G1 (output); SEP 8 section 5.6. The plane wave's map is written into the
+    # SEP 8 section 5.6, the record's round trip (V-G1's output half is the
+    # random-sign rebuild of tests/processing/test_crystal_reading.py). The plane
+    # wave's map is written into the
     # record's text, the Cartesian one's (15 480 values) beside it.
     problem, _ = make_crystal_problem(kind)
     tables = crystal_tables_of(problem.route)
@@ -588,10 +590,15 @@ def test_crystal_file_forms_the_laboratory_field_without_solprop(kind, crystal_r
     formed = _laboratory_field(path, -1)
     assert formed.shape == expected.shape
     # A direct sum over the columns against the FFTs: rounding, measured 0.8, 1.6
-    # and 1.8 eps of the peak on the plane wave, the line and the Cartesian grid.
+    # and 1.8 eps of the peak on the plane wave, the line and the Cartesian grid,
+    # held at an eps of the peak per level of the two transforms (log2 of the columns
+    # and of n_t: 8, 12 and 15 eps).
     peak = np.max(np.abs(expected))
     assert peak > 0.0
-    assert np.max(np.abs(formed - expected)) <= 16 * EPSILON * peak
+    levels = math.ceil(math.log2(len(tables.column_weight))) + math.ceil(
+        math.log2(GRID.n_t)
+    )
+    assert np.max(np.abs(formed - expected)) <= levels * EPSILON * peak
     with h5py.File(path, "r") as file:
         recipe = file["crystal/synthesis/recipe"]
         assert isinstance(recipe, h5py.Dataset)
@@ -641,7 +648,8 @@ def test_crystal_record_tables_are_the_run_s():
     assert np.array_equal(k_z[on_mask], solved.k_z[on_mask])
     # And a closed form: the slow branch at q = 0 is the ordinary wave, k_z = n_o
     # omega / c with the constant index 1.66 (measured 2 eps; the solver's and this
-    # product's roundings).
+    # product's roundings), held at 8 eps: two products and a quotient here, and the
+    # solver's square root of the index and its scaling by omega / c.
     bins = np.flatnonzero(tables.admitted[0])
     reference = 1.66 * GRID.omega[bins] / C
     assert np.max(np.abs(k_z[0, 0, bins] / reference - 1.0)) <= 8 * np.finfo(float).eps
@@ -1046,7 +1054,7 @@ def _unchanged_records() -> dict[str, RunMetadata]:
     return {"example": base, "free": free}
 
 
-# Digests written from the tree at a1b592ae, before output schema 4: of the hashed
+# Digests written from the tree under output schema 3, before schema 4: of the hashed
 # part and of the stored record, each without its schema_version entry, and the
 # resume key with schema_version 3, which was the record's whole key then.
 _BEFORE = {
