@@ -50,6 +50,7 @@ from solprop.crystal import (
     coupled_wave_derivative,
     expand_contracted,
     forward_branches,
+    kerr_cross_phase_rate,
     kerr_index,
     kerr_index_transverse,
     kerr_phase_rate,
@@ -990,3 +991,103 @@ def test_kerr_limits_refuse_invalid_arguments_by_name() -> None:
     for omega in (0.0, -1.0, np.nan):
         with pytest.raises(CrystalError, match="omega"):
             kerr_phase_rate(_CHI3, **{**good, "omega": omega})
+
+
+@pytest.mark.parametrize("theta", [0.3, math.pi / 4])
+def test_kerr_cross_phase_rate_is_the_projected_cubic_of_two_waves(
+    theta: float,
+) -> None:
+    # As the self-phase test above, with a pump at w and a probe at 2 w formed together
+    # on time samples over the pump's period (N = 32 > 12: the cubic reaches 6 w).
+    # The part of the cubic linear in the probe w(t) is its derivative along w,
+    # (s.s) w + 2 (s.w) s with s(t) the pump, formed on the samples (no difference of
+    # large cubics); its phasor at 2 w, projected, gives the probe's phase rate. At
+    # 2 w no other product is linear in the probe (a conjugated probe with two pumps
+    # lands at zero frequency). The pairs: pump and probe on the two branches
+    # (orthogonal fields, E_z on the extraordinary one), on one branch (parallel:
+    # three times the orthogonal bracket), and two arbitrary real fields (neither).
+    # Class R: sums of 32 samples of products of a few roundings, 64 eps relative
+    # (measured below 1 eps).
+    samples = 32
+    omega = _KERR_OMEGA
+    t = np.arange(samples) * (2.0 * np.pi / omega) / samples
+    pump, probe = 3e8 * np.exp(0.7j), 1e7 * np.exp(-1.1j)
+    fields = _uniaxial_branches(theta).electric[0]
+    pairs = [
+        (fields[:, 0], fields[:, 1]),
+        (fields[:, 1], fields[:, 0]),
+        (fields[:, 1], fields[:, 1]),
+        (np.array([0.3, -0.5, 0.2]), np.array([0.4, 0.1, -0.6])),
+    ]
+    for e_p, e in pairs:
+        strong = e_p[:, None] * np.real(pump * np.exp(-1j * omega * t))
+        weak = e[:, None] * np.real(probe * np.exp(-2j * omega * t))
+        linear = (
+            np.sum(strong * strong, axis=0) * weak
+            + 2.0 * np.sum(strong * weak, axis=0) * strong
+        )
+        exchange = EPS0 * _CHI3 * linear
+        phasor = (2.0 / samples) * np.sum(exchange * np.exp(2j * omega * t), axis=1)
+        derivative = 1j * 2.0 * omega / (2.0 * EPS0 * C) * (e @ phasor)
+        ratio = derivative / probe
+        rate = kerr_cross_phase_rate(
+            _CHI3,
+            field=e,
+            pump_field=e_p,
+            pump_intensity=0.5 * EPS0 * C * abs(pump) ** 2,
+            omega=2.0 * omega,
+        )
+        assert rate > 0.0
+        assert abs(ratio.real) <= gamma(64) * rate
+        assert ratio.imag == pytest.approx(rate, rel=gamma(64))
+    # Cross-phase is twice self-phase for one field (the textbook factor of two).
+    e = fields[:, 1]
+    cross = kerr_cross_phase_rate(
+        _CHI3, field=e, pump_field=e, pump_intensity=1e15, omega=omega
+    )
+    own = kerr_phase_rate(_CHI3, field=e, intensity=1e15, omega=omega)
+    assert cross == pytest.approx(2.0 * own, rel=gamma(16))
+    # Orthogonal fields (ordinary and extraordinary): a third of the value for a pump
+    # of the same flux and field length along the probe's own field.
+    ordinary, extraordinary = fields[:, 0], fields[:, 1]
+    assert abs(ordinary @ extraordinary) <= 1e-15
+    aligned = ordinary * math.sqrt(
+        (extraordinary @ extraordinary) / (ordinary @ ordinary)
+    )
+    orthogonal, parallel = (
+        kerr_cross_phase_rate(
+            _CHI3,
+            field=ordinary,
+            pump_field=pump_field,
+            pump_intensity=1e15,
+            omega=omega,
+        )
+        for pump_field in (extraordinary, aligned)
+    )
+    assert orthogonal == pytest.approx(parallel / 3.0, rel=gamma(16))
+
+
+def test_kerr_cross_phase_rate_refuses_invalid_arguments_by_name() -> None:
+    field = np.array([1.0, 0.0, 0.0])
+    good = {
+        "field": field,
+        "pump_field": field,
+        "pump_intensity": 1e14,
+        "omega": _KERR_OMEGA,
+    }
+    for chi3 in (np.nan, np.inf, True, 1e-20 + 0j):
+        with pytest.raises(CrystalError, match="chi3 must be finite and real"):
+            unchecked(kerr_cross_phase_rate)(chi3, **good)
+    for name in ("field", "pump_field"):
+        with pytest.raises(CrystalError, match=f"{name} must have shape"):
+            unchecked(kerr_cross_phase_rate)(_CHI3, **{**good, name: np.ones(2)})
+        with pytest.raises(CrystalError, match=f"{name} must be real"):
+            unchecked(kerr_cross_phase_rate)(_CHI3, **{**good, name: field + 1e-3j})
+        with pytest.raises(CrystalError, match=f"{name} must be finite"):
+            kerr_cross_phase_rate(_CHI3, **{**good, name: np.array([0.0, np.nan, 0.0])})
+    for intensity in (-1.0, np.inf):
+        with pytest.raises(CrystalError, match="pump_intensity"):
+            kerr_cross_phase_rate(_CHI3, **{**good, "pump_intensity": intensity})
+    for omega in (0.0, -1.0, np.nan):
+        with pytest.raises(CrystalError, match="omega"):
+            kerr_cross_phase_rate(_CHI3, **{**good, "omega": omega})

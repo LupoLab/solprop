@@ -73,6 +73,13 @@ amplitude, of axial flux ``I = (1/2) eps0 c |a|^2``:
   ``E`` is tilted by the walk-off ``rho``: the flux is ``n |E|^2 cos^2 rho / (2 Z0)``,
   so ``|e|^2 = 1 / (n cos^2 rho)`` and ``n_K`` is ``n2`` over ``cos^4 rho``, ``n`` the
   branch's phase index.
+- *Cross-phase.* A strong pump ``u_p = e_p a_p`` at ``w_p`` and a probe ``u = e a`` at
+  another frequency ``w``: the part of ``(E.E) E`` at ``w`` linear in the probe has
+  the phasor ``(1/2) [(u_p.u_p^*) u + (u_p.u) u_p^* + (u_p^*.u) u_p]``, so
+  ``e . P = (eps0 chi3 / 2) |a_p|^2 a [|e_p|^2 |e|^2 + 2 (e_p.e)^2]`` and the probe's
+  phase advances at ``w chi3 |a_p|^2 [|e_p|^2 |e|^2 + 2 (e_p.e)^2] / (4 c)``: twice
+  the self-phase rate for one field, and a third of the parallel value for
+  orthogonal fields (an ordinary and an extraordinary wave).
 
 These agree with SEP 8 section 4.10.
 """
@@ -92,6 +99,7 @@ __all__ = [
     "branch_coupling",
     "cascading_phase_rate",
     "coupled_wave_derivative",
+    "kerr_cross_phase_rate",
     "kerr_index",
     "kerr_index_transverse",
     "kerr_phase_rate",
@@ -736,3 +744,77 @@ def kerr_phase_rate(
     intensity = _non_negative(intensity, "intensity")
     omega = positive(omega, "omega", CrystalError)
     return omega / C * _kerr_index(chi3, e) * intensity
+
+
+def kerr_cross_phase_rate(
+    chi3: float,
+    *,
+    field: Float[np.ndarray, "3"],
+    pump_field: Float[np.ndarray, "3"],
+    pump_intensity: float,
+    omega: float,
+) -> float:
+    r"""Return the cross-phase rate of a weak wave under a strong one, rad/m.
+
+    SEP 8 section 4.10's isotropic Kerr term, derived in the module docstring: a probe
+    on a branch of equal-flux field ``e`` at ``w``, beside a pump of field ``e_p`` and
+    axial flux ``I_p = (1/2) eps0 c |a_p|^2`` at another frequency, advances in phase
+    (optics convention, ``chi3 > 0``) at
+    ``w chi3 |a_p|^2 [|e_p|^2 |e|^2 + 2 (e_p . e)^2] / (4 c)``. For one field this is
+    twice :func:`kerr_phase_rate`; for orthogonal fields (an ordinary wave and an
+    extraordinary one at ``q = 0``) the bracket is ``|e_p|^2 |e|^2``, a third of the
+    parallel value. Valid where no other product of the three fields lands on the
+    probe: not at ``w = w_p``, nor where ``w = 3 w_p`` or ``w_p = 3 w`` (third-harmonic
+    coupling). A narrowband limit, as :func:`kerr_phase_rate`.
+
+    Parameters
+    ----------
+    chi3 : float
+        The Kerr coefficient of ``P = eps0 chi3 (E.E) E`` in m^2/V^2, finite and
+        real (either sign).
+    field, pump_field : numpy.ndarray
+        The probe's and the pump's equal-flux branch fields ``e`` and ``e_p``,
+        dimensionless, shape (3,), real, finite.
+    pump_intensity : float
+        The pump's axial flux ``I_p`` in W/m^2, finite and non-negative.
+    omega : float
+        The probe's angular frequency in rad/s, finite and positive.
+
+    Returns
+    -------
+    float
+        The probe's phase rate ``d arg(a) / dz`` beyond the linear ``k_z``, in rad/m.
+
+    Raises
+    ------
+    CrystalError
+        If `chi3` is not a finite real number, a field is complex, of another shape or
+        has a non-finite entry, `pump_intensity` is negative or not finite, or `omega`
+        is not finite and positive.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import kerr_cross_phase_rate, kerr_phase_rate
+    >>> e = np.array([0.0, 1.0, 0.0]) / np.sqrt(1.5)
+    >>> omega = 2 * np.pi * C / 1030e-9
+    >>> cross = kerr_cross_phase_rate(
+    ...     1e-21, field=e, pump_field=e, pump_intensity=1e15, omega=omega)
+    >>> own = kerr_phase_rate(1e-21, field=e, intensity=1e15, omega=omega)
+    >>> f"{cross:.4f}", f"{cross / own:.1f}"  # rad/m; twice self-phase
+    ('1532.0818', '2.0')
+    >>> x = np.array([1.0, 0.0, 0.0]) / np.sqrt(1.5)  # orthogonal: a third of it
+    >>> orthogonal = kerr_cross_phase_rate(
+    ...     1e-21, field=e, pump_field=x, pump_intensity=1e15, omega=omega)
+    >>> f"{orthogonal / cross:.4f}"
+    '0.3333'
+    """
+    chi3 = finite_real(chi3, "chi3", CrystalError)
+    e = real_finite(field, "field", CrystalError, expected=(3,))
+    e_p = real_finite(pump_field, "pump_field", CrystalError, expected=(3,))
+    intensity = _non_negative(pump_intensity, "pump_intensity")
+    omega = positive(omega, "omega", CrystalError)
+    bracket = float((e_p @ e_p) * (e @ e) + 2.0 * (e_p @ e) ** 2)
+    # |a_p|^2 = 2 I_p / (eps0 c).
+    return omega * chi3 * bracket * intensity / (2.0 * EPS0 * C**2)
