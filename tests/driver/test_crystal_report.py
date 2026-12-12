@@ -31,6 +31,7 @@ from backends.crystal_cases import (
     CUTOFF_ORIENTATION,
     CUTOFF_THRESHOLDS,
     GRID,
+    KERR_TEST_THRESHOLDS,
     LENGTH,
     MEDIUM,
     ORIENTATION,
@@ -47,6 +48,7 @@ from solprop.crystal import (
     CrystalOrientation,
     construction_memory,
     crystal_phase_matching,
+    kerr_index_transverse,
     longitudinal_feedback_index,
     masked_branches,
 )
@@ -1081,3 +1083,113 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
     assert row is not None, text
     assert row.group(1) == "2.15 MiB"
     assert row.group(2) == memory_size(given) == "3 GiB"
+
+
+# --- the Kerr term (section 4.10) --------------------------------------------------
+
+KERR = 5e-22
+"""A test value of chi3, m^2/V^2."""
+
+
+def _kerr(chi3: float | None, *, space=None) -> Simulation:
+    """The tilted uniaxial 1.66 / 1.55 crystal with MEDIUM's tensor and `chi3`.
+
+    Under the Kerr term's thresholds whatever `chi3` is, so that a run with and one
+    without the term differ in nothing else.
+    """
+    pulse = _pulse()
+    return _build(
+        PlaneWaveGrid() if space is None else space,
+        uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=chi3),
+        ORIENTATION,
+        CrystalLaunch.ordinary(pulse if space is None else SpatialPulse(pulse, 60e-6)),
+        thresholds=KERR_TEST_THRESHOLDS,
+    )
+
+
+def _uniaxial_kerr_indices(chi3: float) -> tuple[float, float]:
+    """The Kerr index of the ordinary and extraordinary waves, closed form, m^2/W.
+
+    Constant indices n_o = 1.66, n_e = 1.55, wave normal 0.4 rad from the optic
+    axis. The ordinary field is transverse, |e|^2 = 1 / n_o: 3 chi3 / (4 eps0 c n_o^2).
+    The extraordinary wave has the index n of 1 / n^2 = cos^2 t / n_o^2 + sin^2 t /
+    n_e^2 and its field is tilted from the transverse plane by the walk-off rho,
+    tan rho = (n^2 / 2) sin 2t |1 / n_e^2 - 1 / n_o^2|; its equal-flux field has
+    |e|^2 = 1 / (n cos^2 rho), so the index is 3 chi3 / (4 eps0 c n^2 cos^4 rho).
+    """
+    n_o, n_e, theta = 1.66, 1.55, 0.4
+    n = (math.cos(theta) ** 2 / n_o**2 + math.sin(theta) ** 2 / n_e**2) ** -0.5
+    rho = math.atan(0.5 * n**2 * math.sin(2 * theta) * abs(1 / n_e**2 - 1 / n_o**2))
+    transverse = 3.0 * chi3 / (4.0 * EPS0 * C)
+    return transverse / n_o**2, transverse / (n**2 * math.cos(rho) ** 4)
+
+
+@pytest.mark.parametrize("chi3", [KERR, -KERR])
+def test_report_kerr_index_against_the_closed_form_of_each_branch(chi3):
+    # The ordinary branch (index 1.66) is the slow one. The report's index of each
+    # branch equals the closed form from the medium's indices and the orientation,
+    # not from the run's tables; a negative chi3 gives a negative index.
+    report = _kerr(chi3).crystal_report()
+    assert report.kerr_chi3 == chi3
+    assert report.kerr_source == "a test chi3"
+    assert report.kerr_index is not None
+    ordinary, extraordinary = _uniaxial_kerr_indices(chi3)
+    # Rounding, relative: the branch solve and the closed form each carry a few tens
+    # of operations on O(1) numbers; gamma(64) = 7.1e-15 bounds both (measured
+    # 2.2e-16 and 3.3e-16).
+    for got, expected in zip(report.kerr_index, (ordinary, extraordinary), strict=True):
+        assert_within(got, expected, gamma(64))
+        assert math.copysign(1.0, got) == math.copysign(1.0, chi3)
+    # The extraordinary branch's exceeds the transverse value at its own index by
+    # 1 / cos^4 rho (5.3e-3 here), the note the report prints.
+    n = (math.cos(0.4) ** 2 / 1.66**2 + math.sin(0.4) ** 2 / 1.55**2) ** -0.5
+    transverse = kerr_index_transverse(chi3, index=n)
+    assert report.kerr_index[1] / transverse - 1.0 > 5e-3
+
+
+def test_report_prints_every_sentence_of_the_kerr_term_whole():
+    report = _kerr(-KERR).crystal_report()
+    printed = " ".join(str(report).split())
+    assert report.kerr_index is not None
+    assert "..." not in printed
+    slow, fast = report.kerr_index
+    for words in (
+        "Kerr term: isotropic instantaneous Kerr term, an approximation to the "
+        "crystal's anisotropic third-order response.",
+        "chi3 -5e-22 m^2/V^2 (a test chi3).",
+        f"Kerr index: {slow:.4g}, {fast:.4g} m^2/W (slow, fast) at 1.03 um and normal "
+        "incidence: the index the model applies to each forward branch.",
+        "It equals 3 chi3 / (4 eps0 c n^2) when the field is transverse to the wave "
+        "vector.",
+        "On an extraordinary branch it is larger by 1 / cos^4 rho (rho the walk-off).",
+        "This index is part of the model; the feedback index beside it estimates what "
+        "the forward model omits.",
+    ):
+        assert words in printed, words
+    assert f"{slow:.4g}".startswith("-")
+
+
+@pytest.mark.parametrize("space", [None, LINE], ids=["plane_wave", "line"])
+def test_report_without_a_kerr_term_has_no_kerr_lines(monkeypatch, space):
+    # chi3 None and 0.0: no Kerr field and no Kerr line, and the text is the Kerr
+    # run's with its two Kerr rows taken out (same tensor, launch and thresholds;
+    # the memory limit patched to one value).
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: 3 * 2**30)
+    texts = {}
+    for chi3 in (None, 0.0, KERR):
+        report = _kerr(chi3, space=space).crystal_report()
+        if chi3 != KERR:
+            assert report.kerr_chi3 is None
+            assert report.kerr_source is None
+            assert report.kerr_index is None
+            assert "Kerr" not in str(report)
+        texts[chi3] = str(report)
+    assert texts[None] == texts[0.0]
+    kept, skipping = [], False
+    for row in texts[KERR].split("\n"):
+        if row.startswith("  ") and not row.startswith("   "):  # a row's key line
+            skipping = row.lstrip().startswith(("Kerr term:", "Kerr index:"))
+        if not skipping:
+            kept.append(row)
+    assert len(kept) < len(texts[KERR].split("\n"))
+    assert "\n".join(kept) == texts[None]

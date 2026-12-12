@@ -17,7 +17,8 @@ with those numbers, and :func:`cutoff_fraction_for_angle` turns a chosen wave-no
 angle into the cutoff fraction that sets the cone to it, over the same band samples.
 :func:`crystal_report` (``Simulation.crystal_report``) gives what
 construction found: the estimate of the omitted 2 omega self-phase (the longitudinal
-feedback and the backward-harmonic cascade) and its limit, the cone, the band, the
+feedback and the backward-harmonic cascade) and its limit, the Kerr index the model
+applies to each branch when the medium has a Kerr term, the cone, the band, the
 launch and, on request, the phase-matching angles (SEP 8 sections 4.6, 5.4
 and 5.6). Layer D of ``docs/dev/architecture.md`` section 3.
 """
@@ -43,6 +44,8 @@ from solprop.crystal import (
     PhaseMatch,
     construction_memory,
     crystal_phase_matching,
+    forward_branches,
+    kerr_index,
     longitudinal_feedback_index,
     optic_axes,
 )
@@ -922,6 +925,21 @@ class CrystalReport(Displayed):
         Why the limit was unknown: the operating system refused the query, an
         environment variable it reads was malformed, or it returned 0 B or less.
         Empty when the limit was known.
+    kerr_chi3 : float or None
+        The coefficient of the medium's isotropic, instantaneous Kerr term
+        ``P = eps0 chi3 (E.E) E``, m^2/V^2, either sign; ``None`` when the run has no
+        Kerr term (``chi3`` of ``None`` or ``0.0``).
+    kerr_source : str or None
+        Where `kerr_chi3` comes from, as the medium states it; ``None`` with it.
+    kerr_index : tuple of float or None
+        The Kerr index the model applies to each forward branch, slow first, m^2/W:
+        :func:`~solprop.crystal.limits.kerr_index` of the branch's equal-flux field
+        at the grid's reference wavelength and normal incidence (``q = 0``), the
+        fields the feedback estimate uses. It equals ``3 chi3 / (4 eps0 c n^2)``
+        where the field is transverse to the wave vector and is larger by
+        ``1 / cos^4 rho`` on an extraordinary branch of walk-off ``rho``. Part of the
+        model, unlike `feedback_index`, which estimates what the forward model
+        omits. ``None`` with `kerr_chi3`.
 
     Examples
     --------
@@ -946,6 +964,9 @@ class CrystalReport(Displayed):
     memory: int
     memory_limit: int | None
     memory_unknown: str
+    kerr_chi3: float | None
+    kerr_source: str | None
+    kerr_index: tuple[float, float] | None
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -977,6 +998,7 @@ class CrystalReport(Displayed):
             ),
             ("feedback parts", _parts_text(self.feedback_parts)),
             ("feedback note", self.feedback_note),
+            *self._kerr_rows(),
             (
                 "degeneracy cone",
                 f"{_angle(cone.cone)}: grid term {_angle(cone.grid_term)}, mask "
@@ -1038,6 +1060,31 @@ class CrystalReport(Displayed):
             ),
         ]
         return f"CrystalReport: what the {self.kind} run's construction found", rows
+
+    def _kerr_rows(self) -> list[tuple[str, object]]:
+        """Return the Kerr term's rows, one short sentence a line; none without it."""
+        if self.kerr_chi3 is None or self.kerr_index is None:
+            return []
+        return [
+            (
+                "Kerr term",
+                "isotropic instantaneous Kerr term, an approximation to the crystal's "
+                "anisotropic third-order response.\n"
+                f"chi3 {self.kerr_chi3:.4g} m^2/V^2 ({self.kerr_source}).",
+            ),
+            (
+                "Kerr index",
+                f"{_feedback_text(self.kerr_index)} (slow, fast) at "
+                f"{engineering(self.feedback_wavelength, 'm')} and normal incidence: "
+                "the index the model applies to each forward branch.\n"
+                "It equals 3 chi3 / (4 eps0 c n^2) when the field is transverse to the "
+                "wave vector.\n"
+                "On an extraordinary branch it is larger by 1 / cos^4 rho (rho the "
+                "walk-off).\n"
+                "This index is part of the model; the feedback index beside it "
+                "estimates what the forward model omits.",
+            ),
+        ]
 
 
 def _bytes_text(size: int) -> str:
@@ -1199,7 +1246,8 @@ def crystal_report(
     r"""Return what a crystal run's construction found (SEP 8 sections 4.6, 5.4, 5.6).
 
     Bound as ``Simulation.crystal_report``. Computed when called: the feedback
-    estimate, the cone and the band from the crystal; the admitted share from the
+    estimate, the Kerr index of each branch when the medium has a Kerr term, the cone
+    and the band from the crystal; the admitted share from the
     run's branch tables, which the first call builds by translating the simulation
     (the run then reuses them). On a fresh simulation the first report therefore
     costs a full translation, in time and in memory, which the run would otherwise
@@ -1301,6 +1349,8 @@ def crystal_report(
     True
     >>> "not an error bar" in report.feedback_note
     True
+    >>> report.kerr_index is None  # the medium has no Kerr term
+    True
     """
     spec = simulation.crystal
     if spec is None:
@@ -1313,6 +1363,7 @@ def crystal_report(
     arguments = None if phase_matching is None else _phase_matching(phase_matching)
     grid = simulation.grid
     index, parts, note, factor = _feedback(spec, grid, static)
+    chi3, source, kerr = _kerr(spec, grid)
     held = construction_memory(n_columns=spec.space.n_columns, n_omega=grid.n_omega)
     tables = crystal_tables_of(simulation.translate().route)
     assert tables is not None  # a crystal simulation translates to the crystal route
@@ -1345,7 +1396,38 @@ def crystal_report(
         memory=held.total,
         memory_limit=spec.memory_limit,
         memory_unknown=spec.memory_unknown,
+        kerr_chi3=chi3,
+        kerr_source=source,
+        kerr_index=kerr,
     )
+
+
+def _kerr(
+    spec: CrystalSpec, grid: TimeGrid
+) -> tuple[float | None, str | None, tuple[float, float] | None]:
+    """Return the Kerr coefficient, its source and each forward branch's Kerr index.
+
+    The index is taken on the branch fields at the grid's reference frequency and
+    ``q = 0``, solved as the feedback estimate solves them; all three are ``None``
+    when the run has no Kerr term.
+    """
+    chi3 = spec.medium.chi3
+    if chi3 is None or chi3 == 0.0:
+        return None, None, None
+    omega = np.array(2.0 * math.pi * C / grid.reference_wavelength)
+    normal = np.array(0.0)
+    branches = forward_branches(
+        spec.medium.permittivity_lab(omega, spec.orientation),
+        omega,
+        normal,
+        normal,
+        separation_margin=spec.thresholds.separation_margin,
+    )
+    slow, fast = (
+        kerr_index(chi3, field=np.asarray(branches.electric[:, column]))
+        for column in (0, 1)
+    )
+    return chi3, spec.medium.chi3_source, (slow, fast)
 
 
 def _checked_static(value: object) -> float | None:
@@ -2189,6 +2271,8 @@ def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
                 [(model.name, model.source) for model in medium.permittivity],
                 medium.source,
                 np.asarray(medium.d_lab(spec.orientation)),
+                chi3=medium.chi3,
+                chi3_source=medium.chi3_source,
             ),
         ),
         ("orientation", orientation_text(np.asarray(spec.orientation.rotation))),
@@ -2269,6 +2353,8 @@ def summary_rows(
                 list(zip(names, sources, strict=True)),
                 str(medium["source"]),
                 np.asarray(medium["d_lab"]),
+                chi3=cast("float | None", medium.get("chi3")),
+                chi3_source=cast("str | None", medium.get("chi3_source")),
             ),
         ),
         ("orientation", orientation_text(np.asarray(record["rotation"]))),
@@ -2347,8 +2433,11 @@ def medium_text(
     models: list[tuple[str, str]],
     source: str,
     d_lab: np.ndarray,
+    *,
+    chi3: float | None = None,
+    chi3_source: str | None = None,
 ) -> str:
-    """Return a crystal's description: its class, index models and tensor.
+    """Return a crystal's description: its class, index models, tensor and Kerr term.
 
     Parameters
     ----------
@@ -2360,12 +2449,19 @@ def medium_text(
         Where the χ⁽²⁾ tensor comes from.
     d_lab : numpy.ndarray
         The laboratory tensor, m/V, in any layout.
+    chi3 : float or None, optional
+        The coefficient of the isotropic, instantaneous Kerr term, m^2/V^2; ``None``
+        or ``0.0`` (the default ``None``) for none, which adds nothing to the text.
+    chi3_source : str or None, optional
+        Where `chi3` comes from.
 
     Returns
     -------
     str
         For example ``"uniaxial crystal; principal indices constant (constant/1.66),
-        ...; d tensor: a test tensor, largest |d_lab| 1 pm/V"``.
+        ...; d tensor: a test tensor, largest |d_lab| 1 pm/V"``, followed with a Kerr
+        term by ``"; isotropic instantaneous Kerr term (an approximation): chi3
+        5e-22 m^2/V^2 (its source)"``.
 
     Examples
     --------
@@ -2375,12 +2471,22 @@ def medium_text(
     ...                    np.full((3, 6), 2e-12))
     >>> text.split("; ")[1:]
     ['principal indices o (a), o (a), e (b)', 'd tensor: model, largest |d_lab| 2 pm/V']
+    >>> kerr = medium_text("uniaxial", [("o", "a"), ("o", "a"), ("e", "b")], "model",
+    ...                    np.full((3, 6), 2e-12), chi3=5e-22, chi3_source="a value")
+    >>> kerr.split("; ")[-1]
+    'isotropic instantaneous Kerr term (an approximation): chi3 5e-22 m^2/V^2 (a value)'
     """
     indices = ", ".join(f"{name} ({where})" for name, where in models)
     largest = float(np.max(np.abs(d_lab))) * 1e12
-    return (
+    text = (
         f"{optic_class} crystal; principal indices {indices}; d tensor: {source}, "
         f"largest |d_lab| {largest:.4g} pm/V"
+    )
+    if chi3 is None or chi3 == 0.0:
+        return text
+    return (
+        f"{text}; isotropic instantaneous Kerr term (an approximation): chi3 "
+        f"{chi3:.4g} m^2/V^2 ({chi3_source})"
     )
 
 
