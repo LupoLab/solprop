@@ -200,11 +200,11 @@ class ReferenceStatistics:
         """
         if crystal_tables_of(self._problem.route) is not None:
             # SEP 8: no statistic is built on the crystal route yet, and none of the
-            # branches below reads its branch amplitudes. The run's validation refuses
-            # a request for one first; this guards a direct call.
+            # branches below reads its branch amplitudes. Translation admits the
+            # route's statistics (section 6.5); this refuses them by name.
             if spec.names:
                 msg = (
-                    "statistics on the "
+                    f"statistics {list(spec.names)!r} on the "
                     f"{route_name(self._problem.route)} route are not built yet"
                 )
                 raise BackendError(msg)
@@ -773,6 +773,7 @@ def _refuse_inadmissible(problem: PropagationProblem, spec: StatsSpec) -> None:
         declared_capability(
             general_modal=problem.transform.modal_tables is not None,
             spatial=problem.transform.geometry is not None,
+            crystal=crystal_tables_of(problem.route) is not None,
         ),
         spec.names,
         withheld=withheld_accessors(

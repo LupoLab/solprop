@@ -4,6 +4,8 @@
 
 """Tests for the plane-statistics catalogue, its definitions and the collector."""
 
+import dataclasses
+import json
 import re
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from solprop.exceptions import ModeError, OutputError, ProcessingError, SolpropW
 from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.modes import MarcatiliMode, StepIndexMode
 from solprop.output.records import SavedPlane
+from solprop.output.serialisation import serialise
 from solprop.profiles import Constant, PressureGradient
 from solprop.pulses import GaussianPulse
 from solprop.stats import (
@@ -25,6 +28,7 @@ from solprop.stats import (
     METRIC_WEIGHTED_STATISTICS,
     PROFILE_STATISTICS,
     StatsSpec,
+    catalogue,
     collect,
     default_spec,
     energy,
@@ -872,3 +876,172 @@ def test_collect_hands_the_metric_only_to_the_statistics_that_take_one(field_gri
     for name in ("physical_energy", "analytic_flux"):
         assert_allclose(weighted[name], 0.8 * plain[name], rtol=1e-12, atol=0.0)
     assert "zdw" not in METRIC_WEIGHTED_STATISTICS
+
+
+# ------------------------------------------------------------- the crystal route
+
+_CRYSTAL_ROWS = {
+    # name: (shape, units, between planes), SEP 8 sections 6.5 and 6.6.
+    "branch_energy": ("(2,)", "J/m^2, J/m or J", True),
+    "branch_spectrum": ("(2, n_omega)", "J s/(rad m^2), J s/(rad m) or J s/rad", False),
+    "absorbed_energy": ("(2,)", "J/m^2, J/m or J", True),
+    "mask_shares": ("(4,)", "1", False),
+    "product_margin_share": ("(2,)", "1", False),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_CRYSTAL_ROWS))
+def test_the_crystal_rows_are_backend_statistics_of_the_crystal_route(
+    envelope_grid, name
+):
+    # SEP 8 sections 6.5 and 6.6: the new per-branch, absorber and reading rows.
+    entry = CATALOGUE[name]
+    assert (entry.shape, entry.units, entry.between_planes) == _CRYSTAL_ROWS[name]
+    assert entry.requires == ("crystal_route",)
+    assert entry.backend
+    assert entry.evaluate is None
+    # A saved plane does not carry what they read: refused as a backend statistic.
+    with pytest.raises(OutputError, match=rf"{name}.*computed by the backend"):
+        collect(
+            StatsSpec(names=(name,)),
+            envelope_grid,
+            plane_of(gaussian(envelope_grid, energy_j=ENERGY)),
+        )
+
+
+def test_the_absorbed_energy_row_says_which_absorbers_it_integrates():
+    # SEP 8 section 6.6: the node collar and the temporal absorber, in that order;
+    # the spectral collar and the ramp are rates in absorbed_power.
+    assert catalogue.ABSORBED_ENERGY_CHANNELS == ("node_collar", "temporal")
+    summary = CATALOGUE["absorbed_energy"].summary
+    for part in ("node collar", "temporal absorber", "absorbed_power"):
+        assert part in summary
+
+
+def test_the_mask_shares_row_says_what_the_four_shares_are():
+    # SEP 8 section 5.6: shares of sum |P|^2 over the fine grid; no warning level.
+    summary = CATALOGUE["mask_shares"].summary
+    for part in ("below the band", "above", "off the mask", "on the mask", "|P|^2"):
+        assert part in summary
+    assert "warn" not in summary
+
+
+def test_crystal_admission_partitions_the_catalogue():
+    # SEP 8 section 6.5: every catalogued name is admitted or refused by name.
+    refused = set(catalogue.CRYSTAL_REFUSALS)
+    assert refused | catalogue.CRYSTAL_STATISTICS == set(CATALOGUE)
+    assert not refused & catalogue.CRYSTAL_STATISTICS
+    assert catalogue.CRYSTAL_PLANE_WAVE_REFUSED <= catalogue.CRYSTAL_STATISTICS
+    for name in sorted(refused):
+        for kind in ("plane_wave", "line", "cartesian"):
+            message = catalogue.crystal_refusal([name], kind)
+            assert message is not None
+            assert message.startswith(f"{name} is unavailable on the")
+            assert "crystal route" in message
+    admitted = sorted(catalogue.CRYSTAL_STATISTICS)
+    assert catalogue.crystal_refusal(admitted, "line") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("omega0", "use branch_spectrum"),
+        ("fwhm_t", "peak_power per branch"),
+        ("fwhm_t_outer", "peak_power per branch"),
+        ("physical_energy", "certified modal metric"),
+        ("zdw", "no modes"),
+        ("density", "no gas fill"),
+        ("pressure", "no gas fill"),
+        ("electron_density", "no gas, no plasma"),
+        ("species_density", "no gas, no plasma"),
+        ("on_axis_electron_density", "no gas, no plasma"),
+        ("plasma_undershoot", "no gas, no plasma"),
+        ("aperture_spectrum", "#955"),
+        ("aperture_on_axis_spectrum", "#955"),
+        ("quadrature_error", "no modal quadrature"),
+    ],
+)
+def test_crystal_refusal_names_each_group(name, reason):
+    # SEP 8 section 6.5 and V-E6: each group of refused names says its own reason.
+    message = catalogue.crystal_refusal(["energy", name, "omega0"], "cartesian")
+    assert message is not None
+    assert message.startswith(f"{name} is unavailable on the crystal route: ")
+    assert reason in message
+    assert catalogue.CRYSTAL_REFUSALS[name] in message
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("reconstructed_flux", "certified modal metric"),
+        ("plane_nodes", "certified modal metric"),
+        ("get_power", "not a statistic of the crystal route"),
+    ],
+)
+def test_crystal_refusal_names_an_uncatalogued_accessor(name, reason):
+    message = catalogue.crystal_refusal([name], "line")
+    assert message is not None
+    assert message.startswith(f"{name} is unavailable on the crystal route: ")
+    assert reason in message
+
+
+@pytest.mark.parametrize("name", ["fwhm_r", "beam_radius"])
+def test_crystal_plane_wave_refuses_radial_widths(name):
+    # The plane wave's one column has no transverse profile, so no width.
+    message = catalogue.crystal_refusal(["energy", name], "plane_wave")
+    assert message is not None
+    assert message.startswith(f"{name} is unavailable on the plane-wave crystal")
+    assert "plane wave" in message
+    for kind in ("line", "cartesian"):
+        assert catalogue.crystal_refusal([name], kind) is None
+    # The plane wave admits the rest of the real-space family on its one column.
+    for admitted in ("peak_intensity", "on_axis_intensity", "on_axis_spectrum"):
+        assert catalogue.crystal_refusal([admitted], "plane_wave") is None
+
+
+def test_the_crystal_default_spec_is_admitted_on_the_crystal_route():
+    spec = default_spec("crystal")
+    assert spec.names == (
+        "energy",
+        "branch_energy",
+        "peak_power_total",
+        "absorbed_power",
+        "absorbed_energy",
+        "mask_shares",
+        "product_margin_share",
+    )
+    for kind in ("plane_wave", "line", "cartesian"):
+        assert catalogue.crystal_refusal(spec.names, kind) is None
+    for flags in ({"with_profiles": True}, {"with_zdw": True}):
+        with pytest.raises(OutputError, match="no gas profile and no modal zdw"):
+            default_spec("crystal", **flags)
+
+
+# Written from the tree at 79266277, before the crystal rows: a StatsSpec is part of
+# every run's record and hash, so the rows must not move a byte of it.
+_SPEC_RECORD = (
+    '{"__class__": "solprop.stats.StatsSpec", "names": ["energy", "peak_power"], '
+    '"energy_windows": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
+    '"periodic": ["energy"], "period": 1, "apertures": null, '
+    '"spectral_regions": {"dtype": "float64", "shape": [0, 4], "__ndarray__": []}}'
+)
+_EMPTY_SPEC_RECORD = (
+    '{"__class__": "solprop.stats.StatsSpec", "names": [], '
+    '"energy_windows": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
+    '"periodic": [], "period": 1, "apertures": null, '
+    '"spectral_regions": {"dtype": "float64", "shape": [0, 4], "__ndarray__": []}}'
+)
+
+
+def test_stats_spec_record_is_unchanged():
+    spec = StatsSpec(names=("energy", "peak_power"), periodic=("energy",))
+    assert json.dumps(serialise(spec)) == _SPEC_RECORD
+    assert json.dumps(serialise(StatsSpec())) == _EMPTY_SPEC_RECORD
+    assert [field.name for field in dataclasses.fields(StatsSpec)] == [
+        "names",
+        "energy_windows",
+        "periodic",
+        "period",
+        "apertures",
+        "spectral_regions",
+    ]

@@ -11,10 +11,15 @@
   :data:`WITHHELD_WITH_A_FLOW`, :data:`ACCESSOR_ADVICE`,
   :data:`METRIC_WEIGHTED_STATISTICS`, :data:`PROFILE_STATISTICS`,
   :data:`ON_AXIS_PLASMA_STATISTICS` and :data:`PLASMA_INTEGRATION_STATISTICS`.
+- The crystal route's admission (SEP 8 section 6.5): :data:`CRYSTAL_STATISTICS`,
+  :data:`CRYSTAL_PLANE_WAVE_REFUSED`, :data:`CRYSTAL_REFUSALS` and
+  :func:`crystal_refusal`; :data:`ABSORBED_ENERGY_CHANNELS` names the entries of
+  ``absorbed_energy``.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Literal
 
 import numpy as np
@@ -34,8 +39,12 @@ from solprop.stats.definitions import (
 )
 
 __all__ = [
+    "ABSORBED_ENERGY_CHANNELS",
     "ACCESSOR_ADVICE",
     "CATALOGUE",
+    "CRYSTAL_PLANE_WAVE_REFUSED",
+    "CRYSTAL_REFUSALS",
+    "CRYSTAL_STATISTICS",
     "GENERAL_MODAL_ACCESSORS",
     "METRIC_WEIGHTED_STATISTICS",
     "ON_AXIS_PLASMA_STATISTICS",
@@ -43,6 +52,7 @@ __all__ = [
     "PROFILE_STATISTICS",
     "WITHHELD_WITH_A_FLOW",
     "StatDefinition",
+    "crystal_refusal",
 ]
 
 
@@ -521,6 +531,56 @@ def _catalogue() -> dict[str, StatDefinition]:
             general="medium",
         ),
         StatDefinition(
+            name="branch_energy",
+            summary="Energy of each forward branch of a crystal, slow branch first.",
+            shape="(2,)",
+            units="J/m^2, J/m or J",
+            requires=("crystal_route",),
+            backend=True,
+            between_planes=True,
+        ),
+        StatDefinition(
+            name="branch_spectrum",
+            summary="Spectral energy density of each forward branch of a crystal.",
+            shape="(2, n_omega)",
+            units="J s/(rad m^2), J s/(rad m) or J s/rad",
+            requires=("crystal_route",),
+            backend=True,
+        ),
+        StatDefinition(
+            name="absorbed_energy",
+            summary=(
+                "Energy the node collar and the temporal absorber have removed since "
+                "the launch; the spectral collar and the transverse ramp are rates in "
+                "absorbed_power, not integrated here."
+            ),
+            shape="(2,)",
+            units="J/m^2, J/m or J",
+            requires=("crystal_route",),
+            backend=True,
+            between_planes=True,
+        ),
+        StatDefinition(
+            name="mask_shares",
+            summary=(
+                "Shares of a crystal's sum |P|^2 over the fine grid, which optical "
+                "rectification dominates: below the band, above it, in band off the "
+                "mask, and on the mask."
+            ),
+            shape="(4,)",
+            units="1",
+            requires=("crystal_route",),
+            backend=True,
+        ),
+        StatDefinition(
+            name="product_margin_share",
+            summary="Share of each branch's energy outside a crystal's product box.",
+            shape="(2,)",
+            units="1",
+            requires=("crystal_route",),
+            backend=True,
+        ),
+        StatDefinition(
             name="quadrature_error",
             summary="Relative error of the transverse quadrature on the polarisation.",
             shape="()",
@@ -688,3 +748,178 @@ per ionisation potential against the fraction it freed; and the boundary level, 
 free-current integrand's largest magnitude in the ``2K`` samples the filter reads past
 the window's start against its largest anywhere.
 """
+
+CRYSTAL_STATISTICS: frozenset[str] = frozenset(
+    {
+        "energy",
+        "energy_window",
+        "spectral_flux",
+        "beam_spectrum",
+        "region_spectrum",
+        "branch_energy",
+        "branch_spectrum",
+        "peak_power",
+        "peak_power_window",
+        "peak_power_total",
+        "analytic_flux",
+        "peak_intensity",
+        "on_axis_intensity",
+        "on_axis_spectrum",
+        "fwhm_r",
+        "beam_radius",
+        "absorbed_power",
+        "absorbed_energy",
+        "mask_shares",
+        "product_margin_share",
+    }
+)
+"""The statistics the crystal route admits (SEP 8 section 6.5), by name.
+
+The route's measure is the common ``eps0 c / 2`` measure on equal-flux branch
+amplitudes with the Parseval weights, so the energies and spectra are exact sums of
+``|a_j|^2`` per sample; the time-domain and real-space statistics synthesise the
+laboratory fields from the field map. ``energy`` is the total of both branches,
+``branch_energy`` and ``branch_spectrum`` each branch's own. A plane wave refuses
+:data:`CRYSTAL_PLANE_WAVE_REFUSED` besides.
+"""
+
+CRYSTAL_PLANE_WAVE_REFUSED: frozenset[str] = frozenset({"fwhm_r", "beam_radius"})
+"""The crystal statistics a plane wave refuses: it has no transverse profile.
+
+Its one column is the axis, so it keeps ``peak_intensity``, ``on_axis_intensity`` and
+``on_axis_spectrum``.
+"""
+
+ABSORBED_ENERGY_CHANNELS: tuple[str, ...] = ("node_collar", "temporal")
+"""The entries of ``absorbed_energy``, in order (SEP 8 section 6.6).
+
+The absorbers that remove energy in finite steps, integrated since the launch. The
+spectral collar's and the transverse ramp's removal are rates at a plane, in
+``absorbed_power``, and are not integrated: the launch energy is the final energy plus
+the sum of ``absorbed_energy`` only when those two are off.
+"""
+
+_CRYSTAL_REFUSAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "it is a centroid or a width of each mode's spectrum or power, and the "
+        "crystal route's columns hold two forward branches per transverse sample, "
+        "not modes: use branch_spectrum for a branch's spectrum and peak_power per "
+        "branch for its power in time",
+        ("omega0", "fwhm_t", "fwhm_t_outer"),
+    ),
+    (
+        "it needs a general modal guide's certified modal metric, and the crystal "
+        "route's equal-flux branch amplitudes have none: their energy is energy",
+        ("physical_energy",),
+    ),
+    (
+        "it is the zero-dispersion wavelength of a mode, and a crystal has no modes: "
+        "its dispersion is each branch's k_z at every transverse wavevector",
+        ("zdw",),
+    ),
+    (
+        "it reads a gas or waveguide profile, and a crystal has no gas fill and no "
+        "core (SEP 8 section 6.5)",
+        ("density", "pressure", "core_radius"),
+    ),
+    (
+        "no gas, no plasma: a crystal has no ionisation response (SEP 8 section 6.5)",
+        (
+            "species_ionisation",
+            "species_electron_density",
+            "species_peak_ionisation_rate",
+            "species_density",
+            "species_ionisation_energy",
+            "electron_density",
+            "peak_ionisation_rate",
+            "on_axis_electron_density",
+            "on_axis_peak_ionisation_rate",
+            "on_axis_species_electron_density",
+            "on_axis_species_peak_ionisation_rate",
+            "plasma_undershoot",
+            "plasma_work_defect",
+            "plasma_boundary_level",
+        ),
+    ),
+    (
+        "a far-field aperture describes propagation beyond the crystal, which needs "
+        "its exit face (#955)",
+        ("aperture_spectrum", "aperture_on_axis_spectrum"),
+    ),
+    (
+        "there is no modal quadrature on the crystal route: its nonlinear pass takes "
+        "exact transverse transforms",
+        ("quadrature_error",),
+    ),
+)
+"""Each group of names the crystal route refuses, with the group's reason."""
+
+CRYSTAL_REFUSALS: Mapping[str, str] = MappingProxyType(
+    {name: reason for reason, names in _CRYSTAL_REFUSAL_GROUPS for name in names}
+)
+"""Why the crystal route refuses each catalogue name it does not admit, by name.
+
+Together with :data:`CRYSTAL_STATISTICS` it covers the catalogue, and the two are
+disjoint: a new statistic must be placed in one of them.
+"""
+
+_CRYSTAL_GENERAL_ACCESSOR = CRYSTAL_REFUSALS["physical_energy"]
+"""The reason a general modal accessor outside the catalogue is refused."""
+
+
+def crystal_refusal(
+    names: Iterable[str], kind: Literal["plane_wave", "line", "cartesian"]
+) -> str | None:
+    """Return why the crystal route refuses the first of `names`, or ``None``.
+
+    Each name is refused with its group's reason (SEP 8 section 6.5): a modal
+    centroid or width, a general modal metric, a mode's zero-dispersion wavelength, a
+    gas profile, a plasma or species statistic, a far-field aperture, the modal
+    quadrature error; a plane wave also refuses the beam widths of
+    :data:`CRYSTAL_PLANE_WAVE_REFUSED`. A name outside the catalogue is refused as a
+    general modal accessor when it is one, and as no crystal statistic otherwise.
+
+    Parameters
+    ----------
+    names : collections.abc.Iterable of str
+        The statistic or accessor names asked for, in the order asked.
+    kind : {'plane_wave', 'line', 'cartesian'}
+        The crystal route's kind.
+
+    Returns
+    -------
+    str or None
+        The refusal of the first name refused, naming it and the route; ``None``
+        when every name is admitted.
+
+    Examples
+    --------
+    >>> from solprop.stats.catalogue import crystal_refusal
+    >>> crystal_refusal(["energy", "branch_energy"], "line") is None
+    True
+    >>> crystal_refusal(["energy", "omega0"], "line")[:42]
+    'omega0 is unavailable on the crystal route'
+    >>> crystal_refusal(["fwhm_r"], "plane_wave")[:47]
+    'fwhm_r is unavailable on the plane-wave crystal'
+    """
+    for name in names:
+        if name in CRYSTAL_STATISTICS:
+            if kind == "plane_wave" and name in CRYSTAL_PLANE_WAVE_REFUSED:
+                return (
+                    f"{name} is unavailable on the plane-wave crystal route: a plane "
+                    "wave has no transverse profile, so it has no beam width; its "
+                    "one column is the axis, so on_axis_intensity, on_axis_spectrum "
+                    "and peak_intensity are its real-space statistics"
+                )
+            continue
+        if name in CRYSTAL_REFUSALS:
+            reason = CRYSTAL_REFUSALS[name]
+        elif name in GENERAL_MODAL_ACCESSORS:
+            reason = _CRYSTAL_GENERAL_ACCESSOR
+        else:
+            reason = (
+                "it is not a statistic of the crystal route, which admits "
+                f"{', '.join(sorted(CRYSTAL_STATISTICS))}"
+            )
+        return f"{name} is unavailable on the crystal route: {reason}"
+    return None

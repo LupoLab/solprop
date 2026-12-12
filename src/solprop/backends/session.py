@@ -70,7 +70,9 @@ from solprop.log import StopFlag
 from solprop.noise import NoiseRealisation
 from solprop.output.records import MarchSnapshot
 from solprop.stats import CATALOGUE, PLASMA_INTEGRATION_STATISTICS
+from solprop.stats.catalogue import crystal_refusal
 from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import CrystalRoute
 from solprop.translate.run_request import RunRequest
 
 __all__ = [
@@ -269,6 +271,28 @@ temporal Poynting statistics and the modes' zero-dispersion wavelength
 (:func:`solprop.backends.spatial.collect_spatial` leaves each of them)."""
 
 
+def _route_refusal(problem: PropagationProblem, asked: Sequence[str]) -> str | None:
+    """Return why the problem's route carries none of some statistics, or ``None``."""
+    if isinstance(problem.route, CrystalRoute):
+        # First: the plane wave has no geometry, and would read as modal below.
+        return crystal_refusal(asked, problem.route.kind)
+    for name in asked:
+        entry = CATALOGUE.get(name)
+        if entry is not None and "crystal_route" in entry.requires:
+            return f"the {name!r} statistic requires the crystal route"
+    if problem.transform.geometry is not None:
+        modal = sorted(set(asked) & set(_MODAL_ONLY))
+        if modal:
+            return f"statistics {modal} are not spatial saved-field statistics"
+    elif problem.transform.modal_tables is None:
+        # A general modal guide refuses these by its accessor whitelist, first.
+        for name in asked:
+            entry = CATALOGUE.get(name)
+            if entry is not None and "spatial_geometry" in entry.requires:
+                return f"the {name!r} statistic requires spatial geometry"
+    return None
+
+
 def statistics_unavailable(
     problem: PropagationProblem, names: Sequence[str]
 ) -> str | None:
@@ -280,6 +304,9 @@ def statistics_unavailable(
     integration diagnostics of a problem without the field-grid plasma column
     (SEP 18), and the electron density or the peak ionisation rate of a problem with
     no compiled plasma response. The messages are the reference's at its first plane.
+    A crystal problem admits exactly the crystal route's statistics (SEP 8 section
+    6.5, :func:`solprop.stats.catalogue.crystal_refusal` on its kind), and every
+    other problem refuses those that only the crystal route defines.
 
     Parameters
     ----------
@@ -309,16 +336,9 @@ def statistics_unavailable(
     "the 'beam_radius' statistic requires spatial geometry"
     """
     asked = list(dict.fromkeys(names))
-    if problem.transform.geometry is not None:
-        modal = sorted(set(asked) & set(_MODAL_ONLY))
-        if modal:
-            return f"statistics {modal} are not spatial saved-field statistics"
-    elif problem.transform.modal_tables is None:
-        # A general modal guide refuses these by its accessor whitelist, first.
-        for name in asked:
-            entry = CATALOGUE.get(name)
-            if entry is not None and "spatial_geometry" in entry.requires:
-                return f"the {name!r} statistic requires spatial geometry"
+    refusal = _route_refusal(problem, asked)
+    if refusal is not None:
+        return refusal
     responses = problem.responses
     if set(asked) & set(PLASMA_INTEGRATION_STATISTICS) and (
         not responses.plasma_channels or responses.envelope_plasma is not None

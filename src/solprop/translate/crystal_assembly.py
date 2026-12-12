@@ -207,7 +207,8 @@ def assemble_crystal(
         refused except under the low-storage march.
     absorber : solprop.boundaries.Absorber or None, optional
         The collar rates: the spectral part enters the operator as a power rate, the
-        temporal part crosses the seam as a rate.
+        temporal part crosses the seam as a rate. A nonzero ``user_rate`` is refused:
+        loss in a crystal is out of scope (SEP 8 section 6.6, #957).
     absorber_scheme : {'split_step', 'nonlinear'}, optional
         Which application of the temporal absorber the backend uses.
     spatial_absorber : solprop.spatial_absorber.SpatialAbsorber or None, optional
@@ -215,7 +216,9 @@ def assemble_crystal(
         enters the operator and the tables, its collar the transform. Refused on the
         plane wave, which has no transverse axis.
     stats_spec : solprop.stats.StatsSpec or None, optional
-        Which statistics the run collects; ``None`` collects none.
+        Which statistics the run collects, those of the crystal route only (SEP 8
+        section 6.5, :data:`solprop.stats.catalogue.CRYSTAL_STATISTICS`) and none
+        between planes; ``None`` collects none.
     margin : float, optional
         Fraction of the run length the tables extend beyond its end.
 
@@ -231,7 +234,9 @@ def assemble_crystal(
         Cartesian grid (a radial grid among them); a medium with ``chi3``; a time grid
         that is not a field grid; a `spatial_absorber` on the plane wave; a launch of
         the wrong shape; a fine grid whose Nyquist frequency is below twice the
-        highest active frequency; no positive save plane; any statistic; and as
+        highest active frequency; no positive save plane; a statistic the route does
+        not admit, or a periodic one (SEP 8 section 6.5); a nonzero
+        ``absorber.user_rate``; and as
         :func:`~solprop.translate.crystal.branch_tiles`, the transverse design and
         :func:`~solprop.translate.problem.validate_run`, which refuses a launch that
         is not exactly zero off the mask and outside the product box. The box half
@@ -316,7 +321,8 @@ def assemble_crystal(
         ),
     )
     statistics = StatsSpec() if stats_spec is None else stats_spec
-    _refuse_crystal_statistics(statistics)
+    _refuse_crystal_statistics(statistics, _kind(space))
+    _refuse_custom_rate(absorber)
     # The box half of the launch's check, in the shared message, whose count here
     # covers the samples outside the box alone; the mask half needs the tables.
     box = product_box(space, thresholds.product_margin)
@@ -512,6 +518,27 @@ def _refuse_inputs(
             f"{highest!r} rad/s = {2.0 * highest!r} rad/s, which a quadratic product "
             f"reaches; the grid has ffac = {grid.ffac!r}: build it with ffac of about "
             f"{math.ceil(10.0 * grid.ffac * 2.0 * highest / nyquist) / 10.0:g} or more"
+        )
+        raise TranslationError(msg)
+
+
+def _refuse_custom_rate(absorber: Absorber | None) -> None:
+    """Refuse a user's spectral rate: loss is out of scope (SEP 8 section 6.6, #957).
+
+    ``absorbed_power``'s ``custom`` entry is refused on the crystal route, and a user's
+    rate is the one way it is filled; refused here, the tables' spectral rate is the
+    collar's alone and that entry is exactly zero.
+    """
+    if absorber is None or absorber.user_rate is None:
+        return
+    custom = np.asarray(absorber.user_rate, dtype=np.float64)
+    if np.any(custom != 0.0):
+        msg = (
+            "absorber.user_rate is nonzero on "
+            f"{int(np.count_nonzero(custom))} bin(s), largest "
+            f"{float(np.max(custom))!r} 1/m: a custom spectral rate is a loss, and "
+            "loss in a crystal is out of scope (#957); build the absorber without "
+            "custom_absorber"
         )
         raise TranslationError(msg)
 

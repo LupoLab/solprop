@@ -358,13 +358,12 @@ _REFUSALS = {
         lambda problem: _with_inactive_admitted(problem).validate(),
         "tables.admitted",
     ),
-    # SEP 8 sections 6.5 and 6.6: the statistics of the branch amplitudes are not
-    # built yet; a periodic one is refused alike.
+    # SEP 8 section 6.5: a statistic the route does not list is refused by name.
     "statistics": (
-        lambda problem: _run(problem, StatsSpec(names=("energy",))),
-        "statistics on the crystal route",
+        lambda problem: _run(problem, StatsSpec(names=("energy", "omega0"))),
+        "omega0 is unavailable on the crystal route",
     ),
-    # A periodic statistic is one of the names (StatsSpec refuses one that is not).
+    # The between-planes channel is not routed to the crystal statistics yet.
     "periodic": (
         lambda problem: _run(
             problem, StatsSpec(names=("energy",), periodic=("energy",))

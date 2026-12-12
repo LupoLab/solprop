@@ -281,6 +281,49 @@ across the seam to reconstruct them.
        weighted by the real axial
        admittance as ``energy`` is: together the whole energy decrement
        of the linear flow on a Cartesian or line grid; on a line per metre of y, in J/m².
+   * - ``branch_energy``
+     - ``(2,)``
+     - J/m², J/m or J
+     - yes
+     - Crystal route: the energy of each forward branch, slow branch first,
+       :math:`\tfrac12\varepsilon_0c\sum\lvert a_j\rvert^2` over the transverse
+       columns and frequencies with the Parseval weights; per square metre on a
+       plane wave, per metre on a line. ``energy`` is their sum.
+   * - ``branch_spectrum``
+     - ``(2, n_omega)``
+     - J s/(rad m²), J s/(rad m) or J s/rad
+     - no
+     - Crystal route: the spectral energy density of each forward branch, summed
+       over the transverse columns.
+   * - ``absorbed_energy``
+     - ``(2,)``
+     - J/m², J/m or J
+     - yes
+     - Crystal route: the energy the node collar and the temporal absorber, in that
+       order, have removed since the launch, the mask's removal after each counted
+       with its absorber. It integrates these two only: the spectral collar's and
+       the transverse ramp's removal appear in ``absorbed_power`` as rates at a plane
+       and are not integrated, so the launch energy equals the final energy plus the
+       sum of ``absorbed_energy`` only when those two are off (SEP 8 §6.6).
+   * - ``mask_shares``
+     - ``(4,)``
+     - dimensionless
+     - no
+     - Crystal route: how the quadratic polarisation's :math:`\sum\lvert
+       \widetilde P\rvert^2` over the fine grid is shared between frequencies below
+       the band, above it, frequencies in band but off the sample mask in
+       transverse wavevector, and the mask itself. Optical rectification dominates
+       the total: for any narrowband field most of it lies at zero frequency, below
+       the band, and the quadratic product of one carrier puts nothing above the
+       band, so the in-band share off the mask beside the share on it is the
+       informative part. A diagnostic recorded at saved planes; it stops nothing.
+   * - ``product_margin_share``
+     - ``(2,)``
+     - dimensionless
+     - no
+     - Crystal route: the share of each branch's energy in the transverse columns
+       outside the product box, where a quadratic product aliases; exactly zero on a
+       plane wave.
    * - ``plasma_boundary_level``
      - ``()``
      - dimensionless
@@ -345,6 +388,25 @@ meaning beside them.
 The ionised fraction behind `electron_density` and the species statistics is the plasma
 response's own, with the pre-ionised part inside the exponential, so the density a run
 reports is the density its polarisation saw.
+
+### The crystal route
+
+A crystal run (SEP 8) stores equal-flux branch amplitudes, two forward branches per
+transverse column, so it admits its own list of statistics
+({py:data}`~solprop.stats.catalogue.CRYSTAL_STATISTICS`): `energy`, `energy_window`,
+`spectral_flux`, `beam_spectrum`, `region_spectrum`, `branch_energy`,
+`branch_spectrum`, `peak_power`, `peak_power_window`, `peak_power_total`,
+`analytic_flux`, `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r`,
+`beam_radius`, `absorbed_power`, `absorbed_energy`, `mask_shares` and
+`product_margin_share`. A plane wave also refuses `fwhm_r` and `beam_radius`: it has
+no transverse profile, and its one column is the axis. Every other name is refused by
+name, with its reason ({py:func}`~solprop.stats.catalogue.crystal_refusal`): the modal
+centroid and widths, the general modal metric, a mode's zero-dispersion wavelength,
+the gas profiles, the plasma and species statistics, the far-field apertures (which
+need the crystal's exit face) and the modal quadrature error. No statistic is
+evaluated between save planes on this route yet, and a custom absorber rate is
+refused: loss in a crystal is out of scope. The reference backend's evaluation of
+these statistics is not built yet, and it refuses them by name.
 
 ### Spatial width requirements
 

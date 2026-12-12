@@ -62,6 +62,7 @@ from solprop.spatial_absorber import (
     SpatialAbsorberDesign,
 )
 from solprop.stats import StatsSpec
+from solprop.stats.catalogue import crystal_refusal
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.settings import StepperSettings
@@ -78,6 +79,7 @@ from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.radial import radial_rate_bounds
 from solprop.translate.responses import CompiledResponses, ResponseStage
 from solprop.translate.routes import (
+    CrystalKind,
     CrystalRoute,
     GeneralRoute,
     ModalRoute,
@@ -786,8 +788,8 @@ class PropagationProblem:
         After the shapes, which every check here indexes by. The field map's zeros off
         the mask are the tables' own check (:meth:`CrystalTables.validate`).
 
-        - ``run``: the run's statistics are refused; ``None`` leaves them to
-          :func:`validate_run`.
+        - ``run``: a statistic the route does not admit is refused by name, and any
+          periodic one; ``None`` leaves them to :func:`validate_run`.
         """
         initial = self.initial
         if initial.noise0 is not None or initial.noise_model != "none":
@@ -839,8 +841,8 @@ class PropagationProblem:
             raise TranslationError(msg)
         self._check_crystal_operator(tables)
         self._check_crystal_launch(tables)
-        if run is not None:
-            _refuse_crystal_statistics(run.stats)
+        if run is not None and isinstance(self.route, CrystalRoute):
+            _refuse_crystal_statistics(run.stats, self.route.kind)
 
     def _check_crystal_operator(self, tables: CrystalTables) -> None:
         """Check the operator carries its tables' rates and group delay (SEP 8 6.4).
@@ -2351,16 +2353,19 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
     return [(name, table) for name, table in candidates if table is not None]
 
 
-def _refuse_crystal_statistics(stats: StatsSpec) -> None:
-    """Refuse any statistic on the crystal route (SEP 8 section 6.5), by name.
+def _refuse_crystal_statistics(stats: StatsSpec, kind: CrystalKind) -> None:
+    """Refuse a statistic the crystal route does not admit (SEP 8 section 6.5), by name.
 
-    A periodic statistic is one of the names: StatsSpec refuses one that is not.
+    And any periodic statistic: nothing routes the between-planes channel to the
+    crystal statistics yet.
     """
-    if stats.names:
+    refusal = crystal_refusal(stats.names, kind)
+    if refusal is not None:
+        raise TranslationError(refusal)
+    if stats.periodic:
         msg = (
-            "statistics on the crystal route arrive with SEP 8 Phase 1's "
-            f"statistics (section 6.5); got names {stats.names!r} and "
-            f"periodic {stats.periodic!r}"
+            "periodic statistics on the crystal route are not built in SEP 8 Phase 1; "
+            f"got periodic {stats.periodic!r}"
         )
         raise TranslationError(msg)
 

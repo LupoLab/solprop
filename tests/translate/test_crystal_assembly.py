@@ -23,6 +23,7 @@ import inspect
 import math
 import re
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -55,7 +56,7 @@ from solprop.translate import crystal
 from solprop.translate import crystal_assembly as assembly
 from solprop.translate.linop import walk_off_buckets
 from solprop.translate.problem import LOG_DBL_MAX, _walk_arrays, validate_run
-from solprop.translate.routes import CrystalKind
+from solprop.translate.routes import CrystalKind, crystal_tables_of
 from solprop.translate.transverse import checked_design, resolve_transverse
 
 _THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none yet
@@ -677,7 +678,10 @@ def _refuse_branch_tiles(*_args: object, **_kwargs: object):
             {"space": LineGrid(3e-4, 16), "spatial_absorber": SpatialAbsorber()},
             "collar_fraction",
         ),
-        ({"stats_spec": StatsSpec(names=("energy",))}, "statistics on the crystal"),
+        (
+            {"stats_spec": StatsSpec(names=("energy", "omega0"))},
+            "omega0 is unavailable on the crystal route",
+        ),
         ({"launch": "outside the box"}, "outside their product box"),
     ],
     ids=["tabulate", "dz_init", "dz_min", "transverse design", "statistics", "box"],
@@ -731,3 +735,59 @@ def test_split_crossing_rule_matches_the_general_assembly():
     )
     assert crossing is not None
     assert crossing.width == narrow.width_high < narrow.width_low
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_check_crystal_admits_crystal_statistics_and_refuses_the_rest(kind):
+    # SEP 8 section 6.5: the route's statistics translate; any other is refused by
+    # name, at assembly and again at the run's validation.
+    spec = StatsSpec(names=("energy", "absorbed_energy"))
+    problem, request = _assemble(kind, stats_spec=spec)
+    assert request.observation.stats.names == spec.names
+    validate_run(problem, request)
+    with pytest.raises(TranslationError, match=r"^omega0 is unavailable on the"):
+        _assemble(kind, stats_spec=StatsSpec(names=("omega0",)))
+    refused = request.for_run(stats=StatsSpec(names=("energy", "zdw")))
+    with pytest.raises(TranslationError, match=r"^zdw is unavailable on the crystal"):
+        validate_run(problem, refused)
+    source = Path(assembly.__file__).resolve().parents[1]
+    for path in source.rglob("*.py"):
+        assert "arrive with SEP 8 Phase 1" not in path.read_text(encoding="utf-8")
+
+
+def test_check_crystal_refuses_radial_widths_on_the_plane_wave():
+    # A plane wave has one column and no transverse profile.
+    with pytest.raises(TranslationError, match=r"^fwhm_r is unavailable on the plane"):
+        _assemble("plane_wave", stats_spec=StatsSpec(names=("fwhm_r",)))
+    _assemble("line", stats_spec=StatsSpec(names=("fwhm_r", "beam_radius")))
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_check_crystal_refuses_periodic_statistics(kind):
+    # Nothing routes the between-planes channel to the crystal statistics yet.
+    spec = StatsSpec(names=("energy",), periodic=("energy",))
+    with pytest.raises(
+        TranslationError,
+        match=re.escape(
+            "periodic statistics on the crystal route are not built in SEP 8 "
+            "Phase 1; got periodic ('energy',)"
+        ),
+    ):
+        _assemble(kind, stats_spec=spec)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_assemble_crystal_refuses_a_custom_absorber_rate(kind):
+    # SEP 8 section 6.6: the custom channel is refused, loss being out of scope
+    # (#957), and a user's rate is the only way it is filled.
+    collar = absorber(_GRID)
+    custom = dataclasses.replace(collar, user_rate=collar.spectral_rate / 2.0)
+    with pytest.raises(TranslationError, match=r"user_rate.*#957"):
+        _assemble(kind, absorber=custom)
+    for share in (None, np.zeros_like(collar.spectral_rate)):
+        problem, _ = _assemble(
+            kind, absorber=dataclasses.replace(collar, user_rate=share)
+        )
+        tables = crystal_tables_of(problem.route)
+        assert tables is not None
+        assert np.array_equal(tables.spectral_rate, collar.spectral_rate)

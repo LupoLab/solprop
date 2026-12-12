@@ -78,7 +78,7 @@ from solprop.stats import StatsSpec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import tdse_descriptor
+from solprop.translate.routes import crystal_tables_of, tdse_descriptor
 from solprop.translate.run_request import HistoryPolicy, RunRequest
 from solprop.translate.tdse import TDSEBinding
 
@@ -877,6 +877,7 @@ def _refuse_unrunnable(
         declared_capability(
             general_modal=problem.transform.modal_tables is not None,
             spatial=problem.transform.geometry is not None,
+            crystal=crystal_tables_of(problem.route) is not None,
         ),
         [*spec.names, *spec.periodic],
         withheld=withheld_accessors(
