@@ -4505,7 +4505,10 @@ the present tense would now be right.
   (open circuit, $\mathbf q=0$), which mixes back at $\omega$ with both orderings.
   - Its contribution has the same sign as the reported one and is
     $2\varepsilon_{zz}(2\omega)/\varepsilon_{zz}(0)$ times it. So the reported value can
-    understate the whole omitted phase by more than a factor of two.
+    understate the whole omitted phase by more than a factor of two. (As first built
+    the reported value was the longitudinal part alone; since 2026-12-12 it also holds
+    the backward-harmonic cascade, and the factor multiplies its longitudinal part:
+    *Amendments after the closing record*.)
   - It is excluded because $\varepsilon_{zz}(0)$, lattice response included, is not
     given by the optical index models.
   - This agrees with the slab reference's closed form ($1/\varepsilon_{zz}(2\omega)+2/\varepsilon_{zz}(0)$)
@@ -6537,12 +6540,13 @@ Part I or on later phases, with where each is recorded, and then this part's.
     forward integration's absolute tolerance raised from 1e-14 to 1e-8 of the launch
     amplitude, 4.1539 with the slab tolerance 1e-6 (light checks for this record).
   - V-N9's tensor ($\chi^{(2)}_{zxx}$ only) has $G_m=0$ and cannot see the term.
-  - *Consequence.* The reported index understates the omitted phase wherever $G_m\neq0$:
+  - *Consequence.* The longitudinal part alone (the reported index as first built)
+    understates the omitted phase wherever $G_m\neq0$:
     by a factor 4.15 in the one case checked here, and by a factor that varies with the
     orientation and the tensor; it grows without bound as $D_z\to0$. Measured
     (*Measurements*): at $\mathbf q=0$ and 800 nm, $R=$ slab / (closed form + cascade)
     $=$ 0.9985 to 1.0000001 over 22 model tensors, and on the 3m form at the U1 to U4
-    orientations the cascade term is 0.8 to 56 times the reported index. As first
+    orientations the cascade term is 0.8 to 56 times the longitudinal part. As first
     built, the formula was unchanged in the code, as §4.6 defines it, and the pages
     and the printed report called the index a lower bound in magnitude. Since
     2026-12-12 the index includes the cascade (*Amendments after the closing record*). §4.6 does not yet
@@ -6977,7 +6981,8 @@ blind to the weak band, no finite bound on the feedback ratio, and an angular ma
   backward-harmonic cascade (*Findings*) to $R=$ slab / (closed form + cascade) $=$
   0.9985 to 1.0000001, median 0.99962, over 22 model tensors (the $\chi^{(2)}_{zxx}$-only
   one, the 3m form and 20 random Kleinman tensors). The cascade term is 0.8 to 56 times
-  the reported index on the 3m form at the U1 to U4 orientations (U1 3.2 and 1.1 on its
+  the longitudinal part (the reported index as first built; since 2026-12-12 the index
+  holds both) on the 3m form at the U1 to U4 orientations (U1 3.2 and 1.1 on its
   two branches, U2 6.0 and 1.5, U3 43 and 56, U4 1.1 and 0.81). The largest omitted rate,
   1.09e-5 rad/mm per GW/cm² per (pm/V)², is a maximum over 21 tensors at one orientation,
   not a bound. *Narrowed:* the omitted phase is predicted, not bounded, by closed form
@@ -7085,7 +7090,10 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
    ranges tested; defaults are set when the maintainers choose values." In §11, drop the
    clause. *Evidence:* the decision of 2026-12-11 for this build; `from_crystal`'s
    signature; `test_thresholds_are_required`,
-   `test_crystal_route_has_no_default_controller`.
+   `test_crystal_route_has_no_default_controller`. (As first built. Since 2026-12-12
+   the launch budget has a default, 0.0, which leaves the rounding share in force, and
+   `test_thresholds_are_required` asserts that default: "the launch budget" leaves the
+   proposed list; *Amendments after the closing record*.)
 2. **§5.1's sketch.** *Present:* `Simulation.from_crystal(medium=medium,
    orientation=orientation, length=1e-3, grid=field_grid, transverse=line_grid,
    launch=CrystalLaunch.branch("ordinary", pulse, energy_per_width=2e-6), frame=...,
@@ -7106,7 +7114,13 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
    *Proposed:* "a launch whose share of content off the sample mask or outside the
    product box, its spectrum outside the active band included, exceeds the stated launch
    budget; content within it is zeroed, not made up, and the share is reported".
-   *Evidence:* choice 6; `test_launch_refuses_content_off_the_mask_or_box`.
+   *Evidence:* choice 6; `test_launch_refuses_content_off_the_mask_or_box`. (As first
+   built; superseded on 2026-12-12 with choice 6. The wording that holds of the code
+   now: "a launch whose share of its in-band norm off the sample mask or outside the
+   product box exceeds the launch budget in force, the larger of the stated budget and
+   the rounding share; content within it, and spectrum outside the active band, is
+   zeroed, each member is then rescaled to its requested energy, and the share is
+   reported". *Amendments after the closing record*.)
 4. **§5.2, `CrystalLaunch`.** *Proposed additions:* "Each member requests an energy in
    the grid's measure (J, J/m or J/m²); a peak-power or average-power request is refused
    until a later phase. A beam's tilt and displacement act at the launch plane, after
@@ -7306,9 +7320,12 @@ also counted spectrum outside the band.
   `CrystalSpec.launch_budget`, the report's `launch_budget` and the configuration hold
   it. The report's launch row prints the removed share of the band's norm, the budget
   in force and that each member was rescaled to its requested energy; the run summary
-  says the same. Because the configuration hash holds the budget in force, a file
-  written under a stated budget (every file written before this amendment) does not
-  resume under the default; the changelog says so.
+  says the same. Because the configuration hash holds the budget in force, the keyword
+  omitted, 0.0, 1e-20 and the rounding share are one run and a larger budget another
+  (`test_crystal_budget_in_force_is_the_run_identity`). A file written before this
+  amendment holds the stated budget instead: it resumes only under that same stated
+  budget, and only if it was at least the rounding share, so one written under 0.0
+  resumes neither under 0.0 nor under the default; the changelog says so.
 - *Signatures.* `crystal_launch_state(..., launch_budget=0.0, ...) -> LaunchState(state,
   removed_share, condition, budget)` (before: `launch_budget` required, no `budget`);
   `Simulation.from_crystal(..., launch_budget=0.0, ...)` (before: required).
@@ -7409,6 +7426,48 @@ also counted spectrum outside the band.
   sentence whole (the display had cut it mid-sentence).
 - Not changed, recorded here: `TimeDataPulse` and `DataPulse` members have no carrier,
   so the refusal of a carrier outside the frequency axis does not check them.
+
+**Corrections from a check of the amendments.**
+
+- *Tests that pin what the amendments' tests left open.* Before them, each of these
+  reverting changes passed every crystal test: the report's index set back to the
+  longitudinal part, the configuration keyed on the stated budget, a refusal at a share
+  equal to the budget, and the share's denominator taken over the whole spectrum. Now:
+  `test_report_feedback_total_includes_a_nonzero_cascade` (§4.6's crystal with $d_{xxx}$
+  and $d_{xyy}=d_{yxy}$ added, so that both pumps drive the $x$ harmonic; the total,
+  both parts, the printed rows and the logged line against closed forms written out in
+  the test, residuals at most 1.2e-15 relative); `test_crystal_budget_in_force_is_the_run_identity`
+  (above); the budget stated as exactly a member's share admits it, with the same state,
+  and one ulp below refuses it
+  (`test_launch_budget_zeroes_a_stated_share_and_rescales_to_the_request`); the share is
+  3/4 of the in-band norm, whatever lies outside the band
+  (`test_removed_share_is_of_the_in_band_norm`). Each of the four changes now fails a
+  test.
+- *A remnant too small to scale.* A member whose energy on the mask is subnormal (a
+  pulse of $10^{12}$ one bin below the band and $1.5\times10^{-151}$ in it) made the
+  factor to its request overflow, and the state came back with NaN and Inf. It is
+  refused as a member with no light, as `SpatialPulse.build`'s flux underflows to zero
+  there; at $10^{-140}$ in band the member launches
+  (`test_launch_refuses_a_remnant_too_small_to_scale`).
+- *Nothing in the band, by kind.* On the plane wave the launch refuses such a member
+  (`TranslationError`, "puts no light on the sample mask"); on a line or a Cartesian grid
+  the member's waist is built by `SpatialPulse.build` first, which refuses it
+  (`PulseError`, "no positive forward flux"). Both classes are kept, as the neighbouring
+  routes keep `PulseError`; the *Raises* sections of `crystal_launch_state` and
+  `from_crystal` list both, and `test_launch_realisation_refusals` covers each kind.
+- *The stored key.* `longitudinal_feedback_n2` holds the total since the amendment,
+  under the same name, schema and description: a file written between the first build
+  and the amendment holds the longitudinal part under it. No release holds such a file,
+  so no schema change was made. The descriptions next to the key (the record's other
+  feedback entries, `RunMetadata.crystal`, `crystal_record`, the provenance and output
+  pages, the schema's changelog entry) now say it holds the total.
+- *The slab bound.* The 2e-4 in the 3m slab test is calibrated, not derived: three
+  times the largest residual measured at 1 µrad (6.9e-5), which is the next order in
+  the intensity. The slab tolerance of 1e-8 is needed: at 1e-6 the residuals are 5.3e-4
+  (random tensors) to 8.1e-4 (the 3m tensor, slow branch), above the bound. The
+  time-domain construction takes the backward field from the function's *Notes*, so its
+  cascade leg checks the mixing back, not the backward solution; the slab tests are the
+  independent check of that. The test comments say so.
 
 ## Part III — History
 

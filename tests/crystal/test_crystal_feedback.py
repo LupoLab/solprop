@@ -449,8 +449,8 @@ def _omitted_phase(medium, orientation, branch, *, target, length):
     incident = np.zeros(2)
     incident[branch] = amplitude
     # The solver's tolerance does not limit the result at 1e-8: 1e-10 gives the same
-    # phase to the digits compared. It is needed: at 1e-6 the residual against the
-    # prediction is 8e-4, above the bound.
+    # phase to the digits compared. It is needed: at 1e-6 the residuals against the
+    # prediction are 5.3e-4 to 8.1e-4, above the bound.
     slab = solve_slab(
         permittivity_1=permittivity[0],
         permittivity_2=permittivity[1],
