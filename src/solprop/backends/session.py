@@ -275,7 +275,7 @@ def _route_refusal(problem: PropagationProblem, asked: Sequence[str]) -> str | N
     """Return why the problem's route carries none of some statistics, or ``None``."""
     if isinstance(problem.route, CrystalRoute):
         # First: the plane wave has no geometry, and would read as modal below.
-        return crystal_refusal(asked, problem.route.kind)
+        return crystal_refusal(asked, problem.route.kind, problem.grid_kind)
     refusal = crystal_only_refusal(asked)
     if refusal is not None:
         return refusal
@@ -304,8 +304,8 @@ def statistics_unavailable(
     (SEP 18), and the electron density or the peak ionisation rate of a problem with
     no compiled plasma response. The messages are the reference's at its first plane.
     A crystal problem admits exactly the crystal route's statistics (SEP 8 section
-    6.5, :func:`solprop.stats.catalogue.crystal_refusal` on its kind), and every
-    other problem refuses those that only the crystal route defines.
+    6.5, :func:`solprop.stats.catalogue.crystal_refusal` on its kind and grid kind),
+    and every other problem refuses those that only the crystal route defines.
 
     Parameters
     ----------

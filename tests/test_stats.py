@@ -1079,6 +1079,129 @@ def test_the_crystal_default_spec_is_admitted_on_the_crystal_route():
             default_spec("crystal", **flags)
 
 
+_ENVELOPE_REFUSED = (
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+    "analytic_flux",
+    "peak_intensity",
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "fwhm_r",
+    "beam_radius",
+    "absorbed_power",
+    "absorbed_energy",
+)
+"""The crystal statistics an envelope grid refuses, written out."""
+
+_ENVELOPE_ADMITTED = (
+    "energy",
+    "branch_energy",
+    "energy_window",
+    "spectral_flux",
+    "beam_spectrum",
+    "branch_spectrum",
+    "region_spectrum",
+    "mask_shares",
+    "product_margin_share",
+)
+"""The crystal statistics an envelope grid admits, written out."""
+
+_CRYSTAL_KINDS = ("plane_wave", "line", "cartesian")
+
+
+@pytest.mark.parametrize("name", _ENVELOPE_REFUSED)
+def test_envelope_refused_statistics_are_named(name):
+    # Each is refused on an envelope grid by name, as a field grid's statistic, on
+    # every kind that admits it on a field grid; the plane wave's own refusal of the
+    # widths comes first there.
+    for kind in _CRYSTAL_KINDS:
+        message = catalogue.crystal_refusal(["energy", name], kind, "envelope")
+        assert message is not None
+        if kind == "plane_wave" and name in catalogue.CRYSTAL_PLANE_WAVE_REFUSED:
+            assert message.startswith(f"{name} is unavailable on the plane-wave")
+            continue
+        assert message.startswith(
+            f"{name} is unavailable on an envelope grid of the crystal route: "
+        )
+        assert message.endswith("; it is available on a field grid")
+        assert catalogue.crystal_refusal(["energy", name], kind, "field") is None
+        assert catalogue.crystal_refusal(["energy", name], kind) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("peak_power_total", "laboratory fields in time"),
+        ("analytic_flux", "laboratory fields in time"),
+        ("on_axis_spectrum", "laboratory fields at the transverse nodes"),
+        ("beam_radius", "laboratory fields at the transverse nodes"),
+        ("absorbed_power", "absorbers' removal"),
+        ("absorbed_energy", "absorbers' removal"),
+    ],
+)
+def test_envelope_refusal_names_each_group(name, reason):
+    message = catalogue.crystal_refusal([name], "line", "envelope")
+    assert message is not None
+    assert reason in message
+
+
+def test_envelope_admitted_statistics_pass():
+    for kind in _CRYSTAL_KINDS:
+        assert catalogue.crystal_refusal(_ENVELOPE_ADMITTED, kind, "envelope") is None
+        for name in _ENVELOPE_ADMITTED:
+            assert catalogue.crystal_refusal([name], kind, "envelope") is None
+
+
+def test_refused_and_admitted_partition_the_catalogue():
+    # The crystal statistics split 9 + 11 by grid kind, and the envelope grid's
+    # refusals are crystal statistics, never names already refused on the route.
+    refused = catalogue.CRYSTAL_ENVELOPE_REFUSED
+    assert refused == frozenset(_ENVELOPE_REFUSED)
+    assert len(_ENVELOPE_REFUSED) == 11
+    assert len(_ENVELOPE_ADMITTED) == 9
+    assert not refused & frozenset(_ENVELOPE_ADMITTED)
+    assert refused | frozenset(_ENVELOPE_ADMITTED) == catalogue.CRYSTAL_STATISTICS
+
+
+def test_envelope_grid_reads_the_route_refusals_first():
+    # The route's reasons come first, for every name asked, then the envelope's: a
+    # refused name later in the list is still reported before an envelope refusal.
+    for kind in _CRYSTAL_KINDS:
+        message = catalogue.crystal_refusal(["peak_power", "omega0"], kind, "envelope")
+        assert message is not None
+        assert message.startswith("omega0 is unavailable on the crystal route: ")
+        for field in ("field", "envelope"):
+            assert catalogue.crystal_refusal(
+                ["peak_power", "omega0"], kind, field
+            ) == catalogue.crystal_refusal(["omega0"], kind)
+    message = catalogue.crystal_refusal(
+        ["peak_power", "fwhm_r"], "plane_wave", "envelope"
+    )
+    assert message is not None
+    assert message.startswith("fwhm_r is unavailable on the plane-wave crystal route")
+    # The first envelope refusal in the order asked.
+    message = catalogue.crystal_refusal(
+        ["energy", "absorbed_energy", "peak_power"], "line", "envelope"
+    )
+    assert message is not None
+    assert message.startswith("absorbed_energy is unavailable on an envelope grid")
+
+
+def test_field_refusals_unchanged():
+    # A field grid's refusals do not depend on the new argument: the default and an
+    # explicit "field" give the same text for every catalogued name and kind.
+    for kind in _CRYSTAL_KINDS:
+        for name in (*sorted(CATALOGUE), "electric_field", "get_power"):
+            default = catalogue.crystal_refusal(["energy", name], kind)
+            assert catalogue.crystal_refusal(["energy", name], kind, "field") == default
+        # A generator is read once and still gives both passes.
+        names = (name for name in ["peak_power", "omega0"])
+        assert catalogue.crystal_refusal(names, kind, "envelope") == (
+            catalogue.crystal_refusal(["omega0"], kind)
+        )
+
+
 # Written from the tree at 79266277, before the crystal rows: a StatsSpec is part of
 # every run's record and hash, so the rows must not move a byte of it.
 _SPEC_RECORD = (

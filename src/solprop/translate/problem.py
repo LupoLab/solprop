@@ -885,7 +885,7 @@ class PropagationProblem:
         self._check_crystal_operator(tables)
         self._check_crystal_launch(tables)
         if run is not None and isinstance(self.route, CrystalRoute):
-            _refuse_crystal_statistics(run.stats, self.route.kind)
+            _refuse_crystal_statistics(run.stats, self.route.kind, self.grid_kind)
 
     def _check_crystal_operator(self, tables: CrystalTables) -> None:
         """Check the operator carries its tables' rates and group delay (SEP 8 6.4).
@@ -2396,15 +2396,19 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
     return [(name, table) for name, table in candidates if table is not None]
 
 
-def _refuse_crystal_statistics(stats: StatsSpec, kind: CrystalKind) -> None:
+def _refuse_crystal_statistics(
+    stats: StatsSpec, kind: CrystalKind, grid_kind: GridKind = "field"
+) -> None:
     """Refuse a statistic the crystal route does not admit (SEP 8 section 6.5), by name.
 
-    And a windowed statistic asked for with no energy window: the other routes refuse
-    it as they collect it, with this text, and the crystal route's collector is its
-    own. And any periodic statistic: nothing routes the between-planes channel to the
-    crystal statistics yet.
+    On the route's `kind` and the problem's `grid_kind` (an envelope grid refuses
+    :data:`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED` besides). And a windowed
+    statistic asked for with no energy window: the other routes refuse it as they
+    collect it, with this text, and the crystal route's collector is its own. And any
+    periodic statistic: nothing routes the between-planes channel to the crystal
+    statistics yet.
     """
-    refusal = crystal_refusal(stats.names, kind)
+    refusal = crystal_refusal(stats.names, kind, grid_kind)
     if refusal is not None:
         raise TranslationError(refusal)
     for name in stats.names:

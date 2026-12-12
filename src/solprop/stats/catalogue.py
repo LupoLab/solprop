@@ -12,9 +12,9 @@
   :data:`METRIC_WEIGHTED_STATISTICS`, :data:`PROFILE_STATISTICS`,
   :data:`ON_AXIS_PLASMA_STATISTICS` and :data:`PLASMA_INTEGRATION_STATISTICS`.
 - The crystal route's admission (SEP 8 section 6.5): :data:`CRYSTAL_STATISTICS`,
-  :data:`CRYSTAL_PLANE_WAVE_REFUSED`, :data:`CRYSTAL_REFUSALS` and
-  :func:`crystal_refusal`; :data:`ABSORBED_ENERGY_CHANNELS` names the entries of
-  ``absorbed_energy``.
+  :data:`CRYSTAL_PLANE_WAVE_REFUSED`, :data:`CRYSTAL_ENVELOPE_REFUSED`,
+  :data:`CRYSTAL_REFUSALS` and :func:`crystal_refusal`;
+  :data:`ABSORBED_ENERGY_CHANNELS` names the entries of ``absorbed_energy``.
 """
 
 from collections.abc import Callable, Iterable, Mapping
@@ -42,6 +42,7 @@ __all__ = [
     "ABSORBED_ENERGY_CHANNELS",
     "ACCESSOR_ADVICE",
     "CATALOGUE",
+    "CRYSTAL_ENVELOPE_REFUSED",
     "CRYSTAL_PLANE_WAVE_REFUSED",
     "CRYSTAL_REFUSALS",
     "CRYSTAL_SHAPES",
@@ -795,6 +796,47 @@ Its one column is the axis, so it keeps ``peak_intensity``, ``on_axis_intensity`
 ``on_axis_spectrum``.
 """
 
+_CRYSTAL_ENVELOPE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "it synthesises each column's laboratory fields in time, which the crystal "
+        "route forms on a field grid only",
+        ("peak_power", "peak_power_window", "peak_power_total", "analytic_flux"),
+    ),
+    (
+        "it synthesises the laboratory fields at the transverse nodes, which the "
+        "crystal route forms on a field grid only",
+        (
+            "peak_intensity",
+            "on_axis_intensity",
+            "on_axis_spectrum",
+            "fwhm_r",
+            "beam_radius",
+        ),
+    ),
+    (
+        "it reads the absorbers' removal, which the crystal route accounts on a field "
+        "grid only",
+        ("absorbed_power", "absorbed_energy"),
+    ),
+)
+"""Each group of crystal statistics an envelope grid refuses, with its reason."""
+
+_CRYSTAL_ENVELOPE_REASONS: Mapping[str, str] = MappingProxyType(
+    {name: reason for reason, names in _CRYSTAL_ENVELOPE_GROUPS for name in names}
+)
+"""Why an envelope grid refuses each name of :data:`CRYSTAL_ENVELOPE_REFUSED`."""
+
+CRYSTAL_ENVELOPE_REFUSED: frozenset[str] = frozenset(_CRYSTAL_ENVELOPE_REASONS)
+"""The crystal statistics an envelope grid refuses, by name (SEP 8 section 6.5).
+
+The time-domain and real-space statistics, which synthesise the laboratory fields,
+and the absorbers' ``absorbed_power`` and ``absorbed_energy``. The rest of
+:data:`CRYSTAL_STATISTICS` is admitted on an envelope grid: the energies and spectra,
+sums of ``|a_j|^2`` with the envelope grid's own temporal weights and spectral
+density, which give a field-grid state's values on the same lattice, and the
+dimensionless ``mask_shares`` and ``product_margin_share``.
+"""
+
 CRYSTAL_SHAPES: Mapping[str, str] = MappingProxyType(
     {
         "energy": "()",
@@ -894,7 +936,9 @@ _CRYSTAL_GENERAL_READER = (
 
 
 def crystal_refusal(
-    names: Iterable[str], kind: Literal["plane_wave", "line", "cartesian"]
+    names: Iterable[str],
+    kind: Literal["plane_wave", "line", "cartesian"],
+    grid_kind: Literal["field", "envelope"] = "field",
 ) -> str | None:
     """Return why the crystal route refuses the first of `names`, or ``None``.
 
@@ -904,7 +948,9 @@ def crystal_refusal(
     quadrature error; a plane wave also refuses the beam widths of
     :data:`CRYSTAL_PLANE_WAVE_REFUSED`. A name outside the catalogue is refused as a
     general modal reader (of the guide's nodes and E/H reference) when it is one, and as
-    no crystal statistic otherwise.
+    no crystal statistic otherwise. These reasons are read for every name first; then,
+    on an envelope grid, the first name of :data:`CRYSTAL_ENVELOPE_REFUSED` is refused,
+    with its group's reason, as one a field grid admits.
 
     Parameters
     ----------
@@ -912,12 +958,15 @@ def crystal_refusal(
         The statistic or accessor names asked for, in the order asked.
     kind : {'plane_wave', 'line', 'cartesian'}
         The crystal route's kind.
+    grid_kind : {'field', 'envelope'}, optional
+        The kind of the problem's time grid; a field grid by default.
 
     Returns
     -------
     str or None
-        The refusal of the first name refused, naming it and the route; ``None``
-        when every name is admitted.
+        The refusal of the first name refused, naming it and the route (and the
+        envelope grid, for a refusal of its own); ``None`` when every name is
+        admitted.
 
     Examples
     --------
@@ -928,7 +977,10 @@ def crystal_refusal(
     'omega0 is unavailable on the crystal route'
     >>> crystal_refusal(["fwhm_r"], "plane_wave")[:47]
     'fwhm_r is unavailable on the plane-wave crystal'
+    >>> crystal_refusal(["energy", "peak_power"], "line", "envelope")[:60]
+    'peak_power is unavailable on an envelope grid of the crystal'
     """
+    names = tuple(names)
     for name in names:
         if name in CRYSTAL_STATISTICS:
             if kind == "plane_wave" and name in CRYSTAL_PLANE_WAVE_REFUSED:
@@ -955,6 +1007,14 @@ def crystal_refusal(
                 f"{', '.join(sorted(CRYSTAL_STATISTICS))}"
             )
         return f"{name} is unavailable on the crystal route: {reason}"
+    if grid_kind == "envelope":
+        for name in names:
+            if name in CRYSTAL_ENVELOPE_REFUSED:
+                return (
+                    f"{name} is unavailable on an envelope grid of the crystal route: "
+                    f"{_CRYSTAL_ENVELOPE_REASONS[name]}; it is available on a field "
+                    "grid"
+                )
     return None
 
 

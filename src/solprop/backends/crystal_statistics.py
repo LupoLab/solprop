@@ -163,7 +163,7 @@ def crystal_energy(
         (Cartesian), m (line) or 1 (plane wave).
     weights : numpy.ndarray
         The temporal energy weights, s, shape ``(n_omega,)``:
-        :func:`solprop.fourier.energy_weights` of the field grid.
+        :func:`solprop.fourier.energy_weights` of the state's grid, of its kind.
 
     Returns
     -------
@@ -524,6 +524,16 @@ def collect_crystal(
       counted with the weights of ``branch_energy``; 0.0 for an empty branch, and
       exactly 0.0 on the plane wave, whose one column is in the box.
 
+    On an envelope grid the statistics of
+    :data:`solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED` are refused by name. The
+    others take the grid's own weights and spectral density
+    (:func:`solprop.fourier.energy_weights` and
+    :func:`solprop.fourier.spectral_density` of its kind): the envelope's two-sided
+    spectrum about the carrier, each bin of weight ``dt / n_t``, where a field grid
+    weighs its one-sided bins ``4 dt / n_t``. A field-grid state and the envelope state
+    it maps to on the same lattice so give the same energies, and the same spectra at
+    the same absolute frequencies.
+
     No warning is issued here: a run warns once when ``mask_shares[2]`` exceeds its
     level (:func:`warn_mask_share`).
 
@@ -585,12 +595,12 @@ def collect_crystal(
     Raises
     ------
     BackendError
-        If a name is not admitted on the route (naming it), or reads a reading not
-        supplied; if the state, the grid and the tables disagree in shape; if the
-        state is not finite (naming the statistics asked); if `node_chunk` is below
-        1 or `mask_warning` is invalid; or if a value is not finite, other than a
-        width NaN where the fluence does not define it and a ``mask_shares`` ratio
-        ``inf`` where the part on the mask is zero.
+        If a name is not admitted on the route or its grid kind (naming it), or
+        reads a reading not supplied; if the state, the grid and the tables disagree
+        in shape; if the state is not finite (naming the statistics asked); if
+        `node_chunk` is below 1 or `mask_warning` is invalid; or if a value is not
+        finite, other than a width NaN where the fluence does not define it and a
+        ``mask_shares`` ratio ``inf`` where the part on the mask is zero.
     """
     del z  # No statistic here depends on the position.
     route = problem.route
@@ -600,7 +610,7 @@ def collect_crystal(
             "route"
         )
         raise BackendError(msg)
-    refusal = crystal_refusal(spec.names, route.kind)
+    refusal = crystal_refusal(spec.names, route.kind, problem.grid_kind)
     if refusal is not None:
         raise BackendError(refusal)
     check_mask_warning(mask_warning)
