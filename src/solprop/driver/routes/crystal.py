@@ -1133,9 +1133,11 @@ def refuse_settings(settings: SimulationSettings) -> None:
             f"boundary_check.transverse_budget = {check.transverse_budget!r} asks for "
             "a transverse edge, which a crystal run's monitor does not watch: it "
             "reads the columns as a free-space beam's and spaces its reads by the "
-            "spectrum's diffraction reach, which the beam's walk-off does not enter "
-            "(SEP 8 section 6.5); the monitor watches the time window's edges only: "
-            "leave transverse_budget None"
+            "spectrum's diffraction reach, which the beam's walk-off does not enter; "
+            "the monitor watches the time window's edges only, a reduction of SEP 8 "
+            "section 6.5's temporal and transverse edges recorded in its Part II "
+            "(Phase 1 report, The statistics and output, choice 12): leave "
+            "transverse_budget None"
         )
         raise DriverError(msg, parameter="boundary_check")
     for name, (default, reason) in _UNTAKEN.items():
