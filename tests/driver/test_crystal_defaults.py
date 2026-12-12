@@ -11,11 +11,12 @@ nothing that would read one gives it.
 """
 
 import dataclasses
+from types import MappingProxyType
 
 import numpy as np
 import pytest
 
-from solprop.driver import SimulationSettings
+from solprop.driver import SimulationSettings, defaults
 from solprop.driver.defaults import (
     CRYSTAL_NOISE,
     ROUTE_DEFAULTS,
@@ -147,3 +148,21 @@ def test_crystal_route_leaves_the_other_rows_their_tolerances():
         controller = default_controller(route)
         assert (controller.rtol, controller.atol) == (row.rtol, row.atol)
         assert describe_default(route, "rtol")[0] == row.rtol
+
+
+def test_crystal_route_refusal_names_any_route_without_a_tolerance(monkeypatch):
+    # A row without a tolerance on another route is refused naming that route; the
+    # SEP 8 Q9 reference is the crystal route's own.
+    row = dataclasses.replace(ROUTE_DEFAULTS["free"], rtol=None, atol=None)
+    table = MappingProxyType({**ROUTE_DEFAULTS, "free": row})
+    monkeypatch.setattr(defaults, "ROUTE_DEFAULTS", table)
+    with pytest.raises(DriverError) as refused:
+        default_controller("free")
+    assert str(refused.value) == (
+        "the free route has no qualified tolerance yet: give "
+        "SimulationSettings(controller=PIController(rtol=..., atol=...))"
+    )
+    assert describe_default("free", "rtol") == (
+        None,
+        "no default: the free route has no qualified tolerance yet",
+    )

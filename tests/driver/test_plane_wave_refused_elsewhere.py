@@ -17,6 +17,7 @@ import pytest
 from solprop.driver import Simulation, SimulationSettings, prop_free, prop_planar
 from solprop.exceptions import DriverError
 from solprop.grid import FieldGrid, PlaneWaveGrid
+from solprop.profiles import Linear
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stepper import PIController
@@ -57,18 +58,30 @@ def _case():
     return grid, pulse, settings
 
 
+def _medium(kind: str) -> SpatialMedium:
+    """Return a medium the free route accepts, or one it refuses on a Cartesian grid.
+
+    A density varying along z is refused on a Cartesian or line grid by its own check,
+    which must not run before the grid is refused.
+    """
+    if kind == "constant":
+        return SpatialMedium()
+    return SpatialMedium("Ar", pressure=Linear(0.1, 1.0, 1e-3))
+
+
 def _assert_refused(refused: pytest.ExceptionInfo[DriverError], parameter: str):
     assert str(refused.value) == f"{parameter}: {REFUSAL}"
     assert refused.value.parameter == parameter
 
 
-def test_plane_wave_grid_refused_by_from_free():
+@pytest.mark.parametrize("medium", ["constant", "varying"])
+def test_plane_wave_grid_refused_by_from_free(medium):
     grid, pulse, settings = _case()
     with pytest.raises(DriverError, match=r"Simulation\.from_crystal") as refused:
         Simulation.from_free(
             grid,
             PlaneWaveGrid(),  # pyright: ignore[reportArgumentType] - the refused grid
-            SpatialMedium(),
+            _medium(medium),
             [],
             pulse,
             settings=settings,
@@ -76,13 +89,14 @@ def test_plane_wave_grid_refused_by_from_free():
     _assert_refused(refused, "space")
 
 
-def test_plane_wave_grid_refused_by_prop_free(tmp_path):
+@pytest.mark.parametrize("medium", ["constant", "varying"])
+def test_plane_wave_grid_refused_by_prop_free(tmp_path, medium):
     grid, pulse, settings = _case()
     with pytest.raises(DriverError, match=r"Simulation\.from_crystal") as refused:
         prop_free(
             grid,
             PlaneWaveGrid(),  # pyright: ignore[reportArgumentType] - the refused grid
-            SpatialMedium(),
+            _medium(medium),
             [],
             pulse,
             settings=settings,
@@ -92,27 +106,30 @@ def test_plane_wave_grid_refused_by_prop_free(tmp_path):
     assert not (tmp_path / "refused.h5").exists()
 
 
-def test_plane_wave_grid_refused_by_from_planar():
+@pytest.mark.parametrize("beam", [False, True])
+def test_plane_wave_grid_refused_by_from_planar(beam):
+    # A beam is not a planar launch and is refused by its own check, after the grid's.
     grid, pulse, settings = _case()
     with pytest.raises(DriverError, match=r"Simulation\.from_crystal") as refused:
         Simulation.from_planar(
             grid,
             PlaneWaveGrid(),  # pyright: ignore[reportArgumentType] - the refused grid
             [],
-            pulse.temporal,
+            pulse if beam else pulse.temporal,  # pyright: ignore[reportArgumentType]
             settings=settings,
         )
     _assert_refused(refused, "space")
 
 
-def test_plane_wave_grid_refused_by_prop_planar(tmp_path):
+@pytest.mark.parametrize("beam", [False, True])
+def test_plane_wave_grid_refused_by_prop_planar(tmp_path, beam):
     grid, pulse, settings = _case()
     with pytest.raises(DriverError, match=r"Simulation\.from_crystal") as refused:
         prop_planar(
             grid,
             PlaneWaveGrid(),  # pyright: ignore[reportArgumentType] - the refused grid
             [],
-            pulse.temporal,
+            pulse if beam else pulse.temporal,  # pyright: ignore[reportArgumentType]
             settings=settings,
             output=tmp_path / "refused.h5",
         )

@@ -2319,6 +2319,7 @@ class Simulation(Displayed):
             If a noise seed is given without noise, the input shape is invalid, or the
             density varies along z on a Cartesian or line grid.
         """
+        _refuse_plane_wave(space, "space")
         materials = MaterialSelection() if materials is None else materials
         medium = _selected_medium(medium, materials)
         if not isinstance(space, RadialGrid) and not medium.density.is_constant:

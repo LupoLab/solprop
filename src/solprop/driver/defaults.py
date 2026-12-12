@@ -171,8 +171,15 @@ CRYSTAL_NOISE = (
 )
 """Why a crystal run carries no noise and refuses a model (SEP 8 section 5.5, Q6)."""
 
-_NO_CRYSTAL_TOLERANCE = "the crystal route has no qualified tolerance yet (SEP 8 Q9)"
-"""Why the crystal row holds no tolerance: none is qualified until Q9 is measured."""
+
+def _no_tolerance(route: str) -> str:
+    """Return why a row holds no tolerance: none is qualified for its route yet.
+
+    The crystal route's is open until SEP 8's Q9 is measured.
+    """
+    reason = " (SEP 8 Q9)" if route == "crystal" else ""
+    return f"the {route} route has no qualified tolerance yet{reason}"
+
 
 NoiseModel = Literal["input", "modified"]
 """Which shot-noise model a run carries; ``None`` carries none.
@@ -355,12 +362,13 @@ def _qualified(route: str) -> tuple[float, float]:
 
     - Returns: the relative and the absolute tolerance.
     - Raises: :class:`~solprop.exceptions.DriverError` naming the controller the
-      caller must state, for a row that holds no tolerance (the crystal route's).
+      caller must state, for a row that holds no tolerance (the crystal route's),
+      naming the route.
     """
     row = route_defaults(route)
     if row.rtol is None or row.atol is None:
         msg = (
-            f"{_NO_CRYSTAL_TOLERANCE}: give "
+            f"{_no_tolerance(route)}: give "
             "SimulationSettings(controller=PIController(rtol=..., atol=...))"
         )
         raise DriverError(msg, parameter="controller")
@@ -653,7 +661,7 @@ def describe_default(
     """
     if keyword == "rtol":
         if route_defaults(row).rtol is None:
-            return None, f"no default: {_NO_CRYSTAL_TOLERANCE}"
+            return None, f"no default: {_no_tolerance(row)}"
         rule = f"the {row} route's default (solprop.driver.defaults.ROUTE_DEFAULTS)"
         return default_rtol(row), rule
     if keyword == "integrator":
