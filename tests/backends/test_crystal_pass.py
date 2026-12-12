@@ -11,7 +11,9 @@ The pass (SEP 8 section 6.7) synthesises the laboratory field from the branch
 amplitudes, forms the quadratic polarisation in time and projects it back onto the
 branches. Its tests compare it with a brute-force evaluation written here with NumPy
 alone and the full 3 x 3 x 3 tensor, and check the energy identity of section 4.4
-(V-M6) on the pass's own output.
+(V-M6) on the pass's own output. With a Kerr coefficient in the tables the pass adds
+the isotropic cubic of section 4.10 on the same field: its tests compare it with the
+field routes' own Kerr evaluation and with a reference free of aliasing.
 """
 
 import dataclasses
@@ -22,23 +24,44 @@ import tracemalloc
 import numpy as np
 import pytest
 
-from backends.crystal_cases import KINDS, make_crystal_problem
+from backends.crystal_cases import (
+    FRAME,
+    GRID,
+    KINDS,
+    MEDIUM,
+    ORIENTATION,
+    TEST_THRESHOLDS,
+    make_crystal_problem,
+)
 from backends.session_rows import small_loss
 from bounds import assert_within, fft_bound, gamma
 from runtime_types import unchecked
+from solprop._ownership import hold
+from solprop.backends.numpy_ref import crystal_pass as crystal_pass_module
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+from solprop.backends.numpy_ref.passes.responses import kerr_polarisation
 from solprop.backends.numpy_ref.passes.stepping import apply_sample_mask
 from solprop.constants import EPS0, C
 from solprop.crystal import source_map
 from solprop.crystal.branches import ForwardBranches
 from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
+from solprop.grid import FieldGrid, PlaneWaveGrid
+from solprop.nonlinear.responses import KerrResponse
+from solprop.stepper import PIController
+from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.responses import kerr_coefficients
 from solprop.translate.routes import crystal_tables_of
 
 # The contracted index of each ordered pair (j, k): (xx, yy, zz, yz, xz, xy).
 _VOIGT = np.array([[0, 5, 4], [5, 1, 3], [4, 3, 2]])
 
 AMPLITUDE = 1e8  # V/m, the random state's scale
+
+KERR = 1e-18
+"""A Kerr coefficient, m^2/V^2: a test value, far above a crystal's (of order 1e-22),
+so that on the random states, whose fields are of order 1e9 V/m, the cubic is of the
+size of the quadratic polarisation."""
 
 
 def test_apply_sample_mask_zeroes_off_the_mask_per_column():
@@ -437,3 +460,227 @@ def test_crystal_pass_evaluate_peak():
         # 774 KiB) fails it.
         bound = max(96 * samples, 48 * samples + chunk * 8 * 12 * n_to)
         assert peak <= bound + 8 * 1024, (chunk, peak, bound)
+
+
+# --- the Kerr term (SEP 8 section 4.10) -----------------------------------------------
+
+
+def _with_tables(problem, **changes):
+    """The problem with its tables' fields replaced: a Kerr coefficient reaches the
+    pass only through the tables (SEP 8 section 6.5, item 7)."""
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    route = dataclasses.replace(
+        problem.route, tables=dataclasses.replace(tables, **changes)
+    )
+    return dataclasses.replace(problem, route=route)
+
+
+def _kerr_alone(problem):
+    """The problem with no quadratic tensor and the test's Kerr coefficient."""
+    return _with_tables(problem, d_lab=hold(np.zeros((3, 6))), chi3=KERR)
+
+
+def _without_window(problem):
+    """The problem with the fine temporal window all ones."""
+    grids = dataclasses.replace(
+        problem.grids, t_window_fine=np.ones(problem.grids.n_to)
+    )
+    return dataclasses.replace(problem, grids=grids)
+
+
+def test_pass_polarisation_with_kerr_equals_the_existing_field_kerr_response(
+    any_case,
+):
+    # V-K1, first half (SEP 8 sections 4.10 and 6.7): with d = 0, the pass's windowed
+    # polarisation on the fine time grid of each node equals the field routes' own
+    # Kerr evaluation (the reference backend's response pass, the "real" cubic form
+    # compiled from a KerrResponse, coefficient eps0 chi3, density 1) times the same
+    # window, on the physical laboratory field. That field is formed here with NumPy
+    # alone and scaled by n_to / n_t from the grid's sample counts, not by the pass's
+    # pad scale: the cubic is third order in the field, so a scale applied to the
+    # polarisation instead of the field would be off by the pad scale squared.
+    problem, tables, state = any_case
+    n_modes = tables.admitted.shape[0]
+    grids = problem.grids
+    assert grids.n_to == GRID.n_to and grids.n_t == GRID.n_t
+    crystal_pass = CrystalPass(_kerr_alone(problem), node_chunk=n_modes)
+    found = crystal_pass._node_polarisation(  # pyright: ignore[reportPrivateUsage]
+        crystal_pass._synthesise(state),  # pyright: ignore[reportPrivateUsage]
+        slice(None),
+    )
+    spectrum = np.einsum("ckjb,cjb->kcb", tables.field_map, state)
+    shape = _transverse_shape(problem)
+    if shape is not None:
+        spectrum = np.fft.ifft2(
+            spectrum.reshape(3, *shape, spectrum.shape[-1]), axes=(1, 2)
+        ).reshape(spectrum.shape)
+    fine = np.zeros((n_modes, 3, GRID.n_to // 2 + 1), complex)
+    fine[..., grids.crop_index] = spectrum.transpose(1, 0, 2)
+    field = np.fft.irfft(fine, n=GRID.n_to, axis=-1) * (GRID.n_to / GRID.n_t)
+    coefficients = kerr_coefficients(KerrResponse(chi3=KERR), GRID)
+    assert coefficients.cubic_form == "real"
+    assert coefficients.coefficient == EPS0 * KERR
+    expected = kerr_polarisation(field, coefficients, 1.0) * grids.t_window_fine
+    # Rounding (class R): the two fields differ by their transform pairs in time
+    # (n_to) and across the columns (n_modes; none on the plane wave), each within
+    # fft_bound of the field normwise; the cubic triples a field's relative error;
+    # one more fft_bound covers the products' own roundings (six per sample, against
+    # fft_bound's 512 eps log2 n). Measured 4.4e-5 to 8.4e-5 of the bound.
+    bound = 4.0 * (fft_bound(grids.n_to) + fft_bound(n_modes))
+    assert_within(found, expected, bound, what=problem.route.kind)
+
+
+def test_pass_polarisation_is_the_sum_of_the_two_terms(case):
+    # SEP 8 section 6.7, step 3: the Kerr term is added into the quadratic
+    # polarisation on the same three components, before the window and the forward
+    # transforms, so the pass with both is the pass with each alone, summed.
+    problem, tables, state = case
+    n_modes = tables.admitted.shape[0]
+
+    def polarisation(of):
+        return CrystalPass(of, node_chunk=n_modes).polarisation(state)
+
+    quadratic = polarisation(problem)
+    cubic = polarisation(_kerr_alone(problem))
+    both = polarisation(_with_tables(problem, chi3=KERR))
+    sizes = np.linalg.norm(quadratic), np.linalg.norm(cubic)
+    # Neither term is negligible beside the other: the cubic's norm is 4.5, 1.2 and
+    # 0.40 times the quadratic's (plane wave, line, Cartesian).
+    assert 0.1 < sizes[1] / sizes[0] < 10.0, sizes
+    # Rounding (class R): the three passes form the same field bit for bit; the sum
+    # in time rounds once per sample, and the forward transforms of the sum and of
+    # each term differ within fft_bound of the terms' norms, in time and across the
+    # columns. Measured 1.0e-4 to 1.7e-4 of the bound.
+    bound = fft_bound(problem.grids.n_to) + fft_bound(n_modes)
+    assert_within(both, quadratic + cubic, bound, scale=sum(sizes), what="sum")
+
+
+def test_a_zero_kerr_coefficient_leaves_the_pass_bit_identical(case, monkeypatch):
+    # SEP 8 section 6.5, item 7: a coefficient of 0.0 is no Kerr term. The pass skips
+    # the cubic entirely, so the polarisation and the mask diagnostic are the
+    # quadratic pass's to the bit (class P: an explicit no-op); with the core made to
+    # fail, the pass still runs.
+    problem, tables, state = case
+    n_modes = tables.admitted.shape[0]
+    assert tables.chi3 == 0.0
+    plain = CrystalPass(problem, node_chunk=n_modes)
+    expected = plain.polarisation(state), plain.mask_shares(state)
+
+    def _refuse(*args, **kwargs):
+        raise AssertionError("the cubic core ran with chi3 = 0.0")
+
+    monkeypatch.setattr(crystal_pass_module, "contract_cubic", _refuse)
+    zero = CrystalPass(_with_tables(problem, chi3=0.0), node_chunk=n_modes)
+    found = zero.polarisation(state), zero.mask_shares(state)
+    assert np.array_equal(found[0], expected[0])
+    assert found[1] == expected[1]
+
+
+# The smallest field grids of the test medium's band (5e-7 to 2e-6 m about 1030 nm)
+# whose fine Nyquist index N is 2 h + 1 and 2 h, h the highest active bin: found by a
+# search over windows of whole femtoseconds and two-decimal ffac. Neither is padded
+# (n_to = n_t), so the pass's field is the coarse grid's own.
+_EDGE_LENGTH = 1e-3  # m, the run these grids are built for
+_STRICT_GRID = FieldGrid.from_limits(
+    _EDGE_LENGTH, 1030e-9, (5e-7, 2e-6), 48e-15, ffac=4.45
+)
+_EDGE_GRID = FieldGrid.from_limits(
+    _EDGE_LENGTH, 1030e-9, (5e-7, 2e-6), 30e-15, ffac=4.24
+)
+
+
+def _plane_wave_kerr(grid):
+    """A plane-wave problem on `grid` with the Kerr term alone and no window."""
+    problem, _ = assemble_crystal(
+        grid,
+        PlaneWaveGrid(),
+        MEDIUM,
+        ORIENTATION,
+        np.zeros((1, 2, grid.n_omega), complex),
+        frame=FRAME,
+        thresholds=TEST_THRESHOLDS,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[_EDGE_LENGTH],
+        dz_max=_EDGE_LENGTH,
+        dz_init=_EDGE_LENGTH / 8,
+    )
+    return _without_window(_kerr_alone(problem))
+
+
+def _unaliased(spectrum, grid):
+    """The cubic's raw spectrum on `grid`'s fine bins, free of aliasing.
+
+    The same coarse spectrum, (3, n_omega), zero-padded to four times the fine grid's
+    samples (Nyquist 4 N > 3 h, so no product folds) and cubed at the physical field
+    (scale m / n_t); the forward transform is scaled back to `grid`'s fine length.
+    """
+    samples = 4 * grid.n_to
+    fine = np.zeros((3, samples // 2 + 1), complex)
+    fine[:, : spectrum.shape[-1]] = spectrum
+    field = np.fft.irfft(fine, n=samples, axis=-1) * (samples / grid.n_t)
+    cubic = EPS0 * KERR * np.sum(field * field, axis=0) * field
+    return np.fft.rfft(cubic, axis=-1)[:, : spectrum.shape[-1]] * (grid.n_to / samples)
+
+
+def _in_band_error(grid, state):
+    """(relative in-band error of the pass against `_unaliased`, its bound)."""
+    problem = _plane_wave_kerr(grid)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    found = CrystalPass(problem, node_chunk=1).polarisation(state)[:, 0]
+    expected = _unaliased(np.einsum("kjb,jb->kb", tables.field_map[0], state[0]), grid)
+    active = grid.active_mask
+    error = np.linalg.norm((found - expected)[:, active])
+    # Rounding (class R): the pass's field and the reference's differ by one inverse
+    # transform each (n_to and 4 n_to samples); the cubic triples a relative field
+    # error and the forward transforms add one each.
+    bound = 4.0 * (fft_bound(grid.n_to) + fft_bound(4 * grid.n_to))
+    return float(error / np.linalg.norm(expected[:, active])), bound
+
+
+def test_cubic_products_do_not_alias_into_the_active_band():
+    # SEP 8 section 6.7: a cubic product of in-band frequencies reaches 3 h and, past
+    # the fine Nyquist bin N, folds once to 2 N - 3 h, strictly above the band when
+    # N > 2 h. On the smallest such grid (N = 2 h + 1) the pass's in-band
+    # polarisation is the unaliased cubic of the same coarse spectrum, to rounding,
+    # for a random state on the mask and for a tone at the highest active bin.
+    highest = int(np.flatnonzero(_STRICT_GRID.active_mask)[-1])
+    assert _STRICT_GRID.n_to // 2 == 2 * highest + 1
+    rng = np.random.default_rng(61)
+    strict_tables = crystal_tables_of(_plane_wave_kerr(_STRICT_GRID).route)
+    assert strict_tables is not None
+    shape = (1, 2, _STRICT_GRID.n_omega)
+    random = 1e9 * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+    random = np.where(strict_tables.admitted[:, None, :], random, 0.0)
+    for state in (random, _tone(_STRICT_GRID, strict_tables)):
+        error, bound = _in_band_error(_STRICT_GRID, state)
+        # Measured 3.4e-5 (random) and 6.1e-5 (tone) of the bound (8.2e-12).
+        assert error <= bound, (error, bound)
+
+    # At N = 2 h exactly the tone's 3 h product folds onto h itself: the phasor
+    # (1/4) A^3 lands beside the self-phase term (3/4) |A|^2 A, an in-band error of
+    # one third, to rounding. This is why a Kerr term needs N > 2 h.
+    highest = int(np.flatnonzero(_EDGE_GRID.active_mask)[-1])
+    assert _EDGE_GRID.n_to // 2 == 2 * highest
+    edge_tables = crystal_tables_of(_plane_wave_kerr(_EDGE_GRID).route)
+    assert edge_tables is not None
+    error, bound = _in_band_error(_EDGE_GRID, _tone(_EDGE_GRID, edge_tables))
+    # Measured exactly 1/3 in binary64.
+    assert abs(error - 1.0 / 3.0) <= bound, error
+    # A random state on the mask is wrong at the top bin alone: measured 4.7e-3 of
+    # the in-band norm, 6.4e8 times the bound.
+    shape = (1, 2, _EDGE_GRID.n_omega)
+    random = 1e9 * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+    random = np.where(edge_tables.admitted[:, None, :], random, 0.0)
+    error, bound = _in_band_error(_EDGE_GRID, random)
+    assert error > 1e3 * bound, (error, bound)
+
+
+def _tone(grid, tables):
+    """A state of one tone, the ordinary branch at the highest active bin, V/m."""
+    highest = int(np.flatnonzero(grid.active_mask)[-1])
+    assert tables.admitted[0, highest]
+    state = np.zeros((1, 2, grid.n_omega), complex)
+    state[0, 0, highest] = 1e9 * np.exp(0.3j)  # a nonzero phase, so A^3 is not real
+    return state

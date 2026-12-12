@@ -4,19 +4,22 @@
 
 """The reference backend's nonlinear pass on the crystal route (SEP 8 section 6.7).
 
-:class:`CrystalPass` evaluates the quadratic source of a crystal problem's two-branch
-state. It owns no physics: the branch field map, the sample mask and the laboratory
-tensor are the route's tables
+:class:`CrystalPass` evaluates the nonlinear source of a crystal problem's two-branch
+state: the quadratic polarisation and, when the tables carry a Kerr coefficient, the
+isotropic Kerr term of SEP 8 section 4.10. It owns no physics: the branch field map,
+the sample mask, the laboratory tensor and the Kerr coefficient are the route's tables
 (:class:`~solprop.translate.crystal_tables.CrystalTables`), the prefactor is the
-compiled responses', and the contraction is
-:func:`~solprop.nonlinear.quadratic.contract_quadratic`. One evaluation:
+compiled responses', and the contractions are
+:func:`~solprop.nonlinear.quadratic.contract_quadratic` and
+:func:`~solprop.nonlinear.quadratic.contract_cubic`. One evaluation:
 
 1. synthesises the laboratory spectrum ``E~_k = sum_j F[c, k, j, b] a_j`` one
    component at a time into a component-major scratch;
 2. takes each component to the laboratory nodes with the inverse transverse transform
    (none on the plane wave);
 3. per chunk of nodes, takes the three components to the fine time grid with the pad
-   scale, contracts the tensor, applies the temporal window, and transforms back and
+   scale, contracts the tensor, adds the Kerr term ``eps0 chi3 (E.E) E`` when its
+   coefficient is not zero, applies the temporal window, and transforms back and
    crops into the scratch;
 4. takes each component back to the stored columns with the forward transverse
    transform, and projects onto the branches with the same field map,
@@ -46,7 +49,7 @@ from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.backends.numpy_ref.passes.stepping import stage_output
 from solprop.backends.numpy_ref.passes.transforms import to_frequency, to_time
 from solprop.exceptions import BackendError
-from solprop.nonlinear.quadratic import contract_quadratic
+from solprop.nonlinear.quadratic import contract_cubic, contract_quadratic
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import crystal_tables_of, route_name
 
@@ -78,7 +81,7 @@ holds for the whole run (its tables, operator and prefactor)."""
 
 
 class CrystalPass:
-    r"""Evaluate the quadratic source of a crystal route's branch amplitudes.
+    r"""Evaluate the nonlinear source of a crystal route's branch amplitudes.
 
     Built once per run from a validated crystal problem. The per-stage methods
     validate nothing: they call NumPy, the temporal transforms and the unchecked
@@ -92,7 +95,10 @@ class CrystalPass:
     (96 ``n_to`` B), the core's peak with its input. The temporal transforms' fine
     spectra, three ``n_to // 2 + 1`` complex values per node, are held only outside
     the contraction, beside at most two fine-grid arrays, so they do not raise that
-    peak. Measured with :mod:`tracemalloc` on a 16 x 8 grid with ``n_to = 512`` and
+    peak. The Kerr term, when present, is added once the core's products are freed:
+    its ``E.E`` and one product (2 ``n_to`` reals) beside the field and the
+    polarisation, 8 ``n_to`` reals in all, so it does not raise that peak either.
+    Measured with :mod:`tracemalloc` on a 16 x 8 grid with ``n_to = 512`` and
     129 bins, at chunks of 1 and 16 nodes:
 
     - :meth:`polarisation` peaks at 48 B per (column, bin) plus 12.0 to 12.6 ``n_to``
@@ -191,6 +197,7 @@ class CrystalPass:
         geometry = problem.transform.geometry
         self._field_map = tables.field_map
         self._d_lab = tables.d_lab
+        self._chi3 = tables.chi3
         self._crop_index = grids.crop_index
         self._n_to = grids.n_to
         self._pad_scale = grids.pad_scale
@@ -237,11 +244,12 @@ class CrystalPass:
     def polarisation(
         self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]
     ) -> Complex[np.ndarray, "3 n_modes n_omega"]:
-        """Return the quadratic polarisation spectrum of a two-branch state.
+        """Return the polarisation spectrum of a two-branch state.
 
         Synthesis, the transverse and temporal inverse transforms, the contraction
-        times the temporal window, and the forward transforms and crop (SEP 8 section
-        6.7, steps 1 to 3 and the transforms of step 4).
+        and the Kerr term (when the tables carry one) times the temporal window, and
+        the forward transforms and crop (SEP 8 section 6.7, steps 1 to 3 and the
+        transforms of step 4).
 
         Parameters
         ----------
@@ -302,9 +310,9 @@ class CrystalPass:
     ) -> Float[np.ndarray, "n_nodes 3 n_to"]:
         """Return the windowed polarisation in time of a chunk of nodes, C/m^2.
 
-        The field to the fine time grid times the pad scale, the contraction, and the
-        temporal window. The field and its products are freed at the return, so only
-        the polarisation leaves.
+        The field to the fine time grid times the pad scale, the contraction, the
+        Kerr term when the tables carry one, and the temporal window. The field and
+        its products are freed at the return, so only the polarisation leaves.
         """
         field = to_time(
             scratch[:, rows].transpose(1, 0, 2),
@@ -312,9 +320,17 @@ class CrystalPass:
             self._n_to,
             kind="field",
         )
-        # In place: a scaled copy would be one more fine-grid volume per node.
+        # In place: a scaled copy would be one more fine-grid volume per node. The
+        # scale makes `field` the physical field, so each term is formed at the field's
+        # own power: the cubic needs it as much as the quadratic does.
         field *= self._pad_scale
         polarisation = contract_quadratic(self._d_lab, field)
+        if self._chi3 != 0.0:
+            # Added in place once the quadratic core's products are freed: E.E and one
+            # product beside the field and the polarisation, 8 n_to reals per node
+            # against the core's 12. Skipped at 0.0, so that a run without the term
+            # keeps its bits.
+            contract_cubic(self._chi3, field, out=polarisation)
         polarisation *= self._t_window
         return polarisation
 
@@ -491,7 +507,7 @@ class CrystalPass:
         inverse_propagator: Complex[np.ndarray, "n_modes 2 n_omega"],
         absorber: Complex[np.ndarray, "n_modes 2 n_omega"] | None = None,
     ) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
-        """Return the stage derivative of the crystal route's quadratic source.
+        """Return the stage derivative of the crystal route's nonlinear source.
 
         ``inverse_propagator (prefactor omega_window sum_k F_kj P~_k + absorber)``,
         :func:`~solprop.backends.numpy_ref.passes.stepping.stage_output` of the
@@ -527,7 +543,7 @@ class CrystalPass:
         )
 
     def mask_shares(self, lab: Complex[np.ndarray, "n_modes 2 n_omega"]) -> MaskShares:
-        r"""Return where the quadratic polarisation of a state falls (SEP 8 V-E1).
+        r"""Return where the polarisation of a state falls (SEP 8 V-E1).
 
         A diagnostic, computed only on request: no stage calls it. It repeats
         :meth:`polarisation`'s steps on the un-cropped fine spectrum of each node
@@ -565,7 +581,8 @@ class CrystalPass:
         a caller who runs it holds, beside its own arrays, the pass's scratch
         (48 B per (column, bin)) and the larger of two things. In the node loop,
         per node of a chunk, the source pass's buffers (field, products and
-        polarisation, 12 ``n_to`` reals) or the polarisation beside its fine
+        polarisation, 12 ``n_to`` reals, with or without the Kerr term) or the
+        polarisation beside its fine
         spectrum (6 ``n_to`` reals). In the in-band sums, a Boolean of the samples
         off ``M`` (1 B per (column, bin)) and the einsum's buffers that cast the
         mask to float, about 200 KiB whatever the size. The sums are scalars and
@@ -638,7 +655,8 @@ def crystal_ledger(
     - ``crystal_node_buffers``: ``min(node_chunk, n_modes)`` nodes of
       :func:`~solprop.backends.node_chunk.crystal_node_bytes`, the larger per-node
       peak of the two passes that take nodes to the fine time grid, the source pass
-      and the absorber term, which are never live together.
+      and the absorber term, which are never live together. The source pass's Kerr
+      term, when present, stays within it (:class:`CrystalPass`).
     - ``crystal_projection``: the two-branch projection (32 B per sample), held
       beside the scratch while it is formed and beside
       :func:`~solprop.backends.numpy_ref.passes.stepping.stage_output`'s temporaries

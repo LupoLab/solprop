@@ -78,6 +78,7 @@ from backends.crystal_runs import (
 )
 from bounds import assert_within, fft_bound, gamma
 from builders import biaxial_medium, one_pole_index, uniaxial_medium
+from solprop._ownership import hold
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import (
     CrystalPass,
@@ -1769,30 +1770,16 @@ def test_scalar_limit_end_to_end():
 # --- V-M6: the energy identity through the workspace ------------------------------
 
 
-def test_energy_identity_through_the_workspace():
-    # V-M6 (SEP 8 section 4.4), end to end: one stage derivative from the reference
-    # backend's workspace, through its dispatch to the crystal pass and the compiled
-    # prefactor, on a Cartesian grid. Per sample eps0 c sum_j Re(a_j^* S_j) =
-    # (omega crop / 2) Im(E~^* . P~) in the kernel convention, and in total zero. The
-    # launch holds an ordinary 1030 nm pulse, an extraordinary one of 1e-1 its field
-    # and an extraordinary harmonic seed of 1e-1 its field, so the source does work
-    # at first order in each band (a fundamental alone would leave the harmonic's
-    # amplitude, and the work, at rounding level). The tensor is d22 and d12 = d26
-    # and the field has both the ordinary (y) and the extraordinary (x, z)
-    # components at both frequencies, so the total sees the tensor's symmetry: with
-    # a field along one axis any d is Kleinman-symmetric on it. A non-Kleinman error
-    # of 1e-9 of the largest element at the laboratory Voigt indices (of the tensor
-    # the pass contracts, `d_lab`, not the medium's principal-frame d) [0, 1],
-    # [1, 5], [0, 5], [1, 0], [1, 3], [2, 1], [1, 4], [0, 3] or [2, 5] gives a total
-    # of 5.6e-10 down to 2.5e-12 of the magnitudes, above the bound (1.6e-12): by 1.6
-    # times only at [0, 3] and [2, 5], where an error below about 6e-10 of the
-    # largest element is not caught. Not detected: elements the populated fields
-    # barely reach ([1, 2] and [2, 3] at 1.3e-13; [0, 2], [0, 4], [2, 0], [2, 4]
-    # below 5e-16); and the diagonal elements [0, 0], [1, 1], [2, 2], each its own
-    # Kleinman partner, so no vanishing-total test can detect an error in them. (A
-    # probe's measurements, not asserted here.)
+@functools.cache
+def _identity_case() -> CrystalCase:
+    """The V-M6 case: three pulses at 1030 nm and 515 nm on a 8 x 4 Cartesian grid.
+
+    An ordinary 1030 nm pulse, an extraordinary one of 1e-1 its field and an
+    extraordinary harmonic seed of 1e-1 its field, in the mixed tensor's medium, on
+    the nonlinear grid of a 2 ps window. Shared: read-only.
+    """
     length = 1e-4
-    case = crystal_case(
+    return crystal_case(
         FreeGrid(300e-6, 8, 300e-6, 4),
         uniaxial_medium(1.66, 1.55, _mixed_tensor()),
         CrystalOrientation.from_wave_normal(0.4, 0.0),
@@ -1827,6 +1814,31 @@ def test_energy_identity_through_the_workspace():
         steps=8,
         grid=nonlinear_grid(length, 2e-12),
     )
+
+
+def test_energy_identity_through_the_workspace():
+    # V-M6 (SEP 8 section 4.4), end to end: one stage derivative from the reference
+    # backend's workspace, through its dispatch to the crystal pass and the compiled
+    # prefactor, on a Cartesian grid. Per sample eps0 c sum_j Re(a_j^* S_j) =
+    # (omega crop / 2) Im(E~^* . P~) in the kernel convention, and in total zero. The
+    # launch holds an ordinary 1030 nm pulse, an extraordinary one of 1e-1 its field
+    # and an extraordinary harmonic seed of 1e-1 its field, so the source does work
+    # at first order in each band (a fundamental alone would leave the harmonic's
+    # amplitude, and the work, at rounding level). The tensor is d22 and d12 = d26
+    # and the field has both the ordinary (y) and the extraordinary (x, z)
+    # components at both frequencies, so the total sees the tensor's symmetry: with
+    # a field along one axis any d is Kleinman-symmetric on it. A non-Kleinman error
+    # of 1e-9 of the largest element at the laboratory Voigt indices (of the tensor
+    # the pass contracts, `d_lab`, not the medium's principal-frame d) [0, 1],
+    # [1, 5], [0, 5], [1, 0], [1, 3], [2, 1], [1, 4], [0, 3] or [2, 5] gives a total
+    # of 5.6e-10 down to 2.5e-12 of the magnitudes, above the bound (1.6e-12): by 1.6
+    # times only at [0, 3] and [2, 5], where an error below about 6e-10 of the
+    # largest element is not caught. Not detected: elements the populated fields
+    # barely reach ([1, 2] and [2, 3] at 1.3e-13; [0, 2], [0, 4], [2, 0], [2, 4]
+    # below 5e-16); and the diagonal elements [0, 0], [1, 1], [2, 2], each its own
+    # Kleinman partner, so no vanishing-total test can detect an error in them. (A
+    # probe's measurements, not asserted here.)
+    case = _identity_case()
     problem, request = case.translation
     lab = np.asarray(problem.initial.field0)
     # The window stays on: the launch is below 1e-14 of its peak where it is below
@@ -1872,3 +1884,87 @@ def test_energy_identity_through_the_workspace():
     scale = float(np.sum(np.abs(terms)))
     assert abs(float(np.sum(terms))) <= fft_bound(grids.n_to) * scale
     assert abs(to_harmonic) > 0.1 * scale
+
+
+IDENTITY_KERR = 4e-21
+"""The V-M6 case's Kerr coefficient, m^2/V^2: a test value, eight times a crystal's
+(of order 5e-22), so that at the launch's 1e9 V/m the cubic is of the size of the
+quadratic polarisation."""
+
+
+@pytest.mark.parametrize("quadratic", [True, False], ids=["with chi2", "alone"])
+def test_energy_identity_through_the_workspace_with_kerr(quadratic):
+    # V-M6 (SEP 8 section 4.4) with the Kerr term of section 4.10, through the
+    # workspace's dispatch as above, with chi3 beside the tensor and alone. The Kerr
+    # polarisation is the gradient of (1/4) eps0 chi3 (E.E)^2, so its source does no
+    # net work. The discrete total sums E^3 dE/dt over the fine samples, a
+    # trigonometric polynomial reaching 4 h (h the highest active bin), and that sum
+    # is exact when 4 h < 2 N, N the fine Nyquist bin: the strict rule N > 2 h. The
+    # window stays on: the launch vanishes where it is below one (as above), so the
+    # windowed polarisation is the gradient's. The coefficient reaches the pass in
+    # the tables alone (their last field).
+    case = _identity_case()
+    problem, request = case.translation
+    grids = problem.grids
+    active = np.flatnonzero(grids.active_mask)
+    assert grids.n_to // 2 > 2 * int(grids.crop_index[active[-1]])
+    changes: dict[str, object] = {"chi3": IDENTITY_KERR}
+    if not quadratic:
+        changes["d_lab"] = hold(np.zeros((3, 6)))
+    tables = dataclasses.replace(case.tables, **changes)
+    route = dataclasses.replace(problem.route, tables=tables)
+    problem = dataclasses.replace(problem, route=route)
+    lab = np.asarray(problem.initial.field0)
+    assert _edge_level(lab, case) < 1e-14
+    workspace = NumpyRefBackend(problem, request).workspace
+    unit = np.ones(problem.shape, dtype=complex)
+    derivative = workspace.nonlinear(lab, workspace.stage_scalars(0.0, 0.0), unit)
+    crystal_pass = workspace.stage_source._crystal  # pyright: ignore[reportPrivateUsage]
+    assert crystal_pass is not None
+    polarisation = crystal_pass.polarisation(lab)
+    spectrum = np.einsum("ckjb,cjb->kcb", tables.field_map, lab)
+    half = 0.5 * grids.omega * grids.crop_scale
+    found = EPS0 * C * np.sum(np.real(np.conj(lab) * derivative), axis=1)
+    expected = half * np.imag(np.sum(np.conj(spectrum) * polarisation, axis=0))
+    # Class R, per sample: the identity is between a source and the polarisation it
+    # was made from, whatever that polarisation is, so the bound is the projection's
+    # (16 eps of the six summands |a_j| |F_kj| |P~_k|), as above. Measured 0.17 of
+    # the bound, worst sample, in both cases.
+    magnitude = np.einsum(
+        "cjb,ckjb,kcb->cb", np.abs(lab), np.abs(tables.field_map), np.abs(polarisation)
+    )
+    assert_within(
+        found, expected, gamma(16) * half * magnitude, elementwise=True, what="sample"
+    )
+    weights = tables.column_weight[:, None, None] * energy_weights(
+        grids.omega.size, grids.dt, kind="field"
+    )
+    terms = EPS0 * C * weights * np.real(np.conj(lab) * derivative)
+    scale = float(np.sum(np.abs(terms)))
+    # Class R, in total: the computed polarisation is the gradient of the quartic at
+    # the computed fine field to the roundings of its products (six per sample, all
+    # of positive summands in E.E, a few eps of each term), so the field's rounding
+    # enters once, through the inverse transform, and the polarisation's once,
+    # through the forward transform: one transform pair and its pointwise
+    # operations, fft_bound(n_to) of the sum of the magnitudes, as for the quadratic.
+    # Measured 8.6e-6 (with the tensor) and 5.6e-3 (alone) of the bound (1.6e-12);
+    # alone the total is a cancellation between two branches at one frequency.
+    assert abs(float(np.sum(terms))) <= fft_bound(grids.n_to) * scale
+    # Not vacuous: the source does work in each band and on each branch, which
+    # cancels in total: with the tensor, from the fundamental to the harmonic (0.50
+    # of the magnitudes each way); alone, from the ordinary to the extraordinary
+    # branch at the fundamental (0.4999 each way), the coherent coupling of the
+    # isotropic cubic between two components of one frequency.
+    harmonic = np.asarray(grids.omega) > 1.5 * OMEGA_1
+    work = [
+        float(np.sum(terms[:, branch][..., band]))
+        for branch in (0, 1)
+        for band in (harmonic, ~harmonic)
+    ]
+    assert max(abs(value) for value in work) > 0.4 * scale
+    # And the Kerr term is in the source: with the tensor it changes the stage
+    # derivative by 0.22 of the tensor's alone (alone, by 1.01 of it).
+    plain = NumpyRefBackend(case.translation.problem, request).workspace
+    without = plain.nonlinear(lab, plain.stage_scalars(0.0, 0.0), unit)
+    change = np.linalg.norm(derivative - without) / np.linalg.norm(without)
+    assert change > 0.1, change
