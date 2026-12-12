@@ -1,0 +1,1 @@
+`solprop.pulses` gains `beam_alignment_checked` and `reaches_window_edge`, the checks `SpatialPulse` makes before and after it moves a displaced or tilted beam, so another launch refuses the same beam where `SpatialPulse` would; `solprop.stats.catalogue.crystal_only_refusal` and `solprop.crystal.thresholds.PRODUCT_LIMIT` are public. `SpatialPulse` is unchanged.
