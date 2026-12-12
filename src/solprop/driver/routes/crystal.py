@@ -588,8 +588,7 @@ _PHASE_MATCHING_KEYS: Final = (
 _FEEDBACK_LIMIT: Final = (
     "The 2 omega part only of the self-phase the forward model omits by not feeding "
     "the driven E_z(2 omega) = -P_z(2 omega) / (eps0 eps_zz(2 omega)) back into the "
-    "polarisation (SEP 8 section 4.6), as a local, Kerr-like index per d (not "
-    "chi2 = 2 d).\n"
+    "polarisation (SEP 8 section 4.6).\n"
     "It holds at normal incidence (q = 0), for one branch carrying the whole pump at "
     "the reference wavelength, with the harmonic driven but not converted.\n"
     "A negative value lowers the branch's index (self-defocusing).\n"
@@ -597,6 +596,14 @@ _FEEDBACK_LIMIT: Final = (
     "harmonic, and "
 )
 """What every feedback note states, one sentence a line: the limit of the estimate."""
+
+_RECTIFIED_CONDITIONS: Final = (
+    "The rectified part assumes an open circuit (D_z = 0) at zero frequency, as in "
+    "an isolated slab, and mixes through the optical tensor, so an ionic part of the "
+    "quasi-static (electro-optic) response is left out (SEP 8 Part III, check log of "
+    "2026-12-10).\n"
+)
+"""The conditions of the rectified part, as SEP 8's Part III records them."""
 
 _FEEDBACK_MANUAL: Final = (
     "\nThe manual's crystal page compares the estimate with the Maxwell slab "
@@ -609,7 +616,9 @@ class CrystalReport(Displayed):
     """What a crystal run's construction reports before it runs (SEP 8 5.4, 5.6).
 
     Every reading stands beside the threshold the caller stated for it; no level is
-    filled in. Angles are in rad, from the laboratory ``z`` axis.
+    filled in. Angles are in rad. The cone's and the optic axes' are from the
+    laboratory ``z`` axis; a phase match's ``theta`` is from principal axis 3 at the
+    helper's ``phi``, whatever the run's orientation.
 
     Attributes
     ----------
@@ -655,6 +664,12 @@ class CrystalReport(Displayed):
     phase_matching : tuple of solprop.crystal.PhaseMatch or None
         The zeros :func:`~solprop.crystal.crystal_phase_matching` finds over the
         run's length, when asked for; ``None`` otherwise.
+    phase_matching_phi : float or None
+        The azimuth the helper scanned at, rad from principal axis 1: the ``phi``
+        given, 0.0 when none was; ``None`` when no phase matching was asked for.
+    kind : str
+        The run's kind: ``'plane-wave crystal'``, ``'line crystal'`` or
+        ``'Cartesian crystal'``.
     thresholds : solprop.crystal.CrystalThresholds
         The thresholds as the caller stated them.
     launch_budget : float
@@ -675,6 +690,8 @@ class CrystalReport(Displayed):
     launch_removed_share: float
     launch_condition: float
     phase_matching: tuple[PhaseMatch, ...] | None
+    phase_matching_phi: float | None
+    kind: str
     thresholds: CrystalThresholds
     launch_budget: float
 
@@ -724,13 +741,17 @@ class CrystalReport(Displayed):
                 )
             )
         slow, fast = cone.branch_reach
+        if self.kind != "plane-wave crystal":
+            # The plane wave's one column is at q = 0: no reach, nothing to clear.
+            rows += [
+                (
+                    "branch reach",
+                    f"slow {_angle(slow)}, fast {_angle(fast)} under the mask; least "
+                    f"forward index at normal incidence {cone.least_normal_index:.6g}",
+                ),
+                ("to clear", _remedy_text(cone)),
+            ]
         rows += [
-            (
-                "branch reach",
-                f"slow {_angle(slow)}, fast {_angle(fast)} under the mask; least "
-                f"forward index at normal incidence {cone.least_normal_index:.6g}",
-            ),
-            ("to clear", _remedy_text(cone)),
             (
                 "gauge",
                 f"tilt limit {_angle(cone.gauge_tilt_limit)} at sign_bound "
@@ -753,9 +774,12 @@ class CrystalReport(Displayed):
                 f"{self.launch_budget!r} (stated); 2 x 2 condition number "
                 f"{self.launch_condition:.4g}",
             ),
-            ("phase matching", _matches_text(self.phase_matching)),
+            (
+                "phase matching",
+                _matches_text(self.phase_matching, self.phase_matching_phi),
+            ),
         ]
-        return "CrystalReport: what the crystal run's construction found", rows
+        return f"CrystalReport: what the {self.kind} run's construction found", rows
 
 
 def _angle(value: float) -> str:
@@ -789,19 +813,28 @@ def _remedy_text(cone: ConeReport) -> str:
         if spacings
         else "no spacing (the grid has no transverse axis)"
     )
+    clearance = _least_clearance(cone)
     if cone.cutoff_to_clear is None:
-        return f"{spacing}; no cutoff_fraction below the least forward index"
-    return f"cutoff_fraction above {cone.cutoff_to_clear:.6g}, or {spacing}"
+        remedy = f"{spacing}; no cutoff_fraction below the least forward index"
+    else:
+        remedy = f"cutoff_fraction above {cone.cutoff_to_clear:.6g}, or {spacing}"
+    if clearance > 0.0:
+        return (
+            f"already clear by {_angle(clearance)}; each alone would clear the "
+            f"nearest axis: {remedy}"
+        )
+    return remedy
 
 
-def _matches_text(matches: tuple[PhaseMatch, ...] | None) -> str:
+def _matches_text(matches: tuple[PhaseMatch, ...] | None, phi: float | None) -> str:
     """Return the phase-matching zeros, one line each, or that none was asked for."""
     if matches is None:
         return "not requested"
     if not matches:
-        return "none in the interval"
+        return f"none in the interval at phi {_angle(cast('float', phi))}"
     return "\n".join(
-        f"{match.kind} at theta {_angle(match.theta)}, mismatch "
+        f"{match.kind} at theta {_angle(match.theta)} from principal axis 3, phi "
+        f"{_angle(cast('float', phi))}, mismatch "
         f"{match.mismatch:.4g} rad/m, branches "
         f"{match.branches if match.labels is None else match.labels}"
         for match in matches
@@ -819,8 +852,10 @@ def crystal_report(
     Bound as ``Simulation.crystal_report``. Computed when called: the feedback
     estimate, the cone and the band from the crystal; the admitted share from the
     run's branch tables, which the first call builds by translating the simulation
-    (the run then reuses them), so a report adds no table to a run's cost. A summary
-    line is logged at construction.
+    (the run then reuses them). On a fresh simulation the first report therefore
+    costs a full translation, in time and in memory, which the run would otherwise
+    spend when it starts; later reports, and the run, reuse it. A summary line is
+    logged at construction.
 
     The phase-matching helper runs only when `phase_matching` is given:
     ``crystal_phase_matching(medium, length=grid.length, **phase_matching)``. It is
@@ -944,6 +979,10 @@ def crystal_report(
         else crystal_phase_matching(
             spec.medium, length=float(grid.length), **arguments
         ),
+        phase_matching_phi=None
+        if arguments is None
+        else float(arguments.get("phi", 0.0)),
+        kind=crystal_kind_name(spec.space),
         thresholds=spec.thresholds,
         launch_budget=spec.launch_budget,
     )
@@ -1013,16 +1052,18 @@ def _feedback(
         note += (
             "eps_zz(0) is the static permittivity, lattice response included, which "
             "the medium's optical models do not give: the rectified part was not "
-            "evaluated (state static_permittivity_zz). The whole omitted index "
-            "exceeds twice this value where eps_zz(0) < 2 eps_zz(2 omega)."
-            f"{_FEEDBACK_MANUAL}"
+            "evaluated (state static_permittivity_zz). The two longitudinal parts "
+            "together exceed twice this value where eps_zz(0) < 2 eps_zz(2 omega); "
+            "the cross terms and the feedback on the harmonic are in neither.\n"
+            f"{_RECTIFIED_CONDITIONS.rstrip()}{_FEEDBACK_MANUAL}"
         )
         return (float(index[0]), float(index[1])), note, None
     factor = 2.0 * harmonic / static
     note += (
         f"With the stated eps_zz(0) = {static!r} the factor is {factor:.6g}, so the "
-        f"whole omitted index is {1.0 + factor:.6g} times this value."
-        f"{_FEEDBACK_MANUAL}"
+        f"2 omega and rectified parts together are {1.0 + factor:.6g} times this "
+        "value; the cross terms and the feedback on the harmonic are in neither.\n"
+        f"{_RECTIFIED_CONDITIONS.rstrip()}{_FEEDBACK_MANUAL}"
     )
     return (float(index[0]), float(index[1])), note, factor
 

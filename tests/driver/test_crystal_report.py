@@ -208,6 +208,11 @@ def test_report_feedback_note_states_the_rectified_factor():
     assert f"= {2.0 * harmonic_zz:.6g} / eps_zz(0)" in plain.feedback_note
     for words in ("2 omega part only", "normal incidence", "self-defocusing", "V-N9"):
         assert words in plain.feedback_note
+    # The value is the medium's tensor, in whatever form it was given; the rectified
+    # part's conditions are those SEP 8's Part III records.
+    assert "Kerr-like" not in plain.feedback_note
+    for words in ("open circuit (D_z = 0)", "isolated slab", "ionic part"):
+        assert words in " ".join(plain.feedback_note.split())
     static = 4.0
     stated = simulation.crystal_report(static_permittivity_zz=static)
     # A product and a quotient on the medium's own value: two roundings.
@@ -215,13 +220,20 @@ def test_report_feedback_note_states_the_rectified_factor():
         2.0 * harmonic_zz / static, rel=gamma(2), abs=0.0
     )
     assert f"the factor is {stated.rectified_factor:.6g}" in stated.feedback_note
+    flat = " ".join(stated.feedback_note.split())
+    together = 1.0 + 2.0 * harmonic_zz / static
+    assert f"2 omega and rectified parts together are {together:.6g}" in flat
+    assert "the cross terms and the feedback on the harmonic are in neither" in flat
+    assert "whole omitted" not in flat
+    assert "open circuit (D_z = 0)" in flat
     assert stated.feedback_index == plain.feedback_index
 
     # The sign and the size, against the slab reference, which keeps the rectified
     # field when given eps_zz(0) (q = 0, an open circuit): its phase over L is
     # (w / c) (1 + factor) n2 I L, I = eps0 c |a|^2 / 2. As in the slab oracle's own
-    # tests the closed form drops relative corrections of order phase / (k L), about
-    # 2e-6, and the solver puts about 1e-10 rad on 1e-4 rad: 1e-3 leaves a margin.
+    # tests the closed form drops relative corrections of order phase / (k L), with
+    # coefficients up to about two (four allowed here), and the solver's tolerance
+    # puts 1e-10 rad on the phase: about 9e-6 in all. Measured: 3.06e-6.
     assert stated.feedback_index is not None and stated.rectified_factor is not None
     total = (1.0 + stated.rectified_factor) * stated.feedback_index[0]
     length, target_phase = 5.25e-6, 1e-4
@@ -230,6 +242,7 @@ def test_report_feedback_note_states_the_rectified_factor():
     )
     medium = _zxx_medium()
     orientation = CrystalOrientation(np.eye(3))
+    epsilon_x = medium.permittivity_lab(np.array(OMEGA), orientation)[0, 0]
     result = solve_slab(
         permittivity_1=medium.permittivity_lab(np.array(OMEGA), orientation),
         permittivity_2=medium.permittivity_lab(np.array(2.0 * OMEGA), orientation),
@@ -242,7 +255,9 @@ def test_report_feedback_note_states_the_rectified_factor():
         static_permittivity_zz=static,
     )
     phase = float(np.angle(result.forward[0, -1, 0] / amplitude))
-    assert phase == pytest.approx(-target_phase, rel=1e-3)
+    k_length = math.sqrt(float(np.real(epsilon_x))) * OMEGA / C * length
+    bound = 4.0 * target_phase / k_length + 1e-10 / target_phase
+    assert phase == pytest.approx(-target_phase, rel=bound)
     assert phase < 0.0
 
     # The factor 2, from eliminating E_z in the time domain (crystal_report's Notes):
@@ -388,6 +403,52 @@ def test_report_clearances_against_direct_computation():
     # An arcsin near 81 and 88 degrees: gamma(32) on its argument over cos.
     assert abs(slow - math.asin(edge / 1.66)) <= gamma(32) / math.cos(slow)
     assert abs(fast - math.acos(0.05 / n_e)) <= gamma(32) / math.cos(fast)
+
+
+def test_report_uses_the_nearer_of_two_optic_axes(caplog):
+    # A biaxial crystal of principal indices (1.50, 1.45, 1.55) has its optic axes in
+    # the 2-3 plane (smallest and largest index), at V from axis 3 with tan^2 V =
+    # (n_2^-2 - n_1^-2) / (n_1^-2 - n_3^-2): V = 0.810399 rad. A wave normal at
+    # theta = 0.9 rad in that plane (phi = pi / 2) lies 0.9 - V = 0.0896 rad from
+    # one axis and pi - 0.9 - V = 1.431 rad from the other. The remedies, the repr
+    # and the construction line take the nearer.
+    medium = biaxial_medium(1.50, 1.45, 1.55)
+    orientation = CrystalOrientation.from_wave_normal(0.9, math.pi / 2.0)
+    half = math.atan(math.sqrt((1.45**-2 - 1.50**-2) / (1.50**-2 - 1.55**-2)))
+    assert abs(half - 0.810399) < 5e-7
+    near, far = 0.9 - half, math.pi - 0.9 - half
+    cone = cone_report(medium, orientation, GRID, LINE, thresholds=TEST_THRESHOLDS)
+    angles = sorted(axis[1] for axis in cone.axes)
+    # Each angle is the arccos of a three-term dot product: gamma(8) on the cosine.
+    bounds = [gamma(8) / math.sin(one) + gamma(8) for one in (near, far)]
+    for angle, expected, bound in zip(angles, (near, far), bounds, strict=True):
+        assert abs(angle - expected) <= bound
+    clearances = sorted(axis[3] for axis in cone.axes)
+    assert abs(clearances[1] - clearances[0] - (far - near)) <= sum(bounds)
+    # The remedies at the nearer axis, theta - m = 0.0396 rad: no cutoff fraction
+    # below the least forward index clears it (n_hi cos(0.0396) = 1.549), and the
+    # spacing is q_max c / (n_lo omega_lo sin(0.0396)) times the present one.
+    clear = near - TEST_THRESHOLDS.angular_margin
+    assert cone.cutoff_to_clear is None
+    assert 1.55 * math.cos(clear) > cone.least_normal_index
+    band = _band()
+    q_max = float(np.max(np.abs(LINE.k_x)))
+    spacing = float(LINE.x[1] - LINE.x[0])
+    expected = spacing * q_max * C / (1.45 * band[0] * math.sin(clear))
+    assert cone.spacing_to_clear is not None
+    # The angle's error moves sin(clear) by that error over tan(clear).
+    rel = gamma(16) + bounds[0] / math.tan(clear)
+    assert cone.spacing_to_clear[0] == pytest.approx(expected, rel=rel, abs=0.0)
+    # On the plane wave the cone is zero, so the least clearance is near - m.
+    with caplog.at_level(logging.INFO, logger=crystal_route.__name__):
+        simulation = _build(
+            PlaneWaveGrid(), medium, orientation, CrystalLaunch.slow(_pulse())
+        )
+    least = near - TEST_THRESHOLDS.angular_margin
+    report = simulation.crystal_report()
+    assert f"least clearance {least:.4g} rad" in repr(report)
+    (record,) = [one for one in caplog.records if "built a" in one.getMessage()]
+    assert f"least optic-axis clearance {least:.4g} rad" in record.getMessage()
 
 
 def test_report_least_birefringence_of_a_biaxial_crystal():
@@ -665,7 +726,9 @@ def test_report_phase_matching_on_request():
     )
     tolerance = 1e-12 + 4.0 * EPS * closed + sigma / abs(match.mismatch_slope)
     assert abs(match.theta - closed) <= tolerance
+    assert report.phase_matching_phi == 0.0
     assert "crossing at theta" in str(report)
+    assert "from principal axis 3, phi 0 rad (0 deg)" in " ".join(str(report).split())
 
 
 def test_report_phase_matching_of_root_order_branches():
@@ -704,6 +767,10 @@ def test_report_phase_matching_of_root_order_branches():
     tolerance = 1e-12 + 4.0 * EPS * closed + sigma / abs(match.mismatch_slope)
     assert abs(match.theta - closed) <= tolerance
     assert "branches (0, 0, 1)" in str(report)
+    assert report.phase_matching_phi == 0.0
+    flat = " ".join(str(report).split())
+    assert "from principal axis 3, phi 0 rad (0 deg)" in flat
+    assert simulation.crystal_report().phase_matching_phi is None
     # The run's length sets the tangential tolerance, 0.1 pi / L = 3.1e3 rad/m: an
     # interval ending where |Delta k| is about 2.3e3 rad/m short of the zero has an
     # endpoint at this length, and would have none at twice it (1.6e3 rad/m).
@@ -717,7 +784,7 @@ def test_report_phase_matching_of_root_order_branches():
         phase_matching={**keywords, "interval": (1.0, 1.4)}
     )
     assert none.phase_matching == ()
-    assert "none in the interval" in str(none)
+    assert "none in the interval at phi 0 rad (0 deg)" in " ".join(str(none).split())
 
 
 @pytest.mark.parametrize(
@@ -784,7 +851,9 @@ def test_report_text_states_each_reading_beside_its_threshold():
         "optic axis 1": "clearance 0.2161 rad (12.38 deg) after angular_margin 0.05 rad"
         " (stated)",
         "branch reach": "least forward index at normal incidence 1.6418",
-        "to clear": "cutoff_fraction above 1.55936, or a spacing above 3.649 um in x",
+        "to clear": "already clear by 0.2161 rad (12.38 deg); each alone would clear "
+        "the nearest axis: cutoff_fraction above 1.55936, or a spacing above "
+        "3.649 um in x",
         "gauge": "at sign_bound 0.5 (stated)",
         "birefringence": "birefringence_tolerance 0.0001 (stated)",
         "admitted": "100 % of the active band's samples",
@@ -816,6 +885,21 @@ def test_report_text_states_each_reading_beside_its_threshold():
     )
     words = "no spacing (the grid has no transverse axis)"
     assert words in " ".join(str(dataclasses.replace(report, cone=plane)).split())
+    # An axis inside the cone and margin: the remedies are a demand.
+    inside = dataclasses.replace(
+        report.cone,
+        axes=tuple((d, a, o, -0.01) for d, a, o, _ in report.cone.axes),
+    )
+    demand = " ".join(str(dataclasses.replace(report, cone=inside)).split())
+    assert "to clear: cutoff_fraction above 1.55936, or a spacing above" in demand
+    assert "already clear" not in demand
+    # The plane wave's one column is at q = 0: no reach and nothing to clear.
+    assert report.kind == "line crystal"
+    assert "the line crystal run's construction" in text
+    flat_plane = " ".join(str(_zxx().crystal_report()).split())
+    assert "plane-wave crystal run's construction" in flat_plane
+    assert "branch reach:" not in flat_plane
+    assert "to clear:" not in flat_plane
 
 
 def test_report_is_a_frozen_dataclass():
