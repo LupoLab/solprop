@@ -532,11 +532,12 @@ def cutoff_fraction_for_angle(
     Raises
     ------
     DriverError
-        If `medium` is not a :class:`~solprop.crystal.CrystalMedium` or
-        `orientation` not a :class:`~solprop.crystal.CrystalOrientation` or None,
-        if `max_angle` is not a real number in ``(0, pi / 2)``, if `n_band_samples`
-        is not an integer of at least 2, or, given `orientation`, if the fraction is
-        at or above the least forward index over the band at normal incidence.
+        If `medium` is not a :class:`~solprop.crystal.medium.CrystalMedium` or
+        `orientation` not a
+        :class:`~solprop.crystal.medium.CrystalOrientation` or None, if `max_angle`
+        is not a real number in ``(0, pi / 2)``, if `n_band_samples` is not an
+        integer of at least 2, or, given `orientation`, if the fraction is at or
+        above the least forward index over the band at normal incidence.
     CrystalError
         As :meth:`~solprop.crystal.medium.CrystalMedium.principal_permittivity`, if
         the band is outside a model's range.
