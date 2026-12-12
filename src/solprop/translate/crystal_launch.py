@@ -1,0 +1,487 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+r"""Realise a crystal launch as the kernel's branch amplitudes (SEP 8 section 5.2).
+
+:func:`crystal_launch_state` turns a :class:`~solprop.crystal.launch.CrystalLaunch`
+into the state a crystal run starts from: two equal-flux branch amplitudes per
+transverse column and frequency bin, in V/m, exactly zero off the sample mask ``M``
+and outside the product box (V-G4).
+
+**Conventions.** The state is in the kernel's (internal FFT) convention: forward
+transforms unscaled, the inverse dividing by ``n``; temporal spectra the raw forward
+transform of a real field, its phase origin at the first time sample; columns
+``c = i_x + n_x i_y``, ``x`` fastest, the stored axes ``space.k_x`` and ``space.k_y`` in
+unshifted ``2 pi fftfreq`` order. Column ``c`` holds the plane wave of physical
+transverse wavevector ``q_c = 0.0 - k^(s)_c``, and the branch field map
+``F_E^int(omega, k^(s)) = F_E(omega, q)`` is real, so the conjugation between the
+optics and kernel conventions acts on amplitudes only: a laboratory field built in the
+kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisfies
+``E^int_{x,y} = F^int_{xy} a^int`` sample by sample (SEP 8 section 6.4).
+
+**Each member, in order.**
+
+1. Its shape in the kernel convention: on a line or Cartesian grid the beam built by
+   :meth:`~solprop.pulses.SpatialPulse.build` with its tilt and `propz` set to zero,
+   in a constant-index medium at the crystal's largest principal index at the grid's
+   reference wavelength (the widest propagating cone, so that the build's check of
+   nonpropagating content refuses least); on the plane wave the temporal pulse's
+   spectrum. A laboratory-field member's shape is its ``x`` and ``y`` fields.
+2. A labelled member's root at each bin, decided at ``q = 0`` (column 0) by
+   :func:`~solprop.crystal.labels.root_of_label`, or fixed for "slow" (0) and "fast"
+   (1), and used for every column: with no degeneracy in the domain the root order
+   is constant over a frequency's cone (SEP 8 section 4.5).
+3. A labelled member's tilt: the samples of the inverse transverse DFT multiplied by
+   ``exp(-i k (x' sin(theta_x) + y' sin(theta_y)))``, ``k = k_{z,j}(omega, 0)`` the
+   branch's own axial root at ``q = 0`` and ``x'``, ``y'`` measured from the beam's
+   displaced centre. In the kernel convention a beam travelling towards ``+x``
+   carries ``exp(-i q x)`` (the conjugate of the optics convention's
+   ``exp(+i q x)``), so its content lies at stored ``k^(s) = -q``, physical ``+q``:
+   the sign :class:`~solprop.pulses.SpatialPulse` uses. A tilt whose transverse
+   wavenumber ``max k |sin theta|`` reaches the grid's band is refused.
+4. The share of the member's weighted squared field norm
+   ``sum_c w_c sum_pol |.|^2`` over the active bins that lies off ``M`` or outside the
+   box (``w_c`` the column weight; the labelled member's shape, or the laboratory
+   ``E_x``, ``E_y``), which is then zeroed. Above the rounding budget
+   ``8 n_columns n_omega eps`` the launch is refused: the transforms that formed
+   the beam carry a few rounding units of its norm per bin they sum, so content
+   above that is physical, and no energy can be assigned to it (the budget
+   :meth:`~solprop.pulses.SpatialPulse.build` applies to nonpropagating columns).
+   A labelled member's bins at which its root is not admitted at ``q = 0`` count as
+   off ``M``.
+5. The amplitudes: a labelled member's shape on its root, zero on the other branch;
+   a laboratory-field member's ``a = F_xy^-1 E_xy`` at each kept sample, ``F_xy``
+   the ``x`` and ``y`` rows of the field map, solved in batches of at most
+   :data:`~solprop.translate.crystal.TILE_SAMPLES` samples, with the largest 2 x 2
+   condition number recorded.
+6. `propz`: ``a exp(D propz)`` with ``D = -i (k_{z,j} - beta1 omega)`` the run's
+   linear operator on ``M`` (SEP 8 section 6.4) and ``beta1`` the frame's group
+   delay per length. The launch at ``z = 0`` is the waist's field carried by
+   `propz` under the run's own operator, so a negative `propz` puts the waist at
+   ``z = -propz``.
+7. The scale: the member's requested energy, its temporal pulse's
+   ``fourier.energy_omega``, over ``(eps0 c / 2) sum w_c w_b |a|^2``, with ``w_c``
+   the grid's spectral weights and ``w_b`` the field grid's energy weights.
+
+The members are then summed; each is normalised alone, so two members on one branch
+with overlapping spectra interfere, and their energies do not simply add.
+
+**The energy.** The transverse weights are the raw-DFT Parseval weights:
+``dx dy / (n_x n_y)`` in m^2, ``dx / n_x`` in m, 1 on the plane wave. The field grid's
+weights ``[1, 4, ..., 4, 1] dt / n_t`` give ``sum_k w_k |X_k|^2 = int |x_a(t)|^2 dt =
+2 int x(t)^2 dt`` for a band-limited real ``x`` with analytic signal ``x_a`` (a white
+noise, whose zero-frequency and Nyquist bins weigh 1 in the second form, gives a ratio
+of about 1.985 instead). One branch's cycle-averaged axial flux at one sample is
+``(eps0 c / 2) |a|^2`` at equal flux (SEP 8 section 4.4); the two branches are
+flux-orthogonal at each sample, and the cross-frequency and cross-column terms
+integrate to zero over time and the transverse plane, so the sum is the
+time-integrated ``int S_z`` exactly. It is the sum
+:func:`~solprop.backends.crystal_statistics.crystal_energy` forms, in the same order.
+"""
+
+import dataclasses
+import math
+from typing import Final, NamedTuple, cast
+
+import numpy as np
+from jaxtyping import Bool, Complex, Float, Int
+
+from solprop import fourier
+from solprop.constants import EPS0, C
+from solprop.crystal.frame import CrystalFrame, frame_group_delay
+from solprop.crystal.labels import BranchLabel, label_rule, root_of_label
+from solprop.crystal.launch import CrystalLaunch, LaunchLabel, LaunchMember
+from solprop.crystal.medium import CrystalMedium, CrystalOrientation
+from solprop.crystal.thresholds import CrystalThresholds
+from solprop.exceptions import TranslationError
+from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.pulses import SpatialPulse
+from solprop.spatial import SpatialMedium
+from solprop.translate.crystal import (
+    TILE_SAMPLES,
+    BranchTables,
+    branch_tiles,
+    product_box,
+)
+
+__all__ = ["LaunchState", "crystal_launch_state"]
+
+_ROUNDING_UNITS: Final = 8
+"""Rounding units of a beam's norm per summed bin the forming transforms may leave
+off the mask or box: :meth:`~solprop.pulses.SpatialPulse.build`'s budget for
+nonpropagating columns, a rounding constant and not a threshold."""
+
+_ROOT_ORDER: Final = {"slow": 0, "fast": 1}
+"""The root of each root-order label."""
+
+
+class LaunchState(NamedTuple):
+    """The realised launch of a crystal run.
+
+    Attributes
+    ----------
+    state : numpy.ndarray
+        The branch amplitudes, complex128, shape ``(n_modes, 2, n_omega)``, kernel
+        convention, equal-flux V/m (branch 0 the slow one); exactly zero off the
+        sample mask and outside the product box.
+    removed_share : float
+        The largest share, over the members, of a member's weighted squared field
+        norm that was zeroed off the mask or outside the box; at most the rounding
+        budget ``8 n_columns n_omega eps``.
+    condition : float
+        The largest 2 x 2 condition number of ``F_xy`` used to project a
+        laboratory-field member; 1.0 if there is none.
+    """
+
+    state: Complex[np.ndarray, "n_modes 2 n_omega"]
+    removed_share: float
+    condition: float
+
+
+def crystal_launch_state(
+    launch: CrystalLaunch,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    *,
+    frame: CrystalFrame,
+    thresholds: CrystalThresholds,
+) -> LaunchState:
+    """Return a crystal launch's branch amplitudes on a run's grid (SEP 8 5.2; V-G4).
+
+    The branch tables are built here by
+    :func:`~solprop.translate.crystal.branch_tiles`, exactly as the run's assembly
+    builds them; the steps, the conventions and the energy are in the module
+    docstring.
+
+    Parameters
+    ----------
+    launch : CrystalLaunch
+        The launch.
+    grid : TimeGrid
+        The run's field grid; an envelope grid is refused.
+    space : PlaneWaveGrid or FreeGrid
+        The transverse grid: the plane wave, a line or a Cartesian grid.
+    medium : CrystalMedium
+        The crystal.
+    orientation : CrystalOrientation
+        The rotation from the principal frame to the laboratory.
+    frame : CrystalFrame
+        The run's moving frame: it places the gauge's anchor and gives the group
+        delay of `propz`'s operator.
+    thresholds : CrystalThresholds
+        The run's thresholds (SEP 8 Appendix E).
+
+    Returns
+    -------
+    LaunchState
+        The amplitudes, the largest removed share and the largest condition number.
+
+    Raises
+    ------
+    TranslationError
+        If the grid is an envelope grid; if a member's beam does not suit the
+        transverse grid (a temporal pulse on a line or Cartesian grid, a
+        :class:`~solprop.pulses.SpatialPulse` on the plane wave); if a tilt reaches
+        the grid's transverse band, or tilts a line in ``y``; if a member puts more
+        than the rounding budget of its norm off the mask or outside the box,
+        naming the share; or if a member puts no light on the mask in the box.
+    CrystalError
+        As :func:`~solprop.translate.crystal.branch_tiles`,
+        :func:`~solprop.crystal.frame.frame_group_delay` and
+        :func:`~solprop.crystal.labels.label_rule`.
+    PulseError
+        As :meth:`~solprop.pulses.SpatialPulse.build`.
+
+    Examples
+    --------
+    A fluence of 1 J/m^2 on the ordinary branch of a plane wave:
+
+    >>> import numpy as np
+    >>> from solprop.constants import EPS0, C
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalLaunch, CrystalMedium, CrystalOrientation,
+    ...     CrystalThresholds)
+    >>> from solprop.fourier import energy_weights
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.pulses import GaussianPulse
+    >>> from solprop.translate.crystal_launch import crystal_launch_state
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.66), extraordinary=constant(1.55),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> grid = FieldGrid.from_limits(1e-4, 1030e-9, (5e-7, 2e-6), 1e-13)
+    >>> pulse = GaussianPulse(wavelength=1030e-9, fwhm=30e-15, energy=1.0)
+    >>> realised = crystal_launch_state(
+    ...     CrystalLaunch.ordinary(pulse), grid, PlaneWaveGrid(), medium,
+    ...     CrystalOrientation.from_wave_normal(0.4, 0.0),
+    ...     frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
+    ...     thresholds=thresholds)
+    >>> state = realised.state
+    >>> int(np.count_nonzero(state[:, 1]))  # the ordinary wave is the slow one here
+    0
+    >>> weights = energy_weights(grid.n_omega, grid.dt, kind="field")
+    >>> f"{0.5 * EPS0 * C * np.sum(weights * np.abs(state) ** 2):.6f} J/m^2"
+    '1.000000 J/m^2'
+    """
+    _refuse_grids(launch, grid, space)
+    tables = branch_tiles(
+        medium, orientation, grid, space, frame=frame, thresholds=thresholds
+    )
+    box = product_box(space, thresholds.product_margin)
+    beta1 = frame_group_delay(
+        frame, medium, orientation, separation_margin=thresholds.separation_margin
+    )
+    kept = tables.admitted & box[:, None]
+    column_weight = np.asarray(space.spectral_weights, dtype=np.float64)
+    budget = _ROUNDING_UNITS * space.n_columns * grid.n_omega * np.finfo(float).eps
+    index = _largest_index(medium, grid)
+    state = np.zeros((space.n_columns, 2, grid.n_omega), dtype=np.complex128)
+    removed, condition = 0.0, 1.0
+    for member in launch.members:
+        formed = _shape(member, grid, space, index)
+        keep = kept
+        root = None
+        if member.label is not None:
+            root = _roots(member.label, tables, medium, orientation)
+            # A bin whose root is not admitted at q = 0 names no branch.
+            keep = kept & tables.admitted[0][None, :]
+            if isinstance(member.beam, SpatialPulse) and any(member.beam.tilt):
+                wavenumber = tables.k_z[0, root, np.arange(grid.n_omega)]
+                # A FreeGrid: _refuse_grids keeps the plane wave's beams temporal.
+                grid_space = cast("FreeGrid", space)
+                formed = _tilted(formed, member.beam, grid_space, wavenumber)
+        share = _removed_share(formed, keep, grid, column_weight)
+        if share > budget:
+            msg = (
+                f"the launch member {_name(member)} puts {share:.3e} of its field norm "
+                "off the sample mask (below cutoff, crowded or evanescent) or outside "
+                f"the product box, above the rounding budget of {budget:.3e}: widen "
+                "the waist, refine the transverse grid or raise product_margin"
+            )
+            raise TranslationError(msg)
+        removed = max(removed, share)
+        formed = np.where(keep[:, None, :], formed, 0.0)
+        if root is None:
+            amplitudes, member_condition = _projected(formed, tables, keep)
+            condition = max(condition, member_condition)
+        else:
+            amplitudes = np.zeros_like(state)
+            amplitudes[:, root, np.arange(grid.n_omega)] = formed[:, 0, :]
+        beam = member.beam
+        if isinstance(beam, SpatialPulse) and beam.propz != 0:
+            operator = -1j * (tables.k_z - beta1 * np.asarray(grid.omega))
+            amplitudes *= np.exp(operator * beam.propz)
+        state += _scaled(amplitudes, member, grid, column_weight)
+    return LaunchState(state, removed, condition)
+
+
+def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:
+    """Refuse an envelope grid, and a beam that does not suit the transverse grid."""
+    if grid.kind != "field":
+        msg = (
+            f"a crystal launch is realised on a field grid, got a {type(grid).__name__}"
+            f" of kind {grid.kind!r}"
+        )
+        raise TranslationError(msg)
+    plane_wave = isinstance(space, PlaneWaveGrid)
+    for member in launch.members:
+        spatial = isinstance(member.beam, SpatialPulse)
+        if plane_wave and spatial:
+            msg = (
+                f"the launch member {_name(member)} is a SpatialPulse, which the plane "
+                "wave cannot carry: give its temporal pulse"
+            )
+            raise TranslationError(msg)
+        if not plane_wave and not spatial:
+            msg = (
+                f"the launch member {_name(member)} is a temporal "
+                f"{type(member.beam).__name__}, with no transverse shape for the "
+                f"{type(space).__name__}: wrap it in a SpatialPulse"
+            )
+            raise TranslationError(msg)
+
+
+def _name(member: LaunchMember) -> str:
+    """Return a member's name in a message: its label, or the laboratory fields."""
+    return "of laboratory fields" if member.label is None else f"on {member.label!r}"
+
+
+def _largest_index(medium: CrystalMedium, grid: TimeGrid) -> float:
+    """Return the crystal's largest principal index at the grid's reference."""
+    omega = np.array([2.0 * math.pi * C / grid.reference_wavelength])
+    return math.sqrt(float(np.max(medium.principal_permittivity(omega))))
+
+
+def _shape(
+    member: LaunchMember,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    index: float,
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+    """Return a member's untilted waist field, kernel convention, at any scale.
+
+    One component for a labelled member, the laboratory ``x`` and ``y`` for a
+    laboratory-field member.
+    """
+    beam = member.beam
+    if isinstance(beam, SpatialPulse):
+        # A FreeGrid here: _refuse_grids keeps the plane wave's beams temporal.
+        assert isinstance(space, FreeGrid)
+        waist = dataclasses.replace(beam, tilt=(0.0, 0.0), propz=0.0)
+        return waist.build(grid, space, medium=SpatialMedium(material=complex(index)))
+    temporal = beam.build(grid)
+    if member.jones is None:
+        return np.array(temporal, dtype=np.complex128)
+    jones = np.asarray(member.jones, dtype=np.complex128)
+    jones = fourier.to_internal(jones / np.linalg.norm(jones))
+    return jones[None, :, None] * temporal[:, :1, :]
+
+
+def _roots(
+    label: LaunchLabel,
+    tables: BranchTables,
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+) -> Int[np.ndarray, " n_omega"]:
+    """Return a label's root at each bin, decided at ``q = 0`` (column 0)."""
+    if label in _ROOT_ORDER:
+        return np.full(tables.k_z.shape[-1], _ROOT_ORDER[label], dtype=np.intp)
+    electric = np.moveaxis(tables.field_map[0], -1, 0)
+    rule = label_rule(medium, orientation)
+    return root_of_label(rule, electric, cast("BranchLabel", label))
+
+
+def _tilted(
+    field: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    beam: SpatialPulse,
+    space: FreeGrid,
+    wavenumber: Float[np.ndarray, " n_omega"],
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+    """Tilt a labelled member's waist field about its centre with its root's ``k``.
+
+    ``wavenumber`` is ``k_{z,j}(omega, 0)`` of the member's root at each bin, rad/m.
+    """
+    if isinstance(space, LineGrid) and beam.tilt[1]:
+        msg = (
+            f"a line grid is uniform in y: its beam takes no y tilt, got "
+            f"tilt={beam.tilt!r}"
+        )
+        raise TranslationError(msg)
+    for axis, angle, k in (
+        ("x", beam.tilt[0], space.k_x),
+        ("y", beam.tilt[1], space.k_y),
+    ):
+        reach = float(np.max(wavenumber)) * abs(math.sin(angle))
+        band = float(np.max(np.abs(k)))
+        if angle and reach >= band:
+            msg = (
+                f"a tilt of {angle!r} rad in {axis} reaches {reach:.4g} rad/m, at or "
+                f"beyond the grid's transverse band ({band:.4g} rad/m): refine the "
+                f"grid in {axis} or tilt less"
+            )
+            raise TranslationError(msg)
+    cube = field.reshape(space.n_y, space.n_x, *field.shape[1:])
+    nodes = np.fft.ifft2(cube, axes=(0, 1))
+    # Measured from the displaced centre: the tilt turns the beam about itself, as
+    # SpatialPulse tilts before it displaces.
+    projection = (np.asarray(space.x) - beam.displacement[0])[None, :] * math.sin(
+        beam.tilt[0]
+    ) + (np.asarray(space.y) - beam.displacement[1])[:, None] * math.sin(beam.tilt[1])
+    # On the samples of the inverse DFT, a beam travelling towards +x carries
+    # exp(-i k x sin(theta)) in the kernel convention.
+    screen = np.exp(-1j * projection[:, :, None] * wavenumber[None, None, :])
+    tilted = np.fft.fft2(nodes * screen[:, :, None, :], axes=(0, 1))
+    return tilted.reshape(field.shape)
+
+
+def _removed_share(
+    field: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    keep: Bool[np.ndarray, "n_modes n_omega"],
+    grid: TimeGrid,
+    column_weight: Float[np.ndarray, " n_modes"],
+) -> float:
+    """Return the share of the weighted squared norm in the active band off `keep`.
+
+    ``sum_c w_c sum_pol |field|^2``, as :meth:`~solprop.pulses.SpatialPulse.build`
+    measures nonpropagating content; zero for a field with no norm in the band.
+    """
+    band = np.asarray(grid.active_mask) & (np.asarray(grid.omega) > 0)
+    norm = column_weight[:, None] * np.sum(np.abs(field) ** 2, axis=1)
+    total = float(np.sum(norm[:, band]))
+    if total == 0.0:
+        return 0.0
+    return float(np.sum(norm[band[None, :] & ~keep])) / total
+
+
+def _projected(
+    field: Complex[np.ndarray, "n_modes 2 n_omega"],
+    tables: BranchTables,
+    keep: Bool[np.ndarray, "n_modes n_omega"],
+) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], float]:
+    """Return ``F_xy^-1 E_xy`` at every kept sample, and the largest condition number.
+
+    Solved in batches of at most :data:`~solprop.translate.crystal.TILE_SAMPLES`
+    samples; zero elsewhere.
+    """
+    amplitudes = np.zeros(field.shape, dtype=np.complex128)
+    columns, bins = np.nonzero(keep)
+    condition = 1.0
+    for start in range(0, columns.size, TILE_SAMPLES):
+        chunk = slice(start, start + TILE_SAMPLES)
+        column, bin_ = columns[chunk], bins[chunk]
+        # (samples, component, branch): the x and y rows of the field map.
+        matrices = tables.field_map[column, :2, :, bin_]
+        amplitudes[column, :, bin_] = np.linalg.solve(
+            matrices, field[column, :, bin_][..., None]
+        )[..., 0]
+        condition = max(condition, float(np.max(np.linalg.cond(matrices))))
+    return amplitudes, condition
+
+
+def _scaled(
+    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
+    member: LaunchMember,
+    grid: TimeGrid,
+    column_weight: Float[np.ndarray, " n_modes"],
+) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
+    """Scale a member's amplitudes to its requested energy (module docstring)."""
+    beam = member.beam
+    temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
+    target = float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
+    measured = _equal_flux_energy(amplitudes, column_weight, weights)
+    if not measured > 0.0:
+        msg = (
+            f"the launch member {_name(member)} puts no light on the sample mask in "
+            "the product box: its band or its transverse shape misses the crystal's "
+            "propagating samples"
+        )
+        raise TranslationError(msg)
+    return amplitudes * math.sqrt(target / measured)
+
+
+def _equal_flux_energy(
+    state: Complex[np.ndarray, "n_modes 2 n_omega"],
+    column_weight: Float[np.ndarray, " n_modes"],
+    weights: Float[np.ndarray, " n_omega"],
+) -> float:
+    """Return ``(eps0 c / 2) sum w_c w_b |a|^2``: J, J/m or J/m^2.
+
+    The products and their order are those of
+    :func:`~solprop.backends.crystal_statistics.crystal_energy`, so that the two
+    agree to the bit on the same state and weights.
+    """
+    column = column_weight[:, None, None]
+    return 0.5 * EPS0 * C * float(np.sum(column * weights * np.abs(state) ** 2))

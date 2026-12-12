@@ -1,0 +1,682 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The realisation of a crystal launch as the kernel's branch amplitudes (SEP 8 5.2).
+
+V-G4 (the launch round trip and its energy against the equal-flux sum and against
+``int S_z`` of synthesised E and H), the signs of tilt, displacement, `propz` and
+delay, the labels' roots in negative and positive uniaxial crystals, the mask and box
+refusal, and the agreement with the backend's energy sum.
+
+The resolved-beam tests use a 64-sample line: on the shared 16-sample line no
+Gaussian fits both the window and the product box (a beam needs ``f q_max w >~ 7``
+for the box and a window of about 7.4 waists, so ``n >~ 7.4^2 / (f pi)``, 35 at
+``f = 0.5``): every waist from 25 to 180 um puts 2.5e-7 or more of its norm outside
+the box or the window there, far above the rounding budget of 3.7e-12. The Cartesian
+case is a 40 x 40 grid (medium tier).
+"""
+
+import math
+import pickle
+from types import SimpleNamespace
+from typing import cast
+
+import numpy as np
+import pytest
+
+from backends.crystal_cases import (
+    FRAME,
+    GRID,
+    MEDIUM,
+    ORIENTATION,
+    TEST_THRESHOLDS,
+    WAVELENGTH,
+)
+from backends.crystal_runs import centroid, crystal_case, quasi_cw_launch, run_final
+from backends.crystal_runs import second_moment as variance
+from bounds import EPS, assert_within, fft_bound, gamma
+from builders import scaled_berreman, uniaxial_medium
+from solprop import fourier
+from solprop.backends.crystal_statistics import crystal_energy
+from solprop.constants import C
+from solprop.crystal import (
+    apply_gauge,
+    forward_branches,
+    masked_branches,
+)
+from solprop.crystal.launch import CrystalLaunch
+from solprop.exceptions import TranslationError
+from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+from solprop.translate.crystal import degeneracy_cone, product_box
+from solprop.translate.crystal_launch import (
+    _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
+    crystal_launch_state,
+)
+from solprop.translate.masks import build_masks
+
+LINE = LineGrid(300e-6, 64)
+"""A 600 um line of 64 samples: spacing 9.4 um, degeneracy cone 0.134 rad."""
+
+CARTESIAN = FreeGrid(300e-6, 40, 300e-6, 40)
+"""A 600 um square of 40 x 40 samples: spacing 15 um, cone 0.121 rad."""
+
+FOCUS_LINE = LineGrid(150e-6, 64)
+"""A 300 um line of 64 samples: spacing 4.7 um, cone 0.270 rad."""
+
+WAIST = 60e-6
+"""The resolved beams' 1/e^2 intensity radius, m: on LINE it keeps all but 6.9e-24
+of its norm inside the box and the window."""
+
+ENERGY = {"plane_wave": 10.0, "line": 1e-3, "cartesian": 1e-7}
+"""The requested energy of each kind: J/m^2, J/m and J (test values)."""
+
+_EIGEN_ROUNDING = gamma(64)
+"""LAPACK's QR backward error on a 4 x 4 matrix, as a multiple of ``||K||``: the flux
+normalisation's rounding before the eigenvector conditioning (as
+``tests/backends/test_crystal_refusals.py`` bounds the flux Gram matrix)."""
+
+
+def _pulse(energy: float, *, wavelength: float = WAVELENGTH, t0: float = 0.0):
+    return GaussianPulse(wavelength=wavelength, fwhm=30e-15, energy=energy, t0=t0)
+
+
+def _realised(launch, space, *, medium=MEDIUM):
+    return crystal_launch_state(
+        launch,
+        GRID,
+        space,
+        medium,
+        ORIENTATION,
+        frame=FRAME,
+        thresholds=TEST_THRESHOLDS,
+    )
+
+
+def _clearance(space) -> float:
+    """The optic axis's clearance: its 0.4 rad from z less the cone and the margin."""
+    omega = GRID.omega[build_masks(GRID).active_mask]
+    cone = degeneracy_cone(
+        MEDIUM,
+        ORIENTATION,
+        space,
+        omega_low=float(np.min(omega)),
+        omega_high=float(np.max(omega)),
+        thresholds=TEST_THRESHOLDS,
+    )
+    # The gauge's sign rule holds inside arccos(sign_bound) (SEP 8 section 6.3).
+    assert cone < math.acos(TEST_THRESHOLDS.sign_bound)
+    return 0.4 - cone - TEST_THRESHOLDS.angular_margin
+
+
+def _weights() -> np.ndarray:
+    return fourier.energy_weights(GRID.n_omega, GRID.dt, kind="field")
+
+
+def _requested(pulse) -> float:
+    """The energy of a temporal pulse's built spectrum, as the launch reads it."""
+    return float(fourier.energy_omega(pulse.build(GRID)[0, 0], GRID.dt, kind="field"))
+
+
+def _space(kind: str):
+    return {"plane_wave": PlaneWaveGrid(), "line": LINE, "cartesian": CARTESIAN}[kind]
+
+
+def _beam(kind: str, energy: float, *, jones=(1.0,), **beam):
+    pulse = _pulse(energy)
+    return (
+        pulse
+        if kind == "plane_wave"
+        else SpatialPulse(pulse, WAIST, jones=jones, **beam)
+    )
+
+
+def _tables(space, medium=MEDIUM):
+    from solprop.translate.crystal import branch_tiles  # noqa: PLC0415
+
+    return branch_tiles(
+        medium, ORIENTATION, GRID, space, frame=FRAME, thresholds=TEST_THRESHOLDS
+    )
+
+
+@pytest.mark.parametrize("space", [PlaneWaveGrid(), LINE], ids=["plane_wave", "line"])
+@pytest.mark.parametrize(
+    ("n_o", "n_e", "label", "empty"),
+    [
+        (1.66, 1.55, "ordinary", 1),  # negative uniaxial: the ordinary wave is slow
+        (1.66, 1.55, "extraordinary", 0),
+        (1.55, 1.66, "ordinary", 0),  # positive uniaxial: the ordinary wave is fast
+        (1.55, 1.66, "extraordinary", 1),
+        (1.66, 1.55, "slow", 1),
+        (1.55, 1.66, "fast", 0),
+    ],
+)
+def test_launch_label_populates_only_its_root(space, n_o, n_e, label, empty):
+    # SEP 8 sections 5.2 and 6.3 part 2: a label names the root by polarisation, so
+    # "ordinary" is root 0 when n_o > n_e and root 1 when n_o < n_e; the other branch
+    # is exactly zero (a hard mask, class P), the named one carries all the light.
+    assert _clearance(space) > 0.0
+    medium = uniaxial_medium(n_o, n_e)
+    kind = "plane_wave" if isinstance(space, PlaneWaveGrid) else "line"
+    state = _realised(
+        CrystalLaunch.branch(label, _beam(kind, ENERGY[kind])), space, medium=medium
+    ).state
+    assert np.count_nonzero(state[:, empty]) == 0
+    assert np.count_nonzero(state[:, 1 - empty]) > 0
+    # The named root is the ordinary one: its field at q = 0 is normal to the optic
+    # axis, which lies in the xz plane, so it is along y.
+    if label == "ordinary":
+        tables = _tables(space, medium)
+        populated = state[0, 1 - empty] != 0
+        ordinary = tables.field_map[0, :, 1 - empty][:, populated]
+        assert np.all(np.abs(ordinary[1]) == np.max(np.abs(ordinary), axis=0))
+
+
+def _round_trip_residual(state, tables, built, keep) -> tuple[float, float]:
+    """``max |F_xy a - s E_xy|`` over the kept samples, over ``max |s E_xy|``.
+
+    The scale ``s`` (the launch's energy normalisation) is read at the sample of
+    largest ``|E|``, so the residual is the solve's rounding at two samples.
+    """
+    synthesised = np.einsum("cijb,cjb->cib", tables.field_map[:, :2], state)
+    peak = np.unravel_index(np.argmax(np.abs(built) * keep[:, None]), built.shape)
+    scale = synthesised[peak] / built[peak]
+    difference = np.where(keep[:, None], synthesised - scale * built, 0.0)
+    return float(np.max(np.abs(difference))), float(np.max(np.abs(scale * built)))
+
+
+def test_launch_fields_round_trip():
+    # V-G4, first half: laboratory fields -> branches -> laboratory fields. On every
+    # admitted sample in the box F_xy a equals the built E_xy (to one scale, the
+    # energy's), within the 2 x 2 solve's backward error gamma(16) times its
+    # condition number, at each of the two samples the comparison divides.
+    assert _clearance(LINE) > 0.0
+    beam = SpatialPulse(_pulse(ENERGY["line"]), WAIST, jones=(0.6, 0.8j))
+    realised = _realised(CrystalLaunch.fields(beam), LINE)
+    tables = _tables(LINE)
+    keep = tables.admitted & product_box(LINE, TEST_THRESHOLDS.product_margin)[:, None]
+    built = beam.build(GRID, LINE, medium=SpatialMedium(material=1.66 + 0j))
+    residual, scale = _round_trip_residual(realised.state, tables, built, keep)
+    # Both components carry light, and F_xy is not orthogonal (the extraordinary
+    # field has a z part): the solve is exercised.
+    assert realised.condition > 1.0
+    assert_within(
+        residual,
+        0.0,
+        2 * gamma(16) * realised.condition,
+        what="round trip",
+        scale=scale,
+    )
+
+
+def _poynting_energy(state: np.ndarray, space) -> tuple[float, float]:
+    """``int S_z dt dA`` of E and H synthesised from re-solved branch maps, and its
+    flux normalisation's rounding bound.
+
+    Independent of the tables: the branches are re-solved at ``q = 0.0 - k^(s)`` on
+    the state's samples and gauged against the anchor (as
+    ``tests/backends/test_crystal_refusals.py`` does), ``E = sum_j e_j a_j`` and
+    ``H = sum_j h_j a_j`` formed in the kernel's convention, inverse-transformed to
+    real fields (the transverse inverse dividing by n, then the temporal inverse on
+    the n_t coarse samples), and ``(E x H)_z`` summed over time (dt) and the
+    transverse measure (dx dy, dx, or 1).
+    """
+    n_columns = state.shape[0]
+    k_x, k_y = np.asarray(space.k_x), np.asarray(space.k_y)
+    q_x = 0.0 - np.tile(k_x, k_y.size)
+    q_y = 0.0 - np.repeat(k_y, k_x.size)
+    column, bin_ = np.nonzero(np.any(state != 0.0, axis=1))
+    omega = GRID.omega[bin_]
+    permittivity = MEDIUM.permittivity_lab(omega, ORIENTATION)
+    masked = masked_branches(
+        permittivity,
+        omega,
+        q_x[column],
+        q_y[column],
+        **TEST_THRESHOLDS.masked_keywords(),
+    )
+    assert np.all(masked.admitted)
+    anchor_omega = np.asarray(GRID.omega[_tables(PlaneWaveGrid()).anchor_bin])
+    anchor = forward_branches(
+        MEDIUM.permittivity_lab(anchor_omega, ORIENTATION),
+        anchor_omega,
+        np.asarray(0.0),
+        np.asarray(0.0),
+        separation_margin=TEST_THRESHOLDS.separation_margin,
+    )
+    gauged = apply_gauge(
+        masked.branches,
+        anchor,
+        admitted=masked.admitted,
+        **TEST_THRESHOLDS.gauge_keywords(),
+    )
+    amplitudes = state[column, :, bin_]
+    electric = np.zeros((n_columns, 3, GRID.n_omega), complex)
+    magnetic = np.zeros((n_columns, 3, GRID.n_omega), complex)
+    electric[column, :, bin_] = np.einsum("sij,sj->si", gauged.electric, amplitudes)
+    magnetic[column, :, bin_] = np.einsum("sij,sj->si", gauged.magnetic, amplitudes)
+    shape = (k_y.size, k_x.size, 3, GRID.n_omega)
+    if isinstance(space, PlaneWaveGrid):
+        electric_x, magnetic_x, area = (
+            electric.reshape(shape),
+            magnetic.reshape(shape),
+            1.0,
+        )
+    else:
+        electric_x = np.fft.ifft2(electric.reshape(shape), axes=(0, 1))
+        magnetic_x = np.fft.ifft2(magnetic.reshape(shape), axes=(0, 1))
+        area = float(space.spatial_weights[0])
+        assert np.all(space.spatial_weights == area)
+    field = np.fft.irfft(electric_x, n=GRID.n_t, axis=-1)
+    flux_field = np.fft.irfft(magnetic_x, n=GRID.n_t, axis=-1)
+    poynting = field[..., 0, :] * flux_field[..., 1, :] - (
+        field[..., 1, :] * flux_field[..., 0, :]
+    )
+    flux_bound = _EIGEN_ROUNDING * float(
+        np.max(_conditioning(permittivity, omega, q_x[column], q_y[column]))
+    )
+    return float(np.sum(poynting)) * GRID.dt * area, flux_bound
+
+
+def _conditioning(permittivity, omega, k_x, k_y) -> np.ndarray:
+    """``cond(V) ||K|| / (omega / c)`` of each sample's scaled Berreman eigenproblem."""
+    scaled, _ = scaled_berreman(permittivity, omega, k_x, k_y)
+    _, vectors = np.linalg.eig(scaled)
+    return (
+        np.linalg.cond(vectors) * np.linalg.norm(scaled, 2, axis=(-2, -1)) * C / omega
+    )
+
+
+@pytest.mark.parametrize("member", ["ordinary", "fields"])
+@pytest.mark.parametrize(
+    "kind", ["plane_wave", "line", pytest.param("cartesian", marks=pytest.mark.medium)]
+)
+def test_launch_energy_against_sum_and_poynting(kind, member):
+    # V-G4, second half (SEP 8 section 4.4): the requested energy (the temporal
+    # pulse's built energy, J/m^2, J/m or J) against (eps0 c / 2) sum |a|^2 w_c w_b,
+    # to the rounding of the sum, gamma(n_columns n_omega); and against int S_z of
+    # independently synthesised E and H, to the flux normalisation's rounding plus
+    # one FFT round trip, fft_bound(n_t n_columns). A fields member with both
+    # components exercises the cross-branch flux, which vanishes only for
+    # flux-orthogonal maps.
+    space = _space(kind)
+    if kind != "plane_wave":
+        assert _clearance(space) > 0.0
+    if member == "ordinary":
+        launch = CrystalLaunch.ordinary(_beam(kind, ENERGY[kind]))
+    elif kind == "plane_wave":
+        launch = CrystalLaunch.fields(_pulse(ENERGY[kind]), jones=(0.6, 0.8j))
+    else:
+        launch = CrystalLaunch.fields(_beam(kind, ENERGY[kind], jones=(0.6, 0.8j)))
+    state = _realised(launch, space).state
+    requested = _requested(_pulse(ENERGY[kind]))
+    n_samples = space.n_columns * GRID.n_omega
+    summed = _equal_flux_energy(state, np.asarray(space.spectral_weights), _weights())
+    assert_within(summed, requested, gamma(n_samples), what=f"{kind} equal-flux sum")
+    synthesised, flux_bound = _poynting_energy(state, space)
+    bound = flux_bound + fft_bound(GRID.n_t * space.n_columns)
+    assert_within(synthesised, requested, bound, what=f"{kind} int S_z")
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_launch_energy_uses_crystal_energy_weights(kind):
+    # The launch is normalised with the same temporal weights (energy_weights,
+    # kind="field", end bins included) and the same column weights as the
+    # backend's crystal_energy, in the same products and order: the two energies
+    # of one state are equal to the bit. The column weight the assembled tables
+    # hold is the grid's spectral weight, exactly.
+    space = _space(kind)
+    launch = CrystalLaunch.ordinary(_beam(kind, ENERGY[kind]))
+    state = _realised(launch, space).state
+    case = crystal_case(
+        space,
+        MEDIUM,
+        ORIENTATION,
+        lambda *_: state,
+        frame=FRAME,
+        length=1e-4,
+        steps=1,
+        grid=GRID,
+    )
+    assert np.array_equal(case.tables.column_weight, space.spectral_weights)
+    weights = _weights()
+    ours = _equal_flux_energy(state, np.asarray(space.spectral_weights), weights)
+    assert crystal_energy(state, case.tables, weights) == ours
+    # The end bins weigh 1 and the others 4 (dt / n_t each).
+    assert weights[0] * 4 == weights[1] and weights[-1] * 4 == weights[-2]
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_launch_matches_quasi_cw_launch(kind):
+    # The same Gaussian pulse on the slow branch, at one energy, built by the launch
+    # and by the backend tests' helper quasi_cw_launch. The helper takes a peak field
+    # (its launch is scaled here to the launch's energy) and a 1/e field radius
+    # (SpatialPulse's 1/e^2 intensity radius: the same number). It samples the
+    # pulse on the fine time grid and crops the transform, where GaussianPulse
+    # samples it on the coarse grid: the two discrete spectra differ by the coarse
+    # sampling's aliasing in the far wings (2.0e-6 of the peak when written), which
+    # no launch can remove. So the launch is held to one normalisation of rounding,
+    # 64 eps of the peak, against the helper's construction evaluated on the coarse
+    # samples, and to that plus the helpers' own coarse-to-fine difference against
+    # the helper itself.
+    space = _space(kind)
+    fwhm = 30e-15
+    pulse = GaussianPulse(wavelength=WAVELENGTH, fwhm=fwhm, energy=ENERGY[kind])
+    beam = pulse if kind == "plane_wave" else SpatialPulse(pulse, WAIST)
+    state = _realised(CrystalLaunch.slow(beam), space).state
+    tables = _tables(space)
+    box = product_box(space, TEST_THRESHOLDS.product_margin)
+    weights = np.asarray(space.spectral_weights)
+
+    def scaled(launch: np.ndarray) -> np.ndarray:
+        return launch * math.sqrt(
+            _requested(pulse) / _equal_flux_energy(launch, weights, _weights())
+        )
+
+    waist = None if kind == "plane_wave" else WAIST
+    spec = quasi_cw_launch(
+        branch=0, wavelength=WAVELENGTH, fwhm=fwhm, peak_field=1.0, waist=waist
+    )
+    fine = scaled(spec(tables.admitted, box, GRID, space))
+    # The helper's construction on the coarse samples: t_fine replaced by t, the
+    # transform uncropped.
+    coarse_grid = cast(
+        "FieldGrid",
+        SimpleNamespace(t_fine=GRID.t, crop_index=slice(None), pad_scale=1.0),
+    )
+    coarse = scaled(spec(tables.admitted, box, coarse_grid, space))
+    peak = float(np.max(np.abs(coarse)))
+    np.testing.assert_allclose(state, coarse, rtol=0, atol=64 * EPS * peak)
+    aliasing = float(np.max(np.abs(fine - coarse)))
+    np.testing.assert_allclose(state, fine, rtol=0, atol=aliasing + 64 * EPS * peak)
+
+
+def _own_share(beam, space, keep) -> float:
+    """The share of the beam's weighted squared norm in the band off `keep`, by fsum."""
+    built = beam.build(GRID, space, medium=SpatialMedium(material=1.66 + 0j))
+    band = GRID.active_mask & (GRID.omega > 0)
+    norm = np.asarray(space.spectral_weights)[:, None] * np.sum(np.abs(built) ** 2, 1)
+    off = band[None, :] & ~keep
+    return math.fsum(norm[off]) / math.fsum(norm[:, band].ravel())
+
+
+@pytest.mark.medium
+def test_launch_refuses_content_off_the_mask_or_box():
+    # SEP 8 section 5.5: a launch with content off M or beyond the product margin is
+    # refused. Content within the rounding budget 8 n_columns n_omega eps is zeroed
+    # and its share reported; above it the launch is refused, naming the share.
+    assert _clearance(LINE) > 0.0
+    budget = 8 * LINE.n_columns * GRID.n_omega * EPS
+    box = product_box(LINE, TEST_THRESHOLDS.product_margin)
+    keep = _tables(LINE).admitted & box[:, None]
+    spacing = float(LINE.x[1] - LINE.x[0])
+    narrow = SpatialPulse(_pulse(ENERGY["line"]), 2 * spacing)
+    wide = SpatialPulse(_pulse(ENERGY["line"]), 90e-6)
+    narrow_share, wide_share = (
+        _own_share(narrow, LINE, keep),
+        _own_share(wide, LINE, keep),
+    )
+    # Each beam reaches the check it is meant to: one above the budget, one with
+    # content to zero below it (1.5e-12 against 1.5e-11 when written).
+    assert narrow_share > budget and 0.0 < wide_share < budget
+    with pytest.raises(TranslationError, match=f"puts {narrow_share:.3e} of its"):
+        _realised(CrystalLaunch.ordinary(narrow), LINE)
+    realised = _realised(CrystalLaunch.ordinary(wide), LINE)
+    assert np.all(realised.state[~box] == 0.0)
+    assert np.all(
+        realised.state[np.broadcast_to(~keep[:, None, :], realised.state.shape)] == 0.0
+    )
+    # Its own share, summed in another order: the sums' rounding apart.
+    assert_within(
+        realised.removed_share, wide_share, gamma(LINE.n_columns * GRID.n_omega)
+    )
+
+
+def _propagated(state, space, *, length, medium):
+    """The linear operator ``D`` of an assembled run with no tensor, and its case."""
+    case = crystal_case(
+        space,
+        medium,
+        ORIENTATION,
+        lambda *_: state,
+        frame=FRAME,
+        length=length,
+        steps=4,
+        grid=GRID,
+    )
+    operator = case.translation.problem.linear.phi_constant
+    assert operator is not None
+    return case, np.asarray(operator)
+
+
+def test_launch_tilt_moves_the_beam_towards_plus_x():
+    # SpatialPulse's promise, in the kernel convention: a positive tilt[0] moves the
+    # beam towards +x with z. The populated columns lie at stored k^(s) < 0, physical
+    # q = -k^(s) > 0, with the power-weighted mean k sin(theta), k = n_o omega / c at
+    # each bin (the sampled Gaussian's mean is its centre to exp(-2 pi^2 / (dk w)^2),
+    # nothing). Propagated linearly (no tensor) by the run's own exp(D z) and by the
+    # reference backend, the ordinary beam (no walk-off) moves by z <q / k_z>: with
+    # k_z = sqrt(k^2 - q^2), <q> = q_0 and var(q) = 1 / w^2 for |a|^2 ~
+    # exp(-(q - q_0)^2 w^2 / 2), <q / k_z> = tan(theta) (1 + 3 <1/k^2> / (2 w^2)) to
+    # next order (the correction is 4.1e-6). The residual, 1.2e-7 relative when
+    # written, is the circular mean's reading of a beam made slightly asymmetric by
+    # the odd terms of k_z; the bound is 1e-6, about 8 times it, below the
+    # correction, so the tilt's sign and size and the correction are all held.
+    assert _clearance(LINE) > 0.0
+    medium = uniaxial_medium(1.66, 1.55)
+    # 0.003 rad: the tilt's q = 3.0e4 rad/m keeps (f q_max - q) w = 8.3 inside the box
+    # (0.01 rad puts 7.7e-6 of the norm outside it at this waist).
+    tilt = 0.003
+    beam = SpatialPulse(_pulse(ENERGY["line"]), WAIST, tilt=(tilt, 0.0))
+    state = _realised(CrystalLaunch.ordinary(beam), LINE, medium=medium).state
+    power = np.abs(state[:, 0]) ** 2
+    stored = np.asarray(LINE.k_x)[:, None]
+    q_mean = -float(np.sum(stored * power) / np.sum(power))
+    wavenumber = 1.66 * np.asarray(GRID.omega) / C
+    assert q_mean > 0.0
+    k_mean = float(np.sum(wavenumber * power) / np.sum(power))
+    assert_within(q_mean, k_mean * math.sin(tilt), gamma(power.size), what="mean q")
+
+    length = 3e-3
+    case, operator = _propagated(state, LINE, length=length, medium=medium)
+    start = centroid(state, case, branch=0)[0]
+    moved = centroid(state * np.exp(operator * length), case, branch=0)[0]
+    run = centroid(run_final(case), case, branch=0)[0]
+    live = wavenumber > 0
+    inverse_square = float(
+        np.sum(power[:, live] / wavenumber[live] ** 2) / np.sum(power)
+    )
+    expected = length * math.tan(tilt) * (1 + 1.5 * inverse_square / WAIST**2)
+    assert moved - start > 0.0
+    assert_within(moved - start, expected, 1e-6, what="tilted centroid")
+    assert_within(run - start, expected, 1e-6, what="tilted centroid, run")
+
+
+@pytest.mark.medium
+def test_launch_tilt_turns_the_beam_about_its_centre():
+    # As SpatialPulse tilts before it displaces, a displaced beam is tilted about its
+    # own centre: the displaced, tilted launch is the centred tilted one shifted by
+    # x0, the factor exp(-i k^(s) x0) on each stored column (the build's shift),
+    # with no frequency-dependent phase exp(-i k x0 sin(theta)) (1.5 rad at 1030 nm
+    # here, which a tilt about the origin would add). The two differ where the tilt's
+    # phase ramp, not periodic on the window, meets the beam's field at the window's
+    # nearer edge, exp(-((W/2 - x0) / w)^2) = 2.9e-8 of the peak, times at most 2
+    # for the ramp's jump: the bound, with one FFT round trip's rounding (measured
+    # 1.9e-8 when written).
+    assert _clearance(LINE) > 0.0
+    x0, tilt = 50e-6, (0.003, 0.0)
+    pulse = _pulse(ENERGY["line"])
+    centred = SpatialPulse(pulse, WAIST, tilt=tilt)
+    moved = SpatialPulse(pulse, WAIST, tilt=tilt, displacement=(x0, 0.0))
+    reference = _realised(CrystalLaunch.ordinary(centred), LINE).state
+    shifted = reference * np.exp(-1j * np.asarray(LINE.k_x) * x0)[:, None, None]
+    state = _realised(CrystalLaunch.ordinary(moved), LINE).state
+    peak = float(np.max(np.abs(shifted)))
+    edge = math.exp(-(((LINE.radius_x - x0) / WAIST) ** 2))
+    bound = 2 * edge + fft_bound(LINE.n_columns * GRID.n_omega)
+    assert_within(state, shifted, bound, scale=peak)
+
+
+@pytest.mark.medium
+def test_launch_displacement_and_delay_signs():
+    # A displacement of +x0 puts the laboratory field's centroid at +x0: E = F_E a per
+    # stored column, inverse-transformed over (n_y, n_x) with x fastest. A delay t0 > 0
+    # puts the field's peak t0 later: the stored spectrum is the raw transform of the
+    # real samples on grid.t.
+    assert _clearance(LINE) > 0.0
+    x0 = 50e-6
+    beam = SpatialPulse(_pulse(ENERGY["line"]), WAIST, displacement=(x0, 0.0))
+    state = _realised(CrystalLaunch.ordinary(beam), LINE).state
+    tables = _tables(LINE)
+    electric = np.einsum("cijb,cjb->cib", tables.field_map, state)
+    nodes = np.fft.ifft(electric, axis=0)  # a line: n_y = 1, the columns are x
+    density = np.sum(_weights() * np.sum(np.abs(nodes) ** 2, axis=1), axis=-1)
+    mean = float(np.sum(density * LINE.x) / np.sum(density))
+    # The density is symmetric about x0 to rounding (1.5e-15 relative when written):
+    # one FFT round trip's bound.
+    assert_within(
+        mean, x0, fft_bound(LINE.n_columns * GRID.n_omega), what="displaced centroid"
+    )
+
+    def peak_time(t0: float) -> float:
+        launched = _realised(
+            CrystalLaunch.ordinary(_pulse(1.0, t0=t0)), PlaneWaveGrid()
+        )
+        field = np.fft.irfft(launched.state[0, 0], n=GRID.n_t)
+        return float(GRID.t[np.argmax(np.abs(field))])
+
+    delay = 20e-15
+    assert abs(peak_time(delay) - peak_time(0.0) - delay) <= GRID.dt
+
+
+def test_launch_propz_places_the_waist():
+    # A negative propz puts the waist at z = -propz inside the crystal: the launch is
+    # the waist's field carried back by the run's own operator. For a waist field real
+    # up to a linear phase and a z-independent operator even in q (the ordinary
+    # branch), the variance about the centroid is
+    #     var(z) = var(z_f) + (z - z_f)^2 Var(dk_z/dq),
+    # even in z - z_f to all orders, so only rounding breaks the symmetry. The scan's
+    # curvature, (L / 2 z_R)^2 = 2.5e-4 with z_R = 3.2 mm, is far above that bound.
+    clearance = _clearance(FOCUS_LINE)
+    assert clearance > 0.0
+    medium = uniaxial_medium(1.66, 1.55)
+    length = 1e-4
+    focus = length / 2
+    beam = SpatialPulse(_pulse(ENERGY["line"]), 25e-6, propz=-focus)
+    realised = _realised(CrystalLaunch.ordinary(beam), FOCUS_LINE, medium=medium)
+    # The box keeps all but this share of the beam's norm (2.6e-18 when written).
+    assert realised.removed_share < 1e-15
+    case, operator = _propagated(
+        realised.state, FOCUS_LINE, length=length, medium=medium
+    )
+    z = np.linspace(0.0, length, 21)
+    spread = np.array(
+        [
+            variance(realised.state * np.exp(operator * step), case, branch=0)
+            for step in z
+        ]
+    )
+    assert int(np.argmin(spread)) == 10 and z[10] == focus
+    # spread[k] against spread[20 - k], k = 0 to 9.
+    asymmetry = float(np.max(np.abs(spread[:10] - spread[:10:-1])))
+    curvature = (spread[0] - spread[10]) / spread[10]
+    rounding = fft_bound(FOCUS_LINE.n_columns * GRID.n_omega)
+    assert asymmetry <= rounding * spread[10]
+    assert curvature > 1e3 * rounding
+
+
+@pytest.mark.parametrize("space", [PlaneWaveGrid(), LINE], ids=["plane_wave", "line"])
+def test_launch_sum_normalises_each_member(space):
+    # Each member is normalised alone: two members on different branches at
+    # different carriers each carry their own request on their branch.
+    kind = "plane_wave" if isinstance(space, PlaneWaveGrid) else "line"
+    first, second = _pulse(1.0), _pulse(0.25, wavelength=800e-9)
+    if kind == "line":
+        first, second = SpatialPulse(first, WAIST), SpatialPulse(second, WAIST)
+    launch = CrystalLaunch.slow(first) + CrystalLaunch.extraordinary(second)
+    state = _realised(launch, space).state
+    weights = np.asarray(space.spectral_weights)
+    n_samples = space.n_columns * GRID.n_omega
+    for branch, request in ((0, _pulse(1.0)), (1, _pulse(0.25, wavelength=800e-9))):
+        one = np.zeros_like(state)
+        one[:, branch] = state[:, branch]
+        energy = _equal_flux_energy(one, weights, _weights())
+        assert_within(
+            energy, _requested(request), gamma(n_samples), what=f"branch {branch}"
+        )
+
+
+def test_launch_fields_member_round_trips_on_the_plane_wave():
+    # A temporal pulse with jones=(1, 0) as laboratory fields on the plane wave:
+    # F_xy a equals E_xy = (1, 0) times the pulse's spectrum (kernel convention).
+    pulse = _pulse(ENERGY["plane_wave"])
+    realised = _realised(CrystalLaunch.fields(pulse, jones=(1.0, 0.0)), PlaneWaveGrid())
+    tables = _tables(PlaneWaveGrid())
+    built = np.zeros((1, 2, GRID.n_omega), complex)
+    built[:, 0] = pulse.build(GRID)[0]
+    residual, scale = _round_trip_residual(
+        realised.state, tables, built, tables.admitted
+    )
+    assert_within(
+        residual,
+        0.0,
+        2 * gamma(16) * realised.condition,
+        what="round trip",
+        scale=scale,
+    )
+
+
+@pytest.mark.medium
+def test_launch_realisation_refusals():
+    # Each refusal of the realisation names what it refuses.
+    pulse = _pulse(1.0)
+    with pytest.raises(TranslationError, match="SpatialPulse, which the plane wave"):
+        _realised(CrystalLaunch.ordinary(SpatialPulse(pulse, WAIST)), PlaneWaveGrid())
+    with pytest.raises(TranslationError, match="temporal GaussianPulse"):
+        _realised(CrystalLaunch.ordinary(pulse), LINE)
+    envelope = EnvelopeGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 1e-13)
+    with pytest.raises(TranslationError, match="field grid, got a EnvelopeGrid"):
+        crystal_launch_state(
+            CrystalLaunch.ordinary(pulse),
+            envelope,
+            PlaneWaveGrid(),
+            MEDIUM,
+            ORIENTATION,
+            frame=FRAME,
+            thresholds=TEST_THRESHOLDS,
+        )
+    steep = SpatialPulse(pulse, WAIST, tilt=(0.5, 0.0))
+    with pytest.raises(TranslationError, match=r"tilt of 0\.5 rad in x reaches"):
+        _realised(CrystalLaunch.ordinary(steep), LINE)
+    sideways = SpatialPulse(pulse, WAIST, tilt=(0.0, 0.01))
+    with pytest.raises(TranslationError, match="uniform in y"):
+        _realised(CrystalLaunch.ordinary(sideways), LINE)
+    # A pulse with no content in the active band puts no light on M. The library's
+    # pulses always leave rounding there (a transform's) or refuse such a band
+    # (DataPulse): a pulse of the protocol's own makes the case.
+    with pytest.raises(TranslationError, match="puts no light on the sample mask"):
+        _realised(CrystalLaunch.ordinary(_BelowTheBand()), PlaneWaveGrid())
+
+
+class _BelowTheBand:
+    """A temporal pulse whose stored spectrum is one bin below the active band."""
+
+    def build(self, grid):
+        spectrum = np.zeros((1, 1, grid.n_omega), complex)
+        spectrum[0, 0, 1] = 1.0
+        assert not grid.active_mask[1]
+        return spectrum
+
+
+def test_launch_state_survives_pickling():
+    # A launch is sent to scan workers by pickle: the unpickled launch realises to
+    # the same state, bit for bit.
+    launch = CrystalLaunch.slow(_pulse(1.0)) + CrystalLaunch.fields(
+        _pulse(0.5, wavelength=800e-9), jones=(0.6, 0.8j)
+    )
+    copy = pickle.loads(pickle.dumps(launch))
+    assert np.array_equal(
+        _realised(copy, PlaneWaveGrid()).state, _realised(launch, PlaneWaveGrid()).state
+    )

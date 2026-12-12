@@ -52,6 +52,11 @@ object that is not a medium, an orientation or a table of branches) may raise
   by (:class:`~solprop.crystal.labels.LabelRule`), and
   :func:`~solprop.crystal.labels.root_of_label` the root index of a labelled branch
   at each sample (sections 5.4 and 6.3 part 2).
+- **The launch**: :mod:`~solprop.crystal.launch`,
+  :class:`~solprop.crystal.launch.CrystalLaunch`, the light launched into a crystal:
+  beams on named branches or as laboratory ``x``/``y`` fields, each requesting an
+  energy (section 5.2); its realisation on a run's grid is
+  :func:`solprop.translate.crystal_launch.crystal_launch_state`.
 - **The memory**: :mod:`~solprop.crystal.memory`,
   :func:`~solprop.crystal.memory.crystal_memory`, the bytes of each allocation of a run
   (:class:`~solprop.crystal.memory.CrystalMemory`), by section 6.8's arithmetic.
@@ -112,6 +117,7 @@ from solprop.crystal.gauge import (
     optic_axes,
 )
 from solprop.crystal.labels import BranchLabel, LabelRule, label_rule, root_of_label
+from solprop.crystal.launch import CrystalLaunch
 from solprop.crystal.limits import (
     branch_coupling,
     cascading_phase_rate,
@@ -151,6 +157,7 @@ __all__ = [
     "GAUGE_RULE",
     "BranchLabel",
     "CrystalFrame",
+    "CrystalLaunch",
     "CrystalMedium",
     "CrystalMemory",
     "CrystalOrientation",
