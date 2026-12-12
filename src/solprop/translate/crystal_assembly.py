@@ -60,6 +60,7 @@ from solprop.linear import Frame
 from solprop.spatial import EVANESCENT_RATE, SpatialDispersion, SpatialMedium
 from solprop.spatial_absorber import SpatialAbsorber, SpatialAbsorberDesign
 from solprop.stats import StatsSpec
+from solprop.stats.catalogue import CATALOGUE
 from solprop.stepper.controller import PIController, default_dz_min
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
@@ -235,7 +236,8 @@ def assemble_crystal(
         that is not a field grid; a `spatial_absorber` on the plane wave; a launch of
         the wrong shape; a fine grid whose Nyquist frequency is below twice the
         highest active frequency; no positive save plane; a statistic the route does
-        not admit, or a periodic one (SEP 8 section 6.5); a nonzero
+        not admit, or a periodic one (SEP 8 section 6.5); ``energy_window`` or
+        ``peak_power_window`` with no energy window; a nonzero
         ``absorber.user_rate``; and as
         :func:`~solprop.translate.crystal.branch_tiles`, the transverse design and
         :func:`~solprop.translate.problem.validate_run`, which refuses a launch that
@@ -322,6 +324,7 @@ def assemble_crystal(
     )
     statistics = StatsSpec() if stats_spec is None else stats_spec
     _refuse_crystal_statistics(statistics, _kind(space))
+    _refuse_windowless(statistics)
     _refuse_custom_rate(absorber)
     # The box half of the launch's check, in the shared message, whose count here
     # covers the samples outside the box alone; the mask half needs the tables.
@@ -520,6 +523,21 @@ def _refuse_inputs(
             f"{math.ceil(10.0 * grid.ffac * 2.0 * highest / nyquist) / 10.0:g} or more"
         )
         raise TranslationError(msg)
+
+
+def _refuse_windowless(statistics: StatsSpec) -> None:
+    """Refuse a windowed statistic asked for with no energy window, by name.
+
+    The other routes refuse it as they collect it, with this text; the crystal route's
+    collector is its own, so the refusal is made here, before any table is built.
+    """
+    for name in statistics.names:
+        if "windows" in CATALOGUE[name].requires and statistics.n_windows == 0:
+            msg = (
+                f"the {name!r} statistic needs at least one energy window: give "
+                "StatsSpec(energy_windows=...) a row (omega_low, omega_high) in rad/s"
+            )
+            raise TranslationError(msg)
 
 
 def _refuse_custom_rate(absorber: Absorber | None) -> None:

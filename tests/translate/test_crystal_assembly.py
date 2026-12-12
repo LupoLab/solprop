@@ -777,6 +777,34 @@ def test_check_crystal_refuses_periodic_statistics(kind):
 
 
 @pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("name", ["energy_window", "peak_power_window"])
+def test_assemble_crystal_refuses_a_windowed_statistic_without_a_window(
+    kind, name, monkeypatch
+):
+    # The other routes refuse it as they collect it; the crystal route's collector
+    # is its own, so assembly refuses it by name, before any branch table is built.
+    # With a window it is admitted.
+    tables = assembly.branch_tiles
+
+    def unbuilt(*args, **kwargs):
+        raise AssertionError("the refusal comes before the branch tables")
+
+    monkeypatch.setattr(assembly, "branch_tiles", unbuilt)
+    with pytest.raises(TranslationError) as refused:
+        _assemble(kind, stats_spec=StatsSpec(names=("energy", name)))
+    assert str(refused.value) == (
+        f"the {name!r} statistic needs at least one energy window: give "
+        "StatsSpec(energy_windows=...) a row (omega_low, omega_high) in rad/s"
+    )
+    monkeypatch.setattr(assembly, "branch_tiles", tables)
+    windows = np.array([[2.0e15, 3.0e15]])
+    problem, _ = _assemble(
+        kind, stats_spec=StatsSpec(names=(name,), energy_windows=windows)
+    )
+    assert problem.shape[1] == 2
+
+
+@pytest.mark.parametrize("kind", _KINDS)
 def test_assemble_crystal_refuses_a_custom_absorber_rate(kind):
     # SEP 8 section 6.6: the custom channel is refused, loss being out of scope
     # (#957), and a user's rate is the only way it is filled.
