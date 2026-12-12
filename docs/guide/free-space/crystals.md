@@ -6,7 +6,9 @@ A crystal run propagates light through a birefringent crystal with a second-orde
 and the cascaded phase, with walk-off, group-velocity mismatch and diffraction in one
 calculation. It is built with {py:meth}`Simulation.from_crystal
 <solprop.driver.simulation.Simulation.from_crystal>` on a plane wave, a line or a
-Cartesian grid, and runs on the reference backend. The model and its derivations are
+Cartesian grid, and runs on the reference backend. A medium may add an isotropic,
+instantaneous Kerr term beside the tensor ([below](#the-kerr-term)). The model and its
+derivations are
 [SEP 8](../../dev/seps/sep-0008-quadratic-crystal-optics.md); this page states how to set
 up a run, what the run reports, and the limits of the model as built. The
 [type I SHG tutorial](../../auto_tutorials/free_space/plot_13_crystal_shg.rst) runs a
@@ -245,7 +247,7 @@ other one shows. What each decides:
 | `n_band_samples` | How many frequencies the degeneracy check samples; they also set the cone's index bounds | count | beside the least birefringence |
 | `anchor_tolerance` | When the sign rule's anchor component is too close to its threshold (§6.3) | relative | — (a refusal names the component) |
 | `sign_bound` | The least cosine between a branch's field and its anchor's (§6.3) | dimensionless | the gauge's tilt limit, $\arccos b$, and the cutoff fraction $n_{hi}b$ |
-| `product_margin` | The share $f$ of the largest transverse wavenumber within which a launch may put light (§5.5, §6.7); at most 2/3 | dimensionless | not printed; its effect is in the launch's removed share and the `product_margin_share` statistic |
+| `product_margin` | The share $f$ of the largest transverse wavenumber within which a launch may put light (§5.5, §6.7); at most 2/3, and below 1/2 with a Kerr term | dimensionless | not printed; its effect is in the launch's removed share and the `product_margin_share` statistic |
 | `symmetry_tolerance` (of the medium) | The largest departure from full symmetry accepted in the tensor | relative | not in the report; a tensor beyond it is refused |
 | `tangential_fraction` (of phase matching) | Whether a critical point of $\Delta k$ is a tangential zero, as a fraction of $\pi/L$ (§5.4) | dimensionless | the kind of each zero |
 | `mask_warning` | The level of the in-band off-mask ratio $r_2$ of the polarisation above which the run warns once, in its log, or `None` | dimensionless | not in the report; the `mask_shares` statistic |
@@ -330,6 +332,10 @@ print(report)
   budget in force; each member was rescaled to its requested energy. Also the largest
   2 × 2 condition number of a laboratory-field member's projection, 1 when every member
   is labelled.
+- **Kerr term**, when the medium has one: its `chi3` in m²/V² with its source, and the
+  **Kerr index** the model applies to each forward branch, slow first, in m²/W
+  ([below](#the-kerr-term)). This index is part of the model; the feedback index beside
+  it estimates what the forward model omits.
 - **Memory**: the lower bound on what the run holds that construction checked, and the
   machine's memory limit, or that the limit is unknown ([below](#memory)).
 - **Phase matching**, when asked: the zeros of
@@ -413,21 +419,112 @@ discarded.
 
 A medium with `chi3` adds the isotropic, instantaneous Kerr term
 $\mathbf P=\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\mathbf E$ on the real
-three-component field to the χ⁽²⁾ source (SEP 8 §4.10), an approximation to the
-crystal's anisotropic third-order response; `chi3` is in m²/V². `chi3=None` and
-`chi3=0.0` both mean no Kerr term and give the same fields, but they are different
-stated inputs, with different configuration hashes. Its cubic products need more room
-than the quadratic ones, and construction refuses, by name, a grid that lacks it:
+three-component field to the χ⁽²⁾ source (SEP 8 §4.10). It is an approximation to the
+crystal's anisotropic third-order response, and the run says so: the run summary lists
+an "isotropic instantaneous Kerr term (an approximation)" among its responses, and the
+printed simulation, the summary's medium row and the construction report give `chi3`
+with its source. `chi3` is in m²/V² and may have either sign; a negative value
+defocuses. Neither a Raman response nor the anisotropic third-order tensor is modelled.
+
+For a field transverse to its wave vector the term is the familiar nonlinear index
+$n_2=3\chi^{(3)}/(4\varepsilon_0c\,n^2)$, with $n$ the wave's phase index
+({py:func}`~solprop.crystal.limits.kerr_index_transverse`). An extraordinary wave's
+field is tilted out of the transverse plane by the walk-off angle $\rho$, and the index
+the model applies to it is larger by $1/\cos^4\rho$
+({py:func}`~solprop.crystal.limits.kerr_index` takes a branch's field).
+
+**Which value to give.** A measured $n_2$ of a χ⁽²⁾ crystal can contain the cascaded
+quadratic phase, which the run already models through the tensor: give the intrinsic,
+electronic value, or the cascade is counted twice. For β-BaB₂O₄ (BBO),
+$\chi^{(3)}=5.0\times10^{-22}$ m²/V² (± 15 %) at 800 nm (Bache *et al.*, Opt. Mater.
+Express 3, 357 (2013),
+[doi:10.1364/ome.3.000357](https://doi.org/10.1364/ome.3.000357)). It is the tensor
+component $c_{11}$, which governs the ordinary wave's self-phase modulation at any
+angle, electronic only, from a Miller's-rule fit valid from 532 to 1064 nm; do not use
+it below 400 nm. With the ordinary index 1.66 it gives $n_2=5.1\times10^{-20}$ m²/W. For
+the extraordinary wave near $\theta\approx29°$ this manual estimates that the
+isotropic approximation overestimates the self-phase modulation by roughly 5–20 %; that
+figure is this page's estimate, not the paper's.
+
+`chi3=None` and `chi3=0.0` both mean no Kerr term and give the same fields, but they
+are different stated inputs, with different configuration hashes: a file written with
+one does not resume under the other.
+
+The first example's crystal with BBO's Kerr term, on the same grid:
+
+```python
+import dataclasses
+
+kerr_medium = CrystalMedium.uniaxial(
+    ordinary=ordinary,
+    extraordinary=extraordinary,
+    chi2=d,
+    form="d",
+    source="model tensor for illustration, not a crystal's measured coefficients",
+    symmetry_tolerance=1e-15,  # illustrative
+    chi3=5.0e-22,  # BBO, electronic, at 800 nm
+    chi3_source="Bache et al., Opt. Mater. Express 3, 357 (2013), "
+    "doi:10.1364/ome.3.000357",
+)
+kerr_simulation = Simulation.from_crystal(
+    FieldGrid.from_limits(length, wavelength, (350e-9, 1.2e-6), 600e-15),
+    PlaneWaveGrid(),
+    kerr_medium,
+    CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+    CrystalLaunch.ordinary(
+        GaussianPulse(wavelength=wavelength, fwhm=100e-15, energy=1.0)  # 1 J/m^2
+    ),
+    # The first example's thresholds with the margin below 1/2, as the Kerr term needs.
+    thresholds=dataclasses.replace(thresholds, product_margin=0.45),
+    settings=SimulationSettings(
+        backend="numpy_ref",
+        controller=PIController(rtol=1e-6, atol=0.0),  # illustrative tolerance
+        save_planes=[0.0, length],
+    ),
+    mask_warning=1e-3,  # illustrative
+)
+slow, fast = kerr_simulation.crystal_report().kerr_index
+print(f"Kerr index {slow:.3g} (ordinary, slow), {fast:.3g} (fast) m^2/W")
+kerr_output = kerr_simulation.run(progress="none")
+```
+
+The ordinary branch's index is the $n_2$ above at BBO's ordinary index at 800 nm; the
+extraordinary branch's differs by its index and its walk-off.
+
+**Room for the cubic products.** A cubic product reaches further than a quadratic one,
+and construction refuses, by name, a grid that lacks the room:
 
 - in time, the fine grid's Nyquist bin must lie strictly above twice the highest
   active bin. A cubic product of the highest active bin $h$ reaches $3h$ and folds back
   to $2N-3h$, onto the band itself at $N=2h$. `FieldGrid.from_limits` meets the rule
-  for `ffac` above 4.4 (the default 6 does);
+  for `ffac` above 4.4, and the default oversampling, 6, does;
 - across, `product_margin` must lie below 1/2, not at it. Three fields within
   $|q|\le f\,q_{\max}$ make a product reaching $3f\,q_{\max}$, which folds back
   into the box unless $f<1/2$. The box includes its edge and 0.5 is exact, so at
   $f=1/2$ an axis of an even number of samples holds the column at half the Nyquist
-  index, whose cube folds onto the opposite edge column, inside the box.
+  index, whose cube folds onto the opposite edge column, inside the box. The rule
+  applies on every kind, the plane wave included, where the margin is still a stated
+  threshold.
+
+The one-half rule bounds the launch and the product-margin reading, not the run. Light
+the run generates can leave the box: self-focusing narrows a beam and moves its light
+to larger $|\mathbf q|$. The `product_margin_share` statistic, each branch's share of
+energy in the columns outside the box, reads it at every saved plane; a share that grows
+along the crystal is light whose products may fold, and the check is a finer
+transverse grid ([below](#margins-instead-of-padding)).
+
+**Steps.** Where the pump's third harmonic falls on the sample mask, the Kerr term
+drives it with a fast phase, its large mismatch with the pump, which an adaptive step
+must follow: it can shorten the steps against the same run without the term.
+
+**The mask reading.** The cubic's third-harmonic product carries about one quarter of
+a tone's cubic, at $3\omega$. Where $3\omega$ lies above the band, the `mask_shares`
+ratio above the band grows with the Kerr term towards $(1/4)^2/(3/4)^2=1/9$ of the part
+on the mask: 0.11 in a line run of a model crystal with a test value of `chi3` large
+enough to dominate the source, against 2e-5 without the term. A level read off χ⁽²⁾
+runs for that ratio does not carry over to Kerr runs. The `mask_warning` level is not
+affected by it: the warning reads only $r_2$, the in-band part off the mask, and a third
+harmonic above the band is not in band.
 
 ### Margins instead of padding
 
@@ -435,7 +532,8 @@ The transverse products are not padded. A quadratic product of two fields within
 $|q|\le f\,q_{\max}$ on each axis reaches $2f\,q_{\max}$ and folds back to land no closer
 to the band than its edge when $f\le2/3$: Orszag's two-thirds rule
 ([doi:10.1175/1520-0469(1971)028<1074:OTEOAI>2.0.CO;2](https://doi.org/10.1175/1520-0469(1971)028<1074:OTEOAI>2.0.CO;2)).
-That region is the **product box**, and `product_margin` is $f$, at most 2/3. The launch
+That region is the **product box**, and `product_margin` is $f$, at most 2/3 (below 1/2
+with a Kerr term, [above](#the-kerr-term)). The launch
 is held inside it (above); what the run puts outside it later is read by the
 `product_margin_share` statistic, each branch's share of energy in the columns outside
 the box. The [Cartesian page](cartesian.md#reading-the-risk-of-aliasing) explains why a
@@ -616,18 +714,31 @@ error over the requested band stayed within 0.28 × rtol of the state's norm. A 
 generated band that holds a fraction $r$ of the state's norm is therefore held only to
 about rtol$/r$ relative to itself. In the 800 nm type I case at $\varphi=75°$ a weak
 o + o → o band held 2.7e-4 of the norm, and its own error was 35–75 times rtol at rtol
-1e-6 and below. Per-bin weights tighten such a band: on that case a weight $w$ acted
+1e-6 and below.
+
+Per-bin weights tighten such a band.
+{py:func}`~solprop.stepper.controller.band_weights` returns them for a run's grid: 1
+on every frequency bin and the weight $w$ on the bins whose vacuum wavelength
+$2\pi c/\omega$ lies inside each band, given in metres with both ends included. Given to
+`PIController(weights=...)`, a weight $w$ holds those bins to rtol × $w$ instead of
+rtol, still relative to the whole state's norm; on the case above a weight $w$ acted
 exactly as a tolerance of rtol × $w$ (rtol 1e-3 to 1e-7, $w$ 1e-2 and 1e-3).
 
 ```python
-omega_bins = simulation.grid.omega  # rad/s, one per frequency bin
-harmonic = np.abs(omega_bins - 2 * omega) < 0.2 * omega
-weights = np.where(harmonic, 1e-2, 1.0)  # illustrative: the harmonic 100 times tighter
+from solprop.stepper import band_weights
+
+# The harmonic band, 364 to 444 nm, held 100 times tighter than the rest.
+weights = band_weights(simulation.grid, [(364e-9, 444e-9)], 1e-2)  # illustrative
 controller = PIController(rtol=1e-6, atol=0.0, weights=weights)  # illustrative
 weighted = SimulationSettings(backend="numpy_ref", controller=controller)
 ```
 
-The settings are then given to `Simulation.from_crystal` as `settings=weighted`.
+The settings are then given to `Simulation.from_crystal` as `settings=weighted`. Several
+bands take one weight each, `band_weights(grid, [band_1, band_2], [w_1, w_2])`; bands
+may overlap only where their weights agree. A bin is a frequency, not a branch or a
+transverse column: per-bin weights cannot treat the two branches at one frequency
+differently, so a weak wave on one branch and a strong one on the other at the same
+frequencies are tightened together.
 
 The same holds for the active bins beyond the requested band: they are scored, but only
 relative to the whole state. In the 8 fs case they carried 3.1e-6 of the norm, with an
@@ -664,6 +775,9 @@ these set the peak. When the memory query fails (the operating system refuses it
 environment variable it reads is malformed) or returns no positive limit, the check is
 skipped and the construction report says that the limit is unknown, and why; otherwise
 the report prints the sum and the limit construction checked it against.
+
+A Kerr term adds no held array and does not change these figures: its cubic is formed
+in the nonlinear pass's node buffers, whose peak the quadratic products already set.
 
 Constructing the simulation realises the launch: it builds the branch tables, about
 1.2 kB per column and bin at a measured 32 × 32 × 433 size, before any estimate can be

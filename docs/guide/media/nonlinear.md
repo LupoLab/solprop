@@ -21,8 +21,9 @@ A second-order (χ⁽²⁾) nonlinearity is not one of these responses. It belon
 birefringent crystal, whose two forward branches and their walk-off it needs, and has
 its own route, {py:meth}`Simulation.from_crystal
 <solprop.driver.simulation.Simulation.from_crystal>`, which takes the crystal's tensor
-from its medium and no response list ([χ⁽²⁾ crystals](../free-space/crystals.md)). That
-route holds no Kerr term yet.
+from its medium and no response list ([χ⁽²⁾ crystals](../free-space/crystals.md)). A
+crystal's Kerr term comes from its medium too: `chi3` adds an isotropic, instantaneous
+Kerr term beside χ⁽²⁾ ([the Kerr term](../free-space/crystals.md#the-kerr-term)).
 
 Where solprop's choices differ from Luna.jl's, the differences are listed in
 [Noteworthy differences from Luna](../workflows/luna.md).

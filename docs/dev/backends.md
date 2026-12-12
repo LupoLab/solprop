@@ -463,7 +463,9 @@ are the route's.
   takes each component to the laboratory nodes with an in-place `ifft2` (none on the
   plane wave, which has no transverse transform); per chunk of nodes takes the three
   components to the fine time grid with the pad scale, contracts the tensor with
-  `nonlinear.quadratic.contract_quadratic` and applies `t_window_fine`; returns them
+  `nonlinear.quadratic.contract_quadratic`, adds the Kerr term
+  `eps0 chi3 (E.E) E` with `contract_cubic` in place when the tables' `chi3` is not
+  zero, and applies `t_window_fine`; returns them
   cropped into the scratch; runs the forward `fft2` in place; projects onto the branches
   with the transpose of the same field map; and forms the output with `stage_output`
   and the compiled prefactor. Per node of a chunk it holds 12 `n_to` reals (the field,
