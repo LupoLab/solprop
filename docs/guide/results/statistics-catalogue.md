@@ -20,26 +20,26 @@ Use this reference to find the saved statistic, shape and units for your geometr
      - yes
      - Centroid of the spectral energy density, :math:`\sum_k \omega_k S_k / \sum_k S_k`.
    * - ``energy``
-     - ``(n_modes, n_pol)``
+     - ``(n_modes, n_pol)``; ``()`` for spatial beams and on the crystal route
      - J
      - yes
      - Modal column energies, or scalar whole-beam spatial energy: the axial
        Poynting flux of the medium at the plane, each transverse column weighted by
        its real axial admittance :math:`\varepsilon_0c^2\operatorname{Re}k_z/\omega`.
    * - ``energy_window``
-     - ``(n_windows, n_modes, n_pol)``
+     - ``(n_windows, n_modes, n_pol)``; ``(n_windows, 2)`` on the crystal route
      - J
      - yes
      - The same on a hard half-open spectral gate, one per window.
    * - ``peak_power``
-     - ``(n_modes,)``
+     - ``(n_modes,)``; ``(2,)`` on the crystal route
      - W
      - yes
      - :math:`\max_t P_m(t)` for each mode, :math:`P_m` the analytic Poynting flux;
        ``processing.peak_power`` of a saved plane measures the squared amplitude
        instead (`conventions.md` §7).
    * - ``peak_power_window``
-     - ``(n_windows, n_modes)``
+     - ``(n_windows, n_modes)``; ``(n_windows, 2)`` on the crystal route
      - W
      - yes
      - The same on the gated spectrum: one scalar per mode per window.

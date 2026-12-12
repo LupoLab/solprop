@@ -29,8 +29,10 @@ from solprop.exceptions import DriverError
 from solprop.grid import FreeGrid, RadialGrid
 from solprop.modes.slab import PlanarGrid
 from solprop.stats import CATALOGUE, StatsSpec
+from solprop.stats.catalogue import CRYSTAL_SHAPES
 from solprop.stepper import LowStorageRungeKutta, Multistep
 from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import crystal_tables_of
 from solprop.translate.run_request import RunRequest
 
 if TYPE_CHECKING:
@@ -242,7 +244,9 @@ def plane_bytes(problem: PropagationProblem, stats: StatsSpec) -> int:
     The field (complex128), the noise phase (float64) when the run carries a noise
     model, every statistic at its catalogued shape (float64; a statistic catalogued
     with a smaller shape for spatial beams is counted at the modal one, an upper bound
-    of a few entries), and the position and the two per-plane counts.
+    of a few entries; on the crystal route each at the shape it is stored at,
+    :data:`~solprop.stats.catalogue.CRYSTAL_SHAPES`), and the position and the two
+    per-plane counts.
 
     Parameters
     ----------
@@ -285,8 +289,12 @@ def plane_bytes(problem: PropagationProblem, stats: StatsSpec) -> int:
         "n_species": problem.responses.n_species,
         "n_nodes": problem.transform.n_nodes,
     }
+    crystal = crystal_tables_of(problem.route) is not None
     for name in stats.names:
-        total += 8 * _catalogued_entries(CATALOGUE[name].shape, sizes)
+        shape = CATALOGUE[name].shape
+        if crystal:
+            shape = CRYSTAL_SHAPES.get(name, shape)
+        total += 8 * _catalogued_entries(shape, sizes)
     return total
 
 

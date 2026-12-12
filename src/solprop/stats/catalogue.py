@@ -44,6 +44,7 @@ __all__ = [
     "CATALOGUE",
     "CRYSTAL_PLANE_WAVE_REFUSED",
     "CRYSTAL_REFUSALS",
+    "CRYSTAL_SHAPES",
     "CRYSTAL_STATISTICS",
     "GENERAL_MODAL_ACCESSORS",
     "METRIC_WEIGHTED_STATISTICS",
@@ -122,7 +123,7 @@ class StatDefinition:
     --------
     >>> from solprop.stats import CATALOGUE
     >>> CATALOGUE["energy"].units, CATALOGUE["energy"].shape
-    ('J', '(n_modes, n_pol); () for spatial beams')
+    ('J', '(n_modes, n_pol); () for spatial beams and on the crystal route')
     >>> CATALOGUE["electron_density"].backend
     True
     >>> CATALOGUE["energy"].between_planes, CATALOGUE["zdw"].between_planes
@@ -170,7 +171,7 @@ def _catalogue() -> dict[str, StatDefinition]:
         StatDefinition(
             name="energy",
             summary="Modal column energies or whole spatial beam energy.",
-            shape="(n_modes, n_pol); () for spatial beams",
+            shape="(n_modes, n_pol); () for spatial beams and on the crystal route",
             units="J",
             between_planes=True,
             evaluate=energy,
@@ -182,7 +183,7 @@ def _catalogue() -> dict[str, StatDefinition]:
         StatDefinition(
             name="energy_window",
             summary="Pulse energy inside each spectral window.",
-            shape="(n_windows, n_modes, n_pol)",
+            shape="(n_windows, n_modes, n_pol); (n_windows, 2) on the crystal route",
             units="J",
             requires=("windows",),
             between_planes=True,
@@ -196,7 +197,7 @@ def _catalogue() -> dict[str, StatDefinition]:
         StatDefinition(
             name="peak_power",
             summary="Peak analytic Poynting power of each mode during a run.",
-            shape="(n_modes,)",
+            shape="(n_modes,); (2,) on the crystal route",
             units="W",
             between_planes=True,
             evaluate=peak_power,
@@ -206,7 +207,7 @@ def _catalogue() -> dict[str, StatDefinition]:
         StatDefinition(
             name="peak_power_window",
             summary="Peak analytic Poynting power per mode and spectral window.",
-            shape="(n_windows, n_modes)",
+            shape="(n_windows, n_modes); (n_windows, 2) on the crystal route",
             units="W",
             requires=("windows",),
             between_planes=True,
@@ -791,6 +792,22 @@ CRYSTAL_PLANE_WAVE_REFUSED: frozenset[str] = frozenset({"fwhm_r", "beam_radius"}
 
 Its one column is the axis, so it keeps ``peak_intensity``, ``on_axis_intensity`` and
 ``on_axis_spectrum``.
+"""
+
+CRYSTAL_SHAPES: Mapping[str, str] = MappingProxyType(
+    {
+        "energy": "()",
+        "energy_window": "(n_windows, 2)",
+        "peak_power": "(2,)",
+        "peak_power_window": "(n_windows, 2)",
+    }
+)
+"""The shape a crystal statistic is stored at where it differs from the catalogue's
+first one (SEP 8 section 6.5).
+
+``energy`` is the total of both branches, and the windowed energy and the peak powers
+are per branch (axis of length 2, slow branch first), summed over the transverse
+columns. Every other crystal statistic is stored at its catalogued shape.
 """
 
 ABSORBED_ENERGY_CHANNELS: tuple[str, ...] = ("node_collar", "temporal")
