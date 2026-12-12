@@ -68,7 +68,6 @@ from solprop.translate.crystal import degeneracy_cone
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_launch import (
     LaunchState,
-    _principal_band,
     crystal_launch_state,
 )
 from solprop.translate.masks import AbsorberScheme, build_masks
@@ -306,6 +305,26 @@ def crystal_kind_name(space: PlaneWaveGrid | LineGrid | FreeGrid) -> str:
     raise DriverError(msg, parameter="space")
 
 
+def _band_samples(grid: TimeGrid, n_band_samples: int) -> np.ndarray:
+    """Return the band samples, rad/s, the degeneracy check takes.
+
+    ``n_band_samples`` equally spaced frequencies from the lowest to the highest
+    active bin, as :func:`~solprop.translate.crystal.branch_tiles` finds them; the
+    thresholds have checked the count.
+    """
+    omega = np.asarray(grid.omega)[build_masks(grid).active_mask]
+    return np.linspace(float(np.min(omega)), float(np.max(omega)), n_band_samples)
+
+
+def _band_indices(
+    medium: CrystalMedium, grid: TimeGrid, n_band_samples: int
+) -> tuple[np.ndarray, float, float]:
+    """Return the band samples, rad/s, and the least and greatest principal index."""
+    band = _band_samples(grid, n_band_samples)
+    index = np.sqrt(medium.principal_permittivity(band))
+    return band, float(np.min(index)), float(np.max(index))
+
+
 def cone_report(
     medium: CrystalMedium,
     orientation: CrystalOrientation,
@@ -386,7 +405,7 @@ def cone_report(
     >>> round(report.cutoff_to_clear, 3), round(report.spacing_to_clear[0] * 1e6, 2)
     (1.49, 2.81)
     """
-    band, n_low, n_high = _principal_band(medium, grid, thresholds.n_band_samples)
+    band, n_low, n_high = _band_indices(medium, grid, thresholds.n_band_samples)
     omega_low = float(band[0])
     cone = degeneracy_cone(
         medium,
@@ -1014,7 +1033,7 @@ def _least_birefringence(spec: CrystalSpec, grid: TimeGrid) -> float:
     The pairs are those the degeneracy check compares: a uniaxial crystal's axes 1
     and 2 share one model, a symmetry rather than a crossing, and are left out.
     """
-    band, _, _ = _principal_band(spec.medium, grid, spec.thresholds.n_band_samples)
+    band = _band_samples(grid, spec.thresholds.n_band_samples)
     index = np.sqrt(spec.medium.principal_permittivity(band))
     pairs = [(0, 1), (0, 2), (1, 2)]
     if spec.medium.optic_class == "uniaxial":
