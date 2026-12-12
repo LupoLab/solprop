@@ -427,8 +427,11 @@ def test_launch_energy_uses_crystal_energy_weights(kind):
     weights = _weights()
     ours = _equal_flux_energy(state, np.asarray(space.spectral_weights), weights)
     assert crystal_energy(state, case.tables, weights) == ours
-    # The end bins weigh 1 and the others 4 (dt / n_t each).
-    assert weights[0] * 4 == weights[1] and weights[-1] * 4 == weights[-2]
+    # The end bins (zero frequency and Nyquist) weigh a quarter of the others, but
+    # they lie outside the active band, so off the sample mask: the launch is
+    # exactly zero there, and their weights cannot enter either sum.
+    assert not GRID.active_mask[0] and not GRID.active_mask[-1]
+    assert np.all(state[..., 0] == 0.0) and np.all(state[..., -1] == 0.0)
 
 
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
