@@ -112,6 +112,8 @@ def _readers() -> dict[str, Callable[..., object]]:
                 continue
             loaded = importlib.import_module(f"{package.__name__}.{module.name}")
             for name in getattr(loaded, "__all__", ()):
+                if name == "refuse_crystal":
+                    continue  # the refusal every reader calls, not a reader
                 value = getattr(loaded, name)
                 if not inspect.isfunction(value):
                     continue

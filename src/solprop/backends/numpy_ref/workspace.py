@@ -114,7 +114,7 @@ from solprop.translate.stage import (
 from solprop.translate.tdse import AtomicCallLedger, TDSEBinding, TDSEPurpose
 from solprop.transverse_monitor import TransverseEdge, _EdgeReading
 
-__all__ = ["NumpyWorkspace"]
+__all__ = ["AbsorbedLedger", "NumpyWorkspace"]
 
 logger = logging.getLogger(__name__)
 

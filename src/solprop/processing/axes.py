@@ -56,6 +56,7 @@ __all__ = [
     "grid_from_record",
     "grid_of",
     "layout",
+    "refuse_crystal",
     "spatial_grid_of",
     "spectral_axis",
     "spectral_order",
