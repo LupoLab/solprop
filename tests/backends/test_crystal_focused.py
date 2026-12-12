@@ -16,8 +16,8 @@ The tensor is ``d31 = d32 = d15 = d24`` (2 pm/V, a test value): the ordinary pai
 drives the polarisation along the optic axis whatever its direction in the plane
 normal to it. A 90 fs pulse at 1030 nm (intensity FWHM) in a 30 um waist (1/e field
 radius), the waist at the crystal's centre (``propz = -L / 2``), with the frame on the
-ordinary branch (the launch's default). The energies (1e-12 J/m on the line, 1e-17 J
-on the Cartesian grid) convert at most 2e-7 of the fundamental. The run is read at
+ordinary branch (the launch's default). The energies (1e-14 J/m on the line, 1e-19 J
+on the Cartesian grid) convert at most 2e-9 of the fundamental. The run is read at
 its exit: the harmonic's energy, and on V-N2 the on-axis amplitude at the pulse's peak.
 
 - V-N2: the optic axis along laboratory ``y`` (theta = 90 degrees), so the ordinary
@@ -33,35 +33,44 @@ its exit: the harmonic's energy, and on V-N2 the on-axis amplitude at the pulse'
   and the ordinary index at the harmonic above the fundamental's, by the step that
   matches the mismatch at the chosen walk-off.
 
-**The tolerance** is the sum of the terms SEP 8 section 7 notes 1 and 2 list, each
-computed in the test, plus the launch's and the conversion's:
+**The tolerance.** Two references, two assertions per run.
 
-- paraxial, ``(lambda / pi w_0)^2`` = 1.2e-4 (and ``rho^2`` with walk-off);
-- the pulse's bandwidth and group-delay mismatch, the conversion of
-  :func:`~oracles.focused_shg.pulsed_overlap` (derived there: every frequency pair's
-  own confocal parameters, ``kappa``'s ``omega_3`` and ``dk(omega_3)``) against the
-  same at a continuous wave: up to 3.3e-4 on V-N2's cases;
-- ``dk / k_1``: Appendix A takes ``k_2 = 2 k_1`` in the harmonic's diffraction; the
-  continuous-wave overlap with the real ``k_2`` against ``J`` or ``h``;
-- the harmonic's diffraction anisotropy: the continuous-wave overlap with the
-  harmonic's paraxial curvatures (:func:`~oracles.focused_shg.extraordinary_paraxial`)
-  against an isotropic one (``n_e^2 / n_o^2 - 1`` on V-N2's Cartesian grid, of the
-  order of the birefringence with walk-off);
-- the launch's removed share, four times (the harmonic is quartic in the field), and
-  the conversion, the order of the depletion;
-- with walk-off, a term SEP 8 section 7 note 2 does not list: the coupling's
-  dependence on the harmonic's direction. ``C`` follows the extraordinary field's
-  component along the optic axis, which turns with the wave normal, so
-  ``C(q) = C(0) (1 + s q_x)`` with ``s = (cot theta - rho) / k_2``
+Against the pulsed, anisotropic overlap (:func:`~oracles.focused_shg.pulsed_overlap`,
+with every frequency pair's own confocal parameters, ``kappa``'s ``omega_3``,
+``dk(omega_3)``, the harmonic's paraxial curvatures and, with walk-off, the coupling's
+slope) the residual is bounded by what that reference leaves out:
+
+- paraxial, ``4 (1 / k_1 w_0)^2`` = 5.3e-5 (``PARAXIAL``: second order in the
+  divergence, coefficient measured, not derived), and ``rho^2`` with walk-off;
+- the launch's removed share, four times (the harmonic is quartic in the field);
+- depletion, ``4 eta_p R``: ``eta_p`` the conversion at the field's peak and ``R``
+  the references' sign asymmetry (derived in ``energies``), below 1e-7 at these
+  energies.
+
+Against Appendix A (``J`` or ``h``) the signed residual less the computed signed
+ratios between the references is held to that bound times their product plus the
+chain's second order. The ratios are SEP 8 section 7 notes 1 and 2's terms,
+computed:
+
+- the pulse's bandwidth and group-delay mismatch: the pulsed overlap against the same
+  at a continuous wave, up to 3.3e-4 on V-N2's cases;
+- with walk-off, a term the notes do not list: the coupling's dependence on the
+  harmonic's direction. ``C`` follows the extraordinary field's component along the
+  optic axis, which turns with the wave normal, so ``C(q) = C(0) (1 + s q_x)`` with
+  ``s = (cot theta - rho) / k_2``
   (:func:`~oracles.focused_shg.extraordinary_coupling_slope`). The walk-off makes the
   generated wave's ``q_x`` spectrum asymmetric (it phase-matches at
-  ``q_x ~ dk / rho``), so the term is first order in the beam's divergence: up to
-  4.1e-3 at ``B = 1``, ``sigma = -0.57``, falling as ``1 / B`` and changing sign with
-  sigma. Appendix A's ``h`` leaves it out; the pulsed overlap includes it.
+  ``q_x ~ dk / rho``), so the term is first order in the divergence: up to 4.1e-3 at
+  ``B = 1``, ``sigma = -0.57``, falling as ``1 / B`` and changing sign with sigma;
+- the harmonic's diffraction anisotropy: the overlap with the harmonic's paraxial
+  curvatures (:func:`~oracles.focused_shg.extraordinary_paraxial`) against an
+  isotropic one (``n_e^2 / n_o^2 - 1`` on V-N2's Cartesian grid, of the order of the
+  birefringence with walk-off);
+- ``dk / k_1``: Appendix A takes ``k_2 = 2 k_1`` in the harmonic's diffraction; the
+  isotropic overlap with the real ``k_2`` against ``J`` or ``h``.
 
-The same run is also held, tighter, against the pulsed and anisotropic overlap itself
-(with the coupling's slope), where only the paraxial terms remain (measured 0.02 to
-0.38 of ``(lambda / pi w_0)^2``).
+A term of the wrong sign (a reversed walk-off or coupling slope) is therefore not
+absorbed by its own magnitude.
 
 **Grids.** ``FieldGrid.from_limits(L, 1030 nm, (470 nm, 1150 nm), 0.4 ps)``, 513
 bins (a 0.54 ps window: the pulse's intensity is 2e-11 of its peak at the edges).
@@ -71,23 +80,26 @@ launch refuses a beam whose launch-plane fluence at the edge exceeds 1e-6 of its
 peak; here it is 2.7e-7): the fundamental's spectrum outside the product box
 (margin 0.5) is below 1e-10 of its energy, and its on-axis amplitude share there,
 ``erfc(f q_max w_0 / 2)``, enters the on-axis tolerance. A fixed schedule of 16
-steps (32 at ``xi = 6`` and with walk-off): the 16-to-32 difference was at most 3e-6
-of the harmonic's energy when written (line, ``xi = 6``: 2.3e-6). Every grid's
+steps (32 at ``xi = 6``): the 16-to-32 difference was at most 3e-6 of the harmonic's
+energy when written (line, ``xi = 6``: 2.3e-6; line, ``B = 2``: 1.3e-8). Every grid's
 degeneracy cone and the optic axis's clearance are asserted, and the cutoff fraction
 is chosen for a largest wave-normal angle of 1 rad, inside the gauge's tilt limit
 ``arccos(sign_bound)`` and 90 times the beam's divergence. The thresholds,
 controller, launch budget and energies are test values: SEP 8 Appendix E sets none.
 
-Slow tier: each test records its run times (``record_property``).
+Slow tier: each test records its run times and the worker's peak resident set size
+during each run (``record_property``). Every case holds below 6 GB: the largest,
+V-N2's Cartesian case at ``xi = 2.84`` (4624 columns), runs its two signs in turn.
 """
 
 import dataclasses
-import functools
 import math
+import threading
 import time
 from typing import Literal
 
 import numpy as np
+import psutil
 import pytest
 from scipy.optimize import brentq
 from scipy.special import erfc
@@ -166,8 +178,9 @@ PER_WAIST = {"line": 5.0, "cartesian": 4.0}
 REACH = 2.75
 """The window's half-width in units of the beam's radius at the faces."""
 
-ENERGY = {"line": 1e-12, "cartesian": 1e-17}
-"""The launched energies, J/m and J (test values): conversion at most 2e-7."""
+ENERGY = {"line": 1e-14, "cartesian": 1e-19}
+"""The launched energies, J/m and J (test values): conversion at most 2e-9, so the
+depletion's share of the residual (first order in the conversion) is below 1e-7."""
 
 LAUNCH_BUDGET = 1e-5
 """The launch budget (a test value): the beams lose at most 3e-8 to the box."""
@@ -178,8 +191,18 @@ MAX_ANGLE = 1.0
 SIGN_BOUND = 0.5
 """The gauge's sign bound (a test value)."""
 
-PARAXIAL = (WAVELENGTH / (math.pi * WAIST)) ** 2
-"""SEP 8 section 7 note 1's paraxial term, ``(lambda / pi w_0)^2``: 1.19e-4."""
+PARAXIAL = 4.0 / (K_1 * WAIST) ** 2
+"""SEP 8 section 7 note 1's paraxial term: 4 (1 / k_1 w_0)^2 = 5.3e-5.
+
+``(1 / k_1 w_0)^2`` is ``<q_x^2> / k_1^2`` of the fundamental's intensity spectrum per
+transverse axis, the square of the divergence in the medium. (The note's
+``(lambda / pi w_0)^2`` with the vacuum wavelength is ``(2 n)^2 = 9`` times it.) The
+residual against the pulsed overlap is second order in it: ``-2.575``, ``-2.575`` and
+``-2.587`` times it at 15, 30 and 60 um (line, ``xi = 1``, ``dk < 0``), at every
+``xi`` down to 0.1, so it comes from the fields, not the propagation: the equal-flux
+field vectors and flux weights of the three waves, which tilt with ``q``. Its
+coefficient is not derived here; measured -0.15 to -2.6 on the line and -1.0 to
+-1.7 on the Cartesian grid. The bound takes 4."""
 
 STEP_CENTRE = 1.5 * OMEGA_1
 """Where the stepped indices change, between the fundamental's and harmonic's bands."""
@@ -196,6 +219,8 @@ class _StepIndex(GlassIndex):
     low: float
     high: float
 
+    # GlassIndex's only hook for a model is this abstract private method (no public
+    # one exists); the built-in models override it the same way.
     def _index_and_derivative(self, omega: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         step = np.tanh((np.asarray(omega, dtype=np.float64) - STEP_CENTRE) / STEP_WIDTH)
         index = self.low + 0.5 * (self.high - self.low) * (1.0 + step)
@@ -297,8 +322,15 @@ V_N3_THETA = math.pi / 4.0
 """The optic axis's angle from z on V-N3; ``pi - theta`` reverses the walk-off."""
 
 
-def v_n3(geometry: Geometry, walk_off_parameter: float, sigma: float, sign: int):
-    """V-N3's case: ``B > 0`` at ``xi = 2.84``, walk-off towards ``sign x``.
+def v_n3(
+    geometry: Geometry,
+    walk_off_parameter: float,
+    sigma: float,
+    sign: int,
+    *,
+    xi: float = V_N3_XI,
+) -> Focused:
+    """V-N3's case: ``B > 0`` at `xi` (2.84 by default), walk-off towards ``sign x``.
 
     The optic axis at 45 degrees (135 for ``-x``) in the ``xz`` plane. Stepped
     indices: ordinary ``1.5`` below the step and ``1.5 + delta`` above, the
@@ -312,7 +344,7 @@ def v_n3(geometry: Geometry, walk_off_parameter: float, sigma: float, sign: int)
     ``n(theta)^1.5 sin(theta) / n_e2^2`` (its ``D`` along laboratory ``x`` with the
     axial flux of a unit amplitude).
     """
-    length = V_N3_XI * CONFOCAL
+    length = xi * CONFOCAL
     rho = 2.0 * walk_off_parameter / math.sqrt(length * K_1)
     mismatch = -2.0 * sigma / CONFOCAL
     target = N_ORDINARY + mismatch * C / (2.0 * OMEGA_1)
@@ -344,14 +376,14 @@ def v_n3(geometry: Geometry, walk_off_parameter: float, sigma: float, sign: int)
     theta = V_N3_THETA if sign > 0 else math.pi - V_N3_THETA
     return Focused(
         geometry=geometry,
-        xi=V_N3_XI,
+        xi=xi,
         mismatch=mismatch,
         medium=medium,
         orientation=CrystalOrientation.from_wave_normal(theta, 0.0),
         n_2=n_2,
         walk_off=sign * walk_off,
         curvature=(m_x, m_y),
-        steps=32,
+        steps=16,
         coupling_slope=sign * slope,
         coupling=D_ELEMENT * n_2**1.5 * math.sin(V_N3_THETA) / (n_e2**2 * N_ORDINARY),
     )
@@ -368,6 +400,7 @@ class Reading:
     removed_share: float
     built: float
     seconds: float
+    peak_rss: float
 
 
 def _space(focused: Focused) -> LineGrid | FreeGrid:
@@ -398,9 +431,38 @@ def _thresholds(medium: CrystalMedium, grid: FieldGrid) -> CrystalThresholds:
     )
 
 
-@functools.cache
+class _PeakRss:
+    """The process's resident set size, sampled every 20 ms in a thread, bytes."""
+
+    def __enter__(self) -> "_PeakRss":
+        self._process = psutil.Process()
+        self.peak = self._process.memory_info().rss
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._sample, daemon=True)
+        self._thread.start()
+        return self
+
+    def _sample(self) -> None:
+        while not self._stop.wait(0.02):
+            self.peak = max(self.peak, self._process.memory_info().rss)
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join()
+        self.peak = max(self.peak, self._process.memory_info().rss)
+
+
 def run(focused: Focused) -> Reading:
-    """Build the case with Simulation.from_crystal and run it to the exit."""
+    """Build the case with Simulation.from_crystal and run it to the exit.
+
+    Not cached: a finished case holds its tables and operators, gigabytes on the
+    Cartesian grid, and a worker that kept them would add each case to the next.
+    """
+    with _PeakRss() as memory:
+        return _run(focused, memory)
+
+
+def _run(focused: Focused, memory: _PeakRss) -> Reading:
     length = focused.length
     grid = FieldGrid.from_limits(length, WAVELENGTH, (470e-9, 1150e-9), 0.4e-12)
     space = _space(focused)
@@ -469,6 +531,7 @@ def run(focused: Focused) -> Reading:
         simulation.crystal.launch_state.removed_share,
         built,
         seconds,
+        memory.peak,
     )
 
 
@@ -558,7 +621,28 @@ class Energies:
     measured: float
     pulsed: float  # K int P^2 <|J|^2> of the pulsed, anisotropic overlap
     appendix: float  # K int P^2 b L h(sigma, B, xi), Appendix A
-    terms: dict[str, float]
+    terms: dict[str, float]  # bounds, each non-negative
+    signed: dict[str, float]  # the computed ratios between the references, minus 1
+
+    @property
+    def near(self) -> float:
+        """The bound on the residual against the pulsed overlap: what it leaves out."""
+        terms = self.terms
+        return (
+            terms["paraxial"] + terms["walk-off"] + terms["launch"] + terms["depletion"]
+        )
+
+    @property
+    def tolerance(self) -> float:
+        """The bound on the residual against Appendix A less the signed terms.
+
+        ``measured / appendix = (1 + refined) prod (1 + t_i)``: the residual less
+        ``sum t_i`` is bounded by ``near prod (1 + t_i)`` and the chain's own
+        second order, ``|prod (1 + t_i) - 1 - sum t_i|``.
+        """
+        chain = math.prod(1.0 + value for value in self.signed.values())
+        second = abs(chain - 1.0 - sum(self.signed.values()))
+        return self.near * chain + second
 
     @property
     def refined(self) -> float:
@@ -586,34 +670,44 @@ def energies(reading: Reading) -> Energies:
     isotropic = pulsed_overlap(
         _pulse(focused, fwhm=math.inf, isotropic=True, slope=False)
     )
-    appendix = (
-        CONFOCAL
-        * focused.length
-        * boyd_kleinman_h(
-            focused.sigma,
-            focused.walk_off_parameter,
-            focused.xi,
-            geometry=focused.geometry,
-        )
-    )
+    arguments = (focused.walk_off_parameter, focused.xi)
+    h = boyd_kleinman_h(focused.sigma, *arguments, geometry=focused.geometry)
+    appendix = CONFOCAL * focused.length * h
+    # Depletion. The harmonic is A_2 = i kappa int G A_1^2 dz; the fundamental loses
+    # dA_1 = i kappa int G' A_2 conj(A_1) dz, so A_1^2 changes by a relative 2 dA_1 /
+    # A_1, of the order of the conversion at the field's peak eta_p reached by the
+    # unsuppressed integral, eta_p R with R = max(1, h(-sigma) / h(sigma)) (the
+    # suppressed sign's harmonic is small, but the fundamental's loss is set by the
+    # generated wave along the crystal, of the favoured sign's size). The harmonic's
+    # energy then changes by twice that again: 4 eta_p R. The peak's conversion is
+    # the energy's times sqrt(2) in time (P^2 against P) and times 2 (Cartesian) or
+    # sqrt(2) (line) across. Measured coefficient (line, xi = 2.84, dk > 0, energies
+    # 1e-12 to 1e-14 J/m): about 0.4 of this bound at 30 and 60 um.
+    peak = math.sqrt(2.0) * (2.0 if focused.geometry == "cartesian" else math.sqrt(2.0))
+    other = boyd_kleinman_h(-focused.sigma, *arguments, geometry=focused.geometry)
+    asymmetry = max(1.0, other / h)
     terms = {
         "paraxial": PARAXIAL,
         "walk-off": focused.walk_off**2,
-        "bandwidth": abs(pulsed / steady - 1.0),
-        "coupling direction": abs(steady / fixed - 1.0),
-        "anisotropy": abs(fixed / isotropic - 1.0),
-        "mismatch": abs(isotropic / appendix - 1.0),
         "launch": 4.0 * reading.removed_share,
-        "depletion": measured / launched,
+        "depletion": 4.0 * peak * asymmetry * measured / launched,
     }
-    return Energies(measured, scale * pulsed, scale * appendix, terms)
+    signed = {
+        "bandwidth": pulsed / steady - 1.0,
+        "coupling direction": steady / fixed - 1.0,
+        "anisotropy": fixed / isotropic - 1.0,
+        "mismatch": isotropic / appendix - 1.0,
+    }
+    return Energies(measured, scale * pulsed, scale * appendix, terms, signed)
 
 
 def _assert_energy(energies: Energies) -> None:
-    terms = energies.terms
-    near = terms["paraxial"] + terms["walk-off"] + terms["launch"] + terms["depletion"]
-    assert abs(energies.refined) <= near
-    assert abs(energies.residual) <= sum(terms.values())
+    # Against the pulsed overlap: only what it leaves out. Against Appendix A: the
+    # signed residual less the computed signed terms, so a term of the wrong sign
+    # (a reversed walk-off or coupling slope) is not absorbed by its magnitude.
+    assert abs(energies.refined) <= energies.near
+    expected = sum(energies.signed.values())
+    assert abs(energies.residual - expected) <= energies.tolerance
 
 
 def _record(record_property, name: str, reading: Reading, energies: Energies) -> None:
@@ -621,9 +715,15 @@ def _record(record_property, name: str, reading: Reading, energies: Energies) ->
     record_property(f"{name} run s", reading.seconds)
     record_property(f"{name} columns", reading.case.space.n_columns)
     record_property(f"{name} residual against Appendix A", energies.residual)
+    record_property(f"{name} peak RSS GB", reading.peak_rss / 1e9)
     record_property(f"{name} residual against the pulsed overlap", energies.refined)
-    record_property(f"{name} tolerance", sum(energies.terms.values()))
-    for term, value in energies.terms.items():
+    record_property(f"{name} its bound", energies.near)
+    record_property(
+        f"{name} residual less signed terms",
+        energies.residual - sum(energies.signed.values()),
+    )
+    record_property(f"{name} its tolerance", energies.tolerance)
+    for term, value in {**energies.terms, **energies.signed}.items():
         record_property(f"{name} term {term}", value)
 
 
@@ -698,6 +798,7 @@ def test_focused_shg_against_the_focusing_integral(geometry, xi, record_property
         measured = _on_axis(reading)
         pulsed = pulsed_on_axis(_pulse(focused))
         steady = pulsed_on_axis(_pulse(focused, fwhm=math.inf))
+        isotropic = pulsed_on_axis(_pulse(focused, fwhm=math.inf, isotropic=True))
         length = focused.length
         appendix = (
             np.exp(0.5j * focused.mismatch * length)
@@ -710,23 +811,25 @@ def test_focused_shg_against_the_focusing_integral(geometry, xi, record_property
         axes = 2 if geometry == "cartesian" else 1
         outside = 4.0 * axes * float(erfc(box * WAIST / 2.0))
         near = PARAXIAL + outside + found.terms["depletion"]
-        far = (
-            near
-            + abs(pulsed / steady - 1.0)
-            + found.terms["mismatch"]
-            + found.terms["anisotropy"]
-        )
-        record_property(
-            f"dk sign {sign} on-axis residual", abs(measured / appendix - 1)
-        )
+        # Signed, as for the energy: the complex ratios between the references.
+        chain = [
+            pulsed / steady - 1.0,
+            steady / isotropic - 1.0,
+            isotropic / appendix - 1.0,
+        ]
+        product = (1.0 + chain[0]) * (1.0 + chain[1]) * (1.0 + chain[2])
+        far = near * abs(product) + abs(product - 1.0 - sum(chain))
+        less = measured / appendix - 1.0 - sum(chain)
         record_property(f"dk sign {sign} on-axis pulsed", abs(measured / pulsed - 1))
+        record_property(f"dk sign {sign} on-axis bound", near)
+        record_property(f"dk sign {sign} on-axis less signed terms", abs(less))
         record_property(f"dk sign {sign} on-axis tolerance", far)
         assert abs(measured / pulsed - 1.0) <= near
-        assert abs(measured / appendix - 1.0) <= far
+        assert abs(less) <= far
     # The asymmetry is resolved: the references' ratio departs from 1 by more than
     # both tolerances, so a reversed sign of diffraction fails the assertions above.
     ratio = results[-1].appendix / results[1].appendix
-    tolerance = sum(sum(found.terms.values()) for found in results.values())
+    tolerance = sum(found.tolerance for found in results.values())
     assert abs(ratio - 1.0) > 10.0 * tolerance
     record_property("asymmetry of the references", ratio)
 
@@ -736,15 +839,15 @@ def test_focused_shg_against_the_focusing_integral(geometry, xi, record_property
 
 def test_focused_shg_at_no_walk_off_is_v_n2_turned(record_property):
     # V-N3 at B = 0 equals V-N2 (SEP 8 section 7, note 2): with the optic axis along
-    # laboratory x instead of y, the Cartesian run at xi = 2.84 on its square grid is
-    # V-N2's case with x and y exchanged. Their harmonic energies agree to rounding,
+    # laboratory x instead of y, the Cartesian run on its square grid is V-N2's case
+    # with x and y exchanged. An identity of the grid's symmetry, independent of its
+    # size: run at xi = 1 (1024 columns). Their harmonic energies agree to rounding,
     # held to the a-priori bound of 16 steps of 6 stages, each a time transform
-    # (2048 points) and a transverse one (4624 columns), fft_bound each: 2.5e-10.
-    # Measured 1.2e-12 (the bound is 200 times that: a rounding bound, not an
-    # estimate).
+    # (2048 points) and a transverse one, fft_bound each: 2.3e-10 (a rounding bound,
+    # not an estimate; measured 1.2e-12 at xi = 2.84 when written).
     from bounds import fft_bound  # noqa: PLC0415
 
-    readings = [run(v_n2("cartesian", V_N3_XI, -1, axis=axis)) for axis in "yx"]
+    readings = [run(v_n2("cartesian", 1.0, -1, axis=axis)) for axis in "yx"]
     found = [energies(reading) for reading in readings]
     for axis, reading, each in zip("yx", readings, found, strict=True):
         _record(record_property, f"axis {axis}", reading, each)
@@ -785,7 +888,7 @@ def test_focused_shg_with_walk_off_on_the_line(b, sigma, sign, record_property):
     # times the tolerance.
     still = boyd_kleinman_h(focused.sigma, 0.0, V_N3_XI, geometry="line")
     moving = boyd_kleinman_h(focused.sigma, b, V_N3_XI, geometry="line")
-    assert abs(moving / still - 1.0) > 10.0 * sum(found.terms.values())
+    assert abs(moving / still - 1.0) > 10.0 * found.tolerance
 
 
 def test_focused_shg_with_walk_off_reverses_with_its_sign(record_property):
@@ -793,7 +896,8 @@ def test_focused_shg_with_walk_off_reverses_with_its_sign(record_property):
     # the runs at 45 and 135 degrees are mirror images in x, on a grid whose
     # transverse wavenumbers are symmetric but whose nodes are not (one more on the
     # negative side), so they agree to rounding of the transforms, held to the
-    # a-priori bound of 32 steps of 6 stages as above: 3.7e-10. Measured 1.7e-12.
+    # a-priori bound of 16 steps of 6 stages as above: 1.8e-10. Measured 1.7e-12
+    # (at 32 steps, when written).
     from bounds import fft_bound  # noqa: PLC0415
 
     readings = [run(v_n3("line", 2.0, 0.57, sign)) for sign in (1, -1)]
@@ -801,9 +905,8 @@ def test_focused_shg_with_walk_off_reverses_with_its_sign(record_property):
     difference = abs(found[1].measured / found[0].measured - 1.0)
     record_property("mirror difference", difference)
     grid = readings[0].case.grid
-    bound = (
-        6 * 32 * (fft_bound(grid.n_to) + fft_bound(readings[0].case.space.n_columns))
-    )
+    each = fft_bound(grid.n_to) + fft_bound(readings[0].case.space.n_columns)
+    bound = 6 * 16 * each
     assert difference <= bound
 
 
@@ -811,9 +914,13 @@ def test_focused_shg_with_walk_off_reverses_with_its_sign(record_property):
 def test_focused_shg_with_walk_off_against_h(geometry, b, record_property):
     # V-N3: the line at B = 0 with its axis along the optic axis (the harmonic's
     # curvature n_e^2 / n_o^2 along x, the V-N2 case turned into the walk-off plane),
-    # and the Cartesian grid at B = 2, sigma = 0.57, against b L h.
+    # and the Cartesian grid at B = 2, sigma = 0.57, against b L h. The Cartesian
+    # case runs at xi = 1 (1536 columns, about 4 GB less than at 2.84): the line
+    # holds the fixed-xi series; this holds the Cartesian kernel's walk-off.
     focused = (
-        v_n2("line", V_N3_XI, -1, axis="x") if b == 0.0 else v_n3(geometry, b, 0.57, 1)
+        v_n2("line", V_N3_XI, -1, axis="x")
+        if b == 0.0
+        else v_n3(geometry, b, 0.57, 1, xi=1.0)
     )
     reading = run(focused)
     found = energies(reading)
@@ -821,28 +928,31 @@ def test_focused_shg_with_walk_off_against_h(geometry, b, record_property):
     _assert_energy(found)
 
 
-@pytest.mark.parametrize("geometry", ["line", "cartesian"])
-def test_focused_shg_large_walk_off_form(geometry, record_property):
+def test_focused_shg_large_walk_off_form(record_property):
     # V-N3, the large-B form (SEP 8 section 7, note 2; Appendix A.3): at B = 4,
-    # sigma = 0 the energy against K int P_1^2 b L sqrt(pi) F(xi) / (2 B sqrt(xi)),
-    # F = atan (Cartesian) or asinh (line). At B = 4 the form is not yet h: its
-    # remainder, -|f(xi)|^2 / (4 B^2) + c_3 / B^3 + O(B^-4) (re-derived and held at
-    # B = 20, 40 in the oracle's tests), is by quadrature 3.8 % (Cartesian) and
-    # 2.9 % (line) of h at xi = 2.84. The run's departure from the form is held to
-    # that remainder within the run's own tolerance against h. Measured: -3.70 %
-    # against -3.81 % (Cartesian), -2.90 % against -2.95 % (line).
+    # sigma = 0 the line's energy against K int P_1^2 b L sqrt(pi) asinh(xi) /
+    # (2 B sqrt(xi)). At B = 4 the form is not yet h: its remainder,
+    # -|f(xi)|^2 / (4 B^2) + c_3 / B^3 + O(B^-4) (re-derived and held at B = 20, 40
+    # for both geometries in the oracle's tests), is by quadrature -2.95 % of the
+    # form at xi = 2.84. The run's departure from the form is held to that remainder
+    # within the run's own tolerance against h. The Cartesian form is held in the
+    # oracle's tests alone: the Cartesian run at B = 2 already holds a Cartesian run
+    # against h, and a Cartesian run at B = 4 needs 8300 columns (about 10 GB).
+    geometry = "line"
     b = 4.0
     focused = v_n3(geometry, b, 0.0, 1)
     reading = run(focused)
     found = energies(reading)
     _record(record_property, "large B", reading, found)
     _assert_energy(found)
-    focusing = math.atan if geometry == "cartesian" else math.asinh
-    form = math.sqrt(math.pi) * focusing(V_N3_XI) / (2.0 * b * math.sqrt(V_N3_XI))
+    form = math.sqrt(math.pi) * math.asinh(V_N3_XI) / (2.0 * b * math.sqrt(V_N3_XI))
     h = boyd_kleinman_h(0.0, b, V_N3_XI, geometry=geometry)
     remainder = h / form - 1.0  # signed: h below the form
     measured = found.measured / (found.appendix / h * form) - 1.0
     record_property("residual against the large-B form", measured)
     record_property("large-B form remainder", remainder)
-    assert remainder < -10.0 * sum(found.terms.values())  # the remainder is resolved
-    assert abs(measured - remainder) <= h / form * sum(found.terms.values())
+    # The remainder is resolved; the run's departure from the form is h's, less the
+    # signed terms between the run and h, within the run's tolerance.
+    assert remainder < -10.0 * found.tolerance
+    expected = (1.0 + remainder) * (1.0 + sum(found.signed.values())) - 1.0
+    assert abs(measured - expected) <= h / form * found.tolerance
