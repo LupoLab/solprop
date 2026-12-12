@@ -81,7 +81,8 @@ amplitude, of axial flux ``I = (1/2) eps0 c |a|^2``:
   the self-phase rate for one field, and a third of the parallel value for
   orthogonal fields (an ordinary and an extraordinary wave).
 
-These agree with SEP 8 section 4.10.
+The self-phase and transverse-field forms agree with SEP 8 section 4.10; the
+cross-phase rate is derived here.
 """
 
 import cmath
