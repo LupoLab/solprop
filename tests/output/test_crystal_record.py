@@ -878,6 +878,14 @@ def test_crystal_file_attributes_are_self_describing(tmp_path):
     assert datasets["k_z"][0] == "rad/m"
     assert datasets["column_weight"][0] == "m"
     assert datasets["medium/d_lab"][0] == "m/V"
+    # SEP 8 section 4.10: the Kerr coefficient's entry names the model, its
+    # convention and that it is an approximation, also when the run has none.
+    assert datasets["medium/chi3"][:2] == (
+        "m^2/V^2",
+        "the coefficient of the isotropic, instantaneous Kerr term "
+        "P = eps0 chi3 (E.E) E on the real three-component field, an approximation "
+        "to the crystal's anisotropic third-order response; empty for none",
+    )
     assert datasets["synthesis/omega"][0] == "rad/s"
     assert datasets["synthesis/omega"][2] == (GRID.n_omega,)
     assert datasets["synthesis/dt"][0] == datasets["synthesis/t_first"][0] == "s"

@@ -107,7 +107,11 @@ def _space(kind: CrystalKind) -> PlaneWaveGrid | FreeGrid:
     return LineGrid(3e-4, 16) if kind == "line" else FreeGrid(3e-4, 16, 3e-4, 8)
 
 
-def _launch(space: PlaneWaveGrid | FreeGrid, grid: FieldGrid = _GRID) -> np.ndarray:
+def _launch(
+    space: PlaneWaveGrid | FreeGrid,
+    grid: FieldGrid = _GRID,
+    margin: float = _THRESHOLDS.product_margin,
+) -> np.ndarray:
     """A Gaussian beam and pulse on branch 0, zero off the active band and the box.
 
     The beam's width in ``q`` is 0.15 of each axis's largest ``|k|``, so that it is
@@ -120,7 +124,7 @@ def _launch(space: PlaneWaveGrid | FreeGrid, grid: FieldGrid = _GRID) -> np.ndar
         -((q_x / (0.15 * max(np.max(np.abs(q_x)), 1.0))) ** 2)
         - (q_y / (0.15 * max(np.max(np.abs(q_y)), 1.0))) ** 2
     )
-    box = crystal.product_box(space, _THRESHOLDS.product_margin)
+    box = crystal.product_box(space, margin)
     launch = np.zeros((space.n_columns, 2, grid.n_omega), complex)
     launch[:, 0, :] = (beam * box)[:, None] * (spectrum * grid.active_mask)
     return launch
@@ -228,9 +232,8 @@ def test_assemble_crystal_prefactor_meets_the_seam_rules():
 
 
 def test_assemble_crystal_refusals():
-    # SEP 8 section 5.5: each input the route cannot run is refused by name.
-    with pytest.raises(TranslationError, match=r"chi3.*SEP 8 Phase 2"):
-        _assemble("plane_wave", medium=biaxial_medium(1.5, 1.6, 1.7, chi3=1e-22))
+    # SEP 8 section 5.5: each input the route cannot run is refused by name. A medium
+    # with chi3 is admitted (test_assemble_crystal_admits_a_kerr_coefficient).
     envelope = EnvelopeGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
     # Worded as the contract's own refusal (test_crystal_contract.py), which names
     # the problem's grid kind in place of the grid's type.
@@ -283,6 +286,118 @@ def test_assemble_crystal_refuses_insufficient_product_support():
         "plane_wave", grid=fine, launch=_launch(PlaneWaveGrid(), fine)
     )
     assert problem.shape[2] == fine.n_omega
+
+
+_KERR = 5e-22
+"""A test value of chi3, m^2/V^2."""
+
+_KERR_THRESHOLDS = dataclasses.replace(_THRESHOLDS, product_margin=0.45)
+"""_THRESHOLDS with a margin below one half (a test value), as a Kerr term needs."""
+
+
+def _assemble_kerr(kind: CrystalKind, **changes: object):
+    """`_assemble` under the Kerr thresholds, the launch in their box."""
+    space = changes.get("space") or _space(kind)
+    assert isinstance(space, PlaneWaveGrid | FreeGrid)
+    grid = changes.get("grid", _GRID)
+    assert isinstance(grid, FieldGrid)
+    arguments: dict[str, object] = {
+        "thresholds": _KERR_THRESHOLDS,
+        "launch": _launch(space, grid, _KERR_THRESHOLDS.product_margin),
+    }
+    return _assemble(kind, **(arguments | changes))
+
+
+_EDGE = FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, ffac=4.4)
+"""A grid whose fine Nyquist bin is exactly twice its highest active bin (192, 96)."""
+
+_ABOVE_EDGE = FieldGrid.from_limits(_LENGTH, 1030e-9, (5e-7, 2e-6), 48e-15, ffac=4.45)
+"""A grid whose fine Nyquist bin is one above twice its highest active bin (81, 40)."""
+
+
+def _bins(grid: FieldGrid) -> tuple[int, int]:
+    """The fine Nyquist bin and the highest active bin, from the frequencies alone."""
+    spacing = grid.omega[1] - grid.omega[0]
+    nyquist = round(float(grid.omega_fine[-1]) / spacing)
+    highest = round(float(grid.omega[grid.active_mask].max()) / spacing)
+    return nyquist, highest
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("chi3", [_KERR, -_KERR, 0.0, None])
+def test_assemble_crystal_admits_a_kerr_coefficient(kind, chi3):
+    # SEP 8 sections 4.10 and 6.5 item 7: a medium with chi3 builds and validates on
+    # every kind, and the tables carry the medium's coefficient (a negative one is
+    # self-defocusing); None crosses the seam as 0.0, no Kerr term.
+    problem, request = _assemble_kerr(
+        kind, medium=biaxial_medium(1.5, 1.6, 1.7, chi3=chi3)
+    )
+    validate_run(problem, request)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    assert tables.chi3 == (0.0 if chi3 is None else chi3)
+    assert type(tables.chi3) is float
+
+
+def test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge():
+    # SEP 8 section 6.7: a cubic product of the highest active bin h reaches 3 h,
+    # which the fine Nyquist bin N folds back to 2 N - 3 h, above the band only when
+    # N > 2 h. At N = 2 h (from_limits at ffac 4.4) it lands on bin h: refused with
+    # chi3, naming both indices and an ffac that suffices; one bin more is admitted;
+    # without chi3 (None or 0.0) the quadratic rule admits equality, as before.
+    assert _bins(_EDGE) == (192, 96)
+    assert _bins(_ABOVE_EDGE) == (81, 40)
+    kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=_KERR)
+    with pytest.raises(TranslationError) as refused:
+        _assemble_kerr("plane_wave", grid=_EDGE, medium=kerr)
+    message = str(refused.value)
+    for words in (
+        "insufficient temporal product support for the Kerr term",
+        "Nyquist bin index 192 is not above twice the highest active bin index, "
+        "2 x 96 = 192",
+        "folds back to bin 2 x 192 - 3 x 96 = 96",
+        "ffac = 4.4",
+        "ffac of about 4.5 or more",
+    ):
+        assert words in message, words
+    suggested = FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, ffac=4.5)
+    nyquist, highest = _bins(suggested)
+    assert nyquist > 2 * highest
+    problem, _ = _assemble_kerr("plane_wave", grid=_ABOVE_EDGE, medium=kerr)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None and tables.chi3 == _KERR
+    for none in (None, 0.0):
+        _assemble(
+            "plane_wave",
+            grid=_EDGE,
+            medium=biaxial_medium(1.5, 1.6, 1.7, chi3=none),
+            launch=_launch(PlaneWaveGrid(), _EDGE),
+        )
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_kerr_term_s_transverse_rule_is_below_one_half(kind):
+    # SEP 8 section 6.7, the one-half rule, strict: with chi3, the float below 0.5 is
+    # admitted and 0.5 itself refused by name, with the value and the remedy (the
+    # box includes its edge, whose column's cube folds onto the opposite edge);
+    # without chi3 (None or 0.0) 0.5 and the quadratic's 2/3 are admitted as before.
+    kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=_KERR)
+    below = dataclasses.replace(_THRESHOLDS, product_margin=math.nextafter(0.5, 0.0))
+    _assemble_kerr(kind, medium=kerr, thresholds=below)
+    with pytest.raises(TranslationError) as refused:
+        _assemble_kerr(kind, medium=kerr, thresholds=_THRESHOLDS)
+    message = str(refused.value)
+    assert "product_margin = 0.5" in message
+    assert "(the one-half rule, SEP 8 section 6.7;" in message
+    assert message.endswith("state product_margin < 0.5")
+    two_thirds = dataclasses.replace(_THRESHOLDS, product_margin=2.0 / 3.0)
+    for none in (None, 0.0):
+        for thresholds in (_THRESHOLDS, two_thirds):
+            _assemble(
+                kind,
+                medium=biaxial_medium(1.5, 1.6, 1.7, chi3=none),
+                thresholds=thresholds,
+            )
 
 
 @pytest.mark.parametrize("kind", _KINDS)

@@ -27,14 +27,18 @@ from backends.crystal_cases import (
     CUTOFF_ORIENTATION,
     CUTOFF_THRESHOLDS,
     GRID,
+    KERR_TEST_THRESHOLDS,
     LENGTH,
     MEDIUM,
     ORIENTATION,
     TEST_THRESHOLDS,
     WAVELENGTH,
 )
+from builders import uniaxial_medium
 from driver.test_crystal_simulation import (
     BUDGET,
+    KERR,
+    KERR_MEDIUM,
     LINE,
     MIXTURE,
     _assert_clear,
@@ -82,6 +86,9 @@ WIDE_WAIST = 120e-6
 CARTESIAN_BUDGET = 1e-2
 """The Cartesian launch's budget (a test value), above the 8.7e-4 it zeroes."""
 
+KERR_CARTESIAN_BUDGET = 5e-2
+"""The Cartesian launch budget under KERR_TEST_THRESHOLDS (a test value)."""
+
 N_PLANES = 4
 """The saved planes after the entrance, every second step of the schedule."""
 
@@ -108,10 +115,18 @@ def _crystal(kind: str = "plane_wave", **keywords) -> Simulation:
     arguments.update(keywords)
     launch = arguments.pop("launch", CrystalLaunch.ordinary(beam))
     orientation = arguments.pop("orientation", ORIENTATION)
+    medium = arguments.pop("medium", MEDIUM)
+    # A Kerr term needs a product margin below one half: its own test thresholds.
+    # Their smaller box clips 4.3 % of the Cartesian beam's field norm, so that run
+    # states a larger budget (a test value).
+    if getattr(medium, "chi3", None) and "thresholds" not in keywords:
+        arguments["thresholds"] = KERR_TEST_THRESHOLDS
+        if kind == "cartesian" and "launch_budget" not in keywords:
+            arguments["launch_budget"] = KERR_CARTESIAN_BUDGET
     return Simulation.from_crystal(
         GRID,
         space,
-        MEDIUM,
+        medium,  # pyright: ignore[reportArgumentType]
         orientation,  # pyright: ignore[reportArgumentType]
         launch,  # pyright: ignore[reportArgumentType]
         **arguments,  # pyright: ignore[reportArgumentType]
@@ -451,18 +466,37 @@ def test_crystal_account_is_in_the_outcome_not_the_opening_record(
 @pytest.mark.medium
 @pytest.mark.usefixtures("no_power_conversion")
 @pytest.mark.parametrize(
-    ("kind", "scheme"),
-    [("plane_wave", "nonlinear"), ("line", "split_step"), ("cartesian", "split_step")],
+    ("kind", "scheme", "medium"),
+    [
+        ("plane_wave", "nonlinear", MEDIUM),
+        ("line", "split_step", MEDIUM),
+        ("cartesian", "split_step", MEDIUM),
+        ("plane_wave", "split_step", KERR_MEDIUM),
+        ("line", "split_step", KERR_MEDIUM),
+        ("cartesian", "split_step", KERR_MEDIUM),
+    ],
+    ids=[
+        "plane_wave-nonlinear",
+        "line-split_step",
+        "cartesian-split_step",
+        "plane_wave-kerr",
+        "line-kerr",
+        "cartesian-kerr",
+    ],
 )
-def test_crystal_resume_equals_unbroken(kind, scheme, tmp_path):
+def test_crystal_resume_equals_unbroken(kind, scheme, medium, tmp_path):
     # As above, on each other kind once under the split scheme, and once under the
     # in-stage scheme on the cheapest kind, the plane wave: 40 fixed steps, whose
     # explicit stages need h alpha / 2 below 3.3 at the collar's 2.52e6 1/m. A fresh
-    # simulation resumes, as a new process would.
+    # simulation resumes, as a new process would. With a Kerr term (SEP 8 section
+    # 4.10) on each kind, under the split scheme: the coefficient reaches the
+    # resumed run's tables from the medium as it reached the unbroken run's.
     steps = 8 if scheme == "split_step" else 40
 
     def build():
-        return _crystal(kind, settings=_planed(steps), absorber_scheme=scheme)
+        return _crystal(
+            kind, settings=_planed(steps), absorber_scheme=scheme, medium=medium
+        )
 
     simulation = build()
     whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
@@ -623,11 +657,16 @@ def test_crystal_resume_refuses_another_configuration(fixed_files, tmp_path):
         "crystal.frame.label": _crystal(
             settings=fixed, frame=CrystalFrame.branch("slow", wavelength=WAVELENGTH)
         ),
+        # The file holds no Kerr term (chi3 None): one is another run, and so is a
+        # stated 0.0, which runs the same fields but is another stated input.
+        "crystal.medium.chi3": _crystal(settings=fixed, medium=KERR_MEDIUM),
     }
     for field, simulation in variants.items():
         with pytest.raises(OutputError, match="cannot be resumed") as error:
             _quietly(simulation, path, resume=True)
         assert field in str(error.value), str(error.value)
+    with pytest.raises(OutputError, match=r"crystal\.medium\.chi3"):
+        _quietly(_crystal(settings=fixed, medium=_with_chi3(0.0)), path, resume=True)
     # The budget in force is keyed: the default (the grid's rounding share) is not
     # the budget the file was written under, so a resume under it is refused.
     with pytest.raises(OutputError, match=r"configuration\.launch_budget"):
@@ -636,6 +675,51 @@ def test_crystal_resume_refuses_another_configuration(fixed_files, tmp_path):
     _quietly(_crystal("line"), line)
     with pytest.raises(OutputError, match="spatial_absorber"):
         _quietly(_crystal("line", spatial_absorber=False), line, resume=True)
+
+
+def _with_chi3(chi3: float | None):
+    """MEDIUM with `chi3`, sourced as a test value."""
+    return uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=chi3)
+
+
+@pytest.mark.medium
+def test_crystal_file_keys_its_kerr_coefficient(tmp_path):
+    # The file records the medium's chi3 and its source, and a file written with one
+    # chi3 is refused on resume with another, naming it: chi3 is part of the run's
+    # identity (its configuration hash).
+    path = tmp_path / "kerr.h5"
+    _quietly(_crystal(settings=_planed(), medium=KERR_MEDIUM), path)
+    assert float(_read(path, "crystal/medium/chi3")) == KERR_MEDIUM.chi3 == KERR
+    source = _read(path, "crystal/medium/chi3_source")
+    assert source.item().decode() == KERR_MEDIUM.chi3_source == "a test chi3"
+    with pytest.raises(OutputError, match=r"crystal\.medium\.chi3") as refused:
+        _quietly(
+            _crystal(settings=_planed(), medium=_with_chi3(2.0 * KERR)),
+            path,
+            resume=True,
+        )
+    assert "cannot be resumed" in str(refused.value)
+
+
+@pytest.mark.medium
+def test_no_kerr_term_and_a_zero_one_run_alike_under_two_hashes(tmp_path):
+    # chi3 = None and chi3 = 0.0 both mean no Kerr term: the fields of a run are the
+    # same to the bit on each saved plane. They stay distinct stated inputs, keyed
+    # by the configuration hash; a nonzero chi3 changes the fields.
+    runs = {
+        "none": _crystal(settings=_planed(), medium=MEDIUM),
+        "zero": _crystal(settings=_planed(), medium=_with_chi3(0.0)),
+        "kerr": _crystal(settings=_planed(), medium=KERR_MEDIUM),
+    }
+    hashes = {name: run.metadata().configuration_hash() for name, run in runs.items()}
+    assert len(set(hashes.values())) == 3, hashes
+    fields = {}
+    for name, run in runs.items():
+        path = tmp_path / f"{name}.h5"
+        _quietly(run, path)
+        fields[name] = _read(path, "field")
+    assert fields["none"].tobytes() == fields["zero"].tobytes()
+    assert not np.array_equal(fields["kerr"][-1], fields["none"][-1])
 
 
 def _budgeted(**budget) -> Simulation:

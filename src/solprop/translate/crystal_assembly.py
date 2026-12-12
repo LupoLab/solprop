@@ -55,6 +55,7 @@ from solprop.crystal import (
     CrystalThresholds,
     frame_group_delay,
 )
+from solprop.crystal.thresholds import CUBIC_PRODUCT_LIMIT
 from solprop.exceptions import TranslationError
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 from solprop.linear import Frame
@@ -104,7 +105,14 @@ from solprop.translate.run_request import describe_run
 from solprop.translate.transverse import checked_design, resolve_transverse
 from solprop.translate.validation import _refuse_split_crossing, _validated
 
-__all__ = ["assemble_crystal"]
+__all__ = ["assemble_crystal", "kerr_support_refusal"]
+
+_KERR_LEAST_FFAC: Final = 4.5
+"""The least ``ffac`` the Kerr term's temporal rule suggests, a tenth above 4.4.
+
+:meth:`~solprop.grid.FieldGrid.from_limits` puts the fine Nyquist frequency at
+``ffac omega_max / 2`` and keeps active bins out to just past ``1.1 omega_max``, so its
+grids meet the strict rule for ``ffac`` above 4.4; at 4.4 they can sit at equality."""
 
 logger = logging.getLogger(__name__)
 
@@ -172,11 +180,14 @@ def assemble_crystal(
     ----------
     grid : solprop.grid.FieldGrid
         The time grid. Its fine Nyquist frequency must reach twice its highest active
-        frequency, for the quadratic products (``ffac`` of about 4.4 or more).
+        frequency, for the quadratic products (``ffac`` of about 4.4 or more); with a
+        Kerr term, its fine Nyquist bin must lie strictly above twice the highest
+        active bin (:func:`kerr_support_refusal`).
     space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
         The transverse grid: the plane wave, a line or a Cartesian grid.
     medium : solprop.crystal.CrystalMedium
-        The crystal, with no ``chi3``; its models must cover the active band.
+        The crystal; its models must cover the active band. A nonzero ``chi3`` adds
+        the isotropic, instantaneous Kerr term to the source (``tables.chi3``).
     orientation : solprop.crystal.CrystalOrientation
         The rotation from the principal frame to the laboratory.
     launch : numpy.ndarray
@@ -249,11 +260,13 @@ def assemble_crystal(
     ------
     TranslationError
         Naming the quantity: a transverse grid that is not a plane wave, line or
-        Cartesian grid (a radial grid among them); a medium with ``chi3``; a time grid
-        that is not a field grid; a `spatial_absorber` on the plane wave; a launch of
-        the wrong shape; a fine grid whose Nyquist frequency is below twice the
-        highest active frequency; no positive save plane; a statistic the route does
-        not admit, or a periodic one (SEP 8 section 6.5); ``energy_window`` or
+        Cartesian grid (a radial grid among them); a time grid that is not a field
+        grid; a `spatial_absorber` on the plane wave; a launch of the wrong shape; a
+        fine grid whose Nyquist frequency is below twice the highest active
+        frequency; with a nonzero ``chi3``, a fine Nyquist bin not above twice the
+        highest active bin or a product margin of one half or more
+        (:func:`kerr_support_refusal`); no positive save plane; a statistic the route
+        does not admit, or a periodic one (SEP 8 section 6.5); ``energy_window`` or
         ``peak_power_window`` with no energy window; a nonzero
         ``absorber.user_rate``; `branches` without `branches_inputs` or the
         reverse, a record of other than six inputs, or one whose input is not the
@@ -302,7 +315,7 @@ def assemble_crystal(
     >>> problem.shape, problem.route.kind
     ((1, 2, 129), 'plane_wave')
     """
-    _refuse_inputs(grid, space, medium, launch, spatial_absorber)
+    _refuse_inputs(grid, space, medium, launch, spatial_absorber, thresholds=thresholds)
     _refuse_branches(
         branches,
         branches_inputs,
@@ -435,6 +448,7 @@ def assemble_crystal(
         gauge_rule=GAUGE_RULE,
         frame=frame,
         thresholds=thresholds,
+        chi3=0.0 if medium.chi3 is None else medium.chi3,
     )
     route = CrystalRoute(
         kind=_kind(space), transform=transform, tables=tables, transverse=design
@@ -491,12 +505,100 @@ def assemble_crystal(
     return Translation(problem, request)
 
 
+def kerr_support_refusal(
+    grid: FieldGrid, chi3: float | None, product_margin: float
+) -> str | None:
+    """Return why a Kerr term cannot run on these grids, or ``None`` if it can.
+
+    The isotropic Kerr term's cubic products need more room than the quadratic ones
+    (SEP 8 sections 4.10 and 6.7):
+
+    - in time: a cubic product of the highest active bin ``h`` reaches bin ``3 h``,
+      which the fine grid's Nyquist bin ``N`` folds back to ``2 N - 3 h``; that lies
+      above the band exactly when ``N > 2 h``. The rule compares the bin indices as
+      integers. At ``N = 2 h`` the fold lands on bin ``h`` itself.
+    - across: three fields within the product box ``|k| <= f k_max`` of a transverse
+      axis make a product reaching ``3 f k_max``, which the period ``2 k_max`` folds
+      back into the box unless ``f < 1/2``
+      (:data:`~solprop.crystal.thresholds.CUBIC_PRODUCT_LIMIT`), whatever the kind,
+      as :class:`~solprop.translate.crystal_tables.CrystalTables` checks it. The
+      rule is strict: the box includes its edge, so at ``f = 1/2`` an axis of an
+      even number of samples holds the column at half the Nyquist index, whose cube
+      folds onto the opposite edge column, inside the box (the transverse twin of
+      ``N = 2 h``).
+
+    A ``chi3`` of ``None`` or ``0.0`` is no Kerr term, and the quadratic rules alone
+    apply (checked by :func:`assemble_crystal`).
+
+    Parameters
+    ----------
+    grid : solprop.grid.FieldGrid
+        The field grid.
+    chi3 : float or None
+        The medium's Kerr coefficient, m^2/V^2, or ``None``.
+    product_margin : float
+        The stated product margin, the box's half-width over ``k_max``.
+
+    Returns
+    -------
+    str or None
+        The refusal's text, naming both bin indices and an ``ffac`` that suffices, or
+        the margin and the one-half rule; ``None`` when both rules hold or there is
+        no Kerr term.
+
+    Examples
+    --------
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.translate.crystal_assembly import kerr_support_refusal
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13, ffac=4.4)
+    >>> print(kerr_support_refusal(grid, 5e-22, 0.45).split(";")[0])
+    insufficient temporal product support for the Kerr term (chi3 = 5e-22 m^2/V^2): \
+the fine grid's Nyquist bin index 192 is not above twice the highest active bin \
+index, 2 x 96 = 192
+    >>> kerr_support_refusal(grid, None, 2 / 3) is None
+    True
+    """
+    if chi3 is None or chi3 == 0.0:
+        return None
+    nyquist = grid.n_to // 2
+    # On a field grid the coarse bins are the fine grid's leading bins.
+    highest = int(grid.crop_index[np.flatnonzero(grid.active_mask)[-1]])
+    if nyquist <= 2 * highest:
+        suffices = max(
+            math.ceil(10.0 * grid.ffac * (2 * highest + 1) / nyquist) / 10.0,
+            _KERR_LEAST_FFAC,
+        )
+        return (
+            f"insufficient temporal product support for the Kerr term (chi3 = "
+            f"{chi3!r} m^2/V^2): the fine grid's Nyquist bin index {nyquist} is not "
+            f"above twice the highest active bin index, 2 x {highest} = "
+            f"{2 * highest}; a cubic product of the highest active frequency reaches "
+            f"bin 3 x {highest} and folds back to bin 2 x {nyquist} - 3 x {highest} = "
+            f"{2 * nyquist - 3 * highest}, onto the band (SEP 8 section 6.7); the "
+            f"grid has ffac = {grid.ffac!r}: build it with ffac of about "
+            f"{suffices:g} or more"
+        )
+    if product_margin >= CUBIC_PRODUCT_LIMIT:
+        return (
+            f"chi3 is {chi3!r} m^2/V^2 with product_margin = {product_margin!r}: a "
+            "cubic Kerr product of three fields in the product box reaches three "
+            "times its half-width, which the grid's period folds back into the box "
+            "unless the box lies within less than one half of each transverse axis "
+            "(the one-half rule, SEP 8 section 6.7; at exactly one half the edge "
+            "column's cube folds onto the opposite edge); state product_margin < "
+            f"{CUBIC_PRODUCT_LIMIT:g}"
+        )
+    return None
+
+
 def _refuse_inputs(
     grid: TimeGrid,
     space: object,
     medium: CrystalMedium,
     launch: np.ndarray,
     spatial_absorber: SpatialAbsorber | None,
+    *,
+    thresholds: CrystalThresholds,
 ) -> None:
     """Refuse by name what the crystal route cannot run (SEP 8 sections 5.5, 6.7).
 
@@ -507,12 +609,6 @@ def _refuse_inputs(
         msg = (
             "the crystal route runs on a plane wave, a line or a Cartesian grid, got "
             f"{type(space).__name__}"
-        )
-        raise TranslationError(msg)
-    if medium.chi3 is not None:
-        msg = (
-            f"medium.chi3 is {medium.chi3!r} m^2/V^2: χ⁽³⁾ in a crystal waits for "
-            "SEP 8 Phase 2"
         )
         raise TranslationError(msg)
     if not isinstance(grid, FieldGrid):
@@ -536,6 +632,9 @@ def _refuse_inputs(
             f"{np.shape(launch)}"
         )
         raise TranslationError(msg)
+    kerr = kerr_support_refusal(grid, medium.chi3, thresholds.product_margin)
+    if kerr is not None:
+        raise TranslationError(kerr)
     # A real quadratic product reaches twice the highest frequency present, which the
     # fine grid must hold before cropping (SEP 8 section 6.7, "Resolution of the
     # products"). The fine Nyquist frequency is about ffac omega_max / 2.

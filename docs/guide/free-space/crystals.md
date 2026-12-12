@@ -409,10 +409,25 @@ tensor whose departure from full symmetry exceeds `symmetry_tolerance` is refuse
 `symmetrise=True` takes its symmetric part on request and records the size of what was
 discarded.
 
-### No Kerr term
+### The Kerr term
 
-The medium's isotropic third-order term (`chi3`) is refused by `from_crystal`; it waits
-for SEP 8's Phase 2. A crystal run holds χ⁽²⁾ alone.
+A medium with `chi3` adds the isotropic, instantaneous Kerr term
+$\mathbf P=\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\mathbf E$ on the real
+three-component field to the χ⁽²⁾ source (SEP 8 §4.10), an approximation to the
+crystal's anisotropic third-order response; `chi3` is in m²/V². `chi3=None` and
+`chi3=0.0` both mean no Kerr term and give the same fields, but they are different
+stated inputs, with different configuration hashes. Its cubic products need more room
+than the quadratic ones, and construction refuses, by name, a grid that lacks it:
+
+- in time, the fine grid's Nyquist bin must lie strictly above twice the highest
+  active bin. A cubic product of the highest active bin $h$ reaches $3h$ and folds back
+  to $2N-3h$, onto the band itself at $N=2h$. `FieldGrid.from_limits` meets the rule
+  for `ffac` above 4.4 (the default 6 does);
+- across, `product_margin` must lie below 1/2, not at it. Three fields within
+  $|q|\le f\,q_{\max}$ make a product reaching $3f\,q_{\max}$, which folds back
+  into the box unless $f<1/2$. The box includes its edge and 0.5 is exact, so at
+  $f=1/2$ an axis of an even number of samples holds the column at half the Nyquist
+  index, whose cube folds onto the opposite edge column, inside the box.
 
 ### Margins instead of padding
 

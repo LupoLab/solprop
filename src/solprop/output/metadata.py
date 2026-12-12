@@ -606,7 +606,9 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "medium.chi3": (
         "m^2/V^2",
-        "the isotropic third-order susceptibility; empty for none",
+        "the coefficient of the isotropic, instantaneous Kerr term "
+        "P = eps0 chi3 (E.E) E on the real three-component field, an approximation "
+        "to the crystal's anisotropic third-order response; empty for none",
     ),
     "medium.chi3_source": (_TEXT, "where chi3 comes from; empty for none"),
     "frame.label": (

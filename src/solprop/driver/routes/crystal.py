@@ -70,7 +70,7 @@ from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.tableau import DOPRI5
 from solprop.translate.crystal import BranchTables, degeneracy_cone
-from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_assembly import assemble_crystal, kerr_support_refusal
 from solprop.translate.crystal_launch import (
     LaunchState,
     crystal_launch_state,
@@ -106,6 +106,7 @@ __all__ = [
     "refuse_settings",
     "representation",
     "resolved_settings",
+    "responses_text",
     "resumed_ledgers",
     "run_options",
     "summary_rows",
@@ -1598,8 +1599,14 @@ def _refuse_inputs(
     medium: CrystalMedium,
     launch: object,
     spatial_absorber: object,
+    *,
+    thresholds: CrystalThresholds,
 ) -> None:
-    """Refuse a grid, a medium, a launch or a boundary the crystal route cannot take."""
+    """Refuse a grid, a medium, a launch or a boundary the crystal route cannot take.
+
+    With a nonzero ``chi3``, also grids or a product margin its Kerr term cannot run
+    on (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`).
+    """
     if not isinstance(space, PlaneWaveGrid | FreeGrid):
         msg = (
             "space must be a PlaneWaveGrid, LineGrid or FreeGrid on the crystal route, "
@@ -1612,12 +1619,6 @@ def _refuse_inputs(
             f"({type(grid).__name__}) waits for SEP 8 Phase 2"
         )
         raise DriverError(msg, parameter="grid")
-    if medium.chi3 is not None:
-        msg = (
-            f"χ⁽³⁾ in a crystal waits for SEP 8 Phase 2: give a medium with chi3=None, "
-            f"got chi3={medium.chi3!r}"
-        )
-        raise DriverError(msg, parameter="medium")
     if not isinstance(launch, CrystalLaunch):
         msg = f"launch must be a CrystalLaunch, got {type(launch).__name__}"
         raise DriverError(msg, parameter="launch")
@@ -1629,6 +1630,9 @@ def _refuse_inputs(
             f"transverse axis: give none, got {spatial_absorber!r}"
         )
         raise DriverError(msg, parameter="spatial_absorber")
+    reason = kerr_support_refusal(grid, medium.chi3, thresholds.product_margin)
+    if reason is not None:
+        raise DriverError(reason, parameter="medium")
 
 
 def _check_budget(launch_budget: object) -> None:
@@ -1819,7 +1823,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
         The transverse grid.
     medium : solprop.crystal.CrystalMedium
-        The crystal, with no ``chi3``.
+        The crystal; a nonzero ``chi3`` adds its isotropic, instantaneous Kerr term.
     orientation : solprop.crystal.CrystalOrientation
         The rotation from its principal frame to the laboratory.
     launch : solprop.crystal.CrystalLaunch
@@ -1859,8 +1863,11 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         multistep integrator, a setting the route does not take (the polarisation
         taper among them), a boundary check asking for a transverse edge, a
         `medium`, `orientation`, `thresholds`, `settings` or `frame` of the wrong
-        type, ``chi3``, a plane-wave spatial absorber, an envelope, radial or planar
-        grid, a missing frame, a bad `mask_warning` or `launch_budget`; a run whose
+        type, a plane-wave spatial absorber, an envelope, radial or planar
+        grid, a missing frame, a bad `mask_warning` or `launch_budget`; with a
+        nonzero ``chi3``, a fine Nyquist bin not above twice the highest active bin
+        or a product margin of one half or more
+        (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`); a run whose
         lower bound on held memory exceeds the machine's memory limit, naming both
         and the sample count; then an optic axis inside the cone.
     TranslationError
@@ -1883,7 +1890,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         },
         frame,
     )
-    _refuse_inputs(grid, space, medium, launch, spatial_absorber)
+    _refuse_inputs(grid, space, medium, launch, spatial_absorber, thresholds=thresholds)
     level = _checked_level(mask_warning)
     _check_budget(launch_budget)
     settings = resolved_settings(
@@ -2283,7 +2290,32 @@ def summary_rows(
 
 
 RESPONSES: Final = "χ⁽²⁾ of the crystal's d tensor; no χ⁽³⁾, no Raman"
-"""What a crystal run's summary says of its responses."""
+"""What a crystal run's summary says of its responses without a Kerr term."""
+
+_KERR_RESPONSES: Final = (
+    "χ⁽²⁾ of the crystal's d tensor; isotropic instantaneous Kerr term (an "
+    "approximation); no Raman"
+)
+"""What a crystal run's summary says of its responses with a Kerr term."""
+
+
+def responses_text(problem: PropagationProblem) -> str:
+    """Return what a crystal run's summary says of its responses.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated crystal problem.
+
+    Returns
+    -------
+    str
+        :data:`RESPONSES` when the tables carry no Kerr term (``chi3`` of ``0.0``),
+        and the χ⁽²⁾ term with the isotropic instantaneous Kerr term otherwise.
+    """
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None  # the summary calls this on a crystal run alone
+    return RESPONSES if tables.chi3 == 0.0 else _KERR_RESPONSES
 
 
 def representation(problem: PropagationProblem) -> str:

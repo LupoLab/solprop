@@ -206,7 +206,7 @@ def run_summary(
             "responses",
             _responses(problem, configuration)
             if crystal is None
-            else crystal_route.RESPONSES,
+            else crystal_route.responses_text(problem),
         ),
         ("shot noise", _noise(metadata)),
         ("integrator", _defaulted(_integrator(request), metadata, "integrator")),

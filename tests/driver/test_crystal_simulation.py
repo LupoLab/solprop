@@ -38,6 +38,7 @@ from optmat.solid.models.registry import default_model
 
 from backends.crystal_cases import (
     GRID,
+    KERR_TEST_THRESHOLDS,
     LENGTH,
     MEDIUM,
     ORIENTATION,
@@ -522,11 +523,6 @@ def test_from_crystal_refuses_inputs():
         ((envelope, PlaneWaveGrid(), MEDIUM, launch), {}, "waits for SEP 8 Phase 2"),
         ((GRID, RadialGrid(3e-4, 16), MEDIUM, launch), {}, "got RadialGrid"),
         ((GRID, PlanarGrid.__new__(PlanarGrid), MEDIUM, launch), {}, "got PlanarGrid"),
-        (
-            (GRID, PlaneWaveGrid(), uniaxial_medium(1.66, 1.55, chi3=1e-22), launch),
-            {},
-            "chi3=1e-22",
-        ),
         ((GRID, PlaneWaveGrid(), MEDIUM, pulse), {}, "must be a CrystalLaunch"),
         (
             (GRID, PlaneWaveGrid(), MEDIUM, launch),
@@ -1586,6 +1582,129 @@ def test_construction_memory_counts_what_is_held(kind):
     assert per_sample == counted | LEFT_OUT
 
 
+KERR = 5e-22
+"""A test value of chi3, m^2/V^2."""
+
+KERR_MEDIUM = uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=KERR)
+"""MEDIUM with a Kerr term."""
+
+EDGE = FieldGrid.from_limits(LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, ffac=4.4)
+"""A grid whose fine Nyquist bin is exactly twice its highest active bin (192, 96)."""
+
+ABOVE_EDGE = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 48e-15, ffac=4.45)
+"""A grid whose fine Nyquist bin is one above twice its highest active bin (81, 40)."""
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_from_crystal_admits_a_kerr_coefficient(kind):
+    # SEP 8 section 4.10: a medium with chi3 builds and translates on each kind, its
+    # coefficient in the tables, and the run summary names the Kerr term.
+    simulation = _simulation(kind, medium=KERR_MEDIUM, thresholds=KERR_TEST_THRESHOLDS)
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None
+    assert tables.chi3 == KERR_MEDIUM.chi3 == KERR
+
+
+def test_the_run_summary_names_the_responses_it_holds():
+    # The responses row: the isotropic instantaneous Kerr term, named as an
+    # approximation, when the run holds one; the chi(2)-only text, unchanged, when
+    # not (chi3 None or 0.0).
+    def responses(medium) -> str:
+        problem = _simulation(
+            medium=medium, thresholds=KERR_TEST_THRESHOLDS
+        ).translate()
+        return crystal_route.responses_text(problem)
+
+    kerr = (
+        "χ⁽²⁾ of the crystal's d tensor; isotropic instantaneous Kerr term (an "
+        "approximation); no Raman"
+    )
+    assert responses(KERR_MEDIUM) == kerr
+    plain = "χ⁽²⁾ of the crystal's d tensor; no χ⁽³⁾, no Raman"
+    assert responses(MEDIUM) == plain == crystal_route.RESPONSES
+    assert responses(uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)) == plain
+
+
+def _kerr_bins(grid: FieldGrid) -> tuple[int, int]:
+    """The fine Nyquist bin and the highest active bin, from the frequencies alone."""
+    spacing = grid.omega[1] - grid.omega[0]
+    nyquist = round(float(grid.omega_fine[-1]) / spacing)
+    highest = round(float(grid.omega[grid.active_mask].max()) / spacing)
+    return nyquist, highest
+
+
+def _on(grid: FieldGrid, medium, **keywords) -> Simulation:
+    """A plane-wave simulation on `grid` of `medium`."""
+    arguments = {
+        "thresholds": TEST_THRESHOLDS,
+        "settings": _settings(),
+        "mask_warning": 1e-3,  # a test value
+        "launch_budget": BUDGET,
+    }
+    arguments.update(keywords)
+    return Simulation.from_crystal(
+        grid,
+        PlaneWaveGrid(),
+        medium,
+        ORIENTATION,
+        CrystalLaunch.ordinary(_beam("plane_wave")),
+        **arguments,
+    )
+
+
+def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch):
+    # SEP 8 section 6.7, at construction and before any table: with chi3, a fine
+    # Nyquist bin at twice the highest active bin is refused by name; one bin more,
+    # or no Kerr term (None or 0.0) at equality, builds.
+    assert _kerr_bins(EDGE) == (192, 96)
+    assert _kerr_bins(ABOVE_EDGE) == (81, 40)
+    realise = crystal_route.crystal_launch_state
+
+    def refused(*_arguments, **_keywords):
+        raise AssertionError("a table was built before the refusal")
+
+    monkeypatch.setattr(crystal_route, "crystal_launch_state", refused)
+    with pytest.raises(DriverError) as refusal:
+        _on(EDGE, KERR_MEDIUM, thresholds=KERR_TEST_THRESHOLDS)
+    message = str(refusal.value)
+    for words in (
+        "Nyquist bin index 192 is not above twice the highest active bin index, "
+        "2 x 96 = 192",
+        "ffac of about 4.5 or more",
+    ):
+        assert words in message, words
+    monkeypatch.setattr(crystal_route, "crystal_launch_state", realise)
+    _on(ABOVE_EDGE, KERR_MEDIUM, thresholds=KERR_TEST_THRESHOLDS).translate()
+    for none in (MEDIUM, uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)):
+        _on(EDGE, none).translate()
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_from_crystal_refuses_a_kerr_margin_of_one_half():
+    # SEP 8 section 6.7, the one-half rule at construction, before any table: with
+    # chi3, a margin of 0.5 itself is refused by name, with the remedy (the box
+    # includes its edge, whose column's cube folds onto the opposite edge).
+    with pytest.raises(DriverError) as refusal:
+        _simulation(medium=KERR_MEDIUM, thresholds=TEST_THRESHOLDS)
+    message = str(refusal.value)
+    assert TEST_THRESHOLDS.product_margin == 0.5
+    assert "product_margin = 0.5" in message
+    assert "(the one-half rule, SEP 8 section 6.7;" in message
+    assert message.endswith("state product_margin < 0.5")
+
+
+def test_from_crystal_admits_the_margins_each_term_allows():
+    # The float below 0.5 with chi3; 0.5 and 2/3 without (None or 0.0).
+    below = dataclasses.replace(
+        TEST_THRESHOLDS, product_margin=math.nextafter(0.5, 0.0)
+    )
+    _simulation(medium=KERR_MEDIUM, thresholds=below).translate()
+    two_thirds = dataclasses.replace(TEST_THRESHOLDS, product_margin=2.0 / 3.0)
+    for none in (MEDIUM, uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)):
+        for thresholds in (TEST_THRESHOLDS, two_thirds):
+            _simulation(medium=none, thresholds=thresholds).translate()
+
+
 def test_construction_memory_is_a_lower_bound_on_the_measured_peak():
     # tracemalloc over construction and the first translation of the 64-sample line.
     # Held at the end: the translated rows (field map and mask, operator, prefactor,
@@ -1748,3 +1867,36 @@ def test_from_crystal_skips_the_check_when_the_limit_is_unknown(monkeypatch, bui
         "operating system refused the physical memory query), and construction did "
         "not check it)" in flat
     )
+
+
+def test_a_plane_wave_run_with_a_kerr_term_completes():
+    # A smoke run (V-K1 and the rows of SEP 8 section 7 are tested elsewhere): a
+    # plane-wave run of 8 fixed steps with chi3 completes, keeps its energy to a
+    # loose bound and differs from the run without the term. Both terms conserve
+    # energy (SEP 8 section 4.4) and no temporal absorber acts, so what moves the
+    # energy is the fixed-step march's error: measured 2.2e-7 with and without the
+    # term, against a bound of 1e-6. The Kerr term changes the final field by 7.4e-4
+    # of its norm (asserted above 1e-4, far above rounding).
+    runs = {}
+    for name, medium in (("kerr", KERR_MEDIUM), ("none", MEDIUM)):
+        simulation = _simulation(
+            medium=medium, thresholds=KERR_TEST_THRESHOLDS, absorber=False
+        )
+        launched = _launched_energy(simulation)
+        with warnings.catch_warnings():
+            # The boundary check reports the pulse's tails at the window's edges.
+            warnings.simplefilter("ignore", BoundaryWarning)
+            planes = cast("MemoryOutput", simulation.run()).planes()
+        field = np.asarray(planes[-1].field)
+        weights = np.asarray(PlaneWaveGrid().spectral_weights)[:, None, None]
+        temporal = fourier.energy_weights(GRID.n_omega, GRID.dt, kind="field")
+        energy = (
+            0.5
+            * EPS0
+            * C
+            * math.fsum((weights * temporal * np.abs(field) ** 2).ravel())
+        )
+        assert abs(energy / launched - 1.0) <= 1e-6, name
+        runs[name] = field
+    change = np.linalg.norm(runs["kerr"] - runs["none"]) / np.linalg.norm(runs["none"])
+    assert change > 1e-4
