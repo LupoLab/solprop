@@ -69,10 +69,16 @@ from solprop.stats import (
     collect,
     weight_refusal_for,
 )
+from solprop.stats.catalogue import _crystal_only_refusal, crystal_refusal
 from solprop.translate.coupled import metric_at
 from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import crystal_tables_of, flux_of, route_name
+from solprop.translate.routes import (
+    CrystalRoute,
+    crystal_tables_of,
+    flux_of,
+    route_name,
+)
 from solprop.translate.run_request import RunRequest
 
 __all__ = ["ReferenceStatistics"]
@@ -813,8 +819,18 @@ def _refuse_inadmissible(problem: PropagationProblem, spec: StatsSpec) -> None:
     after the run loop's own admission: a caller may build a backend and ask it for
     statistics directly, and a general guide's static synthesis matrix is a checked
     **zero** placeholder, so an on-axis intensity taken from one would be zero
-    rather than obviously wrong.
+    rather than obviously wrong. A crystal problem is asked with its kind, so that a
+    plane wave refuses the beam widths; any other problem refuses the statistics only
+    the crystal route defines, with that reason, first.
     """
+    route = problem.route
+    refusal = (
+        crystal_refusal(spec.names, route.kind)
+        if isinstance(route, CrystalRoute)
+        else _crystal_only_refusal(spec.names)
+    )
+    if refusal is not None:
+        raise BackendError(refusal)
     refusal = refusal_for(
         declared_capability(
             general_modal=problem.transform.modal_tables is not None,

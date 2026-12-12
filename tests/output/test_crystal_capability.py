@@ -10,9 +10,15 @@ spatial columns reads its file.
 """
 
 import dataclasses
+import importlib
+import re
 
 import pytest
 
+from backends.crystal_cases import make_crystal_problem
+from solprop.backends.numpy_ref import statistics as reference_statistics
+from solprop.driver import Simulation
+from solprop.exceptions import BackendError, DriverError
 from solprop.output import capability
 from solprop.output.capability import (
     ACCESSOR_WHITELIST,
@@ -27,7 +33,10 @@ from solprop.output.capability import (
     refusal_for,
 )
 from solprop.output.metadata import _example_metadata
+from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CRYSTAL_STATISTICS
+
+driver_run = importlib.import_module("solprop.driver.run")
 
 # Written from the tree before the crystal capability: no existing basis admits a
 # name more or less than it did.
@@ -145,3 +154,62 @@ def test_crystal_quantities_and_compression():
 
 def test_the_capability_module_exports_the_crystal_readers():
     assert "CRYSTAL_READERS" in capability.__all__
+
+
+@pytest.fixture(scope="module")
+def modal_problem():
+    simulation = Simulation.from_gnlse(
+        0.11,
+        0.01,
+        [0.0, 0.0, -1.183e-26],
+        wavelength=835e-9,
+        wavelength_limits=(500e-9, 2e-6),
+        trange=1e-12,
+        width=100e-15,
+        peak_power=9.8,
+        shape="sech",
+    )
+    return simulation.translate()
+
+
+def test_the_backend_door_refuses_a_crystal_statistic_off_the_route(modal_problem):
+    # The direct door says the true reason, not a plasma or spatial one.
+    for name in ("branch_energy", "mask_shares"):
+        with pytest.raises(
+            BackendError,
+            match=re.escape(f"the {name!r} statistic requires the crystal route"),
+        ):
+            reference_statistics._refuse_inadmissible(
+                modal_problem, StatsSpec(names=("energy", name))
+            )
+    reference_statistics._refuse_inadmissible(
+        modal_problem, StatsSpec(names=("energy", "peak_power"))
+    )
+
+
+@pytest.mark.parametrize("name", ["fwhm_r", "beam_radius"])
+def test_the_backend_door_refuses_radial_widths_on_the_plane_wave(name):
+    # The door knows the kind: a plane wave has no transverse profile.
+    problem, _ = make_crystal_problem("plane_wave")
+    with pytest.raises(BackendError, match=rf"^{name} is unavailable on the plane"):
+        reference_statistics._refuse_inadmissible(problem, StatsSpec(names=(name,)))
+    line, _ = make_crystal_problem("line")
+    reference_statistics._refuse_inadmissible(line, StatsSpec(names=(name,)))
+
+
+def test_the_driver_gate_admits_general_names_on_a_crystal_problem():
+    # spectral_flux and analytic_flux are refused on a modal or spatial declaration;
+    # the crystal route admits them (SEP 8 section 6.5).
+    problem, request = make_crystal_problem("line")
+    spec = StatsSpec(names=("energy", "spectral_flux", "analytic_flux", "peak_power"))
+    record = _crystal_record()
+    driver_run._refuse_unrunnable(problem, request, spec, 0, 1, metadata=record)
+    with pytest.raises(DriverError, match=r"^omega0 is unavailable on the crystal"):
+        driver_run._refuse_unrunnable(
+            problem,
+            request,
+            StatsSpec(names=("omega0",)),
+            0,
+            1,
+            metadata=_crystal_record(),
+        )
