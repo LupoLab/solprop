@@ -700,6 +700,7 @@ MODULES = {
                 "labels",
                 "thresholds",
                 "frame",
+                "poynting",
             ),
         ),
     ),

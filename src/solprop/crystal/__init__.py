@@ -32,6 +32,11 @@ object that is not a medium, an orientation or a table of branches) may raise
   :data:`~solprop.crystal.branches.BRANCH_EVANESCENT`,
   :data:`~solprop.crystal.branches.BRANCH_BELOW_CUTOFF`,
   :data:`~solprop.crystal.branches.BRANCH_CROWDED`).
+- **The magnetic field**: :mod:`~solprop.crystal.poynting`, the magnetic field map
+  :func:`~solprop.crystal.poynting.magnetic_map` of the branches, formed from their
+  electric fields and axial wavenumbers where it is needed and never tabulated, and
+  the cycle-averaged axial Poynting flux
+  :func:`~solprop.crystal.poynting.axial_flux_density` (sections 4.3 and 6.5).
 - **The gauge**: :mod:`~solprop.crystal.gauge`, the
   :func:`~solprop.crystal.gauge.optic_axes` of a principal permittivity and
   :func:`~solprop.crystal.gauge.check_no_degeneracy`, which refuses a band and cone of
@@ -116,6 +121,7 @@ from solprop.crystal.limits import (
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.memory import CrystalMemory, crystal_memory
 from solprop.crystal.phase_matching import PhaseMatch, crystal_phase_matching
+from solprop.crystal.poynting import axial_flux_density, magnetic_map
 from solprop.crystal.tensor import (
     contract,
     expand_contracted,
@@ -152,6 +158,7 @@ __all__ = [
     "PhaseMatch",
     "anchor_signs",
     "apply_gauge",
+    "axial_flux_density",
     "berreman_matrices",
     "branch_coupling",
     "cascading_phase_rate",
@@ -166,6 +173,7 @@ __all__ = [
     "kleinman_defect",
     "label_rule",
     "longitudinal_feedback_index",
+    "magnetic_map",
     "masked_branches",
     "opa_gain_coefficient",
     "optic_axes",
