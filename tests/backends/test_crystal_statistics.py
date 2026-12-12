@@ -62,7 +62,7 @@ from solprop.crystal import (
 from solprop.driver import Simulation
 from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
-from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium, cartesian_fluence_widths
 from solprop.stats import StatsSpec
@@ -1033,6 +1033,9 @@ def test_crystal_plane_wave_peak_intensity_is_peak_power_total():
     )
     values = _collect(plane, StatsSpec(names=names), state)
     assert values["peak_intensity"] == values["peak_power_total"]
+    # Equal, and not one writable array behind two names.
+    assert values["peak_intensity"] is not values["peak_power_total"]
+    assert not np.shares_memory(values["peak_intensity"], values["peak_power_total"])
     alone = _collect(plane, StatsSpec(names=("peak_intensity",)), state)
     assert tuple(alone) == ("peak_intensity",)
     assert alone["peak_intensity"] == values["peak_power_total"]
@@ -1064,6 +1067,68 @@ def _second_moment(space, fluence: np.ndarray) -> float:
         return 2.0 * math.sqrt(dx2)
     dy2 = np.sum(weights * (y - np.sum(weights * y)) ** 2)
     return math.sqrt(2.0 * (dx2 + dy2))
+
+
+def _resolved_beam(waist: float, shift: float):
+    """An ordinary 30 fs pulse at 1030 nm, its beam centred at ``x = shift`` (m)."""
+    base = quasi_cw_launch(
+        branch=0, wavelength=WAVELENGTH, fwhm=30e-15, peak_field=1e7, waist=waist
+    )
+
+    def spec(admitted, box, grid, space):
+        # The kernel's inverse transverse transform takes exp(-i k^(s) x0) to x0.
+        moved = np.exp(-1j * np.asarray(space.k_x) * shift)[:, None, None]
+        return np.where(
+            (admitted & box[:, None])[:, None, :],
+            base(admitted, box, grid, space) * moved,
+            0.0,
+        )
+
+    return spec
+
+
+def test_crystal_beam_radius_of_a_resolved_gaussian():
+    # SEP 8 section 6.5 note 3, against the analytic Gaussian on a grid that resolves
+    # it: a 60 um waist on a 64-sample line (spacing 9.4 um), whose product box
+    # (|k| <= 1.68e5 rad/m) keeps all but exp(-(k_box w)^2 / 2) = 1e-22 of the
+    # launch. The ordinary branch's field is y at every q_x, with
+    # E(q) = a (k_z / k)^(-1/2) and the closure Z0 (H_y, -H_x) = a (k_z / k)^(1/2) in
+    # equal-flux units. The fluence's integral is then sum |a|^2 (the factors' product
+    # is 1), and its second moment, by Parseval, int |a'|^2 + int a^2 f_E' f_H' dq with
+    # f_E' f_H' = -(k_z' / k_z)^2 / 4 = -q^2 / (4 k_z^4): for a(q) ~ exp(-q^2 w^2 / 4),
+    # <x^2> = (w^2 / 4)(1 - 1 / (k w)^4), so the radius 2 sqrt(<x^2>) is
+    # w (1 - 1 / (2 (k w)^4)), -3.7e-12 here (k = 1.66 omega / c). The rest is the
+    # sums' rounding. Taken about the centroid, it does not move with the beam.
+    space = LineGrid(300e-6, 64)
+    waist = 60e-6
+    wavenumber = 1.66 * 2.0 * math.pi / WAVELENGTH
+    radii = []
+    for shift in (0.0, 5 * 600e-6 / 64):
+        case = crystal_case(
+            space,
+            MEDIUM,
+            ORIENTATION,
+            _resolved_beam(waist, shift),
+            frame=FRAME,
+            length=LENGTH,
+            steps=1,
+            grid=GRID,
+        )
+        problem = case.translation.problem
+        state = problem.initial.field0
+        # The product box keeps the launch: the transverse spectrum outside it.
+        nodes = np.exp(-(np.asarray(space.x) ** 2) / waist**2)
+        spectrum = np.abs(np.fft.fft(nodes)) ** 2
+        kept = float(np.sum(spectrum[case.tables.product_box]) / np.sum(spectrum))
+        assert kept == pytest.approx(1.0, rel=0.0, abs=4.0 * EPS)
+        values = _collect(problem, StatsSpec(names=("beam_radius",)), state)
+        radii.append(float(values["beam_radius"][0]))
+    expected = waist * (1.0 - 0.5 / (wavenumber * waist) ** 4)
+    # Two sums over the 64 x 129 samples and a square root.
+    rounding = fft_bound(64) + gamma(64 * GRID.n_omega)
+    for radius in radii:
+        assert radius == pytest.approx(expected, rel=rounding, abs=0.0)
+    assert radii[1] == pytest.approx(radii[0], rel=rounding, abs=0.0)
 
 
 @pytest.mark.parametrize("kind", ["line", "cartesian"])
@@ -1108,7 +1173,11 @@ def test_crystal_plane_wave_refuses_the_widths():
     problem, _ = make_crystal_problem("plane_wave")
     state = _random_on_mask(problem, 24)
     for name in ("fwhm_r", "beam_radius"):
-        with pytest.raises(BackendError, match=rf"^{name} is unavailable on the"):
+        pattern = (
+            rf"^{name} is unavailable on the plane-wave crystal route: a plane wave "
+            "has no transverse profile"
+        )
+        with pytest.raises(BackendError, match=pattern):
             _collect(problem, StatsSpec(names=("energy", name)), state)
 
 
@@ -1122,10 +1191,30 @@ def test_crystal_widths_of_a_dark_plane_are_nan():
     assert np.all(np.isnan(values["beam_radius"]))
     assert np.isnan(values["fwhm_r"])
     assert values["peak_intensity"] == 0.0
-    broken = dark.copy()
-    broken[0, 0, 1] = np.inf
-    with pytest.raises(BackendError, match="statistic on_axis_intensity is not finite"):
-        _collect(problem, StatsSpec(names=("on_axis_intensity",)), broken)
+    axis = _collect(problem, StatsSpec(names=("on_axis_intensity",)), dark)
+    assert axis["on_axis_intensity"] == 0.0
+    # A finite state whose energy overflows: refused by the statistic's name.
+    huge = dark.copy()
+    huge[_tables(problem).admitted[:, None, :] & (np.arange(2) == 0)[:, None]] = 1e200
+    with (
+        np.errstate(over="ignore"),
+        pytest.raises(BackendError, match="statistic energy is not finite"),
+    ):
+        _collect(problem, StatsSpec(names=("energy",)), huge)
+
+
+@pytest.mark.parametrize("value", [np.inf, np.nan])
+@pytest.mark.parametrize("names", [("beam_radius",), ("fwhm_r", "energy")])
+def test_crystal_statistics_refuse_a_state_that_is_not_finite(value, names):
+    # Refused at the collector's entry by the statistics asked, as a BackendError,
+    # before a reduction meets it: the widths' helper would raise a grid error after
+    # a RuntimeWarning (inf times 0), which the suite's warnings-as-errors catches.
+    problem, _ = make_crystal_problem("cartesian")
+    broken = _random_on_mask(problem, 26)
+    broken[0, 0, 40] = value
+    pattern = rf"statistics \[{', '.join(repr(n) for n in names)}\] on the .* finite"
+    with pytest.raises(BackendError, match=pattern):
+        _collect(problem, StatsSpec(names=names), broken)
 
 
 # --- The refusals of the collector ---------------------------------------------------
@@ -1276,7 +1365,7 @@ def test_collect_crystal_refuses_malformed_calls():
         )
     broken = state.copy()
     broken[3, 0, 40] = math.inf
-    with pytest.raises(BackendError, match="statistic energy is not finite"):
+    with pytest.raises(BackendError, match=r"\['energy'\] .* need a finite state"):
         _collect(problem, spec, broken)
     free, _, initial, grid = _free_problem()
     with pytest.raises(BackendError, match=f"on a grid of {grid.n_omega} bins"):

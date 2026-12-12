@@ -464,7 +464,15 @@ def collect_crystal(
     - ``beam_radius``, ``(2,)``, and ``fwhm_r``, ``()``, m: the fluence's
       second-moment and 1/e^2 radii and its full width at half maximum, as the
       free-space routes define them (:func:`solprop.spatial.cartesian_fluence_widths`;
-      one-dimensional on a line), NaN where the fluence does not define them.
+      one-dimensional on a line), NaN where the fluence does not define them. They
+      are taken about the fluence centroid, so a walked-off beam's own size is
+      measured, while the on-axis statistics stay at the window centre. On a
+      Cartesian grid ``beam_radius[0]`` is the radial second-moment radius
+      ``sqrt(2 <r^2>)``, for an elliptical Gaussian ``sqrt((w_x^2 + w_y^2) / 2)``,
+      not a width per axis; on a line it is ``2 sqrt(<x^2>)``, a Gaussian's 1/e^2
+      half-width. ``beam_radius[1]`` is the ring-averaged first 1/e^2 radius,
+      which carries the shared helper's bilinear interpolation (an error of 0.5 to
+      2 % measured on Gaussians).
 
     On the plane wave the one column is the axis: ``peak_intensity`` is
     ``peak_power_total``, the same number, and the on-axis statistics are the
@@ -541,8 +549,9 @@ def collect_crystal(
     BackendError
         If a name is not admitted on the route (naming it), is admitted but not
         built here yet, or reads a reading not supplied; if the state, the grid and
-        the tables disagree in shape; if `node_chunk` is below 1 or `mask_warning`
-        is invalid; or if a value is not finite, other than a width NaN where the
+        the tables disagree in shape; if the state is not finite (naming the
+        statistics asked); if `node_chunk` is below 1 or `mask_warning` is
+        invalid; or if a value is not finite, other than a width NaN where the
         fluence does not define it.
     """
     del z  # No statistic here depends on the position.
@@ -564,6 +573,14 @@ def collect_crystal(
             f"the crystal statistics need a state of shape {(n_columns, 2, n_omega)} "
             f"on a grid of {n_omega} bins, the tables'; got a state of shape "
             f"{state.shape} on a grid of {grid.n_omega} bins"
+        )
+        raise BackendError(msg)
+    if spec.names and not bool(np.all(np.isfinite(state))):
+        # Refused here, by the statistics asked, before a reduction meets it (the
+        # widths' helper would refuse it as a grid error, with a warning).
+        msg = (
+            f"statistics {list(spec.names)!r} on the {route_name(route)} route need "
+            "a finite state, and this one holds a value that is not finite"
         )
         raise BackendError(msg)
     if node_chunk < 1:
@@ -588,7 +605,8 @@ def collect_crystal(
         node_chunk=node_chunk,
     )
     if plane_wave and "peak_intensity" in wanted:
-        values["peak_intensity"] = values["peak_power_total"]
+        # A copy: the two entries must not share one writable array.
+        values["peak_intensity"] = values["peak_power_total"].copy()
     values |= _real_space(
         wanted, state, grid=grid, problem=problem, tables=tables, node_chunk=node_chunk
     )
