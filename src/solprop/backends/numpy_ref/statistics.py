@@ -18,11 +18,14 @@ stage's response pass evaluates.
 """
 
 import dataclasses
+import enum
 from collections.abc import Iterator, Mapping, Sequence
+from typing import Literal
 
 import numpy as np
 from jaxtyping import Complex, Float, Inexact, Num
 
+from solprop.backends.crystal_statistics import CrystalReadings, collect_crystal
 from solprop.backends.numpy_ref.passes.plasma import (
     envelope_populations,
     ionisation_rate,
@@ -73,6 +76,15 @@ from solprop.translate.routes import crystal_tables_of, flux_of, route_name
 from solprop.translate.run_request import RunRequest
 
 __all__ = ["ReferenceStatistics"]
+
+
+class _Unstated(enum.Enum):
+    """The crystal statistics' warning level when the caller has not stated it."""
+
+    UNSTATED = enum.auto()
+
+
+_UNSTATED = _Unstated.UNSTATED
 
 
 _APERTURE_STATISTICS = frozenset({"aperture_spectrum", "aperture_on_axis_spectrum"})
@@ -138,8 +150,13 @@ class ReferenceStatistics:
         )
         self._power_weight = np.empty(problem.shape if modal else (0,))
         # Formed once, so a geometry the far-field statistics refuse is refused here,
-        # before any step (SEP 23 section 6).
-        self._far_field = FarFieldTables(problem, request.observation.stats)
+        # before any step (SEP 23 section 6). A crystal route has no far field: its
+        # regions are read from its own tables (SEP 8 section 6.5).
+        self._far_field = (
+            None
+            if crystal_tables_of(problem.route) is not None
+            else FarFieldTables(problem, request.observation.stats)
+        )
         self._on_axis: Float[np.ndarray, "n_rows n_modes"] | None = None
         self._axis_node: int | None = None
         self._axis_node_known = False
@@ -153,12 +170,13 @@ class ReferenceStatistics:
     @property
     def exact_weight_bytes(self) -> int:  # numpydoc ignore=RT01
         """The exact apertures' weights' size, which the memory ledger names."""
-        return self._far_field.exact_bytes
+        return 0 if self._far_field is None else self._far_field.exact_bytes
 
     def close(self) -> None:
         """Release the weight buffer and the exact apertures' weights. Idempotent."""
         self._power_weight = np.empty(0)
-        self._far_field.close()
+        if self._far_field is not None:
+            self._far_field.close()
 
     def collect(
         self,
@@ -168,6 +186,8 @@ class ReferenceStatistics:
         *,
         alarm: float,
         nonlinear: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None,
+        mask_warning: float | Literal[_Unstated.UNSTATED] | None = _UNSTATED,
+        readings: CrystalReadings | None = None,
     ) -> dict[str, np.ndarray]:
         """Collect the requested statistics of a state at a position.
 
@@ -192,23 +212,48 @@ class ReferenceStatistics:
         nonlinear : numpy.ndarray or None, optional
             The state less the launch field carried by the linear flow, which the
             apertures of a set with ``field="nonlinear"`` reduce (SEP 53).
+        mask_warning : float or None, optional
+            On a crystal route, the mask-share warning level, or ``None`` for no
+            warning, which the caller must state there (SEP 8 Appendix E sets no
+            value); not read on any other route.
+        readings : solprop.backends.crystal_statistics.CrystalReadings or None
+            On a crystal route, what the run recorded beside the state.
 
         Returns
         -------
         dict
             Small host arrays keyed by statistic name.
+
+        Raises
+        ------
+        BackendError
+            If a statistic is refused on the problem's route, or, on a crystal route,
+            the warning level is not stated.
         """
-        if crystal_tables_of(self._problem.route) is not None:
-            # SEP 8: no statistic is built on the crystal route yet, and none of the
-            # branches below reads its branch amplitudes. Translation admits the
-            # route's statistics (section 6.5); this refuses them by name.
-            if spec.names:
+        tables = crystal_tables_of(self._problem.route)
+        if tables is not None:
+            # SEP 8 section 6.5: none of the branches below reads branch amplitudes.
+            if not spec.names:
+                return {}
+            if mask_warning is _UNSTATED:
                 msg = (
                     f"statistics {list(spec.names)!r} on the "
-                    f"{route_name(self._problem.route)} route are not built yet"
+                    f"{route_name(self._problem.route)} route need the mask-share "
+                    "warning level, or None for no warning, stated by the caller "
+                    "(SEP 8 Appendix E sets no value)"
                 )
                 raise BackendError(msg)
-            return {}
+            return collect_crystal(
+                spec,
+                state,
+                z,
+                grid=self._require_grid(),
+                problem=self._problem,
+                tables=tables,
+                node_chunk=self._node_chunk,
+                mask_warning=mask_warning,
+                readings=readings,
+            )
         grid = self._require_grid()
         # Before the spatial branch: a spatial run asked for a
         # general name would otherwise reach `collect_spatial` and be answered from a
@@ -225,6 +270,7 @@ class ReferenceStatistics:
                 names=tuple(name for name in spec.names if name not in response_names),
                 periodic=(),
             )
+            assert self._far_field is not None
             tables = self._far_field.for_spec(spatial_spec)
             spatial = collect_spatial(
                 spatial_spec,

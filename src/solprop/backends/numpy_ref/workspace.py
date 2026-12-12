@@ -36,6 +36,7 @@ from jaxtyping import Complex, Float
 
 from solprop._helpers import PLAIN
 from solprop.backends import tdse_source
+from solprop.backends.crystal_statistics import check_mask_warning
 from solprop.backends.engines import AcceptRecord, BoundaryReading
 from solprop.backends.memory import adams_memory, reference_base_memory
 from solprop.backends.node_chunk import (
@@ -85,6 +86,7 @@ from solprop.translate.problem import PropagationProblem
 from solprop.translate.responses import prefactor_at
 from solprop.translate.routes import (
     crystal_tables_of,
+    route_name,
     transverse_of,
 )
 from solprop.translate.run_request import RunRequest
@@ -203,6 +205,10 @@ class NumpyWorkspace:
             if tables is None
             else CrystalPass(problem, node_chunk=chunk_plan.chunk)
         )
+        # The crystal statistics' mask-share warning level: the caller's to state
+        # (bind_crystal_statistics), since SEP 8 Appendix E sets no value.
+        self._mask_warning: float | None = None
+        self._mask_warning_bound = False
         self.stage_source = StageSource(
             problem,
             chunk_plan=chunk_plan,
@@ -364,6 +370,32 @@ class NumpyWorkspace:
             The state, shape ``(n_modes, n_pol, n_omega)``.
         """
         self._state = state
+
+    def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
+        """State the crystal statistics' mask-share warning level, for :meth:`stats`.
+
+        Until it is called, :meth:`stats` refuses a crystal problem's statistics:
+        SEP 8 Appendix E sets no level, so the crystal entry point states one.
+
+        Parameters
+        ----------
+        mask_warning : float or None
+            The level of the off-mask share of the polarisation, relative to its part
+            on the mask, finite and positive; ``None`` for no warning.
+
+        Raises
+        ------
+        BackendError
+            If the problem is not a crystal problem, or the level is invalid.
+        """
+        if self._crystal is None:
+            msg = (
+                "bind_crystal_statistics states the crystal statistics' warning "
+                f"level, and the {route_name(self._problem.route)} route has none"
+            )
+            raise BackendError(msg)
+        self._mask_warning = check_mask_warning(mask_warning)
+        self._mask_warning_bound = True
 
     def bind_monitor(self, monitor: BoundaryMonitor | None) -> None:
         """Read a boundary monitor's energies from now on, or stop with ``None``.
@@ -1244,6 +1276,26 @@ class NumpyWorkspace:
             (:meth:`~solprop.backends.numpy_ref.statistics.ReferenceStatistics.collect`).
         """
         state = self.committed()
+        if self._crystal is not None and spec.names:
+            if not self._mask_warning_bound:
+                msg = (
+                    f"statistics {list(spec.names)!r} on the "
+                    f"{route_name(self._problem.route)} route need "
+                    "NumpyWorkspace.bind_crystal_statistics(mask_warning=...) first: "
+                    "the crystal entry point states the mask-share warning level, or "
+                    "None for no warning; SEP 8 Appendix E sets no value"
+                )
+                raise BackendError(msg)
+            # The readings arrive with the absorbed-energy ledger and the mask
+            # diagnostic; until then a statistic that reads one is refused by name.
+            return self.statistics.collect(
+                spec,
+                state,
+                z,
+                alarm=self.stage_source.alarm,
+                mask_warning=self._mask_warning,
+                readings=None,
+            )
         nonlinear = None
         if self._launch is not None and holds_launch(spec):
             # N = E - U(z, z0) E0: at the launch U is exp(0) = 1 and the state is the

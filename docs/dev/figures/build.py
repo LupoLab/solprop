@@ -795,6 +795,7 @@ MODULES = {
                 "events",
                 "export",
                 "sessions",
+                "crystal_statistics",
             ),
         ),
         Module(

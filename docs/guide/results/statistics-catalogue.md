@@ -408,8 +408,19 @@ centroid and widths, the general modal metric, a mode's zero-dispersion waveleng
 the gas profiles, the plasma and species statistics, the far-field apertures (which
 need the crystal's exit face) and the modal quadrature error. No statistic is
 evaluated between save planes on this route yet, and a custom absorber rate is
-refused: loss in a crystal is out of scope. The reference backend's evaluation of
-these statistics is not built yet, and it refuses them by name.
+refused: loss in a crystal is out of scope.
+
+The reference backend forms the whole-plane statistics: `energy`, `branch_energy`,
+`energy_window` (shape `(n_windows, 2)`, each branch summed over the columns),
+`spectral_flux` and `beam_spectrum` (the same array), `branch_spectrum` and
+`region_spectrum`. Each is an exact sum of $\tfrac{\varepsilon_0c}{2}\lvert
+a_j\rvert^2$ over the samples with the column weights and the temporal energy weights:
+energies in J/m², J/m or J (plane wave, line, Cartesian), spectra in J s/(rad m²),
+J s/(rad m) or J s/rad. A region collects the columns whose solved transverse
+wavevector lies in its half-open box. The reference backend asks the caller for the
+mask-share warning level, or `None` for no warning, before it collects any of them,
+since SEP 8 sets no default. It does not build the other statistics yet, and
+refuses them by name.
 
 ### Spatial width requirements
 
