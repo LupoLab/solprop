@@ -9,8 +9,9 @@ SEP 8 section 5.6 asks a crystal file to hold: the gauged field map the run used
 its sample mask and the branches' axial wavenumbers; the transverse grid and its
 columns; the permittivity at the frequencies the run evaluated, with the orientation,
 so that the map can be rebuilt as a check; the medium, the frame, the gauge and label
-rules, the thresholds and the rates; the conventions; the mask-share warning level; and
-the longitudinal-feedback estimate. It becomes
+rules, the thresholds and the rates; the conventions; the mask-share warning level; the
+longitudinal-feedback estimate; and the axes and recipe that form the laboratory field
+E(r, t) from a saved plane with h5py and numpy alone. It becomes
 :attr:`solprop.output.metadata.RunMetadata.crystal` through
 :func:`solprop.driver.metadata.metadata_for`. The manual page is
 ``docs/guide/results/output.md`` ("A crystal run's record").
@@ -27,10 +28,11 @@ from solprop.coupling import space_record
 from solprop.crystal import (
     CrystalMedium,
     CrystalOrientation,
+    forward_branches,
     label_rule,
     longitudinal_feedback_index,
 )
-from solprop.crystal.tensor import expand_contracted, rotate_tensor
+from solprop.crystal.tensor import contract, expand_contracted, rotate_tensor
 from solprop.exceptions import CrystalError, DriverError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.translate.crystal import crystal_columns
@@ -38,7 +40,7 @@ from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalKind, crystal_tables_of
 
-__all__ = ["crystal_record"]
+__all__ = ["SYNTHESIS_RECIPE", "crystal_record"]
 
 _MEASURES = {
     "plane_wave": "per_unit_area",
@@ -67,9 +69,7 @@ def _space(space: PlaneWaveGrid | FreeGrid) -> dict[str, object]:
     return space_record(space)
 
 
-def _medium(
-    medium: CrystalMedium, orientation: CrystalOrientation
-) -> dict[str, object]:
+def _medium(medium: CrystalMedium, d_lab: np.ndarray) -> dict[str, object]:
     """Return the medium's models, its tensor in the laboratory frame and provenance."""
     models = medium.permittivity
     return {
@@ -85,7 +85,7 @@ def _medium(
         "symmetrise": medium.symmetrise,
         "symmetry_tolerance": float(medium.symmetry_tolerance),
         "discarded": float(medium.discarded),
-        "d_lab": rotate_tensor(expand_contracted(medium.d), orientation.rotation),
+        "d_lab": d_lab,
         "chi3": None if medium.chi3 is None else float(medium.chi3),
         "chi3_source": medium.chi3_source,
     }
@@ -137,6 +137,94 @@ def _feedback(
     }
 
 
+SYNTHESIS_RECIPE = (
+    "The laboratory field E(r, t), V/m, at the transverse nodes from a saved plane "
+    "A = field[plane], shape (n_columns, 2, n_omega), in the optics convention. "
+    "(1) a[c, j, k] = (-1)^k conj(A[c, j, k]) is the kernel's spectrum, whose phase "
+    "origin is the first time sample, t_first. "
+    "(2) E_c[i, k] = sum_j field_map[c, i, j, k] a[c, j, k], i = x, y, z (F_E is real: "
+    "E = F_E A holds in the optics convention too). "
+    "(3) At the node r = (x[m_x], y[m_y]), with r_0 = (x[0], y[0]): "
+    "E[i, k](r) = (1 / n_columns) sum_c E_c[i, k] exp(-i q_c . (r - r_0)), columns "
+    "c = i_x + n_x i_y, x fastest; the node spacing is dx = 2 pi / (n_x dq_x), the "
+    "same in y. The plane wave has one column, which is the field. "
+    "(4) E(r, t_n) = irfft(E[i, :](r), n_t)[n] (numpy.fft.irfft, which divides by "
+    "n_t) at t_n = t_first + n dt, t the time in the frame moving at beta1. "
+    "The kernel's plane wave is exp(i(omega t - q . r - k_z z)); the optics "
+    "convention's is its conjugate, about the window centre t_origin."
+)
+"""How a reader forms the laboratory field of a crystal file without solprop."""
+
+_ROUNDING = 64 * np.finfo(np.float64).eps
+"""Relative bound on the anchor's axial wavenumbers, recomputed against the run's.
+
+The rounding of one eigenvalue problem solved twice: the record's numbers are the
+operator's, which the branch solver produced; a mismatched permittivity moves them by
+its own relative change, far above this.
+"""
+
+
+def _synthesis(
+    problem: PropagationProblem, space: PlaneWaveGrid | FreeGrid
+) -> dict[str, object]:
+    """Return the axes and recipe that form the laboratory field from a saved plane."""
+    grids = problem.grids
+    if isinstance(space, PlaneWaveGrid):
+        x, y = np.zeros(1), np.zeros(1)
+    else:
+        x, y = np.array(space.x), np.array(space.y)
+    return {
+        "omega": np.array(grids.omega),
+        "n_t": int(grids.n_t),
+        "dt": float(grids.dt),
+        "t_first": -(grids.n_t / 2) * float(grids.dt),
+        "t_origin": 0.0,
+        "x": x,
+        "y": y,
+        "recipe": SYNTHESIS_RECIPE,
+    }
+
+
+def _check_crystal(
+    tables: CrystalTables,
+    k_z: np.ndarray,
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    omega: np.ndarray,
+) -> np.ndarray:
+    """Refuse a medium or orientation that is not the run's; return ``d_lab``.
+
+    The laboratory tensor must contract to the tables' exactly (the same arithmetic),
+    and the two forward branches at the anchor (column 0, ``q = 0``) must have the
+    run's axial wavenumbers within rounding.
+    """
+    d_lab = rotate_tensor(expand_contracted(medium.d), orientation.rotation)
+    if not np.array_equal(contract(d_lab), tables.d_lab):
+        msg = (
+            "the medium and orientation given are not the run's: their laboratory "
+            "tensor differs from the one the tables were built with"
+        )
+        raise DriverError(msg)
+    anchor = int(tables.anchor_bin)
+    branches = forward_branches(
+        medium.permittivity_lab(omega[anchor : anchor + 1], orientation)[0],
+        np.asarray(omega[anchor]),
+        np.asarray(0.0),
+        np.asarray(0.0),
+        separation_margin=tables.thresholds.separation_margin,
+    )
+    recomputed = np.asarray(branches.k_z)
+    run = k_z[0, :, anchor]
+    if not np.all(np.abs(recomputed - run) <= _ROUNDING * np.abs(run)):
+        msg = (
+            "the medium and orientation given are not the run's: at the anchor bin "
+            f"{anchor} their axial wavenumbers {recomputed.tolist()} rad/m differ from "
+            f"the run's {run.tolist()}"
+        )
+        raise DriverError(msg)
+    return d_lab
+
+
 def _positive_or_none(value: object, name: str) -> float | None:
     """Return a finite positive number as a float, or ``None``; refuse anything else."""
     if value is None:
@@ -169,7 +257,8 @@ def crystal_record(
       ``transverse_measure`` (``"per_unit_area"``, ``"per_unit_width"`` or ``"area"``)
       and ``mask_warning`` (dimensionless, or ``None``);
     - ``field_map``, the run's :math:`F_E`, float64, ``(n_columns, 3, 2, n_omega)``,
-      dimensionless (``E = F_E a`` in V/m, kernel convention); ``admitted``, the
+      dimensionless (``E = F_E a`` in V/m, in the stored optics convention and the
+      kernel's alike, since ``F_E`` is real); ``admitted``, the
       sample mask, bool, ``(n_columns, n_omega)``; ``k_z``, rad/m,
       ``(n_columns, 2, n_omega)``, read off the linear operator as
       ``-Im D + beta1 omega`` on the mask and 0.0 off it. The map costs 48 bytes per
@@ -201,7 +290,17 @@ def crystal_record(
       m²/W, ``(2,)``, from
       :func:`~solprop.crystal.longitudinal_feedback_index`, or ``None`` with
       ``longitudinal_feedback_refused`` the reason, as when ``2 omega`` lies outside
-      a model's range.
+      a model's range;
+    - ``synthesis``: the full frequency axis ``omega`` (rad/s), ``n_t``, ``dt`` (s),
+      the time of the first sample ``t_first`` (s, the kernel's phase origin) and
+      the stored spectra's ``t_origin`` (0.0 s, the window centre), the node axes
+      ``x`` and ``y`` (m), and ``recipe``, :data:`SYNTHESIS_RECIPE`: how the
+      laboratory field ``E(r, t)`` is formed from a saved plane without solprop.
+
+    The resume key leaves out what the solver derives and the texts of refusals
+    (:data:`solprop.output.metadata._CRYSTAL_UNKEYED`): the map, the mask, ``k_z``,
+    ``beta1``, the label direction, the feedback index, the reasons, the warning
+    level and ``synthesis``.
 
     Parameters
     ----------
@@ -234,8 +333,11 @@ def crystal_record(
     ------
     DriverError
         If `tables` is not the problem's route's, `space` is not the grid its columns
-        were solved on, or `feedback_omega` or `mask_warning` is neither ``None`` nor
-        finite and positive.
+        were solved on, `medium` and `orientation` are not the run's (their laboratory
+        tensor differs from the tables', or the axial wavenumbers of their forward
+        branches at the anchor differ from the run's beyond rounding), or
+        `feedback_omega` or `mask_warning` is neither ``None`` nor finite and
+        positive.
 
     Examples
     --------
@@ -306,6 +408,7 @@ def crystal_record(
     # -i (k_z - beta1 omega) less half the absorbers' power rates.
     phase = -np.imag(np.asarray(problem.linear.phi_constant)) + tables.beta1 * omega
     k_z = np.where(tables.admitted[:, None, :], phase, 0.0)
+    d_lab = _check_crystal(tables, k_z, medium, orientation, omega)
     kind = _kind(space)
     return {
         "kind": kind,
@@ -322,7 +425,7 @@ def crystal_record(
         "omega_active": omega_active,
         "principal_permittivity": medium.principal_permittivity(omega_active),
         "rotation": np.array(orientation.rotation),
-        "medium": _medium(medium, orientation),
+        "medium": _medium(medium, d_lab),
         "frame": {
             "label": frame.label,
             "wavelength": frame.wavelength,
@@ -348,4 +451,5 @@ def crystal_record(
             omega=feedback,
             separation_margin=tables.thresholds.separation_margin,
         ),
+        "synthesis": _synthesis(problem, space),
     }

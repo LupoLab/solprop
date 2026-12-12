@@ -112,14 +112,22 @@ For a TDSE response the identity includes the resolved atomic window, the source
 and its breakpoints, so a run never resumes under another gate or window
 ([the edge-free gated source](../media/tdse.md#the-edge-free-gated-source)).
 
-A χ⁽²⁾ crystal run (SEP 8) keys on its crystal record
-([a crystal run's record](output.md#a-crystal-runs-record)): the transverse grid and its
-columns, the permittivity at the active frequencies, the orientation, the medium and
-its tensor, the frame, the gauge and label rules, the thresholds, the rates and the
-mask-share warning level. Its field map, sample mask and axial wavenumbers are stored
-but not keyed: what determines them is, and an eigensolver on another build may round
-the map's last bit differently. The record and key of every other kind of run carry no
-crystal entry at all, so output schema 4 changed nothing in them but the schema number.
+A χ⁽²⁾ crystal run (SEP 8) keys on what its crystal record holds of the request and
+the exact inputs ([a crystal run's record](output.md#a-crystal-runs-record)). Those are
+the transverse grid and its columns, the permittivity at the active frequencies, the
+orientation, the medium and its laboratory tensor, and the frame as requested. They
+also include the gauge rule and its anchor, the label family, the thresholds, the rates
+and the frequency of the feedback estimate.
+
+What the solver derives is stored but not keyed: the field map, the sample mask, the
+axial wavenumbers, the frame's group delay, the label direction and the feedback index.
+What determines them is keyed, and an eigensolver on another build may round their last
+bit differently. The texts of refusals are not keyed either. Nor is the mask-share
+warning level, a check's level like the boundary check's budget below: it changes what
+the run reports, not what it computes.
+
+The record and key of every other kind of run carry no crystal entry at all, so output
+schema 4 changed nothing in them but the schema number.
 
 Four things are deliberately outside it: the wall-clock start time, the package
 versions, the git provenance and the backend record. An unrelated commit or a change of

@@ -45,6 +45,7 @@ from solprop.output.metadata import (
     _CRYSTAL_FIELD_CONVENTION,
     _CRYSTAL_GROUPS,
     _CRYSTAL_SPECTRAL_AXIS,
+    _TEXT,
     RunMetadata,
 )
 from solprop.output.records import (
@@ -451,13 +452,14 @@ def _write_record(file: h5py.File, metadata: RunMetadata) -> None:
 
 
 def _crystal_dataset(
-    file: h5py.File, group: h5py.Group, name: str, value: object
+    file: h5py.File, group: h5py.Group, name: str, value: object, *, text: bool
 ) -> h5py.Dataset:
     """Write one entry of a crystal record as a dataset of `group`.
 
     A table already stored beside the record (``meta/arrays``) is linked, not copied,
-    so that the field map is held once per file; ``None`` is an empty dataset, a
-    mapping (the transverse grid's record) its JSON text.
+    so that the field map is held once per file; ``None`` is an empty dataset, of
+    strings for a `text` entry and of float64 otherwise; a mapping (the transverse
+    grid's record) is its JSON text.
     """
     if isinstance(value, np.ndarray):
         reference = serialise(value)
@@ -468,17 +470,17 @@ def _crystal_dataset(
             if isinstance(stored, h5py.Dataset) and "description" not in stored.attrs:
                 group[name] = stored
                 return stored
-    text = h5py.string_dtype()
+    strings = h5py.string_dtype()
     if value is None:
-        return group.create_dataset(name, data=h5py.Empty("f8"))
+        return group.create_dataset(name, data=h5py.Empty(strings if text else "f8"))
     if isinstance(value, Mapping):
         return group.create_dataset(
-            name, data=json.dumps(serialise(value), sort_keys=True), dtype=text
+            name, data=json.dumps(serialise(value), sort_keys=True), dtype=strings
         )
     if isinstance(value, str | list):
         # A label or a list of labels; every list a crystal record holds is text.
         labels = np.array(value, dtype=object)
-        return group.create_dataset(name, data=labels, dtype=text)
+        return group.create_dataset(name, data=labels, dtype=strings)
     return group.create_dataset(name, data=value)
 
 
@@ -506,7 +508,9 @@ def _write_crystal_group(
             )
             raise OutputError(msg)
         units, description = _CRYSTAL_ENTRIES[path]
-        dataset = _crystal_dataset(file, group, name, value)
+        dataset = _crystal_dataset(
+            file, group, name, value, text=units.startswith(_TEXT)
+        )
         dataset.attrs["units"] = (
             _COLUMN_WEIGHT_UNITS[kind] if path == "column_weight" else units
         )

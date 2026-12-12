@@ -404,15 +404,39 @@ _HASHED = {"hashed": True}
 _CRYSTAL_KINDS = ("plane_wave", "line", "cartesian")
 """The transverse kinds of a crystal run (SEP 8 section 6.4)."""
 
-_CRYSTAL_MAP_ENTRIES = frozenset({"field_map", "admitted", "k_z"})
-"""The crystal record's large tables, stored and left out of the resume key.
+_CRYSTAL_UNKEYED = frozenset(
+    {
+        "field_map",
+        "admitted",
+        "k_z",
+        "beta1",
+        "mask_warning",
+        "label_rule.direction",
+        "label_rule.refused",
+        "longitudinal_feedback_n2",
+        "longitudinal_feedback_refused",
+        "synthesis",
+    }
+)
+"""The crystal record's entries stored beside the resume key, by dotted path.
 
-What determines them -- the permittivity tables, the grids, the thresholds, the gauge
-rule and the frame -- is in the key; their bytes are not, so that a resume on another
-build, whose eigensolver may round the last bit differently, is not refused.
+The key holds what the caller asked for and the exact inputs: the kind and the grid,
+the permittivity at the active bins, the orientation, the medium and its laboratory
+tensor, the frame as requested, the thresholds, the gauge rule and its anchor, the
+rates and the feedback estimate's frequency. What the solver derives from them -- the
+field map, the mask, the axial wavenumbers, the frame's group delay, the label
+direction and the feedback index -- and the texts of refusals are stored but not keyed,
+so that a resume on a build whose eigensolver rounds the last bit differently, or whose
+messages are worded differently, is not refused. Nor is the mask-share warning level,
+which changes what a run reports and not what it computes, and the synthesis axes,
+which follow from the keyed grid.
 """
 
-_CRYSTAL_FIELD_CONVENTION = "equal-flux branch amplitudes, kernel DFT samples"
+_CRYSTAL_FIELD_CONVENTION = (
+    "equal-flux branch amplitudes in V/m, optics convention: (-1)^k times the "
+    "conjugate of the kernel's DFT samples, k the frequency bin; column c holds the "
+    "physical transverse wavevector q_c"
+)
 """What a crystal file's stored field is, written as its ``field_convention``."""
 
 _CRYSTAL_SPECTRAL_AXIS = (
@@ -442,14 +466,15 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "1",
         "the level of the off-mask share of sum |P|^2, relative to the part on the "
         "sample mask, above which the run warned once (mask_shares[2]); empty when the "
-        "run asked for no warning",
+        "run asked for no warning; not in the resume key",
     ),
     "field_map": (
         "1",
         "the gauged branch field map F_E, shape (n_columns, 3, 2, n_omega): the "
         "laboratory (x, y, z) components of each equal-flux branch (0 slow, 1 fast) at "
-        "each kernel frequency bin, so that E = F_E a with the stored amplitudes a in "
-        "V/m (kernel DFT convention); exactly zero where admitted is false",
+        "each frequency bin, so that E = F_E a with the amplitudes a in V/m; F_E is "
+        "real, so this holds for the stored (optics convention) amplitudes and the "
+        "kernel's alike; exactly zero where admitted is false",
     ),
     "admitted": (
         "1",
@@ -568,7 +593,8 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "beta1": (
         "s/m",
-        "the frame's group delay per length, which the linear operator subtracts",
+        "the frame's group delay per length, which the linear operator subtracts; "
+        "derived by the solver, not in the resume key",
     ),
     "anchor_bin": ("index", "the frequency bin of the gauge's anchor at q = 0"),
     "gauge_rule": (
@@ -662,6 +688,36 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         _TEXT,
         "why the longitudinal-feedback estimate could not be formed; empty when it was",
     ),
+    "synthesis.omega": (
+        "rad/s",
+        "the angular frequency of every bin of the stored spectra, shape (n_omega,)",
+    ),
+    "synthesis.n_t": ("1", "the number of time samples, n_omega = n_t // 2 + 1"),
+    "synthesis.dt": ("s", "the time step"),
+    "synthesis.t_first": (
+        "s",
+        "the time of the first sample, -(n_t / 2) dt: the phase origin of the "
+        "kernel's spectra; t is the time in the frame moving at beta1",
+    ),
+    "synthesis.t_origin": (
+        "s",
+        "the phase origin of the stored (optics convention) spectra: the window "
+        "centre, sample n_t / 2",
+    ),
+    "synthesis.x": (
+        "m",
+        "the x coordinates of the transverse nodes, shape (n_x,); 0.0 alone on the "
+        "plane wave",
+    ),
+    "synthesis.y": (
+        "m",
+        "the y coordinates of the transverse nodes, shape (n_y,); 0.0 alone on the "
+        "plane wave and a line",
+    ),
+    "synthesis.recipe": (
+        _TEXT,
+        "how the laboratory field at the nodes is formed from a saved plane",
+    ),
 }
 """Every leaf of a crystal record: its units and its meaning, by dotted path.
 
@@ -678,15 +734,32 @@ _CRYSTAL_GROUPS = {
     "frame": "the moving frame as requested",
     "label_rule": "the rule that names the branches by polarisation",
     "thresholds": "the thresholds of SEP 8 Appendix E the run was built with",
+    "synthesis": "the axes and the recipe that form the laboratory field E(r, t) at "
+    "the transverse nodes from a saved plane, with h5py and numpy alone",
 }
 """The meaning of the crystal group and of each of its subgroups."""
 
 
+def _keyed(record: Mapping[str, object], prefix: str) -> dict[str, object]:
+    """Return a crystal record, or one of its groups, without its unkeyed entries."""
+    keyed: dict[str, object] = {}
+    for name, value in record.items():
+        path = f"{prefix}{name}"
+        if path in _CRYSTAL_UNKEYED:
+            continue
+        group = isinstance(value, Mapping) and path in _CRYSTAL_GROUPS
+        keyed[name] = (
+            _keyed(cast("Mapping[str, object]", value), f"{path}.") if group else value
+        )
+    return keyed
+
+
 def _crystal_key(record: Mapping[str, object]) -> JsonValue:
-    """Return the hashed form of a crystal record: all of it but its large tables."""
-    return serialise(
-        {key: value for key, value in record.items() if key not in _CRYSTAL_MAP_ENTRIES}
-    )
+    """Return the hashed form of a crystal record: all of it but its unkeyed entries.
+
+    The entries of :data:`_CRYSTAL_UNKEYED` are left out, at any depth.
+    """
+    return serialise(_keyed(record, ""))
 
 
 def _omitted(record: object, entry: dataclasses.Field[object]) -> bool:

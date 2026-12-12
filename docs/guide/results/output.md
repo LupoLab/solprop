@@ -351,14 +351,15 @@ handler.fields(convention="fft")  # the internal arrays, exactly as they went in
 
 A χ⁽²⁾ crystal run (SEP 8) writes `simulation_kind = "crystal"`. Its `field` holds the
 equal-flux amplitudes of the two forward branches in V/m, one transverse column per
-mode index, in the kernel's DFT convention, and a crystal file says so in its root
-attributes: `field_units = "V/m"`,
-`field_convention = "equal-flux branch amplitudes, kernel DFT samples"`,
+mode index, in the optics convention (`spectral_convention = "optics"`, as on every
+route): bin `k` holds `(-1)^k` times the conjugate of the kernel's DFT sample, and
+column `c` holds the physical transverse wavevector `q_c`. A crystal file says so in its
+root attributes: `field_units = "V/m"`, `field_convention` (the sentence above),
 `transverse_spectral_axis` (the physical `q_x, q_y` of each column, `x` fastest, then
-the branch, slow before fast; the stored spectral axes are the kernel's, `-q`) and
-`transverse_measure`: `"per_unit_area"` on the plane wave (energies in J/m²),
-`"per_unit_width"` on a line (J/m) and `"area"` on a Cartesian grid (J). Its run record
-has no `spatial` entry; it has a `crystal` one
+the branch, slow before fast; the stored spectral axes of the grid record are the
+kernel's, `-q`) and `transverse_measure`: `"per_unit_area"` on the plane wave (energies
+in J/m²), `"per_unit_width"` on a line (J/m) and `"area"` on a Cartesian grid (J). Its
+run record has no `spatial` entry; it has a `crystal` one
 ({py:func}`~solprop.driver.crystal_record.crystal_record`), which is also written as the
 group `/crystal`, one dataset per entry, each with `units` and `description` attributes,
 so that `h5py` alone reads it:
@@ -373,21 +374,62 @@ so that `h5py` alone reads it:
   medium/, frame/, label_rule/, thresholds/          the crystal, frame, labels, thresholds
   beta1, anchor_bin, gauge_rule, ...                 the frame's delay, the gauge
   longitudinal_feedback_n2  (2,)                     m^2/W  the omitted feedback's estimate
+  synthesis/            omega, n_t, dt, t_first, t_origin, x, y, recipe
 ```
 
-The laboratory field of a stored column is `E = F_E a`: the map is what the run used,
-stored rather than rebuilt, so that the file is read without the solver. It costs
-48 bytes per transverse-spectral sample (three components of two branches, float64),
-once per file however many planes are saved: about one and a half saved planes. The
-map, the mask and the wavenumbers are stored beside the run record
-(`/meta/arrays/<name>`, linked from `/crystal`, so held once) and are left out of the
-configuration hash, which covers what determines them instead: the permittivity at
-the active frequencies, the grids, the thresholds, the gauge rule and the frame. A
-resume on a build whose eigensolver rounds the map's last bit differently is therefore
-not refused. An entry that cannot be formed is an empty dataset whose description says
-why: the longitudinal-feedback estimate when its second harmonic lies outside a model's
-range (`longitudinal_feedback_refused`), the labels of a medium that has none
-(`label_rule/refused`), or the mask-share warning level of a run that asked for none.
+The laboratory field of a stored column is `E = F_E a`. `F_E` is real, so this holds in
+the stored optics convention as in the kernel's. The map is what the run used, stored
+rather than rebuilt, so that the file is read without the solver. It costs 48 bytes per
+transverse-spectral sample (three components of two branches, float64), once per file
+however many planes are saved: about one and a half saved planes.
+
+`/crystal/synthesis` holds what forms the laboratory field `E(r, t)` at the transverse
+nodes from a saved plane `A`, with `h5py` and `numpy` alone, and its `recipe` states the
+steps:
+
+1. `a = (-1)^k conj(A)` is the kernel's spectrum. Its phase origin is the first time
+   sample, `t_first = -(n_t / 2) dt`; the stored spectrum's is the window centre,
+   `t_origin = 0`.
+2. `E_c = F_E a` per column `c`, laboratory components `x, y, z`.
+3. At the node `r = (x[m_x], y[m_y])`, the field is
+   `(1 / n_columns) sum_c E_c exp(-i q_c . (r - r_0))`, with `r_0 = (x[0], y[0])` and
+   the columns `x` fastest. The node spacing is `dx = 2 pi / (n_x dq_x)`, and the same
+   in `y`. On the plane wave the one column is the field.
+4. `numpy.fft.irfft` over `n_t` gives `E(r, t_n)` in V/m at `t_n = t_first + n dt`. Here
+   `t` is the time in the frame moving at `beta1`.
+
+The kernel's plane wave is `exp(i(omega t - q . r - k_z z))`, and the optics
+convention's is its conjugate.
+
+The map, the mask and the wavenumbers are stored with the run record. When an array is
+larger than the record's inline limit (`RECORD_ARRAY_LIMIT`, 4096 values), it is stored
+beside the record in `/meta/arrays/<name>` and linked from `/crystal`, so it is held
+once. That is the case on a line or a Cartesian grid of any useful size. A smaller one,
+such as the plane wave's map, is written into the record's text and as its `/crystal`
+dataset as well.
+
+The configuration hash keys on what the caller asked for and on the exact inputs:
+
+- the kind and the grids;
+- the permittivity at the active frequencies, the orientation, the medium and its
+  laboratory tensor;
+- the frame as requested;
+- the thresholds, the gauge rule and its anchor;
+- the rates, and the frequency of the feedback estimate.
+
+It leaves out what the solver derives: the map, the mask, the wavenumbers, the frame's
+group delay `beta1`, the label direction and the feedback index. It also leaves out the
+texts of refusals, the mask-share warning level, which changes what a run reports and
+not what it computes, and `synthesis`. A resume on a build whose eigensolver rounds the
+last bit differently is therefore not refused.
+
+An entry that cannot be formed is an empty dataset whose description says why. A text
+entry's empty dataset is of strings, and a number's is float64. The cases are:
+
+- the longitudinal-feedback estimate, when its second harmonic lies outside a model's
+  range (`longitudinal_feedback_refused`);
+- the labels of a medium that has none (`label_rule/refused`);
+- the mask-share warning level of a run that asked for none.
 
 ### The recipe a run was built from
 

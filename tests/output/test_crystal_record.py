@@ -27,20 +27,32 @@ from backends.crystal_cases import (
     crystal_case,
     make_crystal_problem,
 )
-from builders import uniaxial_medium
+from builders import biaxial_medium, uniaxial_medium
+from sessions.runs import final_field
+from solprop import fourier
 from solprop._identity import canonical_digest
+from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.backends.session import Start
 from solprop.constants import C
-from solprop.crystal import longitudinal_feedback_index
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalOrientation,
+    longitudinal_feedback_index,
+)
 from solprop.crystal.tensor import expand_contracted, rotate_tensor
 from solprop.driver.crystal_record import crystal_record
 from solprop.driver.metadata import metadata_for
+from solprop.driver.run import run_problem
 from solprop.exceptions import DriverError, OutputError
 from solprop.grid import FreeGrid, PlaneWaveGrid
 from solprop.output import hdf5 as hdf5_module
-from solprop.output.hdf5 import HDF5Output
 from solprop.output import serialisation
+from solprop.output.hdf5 import HDF5Output
 from solprop.output.metadata import RunMetadata, _example_metadata
+from solprop.spatial import _synthesise
+from solprop.stepper import PIController
 from solprop.translate import crystal
+from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.masks import build_masks
 from solprop.translate.routes import CrystalKind, crystal_tables_of
 
@@ -96,6 +108,9 @@ def _assert_same(written: object, read: object, path: str = "crystal") -> None:
     assert read == written, path
 
 
+EPSILON = np.finfo(np.float64).eps
+"""The float64 rounding unit."""
+
 # ------------------------------------------------------------- the record and its file
 
 
@@ -145,6 +160,212 @@ def test_crystal_record_hash_covers_the_gauge_rule_and_not_the_map():
     assert moved.configuration_hash() == metadata.configuration_hash()
     # The stored record holds the perturbed tables: stored, not hashed.
     assert set(moved.record_arrays()) != set(metadata.record_arrays())
+
+
+def _changed(record: Mapping[str, Any], path: str, value: object) -> dict[str, Any]:
+    """A copy of `record` with the entry at dotted `path` replaced by `value`."""
+    head, _, rest = path.partition(".")
+    copy = dict(record)
+    copy[head] = _changed(record[head], rest, value) if rest else value
+    return copy
+
+
+def _nudged(value: Any) -> Any:
+    """`value` moved by a rounding step, or a text replaced: an entry that differs."""
+    if isinstance(value, str):
+        return value + " (another wording)"
+    array = np.array(value, dtype=np.float64)
+    array.flat[0] = np.nextafter(array.flat[0], np.inf)
+    return array if array.shape else float(array)
+
+
+def _leaf(record: Mapping[str, Any], path: str) -> Any:
+    """The entry of `record` at dotted `path`."""
+    for name in path.split("."):
+        record = record[name]
+    return record
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "beta1",
+        "mask_warning",
+        "label_rule.direction",
+        "longitudinal_feedback_n2",
+        "synthesis.recipe",
+        "synthesis.omega",
+    ],
+)
+def test_crystal_record_keys_no_solver_derived_number_nor_level(path):
+    # The key holds what the caller asked for and the exact inputs: a number the
+    # solver derives (beta1 is a centred difference through the eigensolver; the
+    # label direction and the feedback index come from it too), the warning level,
+    # which changes what a run reports and not what it computes, and the synthesis
+    # axes, which follow from the keyed grid, are stored beside it.
+    record = _record("line")
+    metadata = _metadata("line", record)
+    moved = _metadata("line", _changed(record, path, _nudged(_leaf(record, path))))
+    assert moved.configuration_hash() == metadata.configuration_hash()
+    assert moved.to_json() != metadata.to_json()
+
+
+@pytest.mark.parametrize(
+    "path", ["label_rule.refused", "longitudinal_feedback_refused"]
+)
+def test_crystal_record_keys_no_refusal_text(path):
+    # Neither is a number of the run: another wording of a message is the same run.
+    record = _changed(_record("line"), path, "a reason")
+    metadata = _metadata("line", record)
+    reworded = _metadata("line", _changed(record, path, "another reason"))
+    assert reworded.configuration_hash() == metadata.configuration_hash()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "frame.wavelength",
+        "frame.label",
+        "thresholds.sign_bound",
+        "gauge_rule",
+        "anchor_bin",
+        "rotation",
+        "principal_permittivity",
+        "omega_active",
+        "medium.d_lab",
+        "longitudinal_feedback_omega",
+        "label_rule.family",
+        "spectral_rate",
+    ],
+)
+def test_crystal_record_keys_the_request_and_the_exact_inputs(path):
+    record = _record("line")
+    metadata = _metadata("line", record)
+    value = _leaf(record, path)
+    changed = value + 1 if isinstance(value, int) else _nudged(value)
+    moved = _metadata("line", _changed(record, path, changed))
+    assert moved.configuration_hash() != metadata.configuration_hash()
+    # An array's difference is named down to its first differing element.
+    differences = moved.differences(metadata)
+    assert differences
+    assert all(name.startswith(f"crystal.{path}") for name in differences)
+
+
+@pytest.mark.parametrize(
+    ("medium", "orientation", "match"),
+    [
+        # Another crystal of the same tensor: the anchor's wavenumbers differ.
+        (
+            uniaxial_medium(1.6, 1.5, MEDIUM.d),
+            ORIENTATION,
+            "at the anchor bin .* differ from the run's",
+        ),
+        # The run's crystal turned: its laboratory tensor differs.
+        (
+            MEDIUM,
+            CrystalOrientation.from_wave_normal(0.5, 0.0),
+            "laboratory tensor differs",
+        ),
+        # The run's indices with another tensor.
+        (uniaxial_medium(1.66, 1.55), ORIENTATION, "laboratory tensor differs"),
+    ],
+)
+def test_crystal_record_refuses_another_crystal(medium, orientation, match):
+    with pytest.raises(DriverError, match=match):
+        _record("line", medium=medium, orientation=orientation)
+
+
+@pytest.fixture(scope="module")
+def crystal_runs(tmp_path_factory):
+    """Each kind's shared problem run to its plane into a file, with its final state."""
+    runs = {}
+    for kind in ("plane_wave", "line", "cartesian"):
+        problem, request = make_crystal_problem(kind)
+        path = tmp_path_factory.mktemp(kind) / "crystal.h5"
+        backend = NumpyRefBackend(problem, request)
+        try:
+            with HDF5Output(path) as handler:
+                run_problem(
+                    problem,
+                    backend,
+                    handler,
+                    start=Start.entrance(problem),
+                    metadata=_metadata(kind),
+                )
+        finally:
+            backend.close()
+        state = final_field(NumpyRefBackend(problem, request), problem, request)
+        runs[kind] = (path, state)
+    return runs
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_crystal_file_stores_the_optics_field_it_states(kind, crystal_runs):
+    # The stored field is the optics convention, (-1)^k conj of the kernel's state,
+    # as the file's field_convention and spectral_convention say, not the state.
+    path, state = crystal_runs[kind]
+    with h5py.File(path, "r") as file:
+        field = file["field"]
+        assert isinstance(field, h5py.Dataset)
+        stored = np.asarray(field[-1])
+        assert field.attrs["spectral_convention"] == "optics"
+        assert "optics convention" in str(file.attrs["field_convention"])
+    assert np.array_equal(stored, fourier.spectrum_to_optics(state, kind="field"))
+    assert not np.allclose(stored, state)
+
+
+def _dataset(file: h5py.File, name: str) -> np.ndarray:
+    """The whole of dataset `name` of an open file, as an array."""
+    dataset = file[name]
+    assert isinstance(dataset, h5py.Dataset)
+    return np.asarray(dataset[()])
+
+
+def _laboratory_field(path, plane: int) -> np.ndarray:
+    """E(r, t), V/m, shape (n_nodes, 3, n_t), by the file's recipe: h5py and numpy only.
+
+    It reads only the file's datasets; nodes are flattened x fastest.
+    """
+    with h5py.File(path, "r") as file:
+        stored = _dataset(file, "field")[plane]
+        field_map = _dataset(file, "crystal/field_map")
+        q = _dataset(file, "crystal/q")
+        n_t = int(_dataset(file, "crystal/synthesis/n_t"))
+        x = _dataset(file, "crystal/synthesis/x")
+        y = _dataset(file, "crystal/synthesis/y")
+    bins = np.arange(stored.shape[-1])
+    kernel = (-1.0) ** bins * np.conj(stored)
+    columns = np.einsum("cijk,cjk->cik", field_map, kernel)
+    nodes_x, nodes_y = np.meshgrid(x - x[0], y - y[0])
+    offsets = np.column_stack((nodes_x.ravel(), nodes_y.ravel()))
+    phases = np.exp(-1j * (offsets @ q.T)) / len(q)
+    return np.fft.irfft(np.einsum("nc,cik->nik", phases, columns), n_t, axis=-1)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_crystal_file_forms_the_laboratory_field_without_solprop(kind, crystal_runs):
+    # The recipe the file states, followed with h5py and numpy alone, gives the field
+    # the library synthesises from the run's own state: the kernel's inverse
+    # transverse transform and its inverse real transform.
+    path, state = crystal_runs[kind]
+    problem, _ = make_crystal_problem(kind)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    columns = np.einsum("cijk,cjk->cik", tables.field_map, state)
+    space = crystal_case(kind).space
+    nodes = columns if isinstance(space, PlaneWaveGrid) else _synthesise(space, columns)
+    expected = fourier.inverse(nodes, kind="field")
+    formed = _laboratory_field(path, -1)
+    assert formed.shape == expected.shape
+    # A direct sum over the columns against the FFTs: rounding, measured 0.8, 1.6
+    # and 1.8 eps of the peak on the plane wave, the line and the Cartesian grid.
+    peak = np.max(np.abs(expected))
+    assert peak > 0.0
+    assert np.max(np.abs(formed - expected)) <= 16 * EPSILON * peak
+    with h5py.File(path, "r") as file:
+        recipe = file["crystal/synthesis/recipe"]
+        assert isinstance(recipe, h5py.Dataset)
+        assert "exp(-i q_c . (r - r_0))" in recipe.asstr()[()]
 
 
 def test_crystal_record_tables_are_the_run_s():
@@ -261,21 +482,30 @@ def test_crystal_record_states_why_an_estimate_or_a_label_is_missing():
     far = _record("plane_wave", feedback_omega=2.0 * math.pi * C / (1.5 * shortest))
     assert far["longitudinal_feedback_n2"] is None
     assert "outside the range" in str(far["longitudinal_feedback_refused"])
-    # An isotropic medium has no polarisation labels: the record says why. (The
-    # record does not rebuild the tables, so the run's own tables serve here.)
-    problem, _ = make_crystal_problem("plane_wave")
+    # A biaxial crystal whose wave normal is off every principal plane has no
+    # polarisation labels (root order still names the branches): the record says why.
+    biaxial = biaxial_medium(1.5, 1.6, 1.7)
+    oblique = CrystalOrientation.from_wave_normal(0.7, 0.3)
+    problem, _ = assemble_crystal(
+        GRID,
+        PlaneWaveGrid(),
+        biaxial,
+        oblique,
+        np.zeros((1, 2, GRID.n_omega), complex),
+        frame=CrystalFrame.branch("slow", wavelength=1.03e-6),
+        thresholds=crystal_case("plane_wave").thresholds,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[1e-4],
+        dz_max=1e-4,
+        dz_init=1e-5,
+    )
     tables = crystal_tables_of(problem.route)
     assert tables is not None
-    uniaxial = uniaxial_medium(1.6, 1.5, np.zeros((3, 6)))
-    isotropic = dataclasses.replace(
-        uniaxial, permittivity=(uniaxial.permittivity[0],) * 3
-    )
-    assert isotropic.optic_class == "isotropic"
     record = crystal_record(
         problem,
         tables,
-        medium=isotropic,
-        orientation=ORIENTATION,
+        medium=biaxial,
+        orientation=oblique,
         space=PlaneWaveGrid(),
         feedback_omega=None,
         mask_warning=None,
@@ -283,7 +513,7 @@ def test_crystal_record_states_why_an_estimate_or_a_label_is_missing():
     labels = record["label_rule"]
     assert isinstance(labels, dict)
     assert labels["family"] is labels["direction"] is labels["labels"] is None
-    assert "birefringent" in str(labels["refused"])
+    assert "off a principal plane" in str(labels["refused"])
     assert record["mask_warning"] is None
 
 
@@ -346,13 +576,23 @@ def test_crystal_file_attributes_are_self_describing(tmp_path):
 
         group.visititems(visit)
         field_map = np.asarray(group["field_map"])
-        empty = group["longitudinal_feedback_refused"]
-        assert isinstance(empty, h5py.Dataset)
-        assert empty.shape is None  # an empty dataset: None
+        # None is an empty dataset: of strings for a text entry, float64 otherwise.
+        for name, string in (
+            ("longitudinal_feedback_refused", True),
+            ("label_rule/refused", True),
+            ("medium/chi3_source", True),
+            ("medium/chi3", False),
+        ):
+            empty = group[name]
+            assert isinstance(empty, h5py.Dataset)
+            assert empty.shape is None, name
+            assert (h5py.check_string_dtype(empty.dtype) is not None) is string, name
     assert attributes["simulation_kind"] == "crystal"
     assert attributes["field_units"] == "V/m"
     assert attributes["field_convention"] == (
-        "equal-flux branch amplitudes, kernel DFT samples"
+        "equal-flux branch amplitudes in V/m, optics convention: (-1)^k times the "
+        "conjugate of the kernel's DFT samples, k the frequency bin; column c holds "
+        "the physical transverse wavevector q_c"
     )
     assert attributes["transverse_spectral_axis"] == (
         "physical q_x, q_y of the column (x fastest; the stored axes are the kernel's, "
@@ -375,6 +615,14 @@ def test_crystal_file_attributes_are_self_describing(tmp_path):
         "mask_warning",
         "medium/d_lab",
         "longitudinal_feedback_n2",
+        "synthesis/omega",
+        "synthesis/n_t",
+        "synthesis/dt",
+        "synthesis/t_first",
+        "synthesis/t_origin",
+        "synthesis/x",
+        "synthesis/y",
+        "synthesis/recipe",
     ):
         assert name in datasets, name
     for name, (units, description, _) in datasets.items():
@@ -384,6 +632,9 @@ def test_crystal_file_attributes_are_self_describing(tmp_path):
     assert datasets["k_z"][0] == "rad/m"
     assert datasets["column_weight"][0] == "m"
     assert datasets["medium/d_lab"][0] == "m/V"
+    assert datasets["synthesis/omega"][0] == "rad/s"
+    assert datasets["synthesis/omega"][2] == (GRID.n_omega,)
+    assert datasets["synthesis/dt"][0] == datasets["synthesis/t_first"][0] == "s"
     assert datasets["field_map"][2] == (16, 3, 2, GRID.n_omega)
     assert np.array_equal(field_map, np.asarray(metadata.crystal["field_map"]))  # type: ignore[index]
 
