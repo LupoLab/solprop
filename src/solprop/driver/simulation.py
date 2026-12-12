@@ -43,6 +43,13 @@ from solprop.coupling import (
     InputPort,
     PlaneBasis,
 )
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalLaunch,
+    CrystalMedium,
+    CrystalOrientation,
+    CrystalThresholds,
+)
 from solprop.driver.defaults import (
     DEFAULT_ATOL,
     INTERIOR_LAUNCH_NOISE,
@@ -88,6 +95,7 @@ from solprop.driver.resume import (
     _start,
     _validate_resume,
 )
+from solprop.driver.routes import crystal as crystal_route
 from solprop.driver.routes.general import (
     GAS_KEYWORD_DEFAULTS,
     _from_general,
@@ -162,7 +170,14 @@ from solprop.exceptions import (
     StopRequested,
 )
 from solprop.gasflow import VacuumEnd
-from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
+from solprop.grid import (
+    FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    RadialGrid,
+    TimeGrid,
+)
 from solprop.linear import Frame
 from solprop.log import (
     DEFAULT_PROGRESS_PERIOD,
@@ -238,6 +253,7 @@ logger = logging.getLogger(__name__)
 _FIXED_INPUTS: Final = frozenset(
     {
         "configuration",
+        "crystal",
         "frame",
         "general",
         "grid",
@@ -381,6 +397,9 @@ class Simulation(Displayed):
         manifest with every optmat-backed object the run carries.
         The objects themselves are taken as they are: the ``from_*`` constructors
         resolve the built-in materials under the selection. ``None`` records none.
+    crystal : solprop.driver.routes.crystal.CrystalSpec or None, optional
+        A χ⁽²⁾ crystal run's specification, built by :meth:`from_crystal`; its
+        `initial` is the spec's launch and no other route's argument is given.
 
     Raises
     ------
@@ -424,7 +443,7 @@ class Simulation(Displayed):
         grid: TimeGrid,
         modes: Mode | Sequence[Mode],
         responses: Sequence[object],
-        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray,
+        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CrystalLaunch,
         *,
         settings: SimulationSettings,
         initial_z: float = 0.0,
@@ -440,9 +459,24 @@ class Simulation(Displayed):
         wall: CoherentWall | None = None,
         taper_coupling: bool = True,
         materials: MaterialSelection | None = None,
+        crystal: crystal_route.CrystalSpec | None = None,
     ) -> None:
         """Adopt the physics objects and the settings; translate nothing yet."""
-        _refuse_plane_wave(spatial_grid, "spatial_grid")
+        self._crystal = crystal_route.check_crystal(
+            crystal,
+            initial,
+            spatial_grid,
+            modes=bool(modes),
+            responses=bool(tuple(responses)),
+            initial_z=initial_z != 0.0,
+            noise=noise is not None or noise_resolution is not None,
+            profiles=bool(profiles),
+            spatial_grid=spatial_grid is not None or medium is not None,
+            frame=frame is not None,
+            general=general is not None or guide is not None,
+            wall=wall is not None,
+            materials=materials is not None,
+        )
         _check_selection_carrier(materials, grid.reference_wavelength)
         self._base_grid = grid
         declared = tuple(responses)
@@ -519,7 +553,7 @@ class Simulation(Displayed):
 
     def _built_input(
         self,
-        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray,
+        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CrystalLaunch,
         grid: TimeGrid,
         initial_z: float,
     ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
@@ -530,10 +564,12 @@ class Simulation(Displayed):
 
         - ``initial_z``: the launch position, m.
         - Returns: the spectrum, complex128, read-only and the simulation's own
-          (`_built`).
+          (`_built`); a crystal's realised launch, which its spec holds.
         """
+        if self._crystal is not None:
+            return self._crystal.launch_state.state
         if not isinstance(initial, SpatialPulse | SpatialPulseSum):
-            return _built(initial, grid)
+            return _built(cast("Pulse | np.ndarray", initial), grid)  # not a launch
         if self.spatial_grid is None or self.medium is None:
             msg = "a SpatialPulse requires spatial_grid and medium"
             raise DriverError(msg)
@@ -591,6 +627,8 @@ class Simulation(Displayed):
             replacement changes a setting other than the execution settings
             :attr:`settings` lists, naming them.
         """
+        if self._crystal is not None:
+            crystal_route.refuse_settings(settings)
         settings = _adopted(
             settings, entrance=float(self.initial_z), length=float(self.grid.length)
         )
@@ -681,8 +719,8 @@ class Simulation(Displayed):
     @property
     def initial(  # numpydoc ignore=RT01
         self,
-    ) -> Pulse | SpatialPulse | SpatialPulseSum | np.ndarray:
-        """The input as given: a pulse, or a read-only view of an array input."""
+    ) -> Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CrystalLaunch:
+        """The input as given: a pulse, a crystal launch, or a read-only array view."""
         return self._initial
 
     @property
@@ -752,8 +790,15 @@ class Simulation(Displayed):
         """The material selection the run records, or ``None``."""
         return self._materials
 
+    @property
+    def crystal(self) -> "crystal_route.CrystalSpec | None":  # numpydoc ignore=RT01
+        """The crystal, its grids, frame, thresholds and realised launch, or None."""
+        return self._crystal
+
     def _kind(self) -> str:
         """Return what kind of run this is, for printing."""
+        if self._crystal is not None:
+            return crystal_route.crystal_kind_name(self._crystal.space)
         if self.spatial_grid is not None:
             return type(self.spatial_grid).__name__
         count = len(self.modes)
@@ -848,6 +893,13 @@ class Simulation(Displayed):
         >>> problem.shape, simulation.translate() is problem
         ((1, 1, 768), True)
         """
+        if self._problem is None and self._crystal is not None:
+            self._problem, self._request = crystal_route.crystal_translation(
+                self._crystal,
+                cast("FieldGrid", self.grid),
+                self._field0,
+                self.settings,
+            )
         if self._problem is None:
             settings = self.settings
             if (
@@ -990,6 +1042,8 @@ class Simulation(Displayed):
             For a hybrid planar run, whose slab columns are not exchanged in this
             release, or an interior entrance outside the run.
         """
+        if self._crystal is not None:
+            crystal_route.refuse_session_method("input_port")
         problem = self.translate()
         geometry = problem.transform.geometry
         kind = "multimode" if geometry is None else geometry.kind
@@ -1116,6 +1170,8 @@ class Simulation(Displayed):
             field, or the input is not linearly polarised at a Keldysh parameter
             above one there (SEP 3, D12).
         """
+        if self._crystal is not None:
+            crystal_route.refuse_session_method("with_input")
         if isinstance(noise, str) and noise != "keep":
             raise DriverError("noise must be keep, None, or a NoiseRealisation")
         _check_input_identity(input_identity, initial)
@@ -1227,7 +1283,7 @@ class Simulation(Displayed):
             updated._problem.validate_launch(updated._request)
         updated._mixture_selection = self._mixture_selection
         with _optmat.material_context(updated._material_log):
-            _check_rate_inputs(updated, updated.initial)
+            _check_rate_inputs(updated, cast("Pulse | np.ndarray", updated.initial))
         return updated
 
     def _launched(
@@ -1256,7 +1312,7 @@ class Simulation(Displayed):
 
     def _derived_configuration(
         self,
-        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray,
+        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CrystalLaunch,
         configuration: Mapping[str, object] | None,
         coupling: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
@@ -1345,8 +1401,10 @@ class Simulation(Displayed):
         Raises
         ------
         DriverError
-            If the run has a TDSE response.
+            If the run has a TDSE response, or is a crystal run.
         """
+        if self._crystal is not None:
+            crystal_route.refuse_session_method("runner")
         return SimulationRunner(self)
 
     def _drop_recipe(self, reason: str) -> None:
@@ -1399,6 +1457,8 @@ class Simulation(Displayed):
             If there is no mixture declaration, or labels, species or unsupported
             mode geometries differ.
         """
+        if self._crystal is not None:
+            crystal_route.refuse_session_method("with_mixture")
         old = _simulation_mixture(self)
         if old.labels != mixture.labels:
             raise DriverError(
@@ -1586,6 +1646,9 @@ class Simulation(Displayed):
                 frame=self.frame,
                 noise_resolution=self.noise_resolution,
                 defaults=self.settings.defaults_resolution(),
+                crystal=None
+                if self._crystal is None
+                else crystal_route.record(self._crystal, self.translate(), self.grid),
             )
 
     def material_manifest(self) -> MaterialManifest:
@@ -1753,6 +1816,9 @@ class Simulation(Displayed):
             if isinstance(space, RadialGrid)
             else None
         )
+        if self._crystal is not None:
+            # A crystal run's statistics weigh its columns (SEP 8 section 6.5).
+            columns = crystal_route.monitor_columns(self.translate())
         monitor = BoundaryMonitor.build(
             self.grid,
             rate,
@@ -2063,6 +2129,8 @@ class Simulation(Displayed):
                     restoration=restoration or None,
                     # Allowed only by resume="interpolated"; the record says where.
                     interpolated_resume=state is not None and state.interpolated,
+                    # The level the record holds, from the same spec.
+                    **crystal_route.run_options(self._crystal),
                 )
             except StopRequested as error:
                 # A stop raised by another run's flag is that run's to catch. The run's
@@ -2214,6 +2282,140 @@ class Simulation(Displayed):
             return noise, redraw
         redraw = _spatial_draw(noise.model, self, medium)
         return redraw(noise.seed), redraw
+
+    @classmethod
+    @_one_material_context
+    def from_crystal(
+        cls,
+        grid: TimeGrid,
+        space: PlaneWaveGrid | LineGrid | FreeGrid,
+        medium: CrystalMedium,
+        orientation: CrystalOrientation,
+        launch: CrystalLaunch,
+        *,
+        thresholds: CrystalThresholds,
+        settings: SimulationSettings,
+        mask_warning: float | None,
+        launch_budget: float,
+        frame: CrystalFrame | None = None,
+        absorber: Absorber | Literal[False] | None = None,
+        absorber_scheme: AbsorberScheme | None = None,
+        spatial_absorber: SpatialAbsorber | Literal[False] | None = None,
+        boundary_check: BoundaryCheck | None = DEFAULT_BOUNDARY_CHECK,
+    ) -> "Simulation":
+        """Build a χ⁽²⁾ crystal run on a plane wave, a line or a Cartesian grid (SEP 8).
+
+        Each transverse-spectral sample carries two forward branch amplitudes,
+        equal-flux V/m, slow branch first. The transverse grid sets the measure of
+        every energy: J/m^2 on a :class:`~solprop.grid.PlaneWaveGrid`, J/m (per metre
+        of y) on a :class:`~solprop.grid.LineGrid`, J on a
+        :class:`~solprop.grid.FreeGrid`. No threshold has a default (SEP 8 Appendix E
+        is open). The grid's degeneracy cone must keep every optic axis outside it by
+        the angular margin; a launch refused for one is reported with the cutoff
+        fraction or spacing that would clear it (the manual's crystal page).
+
+        Parameters
+        ----------
+        grid : solprop.grid.FieldGrid
+            The field grid; an envelope grid waits for SEP 8 Phase 2.
+        space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
+            The transverse grid.
+        medium, orientation : solprop.crystal.CrystalMedium, CrystalOrientation
+            The crystal, with no ``chi3``, and its rotation to the laboratory.
+        launch : solprop.crystal.CrystalLaunch
+            Temporal pulses on the plane wave, spatial beams otherwise.
+        thresholds : solprop.crystal.CrystalThresholds
+            Every threshold of SEP 8 Appendix E.
+        settings : SimulationSettings
+            With ``backend="numpy_ref"`` and ``controller=PIController(...)``; the
+            settings the route does not take left at their defaults.
+        mask_warning : float or None
+            The share of a plane's energy off the sample mask above which the run
+            warns, finite and positive, or ``None``; its record keeps the same value.
+        launch_budget : float
+            The share of a launch member's field norm, in ``[0, 1)``, that may lie off
+            the mask or outside the product box, zeroed and not made up
+            (:func:`~solprop.translate.crystal_launch.crystal_launch_state`).
+        frame : solprop.crystal.CrystalFrame or None, optional
+            The moving frame. None takes the branch of a launch of one labelled member
+            at the grid's reference wavelength. A labelled launch along a biaxial
+            principal axis names its plane here (``plane_normal_axis``).
+        absorber, absorber_scheme, spatial_absorber, boundary_check : optional
+            As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`;
+            the plane wave takes no spatial absorber.
+
+        Returns
+        -------
+        Simulation
+            The run, untranslated; :meth:`with_input`, :meth:`with_mixture` and
+            :meth:`input_port` are refused on it in SEP 8 Phase 1.
+
+        Raises
+        ------
+        DriverError
+            Before any table is built: the native backend (``"auto"`` resolves to
+            it), a missing or defaulted controller, settings resolved for another
+            route, a multistep integrator, a setting the route does not take (the
+            polarisation taper among them), ``chi3``, a plane-wave spatial absorber,
+            an envelope, radial or planar grid, a missing frame, a bad
+            `mask_warning`; then an optic axis inside the cone.
+        TranslationError, CrystalError
+            As :func:`~solprop.translate.crystal_launch.crystal_launch_state`.
+
+        Examples
+        --------
+        A 1 J/m^2, 30 fs pulse on the ordinary branch of a plane wave:
+
+        >>> import numpy as np
+        >>> from solprop.crystal import (
+        ...     CrystalLaunch, CrystalMedium, CrystalOrientation, CrystalThresholds)
+        >>> from solprop.driver import Simulation, SimulationSettings
+        >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+        >>> from solprop.physdata import SellmeierGlass
+        >>> from solprop.pulses import GaussianPulse
+        >>> from solprop.stepper import PIController
+        >>> def constant(n):
+        ...     return SellmeierGlass(
+        ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+        ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+        >>> medium = CrystalMedium.uniaxial(
+        ...     ordinary=constant(1.66), extraordinary=constant(1.55),
+        ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+        ...     symmetry_tolerance=0.0)
+        >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+        ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+        ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+        ...     sign_bound=0.5, product_margin=0.5)
+        >>> simulation = Simulation.from_crystal(
+        ...     FieldGrid.from_limits(1e-4, 1030e-9, (5e-7, 2e-6), 1e-13),
+        ...     PlaneWaveGrid(), medium, CrystalOrientation.from_wave_normal(0.4, 0.0),
+        ...     CrystalLaunch.ordinary(
+        ...         GaussianPulse(wavelength=1030e-9, fwhm=30e-15, energy=1.0)),
+        ...     thresholds=thresholds,
+        ...     settings=SimulationSettings(  # an illustrative tolerance
+        ...         backend="numpy_ref", controller=PIController(rtol=1e-6, atol=0.0)),
+        ...     mask_warning=1e-3,  # illustrative
+        ...     launch_budget=1e-6)  # illustrative
+        >>> simulation
+        Simulation(FieldGrid(...), plane-wave crystal, responses=[], backend=numpy_ref)
+        """
+        return crystal_route.from_crystal_body(
+            cls,
+            grid,
+            space,
+            medium,
+            orientation,
+            launch,
+            thresholds=thresholds,
+            settings=settings,
+            mask_warning=mask_warning,
+            launch_budget=launch_budget,
+            frame=frame,
+            absorber=absorber,
+            absorber_scheme=absorber_scheme,
+            spatial_absorber=spatial_absorber,
+            boundary_check=boundary_check,
+        )
 
     @classmethod
     @_one_material_context

@@ -1,0 +1,968 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The crystal route's constructor body and translation (SEP 8 section 5).
+
+:meth:`solprop.driver.simulation.Simulation.from_crystal` builds a χ⁽²⁾ crystal run
+here: :func:`from_crystal_body` refuses by name what the crystal route does not take,
+resolves the frame, the statistics and the boundaries, realises the launch
+(:func:`~solprop.translate.crystal_launch.crystal_launch_state`) and builds the
+simulation around a :class:`CrystalSpec`; :func:`crystal_translation` maps the
+settings onto :func:`~solprop.translate.crystal_assembly.assemble_crystal`.
+:func:`cone_report` states the degeneracy cone a grid admits against the crystal's
+optic axes, with the cutoff fraction and the spacing that would clear the nearest one
+(SEP 8 section 4.5): a launch refused for an optic axis inside the cone is re-raised
+with those numbers. Layer D of ``docs/dev/architecture.md`` section 3.
+"""
+
+import dataclasses
+import logging
+import math
+import numbers
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final, Literal, cast
+
+import numpy as np
+
+from solprop.boundaries import Absorber, SpatialAbsorber
+from solprop.constants import C
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalMedium,
+    CrystalOrientation,
+    CrystalThresholds,
+    optic_axes,
+)
+from solprop.crystal.launch import CrystalLaunch
+from solprop.driver.crystal_record import crystal_record
+from solprop.driver.routes.spatial import (
+    _refuse_plane_wave,
+    _transverse_specification,
+)
+from solprop.driver.settings import (
+    SimulationSettings,
+    _adopted,
+    _same_setting,
+    _scheme,
+    _spatial_default,
+    _spatial_settings,
+)
+from solprop.exceptions import CrystalError, DriverError
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.monitor import BoundaryCheck
+from solprop.stats import default_spec
+from solprop.stepper.controller import PIController
+from solprop.stepper.multistep import Multistep
+from solprop.stepper.runge_kutta import RungeKutta
+from solprop.stepper.tableau import DOPRI5
+from solprop.translate.crystal import degeneracy_cone
+from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_launch import (
+    LaunchState,
+    _principal_band,
+    crystal_launch_state,
+)
+from solprop.translate.masks import AbsorberScheme
+from solprop.translate.problem import PropagationProblem, Translation
+from solprop.translate.routes import crystal_tables_of
+
+if TYPE_CHECKING:
+    from solprop.driver.simulation import Simulation
+
+__all__ = [
+    "ConeReport",
+    "CrystalSpec",
+    "check_crystal",
+    "cone_report",
+    "crystal_kind_name",
+    "crystal_translation",
+    "from_crystal_body",
+    "monitor_columns",
+    "record",
+    "refuse_session_method",
+    "refuse_settings",
+    "run_options",
+]
+
+logger = logging.getLogger(__name__)
+
+_KIND_NAMES: Final = {
+    PlaneWaveGrid: "plane-wave crystal",
+    LineGrid: "line crystal",
+    FreeGrid: "Cartesian crystal",
+}
+"""The name of each crystal kind, as the translation's route names it."""
+
+_ENERGY_UNITS: Final = {
+    "plane-wave crystal": "J/m^2",
+    "line crystal": "J/m",
+    "Cartesian crystal": "J",
+}
+"""The unit of a crystal run's energies on each kind: a fluence, per metre of y, J."""
+
+_UNTAKEN: Final[Mapping[str, tuple[object, str]]] = {
+    "stretch": (None, "the crystal translation lands with the stepper's own stretch"),
+    "interval_cap": (None, "the crystal operator is constant along z"),
+    "interpolate_planes": (False, "the crystal translation lands on every plane"),
+    "step_planes": (0, "the crystal translation saves the requested planes alone"),
+    "density": (None, "a crystal has no number density"),
+    "shock": (True, "the crystal prefactor keeps its whole frequency dependence"),
+    "prefactor_index": (None, "the crystal prefactor is the route's own"),
+    "quadrature": (None, "a crystal has no modal transform"),
+    "components": (None, "a crystal has no modal transform"),
+    "ionisation_field_range": (None, "a crystal has no ionisation"),
+    "polarisation_taper": (
+        False,
+        "the polarisation taper is refused in a crystal (SEP 8 section 6.7, V-E4)",
+    ),
+    "evanescent_rate": (None, "the crystal route fixes its evanescent rate"),
+    "adiabatic_accuracy": (None, "a crystal does not vary along z"),
+    "tdse_execution": (None, "a crystal has no TDSE response"),
+}
+"""The settings the crystal translation does not take: their defaults, and why.
+
+Each must be left at its default, or :func:`from_crystal_body` refuses it by name
+rather than dropping it."""
+
+_NO_TOLERANCE = (
+    "the crystal route has no qualified tolerance yet (SEP 8 Q9): give "
+    "SimulationSettings(controller=PIController(rtol=..., atol=...)); under a fixed "
+    "schedule it is recorded and does not step"
+)
+
+
+@dataclass(frozen=True, eq=False)
+class CrystalSpec:
+    """What a crystal simulation is built from beside its time grid and settings.
+
+    Held by a :class:`~solprop.driver.simulation.Simulation` built with
+    :meth:`~solprop.driver.simulation.Simulation.from_crystal`, which reads its
+    translation, record and run from it. Compares by identity.
+
+    Attributes
+    ----------
+    space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
+        The transverse grid.
+    medium : solprop.crystal.CrystalMedium
+        The crystal.
+    orientation : solprop.crystal.CrystalOrientation
+        The rotation from its principal frame to the laboratory.
+    frame : solprop.crystal.CrystalFrame
+        The moving frame, as given or defaulted.
+    thresholds : solprop.crystal.CrystalThresholds
+        The thresholds of SEP 8 Appendix E, every one stated.
+    launch : solprop.crystal.CrystalLaunch
+        The launch as described.
+    spatial_absorber : solprop.boundaries.SpatialAbsorber or None
+        The transverse boundary the translation resolves: ``None`` on the plane wave
+        and for no ramp.
+    launch_state : solprop.translate.crystal_launch.LaunchState
+        The realised launch: the branch amplitudes the run starts from, read-only,
+        with the removed share and the projection's condition number.
+    mask_warning : float or None
+        The mask-share warning level the run and its record use, finite and
+        positive, or ``None`` for no warning.
+    launch_budget : float
+        The share of a launch member's field norm that may be zeroed off the mask
+        or outside the product box, as stated.
+    """
+
+    space: PlaneWaveGrid | LineGrid | FreeGrid
+    medium: CrystalMedium
+    orientation: CrystalOrientation
+    frame: CrystalFrame
+    thresholds: CrystalThresholds
+    launch: CrystalLaunch
+    spatial_absorber: SpatialAbsorber | None
+    launch_state: LaunchState
+    mask_warning: float | None
+    launch_budget: float
+
+
+@dataclass(frozen=True)
+class ConeReport:
+    """The degeneracy cone a grid admits, against the crystal's optic axes.
+
+    Every angle is in rad, measured from the laboratory ``z`` axis; an optic axis is a
+    line, so its angle lies in ``[0, pi / 2]``.
+
+    Attributes
+    ----------
+    cone : float
+        The half-angle :func:`~solprop.translate.crystal.degeneracy_cone` returns,
+        the lesser of the two terms below.
+    grid_term : float
+        ``arcsin(min(1, q_max c / (n_lo omega_lo)))``: every wave normal the grid
+        holds, ``q_max`` its corner and ``omega_lo`` the lowest active frequency.
+    mask_term : float
+        ``arccos(min(1, cutoff_fraction / n_hi))``: every wave normal on the mask.
+    axes : tuple
+        Per optic axis: its laboratory direction at the band sample where it lies
+        nearest ``z`` (a unit vector), that least angle over the band samples, the
+        sample's frequency in rad/s, and its clearance, the angle less the cone and
+        the angular margin. The degeneracy check refuses a clearance of zero or less.
+    cutoff_to_clear : float or None
+        ``n_hi cos(angle - angular_margin)`` for the nearest axis: a cutoff fraction
+        above it keeps the mask term clear of the axis. ``None`` when the axis lies
+        within the margin of ``z``, where no cutoff fraction clears it.
+    spacing_to_clear : tuple of float or None
+        The transverse spacings, m, ``(x, y)``, above which the grid term clears the
+        nearest axis, scaled together from the grid's own (``0.0`` for an axis the
+        grid does not sample: the plane wave's two, a line's ``y``). ``None`` when
+        no spacing clears it.
+    gauge_tilt_limit : float
+        ``arccos(sign_bound)``: the gauge's sign rule refuses an in-plane branch
+        tilted beyond about this angle (SEP 8 section 6.3 part 4).
+    gauge_cutoff : float
+        ``n_hi sign_bound``: a cutoff fraction at or above it keeps the cone inside
+        that limit in principal-plane geometry.
+
+    Examples
+    --------
+    See :func:`cone_report`.
+    """
+
+    cone: float
+    grid_term: float
+    mask_term: float
+    axes: tuple[tuple[tuple[float, float, float], float, float, float], ...]
+    cutoff_to_clear: float | None
+    spacing_to_clear: tuple[float, float] | None
+    gauge_tilt_limit: float
+    gauge_cutoff: float
+
+
+def crystal_kind_name(space: PlaneWaveGrid | LineGrid | FreeGrid) -> str:
+    """Return the name of the crystal kind a transverse grid makes.
+
+    Parameters
+    ----------
+    space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
+        The transverse grid.
+
+    Returns
+    -------
+    str
+        ``"plane-wave crystal"``, ``"line crystal"`` or ``"Cartesian crystal"``, as
+        :func:`solprop.translate.routes.route_name` names the translated route.
+
+    Examples
+    --------
+    >>> from solprop.driver.routes.crystal import crystal_kind_name
+    >>> from solprop.grid import LineGrid, PlaneWaveGrid
+    >>> crystal_kind_name(PlaneWaveGrid()), crystal_kind_name(LineGrid(3e-4, 16))
+    ('plane-wave crystal', 'line crystal')
+    """
+    for kind, name in _KIND_NAMES.items():
+        # LineGrid before FreeGrid, its base: the table's order.
+        if isinstance(space, kind):
+            return name
+    msg = (
+        "space must be a PlaneWaveGrid, LineGrid or FreeGrid, got "
+        f"{type(space).__name__}"
+    )
+    raise DriverError(msg, parameter="space")
+
+
+def cone_report(
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | LineGrid | FreeGrid,
+    *,
+    thresholds: CrystalThresholds,
+) -> ConeReport:
+    r"""Return the degeneracy cone a grid admits and the clearance of each optic axis.
+
+    The cone is :func:`~solprop.translate.crystal.degeneracy_cone` over the active
+    band of `grid`, with ``n_lo`` and ``n_hi`` the least and greatest principal index
+    over its ``n_band_samples`` equally spaced samples, as the run's tables take it
+    (SEP 8 section 4.5). Each optic axis is taken at those samples alone; the
+    degeneracy check also searches between them, so it can refuse an axis whose
+    clearance here is positive.
+
+    For the nearest axis, at angle :math:`\theta` and margin :math:`m`, the cone
+    clears it when :math:`\theta_c<\theta-m`: through the mask term when the cutoff
+    fraction exceeds :math:`n_{hi}\cos(\theta-m)`, or through the grid term when the
+    corner :math:`q_{\max}<n_{lo}\,\omega_{lo}\sin(\theta-m)/c`, that is when every
+    transverse spacing is scaled up by :math:`q_{\max}c/(n_{lo}\,\omega_{lo}
+    \sin(\theta-m))`.
+
+    Parameters
+    ----------
+    medium : solprop.crystal.CrystalMedium
+        The crystal, whose models must cover the active band.
+    orientation : solprop.crystal.CrystalOrientation
+        The rotation from its principal frame to the laboratory.
+    grid : solprop.grid.TimeGrid
+        The run's time grid; its active bins set the band.
+    space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
+        The transverse grid.
+    thresholds : solprop.crystal.CrystalThresholds
+        The run's thresholds: `cutoff_fraction`, `angular_margin`,
+        `n_band_samples` and `sign_bound` are read.
+
+    Returns
+    -------
+    ConeReport
+        The cone, its terms, each axis's clearance and the remedies.
+
+    Raises
+    ------
+    CrystalError
+        If the crystal is isotropic at a band sample (every direction is an optic
+        axis), or the band is outside a model's range.
+    TranslationError
+        As :func:`~solprop.translate.crystal.degeneracy_cone`, where the grid reaches
+        grazing incidence.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import CrystalMedium, CrystalOrientation, CrystalThresholds
+    >>> from solprop.driver.routes.crystal import cone_report
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.66), extraordinary=constant(1.55),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (4e-7, 2e-6), 200e-15)
+    >>> report = cone_report(
+    ...     medium, CrystalOrientation.from_wave_normal(np.radians(29.0), 0.0), grid,
+    ...     LineGrid(64e-6, 64), thresholds=thresholds)
+    >>> round(report.cone, 3), round(report.axes[0][1], 3), report.axes[0][3] < 0
+    (0.668, 0.506, True)
+    >>> round(report.cutoff_to_clear, 3), round(report.spacing_to_clear[0] * 1e6, 2)
+    (1.49, 2.81)
+    """
+    band, n_low, n_high = _principal_band(medium, grid, thresholds.n_band_samples)
+    omega_low = float(band[0])
+    cone = degeneracy_cone(
+        medium,
+        orientation,
+        space,
+        omega_low=omega_low,
+        omega_high=float(band[-1]),
+        thresholds=thresholds,
+    )
+    corner = math.hypot(np.max(np.abs(space.k_x)), np.max(np.abs(space.k_y)))
+    margin = thresholds.angular_margin
+    axes = _axis_angles(medium, orientation, band, cone + margin)
+    nearest = min(axes, key=lambda axis: axis[3])
+    clear = nearest[1] - margin
+    cutoff = spacing = None
+    if clear > 0.0:
+        cutoff = n_high * math.cos(clear)
+        scale = corner * C / (n_low * omega_low * math.sin(clear))
+        spacing = cast(
+            "tuple[float, float]", tuple(scale * one for one in _spacings(space))
+        )
+    return ConeReport(
+        cone=cone,
+        grid_term=math.asin(min(1.0, corner * C / (n_low * omega_low))),
+        mask_term=math.acos(min(1.0, thresholds.cutoff_fraction / n_high)),
+        axes=axes,
+        cutoff_to_clear=cutoff,
+        spacing_to_clear=spacing,
+        gauge_tilt_limit=math.acos(thresholds.sign_bound),
+        gauge_cutoff=n_high * thresholds.sign_bound,
+    )
+
+
+def _axis_angles(
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    band: np.ndarray,
+    limit: float,
+) -> tuple[tuple[tuple[float, float, float], float, float, float], ...]:
+    """Return each optic axis's least angle from z over the band samples.
+
+    - ``limit``: the cone plus the angular margin, rad, which the clearance subtracts.
+    - Returns: per axis (as :func:`~solprop.crystal.optic_axes` orders them), its
+      laboratory direction, angle and frequency there, and its clearance.
+    """
+    rotation = np.asarray(orientation.rotation)
+    found: list[list[tuple[float, float, np.ndarray]]] = []
+    for omega, principal in zip(band, medium.principal_permittivity(band), strict=True):
+        for index, axis in enumerate(optic_axes(principal)):
+            laboratory = rotation @ axis
+            angle = math.acos(min(1.0, abs(float(laboratory[2]))))
+            if index == len(found):
+                found.append([])
+            found[index].append((angle, float(omega), laboratory))
+    report = []
+    for samples in found:
+        angle, omega, laboratory = min(samples, key=lambda sample: sample[0])
+        direction = cast(
+            "tuple[float, float, float]", tuple(float(one) for one in laboratory)
+        )
+        report.append((direction, angle, omega, angle - limit))
+    return tuple(report)
+
+
+def _spacings(space: PlaneWaveGrid | FreeGrid) -> tuple[float, float]:
+    """Return a grid's node spacings in x and y, m; 0.0 for an axis it lacks."""
+    if isinstance(space, PlaneWaveGrid):
+        return 0.0, 0.0
+    return tuple(  # pyright: ignore[reportReturnType] - two axes
+        float(axis[1] - axis[0]) if axis.size > 1 else 0.0
+        for axis in (space.x, space.y)
+    )
+
+
+def _cone_refusal(
+    error: CrystalError,
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    *,
+    thresholds: CrystalThresholds,
+) -> DriverError | None:
+    """Return a refusal of an optic axis inside the cone, with its remedies, or None.
+
+    ``None`` when no axis at the band samples has a clearance of zero or less, or the
+    report cannot be formed (an isotropic crystal): the original error then stands.
+    """
+    try:
+        report = cone_report(medium, orientation, grid, space, thresholds=thresholds)
+    except CrystalError:
+        return None
+    direction, angle, omega, clearance = min(report.axes, key=lambda axis: axis[3])
+    if clearance > 0.0:
+        return None
+    text = (
+        f"{error}; on this grid the degeneracy cone is {report.cone:.4g} rad (grid "
+        f"term {report.grid_term:.4g} rad, mask term {report.mask_term:.4g} rad), and "
+        f"the optic axis along {_vector(direction)} lies {angle:.4g} rad from z at "
+        f"omega = {omega:.4g} rad/s, a clearance of {clearance:.4g} rad after "
+        f"angular_margin = {thresholds.angular_margin!r} rad: "
+    )
+    if report.cutoff_to_clear is None or report.spacing_to_clear is None:
+        text += (
+            "no cutoff fraction or spacing clears an axis that close to z; choose "
+            "another orientation"
+        )
+    else:
+        spacing_x, spacing_y = report.spacing_to_clear
+        coarser = f"{spacing_x * 1e6:.3g} um in x" + (
+            f" and {spacing_y * 1e6:.3g} um in y" if spacing_y > 0.0 else ""
+        )
+        text += (
+            f"raise cutoff_fraction above {report.cutoff_to_clear:.4g} "
+            "(cutoff_fraction_for_angle computes one from an angle), or coarsen the "
+            f"transverse spacing above {coarser}; keep cutoff_fraction at or above "
+            f"n_hi sign_bound = {report.gauge_cutoff:.4g} for the gauge's sign rule "
+            "(the manual's crystal page explains both)"
+        )
+    return DriverError(text, parameter="thresholds")
+
+
+def _vector(values: tuple[float, float, float]) -> str:
+    """Return a unit vector as a short tuple of rounded components."""
+    return "(" + ", ".join(f"{one:.4g}" for one in values) + ")"
+
+
+def _checked_level(mask_warning: object) -> float | None:
+    """Return the mask-share warning level as a float, or ``None``; refuse the rest."""
+    if mask_warning is None:
+        return None
+    if isinstance(mask_warning, numbers.Real) and not isinstance(mask_warning, bool):
+        level = float(mask_warning)
+        if math.isfinite(level) and level > 0.0:
+            return level
+    msg = f"mask_warning must be finite and positive, or None, got {mask_warning!r}"
+    raise DriverError(msg, parameter="mask_warning")
+
+
+def refuse_settings(settings: SimulationSettings) -> None:
+    """Refuse settings the crystal route cannot run, each by name (SEP 8 section 5.5).
+
+    Read on the settings as given, again on those the run finally uses, and on any
+    assigned to a crystal simulation, since a copy resolves defaults afresh. The
+    route's own row holds no tolerance, so a controller must be stated; settings
+    resolved for another route carry that route's defaults and are refused whole
+    rather than re-resolved.
+
+    Parameters
+    ----------
+    settings : SimulationSettings
+        The settings.
+
+    Raises
+    ------
+    DriverError
+        Naming the setting: settings resolved for another route, a missing or
+        defaulted controller, the native backend, a multistep integrator, or a
+        setting the crystal route does not take away from its default.
+    """
+    route = settings._route
+    if route not in {None, "crystal"}:
+        msg = (
+            f"settings resolved for the {route} route carry its defaults (its "
+            "integrator, tolerance and collar scheme); a crystal run takes settings "
+            "of its own: build a SimulationSettings for it"
+        )
+        raise DriverError(msg, parameter="settings")
+    if settings.controller is None:
+        raise DriverError(_NO_TOLERANCE, parameter="controller")
+    if settings.controller_defaulted:
+        msg = (
+            f"settings.controller is a route's default tolerance (rtol="
+            f"{settings.controller.rtol!r}), carried by a copy; {_NO_TOLERANCE}"
+        )
+        raise DriverError(msg, parameter="controller")
+    if settings.backend == "native":
+        msg = (
+            "the crystal route runs on numpy_ref only in SEP 8 Phase 1 (backend='auto',"
+            " the default, resolves to native): give SimulationSettings("
+            "backend='numpy_ref')"
+        )
+        raise DriverError(msg, parameter="backend")
+    if isinstance(settings.integrator, Multistep) and settings.integrator_named:
+        # An integrator left unnamed resolves to the crystal row's Runge-Kutta.
+        _refuse_multistep()
+    if route is None and settings.auto_init and settings.dz_init is not None:
+        # Adoption sets auto_init where dz_init was left None, and the crystal run
+        # then starts at the default first step; asked for beside a dz_init, the
+        # start-up rule would be dropped.
+        msg = (
+            "settings.auto_init = True asks for a start-up rule, which the crystal "
+            "translation lacks: it starts at dz_init (the default first step when "
+            "dz_init is None); leave auto_init False"
+        )
+        raise DriverError(msg, parameter="auto_init")
+    for name, (default, reason) in _UNTAKEN.items():
+        value = getattr(settings, name)
+        if not _same_setting(value, default):
+            msg = (
+                f"settings.{name} = {value!r} is not taken by the crystal route "
+                f"({reason}): leave it at {default!r}"
+            )
+            raise DriverError(msg, parameter=name)
+
+
+def _refuse_multistep() -> None:
+    """Refuse the multistep integrator, which numpy_ref does not run on a crystal."""
+    msg = (
+        "numpy_ref does not run the crystal route with a multistep integrator: give "
+        "integrator=RungeKutta() or LowStorageRungeKutta()"
+    )
+    raise DriverError(msg, parameter="integrator")
+
+
+def _refuse_inputs(
+    grid: TimeGrid,
+    space: object,
+    medium: CrystalMedium,
+    launch: object,
+    spatial_absorber: object,
+) -> None:
+    """Refuse a grid, a medium, a launch or a boundary the crystal route cannot take."""
+    if not isinstance(space, PlaneWaveGrid | FreeGrid):
+        msg = (
+            "space must be a PlaneWaveGrid, LineGrid or FreeGrid on the crystal route, "
+            f"got {type(space).__name__}"
+        )
+        raise DriverError(msg, parameter="space")
+    if not isinstance(grid, FieldGrid):
+        msg = (
+            f"the crystal route runs on a FieldGrid; an envelope grid "
+            f"({type(grid).__name__}) waits for SEP 8 Phase 2"
+        )
+        raise DriverError(msg, parameter="grid")
+    if medium.chi3 is not None:
+        msg = (
+            f"χ⁽³⁾ in a crystal waits for SEP 8 Phase 2: give a medium with chi3=None, "
+            f"got chi3={medium.chi3!r}"
+        )
+        raise DriverError(msg, parameter="medium")
+    if not isinstance(launch, CrystalLaunch):
+        msg = f"launch must be a CrystalLaunch, got {type(launch).__name__}"
+        raise DriverError(msg, parameter="launch")
+    if isinstance(space, PlaneWaveGrid) and isinstance(
+        spatial_absorber, SpatialAbsorber
+    ):
+        msg = (
+            "a spatial_absorber sets a transverse boundary, and the plane wave has no "
+            f"transverse axis: give none, got {spatial_absorber!r}"
+        )
+        raise DriverError(msg, parameter="spatial_absorber")
+
+
+def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructor is
+    cls: type["Simulation"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | LineGrid | FreeGrid,
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    launch: CrystalLaunch,
+    *,
+    thresholds: CrystalThresholds,
+    settings: SimulationSettings,
+    mask_warning: float | None,
+    launch_budget: float,
+    frame: CrystalFrame | None,
+    absorber: Absorber | Literal[False] | None,
+    absorber_scheme: AbsorberScheme | None,
+    spatial_absorber: SpatialAbsorber | Literal[False] | None,
+    boundary_check: BoundaryCheck | None,
+) -> "Simulation":
+    """Build a crystal simulation: the body of ``Simulation.from_crystal``.
+
+    In order: the refusals, before any table is built; the frame, defaulted to the
+    launch's branch at the grid's reference wavelength for a launch of one labelled
+    member; the statistics, ``default_spec("crystal")`` when the settings name none;
+    the boundary keywords, the default collars and the route's row; the launch's
+    realisation, a refusal of an optic axis inside the degeneracy cone re-raised with
+    :func:`cone_report`'s numbers; and the simulation.
+
+    Parameters
+    ----------
+    cls : type
+        :class:`~solprop.driver.simulation.Simulation`, or a subclass.
+    grid : solprop.grid.TimeGrid
+        The field grid.
+    space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
+        The transverse grid.
+    medium : solprop.crystal.CrystalMedium
+        The crystal, with no ``chi3``.
+    orientation : solprop.crystal.CrystalOrientation
+        The rotation from its principal frame to the laboratory.
+    launch : solprop.crystal.CrystalLaunch
+        The launch.
+    thresholds : solprop.crystal.CrystalThresholds
+        The thresholds of SEP 8 Appendix E, every one stated.
+    settings : SimulationSettings
+        The settings, with a stated controller.
+    mask_warning : float or None
+        The mask-share warning level, finite and positive, or ``None`` for none.
+    launch_budget : float
+        The launch's budget for content off the mask or outside the box, in
+        ``[0, 1)``: recorded in the run's configuration, as it sets the launch.
+    frame : solprop.crystal.CrystalFrame or None
+        The moving frame, or ``None`` for the default above.
+    absorber : solprop.boundaries.Absorber, False or None
+        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
+    absorber_scheme : {'nonlinear', 'split_step'} or None
+        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
+    spatial_absorber : solprop.boundaries.SpatialAbsorber, False or None
+        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
+    boundary_check : solprop.monitor.BoundaryCheck or None
+        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
+
+    Returns
+    -------
+    Simulation
+        The crystal simulation, untranslated.
+
+    Raises
+    ------
+    DriverError
+        As :meth:`~solprop.driver.simulation.Simulation.from_crystal` lists.
+    TranslationError
+        As :func:`~solprop.translate.crystal_launch.crystal_launch_state`.
+    CrystalError
+        As :func:`~solprop.translate.crystal.branch_tiles`, but for an optic axis
+        inside the cone, which is re-raised as a DriverError with its remedies.
+    """
+    _refuse_inputs(grid, space, medium, launch, spatial_absorber)
+    level = _checked_level(mask_warning)
+    refuse_settings(settings)
+    if isinstance(space, PlaneWaveGrid) and isinstance(
+        settings.spatial_absorber, SpatialAbsorber
+    ):
+        _refuse_inputs(grid, space, medium, launch, settings.spatial_absorber)
+    if frame is None:
+        label = launch.single_label
+        if label is None:
+            msg = (
+                f"a launch of {len(launch.members)} members, or of laboratory fields, "
+                "has no single branch to default the frame to (SEP 8 section 5.2): "
+                "give frame=CrystalFrame.branch(...) or CrystalFrame.direct(...)"
+            )
+            raise DriverError(msg, parameter="frame")
+        frame = CrystalFrame.branch(label, wavelength=grid.reference_wavelength)
+    if settings.stats is None:
+        settings = dataclasses.replace(settings, stats=default_spec("crystal"))
+    settings = settings.with_boundaries(
+        grid,
+        absorber=absorber,
+        absorber_scheme=absorber_scheme,
+        boundary_check=boundary_check,
+        spatial_absorber=spatial_absorber,
+    )
+    settings = _spatial_settings(_spatial_default(settings, grid), "crystal")
+    settings = _adopted(settings, entrance=0.0, length=float(grid.length))
+    refuse_settings(settings)
+    try:
+        realised = crystal_launch_state(
+            launch,
+            grid,
+            space,
+            medium,
+            orientation,
+            frame=frame,
+            thresholds=thresholds,
+            launch_budget=launch_budget,
+        )
+    except CrystalError as error:
+        refusal = _cone_refusal(
+            error, medium, orientation, grid, space, thresholds=thresholds
+        )
+        if refusal is None:
+            raise
+        raise refusal from error
+    realised.state.setflags(write=False)
+    kind = crystal_kind_name(space)
+    spec = CrystalSpec(
+        space=space,
+        medium=medium,
+        orientation=orientation,
+        frame=frame,
+        thresholds=thresholds,
+        launch=launch,
+        spatial_absorber=None
+        if isinstance(space, PlaneWaveGrid)
+        else _transverse_specification(settings.spatial_absorber, space),
+        launch_state=realised,
+        mask_warning=level,
+        launch_budget=float(launch_budget),
+    )
+    simulation = cls(
+        grid,
+        (),
+        (),
+        launch,
+        settings=settings,
+        configuration={
+            "energy_unit": _ENERGY_UNITS[kind],
+            "launch_budget": float(launch_budget),
+        },
+        crystal=spec,
+    )
+    logger.info(
+        "built a %s run of %d column(s); its construction report is "
+        "Simulation.crystal_report()",
+        kind,
+        space.n_columns,
+    )
+    return simulation
+
+
+def crystal_translation(
+    spec: CrystalSpec,
+    grid: FieldGrid,
+    field0: np.ndarray,
+    settings: SimulationSettings,
+) -> Translation:
+    """Translate a crystal simulation: its settings mapped onto ``assemble_crystal``.
+
+    Each setting the crystal translation takes is mapped as
+    :meth:`~solprop.driver.simulation.Simulation.translate` maps it for
+    :func:`~solprop.translate.assembly.assemble`: a ``RungeKutta()`` integrator as its
+    tableau, any other as the integrator beside DOPRI5; the collar scheme resolved;
+    the steps as adopted. The settings it does not take were refused when the
+    simulation was built.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The crystal, its grids, frame, thresholds and resolved transverse boundary.
+    grid : solprop.grid.FieldGrid
+        The field grid.
+    field0 : numpy.ndarray
+        The launch's branch amplitudes, complex128, ``(n_columns, 2, n_omega)``,
+        equal-flux V/m, kernel convention.
+    settings : SimulationSettings
+        The simulation's settings, adopted for the run.
+
+    Returns
+    -------
+    solprop.translate.problem.Translation
+        The problem and the request of a fresh run of it.
+    """
+    integrator = settings.integrator
+    runge_kutta = isinstance(integrator, RungeKutta)
+    return assemble_crystal(
+        grid,
+        spec.space,
+        spec.medium,
+        spec.orientation,
+        field0,
+        frame=spec.frame,
+        thresholds=spec.thresholds,
+        # The constructor refuses a missing controller and adopts the steps.
+        controller=cast("PIController", settings.controller),
+        save_planes=np.asarray(settings.save_planes),
+        dz_max=cast("float", settings.dz_max),
+        dz_init=cast("float", settings.dz_init),
+        dz_min=settings.dz_min,
+        schedule=settings.schedule,
+        integrator=None if runge_kutta else cast("Multistep", integrator),
+        tableau=integrator.tableau if isinstance(integrator, RungeKutta) else DOPRI5,
+        propagator_mode=settings.propagator_mode,
+        absorber=settings.absorber,
+        absorber_scheme=_scheme(settings),
+        spatial_absorber=spec.spatial_absorber,
+        stats_spec=settings.stats,
+    )
+
+
+def record(
+    spec: CrystalSpec, problem: PropagationProblem, grid: TimeGrid
+) -> dict[str, object]:
+    """Return a crystal run's record, with the warning level its run uses.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    problem : solprop.translate.problem.PropagationProblem
+        Its translated problem.
+    grid : solprop.grid.TimeGrid
+        Its field grid: the longitudinal-feedback estimate is taken at its
+        reference frequency.
+
+    Returns
+    -------
+    dict
+        :func:`~solprop.driver.crystal_record.crystal_record`'s record.
+    """
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None  # a crystal simulation translates to the crystal route
+    return crystal_record(
+        problem,
+        tables,
+        medium=spec.medium,
+        orientation=spec.orientation,
+        space=spec.space,
+        feedback_omega=2.0 * math.pi * C / grid.reference_wavelength,
+        mask_warning=spec.mask_warning,
+    )
+
+
+def run_options(spec: CrystalSpec | None) -> dict[str, float | None]:
+    """Return what a crystal run passes to ``run_problem`` beside other routes'.
+
+    Parameters
+    ----------
+    spec : CrystalSpec or None
+        The simulation's crystal, or ``None`` for another route.
+
+    Returns
+    -------
+    dict
+        ``{"mask_warning": level}`` for a crystal, the level :func:`record` keeps;
+        empty otherwise.
+    """
+    return {} if spec is None else {"mask_warning": spec.mask_warning}
+
+
+def monitor_columns(problem: PropagationProblem) -> np.ndarray:
+    """Return the column weights a crystal run's boundary monitor reads with.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated crystal problem.
+
+    Returns
+    -------
+    numpy.ndarray
+        The column weights, float64, ``(n_columns,)``: 1, m or m^2.
+    """
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None  # a crystal simulation translates to the crystal route
+    return np.asarray(tables.column_weight, dtype=np.float64)
+
+
+def refuse_session_method(method: str) -> None:
+    """Refuse a session method a crystal simulation does not offer in SEP 8 Phase 1.
+
+    Parameters
+    ----------
+    method : str
+        The method's name.
+
+    Raises
+    ------
+    DriverError
+        Always, naming the method.
+    """
+    msg = (
+        f"Simulation.{method} is not offered on the crystal route in SEP 8 Phase 1: "
+        "build a new simulation with Simulation.from_crystal"
+    )
+    raise DriverError(msg)
+
+
+def check_crystal(
+    crystal: CrystalSpec | None,
+    initial: object,
+    transverse: object,
+    **given: bool,
+) -> CrystalSpec | None:
+    """Refuse a simulation that mixes the crystal route's inputs with others'.
+
+    A crystal simulation takes its physics from its spec and its input from the
+    spec's launch; a :class:`~solprop.crystal.CrystalLaunch` and a
+    :class:`~solprop.grid.PlaneWaveGrid` run only there.
+
+    Parameters
+    ----------
+    crystal : CrystalSpec or None
+        The simulation's crystal, or ``None``.
+    initial : object
+        The simulation's input.
+    transverse : object
+        The simulation's ``spatial_grid`` argument.
+    **given : bool
+        Each other constructor argument by name, with whether it was set.
+
+    Returns
+    -------
+    CrystalSpec or None
+        `crystal`.
+
+    Raises
+    ------
+    DriverError
+        If a PlaneWaveGrid is given as the spatial grid or a CrystalLaunch without
+        a crystal, or a crystal with any other argument set or an input other than
+        its launch, naming them.
+    """
+    _refuse_plane_wave(transverse, "spatial_grid")
+    if crystal is None:
+        if isinstance(initial, CrystalLaunch):
+            msg = (
+                "a CrystalLaunch is launched into a crystal: build the run with "
+                "Simulation.from_crystal"
+            )
+            raise DriverError(msg, parameter="initial")
+        return None
+    named = sorted(name for name, value in given.items() if value)
+    if named:
+        msg = (
+            "a crystal simulation takes its physics from its CrystalSpec "
+            f"(Simulation.from_crystal): give no {', '.join(named)}"
+        )
+        raise DriverError(msg)
+    if initial is not crystal.launch:
+        msg = (
+            "a crystal simulation's input is its spec's launch, got "
+            f"{type(initial).__name__}"
+        )
+        raise DriverError(msg, parameter="initial")
+    return crystal

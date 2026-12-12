@@ -1,0 +1,908 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Simulation.from_crystal: the crystal route's entry point (SEP 8 section 5).
+
+Each kind runs and keeps its energy; the driver's translation is the assembly's own;
+every refusal is made by name before any table is built; the frame defaults to the
+launch's branch; the launch, its budget and the boundaries key the record; the run and
+its record share one warning level; the degeneracy cone's refusal names the cone and
+its remedies; and every public method of a crystal simulation works or refuses by name.
+
+The resolved beams lie on a 64-sample line (no Gaussian fits the 16-sample line's
+window and product box at the rounding budget) and, in the medium tier, on a 40 x 40
+Cartesian grid. Every grid built here has its degeneracy cone and the optic axis's
+clearance computed (``_assert_clear``). The tolerances, budgets and warning levels are
+test values: SEP 8 Appendix E sets none.
+"""
+
+import dataclasses
+import math
+import subprocess
+import sys
+import textwrap
+import warnings
+
+import jaxtyping
+import numpy as np
+import pytest
+
+from backends.crystal_cases import (
+    GRID,
+    LENGTH,
+    MEDIUM,
+    ORIENTATION,
+    TEST_THRESHOLDS,
+    WAVELENGTH,
+)
+from bounds import gamma
+from builders import biaxial_medium, uniaxial_medium
+from solprop import fourier
+from solprop.boundaries import SpatialAbsorber, absorber
+from solprop.constants import EPS0, C
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalLaunch,
+    CrystalOrientation,
+    CrystalThresholds,
+    frame_group_delay,
+)
+from solprop.driver import Simulation, SimulationSettings
+from solprop.driver.routes.crystal import (
+    cone_report,
+    crystal_kind_name,
+    crystal_translation,
+)
+from solprop.driver.settings import keyword_settings
+from solprop.exceptions import (
+    CrystalError,
+    DriverError,
+    PlaneNormalRequiredError,
+    TranslationError,
+)
+from solprop.grid import (
+    EnvelopeGrid,
+    FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    RadialGrid,
+)
+from solprop.modes.slab import PlanarGrid
+from solprop.output import open_file
+from solprop.physdata.mixtures import Mixture
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+from solprop.stats import StatsSpec, default_spec
+from solprop.stepper import PIController
+from solprop.stepper.multistep import Multistep
+from solprop.stepper.runge_kutta import RungeKutta
+from solprop.stepper.schedule import FixedSchedule
+from solprop.translate.crystal import degeneracy_cone
+from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_launch import cutoff_fraction_for_angle
+from solprop.translate.masks import build_masks
+from solprop.translate.routes import crystal_tables_of, route_name
+
+LINE = LineGrid(300e-6, 64)
+"""A 600 um line of 64 samples: spacing 9.4 um."""
+
+CARTESIAN = FreeGrid(300e-6, 40, 300e-6, 40)
+"""A 600 um square of 40 x 40 samples: spacing 15 um."""
+
+WAIST = 60e-6
+"""The beams' 1/e^2 intensity radius, m."""
+
+ENERGY = {"plane_wave": 1.0, "line": 1e-3, "cartesian": 1e-7}
+"""The requested energy of each kind: J/m^2, J/m and J (test values)."""
+
+STEPS = 8
+"""The fixed schedule's uniform steps over LENGTH."""
+
+BUDGET = 1e-6
+"""The launch budget (a test value): the 30 fs pulse leaks 1.9e-9 out of the band."""
+
+NO_TENSOR = uniaxial_medium(1.66, 1.55)
+"""MEDIUM's indices with no tensor: a linear run, whose energy only rounding moves."""
+
+
+def _assert_clear(space) -> None:
+    """The optic axis, 0.4 rad from z, clears the grid's cone by the margin."""
+    omega = GRID.omega[build_masks(GRID).active_mask]
+    cone = degeneracy_cone(
+        MEDIUM,
+        ORIENTATION,
+        space,
+        omega_low=float(np.min(omega)),
+        omega_high=float(np.max(omega)),
+        thresholds=TEST_THRESHOLDS,
+    )
+    assert 0.4 - cone - TEST_THRESHOLDS.angular_margin > 0.0
+
+
+def _settings(**overrides) -> SimulationSettings:
+    # Test values: a stated tolerance, recorded under the fixed schedule.
+    fields = {
+        "backend": "numpy_ref",
+        "controller": PIController(rtol=1e-6, atol=0.0),
+        "n_save": 2,
+        "schedule": FixedSchedule.uniform(0.0, LENGTH, LENGTH / STEPS),
+        "dz_init": LENGTH / STEPS,
+        "dz_max": LENGTH / STEPS,
+    }
+    fields.update(overrides)
+    return SimulationSettings(**fields)
+
+
+def _space(kind: str):
+    return {"plane_wave": PlaneWaveGrid(), "line": LINE, "cartesian": CARTESIAN}[kind]
+
+
+def _beam(kind: str, *, energy: float | None = None, t0: float = 0.0, **beam):
+    pulse = GaussianPulse(
+        wavelength=WAVELENGTH,
+        fwhm=30e-15,
+        energy=ENERGY[kind] if energy is None else energy,
+        t0=t0,
+    )
+    return pulse if kind == "plane_wave" else SpatialPulse(pulse, WAIST, **beam)
+
+
+def _simulation(kind: str = "plane_wave", launch=None, **keywords) -> Simulation:
+    space = _space(kind)
+    if kind != "plane_wave":
+        _assert_clear(space)
+    arguments = {
+        "thresholds": TEST_THRESHOLDS,
+        "settings": _settings(),
+        "mask_warning": 1e-3,  # a test value
+        "launch_budget": BUDGET,
+    }
+    arguments.update(keywords)
+    medium = arguments.pop("medium", MEDIUM)
+    return Simulation.from_crystal(
+        GRID,
+        space,
+        medium,
+        ORIENTATION,
+        CrystalLaunch.ordinary(_beam(kind)) if launch is None else launch,
+        **arguments,
+    )
+
+
+MIXTURE = Mixture.fill({"He": 1.0}, 1.0)
+"""A fill to offer with_mixture, which a crystal run refuses before reading it."""
+
+
+def _launched_energy(simulation: Simulation) -> float:
+    """``(eps0 c / 2) sum w_c w_b |a|^2`` of the launch, by fsum."""
+    assert simulation.crystal is not None
+    state = simulation.crystal.launch_state.state
+    weights = np.asarray(simulation.crystal.space.spectral_weights)[:, None, None]
+    temporal = fourier.energy_weights(GRID.n_omega, GRID.dt, kind="field")
+    return 0.5 * EPS0 * C * math.fsum((weights * temporal * np.abs(state) ** 2).ravel())
+
+
+@pytest.fixture
+def as_production():
+    """Call past the test session's annotation checks, as production calls.
+
+    The annotations name the grids, media and launches the constructor takes, so
+    under the runtime checks a wrong one stops at the signature; the refusal under
+    test is the one production meets.
+    """
+    disabled = jaxtyping.config.jaxtyping_disable
+    jaxtyping.config.update("jaxtyping_disable", True)
+    try:
+        yield
+    finally:
+        jaxtyping.config.update("jaxtyping_disable", disabled)
+
+
+@pytest.fixture
+def no_tables(monkeypatch):
+    """Fail if the launch is realised: a refusal must come before any table."""
+
+    def realised(*_args, **_kwargs):
+        raise AssertionError("a table was built before the refusal")
+
+    monkeypatch.setattr("solprop.driver.routes.crystal.crystal_launch_state", realised)
+
+
+@pytest.mark.parametrize(
+    "kind", ["plane_wave", "line", pytest.param("cartesian", marks=pytest.mark.medium)]
+)
+def test_from_crystal_runs_each_kind(kind):
+    # Medium tier for the Cartesian case: 4.4 s when written. With no tensor and the
+    # absorbers off, the run multiplies each sample by exp(D h), |.| = 1 on the mask:
+    # only rounding moves the energy statistic. Its first plane is the launch's own
+    # sum in another order (gamma of the samples); its last, after STEPS steps of
+    # six stages, is that to gamma of the samples times the stages (measured 4.4e-16
+    # at most when written).
+    simulation = _simulation(
+        kind, medium=NO_TENSOR, absorber=False, spatial_absorber=False
+    )
+    assert crystal_kind_name(_space(kind)) == simulation._kind()
+    output = simulation.run()
+    energy = np.asarray(output["stats/energy"])
+    launched = _launched_energy(simulation)
+    samples = _space(kind).n_columns * GRID.n_omega
+    assert abs(energy[0] - launched) <= gamma(samples) * launched
+    assert abs(energy[-1] - launched) <= gamma(6 * STEPS * samples) * launched
+    # The request less the removed share (the out-of-band leak on the plane wave).
+    share = simulation.crystal.launch_state.removed_share  # pyright: ignore[reportOptionalMemberAccess]
+    requested = fourier.energy_omega(
+        GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=ENERGY[kind]).build(
+            GRID
+        )[0, 0],
+        GRID.dt,
+        kind="field",
+    )
+    assert abs(launched - requested * (1 - share)) <= gamma(samples) * launched
+
+
+def test_from_crystal_conserves_energy_with_the_tensor():
+    # V-E5 at the interface, on the plane wave with the tensor (d22, d12 = d26): the
+    # drift is the stepper's error, falling about 2^6.5 from 8 to 16 steps when
+    # written (1.6e-3 and 1.7e-5 at 1e4 J/m^2, 1.7 % converted). A conservation
+    # defect would leave a floor: drift(16) <= drift(8) / 2^4 catches one, the
+    # two-level check the backend's V-E5 test makes (its bound is inline there).
+    drifts = []
+    for steps in (8, 16):
+        settings = _settings(
+            schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / steps),
+            dz_init=LENGTH / steps,
+            dz_max=LENGTH / steps,
+        )
+        launch = CrystalLaunch.ordinary(_beam("plane_wave", energy=1e4))
+        simulation = _simulation(
+            launch=launch, settings=settings, absorber=False, spatial_absorber=False
+        )
+        output = simulation.run()
+        energy = np.asarray(output["stats/energy"])
+        branch = np.asarray(output["stats/branch_energy"])
+        assert branch[-1, 1] > 1e-3 * energy[0]  # the tensor converts
+        drifts.append(abs(energy[-1] / energy[0] - 1.0))
+    assert drifts[1] <= drifts[0] / 2**4
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_from_crystal_translation_equals_assemble_crystal(kind):
+    # The driver maps its settings onto assemble_crystal: the same inputs straight
+    # into it give the same problem, to the bit.
+    simulation = _simulation(kind, frame=CrystalFrame.branch("slow", wavelength=8e-7))
+    problem = simulation.translate()
+    spec = simulation.crystal
+    assert spec is not None
+    settings = simulation.settings
+    direct, _ = assemble_crystal(
+        GRID,
+        _space(kind),
+        MEDIUM,
+        ORIENTATION,
+        spec.launch_state.state,
+        frame=CrystalFrame.branch("slow", wavelength=8e-7),
+        thresholds=TEST_THRESHOLDS,
+        controller=PIController(rtol=1e-6, atol=0.0),
+        save_planes=np.asarray(settings.save_planes),
+        dz_max=LENGTH / STEPS,
+        dz_init=LENGTH / STEPS,
+        dz_min=settings.dz_min,
+        schedule=settings.schedule,
+        absorber=settings.absorber,
+        absorber_scheme=settings.absorber_scheme or "nonlinear",
+        spatial_absorber=spec.spatial_absorber,
+        stats_spec=settings.stats,
+    )
+    assert np.array_equal(problem.initial.field0, direct.initial.field0)
+    assert np.array_equal(
+        np.asarray(problem.linear.phi_constant), np.asarray(direct.linear.phi_constant)
+    )
+    ours, theirs = crystal_tables_of(problem.route), crystal_tables_of(direct.route)
+    assert ours is not None and theirs is not None
+    assert np.array_equal(ours.field_map, theirs.field_map)
+    assert np.array_equal(ours.admitted, theirs.admitted)
+    assert ours.beta1 == theirs.beta1
+    assert crystal_translation is not None
+
+
+def _free_settings() -> SimulationSettings:
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (600e-9, 1.2e-6), 150e-15)
+    pulse = SpatialPulse(
+        GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=3e-9), 80e-6
+    )
+    free = Simulation.from_free(
+        grid,
+        RadialGrid(500e-6, 32),
+        SpatialMedium(material=1.0 + 0j),
+        [],
+        pulse,
+        settings=SimulationSettings(
+            controller=PIController(rtol=1e-6, atol=0.0), backend="numpy_ref"
+        ),
+    )
+    return free.settings
+
+
+def _capillary_settings() -> SimulationSettings:
+    capillary = Simulation.from_capillary(
+        125e-6,
+        0.1,
+        "He",
+        (0.8, 0.1),
+        wavelength=800e-9,
+        wavelength_limits=(150e-9, 2e-6),
+        trange=200e-15,
+        fwhm=10e-15,
+        energy=100e-6,
+        n_save=3,
+    )
+    return capillary.settings
+
+
+def _trap() -> SimulationSettings:
+    """Settings carrying a route's defaulted tolerance under the crystal's row."""
+    settings = keyword_settings(
+        "free", 1e-3, rtol=None, atol=0.0, dz_max=None, dz_init=None
+    )
+    return dataclasses.replace(settings, _route="crystal")
+
+
+@pytest.mark.usefixtures("no_tables")
+@pytest.mark.parametrize(
+    ("settings", "match"),
+    [
+        (lambda: _settings(backend="native"), "runs on numpy_ref only"),
+        (lambda: _settings(controller=None), "no qualified tolerance yet"),
+        (_trap, "a route's default tolerance"),
+        (_free_settings, "resolved for the radial route"),
+        (_capillary_settings, "resolved for the .* route"),
+        (
+            lambda: _settings(integrator=Multistep(order=4)),
+            "multistep integrator",
+        ),
+        # V-E4 (SEP 8 section 6.7): the polarisation taper is refused.
+        (lambda: _settings(polarisation_taper=True), "polarisation_taper = True"),
+        (lambda: _settings(shock=False), "settings.shock = False"),
+        (lambda: _settings(step_planes=2), "settings.step_planes = 2"),
+        (lambda: _settings(auto_init=True), "settings.auto_init = True"),
+    ],
+    ids=[
+        "native",
+        "no-controller",
+        "defaulted-controller",
+        "free-settings",
+        "capillary-settings",
+        "multistep",
+        "polarisation-taper",
+        "shock",
+        "step-planes",
+        "auto-init",
+    ],
+)
+def test_from_crystal_refuses_settings(settings, match):
+    with pytest.raises(DriverError, match=match):
+        _simulation(settings=settings())
+
+
+def test_from_crystal_refuses_auto_resolved_to_native(monkeypatch, no_tables):
+    # "auto", the default, resolves to the native backend where it is installed: the
+    # resolution is forced here, so the case runs where native is not installed.
+    monkeypatch.setattr(
+        "solprop.driver.settings.resolve_name",
+        lambda name: "native" if name == "auto" else name,
+    )
+    with pytest.raises(DriverError, match=r"backend='auto', the default, resolves"):
+        _simulation(settings=_settings(backend="auto"))
+
+
+def test_from_crystal_refuses_settings_assigned_later():
+    simulation = _simulation()
+    with pytest.raises(DriverError, match="polarisation_taper"):
+        simulation.settings = _settings(polarisation_taper=True)
+    with pytest.raises(DriverError, match="resolved for the radial route"):
+        simulation.settings = _free_settings()
+
+
+def test_every_setting_is_classified():
+    # Each field of SimulationSettings is taken by the crystal translation, read by
+    # the execution, or refused away from its default: none is dropped silently.
+    from solprop.driver.routes import crystal as route  # noqa: PLC0415
+
+    taken = {
+        "controller",
+        "save_planes",
+        "n_save",
+        "dz_max",
+        "dz_init",
+        "dz_min",
+        "schedule",
+        "integrator",
+        "propagator_mode",
+        "absorber",
+        "absorber_scheme",
+        "spatial_absorber",
+        "stats",
+        "auto_init",
+    }
+    execution = {
+        "backend",
+        "node_budget",
+        "resume_history",
+        "fields",
+        "field_planes",
+        "boundary_check",
+    }
+    names = {
+        one.name
+        for one in dataclasses.fields(SimulationSettings)
+        if not one.name.startswith("_") and one.init
+    }
+    refused = set(route._UNTAKEN)
+    unclassified = names - taken - execution - refused
+    assert not unclassified, unclassified
+    assert not (refused & (taken | execution))
+
+
+@pytest.mark.usefixtures("as_production", "no_tables")
+def test_from_crystal_refuses_inputs():
+    pulse = _beam("plane_wave")
+    launch = CrystalLaunch.ordinary(pulse)
+    envelope = EnvelopeGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 1e-13)
+    cases = [
+        ((envelope, PlaneWaveGrid(), MEDIUM, launch), {}, "waits for SEP 8 Phase 2"),
+        ((GRID, RadialGrid(3e-4, 16), MEDIUM, launch), {}, "got RadialGrid"),
+        ((GRID, PlanarGrid.__new__(PlanarGrid), MEDIUM, launch), {}, "got PlanarGrid"),
+        (
+            (GRID, PlaneWaveGrid(), uniaxial_medium(1.66, 1.55, chi3=1e-22), launch),
+            {},
+            "chi3=1e-22",
+        ),
+        ((GRID, PlaneWaveGrid(), MEDIUM, pulse), {}, "must be a CrystalLaunch"),
+        (
+            (GRID, PlaneWaveGrid(), MEDIUM, launch),
+            {"spatial_absorber": SpatialAbsorber()},
+            "no transverse axis",
+        ),
+        (
+            (GRID, PlaneWaveGrid(), MEDIUM, launch),
+            {"settings": _settings(spatial_absorber=SpatialAbsorber())},
+            "no transverse axis",
+        ),
+    ]
+    for value in (0.0, -1e-3, math.nan, math.inf, True):
+        cases.append(
+            (
+                (GRID, PlaneWaveGrid(), MEDIUM, launch),
+                {"mask_warning": value},
+                "mask_warning must be finite and positive",
+            )
+        )
+    for (grid, space, medium, given), keywords, match in cases:
+        arguments = {
+            "thresholds": TEST_THRESHOLDS,
+            "settings": _settings(),
+            "mask_warning": 1e-3,
+            "launch_budget": BUDGET,
+        }
+        arguments.update(keywords)
+        with pytest.raises(DriverError, match=match):
+            Simulation.from_crystal(
+                grid, space, medium, ORIENTATION, given, **arguments
+            )
+
+
+def test_from_crystal_refuses_a_bad_launch_budget():
+    with pytest.raises(TranslationError, match="launch_budget must be finite"):
+        _simulation(launch_budget=1.0)
+
+
+def test_from_crystal_frame_default_and_requirement(no_tables):
+    # A launch of one labelled member defaults its frame to that branch at the grid's
+    # reference wavelength; a launch of two members, or of laboratory fields, has no
+    # branch to default to and is refused by name before any table.
+    two = CrystalLaunch.ordinary(_beam("plane_wave")) + CrystalLaunch.extraordinary(
+        _beam("plane_wave")
+    )
+    with pytest.raises(DriverError, match="a launch of 2 members"):
+        _simulation(launch=two)
+    fields = CrystalLaunch.fields(_beam("plane_wave"), jones=(0.6, 0.8j))
+    with pytest.raises(DriverError, match="a launch of 1 members, or of laboratory"):
+        _simulation(launch=fields)
+
+
+@pytest.mark.parametrize("label", ["ordinary", "extraordinary", "slow"])
+def test_from_crystal_frame_defaults_to_the_launch_branch(label):
+    launch = CrystalLaunch.branch(label, _beam("plane_wave"))
+    simulation = _simulation(launch=launch)
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None
+    expected = frame_group_delay(
+        CrystalFrame.branch(label, wavelength=GRID.reference_wavelength),
+        MEDIUM,
+        ORIENTATION,
+        separation_margin=TEST_THRESHOLDS.separation_margin,
+    )
+    assert tables.beta1 == expected
+    assert simulation.crystal is not None
+    frame = simulation.crystal.frame
+    assert (frame.label, frame.wavelength) == (label, GRID.reference_wavelength)
+
+
+def test_from_crystal_keeps_stated_statistics_and_its_integrator():
+    # Statistics the settings name are kept; none named take default_spec("crystal").
+    # An integrator left unnamed resolves to the crystal row's Runge-Kutta march.
+    named = _simulation(settings=_settings(stats=StatsSpec(names=("energy",))))
+    assert named.settings.stats is not None
+    assert named.settings.stats.names == ("energy",)
+    defaulted = _simulation()
+    assert defaulted.settings.stats is not None
+    assert defaulted.settings.stats.names == default_spec("crystal").names
+    assert isinstance(defaulted.settings.integrator, RungeKutta)
+
+
+def test_from_crystal_names_the_plane_along_a_biaxial_axis():
+    # z along principal axis 3 of a biaxial crystal: a labelled launch's default
+    # frame cannot name its principal plane, and the realisation's refusal stands
+    # (no optic axis is near z, so it is not the cone's); a frame naming the
+    # plane's normal builds the run, its launch on the fast root (e along axis 1).
+    medium = biaxial_medium(1.55, 1.60, 1.66)
+    along = CrystalOrientation.from_wave_normal(0.0, 0.0)
+    launch = CrystalLaunch.branch("in_plane", _beam("plane_wave"))
+
+    def build(**keywords):
+        return Simulation.from_crystal(
+            GRID,
+            PlaneWaveGrid(),
+            medium,
+            along,
+            launch,
+            thresholds=TEST_THRESHOLDS,
+            settings=_settings(),
+            mask_warning=None,
+            launch_budget=BUDGET,
+            **keywords,
+        )
+
+    with pytest.raises(PlaneNormalRequiredError, match="plane_normal_axis"):
+        build()
+    frame = CrystalFrame.branch("in_plane", wavelength=WAVELENGTH, plane_normal_axis=2)
+    spec = build(frame=frame).crystal
+    assert spec is not None
+    assert np.all(spec.launch_state.state[:, 0] == 0.0)
+    assert np.any(spec.launch_state.state[:, 1] != 0.0)
+
+
+def test_plane_wave_crystal_is_not_modal():
+    simulation = _simulation()
+    assert simulation._kind() == "plane-wave crystal"
+    assert route_name(simulation.translate().route) == "plane-wave crystal"
+    assert simulation.metadata().simulation_kind == "crystal"
+    assert simulation.modes == () and simulation.spatial_grid is None
+
+
+@pytest.mark.usefixtures("as_production")
+def test_simulation_takes_a_crystal_only_from_from_crystal():
+    # Simulation built directly: a CrystalLaunch with no crystal is refused, a
+    # crystal beside another route's argument is refused naming it, and its input
+    # must be its spec's launch.
+    simulation = _simulation()
+    spec = simulation.crystal
+    with pytest.raises(
+        DriverError, match=r"build the run with Simulation\.from_crystal"
+    ):
+        Simulation(GRID, (), (), spec.launch, settings=_settings())  # pyright: ignore[reportOptionalMemberAccess]
+    with pytest.raises(DriverError, match="give no initial_z, profiles"):
+        Simulation(
+            GRID,
+            (),
+            (),
+            spec.launch,  # pyright: ignore[reportOptionalMemberAccess]
+            settings=_settings(),
+            initial_z=1e-5,
+            profiles={"density": object()},  # pyright: ignore[reportArgumentType]
+            crystal=spec,
+        )
+    with pytest.raises(DriverError, match="input is its spec's launch"):
+        Simulation(
+            GRID,
+            (),
+            (),
+            CrystalLaunch.slow(_beam("plane_wave")),
+            settings=_settings(),
+            crystal=spec,
+        )
+    with pytest.raises(DriverError, match="PlaneWaveGrid is the crystal route's"):
+        Simulation(
+            GRID,
+            (),
+            (),
+            _beam("plane_wave"),
+            settings=_settings(),
+            spatial_grid=PlaneWaveGrid(),  # pyright: ignore[reportArgumentType]
+        )
+
+
+def _hash(simulation: Simulation) -> str:
+    return simulation.metadata().configuration_hash()
+
+
+def test_configuration_hash_keys_the_launch_and_boundaries():
+    # The launch is the run's recorded input, so each of its requests keys the hash;
+    # the budget sets the launch and is keyed too; the boundaries are recorded as
+    # every route records them. An identical build hashes the same.
+    def launched(**beam):
+        jones = beam.pop("jones", None)
+        label = beam.pop("label", "ordinary")
+        pulse = _beam("line", **beam)
+        if jones is not None:
+            return CrystalLaunch.fields(dataclasses.replace(pulse, jones=jones))
+        return CrystalLaunch.branch(label, pulse)
+
+    frame = CrystalFrame.branch("ordinary", wavelength=WAVELENGTH)
+    base = _hash(_simulation("line", launched(), frame=frame))
+    assert _hash(_simulation("line", launched(), frame=frame)) == base
+    variants = {
+        "energy": _simulation("line", launched(energy=2e-3), frame=frame),
+        "position": _simulation(
+            "line", launched(displacement=(1e-5, 0.0)), frame=frame
+        ),
+        "label": _simulation("line", launched(label="slow"), frame=frame),
+        "delay": _simulation("line", launched(t0=5e-15), frame=frame),
+        "budget": _simulation("line", launched(), frame=frame, launch_budget=1e-5),
+        "spatial absorber": _simulation(
+            "line", launched(), frame=frame, spatial_absorber=False
+        ),
+    }
+    hashes = {name: _hash(simulation) for name, simulation in variants.items()}
+    assert all(value != base for value in hashes.values()), hashes
+    first = _simulation(
+        "line", launched(jones=(1.0, 0.0)), frame=frame, launch_budget=BUDGET
+    )
+    second = _simulation(
+        "line", launched(jones=(0.6, 0.8j)), frame=frame, launch_budget=BUDGET
+    )
+    assert _hash(first) != _hash(second)
+
+
+def test_configuration_hash_keys_the_temporal_absorber():
+    # A spectral-only collar and a full temporal one under the split scheme are
+    # different runs; their records differ as on every other route.
+    spectral = _simulation(absorber=absorber(GRID, temporal=False))
+    temporal = _simulation(absorber=absorber(GRID), absorber_scheme="split_step")
+    assert _hash(spectral) != _hash(temporal)
+    configuration = temporal.metadata().configuration
+    assert configuration["absorber_scheme"] == "split_step"
+    assert "launch_budget" in configuration and "initial" in configuration
+
+
+_HASH_SCRIPT = textwrap.dedent(
+    """
+    import warnings
+    warnings.simplefilter("ignore")
+    from backends.crystal_cases import GRID, LENGTH, MEDIUM, ORIENTATION
+    from backends.crystal_cases import TEST_THRESHOLDS, WAVELENGTH
+    from solprop.crystal import CrystalLaunch
+    from solprop.driver import Simulation, SimulationSettings
+    from solprop.grid import PlaneWaveGrid
+    from solprop.pulses import GaussianPulse
+    from solprop.stepper import PIController
+    from solprop.stepper.schedule import FixedSchedule
+    settings = SimulationSettings(
+        backend="numpy_ref", controller=PIController(rtol=1e-6, atol=0.0), n_save=2,
+        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / 8), dz_init=LENGTH / 8,
+        dz_max=LENGTH / 8)
+    pulse = GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1.0)
+    simulation = Simulation.from_crystal(
+        GRID, PlaneWaveGrid(), MEDIUM, ORIENTATION, CrystalLaunch.ordinary(pulse),
+        thresholds=TEST_THRESHOLDS, settings=settings, mask_warning=1e-3,
+        launch_budget=1e-6)
+    print(simulation.metadata().configuration_hash())
+    """
+)
+
+
+def test_configuration_hash_is_the_same_across_processes(request):
+    tests = str(request.config.rootpath / "tests")
+    result = subprocess.run(
+        [sys.executable, "-c", _HASH_SCRIPT],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**__import__("os").environ, "PYTHONPATH": tests},
+    )
+    assert result.stdout.strip() == _hash(_simulation())
+
+
+@pytest.mark.parametrize("level", [2e-3, None])
+def test_record_and_run_share_the_warning_level(level, tmp_path, monkeypatch):
+    # The level reaches the run (the backend's binding) and the saved record from
+    # the one value the constructor holds.
+    from solprop.backends.numpy_ref.backend import NumpyRefBackend  # noqa: PLC0415
+
+    bound = []
+    original = NumpyRefBackend.bind_crystal_statistics
+
+    def spy(self, *, mask_warning):
+        bound.append(mask_warning)
+        return original(self, mask_warning=mask_warning)
+
+    monkeypatch.setattr(NumpyRefBackend, "bind_crystal_statistics", spy)
+    simulation = _simulation(mask_warning=level)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        simulation.run(tmp_path / "run.h5")
+    metadata = open_file(tmp_path / "run.h5").metadata
+    assert metadata is not None and metadata.crystal is not None
+    assert metadata.crystal["mask_warning"] == level
+    assert bound == [level]
+
+
+def test_cone_refusal_names_the_cone_and_its_remedies():
+    # The type-I model case: uniaxial 1.66 / 1.55 with its optic axis 29 deg from z,
+    # on a 2 um line. The cone is the mask term arccos(f_c / n_hi) at f_c = 0.05
+    # (the grid term, arcsin(q_max c / (n_lo omega_lo)), is pi / 2 here); the axis
+    # lies 29 deg from z at every band sample. The remedies, from the formulas:
+    # f_c above n_hi cos(theta - m), or every spacing above dx times
+    # q_max c / (n_lo omega_lo sin(theta - m)).
+    medium = uniaxial_medium(1.66, 1.55)
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (4e-7, 2e-6), 200e-15)
+    space = LineGrid(64e-6, 64)
+    orientation = CrystalOrientation.from_wave_normal(math.radians(29.0), 0.0)
+    thresholds = dataclasses.replace(TEST_THRESHOLDS, angular_margin=0.05)
+    omega = np.asarray(grid.omega)[build_masks(grid).active_mask]
+    band = np.linspace(float(np.min(omega)), float(np.max(omega)), 16)
+    index = np.sqrt(medium.principal_permittivity(band))
+    n_low, n_high = float(np.min(index)), float(np.max(index))
+    q_max = math.hypot(float(np.max(np.abs(space.k_x))), 0.0)
+    grid_term = math.asin(min(1.0, q_max * C / (n_low * band[0])))
+    mask_term = math.acos(thresholds.cutoff_fraction / n_high)
+    cone = min(grid_term, mask_term)
+    clear = math.radians(29.0) - thresholds.angular_margin
+    cutoff = n_high * math.cos(clear)
+    spacing = float(space.x[1] - space.x[0]) * (
+        q_max * C / (n_low * band[0] * math.sin(clear))
+    )
+    assert round(cone, 3) == 0.668 and round(cutoff, 3) == 1.490
+    assert round(spacing * 1e6, 2) == 2.81
+    beam = SpatialPulse(
+        GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 15e-6
+    )
+    settings = _settings(schedule=None, dz_init=grid.length / 8, dz_max=grid.length / 8)
+
+    def build(thresholds, medium=medium):
+        return Simulation.from_crystal(
+            grid,
+            space,
+            medium,
+            orientation,
+            CrystalLaunch.ordinary(beam),
+            thresholds=thresholds,
+            settings=settings,
+            mask_warning=None,
+            launch_budget=BUDGET,
+        )
+
+    with pytest.raises(DriverError) as refused:
+        build(thresholds)
+    message = str(refused.value)
+    assert f"degeneracy cone is {cone:.4g} rad" in message
+    assert f"{math.radians(29.0):.4g} rad from z" in message
+    assert f"raise cutoff_fraction above {cutoff:.4g}" in message
+    assert f"{spacing * 1e6:.3g} um in x" in message
+    assert isinstance(refused.value.__cause__, CrystalError)
+    # A cutoff fraction that admits wave normals up to 29 deg less the margin and
+    # 0.01 rad keeps the axis clear: the run builds.
+    fraction = cutoff_fraction_for_angle(
+        medium, grid, clear - 0.01, n_band_samples=thresholds.n_band_samples
+    )
+    clearing = dataclasses.replace(thresholds, cutoff_fraction=fraction)
+    report = cone_report(medium, orientation, grid, space, thresholds=clearing)
+    assert report.axes[0][3] > 0.0
+    assert build(clearing).crystal is not None
+    # An isotropic crystal has every direction an optic axis: the realisation's own
+    # refusal stands, unchanged.
+    isotropic = uniaxial_medium(1.6, 1.6)
+    with pytest.raises(CrystalError) as unchanged:
+        build(thresholds, medium=isotropic)
+    assert not isinstance(unchanged.value, DriverError)
+
+
+def test_cone_report_matches_degeneracy_cone():
+    # cone_report's cone is degeneracy_cone's on the same band, exactly; the line
+    # report's spacing has no y, and the plane wave's none at all.
+    for space in (LINE, CARTESIAN, PlaneWaveGrid()):
+        omega = GRID.omega[build_masks(GRID).active_mask]
+        band = np.linspace(float(np.min(omega)), float(np.max(omega)), 16)
+        expected = degeneracy_cone(
+            MEDIUM,
+            ORIENTATION,
+            space,
+            omega_low=float(band[0]),
+            omega_high=float(band[-1]),
+            thresholds=TEST_THRESHOLDS,
+        )
+        report = cone_report(
+            MEDIUM, ORIENTATION, GRID, space, thresholds=TEST_THRESHOLDS
+        )
+        assert report.cone == expected
+        assert report.gauge_tilt_limit == math.acos(TEST_THRESHOLDS.sign_bound)
+        assert report.spacing_to_clear is not None
+        if isinstance(space, PlaneWaveGrid):
+            assert report.spacing_to_clear == (0.0, 0.0)
+        elif isinstance(space, LineGrid):
+            assert report.spacing_to_clear[1] == 0.0
+    # An axis within the margin of z: no cutoff fraction or spacing clears it.
+    along = CrystalOrientation.from_wave_normal(0.02, 0.0)
+    report = cone_report(MEDIUM, along, GRID, LINE, thresholds=TEST_THRESHOLDS)
+    assert report.cutoff_to_clear is None and report.spacing_to_clear is None
+
+
+def test_cone_refusal_with_no_remedy(as_production):
+    # The optic axis 0.02 rad from z, inside the 0.05 margin: the refusal says that
+    # no cutoff fraction or spacing clears it.
+    along = CrystalOrientation.from_wave_normal(0.02, 0.0)
+    with pytest.raises(DriverError, match="choose another orientation"):
+        Simulation.from_crystal(
+            GRID,
+            LINE,
+            NO_TENSOR,
+            along,
+            CrystalLaunch.ordinary(_beam("line")),
+            thresholds=TEST_THRESHOLDS,
+            settings=_settings(),
+            mask_warning=None,
+            launch_budget=BUDGET,
+        )
+
+
+def test_public_methods_of_a_crystal_simulation(tmp_path):
+    # Every public method works or refuses by name; none raises AttributeError or
+    # returns a copy that is not a crystal run.
+    simulation = _simulation()
+    assert simulation.translate() is simulation.translate()
+    assert simulation.run_request() is not None
+    assert simulation.metadata().simulation_kind == "crystal"
+    assert simulation.material_manifest() is not None
+    assert simulation.estimate().shape == (1, 2, GRID.n_omega)
+    assert simulation.output_bytes() > 0
+    assert "plane-wave crystal" in repr(simulation)
+    assert "plane-wave crystal" in str(simulation)
+    for name, call in (
+        ("input_port", simulation.input_port),
+        ("with_input", lambda: simulation.with_input(_beam("plane_wave"))),
+        ("with_mixture", lambda: simulation.with_mixture(MIXTURE)),
+        ("runner", simulation.runner),
+    ):
+        with pytest.raises(DriverError, match=rf"Simulation\.{name} is not offered"):
+            call()
+    with pytest.raises(AttributeError, match=r"Simulation\.crystal is fixed"):
+        simulation.crystal = None  # pyright: ignore[reportAttributeAccessIssue]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        output = simulation.run(tmp_path / "run.h5")
+        assert output.n_saved == 2
+        resumed = simulation.run(tmp_path / "run.h5", resume=True)
+    assert resumed.n_saved == 2
+    copy = simulation._reseeded(1)
+    assert copy.crystal is simulation.crystal
+
+
+@pytest.mark.usefixtures("as_production")
+def test_crystal_kind_name_refuses_another_grid():
+    with pytest.raises(DriverError, match="got RadialGrid"):
+        crystal_kind_name(RadialGrid(3e-4, 16))  # pyright: ignore[reportArgumentType]
+
+
+def test_thresholds_are_required():
+    # No threshold, warning level or budget has a default.
+    import inspect  # noqa: PLC0415
+
+    parameters = inspect.signature(Simulation.from_crystal).parameters
+    for name in ("thresholds", "mask_warning", "launch_budget", "settings"):
+        assert parameters[name].default is inspect.Parameter.empty
+    assert all(
+        one.default is dataclasses.MISSING
+        for one in dataclasses.fields(CrystalThresholds)
+    )
