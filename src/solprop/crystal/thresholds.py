@@ -26,13 +26,14 @@ from typing import Final, TypedDict
 from solprop.exceptions import CrystalError
 
 __all__ = [
+    "PRODUCT_LIMIT",
     "CrystalThresholds",
     "DegeneracyKeywords",
     "GaugeKeywords",
     "MaskedKeywords",
 ]
 
-_PRODUCT_LIMIT = 2.0 / 3.0
+PRODUCT_LIMIT = 2.0 / 3.0
 """The largest product margin, the two-thirds rule of a quadratic product (Appendix E).
 
 Two fields within ``|k| <= f k_max`` make a product reaching ``2 f k_max``, which the
@@ -51,7 +52,7 @@ _RANGES: Final[dict[str, _Range]] = {
     "birefringence_tolerance": (0.0, math.inf, True, False, "[0, inf)"),
     "anchor_tolerance": (0.0, 0.5, False, False, "(0, 1/2)"),
     "sign_bound": (0.0, 1.0, False, False, "(0, 1)"),
-    "product_margin": (0.0, _PRODUCT_LIMIT, False, True, "(0, 2/3]"),
+    "product_margin": (0.0, PRODUCT_LIMIT, False, True, "(0, 2/3]"),
 }
 """The range of every float field (Appendix E and the functions each one feeds)."""
 

@@ -47,7 +47,7 @@ from solprop.crystal.branches import (
 from solprop.crystal.frame import CrystalFrame
 from solprop.crystal.gauge import apply_gauge, check_no_degeneracy
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
-from solprop.crystal.thresholds import _PRODUCT_LIMIT, CrystalThresholds
+from solprop.crystal.thresholds import PRODUCT_LIMIT, CrystalThresholds
 from solprop.exceptions import SignAmbiguityError, TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 from solprop.translate.chebyshev import PiecewiseChebyshev
@@ -207,7 +207,7 @@ def product_box(
     array([ True])
     """
     # The thresholds' own bound, checked again for a margin given here as a number.
-    if not (math.isfinite(product_margin) and 0.0 < product_margin <= _PRODUCT_LIMIT):
+    if not (math.isfinite(product_margin) and 0.0 < product_margin <= PRODUCT_LIMIT):
         msg = f"product_margin must be finite and in (0, 2/3], got {product_margin!r}"
         raise TranslationError(msg)
     k_x, k_y = np.abs(space.k_x), np.abs(space.k_y)
