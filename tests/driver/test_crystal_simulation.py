@@ -1073,7 +1073,13 @@ def _switched_off(**off) -> SimulationSettings:
 
 @pytest.mark.parametrize(
     "kind",
-    ["plane_wave", "line", pytest.param("cartesian", marks=pytest.mark.medium)],
+    [
+        "plane_wave",
+        "line",
+        # Slow: two Cartesian builds (5 s); the resolution does not depend on the
+        # kind, and the line covers spatial_absorber=False in the medium tier.
+        pytest.param("cartesian", marks=pytest.mark.slow),
+    ],
 )
 def test_switched_off_boundaries_in_the_settings_equal_the_keywords(kind):
     # absorber=False (and on a transverse grid spatial_absorber=False) written in

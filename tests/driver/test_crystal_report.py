@@ -615,7 +615,9 @@ def _bbo(axis: str) -> OptmatGlass:
     return OptmatGlass.from_model(default_model("BBO", axis=axis))
 
 
-@pytest.mark.medium
+# Slow: optmat's BBO models under the test suite's type checker (5 s); the helper's
+# equality and the closed form are checked in the medium tier on linear models.
+@pytest.mark.slow
 def test_report_phase_matching_on_request():
     # SEP 8 section 5.4: BBO type I SHG at 800 nm, from optmat's models (no tensor
     # is transcribed). The report runs the helper over the run's length with the
@@ -690,7 +692,11 @@ def test_report_phase_matching_of_root_order_branches():
         "tangential_fraction": 0.1,  # a test value: SEP 8 Appendix E sets none
         "n_scan": 16,
     }
+    assert simulation.crystal_report().phase_matching is None
     report = simulation.crystal_report(phase_matching=keywords)
+    # The helper over the run's length with the caller's keywords, unchanged.
+    expected = crystal_phase_matching(medium, length=LENGTH, **keywords)  # pyright: ignore[reportArgumentType]
+    assert report.phase_matching == expected
     assert report.phase_matching is not None
     (match,) = report.phase_matching
     closed = math.asin(math.sqrt((1.66**-2 - 1.69**-2) / (1.57**-2 - 1.69**-2)))

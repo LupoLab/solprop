@@ -750,6 +750,7 @@ CUTOFF_LINE = LineGrid(5e-6, 32)
 off the mask, and the quadratic product puts a little of the polarisation there."""
 
 
+@pytest.mark.medium
 def test_mask_warning_reaches_the_run(monkeypatch, caplog):
     # SEP 8 section 5.6, through the driver: the stated level reaches the run's check
     # at every saved plane, and None reaches it as None. On the cutoff line the
