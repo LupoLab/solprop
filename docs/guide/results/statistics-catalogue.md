@@ -457,26 +457,28 @@ samples; on a plane wave it is `peak_power_total`. `on_axis_intensity` and
 `on_axis_spectrum` read the node at the window's centre, $x=y=0$, which is not where a
 beam displaced or walked off lies. `fwhm_r` and `beam_radius` are taken about the
 fluence centroid, so that walk-off moves a beam without widening it: `beam_radius`
-holds the second-moment radius, $\sqrt{2\langle r^2angle}$ on a Cartesian grid and
-$2\sqrt{\langle x^2angle}$ on a line, and the first radius where the fluence falls to
+holds the second-moment radius, $\sqrt{2\langle r^2\rangle}$ on a Cartesian grid and
+$2\sqrt{\langle x^2\rangle}$ on a line, and the first radius where the fluence falls to
 $1/e^2$ of its peak, and `fwhm_r` is a full width. A width that is not defined, as on a
 dark plane, is NaN. Every peak is read at the grid's time samples, not between them, so
-a Gaussian of intensity FWHM $	au$ whose peak lies $\delta\le dt/2$ from a sample is
-underestimated by $1-\exp(-4\ln2\,\delta^2/	au^2)\le4\ln2\,\delta^2/	au^2$. The
+a Gaussian of intensity FWHM $\tau$ whose peak lies $\delta\le dt/2$ from a sample is
+underestimated by $1-\exp(-4\ln2\,\delta^2/\tau^2)\le4\ln2\,\delta^2/\tau^2$. The
 $1/e^2$ radius and the FWHM are interpolated between nodes, which costs them about 0.5
 to 2 % on a resolved beam; the second-moment radius of a resolved equal-flux Gaussian of
-waist $w$ is $w$ to order $1/(kw)^4$, the change of the field with $\mathbf q$ at fixed
-flux. A beam that a coarse grid does not resolve (a waist of the order of the node
-spacing, or a spectrum the product box cuts) gives the widths of the state on the grid,
-not of the continuous beam.
+waist $w$ on a line, on the ordinary branch, is $w$ to order $1/(kw)^4$, the change of
+the field with $\mathbf q$ at fixed flux. On a Cartesian grid the field map's
+polarisation also turns and renormalises with $\mathbf q$, which puts the radius above
+$w$ by about $5/(kw)^2$ (1.5e-5 at $w$ = 60 µm, measured). A beam that a coarse grid
+does not resolve (a waist of the order of the node spacing, or a spectrum the product box
+cuts) gives the widths of the state on the grid, not of the continuous beam.
 
 `absorbed_power` (shape `(5,)`) holds the rates at the plane of the spectral collar,
 the transverse ramp, the cap on content in band off the mask, the material loss and a
 custom rate: the last two are 0.0, since a crystal has no material loss here and a
 custom rate is refused. `absorbed_energy` (shape `(2,)`) integrates the node collar and
 the temporal absorber since the launch: an in-stage absorber by the trapezoid rule over
-the accepted steps, which overestimates a step of a constant rate $lpha$ by about
-$(lpha\,dz)^2/12$, and the split temporal absorber exactly, the mask's removal after
+the accepted steps, which overestimates a step of a constant rate $\alpha$ by about
+$(\alpha\,dz)^2/12$, and the split temporal absorber exactly, the mask's removal after
 it included. At a plane the run interpolates rather than lands on, it is the account
 at the step's start plus a trapezoid to the plane with the interpolated state's power.
 The run keeps the account only when the statistic is asked, and a resumed run refuses
