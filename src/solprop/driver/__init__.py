@@ -30,7 +30,13 @@ from solprop.driver.run import run_problem
 from solprop.driver.runner import SimulationRunner
 from solprop.driver.settings import SimulationSettings
 from solprop.driver.simulation import Simulation
-from solprop.driver.tdse import HaccPreset, hacc_basis, hacc_preset
+from solprop.driver.tdse import (
+    HaccPreset,
+    TDCISPreset,
+    hacc_basis,
+    hacc_preset,
+    tdcis_preset,
+)
 from solprop.driver.tdse_consistency import ConsistencyResult, check_consistency
 
 __all__ = [
@@ -39,6 +45,7 @@ __all__ = [
     "Simulation",
     "SimulationRunner",
     "SimulationSettings",
+    "TDCISPreset",
     "check_consistency",
     "hacc_basis",
     "hacc_preset",
@@ -48,4 +55,5 @@ __all__ = [
     "prop_planar",
     "prop_waveguide",
     "run_problem",
+    "tdcis_preset",
 ]

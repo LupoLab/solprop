@@ -9,6 +9,7 @@ import dataclasses
 import pytest
 from tests.hacc_cases import (
     A0,
+    argon_preset_basis,
     argon_response,
     calibration,
     hacc_response,
@@ -52,6 +53,20 @@ def test_the_basis_is_a_custom_unqualified_record_with_its_own_identity():
 
 
 @pytest.mark.parametrize(
+    ("variant", "label"),
+    [("standard", "argon TDCIS"), ("fast", "argon TDCIS fast")],
+)
+def test_a_provider_preset_is_named_and_stays_unqualified(variant, label):
+    basis = argon_preset_basis(variant)
+    assert (basis.label, basis.variant, basis.qualified) == (label, variant, False)
+    assert tiny_argon_basis().variant is None
+    # The identity is a field: a custom copy of the preset's numbers is another basis.
+    custom = dataclasses.replace(basis, preset=None)
+    assert custom.identity != basis.identity
+    assert custom.label == "argon TDCIS (custom)"
+
+
+@pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({"thresholds": "koopmans"}, "thresholds must be"),
@@ -65,7 +80,13 @@ def test_the_basis_is_a_custom_unqualified_record_with_its_own_identity():
         ({"cut_energy": 0.0}, "cut_energy"),
         ({"max_step_au": -1.0}, "max_step_au"),
         ({"source": " "}, "basis source"),
-        ({"preset": "tdcis-argon-v1-0123456789abcdef"}, "preset=None only"),
+        ({"preset": "tdcis-argon-v0-0123456789abcdef"}, "provider identity"),
+        ({"preset": "hacc-helium-1-v1-28f0eae146b1d665"}, "provider identity"),
+        ({"preset": 7}, "provider identity"),
+        (
+            {"preset": "tdcis-argon-v1-0123456789abcdef", "gauge_radius": None},
+            "requires a gauge radius",
+        ),
     ],
 )
 def test_the_basis_refuses_an_invalid_field(changes, message):
@@ -85,9 +106,21 @@ def test_the_response_admits_the_cubic_replacement_and_the_native_control():
     # The window is admitted with the cubic replacement: its remainder is gated.
     assert cubic.atomic_window == TDSEAtomicWindow(duration=8e-15, taper=1e-15)
     assert argon_response(atomic_window="auto").atomic_window == TDSEAtomicWindow()
-    assert argon_response(atomic_window=None).atomic_window is None
+    # It is required with it: without one the remainder would be ungated.
+    with pytest.raises(MaterialError, match="requires an atomic window"):
+        argon_response(atomic_window=None)
     native = argon_response(kerr_model="tdse_native")
     assert native.kerr_model == "tdse_native"
+    whole = argon_response(kerr_model="tdse_native", atomic_window=None)
+    assert whole.atomic_window is None
+    # The closure's sphere needs two elements inside it: a gauge radius at the third
+    # edge has none, which the cubic replacement refuses and the control admits.
+    inner = tiny_argon_basis(gauge_radius=1.0 * A0)
+    with pytest.raises(MaterialError, match="the fourth radial edge or beyond"):
+        argon_response(inner)
+    assert argon_response(inner, kerr_model="tdse_native").basis == inner
+    outer = tiny_argon_basis(gauge_radius=2.0 * A0)
+    assert argon_response(outer).basis == outer
     # The consistency policy is admitted, as for haCC.
     policy = TDSEConsistency(warn=0.2)
     assert argon_response(consistency=policy).consistency == policy

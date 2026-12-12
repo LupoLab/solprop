@@ -555,7 +555,7 @@ _RULES: Final = (
     ),
     # The capillary route's TDSE response.
     Rule(
-        "tdse-helium",
+        "tdse-target-gas",
         ("tdse", "gas"),
         "The TDSE response is one gas's: the fill is optmat's helium alone, or "
         "argon alone for the TDCIS model, not a mixture and not preionised.",

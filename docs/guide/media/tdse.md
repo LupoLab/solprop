@@ -307,9 +307,18 @@ necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 :class: warning
 
 Argon TDCIS is at an earlier stage than the helium models. The provider's argon
-presets are research records of single rungs on one field, and this binding does not
-name them: every basis is custom and unqualified. The total current still changes by
-about 1% between box radii of 80 and 120 bohr. Treat a result as a model study.
+presets are research records and qualify nothing: a basis is unqualified whether it
+names a preset or not. The provider tested the presets on five fields and they did
+not pass. It then moved them to a largest angular momentum of 30. There the part of
+the current that the source keeps changes by less than 0.5% at each step of the
+numerical parameters for two compressed fields, a measured input pulse of 9 fs and a
+weak 10 fs pulse, and still by up to 2.4% for a 10 fs pulse at
+2 × 10¹⁴ W/cm². Treat a result as a model study.
+
+The route needs a Pyroraptor that has those presets and reports its closure as
+`total_current_closed`. No release has them yet: the provider is built from source,
+at or after the change that moved the presets. A provider from before the flag had
+that name is refused with a message that names it, for helium haCC runs as well.
 ```
 
 `model="tdcis"` with `target="argon"` and a `TDCISBasis` drives argon atoms with
@@ -347,11 +356,13 @@ inside the box. They equal the closed current's orders while the field has no co
 near or above the ionisation threshold; near the model's bound lines the difference
 has not been measured. The provider puts the closure sphere at the largest element edge strictly below
 the gauge radius and needs at least two elements inside it, so the gauge radius must be
-the fourth edge of the axis or beyond. The velocity gauge is refused with the cubic
-replacement when the response is declared (`MaterialError`); a mixed gauge whose radius
-is too small is refused when the propagation plans are built (`BackendError`), after
-the model is prepared and the consistency check has run. The native control still runs
-in both cases and is recorded as lacking the closure. The closure takes the frozen 3s
+the fourth edge of the axis or beyond. The velocity gauge and a mixed gauge whose
+radius is too small are both refused with the cubic replacement when the response is
+declared (`MaterialError`). The native control still runs in both cases and is recorded
+as lacking the closure. The cubic replacement also needs an
+[atomic window](#the-atomic-window), which is the default: without one its remainder
+would have no gate, and a current that still rings at the end of the lattice would be
+cut by the grid's collar alone. The closure takes the frozen 3s
 and 3p orbitals to lie inside its sphere. The provider returns a loose estimate of what
 the closure neglects with every call (about a tenth of the peak current on the strongest
 row of the first runs); it has no term for the orbitals' tails. The provider computes the two orders on a record truncated at the
@@ -421,6 +432,17 @@ The response goes to the capillary entry point as for helium, with an argon fill
 (`prop_capillary(..., "Ar", ..., tdse=argon_response)`). Argon has no setup cache:
 `TDSEExecution(hacc_cache=...)` is refused for it. The archive, the call budget, the
 window and the resume rules are those of haCC.
+
+With the provider installed, {func}`~solprop.driver.tdse.tdcis_preset` returns one of
+the provider's two argon presets, `tdcis_preset()` or `tdcis_preset("fast")`, as a
+`TDCISBasis` that carries the preset's identity, with its atomic step and the
+provider's recorded sensitivities. A run with such a basis compares the identity and
+every numerical field with the installed provider's preset and refuses a difference,
+naming both identities: a provider that has changed a preset gives it a new identity,
+so the record is made again. The presets have research status. Their sensitivities are
+single changes of each numerical parameter on one field, not a qualification, so
+`basis.qualified` is false, and the run gives the `TDSEUnqualifiedModelWarning` of a
+custom basis and flags a drive beyond the preset's field with a `TDSEDomainWarning`.
 
 ### The grid and the model's first line
 
@@ -533,8 +555,8 @@ end where the roll-off starts.
 :class: warning
 
 `kerr_model="optmat_complement"` is a research policy. Its design is SEP 56,
-section 4.7. Its ratio is a declared number that solprop does not measure, and no
-propagation with it is reported here.
+section 4.7. Its ratio is a declared number that solprop does not measure. Two
+controls in a propagation over 2 cm are reported below; no longer propagation is.
 ```
 
 The cubic replacement uses optmat's Kerr coefficient at the grid's reference wavelength
@@ -613,10 +635,19 @@ extrapolation.
 - The fits that give the model's coefficients leave residuals of 2 to 8% for a pump
   acting on a wave, which is the size of the agreement in those rows.
 
-No propagation with this policy is reported here. The ratio above belongs to those
-presets and to a reference wavelength of 800 nm, and solprop checks neither. A
-consistency diagnostic that measures $r$ and compares it with the declared number is
-planned and not implemented.
+**In a propagation,** two controls over 2 cm with a weak 25 fs pulse at 800 nm, on
+a small basis (SEP 56, Phase 2). With the atom's current set to zero the run shows
+0.5318 of the Kerr-only run's effect, where $1-r$ is 0.5316. With the atom, the run
+agrees with the Kerr-only run at the pump to 0.7% of the Kerr effect, and its third
+harmonic is 16% larger in field. That is near what the single-atom numbers above
+give, where the third harmonic of 800 nm has 1438 atomic units against the 1258 of
+optmat's constant (14% more) and the fit to measurements has 1484. The larger
+third harmonic is the model's dispersion of the third order, which this policy is
+meant to keep. No longer propagation with this policy is reported.
+
+The ratio above belongs to those presets and to a reference wavelength of 800 nm,
+and solprop checks neither. A consistency diagnostic that measures $r$ and compares
+it with the declared number is planned and not implemented.
 
 ## The raw response archive
 
@@ -710,7 +741,8 @@ against an exact solution.
   exterior scaling are unqualified.
 - **The optical band** reaches 120 nm (SAE) or 90 nm (haCC) numerically; that is not a
   claim of validated ultraviolet accuracy.
-- **Argon TDCIS** is unqualified: custom bases only, a total current that changes by
+- **Argon TDCIS** is unqualified, with a custom basis or with one of the provider's
+  research presets: a total current that changes by
   about 1% between box radii of 80 and 120 bohr, singlet configurations without
   spin-orbit coupling, and a static polarisability 18% above argon's. With the cubic
   replacement its source is not the model's response for drive content within about

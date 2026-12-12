@@ -1,0 +1,1 @@
+The capability rule for the gas of a TDSE response is `tdse-target-gas`; it was `tdse-helium`, a name from before argon was admitted. Its fields, reason and condition are unchanged. Code that matches the rule by its identifier, for example on `CapabilityError.rule`, takes the new name.
