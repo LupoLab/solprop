@@ -131,8 +131,21 @@ def test_crystal_launch_members_and_labels():
         (PULSE, GaussianPulse(wavelength=515e-9, fwhm=30e-15, energy=1.0))
     )
     assert CrystalLaunch.ordinary(two_colour).members[0].beam is two_colour
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="unsupported operand"):
         _ = both + 1  # pyright: ignore[reportOperatorIssue]
+
+
+@pytest.mark.parametrize("jones", [1.0, ("x", "y"), (1.0, 0.0, 0.0), (True, False)])
+def test_crystal_launch_fields_refuses_jones_that_is_not_two_numbers(jones):
+    # Past the test session's type hook, as production runs: a scalar, strings, three
+    # components or bools are refused by name, by the constructor and by a member
+    # made directly.
+    with pytest.raises(CrystalError, match="two numbers"):
+        unchecked(CrystalLaunch.fields.__func__)(CrystalLaunch, PULSE, jones=jones)
+    with pytest.raises(CrystalError, match="jones must hold two finite components"):
+        unchecked(LaunchMember.__init__)(
+            LaunchMember.__new__(LaunchMember), PULSE, None, jones
+        )
 
 
 def test_crystal_launch_survives_pickling():

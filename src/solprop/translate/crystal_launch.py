@@ -112,6 +112,7 @@ time-integrated ``int S_z`` exactly. It is the sum
 
 import dataclasses
 import math
+import numbers
 from typing import Final, NamedTuple, cast
 
 import numpy as np
@@ -132,8 +133,10 @@ from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 # rather than by a copy that could drift from it.
 from solprop.pulses import (
     Pulse,
+    PulseSum,
+    ShapedPulse,
     SpatialPulse,
-    beam_alignment_checked,
+    beam_is_moved,
     reaches_window_edge,
 )
 from solprop.spatial import SpatialMedium
@@ -145,7 +148,7 @@ from solprop.translate.crystal import (
 )
 from solprop.translate.masks import build_masks
 
-__all__ = ["LaunchState", "crystal_launch_state"]
+__all__ = ["LaunchState", "crystal_launch_state", "launch_budget_refusal"]
 
 _ROUNDING_UNITS: Final = 8
 """Rounding units of a beam's norm per summed bin the forming transforms may leave
@@ -320,7 +323,7 @@ def crystal_launch_state(
         # share outside it is measured from its temporal spectrum and joins the
         # transverse share: every kind judges and removes it alike.
         spectral = _spectral_share(member.beam, grid)
-        _refuse_share(spectral, budget, member, spectral=spectral)
+        _refuse_share(spectral, budget, member, spectral=spectral, outside=0.0)
         formed = _shape(member, grid, space, index)
         beam = member.beam
         # A spatial beam lies on a FreeGrid: _refuse_grids keeps the plane wave's
@@ -343,14 +346,30 @@ def crystal_launch_state(
             share = _joined(
                 formed, keep, grid, column_weight, spectral=spectral, spatial=spatial
             )
-            _refuse_share(share, budget, member, spectral=spectral)
+            _refuse_share(
+                share,
+                budget,
+                member,
+                spectral=spectral,
+                outside=_outside_box(
+                    formed, box, grid, column_weight, share=share, budget=budget
+                ),
+            )
             amplitudes = np.zeros_like(state)
             amplitudes[:, root, bins] = np.where(keep, formed[:, 0, :], 0.0)
         else:
             share = _joined(
                 formed, keep, grid, column_weight, spectral=spectral, spatial=spatial
             )
-            _refuse_share(share, budget, member, spectral=spectral)
+            _refuse_share(
+                share,
+                budget,
+                member,
+                spectral=spectral,
+                outside=_outside_box(
+                    formed, box, grid, column_weight, share=share, budget=budget
+                ),
+            )
             formed = np.where(keep[:, None, :], formed, 0.0)
             amplitudes, member_condition = _projected(formed, tables, keep)
             condition = max(condition, member_condition)
@@ -369,7 +388,7 @@ def crystal_launch_state(
 
 
 def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:
-    """Refuse an envelope grid, and a beam that does not suit the transverse grid."""
+    """Refuse an envelope grid, a beam unsuited to the space, a carrier off the axis."""
     if grid.kind != "field":
         msg = (
             f"a crystal launch is realised on a field grid, got a {type(grid).__name__}"
@@ -390,6 +409,43 @@ def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:
                 f"the launch member {_name(member)} is a temporal "
                 f"{type(member.beam).__name__}, with no transverse shape for the "
                 f"{type(space).__name__}: wrap it in a SpatialPulse"
+            )
+            raise TranslationError(msg)
+        _refuse_carriers(member, grid)
+
+
+def _carriers(beam: SpatialPulse | Pulse) -> list[float]:
+    """Return the carrier wavelengths of a beam that has them, m.
+
+    A shaped pulse's (Gaussian, sech or custom), each member's of a pulse sum; a
+    measured pulse has no single carrier its build places, and is left out.
+    """
+    temporal = beam.temporal if isinstance(beam, SpatialPulse) else beam
+    if isinstance(temporal, PulseSum):
+        return [one for pulse in temporal.pulses for one in _carriers(pulse)]
+    if isinstance(temporal, ShapedPulse):
+        return [float(temporal.wavelength)]
+    return []
+
+
+def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
+    """Refuse a member whose carrier lies beyond the grid's frequency axis.
+
+    Built on the grid's time samples, such a carrier aliases to a lower frequency,
+    which can lie inside the active band and pass the launch budget.
+    """
+    omega = np.asarray(grid.omega)
+    lowest, highest = float(np.min(omega)), float(np.max(omega))
+    for wavelength in _carriers(member.beam):
+        carrier = 2.0 * math.pi * C / wavelength
+        if not lowest <= carrier <= highest:
+            msg = (
+                f"the launch member {_name(member)} has a carrier at "
+                f"{wavelength:.4g} m ({carrier:.4g} rad/s), outside the field grid's "
+                f"frequency axis, {lowest:.4g} to {highest:.4g} rad/s (wavelengths "
+                f"from {2.0 * math.pi * C / highest:.4g} m up): sampled on this grid "
+                "it would alias to another frequency; give a grid whose axis holds "
+                "it, or move the carrier inside it"
             )
             raise TranslationError(msg)
 
@@ -485,7 +541,7 @@ def _refuse_alignment(
     displacement on a line.
     """
     medium = SpatialMedium(material=complex(index))
-    return beam_alignment_checked(beam, grid, space, medium, 0.0)
+    return beam_is_moved(beam, grid, space, medium, 0.0)
 
 
 def _carried(
@@ -587,38 +643,113 @@ def _refuse_edge(
         raise TranslationError(msg)
 
 
-def _check_budget(launch_budget: object) -> None:
-    """Refuse a launch budget that is not a finite share in ``[0, 1)``."""
+def launch_budget_refusal(launch_budget: object) -> str | None:
+    """Return why a launch budget is refused, or ``None`` for a valid one.
+
+    A valid budget is a real number (a :class:`numbers.Real`, ``bool`` excluded) in
+    ``[0, 1)``, which excludes NaN and infinities. The driver and the launch's
+    realisation refuse with this one message, each with its own error class.
+
+    Parameters
+    ----------
+    launch_budget : object
+        The launch budget as given.
+
+    Returns
+    -------
+    str or None
+        The refusal's message, naming the value; ``None`` if it is valid.
+
+    Examples
+    --------
+    >>> from fractions import Fraction
+    >>> from solprop.translate.crystal_launch import launch_budget_refusal
+    >>> launch_budget_refusal(1e-6) is None, launch_budget_refusal(Fraction(1, 10))
+    (True, None)
+    >>> launch_budget_refusal(True)
+    'launch_budget must be a finite real number in [0, 1), got True'
+    """
     if (
         isinstance(launch_budget, bool)
-        or not isinstance(launch_budget, int | float | np.floating)
+        or not isinstance(launch_budget, numbers.Real)
         or not 0.0 <= float(launch_budget) < 1.0
     ):
-        msg = f"launch_budget must be finite and in [0, 1), got {launch_budget!r}"
-        raise TranslationError(msg)
+        return (
+            f"launch_budget must be a finite real number in [0, 1), got "
+            f"{launch_budget!r}"
+        )
+    return None
+
+
+def _check_budget(launch_budget: object) -> None:
+    """Refuse a launch budget that is not a real share in ``[0, 1)``."""
+    reason = launch_budget_refusal(launch_budget)
+    if reason is not None:
+        raise TranslationError(reason)
+
+
+def _outside_box(
+    formed: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    box: Bool[np.ndarray, " n_modes"],
+    grid: TimeGrid,
+    column_weight: Float[np.ndarray, " n_modes"],
+    *,
+    share: float,
+    budget: float,
+) -> float:
+    """Return the share of a member's formed field outside the product box.
+
+    Formed only for a member about to be refused, whose remedy it chooses; 0.0
+    otherwise.
+    """
+    if share <= budget:
+        return 0.0
+    inside = np.broadcast_to(box[:, None], (box.size, grid.n_omega))
+    return _removed_share(formed, inside, grid, column_weight)
 
 
 def _refuse_share(
-    share: float, budget: float, member: LaunchMember, *, spectral: float
+    share: float,
+    budget: float,
+    member: LaunchMember,
+    *,
+    spectral: float,
+    outside: float,
 ) -> None:
     """Refuse a member that puts more than the budget off the mask or box.
 
-    `spectral` is the part of `share` outside the active band; when it is at least
-    half the share, the remedy is the band's, else the transverse sampling's.
+    `spectral` is the part of `share` outside the active band, `outside` the share of
+    the formed field outside the product box. The remedy is the band's when
+    `spectral` is at least half the share; else the box's when `outside` is at least
+    half the rest; else the mask's, whose samples inside the box the cutoff fraction
+    or the separation margin remove.
     """
     if share > budget:
+        transverse = share - spectral
         if 2.0 * spectral >= share:
             remedy = (
                 f"{spectral:.3e} of it lies outside the field grid's active band: "
                 "widen the band (the grid's wavelength limits) or move the pulse's "
                 "spectrum inside it"
             )
+        elif 2.0 * outside >= transverse:
+            remedy = (
+                f"{outside:.3e} of it lies outside the product box: sample each "
+                "transverse axis more finely, widen the waist against the spacing, "
+                "or raise product_margin (a Gaussian of waist w puts about "
+                "erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per axis); "
+                "a tilt moves the beam's spectrum towards the box's edge, so reduce "
+                "it"
+            )
         else:
             remedy = (
-                "sample each transverse axis more finely, widen the waist against "
-                "the spacing, or raise product_margin (a Gaussian of waist w puts "
-                "about erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per "
-                "axis)"
+                f"{outside:.3e} of it lies outside the product box and the rest on "
+                "samples inside it that the mask removes: a branch is cut off "
+                "there (the cutoff fraction, or a crowded or evanescent sample), "
+                "which a tilt beyond the branch's reach under the mask also meets; "
+                "lower cutoff_fraction (the construction report gives each "
+                "branch's reach) or reduce the tilt, as finer sampling does not "
+                "help"
             )
         msg = (
             f"the launch member {_name(member)} puts {share:.3e} of its field norm "

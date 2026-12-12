@@ -75,7 +75,7 @@ __all__ = [
     "SpatialPulse",
     "SpatialPulseSum",
     "TimeDataPulse",
-    "beam_alignment_checked",
+    "beam_is_moved",
     "load_spectrum",
     "reaches_window_edge",
 ]
@@ -829,7 +829,7 @@ class _Aligner:
         return cube.reshape(field.shape)
 
 
-def beam_alignment_checked(
+def beam_is_moved(
     beam: SpatialPulse,
     grid: TimeGrid,
     space: RadialGrid | FreeGrid,
@@ -870,13 +870,13 @@ def beam_alignment_checked(
     Examples
     --------
     >>> from solprop.grid import EnvelopeGrid, FreeGrid
-    >>> from solprop.pulses import GaussianPulse, SpatialPulse, beam_alignment_checked
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse, beam_is_moved
     >>> from solprop.spatial import SpatialMedium
     >>> grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (6e-7, 1.2e-6), 150e-15)
     >>> pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
     >>> beam = SpatialPulse(pulse, 50e-6)
     >>> space = FreeGrid(300e-6, 32, 300e-6, 32)
-    >>> beam_alignment_checked(beam, grid, space, SpatialMedium(), 0.0)
+    >>> beam_is_moved(beam, grid, space, SpatialMedium(), 0.0)
     False
     """
     return _Aligner.of(beam, grid, space, medium, at) is not None

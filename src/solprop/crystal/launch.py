@@ -56,6 +56,8 @@ wavelength; any other launch states its frame.
 """
 
 import cmath
+import numbers
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal, cast, get_args
 
@@ -169,11 +171,11 @@ class LaunchMember:
                 )
                 raise CrystalError(msg)
             return
+        components = None if self.jones is None else _two_components(self.jones)
         if (
-            self.jones is None
-            or len(self.jones) != 2
-            or not all(cmath.isfinite(value) for value in self.jones)
-            or not any(self.jones)
+            components is None
+            or not all(cmath.isfinite(value) for value in components)
+            or not any(components)
         ):
             msg = (
                 "a laboratory-field member needs the (x, y) components of its "
@@ -181,8 +183,8 @@ class LaunchMember:
                 f"zero, got {self.jones!r}"
             )
             raise CrystalError(msg)
-        if spatial and tuple(map(complex, cast("SpatialPulse", beam).jones)) != tuple(
-            map(complex, self.jones)
+        if spatial and tuple(map(complex, cast("SpatialPulse", beam).jones)) != (
+            components
         ):
             msg = (
                 "a laboratory-field member's jones must be its SpatialPulse's own, "
@@ -412,8 +414,8 @@ class CrystalLaunch(Displayed):
         Raises
         ------
         CrystalError
-            If `jones` is missing for a temporal pulse or given beside a spatial
-            beam, and as :class:`LaunchMember`.
+            If `jones` is missing for a temporal pulse, is not two numbers, or is
+            given beside a spatial beam, and as :class:`LaunchMember`.
 
         Examples
         --------
@@ -445,6 +447,13 @@ class CrystalLaunch(Displayed):
             )
             raise CrystalError(msg)
         else:
+            if _two_components(jones) is None:
+                msg = (
+                    "jones must hold the two (x, y) components of the polarisation, "
+                    f"two numbers, got {jones!r}"
+                )
+                raise CrystalError(msg)
+            # Kept as given: the member's record shows the caller's values.
             vector = cast("tuple[complex, complex]", tuple(jones))
         return cls((LaunchMember(beam, None, vector),))
 
@@ -527,3 +536,21 @@ def _refuse_non_energy(pulse: Pulse) -> None:
             "(J, J/m or J/m^2 by grid)"
         )
         raise CrystalError(msg)
+
+
+def _two_components(jones: object) -> tuple[complex, complex] | None:
+    """Return a Jones vector's two components as complex numbers, or ``None``.
+
+    ``None`` for anything but an iterable of exactly two numbers (a string, a bool
+    or a scalar among the refused).
+    """
+    if isinstance(jones, str | bytes) or not isinstance(jones, Iterable):
+        return None
+    values = tuple(cast("Iterable[object]", jones))
+    if len(values) != 2 or not all(
+        isinstance(value, numbers.Number) and not isinstance(value, bool)
+        for value in values
+    ):
+        return None
+    first, second = cast("tuple[complex, complex]", values)
+    return complex(first), complex(second)

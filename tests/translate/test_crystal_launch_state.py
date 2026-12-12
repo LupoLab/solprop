@@ -23,6 +23,7 @@ import dataclasses
 import math
 import pickle
 from dataclasses import dataclass
+from fractions import Fraction
 from types import SimpleNamespace
 from typing import cast
 
@@ -55,12 +56,13 @@ from solprop.crystal import (
 from solprop.crystal.launch import CrystalLaunch
 from solprop.exceptions import PlaneNormalRequiredError, PulseError, TranslationError
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
-from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.translate.crystal import degeneracy_cone, product_box
 from solprop.translate.crystal_launch import (
     _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
     crystal_launch_state,
+    launch_budget_refusal,
 )
 from solprop.translate.masks import build_masks
 
@@ -649,7 +651,9 @@ def test_launch_reports_the_largest_member_share_not_the_last():
 def test_launch_budget_is_validated(budget):
     # Past the test session's type hook, as production runs: the function's own
     # refusal of a budget outside [0, 1), not finite, a bool or not a number.
-    with pytest.raises(TranslationError, match="launch_budget must be finite"):
+    with pytest.raises(
+        TranslationError, match="launch_budget must be a finite real number"
+    ):
         unchecked(crystal_launch_state)(
             CrystalLaunch.ordinary(_pulse(1.0)),
             GRID,
@@ -660,6 +664,72 @@ def test_launch_budget_is_validated(budget):
             thresholds=TEST_THRESHOLDS,
             launch_budget=budget,
         )
+
+
+@pytest.mark.parametrize(
+    "budget", [0, np.int64(0), np.float32(1e-6), Fraction(1, 10**6), 0.5]
+)
+def test_launch_budget_takes_every_real_number(budget):
+    # One rule for the driver and the realisation: a real number in [0, 1), bool
+    # excluded, whatever its type; both refuse with this one message.
+    assert launch_budget_refusal(budget) is None
+    assert launch_budget_refusal(True) == (
+        "launch_budget must be a finite real number in [0, 1), got True"
+    )
+
+
+def test_launch_refusal_names_the_box_or_the_mask():
+    # The remedy follows the cause: content outside the product box wants finer
+    # sampling, a wider waist or a larger product margin; content on samples inside
+    # the box that the mask removes wants a lower cutoff fraction (or less tilt),
+    # which finer sampling does not give. A cutoff fraction of 1.645, above the fast
+    # branch's index at q = 0 (1.6416 at 0.4 rad from the 1.66 / 1.55 axes) and below
+    # the largest principal index, empties every bin (test values).
+    spacing = float(LINE.x[1] - LINE.x[0])
+    narrow = SpatialPulse(_pulse(ENERGY["line"]), 2 * spacing)
+    with pytest.raises(
+        TranslationError, match="outside the product box: sample"
+    ) as box:
+        _realised(CrystalLaunch.ordinary(narrow), LINE)
+    assert "the mask removes" not in str(box.value)
+    emptied = dataclasses.replace(TEST_THRESHOLDS, cutoff_fraction=1.645)
+    for space, beam in (
+        (PlaneWaveGrid(), _beam("plane_wave", 1.0)),
+        (LINE, _beam("line", ENERGY["line"])),
+    ):
+        with pytest.raises(TranslationError, match="the mask removes") as mask:
+            crystal_launch_state(
+                CrystalLaunch.ordinary(beam),
+                GRID,
+                space,
+                MEDIUM,
+                ORIENTATION,
+                frame=FRAME,
+                thresholds=emptied,
+                launch_budget=1e-6,  # a test value
+            )
+        assert "lower cutoff_fraction" in str(mask.value)
+        assert "more finely" not in str(mask.value)
+
+
+def test_launch_refuses_a_carrier_beyond_the_frequency_axis():
+    # A carrier above the grid's highest frequency, sampled on the grid's times,
+    # aliases to a lower frequency that can lie inside the active band and pass the
+    # budget: refused by name, alone, in a pulse sum and in a spatial beam. The
+    # carrier at three quarters of the axis's shortest wavelength lies beyond it.
+    highest = float(np.max(GRID.omega))
+    beyond = 0.75 * 2.0 * math.pi * C / highest
+    far = GaussianPulse(wavelength=beyond, fwhm=30e-15, energy=1.0)
+    near = GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1.0)
+    for space, beam in (
+        (PlaneWaveGrid(), far),
+        (PlaneWaveGrid(), PulseSum((near, far))),
+        (LINE, SpatialPulse(far, WAIST)),
+    ):
+        with pytest.raises(
+            TranslationError, match=rf"carrier at {beyond:.4g} m .*frequency axis"
+        ):
+            _realised(CrystalLaunch.ordinary(beam), space, launch_budget=1e-6)
 
 
 def _propagated(state, space, *, length, medium):
