@@ -73,6 +73,7 @@ from solprop.grid import (
 )
 from solprop.modes.slab import PlanarGrid
 from solprop.output import MemoryOutput, open_file
+from solprop.physdata.glasses import OptmatGlass, fused_silica
 from solprop.physdata.mixtures import Mixture
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
@@ -1004,6 +1005,24 @@ def test_default_first_step_is_recorded_as_used():
     assert simulation.run_request().error_control.auto_init is False
     limits = simulation.metadata().stepper.limits
     assert (limits.auto_init, limits.dz_init) == (False, settings.dz_init)
+
+
+@pytest.mark.medium
+def test_material_manifest_records_an_optmat_crystal():
+    # An optmat-backed index is found in the crystal and recorded, and the
+    # translation runs inside the run's material context, as the other routes' do.
+    silica = fused_silica(model="recommended")
+    assert isinstance(silica, OptmatGlass)
+    # A bound above silica's 2.8e3 /m at 2.7 um, inside the band (a test value).
+    medium = uniaxial_medium(silica.as_transparent(absorption_bound=1e4), 1.60)
+    simulation = _simulation(medium=medium)
+    simulation.translate()
+    manifest = simulation.material_manifest()
+    names = [record.name for record in manifest.records]
+    assert silica.material_records[0].name in names
+    assert [record.name for record in simulation.metadata().materials.records] == names
+    # A medium of constant models takes nothing from optmat.
+    assert _simulation().material_manifest().records == ()
 
 
 @pytest.mark.usefixtures("as_production")

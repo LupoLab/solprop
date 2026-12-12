@@ -899,12 +899,13 @@ class Simulation(Displayed):
         ((1, 1, 768), True)
         """
         if self._problem is None and self._crystal is not None:
-            self._problem, self._request = crystal_route.crystal_translation(
-                self._crystal,
-                cast("FieldGrid", self.grid),
-                self._field0,
-                self.settings,
-            )
+            with _optmat.material_context(self._material_log):
+                self._problem, self._request = crystal_route.crystal_translation(
+                    self._crystal,
+                    cast("FieldGrid", self.grid),
+                    self._field0,
+                    self.settings,
+                )
         if self._problem is None:
             settings = self.settings
             if (
@@ -1707,6 +1708,7 @@ class Simulation(Displayed):
                     self.modes,
                     self.responses,
                     self.medium,
+                    self._crystal,
                     self.spatial_grid,
                     self.general,
                     self.guide,
