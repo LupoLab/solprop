@@ -340,6 +340,18 @@ error.
   pressure and energy for a soliton order, count or largest eigenvalue.
 - The native backend for multi-core CPUs and GPUs.
 
+## χ⁽²⁾ crystals
+
+solprop's crystal route ([χ⁽²⁾ crystals](../free-space/crystals.md)) differs by design
+from Luna.jl's crystal propagation, as [SEP 8](../../dev/seps/sep-0008-quadratic-crystal-optics.md)
+§9 records. In what is built now:
+
+- the field has three components, the longitudinal $E_z$ included, and the nonlinear
+  polarisation's $P_z$ is kept;
+- biaxial crystals are modelled as well as uniaxial ones;
+- the branch amplitudes are normalised to equal flux, each carrying the axial Poynting
+  flux $\tfrac12\varepsilon_0c\lvert a_j\rvert^2$.
+
 ## Validation against Luna
 
 Where the physics is the same, solprop reproduces Luna:
