@@ -314,9 +314,12 @@ across the seam to reconstruct them.
        the band, above it, frequencies in band but off the sample mask in
        transverse wavevector, and the mask itself. Optical rectification dominates
        the total: for any narrowband field most of it lies at zero frequency, below
-       the band, and the quadratic product of one carrier puts nothing above the
-       band, so the in-band share off the mask beside the share on it is the
-       informative part. A diagnostic recorded at saved planes; it stops nothing.
+       the band. The quadratic product of one carrier lies at zero frequency and at
+       its second harmonic, so it puts nothing above the band when the active band
+       holds that harmonic; on a band that ends below it (800 to 1100 nm for a
+       1030 nm carrier, say) the harmonic itself is counted above the band. The
+       in-band share off the mask beside the share on it is the informative part. A
+       diagnostic recorded at saved planes; it stops nothing.
    * - ``product_margin_share``
      - ``(2,)``
      - dimensionless

@@ -819,7 +819,7 @@ _CRYSTAL_REFUSAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "it reads a gas or waveguide profile, and a crystal has no gas fill and no "
-        "core (SEP 8 section 6.5)",
+        "core",
         ("density", "pressure", "core_radius"),
     ),
     (
@@ -863,8 +863,12 @@ Together with :data:`CRYSTAL_STATISTICS` it covers the catalogue, and the two ar
 disjoint: a new statistic must be placed in one of them.
 """
 
-_CRYSTAL_GENERAL_ACCESSOR = CRYSTAL_REFUSALS["physical_energy"]
-"""The reason a general modal accessor outside the catalogue is refused."""
+_CRYSTAL_GENERAL_READER = (
+    "it reads a general modal guide's quadrature nodes and stored E/H reference, "
+    "and a crystal run has neither: its laboratory fields are formed from the "
+    "branch amplitudes through the field map, by solprop.processing.crystal"
+)
+"""The reason a general modal reader outside the catalogue is refused."""
 
 
 def crystal_refusal(
@@ -877,7 +881,8 @@ def crystal_refusal(
     gas profile, a plasma or species statistic, a far-field aperture, the modal
     quadrature error; a plane wave also refuses the beam widths of
     :data:`CRYSTAL_PLANE_WAVE_REFUSED`. A name outside the catalogue is refused as a
-    general modal accessor when it is one, and as no crystal statistic otherwise.
+    general modal reader (of the guide's nodes and E/H reference) when it is one, and as
+    no crystal statistic otherwise.
 
     Parameters
     ----------
@@ -915,11 +920,24 @@ def crystal_refusal(
         if name in CRYSTAL_REFUSALS:
             reason = CRYSTAL_REFUSALS[name]
         elif name in GENERAL_MODAL_ACCESSORS:
-            reason = _CRYSTAL_GENERAL_ACCESSOR
+            reason = _CRYSTAL_GENERAL_READER
         else:
             reason = (
                 "it is not a statistic of the crystal route, which admits "
                 f"{', '.join(sorted(CRYSTAL_STATISTICS))}"
             )
         return f"{name} is unavailable on the crystal route: {reason}"
+    return None
+
+
+def _crystal_only_refusal(names: Iterable[str]) -> str | None:
+    """Return why a route that is not the crystal route refuses a name, or ``None``.
+
+    The statistics only the crystal route defines (their entries require
+    ``"crystal_route"``) are refused by name, before any other door's reason.
+    """
+    for name in names:
+        entry = CATALOGUE.get(name)
+        if entry is not None and "crystal_route" in entry.requires:
+            return f"the {name!r} statistic requires the crystal route"
     return None

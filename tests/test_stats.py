@@ -926,6 +926,66 @@ def test_the_mask_shares_row_says_what_the_four_shares_are():
     assert "warn" not in summary
 
 
+def test_crystal_admission_is_the_sep_list():
+    # SEP 8 section 6.5's table, written out, with the two readings of sections 5.6
+    # and 6.7: a name moved between the sets must change this test too.
+    assert (
+        frozenset(
+            {
+                "energy",
+                "spectral_flux",
+                "beam_spectrum",
+                "region_spectrum",
+                "branch_energy",
+                "branch_spectrum",
+                "energy_window",
+                "peak_power",
+                "peak_power_window",
+                "peak_power_total",
+                "analytic_flux",
+                "peak_intensity",
+                "on_axis_intensity",
+                "on_axis_spectrum",
+                "fwhm_r",
+                "beam_radius",
+                "absorbed_power",
+                "absorbed_energy",
+                "mask_shares",
+                "product_margin_share",
+            }
+        )
+        == catalogue.CRYSTAL_STATISTICS
+    )
+    assert set(catalogue.CRYSTAL_REFUSALS) == {
+        "omega0",
+        "fwhm_t",
+        "fwhm_t_outer",
+        "physical_energy",
+        "zdw",
+        "density",
+        "pressure",
+        "core_radius",
+        "species_ionisation",
+        "species_electron_density",
+        "species_peak_ionisation_rate",
+        "species_density",
+        "species_ionisation_energy",
+        "electron_density",
+        "peak_ionisation_rate",
+        "on_axis_electron_density",
+        "on_axis_peak_ionisation_rate",
+        "on_axis_species_electron_density",
+        "on_axis_species_peak_ionisation_rate",
+        "plasma_undershoot",
+        "plasma_work_defect",
+        "plasma_boundary_level",
+        "aperture_spectrum",
+        "aperture_on_axis_spectrum",
+        "quadrature_error",
+    }
+    assert {"fwhm_r", "beam_radius"} == catalogue.CRYSTAL_PLANE_WAVE_REFUSED
+
+
 def test_crystal_admission_partitions_the_catalogue():
     # SEP 8 section 6.5: every catalogued name is admitted or refused by name.
     refused = set(catalogue.CRYSTAL_REFUSALS)
@@ -973,8 +1033,9 @@ def test_crystal_refusal_names_each_group(name, reason):
 @pytest.mark.parametrize(
     ("name", "reason"),
     [
-        ("reconstructed_flux", "certified modal metric"),
-        ("plane_nodes", "certified modal metric"),
+        ("reconstructed_flux", "nodes and stored E/H reference"),
+        ("plane_nodes", "nodes and stored E/H reference"),
+        ("electric_field", "solprop.processing.crystal"),
         ("get_power", "not a statistic of the crystal route"),
     ],
 )
