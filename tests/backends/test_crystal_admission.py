@@ -48,6 +48,7 @@ from solprop.crystal import CrystalFrame, CrystalOrientation, branch_coupling
 from solprop.crystal.limits import shg_undepleted_intensity
 from solprop.exceptions import BackendError, TranslationError
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.monitor import BoundaryCheck, BoundaryMonitor
 from solprop.stats import StatsSpec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
@@ -362,6 +363,21 @@ def test_crystal_refuses_multistep_by_name():
     problem, request = case.translation
     with pytest.raises(BackendError, match=r"plane-wave crystal.*multistep"):
         NumpyRefBackend(problem, request)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_crystal_refuses_a_boundary_monitor_by_name(kind):
+    # SEP 8 section 6.5: the boundary monitor is to be redefined on the branch
+    # amplitudes. Until it is, a run that binds one is refused by name where the run's
+    # request meets the backend, before any session starts.
+    problem, request = make_crystal_problem(kind)
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    monitor = BoundaryMonitor.build(GRID, None, BoundaryCheck())
+    with pytest.raises(BackendError, match=r"crystal route.*boundary monitor"):
+        backend.prepare(problem, request.for_run(monitor=monitor))
+    # Without a monitor the same run prepares.
+    backend.prepare(problem, request.for_run(monitor=None)).close()
+    backend.close()
 
 
 def test_crystal_case_refuses_a_launch_off_the_mask():

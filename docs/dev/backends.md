@@ -493,6 +493,9 @@ are the route's.
   `recompute`; `LowStorageRungeKutta` resolves `auto` to `tabulate`, its one held
   volume of `exp(h D / 2)`, as on every constant operator (a departure from SEP 8 §6.4
   item 3 and C4 that the Phase 1 report records). `Multistep` is refused by name.
+- *Boundary monitor.* A run that binds one is refused by name where it is prepared
+  (`NumpyRefBackend.prepare`), since the monitor on the branch amplitudes (SEP 8 §6.5)
+  is not built yet.
 - *Statistics and export.* Every statistic is refused (`validate_run`, and
   `ReferenceStatistics.collect` on a non-empty request); a run reads its planes through
   an export, which on this route makes no power conversion (factor 1, and the usual

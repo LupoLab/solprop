@@ -436,7 +436,16 @@ class NumpyRefBackend:
         -------
         solprop.backends.session.PreparedExecution
             The prepared execution.
+
+        Raises
+        ------
+        solprop.exceptions.BackendError
+            If the run binds a boundary monitor on a crystal route, which is not built
+            there yet (SEP 8 section 6.5).
         """
+        route = problem.route
+        if isinstance(route, CrystalRoute) and request.boundary.monitor is not None:
+            _refuse_crystal_monitor(route)
         return HostPrepared(cast("Backend", self), problem, request)
 
     def timing_probe(self, start: Start) -> TimingProbe:
@@ -684,3 +693,20 @@ def _refuse_crystal(route: CrystalRoute, stepper: StepperSettings) -> None:
     if isinstance(stepper.integrator, Multistep):
         msg = f"numpy_ref does not run the {name} route with a multistep integrator"
         raise BackendError(msg)
+
+
+def _refuse_crystal_monitor(route: CrystalRoute) -> None:
+    """Refuse a boundary monitor on a crystal route, by name (SEP 8 section 6.5).
+
+    The run's request carries the monitor (``RunRequest.for_run``), so this is
+    checked where a run is prepared, not where the backend is built. The generic
+    monitor reads each stored column as a real signal, which pairs ``omega`` at
+    ``q`` with ``-omega`` at ``q`` on the line and Cartesian kinds; its redefinition on
+    the branch amplitudes lifts this refusal.
+    """
+    msg = (
+        f"numpy_ref does not watch the {route_name(route)} route with a boundary "
+        "monitor: the monitor on the crystal route's branch amplitudes is not built "
+        "yet (SEP 8 section 6.5)"
+    )
+    raise BackendError(msg)
