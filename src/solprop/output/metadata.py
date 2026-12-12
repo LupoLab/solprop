@@ -712,7 +712,7 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "longitudinal_feedback_omega": (
         "rad/s",
-        "the pump frequency of the longitudinal-feedback estimate",
+        "the pump frequency of the estimate of the omitted 2 omega self-phase",
     ),
     "longitudinal_feedback_n2": (
         "m^2/W",
@@ -723,7 +723,8 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "longitudinal_feedback_refused": (
         _TEXT,
-        "why the longitudinal-feedback estimate could not be formed; empty when it was",
+        "why the estimate of the omitted 2 omega self-phase could not be formed; "
+        "empty when it was",
     ),
     "synthesis.omega": (
         "rad/s",
@@ -939,8 +940,9 @@ class RunMetadata(Displayed):
         map with its mask and axial wavenumbers, the transverse grid and its columns,
         the permittivity at the active frequencies, the orientation, the medium and
         its tensor, the frame, the gauge and label rules, the thresholds, the rates,
-        the flux convention, the mask-share warning level and the longitudinal-feedback
-        estimate. Required on a crystal run, which has no `spatial` record, and
+        the flux convention, the mask-share warning level and the estimate of the
+        omitted 2 omega self-phase (the longitudinal part plus the backward-harmonic
+        cascade). Required on a crystal run, which has no `spatial` record, and
         refused on any other, from whose stored record and resume key it is absent.
         In the resume key but for its field map, mask and wavenumbers, whose bytes the
         rest determines; those are stored beside the record (:meth:`record_arrays`).

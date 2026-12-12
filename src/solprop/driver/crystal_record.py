@@ -10,7 +10,8 @@ its sample mask and the branches' axial wavenumbers; the transverse grid and its
 columns; the permittivity at the frequencies the run evaluated, with the orientation,
 so that the map can be rebuilt as a check; the medium, the frame, the gauge and label
 rules, the thresholds and the rates; the conventions; the mask-share warning level; the
-longitudinal-feedback estimate; and the axes and recipe that form the laboratory field
+estimate of the omitted 2 omega self-phase (the longitudinal part plus the
+backward-harmonic cascade); and the axes and recipe that form the laboratory field
 E(r, t) from a saved plane with h5py and numpy alone. It becomes
 :attr:`solprop.output.metadata.RunMetadata.crystal` through
 :func:`solprop.driver.metadata.metadata_for`. The manual page is
@@ -385,9 +386,10 @@ def crystal_record(
         The transverse grid the tables were built on; its columns must be the
         tables'.
     feedback_omega : float or None
-        The pump frequency of the longitudinal-feedback estimate, rad/s, finite and
-        positive; ``None`` takes the frame's: ``2 pi c / wavelength`` for a branch
-        frame, the grid's ``omega0`` for a direct one.
+        The pump frequency of the estimate of the omitted ``2 omega`` self-phase,
+        rad/s, finite and positive; ``None`` takes the frame's:
+        ``2 pi c / wavelength`` for a branch frame, the grid's ``omega0`` for a
+        direct one.
     mask_warning : float or None
         The mask-share warning level the run used, finite and positive; ``None``
         when it asked for none. A threshold of SEP 8 Appendix E: no default.

@@ -471,8 +471,9 @@ last bit differently is therefore not refused.
 An entry that cannot be formed is an empty dataset whose description says why. A text
 entry's empty dataset is of strings, and a number's is float64. The cases are:
 
-- the longitudinal-feedback estimate, when its second harmonic lies outside a model's
-  range (`longitudinal_feedback_refused`);
+- the estimate of the omitted 2ω self-phase (the longitudinal part plus the
+  backward-harmonic cascade), when its second harmonic lies outside a model's range
+  (`longitudinal_feedback_refused`);
 - the labels of a medium that has none (`label_rule/refused`);
 - the mask-share warning level of a run that asked for none.
 

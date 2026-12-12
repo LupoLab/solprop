@@ -45,9 +45,9 @@ A saved result needs the grid, field convention, material models, response choic
        map, its mask and the branches' axial wavenumbers; the transverse grid and its
        columns; the permittivity at the active frequencies with the orientation; the
        medium and its tensor; the frame, the gauge and label rules, the thresholds and
-       the rates; the conventions, the mask-share warning level and the
-       longitudinal-feedback estimate; and the axes and recipe that form the
-       laboratory field. Inside the resume key but for what the solver derives, the
+       the rates; the conventions, the mask-share warning level and the estimate of
+       the omitted 2ω self-phase (the longitudinal part plus the backward-harmonic
+       cascade); and the axes and recipe that form the laboratory field. Inside the resume key but for what the solver derives, the
        texts of refusals, the warning level and the synthesis axes. Absent, not
        ``None``, from the record of every other kind of run.
    * - ``quadrature``
