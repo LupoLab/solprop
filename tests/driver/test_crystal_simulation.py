@@ -1595,7 +1595,11 @@ ABOVE_EDGE = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 48e-15, ffa
 """A grid whose fine Nyquist bin is one above twice its highest active bin (81, 40)."""
 
 
-@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+# The Cartesian build takes 1.2 s: medium tier.
+@pytest.mark.parametrize(
+    "kind",
+    ["plane_wave", "line", pytest.param("cartesian", marks=pytest.mark.medium)],
+)
 def test_from_crystal_admits_a_kerr_coefficient(kind):
     # SEP 8 section 4.10: a medium with chi3 builds and translates on each kind, its
     # coefficient in the tables, and the run summary names the Kerr term.
