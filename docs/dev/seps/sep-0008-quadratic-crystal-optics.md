@@ -5487,8 +5487,9 @@ need. Part I is unchanged.
   energy reached them. The tables solve one alias there ($+\pi/\Delta x$), so the physics
   on those samples is not invariant under a 90° turn of crystal and beam: the turned run
   departs by 1.4e-2 on those columns (laboratory spectrum) against about 1e-11 on every
-  other column. A probe result, not a committed test; whether it matters for a user is
-  an inference **[CJ]**: the content there is second order and small. Proposal: say in
+  other column. A probe result, not a committed test; we judge, without a derivation,
+  that it matters little to a user: the content there is second order and small.
+  Proposal: say in
   §6.7 that the Nyquist samples carry one alias, or exclude them from $M$.
 - **The branch frame's group delay limits a delay comparison.** $\beta_1$ of a branch
   frame is a centred difference with a relative step of 1e-5 (*The seam*, choice 3), so
@@ -5721,8 +5722,9 @@ identifiers are those of Part I as revised on 2026-12-11.
   2577ec01, 202524ce, c74352ba, 3c16bd64 and fba73699 (the record and schema 4);
   571ac062, 6dec9d3a, af5808bf and ce8a27c6 (the reader and the refusing readers);
   then 1f54e9d6, 66a5d497, 887b7d59, 4d4f971d, 08688922, a971adac, f29d97f0 and
-  dfee9194 (corrections, the pages) and this record. They interleave with the last
-  commits of *The reference pass*.
+  dfee9194 (corrections, the pages) and this record; 4823ae2c to 7f851b68 (*Corrections
+  after this part was first recorded*). They interleave with the last commits of *The
+  reference pass* and the first of the launch.
 - New modules: `crystal/poynting.py` (P), `backends/crystal_statistics.py` (B),
   `driver/crystal_record.py` (D), `processing/crystal.py` and
   `processing/_examples.py` (X); the one new layer edge, X → T, is from
@@ -5735,8 +5737,13 @@ identifiers are those of Part I as revised on 2026-12-11.
   `capabilities.py`, and one refusing line in each of 44 processing and plotting
   readers; the design pages, the results manual, the layers figure and changelog
   fragments.
-- Size: about 5500 lines of source added and 900 removed, the four new source modules
-  holding about 2650; about 8000 lines of tests added, in eleven new test files.
+- Size: summed over the part's commits to f2dbbb4c, each commit counted on its own,
+  5482 lines of source added and 899 removed; as one difference from before the first
+  to the last (`git diff --shortstat 11bf30ae^..f2dbbb4c -- src`), 5038 added and 417
+  removed, a count that also holds the interleaved commits of *The reference pass*
+  (100 added, 62 removed). The corrections add 134 and remove 21. The four new source
+  modules hold about 2700 lines; about 8000 lines of tests were added, in eleven new
+  test files.
 - **The proposal is still not accepted** (Q12).
 
 ##### Delivered
@@ -5995,9 +6002,13 @@ the wording. Part I is unchanged.
   $\propto(k_z/k)^{1/2}$ at fixed flux, so the fluence's second moment gains
   $-q^2/(4k_z^4)$; measured −3.686e-12 at $w$ = 60 µm on a 64-sample line against −3.67e-12
   predicted, 1.6e-14 after the term against a rounding bound of 2.5e-12, which the test
-  fails without the term. On a 64 × 64 Cartesian grid a probe measured 1.5e-5 at 60 µm
-  and 3.4e-5 at 40 µm, about $1/w^2$: not this term, and attributed, without a test, to
-  the rotation of the polarisation with the out-of-plane wavevector **[CJ]**. The $1/e^2$
+  fails without the term. On a 64 × 64 Cartesian grid (400 µm half-window, at the
+  launch) the second-moment radius exceeds $w$ by 1.5e-5 at 60 µm, about $5/(kw)^2$:
+  with the field map frozen at its $q=0$ value 1.4e-6 remains, and with $k_z$ frozen as
+  well 3.9e-13 (rounding), so the excess is the $q$-dependence of $F_E$ (nine tenths:
+  the polarisation turning and renormalising with the wavevector) and of $k_z$ through
+  $F_H$ (one tenth); the statistic itself is exact. A probe, not a committed test. The
+  $1/e^2$
   radius and the FWHM carry the shared helper's interpolation between nodes, 0.5 to 2
   %.
 - **The peak is read at the grid's time samples.** A Gaussian of intensity FWHM $\tau$
@@ -6014,8 +6025,11 @@ the wording. Part I is unchanged.
   the coarse grids test the statistic against a synthesis of the same state.
 - **Memory of the sampled statistics (§6.8).** The time-domain statistics hold 140 to
   184 B per column and coarse time sample of a node chunk of 16 (one product of
-  components and one branch at a time); the real-space ones 5.0 state volumes at a chunk
-  of 16 and 14.4 at all nodes, the on-axis ones 2.1; `energy` 1.38 state volumes, the
+  components and one branch at a time); the real-space ones four state volumes plus the
+  chunk's signals: measured 5.0 at a chunk of 1 or 16 on a 32 × 32 grid (5.6 at 16 on
+  16 × 8, where the chunk is an eighth of the plane) and 14.4 with every node in one
+  chunk; the on-axis ones 2.0 to 2.7, and 5.8 with every node; `energy` 1.38 state
+  volumes, the
   other whole-plane statistics 0.26 at a chunk of 16. Keeping the account raises
   `finish`'s peak to 7.0 state volumes against 1.1 in-stage, and 5.8 against 5.0 under
   the split scheme, on a 32-node line. None is in the memory ledger.
@@ -6024,10 +6038,12 @@ the wording. Part I is unchanged.
   it compares the `/crystal` group's gauge rule and anchor with the record, and the
   plane wave's two copies of the map bit for bit, and refuses a file whose group was
   edited. Every entry of the group mirrors the record, dtype included.
-- **The capability statement lists the column readers only.** `capabilities.output()` on
-  a crystal file reports the basis `"crystal"`, the general accessors and compression
-  refused, and the 15 column readers refused; the other 44 refusing readers and the
-  admitted crystal readers are not in the statement. Its docstring says so.
+- **The capability statement names the readers a crystal file admits.**
+  `capabilities.output()` on a crystal file reports the basis `"crystal"`, the general
+  accessors and compression refused, the 15 column readers refused, and, in
+  `admitted_readers`, the crystal readers, the only ones that read it; the other 44
+  refusing readers are not listed one by one. `admits()` answers for `OPERATIONS` only
+  and refuses any other name.
 
 ##### Part I and earlier parts against the code
 
@@ -6063,13 +6079,13 @@ a ladder constant 1000 to 10000 times the residuals.
 |---|---|---|---|---|
 | V-E1 (remainder) | `mask_shares` through `run_problem`, 1030 + 515 nm pulses, plane wave; random states with content off $M$ on the cutoff grids | The diagnostic of the state (bit-equal); the test's unmasked synthesis; the analytic 4/9, 5/18; a laboratory synthesis of the off-mask ratio from $F_E$, the Voigt products and the window | Bit-equal; 5.6e-17 against `fft_bound`(5120) = 1.48e-12; the recovered shares sum to 1 within 8 eps; off-mask ratio 0.414 and 0.789 to 4.0e-16 and 1.4e-16; content off $M$ exactly 0 after a step | Validated to rounding and exactly; not covered: weighted shares (*The reference pass*) |
 | V-E2 | Node collar (32-sample line, collar fraction 1.5) with the split temporal absorber, light within six bins of the band's long edge, both branches; the split temporal absorber alone next to the cutoff (2.5 µm line, 32 steps); both absorbers in-stage | Raw energy against E × H with the solver's own $\mathbf h$ at accepted planes; the mask's removal per step; the balance launch = final + absorbed | (a) 2.2e-16 and 4.4e-16 against 1.9e-12 and 1.0e-12; (b) the removal grows at every step, 2.0e-4 and 1.8e-4 of the temporal channel; (c) −5.3e-9 and −1.6e-16 $U_0$ against the trapezoid's 7.6e-9 $U_0$ plus the ramp and rounding; in-stage: the mask removes exactly 0.0 at load and every finish | Validated to rounding, and the balance to the trapezoid's bound; not covered: both absorbers next to the cutoff (*Findings*); the node collar's in-band masking in a run (its power identity is exact) |
-| V-E3 | Each absorber alone on each kind it applies to: spectral collar, ramp, evanescent cap, node collar, temporal in-stage and split | The test's own sums with the design's rates; $(U(0)-U(h))/h$; the trapezoid per node; `expm` of the in-stage generator; $U_0-U_N$ | Slots within $\gamma(n)$, the others exactly 0.0 (material and custom always); units: a line's column 0 against the plane wave × its weight −3.1e-14 against 7.3e-12; node collar 6.10e-9 $U_0$ against the trapezoid's 6.26e-9 $U_0$; at $\alpha\,dz$ = 0.22 the excess 3.974e-3 lies in its bracket [3.14e-3, 4.15e-3], 1.3e-4 from the per-node model; temporal in-stage 2.24e-9 against 4.48e-9 $U_0$; split exact to 1.1e-15 $U$ against 1.4e-14 $U$ (8 steps); interpolated plane 3.57e-8 against 3.75e-8 (node collar) and 2.14e-7 against 4.35e-7 $U_0$ (temporal), one step 3.21e-7 against 3.29e-7 | Validated to rounding and the trapezoid's bound; not covered: the node collar's trapezoid on a Cartesian grid (its power identity only, medium tier); the in-stage temporal absorber off the plane wave; the ramp's removal, bounded by $L$ times the largest plane rate, which assumes it grows monotonically |
+| V-E3 | Each absorber alone on each kind it applies to: spectral collar, ramp, evanescent cap, node collar, temporal in-stage and split | The test's own sums with the design's rates; $(U(0)-U(h))/h$; the trapezoid per node; `expm` of the in-stage generator; $U_0-U_N$ | Slots within $\gamma(n)$, the others exactly 0.0 (material and custom always); units: a line's column 0 against the plane wave × its weight −3.1e-14 against 7.3e-12; node collar 6.10e-9 $U_0$ against the trapezoid's 6.26e-9 $U_0$; at $\alpha\,dz$ = 0.22 the excess 3.974e-3 lies in its bracket [3.14e-3, 4.15e-3], 1.3e-4 from the per-node model; temporal in-stage 2.24e-9 against 4.48e-9 $U_0$; split exact to 1.1e-15 $U$ against 1.4e-14 $U$ (8 steps); interpolated plane 3.57e-8 against 3.75e-8 (node collar) and 2.14e-7 against 4.35e-7 $U_0$ (temporal), one step 3.21e-7 against 3.29e-7 | Validated to rounding and the trapezoid's bound; not covered: the node collar's trapezoid on a Cartesian grid (its power identity only, medium tier); the in-stage temporal absorber off the plane wave; the ramp's removal, bounded by $L$ times the largest plane rate, its growth asserted at every step |
 | V-E6 whole-plane | Random two-branch states on $M$ at 1e6 V/m, chunk 5 | $\tfrac{\varepsilon_0c}2\sum w_cw_b\lvert a\rvert^2$ written out; `crystal_energy`; masks built from `tables.q` | `energy` bit-identical to `crystal_energy`, 0.0 eps against the sum; branches sum to it within 1.33 eps against $2\gamma(n)$; spectral density 1.4 to 4.4 eps against $\gamma$; windows and regions half-open, the Nyquist column at $+\pi/dx$; against a Gaussian's closed form 0.0, −1.6e-15 and −3.6e-15 at 64 points | Validated to rounding; not covered: — |
 | V-E6 time-domain | Two pulses, chirped and delayed; uniaxial line and tilted biaxial Cartesian | A direct synthesis with `np.fft.ifft` and the solver's own $\mathbf h$; temporal Parseval against `energy` | 5.3e-16 and 1.9e-16 against 9.7e-13 (an independent synthesis: ≤ 3.8e-16 on five cases); cross-branch flux 1.96e-8 of the peak on the biaxial grid, 0 on the uniaxial line by symmetry; Parseval 1.9e-16 and 2.0e-16; units on the plane wave 1.9e-15 against 3.4e-12 | Validated to rounding; not covered: the peak between time samples (*Findings*) |
 | V-E6 real-space | 8 × 8 and 16 × 8, broadband, displaced and tilted; a resolved Gaussian on a 64-sample line | The test's $\mathbf E\times\mathbf H$ at every node; the centroid's second moment; the closed form with its $1/(kw)^4$ term | `peak_intensity` 1.4e-16 and 1.2e-16 against about 1.7e-12 (an independent synthesis: 1.3e-16 to 3.7e-16); on-axis intensity 1.9e-16, spectrum 3.8e-16 to 8.6e-16; the beam found at +112.5 µm for a +3 $dx$ launch; widths 2.1e-16 and 1.4e-16; the resolved radius −3.686e-12, 1.6e-14 after the term against 2.5e-12 | Validated to rounding and the derived term; not covered: a resolved Cartesian beam (the fast tier has no 64 × 64 grid); a walked-off beam's widths in a nonlinear run |
 | V-E6 refusals | Every name on each kind and through every door, and the plane wave's widths | The 20 admitted names and 25 refused ones written out | Each refused by name with its group's reason; 61 existing names unchanged on 8 other routes | Validated exactly |
 | V-G1 (output) | Tables re-signed at random per sample and branch, three kinds | The run's map and laboratory field | The rebuilt map and the laboratory field bit-identical | Validated exactly, on the writing machine |
-| V-G2 | All signs reversed on read, the anchor included; a branch frame between bins and a direct frame, on a line | The run's fields and the relative phase of a two-branch launch | Map identical; time-domain fields and relative phase differ by 0 | Validated exactly; not covered: another machine's eigensolver |
+| V-G2 | All signs reversed on read, the anchor included; a branch frame between bins and a direct frame, on a line | The run's map | Map bit-identical, so every field and relative phase formed from it is the stored map's | Validated exactly; not covered: another machine's eigensolver |
 | V-G5 | Saved amplitudes and the recorded permittivity → rebuilt $F_E$ → laboratory fields, three kinds; a file with another rule's identifier | The run's map and conversion; an h5py and NumPy reconstruction by the file's recipe | Map bit-identical; laboratory field exact; reconstruction exact (kernel recipe) and within 47 to 48 eps of the peak (optics recipe, against 1608 eps); beam at +112.5 µm, branch delay at $10^{-12}\tau$; another rule refused naming both, the stored map still read | Validated to rounding; not covered: a rebuild on another machine or library build (exact only where written); $\eta_{zz}$ on the plane wave |
 
 Each test group was checked against deliberate errors (mutants) on a copy, and its
@@ -6092,6 +6108,39 @@ failures and 1 failure in 629 s (10 min 29 s), the failure the tolerance lint re
 a default `np.allclose` in a crystal record test; with that line corrected (53d2601e)
 the lint and the record tests passed, and the full suite was not run again.
 
+##### Corrections after this part was first recorded
+
+A reading of the whole part, its source and its tests, found no error of physics. The
+corrections, at commits 4823ae2c to 7f851b68, each with its test where it changes
+behaviour:
+
+- A run refused before its session left the stated warning level bound to the
+  workspace, so a later run on the same backend warned at it. The level is now bound
+  once the session exists, and the session's close forgets it; a test runs a refused
+  and a raising run and checks the next one warns at nothing.
+- `run_problem` bound any stated level beside a crystal record. It now refuses, by
+  name and before the session, a level that is not the record's, and an unstated level
+  beside a record that states one.
+- A non-finite state turned the mask diagnostic's NaN parts into 0.0, so a stated
+  warning could never fire; `mask_share_ratios` and `warn_mask_share` refuse it.
+- `capabilities.output()` now names the admitted crystal readers (*Findings*), and
+  `admits()` refuses a name that is not an operation instead of answering False.
+- The monitor's split sums say they are cycle-averaged and differ from the account by
+  the twice-carrier term and the zero and Nyquist bins; a comment says where the
+  monitor's power equals the analytic signal's.
+- Tests: the monitor's sums after the split are checked against the factor
+  $e^{-lpha\,dz/2}$ (a full factor moved them by 3e-4 to 3e-2 and passed every
+  earlier test); the Cartesian guard's bound is derived from the eigenpolarisation's
+  turn in the band (measured 11 to 22 times below it on 5, 10 and 20 fs pulses), and
+  the other monitor and record bounds from $\gamma(n)$ and `fft_bound`; the account
+  tests' halving runs, which changed the result by rounding only (bit-identical at 16
+  and 32 steps, the stepper's error about 1e-17 at 16), are replaced by the stepper's
+  bound $\lvert zvert^6/1000$ per step; new tests check every statistic at a chunk of
+  one node and of every node, on odd node counts too, and every family of statistics at
+  an interpolated plane against the interpolated state, bit for bit.
+- The catalogue page had three escapes turned into control characters, and now states
+  the Cartesian radius's excess over $w$.
+
 ##### Not done
 
 - **The driver entry point's half.** `Simulation.from_crystal` binding the statistics,
@@ -6100,10 +6149,10 @@ the lint and the record tests passed, and the full suite was not run again.
   a plane-wave crystal file, which today fails loudly with a misleading message; the
   temporal absorber's record in the run's configuration (its time-domain rates are not
   in the crystal key, so a resume under another temporal collar would be accepted);
-  that the recorded warning level equals the bound one; the run summary's crystal line.
-- **`capabilities.output()`** lists only the column readers (*Findings*), and the front
-  end's plane and spectrogram views reach readers that refuse a crystal file, so a user
-  sees the refusal; `processing.axes` has no `PlaneWaveGrid` space, so the reader
+  stating the record's warning level and the run's together (`run_problem` refuses
+  them unequal); the run summary's crystal line.
+- **The front end's plane and spectrogram views** reach readers that refuse a crystal
+  file, so a user sees the refusal; `processing.axes` has no `PlaneWaveGrid` space, so the reader
   rebuilds a plane wave's space itself.
 - **Generic scan and aggregation code** does not yet know the crystal shapes;
   `plot_stats` stays refused on a crystal file.
