@@ -23,6 +23,7 @@ import subprocess
 import sys
 import textwrap
 import warnings
+from typing import cast
 
 import jaxtyping
 import numpy as np
@@ -70,7 +71,7 @@ from solprop.grid import (
     RadialGrid,
 )
 from solprop.modes.slab import PlanarGrid
-from solprop.output import open_file
+from solprop.output import MemoryOutput, open_file
 from solprop.physdata.mixtures import Mixture
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
@@ -886,6 +887,9 @@ def test_public_methods_of_a_crystal_simulation(tmp_path):
             call()
     with pytest.raises(AttributeError, match=r"Simulation\.crystal is fixed"):
         simulation.crystal = None  # pyright: ignore[reportAttributeAccessIssue]
+    # Settings assigned after translation: the execution settings may change, and
+    # the same settings again are accepted as they are.
+    simulation.settings = simulation.settings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         output = simulation.run(tmp_path / "run.h5")
@@ -894,6 +898,79 @@ def test_public_methods_of_a_crystal_simulation(tmp_path):
     assert resumed.n_saved == 2
     copy = simulation._reseeded(1)
     assert copy.crystal is simulation.crystal
+
+
+def _request_text(simulation: Simulation) -> str:
+    """The run request in full, arrays written out to the last digit."""
+    with np.printoptions(threshold=sys.maxsize, precision=17, floatmode="unique"):
+        return repr(simulation.run_request())
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["plane_wave", "line", pytest.param("cartesian", marks=pytest.mark.medium)],
+)
+def test_settings_assigned_later_equal_settings_given_at_construction(kind):
+    # Settings assigned to an untranslated crystal simulation are resolved as the
+    # constructor resolves them: the same statistics, collar, integrator, first step
+    # and transverse boundary, so the same hash, request and run, to the bit.
+    stated = _settings(
+        integrator=RungeKutta(),
+        **(
+            {}
+            if kind == "plane_wave"
+            else {
+                "spatial_absorber": SpatialAbsorber(
+                    real_space=False, safety_fraction=0.2
+                )
+            }
+        ),
+    )
+    given = _simulation(kind, settings=stated)
+    assigned = _simulation(
+        kind, settings=_settings(controller=PIController(rtol=1e-5, atol=0.0))
+    )
+    assigned.settings = stated
+    assert repr(assigned.settings.stats) == repr(default_spec("crystal"))
+    assert assigned.settings.absorber is not None
+    assert assigned.settings._route == "crystal"
+    assert assigned.settings.auto_init is False
+    assert given.crystal is not None and assigned.crystal is not None
+    assert repr(assigned.crystal.spatial_absorber) == repr(
+        given.crystal.spatial_absorber
+    )
+    assert _hash(assigned) == _hash(given)
+    assert _request_text(assigned) == _request_text(given)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ours = cast("MemoryOutput", assigned.run()).planes()
+        theirs = cast("MemoryOutput", given.run()).planes()
+    assert ours[-1].z == theirs[-1].z
+    assert np.array_equal(np.asarray(ours[-1].field), np.asarray(theirs[-1].field))
+
+
+def test_settings_assigned_later_take_the_route_or_are_refused():
+    # A multistep integrator assigned later is refused as at construction; settings
+    # with no integrator take the route's Runge-Kutta march and its statistics.
+    simulation = _simulation()
+    with pytest.raises(DriverError, match="multistep integrator"):
+        simulation.settings = _settings(integrator=Multistep())
+    simulation.settings = _settings()
+    assert isinstance(simulation.settings.integrator, RungeKutta)
+    assert repr(simulation.settings.stats) == repr(default_spec("crystal"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert simulation.run().n_saved == 2
+    line = _simulation("line")
+    with pytest.raises(DriverError, match="no transverse axis"):
+        _simulation().settings = _settings(spatial_absorber=SpatialAbsorber())
+    # A changed transverse boundary after translation is refused by name, and the
+    # crystal is left as it was.
+    line.translate()
+    boundary = line.crystal.spatial_absorber if line.crystal else None
+    with pytest.raises(DriverError, match="spatial_absorber would be ignored"):
+        line.settings = _settings(spatial_absorber=False)
+    assert line.crystal is not None and line.crystal.spatial_absorber is boundary
 
 
 @pytest.mark.usefixtures("as_production")

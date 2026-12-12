@@ -627,8 +627,11 @@ class Simulation(Displayed):
             replacement changes a setting other than the execution settings
             :attr:`settings` lists, naming them.
         """
-        if self._crystal is not None:
-            crystal_route.refuse_settings(settings)
+        crystal = self._crystal
+        if crystal is not None:
+            settings, crystal = crystal_route.adopted_settings(
+                crystal, settings, self.grid
+            )
         settings = _adopted(
             settings, entrance=float(self.initial_z), length=float(self.grid.length)
         )
@@ -669,7 +672,7 @@ class Simulation(Displayed):
             if _quiet_collar(settings) != _quiet_collar(self._settings):
                 # The opt-in is part of the resume key: the record is built again.
                 self._metadata = None
-        self._settings = settings
+        self._settings, self._crystal = settings, crystal
 
     def __setattr__(self, name: str, value: object) -> None:
         """Refuse to replace what the run is built from; set anything else.

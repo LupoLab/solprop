@@ -51,7 +51,7 @@ from solprop.driver.settings import (
 )
 from solprop.exceptions import CrystalError, DriverError
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
-from solprop.monitor import BoundaryCheck
+from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.stats import default_spec
 from solprop.stepper.controller import PIController
 from solprop.stepper.multistep import Multistep
@@ -75,6 +75,7 @@ __all__ = [
     "RESPONSES",
     "ConeReport",
     "CrystalSpec",
+    "adopted_settings",
     "check_crystal",
     "cone_report",
     "crystal_kind_name",
@@ -89,6 +90,7 @@ __all__ = [
     "refuse_session_method",
     "refuse_settings",
     "representation",
+    "resolved_settings",
     "resumed_ledgers",
     "run_options",
     "summary_rows",
@@ -622,6 +624,127 @@ def _refuse_inputs(
         raise DriverError(msg, parameter="spatial_absorber")
 
 
+def _default_frame(launch: CrystalLaunch, grid: TimeGrid) -> CrystalFrame:
+    """Return the frame of a launch's one branch at the grid's reference wavelength."""
+    label = launch.single_label
+    if label is None:
+        msg = (
+            f"a launch of {len(launch.members)} members, or of laboratory fields, "
+            "has no single branch to default the frame to (SEP 8 section 5.2): "
+            "give frame=CrystalFrame.branch(...) or CrystalFrame.direct(...)"
+        )
+        raise DriverError(msg, parameter="frame")
+    return CrystalFrame.branch(label, wavelength=grid.reference_wavelength)
+
+
+def _transverse_boundary(
+    space: PlaneWaveGrid | LineGrid | FreeGrid, settings: SimulationSettings
+) -> SpatialAbsorber | None:
+    """Return the transverse boundary the translation resolves from the settings."""
+    if isinstance(space, PlaneWaveGrid):
+        return None
+    return _transverse_specification(settings.spatial_absorber, space)
+
+
+def resolved_settings(
+    settings: SimulationSettings,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | LineGrid | FreeGrid,
+    *,
+    absorber: Absorber | Literal[False] | None = None,
+    absorber_scheme: AbsorberScheme | None = None,
+    boundary_check: BoundaryCheck | None = DEFAULT_BOUNDARY_CHECK,
+    spatial_absorber: SpatialAbsorber | Literal[False] | None = None,
+) -> SimulationSettings:
+    """Resolve settings for a crystal run, at construction or assigned later.
+
+    In order: :func:`refuse_settings` on the settings as given; the statistics,
+    ``default_spec("crystal")`` when they name none; the boundary keywords; the
+    default collars and the route's row; the adoption over ``[0, grid.length]``; then
+    :func:`refuse_settings` again, on what a keyword added (a boundary check asking
+    for a transverse edge), and the plane wave's refusal of a spatial absorber.
+    Settings already resolved are returned as they are, so settings assigned to a
+    crystal simulation give the same simulation, record and run as the same
+    settings passed to the constructor.
+
+    Parameters
+    ----------
+    settings : SimulationSettings
+        The settings as given.
+    grid : solprop.grid.TimeGrid
+        The field grid, which sizes the default collar and the run's length.
+    space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
+        The transverse grid.
+    absorber, absorber_scheme, boundary_check, spatial_absorber : optional
+        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
+
+    Returns
+    -------
+    SimulationSettings
+        The settings the run is translated with.
+
+    Raises
+    ------
+    DriverError
+        As :func:`refuse_settings`, or for a spatial absorber on the plane wave.
+    """
+    refuse_settings(settings)
+    if settings.stats is None:
+        settings = dataclasses.replace(settings, stats=default_spec("crystal"))
+    settings = settings.with_boundaries(
+        grid,
+        absorber=absorber,
+        absorber_scheme=absorber_scheme,
+        boundary_check=boundary_check,
+        spatial_absorber=spatial_absorber,
+    )
+    settings = _spatial_settings(_spatial_default(settings, grid), "crystal")
+    settings = _adopted(settings, entrance=0.0, length=float(grid.length))
+    refuse_settings(settings)
+    if isinstance(space, PlaneWaveGrid) and isinstance(
+        settings.spatial_absorber, SpatialAbsorber
+    ):
+        msg = (
+            "a spatial_absorber sets a transverse boundary, and the plane wave has no "
+            f"transverse axis: give none, got {settings.spatial_absorber!r}"
+        )
+        raise DriverError(msg, parameter="spatial_absorber")
+    return settings
+
+
+def adopted_settings(
+    spec: CrystalSpec, settings: SimulationSettings, grid: TimeGrid
+) -> tuple[SimulationSettings, CrystalSpec]:
+    """Resolve settings assigned to a crystal simulation, and its transverse boundary.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    settings : SimulationSettings
+        The settings assigned.
+    grid : solprop.grid.TimeGrid
+        The simulation's field grid.
+
+    Returns
+    -------
+    tuple of SimulationSettings and CrystalSpec
+        The settings as :func:`resolved_settings` resolves them, and the crystal,
+        itself unless the settings' spatial absorber resolves to another transverse
+        boundary, which a copy then holds.
+
+    Raises
+    ------
+    DriverError
+        As :func:`resolved_settings`.
+    """
+    settings = resolved_settings(settings, grid, spec.space)
+    boundary = _transverse_boundary(spec.space, settings)
+    if _same_setting(spec.spatial_absorber, boundary):
+        return settings, spec
+    return settings, dataclasses.replace(spec, spatial_absorber=boundary)
+
+
 def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructor is
     cls: type["Simulation"],
     grid: TimeGrid,
@@ -700,33 +823,17 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     """
     _refuse_inputs(grid, space, medium, launch, spatial_absorber)
     level = _checked_level(mask_warning)
-    refuse_settings(settings)
-    if isinstance(space, PlaneWaveGrid) and isinstance(
-        settings.spatial_absorber, SpatialAbsorber
-    ):
-        _refuse_inputs(grid, space, medium, launch, settings.spatial_absorber)
-    if frame is None:
-        label = launch.single_label
-        if label is None:
-            msg = (
-                f"a launch of {len(launch.members)} members, or of laboratory fields, "
-                "has no single branch to default the frame to (SEP 8 section 5.2): "
-                "give frame=CrystalFrame.branch(...) or CrystalFrame.direct(...)"
-            )
-            raise DriverError(msg, parameter="frame")
-        frame = CrystalFrame.branch(label, wavelength=grid.reference_wavelength)
-    if settings.stats is None:
-        settings = dataclasses.replace(settings, stats=default_spec("crystal"))
-    settings = settings.with_boundaries(
+    settings = resolved_settings(
+        settings,
         grid,
+        space,
         absorber=absorber,
         absorber_scheme=absorber_scheme,
         boundary_check=boundary_check,
         spatial_absorber=spatial_absorber,
     )
-    settings = _spatial_settings(_spatial_default(settings, grid), "crystal")
-    settings = _adopted(settings, entrance=0.0, length=float(grid.length))
-    refuse_settings(settings)
+    if frame is None:
+        frame = _default_frame(launch, grid)
     try:
         realised = crystal_launch_state(
             launch,
@@ -754,9 +861,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         frame=frame,
         thresholds=thresholds,
         launch=launch,
-        spatial_absorber=None
-        if isinstance(space, PlaneWaveGrid)
-        else _transverse_specification(settings.spatial_absorber, space),
+        spatial_absorber=_transverse_boundary(space, settings),
         launch_state=realised,
         mask_warning=level,
         launch_budget=float(launch_budget),
