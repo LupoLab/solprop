@@ -586,6 +586,23 @@ def test_launch_propz_places_the_waist():
     assert asymmetry <= rounding * spread[10]
     assert curvature > 1e3 * rounding
 
+    # In the frame of the ordinary branch (constant index 1.66), the column at q = 0
+    # is carried by exp(-i (k_z - beta1 omega) propz) = 1: the frame's group delay
+    # takes out the pulse's transit, so the launch keeps its delay. Its phase there
+    # is the frame's rounding, a centred difference good to eps / h = 2.2e-11
+    # relative (h = 1e-5), times beta1 omega |propz| (1137 rad at the band's
+    # top), with the operator's own rounding.
+    at_waist = _realised(
+        CrystalLaunch.ordinary(SpatialPulse(_pulse(ENERGY["line"]), 25e-6)),
+        FOCUS_LINE,
+        medium=medium,
+    ).state[0, 0]
+    live = at_waist != 0
+    phase = np.angle(realised.state[0, 0, live] / at_waist[live])
+    transit = 1.66 * float(np.max(GRID.omega[live])) / C * focus
+    bound = (2 * EPS / 1e-5 + gamma(8)) * transit
+    assert float(np.max(np.abs(phase))) <= bound
+
 
 @pytest.mark.parametrize("space", [PlaneWaveGrid(), LINE], ids=["plane_wave", "line"])
 def test_launch_sum_normalises_each_member(space):
@@ -609,13 +626,15 @@ def test_launch_sum_normalises_each_member(space):
 
 
 def test_launch_fields_member_round_trips_on_the_plane_wave():
-    # A temporal pulse with jones=(1, 0) as laboratory fields on the plane wave:
-    # F_xy a equals E_xy = (1, 0) times the pulse's spectrum (kernel convention).
+    # A temporal pulse with jones=(0.6, 0.8j) (optics convention) as laboratory
+    # fields on the plane wave: F_xy a equals E_xy = conj(jones) times the pulse's
+    # stored spectrum, the kernel convention conjugating the optics one. The
+    # imaginary component makes a missing conjugation visible.
     pulse = _pulse(ENERGY["plane_wave"])
-    realised = _realised(CrystalLaunch.fields(pulse, jones=(1.0, 0.0)), PlaneWaveGrid())
+    jones = (0.6, 0.8j)
+    realised = _realised(CrystalLaunch.fields(pulse, jones=jones), PlaneWaveGrid())
     tables = _tables(PlaneWaveGrid())
-    built = np.zeros((1, 2, GRID.n_omega), complex)
-    built[:, 0] = pulse.build(GRID)[0]
+    built = np.conj(np.asarray(jones))[None, :, None] * pulse.build(GRID)[0, 0]
     residual, scale = _round_trip_residual(
         realised.state, tables, built, tables.admitted
     )
