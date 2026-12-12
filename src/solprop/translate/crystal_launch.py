@@ -126,17 +126,16 @@ from solprop.crystal.launch import CrystalLaunch, LaunchLabel, LaunchMember
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
 from solprop.exceptions import PlaneNormalRequiredError, TranslationError
-from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 
-# The private alignment and edge test are SpatialPulse's own: a crystal launch is
+# The alignment checks and edge test are SpatialPulse's own: a crystal launch is
 # refused exactly where SpatialPulse would refuse the same beam, by the same code,
 # rather than by a copy that could drift from it.
 from solprop.pulses import (
-    _EDGE_FLUENCE,
     Pulse,
     SpatialPulse,
-    _Aligner,
-    _edge,
+    beam_alignment_checked,
+    reaches_window_edge,
 )
 from solprop.spatial import SpatialMedium
 from solprop.translate.crystal import (
@@ -643,7 +642,7 @@ def _refuse_alignment(
     displacement on a line.
     """
     medium = SpatialMedium(material=complex(index))
-    return _Aligner.of(beam, grid, space, medium, 0.0) is not None
+    return beam_alignment_checked(beam, grid, space, medium, 0.0)
 
 
 def _carried(
@@ -736,13 +735,7 @@ def _refuse_edge(
     """
     cube = amplitudes.reshape(space.n_y, space.n_x, *amplitudes.shape[1:])
     fluence = np.sum(np.abs(np.fft.ifft2(cube, axes=(0, 1))) ** 2, axis=(2, 3))
-    edge = _edge(space.x, space.radius_x)[None, :]
-    if not isinstance(space, LineGrid):
-        edge = edge | _edge(space.y, space.radius_y)[:, None]
-    peak = float(np.max(fluence))
-    if float(np.max(fluence[np.broadcast_to(edge, fluence.shape)])) > (
-        _EDGE_FLUENCE * peak
-    ):
+    if reaches_window_edge(fluence, space):
         msg = (
             f"the beam, displaced by {beam.displacement} m and tilted by {beam.tilt} "
             "rad, reaches the window's edge at the launch plane: keep it inside the "
