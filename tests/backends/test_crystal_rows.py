@@ -931,17 +931,16 @@ def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside 
     #   centre off the real axis by about tilt z^2 / z_R and the intensity centroid
     #   by that times L / z_R, z_R = k w^2 / 2 of the faster-diffracting input
     #   (8.8e-12 m); both are order estimates with coefficient one. The second
-    #   over-states its term: to first order in z / z_R the product of the two
-    #   Gaussians has its intensity centroid at tilt z^3 (1 / z_R2^2 - 1 / z_R1^2) / 4,
-    #   which averaged over the length gives tilt L^3 (1 / z_R2^2 - 1 / z_R1^2) / c,
-    #   c between 8 and 16 by how the generated field's centroid is averaged (3e-13
-    #   to 6e-13 m); the estimate is kept as the conservative one;
+    #   over-states its term, which a derivation puts at
+    #   tilt L^3 / 8 (1 / z_R2^2 - 1 / z_R1^2), about 6e-13 m; the estimate is kept
+    #   as the larger;
     # - rounding of the circular mean, (W / 2 pi) gamma(n) over the summed nodes,
     #   W = 2 pi / dk_x the window (7e-16 m).
-    # Measured: 8.2e-12 m against 3.3e-11 m. Beyond the overlap term, 4.8e-12 m of
-    # the residual is not accounted for by a derived term: the mismatch term, an
-    # order estimate, is what covers it. A flipped transverse momentum would put
-    # x_3 at -0.1 um, a wave carried at either input's angle at +-0.5 um.
+    # Measured: 8.2e-12 m against 3.3e-11 m. Of the residual, 4.8e-12 m is not
+    # explained by a derived term (an angle-dependent mismatch is suspected); the
+    # mismatch term, an order estimate, is what covers it. A flipped transverse
+    # momentum would put x_3 at -0.1 um, a wave carried at either input's angle at
+    # +-0.5 um.
     tolerance = _sfg_departure(
         angle,
         [
