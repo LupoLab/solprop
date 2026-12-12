@@ -4317,6 +4317,8 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
   $D_{z,j}=\sum_{kl}d_{zkl}e_{j,k}e_{j,l}$ from the laboratory tensor and the equal-flux
   field. The phase rate is $(\omega/c)\,n_{2,j}I$ at the axial flux $I$. A second
   harmonic outside a model's range is refused by name before anything is evaluated.
+  (As first built; since 2026-12-12 it returns this longitudinal part, the
+  backward-harmonic cascade and their total, *Amendments after the closing record* in the fifth part.)
 - The slab reference derives $\mu_0=1/(\varepsilon_0c^2)$ instead of importing the
   tabulated `MU0`, as the crystal code already did.
 - Tests:
@@ -6209,6 +6211,8 @@ check. Section numbers (§) and test identifiers are those of Part I as revised 
   (its Phase 1 part) and Q9, for the Phase 0 report's Q10, and §6.8's step counts and
   costs, taken on seven use cases inside the crystal with model tensors. No threshold
   has a default: the SEP's author group decided for this build that Phase 1 sets none.
+  (The launch budget, as first built required, has had a default since 2026-12-12:
+  *Amendments after the closing record*.)
   The record gives readings and the ranges tested, and labels the outputs of the
   measurements' rule as such; no value is proposed.
 - Commits, from f2dbbb4c (the end of *The statistics and output*) to 20cf4398:
@@ -6270,10 +6274,11 @@ check. Section numbers (§) and test identifiers are those of Part I as revised 
     `.ordinary(beam)`, `.extraordinary(beam)`, `.slow(beam)`, `.fast(beam)` and
     `.fields(beam, *, jones=None)`; `LaunchMember(beam, label, jones=None)`;
     `crystal_launch_state(launch, grid, space, medium, orientation, *, frame,
-    thresholds, launch_budget, plane_normal_axis=None) -> LaunchState(state,
-    removed_share, condition)`;
+    thresholds, launch_budget=0.0, plane_normal_axis=None) -> LaunchState(state,
+    removed_share, condition, budget)` (as first built, `launch_budget` had no
+    default and `LaunchState` no `budget`; *Amendments after the closing record*);
   - the entry point: `Simulation.from_crystal(grid, space, medium, orientation, launch,
-    *, thresholds, settings, mask_warning, launch_budget, frame=None, absorber=None,
+    *, thresholds, settings, mask_warning, launch_budget=0.0, frame=None, absorber=None,
     absorber_scheme=None, spatial_absorber=None, boundary_check=DEFAULT_BOUNDARY_CHECK)`,
     its body in `driver.routes.crystal` (`CrystalSpec`, `refuse_settings`,
     `resolved_settings`, `adopted_settings`, `crystal_translation`,
@@ -6335,8 +6340,9 @@ Part I is unchanged.
    builds "the defaults of the public constructor's thresholds" (§11). The SEP's author
    group decided for this build that Phase 1 sets none. `from_crystal` therefore requires
    `thresholds` (every field of `CrystalThresholds`), `mask_warning` (a finite positive
-   share, or `None` for no warning), `launch_budget` (below) and a stated step
-   controller in `settings`. The route row carries no tolerance; `default_controller`
+   share, or `None` for no warning) and a stated step controller in `settings`. As
+   first built it also required `launch_budget` (below), which has had a default since
+   2026-12-12 (*Amendments after the closing record*). The route row carries no tolerance; `default_controller`
    refuses the route by name, and `describe_default("crystal", "rtol")` says "no
    default" (`test_crystal_route_has_no_default_controller`). A controller that settings
    inherited as another route's default is refused (`controller_defaulted`). Wording:
@@ -6361,7 +6367,9 @@ Part I is unchanged.
    fallback. Part I's rule needs no change; its wording in §11 and §5.1's sketch do
    (items 15 and 2 below).
 6. **The launch's content off the mask or outside the box is zeroed up to a stated
-   budget (§4.5, §5.5).** Part I refuses "a launch with content outside the sample mask"
+   budget (§4.5, §5.5).** As first built; superseded on 2026-12-12 by the launch that
+   matches the free route (*Amendments after the closing record*), so the description of the budget, the
+   rescaling and the out-of-band spectrum below no longer holds of the code. Part I refuses "a launch with content outside the sample mask"
    and "a launch with transverse content beyond the product margin". A Gaussian beam has
    content beyond any box; refused at a rounding-level budget, no physical Gaussian
    launches below about 31 to 35 samples per axis at product margin 0.5 (the launch
@@ -6472,7 +6480,7 @@ Part I or on later phases, with where each is recorded, and then this part's.
 
 - **The feedback estimate leaves out the rectified field** (*Physics follow-ups*,
   *Findings*). The construction report now states it in numbers: the omitted rectified
-  part has the same sign as the reported $2\omega$ part and is
+  part has the same sign as the reported longitudinal part and is
   $2\varepsilon_{zz}(2\omega)/\varepsilon_{zz}(0)$ times it
   (`test_report_feedback_note_states_the_rectified_factor`).
 - **Labels lose their meaning near a biaxial optic axis**: no continuous label exists
@@ -6534,12 +6542,11 @@ Part I or on later phases, with where each is recorded, and then this part's.
     orientation and the tensor; it grows without bound as $D_z\to0$. Measured
     (*Measurements*): at $\mathbf q=0$ and 800 nm, $R=$ slab / (closed form + cascade)
     $=$ 0.9985 to 1.0000001 over 22 model tensors, and on the 3m form at the U1 to U4
-    orientations the cascade term is 0.8 to 56 times the reported index. The formula
-    is unchanged in the code, as §4.6 defines it. The manual page, the docstrings of
-    `longitudinal_feedback_index` and of the report, and the printed report state the
-    omission: in magnitude the index is a lower bound on the omitted $2\omega$
-    self-phase at $\mathbf q=0$, not an error bar. §4.6 does not yet state it. A
-    two-term estimate is a design change for the maintainers. Wording: item 9 below.
+    orientations the cascade term is 0.8 to 56 times the reported index. As first
+    built, the formula was unchanged in the code, as §4.6 defines it, and the pages
+    and the printed report called the index a lower bound in magnitude. Since
+    2026-12-12 the index includes the cascade (*Amendments after the closing record*). §4.6 does not yet
+    state it. Wording: item 9 below.
 - **The cutoff fraction acts as a maximum wave-normal angle, set by the lowest active
   bin (§4.5, Appendix E; the Phase 0 report's Q10).** The cone is
   $\theta_c=\min(\arcsin(\min(1,\hat qc/(n_{\rm lo}\omega_{\rm lo}))),\ \arccos(f_c/n_{\rm hi}))$
@@ -6591,15 +6598,15 @@ Part I or on later phases, with where each is recorded, and then this part's.
   first wording named the walk-off).
 - **The branch tables are built twice** (choice 18). Extrapolated linearly from the
   measured cost, a 256 × 256 × 4096 grid takes about 25 min per build and about 17 GB
-  of tables; the launch's realisation peaks at about 775 B per sample (160 MB at about
-  40 × 40 × 130), about 200 GB at that size by the same extrapolation. Not measured at
+  of tables; the launch's realisation peaks at about 775 B per sample in traced
+  allocations (`tracemalloc`; 160 MB at about 40 × 40 × 130), about 200 GB at that size by the same extrapolation. Not measured at
   that size. The measured times (*Measurements*, §6.8) agree: the build, which builds
   the tables for the launch, took 5.4 to 8.4 µs per sample and the translation, which
   builds them again, 5.3 to 7.3 µs, from 221 440 to 1 773 568 samples under load; at
   that size's 2.7e8 samples, 24 to 38 min for each if linear. Construction realises the
   launch with no memory check (`crystal_memory` is called nowhere on the route): at
-  32 × 32 columns and 433 bins it took 2.7 s and 0.54 GB, about 1.2 kB per column and
-  bin, before any estimate can be asked for; translation then rebuilt the tables (5.6 s,
+  32 × 32 columns and 433 bins it took 2.7 s and 0.54 GB of resident growth, about
+  1.2 kB per column and bin (a different measure from the traced 775 B), before any estimate can be asked for; translation then rebuilt the tables (5.6 s,
   peak 1.16 GB) against a ledger of 0.51 GB. The constructor's docstring and the manual
   page say so. Keeping the launch's tables for `translate()` would remove the doubled
   build; not done.
@@ -6780,9 +6787,9 @@ passing.
 | V-E4 (`test_v_e4_polarisation_taper_refused`) | A seeded case through `from_crystal` | Refusal by name | Refused, naming `polarisation_taper = True` | Anything else about the taper (Part I refuses it) |
 | V-N7 controller clause (`test_v_n7_controller_resolves_the_weak_band`) | The fixed-step row's mixed run under the PI controller: type I o + o → e ($d_{12}$), matched, beside o + o → o ($d_{22}$) at $\lvert\Delta k\rvert L=15\pi$; 300 fs, 1e7 V/m at 1030 nm; rtol 1e-8, atol 0, the two ends saved; 100 accepted steps | The fixed-step row's reference, which shares the branch tables and the coupling with the code | e harmonic within 1e-4 relative and 1e-3 rad (measured 9.5e-6 and 2.52e-4 rad); o complex ratio within 1e-3 (measured 2.25e-4, as the fixed-step row; this run is 8.0e-8 from the 64-step fixed run). The tolerances are stated estimates, not derived bounds. A loose run (rtol 1e-2) misses by 5.7e-3 > 1e-3, as asserted: a controller that resolved the weak band at that tolerance would fail this by design | atol > 0; the Cartesian grid. At rtol ≥ 1e-4 the norm never limits the step; the default saved planes cap it at $L/200$ |
 | V-N8 (`test_v_n8_noncollinear_sfg`) | Two ordinary beams on a 64-column line, 1030 nm at +0.01 rad and 1550 nm at −0.01 rad, 100 fs, 1e-7 J/m each, $d_{22}$ (o + o → o, constant indices 1.66 and 1.55); sum frequency at 619 nm | $n\omega\sin(\text{tilt})/c$; the transverse momentum sum; $(L/2)\langle k_x/k_z\rangle$ of the run's own exit spectrum | Input mean $k_x$ off by 7e-10 and 2e-9 relative; SFG mean $k_x$ minus the sum 0.62 rad/m against a derived 9.1e2 rad/m (1500 times the residual: the covariance bound ignores a near-even mismatch); centroid 8.2e-12 m against a bound of 3.3e-11 m, two of whose four terms are order estimates; SFG energy 1.3e-6 of the inputs | The centroid's reference is the run's own spectrum (a reversed $\mathbf q$ passes it; the sum rule catches that); an extraordinary output with walk-off; the Cartesian grid |
-| V-N9 in a run (`test_v_n9_longitudinal_feedback_against_slab`) | $\chi^{(2)}_{zxx}$ only, $\mathbf q=0$ | The route at $\gamma=0$; the slab reference; the closed form and `longitudinal_feedback_index` | The route's phase equals the $\gamma=0$ run within $\gamma(8)$ (1.9e-17; bit-identical); slab phase −1.0000031e-4 rad; slab against the closed form and the index 3.06e-6 relative against a derived 4.0e-6 ($1.5\,dn/n+(dn/n)^2+10^{-10}/\lvert\text{slab}\rvert$) | $\mathbf q\neq0$; the rectified field; tensors with $G_m\neq0$ (the cascade, *Findings*) |
+| V-N9 in a run (`test_v_n9_longitudinal_feedback_against_slab`) | $\chi^{(2)}_{zxx}$ only, $\mathbf q=0$ | The route at $\gamma=0$; the slab reference; the closed form and `longitudinal_feedback_index` | The route's phase equals the $\gamma=0$ run within $\gamma(8)$ (1.9e-17; bit-identical); slab phase −1.0000031e-4 rad; slab against the closed form and the index 3.06e-6 relative against a derived 4.0e-6 ($1.5\,dn/n+(dn/n)^2+10^{-10}/\lvert\text{slab}\rvert$) | $\mathbf q\neq0$; the rectified field; tensors with $G_m\neq0$ in a run (the cascade, *Findings*; the index's cascade part is checked against the slab outside a run, *Amendments after the closing record*) |
 | V-G4 (`test_launch_fields_round_trip`, `test_launch_fields_member_round_trips_on_the_plane_wave`, `test_launch_energy_against_sum_and_poynting`, `test_launch_tilt_moves_the_beam_towards_plus_x`) | At the launch builder (`crystal_launch_state`), not through `from_crystal`: a 64-point line, a 40 × 40 Cartesian grid and the plane wave; labelled and laboratory-field members | The laboratory fields back from $F_E$; $\tfrac{\varepsilon_0c}2\sum\lvert a\rvert^2$; $\int S_z$ of independently synthesised fields; the tilted centroid's shift | The Poynting-flux comparison is the independent leg: the round trip multiplies by the code's own field map, and the energy sum uses the source's `_equal_flux_energy`. Re-measured at 20cf4398 for this record: fields round trip 3.0e-16 (line) and 1.6e-16 (plane wave) against 7.1e-15; equal-flux energy sums 0 to 4.3e-16 against 2.9e-14 to 4.6e-11; $\int S_z$ 1.8e-16 to 6.5e-16 against 9.7e-13 to 2.2e-12; tilt 1.23e-7 relative against 1e-6 | Grids below about 31 samples per axis (the launch budget) |
-| V-N2 (`test_focused_shg_against_the_focusing_integral`) | o + o → e at $\theta=90°$, synthetic weakly birefringent medium, 90 fs at 1030 nm, $w_0=30$ µm, both signs of $\Delta k$; $\xi$ 0.1 to 6 on the line, 0.1 to 2.84 Cartesian | An independent pulsed paraxial overlap; Appendix A's $J$ by quadrature over the crystal's length | Within 3.4e-5 of the pulsed reference against an asserted allowance $4/(k_1w_0)^2=5.3\times10^{-5}$, calibrated on the measured coefficients (−2.2 to −2.6 in those units on the line, about −1 Cartesian; margin 1.55), not derived; raw ≤ 3.4e-4 against Appendix A, bandwidth-limited, with the signed terms | Cartesian $\xi=6$; off-centre focus in a run; dispersion within a band; a regression smaller than the allowance's margin |
+| V-N2 (`test_focused_shg_against_the_focusing_integral`) | o + o → e at $\theta=90°$, synthetic weakly birefringent medium, 90 fs at 1030 nm, $w_0=30$ µm, both signs of $\Delta k$; $\xi$ 0.1 to 6 on the line, 0.1 to 2.84 Cartesian | An independent pulsed paraxial overlap; Appendix A's $J$ by quadrature over the crystal's length | Within 3.4e-5 of the pulsed reference against an asserted allowance $4/(k_1w_0)^2=5.3\times10^{-5}$, calibrated on the measured coefficients (−0.15 to −2.6 in those units on the line, −1.0 to −1.7 on the Cartesian grid, as the test's `PARAXIAL` states; margin 1.55), not derived; raw ≤ 3.4e-4 against Appendix A, bandwidth-limited, with the signed terms | Cartesian $\xi=6$; off-centre focus in a run; dispersion within a band; a regression smaller than the allowance's margin |
 | V-N3 (`test_focused_shg_with_walk_off_on_the_line`, `..._reverses_with_its_sign`, `..._against_h`, `test_focused_shg_large_walk_off_form`, `test_focused_shg_at_no_walk_off_is_v_n2_turned`) | Line: $\xi=2.84$, $B$ 0 to 4, $\sigma=\pm0.57$, both signs of walk-off; Cartesian: one case $\xi=1$, $B=2$ | The pulsed paraxial reference with the coupling term; Boyd and Kleinman's $h$ | Line 2.3e-6 to 3.9e-6 against the pulsed reference (4e-6 in all), where the asserted bounds are 7.2e-5 ($B=1$) to 3.5e-4 ($B=4$, dominated by the $\rho^2$ order estimate), so the test would pass a 20 to 100 times regression; Cartesian −5.7e-5 against a bound of 2.65e-4 (unexplained part, *Findings*); residuals against $h$ from −1.37e-3 to +4.07e-3 over the line cases, dominated by the coupling term (it predicts +4.084e-3 where the residual is +4.0665e-3, *Findings*); the $B=0$ Cartesian turned case 1.22e-12 against 2.3e-10; the line large-$B$ case −2.90 % against $h$'s −2.95 % | A regression of up to 20 to 100 times on the line (above); Cartesian $\xi=2.84$; Cartesian negative $\sigma$ and $\rho$; walk-off along $y$; off-centre focus; a large-$B$ Cartesian run; a real dispersive crystal (the indices are a synthetic step); a Voigt swap that keeps $d_{31}=d_{32}$ |
 | Convergence ladders (`test_crystal_ladder_in_the_step`, `..._in_the_temporal_band`, `..._in_the_temporal_window`, `..._in_the_transverse_spacing`, `..._in_the_transverse_window`) | V-N4's depleted case: o + o → o, $d_{22}$, $\theta=0.4$ rad, 150 fs at 1030 nm, $\Gamma L=1$ over 100 µm (58 % of the peak converted), fixed DOPRI5 schedule; step, band and temporal window on the plane wave; transverse spacing and window on a line with a 30 µm waist. Built with the assembly helper (`assemble_crystal`), not `from_crystal` | Ratios of the differences between successive levels of the harmonic's complex spectrum | Step: 38 and 40 against a derived bracket $[2^{4.5},2^8]$ (order 5); band: 599 against $[274,4387]$; temporal window: about 2e5 (at least 10 asserted); transverse spacing: 78 and 589; transverse window: 364 | The Cartesian grid; walk-off. Three of the five (temporal window, transverse spacing and window) assert only a ratio of at least 10 (measured 78 to 2e5); no convergence record is kept under `tests/data/convergence/`. The band ladder moves the hard edge of the active band (the route has no spectral collar, since it refuses the polarisation taper); two deliberate errors survive it (one dropping a collar term from the stage's output, one comparing all bins): it characterises convergence rather than guarding |
 
@@ -6807,7 +6814,7 @@ The slow focused-SHG and ladder tests ran once, outside the default lane: 29 pas
 | V-N2, V-N3 | This part | Above |
 | V-N7 | *The reference pass* (fixed schedule); this part (the controller clause) | atol > 0; Cartesian |
 | V-N8 | This part | Above |
-| V-N9 | Phase 0 (the slab); this part (in a run) | The cascade; $\mathbf q\neq0$; the rectified field |
+| V-N9 | Phase 0 (the slab); this part (in a run); the index's cascade part against the slab (*Amendments after the closing record*) | The cascade in a run; $\mathbf q\neq0$; the rectified field |
 | V-K1, V-K3, V-K4 | Not run | Phase 2 |
 | V-K2 | Phase 0 (its identities) | In a run: Phase 2 |
 | V-E1 | *The reference pass*; *The statistics and output* | — |
@@ -6835,8 +6842,11 @@ controller through `from_crystal` on a line or Cartesian grid with a dispersive 
 (optmat's BBO at $\theta=29.2256°$, 32 × 32 Cartesian, rtol 1e-5, 48 % conversion,
 energy closure −2.9e-8); `fields="none"` and `"planes"` on a crystal run; the hash tests
 do not vary the tensor or index models, the waist, tilt, `propz`, wavelength, duration
-or grid. One test now writes a file through `from_crystal` and reads it with every
-reader of `solprop.processing.crystal` (the plane wave and a line).
+or grid; `propagator_mode="exponential"`; and the settings the route takes, the
+integrator and its tableau, the absorber and `n_save`, are not checked end to end (a
+mutant replacing the stated Runge–Kutta tableau survives the tests). One test now
+writes a file through `from_crystal` and reads it with every reader of
+`solprop.processing.crystal` (the plane wave and a line).
 
 **Loose values in the test fixtures**, test values only: `TEST_THRESHOLDS` (cutoff
 fraction 0.05, separation margin 1e-3, angular margin 0.05 rad, birefringence tolerance
@@ -7029,7 +7039,7 @@ margin, the mask warning level and the symmetry tolerance.
   240 steps at rtol 1e-3 to 1e-9; at 1e-9 the cases take 114 to 577. The counts at rtol
   1e-3 and 1e-4, and at every rtol at $\phi=90°$ (74), are set by the start-up ramp, not
   by the tolerance or the physics: the crystal route has no start-up rule (it refuses
-  `auto_init=True`), so the first step is $L/10^4$ (`STEP_FRACTIONS` in
+  `auto_init=True` beside a stated `dz_init`, and otherwise adoption clears it), so the first step is $L/10^4$ (`STEP_FRACTIONS` in
   `driver/defaults.py`) and `PIController` grows a step by at most `max_factor` = 1.1,
   which needs 73 steps to cover $L$. A stated `dz_init` shortens the ramp. Counts free
   of the ramp were not measured.
@@ -7199,8 +7209,8 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
 - Envelope grids (V-P1) and the carrier lattice; every envelope grid is refused today.
 - The thresholds (*Measurements*). Open: the cutoff fraction, the separation margin,
   the angular margin, the sign ambiguity bound, the product margin beyond one case, the
-  mask warning level, the tensor's symmetry tolerance, the launch budget and the route's
-  controller tolerance. With a rule output on the tested cases only, awaiting the
+  mask warning level, the tensor's symmetry tolerance, a launch budget above the
+  default's rounding share and the route's controller tolerance. With a rule output on the tested cases only, awaiting the
   maintainers: the birefringence tolerance and band samples, the anchor tolerance and
   the tangential fraction. How the controller should weight bands that hold a small
   share of the norm, the active bins beyond the requested band included (Q9).
@@ -7216,7 +7226,7 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
   budget is refused today).
 - An identity key that holds the realised launch, not only the requested one.
 - An interior launch: a crystal run started from a saved plane.
-- From *Findings*: the backward-harmonic cascade in the feedback estimate; a sign rule
+- From *Findings*: a sign rule
   on the transverse field; the operator's memory entry; a memory check before the
   launch is realised; the public plumbing names; one source for the cone's terms;
   `ResponseBudgetError`'s pickling.
@@ -7259,6 +7269,146 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
     pickling.
 - **Not run:** the slow lane as a whole; `poe check`; the native backends; Linux and
   Windows.
+
+##### Amendments after the closing record
+
+*2026-12-12.* The SEP's author group decided on 2026-12-12 to amend two parts of the
+build after this record was closed: the launch now matches the free-space route, and the
+reported feedback index includes the backward-harmonic cascade. This subsection records
+the decisions, the changes to the code and the tests, and what they supersede. Part I is
+unchanged; the sentences above that the amendments made false about the code are marked
+"as first built" where they stand. The measurement remarks above about a launch budget
+of 1e-6 stay as measured: they were taken under the earlier semantics, when the share
+also counted spectrum outside the band.
+
+**The launch matches the free-space route (§4.5, §5.2, §5.5).**
+
+- *Decision.* Each member is rescaled to its requested energy after zeroing, in the
+  free route's order (`SpatialPulse.build`: the field is formed, the columns that do not
+  propagate are zeroed, then the whole is scaled to the request): J/m² on the plane wave,
+  J/m on a line, J on a Cartesian grid. Spectrum outside the active band is not counted
+  against the budget: it is zeroed and rescaled away. A member with nothing on the mask
+  in the box is refused ("puts no light on the sample mask"), and the refusal of a
+  carrier outside the field grid's frequency axis stays. `launch_budget` is optional.
+- *The budget in force.* The share judged is a member's transverse content off the mask
+  or outside the product box, as a share of its weighted squared field norm in the
+  active band. It is refused above the budget in force, $\max(\text{launch\_budget},\
+  8\,n_{\rm columns}n_\omega\epsilon)$; the message names the share, the budget in force
+  and the remedies (the transverse sampling or the margin for the box, the cutoff
+  fraction for the mask, or a larger `launch_budget`). The second term is the free
+  route's own allowance for its nonpropagating columns, now one shared function,
+  `solprop.pulses.rounding_share(n_columns, n_omega)`; the free route's builds are
+  bit-identical (the SHA-256 of three `SpatialPulse.build` fields, a displaced and tilted
+  Cartesian beam, a line beam with `propz` and a radial sum, unchanged). The default is
+  `launch_budget=0.0`, which leaves the rounding share in force; `None` is not accepted
+  (refused by `launch_budget_refusal` as before, being no real number).
+- *What the run reports and keys.* `LaunchState` gains `budget`, the budget in force;
+  `CrystalSpec.launch_budget`, the report's `launch_budget` and the configuration hold
+  it. The report's launch row prints the removed share of the band's norm, the budget
+  in force and that each member was rescaled to its requested energy; the run summary
+  says the same. Because the configuration hash holds the budget in force, a file
+  written under a stated budget (every file written before this amendment) does not
+  resume under the default; the changelog says so.
+- *Signatures.* `crystal_launch_state(..., launch_budget=0.0, ...) -> LaunchState(state,
+  removed_share, condition, budget)` (before: `launch_budget` required, no `budget`);
+  `Simulation.from_crystal(..., launch_budget=0.0, ...)` (before: required).
+- *Tests rewritten to the new semantics.* The launched energy equals the request on all
+  three kinds, against the energy statistic of a run (`test_from_crystal_runs_each_kind`)
+  and against $\tfrac{\varepsilon_0c}2\sum w\lvert a\rvert^2$ and an independent $\int
+  S_z$ (`test_launch_energy_against_sum_and_poynting`). A plane-wave or line pulse at the
+  band's top edge, 0.28 of it outside the band, launches its request with a removed share
+  at rounding and zero outside the band
+  (`test_launch_cuts_a_spectrum_outside_the_band_and_launches_the_request`, which
+  replaces `test_launch_counts_content_outside_the_band_as_off_the_mask`). On the
+  16-point line a 120 µm waist leaves 2.5e-7 outside the box: the default refuses it,
+  naming the rounding share and "state a larger launch_budget", 1e-9 refuses it, 1e-6
+  admits it and the launched energy is the request
+  (`test_launch_budget_zeroes_a_stated_share_and_rescales_to_the_request`, which
+  replaces `..._without_rescaling`). A well-sampled beam (the tests' 64-point line)
+  builds under the default, and the budget in force is the rounding share at 0.0 and
+  below it and a stated budget above it
+  (`test_launch_default_budget_is_the_free_routes_rounding_share`); the tutorial and
+  the manual's examples build under the default. The report, record,
+  summary and resume tests read the new text and the budget in force; a resume under the
+  default of a file written under 1e-6 is refused by name.
+- *Supersedes.* Choice 6 and its wording, item 3 of the corrections (the budget now
+  judges transverse content of the in-band norm, and the launch is made up to its
+  request), and the launch budget in choice 3's and item 1's lists of what has no
+  default. The out-of-band finding (spectrum outside the band counted as off the mask
+  and not made up, choice 6 and commits 33234305 and b07256ba): the crystal route now
+  does what *Shared code* records of the free route, scaling a member to its request
+  from its in-band part, so a pulse mostly outside the band is launched at its full
+  request from its tail, on both routes. The manual's 1e-6 budgets are gone from its
+  examples and the tutorial; both build under the default.
+
+**The reported feedback index includes the backward-harmonic cascade (§4.6, §5.6).**
+
+- *Decision.* `longitudinal_feedback_index(medium, orientation, *, omega,
+  separation_margin)` returns a `FeedbackIndex(total, longitudinal, cascade)`, each per
+  forward branch, slow first, in m²/W (before: one array, the longitudinal part). The
+  report holds `feedback_index` (the total) and the new `feedback_parts`
+  (`(longitudinal, cascade)`) and prints all three; the record's
+  `longitudinal_feedback_n2` holds the total (its key is kept). The rectified part is
+  unchanged and stays conditional on a stated `static_permittivity_zz`; its factor now
+  multiplies the longitudinal part. No part is ever positive. Still omitted, and
+  listed in the note: the cross terms between the branches, the feedback on the
+  harmonic, and $\mathbf q\neq0$. The estimate is not an error bar.
+- *Derivation (made independently for this amendment).* At $\mathbf q=0$, with the
+  fundamental $a\,\mathbf e_1e^{ik_1z}$ in equal-flux amplitude and $G_i=d_{ikl}e_ke_l$,
+  the harmonic polarisation is $\mathbf P(2\omega)=\varepsilon_0\mathbf G a^2e^{2ik_1z}$.
+  A backward harmonic branch $m$ of field $\mathbf e_m$ (the forward one's at $\mathbf
+  q=0$) and index $n_{2,m}$ obeys $b'=-i(2\omega)/(2\varepsilon_0c)\,\mathbf e_m\cdot
+  \mathbf P\,e^{ik_{2,m}z}$; its particular solution is
+  $\mathbf E_b=-(\mathbf e_m\cdot\mathbf P)\mathbf e_m/(2\varepsilon_0(n_1+n_{2,m}))$.
+  Mixing back into the fundamental, $\mathbf e_1\cdot\mathbf P(\omega)=2\varepsilon_0
+  a^*\mathbf G\cdot\mathbf E_b=-\varepsilon_0\lvert a\rvert^2a\,G_m^2/(n_1+n_{2,m})$
+  (Kleinman symmetry), so the phase rate is $-\omega\lvert a\rvert^2G_m^2/(2c(n_1+
+  n_{2,m}))$ and, with $I=\varepsilon_0c\lvert a\rvert^2/2$,
+  $n_{2,\rm cascade}=-\sum_mG_m^2/(\varepsilon_0c(n_1+n_{2,m}))$, the same as item 9's
+  $\Delta n$. The longitudinal part is unchanged,
+  $-2D_z^2/(\varepsilon_0c\,\varepsilon_{zz}(2\omega))$. The forward harmonic's cascade
+  is not in the index: the route keeps it. Where the backward waves start from zero at
+  the exit, the slab adds an end transient, $\varphi=-(\omega/c)^2G_m^2\lvert
+  a\rvert^2[L-\sin(KL)/K]/K$ with $K=2k_1+k_{2,m}$.
+- *Slab check* (`test_feedback_index_with_its_cascade_matches_the_slab_on_a_3m_tensor`,
+  medium tier, 1.35 s). The 3m form of *Findings* ($d_{22}=1$, $d_{31}=d_{15}=0.1$ pm/V)
+  in optmat's BBO at $\theta=29.2256°$, $\phi=75°$, 800 nm: the two parts equal an
+  independent einsum over the tensor and the branch fields to $10^{-12}$ relative; the
+  total is their sum exactly; total over longitudinal is 4.1550 on the slow branch (2.1493
+  on the fast), as *Findings* predicted. Against the slab (tolerance 1e-8) less the
+  forward coupled-wave solution (SciPy's DOP853, rtol 1e-12), on a slab of 5.25 µm at an
+  omitted phase of 1e-6 rad and with the end transient written out, the relative
+  residual is 3.3e-5 (slow) and 6.9e-5 (fast), linear in the intensity (9.9e-5 and
+  2.1e-4 at 3 µrad, 3.3e-4 and 6.9e-4 at 10 µrad), so the next order in the intensity;
+  without the transient it is 5.5e-4 to 6.0e-4. The test bounds it by 2e-4. On three
+  random symmetric tensors (seeds 11, 12, 13,
+  `test_feedback_index_with_its_cascade_matches_the_slab_on_random_tensors`, 0.66 s
+  each) the residuals are 8.4e-7, 1.5e-5 and 1.3e-5. V-N9's tensor ($\chi^{(2)}_{zxx}$
+  only) has a cascade of zero to the branch fields' rounding squared, and V-N9 is
+  unchanged. Doubling $d$ multiplies each part by exactly 4, and the `chi2` form gives
+  the same index bit for bit. The report's tests assert key words of every sentence of
+  the note in the printed report (`test_report_prints_every_sentence_of_the_feedback_note_whole`).
+- *Supersedes.* The cascade finding's consequence (the index a lower bound in
+  magnitude) and the inherited item "the backward-harmonic cascade in the feedback
+  estimate": both are now in the code. Item 9 of the corrections is adopted in the code;
+  Part I's §4.6 (and §4.5's account of the launch, with §5.5's, for the first amendment)
+  are still to be worded in the SEP's revision.
+
+**Corrections from a check of the record.**
+
+- `CrystalLaunch.fields` reads a `jones` iterator once: a generator was spent by the
+  check and then refused as "…got ()".
+- `cone_report` refuses a `medium`, `orientation` or `thresholds` of another type by
+  name, as `cutoff_fraction_for_angle` does (`None` raised a bare `AttributeError`);
+  `cutoff_fraction_for_angle` takes any integer `n_band_samples` (`numpy.int64(16)` was
+  refused), not a bool.
+- A tilt that reaches the grid's transverse band leaves `Simulation.from_crystal` as the
+  launch's `PulseError`, as on the free route; both docstrings now list it.
+- The line case of `test_spatial_absorber_false_in_the_settings_equals_the_keyword`
+  (2.0 s) joins the Cartesian one in the medium tier; the report's note prints each
+  sentence whole (the display had cut it mid-sentence).
+- Not changed, recorded here: `TimeDataPulse` and `DataPulse` members have no carrier,
+  so the refusal of a carrier outside the frequency axis does not check them.
 
 ## Part III — History
 
@@ -7504,6 +7654,12 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
   build. Corrections to the fourth part's record.
   Part I is unchanged and the status stays Draft; the maintainers' confirmation is
   still to come. Drafted by Opus 5.5 (AI).
+- 2026-12-12: Amendments after the closing record, decided by the SEP's author group:
+  the crystal launch matches the free-space route (rescaled to its request, the
+  spectrum outside the band cut, the launch budget optional with the free route's
+  rounding share as its default) and the reported feedback index includes the
+  backward-harmonic cascade; with corrections from a check of the record. Part I is
+  unchanged. Drafted by Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
 

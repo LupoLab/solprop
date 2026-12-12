@@ -373,7 +373,7 @@ so that `h5py` alone reads it:
   active, omega_active, principal_permittivity, rotation    the permittivity the run used
   medium/, frame/, label_rule/, thresholds/          the crystal, frame, labels, thresholds
   beta1, anchor_bin, gauge_rule, ...                 the frame's delay, the gauge
-  longitudinal_feedback_n2  (2,)                     m^2/W  the omitted feedback's estimate
+  longitudinal_feedback_n2  (2,)                     m^2/W  the omitted 2 omega self-phase's estimate
   synthesis/            omega, n_t, dt, t_first, t_origin, x, y, recipe
 ```
 
