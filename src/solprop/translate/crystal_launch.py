@@ -59,14 +59,22 @@ kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisf
    fluence reaches the window's edge (above ``1e-6`` of its peak, read on the
    branch amplitudes).
 5. The share of the member's weighted squared field norm
-   ``sum_c w_c sum_pol |.|^2`` over the active bins that lies off ``M`` or outside
+   ``sum_c w_c sum_b w_b sum_pol |.|^2`` (``w_b`` the field grid's energy weights)
+   over every bin that lies off ``M`` or outside
    the box (``w_c`` the column weight; the labelled member's field at the launch
    plane, or the laboratory ``E_x``, ``E_y`` at the waist, whose share the diagonal
-   `propz` and displacement do not change), which is then zeroed. Above the rounding
-   budget ``8 n_columns n_omega eps`` the launch is refused: the transforms that
-   formed the beam carry a few rounding units of its norm per bin they sum, so
-   content above that is physical, and no energy can be assigned to it (the budget
-   :meth:`~solprop.pulses.SpatialPulse.build` applies to nonpropagating columns).
+   `propz` and displacement do not change), which is then zeroed. The launch is
+   refused above `launch_budget`, a threshold the caller states (SEP 8 section 5.5
+   refuses a launch with content outside the sample mask and sets no level), or
+   above the rounding budget ``8 n_columns n_omega eps`` if that is larger: the
+   transforms that formed the beam leave a few rounding units of its norm per bin
+   they sum (the budget :meth:`~solprop.pulses.SpatialPulse.build` applies to
+   nonpropagating columns), which is never refused. A Gaussian of waist ``w`` (the
+   1/e^2 intensity radius, so ``|E(q)|^2 ~ exp(-q^2 w^2 / 2)``) puts about
+   ``erfc(Q w / sqrt(2))`` of its norm beyond the box's half-width
+   ``Q = product_margin pi / dx`` on each sampled axis, the continuum's value (the
+   sampled sum is smaller where the spacing in ``q``, ``2 pi / (n dx)``, is not
+   small against ``1 / w``): a grid is sized from this.
    A labelled member's bins at which its root is not admitted at
    ``q = 0`` count as off ``M``. The amplitudes: a labelled member's field on its
    root, zero on the other branch; a laboratory-field member's ``a = F_xy^-1 E_xy``
@@ -74,8 +82,15 @@ kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisf
    batches of at most :data:`~solprop.translate.crystal.TILE_SAMPLES` samples, with
    the largest 2 x 2 condition number recorded.
 6. The scale: the member's requested energy, its temporal pulse's
-   ``fourier.energy_omega``, over ``(eps0 c / 2) sum w_c w_b |a|^2``, with ``w_c``
-   the grid's spectral weights and ``w_b`` the field grid's energy weights.
+   ``fourier.energy_omega``, times one less the removed share, over
+   ``(eps0 c / 2) sum w_c w_b |a|^2``, with ``w_c`` the grid's spectral weights and
+   ``w_b`` the field grid's energy weights. What was zeroed is not made up: the
+   launched energy is the request less the removed share of it. For a labelled
+   member this is the energy of its field before the zeroing, scaled to the
+   request. A sample outside the active band is off ``M`` (SEP 8 section 4.5), so
+   a pulse whose spectrum reaches beyond the band is judged by the budget too,
+   where :meth:`~solprop.pulses.SpatialPulse.build` on the free-space route cuts it
+   at the band and launches the rest at the full request.
 
 The members are then summed; each is normalised alone, so two members on one branch
 with overlapping spectra interfere, and their energies do not simply add.
@@ -145,8 +160,10 @@ class LaunchState(NamedTuple):
         sample mask and outside the product box.
     removed_share : float
         The largest share, over the members, of a member's weighted squared field
-        norm that was zeroed off the mask or outside the box; at most the rounding
-        budget ``8 n_columns n_omega eps``.
+        norm that was zeroed off the mask or outside the box; at most the launch
+        budget, or the rounding budget ``8 n_columns n_omega eps`` if that is
+        larger. Each member's launched energy is its request times one less its
+        own share.
     condition : float
         The largest 2 x 2 condition number of ``F_xy`` used to project a
         laboratory-field member; 1.0 if there is none.
@@ -166,6 +183,7 @@ def crystal_launch_state(
     *,
     frame: CrystalFrame,
     thresholds: CrystalThresholds,
+    launch_budget: float,
 ) -> LaunchState:
     """Return a crystal launch's branch amplitudes on a run's grid (SEP 8 5.2; V-G4).
 
@@ -194,6 +212,11 @@ def crystal_launch_state(
         delay of `propz`'s operator.
     thresholds : CrystalThresholds
         The run's thresholds (SEP 8 Appendix E).
+    launch_budget : float
+        The largest share of a member's weighted squared field norm that may lie
+        off the mask or outside the box, to be zeroed; finite, in ``[0, 1)``. It has
+        no default: SEP 8 sets no level (module docstring, step 5, for sizing a
+        grid against it).
 
     Returns
     -------
@@ -207,8 +230,9 @@ def crystal_launch_state(
         transverse grid (a temporal pulse on a line or Cartesian grid, a
         :class:`~solprop.pulses.SpatialPulse` on the plane wave); if an aligned
         beam reaches the window's edge at the launch plane; if a member puts more
-        than the rounding budget of its norm off the mask or outside the box,
-        naming the share; or if a member puts no light on the mask in the box.
+        than `launch_budget` of its norm off the mask or outside the box,
+        naming the share and the budget; if `launch_budget` is not finite and in
+        ``[0, 1)``; or if a member puts no light on the mask in the box.
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`,
         :func:`~solprop.crystal.frame.frame_group_delay` and
@@ -250,7 +274,8 @@ def crystal_launch_state(
     ...     CrystalLaunch.ordinary(pulse), grid, PlaneWaveGrid(), medium,
     ...     CrystalOrientation.from_wave_normal(0.4, 0.0),
     ...     frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
-    ...     thresholds=thresholds)
+    ...     thresholds=thresholds,
+    ...     launch_budget=1e-6)  # an illustrative value: SEP 8 sets none
     >>> state = realised.state
     >>> int(np.count_nonzero(state[:, 1]))  # the ordinary wave is the slow one here
     0
@@ -259,6 +284,7 @@ def crystal_launch_state(
     '1.000000 J/m^2'
     """
     _refuse_grids(launch, grid, space)
+    _check_budget(launch_budget)
     tables = branch_tiles(
         medium, orientation, grid, space, frame=frame, thresholds=thresholds
     )
@@ -268,7 +294,8 @@ def crystal_launch_state(
     )
     kept = tables.admitted & box[:, None]
     column_weight = np.asarray(space.spectral_weights, dtype=np.float64)
-    budget = _ROUNDING_UNITS * space.n_columns * grid.n_omega * np.finfo(float).eps
+    rounding = _ROUNDING_UNITS * space.n_columns * grid.n_omega * np.finfo(float).eps
+    budget = max(float(launch_budget), rounding)
     index = _largest_index(medium, grid)
     state = np.zeros((space.n_columns, 2, grid.n_omega), dtype=np.complex128)
     removed, condition = 0.0, 1.0
@@ -313,7 +340,7 @@ def crystal_launch_state(
         if aligned:
             _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
         removed = max(removed, share)
-        state += _scaled(amplitudes, member, grid, column_weight)
+        state += _scaled(amplitudes, member, grid, column_weight, 1.0 - share)
     return LaunchState(state, removed, condition)
 
 
@@ -514,14 +541,27 @@ def _refuse_edge(
         raise TranslationError(msg)
 
 
+def _check_budget(launch_budget: object) -> None:
+    """Refuse a launch budget that is not a finite share in ``[0, 1)``."""
+    if (
+        isinstance(launch_budget, bool)
+        or not isinstance(launch_budget, int | float | np.floating)
+        or not 0.0 <= float(launch_budget) < 1.0
+    ):
+        msg = f"launch_budget must be finite and in [0, 1), got {launch_budget!r}"
+        raise TranslationError(msg)
+
+
 def _refuse_share(share: float, budget: float, member: LaunchMember) -> None:
     """Refuse a member that puts more than the budget off the mask or box."""
     if share > budget:
         msg = (
             f"the launch member {_name(member)} puts {share:.3e} of its field norm "
             "off the sample mask (below cutoff, crowded or evanescent) or outside "
-            f"the product box, above the rounding budget of {budget:.3e}: widen "
-            "the waist, refine the transverse grid or raise product_margin"
+            f"the product box, above the launch budget of {budget:.3e}: sample "
+            "each transverse axis more finely, widen the waist against the "
+            "spacing, or raise product_margin (a Gaussian of waist w puts about "
+            "erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per axis)"
         )
         raise TranslationError(msg)
 
@@ -532,17 +572,18 @@ def _removed_share(
     grid: TimeGrid,
     column_weight: Float[np.ndarray, " n_modes"],
 ) -> float:
-    """Return the share of the weighted squared norm in the active band off `keep`.
+    """Return the share of the weighted squared norm off `keep`, over every bin.
 
-    ``sum_c w_c sum_pol |field|^2``, as :meth:`~solprop.pulses.SpatialPulse.build`
-    measures nonpropagating content; zero for a field with no norm in the band.
+    ``sum_c w_c sum_b w_b sum_pol |field|^2``, with ``w_b`` the field grid's energy
+    weights: a sample outside the active band is off the mask (SEP 8 section 4.5).
+    Zero for a field with no norm.
     """
-    band = np.asarray(grid.active_mask) & (np.asarray(grid.omega) > 0)
-    norm = column_weight[:, None] * np.sum(np.abs(field) ** 2, axis=1)
-    total = float(np.sum(norm[:, band]))
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
+    norm = column_weight[:, None] * weights[None, :] * np.sum(np.abs(field) ** 2, 1)
+    total = float(np.sum(norm))
     if total == 0.0:
         return 0.0
-    return float(np.sum(norm[band[None, :] & ~keep])) / total
+    return float(np.sum(norm[~keep])) / total
 
 
 def _projected(
@@ -575,8 +616,9 @@ def _scaled(
     member: LaunchMember,
     grid: TimeGrid,
     column_weight: Float[np.ndarray, " n_modes"],
+    kept: float,
 ) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
-    """Scale a member's amplitudes to its requested energy (module docstring)."""
+    """Scale a member's amplitudes to `kept` of its requested energy (step 6)."""
     beam = member.beam
     temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
     target = float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
@@ -589,7 +631,7 @@ def _scaled(
             "propagating samples"
         )
         raise TranslationError(msg)
-    return amplitudes * math.sqrt(target / measured)
+    return amplitudes * math.sqrt(kept * target / measured)
 
 
 def _equal_flux_energy(
