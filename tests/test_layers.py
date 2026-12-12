@@ -94,6 +94,10 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("solprop.processing._examples", "solprop.translate.modal_tables"): (
         "the doctests' general modal run is built as a user builds one"
     ),
+    ("solprop.sol", "solprop.translate.crystal_launch"): (
+        "a session states a crystal's cutoff fraction as a wave-normal angle, computed "
+        "from the band translation samples"
+    ),
     ("solprop.service.record", "solprop.backends.session"): _STOP,
     ("solprop.service.run", "solprop.backends.session"): _STOP,
     ("solprop.service.sheet", "solprop.backends"): (

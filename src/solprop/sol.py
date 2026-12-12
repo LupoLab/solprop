@@ -28,6 +28,14 @@ import logging
 import warnings
 from typing import cast
 
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalLaunch,
+    CrystalMedium,
+    CrystalOrientation,
+    CrystalThresholds,
+    crystal_phase_matching,
+)
 from solprop.driver.executors import Local, Pool, Queue, Slurm
 from solprop.driver.interface import (
     prop_capillary,
@@ -42,7 +50,14 @@ from solprop.driver.simulation import Simulation
 from solprop.driver.tdse import HaccPreset, hacc_basis, hacc_preset
 from solprop.driver.tdse_consistency import ConsistencyResult, check_consistency
 from solprop.exceptions import MaterialRangeWarning
-from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.grid import (
+    EnvelopeGrid,
+    FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    RadialGrid,
+)
 from solprop.log import PACKAGE_LOGGER, configure_logging
 from solprop.modes import (
     IndexTable,
@@ -148,6 +163,7 @@ from solprop.processing import (
     arrival_time,
     band_coherence,
     bandpass,
+    branch_amplitudes,
     channel_amplitudes,
     channel_labels,
     coherence_time,
@@ -157,6 +173,8 @@ from solprop.processing import (
     compress_prisms,
     compress_taylor,
     coordinate_intensity,
+    crystal_field_map,
+    crystal_statistic,
     electric_field,
     energy,
     example_output,
@@ -181,6 +199,7 @@ from solprop.processing import (
     half_max_range,
     instantaneous_flux,
     intensity_autocorrelation,
+    laboratory_field,
     magnetic_field,
     moment,
     nearest_plane,
@@ -193,6 +212,7 @@ from solprop.processing import (
     radial_intensity,
     radial_spectrum,
     real_field_oversampling,
+    rebuilt_field_map,
     reconstructed_flux,
     spatial_grid_of,
     specres,
@@ -259,6 +279,7 @@ from solprop.tools import (
     soliton_peak_power,
     solve_parameter,
 )
+from solprop.translate.crystal_launch import cutoff_fraction_for_angle
 
 __all__ = [
     "RDW",
@@ -272,6 +293,11 @@ __all__ = [
     "Compression",
     "ConsistencyResult",
     "Constant",
+    "CrystalFrame",
+    "CrystalLaunch",
+    "CrystalMedium",
+    "CrystalOrientation",
+    "CrystalThresholds",
     "CustomPulse",
     "DampedOscillator",
     "DataPulse",
@@ -309,6 +335,7 @@ __all__ = [
     "PiecewiseLinear",
     "PlanarGrid",
     "PlanarPulse",
+    "PlaneWaveGrid",
     "PlasmaResponse",
     "Pool",
     "PressureGradient",
@@ -364,6 +391,7 @@ __all__ = [
     "beta1",
     "beta2",
     "bk7",
+    "branch_amplitudes",
     "brewster_angle",
     "brewster_apex",
     "calcium_fluoride",
@@ -381,6 +409,10 @@ __all__ = [
     "compress_taylor",
     "configure_logging",
     "coordinate_intensity",
+    "crystal_field_map",
+    "crystal_phase_matching",
+    "crystal_statistic",
+    "cutoff_fraction_for_angle",
     "db_per_m",
     "density",
     "dispersion_length",
@@ -420,6 +452,7 @@ __all__ = [
     "instantaneous_flux",
     "intensity_autocorrelation",
     "intensity_to_field",
+    "laboratory_field",
     "lambda_rdw",
     "lambda_rdw_all",
     "littrow_angle",
@@ -460,6 +493,7 @@ __all__ = [
     "radial_spectrum",
     "radius_zdw",
     "real_field_oversampling",
+    "rebuilt_field_map",
     "reconstructed_flux",
     "refractive_index",
     "run_scan",

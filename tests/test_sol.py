@@ -13,11 +13,23 @@ import warnings
 
 import pytest
 
-from solprop import nonlinear, optics, plotting, processing, profiles, sol, tools
+from solprop import (
+    crystal,
+    grid,
+    nonlinear,
+    optics,
+    plotting,
+    processing,
+    profiles,
+    sol,
+    tools,
+)
 from solprop.driver import interface
 from solprop.exceptions import MaterialRangeWarning
 from solprop.nonlinear import ionisation
 from solprop.processing import compression
+from solprop.processing import crystal as crystal_readers
+from solprop.translate import crystal_launch
 
 # Public names of the home modules that the session namespace deliberately leaves out,
 # each with its reason. Anything else public in these modules must be in `sol`.
@@ -126,10 +138,8 @@ EXCLUDED = {
         "undamped_dephasing",
         "uppe_prefactor",
         "vibrational",
-        # The polarisations a crystal's tensor and isotropic Kerr term drive:
-        # array-level functions on a three-component field that a propagation route
-        # calls, not what a person types at a prompt. The session names for crystal
-        # propagation are decided with the route.
+        # Pointwise physics of the crystal route; a session builds a crystal through
+        # Simulation.from_crystal.
         "contract_quadratic",
         "kerr_polarisation",
         "quadratic_polarisation",
@@ -230,6 +240,23 @@ def test_every_name_is_the_object_its_home_module_defines():
     assert sol.capillary_params is tools.capillary_params
     assert sol.compress_taylor is compression.compress_taylor
     assert sol.ChirpedMirror is optics.ChirpedMirror
+
+
+def test_the_crystal_session_names_are_the_objects_their_homes_define():
+    # SEP 8 section 5: what a session types to build a crystal run. The rest of
+    # solprop.crystal is physics, reached from its home.
+    assert sol.CrystalMedium is crystal.CrystalMedium
+    assert sol.CrystalOrientation is crystal.CrystalOrientation
+    assert sol.CrystalFrame is crystal.CrystalFrame
+    assert sol.CrystalLaunch is crystal.CrystalLaunch
+    assert sol.CrystalThresholds is crystal.CrystalThresholds
+    assert sol.crystal_phase_matching is crystal.crystal_phase_matching
+    assert sol.PlaneWaveGrid is grid.PlaneWaveGrid
+    assert sol.cutoff_fraction_for_angle is crystal_launch.cutoff_fraction_for_angle
+    # A crystal file's readers come through solprop.processing, a home checked below.
+    for name in crystal_readers.__all__:
+        assert getattr(sol, name) is getattr(crystal_readers, name), name
+        assert getattr(processing, name) is getattr(crystal_readers, name), name
 
 
 @pytest.mark.parametrize("home", HOMES)

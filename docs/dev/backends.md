@@ -355,7 +355,7 @@ the supported executor of any feature `native` does not run yet, of which there 
 since the TDSE response joined the native CPU build (SEP 49, ADR-078;
 [the list](../guide/performance/backends.md#features-that-run-on-the-reference-backend)),
 apart from the χ⁽²⁾ crystal route of SEP 8, which runs on `numpy_ref` alone while that
-proposal is built and which no public entry point reaches yet (§9).
+proposal is built, reached through `Simulation.from_crystal` (§9).
 A new feature joins the list only as an accepted exception (§10).
 
 **The fused-pass route.** `backends/numpy_ref/passes/` holds one pure
@@ -2220,7 +2220,7 @@ that execution space.
 | field-free observation (a plane without its field, SEP 22), the runner, a transverse collar's rate and a set evanescent rate on the separable element | yes | yes (field-free observation needs no native change; the rate is one view in `SpatialCoefficients`) | compiles; not qualified |
 | materials from optmat: gas Raman leaves of many rows on gradients, rate tables, optmat walls, the silica bundles | yes | yes | not qualified |
 | coupling between runs (`field_plane`, `regrid`, `couple`, `Outcouple`, `transport`, `with_input`; SEP 31) | host-side: any source and receiving backend | host-side | receiving runs not qualified |
-| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes (§2); a multistep integrator and every statistic are refused by name | refused by name (the route's type, without the kind); SEP 8 Phase 1 records the exception | refused by name |
+| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds, the mask warning level or the launch budget (SEP 8 Appendix E) | refused by name (the route's type, without the kind); `Simulation.from_crystal` refuses `backend="native"`, and `"auto"`, which resolves to it, by name before any table is built; SEP 8 Phase 3 brings the route to the native CPU build | refused by name |
 
 **Materials from optmat** ([SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md), a run under
 `MaterialSelection`) reach the backends as the arrays any other run carries: index and
