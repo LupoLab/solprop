@@ -5,8 +5,11 @@
 """Plane-wave crystal runs against the limits of second-order mixing (SEP 8 section 7).
 
 The nonlinear rows V-N1 (undepleted SHG and SFG), V-N4 (depletion), V-N5 (parametric
-amplification) and V-N6 (cascading) on the reference backend, against the closed forms
-and coupled-wave equations of SEP 8 section 4.11 (``solprop.crystal.limits``).
+amplification), V-N6 (cascading) and V-N7 (mixed processes) on the reference backend,
+against the closed forms and coupled-wave equations of SEP 8 section 4.11
+(``solprop.crystal.limits``). At the end, three end-to-end rows that run the same
+route: V-E5 (energy with the source off the mask, on Cartesian grids), V-M3 (the
+scalar limit) and V-M6 (the energy identity through the workspace's dispatch).
 
 Every run is a plane wave on the nonlinear grid, with the frame on the ordinary branch
 at 1030 nm, and every reference is read at the peak of Gaussian pulses (``t = 0``),
@@ -41,11 +44,18 @@ from typing import Literal
 import numpy as np
 import pytest
 from scipy.integrate import quad, solve_ivp
+from scipy.optimize import brentq
 
+from backends.crystal_cases import (
+    CUTOFF_ORIENTATION,
+    CUTOFF_THRESHOLDS,
+    TEST_THRESHOLDS,
+)
 from backends.crystal_runs import (
     CrystalCase,
     LaunchSpec,
     band,
+    branch_signal,
     crystal_case,
     energy,
     nonlinear_grid,
@@ -54,10 +64,22 @@ from backends.crystal_runs import (
     quasi_cw_launch,
     run_final,
 )
-from bounds import gamma
-from builders import one_pole_index, uniaxial_medium
+from bounds import assert_within, fft_bound, gamma
+from builders import biaxial_medium, one_pole_index, uniaxial_medium
+from solprop.backends.numpy_ref.backend import NumpyRefBackend
+from solprop.backends.numpy_ref.crystal_pass import (
+    CrystalPass,
+    crystal_energy,
+    off_mask_energy,
+)
 from solprop.constants import EPS0, C
-from solprop.crystal import CrystalFrame, CrystalMedium, CrystalOrientation
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalMedium,
+    CrystalOrientation,
+    ForwardBranches,
+    forward_branches,
+)
 from solprop.crystal.limits import (
     branch_coupling,
     cascading_phase_rate,
@@ -66,8 +88,10 @@ from solprop.crystal.limits import (
     shg_derivative,
     shg_undepleted_intensity,
 )
+from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.physdata.glasses import GlassIndex
+from solprop.translate.crystal import degeneracy_cone
 
 WAVELENGTH = 1030e-9
 """The fundamental's wavelength and the frame's, m."""
@@ -1301,3 +1325,589 @@ def test_peak_amplitude_refuses_transverse_grids():
         peak_amplitude(
             state, corner, branch=0, band=band(case.grid, *_FUNDAMENTAL_BAND)
         )
+
+
+# --- V-N7: mixed processes --------------------------------------------------------
+
+_MIXED_LENGTH = 1e-4
+_MIXED_FWHM = 300e-15
+_MIXED_FIELD = 1e7
+"""Undepleted: Gamma L = omega_1 |C| peak L / c is below 1e-5 for either process."""
+
+_MIXED_STEPS = 64
+"""1.56 um steps: 0.69 rad of the mismatched process's dk per step."""
+
+_ORDINARY = 0
+"""The ordinary branch's index in the mixed run, the slow one at omega_1 and at
+2 omega_1 (asserted); the extraordinary branch is the other."""
+
+
+def _mixed_tensor() -> np.ndarray:
+    """``d22`` and ``d12 = d26``, each :data:`D_ELEMENT`, Kleinman-symmetric.
+
+    ``d22`` drives ``o + o -> o`` (:func:`_d22_medium`), ``d12`` ``o + o -> e`` and
+    ``d26`` its back-conversion (:func:`_type_one_medium`).
+    """
+    d = np.zeros((3, 6))
+    d[1, 1] = d[0, 1] = d[1, 5] = D_ELEMENT
+    return d
+
+
+@functools.cache
+def _mixed_medium() -> CrystalMedium:
+    """One-pole indices: ordinary (1.7, 0.15 um), extraordinary (1.5, 0.15 um)."""
+    return uniaxial_medium(_one_pole(), one_pole_index(1.5, 0.15), _mixed_tensor())
+
+
+def _mixed_branches(theta: float, omega: float) -> ForwardBranches:
+    """The crystal package's forward branches at ``q = 0``, solved apart from the run.
+
+    From the medium's own permittivity, not from the run's tables.
+    """
+    frequencies = np.array([omega])
+    zero = np.zeros(1)
+    return forward_branches(
+        _mixed_medium().permittivity_lab(
+            frequencies, CrystalOrientation.from_wave_normal(theta, 0.0)
+        ),
+        frequencies,
+        zero,
+        zero,
+        separation_margin=TEST_THRESHOLDS.separation_margin,
+    )
+
+
+def _k_z(theta: float, omega: float, branch: int) -> float:
+    """A branch's axial wavenumber at ``q = 0``, rad/m."""
+    return float(_mixed_branches(theta, omega).k_z[0, branch])
+
+
+def _group_delay(theta: float, omega: float, branch: int) -> float:
+    """``d k_z / d omega`` at ``q = 0`` by a centred difference, s/m.
+
+    A step of 1e-3 omega: the truncation, of relative order 1e-7, and the rounding,
+    about 1e-12 relative, are far below what the delay's correction needs.
+    """
+    step = 1e-3 * omega
+    return (_k_z(theta, omega + step, branch) - _k_z(theta, omega - step, branch)) / (
+        2.0 * step
+    )
+
+
+@functools.cache
+def _matching_angle() -> float:
+    """The ``theta`` of ``n_e(theta, 2 omega_1) = n_o(omega_1)``, by root-finding.
+
+    Type I ``o + o -> e`` phase matching on the crystal package's branches: 0.818 rad.
+    """
+
+    def mismatch(theta: float) -> float:
+        return _k_z(theta, 2.0 * OMEGA_1, 1 - _ORDINARY) - 2.0 * _k_z(
+            theta, OMEGA_1, _ORDINARY
+        )
+
+    return brentq(mismatch, 0.3, 1.5, xtol=1e-15, rtol=1e-15)
+
+
+@functools.cache
+def _mixed_run(steps: int) -> tuple[CrystalCase, np.ndarray]:
+    """A 300 fs ordinary pulse at 1030 nm over 100 um at the matching angle."""
+    case = crystal_case(
+        PlaneWaveGrid(),
+        _mixed_medium(),
+        CrystalOrientation.from_wave_normal(_matching_angle(), 0.0),
+        quasi_cw_launch(
+            branch=_ORDINARY,
+            wavelength=WAVELENGTH,
+            fwhm=_MIXED_FWHM,
+            peak_field=_MIXED_FIELD,
+            phase=_LAUNCH_PHASE,
+        ),
+        frame=FRAME,
+        length=_MIXED_LENGTH,
+        steps=steps,
+        grid=nonlinear_grid(_MIXED_LENGTH, 2e-12),
+    )
+    state = run_final(case)
+    state.setflags(write=False)
+    return case, state
+
+
+def _delayed_generation(*, mismatch: float, delay: float) -> complex:
+    """The undepleted harmonic's integral at the fundamental's peak, with group delay.
+
+    ``int_0^L (1 + i a delta s / omega_1) exp(-a delta^2 s^2) exp(i dk s) ds`` over
+    the distance ``s`` from the exit, ``a`` the curvature of the 300 fs pulse's
+    square and ``delta`` the harmonic's group delay per length against the
+    fundamental's: the harmonic made at ``s`` from the exit left the fundamental's
+    peak ``delta s`` earlier, and its bin carries its own frequency (derived in
+    :func:`_walk_off_factor`). By weighted quadrature (``weight="cos"``/``"sin"``),
+    which takes the oscillation exactly.
+    """
+    curvature = _curvature(_MIXED_FWHM)
+
+    def envelope(s: float) -> float:
+        return math.exp(-curvature * delay**2 * s**2)
+
+    def slope(s: float) -> float:
+        return curvature * delay * s / OMEGA_1 * envelope(s)
+
+    def weighted(
+        function: Callable[[float], float], weight: Literal["cos", "sin"]
+    ) -> float:
+        return quad(
+            function,
+            0.0,
+            _MIXED_LENGTH,
+            weight=weight,
+            wvar=mismatch,
+            epsabs=1e-14 * _MIXED_LENGTH,
+            epsrel=1e-12,
+        )[0]
+
+    # (1 + i x)(cos + i sin) = cos - x sin + i (sin + x cos).
+    return complex(
+        weighted(envelope, "cos") - weighted(slope, "sin"),
+        weighted(envelope, "sin") + weighted(slope, "cos"),
+    )
+
+
+def _mixed_ratios(steps: int) -> tuple[complex, complex]:
+    """The measured ``A_2 / A_1^2`` of the run on the e and the o harmonic, m/V."""
+    case, state = _mixed_run(steps)
+    harmonic = band(case.grid, *_HARMONIC_BAND)
+    first = peak_amplitude(
+        state, case, branch=_ORDINARY, band=band(case.grid, *_FUNDAMENTAL_BAND)
+    )
+    extraordinary = peak_amplitude(state, case, branch=1 - _ORDINARY, band=harmonic)
+    ordinary = peak_amplitude(state, case, branch=_ORDINARY, band=harmonic)
+    return extraordinary / first**2, ordinary / first**2
+
+
+@pytest.mark.medium
+def test_mixed_processes_resolve_the_weak_band():
+    # V-N7 (SEP 8 sections 4.11 and 6.8): one carrier-resolved run holds type I
+    # o + o -> e (d12), phase-matched, and o + o -> o (d22), mismatched by dispersion,
+    # in a crystal of one-pole indices. Each harmonic's A_2 / A_1^2 at the
+    # fundamental's peak against the undepleted solution with the group delay,
+    # a_2' = i (omega_1 / c) C a_1^2 e^{-i dk z}, read as
+    # A_2 / A_1^2 = i (omega_1 / c) C int_0^L [A_1(-delta s) / A_1(0)]^2 e^{i dk s} ds.
+    theta = _matching_angle()
+    orientation = CrystalOrientation.from_wave_normal(theta, 0.0)
+    case, _ = _mixed_run(_MIXED_STEPS)
+    # The orientation is admissible on the plane wave: its cone is zero (q = 0 only,
+    # where the gauge's sign rule has nothing to turn), far inside the 0.82 rad of the
+    # optic axis less the angular margin.
+    active = np.asarray(case.grid.omega)[
+        np.asarray(case.translation.problem.grids.active_mask)
+    ]
+    cone = degeneracy_cone(
+        _mixed_medium(),
+        orientation,
+        PlaneWaveGrid(),
+        omega_low=float(active.min()),
+        omega_high=float(active.max()),
+        thresholds=TEST_THRESHOLDS,
+    )
+    assert cone + TEST_THRESHOLDS.angular_margin < theta
+    _assert_disjoint(
+        {"fundamental": _FUNDAMENTAL_BAND, "harmonic": _HARMONIC_BAND},
+        _shg_products(_MIXED_FWHM),
+    )
+    fundamental = _mixed_branches(theta, OMEGA_1)
+    harmonic = _mixed_branches(theta, 2.0 * OMEGA_1)
+    # The ordinary branch is the slow one at both frequencies: its field is y (0.78
+    # and 0.77, about 1 / sqrt(n_o)), and the other's has no y component beyond the
+    # eigenvector solve's rounding times ||K|| / gap, about 1.7 / 0.035 (measured 0).
+    for branches in (fundamental, harmonic):
+        assert abs(branches.electric[0, 1, 1 - _ORDINARY]) <= gamma(64) * 50.0
+        assert abs(branches.electric[0, 1, _ORDINARY]) > 0.7
+    # The mismatches from the branches' roots: zero (to the root's rounding) for
+    # o + o -> e and 4.40e5 1/m for o + o -> o, dk L = 44.04 rad, 0.06 rad past 14 pi:
+    # the o harmonic is near a zero of the sinc law, 3 % of its largest value.
+    k_o = _k_z(theta, OMEGA_1, _ORDINARY)
+    assert abs(harmonic.k_z[0, 1 - _ORDINARY] - 2.0 * k_o) * _MIXED_LENGTH < 1e-6
+    mismatch = float(harmonic.k_z[0, _ORDINARY] - 2.0 * k_o)
+    assert 4.3e5 < mismatch < 4.5e5
+    # The harmonics' group delays against the fundamental's: delta L = 24.8 fs (e) and
+    # 38.4 fs (o), against the 212 fs of the pulse's square.
+    delay_fundamental = _group_delay(theta, OMEGA_1, _ORDINARY)
+    delay_e = _group_delay(theta, 2.0 * OMEGA_1, 1 - _ORDINARY) - delay_fundamental
+    delay_o = _group_delay(theta, 2.0 * OMEGA_1, _ORDINARY) - delay_fundamental
+    # C from the branch vectors and the medium's tensor in the laboratory: -6.15e-13
+    # (e) and 9.30e-13 m/V (o) in the package's signs. The harmonic vector's sign is
+    # the gauge's (SEP 8 section 6.3): taken from the tables' vector at the nearest
+    # bin, which agrees with this one in all but sign (the fundamental's enters
+    # squared).
+    d_lab = _mixed_medium().d_lab(orientation)
+    e_1 = fundamental.electric[0, :, _ORDINARY]
+    couplings = []
+    for branch in (1 - _ORDINARY, _ORDINARY):
+        e_3 = harmonic.electric[0, :, branch]
+        sign = np.sign(e_3 @ _vector(case, branch, 2.0 * OMEGA_1))
+        couplings.append(sign * branch_coupling(d_lab, e_3=e_3, e_1=e_1, e_2=e_1))
+    coupling_e, coupling_o = couplings
+    scale = 1j * OMEGA_1 / C
+    reference_e = scale * coupling_e * _delayed_generation(mismatch=0.0, delay=delay_e)
+    reference_o = (
+        scale * coupling_o * _delayed_generation(mismatch=mismatch, delay=delay_o)
+    )
+    ratio_e, ratio_o = _mixed_ratios(_MIXED_STEPS)
+    # What the reference leaves out: the group-delay dispersion of both waves and the
+    # coupling's change across the band, over 100 um. At dk = 0 they turn the e
+    # harmonic's phase at first order (measured 2.4e-4 rad) and its magnitude at
+    # second (measured 8.2e-6): 1e-3 rad and 1e-4. The o harmonic, near the sinc
+    # law's zero, is the difference of its two ends' contributions, each about 30
+    # times the sum, so they reach it magnified: measured 5.7e-3 against the 1e-2 of
+    # the row. A reference carrying the full dispersion of both waves (Fourier
+    # quadrature of the undepleted equations on the crystal package's branches, all
+    # orders) leaves 7.4e-5 and 1.7e-4 rad on the o harmonic and 9.3e-6 on the e one:
+    # what remains here is that dispersion.
+    assert abs(ratio_e) == pytest.approx(abs(reference_e), rel=1e-4, abs=0.0)
+    assert abs(np.angle(ratio_e / reference_e)) < 1e-3
+    assert abs(ratio_o / reference_o - 1.0) < 1e-2
+    # Without the delay the closed forms miss both: i (omega_1 / c) C L by 6.3e-3 in
+    # magnitude (e) and (omega_1 / c) C (e^{i dk L} - 1) / dk by 0.71 (o).
+    closed_e = scale * coupling_e * _MIXED_LENGTH
+    closed_o = OMEGA_1 / C * coupling_o * (np.exp(1j * mismatch * _MIXED_LENGTH) - 1.0)
+    closed_o /= mismatch
+    assert abs(abs(ratio_e) / abs(closed_e) - 1.0) > 1e-4
+    assert abs(ratio_o / closed_o - 1.0) > 1e-2
+    # Four steps (25 um, 11 rad of the mismatch per step) leave the matched process
+    # right (measured 3.5e-6 in magnitude) and the mismatched one wrong by a factor of
+    # five (measured |ratio / reference - 1| = 5.1): a fixed step must resolve the
+    # weak band, which the matched band's error does not show (SEP 8 section 6.8).
+    coarse_e, coarse_o = _mixed_ratios(4)
+    assert abs(coarse_e) == pytest.approx(abs(reference_e), rel=1e-4, abs=0.0)
+    assert abs(coarse_o / reference_o - 1.0) > 0.1
+
+
+# --- V-E5: energy with the source off the mask ------------------------------------
+
+
+def _edge_level(state: np.ndarray, case: CrystalCase) -> float:
+    """The largest field where the temporal window is below one, over its peak.
+
+    Both branches, every node, every bin, on the fine time grid.
+    """
+    window = np.asarray(case.translation.problem.grids.t_window_fine)
+    every = np.ones(case.grid.n_omega, dtype=bool)
+    signal = np.maximum(
+        *(
+            np.abs(branch_signal(state, case, branch=branch, band=every))
+            for branch in (0, 1)
+        )
+    )
+    return float(np.max(signal[:, window < 1.0]) / np.max(signal))
+
+
+def _energy_drift(case: CrystalCase) -> tuple[float, np.ndarray]:
+    """The run's relative change of ``crystal_energy``, and its final state."""
+    launch = case.translation.problem.initial.field0
+    state = run_final(case)
+    weights = energy_weights(case.grid.n_omega, case.grid.dt, kind="field")
+    before = crystal_energy(launch, case.tables, weights)
+    return crystal_energy(state, case.tables, weights) / before - 1.0, state
+
+
+def _launch_shares(case: CrystalCase):
+    """The mask diagnostic's four shares of the launch's quadratic polarisation."""
+    problem = case.translation.problem
+    crystal_pass = CrystalPass(problem, node_chunk=case.tables.admitted.shape[0])
+    return crystal_pass.mask_shares(problem.initial.field0)
+
+
+# Medium tier: 64 steps of six stages on 128 columns at n_to = 5120, 13 s.
+@pytest.mark.medium
+def test_energy_is_conserved_with_source_off_the_mask():
+    # V-E5 (SEP 8 sections 4.4 and 4.5), no Kerr term, absorbers off: d22 and
+    # d12 = d26 (phase-matched o + o -> o, mismatched o + o -> e and its partner),
+    # a 150 fs pulse at 1030 nm of 1e9 V/m and 40 um waist on the 16 x 8 Cartesian
+    # grid, 100 um on 64 steps. Gamma = omega_1 C peak / c = 5.7e3 1/m on the
+    # phase-matched process (C = d22 / n_o^1.5), Gamma L = 0.57: depleted, a quarter
+    # converted at the peak (tanh^2), so energy moves between bands at first order.
+    length, steps, peak = 1e-4, 64, 1e9
+    case = crystal_case(
+        FreeGrid(300e-6, 16, 300e-6, 8),
+        uniaxial_medium(1.66, 1.55, _mixed_tensor()),
+        CrystalOrientation.from_wave_normal(0.4, 0.0),
+        quasi_cw_launch(
+            branch=0,
+            wavelength=WAVELENGTH,
+            fwhm=FWHM,
+            peak_field=peak,
+            waist=40e-6,
+            phase=_LAUNCH_PHASE,
+        ),
+        frame=FRAME,
+        length=length,
+        steps=steps,
+        grid=nonlinear_grid(length, 1e-12),
+    )
+    # The launch's quadratic source: below 0.667 (the rectification and the
+    # difference frequencies below the band, two thirds of sum |P|^2 for a narrowband
+    # field), above 1.4e-29, off the mask 0 (every in-band sample of this grid is on
+    # it), on the mask 0.333, of the total. The projection discards two thirds.
+    shares = _launch_shares(case)
+    assert shares.below + shares.above + shares.off_mask >= 0.1 * shares.total
+    assert shares.off_mask == 0.0
+    # The windowed polarisation is a gradient where the window is one; the launch is
+    # below 1e-6 of its peak elsewhere (measured 1.6e-7), and the work the window
+    # leaves is cubic in the field there, far below the stepper's error.
+    assert _edge_level(case.translation.problem.initial.field0, case) < 1e-6
+    drift, _ = _energy_drift(case)
+    # Class T (the stepper's accuracy envelope): DOPRI5's global error is of order
+    # (Gamma h)^5 Gamma L = 3.2e-11 at Gamma h = 8.9e-3; 10 times that. Measured
+    # 1.8e-11 at 64 steps, 2.3e-9 at 32 and 2.7e-7 at 16: the drift falls by 2^7 per
+    # halving, so it is the stepper's, with no floor from the mask or the window.
+    rate = OMEGA_1 * D_ELEMENT / 1.66**1.5 * peak / C
+    envelope = (rate * length / steps) ** 5 * rate * length
+    assert abs(drift) < 10.0 * envelope
+
+
+_OFF_MASK_LENGTH = 20e-6
+_OFF_MASK_FIELD = 5e9
+_OFF_MASK_COLOURS = ((650e-9, _LAUNCH_PHASE), (900e-9, -0.3))
+"""The two 20 fs pulses' wavelengths (m) and phases (rad)."""
+
+
+def _off_mask_case(steps: int) -> CrystalCase:
+    """Two 20 fs pulses at 650 and 900 nm with a 0.5 um waist on the 2.5 um grid.
+
+    The shared builder's off-mask configuration (``crystal_cases``): constant indices
+    1.6 and 1.5, the optic axis along x, a cutoff fraction of 0.9, here with the d22
+    and d12 = d26 tensor, over 20 um, on a 400 fs window with the builder's band
+    (0.46 to 3.9 um). At wavelengths beyond 1.42 um only the q = 0 column is on the
+    mask; the pulses fill the admitted columns at their own wavelengths, and their
+    difference frequency (2.3 um) lands with |q| up to the sum of theirs, off it.
+    """
+    pulses = [
+        quasi_cw_launch(
+            branch=0,
+            wavelength=wavelength,
+            fwhm=20e-15,
+            peak_field=_OFF_MASK_FIELD,
+            waist=0.5e-6,
+            phase=phase,
+        )
+        for wavelength, phase in _OFF_MASK_COLOURS
+    ]
+    return crystal_case(
+        FreeGrid(2.5e-6, 16, 2.5e-6, 8),
+        uniaxial_medium(1.6, 1.5, _mixed_tensor()),
+        CUTOFF_ORIENTATION,
+        _sum(*pulses),
+        frame=FRAME,
+        length=_OFF_MASK_LENGTH,
+        steps=steps,
+        grid=FieldGrid.from_limits(_OFF_MASK_LENGTH, WAVELENGTH, (5e-7, 2e-6), 4e-13),
+        thresholds=CUTOFF_THRESHOLDS,
+    )
+
+
+# Medium tier: 32 and 64 steps on 128 columns at n_to = 2048, 8 s.
+@pytest.mark.medium
+def test_energy_is_conserved_with_in_band_source_off_the_mask():
+    # V-E5 (SEP 8 section 4.5): the mask discards in-band source, not only the source
+    # below and above the band. A lossless run in which a third of the in-band
+    # polarisation falls on samples off M; the energy on the branches is conserved to
+    # the stepper's accuracy, since no field there takes work from it.
+    coarse, fine = _off_mask_case(32), _off_mask_case(64)
+    launch = fine.translation.problem.initial.field0
+    active = np.asarray(fine.translation.problem.grids.active_mask)
+    # 26 % of the in-band samples of the window are off M (11219 of 42624).
+    n_columns = fine.tables.admitted.shape[0]
+    assert np.sum(active & ~fine.tables.admitted) > 0.2 * n_columns * np.sum(active)
+    # Shares of the total: below 0.443, above 0.318, off the mask 0.075, on it 0.164,
+    # so 31 % of the in-band source is off M.
+    shares = _launch_shares(fine)
+    assert shares.off_mask >= 0.2 * (shares.off_mask + shares.on_mask)
+    # Measured 2.0e-16 of the peak where the window is below one.
+    assert _edge_level(launch, fine) < 1e-6
+    drift_coarse, _ = _energy_drift(coarse)
+    drift, state = _energy_drift(fine)
+    weights = energy_weights(fine.grid.n_omega, fine.grid.dt, kind="field")
+    # The state stays on M, exactly (class P): the projection is zero off it.
+    assert off_mask_energy(state, fine.tables, weights) == 0.0
+    # Energy moves: 1.6e-3 of it ends outside the two pulses' bands (+-15 % in
+    # wavelength), where the launch holds 6.4e-7.
+    omega = np.asarray(fine.grid.omega)
+    pulses = np.zeros_like(omega, dtype=bool)
+    for wavelength, _ in _OFF_MASK_COLOURS:
+        pulses |= band(fine.grid, _omega(1.15 * wavelength), _omega(0.87 * wavelength))
+    generated = crystal_energy(np.where(pulses, 0.0, state), fine.tables, weights)
+    assert generated > 1e-4 * crystal_energy(launch, fine.tables, weights)
+    # Class T: (Gamma h)^5 Gamma L = 2.3e-8 at 32 steps, Gamma = 4.8e4 1/m for the
+    # 650 nm pulse (C = d22 / n_o^1.5). Measured 3.6e-10 (32 steps) and 3.1e-12
+    # (64 steps); 2.9e-8 at 16 and 2.4e-14 at 128, a factor 2^7 per halving at the
+    # finer steps. A departure from conservation would stay as the steps shrink; the
+    # drift falls at least at DOPRI5's fifth order, so it is the stepper's.
+    rate = _omega(_OFF_MASK_COLOURS[0][0]) / C * D_ELEMENT / 1.6**1.5 * _OFF_MASK_FIELD
+    envelope = (rate * _OFF_MASK_LENGTH / 32) ** 5 * rate * _OFF_MASK_LENGTH
+    assert abs(drift_coarse) < envelope
+    assert abs(drift) <= abs(drift_coarse) / 2**5
+
+
+# --- V-M3: the scalar limit, end to end -------------------------------------------
+
+
+def test_scalar_limit_end_to_end():
+    # V-M3, the end-to-end set-up (SEP 8 sections 4.3 and 4.4, note 3 of the branch
+    # rows): a diagonal biaxial crystal (1.60, 1.70, 1.80) with d11 alone at normal
+    # incidence, driven along principal axis 1, whose index 1.60 is the fast root.
+    # Phase-matched, no walk-off (constant indices, one branch), so the harmonic at
+    # the peak is the scalar law in physical form: I_2 from the medium's d11 and
+    # n = 1.6 alone, with no branch coupling. It checks the prefactor
+    # i omega / (2 eps0 c n) and |e|^2 = 1/n together: the equal-flux amplitude is
+    # sqrt(n) times the field, so I = eps0 c |a|^2 / 2.
+    d = np.zeros((3, 6))
+    d[0, 0] = D_ELEMENT
+    n, fast, length, peak = 1.6, 1, 20e-6, 1e6
+    case = crystal_case(
+        PlaneWaveGrid(),
+        biaxial_medium(n, 1.7, 1.8, d),
+        CrystalOrientation(np.eye(3)),
+        quasi_cw_launch(
+            branch=fast,
+            wavelength=WAVELENGTH,
+            fwhm=FWHM,
+            peak_field=peak,
+            phase=_LAUNCH_PHASE,
+        ),
+        frame=CrystalFrame.branch("fast", wavelength=WAVELENGTH),
+        length=length,
+        steps=8,
+        # 2 ps: the pulse is 1e-27 of its peak at the period's ends. On 1 ps (1e-7
+        # there) the launch's leakage into the harmonic band, linear in the field,
+        # is 3.5e-11 of the harmonic's intensity, and grows as 1 / (peak L).
+        grid=nonlinear_grid(length, 2e-12),
+    )
+    # The launch's branch is +-x / sqrt(1.6) at both frequencies, to the rounding of
+    # the eigenvector solve times ||K|| / gap = 1.8 / 0.1 (measured 0 and 2.2e-16).
+    for omega in (OMEGA_1, 2.0 * OMEGA_1):
+        vector = _vector(case, fast, omega)
+        bound = gamma(64) * 18.0
+        assert abs(vector[0]) == pytest.approx(1.0 / math.sqrt(n), rel=bound, abs=0.0)
+        assert np.max(np.abs(vector[1:])) <= bound
+    state = run_final(case)
+    first = peak_amplitude(
+        state, case, branch=fast, band=band(case.grid, *_FUNDAMENTAL_BAND)
+    )
+    second = peak_amplitude(
+        state, case, branch=fast, band=band(case.grid, *_HARMONIC_BAND)
+    )
+    law = shg_undepleted_intensity(
+        omega_1=OMEGA_1,
+        n_1=n,
+        n_2=n,
+        d_eff=D_ELEMENT,
+        intensity_1=0.5 * EPS0 * C * abs(first) ** 2,
+        length=length,
+        mismatch=0.0,
+    )
+    # Depletion, with the depleted fundamental in the law: a_1 = a_0 sech(x),
+    # a_2 = a_0 tanh(x), x = Gamma L = omega_1 C a_0 L / c = 1.2e-4 with
+    # C = d11 / n^1.5, so the harmonic is the law times sinh^2(x) cosh^2(x) / x^2,
+    # 1 + 1.9e-8. The pulse adds nothing at the peak: with no walk-off the bin
+    # frequency's term is i / (2 omega_1) d/dt of the even exp(-a t^2), zero at t = 0.
+    x = OMEGA_1 * D_ELEMENT / n**1.5 * peak * length / C
+    depletion = (math.sinh(x) * math.cosh(x) / x) ** 2
+    # What remains is the launch's own transform rounding in the harmonic band, about
+    # 14 eps of |A_1| per bin (log2 n_to roundings), against the harmonic's x |A_1|:
+    # up to 5e-11 in intensity; 1e-10. The next depletion term is x^4 = 2e-16 and the
+    # stepper's error is not seen (the same at 8 and 16 steps). Measured 3.3e-13;
+    # 1.9e-8 without the depletion factor.
+    assert 0.5 * EPS0 * C * abs(second) ** 2 == pytest.approx(
+        law * depletion, rel=1e-10, abs=0.0
+    )
+    # The phase: A_2 / A_1^2 = i C L (omega_1 / c), C = d11 e_x(2 omega_1) e_x^2 with
+    # the gauge's sign of the harmonic's vector (measured 6.8e-14 rad; a prefactor of
+    # the wrong sign is off by pi). Bound as the intensity's, in radians.
+    sign = np.sign(_vector(case, fast, 2.0 * OMEGA_1)[0])
+    assert abs(np.angle(second / first**2 / (1j * sign))) < 1e-10
+
+
+# --- V-M6: the energy identity through the workspace ------------------------------
+
+
+def test_energy_identity_through_the_workspace():
+    # V-M6 (SEP 8 section 4.4), end to end: one stage derivative from the reference
+    # backend's workspace, through its dispatch to the crystal pass and the compiled
+    # prefactor, on a Cartesian grid. Per sample eps0 c sum_j Re(a_j^* S_j) =
+    # (omega crop / 2) Im(E~^* . P~) in the kernel convention, and in total zero. The
+    # launch holds a 1030 nm pulse and a harmonic seed of 1e-1 its field, so the
+    # source does work at first order in each band (a fundamental alone would leave
+    # the harmonic's amplitude, and the work, at rounding level).
+    length = 1e-4
+    case = crystal_case(
+        FreeGrid(300e-6, 8, 300e-6, 4),
+        _d22_medium(),
+        CrystalOrientation.from_wave_normal(0.4, 0.0),
+        _sum(
+            quasi_cw_launch(
+                branch=0,
+                wavelength=WAVELENGTH,
+                fwhm=FWHM,
+                peak_field=1e9,
+                waist=75e-6,
+                phase=_LAUNCH_PHASE,
+            ),
+            quasi_cw_launch(
+                branch=0,
+                wavelength=WAVELENGTH / 2.0,
+                fwhm=FWHM,
+                peak_field=1e8,
+                waist=75e-6,
+                phase=-0.3,
+            ),
+        ),
+        frame=FRAME,
+        length=length,
+        steps=8,
+        grid=nonlinear_grid(length, 2e-12),
+    )
+    problem, request = case.translation
+    lab = np.asarray(problem.initial.field0)
+    # The window stays on: the launch is below 1e-14 of its peak where it is below
+    # one (measured 3.0e-16, the floor of the analytic signal's transforms), so the
+    # windowed polarisation is a gradient to rounding and the total vanishes.
+    assert _edge_level(lab, case) < 1e-14
+    workspace = NumpyRefBackend(problem, request).workspace
+    unit = np.ones(problem.shape, dtype=complex)
+    derivative = workspace.nonlinear(lab, workspace.stage_scalars(0.0, 0.0), unit)
+    # The polarisation the source was made from: the workspace's own pass, at its
+    # own chunk (another chunk differs by transform rounding, normwise, not per
+    # sample).
+    crystal_pass = workspace.stage_source._crystal  # pyright: ignore[reportPrivateUsage]
+    assert crystal_pass is not None
+    polarisation = crystal_pass.polarisation(lab)
+    tables = case.tables
+    spectrum = np.einsum("ckjb,cjb->kcb", tables.field_map, lab)
+    grids = problem.grids
+    half = 0.5 * grids.omega * grids.crop_scale
+    found = EPS0 * C * np.sum(np.real(np.conj(lab) * derivative), axis=1)
+    expected = half * np.imag(np.sum(np.conj(spectrum) * polarisation, axis=0))
+    # Class R: 16 eps of the six summands |a_j| |F_kj| |P~_k| per sample (the bound
+    # of the pass's own identity). Measured 0.15 of the bound, worst sample.
+    magnitude = np.einsum(
+        "cjb,ckjb,kcb->cb", np.abs(lab), np.abs(tables.field_map), np.abs(polarisation)
+    )
+    assert_within(
+        found, expected, gamma(16) * half * magnitude, elementwise=True, what="sample"
+    )
+    weights = tables.column_weight[:, None, None] * energy_weights(
+        grids.omega.size, grids.dt, kind="field"
+    )
+    terms = EPS0 * C * weights * np.real(np.conj(lab) * derivative)
+    # The work in each band, dU/dz: +-5.5e-4 J/m, opposite (half the sum of the
+    # magnitudes each).
+    harmonic = np.asarray(grids.omega) > 1.5 * OMEGA_1
+    to_harmonic = float(np.sum(terms[..., harmonic]))
+    from_fundamental = float(np.sum(terms[..., ~harmonic]))
+    assert to_harmonic * from_fundamental < 0.0
+    # Class R: the total cancels triplet by triplet to the rounding of one temporal
+    # transform pair, fft_bound(n_to) of the sum of the magnitudes (1.6e-12).
+    # Measured 1.5e-17.
+    scale = float(np.sum(np.abs(terms)))
+    assert abs(float(np.sum(terms))) <= fft_bound(grids.n_to) * scale
+    assert abs(to_harmonic) > 0.1 * scale
