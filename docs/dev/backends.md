@@ -2186,8 +2186,10 @@ the launch (`problem.initial`, 32 B per sample), which the problem holds for the
 run, as on every route, and the off-mask diagnostic `CrystalPass.mask_shares`, which
 runs outside the stage (§2). Measured on the test builder's grids, the route's held
 arrays with the launch are 241 B per sample; the design-time model
-`crystal.crystal_memory` counts the operator as 32 B and has no prefactor or pass
-projection row, and SEP 8's Phase 1 report compares the two.
+`crystal.crystal_memory` counts the operator as 96 B and has no prefactor or pass
+projection row, and SEP 8's Phase 1 report compares the two (with the model's earlier
+32 B operator). `crystal.construction_memory`, which construction checks against the
+machine's memory limit, counts the held arrays and the simulation's own launch state.
 
 **Statistics.** The modal power weight enters the statistics alone: `numpy_ref` evaluates
 the analytic Poynting functional, and `native` consumes the weights in its

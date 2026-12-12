@@ -25,6 +25,7 @@ import pickle
 import subprocess
 import sys
 import textwrap
+import tracemalloc
 import warnings
 import weakref
 from fractions import Fraction
@@ -55,10 +56,12 @@ from solprop.crystal import (
     CrystalLaunch,
     CrystalOrientation,
     CrystalThresholds,
+    construction_memory,
     frame_group_delay,
 )
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.defaults import default_step
+from solprop.driver.executors import pool
 from solprop.driver.routes import crystal as crystal_route
 from solprop.driver.routes.crystal import (
     cone_report,
@@ -73,6 +76,7 @@ from solprop.exceptions import (
     BoundaryWarning,
     CrystalError,
     DriverError,
+    ExecutorError,
     PlaneNormalRequiredError,
     PulseError,
 )
@@ -1452,3 +1456,167 @@ def test_a_pickled_simulation_rebuilds_its_tables(kind, builds):
     assert len(builds) == 2
     _same_problem(copied, simulation.translate())
     assert len(builds) == 2
+
+
+# --- the memory check before the launch is realised ------------------------------
+
+SMALL_CARTESIAN = FreeGrid(300e-6, 8, 300e-6, 4)
+"""An 8 x 4 Cartesian grid: 75 um spacing, so the 60 um beam needs a large budget."""
+
+
+def _small_cartesian() -> Simulation:
+    """The 60 um beam on the 8 x 4 grid; its budget (a test value) admits the clip."""
+    return Simulation.from_crystal(
+        GRID,
+        SMALL_CARTESIAN,
+        MEDIUM,
+        ORIENTATION,
+        CrystalLaunch.ordinary(_beam("cartesian")),
+        thresholds=TEST_THRESHOLDS,
+        settings=_settings(),
+        mask_warning=1e-3,  # a test value
+        launch_budget=0.9,  # a test value: the grid clips the beam
+    )
+
+
+LEFT_OUT = frozenset({"split_crossing.buckets"})
+"""The problem's per-sample arrays the bound leaves out: the walk-off buckets, 1 B."""
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_construction_memory_counts_what_is_held(kind):
+    # Each row of the bound against the nbytes of the arrays it stands for, exactly:
+    # the launch's tables and state at construction, the translated problem's arrays
+    # and the state the simulation keeps afterwards. The problem's initial field is a
+    # copy of the launch state, not a view, so both are held and both are counted.
+    simulation = _small_cartesian() if kind == "cartesian" else _simulation(kind)
+    spec = simulation.crystal
+    assert spec is not None
+    state = spec.launch_state.state
+    tables = spec.handover._tables  # pyright: ignore[reportPrivateUsage]
+    assert tables is not None
+    n_columns, _, n_omega = state.shape
+    memory = construction_memory(n_columns=n_columns, n_omega=n_omega)
+    assert memory.samples == spec.space.n_columns * GRID.n_omega
+    construction = dict(memory.construction)
+    assert construction["branch tables"] == (
+        tables.field_map.nbytes + tables.admitted.nbytes + tables.k_z.nbytes
+    )
+    assert construction["launch state"] == state.nbytes
+    del tables
+    problem = simulation.translate()
+    arrays = dict(_walk_arrays(problem, None))
+    translated = dict(memory.translated)
+    measured = {
+        "field map": arrays["tables.field_map"].nbytes,
+        "sample mask": arrays["tables.admitted"].nbytes,
+        "operator": arrays["linear.phi_coefficients"].nbytes
+        + arrays["linear.phi_constant"].nbytes,
+        "prefactor": arrays["responses.prefactor.coefficients"].nbytes
+        + arrays["responses.prefactor_constant"].nbytes,
+        "launch state": state.nbytes,
+        "initial field": arrays["initial.field0"].nbytes,
+    }
+    assert translated == measured
+    assert not np.shares_memory(arrays["initial.field0"], state)
+    assert memory.total == sum(translated.values())
+    # Every per-sample array of the problem is a row or named as left out.
+    counted = {
+        "tables.field_map",
+        "tables.admitted",
+        "linear.phi_coefficients",
+        "linear.phi_constant",
+        "responses.prefactor.coefficients",
+        "responses.prefactor_constant",
+        "initial.field0",
+    }
+    per_sample = {
+        name
+        for name, array in arrays.items()
+        if array.ndim >= 2 and array.shape[-1] == n_omega and n_columns in array.shape
+    }
+    assert per_sample == counted | LEFT_OUT
+
+
+def test_construction_memory_is_a_lower_bound_on_the_measured_peak():
+    # tracemalloc over construction and the first translation of the 64-sample line.
+    # Held at the end: the translated rows (field map and mask, operator, prefactor,
+    # the launch state and the problem's copy of it), so the traced current and peak
+    # are at least the bound. The peak's upper bound, 20 times, is a loose sanity
+    # check (the table build's tiles and the operator's build lie between).
+    gc.collect()
+    tracemalloc.start()
+    try:
+        simulation = _simulation("line")
+        built, _ = tracemalloc.get_traced_memory()
+        problem = simulation.translate()
+        current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert problem is not None
+    memory = construction_memory(n_columns=LINE.n_columns, n_omega=GRID.n_omega)
+    assert built >= sum(size for _, size in memory.construction)
+    assert current >= memory.total
+    assert memory.total <= peak <= 20 * memory.total
+
+
+def _no_launch(builds: list[int]) -> None:
+    assert builds == [], "the launch was realised before the memory check"
+
+
+@pytest.fixture
+def limit(monkeypatch) -> list[int]:
+    """Set the limit the route reads, in bytes; the true one until a value is given."""
+    given: list[int] = []
+    true = crystal_route._memory_limit  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(
+        crystal_route, "_memory_limit", lambda: given[-1] if given else true()
+    )
+    return given
+
+
+def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, limit):
+    # The 64-sample line holds at least 273 B x 64 x 129 = 2.15 MiB once translated:
+    # with a limit of 1 MB it is refused before any table is built, by name, with the
+    # bound, the limit, the sample count and the two largest rows. The plane wave
+    # (35 kB) still builds under that limit; with the machine's limit both build.
+    limit.append(10**6)
+    memory = construction_memory(n_columns=64, n_omega=GRID.n_omega)
+    with pytest.raises(DriverError) as refused:
+        _simulation("line")
+    _no_launch(builds)
+    text = str(refused.value)
+    for words in (
+        f"at least 2.15 MiB ({memory.total} B)",
+        "memory limit of 977 KiB (1000000 B;",
+        f"64 columns x {GRID.n_omega} frequency bins = {64 * GRID.n_omega} samples",
+        "operator 96 B per sample (774 KiB), prefactor 64 B per sample (516 KiB)",
+        "lower bound",
+    ):
+        assert words in text, words
+    _simulation("plane_wave")
+    assert len(builds) == 1
+    limit.clear()
+    _simulation("line")
+    assert len(builds) == 2
+
+
+def test_from_crystal_skips_the_check_when_the_limit_is_unknown(monkeypatch, builds):
+    # The pool's limit function raising ExecutorError (the operating system refused
+    # the query): the route's call of it catches that, construction skips the check
+    # and builds, and the report says the limit is unknown.
+    def refused() -> int:
+        raise ExecutorError("the operating system refused the physical memory query")
+
+    monkeypatch.setattr(pool, "memory_limit", refused)
+    simulation = _simulation("line")
+    assert len(builds) == 1
+    report = simulation.crystal_report()
+    assert report.memory_limit is None
+    assert (
+        report.memory == construction_memory(n_columns=64, n_omega=GRID.n_omega).total
+    )
+    flat = " ".join(str(report).split())
+    assert (
+        "memory: holds at least 2.15 MiB (limit unknown: the operating system" in flat
+    )

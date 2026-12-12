@@ -59,7 +59,10 @@ object that is not a medium, an orientation or a table of branches) may raise
   :func:`solprop.translate.crystal_launch.crystal_launch_state`.
 - **The memory**: :mod:`~solprop.crystal.memory`,
   :func:`~solprop.crystal.memory.crystal_memory`, the bytes of each allocation of a run
-  (:class:`~solprop.crystal.memory.CrystalMemory`), by section 6.8's arithmetic.
+  (:class:`~solprop.crystal.memory.CrystalMemory`), by section 6.8's arithmetic, and
+  :func:`~solprop.crystal.memory.construction_memory`, the lower bound on what a run
+  holds at one time that construction checks against the machine's memory limit
+  (:class:`~solprop.crystal.memory.ConstructionMemory`).
 - **The analytic limits**: :mod:`~solprop.crystal.limits`, the plane-wave references of
   section 4.11: the coupled-wave equations
   :func:`~solprop.crystal.limits.coupled_wave_derivative` and
@@ -132,7 +135,12 @@ from solprop.crystal.medium import (
     CrystalOrientation,
     laboratory_permittivity,
 )
-from solprop.crystal.memory import CrystalMemory, crystal_memory
+from solprop.crystal.memory import (
+    ConstructionMemory,
+    CrystalMemory,
+    construction_memory,
+    crystal_memory,
+)
 from solprop.crystal.phase_matching import PhaseMatch, crystal_phase_matching
 from solprop.crystal.poynting import axial_flux_density, magnetic_map
 from solprop.crystal.tensor import (
@@ -157,6 +165,7 @@ __all__ = [
     "FLUX_FORM",
     "GAUGE_RULE",
     "BranchLabel",
+    "ConstructionMemory",
     "CrystalFrame",
     "CrystalLaunch",
     "CrystalMedium",
@@ -178,6 +187,7 @@ __all__ = [
     "branch_coupling",
     "cascading_phase_rate",
     "check_no_degeneracy",
+    "construction_memory",
     "contract",
     "coupled_wave_derivative",
     "crystal_memory",

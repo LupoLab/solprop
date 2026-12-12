@@ -20,6 +20,7 @@ Thresholds, budgets and warning levels are test values: SEP 8 Appendix E sets no
 import dataclasses
 import logging
 import math
+import re
 
 import numpy as np
 import pytest
@@ -44,11 +45,13 @@ from solprop.crystal import (
     CrystalFrame,
     CrystalLaunch,
     CrystalOrientation,
+    construction_memory,
     crystal_phase_matching,
     longitudinal_feedback_index,
     masked_branches,
 )
 from solprop.driver import Simulation, SimulationSettings
+from solprop.driver.executors.pool import memory_limit
 from solprop.driver.routes import crystal as crystal_route
 from solprop.driver.routes.crystal import (
     CrystalReport,
@@ -1060,3 +1063,19 @@ def test_report_is_a_frozen_dataclass():
     assert isinstance(report, CrystalReport)
     with pytest.raises(dataclasses.FrozenInstanceError):
         report.admitted_share = 0.0  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_report_states_the_memory_bound_and_the_limit():
+    # One row: the lower bound on what the run holds (construction_memory's total,
+    # 2.15 MiB on the 64-sample line) and the machine's limit, which depends on the
+    # machine and is matched by pattern and against the pool's own answer.
+    report = _line().crystal_report()
+    assert (
+        report.memory == construction_memory(n_columns=64, n_omega=GRID.n_omega).total
+    )
+    assert report.memory_limit == memory_limit()
+    text = " ".join(str(report).split())
+    row = re.search(r"memory: holds at least (\S+ \S+) \(limit (\S+ \S+)\)", text)
+    assert row is not None, text
+    assert row.group(1) == "2.15 MiB"
+    assert re.fullmatch(r"[0-9.]+ (MiB|GiB|TiB)", row.group(2)), row.group(2)

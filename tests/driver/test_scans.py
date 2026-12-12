@@ -766,7 +766,7 @@ def test_linux_allocation_uses_affinity_slurm_and_cgroup(tmp_path, monkeypatch):
     monkeypatch.setenv("SLURM_MEM_PER_NODE", "4096")
     monkeypatch.setenv("SLURM_MEM_PER_CPU", "1024")
     assert pool._cpus() == (2, 4)
-    assert pool._memory_limit() == 1024**3
+    assert pool.memory_limit() == 1024**3
 
 
 def build_native_point(point):
