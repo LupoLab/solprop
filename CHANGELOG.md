@@ -17,7 +17,8 @@ All notable changes to solprop are recorded here. The format follows
   when it takes one step for each interval of the lattice and the run has a nonlinear
   response: the interval is chosen for the guide's linear propagation, not calibrated as a
   step for the field, and the march has no error estimate, so its fourth-order error in
-  the nonlinear term shows as a slow gain of energy (#1004). The warning names the interval
+  the nonlinear term shows as a slow gain of energy (#1004; SEP 59 section 4.4). The
+  warning names the interval
   and the `dz_max` that takes two steps an interval with the planes unchanged; a run given
   a shorter `dz_max` or its own schedule, a linear run, and `RungeKutta()`, a profile run's
   default, are not warned.
@@ -93,7 +94,8 @@ All notable changes to solprop are recorded here. The format follows
 
 ### Changed
 
-- An envelope grid built without third harmonic is oversampled by default: `ffac` is 4
+- An envelope grid built without third harmonic is oversampled by default (SEP 59):
+  `ffac` is 4
   (`solprop.grid.ENVELOPE_FFAC`) where it was 2, and its coarse grid, which holds the
   state, is cropped from a fine grid twice its size, the path `thg=True` grids already
   take. A cubic response's products of the active band `[a, b]` reach `[2a - b, 2b - a]`;
@@ -122,7 +124,7 @@ All notable changes to solprop are recorded here. The format follows
   (an explicit `ffac` of 6, say) had left them an ulp apart; grids whose ratio is a power
   of two are unchanged bit for bit.
 - A free-space run's nonlinear source is switched off smoothly beyond a nonlinear
-  aperture, 45° in the medium by default: a propagating column with
+  aperture, 45° in the medium by default (SEP 59): a propagating column with
   `Re k_z < a = cos(aperture) sqrt(Re k²)` has its prefactor `-i ω²/(2 ε0 c² Re k_z)`
   multiplied by the smooth step `x²(3 − 2x)`, `x = Re k_z / a`, which is one with zero
   slope at the edge and zero at grazing incidence, so no column's source exceeds
