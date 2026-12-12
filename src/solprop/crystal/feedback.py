@@ -121,6 +121,15 @@ def longitudinal_feedback_index(
       therefore understate the whole omitted phase by more than a factor of two.
     - Nor are the cross terms between the two branches included, or the feedback
       on the harmonic.
+    - Nor is the backward-harmonic cascade: the harmonic polarisation also drives
+      the backward harmonic waves, which the forward model drops too, and their
+      mixing back into the pump gives a phase of the same order and the same sign,
+      ``Delta n = -sum_m G_m^2 |a|^2 / (2 (n_1 + n_{2,m}))`` with
+      ``G_m = e_m . d e e`` over the harmonic branches ``m``. On a 3m-form model
+      tensor with BBO indices at the tested phase-matching angles it is 0.8 to 56
+      times the value reported here. In magnitude the value is therefore a lower
+      bound on the omitted ``2 omega`` self-phase of the branch at ``q = 0``, not an
+      error bar.
     - It is an estimate at normal incidence, for one branch carrying the whole pump.
     - The tensor is taken as the medium holds it. A residual Kleinman defect within
       its ``symmetry_tolerance`` makes the back-mixing ``e_i d_izk e_k`` differ from
