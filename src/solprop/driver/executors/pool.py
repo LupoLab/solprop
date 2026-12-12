@@ -330,6 +330,10 @@ def memory_limit() -> int:
     ExecutorError
         When the operating system refuses the physical memory query, or the control
         group's limit cannot be read.
+    DriverError
+        With ``SLURM_MEM_PER_CPU`` set, when an environment variable it reads to
+        count the CPUs is malformed: ``SOLPROP_SCAN_CPU_OFFSET``,
+        ``SOLPROP_SCAN_CPU_COUNT``, ``SOLPROP_THREADS`` or ``SOLPROP_OVERSUBSCRIBE``.
     """
     physical = _host.physical_memory()
     if physical is None:

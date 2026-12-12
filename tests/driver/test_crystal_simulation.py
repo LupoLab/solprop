@@ -1466,6 +1466,31 @@ def test_a_failed_translation_gives_the_tables_back(builds, monkeypatch):
     assert spec.handover.take() is None
 
 
+def test_a_failed_translation_of_a_pickled_copy_keeps_its_own_error(
+    builds, monkeypatch
+):
+    # A pickled copy's holder is empty: its first translation takes nothing, and if
+    # it fails, nothing is given back, the original error propagates and the holder
+    # stays empty (no TypeError from putting back nothing); the retry builds.
+    failures = [RuntimeError("an assembly made to fail once")]
+    assemble = crystal_route.assemble_crystal
+
+    def failing_once(*arguments, **keywords):
+        if failures:
+            raise failures.pop()
+        return assemble(*arguments, **keywords)
+
+    copy = pickle.loads(pickle.dumps(_simulation("line")))
+    monkeypatch.setattr(crystal_route, "assemble_crystal", failing_once)
+    spec = copy.crystal
+    assert spec is not None
+    with pytest.raises(RuntimeError, match="made to fail once"):
+        copy.translate()
+    assert spec.handover.take() is None
+    copy.translate()
+    assert len(builds) == 2
+
+
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
 def test_a_pickled_simulation_rebuilds_its_tables(kind, builds):
     # A pickled copy does not carry the tables (they are a large, rebuildable cache):
@@ -1624,6 +1649,80 @@ def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, lim
     assert len(builds) == 2
 
 
+def test_the_memory_check_admits_a_bound_equal_to_the_limit(builds, limit):
+    # The threshold, pinned: a limit one byte below the 64-sample line's bound is
+    # refused, a limit equal to it builds (no slack factor, no strict inequality).
+    memory = construction_memory(n_columns=64, n_omega=GRID.n_omega)
+    limit.append(memory.total - 1)
+    with pytest.raises(
+        DriverError, match=f"memory limit of .* \\({memory.total - 1} B;"
+    ):
+        _simulation("line")
+    _no_launch(builds)
+    limit.append(memory.total)
+    simulation = _simulation("line")
+    assert len(builds) == 1
+    assert simulation.crystal is not None
+    assert simulation.crystal.memory_limit == memory.total
+
+
+def test_the_memory_refusal_counts_one_column_in_the_singular(limit):
+    # The plane wave's refusal says "1 column", not "1 columns".
+    limit.append(1)
+    with pytest.raises(DriverError, match=f"on 1 column x {GRID.n_omega} frequency"):
+        _simulation("plane_wave")
+
+
+def test_the_report_prints_the_limit_construction_checked(limit):
+    # The limit is read once, at construction, and kept: a limit that changes
+    # afterwards is not the one the report prints.
+    memory = construction_memory(n_columns=64, n_omega=GRID.n_omega)
+    limit.append(memory.total + 2**20)
+    simulation = _simulation("line")
+    limit.append(2**40)
+    report = simulation.crystal_report()
+    assert report.memory_limit == memory.total + 2**20
+    assert report.memory_unknown == ""
+
+
+@pytest.mark.parametrize("returned", [0, -1])
+def test_a_limit_of_zero_or_less_is_unknown_and_skips_the_check(
+    builds, limit, returned
+):
+    # SLURM's --mem=0, or SLURM_MEM_PER_CPU with an empty CPU slice, makes the limit
+    # function return 0: an unknown limit, not a machine with no memory. The check
+    # is skipped, the run builds, and the report says why the limit is unknown.
+    limit.append(returned)
+    simulation = _simulation("plane_wave")
+    assert len(builds) == 1
+    report = simulation.crystal_report()
+    assert report.memory_limit is None
+    assert report.memory_unknown == f"the memory query returned {returned} B"
+    flat = " ".join(str(report).split())
+    assert (
+        f"(limit unknown: the memory query returned {returned} B, and construction "
+        "did not check it)" in flat
+    )
+
+
+def test_a_malformed_cpu_slice_variable_makes_the_limit_unknown(monkeypatch, builds):
+    # With SLURM_MEM_PER_CPU set the limit function counts the instance's CPUs, and
+    # a malformed SOLPROP_SCAN_CPU_OFFSET raises DriverError there: an environment
+    # problem of the memory query, treated as an unknown limit, as the operating
+    # system refusing the query is.
+    monkeypatch.setenv("SLURM_MEM_PER_CPU", "1024")
+    monkeypatch.setenv("SOLPROP_SCAN_CPU_OFFSET", "x")
+    with pytest.raises(DriverError, match="SOLPROP_SCAN_CPU_OFFSET='x'"):
+        pool.memory_limit()
+    simulation = _simulation("plane_wave")
+    assert len(builds) == 1
+    report = simulation.crystal_report()
+    assert report.memory_limit is None
+    assert report.memory_unknown == (
+        "the memory query failed (SOLPROP_SCAN_CPU_OFFSET='x' is not an integer)"
+    )
+
+
 def test_from_crystal_skips_the_check_when_the_limit_is_unknown(monkeypatch, builds):
     # The pool's limit function raising ExecutorError (the operating system refused
     # the query): the route's call of it catches that, construction skips the check
@@ -1640,6 +1739,12 @@ def test_from_crystal_skips_the_check_when_the_limit_is_unknown(monkeypatch, bui
         report.memory == construction_memory(n_columns=64, n_omega=GRID.n_omega).total
     )
     flat = " ".join(str(report).split())
+    assert report.memory_unknown == (
+        "the memory query failed (the operating system refused the physical memory "
+        "query)"
+    )
     assert (
-        "memory: holds at least 2.15 MiB (limit unknown: the operating system" in flat
+        "memory: holds at least 2.15 MiB (limit unknown: the memory query failed (the "
+        "operating system refused the physical memory query), and construction did "
+        "not check it)" in flat
     )

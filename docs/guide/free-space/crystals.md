@@ -637,25 +637,28 @@ whole at one time, per transverse column and frequency bin
 ({py:func}`~solprop.crystal.memory.construction_memory`): once translated, the field map
 (48 B), the sample mask (1 B), the operator (96 B), the prefactor (64 B), the launch state
 the simulation keeps and the problem's copy of it (32 B each), 273 B in all; while the
-launch is realised, the branch tables (65 B) and the launch state (32 B). It refuses, by
-name, a run whose larger sum exceeds the machine's memory limit (the least of the
-physical memory, the control group's limit and the SLURM allocation), stating the sum,
-the limit, the number of samples and the two largest rows. The sum is a lower bound, so
-the check never refuses a run that would fit. It leaves out the stepper's registers (for
+launch is realised, the branch tables (65 B) and the launch state (32 B). The translated
+sum is always the larger. It refuses, by name, a run whose translated sum exceeds the
+machine's memory limit (the least of the physical memory, the control group's limit and
+the SLURM allocation), stating the sum, the limit, the number of samples and the two
+largest rows; a sum equal to the limit is admitted. The sum is a lower bound, so the
+check never refuses a run that would fit. It leaves out the stepper's registers (for
 DOPRI5, 11 state volumes beside the state, 352 B per column and bin), the nonlinear
 pass's scratch and node buffers, and the transients of the table build, measured below;
-these set the peak. When the operating system refuses the memory query the check is
-skipped, and the construction report says that the limit is unknown; otherwise the
-report prints the sum and the limit.
+these set the peak. When the memory query fails (the operating system refuses it, or an
+environment variable it reads is malformed) or returns no positive limit, the check is
+skipped and the construction report says that the limit is unknown, and why; otherwise
+the report prints the sum and the limit construction checked it against.
 
 Constructing the simulation realises the launch: it builds the branch tables, about
 1.2 kB per column and bin at a measured 32 × 32 × 433 size, before any estimate can be
 asked for, and the first translation takes those tables rather than build them again (a
 pickled copy of an untranslated simulation builds its own). Until then a constructed
 simulation holds them, 65 B per column and bin beside its 32 B launch state, which counts
-when many simulations are built before any is run. The peak resident memory,
-measured one build per process with a baseline process subtracted, was about 2.4 kB per column and bin on lines of 32–512 columns and about
-1.9 kB per column and bin plus 0.14 GB on Cartesian grids of 16² to 88² columns:
+when many simulations are built before any is run. The peak resident memory, measured
+one build per process with a baseline process subtracted, was about 2.4 kB per column
+and bin on lines of 32–512 columns and about 1.9 kB per column and bin plus 0.14 GB on
+Cartesian grids of 16² to 88² columns:
 1.7–2.3 times the ledger. A step took about 1.35 µs per column and bin, on one machine
 under some load from other work. These are measurements, not laws: size a large
 Cartesian run from a short run of its own.

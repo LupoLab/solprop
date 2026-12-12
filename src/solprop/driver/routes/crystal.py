@@ -36,7 +36,6 @@ from solprop._display import Displayed, engineering, line
 from solprop.boundaries import Absorber, SpatialAbsorber
 from solprop.constants import C
 from solprop.crystal import (
-    ConstructionMemory,
     CrystalFrame,
     CrystalMedium,
     CrystalOrientation,
@@ -237,6 +236,12 @@ class CrystalSpec:
         translation, which takes them rather than build them again; empty from
         then on, and in a pickled copy, whose translation builds its own. A copy
         made with :func:`dataclasses.replace` shares it.
+    memory_limit : int or None
+        The machine's memory limit construction checked the run against, bytes;
+        ``None`` when it was unknown and construction skipped the check.
+    memory_unknown : str
+        Why the limit was unknown (the memory query's failure, or the non-positive
+        value it returned); empty when it was known.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -250,6 +255,8 @@ class CrystalSpec:
     mask_warning: float | None
     launch_budget: float
     handover: _TableHandover = dataclasses.field(repr=False)
+    memory_limit: int | None
+    memory_unknown: str
 
 
 @dataclass(frozen=True)
@@ -907,9 +914,13 @@ class CrystalReport(Displayed):
         (:func:`~solprop.crystal.memory.construction_memory`), which construction
         checked against `memory_limit`.
     memory_limit : int or None
-        The machine's memory limit, bytes
-        (:func:`~solprop.driver.executors.pool.memory_limit`); ``None`` when the
-        operating system refused the query, and construction skipped the check.
+        The machine's memory limit construction read and checked against, bytes
+        (:func:`~solprop.driver.executors.pool.memory_limit`), not read again for
+        the report; ``None`` when it was unknown and construction skipped the check.
+    memory_unknown : str
+        Why the limit was unknown: the operating system refused the query, an
+        environment variable it reads was malformed, or it returned 0 B or less.
+        Empty when the limit was known.
 
     Examples
     --------
@@ -933,6 +944,7 @@ class CrystalReport(Displayed):
     launch_budget: float
     memory: int
     memory_limit: int | None
+    memory_unknown: str
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -1019,7 +1031,10 @@ class CrystalReport(Displayed):
                 "phase matching",
                 _matches_text(self.phase_matching, self.phase_matching_phi),
             ),
-            ("memory", _memory_text(self.memory, self.memory_limit)),
+            (
+                "memory",
+                _memory_text(self.memory, self.memory_limit, self.memory_unknown),
+            ),
         ]
         return f"CrystalReport: what the {self.kind} run's construction found", rows
 
@@ -1032,12 +1047,12 @@ def _bytes_text(size: int) -> str:
     return memory_size(size)
 
 
-def _memory_text(memory: int, limit: int | None) -> str:
-    """Return the report's memory row: the lower bound and the limit, or none."""
+def _memory_text(memory: int, limit: int | None, unknown: str) -> str:
+    """Return the report's memory row: the lower bound and the limit, or why none."""
     if limit is None:
         return (
-            f"holds at least {_bytes_text(memory)} (limit unknown: the operating "
-            "system refused the memory query, and construction did not check it)"
+            f"holds at least {_bytes_text(memory)} (limit unknown: {unknown}, and "
+            "construction did not check it)"
         )
     return f"holds at least {_bytes_text(memory)} (limit {_bytes_text(limit)})"
 
@@ -1050,36 +1065,55 @@ def _memory_limit() -> int:
     return memory_limit()
 
 
-def _held_memory(
-    space: PlaneWaveGrid | FreeGrid, grid: TimeGrid
-) -> tuple[ConstructionMemory, int | None]:
-    """Return the run's lower bound on held memory and the limit, or ``None``."""
-    memory = construction_memory(n_columns=space.n_columns, n_omega=grid.n_omega)
+def _read_limit() -> tuple[int | None, str]:
+    """Return the machine's memory limit and ``""``, or ``None`` and why it is unknown.
+
+    A failed query is an unknown limit, not an error of the run: the operating
+    system refusing it (``ExecutorError``), or a malformed CPU-slice environment
+    variable it reads (``DriverError``, a scan instance's variables). So is a limit
+    of 0 B or less, which SLURM's ``--mem=0`` or an empty CPU slice can give.
+    """
     try:
-        return memory, _memory_limit()
-    except ExecutorError:
-        return memory, None
+        limit = _memory_limit()
+    except (ExecutorError, DriverError) as error:
+        return None, f"the memory query failed ({error})"
+    if limit <= 0:
+        return None, f"the memory query returned {limit} B"
+    return limit, ""
 
 
-def _check_memory(space: PlaneWaveGrid | FreeGrid, grid: TimeGrid) -> None:
-    """Refuse a run whose lower bound on held memory exceeds the machine's limit."""
-    memory, limit = _held_memory(space, grid)
+def _check_memory(
+    space: PlaneWaveGrid | FreeGrid, grid: TimeGrid
+) -> tuple[int | None, str]:
+    """Refuse a run whose lower bound on held memory exceeds the machine's limit.
+
+    Returns the limit checked against and ``""``, or ``None`` and why it was
+    unknown (:func:`_read_limit`), when the check was skipped.
+    """
+    memory = construction_memory(n_columns=space.n_columns, n_omega=grid.n_omega)
+    limit, unknown = _read_limit()
     if limit is None or memory.total <= limit:
-        return
+        return limit, unknown
     rows = ", ".join(
         f"{name} {size // memory.samples} B per sample ({_bytes_text(size)})"
         for name, size in memory.held[:2]
     )
     msg = (
         f"the crystal run would hold at least {_bytes_text(memory.total)} "
-        f"({memory.total} B) on {space.n_columns} columns x {grid.n_omega} frequency "
-        f"bins = {memory.samples} samples, more than this machine's memory limit of "
+        f"({memory.total} B) on {_columns_text(space.n_columns)} x {grid.n_omega} "
+        f"frequency bins = {memory.samples} samples, more than this machine's memory "
+        "limit of "
         f"{_bytes_text(limit)} ({limit} B; the least of the physical memory, the "
         f"control group's limit and the SLURM allocation); the largest rows: {rows}. "
         "The figure is a lower bound (no stepper, scratch or transient): use fewer "
         "transverse columns or frequency bins"
     )
     raise DriverError(msg)
+
+
+def _columns_text(count: int) -> str:
+    """Return a count of transverse columns, singular for one."""
+    return "1 column" if count == 1 else f"{count} columns"
 
 
 def _angle(value: float) -> str:
@@ -1278,7 +1312,7 @@ def crystal_report(
     arguments = None if phase_matching is None else _phase_matching(phase_matching)
     grid = simulation.grid
     index, parts, note, factor = _feedback(spec, grid, static)
-    held, limit = _held_memory(spec.space, grid)
+    held = construction_memory(n_columns=spec.space.n_columns, n_omega=grid.n_omega)
     tables = crystal_tables_of(simulation.translate().route)
     assert tables is not None  # a crystal simulation translates to the crystal route
     active = build_masks(grid).active_mask
@@ -1308,7 +1342,8 @@ def crystal_report(
         thresholds=spec.thresholds,
         launch_budget=spec.launch_budget,
         memory=held.total,
-        memory_limit=limit,
+        memory_limit=spec.memory_limit,
+        memory_unknown=spec.memory_unknown,
     )
 
 
@@ -1769,7 +1804,8 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     the boundary keywords, the default collars and the route's row; the memory
     check, which refuses a run whose lower bound on held memory
     (:func:`~solprop.crystal.memory.construction_memory`) exceeds the machine's limit,
-    and is skipped when the operating system refuses the query; the launch's
+    and is skipped when the limit is unknown (the query fails or returns 0 B or
+    less), the spec keeping the limit or the reason; the launch's
     realisation, a refusal of an optic axis inside the degeneracy cone re-raised with
     :func:`cone_report`'s numbers; and the simulation, whose spec keeps the branch
     tables of the realisation for its first translation.
@@ -1861,7 +1897,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     )
     if frame is None:
         frame = _default_frame(launch, grid)
-    _check_memory(space, grid)
+    memory_limit, memory_unknown = _check_memory(space, grid)
     try:
         realised, tables = crystal_launch_state(
             launch,
@@ -1896,6 +1932,8 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         handover=_TableHandover(
             tables, (medium, orientation, grid, space, frame, thresholds)
         ),
+        memory_limit=memory_limit,
+        memory_unknown=memory_unknown,
     )
     simulation = cls(
         grid,
