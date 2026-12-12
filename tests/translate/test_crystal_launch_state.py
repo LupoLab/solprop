@@ -44,6 +44,7 @@ from backends.crystal_runs import centroid, crystal_case, quasi_cw_launch, run_f
 from backends.crystal_runs import second_moment as variance
 from bounds import EPS, assert_within, fft_bound, gamma
 from builders import biaxial_medium, scaled_berreman, uniaxial_medium
+from envelope_grids import active_bins, state_map, twin_envelope_grid
 from runtime_types import unchecked
 from solprop import fourier
 from solprop.backends.crystal_statistics import crystal_energy
@@ -67,6 +68,7 @@ from solprop.translate.crystal import (
     degeneracy_cone,
     product_box,
 )
+from solprop.translate.crystal_envelope import carrier_lattice, moved_grid
 from solprop.translate.crystal_launch import (
     _energy_unit,  # pyright: ignore[reportPrivateUsage]
     _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
@@ -1111,18 +1113,6 @@ def test_launch_realisation_refusals():
         _realised(CrystalLaunch.ordinary(SpatialPulse(pulse, WAIST)), PlaneWaveGrid())
     with pytest.raises(TranslationError, match="temporal _InBand"):
         _realised(CrystalLaunch.ordinary(pulse), LINE)
-    envelope = EnvelopeGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 1e-13)
-    with pytest.raises(TranslationError, match="field grid, got a EnvelopeGrid"):
-        crystal_launch_state(
-            CrystalLaunch.ordinary(pulse),
-            envelope,
-            PlaneWaveGrid(),
-            MEDIUM,
-            ORIENTATION,
-            frame=FRAME,
-            thresholds=TEST_THRESHOLDS,
-            launch_budget=0.0,
-        )
     # SpatialPulse's own refusals of an aligned beam, at the largest principal
     # index's wavenumber (the largest of any branch).
     steep = SpatialPulse(pulse, WAIST, tilt=(0.5, 0.0))
@@ -1344,3 +1334,206 @@ def test_launch_returns_the_tables_it_built(kind, monkeypatch):
     assert tables.anchor_bin == rebuilt.anchor_bin
     assert realised._fields == ("state", "removed_share", "condition", "budget")
     assert not any(isinstance(value, BranchTables) for value in realised)
+
+
+# --- Envelope grids: one complex envelope about one carrier on the lattice -----------
+
+
+TWIN_FIELD = FieldGrid.from_limits(1e-4, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=4.5)
+"""The field grid of the twin cases: n_t 216, n_to 432, active bins 20 to 105, both
+band edges off the lattice, so that its envelope twins share its active bins."""
+
+TWIN_FRAME = CrystalFrame.branch("ordinary", wavelength=800e-9)
+"""The ordinary branch's group delay at the twin cases' 800 nm."""
+
+ENVELOPE = EnvelopeGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 1.2e-13)
+"""An envelope grid of GRID's band, reference 1030 nm, 128 samples over 174 fs: its
+carrier lies off the lattice, at bin 50.553, 0.447 of a bin below the nearest."""
+
+
+def _twin_pulse(energy: float) -> GaussianPulse:
+    # A delay, a constant phase and a chirp: a conjugated or sign-dropped map or carrier
+    # cannot hide behind a real, symmetric spectrum.
+    return GaussianPulse(
+        wavelength=800e-9, fwhm=10e-15, energy=energy, t0=3e-15, phases=(0.7, 0, 2e-29)
+    )
+
+
+def _gaussian(energy: float, fwhm: float = 30e-15) -> GaussianPulse:
+    # Not cut to the band: the launch cuts it and rescales to the whole request.
+    return GaussianPulse(wavelength=WAVELENGTH, fwhm=fwhm, energy=energy)
+
+
+def _launched(launch, grid, space, *, frame=FRAME, launch_budget=0.0):
+    return crystal_launch_state(
+        launch,
+        grid,
+        space,
+        MEDIUM,
+        ORIENTATION,
+        frame=frame,
+        thresholds=TEST_THRESHOLDS,
+        launch_budget=launch_budget,
+    )[0]
+
+
+def _envelope_weights(grid) -> np.ndarray:
+    # The envelope grid's Parseval weights, written out: a raw forward DFT of n_t
+    # complex samples, every bin dt / n_t (fourier.energy_weights, kind="envelope").
+    return np.full(grid.n_omega, grid.dt / grid.n_t)
+
+
+def _envelope_cases():
+    moved = moved_grid(ENVELOPE)
+    return {
+        "twin_49_plane_wave": (
+            twin_envelope_grid(TWIN_FIELD, m=49),
+            PlaneWaveGrid(),
+            _twin_pulse(1.0),
+            TWIN_FRAME,
+        ),
+        # 10 fs: a 30 fs pulse puts 0.66 of its norm in the carrier bin, where the
+        # field grid's weights are nearly right (a factor 0.983).
+        "1030_plane_wave": (moved, PlaneWaveGrid(), _gaussian(1.0, 10e-15), FRAME),
+        "1030_line": (
+            moved,
+            LINE,
+            SpatialPulse(_gaussian(ENERGY["line"], 10e-15), WAIST),
+            FRAME,
+        ),
+    }
+
+
+@pytest.mark.parametrize("case", ["twin_49_plane_wave", "1030_plane_wave", "1030_line"])
+def test_launch_energy_on_an_envelope_grid(case):
+    # The launched energy on an envelope grid, (eps0 c / 2) sum w_c w_b |a|^2 with
+    # the envelope's weights (the sum crystal_energy forms), is the request. The
+    # field grid's weights applied to an envelope axis of n_t bins are
+    # 2 n_t / (n_t - 1) times the envelope's in the interior and a quarter of that at
+    # storage bins 0 and n_t - 1 (the carrier bin and the top bin), so scaling with
+    # them would launch 2 (n_t - 1) / (n_t (4 - 3 s)) of the request, s the share of
+    # sum |a|^2 in those two bins: the premise asserts that this is at least 1 % away
+    # from 1, so that the test sees it (0.61 to 0.65 here). The bound, 8 fft_bound(n_t),
+    # is about 1e4 times the measured departure (2e-16 to 4e-16): it is slack for the
+    # pulse's own build and scaling, which it does not count, and costs nothing
+    # against errors of this size.
+    grid, space, beam, frame = _envelope_cases()[case]
+    requested = 1.0 if isinstance(space, PlaneWaveGrid) else ENERGY["line"]
+    state = _launched(CrystalLaunch.ordinary(beam), grid, space, frame=frame).state
+    assert np.any(state != 0.0)
+    weights = _envelope_weights(grid)
+    assert np.array_equal(
+        weights, fourier.energy_weights(grid.n_omega, grid.dt, kind="envelope")
+    )
+    column = np.asarray(space.spectral_weights)[:, None, None]
+    launched = 0.5 * EPS0 * C * float(np.sum(column * weights * np.abs(state) ** 2))
+    squared = column * np.abs(state) ** 2
+    ends = float(np.sum(squared[..., [0, grid.n_t - 1]])) / float(np.sum(squared))
+    n_t = grid.n_t
+    wrong = 2.0 * (n_t - 1) / (n_t * (4.0 - 3.0 * ends))
+    assert abs(wrong - 1.0) > 0.01, f"field weights would launch {wrong} of it"
+    assert_within(launched, requested, 8 * fft_bound(n_t), what=f"{case} energy")
+
+
+@pytest.mark.parametrize("m", [48, 49])
+@pytest.mark.parametrize("member", ["ordinary", "fields", "line"])
+def test_launch_states_obey_the_twin_map(m, member):
+    # One launch realised on the field grid and on its envelope twin of carrier bin m
+    # (one window, one lattice, equal active bins): the envelope state is the field
+    # state carried by S_e[j] = 2 (n_te / n_tf) (-1)^m S_f[m + j] (kernel convention),
+    # an independent construction of the map, and the removed shares are equal. The
+    # sign (-1)^m is seen at odd m only; m = 48 checks the rest. The line's narrow
+    # waist puts part of its norm outside the product box, so that the removed share
+    # compared is not zero. The bound, 64 fft_bound(n_t,f), is about 4e4 times the
+    # measured departure (1.6e-15): slack for the two pulse builds, which it does not
+    # count, against map errors of order one.
+    twin = twin_envelope_grid(TWIN_FIELD, m=m)
+    assert carrier_lattice(twin).bin == m
+    assert np.array_equal(active_bins(twin), active_bins(TWIN_FIELD))
+    budget = 0.0
+    if member == "ordinary":
+        space, launch = PlaneWaveGrid(), CrystalLaunch.ordinary(_twin_pulse(1.0))
+    elif member == "fields":
+        space = PlaneWaveGrid()
+        launch = CrystalLaunch.fields(_twin_pulse(1.0), jones=(0.6, 0.8j))
+    else:
+        space, budget = LINE, 2e-2
+        launch = CrystalLaunch.ordinary(SpatialPulse(_twin_pulse(1e-3), 15e-6))
+    field = _launched(launch, TWIN_FIELD, space, frame=TWIN_FRAME, launch_budget=budget)
+    envelope = _launched(launch, twin, space, frame=TWIN_FRAME, launch_budget=budget)
+    bound = 64 * fft_bound(TWIN_FIELD.n_t)
+    mapped = state_map(field.state, TWIN_FIELD, twin)
+    assert_within(envelope.state, mapped, bound, what=f"{member} state, m = {m}")
+    if member == "line":
+        assert field.removed_share > 100 * bound
+    assert_within(
+        envelope.removed_share,
+        field.removed_share,
+        bound,
+        scale=1.0,
+        what=f"{member} removed share, m = {m}",
+    )
+
+
+def _centroid(state, grid) -> float:
+    """The launched spectrum's centroid, rad/s: sum omega |a|^2 / sum |a|^2."""
+    power = np.sum(np.abs(state) ** 2, axis=(0, 1))
+    return float(np.sum(np.asarray(grid.omega) * power) / np.sum(power))
+
+
+def test_launch_centroid_is_the_pulse_carrier():
+    # The launch builds each pulse at the carrier the user asked for, on whatever grid
+    # it is given: on ENVELOPE (reference at the pulse's 1030 nm) and on the grid
+    # moved onto the lattice, whose reference lies a stated part of a bin away, the
+    # launched spectrum's centroid is the pulse's carrier to a tenth of a bin. A launch
+    # that built the pulse about the grid's reference would miss it on the moved grid
+    # by the move, asserted to be at least twice the tolerance. The tenth of a bin is
+    # set against that error, not derived from rounding: the measured departures are
+    # 1.5e-11 and 7e-10 of it.
+    moved = moved_grid(ENVELOPE)
+    shift = moved.omega0 - ENVELOPE.omega0
+    tolerance = 0.1 * ENVELOPE.d_omega
+    assert moved.d_omega == ENVELOPE.d_omega
+    assert abs(shift) >= 2.0 * tolerance, f"a move of {shift / moved.d_omega} bin"
+    carrier = 2.0 * math.pi * C / WAVELENGTH
+    launch = CrystalLaunch.ordinary(_gaussian(1.0))
+    for grid in (ENVELOPE, moved):
+        state = _launched(launch, grid, PlaneWaveGrid()).state
+        assert_within(
+            _centroid(state, grid),
+            carrier,
+            tolerance,
+            scale=1.0,
+            what=f"centroid on the grid at {grid.reference_wavelength:.6g} m",
+        )
+
+
+def test_launch_on_a_field_grid_unchanged():
+    # On a field grid the launch is scaled with the field grid's weights, written out
+    # here: [1, 4, ..., 4, 1] dt / n_t, n_t = 2 (n_omega - 1), the raw-DFT Parseval
+    # weights of a real signal's one-sided spectrum. The envelope's weights on this
+    # axis would launch about half the request.
+    state = _realised(CrystalLaunch.ordinary(_pulse(1.0)), PlaneWaveGrid()).state
+    n_t = 2 * (GRID.n_omega - 1)
+    assert n_t == GRID.n_t
+    weights = np.full(GRID.n_omega, 4.0 * GRID.dt / n_t)
+    weights[[0, -1]] = GRID.dt / n_t
+    launched = 0.5 * EPS0 * C * float(np.sum(weights * np.abs(state) ** 2))
+    assert_within(launched, _requested(_pulse(1.0)), gamma(GRID.n_omega), what="energy")
+
+
+@pytest.mark.parametrize("kind", ["field", "envelope"])
+def test_removed_share_weighs_by_the_grid_kind(kind):
+    # Equal amplitudes at storage bins 0 and 1, the band all bins, bin 1 kept: the
+    # share removed is w_0 / (w_0 + w_1), written out: 1 / (1 + 4) on a field grid
+    # (bin 0 the zero frequency, a quarter of the interior weight) and 1 / 2 on an
+    # envelope grid (bin 0 the carrier, weighed as every bin).
+    grid = GRID if kind == "field" else ENVELOPE
+    field = np.zeros((1, 1, grid.n_omega), complex)
+    field[0, 0, :2] = 1.0
+    keep = np.zeros((1, grid.n_omega), bool)
+    keep[0, 1] = True
+    band = np.ones(grid.n_omega, bool)
+    share = _removed_share(field, keep, band, grid, np.ones(1))
+    expected = 0.2 if kind == "field" else 0.5
+    assert_within(share, expected, gamma(4), what=f"{kind} share")

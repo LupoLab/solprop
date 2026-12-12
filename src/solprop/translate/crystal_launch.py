@@ -11,13 +11,15 @@ and outside the product box (V-G4).
 
 **Conventions.** The state is in the kernel's (internal FFT) convention: forward
 transforms unscaled, the inverse dividing by ``n``; temporal spectra the raw forward
-transform of a real field, its phase origin at the first time sample; columns
-``c = i_x + n_x i_y``, ``x`` fastest, the stored axes ``space.k_x`` and ``space.k_y`` in
-unshifted ``2 pi fftfreq`` order. Column ``c`` holds the plane wave of physical
-transverse wavevector ``q_c = 0.0 - k^(s)_c``, and the branch field map
-``F_E^int(omega, k^(s)) = F_E(omega, q)`` is real, so the conjugation between the
-optics and kernel conventions acts on amplitudes only: a laboratory field built in the
-kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisfies
+transform of a real field on a field grid, and of the complex envelope ``A`` of the
+analytic field ``A exp(+i omega0 t)`` on an envelope grid, its phase origin at the
+first time sample; columns ``c = i_x + n_x i_y``, ``x`` fastest, the stored axes
+``space.k_x`` and ``space.k_y`` in unshifted ``2 pi fftfreq`` order. Column ``c``
+holds the plane wave of physical transverse wavevector ``q_c = 0.0 - k^(s)_c``, and
+the branch field map ``F_E^int(omega, k^(s)) = F_E(omega, q)`` is real, so the
+conjugation between the optics and kernel conventions acts on amplitudes only: a
+laboratory field built in the kernel convention
+(:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisfies
 ``E^int_{x,y} = F^int_{xy} a^int`` sample by sample (SEP 8 section 6.4).
 
 **Each member, in order.**
@@ -65,8 +67,8 @@ kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisf
    section 4.5), so a spectrum reaching beyond the band is cut there, as
    :meth:`~solprop.pulses.SpatialPulse.build` cuts it on the free-space route; that
    part is not judged. The transverse part is: the share of the member's weighted
-   squared field norm ``sum_c w_c sum_b w_b sum_pol |.|^2`` (``w_b`` the field
-   grid's energy weights, ``w_c`` the column weight) on the samples of the active
+   squared field norm ``sum_c w_c sum_b w_b sum_pol |.|^2`` (``w_b`` the grid's
+   energy weights by its kind, ``w_c`` the column weight) on the samples of the active
    band that lie off ``M`` or outside the box, over the same sum on every sample of
    the band (the labelled member's field at the launch plane, or the laboratory
    ``E_x``, ``E_y`` at the waist, whose share the diagonal `propz` and displacement
@@ -98,15 +100,18 @@ The members are then summed; each is normalised alone, so two members on one bra
 with overlapping spectra interfere, and their energies do not simply add.
 
 **The energy.** The transverse weights are the raw-DFT Parseval weights:
-``dx dy / (n_x n_y)`` in m^2, ``dx / n_x`` in m, 1 on the plane wave. The field grid's
-weights ``[1, 4, ..., 4, 1] dt / n_t`` give ``sum_k w_k |X_k|^2 = int |x_a(t)|^2 dt =
+``dx dy / (n_x n_y)`` in m^2, ``dx / n_x`` in m, 1 on the plane wave. The temporal
+weights are :func:`~solprop.fourier.energy_weights` of the grid's kind. The field
+grid's ``[1, 4, ..., 4, 1] dt / n_t`` give ``sum_k w_k |X_k|^2 = int |x_a(t)|^2 dt =
 2 int x(t)^2 dt`` for a band-limited real ``x`` with analytic signal ``x_a`` (a white
 noise, whose zero-frequency and Nyquist bins weigh 1 in the second form, gives a ratio
-of about 1.985 instead). One branch's cycle-averaged axial flux at one sample is
-``(eps0 c / 2) |a|^2`` at equal flux (SEP 8 section 4.4); the two branches are
-flux-orthogonal at each sample, and the cross-frequency and cross-column terms
-integrate to zero over time and the transverse plane, so the sum is the
-time-integrated ``int S_z`` exactly. It is the sum
+of about 1.985 instead). The envelope grid's ``dt / n_t`` on every bin give
+``sum_k w_k |A_k|^2 = int |A(t)|^2 dt``, the same integral of the analytic field's
+modulus squared; its storage bin 0 is the carrier, weighed as every other bin. One
+branch's cycle-averaged axial flux at one sample is ``(eps0 c / 2) |a|^2`` at equal
+flux (SEP 8 section 4.4); the two branches are flux-orthogonal at each sample, and the
+cross-frequency and cross-column terms integrate to zero over time and the transverse
+plane, so the sum is the time-integrated ``int S_z`` exactly. It is the sum
 :func:`~solprop.backends.crystal_statistics.crystal_energy` forms, in the same order.
 """
 
@@ -212,7 +217,8 @@ def crystal_launch_state(
     launch : CrystalLaunch
         The launch.
     grid : TimeGrid
-        The run's field grid; an envelope grid is refused.
+        The run's temporal grid, a field grid or an envelope grid. Each pulse is
+        built at its own carrier on it, wherever the grid's reference lies.
     space : PlaneWaveGrid or FreeGrid
         The transverse grid: the plane wave, a line or a Cartesian grid.
     medium : CrystalMedium
@@ -253,15 +259,14 @@ def crystal_launch_state(
     Raises
     ------
     TranslationError
-        If the grid is an envelope grid; if a member's beam does not suit the
-        transverse grid (a temporal pulse on a line or Cartesian grid, a
-        :class:`~solprop.pulses.SpatialPulse` on the plane wave); if a member's
-        carrier lies outside the grid's frequency axis; if an aligned beam reaches
-        the window's edge at the launch plane; if a member puts more than the
-        budget in force of its in-band norm off the mask or outside the box, naming
-        the share and the budget; if `launch_budget` is not finite and in
-        ``[0, 1)``; or if a member puts no light on the mask in the box, or too
-        little to scale to its request in floating point (a
+        If a member's beam does not suit the transverse grid (a temporal pulse on a
+        line or Cartesian grid, a :class:`~solprop.pulses.SpatialPulse` on the plane
+        wave); if a member's carrier lies outside the grid's frequency axis; if an
+        aligned beam reaches the window's edge at the launch plane; if a member puts
+        more than the budget in force of its in-band norm off the mask or outside
+        the box, naming the share and the budget; if `launch_budget` is not finite
+        and in ``[0, 1)``; or if a member puts no light on the mask in the box, or
+        too little to scale to its request in floating point (a
         :class:`~solprop.pulses.SpatialPulse` with nothing in the active band is
         refused before that, as a `PulseError`).
     CrystalError
@@ -386,13 +391,7 @@ def crystal_launch_state(
 
 
 def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:
-    """Refuse an envelope grid, a beam unsuited to the space, a carrier off the axis."""
-    if grid.kind != "field":
-        msg = (
-            f"a crystal launch is realised on a field grid, got a {type(grid).__name__}"
-            f" of kind {grid.kind!r}"
-        )
-        raise TranslationError(msg)
+    """Refuse a beam unsuited to the space, or a carrier off the grid's axis."""
     plane_wave = isinstance(space, PlaneWaveGrid)
     for member in launch.members:
         spatial = isinstance(member.beam, SpatialPulse)
@@ -440,7 +439,7 @@ def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
         if not lowest <= carrier <= highest:
             msg = (
                 f"the launch member {_name(member)} has a carrier at "
-                f"{wavelength:.4g} m ({carrier:.4g} rad/s), outside the field grid's "
+                f"{wavelength:.4g} m ({carrier:.4g} rad/s), outside the grid's "
                 f"frequency axis, {lowest:.4g} to {highest:.4g} rad/s (wavelengths "
                 f"from {2.0 * math.pi * C / highest:.4g} m up): sampled on this grid "
                 "it would alias to another frequency; give a grid whose axis holds "
@@ -758,11 +757,12 @@ def _removed_share(
     """Return the share of the weighted squared norm in `band` that lies off `keep`.
 
     ``sum_c w_c sum_b w_b sum_pol |field|^2`` over the bins of `band`, with ``w_b``
-    the field grid's energy weights, as :meth:`~solprop.pulses.SpatialPulse.build`
-    judges its nonpropagating columns against its in-band norm: what lies outside
-    the band is cut and not judged. Zero for a field with no norm there.
+    the grid's energy weights by its kind, as
+    :meth:`~solprop.pulses.SpatialPulse.build` judges its nonpropagating columns
+    against its in-band norm: what lies outside the band is cut and not judged. Zero
+    for a field with no norm there.
     """
-    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
     norm = column_weight[:, None] * weights[None, :] * np.sum(np.abs(field) ** 2, 1)
     total = float(np.sum(norm[:, band]))
     if total == 0.0:
@@ -809,7 +809,7 @@ def _scaled(
     beam = member.beam
     temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
     target = float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
-    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
     measured = _equal_flux_energy(amplitudes, column_weight, weights)
     # A remnant on the mask so small that the factor overflows (a subnormal energy)
     # cannot be launched either, as SpatialPulse.build's flux underflows to none there;
