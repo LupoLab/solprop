@@ -408,8 +408,8 @@ class NumpyWorkspace:
             msg = (
                 "absorbed_energy is accounted from a run's launch (SEP 8 section 6.6), "
                 "and the resumed file records no account at its last plane: it was "
-                "written before the account was recorded; rerun from the launch, or "
-                "start a new run from a saved plane"
+                "written before the account was recorded; rerun from the launch (a "
+                "crystal run cannot start from a saved plane)"
             )
             raise BackendError(msg)
         self._state = self.mask(values)
@@ -868,8 +868,8 @@ class NumpyWorkspace:
             msg = (
                 "absorbed_energy cannot continue from a plane interpolated inside a "
                 "step: the account there is the step's start plus a trapezoid to the "
-                "plane, not one a step committed (SEP 8 section 6.6); rerun with "
-                "planes the steps land on, or start a new run from a saved plane"
+                "plane, not one a step committed (SEP 8 section 6.6); rerun from the "
+                "launch with planes the steps land on"
             )
             raise BackendError(msg)
         try:

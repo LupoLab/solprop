@@ -141,8 +141,10 @@ from there. A resume from a fixed schedule takes the same steps from the same st
 its fields, statistics and account equal the unbroken run's to the bit. An adaptive
 resume restarts the controller's memory, as on every route (`reset` below), so its
 steps and its account differ from the unbroken run's within the run's own
-discretisation error. A file written before the account was recorded is refused by
-name: rerun it from the launch, or start a new run from a saved plane.
+discretisation error. A file written before the account was recorded resumes as any
+other when `absorbed_energy` is not requested; when it is, the resume is refused by
+name, as is one from a plane interpolated inside a step: rerun from the launch, since a
+crystal run cannot start from a saved plane.
 
 The record and key of every other kind of run carry no crystal entry at all, so output
 schema 4 changed nothing in them but the schema number.
