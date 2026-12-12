@@ -10,6 +10,7 @@ loop's gate, the reference backend's own admission, and the per-executor
 included, which has no geometry to say it is not modal.
 """
 
+import dataclasses
 import functools
 import importlib
 import inspect
@@ -37,6 +38,7 @@ from backends.spatial_cases import make_problem
 from bounds import EPS, fft_bound, gamma
 from builders import biaxial_medium, run_python, scaled_berreman
 from runtime_types import unchecked
+from sessions.runs import run
 from solprop._ownership import hold
 from solprop.backends.crystal_statistics import (
     CrystalReadings,
@@ -46,6 +48,7 @@ from solprop.backends.crystal_statistics import (
 )
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref import statistics as reference_statistics
+from solprop.backends.numpy_ref import workspace as workspace_module
 from solprop.backends.numpy_ref.crystal_pass import (
     MaskShares,
     crystal_energy,
@@ -71,7 +74,9 @@ from solprop.stepper import FixedSchedule, PIController
 from solprop.translate import crystal
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_tables import CrystalTables
+from solprop.translate.problem import validate_run
 from solprop.translate.routes import crystal_tables_of
+from solprop.translate.run_request import describe_run
 
 _CRYSTAL_ONLY = tuple(
     sorted(
@@ -858,7 +863,7 @@ def test_crystal_power_units_by_kind():
 # tables' gauged F_E and H from the solver's own h (forward_branches, see
 # _solved_fields), the kernel's inverse transverse transform np.fft.ifft2 over the
 # columns reshaped (n_y, n_x) (x fastest; it divides by the node count; node i sits at
-# x[0] + i dx), and in time _analytic. The intensity is the local axial flux
+# x[0] + i dx), and in time coarse_analytic. The intensity is the local axial flux
 # S_z = Re(E_x H_y* - E_y H_x*) / 2, never eps0 c n |E|^2 / 2.
 
 _BROAD = (
@@ -1227,6 +1232,143 @@ _REAL_SPACE = (
 )
 
 _READINGS = ("absorbed_power", "absorbed_energy", "mask_shares", "product_margin_share")
+
+
+@functools.cache
+def _odd_problem(name: str):
+    """A dark problem on an odd transverse grid: 15 nodes on a line, 15 x 9 nodes.
+
+    LineGrid and FreeGrid take any node count, odd ones included; the shared crystal,
+    frame, thresholds and time grid (n_t = 256: the grid classes give a power of two
+    here, so the odd sizes are the transverse ones).
+    """
+    space = (
+        LineGrid(300e-6, 15) if name == "line_15" else FreeGrid(300e-6, 15, 300e-6, 9)
+    )
+
+    def dark(admitted, _box, grid, _space):
+        return np.zeros((admitted.shape[0], 2, grid.n_omega), dtype=complex)
+
+    case = crystal_case(
+        space, MEDIUM, ORIENTATION, dark, frame=FRAME, length=LENGTH, steps=8, grid=GRID
+    )
+    return case.translation.problem, space
+
+
+@pytest.mark.parametrize("name", ["line", "cartesian", "line_15", "cartesian_15x9"])
+def test_every_statistic_is_the_same_at_any_node_chunk(name):
+    # SEP 8 section 6.8: the node chunk bounds the temporaries and changes only the
+    # grouping of the sums and of the batched transforms. Every admitted statistic of
+    # a two-branch beam, at a chunk of one node and of every node, agrees to the
+    # transforms' rounding (fft_bound of n_t and of the node count) and the sums'
+    # (gamma of the state's size), of the statistic's largest entry; the readings,
+    # passed in, come back as given. On the shared 16-node line and 16 x 8 grid and
+    # on odd node counts, 15 and 15 x 9, whose last chunk is short at any chunk but
+    # one and every node. Measured 1.1e-15 at most (analytic_flux, 16 x 8) against
+    # 2.2e-12 to 9.6e-12: the bounds are the suite's worst cases for the transforms
+    # and the sums, which a regrouping's typical rounding undercuts by three orders.
+    if name in ("line", "cartesian"):
+        problem, _ = make_crystal_problem(name)
+        space = crystal_space(name)
+    else:
+        problem, space = _odd_problem(name)
+    # The beam at the window's centre, where its widths are defined.
+    centre = (-float(space.x[0]), -float(space.y[0]))
+    state = _pulses(problem, *_TWO_PULSES, shift=centre)
+    windows = np.array([[-np.inf, 2e15], [2e15, np.inf]])
+    regions = np.array([[-np.inf, 0.0, -np.inf, np.inf]])
+    spec = StatsSpec(
+        names=tuple(sorted(CRYSTAL_STATISTICS)),
+        energy_windows=windows,
+        spectral_regions=regions,
+    )
+    readings = CrystalReadings(
+        absorbed_energy=np.array([1e-9, 2e-9]),
+        mask_shares=MaskShares(below=2.0, above=0.0, off_mask=1e-4, on_mask=1.0),
+    )
+    n_columns = state.shape[0]
+    one, every = (
+        _collect(problem, spec, state, node_chunk=chunk, readings=readings)
+        for chunk in (1, n_columns)
+    )
+    assert set(one) == set(every) == CRYSTAL_STATISTICS
+    rounding = fft_bound(GRID.n_t) + fft_bound(n_columns) + gamma(state.size)
+    for statistic in sorted(CRYSTAL_STATISTICS):
+        found, reference = np.asarray(one[statistic]), np.asarray(every[statistic])
+        assert found.shape == reference.shape, statistic
+        # A width the fluence does not define is NaN at both chunks.
+        defined = np.isfinite(reference)
+        assert np.array_equal(defined, np.isfinite(found)), statistic
+        assert np.any(defined), statistic
+        scale = float(np.max(np.abs(reference[defined])))
+        difference = np.abs(found[defined] - reference[defined])
+        assert np.all(difference <= rounding * scale), statistic
+
+
+_INTERPOLATED = (
+    "energy",
+    "branch_energy",
+    "energy_window",
+    "spectral_flux",
+    "branch_spectrum",
+    "peak_power",
+    "peak_power_total",
+    "analytic_flux",
+    "peak_intensity",
+    "on_axis_intensity",
+    "beam_radius",
+    "product_margin_share",
+)
+"""Statistics of each family: whole-plane, time-domain, real-space, a reading."""
+
+
+def test_statistics_at_an_interpolated_plane_are_the_interpolated_state_s(
+    monkeypatch,
+):
+    # A plane inside an accepted step (0.37 L, steps of at most L / 4) observes the
+    # step's interpolated state, installed as the state: every statistic there is
+    # the collector's evaluation of that state, bit for bit, at the run's node chunk,
+    # and the stored field is that state. The shared line (d != 0), adaptive.
+    problem, request = make_crystal_problem("line")
+    plane = 0.37 * LENGTH
+    stepper = dataclasses.replace(
+        request.stepper,
+        schedule=None,
+        interpolate_planes=True,
+        save_planes=[plane, LENGTH],
+        dz_max=LENGTH / 4,
+        dz_init=LENGTH / 4,
+    )
+    windows = np.array([[-np.inf, 2e15], [2e15, np.inf]])
+    spec = StatsSpec(names=_INTERPOLATED, energy_windows=windows)
+    request = describe_run(stepper, stats=spec)
+    validate_run(problem, request)
+    held: list[tuple[float, np.ndarray]] = []
+    hold = workspace_module.NumpyWorkspace.hold_interpolated
+
+    def spy(self, state, *, start, dz, position):
+        held.append((position, np.array(state)))
+        hold(self, state, start=start, dz=dz, position=position)
+
+    monkeypatch.setattr(workspace_module.NumpyWorkspace, "hold_interpolated", spy)
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    workspace = backend.workspace
+    workspace.bind_crystal_statistics(mask_warning=None)  # a test value
+    result = run(backend, problem, request)
+    chunk = workspace.node_chunk
+    backend.close()
+    assert [position for position, _ in held] == [plane]
+    state = held[0][1]
+    observed = result.observations[1]
+    assert observed.z == plane
+    assert np.array_equal(result.fields[1], state)
+    expected = _collect(problem, spec, state, node_chunk=chunk)
+    for name in _INTERPOLATED:
+        assert np.array_equal(observed.stats[name], expected[name]), name
+    # Not the end's: the landed end reads another state.
+    assert not np.array_equal(
+        result.observations[2].stats["peak_power"], observed.stats["peak_power"]
+    )
 
 
 def test_the_collector_builds_every_admitted_statistic():
