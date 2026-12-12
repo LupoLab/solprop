@@ -81,7 +81,7 @@ class CrystalTables:
         which the column at ``q = 0`` (column 0) is admitted.
     gauge_rule : str
         The gauge and labelling rule the field map is signed by; equal to
-        :data:`solprop.crystal.GAUGE_RULE`.
+        :data:`solprop.crystal.gauge.GAUGE_RULE`.
     frame : solprop.crystal.CrystalFrame
         The frame as requested.
     thresholds : solprop.crystal.CrystalThresholds
@@ -241,7 +241,7 @@ class CrystalTables:
         """Check the gauge rule, the frame and the thresholds, and beta1 against both.
 
         A direct frame states the group delay per length itself, so ``beta1`` is it,
-        exactly (:func:`solprop.crystal.frame_group_delay` returns it unchanged).
+        exactly (:func:`solprop.crystal.frame.frame_group_delay` returns it unchanged).
         """
         if self.gauge_rule != GAUGE_RULE:
             msg = (

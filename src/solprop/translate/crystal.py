@@ -560,7 +560,7 @@ def branch_tiles_from_permittivity(
     permittivity : numpy.ndarray
         The laboratory relative permittivity at the grid's active bins, in index
         order, dimensionless, shape (n_active, 3, 3), as
-        :meth:`~solprop.crystal.CrystalMedium.permittivity_lab` gives it there.
+        :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` gives it there.
     grid : TimeGrid
         The run's time grid, whose active band
         (:func:`~solprop.translate.masks.build_masks`) gives the bins.

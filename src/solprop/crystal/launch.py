@@ -49,10 +49,10 @@ gives transverse wavenumbers in the ratio ``q_e / q_o = n_e(theta) / n_o``, and 
 extraordinary beam moves at ``tan(tilt)`` plus its walk-off. A laboratory-field member
 takes no tilt.
 
-The run's moving frame defaults, in
-:meth:`Simulation.from_crystal <solprop.driver.Simulation.from_crystal>`, to the
-branch of a launch of one labelled member (:attr:`CrystalLaunch.single_label`) at the
-grid's reference wavelength; any other launch states its frame.
+The run's moving frame defaults, in :meth:`Simulation.from_crystal
+<solprop.driver.simulation.Simulation.from_crystal>`, to the branch of a launch of
+one labelled member (:attr:`CrystalLaunch.single_label`) at the grid's reference
+wavelength; any other launch states its frame.
 """
 
 import cmath

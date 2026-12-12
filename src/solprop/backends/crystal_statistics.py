@@ -901,7 +901,9 @@ def crystal_monitor_power(
 def crystal_boundary_energies(
     monitor: BoundaryMonitor, state: Complex[np.ndarray, "n_modes 2 n_omega"]
 ) -> BoundaryEnergies:
-    """Return a crystal state's monitor energies, as :meth:`BoundaryMonitor.energies`.
+    """Return a crystal state's monitor energies, as the monitor's ``energies`` does.
+
+    As :meth:`~solprop.monitor.BoundaryMonitor.energies`.
 
     The same sums with the same weights, of :func:`crystal_monitor_power` in place
     of the real-signal power the other routes read.
@@ -928,7 +930,9 @@ def crystal_split_sums(
     state: Complex[np.ndarray, "n_modes 2 n_omega"],
     step: float,
 ) -> Float[np.ndarray, " 5"]:
-    """Return a crystal step's split sums, as :meth:`BoundaryMonitor.split_sums`.
+    """Return a crystal step's split sums, as the monitor's ``split_sums`` does.
+
+    As :meth:`~solprop.monitor.BoundaryMonitor.split_sums`.
 
     The same sums, of :func:`crystal_monitor_power`: what the split takes,
     ``P (1 - exp(-alpha h))`` summed over time, then the energy and the guards' and
@@ -1310,7 +1314,7 @@ def magnetic_field_map(
     ``1/2 <= k_z / (beta1 omega) <= 2`` (the subtraction is then exact); near the
     transverse cutoff it is good to about one rounding of ``beta1 omega``.
 
-    :func:`solprop.crystal.magnetic_map` wants the components last
+    :func:`solprop.crystal.poynting.magnetic_map` wants the components last
     (``... 3 2``): the field map's frequency axis is moved before the branches, and
     ``q`` is passed as ``(n_chunk, 1)`` so that it broadcasts along frequency, not
     across columns (a flat ``q`` of ``n_chunk`` entries would broadcast silently
@@ -1339,7 +1343,7 @@ def magnetic_field_map(
     BackendError
         If `operator` or `omega` does not match the tables' samples.
     solprop.exceptions.CrystalError
-        As :func:`solprop.crystal.magnetic_map` does.
+        As :func:`solprop.crystal.poynting.magnetic_map` does.
     """
     n_columns, n_omega = tables.admitted.shape
     if operator.shape != (n_columns, 2, n_omega) or omega.shape != (n_omega,):

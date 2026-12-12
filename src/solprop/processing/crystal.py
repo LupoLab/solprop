@@ -17,7 +17,7 @@ read it:
   thresholds and anchor bin through
   :func:`~solprop.translate.crystal.branch_tiles_from_permittivity`, the function the
   run built it with: a check of the stored map (SEP 8 V-G5), refused for a gauge
-  rule other than this code's :data:`~solprop.crystal.GAUGE_RULE`;
+  rule other than this code's :data:`~solprop.crystal.gauge.GAUGE_RULE`;
 - :func:`laboratory_field`: ``E = F_E a`` per column at a saved plane, V/m;
 - :func:`branch_amplitudes`: the stored amplitudes at a saved plane, V/m;
 - :func:`crystal_statistic`: a statistic the run stored, against ``z``.
@@ -242,8 +242,8 @@ def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
     The laboratory permittivity is formed from the recorded principal permittivity at
     the active bins and the rotation
     (:func:`~solprop.crystal.medium.laboratory_permittivity`, the formula the run's
-    :meth:`~solprop.crystal.CrystalMedium.permittivity_lab` applies); the time grid
-    from the grid record, the transverse grid from the record's ``space``, the
+    :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` applies); the time
+    grid from the grid record, the transverse grid from the record's ``space``, the
     thresholds and the anchor bin from the record; then
     :func:`~solprop.translate.crystal.branch_tiles_from_permittivity`, the function
     the run's tables were built by. No glass model is evaluated again.
@@ -278,10 +278,10 @@ def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
     ------
     solprop.exceptions.OutputError
         If the handler holds no crystal run; if the record's gauge rule is not
-        :data:`~solprop.crystal.GAUGE_RULE`, the only rule this code applies, naming
-        both (the stored map is still read by :func:`crystal_field_map`); or if the
-        record's active bins, their frequencies or its columns' wavevectors are not
-        those of the grids rebuilt from it, or its anchor bin is not active; if the
+        :data:`~solprop.crystal.gauge.GAUGE_RULE`, the only rule this code applies,
+        naming both (the stored map is still read by :func:`crystal_field_map`); or if
+        the record's active bins, their frequencies or its columns' wavevectors are
+        not those of the grids rebuilt from it, or its anchor bin is not active; if the
         ``/crystal`` group's gauge rule or anchor bin is not the record's; or if the
         record is malformed (an entry named).
 
@@ -514,7 +514,7 @@ def crystal_statistic(
     z : numpy.ndarray
         The saved planes' positions, m, shape (n_z,).
     values : numpy.ndarray
-        The statistic at each plane, shape (n_z, *shape of the entry).
+        The statistic at each plane, shape (n_z,) followed by the entry's shape.
 
     Raises
     ------

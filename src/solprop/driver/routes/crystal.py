@@ -502,7 +502,8 @@ def cutoff_fraction_for_angle(
     sample; without it, the caller must make that check.
 
     It is a convenience for a value the caller states: nothing takes it by default,
-    and the number goes into :class:`~solprop.crystal.CrystalThresholds` by hand.
+    and the number goes into
+    :class:`~solprop.crystal.thresholds.CrystalThresholds` by hand.
     The gauge's sign rule needs the fraction above about ``n_hi sign_bound`` as well
     (SEP 8 section 6.3 part 4).
 
@@ -516,7 +517,7 @@ def cutoff_fraction_for_angle(
         The cone's angle from the laboratory ``z`` axis, rad, in ``(0, pi / 2)``.
     n_band_samples : int
         The band samples, at least 2: the run's
-        :attr:`~solprop.crystal.CrystalThresholds.n_band_samples`.
+        :attr:`~solprop.crystal.thresholds.CrystalThresholds.n_band_samples`.
     orientation : CrystalOrientation or None, optional
         The crystal's orientation, to check the fraction against the forward
         indices at normal incidence; ``None`` makes no such check.
@@ -714,7 +715,10 @@ _PHASE_MATCHING_KEYS: Final = (
     "tangential_fraction",
     "n_scan",
 )
-"""The keywords of :func:`~solprop.crystal.crystal_phase_matching` a report needs."""
+"""The keywords of the phase-matching helper a report needs.
+
+Those of :func:`~solprop.crystal.phase_matching.crystal_phase_matching`.
+"""
 
 _FEEDBACK_LIMIT: Final = (
     "The 2 omega part only of the self-phase the forward model omits by not feeding "
@@ -755,11 +759,11 @@ class CrystalReport(Displayed):
     ----------
     feedback_index : tuple of float or None
         The longitudinal-feedback estimate of each forward branch, slow first, m^2/W
-        (:func:`~solprop.crystal.longitudinal_feedback_index` at the grid's reference
-        wavelength): the ``2 omega`` part of the self-phase the forward model omits,
-        at normal incidence, never positive. It excludes the rectified field, the
-        cross terms between the branches and the feedback on the harmonic. ``None``
-        where the estimate cannot be formed, `feedback_note` saying why.
+        (:func:`~solprop.crystal.feedback.longitudinal_feedback_index` at the grid's
+        reference wavelength): the ``2 omega`` part of the self-phase the forward
+        model omits, at normal incidence, never positive. It excludes the rectified
+        field, the cross terms between the branches and the feedback on the harmonic.
+        ``None`` where the estimate cannot be formed, `feedback_note` saying why.
     feedback_wavelength : float
         The pump wavelength of the estimate, m: the grid's reference wavelength.
     feedback_note : str
@@ -793,8 +797,8 @@ class CrystalReport(Displayed):
         laboratory-field member onto the branches; 1.0 when every member is
         labelled, since a labelled member is placed on its branch without a solve.
     phase_matching : tuple of solprop.crystal.PhaseMatch or None
-        The zeros :func:`~solprop.crystal.crystal_phase_matching` finds over the
-        run's length, when asked for; ``None`` otherwise.
+        The zeros :func:`~solprop.crystal.phase_matching.crystal_phase_matching`
+        finds over the run's length, when asked for; ``None`` otherwise.
     phase_matching_phi : float or None
         The azimuth the helper scanned at, rad from principal axis 1: the ``phi``
         given, 0.0 when none was; ``None`` when no phase matching was asked for.
@@ -998,8 +1002,9 @@ def crystal_report(
         A crystal simulation (:meth:`Simulation.from_crystal
         <solprop.driver.simulation.Simulation.from_crystal>`).
     phase_matching : collections.abc.Mapping or None, optional
-        The keywords of :func:`~solprop.crystal.crystal_phase_matching` other than
-        the medium and the length: ``omega_pair``, ``branches``, ``interval``,
+        The keywords of
+        :func:`~solprop.crystal.phase_matching.crystal_phase_matching` other than the
+        medium and the length: ``omega_pair``, ``branches``, ``interval``,
         ``tangential_fraction`` and ``n_scan``, and optionally ``phi``. Default
         None: no search.
     static_permittivity_zz : float or None, optional
@@ -1022,7 +1027,7 @@ def crystal_report(
         the run's) or lacks a required one; if `static_permittivity_zz` is not a
         finite positive number.
     CrystalError
-        As :func:`~solprop.crystal.crystal_phase_matching`.
+        As :func:`~solprop.crystal.phase_matching.crystal_phase_matching`.
 
     Notes
     -----
@@ -2048,7 +2053,7 @@ def medium_text(
 def orientation_text(rotation: np.ndarray) -> str:
     r"""Return an orientation as the wave-normal angles that build it.
 
-    The inverse of :meth:`~solprop.crystal.CrystalOrientation.from_wave_normal`:
+    The inverse of :meth:`~solprop.crystal.medium.CrystalOrientation.from_wave_normal`:
     the rotation's rows are the laboratory axes in the principal frame, so ``z_l``
     gives :math:`\theta=\arccos z_3` and :math:`\phi=\operatorname{atan2}(z_2, z_1)`,
     and ``x_l`` against the ``x`` and ``y`` axes of :math:`\psi=0` gives
@@ -2192,7 +2197,7 @@ def check_crystal(
     """Refuse a simulation that mixes the crystal route's inputs with others'.
 
     A crystal simulation takes its physics from its spec and its input from the
-    spec's launch; a :class:`~solprop.crystal.CrystalLaunch` and a
+    spec's launch; a :class:`~solprop.crystal.launch.CrystalLaunch` and a
     :class:`~solprop.grid.PlaneWaveGrid` run only there.
 
     Parameters

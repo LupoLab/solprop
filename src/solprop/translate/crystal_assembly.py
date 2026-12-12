@@ -29,7 +29,7 @@ Conventions (SI units throughout; ``docs/dev/conventions.md``):
   times the column weight times the temporal measure, in J/m^2 on the plane wave
   (its energies are fluences), J/m on a line and J on a Cartesian grid.
 - ``n_pol = 2``: branch 0 is the slow one (the larger ``k_z``), signed by
-  :data:`~solprop.crystal.GAUGE_RULE`.
+  :data:`~solprop.crystal.gauge.GAUGE_RULE`.
 - Power rates (the transverse ramp, the spectral absorber) enter the operator halved;
   the evanescent cap is a field rate and enters whole.
 """
@@ -135,8 +135,8 @@ def assemble_crystal(
     r"""Turn a χ⁽²⁾ crystal and its launch into a validated kernel problem (SEP 8).
 
     In order: the refusals below; the frame's group delay
-    (:func:`~solprop.crystal.frame_group_delay`); on a line or Cartesian grid with a
-    `spatial_absorber`, the transverse design (SEP 40); the step sizes, the
+    (:func:`~solprop.crystal.frame.frame_group_delay`); on a line or Cartesian grid
+    with a `spatial_absorber`, the transverse design (SEP 40); the step sizes, the
     propagator mode, the statistics and the launch against the product box, checked
     as the stepper settings and the contract check them, so that these refusals come
     before the costly tables; the branch tables
@@ -244,7 +244,7 @@ def assemble_crystal(
         of that refusal is also made before the branch tables are built, with the
         same message, whose count then covers the samples outside the box alone.
     CrystalError
-        As :func:`~solprop.crystal.frame_group_delay` and
+        As :func:`~solprop.crystal.frame.frame_group_delay` and
         :func:`~solprop.translate.crystal.branch_tiles` (a degeneracy in the domain, an
         ambiguous sign).
 

@@ -335,7 +335,7 @@ def crystal_record(
       ``principal_permittivity``, dimensionless, ``(n_active, 3)``, the principal
       permittivity there; ``rotation``, ``(3, 3)``: together the laboratory
       permittivity ``R diag(eps) R^T`` the run used, as
-      :meth:`~solprop.crystal.CrystalMedium.permittivity_lab` forms it;
+      :meth:`~solprop.crystal.medium.CrystalMedium.permittivity_lab` forms it;
     - ``medium``: the three index models' names, sources, citations and wavelength
       ranges (m), the optic class, the tensor's form, source, symmetrisation and
       Kleinman tolerance and defect, ``d_lab`` ``(3, 3, 3)`` in m/V (SI), and the
@@ -345,13 +345,14 @@ def crystal_record(
     - ``gauge_rule``, and ``label_rule`` (family, unit direction, labels, or ``None``
       for each with ``refused`` the reason, for an isotropic medium or a biaxial
       wave normal off a principal plane);
-    - ``thresholds``, every :class:`~solprop.crystal.CrystalThresholds` field;
+    - ``thresholds``, every field of
+      :class:`~solprop.crystal.thresholds.CrystalThresholds`;
       ``evanescent_rate``, 1/m (a field rate), ``spectral_rate`` ``(n_omega,)`` and
       ``transverse_rate`` ``(n_columns,)``, 1/m (power rates);
     - ``flux_convention`` (``"equal-flux"``) and ``field_units`` (``"V/m"``);
     - ``longitudinal_feedback_omega``, rad/s, and ``longitudinal_feedback_n2``,
       m²/W, ``(2,)``, from
-      :func:`~solprop.crystal.longitudinal_feedback_index`, or ``None`` with
+      :func:`~solprop.crystal.feedback.longitudinal_feedback_index`, or ``None`` with
       ``longitudinal_feedback_refused`` the reason, as when ``2 omega`` lies outside
       a model's range;
     - ``synthesis``: the full frequency axis ``omega`` (rad/s), ``n_t``, ``dt`` (s),
