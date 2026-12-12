@@ -161,9 +161,22 @@ def carrier_lattice(grid: EnvelopeGrid) -> CarrierLattice:
     >>> round(lattice.lowest, 2), round(lattice.highest, 2)
     (21.63, 114.63)
     """
-    mu = grid.omega0 / grid.d_omega
+    return _axis_lattice(grid.omega, grid.omega0, grid.d_omega, grid.active_mask)
+
+
+def _axis_lattice(
+    omega: np.ndarray, omega0: float, d_omega: float, active_mask: np.ndarray
+) -> CarrierLattice:
+    """Locate the carrier and the active band from a grid's axis, as numbers.
+
+    :func:`carrier_lattice` of a grid given by its coarse axis ``omega`` (FFT order
+    about ``omega0``), its carrier, its bin spacing ``2 pi / (n_to dt_fine)`` and its
+    active bins, at least one: what a problem's
+    :class:`~solprop.translate.masks.Grids` carry, which hold no grid object.
+    """
+    mu = omega0 / d_omega
     nearest = int(np.rint(mu))
-    offsets = np.rint((grid.omega - grid.omega0) / grid.d_omega)[grid.active_mask]
+    offsets = np.rint((omega - omega0) / d_omega)[active_mask]
     return CarrierLattice(
         mu=mu,
         bin=nearest,
@@ -460,12 +473,25 @@ on an envelope grid: the fine window's n_to = 288 samples are not more than \
     if kerr and product_margin >= CUBIC_PRODUCT_LIMIT:
         return _margin_refusal(chi3, product_margin)
     lattice = carrier_lattice(grid)
-    lowest, highest = _edges(lattice)
     harmonics = kerr and kerr_harmonics_on_band(lattice)
-    if not _rule_holds(grid.n_to, lowest, highest, 2):
-        return _temporal_refusal(grid.n_to, lowest, highest, 2, chi3, harmonics)
-    if harmonics and not _rule_holds(grid.n_to, lowest, highest, 3):
-        return _temporal_refusal(grid.n_to, lowest, highest, 3, chi3, harmonics)
+    return _temporal_rules_refusal(grid.n_to, lattice, chi3, harmonics=harmonics)
+
+
+def _temporal_rules_refusal(
+    n_to: int, lattice: CarrierLattice, chi3: float, *, harmonics: bool
+) -> str | None:
+    """Return the first temporal rule of :func:`envelope_support_refusal` that fails.
+
+    Rules 2 and 3 on a fine window of ``n_to`` samples and the band of ``lattice``:
+    the quadratic rule always, the cubic rule when ``harmonics``, the Kerr term's
+    ``+/- 2 omega0`` groups being evaluated. One rule for the assembly and for a
+    problem's own check, which knows whether the groups are evaluated from its tables.
+    """
+    lowest, highest = _edges(lattice)
+    if not _rule_holds(n_to, lowest, highest, 2):
+        return _temporal_refusal(n_to, lowest, highest, 2, chi3, harmonics)
+    if harmonics and not _rule_holds(n_to, lowest, highest, 3):
+        return _temporal_refusal(n_to, lowest, highest, 3, chi3, harmonics)
     return None
 
 
