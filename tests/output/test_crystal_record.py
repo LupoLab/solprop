@@ -37,6 +37,7 @@ from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
 from solprop.constants import C
 from solprop.crystal import (
+    GAUGE_RULE,
     CrystalFrame,
     CrystalMedium,
     CrystalOrientation,
@@ -51,8 +52,9 @@ from solprop.grid import FreeGrid, PlaneWaveGrid
 from solprop.output import hdf5 as hdf5_module
 from solprop.output import serialisation
 from solprop.output.hdf5 import HDF5Output
-from solprop.output.metadata import RunMetadata, _example_metadata
+from solprop.output.metadata import RunMetadata, _crystal_rows, _example_metadata
 from solprop.physdata.glasses import GlassIndex
+from solprop.processing._examples import example_crystal_output
 from solprop.spatial import _synthesise
 from solprop.stepper import PIController
 from solprop.translate import crystal
@@ -936,6 +938,29 @@ def test_crystal_file_refuses_an_undescribed_entry(tmp_path):
 
 
 # ------------------------------------------------------------------ the kind and key
+
+
+def test_a_printed_crystal_record_names_its_route():
+    # SEP 8 section 5.6: the printed block says which crystal route made the file;
+    # the rows are absent on every other route.
+    # 1e-3 is a test value: SEP 8 Appendix E sets none yet.
+    rows = dict(_metadata("line", _record("line", mask_warning=1e-3))._describe()[1])
+    assert rows["crystal"] == (
+        "line, 16 column(s) of two forward branches, per_unit_width"
+    )
+    assert rows["frame"] == "ordinary branch at 1.03 um"
+    assert rows["gauge rule"] == GAUGE_RULE
+    assert rows["mask warning"] == 1e-3
+    example = example_crystal_output().metadata
+    assert example is not None
+    direct = dict(example._describe()[1])
+    assert str(direct["frame"]).startswith("direct, group delay ")
+    assert direct["mask warning"] == "none stated"
+    assert "crystal" not in dict(_example_metadata()._describe()[1])
+    # A record without its arrays or frame still prints.
+    bare = dict(_crystal_rows({"kind": "line", "transverse_measure": "per_unit_width"}))
+    assert str(bare["crystal"]).startswith("line, unknown column(s)")
+    assert bare["frame"] == "none"
 
 
 def test_crystal_record_requires_kind():

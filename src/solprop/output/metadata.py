@@ -307,6 +307,42 @@ def _flow_text(flow: object) -> str:
     )
 
 
+def _crystal_rows(crystal: Mapping[str, object] | None) -> list[tuple[str, object]]:
+    """Return the printed rows of a crystal run's record, or none at all.
+
+    The kind, its columns of two forward branches and their measure, the frame, the
+    gauge rule that fixed the branches' signs, and the mask-share warning level, so
+    that a printed record says which crystal route produced the file (SEP 8 section
+    5.6); the rows are absent on every other route.
+
+    - ``crystal``: the record, or ``None`` on another route.
+    """
+    if crystal is None:
+        return []
+    q = crystal.get("q")
+    columns = len(q) if isinstance(q, np.ndarray) else "unknown"
+    frame = crystal.get("frame")
+    if isinstance(frame, Mapping) and frame.get("label") is not None:
+        wavelength = float(cast("float", frame.get("wavelength")))
+        framed = f"{frame.get('label')} branch at {engineering(wavelength, 'm')}"
+    elif isinstance(frame, Mapping):
+        delay = float(cast("float", frame.get("group_delay")))
+        framed = f"direct, group delay {delay:.6g} s/m"
+    else:
+        framed = "none"
+    level = crystal.get("mask_warning")
+    return [
+        (
+            "crystal",
+            f"{crystal.get('kind')}, {columns} column(s) of two forward branches, "
+            f"{crystal.get('transverse_measure')}",
+        ),
+        ("frame", framed),
+        ("gauge rule", crystal.get("gauge_rule")),
+        ("mask warning", "none stated" if level is None else level),
+    ]
+
+
 def _modal_rows(modal: Mapping[str, object] | None) -> list[tuple[str, object]]:
     """Return the printed rows of a general modal identity, or none at all.
 
@@ -1074,6 +1110,7 @@ class RunMetadata(Displayed):
             ("configuration", self.configuration_hash()),
             *_modal_rows(self.modal),
             *_material_rows(self.materials),
+            *_crystal_rows(self.crystal),
         ]
 
     def __post_init__(self) -> None:
