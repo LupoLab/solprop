@@ -140,8 +140,8 @@ writes it with the run's outcome at each saved plane, and the resumed run contin
 from there. A resume from a fixed schedule takes the same steps from the same state, so
 its fields, statistics and account equal the unbroken run's to the bit. An adaptive
 resume restarts the controller's memory, as on every route (`reset` below), so its
-steps and its account differ from the unbroken run's within the run's own
-discretisation error. A file written before the account was recorded resumes as any
+steps and its account differ from the unbroken run's by an amount of the order of the
+run's own discretisation error (up to about twice it in the cases measured). A file written before the account was recorded resumes as any
 other when `absorbed_energy` is not requested; when it is, the resume is refused by
 name, as is one from a plane interpolated inside a step: rerun from the launch, since a
 crystal run cannot start from a saved plane.
