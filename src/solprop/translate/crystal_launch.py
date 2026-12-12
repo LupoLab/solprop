@@ -139,8 +139,9 @@ from solprop.translate.crystal import (
     branch_tiles,
     product_box,
 )
+from solprop.translate.masks import build_masks
 
-__all__ = ["LaunchState", "crystal_launch_state"]
+__all__ = ["LaunchState", "crystal_launch_state", "cutoff_fraction_for_angle"]
 
 _ROUNDING_UNITS: Final = 8
 """Rounding units of a beam's norm per summed bin the forming transforms may leave
@@ -352,6 +353,115 @@ def crystal_launch_state(
         removed = max(removed, share)
         state += _scaled(amplitudes, member, grid, column_weight, 1.0 - share)
     return LaunchState(state, removed, condition)
+
+
+def cutoff_fraction_for_angle(
+    medium: CrystalMedium,
+    grid: TimeGrid,
+    max_angle: float,
+    *,
+    n_band_samples: int,
+) -> float:
+    r"""Return the cutoff fraction that admits wave normals up to an angle from z.
+
+    Once a transverse grid reaches evanescence at the lowest active frequency, the
+    cutoff fraction alone sets the degeneracy cone, ``cos(theta_c) = f_c / n_hi``
+    (:func:`~solprop.translate.crystal.degeneracy_cone`), so it is in practice a
+    largest wave-normal angle, chosen with the crystal's orientation so that its
+    optic axes lie outside the cone and its angular margin. This returns
+
+    .. math::
+
+        f_c = n_{hi} \cos\theta_{\max},
+
+    with ``n_hi`` the greatest principal index over `n_band_samples` equally spaced
+    samples of the grid's active band, as
+    :func:`~solprop.translate.crystal.degeneracy_cone` computes it. With this
+    fraction the cone is at most `max_angle`, equal to it to rounding where the mask
+    term binds. It is a convenience for a value the caller states: nothing takes it
+    by default, and the number goes into
+    :class:`~solprop.crystal.CrystalThresholds` by hand. The gauge's sign rule needs
+    the fraction above about ``n_hi sign_bound`` as well (SEP 8 section 6.3 part 4).
+
+    Parameters
+    ----------
+    medium : CrystalMedium
+        The crystal, whose models must cover the active band.
+    grid : TimeGrid
+        The run's time grid: its active bins set the band.
+    max_angle : float
+        The largest wave-normal angle from the laboratory ``z`` axis to admit, rad,
+        in ``(0, pi / 2)``.
+    n_band_samples : int
+        The band samples, at least 2: the run's
+        :attr:`~solprop.crystal.CrystalThresholds.n_band_samples`.
+
+    Returns
+    -------
+    float
+        The cutoff fraction, dimensionless, in ``(0, n_hi)``.
+
+    Raises
+    ------
+    TranslationError
+        If `max_angle` is not in ``(0, pi / 2)`` or `n_band_samples` is not an
+        integer of at least 2.
+    CrystalError
+        As :meth:`~solprop.crystal.medium.CrystalMedium.principal_permittivity`, if
+        the band is outside a model's range.
+
+    Examples
+    --------
+    >>> import math
+    >>> import numpy as np
+    >>> from solprop.crystal import CrystalMedium
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.translate.crystal_launch import cutoff_fraction_for_angle
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.66), extraordinary=constant(1.55),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (4e-7, 2e-6), 200e-15)
+    >>> fraction = cutoff_fraction_for_angle(medium, grid, 0.45, n_band_samples=16)
+    >>> round(fraction, 6), round(1.66 * math.cos(0.45), 6)
+    (1.494742, 1.494742)
+    """
+    if not (
+        isinstance(max_angle, int | float)
+        and math.isfinite(max_angle)
+        and 0.0 < max_angle < math.pi / 2.0
+    ):
+        msg = f"max_angle must be in (0, pi / 2) rad, got {max_angle!r}"
+        raise TranslationError(msg)
+    _, _, n_high = _principal_band(medium, grid, n_band_samples)
+    return n_high * math.cos(max_angle)
+
+
+def _principal_band(
+    medium: CrystalMedium, grid: TimeGrid, n_band_samples: object
+) -> tuple[Float[np.ndarray, " n_band"], float, float]:
+    """Return the band samples, rad/s, and the least and greatest principal index.
+
+    The samples and indices :func:`~solprop.translate.crystal.degeneracy_cone` takes:
+    `n_band_samples` equally spaced frequencies from the lowest to the highest active
+    bin, as :func:`~solprop.translate.crystal.branch_tiles` finds them.
+    """
+    if (
+        isinstance(n_band_samples, bool)
+        or not isinstance(n_band_samples, int)
+        or n_band_samples < 2
+    ):
+        msg = f"n_band_samples must be an integer of at least 2, got {n_band_samples!r}"
+        raise TranslationError(msg)
+    omega = np.asarray(grid.omega)[build_masks(grid).active_mask]
+    band = np.linspace(float(np.min(omega)), float(np.max(omega)), n_band_samples)
+    index = np.sqrt(medium.principal_permittivity(band))
+    return band, float(np.min(index)), float(np.max(index))
 
 
 def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:

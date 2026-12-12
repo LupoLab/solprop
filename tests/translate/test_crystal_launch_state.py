@@ -19,6 +19,7 @@ only at a stated budget (1e-6 in its test). The Cartesian case is a 40 x 40 grid
 (medium tier).
 """
 
+import dataclasses
 import math
 import pickle
 from dataclasses import dataclass
@@ -60,6 +61,7 @@ from solprop.translate.crystal import degeneracy_cone, product_box
 from solprop.translate.crystal_launch import (
     _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
     crystal_launch_state,
+    cutoff_fraction_for_angle,
 )
 from solprop.translate.masks import build_masks
 
@@ -1048,3 +1050,48 @@ def test_launch_state_survives_pickling():
     assert np.array_equal(
         _realised(copy, PlaneWaveGrid()).state, _realised(launch, PlaneWaveGrid()).state
     )
+
+
+def test_cutoff_fraction_for_angle_sets_the_cone():
+    # Once the grid reaches evanescence at the band's lowest frequency (a 0.5 um
+    # line: q_max c / (n_lo omega_lo) > 1, the grid term pi / 2), the mask term
+    # arccos(f_c / n_hi) binds, so the fraction for an angle a gives back a: one
+    # cosine and one arccosine, to a few roundings amplified by arccos's
+    # conditioning (5.6e-15 relative at 0.1 rad when written).
+    fine = LineGrid(16e-6, 64)
+    omega = GRID.omega[build_masks(GRID).active_mask]
+    low, high = float(np.min(omega)), float(np.max(omega))
+    for angle in (0.1, 0.3, 0.6):
+        fraction = cutoff_fraction_for_angle(
+            MEDIUM, GRID, angle, n_band_samples=TEST_THRESHOLDS.n_band_samples
+        )
+        thresholds = dataclasses.replace(TEST_THRESHOLDS, cutoff_fraction=fraction)
+        cone = degeneracy_cone(
+            MEDIUM,
+            ORIENTATION,
+            fine,
+            omega_low=low,
+            omega_high=high,
+            thresholds=thresholds,
+        )
+        # arccos amplifies a rounding of its argument cos(a) by 1 / sin(a): a
+        # relative error of cot(a) / a units of the product's rounding.
+        bound = gamma(8) * (1.0 + 1.0 / (angle * math.tan(angle)))
+        assert_within(cone, angle, bound, what=f"cone at {angle} rad")
+
+
+@pytest.mark.parametrize(
+    ("angle", "samples", "match"),
+    [
+        (0.0, 16, "max_angle must be in"),
+        (math.pi / 2, 16, "max_angle must be in"),
+        (math.nan, 16, "max_angle must be in"),
+        (0.3, 1, "n_band_samples must be an integer"),
+        (0.3, True, "n_band_samples must be an integer"),
+    ],
+)
+def test_cutoff_fraction_for_angle_refusals(angle, samples, match):
+    with pytest.raises(TranslationError, match=match):
+        unchecked(cutoff_fraction_for_angle)(
+            MEDIUM, GRID, angle, n_band_samples=samples
+        )
