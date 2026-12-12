@@ -1091,16 +1091,16 @@ KERR = 5e-22
 """A test value of chi3, m^2/V^2."""
 
 
-def _kerr(chi3: float | None, *, space=None) -> Simulation:
+def _kerr(chi3: float | None, *, space=None, indices=(1.66, 1.55)) -> Simulation:
     """The tilted uniaxial 1.66 / 1.55 crystal with MEDIUM's tensor and `chi3`.
 
     Under the Kerr term's thresholds whatever `chi3` is, so that a run with and one
-    without the term differ in nothing else.
+    without the term differ in nothing else. `indices` may be index models instead.
     """
     pulse = _pulse()
     return _build(
         PlaneWaveGrid() if space is None else space,
-        uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=chi3),
+        uniaxial_medium(*indices, MEDIUM.d, chi3=chi3),
         ORIENTATION,
         CrystalLaunch.ordinary(pulse if space is None else SpatialPulse(pulse, 60e-6)),
         thresholds=KERR_TEST_THRESHOLDS,
@@ -1145,6 +1145,25 @@ def test_report_kerr_index_against_the_closed_form_of_each_branch(chi3):
     n = (math.cos(0.4) ** 2 / 1.66**2 + math.sin(0.4) ** 2 / 1.55**2) ** -0.5
     transverse = kerr_index_transverse(chi3, index=n)
     assert report.kerr_index[1] / transverse - 1.0 > 5e-3
+
+
+def test_report_kerr_index_is_taken_at_the_reference_wavelength():
+    # Dispersive indices, 1.66 and 1.55 at the grid's reference frequency and rising
+    # by 0.04 per reference frequency on both axes (the birefringence stays 0.11, no
+    # crossing): the report's index equals the closed form of the constant crystal
+    # only where it reads the indices at the reference wavelength. At 2 omega the
+    # indices are 1.70 and 1.59, which would move both indices by about 5 %.
+    reference = 2.0 * math.pi * C / GRID.reference_wavelength
+    models = tuple(
+        polynomial_index((n, 0.04 / reference), reference) for n in (1.66, 1.55)
+    )
+    report = _kerr(KERR, indices=models).crystal_report()
+    assert report.kerr_index is not None
+    # Rounding, relative, as for the constant crystal (gamma(64)).
+    for got, expected in zip(
+        report.kerr_index, _uniaxial_kerr_indices(KERR), strict=True
+    ):
+        assert_within(got, expected, gamma(64))
 
 
 def test_report_prints_every_sentence_of_the_kerr_term_whole():
