@@ -57,6 +57,7 @@ from solprop.driver.routes.crystal import (
     cone_report,
     crystal_kind_name,
     crystal_translation,
+    cutoff_fraction_for_angle,
     describe,
 )
 from solprop.driver.settings import keyword_settings
@@ -88,7 +89,6 @@ from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.crystal import degeneracy_cone
 from solprop.translate.crystal_assembly import assemble_crystal
-from solprop.translate.crystal_launch import cutoff_fraction_for_angle
 from solprop.translate.masks import build_masks
 from solprop.translate.routes import crystal_tables_of, route_name
 

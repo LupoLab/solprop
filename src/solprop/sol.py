@@ -44,6 +44,7 @@ from solprop.driver.interface import (
     prop_planar,
     prop_waveguide,
 )
+from solprop.driver.routes.crystal import cutoff_fraction_for_angle
 from solprop.driver.scan import Scan, ScanPoint, run_scan
 from solprop.driver.settings import SimulationSettings
 from solprop.driver.simulation import Simulation
@@ -279,7 +280,6 @@ from solprop.tools import (
     soliton_peak_power,
     solve_parameter,
 )
-from solprop.translate.crystal_launch import cutoff_fraction_for_angle
 
 __all__ = [
     "RDW",

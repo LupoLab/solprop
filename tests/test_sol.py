@@ -26,11 +26,11 @@ from solprop import (
     tools,
 )
 from solprop.driver import interface
+from solprop.driver.routes import crystal as crystal_route
 from solprop.exceptions import MaterialRangeWarning
 from solprop.nonlinear import ionisation
 from solprop.processing import compression
 from solprop.processing import crystal as crystal_readers
-from solprop.translate import crystal_launch
 
 # Public names of the home modules that the session namespace deliberately leaves out,
 # each with its reason. Anything else public in these modules must be in `sol`.
@@ -255,7 +255,7 @@ def test_the_crystal_session_names_are_exported_as_their_homes_define_them():
         "CrystalThresholds": crystal,
         "crystal_phase_matching": crystal,
         "PlaneWaveGrid": grid,
-        "cutoff_fraction_for_angle": crystal_launch,
+        "cutoff_fraction_for_angle": crystal_route,
     }
     # A crystal file's readers come through solprop.processing.
     homes |= dict.fromkeys(crystal_readers.__all__, crystal_readers)

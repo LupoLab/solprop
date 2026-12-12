@@ -127,14 +127,13 @@ from solprop.crystal import (
 )
 from solprop.crystal.limits import branch_coupling
 from solprop.driver import Simulation, SimulationSettings
-from solprop.driver.routes.crystal import cone_report
+from solprop.driver.routes.crystal import cone_report, cutoff_fraction_for_angle
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, LineGrid
 from solprop.physdata.glasses import GlassIndex
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stepper import PIController
 from solprop.stepper.schedule import FixedSchedule
-from solprop.translate.crystal_launch import cutoff_fraction_for_angle
 from solprop.translate.problem import Translation
 from solprop.translate.routes import crystal_tables_of
 

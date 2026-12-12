@@ -48,19 +48,21 @@ from solprop.crystal import (
 )
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.routes import crystal as crystal_route
-from solprop.driver.routes.crystal import CrystalReport, cone_report
+from solprop.driver.routes.crystal import (
+    CrystalReport,
+    cone_report,
+    cutoff_fraction_for_angle,
+)
 from solprop.exceptions import (
     CrystalError,
     DriverError,
     SignAmbiguityError,
-    TranslationError,
 )
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.physdata import OptmatGlass
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate.crystal import degeneracy_cone
-from solprop.translate.crystal_launch import cutoff_fraction_for_angle
 from solprop.translate.masks import build_masks
 from solprop.translate.routes import crystal_tables_of
 
@@ -520,7 +522,7 @@ def test_report_withholds_a_cutoff_above_a_branch():
     largest = math.acos(report.least_normal_index / 1.66)
     for angle, refused in ((largest + 1e-6, False), (largest - 1e-6, True)):
         if refused:
-            with pytest.raises(TranslationError, match="the least index"):
+            with pytest.raises(DriverError, match="the least index"):
                 cutoff_fraction_for_angle(
                     medium, grid, angle, n_band_samples=16, orientation=orientation
                 )
