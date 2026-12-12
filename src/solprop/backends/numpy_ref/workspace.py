@@ -39,8 +39,10 @@ from solprop.backends import tdse_source
 from solprop.backends.crystal_statistics import (
     CrystalReadings,
     check_mask_warning,
+    crystal_boundary_energies,
     crystal_energy,
     crystal_monitor_refusal,
+    crystal_split_sums,
     off_mask_energy,
     warn_mask_share,
 )
@@ -562,7 +564,12 @@ class NumpyWorkspace:
         if monitor is None:
             raise BackendError(f"{self.name}: no boundary monitor is attached")
         field = self.committed()
-        energies = monitor.energies(field)
+        # The crystal route reads the cycle-averaged power (SEP 8 section 6.5).
+        energies = (
+            monitor.energies(field)
+            if self._admitted is None
+            else crystal_boundary_energies(monitor, field)
+        )
         crossing = monitor.crossing
         return BoundaryReading(
             total=energies.total,
@@ -1440,7 +1447,11 @@ class NumpyWorkspace:
             # The time factor acts alike on every column of any transverse basis, so
             # the stored state's power is what the split takes of, wherever it acts.
             # What it finds is what the occupancies are judged on.
-            sums = monitor.split_sums(masked, dz)
+            sums = (
+                monitor.split_sums(masked, dz)
+                if self._admitted is None
+                else crystal_split_sums(monitor, masked, dz)
+            )
             record = AcceptRecord(removed=float(sums[0]), found=sums[1:])
         if ledger is None or end is None:
             return self._split(masked, rate, dz), record

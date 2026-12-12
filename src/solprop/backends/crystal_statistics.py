@@ -46,7 +46,7 @@ from solprop.constants import EPS0, C
 from solprop.crystal import magnetic_map
 from solprop.exceptions import BackendError
 from solprop.grid import TimeGrid
-from solprop.monitor import BoundaryMonitor
+from solprop.monitor import BoundaryEnergies, BoundaryMonitor
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import crystal_refusal
 from solprop.stats.definitions import analytic_field
@@ -62,8 +62,11 @@ __all__ = [
     "MaskShares",
     "check_mask_warning",
     "collect_crystal",
+    "crystal_boundary_energies",
     "crystal_energy",
+    "crystal_monitor_power",
     "crystal_monitor_refusal",
+    "crystal_split_sums",
     "magnetic_field_map",
     "off_mask_energy",
     "warn_mask_share",
@@ -774,27 +777,139 @@ def warn_mask_share(
     return True
 
 
+def crystal_monitor_power(
+    state: Complex[np.ndarray, "n_modes 2 n_omega"],
+    columns: Float[np.ndarray, " n_modes"],
+    n_t: int,
+    *,
+    chunk: int = 64,
+) -> Float[np.ndarray, " n_t"]:
+    r"""Return the crystal monitor's power: the cycle-averaged equal-flux power.
+
+    ``P(t) = (1/2) sum_c w_c sum_j |z_{j,c}(t)|^2``, with ``z_{j,c}`` the analytic
+    signal of column ``c`` and branch ``j`` on the coarse time samples, whose real
+    part is the column's real signal ``numpy.fft.irfft(a, n_t)``: the spectrum
+    doubled at every bin but the zero and Nyquist bins, and inverted on ``n_t``
+    samples. Under equal flux it is the transverse-integrated cycle-averaged
+    ``S_z(t)`` without its ``eps0 c``: the modal monitor's ``x(t)^2`` averaged over
+    a cycle (SEP 8 section 6.5). A transverse displacement multiplies each
+    ``z_{j,c}`` by a phase, so ``P`` does not depend on where the beam is; the
+    columns' instantaneous ``sum_c w_c x_{j,c}^2`` would, through its terms at twice
+    the carrier, which pair ``q`` with ``q`` where the laboratory field pairs ``q``
+    with ``-q``. Its sum over time is the state's equal-flux energy over
+    ``eps0 c dt`` (:func:`crystal_energy`), the zero and Nyquist bins included.
+
+    Parameters
+    ----------
+    state : numpy.ndarray
+        Branch amplitudes, ``(n_modes, 2, n_omega)``, the FFT convention.
+    columns : numpy.ndarray
+        The tables' column weights, ``(n_modes,)``.
+    n_t : int
+        The coarse time samples.
+    chunk : int, optional
+        Columns transformed at a time, which bounds the temporaries.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``P(t)``, float64, shape ``(n_t,)``.
+
+    Examples
+    --------
+    One column, a unit cosine at bin 2 of 8 samples: ``|z|^2 = 1``, so ``P = 1/2``
+    at every sample, where ``x(t)^2 = cos^2`` swings between 0 and 1.
+
+    >>> import numpy as np
+    >>> spectrum = np.zeros((1, 2, 5), dtype=complex)
+    >>> spectrum[0, 0, 2] = 4.0
+    >>> crystal_monitor_power(spectrum, np.ones(1), 8).round(12).tolist()
+    [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+    """
+    values = np.asarray(state, dtype=np.complex128)
+    factor = np.full(values.shape[-1], 2.0)
+    # A field grid's n_t is even (2 (n_omega - 1)), so the last bin is Nyquist.
+    factor[0] = factor[-1] = 1.0
+    power = np.zeros(n_t)
+    for start in range(0, values.shape[0], chunk):
+        block = slice(start, start + chunk)
+        analytic = np.fft.ifft(values[block] * factor, n=n_t, axis=-1)
+        density = analytic.real**2 + analytic.imag**2
+        power += 0.5 * np.einsum("c,cjt->t", columns[block], density)
+    return power
+
+
+def crystal_boundary_energies(
+    monitor: BoundaryMonitor, state: Complex[np.ndarray, "n_modes 2 n_omega"]
+) -> BoundaryEnergies:
+    """Return a crystal state's monitor energies, as :meth:`BoundaryMonitor.energies`.
+
+    The same sums with the same weights, of :func:`crystal_monitor_power` in place
+    of the real-signal power the other routes read.
+
+    Parameters
+    ----------
+    monitor : solprop.monitor.BoundaryMonitor
+        The monitor, built with the tables' column weights.
+    state : numpy.ndarray
+        Branch amplitudes, ``(n_modes, 2, n_omega)``.
+
+    Returns
+    -------
+    solprop.monitor.BoundaryEnergies
+        ``sum_t P(t)`` and ``weights @ P``.
+    """
+    assert monitor.columns is not None
+    power = crystal_monitor_power(state, monitor.columns, monitor.weights.shape[1])
+    return BoundaryEnergies(float(power.sum()), monitor.weights @ power)
+
+
+def crystal_split_sums(
+    monitor: BoundaryMonitor,
+    state: Complex[np.ndarray, "n_modes 2 n_omega"],
+    step: float,
+) -> Float[np.ndarray, " 5"]:
+    """Return a crystal step's split sums, as :meth:`BoundaryMonitor.split_sums`.
+
+    The same sums, of :func:`crystal_monitor_power`: what the split takes,
+    ``P (1 - exp(-alpha h))`` summed over time, then the energy and the guards' and
+    the collar's energies of ``P exp(-alpha h / 2)``.
+
+    Parameters
+    ----------
+    monitor : solprop.monitor.BoundaryMonitor
+        The monitor, built with the tables' column weights.
+    state : numpy.ndarray
+        The accepted state before the split.
+    step : float
+        The step's length, m.
+
+    Returns
+    -------
+    numpy.ndarray
+        Shape ``(5,)``, in the proxy's units.
+    """
+    assert monitor.columns is not None
+    power = crystal_monitor_power(state, monitor.columns, monitor.weights.shape[1])
+    rate = monitor.weights[3]
+    taken = power @ -np.expm1(-rate * step)
+    half = power * np.exp(-0.5 * rate * step)
+    return np.concatenate([[taken, half.sum()], monitor.weights[:3] @ half])
+
+
 def crystal_monitor_refusal(
     monitor: BoundaryMonitor, problem: PropagationProblem
 ) -> str | None:
     r"""Return why a boundary monitor cannot watch a crystal problem, or ``None``.
 
-    On the crystal route the monitor reads the stored branch amplitudes as its proxy
-    power, ``P(t) = sum_c w_c sum_j |x_{j,c}(t)|^2`` with ``x_{j,c}`` the real
-    signal of column ``c`` and branch ``j`` on the coarse time samples and ``w_c``
-    the tables' column weight (SEP 8 section 6.5): the equal-flux energy without its
-    ``eps0 c / 2`` and ``dt``, which judging fractions does not need. So it must be
-    built with ``columns=tables.column_weight``
+    On the crystal route the monitor reads the stored branch amplitudes as the
+    cycle-averaged power :func:`crystal_monitor_power` (SEP 8 section 6.5), whose
+    column weights are the tables', so it must be built with
+    ``columns=tables.column_weight``
     (:meth:`~solprop.monitor.BoundaryMonitor.build`); one built without them would
     weigh a line's or a plane's columns as modes. It watches the time window's edges
     only: summed over every column, it reads a pulse at a time edge wherever the
-    beam is in the transverse window. Its total over time is the laboratory field's
-    (transverse Parseval). Pointwise in time it differs from the laboratory field's
-    power ``sum_nodes w_node x_node(t)^2`` by terms at twice the carrier: each
-    column's real signal pairs ``omega`` at ``q`` with ``-omega`` at ``q``, where the
-    field pairs it with ``-omega`` at ``-q``. The two agree on the plane wave and
-    for a beam real and even in ``q``; for a displaced beam the guards' readings
-    move by about the energy of a few carrier cycles at the guard's edge. A
+    beam is in the transverse window, the same for any transverse displacement. A
     transverse edge
     (:class:`~solprop.transverse_monitor.TransverseEdge`) is refused: it reads the
     columns as a free-space beam's, and spaces its reads by the diffraction reach of
