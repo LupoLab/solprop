@@ -831,6 +831,8 @@ class Simulation(Displayed):
 
         - Returns: the title and ``(key, value)`` rows.
         """
+        if self._crystal is not None:
+            return crystal_route.describe(self)
         names = [type(response).__name__ for response in self.responses]
         initial = (
             summarise(self.initial)

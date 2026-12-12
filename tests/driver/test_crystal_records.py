@@ -1,0 +1,631 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""A crystal run through the rest of the driver (SEP 8 sections 5.6, 6.5 and 6.6).
+
+What it prints and summarises, the record it writes, the boundary monitor it binds,
+how it resumes (the absorbed-energy account included) and which session methods it
+refuses. The plane wave has no geometry, as a modal run has none; none of the modal
+predicates keyed on that may take it. The tolerances, budgets and warning levels are
+test values: SEP 8 Appendix E sets none.
+"""
+
+import dataclasses
+import math
+import warnings
+from typing import Any, cast
+
+import h5py
+import numpy as np
+import pytest
+
+from backends.crystal_cases import (
+    GRID,
+    LENGTH,
+    MEDIUM,
+    ORIENTATION,
+    TEST_THRESHOLDS,
+    WAVELENGTH,
+)
+from driver.test_crystal_simulation import (
+    BUDGET,
+    LINE,
+    MIXTURE,
+    _assert_clear,
+    _beam,
+    _settings,
+)
+from driver.test_resume import CrashError, Interrupt
+from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.backends.numpy_ref import workspace as workspace_module
+from solprop.boundaries import absorber
+from solprop.constants import C
+from solprop.crystal import CrystalFrame, CrystalLaunch, CrystalOrientation
+from solprop.driver import Simulation
+from solprop.driver import resume as resume_module
+from solprop.driver import simulation as simulation_module
+from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes.crystal import orientation_text
+from solprop.driver.summary import _representation, run_summary
+from solprop.exceptions import (
+    BackendError,
+    BoundaryWarning,
+    CalibrationError,
+    DriverError,
+    OutputError,
+)
+from solprop.grid import FreeGrid, PlaneWaveGrid
+from solprop.monitor import BoundaryCheck
+from solprop.output import MemoryOutput, open_file
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.stats import StatsSpec
+from solprop.stepper import PIController
+from solprop.stepper.schedule import FixedSchedule
+
+KINDS = ("plane_wave", "line", "cartesian")
+
+SMALL_CARTESIAN = FreeGrid(300e-6, 16, 300e-6, 8)
+"""A 16 x 8 Cartesian grid: a state on the grid, not a resolved beam."""
+
+WIDE_WAIST = 120e-6
+"""The Cartesian beam's waist, m: the 8-node y axis keeps all but 8.7e-4 of it."""
+
+CARTESIAN_BUDGET = 1e-2
+"""The Cartesian launch's budget (a test value), above the 8.7e-4 it zeroes."""
+
+N_PLANES = 4
+"""The saved planes after the entrance, every second step of the schedule."""
+
+
+def _crystal(kind: str = "plane_wave", **keywords) -> Simulation:
+    """A crystal run of `kind`, 8 fixed steps, its planes given by `n_save`."""
+    space = {"plane_wave": PlaneWaveGrid(), "line": LINE, "cartesian": SMALL_CARTESIAN}[
+        kind
+    ]
+    beam = _beam("line" if kind == "line" else "plane_wave")
+    if kind == "cartesian":
+        _assert_clear(space)
+        beam = SpatialPulse(
+            GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1e-7), WIDE_WAIST
+        )
+    elif kind == "line":
+        _assert_clear(space)
+    arguments: dict[str, object] = {
+        "thresholds": TEST_THRESHOLDS,
+        "settings": _settings(),
+        "mask_warning": 1e-3,  # a test value
+        "launch_budget": CARTESIAN_BUDGET if kind == "cartesian" else BUDGET,
+    }
+    arguments.update(keywords)
+    launch = arguments.pop("launch", CrystalLaunch.ordinary(beam))
+    orientation = arguments.pop("orientation", ORIENTATION)
+    return Simulation.from_crystal(
+        GRID,
+        space,
+        MEDIUM,
+        orientation,  # pyright: ignore[reportArgumentType]
+        launch,  # pyright: ignore[reportArgumentType]
+        **arguments,  # pyright: ignore[reportArgumentType]
+    )
+
+
+def _planed(steps: int = 8, **overrides):
+    """Settings of `steps` fixed steps that save N_PLANES equally spaced planes."""
+    planes = [LENGTH * (k + 1) / N_PLANES for k in range(N_PLANES)]
+    fields = {
+        "n_save": N_PLANES + 1,
+        "schedule": FixedSchedule.uniform(
+            0.0, LENGTH, LENGTH / steps, save_planes=planes[:-1]
+        ),
+        "dz_init": LENGTH / steps,
+        "dz_max": LENGTH / steps,
+    }
+    fields.update(overrides)
+    return _settings(**fields)
+
+
+def _read(path, key) -> np.ndarray:
+    with h5py.File(path, "r") as file:
+        dataset: Any = file[key]
+        return np.asarray(dataset[()])
+
+
+def _stat_keys(path) -> list[str]:
+    with h5py.File(path, "r") as file:
+        group: Any = file["stats"]
+        return [f"stats/{name}" for name in group]
+
+
+# --- repr and summary -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_crystal_repr_and_summary_line(kind):
+    # The representation names the crystal, its columns and its two branches: no mode
+    # count and no polarisation suffix (the state holds branches, not x and y). The
+    # repr's header names the kind.
+    simulation = _crystal(kind)
+    problem = simulation.translate()
+    metadata = simulation.metadata()
+    name, columns = {
+        "plane_wave": ("plane-wave crystal", "1 column"),
+        "line": ("line crystal", "64 columns"),
+        "cartesian": ("Cartesian crystal", "128 columns"),
+    }[kind]
+    assert _representation(problem, metadata) == (
+        f"{name}, {columns}, two forward branches (slow first)"
+    )
+    assert repr(simulation).startswith("Simulation(FieldGrid(n_t=256, window=")
+    assert f"), {name}, responses=[], backend=numpy_ref)" in repr(simulation)
+    assert str(simulation).splitlines()[0] == f"Simulation: {name}"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_crystal_summary_states_the_crystal(kind):
+    # SEP 8 section 5.6: the summary states the kind, the medium, the orientation,
+    # the launch's members and the thresholds as stated, with units; it prints no
+    # mode count and no transverse-edge row (the monitor watches time edges only).
+    simulation = _crystal(kind)
+    summary = run_summary(
+        simulation.translate(),
+        simulation.run_request(),
+        simulation.metadata(),
+        backend="numpy_ref",
+        execution={},
+        output=MemoryOutput(),
+        boundary_check=simulation.settings.boundary_check,
+    )
+    rows = dict(summary.rows)
+    assert "transverse edge" not in rows
+    assert "mode" not in rows["representation"]
+    assert rows["medium"] == (
+        "uniaxial crystal; principal indices constant (constant/1.66), constant "
+        "(constant/1.66), constant (constant/1.55); d tensor: a test tensor, largest "
+        f"|d_lab| {np.max(np.abs(MEDIUM.d_lab(ORIENTATION))) * 1e12:.4g} pm/V"
+    )
+    assert rows["orientation"] == (
+        "wave normal theta 0.4 rad, phi 0 rad, psi 0 rad (lab z from principal axis 3)"
+    )
+    unit = {"plane_wave": "J/m^2", "line": "J/m", "cartesian": "J"}[kind]
+    beam = simulation.crystal.launch.members[0].beam  # pyright: ignore[reportOptionalMemberAccess]
+    budget = simulation.crystal.launch_budget  # pyright: ignore[reportOptionalMemberAccess]
+    assert rows["launch"] == (
+        f"ordinary branch: {beam!r}; energies read in {unit}; launch budget "
+        f"{budget!r} of a member's field norm"
+    )
+    assert rows["thresholds"] == (
+        "cutoff_fraction 0.05, separation_margin 0.001 omega/c, angular_margin 0.05 "
+        "rad, birefringence_tolerance 0.0001, n_band_samples 16, anchor_tolerance "
+        "0.001, sign_bound 0.5, product_margin 0.5"
+    )
+    assert rows["responses"] == "χ⁽²⁾ of the crystal's d tensor; no χ⁽³⁾, no Raman"
+    printed = dict(simulation._describe()[1])
+    for key in ("medium", "orientation", "launch", "thresholds"):
+        assert printed[key] == rows[key], key
+
+
+def test_crystal_orientation_text_inverts_from_wave_normal():
+    # The printed angles are those from_wave_normal was given: angles of four
+    # decimals, which six significant digits print exactly, come back as they went
+    # in (the inverse's rounding, a few eps over sin theta near theta's ends, is far
+    # below the printed digits for theta in [0.05, 3]).
+    rng = np.random.default_rng(8)
+    draws = rng.uniform([0.05, -3.0, -3.0], [3.0, 3.0, 3.0], (16, 3)).round(4)
+    for theta, phi, psi in draws:
+        rotation = CrystalOrientation.from_wave_normal(theta, phi, psi).rotation
+        text = orientation_text(np.asarray(rotation))
+        parts = text.removeprefix("wave normal ").split(" rad")[:3]
+        angles = [float(part.split()[-1]) for part in parts]
+        assert angles == [theta, phi, psi], text
+
+
+# --- the record ---------------------------------------------------------------------
+
+
+def test_crystal_record_reaches_the_file(tmp_path):
+    # The record is the crystal's, written into the file; its feedback estimate is at
+    # the grid's reference frequency exactly; the plane wave's measure is J/m^2 and it
+    # carries no spatial record (the plane wave is not a spatial run).
+    simulation = _crystal()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        simulation.run(tmp_path / "run.h5")
+    with open_file(tmp_path / "run.h5") as handler:
+        metadata = handler.metadata
+    assert metadata is not None
+    assert metadata.simulation_kind == "crystal"
+    assert metadata.spatial is None
+    assert metadata.crystal is not None
+    assert metadata.crystal["longitudinal_feedback_omega"] == (
+        2.0 * math.pi * C / GRID.reference_wavelength
+    )
+    assert metadata.crystal["transverse_measure"] == "per_unit_area"
+    assert metadata.configuration["energy_unit"] == "J/m^2"
+
+
+# --- the boundary monitor -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_crystal_monitor_is_bound(kind, monkeypatch):
+    # SEP 8 section 6.5: the driver binds the crystal monitor, built with the tables'
+    # column weights and no transverse edge, and it reads the time window's edges:
+    # the 30 fs pulse's tails reach the 142 fs window's collar, the monitor warns and
+    # its record counts what the split collar took.
+    bound = []
+    bind = workspace_module.NumpyWorkspace.bind_monitor
+
+    def spy(self, monitor):
+        bound.append(monitor)
+        return bind(self, monitor)
+
+    monkeypatch.setattr(workspace_module.NumpyWorkspace, "bind_monitor", spy)
+    simulation = _crystal(kind)
+    with pytest.warns(BoundaryWarning, match="temporal collar removed"):
+        output = cast("MemoryOutput", simulation.run())
+    monitors = [monitor for monitor in bound if monitor is not None]
+    assert monitors
+    columns = crystal_route.monitor_columns(simulation.translate())
+    for monitor in monitors:
+        assert monitor.transverse is None
+        assert monitor.columns is not None
+        assert np.array_equal(monitor.columns, columns)
+    assert output.outcome is not None
+    record = output.outcome.execution["boundary_monitor"]
+    assert record["removed_fraction"] > 1e-5  # pyright: ignore[reportIndexIssue]
+
+
+def test_crystal_monitor_refuses_a_transverse_edge():
+    # A transverse edge reads the columns as a free-space beam's and spaces its reads
+    # by the diffraction reach, which the beam's walk-off does not enter: asked for
+    # by a transverse budget, it is refused by name, at construction and on settings
+    # assigned later.
+    check = BoundaryCheck(transverse_budget=1e-3)  # a test value
+    with pytest.raises(DriverError, match=r"transverse_budget = 0\.001.*walk-off"):
+        _crystal("line", boundary_check=check)
+    simulation = _crystal("line")
+    with pytest.raises(DriverError, match="transverse_budget"):
+        simulation.settings = dataclasses.replace(
+            simulation.settings, boundary_check=check
+        )
+
+
+# --- resume ----------------------------------------------------------------------
+
+
+def _interrupted(build, path, *, after=2):
+    """Run `build()` into `path` and stop it once `after` planes are saved."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        with pytest.raises(CrashError):
+            build().run(path, progress=Interrupt(after))
+
+
+def _quietly(simulation, *arguments, **keywords):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        return simulation.run(*arguments, **keywords)
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(
+    ("kind", "scheme"),
+    [
+        ("plane_wave", "split_step"),
+        ("plane_wave", "nonlinear"),
+        ("line", "split_step"),
+        ("line", "nonlinear"),
+        ("cartesian", "split_step"),
+    ],
+)
+def test_crystal_resume_equals_unbroken(kind, scheme, tmp_path, monkeypatch):
+    # SEP 8 section 6.6 and the resume contract: a run of fixed steps with the
+    # temporal absorber on (8 under the split scheme; 40 in-stage, whose explicit
+    # stages need h alpha / 2 below 3.3 at the collar's 2.52e6 1/m), interrupted
+    # after its second saved plane and resumed from the file, is the unbroken run bit
+    # for bit: the field, every statistic, and the absorbed-energy account, which the
+    # resumed run continues from the file's outcome. A fixed schedule takes the same
+    # steps either way, the stored field is the state to a conjugation and a sign
+    # flip, and the account restored is the one committed with that state, its
+    # start-of-step powers included, so every later trapezoid and split difference is
+    # the unbroken run's own. The plane wave stores
+    # its amplitudes as they are: the modal power conversion would fail on it.
+    def guarded(*arguments, **keywords):
+        raise AssertionError("a crystal resume took the modal power conversion")
+
+    monkeypatch.setattr(resume_module, "power_amplitude", guarded)
+
+    steps = 8 if scheme == "split_step" else 40
+
+    def build():
+        return _crystal(kind, settings=_planed(steps), absorber_scheme=scheme)
+
+    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
+    _quietly(build(), whole)
+    _interrupted(build, part)
+    assert _read(part, "z").size == 3  # the entrance and two planes
+    _quietly(build(), part, resume=True)
+    keys = ["field", "z", *_stat_keys(whole)]
+    assert "stats/absorbed_energy" in keys
+    assert _stat_keys(part) == _stat_keys(whole)
+    for key in keys:
+        assert np.array_equal(_read(part, key), _read(whole, key)), key
+    absorbed = _read(whole, "stats/absorbed_energy")
+    # The temporal channel removes something after the interruption, so the test
+    # sees a lost account.
+    assert absorbed[-1, 1] > absorbed[2, 1] > 0.0
+
+
+@pytest.mark.medium
+def test_crystal_resume_continues_the_account_adaptively(tmp_path):
+    # Under a controller the resumed run starts afresh at dz_init, so its steps are
+    # not the unbroken run's, and the account, like the field, follows its own steps:
+    # the split collar is first order in the step, and the two totals differ by
+    # measured 9e-4 of the account on the plane wave. What is exact is
+    # continuity: the resumed file holds the interrupted run's values at the planes
+    # it kept. What closes is the energy: the launch energy less the state's and the
+    # account is what the account does not integrate (the spectral collar's removal,
+    # 4.5e-7 of the launch here), the same physics in both runs; measured, the
+    # resumed run's closes to within 2 % of the unbroken run's, held at a factor 2.
+    # An account restarted at zero would leave the first leg's removal, 2.9e-5 of the
+    # launch, 65 times the unbroken closure, unclosed.
+    settings = _settings(
+        n_save=N_PLANES + 1,
+        schedule=None,
+        controller=PIController(rtol=1e-6, atol=0.0),  # a test tolerance
+        dz_init=LENGTH / 64,
+        dz_max=LENGTH / 4,
+    )
+
+    def build():
+        return _crystal(settings=settings)
+
+    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
+    _quietly(build(), whole)
+    _interrupted(build, part)
+    kept = _read(part, "stats/absorbed_energy")
+    _quietly(build(), part, resume=True)
+    assert np.array_equal(_read(part, "stats/absorbed_energy")[:3], kept)
+
+    def unclosed(path):
+        energy = _read(path, "stats/energy")
+        account = _read(path, "stats/absorbed_energy").sum(axis=1)
+        return (energy[0] - energy[-1] - account[-1]) / energy[0]
+
+    reference = unclosed(whole)
+    assert 0.0 < reference < 1e-6
+    assert abs(unclosed(part)) <= 2.0 * reference
+    assert kept[2].sum() / _read(whole, "stats/energy")[0] > 50.0 * reference
+
+
+@pytest.mark.medium
+def test_crystal_resume_without_the_account_is_refused(tmp_path, monkeypatch):
+    # A resumed start that keeps the account but is handed none (a file whose outcome
+    # does not carry it) is refused by name, rather than restarted at zero.
+    path = tmp_path / "part.h5"
+    _interrupted(lambda: _crystal(settings=_planed()), path)
+    monkeypatch.setattr(resume_module, "resumed_ledgers", lambda *arguments: {})
+    with pytest.raises(BackendError, match="absorbed_energy is accounted from a run"):
+        _quietly(_crystal(settings=_planed()), path, resume=True)
+
+
+def test_crystal_account_is_not_recorded_for_an_interpolated_plane():
+    # The account a record carries is the committed one; at a plane interpolated
+    # inside a step it is not, and the restore refuses it by name. A record that is
+    # incomplete or not finite is refused too, and a workspace that keeps no account
+    # ignores one handed to it.
+    simulation = _crystal()
+    problem, request = simulation.translate(), simulation.run_request()
+    workspace = NumpyRefBackend(problem, request, grid=GRID).workspace
+    workspace.load(np.array(problem.initial.field0), None, z=0.0, resume=False)
+    state = np.array(workspace.committed())
+    workspace.install(state)
+    workspace.hold_interpolated(state, start=0.0, dz=LENGTH / 8, position=LENGTH / 16)
+    record = workspace.metadata()["absorbed_energy"]
+    assert record["interpolated"] is True  # pyright: ignore[reportIndexIssue]
+    with pytest.raises(BackendError, match="interpolated inside a step"):
+        workspace.restore_absorbed_ledger(record)  # pyright: ignore[reportArgumentType]
+    landed = {**record, "interpolated": False}  # pyright: ignore[reportGeneralTypeIssues]
+    workspace.restore_absorbed_ledger(landed)
+    for broken, match in (
+        ({**landed, "temporal": math.nan}, "not finite"),
+        ({**landed, "start_powers": [0.0]}, "incomplete"),
+        (
+            {key: value for key, value in landed.items() if key != "temporal"},
+            "temporal",
+        ),
+    ):
+        with pytest.raises(BackendError, match=match):
+            workspace.restore_absorbed_ledger(broken)
+    # The restored account is the one handed in, at a resumed load only.
+    handed = {**landed, "temporal": 2.5, "node_collar": 0.5}
+    workspace.restore_absorbed_ledger(handed)
+    workspace.load(state, None, z=0.0, resume=True)
+    assert workspace.absorbed_energy().tolist() == [0.5, 2.5]
+    workspace.restore_absorbed_ledger(handed)
+    workspace.load(state, None, z=0.0, resume=False)
+    assert workspace.absorbed_energy().tolist() == [0.0, 0.0]
+    plain = NumpyRefBackend(
+        problem,
+        dataclasses.replace(
+            request,
+            observation=dataclasses.replace(request.observation, stats=StatsSpec()),
+        ),
+        grid=GRID,
+    ).workspace
+    plain.restore_absorbed_ledger(handed)
+    plain.load(state, None, z=0.0, resume=True)
+    assert "absorbed_energy" not in plain.metadata()
+
+
+@pytest.mark.medium
+def test_crystal_resume_refuses_another_configuration(tmp_path):
+    # Each input the entry point keys refuses a resume under another value through the
+    # configuration hash, by name of what differs: the temporal absorber, the launch,
+    # its budget, the thresholds, the orientation and the frame on the plane wave; the
+    # spatial absorber on the line.
+    path = tmp_path / "run.h5"
+    _quietly(_crystal(), path)
+    other = dataclasses.replace(TEST_THRESHOLDS, product_margin=0.45)
+    variants = {
+        "configuration.absorber.temporal": _crystal(
+            absorber=absorber(GRID, temporal=False)
+        ),
+        "configuration.initial.members[0].beam.energy": _crystal(
+            launch=CrystalLaunch.ordinary(_beam("plane_wave", energy=2.0))
+        ),
+        "configuration.launch_budget": _crystal(launch_budget=2e-6),
+        "crystal.thresholds.product_margin": _crystal(thresholds=other),
+        "crystal.rotation": _crystal(
+            orientation=CrystalOrientation.from_wave_normal(0.41, 0.0)
+        ),
+        "crystal.frame.label": _crystal(
+            frame=CrystalFrame.branch("slow", wavelength=WAVELENGTH)
+        ),
+    }
+    for field, simulation in variants.items():
+        with pytest.raises(OutputError, match="cannot be resumed") as error:
+            _quietly(simulation, path, resume=True)
+        assert field in str(error.value), str(error.value)
+    line = tmp_path / "line.h5"
+    _quietly(_crystal("line"), line)
+    with pytest.raises(OutputError, match="spatial_absorber"):
+        _quietly(_crystal("line", spatial_absorber=False), line, resume=True)
+
+
+@pytest.mark.medium
+def test_crystal_resume_refuses_another_warning_level(tmp_path):
+    # The level is not keyed (it changes what the run reports, not what it computes),
+    # but an appended run keeps the file's record, level included: a resume under
+    # another level, or under none where one is recorded, is refused by name; the
+    # recorded level resumes.
+    path = tmp_path / "part.h5"
+    _interrupted(lambda: _crystal(settings=_planed()), path)
+    for level in (2e-3, None):
+        with pytest.raises(DriverError, match=r"mask_warning = .* records, 0\.001"):
+            _quietly(
+                _crystal(settings=_planed(), mask_warning=level), path, resume=True
+            )
+    resumed = _quietly(_crystal(settings=_planed()), path, resume=True)
+    assert resumed.n_saved == N_PLANES + 1
+
+
+# --- the session methods ----------------------------------------------------------
+
+
+def _members(kind):
+    """Every public member of Simulation, and how it must behave on a crystal run."""
+    simulation = _crystal(kind)
+    refused = r"Simulation\.{} is not offered on the crystal route"
+    expected = {
+        "calibrate": (lambda: simulation.calibrate(1.0), CalibrationError, "native"),
+        "estimate": (simulation.estimate, None, None),
+        "input_port": (simulation.input_port, DriverError, refused),
+        "material_manifest": (simulation.material_manifest, None, None),
+        "metadata": (simulation.metadata, None, None),
+        "output_bytes": (simulation.output_bytes, None, None),
+        "run": (lambda: _quietly(simulation), None, None),
+        "run_request": (simulation.run_request, None, None),
+        "runner": (simulation.runner, DriverError, refused),
+        "translate": (simulation.translate, None, None),
+        "with_input": (
+            lambda: simulation.with_input(_beam("plane_wave")),
+            DriverError,
+            refused,
+        ),
+        "with_mixture": (
+            lambda: simulation.with_mixture(MIXTURE),
+            DriverError,
+            refused,
+        ),
+    }
+    for name in (
+        "configuration",
+        "crystal",
+        "frame",
+        "general",
+        "grid",
+        "guide",
+        "initial",
+        "initial_z",
+        "materials",
+        "medium",
+        "modes",
+        "noise",
+        "noise_resolution",
+        "profiles",
+        "responses",
+        "settings",
+        "spatial_grid",
+        "taper_coupling",
+        "wall",
+    ):
+        expected[name] = (lambda name=name: getattr(simulation, name), None, None)
+    return expected
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_crystal_public_members_work_or_refuse_by_name(kind):
+    # Every public member of Simulation, found by introspection, either works on a
+    # crystal run or refuses it by name before anything runs; a member added later
+    # must be classified here. The constructors build other runs and are not called.
+    constructors = {
+        name
+        for name, value in vars(Simulation).items()
+        if isinstance(value, classmethod)
+    }
+    public = {
+        name
+        for name in vars(Simulation)
+        if not name.startswith("_") and name not in constructors
+    }
+    expected = _members(kind)
+    assert public == set(expected)
+    for name, (call, error, match) in expected.items():
+        if error is None:
+            call()
+            continue
+        with pytest.raises(error, match=match.format(name)):
+            call()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_crystal_takes_no_modal_or_flux_branch(kind, monkeypatch):
+    # Every driver predicate keyed on a missing geometry or spatial grid takes the
+    # crystal branch: no SpatialMedium is read for a transverse edge, the adiabatic
+    # taper's warning is not reached, the statistics gate admits the crystal's own
+    # statistics, and the record is the crystal's, with no spatial record. The
+    # resume's modal power conversion is guarded in the resume tests.
+    def refuse(*arguments, **keywords):
+        raise AssertionError("a crystal run reached a modal or free-space branch")
+
+    monkeypatch.setattr(simulation_module, "band_wavenumbers", refuse)
+    monkeypatch.setattr(simulation_module, "_warn_adiabatic_taper", refuse)
+    simulation = _crystal(kind)
+    output = _quietly(simulation)
+    assert output.n_saved == 2
+    assert "absorbed_energy" in output.stat_names
+    metadata = simulation.metadata()
+    assert metadata.simulation_kind == "crystal"
+    assert metadata.spatial is None
+
+
+@pytest.mark.medium
+def test_mask_warning_reaches_the_run(monkeypatch):
+    # SEP 8 section 5.6: the stated level reaches the run's warning at every saved
+    # plane, and None reaches it as None (never warn). The off-mask share is exactly
+    # 0 on a plane wave and on this line, so the warning's own threshold is the
+    # backend's to test; this is the level's path from the constructor to the check.
+    seen: list[float | None] = []
+    check = workspace_module.warn_mask_share
+
+    def spy(shares, level, *, z):
+        seen.append(level)
+        return check(shares, level, z=z)
+
+    monkeypatch.setattr(workspace_module, "warn_mask_share", spy)
+    for level in (2e-3, None):  # test values
+        seen.clear()
+        _quietly(_crystal("line", settings=_planed(), mask_warning=level))
+        assert seen == [level] * (N_PLANES + 1)

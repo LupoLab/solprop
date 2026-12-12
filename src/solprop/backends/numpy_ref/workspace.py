@@ -30,6 +30,7 @@ import functools
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
+from typing import cast
 
 import numpy as np
 from jaxtyping import Complex, Float
@@ -150,6 +151,16 @@ class AbsorbedLedger:
     start_powers: tuple[float, float] = (0.0, 0.0)
 
 
+def _ledger_values(ledger: AbsorbedLedger) -> tuple[float, ...]:
+    """Return every number an absorbed-energy account holds."""
+    return (
+        ledger.node_collar,
+        ledger.temporal,
+        ledger.mask_after_split,
+        *ledger.start_powers,
+    )
+
+
 class NumpyWorkspace:
     """The reference's state and every state-sized operation on it (SEP 52 section 5.1).
 
@@ -260,6 +271,8 @@ class NumpyWorkspace:
         # step's account waits beside its state until that state is installed, so a
         # trial that is finished and never committed (a timing probe) adds nothing.
         self._ledger: AbsorbedLedger | None = None
+        # A resumed run's account, handed in before its state is loaded.
+        self._restored: AbsorbedLedger | None = None
         self._pending: tuple[_State, AbsorbedLedger, float] | None = None
         # The account as it stood at the start of the last committed step, and that
         # step's length, m: what a plane interpolated inside the step reads from.
@@ -388,7 +401,8 @@ class NumpyWorkspace:
                     values, drawn, self._problem.grids.active_mask
                 )
             values = values + drawn
-        if self._ledger is not None and resume:
+        restored, self._restored = self._restored, None
+        if self._ledger is not None and resume and restored is None:
             # The account is kept from a run's launch; a resumed start would restart
             # it at zero and report the resumed leg's removal as the run's.
             msg = (
@@ -400,9 +414,12 @@ class NumpyWorkspace:
             raise BackendError(msg)
         self._state = self.mask(values)
         if self._ledger is not None:
-            # The account starts at the loaded state, the run's launch.
-            self._ledger = AbsorbedLedger(
-                start_powers=self._absorber_powers(self._state)
+            # The account starts at the loaded state, the run's launch, or continues
+            # the account of the run a resumed start continues.
+            self._ledger = (
+                AbsorbedLedger(start_powers=self._absorber_powers(self._state))
+                if restored is None or not resume
+                else restored
             )
             self._pending = None
             self._step_start = None
@@ -822,6 +839,55 @@ class NumpyWorkspace:
             ]
         )
 
+    def restore_absorbed_ledger(self, record: Mapping[str, object]) -> None:
+        """Hand a resumed run the absorbed-energy account of the run it continues.
+
+        The account leaves a run in its execution record (:meth:`metadata`'s
+        ``absorbed_energy``) and comes back here, before the resumed state is loaded:
+        the next :meth:`load` of a resumed start continues it, where without it the
+        load refuses a run that keeps the account. A workspace whose run keeps none
+        ignores it. The account is the one committed with the state the record was
+        written at, its start-of-step powers included, so a resume from a saved plane
+        continues it exactly as the unbroken run would.
+
+        Parameters
+        ----------
+        record : collections.abc.Mapping
+            ``node_collar``, ``temporal`` and ``mask_after_split``, J/m^2, J/m or J,
+            and ``start_powers``, two powers, J/m^3, J/m^2 or J/m; and
+            ``interpolated``, whether the record was written at a plane interpolated
+            inside a step.
+
+        Raises
+        ------
+        BackendError
+            If the record was written at an interpolated plane, where the account is
+            not one a step committed, or an entry is missing or not finite.
+        """
+        if record.get("interpolated") is not False:
+            msg = (
+                "absorbed_energy cannot continue from a plane interpolated inside a "
+                "step: the account there is the step's start plus a trapezoid to the "
+                "plane, not one a step committed (SEP 8 section 6.6); resume from a "
+                "landed plane, or leave absorbed_energy out"
+            )
+            raise BackendError(msg)
+        try:
+            powers = cast("Sequence[float]", record["start_powers"])
+            ledger = AbsorbedLedger(
+                node_collar=float(cast("float", record["node_collar"])),
+                temporal=float(cast("float", record["temporal"])),
+                mask_after_split=float(cast("float", record["mask_after_split"])),
+                start_powers=(float(powers[0]), float(powers[1])),
+            )
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            msg = f"the absorbed-energy record {dict(record)!r} is incomplete: {error}"
+            raise BackendError(msg) from error
+        if not all(math.isfinite(value) for value in _ledger_values(ledger)):
+            msg = f"the absorbed-energy record {dict(record)!r} is not finite"
+            raise BackendError(msg)
+        self._restored = ledger
+
     def committed(self) -> _State:
         """Return the committed state, refusing an unloaded workspace.
 
@@ -901,6 +967,17 @@ class NumpyWorkspace:
             otherwise. JSON-serialisable.
         """
         record: dict[str, object] = {}
+        ledger = self._ledger
+        if ledger is not None:
+            # The crystal route's account, which a resumed run continues
+            # (restore_absorbed_ledger): JSON floats, which round-trip exactly.
+            interpolated = self._interpolated
+            record["absorbed_energy"] = {
+                **dataclasses.asdict(ledger),
+                "start_powers": list(ledger.start_powers),
+                "interpolated": interpolated is not None
+                and self._state is interpolated[0],
+            }
         if self._tdse_binding is not None:
             record["atomic_calls"] = dataclasses.asdict(self._tdse_binding.ledger)
             record["tdse_execution"] = dict(self._tdse_binding.metadata())

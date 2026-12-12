@@ -66,24 +66,33 @@ from solprop.translate.crystal_launch import (
 )
 from solprop.translate.masks import AbsorberScheme
 from solprop.translate.problem import PropagationProblem, Translation
-from solprop.translate.routes import crystal_tables_of
+from solprop.translate.routes import crystal_tables_of, route_name
 
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
 
 __all__ = [
+    "RESPONSES",
     "ConeReport",
     "CrystalSpec",
     "check_crystal",
     "cone_report",
     "crystal_kind_name",
     "crystal_translation",
+    "describe",
     "from_crystal_body",
+    "launch_text",
+    "medium_text",
     "monitor_columns",
+    "orientation_text",
     "record",
     "refuse_session_method",
     "refuse_settings",
+    "representation",
+    "resumed_ledgers",
     "run_options",
+    "summary_rows",
+    "thresholds_text",
 ]
 
 logger = logging.getLogger(__name__)
@@ -504,7 +513,8 @@ def refuse_settings(settings: SimulationSettings) -> None:
     ------
     DriverError
         Naming the setting: settings resolved for another route, a missing or
-        defaulted controller, the native backend, a multistep integrator, or a
+        defaulted controller, the native backend, a multistep integrator, a
+        boundary check that asks for a transverse edge (``transverse_budget``), or a
         setting the crystal route does not take away from its default.
     """
     route = settings._route
@@ -543,6 +553,17 @@ def refuse_settings(settings: SimulationSettings) -> None:
             "dz_init is None); leave auto_init False"
         )
         raise DriverError(msg, parameter="auto_init")
+    check = settings.boundary_check
+    if check is not None and check.transverse_budget is not None:
+        msg = (
+            f"boundary_check.transverse_budget = {check.transverse_budget!r} asks for "
+            "a transverse edge, which a crystal run's monitor does not watch: it "
+            "reads the columns as a free-space beam's and spaces its reads by the "
+            "spectrum's diffraction reach, which the beam's walk-off does not enter "
+            "(SEP 8 section 6.5); the monitor watches the time window's edges only: "
+            "leave transverse_budget None"
+        )
+        raise DriverError(msg, parameter="boundary_check")
     for name, (default, reason) in _UNTAKEN.items():
         value = getattr(settings, name)
         if not _same_setting(value, default):
@@ -886,6 +907,336 @@ def monitor_columns(problem: PropagationProblem) -> np.ndarray:
     tables = crystal_tables_of(problem.route)
     assert tables is not None  # a crystal simulation translates to the crystal route
     return np.asarray(tables.column_weight, dtype=np.float64)
+
+
+def resumed_ledgers(
+    spec: CrystalSpec, recorded: Mapping[str, object] | None, execution: object
+) -> dict[str, object]:
+    """Check a crystal run resumed from a file; return the account it continues.
+
+    The mask-share warning level is not keyed, but the file keeps the record of the
+    run that opened it, level included, and an appended run writes no other: a level
+    other than the recorded one would be applied by a run whose file says it was not.
+    The absorbed-energy account leaves a run in its outcome's execution record (the
+    backend's ``absorbed_energy`` entry, as the call ledgers do) and is handed back
+    for the resumed run's session to continue.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The resuming simulation's crystal.
+    recorded : collections.abc.Mapping or None
+        The file's crystal record.
+    execution : object
+        The execution record of the file's last outcome, or ``None`` for none.
+
+    Returns
+    -------
+    dict
+        ``{"absorbed_energy": record}`` where the file's run kept the account;
+        empty otherwise, and a resumed run that keeps one then refuses to load.
+
+    Raises
+    ------
+    DriverError
+        If the level is not the one the file records, naming both.
+    """
+    level = None if recorded is None else recorded.get("mask_warning")
+    if level != spec.mask_warning:
+        msg = (
+            f"mask_warning = {spec.mask_warning!r} is not the mask-share warning level "
+            f"the resumed file records, {level!r}: an appended run keeps the file's "
+            "record, so the level would differ from the one it states; resume with "
+            f"mask_warning={level!r}"
+        )
+        raise DriverError(msg, parameter="mask_warning")
+    account = (
+        execution.get("absorbed_energy") if isinstance(execution, Mapping) else None
+    )
+    return {} if account is None else {"absorbed_energy": account}
+
+
+def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
+    """Return the title and rows a crystal simulation prints.
+
+    Parameters
+    ----------
+    simulation : Simulation
+        A crystal simulation.
+
+    Returns
+    -------
+    tuple
+        The title, its kind, and ``(key, value)`` rows: the grids, the crystal, its
+        orientation, frame and thresholds as stated, the launch and the settings.
+    """
+    spec = simulation.crystal
+    assert spec is not None  # the caller dispatches on it
+    medium = spec.medium
+    kind = crystal_kind_name(spec.space)
+    rows: list[tuple[str, object]] = [
+        ("grid", repr(simulation.grid)),
+        ("space", repr(spec.space)),
+        (
+            "medium",
+            medium_text(
+                medium.optic_class,
+                [(model.name, model.source) for model in medium.permittivity],
+                medium.source,
+                np.asarray(medium.d_lab(spec.orientation)),
+            ),
+        ),
+        ("orientation", orientation_text(np.asarray(spec.orientation.rotation))),
+        ("frame", repr(spec.frame)),
+        ("thresholds", thresholds_text(_threshold_values(spec.thresholds))),
+        ("launch", launch_text(spec.launch, _ENERGY_UNITS[kind], spec.launch_budget)),
+        ("mask warning", repr(spec.mask_warning)),
+        ("noise", "none (SEP 8 refuses noise in a crystal)"),
+        ("settings", str(simulation.settings)),
+    ]
+    return f"Simulation: {kind}", rows
+
+
+def summary_rows(
+    problem: PropagationProblem,
+    record: Mapping[str, object],
+    configuration: Mapping[str, object],
+) -> list[tuple[str, str]]:
+    """Return the rows a crystal run's summary shows in place of a modal run's.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated crystal problem.
+    record : collections.abc.Mapping
+        The run's crystal record
+        (:func:`~solprop.driver.crystal_record.crystal_record`).
+    configuration : collections.abc.Mapping
+        The run's configuration, which holds the launch, its energy unit and its
+        budget.
+
+    Returns
+    -------
+    list
+        ``(key, value)`` rows: the representation, the medium, the orientation, the
+        launch and the thresholds.
+    """
+    medium = cast("Mapping[str, object]", record["medium"])
+    names = cast("list[str]", medium["model_names"])
+    sources = cast("list[str]", medium["model_sources"])
+    launch = configuration.get("initial")
+    return [
+        ("representation", representation(problem)),
+        (
+            "medium",
+            medium_text(
+                str(medium["optic_class"]),
+                list(zip(names, sources, strict=True)),
+                str(medium["source"]),
+                np.asarray(medium["d_lab"]),
+            ),
+        ),
+        ("orientation", orientation_text(np.asarray(record["rotation"]))),
+        (
+            "launch",
+            launch_text(
+                launch,
+                str(configuration.get("energy_unit")),
+                cast("float", configuration.get("launch_budget")),
+            )
+            if isinstance(launch, CrystalLaunch)
+            else repr(launch),
+        ),
+        (
+            "thresholds",
+            thresholds_text(cast("Mapping[str, float]", record["thresholds"])),
+        ),
+    ]
+
+
+RESPONSES: Final = "χ⁽²⁾ of the crystal's d tensor; no χ⁽³⁾, no Raman"
+"""What a crystal run's summary says of its responses."""
+
+
+def representation(problem: PropagationProblem) -> str:
+    """Return a crystal run's representation: its kind, columns and branches.
+
+    Its state holds two forward branch amplitudes per column, not ``x`` and ``y``
+    polarisations, so it carries no polarisation suffix.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated crystal problem.
+
+    Returns
+    -------
+    str
+        For example ``"line crystal, 16 columns, two forward branches (slow
+        first)"``.
+    """
+    n_columns = problem.shape[0]
+    return (
+        f"{route_name(problem.route)}, {n_columns} column"
+        f"{'s' if n_columns != 1 else ''}, two forward branches (slow first)"
+    )
+
+
+def medium_text(
+    optic_class: str,
+    models: list[tuple[str, str]],
+    source: str,
+    d_lab: np.ndarray,
+) -> str:
+    """Return a crystal's description: its class, index models and tensor.
+
+    Parameters
+    ----------
+    optic_class : str
+        ``"uniaxial"``, ``"biaxial"`` or ``"isotropic"``.
+    models : list of tuple of str
+        Each principal axis's index model, its name and source, axes 1, 2, 3.
+    source : str
+        Where the χ⁽²⁾ tensor comes from.
+    d_lab : numpy.ndarray
+        The laboratory tensor, m/V, in any layout.
+
+    Returns
+    -------
+    str
+        For example ``"uniaxial crystal; principal indices constant (constant/1.66),
+        ...; d tensor: a test tensor, largest |d_lab| 1 pm/V"``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.driver.routes.crystal import medium_text
+    >>> text = medium_text("uniaxial", [("o", "a"), ("o", "a"), ("e", "b")], "model",
+    ...                    np.full((3, 6), 2e-12))
+    >>> text.split("; ")[1:]
+    ['principal indices o (a), o (a), e (b)', 'd tensor: model, largest |d_lab| 2 pm/V']
+    """
+    indices = ", ".join(f"{name} ({where})" for name, where in models)
+    largest = float(np.max(np.abs(d_lab))) * 1e12
+    return (
+        f"{optic_class} crystal; principal indices {indices}; d tensor: {source}, "
+        f"largest |d_lab| {largest:.4g} pm/V"
+    )
+
+
+def orientation_text(rotation: np.ndarray) -> str:
+    r"""Return an orientation as the wave-normal angles that build it.
+
+    The inverse of :meth:`~solprop.crystal.CrystalOrientation.from_wave_normal`:
+    the rotation's rows are the laboratory axes in the principal frame, so ``z_l``
+    gives :math:`\theta=\arccos z_3` and :math:`\phi=\operatorname{atan2}(z_2, z_1)`,
+    and ``x_l`` against the ``x`` and ``y`` axes of :math:`\psi=0` gives
+    :math:`\psi`.
+
+    Parameters
+    ----------
+    rotation : numpy.ndarray
+        The rotation from the principal frame to the laboratory, ``(3, 3)``.
+
+    Returns
+    -------
+    str
+        The three angles in rad.
+
+    Examples
+    --------
+    >>> from solprop.crystal import CrystalOrientation
+    >>> from solprop.driver.routes.crystal import orientation_text
+    >>> orientation_text(CrystalOrientation.from_wave_normal(0.4, 0.0).rotation)
+    'wave normal theta 0.4 rad, phi 0 rad, psi 0 rad (lab z from principal axis 3)'
+    """
+    x_lab, z_lab = rotation[0], rotation[2]
+    theta = math.acos(min(1.0, max(-1.0, float(z_lab[2]))))
+    phi = math.atan2(float(z_lab[1]), float(z_lab[0]))
+    unturned_x = np.array(
+        [
+            math.cos(theta) * math.cos(phi),
+            math.cos(theta) * math.sin(phi),
+            -math.sin(theta),
+        ]
+    )
+    unturned_y = np.array([-math.sin(phi), math.cos(phi), 0.0])
+    psi = math.atan2(float(x_lab @ unturned_y), float(x_lab @ unturned_x))
+    # Adding 0.0 turns a negative zero into the zero it stands for.
+    angles = ", ".join(
+        f"{name} {value + 0.0:.6g} rad"
+        for name, value in (("theta", theta), ("phi", phi), ("psi", psi))
+    )
+    return f"wave normal {angles} (lab z from principal axis 3)"
+
+
+_THRESHOLD_UNITS: Final = {
+    "separation_margin": " omega/c",
+    "angular_margin": " rad",
+}
+"""The unit of each threshold that has one; the others are dimensionless."""
+
+
+def _threshold_values(thresholds: CrystalThresholds) -> dict[str, float]:
+    """Return every threshold by name, as stated."""
+    return {
+        entry.name: getattr(thresholds, entry.name)
+        for entry in dataclasses.fields(thresholds)
+    }
+
+
+def thresholds_text(values: Mapping[str, float]) -> str:
+    """Return the thresholds as stated, with their units.
+
+    Parameters
+    ----------
+    values : collections.abc.Mapping
+        Each threshold by name.
+
+    Returns
+    -------
+    str
+        ``name value unit`` for each, in order.
+
+    Examples
+    --------
+    >>> from solprop.driver.routes.crystal import thresholds_text
+    >>> thresholds_text({"angular_margin": 0.05, "sign_bound": 0.5})
+    'angular_margin 0.05 rad, sign_bound 0.5'
+    """
+    return ", ".join(
+        f"{name} {value!r}{_THRESHOLD_UNITS.get(name, '')}"
+        for name, value in values.items()
+    )
+
+
+def launch_text(launch: CrystalLaunch, energy_unit: str, budget: float) -> str:
+    """Return a launch's members, the unit its energies are read in, and its budget.
+
+    Parameters
+    ----------
+    launch : solprop.crystal.CrystalLaunch
+        The launch.
+    energy_unit : str
+        The unit a member's requested energy is read in on the run's grid.
+    budget : float
+        The launch budget, a share of a member's field norm.
+
+    Returns
+    -------
+    str
+        One part per member, then the unit and the budget.
+    """
+    members = "; ".join(
+        f"{member.label} branch: {member.beam!r}"
+        if member.label is not None
+        else f"laboratory fields {member.jones!r}: {member.beam!r}"
+        for member in launch.members
+    )
+    return (
+        f"{members}; energies read in {energy_unit}; launch budget {budget!r} of a "
+        "member's field norm"
+    )
 
 
 def refuse_session_method(method: str) -> None:

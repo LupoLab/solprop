@@ -573,6 +573,11 @@ class HostSession:
         self._observed_z = math.nan
         self._method = backend.method(self)
         self._march = self._method.march
+        if start.ledgers is not None and "absorbed_energy" in start.ledgers:
+            # Handed in first: the load of a resumed start continues it.
+            self._workspace.restore_absorbed_ledger(
+                start.ledgers["absorbed_energy"]  # pyright: ignore[reportArgumentType]
+            )
         self._load(start)
         if start.ledgers is not None:
             self._restore_ledgers(

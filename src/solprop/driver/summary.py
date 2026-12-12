@@ -27,6 +27,7 @@ from solprop._display import Displayed, block, engineering, tail
 from solprop._host import machine
 from solprop._process import thread_budget
 from solprop.constants import C
+from solprop.driver.routes import crystal as crystal_route
 from solprop.log import format_duration
 from solprop.monitor import BoundaryCheck
 from solprop.output.metadata import RunMetadata
@@ -179,20 +180,32 @@ def run_summary(
         f"to {engineering(z_end, 'm')}"
     )
     configuration = metadata.configuration
+    crystal = metadata.crystal
     rows = (
         ("solprop", _code(metadata)),
         ("machine", _machine(machine())),
         ("backend", backend),
         ("threads", _threads(backend, execution)),
         ("grid", _grid(metadata)),
-        ("representation", _representation(problem, metadata)),
-        ("medium", _medium(configuration)),
+        *(
+            (
+                ("representation", _representation(problem, metadata)),
+                ("medium", _medium(configuration)),
+            )
+            if crystal is None
+            else crystal_route.summary_rows(problem, crystal, configuration)
+        ),
         *(
             (("pressure", pressure),)
             if (pressure := _pressure(configuration)) is not None
             else ()
         ),
-        ("responses", _responses(problem, configuration)),
+        (
+            "responses",
+            _responses(problem, configuration)
+            if crystal is None
+            else crystal_route.RESPONSES,
+        ),
         ("shot noise", _noise(metadata)),
         ("integrator", _defaulted(_integrator(request), metadata, "integrator")),
         ("propagator", str(execution.get("propagator_mode", "not reported"))),
@@ -205,7 +218,8 @@ def run_summary(
                     _transverse(problem, request, boundary_check),
                 )
             ]
-            if problem.transform.geometry is not None
+            # A crystal run's monitor watches the time window's edges only.
+            if problem.transform.geometry is not None and crystal is None
             else []
         ),
         ("save planes", _planes(request, planes)),
@@ -375,6 +389,9 @@ def _representation(problem: PropagationProblem, metadata: RunMetadata) -> str:
     kind = metadata.simulation_kind
     # A spatial route carries its geometry; every modal one has none.
     geometry = problem.transform.geometry
+    if metadata.crystal is not None:
+        # Two forward branches per column: no polarisation suffix.
+        return crystal_route.representation(problem)
     if "gnlse" in metadata.configuration:
         shape = "GNLSE, one mode"
     elif kind == "mode_averaged":
