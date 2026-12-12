@@ -29,13 +29,14 @@ from solprop._host import machine
 from solprop._process import thread_budget
 from solprop.constants import C
 from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes.spatial import _transverse_boundary_text
 from solprop.log import format_duration
 from solprop.monitor import BoundaryCheck
 from solprop.output.metadata import RunMetadata
 from solprop.output.store import Output
 from solprop.stepper.multistep import Multistep
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import tdse_descriptor, transverse_of
+from solprop.translate.routes import tdse_descriptor
 from solprop.translate.run_request import RunRequest
 from solprop.transverse_monitor import READS
 
@@ -648,23 +649,6 @@ def _absorber(problem: PropagationProblem, check: BoundaryCheck | None) -> str:
     )
 
 
-def _transverse_boundary(problem: PropagationProblem) -> str:
-    """Describe a free-space or crystal run's transverse boundary.
-
-    - Returns: the requested collar with its rate and design check, and the safety
-      ramp; or the wall or wrap, with the ramp or without one.
-    """
-    design = transverse_of(problem.route)
-    if design is None:
-        return "wall or wrap, no safety ramp"
-    if design.has_collar:
-        return (
-            f"requested collar, alpha0 {design.alpha0:.3g} 1/m, design check "
-            f"{design.check.get('status', 'not run')}; safety ramp"
-        )
-    return "wall or wrap with the safety ramp"
-
-
 def _crystal_rows(
     problem: PropagationProblem, crystal: Mapping[str, object]
 ) -> list[tuple[str, str]]:
@@ -683,7 +667,7 @@ def _crystal_rows(
         rows.append(
             (
                 "transverse boundary",
-                f"{_transverse_boundary(problem)}; not watched (a crystal run's "
+                f"{_transverse_boundary_text(problem)}; not watched (a crystal run's "
                 "monitor watches the time window's edges only)",
             )
         )
@@ -701,7 +685,7 @@ def _transverse(
 
     - ``check``: the edge thresholds, or ``None`` when nothing is watched.
     """
-    boundary = _transverse_boundary(problem)
+    boundary = _transverse_boundary_text(problem)
     if check is None:
         return f"{boundary}; off (boundary_check=None)"
     schedule = request.stepper.schedule

@@ -256,6 +256,8 @@ def test_the_crystal_session_names_are_exported_as_their_homes_define_them():
         "crystal_phase_matching": crystal,
         "PlaneWaveGrid": grid,
         "cutoff_fraction_for_angle": crystal_route,
+        "cone_report": crystal_route,
+        "ConeReport": crystal_route,
     }
     # A crystal file's readers come through solprop.processing.
     homes |= dict.fromkeys(crystal_readers.__all__, crystal_readers)

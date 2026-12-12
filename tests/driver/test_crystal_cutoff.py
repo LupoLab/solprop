@@ -82,6 +82,26 @@ def test_cutoff_fraction_for_angle_refusals(angle, samples, parameter):
     assert refused.value.parameter == parameter
 
 
+@pytest.mark.parametrize(
+    ("keywords", "parameter"),
+    [({"medium": None}, "medium"), ({"orientation": (0.4, 0.0)}, "orientation")],
+)
+def test_cutoff_fraction_for_angle_refuses_a_medium_or_orientation_of_another_type(
+    keywords, parameter
+):
+    # Refused by name before any attribute is read, past the session's type hook.
+    arguments = {"medium": MEDIUM, "orientation": None} | keywords
+    with pytest.raises(DriverError, match=f"{parameter} must be a Crystal") as refused:
+        unchecked(cutoff_fraction_for_angle)(
+            arguments["medium"],
+            GRID,
+            0.3,
+            n_band_samples=16,
+            orientation=arguments["orientation"],
+        )
+    assert refused.value.parameter == parameter
+
+
 def test_cutoff_fraction_for_angle_takes_any_real_angle():
     # A numpy float of another width is an angle like any other: the fraction is
     # n_hi cos of its value, the same arithmetic as for the Python float. Past the

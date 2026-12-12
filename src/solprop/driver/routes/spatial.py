@@ -381,3 +381,20 @@ def _transverse_specification(
     if setting is False:
         return None
     return SpatialAbsorber(real_space=False) if setting is None else setting
+
+
+def _transverse_boundary_text(problem: PropagationProblem) -> str:
+    """Describe a free-space or crystal run's transverse boundary.
+
+    - Returns: the requested collar with its rate and design check, and the safety
+      ramp; or the wall or wrap, with the ramp or without one.
+    """
+    design = transverse_of(problem.route)
+    if design is None:
+        return "wall or wrap, no safety ramp"
+    if design.has_collar:
+        return (
+            f"requested collar, alpha0 {design.alpha0:.3g} 1/m, design check "
+            f"{design.check.get('status', 'not run')}; safety ramp"
+        )
+    return "wall or wrap with the safety ramp"

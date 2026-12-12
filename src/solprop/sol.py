@@ -44,7 +44,11 @@ from solprop.driver.interface import (
     prop_planar,
     prop_waveguide,
 )
-from solprop.driver.routes.crystal import cutoff_fraction_for_angle
+from solprop.driver.routes.crystal import (
+    ConeReport,
+    cone_report,
+    cutoff_fraction_for_angle,
+)
 from solprop.driver.scan import Scan, ScanPoint, run_scan
 from solprop.driver.settings import SimulationSettings
 from solprop.driver.simulation import Simulation
@@ -291,6 +295,7 @@ __all__ = [
     "Chain",
     "ChirpedMirror",
     "Compression",
+    "ConeReport",
     "ConsistencyResult",
     "Constant",
     "CrystalFrame",
@@ -408,6 +413,7 @@ __all__ = [
     "compress_mirrors",
     "compress_prisms",
     "compress_taylor",
+    "cone_report",
     "configure_logging",
     "coordinate_intensity",
     "crystal_field_map",

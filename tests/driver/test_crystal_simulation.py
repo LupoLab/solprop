@@ -24,6 +24,7 @@ import subprocess
 import sys
 import textwrap
 import warnings
+from fractions import Fraction
 from typing import cast
 
 import jaxtyping
@@ -41,6 +42,7 @@ from backends.crystal_cases import (
 )
 from bounds import gamma
 from builders import biaxial_medium, uniaxial_medium
+from runtime_types import unchecked
 from solprop import fourier
 from solprop.boundaries import SpatialAbsorber, absorber, no_absorber
 from solprop.constants import EPS0, C
@@ -53,6 +55,7 @@ from solprop.crystal import (
 )
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.defaults import default_step
+from solprop.driver.routes import crystal as crystal_route
 from solprop.driver.routes.crystal import (
     cone_report,
     crystal_kind_name,
@@ -509,9 +512,72 @@ def test_from_crystal_refuses_inputs():
 @pytest.mark.parametrize("budget", [1.0, -1e-9, math.nan, math.inf, True])
 def test_from_crystal_refuses_a_bad_launch_budget(budget, no_tables):
     # Refused at the boundary, as mask_warning is, before any table or realisation.
-    with pytest.raises(DriverError, match="launch_budget must be finite") as refused:
+    with pytest.raises(
+        DriverError, match="launch_budget must be a finite real number"
+    ) as refused:
         _simulation(launch_budget=budget)
     assert refused.value.parameter == "launch_budget"
+
+
+def _unchecked_body(**overrides) -> Simulation:
+    """Build a plane-wave run past the test session's type hook, as production runs."""
+    arguments = {
+        "medium": MEDIUM,
+        "orientation": ORIENTATION,
+        "thresholds": TEST_THRESHOLDS,
+        "settings": _settings(),
+        "frame": None,
+        "launch_budget": BUDGET,
+    } | overrides
+    return unchecked(crystal_route.from_crystal_body)(
+        Simulation,
+        GRID,
+        PlaneWaveGrid(),
+        arguments["medium"],
+        arguments["orientation"],
+        CrystalLaunch.ordinary(_beam("plane_wave")),
+        thresholds=arguments["thresholds"],
+        settings=arguments["settings"],
+        mask_warning=1e-3,  # a test value
+        launch_budget=arguments["launch_budget"],
+        frame=arguments["frame"],
+        absorber=None,
+        absorber_scheme=None,
+        spatial_absorber=None,
+        boundary_check=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("keyword", "value", "expected"),
+    [
+        ("medium", None, "a CrystalMedium"),
+        ("medium", SpatialMedium(), "a CrystalMedium"),
+        ("orientation", (0.4, 0.0), "a CrystalOrientation"),
+        ("thresholds", {"cutoff_fraction": 0.05}, "a CrystalThresholds"),
+        ("thresholds", None, "a CrystalThresholds"),
+        ("settings", None, "a SimulationSettings"),
+        ("frame", 5.5e-9, "a CrystalFrame"),
+    ],
+)
+def test_from_crystal_refuses_an_input_of_the_wrong_type(
+    keyword, value, expected, no_tables
+):
+    # A wrong type is refused by name, with what was given and what is taken,
+    # before any attribute of it is read.
+    with pytest.raises(DriverError, match=f"{keyword} must be {expected}") as refused:
+        _unchecked_body(**{keyword: value})
+    assert refused.value.parameter == keyword
+    assert type(value).__name__ in str(refused.value)
+
+
+def test_from_crystal_takes_a_launch_budget_of_any_real_type():
+    # The driver and the realisation take one rule: a Fraction or a NumPy number is
+    # a real number in [0, 1), passed by both alike.
+    for budget in (Fraction(1, 10**6), np.float32(1e-6)):
+        simulation = _unchecked_body(launch_budget=budget)
+        assert simulation.crystal is not None
+        assert simulation.crystal.launch_budget == float(budget)
 
 
 def test_from_crystal_frame_default_and_requirement(no_tables):

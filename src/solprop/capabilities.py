@@ -89,7 +89,7 @@ OPERATIONS: Final = (
 basis, and compression, which needs orthogonal modal powers.
 
 ``energy``, ``peak_power`` and ``peak_intensity`` name statistics: a file admits one
-where its basis records that statistic, even where the processing reader of the same
+where its basis can record that statistic, even where the processing reader of the same
 name refuses the basis (a spatial or crystal file's ``energy`` is admitted while
 :func:`solprop.processing.time.energy` refuses it). Whether a reader reads the file is
 answered by ``refused_readers`` and, on a crystal file, ``admitted_readers``."""

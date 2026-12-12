@@ -48,6 +48,7 @@ from solprop.crystal.launch import CrystalLaunch
 from solprop.driver.crystal_record import crystal_record
 from solprop.driver.routes.spatial import (
     _refuse_plane_wave,
+    _transverse_boundary_text,
     _transverse_specification,
 )
 from solprop.driver.settings import (
@@ -71,6 +72,7 @@ from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_launch import (
     LaunchState,
     crystal_launch_state,
+    launch_budget_refusal,
 )
 from solprop.translate.masks import AbsorberScheme, build_masks
 from solprop.translate.problem import PropagationProblem, Translation
@@ -530,7 +532,9 @@ def cutoff_fraction_for_angle(
     Raises
     ------
     DriverError
-        If `max_angle` is not a real number in ``(0, pi / 2)``, if `n_band_samples`
+        If `medium` is not a :class:`~solprop.crystal.CrystalMedium` or
+        `orientation` not a :class:`~solprop.crystal.CrystalOrientation` or None,
+        if `max_angle` is not a real number in ``(0, pi / 2)``, if `n_band_samples`
         is not an integer of at least 2, or, given `orientation`, if the fraction is
         at or above the least forward index over the band at normal incidence.
     CrystalError
@@ -560,6 +564,15 @@ def cutoff_fraction_for_angle(
     >>> round(fraction, 6), round(1.66 * math.cos(0.45), 6)
     (1.494742, 1.494742)
     """
+    if not isinstance(medium, CrystalMedium):
+        msg = f"medium must be a CrystalMedium, got {type(medium).__name__}: {medium!r}"
+        raise DriverError(msg, parameter="medium")
+    if orientation is not None and not isinstance(orientation, CrystalOrientation):
+        msg = (
+            "orientation must be a CrystalOrientation or None, got "
+            f"{type(orientation).__name__}: {orientation!r}"
+        )
+        raise DriverError(msg, parameter="orientation")
     if (
         isinstance(max_angle, bool)
         or not isinstance(max_angle, numbers.Real)
@@ -727,6 +740,11 @@ _FEEDBACK_LIMIT: Final = (
     "It holds at normal incidence (q = 0), for one branch carrying the whole pump at "
     "the reference wavelength, with the harmonic driven but not converted.\n"
     "A negative value lowers the branch's index (self-defocusing).\n"
+    "It leaves out the backward-harmonic cascade, a term of the same order and sign "
+    "that the forward model also drops (0.8 to 56 times this index on a 3m-form "
+    "model tensor with BBO indices at the tested phase-matching angles): in "
+    "magnitude it is a lower bound on the omitted 2 omega self-phase of the branch "
+    "at q = 0, not an error bar.\n"
     "Not included: the cross terms between the branches, the feedback on the "
     "harmonic, and "
 )
@@ -734,11 +752,11 @@ _FEEDBACK_LIMIT: Final = (
 
 _RECTIFIED_CONDITIONS: Final = (
     "The rectified part assumes an open circuit (D_z = 0) at zero frequency, as in "
-    "an isolated slab, and mixes through the optical tensor, so an ionic part of the "
-    "quasi-static (electro-optic) response is left out (SEP 8 Part III, check log of "
-    "2026-12-10).\n"
+    "an isolated slab, and mixes through the optical tensor, so any ionic part of the "
+    "quasi-static (electro-optic) response is left out: the optical tensor holds the "
+    "electronic response alone.\n"
 )
-"""The conditions of the rectified part, as SEP 8's Part III records them."""
+"""The conditions of the rectified part."""
 
 _FEEDBACK_MANUAL: Final = (
     "\nThe manual's crystal page compares the estimate with the Maxwell slab "
@@ -761,8 +779,13 @@ class CrystalReport(Displayed):
         The longitudinal-feedback estimate of each forward branch, slow first, m^2/W
         (:func:`~solprop.crystal.feedback.longitudinal_feedback_index` at the grid's
         reference wavelength): the ``2 omega`` part of the self-phase the forward
-        model omits, at normal incidence, never positive. It excludes the rectified
-        field, the cross terms between the branches and the feedback on the harmonic.
+        model omits, at normal incidence. It excludes the rectified field, the cross
+        terms between the branches, the feedback on the harmonic and the
+        backward-harmonic cascade, a term of the same order and sign that the
+        forward model also drops (0.8 to 56 times the index on a 3m-form model
+        tensor with BBO indices at the tested phase-matching angles): in magnitude
+        it is a lower bound on the omitted ``2 omega`` self-phase of the branch at
+        ``q = 0``, not an error bar.
         ``None`` where the estimate cannot be formed, `feedback_note` saying why.
     feedback_wavelength : float
         The pump wavelength of the estimate, m: the grid's reference wavelength.
@@ -926,7 +949,8 @@ def _feedback_text(index: tuple[float, float] | None) -> str:
     """Return the feedback estimate of both branches in m^2/W, or why it has none."""
     if index is None:
         return "not evaluated"
-    return f"{index[0]:.4g}, {index[1]:.4g} m^2/W"
+    # Adding 0.0 turns a negative zero into 0, which would print "-0".
+    return f"{index[0] + 0.0:.4g}, {index[1] + 0.0:.4g} m^2/W"
 
 
 def _least_clearance(cone: ConeReport) -> float:
@@ -1022,10 +1046,10 @@ def crystal_report(
     Raises
     ------
     DriverError
-        If `simulation` is not a crystal run; naming the keyword, if
-        `phase_matching` holds one the helper does not take here (``length`` is
-        the run's) or lacks a required one; if `static_permittivity_zz` is not a
-        finite positive number.
+        If `simulation` is not a crystal run; if `phase_matching` is neither a
+        mapping nor None; naming the keyword, if `phase_matching` holds one the
+        helper does not take here (``length`` is the run's) or lacks a required
+        one; if `static_permittivity_zz` is not a finite positive number.
     CrystalError
         As :func:`~solprop.crystal.phase_matching.crystal_phase_matching`.
 
@@ -1136,8 +1160,14 @@ def _checked_static(value: object) -> float | None:
     raise DriverError(msg, parameter="static_permittivity_zz")
 
 
-def _phase_matching(given: Mapping[str, object]) -> dict[str, Any]:
+def _phase_matching(given: object) -> dict[str, Any]:
     """Return the phase-matching keywords as given; refuse a foreign or missing one."""
+    if not isinstance(given, Mapping):
+        msg = (
+            "phase_matching must be a mapping of crystal_phase_matching's keywords, "
+            f"or None, got {type(given).__name__}: {given!r}"
+        )
+        raise DriverError(msg, parameter="phase_matching")
     unknown = sorted(set(given) - {*_PHASE_MATCHING_KEYS, "phi"})
     if unknown:
         msg = (
@@ -1227,8 +1257,9 @@ def _construction_summary(spec: CrystalSpec, grid: TimeGrid) -> str:
     wavelength = engineering(grid.reference_wavelength, "m")
     return (
         f"longitudinal-feedback index {_feedback_text(index)} (slow, fast; the "
-        f"2 omega part at normal incidence, at {wavelength}; see the report's "
-        f"note), degeneracy cone {_angle(cone.cone)}, least "
+        f"2 omega part at normal incidence, at {wavelength}, without the "
+        "backward-harmonic cascade: in magnitude a lower bound, not an error bar; "
+        f"see the report's note), degeneracy cone {_angle(cone.cone)}, least "
         f"optic-axis clearance {_angle(_least_clearance(cone))} after angular_margin "
         f"{spec.thresholds.angular_margin!r} rad"
     )
@@ -1309,12 +1340,10 @@ def refuse_settings(settings: SimulationSettings) -> None:
         msg = (
             f"boundary_check.transverse_budget = {check.transverse_budget!r} asks for "
             "a transverse edge, which a crystal run's monitor does not watch: it "
-            "reads the columns as a free-space beam's and spaces its reads by the "
-            "spectrum's diffraction reach, which the beam's walk-off does not enter; "
-            "the monitor watches the time window's edges only, a reduction of SEP 8 "
-            "section 6.5's temporal and transverse edges recorded in its Part II "
-            "(Phase 1 report, The statistics and output, choice 12): leave "
-            "transverse_budget None"
+            "reads each column's cycle-averaged power, summed over the transverse "
+            "wavevectors, which has no edge in node space, so it watches the time "
+            "window's edges only (SEP 8 section 6.5 asks for both; Part II records "
+            "the reduction): leave transverse_budget None"
         )
         raise DriverError(msg, parameter="boundary_check")
     for name, (default, reason) in _UNTAKEN.items():
@@ -1334,6 +1363,31 @@ def _refuse_multistep() -> None:
         "integrator=RungeKutta() or LowStorageRungeKutta()"
     )
     raise DriverError(msg, parameter="integrator")
+
+
+_INPUT_TYPES: Final[tuple[tuple[str, type, str], ...]] = (
+    ("medium", CrystalMedium, "a CrystalMedium"),
+    ("orientation", CrystalOrientation, "a CrystalOrientation"),
+    ("thresholds", CrystalThresholds, "a CrystalThresholds, every threshold stated"),
+    ("settings", SimulationSettings, "a SimulationSettings with a stated controller"),
+)
+"""The inputs of ``Simulation.from_crystal`` refused by type, with what each takes."""
+
+
+def _refuse_input_types(given: Mapping[str, object], frame: object) -> None:
+    """Refuse an input of the wrong type by name, before any of it is read."""
+    for name, kind, expected in _INPUT_TYPES:
+        value = given[name]
+        if not isinstance(value, kind):
+            msg = f"{name} must be {expected}, got {type(value).__name__}: {value!r}"
+            raise DriverError(msg, parameter=name)
+    if frame is not None and not isinstance(frame, CrystalFrame):
+        msg = (
+            "frame must be a CrystalFrame (CrystalFrame.branch(...) or "
+            f"CrystalFrame.direct(...)) or None, got {type(frame).__name__}: "
+            f"{frame!r}"
+        )
+        raise DriverError(msg, parameter="frame")
 
 
 def _refuse_inputs(
@@ -1376,14 +1430,10 @@ def _refuse_inputs(
 
 
 def _check_budget(launch_budget: object) -> None:
-    """Refuse a launch budget that is not a finite share in ``[0, 1)``, by name."""
-    if (
-        isinstance(launch_budget, bool)
-        or not isinstance(launch_budget, numbers.Real)
-        or not 0.0 <= float(launch_budget) < 1.0
-    ):
-        msg = f"launch_budget must be finite and in [0, 1), got {launch_budget!r}"
-        raise DriverError(msg, parameter="launch_budget")
+    """Refuse a launch budget the launch's realisation would refuse, by name."""
+    reason = launch_budget_refusal(launch_budget)
+    if reason is not None:
+        raise DriverError(reason, parameter="launch_budget")
 
 
 def _default_frame(launch: CrystalLaunch, grid: TimeGrid) -> CrystalFrame:
@@ -1590,7 +1640,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     Returns
     -------
     Simulation
-        The crystal simulation, untranslated.
+        The crystal simulation, its launch realised, not yet translated.
 
     Raises
     ------
@@ -1598,16 +1648,26 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         Before any table is built: the native backend (``"auto"`` resolves to it), a
         missing or defaulted controller, settings resolved for another route, a
         multistep integrator, a setting the route does not take (the polarisation
-        taper among them), a boundary check asking for a transverse edge, ``chi3``, a
-        plane-wave spatial absorber, an envelope, radial or planar grid, a missing
-        frame, a bad `mask_warning` or `launch_budget`; then an optic axis inside the
-        cone.
+        taper among them), a boundary check asking for a transverse edge, a
+        `medium`, `orientation`, `thresholds`, `settings` or `frame` of the wrong
+        type, ``chi3``, a plane-wave spatial absorber, an envelope, radial or planar
+        grid, a missing frame, a bad `mask_warning` or `launch_budget`; then an optic
+        axis inside the cone.
     TranslationError
         As :func:`~solprop.translate.crystal_launch.crystal_launch_state`.
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`, but for an optic axis
         inside the cone, which is re-raised as a DriverError with its remedies.
     """
+    _refuse_input_types(
+        {
+            "medium": medium,
+            "orientation": orientation,
+            "thresholds": thresholds,
+            "settings": settings,
+        },
+        frame,
+    )
     _refuse_inputs(grid, space, medium, launch, spatial_absorber)
     level = _checked_level(mask_warning)
     _check_budget(launch_budget)
@@ -1631,7 +1691,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
             orientation,
             frame=frame,
             thresholds=thresholds,
-            launch_budget=launch_budget,
+            launch_budget=float(launch_budget),
         )
     except CrystalError as error:
         refusal = _cone_refusal(
@@ -1903,14 +1963,12 @@ def _boundary_text(simulation: "Simulation") -> str:
     same wording from the specification, a requested collar's rate and design check
     being what translation resolves.
     """
-    from solprop.driver import summary  # noqa: PLC0415 - summary imports this module
-
     spec = simulation.crystal
     assert spec is not None  # the caller dispatches on it
     problem = simulation._problem
     boundary = spec.spatial_absorber
     if problem is not None:
-        text = summary._transverse_boundary(problem)
+        text = _transverse_boundary_text(problem)
     elif boundary is None:
         text = "wall or wrap, no safety ramp"
     elif boundary.real_space:

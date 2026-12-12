@@ -37,6 +37,7 @@ from backends.crystal_cases import (
 from bounds import EPS, assert_within, gamma
 from builders import biaxial_medium, polynomial_index, uniaxial_medium
 from oracles.crystal_slab import solve_slab
+from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     CrystalFrame,
@@ -210,6 +211,11 @@ def test_report_feedback_note_states_the_rectified_factor():
     assert f"= {2.0 * harmonic_zz:.6g} / eps_zz(0)" in plain.feedback_note
     for words in ("2 omega part only", "normal incidence", "self-defocusing", "V-N9"):
         assert words in plain.feedback_note
+    # The backward-harmonic cascade, of the same order and sign, is named as left
+    # out: the index bounds the omitted 2 omega self-phase from below in magnitude.
+    flat_note = " ".join(plain.feedback_note.split())
+    for words in ("backward-harmonic cascade", "lower bound", "not an error bar"):
+        assert words in flat_note
     # The value is the medium's tensor, in whatever form it was given; the rectified
     # part's conditions are those SEP 8's Part III records.
     assert "Kerr-like" not in plain.feedback_note
@@ -300,6 +306,34 @@ def test_report_feedback_not_evaluated_names_the_reason(caplog):
     assert "2 omega part only" in report.feedback_note
     assert "feedback index not evaluated" in repr(report)
     assert "longitudinal-feedback index not evaluated" in caplog.text
+
+
+def test_report_prints_a_zero_feedback_index_without_a_sign(caplog):
+    # With no tensor the index is -2 * 0^2 / eps_zz = -0.0: printed as 0, not -0, in
+    # the report and in the construction's log line.
+    with caplog.at_level(logging.INFO, logger=crystal_route.__name__):
+        simulation = _build(
+            PlaneWaveGrid(),
+            uniaxial_medium(1.66, 1.55),
+            ORIENTATION,
+            CrystalLaunch.ordinary(_pulse()),
+        )
+    report = simulation.crystal_report()
+    assert report.feedback_index == (0.0, 0.0)
+    assert "feedback index 0, 0 m^2/W" in repr(report)
+    assert "0, 0 m^2/W (slow, fast)" in str(report)
+    assert "-0" not in repr(report)
+    assert "longitudinal-feedback index 0, 0 m^2/W" in caplog.text
+    assert "backward-harmonic cascade" in caplog.text
+
+
+def test_report_refuses_phase_matching_that_is_not_a_mapping():
+    simulation = _build(
+        PlaneWaveGrid(), MEDIUM, ORIENTATION, CrystalLaunch.ordinary(_pulse())
+    )
+    for value in (True, ("omega_pair",)):
+        with pytest.raises(DriverError, match="phase_matching must be a mapping"):
+            unchecked(crystal_route.crystal_report)(simulation, phase_matching=value)
 
 
 @pytest.mark.parametrize("value", [0.0, -1.0, math.nan, math.inf, True])

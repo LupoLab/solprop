@@ -2322,6 +2322,9 @@ class Simulation(Displayed):
         is open). The grid's degeneracy cone must keep every optic axis outside it by
         the angular margin; a launch refused for one is reported with the cutoff
         fraction or spacing that would clear it (the manual's crystal page).
+        Construction realises the launch, building the branch tables (about 1.2 kB
+        per column and bin) before any estimate can be asked for; translation builds
+        them again.
 
         Parameters
         ----------
@@ -2339,9 +2342,10 @@ class Simulation(Displayed):
             Required: ``backend="numpy_ref"`` and a stated ``controller`` (SEP 8 Q9);
             the settings the route does not take left at their defaults.
         mask_warning : float or None
-            Required, no default (SEP 8 Appendix E, section 5.6): the share of a
-            plane's energy off the sample mask above which the run warns, finite and
-            positive, or ``None``; its record keeps the same value.
+            Required, no default (SEP 8 Appendix E, section 5.6): the level of the
+            quadratic polarisation's in-band part off the mask over its part on the
+            mask (``mask_shares[2]``) above which the run warns, finite and positive,
+            or ``None``; its record keeps the same value.
         launch_budget : float
             Required, no default (SEP 8 sections 4.5, 5.5): the share of a launch
             member's field norm, in ``[0, 1)``, that may lie off the mask or outside
@@ -2357,7 +2361,7 @@ class Simulation(Displayed):
         Returns
         -------
         Simulation
-            The run, untranslated.
+            The run, its launch realised, not yet translated.
 
         Raises
         ------

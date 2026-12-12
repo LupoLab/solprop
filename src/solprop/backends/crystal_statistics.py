@@ -978,11 +978,9 @@ def crystal_monitor_refusal(
     weigh a line's or a plane's columns as modes. It watches the time window's edges
     only: summed over every column, it reads a pulse at a time edge wherever the
     beam is in the transverse window, the same for any transverse displacement. A
-    transverse edge
-    (:class:`~solprop.transverse_monitor.TransverseEdge`) is refused: it reads the
-    columns as a free-space beam's, and spaces its reads by the diffraction reach of
-    the spectrum, which a beam's walk-off away from the wave normal, present at
-    ``q = 0``, does not enter.
+    transverse edge (:class:`~solprop.transverse_monitor.TransverseEdge`) is refused:
+    each column's cycle-averaged power, summed over the transverse wavevectors, has
+    no edge in node space to watch.
 
     Parameters
     ----------
@@ -1004,9 +1002,10 @@ def crystal_monitor_refusal(
     if monitor.transverse is not None:
         return (
             f"a boundary monitor on the {name} route watches the time window's edges "
-            "only: its transverse edge reads the columns as a free-space beam's and "
-            "spaces its reads by the spectrum's diffraction reach, which the beam's "
-            "walk-off does not enter (SEP 8 section 6.5); build it without one"
+            "only: it reads each column's cycle-averaged power, summed over the "
+            "transverse wavevectors, which has no edge in node space (SEP 8 section "
+            "6.5 asks for one; Part II records the reduction); build it without a "
+            "transverse edge"
         )
     columns = monitor.columns
     if (

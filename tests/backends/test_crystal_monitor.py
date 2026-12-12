@@ -436,9 +436,9 @@ def test_crystal_monitor_reads_a_walked_off_beam():
 
 
 def test_crystal_monitor_refuses_a_transverse_edge_and_modal_weights():
-    # SEP 8 section 6.5: a transverse edge reads the columns as a free-space beam's
-    # and spaces its reads by the diffraction reach, which walk-off does not enter;
-    # a monitor without the column weights would weigh columns as modes.
+    # SEP 8 section 6.5: the crystal monitor reads each column's cycle-averaged
+    # power, which has no edge in node space, so a transverse edge is refused; a
+    # monitor without the column weights would weigh columns as modes.
     case = _case("line", _edge_pulse())
     problem, request = case.translation
     backend = NumpyRefBackend(problem, request, grid=GRID)
@@ -453,7 +453,9 @@ def test_crystal_monitor_refuses_a_transverse_edge_and_modal_weights():
         k_min=0.0,
     )
     with_edge = dataclasses.replace(_monitor(case), transverse=edge)
-    with pytest.raises(BackendError, match=r"line crystal route.*transverse edge"):
+    with pytest.raises(
+        BackendError, match=r"line crystal route.*cycle-averaged power.*transverse edge"
+    ):
         workspace.bind_monitor(with_edge)
     modal = BoundaryMonitor.build(GRID, None, BoundaryCheck())
     with pytest.raises(BackendError, match=r"column_weight.*columns None"):
