@@ -12,6 +12,8 @@ test values: SEP 8 Appendix E sets none.
 """
 
 import dataclasses
+import functools
+import json
 import logging
 import math
 import shutil
@@ -26,6 +28,7 @@ from backends.crystal_cases import (
     CUTOFF_MEDIUM,
     CUTOFF_ORIENTATION,
     CUTOFF_THRESHOLDS,
+    FRAME,
     GRID,
     KERR_TEST_THRESHOLDS,
     LENGTH,
@@ -33,7 +36,10 @@ from backends.crystal_cases import (
     ORIENTATION,
     TEST_THRESHOLDS,
     WAVELENGTH,
+    crystal_case,
+    make_crystal_problem,
 )
+from bounds import fft_bound
 from builders import uniaxial_medium
 from driver.test_crystal_simulation import (
     BUDGET,
@@ -46,6 +52,8 @@ from driver.test_crystal_simulation import (
     _settings,
 )
 from driver.test_resume import CrashError, Interrupt, StopAtTheEntrance
+from runtime_types import unchecked
+from solprop._ownership import hold
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref import workspace as workspace_module
 from solprop.boundaries import absorber
@@ -54,6 +62,12 @@ from solprop.crystal import CrystalFrame, CrystalLaunch, CrystalOrientation
 from solprop.driver import Simulation
 from solprop.driver import resume as resume_module
 from solprop.driver import simulation as simulation_module
+from solprop.driver.crystal_record import (
+    ENVELOPE_SYNTHESIS_RECIPE,
+    SYNTHESIS_RECIPE,
+    crystal_record,
+)
+from solprop.driver.metadata import metadata_for
 from solprop.driver.routes import crystal as crystal_route
 from solprop.driver.routes.crystal import orientation_text
 from solprop.driver.summary import _representation, run_summary
@@ -64,15 +78,32 @@ from solprop.exceptions import (
     DriverError,
     OutputError,
 )
-from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.monitor import BoundaryCheck
 from solprop.output import MemoryOutput, open_file
+from solprop.output.hdf5 import HDF5Output
+from solprop.output.metadata import _CRYSTAL_ENTRIES, _CRYSTAL_GROUPS
+from solprop.output.records import SavedPlane
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec
 from solprop.stepper import PIController
 from solprop.stepper.schedule import FixedSchedule
+from solprop.translate.crystal import branch_tiles, crystal_operator
+from solprop.translate.crystal_envelope import (
+    carrier_lattice,
+    carrier_samples,
+    moved_grid,
+)
+from solprop.translate.crystal_tables import CrystalTables
+from solprop.translate.masks import build_masks
+from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import crystal_tables_of
+from solprop.translate.run_request import RunRequest
 
 KINDS = ("plane_wave", "line", "cartesian")
+
+EPSILON = np.finfo(np.float64).eps
+"""The float64 rounding unit."""
 
 MASK_LOGGER = "solprop.backends.crystal_statistics"
 """The logger the mask-share warning is written to."""
@@ -963,3 +994,441 @@ def test_mask_warning_reaches_the_run(monkeypatch, caplog):
         assert len(warned) == (0 if level is None else 1)
     assert np.array_equal(shares[1e-12], shares[None])
     assert shares[None][0] < 1e-12 < shares[None][-1]
+
+
+# --- an envelope run's record: the carrier and the synthesis recipe -----------------
+
+EVEN_CARRIER = 1030e-9
+"""A requested carrier, m, that the envelope grid below moves to bin 38 (asserted)."""
+
+ODD_CARRIER = 1020e-9
+"""A requested carrier, m, that the envelope grid below moves to bin 39 (asserted).
+
+An odd bin shows what an even one hides: the carrier's samples on the centred time
+axis carry ``(-1)^m``, so a wrong time origin changes the field's sign at odd ``m``
+only.
+"""
+
+
+@dataclasses.dataclass(frozen=True)
+class EnvelopeCase:
+    """A plane-wave crystal problem on an envelope grid, built by hand."""
+
+    requested: EnvelopeGrid
+    grid: EnvelopeGrid
+    problem: PropagationProblem
+    request: RunRequest
+    tables: CrystalTables
+    carrier: dict[str, float | int]
+
+
+@functools.cache
+def envelope_case(wavelength: float) -> EnvelopeCase:
+    """The shared plane-wave problem moved onto an envelope grid at `wavelength`.
+
+    The grid is moved onto the frequency lattice as a run moves it; the branch
+    tables and the operator are built on it by the functions the assembly calls,
+    and they, the grids and the tables with their carrier replace the field
+    problem's. Only what the record reads is the envelope's: the problem is not run.
+    Built once per wavelength and read-only.
+    """
+    requested = EnvelopeGrid.from_limits(LENGTH, wavelength, (5e-7, 2e-6), 1e-13)
+    grid = moved_grid(requested)
+    assert grid is not requested  # premise: the carrier moves
+    problem, request = make_crystal_problem("plane_wave")
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    case = crystal_case("plane_wave")
+    branches = branch_tiles(
+        MEDIUM, ORIENTATION, grid, case.space, frame=FRAME, thresholds=case.thresholds
+    )
+    spectral = hold(np.zeros(grid.n_omega))
+    linear = crystal_operator(
+        branches.k_z,
+        branches.admitted,
+        omega=grid.omega,
+        active=grid.active_mask,
+        beta1=tables.beta1,
+        spectral_rate=spectral,
+        transverse_rate=tables.transverse_rate,
+        evanescent_rate=tables.evanescent_rate,
+        z_max=LENGTH,
+        margin=1.0,
+    )
+    envelope_tables = dataclasses.replace(
+        tables,
+        field_map=branches.field_map,
+        admitted=branches.admitted,
+        anchor_bin=branches.anchor_bin,
+        spectral_rate=spectral,
+        carrier=hold(carrier_samples(grid)),
+    )
+    envelope_problem = dataclasses.replace(
+        problem,
+        grid_kind="envelope",
+        shape=(1, 2, grid.n_omega),
+        grids=build_masks(grid),
+        linear=linear,
+        route=dataclasses.replace(problem.route, tables=envelope_tables),
+    )
+    carrier = {
+        "requested_reference_wavelength": requested.reference_wavelength,
+        "reference_wavelength": grid.reference_wavelength,
+        "shift": grid.omega0 - requested.omega0,
+        "bin": carrier_lattice(grid).bin,
+    }
+    return EnvelopeCase(
+        requested, grid, envelope_problem, request, envelope_tables, carrier
+    )
+
+
+def envelope_record(case: EnvelopeCase, **changes: Any) -> dict[str, object]:
+    """The crystal record of an envelope case, with its carrier unless changed."""
+    arguments: dict[str, Any] = {
+        "medium": MEDIUM,
+        "orientation": ORIENTATION,
+        "space": PlaneWaveGrid(),
+        "feedback_omega": None,
+        "mask_warning": None,
+        "carrier": case.carrier,
+    }
+    return crystal_record(case.problem, case.tables, **(arguments | changes))
+
+
+def envelope_metadata(case: EnvelopeCase, record: dict[str, object] | None = None):
+    """The run record of an envelope case, with its crystal record."""
+    return metadata_for(
+        case.problem,
+        case.request,
+        case.grid,
+        crystal=envelope_record(case) if record is None else record,
+    )
+
+
+def test_envelope_cases_have_the_carrier_bins_they_name():
+    # Premises of the tests below: one even and one odd carrier bin, a shift that
+    # is not zero, and the tables' carrier on the moved grid's fine axis.
+    bins = {}
+    for wavelength in (EVEN_CARRIER, ODD_CARRIER):
+        case = envelope_case(wavelength)
+        bins[wavelength] = case.carrier["bin"]
+        assert case.carrier["bin"] * case.grid.d_omega == pytest.approx(
+            case.grid.omega0, rel=1e-12
+        )
+        assert abs(case.carrier["shift"]) > 1e-6 * case.grid.omega0
+        assert case.tables.carrier is not None
+        assert case.tables.carrier.shape == (case.grid.n_to,)
+        assert case.grid.n_omega == case.grid.n_t
+    assert bins == {EVEN_CARRIER: 38, ODD_CARRIER: 39}
+
+
+def test_record_carrier_group_is_unkeyed():
+    # The carrier group is stored beside the resume key: the keyed grid holds the
+    # carrier the run used and the keyed frame the request. A record with the group,
+    # without it, or with any entry changed, has one configuration hash.
+    case = envelope_case(EVEN_CARRIER)
+    record = envelope_record(case)
+    assert record["carrier"] == case.carrier
+    keyed = envelope_metadata(case, record)
+    without = envelope_metadata(
+        case, {key: value for key, value in record.items() if key != "carrier"}
+    )
+    assert keyed.to_json() != without.to_json()
+    assert keyed.configuration_hash() == without.configuration_hash()
+    for name, value in case.carrier.items():
+        nudged = value + 1 if isinstance(value, int) else value * (1 + 1e-9)
+        changed = record | {"carrier": case.carrier | {name: nudged}}
+        moved = envelope_metadata(case, changed)
+        assert moved.to_json() != keyed.to_json(), name
+        assert moved.configuration_hash() == keyed.configuration_hash(), name
+
+
+FIELD_RECORD_ENTRIES = frozenset({
+    "kind", "transverse_measure", "mask_warning", "field_map", "admitted", "k_z",
+    "space", "q", "column_weight", "product_box", "active", "omega_active",
+    "principal_permittivity", "rotation", "medium", "frame", "beta1", "anchor_bin",
+    "gauge_rule", "label_rule", "thresholds", "evanescent_rate", "spectral_rate",
+    "transverse_rate", "flux_convention", "field_units",
+    "longitudinal_feedback_omega", "longitudinal_feedback_n2",
+    "longitudinal_feedback_refused", "synthesis",
+})  # fmt: skip
+"""A field-grid crystal record's entries, as before envelope grids were admitted."""
+
+FIELD_SYNTHESIS_ENTRIES = frozenset(
+    {"omega", "n_t", "dt", "t_first", "t_origin", "x", "y", "recipe"}
+)
+"""A field-grid record's synthesis entries, as before envelope grids were admitted."""
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_record_without_carrier_is_byte_identical(kind):
+    # A field grid's record gains nothing: no carrier group, no envelope synthesis
+    # entry, the field recipe; with carrier=None and without the argument the
+    # record, its text and its hash are one. (The bytes of every dataset are held
+    # against the code before envelope grids by a comparison outside the suite.)
+    problem, request = make_crystal_problem(kind)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    case = crystal_case(kind)
+    arguments: dict[str, Any] = {
+        "medium": case.medium,
+        "orientation": case.orientation,
+        "space": case.space,
+        "feedback_omega": None,
+        "mask_warning": 0.5,  # a test value
+    }
+    plain = crystal_record(problem, tables, **arguments)
+    explicit = crystal_record(problem, tables, **arguments, carrier=None)
+    assert set(plain) == FIELD_RECORD_ENTRIES
+    synthesis = cast("dict[str, object]", plain["synthesis"])
+    assert set(synthesis) == FIELD_SYNTHESIS_ENTRIES
+    assert synthesis["recipe"] == SYNTHESIS_RECIPE
+    first = metadata_for(problem, request, GRID, crystal=plain)
+    second = metadata_for(problem, request, GRID, crystal=explicit)
+    stored = [json.loads(one.to_json()) for one in (first, second)]
+    for one in stored:
+        one.pop("created")  # the time of building the record, not its content
+    assert stored[0] == stored[1]
+    assert "carrier" not in stored[0]["crystal"]
+    assert first.configuration_hash() == second.configuration_hash()
+    # A carrier on a field grid is refused, not written.
+    with pytest.raises(DriverError, match="only an envelope grid has a carrier"):
+        crystal_record(
+            problem, tables, **arguments, carrier=envelope_case(EVEN_CARRIER).carrier
+        )
+
+
+def test_every_carrier_entry_is_described(tmp_path):
+    # Read with h5py alone: the carrier group and each of its four entries, and the
+    # envelope's two synthesis entries, carry their units and meaning, and hold the
+    # values given; solprop reads the same back from meta/json.
+    case = envelope_case(ODD_CARRIER)
+    metadata = envelope_metadata(case)
+    record = cast("dict[str, Any]", metadata.crystal)
+    leaves = [
+        f"{group}.{name}"
+        for group in ("carrier", "synthesis")
+        for name in record[group]
+    ]
+    assert all(path in _CRYSTAL_ENTRIES for path in leaves)
+    path = tmp_path / "envelope.h5"
+    with HDF5Output(path) as handler:
+        handler.open(metadata)
+    expected_units = {
+        "carrier/requested_reference_wavelength": "m",
+        "carrier/reference_wavelength": "m",
+        "carrier/shift": "rad/s",
+        "carrier/bin": "index",
+        "synthesis/omega0": "rad/s",
+        "synthesis/carrier_sign": "1",
+    }
+    with h5py.File(path, "r") as file:
+        group = file["crystal/carrier"]
+        assert isinstance(group, h5py.Group)
+        assert group.attrs["description"] == _CRYSTAL_GROUPS["carrier"]
+        assert set(group) == set(case.carrier)
+        for name, units in expected_units.items():
+            dataset = file[f"crystal/{name}"]
+            assert isinstance(dataset, h5py.Dataset)
+            assert dataset.attrs["units"] == units, name
+            assert str(dataset.attrs["description"]), name
+        for name, value in case.carrier.items():
+            stored = np.asarray(cast("h5py.Dataset", group[name])[()])
+            assert stored.item() == value, name
+            assert isinstance(stored.item(), type(value)), name
+    read = open_file(path).metadata
+    assert read is not None and read.crystal is not None
+    assert read.crystal["carrier"] == case.carrier
+    assert read.configuration_hash() == metadata.configuration_hash()
+    # The requested and used carriers differ, and the shift is used less requested.
+    carrier = case.carrier
+    assert carrier["requested_reference_wavelength"] == 1020e-9
+    assert carrier["reference_wavelength"] != carrier["requested_reference_wavelength"]
+    assert carrier["shift"] == case.grid.omega0 - 2 * math.pi * C / 1020e-9
+
+
+def _swapped(carrier):
+    return carrier | {
+        "requested_reference_wavelength": carrier["reference_wavelength"],
+        "reference_wavelength": carrier["requested_reference_wavelength"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (_swapped, r"carrier\['reference_wavelength'\] = 1.02e-06 gives"),
+        (
+            lambda carrier: carrier | {"shift": -carrier["shift"]},
+            r"carrier\['shift'\] = .* is not the used carrier's angular frequency",
+        ),
+        (
+            lambda carrier: carrier | {"bin": carrier["bin"] + 1},
+            r"carrier\['bin'\] = 40 is not the grid's carrier bin",
+        ),
+        (lambda carrier: carrier | {"bin": 39.0}, r"carrier\['bin'\] must be an int"),
+        (lambda carrier: carrier | {"bin": True}, r"carrier\['bin'\] must be an int"),
+        (
+            lambda carrier: carrier | {"shift": math.nan},
+            r"carrier\['shift'\] must be a finite number",
+        ),
+        (
+            lambda carrier: carrier | {"reference_wavelength": -1e-6},
+            r"carrier\['reference_wavelength'\] must be finite and positive",
+        ),
+        (
+            lambda carrier: carrier | {"requested_reference_wavelength": 0.0},
+            r"carrier\['requested_reference_wavelength'\] must be finite and pos",
+        ),
+        (
+            lambda carrier: {k: v for k, v in carrier.items() if k != "bin"},
+            "carrier must be a mapping of exactly",
+        ),
+        (
+            lambda carrier: carrier | {"omega0": 1.0},
+            "carrier must be a mapping of exactly",
+        ),
+    ],
+)
+def test_record_refuses_a_carrier_that_is_not_the_grid_s(change, match):
+    case = envelope_case(ODD_CARRIER)
+    with pytest.raises(DriverError, match=match):
+        envelope_record(case, carrier=change(dict(case.carrier)))
+
+
+def test_record_refuses_a_carrier_without_its_wavelengths():
+    # None passes no annotation; production does not check annotations, so the
+    # record refuses it itself.
+    case = envelope_case(ODD_CARRIER)
+    carrier = case.carrier | {"requested_reference_wavelength": None}
+    with pytest.raises(DriverError, match="the carrier's two wavelengths must be"):
+        unchecked(crystal_record)(
+            case.problem,
+            case.tables,
+            medium=MEDIUM,
+            orientation=ORIENTATION,
+            space=PlaneWaveGrid(),
+            feedback_omega=None,
+            mask_warning=None,
+            carrier=carrier,
+        )
+
+
+def test_record_without_a_carrier_on_an_envelope_grid_has_no_group():
+    # The group is written only when given; the envelope's synthesis is written
+    # whatever the carrier argument.
+    case = envelope_case(EVEN_CARRIER)
+    record = envelope_record(case, carrier=None)
+    assert "carrier" not in record
+    synthesis = cast("dict[str, object]", record["synthesis"])
+    assert synthesis["recipe"] == ENVELOPE_SYNTHESIS_RECIPE
+    assert set(synthesis) == FIELD_SYNTHESIS_ENTRIES | {"omega0", "carrier_sign"}
+
+
+def _stored_synthesis(path) -> dict[str, Any]:
+    """The /crystal/synthesis parameters and the first saved plane, read with h5py."""
+    with h5py.File(path, "r") as file:
+        synthesis: dict[str, Any] = {
+            name: np.asarray(
+                cast("h5py.Dataset", file[f"crystal/synthesis/{name}"])[()]
+            )
+            for name in ("n_t", "dt", "t_first", "t_origin", "omega0", "carrier_sign")
+        }
+        synthesis["omega"] = np.asarray(
+            cast("h5py.Dataset", file["crystal/synthesis/omega"])[()]
+        )
+        synthesis["field_map"] = np.asarray(
+            cast("h5py.Dataset", file["crystal/field_map"])[()]
+        )
+        synthesis["plane"] = np.asarray(cast("h5py.Dataset", file["field"])[0])
+        recipe = cast("h5py.Dataset", file["crystal/synthesis/recipe"])
+        synthesis["recipe"] = recipe.asstr()[()]
+    return synthesis
+
+
+def _envelope_synthesis(spectrum, stored, *, sign=None, t_first=None) -> np.ndarray:
+    """Step (4) of the stored recipe on a kernel spectrum, with the stored values.
+
+    `sign` and `t_first` replace the stored carrier sign and first time, to show
+    that the result depends on them.
+    """
+    n_t = int(stored["n_t"])
+    sign = int(stored["carrier_sign"]) if sign is None else sign
+    first = float(stored["t_first"]) if t_first is None else t_first
+    times = first + float(stored["dt"]) * np.arange(n_t)
+    envelope = np.fft.ifft(spectrum, n=n_t)
+    return np.real(envelope * np.exp(sign * 1j * float(stored["omega0"]) * times))
+
+
+@pytest.mark.parametrize("offset", [3, 4, -5])
+@pytest.mark.parametrize("wavelength", [EVEN_CARRIER, ODD_CARRIER])
+def test_envelope_recipe_reconstructs_a_tone(wavelength, offset, tmp_path):
+    # A one-bin kernel state n_t (-1)^j at offset j is the unit tone
+    # cos((omega0 + j domega) t) on the grid's centred time axis. Written to a file
+    # and formed by the recipe the file states, with the parameters it stores (read
+    # with h5py alone): step (1) a = (-1)^k conj(A), step (2) the map, step (4)
+    # Re(ifft(.) exp(s 1j omega0 t_n)), t_n = t_first + n dt. The plane wave has one
+    # column, so step (3) is the identity.
+    case = envelope_case(wavelength)
+    grid = case.grid
+    n_t = grid.n_t
+    k = offset % n_t
+    state = np.zeros((1, 2, n_t), complex)
+    state[0, 0, k] = n_t * (-1.0) ** offset
+    path = tmp_path / "tone.h5"
+    with HDF5Output(path) as handler:
+        handler.open(envelope_metadata(case))
+        handler.save(SavedPlane(z=0.0, field=state))
+    stored = _stored_synthesis(path)
+    assert stored["recipe"] == ENVELOPE_SYNTHESIS_RECIPE
+    assert "exp(s 1j omega0 t_n)" in stored["recipe"]
+    plane = stored["plane"]
+    kernel = (-1.0) ** np.arange(n_t) * np.conj(plane)
+    # The file's (optics) spectrum of the tone is n_t, its sign gone.
+    assert plane[0, 0, k] == n_t
+    field_map = stored["field_map"]
+    component = int(np.argmax(np.abs(field_map[0, :, 0, k])))
+    weight = field_map[0, component, 0, k]
+    assert abs(weight) > 0.1  # premise: the tone's bin carries the slow branch
+    spectrum = np.einsum("jk,jk->k", field_map[0, component], kernel[0])
+    # The reference: the grid's own time axis and frequency, not the file's.
+    phase = (grid.omega0 + offset * grid.d_omega) * grid.t
+    expected = weight * np.cos(phase)
+    # One inverse transform, then the carrier exp(1j omega0 t_n), whose phase, up to
+    # about m pi, is rounded at eps of itself: measured 1.4e-14 to 2.9e-14, the
+    # carrier's part, against about 4.7e-13.
+    tolerance = fft_bound(n_t) + 4 * EPSILON * np.max(np.abs(phase))
+    formed = _envelope_synthesis(spectrum, stored)
+    assert np.max(np.abs(formed - expected)) <= tolerance
+    # The optics form the recipe states, on the stored plane: weight 1 on every
+    # bin, exp(-1j omega_k t), t from the window centre.
+    times = grid.t - float(stored["t_origin"])
+    phases = np.outer(stored["omega"], times)
+    optics = np.real(
+        np.einsum("k,kt->t", field_map[0, component, 0] * plane[0, 0],
+                  np.exp(-1j * phases)) / n_t
+    )  # fmt: skip
+    # One bin's term, whose phase omega_k t is rounded at eps of itself (up to about
+    # (m + n_t / 2) pi); four of those. Measured 1.1e-16 to 2.2e-16, a thousand times
+    # below: the reference forms the same phase from an axis equal to the stored one
+    # to the last bit or two, so most of the rounding cancels; the bound is the
+    # phase's own.
+    assert np.max(np.abs(optics - expected)) <= 4 * EPSILON * np.max(np.abs(phases))
+    # Premises: each stored parameter and factor matters. Without (-1)^j an odd
+    # offset gives the negative tone; without the 1/n_t of ifft, n_t times it; the
+    # carrier conjugated, or the time origin at the first sample at an odd carrier
+    # bin, differ by more than 0.1; a field grid's recipe (a one-sided real inverse
+    # transform) is not this field at all.
+    unsigned = _envelope_synthesis(spectrum * (-1.0) ** offset, stored)
+    if offset % 2:
+        assert np.max(np.abs(unsigned + expected)) <= tolerance
+        assert np.max(np.abs(unsigned - expected)) > 0.1
+    else:
+        assert np.max(np.abs(unsigned - expected)) <= tolerance
+    assert np.max(np.abs(n_t * formed - expected)) > 0.1
+    conjugated = _envelope_synthesis(spectrum, stored, sign=-1)
+    assert np.max(np.abs(conjugated - expected)) > 0.1
+    shifted = _envelope_synthesis(spectrum, stored, t_first=0.0)
+    if case.carrier["bin"] % 2:
+        assert np.max(np.abs(shifted - expected)) > 0.1
+    assert np.max(np.abs(np.fft.irfft(spectrum, n_t) - expected)) > 0.1

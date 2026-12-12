@@ -34,6 +34,7 @@ from backends.crystal_cases import (
 )
 from backends.crystal_runs import crystal_case as assembled_case
 from bounds import fft_bound
+from driver.test_crystal_records import ODD_CARRIER, envelope_case, envelope_metadata
 from runtime_types import unchecked
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
@@ -55,6 +56,7 @@ from solprop.processing.crystal import (
     crystal_statistic,
     laboratory_field,
     rebuilt_field_map,
+    requested_frame_wavelength,
 )
 from solprop.processing.fields import nearest_plane
 from solprop.stats import StatsSpec
@@ -992,3 +994,90 @@ def test_the_example_s_energy_is_its_launch_s():
     assert (z.tolist(), energy.shape) == ([0.0], (1,))
     assert expected > 0.0
     assert abs(float(energy[0]) - expected) <= fft_bound(grid.n_to) * expected
+
+
+# ------------------------------------------------------------ a run on an envelope grid
+
+
+def test_readers_on_an_envelope_record(tmp_path):
+    # A file of a plane-wave run on an envelope grid, its carrier moved to the odd
+    # bin 39, holding a hand-made state of the complex envelope. Every reader takes
+    # the bins in the file's (FFT) order: the rebuild compares the record's active
+    # bins and frequencies with the rebuilt grid's in that order and reproduces the
+    # stored map; the amplitudes and the laboratory field come back as written; the
+    # requested carrier is the record's, not the one the run used.
+    case = envelope_case(ODD_CARRIER)
+    grid = case.grid
+    rng = np.random.default_rng(20261213)
+    state = rng.standard_normal((1, 2, grid.n_omega)) + 1j * rng.standard_normal(
+        (1, 2, grid.n_omega)
+    )
+    path = tmp_path / "envelope.h5"
+    with HDF5Output(path) as handler:
+        handler.open(envelope_metadata(case))
+        handler.save(SavedPlane(z=0.0, field=state))
+    output = open_file(path)
+    rebuilt = grid_of(output)
+    assert rebuilt.kind == "envelope"
+    assert np.array_equal(rebuilt.omega, grid.omega)
+    # Premise: the axis is not sorted, so a reader that sorted it would be caught.
+    assert np.any(np.diff(grid.omega) < 0)
+    stored = crystal_field_map(output)
+    assert np.array_equal(stored, case.tables.field_map)
+    assert np.any(stored != 0.0)
+    assert np.array_equal(rebuilt_field_map(output), stored)
+    sign = (-1.0) ** np.arange(grid.n_omega)
+    kernel = branch_amplitudes(output, 0.0, convention="kernel")
+    assert np.array_equal(kernel, state)
+    assert np.array_equal(branch_amplitudes(output, 0.0), sign * np.conj(state))
+    expected = (
+        stored[:, :, 0, :] * state[:, np.newaxis, 0, :]
+        + stored[:, :, 1, :] * state[:, np.newaxis, 1, :]
+    )
+    assert np.array_equal(laboratory_field(output, 0.0, optics=False), expected)
+    assert np.array_equal(laboratory_field(output, 0.0), sign * np.conj(expected))
+    metadata = output.metadata
+    assert metadata is not None and metadata.crystal is not None
+    requested = requested_frame_wavelength(metadata.crystal)
+    assert requested == ODD_CARRIER
+    assert requested != case.carrier["reference_wavelength"]
+    assert requested == case.requested.reference_wavelength
+
+
+def test_requested_frame_wavelength_is_none_on_a_field_record(shared_runs):
+    path, _ = shared_runs["plane_wave"]
+    metadata = open_file(path).metadata
+    assert metadata is not None and metadata.crystal is not None
+    assert requested_frame_wavelength(metadata.crystal) is None
+
+
+@pytest.mark.parametrize(
+    "carrier",
+    [
+        "1.03e-6",
+        {"reference_wavelength": 1.03e-6},
+        {"requested_reference_wavelength": math.nan},
+        {"requested_reference_wavelength": -1.03e-6},
+        {"requested_reference_wavelength": True},
+    ],
+)
+def test_requested_frame_wavelength_refuses_a_malformed_carrier(carrier):
+    with pytest.raises(OutputError, match="requested_reference_wavelength"):
+        requested_frame_wavelength({"carrier": carrier})
+
+
+def test_rebuilt_field_map_refuses_an_envelope_record_in_another_order():
+    # The record's active bins in sorted order are the same set as the grid's but
+    # not in its order: the rebuild compares in the grid's own order and refuses.
+    case = envelope_case(ODD_CARRIER)
+    crystal = envelope_metadata(case).crystal
+    assert crystal is not None
+    record = dict(crystal)
+    order = np.argsort(np.asarray(record["omega_active"]))
+    assert np.any(order != np.arange(order.size))  # premise: the order differs
+    record["omega_active"] = np.asarray(record["omega_active"])[order]
+    record["active"] = np.asarray(record["active"])[order]
+    output = MemoryOutput()
+    output.open(envelope_metadata(case, record))
+    with pytest.raises(OutputError, match="active bins or their frequencies"):
+        rebuilt_field_map(output)

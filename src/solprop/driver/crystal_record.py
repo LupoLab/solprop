@@ -12,7 +12,8 @@ so that the map can be rebuilt as a check; the medium, the frame, the gauge and 
 rules, the thresholds and the rates; the conventions; the mask-share warning level; the
 estimate of the omitted 2 omega self-phase (the longitudinal part plus the
 backward-harmonic cascade); and the axes and recipe that form the laboratory field
-E(r, t) from a saved plane with h5py and numpy alone. It becomes
+E(r, t) from a saved plane with h5py and numpy alone; on an envelope grid, also the
+carrier, as requested and as moved onto the frequency lattice. It becomes
 :attr:`solprop.output.metadata.RunMetadata.crystal` through
 :func:`solprop.driver.metadata.metadata_for`. The manual page is
 ``docs/guide/results/output.md`` ("A crystal run's record").
@@ -21,6 +22,7 @@ E(r, t) from a saved plane with h5py and numpy alone. It becomes
 import dataclasses
 import math
 import numbers
+from collections.abc import Mapping
 
 import numpy as np
 
@@ -37,11 +39,12 @@ from solprop.crystal.tensor import contract, expand_contracted, rotate_tensor
 from solprop.exceptions import CrystalError, DriverError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.translate.crystal import crystal_columns
+from solprop.translate.crystal_envelope import LATTICE_TOLERANCE
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalKind, crystal_tables_of
 
-__all__ = ["SYNTHESIS_RECIPE", "crystal_record"]
+__all__ = ["ENVELOPE_SYNTHESIS_RECIPE", "SYNTHESIS_RECIPE", "crystal_record"]
 
 _MEASURES = {
     "plane_wave": "per_unit_area",
@@ -167,7 +170,58 @@ SYNTHESIS_RECIPE = (
     "/crystal/synthesis/t_origin: E(r, t) = Re((2 - [k = 0 or k = n_t / 2]) / n_t "
     "sum_k E_opt[u, k](r) exp(-1j omega_k t)), omega_k = /crystal/synthesis/omega[k]."
 )
-"""How a reader forms the laboratory field of a crystal file without solprop."""
+"""How a reader forms a field-grid crystal file's laboratory field without solprop."""
+
+ENVELOPE_SYNTHESIS_RECIPE = (
+    "The laboratory field E(r, t), V/m, at the transverse nodes from a saved plane "
+    "A = /field[plane], shape (n_columns, 2, n_omega), in the optics convention, of a "
+    "run on an envelope grid: one complex envelope about the carrier "
+    "omega0 = /crystal/synthesis/omega0, the carrier the run used "
+    "(/crystal/carrier/reference_wavelength). The bins are in FFT order, not sorted: "
+    "omega_k = /crystal/synthesis/omega[k] = omega0 + j_k domega, with the offsets "
+    "j_k = 0, 1, ..., n_t / 2 - 1, -n_t / 2, ..., -1 and n_omega = n_t; "
+    "/crystal/omega_active is in the same order. "
+    "u = x, y, z is the laboratory component, j the branch, k the frequency bin, c "
+    "the column and n the time sample. "
+    "(1) a[c, j, k] = (-1)^k conj(A[c, j, k]) is the kernel's spectrum of the "
+    "envelope, whose phase origin is the first time sample, "
+    "/crystal/synthesis/t_first. "
+    "(2) E_c[u, k] = sum_j /crystal/field_map[c, u, j, k] a[c, j, k]. "
+    "(3) At the node r, as on a field grid: "
+    "E[u, k](r) = (1 / n_columns) sum_c E_c[u, k] exp(-1j q_c . (r - r_0)), with "
+    "r = (/crystal/synthesis/x[m_x], /crystal/synthesis/y[m_y]), r_0 = (x[0], y[0]) "
+    "and q_c = /crystal/q[c]; the node spacing is dx = 2 pi / (n_x dq_x), with "
+    "n_x = len(x) and dq_x the spacing of the distinct q_x of /crystal/q, and the "
+    "same in y. The plane wave has one column, which is the field. "
+    "(4) E(r, t_n) = Re(ifft(E[u, :](r))[n] exp(s 1j omega0 t_n)), the full sum over "
+    "every bin with weight 1 (numpy.fft.ifft, which divides by "
+    "n_t = /crystal/synthesis/n_t), s = /crystal/synthesis/carrier_sign = +1 (the "
+    "kernel's carrier exp(+1j omega0 t)), at t_n = t_first + n dt = (n - n_t / 2) dt, "
+    "dt = /crystal/synthesis/dt, t the time in the frame moving at /crystal/beta1. "
+    "So a unit tone cos((omega0 + j domega) t) is the kernel's spectrum n_t (-1)^j "
+    "at offset j, and the stored (optics) spectrum n_t. "
+    "A reader working in the optics convention throughout uses A itself, the "
+    "transverse factor exp(+1j q_c . (r - r_0)), and the time factor "
+    "exp(-1j omega_k t), t measured from the window centre "
+    "/crystal/synthesis/t_origin: E(r, t) = Re((1 / n_t) sum_k E_opt[u, k](r) "
+    "exp(-1j omega_k t)), every bin with weight 1."
+)
+"""How a reader forms the laboratory field of an envelope-grid crystal file."""
+
+_CARRIER_ENTRIES = (
+    "requested_reference_wavelength",
+    "reference_wavelength",
+    "shift",
+    "bin",
+)
+"""The entries of an envelope run's ``carrier`` group, in the order it is written."""
+
+_CARRIER_ROUNDING = 8 * np.finfo(np.float64).eps
+"""The relative rounding within which a carrier's entries must give the grid's omega0.
+
+``2 pi c / lambda`` is two roundings from the grid's own, and the shift a difference
+of two such numbers on the scale of omega0.
+"""
 
 _ROUNDING = 64 * np.finfo(np.float64).eps
 """The rounding factor of the checks that the medium and orientation are the run's.
@@ -200,7 +254,7 @@ def _synthesis(
         x, y = np.zeros(1), np.zeros(1)
     else:
         x, y = np.array(space.x), np.array(space.y)
-    return {
+    synthesis: dict[str, object] = {
         "omega": np.array(grids.omega),
         "n_t": int(grids.n_t),
         "dt": float(grids.dt),
@@ -209,6 +263,104 @@ def _synthesis(
         "x": x,
         "y": y,
         "recipe": SYNTHESIS_RECIPE,
+    }
+    if problem.grid_kind == "envelope":
+        # The envelope's carrier, the moved one the run used, and the sign of its
+        # exponent in the kernel's convention: E = Re(envelope exp(+1j omega0 t)).
+        synthesis |= {
+            "omega0": float(grids.omega0),
+            "carrier_sign": 1,
+            "recipe": ENVELOPE_SYNTHESIS_RECIPE,
+        }
+    return synthesis
+
+
+def _carrier(
+    problem: PropagationProblem, carrier: Mapping[str, object] | None
+) -> dict[str, object]:
+    """Return the ``carrier`` group of an envelope run, checked against its grid.
+
+    Empty when `carrier` is ``None``. Refused on a field grid, which has no carrier,
+    and where an entry is missing, unknown, of the wrong type or not the grid's:
+    the used wavelength must give the grid's ``omega0``, the shift must be the used
+    carrier's angular frequency less the requested one's, and ``bin * d_omega`` the
+    grid's ``omega0``, each within rounding.
+    """
+    if carrier is None:
+        return {}
+    if problem.grid_kind != "envelope":
+        msg = (
+            f"carrier {carrier!r} was given for a run on a {problem.grid_kind} "
+            "grid: only an envelope grid has a carrier, so pass carrier=None"
+        )
+        raise DriverError(msg)
+    if not isinstance(carrier, Mapping) or set(carrier) != set(_CARRIER_ENTRIES):
+        msg = (
+            f"carrier must be a mapping of exactly {list(_CARRIER_ENTRIES)}, got "
+            f"{carrier!r}"
+        )
+        raise DriverError(msg)
+    requested = _positive_or_none(
+        carrier["requested_reference_wavelength"],
+        "carrier['requested_reference_wavelength']",
+    )
+    used = _positive_or_none(
+        carrier["reference_wavelength"], "carrier['reference_wavelength']"
+    )
+    shift, bin_ = carrier["shift"], carrier["bin"]
+    if requested is None or used is None:
+        msg = "the carrier's two wavelengths must be given, finite and positive, in m"
+        raise DriverError(msg)
+    if not (
+        isinstance(shift, numbers.Real)
+        and not isinstance(shift, bool)
+        and math.isfinite(float(shift))
+    ):
+        msg = f"carrier['shift'] must be a finite number in rad/s, got {shift!r}"
+        raise DriverError(msg)
+    shift = float(shift)
+    if not isinstance(bin_, numbers.Integral) or isinstance(bin_, bool):
+        msg = f"carrier['bin'] must be an integer, got {bin_!r}"
+        raise DriverError(msg)
+    grids = problem.grids
+    omega0 = float(grids.omega0)
+    d_omega = 2.0 * math.pi / (grids.n_to * grids.dt_fine)
+    rounding = _CARRIER_ROUNDING * omega0
+    checks = (
+        (
+            "carrier['reference_wavelength']",
+            used,
+            abs(2.0 * math.pi * C / used - omega0) <= rounding,
+            f"gives {2.0 * math.pi * C / used!r} rad/s",
+        ),
+        (
+            "carrier['shift']",
+            shift,
+            abs(shift - (omega0 - 2.0 * math.pi * C / requested)) <= rounding,
+            "is not the used carrier's angular frequency less the requested one's, "
+            f"{omega0 - 2.0 * math.pi * C / requested!r} rad/s",
+        ),
+        (
+            "carrier['bin']",
+            bin_,
+            abs(omega0 / d_omega - int(bin_)) <= LATTICE_TOLERANCE,
+            f"is not the grid's carrier bin, omega0 / d_omega = {omega0 / d_omega!r}",
+        ),
+    )
+    for name, value, holds, why in checks:
+        if not holds:
+            msg = (
+                f"{name} = {value!r} {why}; the grid's carrier is omega0 = "
+                f"{omega0!r} rad/s: the carrier given is not the run's"
+            )
+            raise DriverError(msg)
+    return {
+        "carrier": {
+            "requested_reference_wavelength": requested,
+            "reference_wavelength": used,
+            "shift": shift,
+            "bin": int(bin_),
+        }
     }
 
 
@@ -314,6 +466,7 @@ def crystal_record(
     space: PlaneWaveGrid | FreeGrid,
     feedback_omega: float | None,
     mask_warning: float | None,
+    carrier: Mapping[str, float | int] | None = None,
 ) -> dict[str, object]:
     r"""Return the record a crystal run's output keeps (SEP 8 section 5.6).
 
@@ -364,13 +517,25 @@ def crystal_record(
       the time of the first sample ``t_first`` (s, the kernel's phase origin) and
       the stored spectra's ``t_origin`` (0.0 s, the window centre), the node axes
       ``x`` and ``y`` (m), and ``recipe``, :data:`SYNTHESIS_RECIPE`: how the
-      laboratory field ``E(r, t)`` is formed from a saved plane without solprop.
+      laboratory field ``E(r, t)`` is formed from a saved plane without solprop. On
+      an envelope grid ``omega`` is in FFT order, ``omega0 + offset * d_omega``,
+      and so are ``active`` and ``omega_active``; the group adds the carrier
+      ``omega0`` (rad/s, the one the run used) and ``carrier_sign`` (+1, the sign of
+      the carrier's exponent in the kernel's convention), and ``recipe`` is
+      :data:`ENVELOPE_SYNTHESIS_RECIPE`;
+    - ``carrier``, on an envelope grid only and when `carrier` is given (SEP 8
+      section 4.9): ``requested_reference_wavelength`` (m), the carrier asked for;
+      ``reference_wavelength`` (m), the one the run used, moved onto the frequency
+      lattice; ``shift`` (rad/s), the used carrier's angular frequency less the
+      requested one's; and ``bin``, the used carrier's bin ``m``,
+      ``omega0 = m d_omega``.
 
     The resume key holds what the caller asked for and the exact inputs. It leaves
     out what the solver derives (the map, the mask, ``k_z``, ``beta1``, the label
     direction and the feedback index), the texts of refusals, the warning level,
-    which changes what a run reports and not what it computes, and ``synthesis``,
-    which follows from the keyed grid.
+    which changes what a run reports and not what it computes, ``synthesis``,
+    which follows from the keyed grid, and ``carrier``, which the keyed grid and
+    frame hold.
 
     Parameters
     ----------
@@ -393,6 +558,11 @@ def crystal_record(
     mask_warning : float or None
         The mask-share warning level the run used, finite and positive; ``None``
         when it asked for none. A threshold of SEP 8 Appendix E: no default.
+    carrier : mapping or None, optional
+        An envelope run's carrier: ``requested_reference_wavelength`` and
+        ``reference_wavelength`` (m, finite and positive), ``shift`` (rad/s) and
+        ``bin`` (int), exactly these. ``None``, the default, writes no ``carrier``
+        group; a field grid takes only ``None``.
 
     Returns
     -------
@@ -410,8 +580,12 @@ def crystal_record(
         tensor than the tables', or other axial wavenumbers or branch-field products
         ``e_u e_v`` beyond rounding at any admitted active bin of ``q = 0`` or, on a
         line or a Cartesian grid, of the column of the largest ``|q_x|`` admitted at
-        the anchor (see Notes); or if `feedback_omega` or `mask_warning` is neither
-        ``None`` nor finite and positive.
+        the anchor (see Notes); if `feedback_omega` or `mask_warning` is neither
+        ``None`` nor finite and positive; or if `carrier` is given on a field grid,
+        or does not hold exactly its four entries, of their types, or is not the
+        grid's: the used wavelength's angular frequency, the shift (used less
+        requested) and ``bin * d_omega`` must each be the grid's ``omega0`` within
+        rounding.
 
     Notes
     -----
@@ -505,6 +679,7 @@ def crystal_record(
         )
         raise DriverError(msg)
     warning = _positive_or_none(mask_warning, "mask_warning")
+    carrier_group = _carrier(problem, carrier)
     feedback = _positive_or_none(feedback_omega, "feedback_omega")
     grids = problem.grids
     frame = tables.frame
@@ -565,4 +740,5 @@ def crystal_record(
             separation_margin=tables.thresholds.separation_margin,
         ),
         "synthesis": _synthesis(problem, space),
+        **carrier_group,
     }

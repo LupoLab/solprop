@@ -68,6 +68,7 @@ from solprop.processing.crystal import (
     crystal_statistic,
     laboratory_field,
     rebuilt_field_map,
+    requested_frame_wavelength,
 )
 from solprop.processing.fields import (
     FIELD_KINDS,
@@ -220,6 +221,7 @@ __all__ = [
     "real_field_oversampling",
     "rebuilt_field_map",
     "reconstructed_flux",
+    "requested_frame_wavelength",
     "save_field_plane",
     "spatial_grid_of",
     "species_ionisation",

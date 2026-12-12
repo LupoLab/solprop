@@ -20,7 +20,16 @@ read it:
   rule other than this code's :data:`~solprop.crystal.gauge.GAUGE_RULE`;
 - :func:`laboratory_field`: ``E = F_E a`` per column at a saved plane, V/m;
 - :func:`branch_amplitudes`: the stored amplitudes at a saved plane, V/m;
-- :func:`crystal_statistic`: a statistic the run stored, against ``z``.
+- :func:`crystal_statistic`: a statistic the run stored, against ``z``;
+- :func:`requested_frame_wavelength`: an envelope run's carrier as it was requested,
+  before the run moved it onto the frequency lattice.
+
+The readers take a run on a field grid and one on an envelope grid alike. On a field
+grid the frequency bins are the one-sided axis ``k domega``; on an envelope grid they
+are the offsets about the carrier the run used, in FFT order (``omega0 + j domega``,
+``j = 0, 1, ..., -1``), and an amplitude, a map sample or a laboratory field at bin
+``k`` is that of the complex envelope there. No reader sorts the axis: each returns
+the bins in the order the file stores them.
 
 Memory: opening a handler reads the run record, so the field map, 48 bytes per
 column-bin sample (float64, three components of two branches), is held from then on,
@@ -43,11 +52,12 @@ linked). A malformed record, an entry of the wrong type, an unknown threshold or
 non-finite permittivity or rotation, is refused by the entry's name.
 
 The file stores the optics convention, ``(-1)^k`` times the conjugate of the kernel's
-DFT samples at bin ``k`` (``conventions.md`` section 2); the readers return that by
-default and the kernel's samples on request. Column ``c`` holds the physical
-transverse wavevector ``q_c`` of the record's ``q``. The record's
-``synthesis/recipe`` states how a column spectrum becomes ``E(x, y, t)``. The manual
-page is ``docs/guide/results/output.md`` ("A crystal run's record").
+DFT samples at bin ``k`` (``conventions.md`` section 2), on either kind of grid; the
+readers return that by default and the kernel's samples on request. Column ``c`` holds
+the physical transverse wavevector ``q_c`` of the record's ``q``. The record's
+``synthesis/recipe`` states how a column spectrum becomes ``E(x, y, t)``, the
+envelope's recipe on an envelope grid. The manual page is
+``docs/guide/results/output.md`` ("A crystal run's record").
 """
 
 import dataclasses
@@ -75,6 +85,7 @@ __all__ = [
     "crystal_statistic",
     "laboratory_field",
     "rebuilt_field_map",
+    "requested_frame_wavelength",
 ]
 
 _PLANE_WAVE = "solprop.grid.PlaneWaveGrid"
@@ -246,7 +257,10 @@ def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
     grid from the grid record, the transverse grid from the record's ``space``, the
     thresholds and the anchor bin from the record; then
     :func:`~solprop.translate.crystal.branch_tiles_from_permittivity`, the function
-    the run's tables were built by. No glass model is evaluated again.
+    the run's tables were built by. No glass model is evaluated again. On an
+    envelope grid the time grid rebuilt is the one the run used, its carrier on the
+    frequency lattice, and the active bins are compared with the record's in the
+    grid's own (FFT) order.
 
     On the machine and NumPy/LAPACK build that wrote the file, the same function on
     the same inputs gives the stored map bit for bit. On another the eigensolver
@@ -373,7 +387,9 @@ def branch_amplitudes(
     """Return a crystal run's equal-flux branch amplitudes at the saved plane nearest z.
 
     The amplitudes ``a`` of SEP 8 section 4.4, V/m: a forward wave of amplitude
-    ``a_j`` on branch ``j`` carries the axial flux ``eps0 c |a_j|^2 / 2``.
+    ``a_j`` on branch ``j`` carries the axial flux ``eps0 c |a_j|^2 / 2``. On an
+    envelope grid they are the complex envelope's, bin ``k`` at the offset of the
+    record's ``synthesis/omega[k]`` from its ``synthesis/omega0``.
 
     Parameters
     ----------
@@ -442,6 +458,12 @@ def laboratory_field(
     alike. Column ``c`` is the plane wave of transverse wavevector ``q_c`` (the
     record's ``q``); the record's ``synthesis/recipe`` forms ``E(x, y, t)`` from it.
 
+    On a field grid this is the real field's one-sided spectrum. On an envelope grid
+    it is the spectrum of the complex envelope of each laboratory component about
+    the carrier the run used, the record's ``synthesis/omega0``, in FFT order: the
+    real field is ``Re(envelope exp(+1j omega0 t))`` in the kernel's convention, as
+    the record's ``synthesis/recipe`` states, with every bin weighted 1.
+
     Parameters
     ----------
     output : solprop.output.store.Output
@@ -458,7 +480,7 @@ def laboratory_field(
     -------
     numpy.ndarray
         Shape (n_columns, 3, n_omega), complex, V/m: column, laboratory component
-        ``x, y, z``, frequency bin.
+        ``x, y, z``, frequency bin; the envelope's spectrum on an envelope grid.
 
     Raises
     ------
@@ -539,3 +561,65 @@ def crystal_statistic(
         )
         raise OutputError(msg)
     return np.asarray(output["z"], dtype=float), np.asarray(output[f"stats/{name}"])
+
+
+def requested_frame_wavelength(record: Mapping[str, object]) -> float | None:
+    """Return the carrier wavelength an envelope run asked for, or None.
+
+    A run on an envelope grid moves its carrier onto the frequency lattice before it
+    starts, so the grid its file records, and every grid rebuilt from it, has the
+    moved carrier. A crystal frame left to its default takes the grid's carrier, so
+    a run rebuilt from the file's grid with the default frame would be framed at the
+    moved carrier, not at the one the file's run was framed at. To rebuild that run,
+    pass ``frame=CrystalFrame.branch(label, wavelength=w)`` with ``w`` this
+    function's value: the record's ``carrier/requested_reference_wavelength``.
+
+    Parameters
+    ----------
+    record : Mapping
+        A crystal run's record, ``output.metadata.crystal``.
+
+    Returns
+    -------
+    float or None
+        The requested carrier's vacuum wavelength, m; ``None`` for a run on a field
+        grid, whose record has no ``carrier``.
+
+    Raises
+    ------
+    solprop.exceptions.OutputError
+        If the record's ``carrier`` is not a mapping holding a finite, positive
+        ``requested_reference_wavelength``.
+
+    Examples
+    --------
+    >>> from solprop.processing._examples import example_crystal_output
+    >>> from solprop.processing.crystal import requested_frame_wavelength
+    >>> record = example_crystal_output().metadata.crystal  # a field-grid run
+    >>> print(requested_frame_wavelength(record))
+    None
+    >>> requested_frame_wavelength({"carrier": {
+    ...     "requested_reference_wavelength": 1.03e-6}})
+    1.03e-06
+    """
+    if "carrier" not in record:
+        return None
+    carrier = record["carrier"]
+    value = (
+        carrier.get("requested_reference_wavelength")
+        if isinstance(carrier, Mapping)
+        else None
+    )
+    if (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0.0
+    ):
+        return float(value)
+    msg = (
+        "the crystal record's entry 'carrier' must hold the requested carrier's "
+        "wavelength in m, finite and positive, as requested_reference_wavelength; "
+        f"got {carrier!r}"
+    )
+    raise OutputError(msg)

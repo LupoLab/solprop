@@ -452,6 +452,7 @@ _CRYSTAL_UNKEYED = frozenset(
         "longitudinal_feedback_n2",
         "longitudinal_feedback_refused",
         "synthesis",
+        "carrier",
     }
 )
 """The crystal record's entries stored beside the resume key, by dotted path.
@@ -465,7 +466,9 @@ direction and the feedback index -- and the texts of refusals are stored but not
 so that a resume on a build whose eigensolver rounds the last bit differently, or whose
 messages are worded differently, is not refused. Nor is the mask-share warning level,
 which changes what a run reports and not what it computes, and the synthesis axes,
-which follow from the keyed grid.
+which follow from the keyed grid. Nor is an envelope run's carrier group: the keyed
+grid holds the carrier the run used, and the keyed frame the request it was resolved
+from.
 """
 
 _CRYSTAL_FIELD_CONVENTION = (
@@ -758,6 +761,35 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         _TEXT,
         "how the laboratory field at the nodes is formed from a saved plane",
     ),
+    "synthesis.omega0": (
+        "rad/s",
+        "an envelope grid's carrier, the one the run used: the stored spectra are "
+        "of the envelope about it, at omega0 + offset domega in FFT order, n_omega = "
+        "n_t",
+    ),
+    "synthesis.carrier_sign": (
+        "1",
+        "the sign s of the carrier's exponent in the kernel's convention, +1: the "
+        "field is Re(envelope exp(s 1j omega0 t))",
+    ),
+    "carrier.requested_reference_wavelength": (
+        "m",
+        "the vacuum wavelength of the carrier the run asked for, before it was "
+        "moved onto the frequency lattice",
+    ),
+    "carrier.reference_wavelength": (
+        "m",
+        "the vacuum wavelength of the carrier the run used, on the frequency "
+        "lattice: omega0 = bin domega, domega = 2 pi / (n_to dt_fine)",
+    ),
+    "carrier.shift": (
+        "rad/s",
+        "the used carrier's angular frequency less the requested one's",
+    ),
+    "carrier.bin": (
+        "index",
+        "the used carrier's bin m on the frequency lattice, omega0 = m domega",
+    ),
 }
 """Every leaf of a crystal record: its units and its meaning, by dotted path.
 
@@ -776,6 +808,8 @@ _CRYSTAL_GROUPS = {
     "thresholds": "the thresholds of SEP 8 Appendix E the run was built with",
     "synthesis": "the axes and the recipe that form the laboratory field E(r, t) at "
     "the transverse nodes from a saved plane, with h5py and numpy alone",
+    "carrier": "an envelope grid's carrier, as the run asked for it and as moved onto "
+    "the frequency lattice (SEP 8 section 4.9); not on a field grid",
 }
 """The meaning of the crystal group and of each of its subgroups."""
 
