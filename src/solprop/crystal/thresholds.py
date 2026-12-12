@@ -26,6 +26,7 @@ from typing import Final, TypedDict
 from solprop.exceptions import CrystalError
 
 __all__ = [
+    "CUBIC_PRODUCT_LIMIT",
     "PRODUCT_LIMIT",
     "CrystalThresholds",
     "DegeneracyKeywords",
@@ -40,6 +41,20 @@ Two fields within ``|k| <= f k_max`` make a product reaching ``2 f k_max``, whic
 grid's period ``2 k_max`` aliases to ``2 f k_max - 2 k_max``; that reaches no further
 into the band ``|k| <= f k_max`` than its edge exactly when ``f <= 2/3``. The float
 nearest 2/3 (just below it) is admitted and the next one above refused.
+"""
+
+CUBIC_PRODUCT_LIMIT = 0.5
+"""The product margin a Kerr term must stay below: the one-half rule (SEP 8 6.7).
+
+Three fields within ``|k| <= f k_max`` make a cubic product reaching ``3 f k_max``,
+which the grid's period ``2 k_max`` aliases to ``3 f k_max - 2 k_max``; that stays out
+of the band ``|k| <= f k_max`` exactly when ``f < 1/2``. The limit is strict, unlike
+:data:`PRODUCT_LIMIT`: the box includes its edge and 0.5 is exact, so at ``f = 0.5`` an
+axis of an even number of samples puts the column at half the Nyquist index in the
+box, and its cubic folds onto the opposite edge column, also in the box (on a
+16-sample axis, the self-phase product there comes out 4/3 of its true value). It is
+the transverse twin of the temporal rule's equality case. A run with a nonzero ``chi3``
+is refused a margin of 0.5 or more; a run without keeps :data:`PRODUCT_LIMIT`.
 """
 
 type _Range = tuple[float, float, bool, bool, str]

@@ -48,6 +48,7 @@ from scipy.integrate import quad, solve_ivp
 from backends.crystal_cases import (
     CUTOFF_ORIENTATION,
     CUTOFF_THRESHOLDS,
+    KERR_TEST_THRESHOLDS,
     TEST_THRESHOLDS,
 )
 from backends.crystal_runs import (
@@ -90,6 +91,7 @@ from solprop.crystal import (
     CrystalFrame,
     CrystalMedium,
     CrystalOrientation,
+    CrystalThresholds,
 )
 from solprop.crystal.limits import (
     branch_coupling,
@@ -1771,12 +1773,15 @@ def test_scalar_limit_end_to_end():
 
 
 @functools.cache
-def _identity_case() -> CrystalCase:
+def _identity_case(
+    thresholds: CrystalThresholds = TEST_THRESHOLDS,
+) -> CrystalCase:
     """The V-M6 case: three pulses at 1030 nm and 515 nm on a 8 x 4 Cartesian grid.
 
     An ordinary 1030 nm pulse, an extraordinary one of 1e-1 its field and an
     extraordinary harmonic seed of 1e-1 its field, in the mixed tensor's medium, on
-    the nonlinear grid of a 2 ps window. Shared: read-only.
+    the nonlinear grid of a 2 ps window, launched in the box of `thresholds`.
+    Shared: read-only.
     """
     length = 1e-4
     return crystal_case(
@@ -1813,6 +1818,7 @@ def _identity_case() -> CrystalCase:
         length=length,
         steps=8,
         grid=nonlinear_grid(length, 2e-12),
+        thresholds=thresholds,
     )
 
 
@@ -1903,15 +1909,16 @@ def test_energy_identity_through_the_workspace_with_kerr(quadratic):
     # window stays on: the launch vanishes where it is below one (as above), so the
     # windowed polarisation is the gradient's. The coefficient reaches the pass in
     # the tables alone (their last field).
-    case = _identity_case()
+    # The launch in the Kerr thresholds' box (a margin below one half).
+    case = _identity_case(KERR_TEST_THRESHOLDS)
     problem, request = case.translation
     grids = problem.grids
     active = np.flatnonzero(grids.active_mask)
     assert grids.n_to // 2 > 2 * int(grids.crop_index[active[-1]])
-    changes: dict[str, object] = {"chi3": IDENTITY_KERR}
+    changes: dict[str, object] = {}
     if not quadratic:
         changes["d_lab"] = hold(np.zeros((3, 6)))
-    tables = dataclasses.replace(case.tables, **changes)
+    tables = dataclasses.replace(case.tables, chi3=IDENTITY_KERR, **changes)
     route = dataclasses.replace(problem.route, tables=tables)
     problem = dataclasses.replace(problem, route=route)
     lab = np.asarray(problem.initial.field0)
@@ -1928,8 +1935,8 @@ def test_energy_identity_through_the_workspace_with_kerr(quadratic):
     expected = half * np.imag(np.sum(np.conj(spectrum) * polarisation, axis=0))
     # Class R, per sample: the identity is between a source and the polarisation it
     # was made from, whatever that polarisation is, so the bound is the projection's
-    # (16 eps of the six summands |a_j| |F_kj| |P~_k|), as above. Measured 0.17 of
-    # the bound, worst sample, in both cases.
+    # (16 eps of the six summands |a_j| |F_kj| |P~_k|), as above. Measured 0.17 and
+    # 0.14 of the bound, worst sample, with the tensor and alone.
     magnitude = np.einsum(
         "cjb,ckjb,kcb->cb", np.abs(lab), np.abs(tables.field_map), np.abs(polarisation)
     )
@@ -1947,7 +1954,7 @@ def test_energy_identity_through_the_workspace_with_kerr(quadratic):
     # enters once, through the inverse transform, and the polarisation's once,
     # through the forward transform: one transform pair and its pointwise
     # operations, fft_bound(n_to) of the sum of the magnitudes, as for the quadratic.
-    # Measured 8.6e-6 (with the tensor) and 5.6e-3 (alone) of the bound (1.6e-12);
+    # Measured 1.7e-5 (with the tensor) and 4.9e-3 (alone) of the bound (1.6e-12);
     # alone the total is a cancellation between two branches at one frequency.
     assert abs(float(np.sum(terms))) <= fft_bound(grids.n_to) * scale
     # Not vacuous: the source does work in each band and on each branch, which
@@ -1963,8 +1970,10 @@ def test_energy_identity_through_the_workspace_with_kerr(quadratic):
     ]
     assert max(abs(value) for value in work) > 0.4 * scale
     # And the Kerr term is in the source: with the tensor it changes the stage
-    # derivative by 0.22 of the tensor's alone (alone, by 1.01 of it).
+    # derivative by 0.052 of the tensor's alone (alone, by 0.999 of it), measured
+    # with the launch in the Kerr thresholds' smaller box (0.22 in the 0.5 box);
+    # either is far above any rounding.
     plain = NumpyRefBackend(case.translation.problem, request).workspace
     without = plain.nonlinear(lab, plain.stage_scalars(0.0, 0.0), unit)
     change = np.linalg.norm(derivative - without) / np.linalg.norm(without)
-    assert change > 0.1, change
+    assert change > 0.02, change

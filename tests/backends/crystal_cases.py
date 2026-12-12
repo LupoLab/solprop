@@ -38,6 +38,7 @@ every array they hold is read-only and every record frozen.
 assemble and hold a problem built from an explicit grid, medium and launch.
 """
 
+import dataclasses
 import functools
 import math
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from builders import uniaxial_medium
+from solprop._ownership import hold
 from solprop.boundaries import Absorber, SpatialAbsorber
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -58,6 +60,7 @@ from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate import crystal
 from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import Translation
 from solprop.translate.routes import CrystalKind
 
@@ -76,6 +79,31 @@ TEST_THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none 
     sign_bound=0.5,
     product_margin=0.5,
 )
+
+KERR_TEST_THRESHOLDS = dataclasses.replace(TEST_THRESHOLDS, product_margin=0.45)
+"""TEST_THRESHOLDS for a run with a Kerr term: the margin a test value below one half.
+
+The cubic's one-half rule is strict (SEP 8 section 6.7): TEST_THRESHOLDS' 0.5 is
+refused with a nonzero chi3, and is kept for the chi(2) cases, whose boxes and hashes
+it sets."""
+
+
+def kerr_tables(tables: CrystalTables, chi3: float, **changes: object) -> CrystalTables:
+    """`tables` with a Kerr coefficient, under KERR_TEST_THRESHOLDS and their box.
+
+    The box is recomputed from the columns, ``|q| <= 0.45 max|q|`` per axis, as the
+    tables check it; any other field may be replaced by `changes`.
+    """
+    q = np.abs(np.asarray(tables.q))
+    box = np.all(q <= KERR_TEST_THRESHOLDS.product_margin * np.max(q, axis=0), axis=1)
+    return dataclasses.replace(
+        tables,
+        chi3=chi3,
+        thresholds=KERR_TEST_THRESHOLDS,
+        product_box=hold(box),
+        **changes,
+    )
+
 
 WAVELENGTH = 1030e-9
 """The pulse's and the frame's wavelength, m."""

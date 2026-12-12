@@ -81,7 +81,9 @@ def hand_tables(kind: CrystalKind, **changes: object) -> CrystalTables:
     rng = np.random.default_rng(8)
     field_map = rng.standard_normal((n_modes, 3, 2, N_OMEGA))
     field_map *= admitted[:, np.newaxis, np.newaxis, :]
-    margin = THRESHOLDS.product_margin
+    thresholds = changes.get("thresholds", THRESHOLDS)
+    assert isinstance(thresholds, CrystalThresholds)
+    margin = thresholds.product_margin
     box = np.ones(n_modes, dtype=bool)
     for axis in (0, 1):
         box &= np.abs(q[:, axis]) <= margin * np.max(np.abs(q[:, axis]))
@@ -107,9 +109,10 @@ def hand_tables(kind: CrystalKind, **changes: object) -> CrystalTables:
         anchor_bin=ANCHOR_BIN,
         gauge_rule=GAUGE_RULE,
         frame=CrystalFrame.direct(BETA1),
-        thresholds=THRESHOLDS,
+        thresholds=thresholds,
     )
-    return dataclasses.replace(tables, **changes) if changes else tables
+    rest = {name: value for name, value in changes.items() if name != "thresholds"}
+    return dataclasses.replace(tables, **rest) if rest else tables
 
 
 def hand_route(kind: CrystalKind) -> CrystalRoute:

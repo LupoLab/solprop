@@ -25,17 +25,13 @@ from jaxtyping import Bool, Float
 
 from solprop._ownership import hold
 from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
+from solprop.crystal.thresholds import CUBIC_PRODUCT_LIMIT
 from solprop.exceptions import TranslationError
 from solprop.grid import TimeGrid
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.modal import Transform
 
 __all__ = ["CrystalTables", "plane_wave_transform"]
-
-# The largest product margin with a Kerr term, the cubic product's limit of exact
-# dealiasing: SEP 8 section 6.7's one-half rule, the counterpart of the quadratic's two
-# thirds (`solprop.crystal.thresholds.PRODUCT_LIMIT`).
-_KERR_PRODUCT_LIMIT = 0.5
 
 
 @dataclass(frozen=True, eq=False)
@@ -296,24 +292,36 @@ class CrystalTables:
             raise TranslationError(msg)
 
     def _check_chi3(self) -> None:
-        """Check the Kerr coefficient, and the transverse margin its products need.
+        """Check the Kerr coefficient, held as a float, and the margin it needs.
 
-        A cubic product of a band ``|k| <= K`` on an axis of largest wavenumber
-        ``k_max`` reaches ``3K`` and is stored at ``3K - 2 k_max``, outside the band
-        exactly when ``K <= k_max / 2`` (SEP 8 section 6.7). A ``bool``, a complex
-        number or an array is refused, never truncated.
+        A cubic product of a band ``|k| <= K`` on an axis whose stored wavenumbers
+        reach the Nyquist value ``k_max`` reaches ``3K`` and is stored at
+        ``3K - 2 k_max``, outside the band exactly when ``K < k_max / 2`` (SEP 8
+        section 6.7). The product box includes its edge and 0.5 is exact, so at a
+        margin of 0.5 an axis of an even number of samples holds the column at half
+        the Nyquist index, whose cubic folds onto the opposite edge column, in the
+        box: the margin must lie below
+        :data:`~solprop.crystal.thresholds.CUBIC_PRODUCT_LIMIT`. A ``bool``, a
+        complex number or an array is refused, never truncated; a real value is held
+        as a Python float, so that a single-precision one does not lower the
+        coefficient's precision.
         """
         chi3 = self.chi3
-        if not (_is_real(chi3) and math.isfinite(chi3)):
+        try:
+            finite = _is_real(chi3) and math.isfinite(chi3)
+        except OverflowError:  # an int beyond the float range
+            finite = False
+        if not finite:
             msg = f"CrystalTables.chi3 must be a finite real number, got {chi3!r}"
             raise TranslationError(msg)
+        object.__setattr__(self, "chi3", float(chi3))
         margin = self.thresholds.product_margin
-        if chi3 != 0.0 and margin > _KERR_PRODUCT_LIMIT:
+        if chi3 != 0.0 and margin >= CUBIC_PRODUCT_LIMIT:
             msg = (
                 f"CrystalTables.chi3 is {chi3!r} with a product margin of {margin!r}: "
-                "a cubic Kerr product folds back into the band beyond one half of each "
-                "transverse axis (the one-half rule); state product_margin <= "
-                f"{_KERR_PRODUCT_LIMIT!r}"
+                "a cubic Kerr product folds back into the box unless it lies within "
+                "less than one half of each transverse axis (the one-half rule); "
+                f"state product_margin < {CUBIC_PRODUCT_LIMIT!r}"
             )
             raise TranslationError(msg)
 

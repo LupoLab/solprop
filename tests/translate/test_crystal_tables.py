@@ -193,37 +193,80 @@ def test_crystal_tables_kerr_coefficient_defaults_to_none_and_keeps_real_values(
     """SEP 8 6.5 item 7: the Kerr coefficient is a real number, zero for none.
 
     It is the last field and has a default, so that tables built without it carry
-    none. A negative value (a self-defocusing medium) and a NumPy float are real
-    coefficients and are kept as given.
+    none. A negative value (a self-defocusing medium), an int and a NumPy float are
+    real coefficients, held as the Python float of their value: a single-precision
+    one does not make the pass's coefficient single precision.
     """
     assert hand_tables("line").chi3 == 0.0
-    for chi3 in (5e-22, -5e-22, np.float64(5e-22), 0.0):
-        tables = hand_tables("cartesian", chi3=chi3)
-        assert tables.chi3 is chi3
+    below = dataclasses.replace(THRESHOLDS, product_margin=0.45)  # a test value
+    for chi3 in (5e-22, -5e-22, np.float64(5e-22), 3, 0.0):
+        tables = hand_tables("cartesian", chi3=chi3, thresholds=below)
+        assert type(tables.chi3) is float
+        assert tables.chi3 == float(chi3)
+    # A float32 (set past the test session's annotation check, as production can
+    # pass one) is held as the float64 of its value, so EPS0 * chi3 stays double.
+    single = hand_tables("cartesian", chi3=5e-22, thresholds=below)
+    object.__setattr__(single, "chi3", np.float32(5e-22))
+    single.validate()
+    assert type(single.chi3) is float
+    assert single.chi3 == float(np.float32(5e-22))
     refused = hand_tables("line")
     object.__setattr__(refused, "chi3", 1e-22 + 0j)
     with pytest.raises(
         TranslationError, match=r"finite real number, got \(1e-22\+0j\)"
     ):
         refused.validate()
+    # An int beyond the float range is refused by name, not by OverflowError.
+    with pytest.raises(TranslationError, match=r"CrystalTables\.chi3 must be a finite"):
+        hand_tables("plane_wave", chi3=10**400, thresholds=below)
 
 
-def test_crystal_tables_refuse_kerr_above_the_one_half_margin():
-    """SEP 8 6.7: a cubic product needs the margin at most one half on each axis.
+def test_crystal_tables_refuse_kerr_at_or_above_the_one_half_margin():
+    """SEP 8 6.7: a cubic product needs the margin below one half on each axis.
 
-    Without a Kerr coefficient the quadratic's limit holds; with one, 0.5 is admitted
-    and the next float above it is refused by name with the value and the remedy.
+    Without a Kerr coefficient the quadratic's limit holds (0.5 and the float above it
+    are admitted); with one, the float below 0.5 is admitted and 0.5 itself is
+    refused by name with the value and the remedy: the box includes its edge.
     """
     above = float(np.nextafter(0.5, 1.0))
+    below = float(np.nextafter(0.5, 0.0))
     wide = dataclasses.replace(THRESHOLDS, product_margin=above)
+    assert THRESHOLDS.product_margin == 0.5
     assert hand_tables("plane_wave", thresholds=wide).chi3 == 0.0
-    assert hand_tables("plane_wave", chi3=5e-22).thresholds.product_margin == 0.5
-    message = (
-        rf"CrystalTables\.chi3 is 5e-22 with a product margin of {above!r}.*one-half "
-        r"rule.*product_margin <= 0\.5"
-    )
-    with pytest.raises(TranslationError, match=message):
-        hand_tables("plane_wave", thresholds=wide, chi3=5e-22)
+    assert hand_tables("plane_wave").chi3 == 0.0
+    narrow = dataclasses.replace(THRESHOLDS, product_margin=below)
+    assert hand_tables("cartesian", chi3=5e-22, thresholds=narrow).chi3 == 5e-22
+    for kind in ("plane_wave", "line", "cartesian"):
+        for margin in (0.5, above):
+            message = (
+                rf"CrystalTables\.chi3 is 5e-22 with a product margin of {margin!r}.*"
+                r"one-half rule.*product_margin < 0\.5"
+            )
+            thresholds = dataclasses.replace(THRESHOLDS, product_margin=margin)
+            with pytest.raises(TranslationError, match=message):
+                hand_tables(kind, thresholds=thresholds, chi3=5e-22)
+
+
+@pytest.mark.parametrize("n", [8, 16, 32])
+def test_the_one_half_rule_is_strict_because_the_edge_column_folds_into_the_box(n):
+    """Why 0.5 itself is refused with a Kerr term (SEP 8 6.7), on a periodic axis.
+
+    On an axis of ``n`` samples (Nyquist index ``n/2``) a margin of 0.5 keeps the
+    column at index ``J = n/4``. The cube of ``cos(J x)`` is ``(3 cos(J x) +
+    cos(3 J x)) / 4``; the axis stores ``3J`` at ``3J - n = -J``, so the discrete
+    cube's ``cos(J x)`` amplitude is ``3/4 + 1/4 = 1``, 4/3 of its true 3/4. At the
+    largest column a margin below 0.5 keeps, ``J - 1``, the third harmonic lands at
+    ``3J - 3 - n = -J - 3``, outside the box, and the amplitude is 3/4 to rounding.
+    """
+    x = 2.0 * np.pi * np.arange(n) / n
+    edge = n // 4
+    assert edge <= 0.5 * (n // 2)  # in the box at margin 0.5, on its edge
+    assert edge > float(np.nextafter(0.5, 0.0)) * (n // 2)  # outside it below 0.5
+    for column, expected in ((edge, 1.0), (edge - 1, 0.75)):
+        coefficient = 2.0 * np.fft.rfft(np.cos(column * x) ** 3)[column].real / n
+        assert abs(coefficient - expected) <= 8 * np.finfo(float).eps, column
+    folded = 2.0 * np.fft.rfft(np.cos(edge * x) ** 3)[edge].real / n
+    assert abs(folded / 0.75 - 4.0 / 3.0) <= 8 * np.finfo(float).eps
 
 
 def test_crystal_tables_anchor_and_frame_are_kept():

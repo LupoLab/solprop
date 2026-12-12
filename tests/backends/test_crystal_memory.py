@@ -17,7 +17,7 @@ import tracemalloc
 import numpy as np
 import pytest
 
-from backends.crystal_cases import GRID, KINDS, make_crystal_problem
+from backends.crystal_cases import GRID, KINDS, kerr_tables, make_crystal_problem
 from runtime_types import unchecked
 from solprop.backends.memory import reference_base_memory
 from solprop.backends.node_chunk import (
@@ -390,7 +390,7 @@ def _with_kerr(problem):
     """The problem with a Kerr coefficient in its tables (a test value, m^2/V^2)."""
     tables = crystal_tables_of(problem.route)
     assert tables is not None
-    tables = dataclasses.replace(tables, chi3=5e-22)
+    tables = kerr_tables(tables, 5e-22)
     return dataclasses.replace(
         problem, route=dataclasses.replace(problem.route, tables=tables)
     )

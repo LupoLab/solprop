@@ -31,6 +31,7 @@ from backends.crystal_cases import (
     MEDIUM,
     ORIENTATION,
     TEST_THRESHOLDS,
+    kerr_tables,
     make_crystal_problem,
 )
 from backends.session_rows import small_loss
@@ -470,9 +471,15 @@ def _with_tables(problem, **changes):
     pass only through the tables (SEP 8 section 6.5, item 7)."""
     tables = crystal_tables_of(problem.route)
     assert tables is not None
-    route = dataclasses.replace(
-        problem.route, tables=dataclasses.replace(tables, **changes)
+    chi3 = changes.pop("chi3", tables.chi3)
+    # A nonzero coefficient needs a product margin below one half (the strict
+    # one-half rule): the Kerr thresholds, with their box.
+    replaced = (
+        dataclasses.replace(tables, chi3=chi3, **changes)
+        if chi3 == 0.0
+        else kerr_tables(tables, chi3, **changes)
     )
+    route = dataclasses.replace(problem.route, tables=replaced)
     return dataclasses.replace(problem, route=route)
 
 
@@ -575,6 +582,25 @@ def test_a_zero_kerr_coefficient_leaves_the_pass_bit_identical(case, monkeypatch
     found = zero.polarisation(state), zero.mask_shares(state)
     assert np.array_equal(found[0], expected[0])
     assert found[1] == expected[1]
+
+
+def test_the_mask_diagnostic_sees_the_kerr_term(case):
+    # The mask diagnostic forms its polarisation through the same node evaluation as
+    # the source pass, so a Kerr coefficient changes what it reports: each share
+    # moves by more than rounding when the cubic (KERR, comparable with the
+    # quadratic on these states) is added. A later change that split the two paths
+    # and left the cubic out of the diagnostic would fail here. Measured: the
+    # on-mask sum grows 76, 6.2 and 1.6 times (plane wave, line, Cartesian); the
+    # least change of any share is 1.4 % (Cartesian, below the band), against
+    # rounding of order 1e-12.
+    problem, tables, state = case
+    n_modes = tables.admitted.shape[0]
+    plain = CrystalPass(problem, node_chunk=n_modes).mask_shares(state)
+    kerr = CrystalPass(_with_tables(problem, chi3=KERR), node_chunk=n_modes)
+    shares = kerr.mask_shares(state)
+    for name in ("on_mask", "below", "above"):
+        before, after = getattr(plain, name), getattr(shares, name)
+        assert abs(after - before) > 1e-3 * max(abs(before), abs(after)), name
 
 
 # The smallest field grids of the test medium's band (5e-7 to 2e-6 m about 1030 nm)
