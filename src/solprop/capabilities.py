@@ -15,8 +15,9 @@
 - :func:`output` returns an :class:`OutputCapabilities`: a results file's basis, what
   each derived quantity is (:class:`Quantity`, :data:`QuantityKind`), which planes keep
   their field, which :data:`OPERATIONS` its readers admit or refuse, the readers that
-  refuse a spatial or crystal file (``refused_readers``), and whether it records a
-  recipe and can continue. Its refusals are read from the gates of
+  refuse a spatial or crystal file (``refused_readers``), the only readers a crystal
+  file admits (``admitted_readers``), and whether it records a recipe and can
+  continue. Its refusals are read from the gates of
   :mod:`solprop.output.capability` the readers raise from, so the statement and the
   refusal cannot drift.
 
@@ -135,6 +136,11 @@ class OutputCapabilities:
         Whether the file records the recipe it was built from.
     resumability : solprop.output.resumable.Resumability or None
         Whether it can continue, for a file given by its path.
+    admitted_readers : frozenset of str or None
+        On a crystal file, every processing and plotting reader it admits,
+        :data:`~solprop.output.capability.CRYSTAL_READERS`: every other one refuses
+        it, whether or not ``refused_readers`` lists it. ``None`` on every other
+        file, whose readers are those of ``refused_readers`` and the rest.
     """
 
     basis: BasisCapability
@@ -147,9 +153,13 @@ class OutputCapabilities:
     needs: dict[str, str]
     recipe: bool
     resumability: Resumability | None
+    admitted_readers: frozenset[str] | None = None
 
     def admits(self, operation: str) -> bool:
         """Return whether a reader admits an operation on this file.
+
+        Covers :data:`OPERATIONS` only. Whether a processing or plotting reader reads
+        the file is ``refused_readers`` and, on a crystal file, ``admitted_readers``.
 
         Parameters
         ----------
@@ -160,7 +170,19 @@ class OutputCapabilities:
         -------
         bool
             False when it is refused.
+
+        Raises
+        ------
+        solprop.exceptions.DriverError
+            If `operation` is not one of :data:`OPERATIONS`.
         """
+        if operation not in OPERATIONS:
+            msg = (
+                f"admits covers the operations {list(OPERATIONS)}, not {operation!r}: "
+                "whether a reader reads the file is refused_readers, and on a crystal "
+                "file admitted_readers"
+            )
+            raise DriverError(msg)
         return operation not in self.refused
 
 
@@ -247,6 +269,7 @@ def _statement(handler: Output, resumable: Resumability | None) -> OutputCapabil
         needs,
         recipe,
         resumable,
+        capability.CRYSTAL_READERS if basis == "crystal" else None,
     )
 
 

@@ -35,7 +35,7 @@ from solprop.output.capability import (
     refusal_for,
 )
 from solprop.output.metadata import _example_metadata
-from solprop.processing._examples import example_crystal_output
+from solprop.processing._examples import example_crystal_output, example_output
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CRYSTAL_STATISTICS
 
@@ -242,3 +242,20 @@ def test_the_output_statement_of_a_crystal_file():
     assert not set(statement.refused_readers) & CRYSTAL_READERS
     for text in statement.refused_readers.values():
         assert "solprop.processing.crystal" in text
+    # The readers it admits are stated whole: a reader outside them, listed among
+    # the column readers or not, refuses the file. admits() answers for the
+    # operations only: the energy operation is the statistic, admitted, while the
+    # energy reader refuses; a reader's name is refused by name.
+    assert statement.admitted_readers == CRYSTAL_READERS
+    record = _crystal_record()
+    for reader in ("get_field", "fluence_map", "energy", "species_ionisation"):
+        assert reader not in statement.admitted_readers
+        assert reading_refusal(record, reader) is not None
+    assert statement.admits("energy")
+    for reader in ("get_field", "fluence_map", "species_ionisation"):
+        with pytest.raises(
+            DriverError, match=f"admits covers the operations.*{reader}"
+        ):
+            statement.admits(reader)
+    modal = capabilities_output(example_output())
+    assert modal.admitted_readers is None
