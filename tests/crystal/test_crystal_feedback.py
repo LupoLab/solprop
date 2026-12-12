@@ -2,20 +2,23 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The estimate of the omitted longitudinal feedback (SEP 8 sections 4.6 and 5.6).
+"""The estimate of the omitted 2w self-phase (SEP 8 sections 4.6 and 5.6).
 
 ``longitudinal_feedback_index`` gives, per forward branch at normal incidence, the
-nonlinear index equivalent to the self-phase the forward model omits by not feeding
-the driven ``E_z(2w) = -P_z(2w) / (eps0 eps_zz(2w))`` back into the polarisation.
+nonlinear index equivalent to the self-phase the forward model omits: the driven
+``E_z(2w) = -P_z(2w) / (eps0 eps_zz(2w))`` (the longitudinal part) and the driven
+backward harmonic waves (the cascade part), both mixing back into the pump.
 
 Independent references. The closed form of the ``chi_zxx``-only case of section 4.6,
 written out here; the Maxwell slab reference (``tests/oracles/crystal_slab.py``),
-which keeps the feedback and no projection; and a time-domain construction for a
-general tensor and orientation, which forms both polarisations with
+which keeps the feedback and the backward waves and projects nothing, less the
+forward coupled waves of the same crystal (written out here: the forward model's
+plane-wave limit, whose own cascade the route keeps); and a time-domain construction
+for a general tensor and orientation, which forms both polarisations with
 :func:`~solprop.nonlinear.quadratic.quadratic_polarisation` on time samples, takes
 their phasors by FFT and projects with :func:`~solprop.crystal.source_map`, so that it
-never uses the contraction ``D_z``, the Kleinman symmetry of the back-mixing, or a
-hand-written phasor factor.
+never uses the contractions ``D_z`` and ``G_m``, the Kleinman symmetry of the
+back-mixing, or a hand-written phasor factor.
 
 Tolerances of class R (``docs/dev/testing.md`` section 3) unless a test says
 otherwise. ``_BRANCH_ROUNDING`` follows ``tests/crystal/test_crystal_branches.py``:
@@ -32,6 +35,8 @@ import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from optmat.solid.models.registry import default_model
+from scipy.integrate import solve_ivp
 
 from bounds import assert_within, gamma
 from builders import (
@@ -53,6 +58,7 @@ from solprop.crystal import (
 )
 from solprop.exceptions import CrystalError
 from solprop.nonlinear.quadratic import quadratic_polarisation
+from solprop.physdata import OptmatGlass
 from solprop.physdata.glasses import GlassIndex
 
 _OMEGA = 2.0 * math.pi * C / 1e-6
@@ -69,21 +75,25 @@ _BRANCH_ROUNDING = gamma(64)
 def _branch_bound(medium: CrystalMedium, orientation: CrystalOrientation) -> float:
     """Return the relative rounding bound of the index at ``q = 0``.
 
-    The index is a square of ``D_z``, itself quadratic in the branch field: four times
-    the field's relative error ``_BRANCH_ROUNDING ||K|| / gap`` (with ``||K||`` of
-    order the largest index times ``omega / c`` at ``q = 0``), plus ``gamma(16)`` for
-    the contraction, the division and the test's own arithmetic.
+    The longitudinal part is a square of ``D_z``, itself quadratic in the branch
+    field: four times the field's relative error ``_BRANCH_ROUNDING ||K|| / gap``
+    (with ``||K||`` of order the largest index times the frequency over ``c`` at
+    ``q = 0``), plus ``gamma(16)`` for the contraction, the division and the test's
+    own arithmetic. The cascade part's ``G_m^2`` adds twice the harmonic branch
+    field's error, so the larger of the two conditions enters six times.
     """
-    branches = forward_branches(
-        medium.permittivity_lab(np.array(_OMEGA), orientation),
-        np.array(_OMEGA),
-        np.array(0.0),
-        np.array(0.0),
-        separation_margin=_SEPARATION_MARGIN,
-    )
-    largest = float(np.max(branches.k_z))
-    gap = float(branches.k_z[0] - branches.k_z[1])
-    return 4.0 * _BRANCH_ROUNDING * largest / gap + gamma(16)
+    conditions = []
+    for omega in (_OMEGA, 2.0 * _OMEGA):
+        branches = forward_branches(
+            medium.permittivity_lab(np.array(omega), orientation),
+            np.array(omega),
+            np.array(0.0),
+            np.array(0.0),
+            separation_margin=_SEPARATION_MARGIN,
+        )
+        largest = float(np.max(branches.k_z))
+        conditions.append(largest / float(branches.k_z[0] - branches.k_z[1]))
+    return 6.0 * _BRANCH_ROUNDING * max(conditions) + gamma(16)
 
 
 _ZXX_INDICES = ((1.50, 1.53), (1.45, 1.47), (1.55, 1.60))
@@ -125,11 +135,16 @@ def test_feedback_index_matches_the_closed_form_of_the_zxx_only_case():
     n_x, epsilon_zz = _ZXX_INDICES[0][0], _ZXX_INDICES[2][1] ** 2
     expected = -(gamma_zxx**2) / (2.0 * n_x**2 * EPS0 * C * epsilon_zz)
     bound = _branch_bound(medium, orientation)
-    assert index.shape == (2,)
-    assert_within(index[0], expected, bound, what="x branch")
+    assert all(part.shape == (2,) for part in index)
+    assert_within(index.total[0], expected, bound, what="x branch")
+    assert_within(index.longitudinal[0], expected, bound, what="x, longitudinal")
     # The y branch's e_x is zero up to the eigensolver's rounding, so its D_z and the
     # index are of order that rounding squared relative to the x branch's.
-    assert abs(index[1]) <= bound**2 * abs(expected)
+    assert abs(index.total[1]) <= bound**2 * abs(expected)
+    # G = (0, 0, gamma / 2) / n_x lies along z and both harmonic branches lie in the
+    # xy plane (a diagonal permittivity at q = 0): no cascade, beyond the branch
+    # fields' rounding squared.
+    assert np.all(np.abs(index.cascade) <= bound**2 * abs(expected))
 
 
 def test_feedback_index_matches_the_slab_reference():
@@ -158,9 +173,14 @@ def test_feedback_index_matches_the_slab_reference():
     # The slab is given the medium's own permittivities, so both sides see one crystal.
     permittivity_1 = medium.permittivity_lab(np.array(_OMEGA), orientation)
     permittivity_2 = medium.permittivity_lab(np.array(2.0 * _OMEGA), orientation)
+    # The tensor drives no harmonic wave here (G along z), so the cascade part is
+    # zero to the branch fields' rounding squared, and the total is the longitudinal
+    # part: V-N9's agreement, unchanged.
+    rounding = _branch_bound(medium, orientation)
+    assert abs(index.cascade[0]) <= rounding**2 * abs(index.total[0])
     # |a|^2 such that the expected phase (w / c) n2 (eps0 c |a|^2 / 2) L is -1e-4.
     amplitude = math.sqrt(
-        target_phase / (-(_OMEGA / C) * index[0] * 0.5 * EPS0 * C * length)
+        target_phase / (-(_OMEGA / C) * index.total[0] * 0.5 * EPS0 * C * length)
     )
     result = solve_slab(
         permittivity_1=permittivity_1,
@@ -173,7 +193,7 @@ def test_feedback_index_matches_the_slab_reference():
         incident=np.array([amplitude, 0.0]),
     )
     intensity = 0.5 * EPS0 * C * amplitude**2
-    expected = (_OMEGA / C) * index[0] * intensity * length
+    expected = (_OMEGA / C) * index.total[0] * intensity * length
     phase = np.angle(result.forward[0, -1, 0] / amplitude)
     # As in the slab oracle's test: the closed form drops relative corrections of
     # order phase / (k L) ~ 2e-6 and the solver puts ~1e-10 rad on 1e-4 rad; 1e-3
@@ -183,14 +203,16 @@ def test_feedback_index_matches_the_slab_reference():
 
 
 def test_feedback_index_scales_as_the_square_of_the_tensor():
-    # SEP 8 section 4.6: the omitted term is of order gamma^2 / eps_zz. The index is
-    # per d: a tensor given as chi2 = 2 d gives the same value.
+    # SEP 8 section 4.6: both omitted terms are of order d^2. Doubling d is exact in
+    # binary floating point and doubles every product it enters (d_lab, G, G_m), so
+    # each part is exactly four times the base: a part linear in d would be twice it.
+    # The index is per d: a tensor given as chi2 = 2 d gives the same value.
     rng = np.random.default_rng(8)
     d = random_kleinman_tensor(rng)
     orientation = CrystalOrientation.from_wave_normal(0.6, 0.3, 0.2)
 
-    def medium_of(tensor, form: Literal["d", "chi2"] = "d") -> CrystalMedium:
-        return CrystalMedium(
+    def index_of(tensor, form: Literal["d", "chi2"] = "d"):
+        medium = CrystalMedium(
             permittivity=(
                 constant_index(1.60),
                 constant_index(1.60),
@@ -201,45 +223,27 @@ def test_feedback_index_scales_as_the_square_of_the_tensor():
             source="a test tensor",
             symmetry_tolerance=1e-12,
         )
-
-    def index_of(tensor, form: Literal["d", "chi2"] = "d"):
         return longitudinal_feedback_index(
-            medium_of(tensor, form),
-            orientation,
-            omega=_OMEGA,
-            separation_margin=_SEPARATION_MARGIN,
+            medium, orientation, omega=_OMEGA, separation_margin=_SEPARATION_MARGIN
         )
 
     base = index_of(d)
-    # Both sides share the branch fields (d does not enter them), so what differs is
-    # the rounding of d (one per entry) and of the contraction D_z = sum_i d_i p_i.
-    # That error is relative to sum_i |d_i| |p_i|, not to |D_z|, which may cancel:
-    # the dot product's condition number sum_i |d_i p_i| / |D_z| multiplies it. The
-    # index is D_z squared (twice the relative error), and each side carries it.
-    medium = medium_of(d)
-    branches = forward_branches(
-        medium.permittivity_lab(np.array(_OMEGA), orientation),
-        np.array(_OMEGA),
-        np.array(0.0),
-        np.array(0.0),
-        separation_margin=_SEPARATION_MARGIN,
-    )
-    x, y, z = branches.electric
-    products = np.stack([x * x, y * y, z * z, 2.0 * y * z, 2.0 * x * z, 2.0 * x * y])
-    row = medium.d_lab(orientation)[2]
-    condition = (np.abs(row) @ np.abs(products)) / np.abs(row @ products)
-    bound = 4.0 * gamma(16) * condition * np.abs(9.0 * base)
-    assert_within(
-        index_of(3.0 * d), 9.0 * base, bound, elementwise=True, what="scaled tensor"
-    )
+    # A tensor off the principal planes drives both parts.
+    assert np.all(base.longitudinal < 0.0) and np.all(base.cascade < 0.0)
+    doubled = index_of(2.0 * d)
+    for name, part in base._asdict().items():
+        assert np.array_equal(getattr(doubled, name), 4.0 * part), name
     # Halving a chi2 tensor is exact in binary floating point: the same tensor, so
-    # the same index to the last bit.
-    assert np.array_equal(index_of(2.0 * d, form="chi2"), base)
+    # the same index, and the same parts, to the last bit.
+    as_chi2 = index_of(2.0 * d, form="chi2")
+    for name, part in base._asdict().items():
+        assert np.array_equal(getattr(as_chi2, name), part), name
 
 
 def test_feedback_index_does_not_depend_on_the_roll_angle():
-    # SEP 8 sections 4.1 and 4.6: turning the laboratory x and y about z leaves eps_zz
-    # and the z row's contraction with each branch field unchanged.
+    # SEP 8 sections 4.1 and 4.6: turning the laboratory x and y about z leaves eps_zz,
+    # the z row's contraction with each branch field, and each G_m (a scalar product
+    # of vectors that turn together) unchanged.
     rng = np.random.default_rng(12)
     medium = uniaxial_medium(1.66, 1.55, random_kleinman_tensor(rng))
     reference_orientation = CrystalOrientation.from_wave_normal(0.5, 0.4, 0.0)
@@ -257,7 +261,10 @@ def test_feedback_index_does_not_depend_on_the_roll_angle():
         )
         # Per branch, so the order of the branches is tested too; each side carries
         # the bound.
-        assert_within(index, reference, 2.0 * bound, what=f"psi = {psi}")
+        for name, part in reference._asdict().items():
+            assert_within(
+                getattr(index, name), part, 2.0 * bound, what=f"{name}, psi = {psi}"
+            )
 
 
 @settings(deadline=None)
@@ -268,8 +275,9 @@ def test_feedback_index_does_not_depend_on_the_roll_angle():
     psi=st.floats(0.0, 2.0 * math.pi),
 )
 def test_feedback_index_is_never_positive(seed, theta, phi, psi):
-    # SEP 8 section 4.6: the omitted self-phase is -w |a|^2 D_z^2 / (c eps_zz), so the
-    # index is never positive. A uniaxial crystal 0.2 rad or more from its optic axis.
+    # SEP 8 section 4.6: the omitted self-phase is -w |a|^2 D_z^2 / (c eps_zz) plus
+    # -w |a|^2 G_m^2 / (2 c (n_1 + n_2m)), so neither part is ever positive. A
+    # uniaxial crystal 0.2 rad or more from its optic axis.
     medium = uniaxial_medium(
         1.66, 1.55, random_kleinman_tensor(np.random.default_rng(seed))
     )
@@ -277,29 +285,38 @@ def test_feedback_index_is_never_positive(seed, theta, phi, psi):
     index = longitudinal_feedback_index(
         medium, orientation, omega=_OMEGA, separation_margin=_SEPARATION_MARGIN
     )
-    assert np.all(np.isfinite(index))
-    assert np.all(index <= 0.0)
+    for part in index:
+        assert np.all(np.isfinite(part))
+        assert np.all(part <= 0.0)
 
 
 def test_feedback_index_matches_a_time_domain_construction():
     # SEP 8 sections 4.2, 4.4 and 4.6 for a general tensor and orientation: the pump
-    # E(t) = Re[a e_j exp(-i w t)], its P(t) by quadratic_polarisation, the phasor of
-    # P_z at 2w by FFT, the driven E_z(2w) of section 4.2 at q = 0, the total field's
-    # P(t) again, its phasor at w (only the cross term lands there), and the branch
-    # drive a' = i S P from the source map. The phase rate Re(S P / a) is
-    # (w / c) n2 I with I = eps0 c |a|^2 / 2.
+    # E(t) = Re[a e_j exp(-i w t)], its P(t) by quadratic_polarisation, the phasor
+    # P(2w) by FFT, and the two driven fields at 2w: the longitudinal E_z(2w) =
+    # -P_z(2w) / (eps0 eps_zz(2w)) of section 4.2 at q = 0, and the backward harmonic
+    # waves' locked fields -(e_m . P(2w)) e_m / (2 eps0 (n_1 + n_2m)), the particular
+    # solution of the backward amplitude equation (the function's Notes; e_m and n_2m
+    # from forward_branches at 2w, the backward branch at q = 0 having the same field
+    # and index). Then the total field's P(t) again, its phasor at w (only the cross
+    # term lands there), and the branch drive a' = i S P from the source map. The
+    # phase rate Re(S P / a) is (w / c) n2 I with I = eps0 c |a|^2 / 2. Each driven
+    # field enters the cross term linearly, so each part is formed alone.
     rng = np.random.default_rng(3)
     medium = biaxial_medium(1.52, 1.60, 1.70, random_kleinman_tensor(rng))
     orientation = CrystalOrientation(random_rotation(rng))
     index = longitudinal_feedback_index(
         medium, orientation, omega=_OMEGA, separation_margin=_SEPARATION_MARGIN
     )
-    branches = forward_branches(
-        medium.permittivity_lab(np.array(_OMEGA), orientation),
-        np.array(_OMEGA),
-        np.array(0.0),
-        np.array(0.0),
-        separation_margin=_SEPARATION_MARGIN,
+    branches, harmonics = (
+        forward_branches(
+            medium.permittivity_lab(np.array(omega), orientation),
+            np.array(omega),
+            np.array(0.0),
+            np.array(0.0),
+            separation_margin=_SEPARATION_MARGIN,
+        )
+        for omega in (_OMEGA, 2.0 * _OMEGA)
     )
     epsilon_zz = medium.permittivity_lab(np.array(2.0 * _OMEGA), orientation)[2, 2]
     d = medium.d_lab(orientation)
@@ -307,24 +324,250 @@ def test_feedback_index_matches_a_time_domain_construction():
     samples = 16
     phase = 2.0 * np.pi * np.arange(samples) / samples
     # The construction is exact at any amplitude (the field is a sum of two tones and
-    # P is quadratic); 1e12 V/m makes the driven E_z(2w) of the pump's order, so that
+    # P is quadratic); 1e12 V/m makes the driven fields of the pump's order, so that
     # the cross term in bin 1 does not cancel against much larger products.
     amplitude = 1e12 * np.exp(0.7j)
-    expected = np.empty(2)
+    intensity = 0.5 * EPS0 * C * abs(amplitude) ** 2
+    expected = {"longitudinal": np.empty(2), "cascade": np.empty(2)}
     for branch in range(2):
         pump = np.outer(np.exp(-1j * phase), amplitude * branches.electric[:, branch])
         pump_only = quadratic_polarisation(d, np.real(pump))
         harmonic = 2.0 * np.fft.ifft(pump_only, axis=0)[2]
-        driven_z = -harmonic[2] / (EPS0 * epsilon_zz)
-        driven = np.outer(np.exp(-2j * phase), driven_z * np.eye(3)[2])
-        total = quadratic_polarisation(d, np.real(pump + driven))
-        fundamental = 2.0 * np.fft.ifft(total, axis=0)[1]
-        rate = ((source_map(branches)[branch] @ fundamental) / amplitude).real
-        intensity = 0.5 * EPS0 * C * abs(amplitude) ** 2
-        expected[branch] = rate / ((_OMEGA / C) * intensity)
+        pump_index = branches.k_z[branch] * C / _OMEGA
+        backward = np.zeros(3, dtype=complex)
+        for m in range(2):
+            field = harmonics.electric[:, m]
+            harmonic_index = harmonics.k_z[m] * C / (2.0 * _OMEGA)
+            backward -= (
+                (field @ harmonic)
+                * field
+                / (2.0 * EPS0 * (pump_index + harmonic_index))
+            )
+        driven_fields = {
+            "longitudinal": -harmonic[2] / (EPS0 * epsilon_zz) * np.eye(3)[2],
+            "cascade": backward,
+        }
+        for name, driven_field in driven_fields.items():
+            driven = np.outer(np.exp(-2j * phase), driven_field)
+            total = quadratic_polarisation(d, np.real(pump + driven))
+            fundamental = 2.0 * np.fft.ifft(total, axis=0)[1]
+            rate = ((source_map(branches)[branch] @ fundamental) / amplitude).real
+            expected[name][branch] = rate / ((_OMEGA / C) * intensity)
     # The FFT route adds its own few tens of roundings to the branch bound.
     bound = _branch_bound(medium, orientation) + gamma(64)
-    assert_within(index, expected, bound, what="time-domain construction")
+    for name, part in expected.items():
+        assert_within(getattr(index, name), part, bound, what=name)
+    summed = expected["longitudinal"] + expected["cascade"]
+    assert_within(index.total, summed, bound, what="total")
+
+
+_PAIRS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+"""The contracted column of each index pair, (xx, yy, zz, yz, xz, xy)."""
+
+_BBO_ANGLES = (math.radians(29.2256), math.radians(75.0))
+"""Type I phase matching of 800 nm in optmat's BBO, and an azimuth off the planes."""
+
+_BBO_OMEGA = 2.0 * math.pi * C / 800e-9
+"""The pump of the BBO cases, rad/s."""
+
+
+def _bbo_medium(d: np.ndarray) -> CrystalMedium:
+    """Return a crystal with optmat's BBO indices and the model tensor `d`, m/V."""
+    ordinary, extraordinary = (
+        OptmatGlass.from_model(default_model("BBO", axis=axis)) for axis in "oe"
+    )
+    return CrystalMedium.uniaxial(
+        ordinary=ordinary,
+        extraordinary=extraordinary,
+        chi2=d,
+        form="d",
+        source="a model tensor",
+        symmetry_tolerance=1e-12,
+    )
+
+
+def _three_m_tensor() -> np.ndarray:
+    """Return the 3m-form model tensor: d22 = 1, d31 = d15 = 0.1 pm/V, d33 = 0."""
+    d22, d31, d15 = 1e-12, 0.1e-12, 0.1e-12
+    d = np.zeros((3, 6))
+    d[0, 4], d[0, 5] = d15, -d22
+    d[1, 0], d[1, 1], d[1, 3] = -d22, d22, d15
+    d[2, 0], d[2, 1] = d31, d31
+    return d
+
+
+def _full_tensor(d: np.ndarray) -> np.ndarray:
+    """Return ``d_ijk``, symmetric in its last pair, from its contracted form."""
+    tensor = np.zeros((3, 3, 3))
+    for column, (j, k) in enumerate(_PAIRS):
+        tensor[:, j, k] = tensor[:, k, j] = d[:, column]
+    return tensor
+
+
+def _omitted_phase(medium, orientation, branch, *, target, length):
+    """Return the slab's phase less the forward waves', and what the parts predict.
+
+    The pump of `branch` alone, its amplitude set so that the total index predicts a
+    phase of `target` rad over `length`. The slab keeps everything; the forward
+    coupled waves (pump and harmonic forward branches, ``a' = i w / (2 eps0 c) e . P``
+    for each, with ``P(2w) = eps0 d E E`` and ``P(w) = 2 eps0 d E^* E(2w)`` on the
+    forward fields, ``E_z`` included) are the forward model's plane-wave limit, whose
+    own cascade the route keeps. Their difference is what the index estimates.
+
+    The prediction: the longitudinal part is local, its phase ``(w / c) n2 I L``.
+    The cascade part is the backward waves' steady state, locked to the pump, less
+    their end transient: no backward wave enters at ``z = L``, so ``b_m(L) = 0`` and
+    the first-order phase is ``-(w / c)^2 G_m^2 |a|^2 [L - sin(K L) / K] / K`` with
+    ``K = 2 k_1 + k_2m``, whose ``L / K`` term is ``(w / c) n2_cascade I L``.
+    Returns the omitted phase, the predicted one, and the index.
+    """
+    omega = _BBO_OMEGA
+    index = longitudinal_feedback_index(
+        medium, orientation, omega=omega, separation_margin=_SEPARATION_MARGIN
+    )
+    permittivity = [
+        medium.permittivity_lab(np.array(frequency), orientation)
+        for frequency in (omega, 2.0 * omega)
+    ]
+    pump, harmonic = (
+        forward_branches(
+            epsilon,
+            np.array(frequency),
+            np.array(0.0),
+            np.array(0.0),
+            separation_margin=_SEPARATION_MARGIN,
+        )
+        for epsilon, frequency in zip(permittivity, (omega, 2.0 * omega), strict=True)
+    )
+    d = medium.d_lab(orientation)
+    amplitude = math.sqrt(
+        target / ((omega / C) * index.total[branch] * 0.5 * EPS0 * C * length)
+    )
+    incident = np.zeros(2)
+    incident[branch] = amplitude
+    # The solver's tolerance does not limit the result: 1e-10 gives the same phase
+    # to the digits compared.
+    slab = solve_slab(
+        permittivity_1=permittivity[0],
+        permittivity_2=permittivity[1],
+        d=d,
+        omega=omega,
+        k_x=0.0,
+        k_y=0.0,
+        length=length,
+        incident=incident,
+        tolerance=1e-8,
+    )
+    tensor = _full_tensor(d)
+
+    def rates(z, state):
+        a = state[:2] + 1j * state[2:4]
+        b = state[4:6] + 1j * state[6:8]
+        first = pump.electric @ (a * np.exp(1j * pump.k_z * z))
+        second = harmonic.electric @ (b * np.exp(1j * harmonic.k_z * z))
+        p_2 = EPS0 * np.einsum("ijk,j,k->i", tensor, first, first)
+        p_1 = 2.0 * EPS0 * np.einsum("ijk,j,k->i", tensor, first.conj(), second)
+        da = 1j * omega / (2.0 * EPS0 * C) * (pump.electric.T @ p_1)
+        db = 1j * 2.0 * omega / (2.0 * EPS0 * C) * (harmonic.electric.T @ p_2)
+        da, db = da * np.exp(-1j * pump.k_z * z), db * np.exp(-1j * harmonic.k_z * z)
+        return np.concatenate([da.real, da.imag, db.real, db.imag])
+
+    start = np.zeros(8)
+    start[branch] = amplitude
+    forward = solve_ivp(
+        rates, (0.0, length), start, method="DOP853", rtol=1e-12, atol=1e-14 * amplitude
+    ).y[:, -1]
+    omitted = np.angle(slab.forward[0, -1, branch] / amplitude) - np.angle(
+        (forward[branch] + 1j * forward[2 + branch]) / amplitude
+    )
+    intensity = 0.5 * EPS0 * C * amplitude**2
+    predicted = (omega / C) * index.total[branch] * intensity * length
+    driven = d @ _voigt(pump.electric[:, branch])
+    for m in range(2):
+        mismatch = 2.0 * pump.k_z[branch] + harmonic.k_z[m]
+        coupling = (omega / C) ** 2 * (harmonic.electric[:, m] @ driven) ** 2
+        predicted += coupling * amplitude**2 * math.sin(mismatch * length) / mismatch**2
+    return omitted, predicted, index
+
+
+def _voigt(field: np.ndarray) -> np.ndarray:
+    """Return the contracted products of a field, a mixed pair counted twice."""
+    x, y, z = field
+    return np.array([x * x, y * y, z * z, 2.0 * y * z, 2.0 * x * z, 2.0 * x * y])
+
+
+# The next order. Beyond the first order in the intensity the slab and the forward
+# waves differ by cross terms of the forward conversion with the omitted fields,
+# relative to the result about the forward cascade's own phase: measured 3.3e-5 and
+# 6.9e-5 (branches 0, 1) at a 1 urad target, 9.9e-5 and 2.1e-4 at 3 urad, 3.3e-4 and
+# 6.9e-4 at 10 urad, linear in the intensity; the slab's tolerance (1e-8 to 1e-10)
+# changes none of these digits. Without the end transient written out the residual
+# is 5.5e-4 to 6.0e-4 at 1 urad: the end transient of the slab limits that form.
+_TARGET = -1e-6
+_NEXT_ORDER = 2e-4
+
+
+@pytest.mark.medium  # two slab solves with backward waves: 1.4 s measured
+def test_feedback_index_with_its_cascade_matches_the_slab_on_a_3m_tensor():
+    # SEP 8 section 4.6: the 3m-form model tensor with optmat's BBO indices at type I
+    # 800 nm phase matching, phi = 75 deg, q = 0, where the cascade part is 3.2 times
+    # the longitudinal one on the slow branch. Each part against the calculation
+    # written out here: D_z and G_m from the full tensor and the branch fields of
+    # forward_branches, the longitudinal part -2 D_z^2 / (eps0 c eps_zz(2w)) and the
+    # cascade -sum_m G_m^2 / (eps0 c (n_1 + n_2m)); then the total against the slab.
+    medium = _bbo_medium(_three_m_tensor())
+    orientation = CrystalOrientation.from_wave_normal(*_BBO_ANGLES)
+    pump, harmonic = (
+        forward_branches(
+            medium.permittivity_lab(np.array(omega), orientation),
+            np.array(omega),
+            np.array(0.0),
+            np.array(0.0),
+            separation_margin=_SEPARATION_MARGIN,
+        )
+        for omega in (_BBO_OMEGA, 2.0 * _BBO_OMEGA)
+    )
+    tensor = _full_tensor(medium.d_lab(orientation))
+    epsilon_zz = medium.permittivity_lab(np.array(2.0 * _BBO_OMEGA), orientation)[2, 2]
+    for branch in range(2):
+        omitted, predicted, index = _omitted_phase(
+            medium, orientation, branch, target=_TARGET, length=5.25e-6
+        )
+        field = pump.electric[:, branch]
+        driven = np.einsum("ijk,j,k->i", tensor, field, field)
+        longitudinal = -2.0 * driven[2] ** 2 / (EPS0 * C * epsilon_zz)
+        pump_index = pump.k_z[branch] * C / _BBO_OMEGA
+        cascade = -sum(
+            (harmonic.electric[:, m] @ driven) ** 2
+            / (EPS0 * C * (pump_index + harmonic.k_z[m] * C / (2.0 * _BBO_OMEGA)))
+            for m in range(2)
+        )
+        # Rounding: the branch fields' and the contractions' (class R, as above),
+        # with no near cancellation in this case.
+        bound = 1e-12
+        assert_within(index.longitudinal[branch], longitudinal, bound, what="long.")
+        assert_within(index.cascade[branch], cascade, bound, what="cascade")
+        assert index.total[branch] == index.longitudinal[branch] + index.cascade[branch]
+        assert_within(omitted, predicted, _NEXT_ORDER, what=f"slab, branch {branch}")
+    # The record's measured ratio on the slow branch, total over longitudinal: 4.1550.
+    slow = longitudinal_feedback_index(
+        medium, orientation, omega=_BBO_OMEGA, separation_margin=_SEPARATION_MARGIN
+    )
+    assert slow.total[0] / slow.longitudinal[0] == pytest.approx(4.155, abs=5e-4)
+
+
+@pytest.mark.medium  # a slab solve with backward waves: 0.7 s measured
+@pytest.mark.parametrize("seed", [11, 12, 13])
+def test_feedback_index_with_its_cascade_matches_the_slab_on_random_tensors(seed):
+    # SEP 8 section 4.6 on Kleinman tensors of every symmetry, with optmat's BBO
+    # indices at the 3m case's orientation, the slow branch.
+    medium = _bbo_medium(random_kleinman_tensor(np.random.default_rng(seed)))
+    orientation = CrystalOrientation.from_wave_normal(*_BBO_ANGLES)
+    omitted, predicted, index = _omitted_phase(
+        medium, orientation, 0, target=_TARGET, length=5.25e-6
+    )
+    assert index.cascade[0] < 0.0
+    assert_within(omitted, predicted, _NEXT_ORDER, what=f"slab, seed {seed}")
 
 
 def test_feedback_index_refuses_a_second_harmonic_outside_the_models_range():

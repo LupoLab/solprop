@@ -302,10 +302,10 @@ print(report)
 ```
 
 - **Feedback index**, m²/W, one per forward branch, slow first: an estimate of the
-  self-phase the forward model omits ([below](#longitudinal-feedback)), at the grid's
-  reference wavelength. It leaves out the backward-harmonic cascade, a term of the same
-  sign that can be several times larger, so in magnitude it is a lower bound on the
-  omitted $2\omega$ self-phase of the branch at $\mathbf q=0$, not an error bar.
+  $2\omega$ self-phase the forward model omits ([below](#longitudinal-feedback)), at the
+  grid's reference wavelength, the longitudinal feedback plus the backward-harmonic
+  cascade; the **feedback parts** give each. An estimate at normal incidence, not an
+  error bar.
 - **Degeneracy cone**: a half-angle from laboratory $z$, the lesser of the grid term and
   the mask term; each optic axis's least angle from $z$ over the band samples and its
   clearance after `angular_margin`; each branch's reach under the mask; and, to clear the
@@ -337,27 +337,31 @@ samples off the mask.
 
 ### Longitudinal feedback
 
-The polarisation is evaluated on the linear field. The driven longitudinal field,
-$E_z=-P_z/(\varepsilon_0\varepsilon_{zz})$, is not fed back into it, and the run omits the
-self-phase that feedback makes (§4.6). The route does not include it
-([#1008](https://github.com/LupoLab/solprop/issues/1008)); the report estimates it:
+The polarisation is evaluated on the linear field, and only the forward branches are
+kept. Two fields the harmonic polarisation drives are therefore not fed back into it:
+the longitudinal field $E_z=-P_z/(\varepsilon_0\varepsilon_{zz})$ and the backward
+harmonic waves; the run omits the self-phase their mixing back makes (§4.6). The route
+does not include the longitudinal feedback
+([#1008](https://github.com/LupoLab/solprop/issues/1008)); the report estimates both:
 
-- **It leaves out the backward-harmonic cascade**, a term of the same order that the
-  forward model also drops. On a model tensor of the 3m form in BBO at the measured
-  type I and type II angles that term is 0.8 to 56 times the reported index, and for one
-  checked type I case the two together were 4.15 times the reported value. The index can
-  therefore understate the forward model's omitted phase severalfold or more, and far
-  more where the longitudinal drive is small: in magnitude it is a lower bound on the
-  omitted $2\omega$ self-phase at $\mathbf q=0$, not an error bar; the cross terms and
-  $\mathbf q\ne0$ are not covered by that statement. With the cascade added, the estimate agreed with an exact slab reference to
-  1.5e-3 over 22 tensors at $\mathbf q=0$ and 800 nm.
-- The **feedback index** is the $2\omega$ part only: at normal incidence, for one branch
-  carrying the whole pump at the reference wavelength, with the harmonic driven but not
-  converted. It is an omitted local index, not the material's Kerr $n_2$, and it does
-  not depend on whether the tensor was given as $d$ or $\chi^{(2)}$. It excludes the
-  cross terms between the branches and the feedback on the harmonic.
+- The **feedback index** includes the **backward-harmonic cascade**: it is the sum of
+  the longitudinal part, $-2D_z^2/(\varepsilon_0c\,\varepsilon_{zz}(2\omega))$, and the
+  cascade part, $-\sum_mG_m^2/(\varepsilon_0c\,(n_1+n_{2,m}))$, with $G_m$ the
+  harmonic polarisation of the pump branch projected on the harmonic branch $m$; the
+  report prints each part. The two have the same sign. On a model tensor of the 3m form
+  in BBO the cascade part was 0.8 to 56 times the longitudinal part at the measured
+  type I and type II angles; at type I phase matching of 800 nm ($\theta=29.2256°$,
+  $\phi=75°$) the total is 4.155 times the longitudinal part on the slow branch.
+- It is an **estimate at normal incidence**, not an error bar: for one branch carrying
+  the whole pump at the reference wavelength, with the harmonic driven but not
+  converted, and the backward waves in their steady state (within about a wavelength of
+  the exit face they are not). It is an omitted local index, not the material's Kerr
+  $n_2$, and it does not depend on whether the tensor was given as $d$ or $\chi^{(2)}$.
+  It omits the cross terms between the branches, the feedback on the harmonic and
+  $\mathbf q\ne0$.
 - The **rectified part**, from $E_z$ at zero frequency, adds
-  $2\varepsilon_{zz}(2\omega)/\varepsilon_{zz}(0)$ times the index, with the same sign.
+  $2\varepsilon_{zz}(2\omega)/\varepsilon_{zz}(0)$ times the longitudinal part, with the
+  same sign.
   The report evaluates it only when `static_permittivity_zz` is given: the laboratory
   $zz$ static permittivity in the run's orientation, lattice response included, which the
   optical models do not give. It assumes an open circuit at zero frequency ($D_z=0$, as
@@ -371,6 +375,12 @@ self-phase that feedback makes (§4.6). The route does not include it
   Phase 0 the omitted rate at $\chi^{(2)}=1$ pm/V and 10 GW/cm² was 1.9–2.5e-5 rad/mm for
   that case, and at most 3.0e-5 rad/mm over 300 random symmetric tensors in one uniaxial
   geometry; four times larger at $d=1$ pm/V (§4.6).
+- Against the same slab less the forward coupled waves (whose own cascade the route
+  keeps), on the 3m-form tensor above and on random symmetric tensors in BBO at
+  $\mathbf q=0$, 800 nm and a phase of 1e-6 rad, the total agrees to 7e-5 relative or
+  better once the backward waves' end transient is written out, the rest being the next
+  order in the intensity; without that transient, the steady-state estimate agreed to
+  1.5e-3 over 22 tensors.
 
 ### No noise
 

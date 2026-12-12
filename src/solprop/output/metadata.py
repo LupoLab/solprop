@@ -716,9 +716,10 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "longitudinal_feedback_n2": (
         "m^2/W",
-        "the nonlinear index equivalent to the longitudinal feedback the forward model "
-        "omits, per branch (slow, fast) at normal incidence, shape (2,) (SEP 8 "
-        "section 4.6); empty when it could not be formed",
+        "the nonlinear index equivalent to the 2 omega self-phase the forward model "
+        "omits, the longitudinal feedback plus the backward-harmonic cascade, per "
+        "branch (slow, fast) at normal incidence, shape (2,) (SEP 8 section 4.6); "
+        "empty when it could not be formed",
     ),
     "longitudinal_feedback_refused": (
         _TEXT,

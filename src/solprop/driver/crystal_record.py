@@ -119,11 +119,15 @@ def _feedback(
     omega: float,
     separation_margin: float,
 ) -> dict[str, object]:
-    """Return the longitudinal-feedback estimate at `omega`, or why it has none."""
+    """Return the omitted 2 omega self-phase estimate at `omega`, or why it has none.
+
+    The total the construction report gives: the longitudinal part plus the
+    backward-harmonic cascade.
+    """
     try:
         n2 = longitudinal_feedback_index(
             medium, orientation, omega=omega, separation_margin=separation_margin
-        )
+        ).total
     except CrystalError as refusal:
         return {
             "longitudinal_feedback_omega": omega,
@@ -351,8 +355,8 @@ def crystal_record(
       ``transverse_rate`` ``(n_columns,)``, 1/m (power rates);
     - ``flux_convention`` (``"equal-flux"``) and ``field_units`` (``"V/m"``);
     - ``longitudinal_feedback_omega``, rad/s, and ``longitudinal_feedback_n2``,
-      m²/W, ``(2,)``, from
-      :func:`~solprop.crystal.feedback.longitudinal_feedback_index`, or ``None`` with
+      m²/W, ``(2,)``, the total (longitudinal part plus backward-harmonic cascade)
+      of :func:`~solprop.crystal.feedback.longitudinal_feedback_index`, or ``None`` with
       ``longitudinal_feedback_refused`` the reason, as when ``2 omega`` lies outside
       a model's range;
     - ``synthesis``: the full frequency axis ``omega`` (rad/s), ``n_t``, ``dt`` (s),

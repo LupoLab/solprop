@@ -16,8 +16,9 @@ optic axes, with the cutoff fraction and the spacing that would clear the neares
 with those numbers, and :func:`cutoff_fraction_for_angle` turns a chosen wave-normal
 angle into the cutoff fraction that sets the cone to it, over the same band samples.
 :func:`crystal_report` (``Simulation.crystal_report``) gives what
-construction found: the longitudinal-feedback estimate and its limit, the cone, the
-band, the launch and, on request, the phase-matching angles (SEP 8 sections 4.6, 5.4
+construction found: the estimate of the omitted 2 omega self-phase (the longitudinal
+feedback and the backward-harmonic cascade) and its limit, the cone, the band, the
+launch and, on request, the phase-matching angles (SEP 8 sections 4.6, 5.4
 and 5.6). Layer D of ``docs/dev/architecture.md`` section 3.
 """
 
@@ -735,29 +736,27 @@ Those of :func:`~solprop.crystal.phase_matching.crystal_phase_matching`.
 """
 
 _FEEDBACK_LIMIT: Final = (
-    "The 2 omega part only of the self-phase the forward model omits by not feeding "
-    "the driven E_z(2 omega) = -P_z(2 omega) / (eps0 eps_zz(2 omega)) back into the "
-    "polarisation (SEP 8 section 4.6).\n"
-    "It holds at normal incidence (q = 0), for one branch carrying the whole pump at "
-    "the reference wavelength, with the harmonic driven but not converted.\n"
+    "The index is the 2 omega self-phase the forward model omits, at normal incidence "
+    "(q = 0), for one branch carrying the whole pump at the reference wavelength, "
+    "with the harmonic driven but not converted (SEP 8 section 4.6).\n"
+    "It is the sum of two parts: the driven E_z(2 omega) = -P_z(2 omega) / (eps0 "
+    "eps_zz(2 omega)) mixing back (longitudinal), and the driven backward harmonic "
+    "waves mixing back (cascade).\n"
+    "It is an estimate, not an error bar.\n"
     "A negative value lowers the branch's index (self-defocusing).\n"
-    "It leaves out the backward-harmonic cascade, a term of the same order and sign "
-    "that the forward model also drops (0.8 to 56 times this index on a 3m-form "
-    "model tensor with BBO indices at the tested phase-matching angles): in "
-    "magnitude it is a lower bound on the omitted 2 omega self-phase of the branch "
-    "at q = 0, not an error bar.\n"
     "Not included: the cross terms between the branches, the feedback on the "
-    "harmonic, and "
+    "harmonic, q other than zero, and "
 )
-"""What every feedback note states, one sentence a line: the limit of the estimate."""
+"""What every feedback note states, one short sentence a line, so that the printed
+report keeps each whole: the limit of the estimate."""
 
 _RECTIFIED_CONDITIONS: Final = (
     "The rectified part assumes an open circuit (D_z = 0) at zero frequency, as in "
-    "an isolated slab, and mixes through the optical tensor, so any ionic part of the "
-    "quasi-static (electro-optic) response is left out: the optical tensor holds the "
-    "electronic response alone.\n"
+    "an isolated slab.\n"
+    "It mixes through the optical tensor, which holds the electronic response alone: "
+    "any ionic part of the quasi-static (electro-optic) response is left out.\n"
 )
-"""The conditions of the rectified part."""
+"""The conditions of the rectified part, one sentence a line."""
 
 _FEEDBACK_MANUAL: Final = (
     "\nThe manual's crystal page compares the estimate with the Maxwell slab "
@@ -777,17 +776,17 @@ class CrystalReport(Displayed):
     Attributes
     ----------
     feedback_index : tuple of float or None
-        The longitudinal-feedback estimate of each forward branch, slow first, m^2/W
-        (:func:`~solprop.crystal.feedback.longitudinal_feedback_index` at the grid's
-        reference wavelength): the ``2 omega`` part of the self-phase the forward
-        model omits, at normal incidence. It excludes the rectified field, the cross
-        terms between the branches, the feedback on the harmonic and the
-        backward-harmonic cascade, a term of the same order and sign that the
-        forward model also drops (0.8 to 56 times the index on a 3m-form model
-        tensor with BBO indices at the tested phase-matching angles): in magnitude
-        it is a lower bound on the omitted ``2 omega`` self-phase of the branch at
-        ``q = 0``, not an error bar.
-        ``None`` where the estimate cannot be formed, `feedback_note` saying why.
+        The estimate of the ``2 omega`` self-phase the forward model omits, as the
+        nonlinear index of each forward branch, slow first, m^2/W
+        (:func:`~solprop.crystal.feedback.longitudinal_feedback_index`'s total at the
+        grid's reference wavelength): the longitudinal feedback plus the
+        backward-harmonic cascade, at normal incidence. An estimate, not an error
+        bar; it excludes the rectified field, the cross terms between the branches,
+        the feedback on the harmonic and ``q`` other than zero. ``None`` where the
+        estimate cannot be formed, `feedback_note` saying why.
+    feedback_parts : tuple of tuple of float or None
+        The two parts of `feedback_index`, ``(longitudinal, cascade)``, each
+        ``(slow, fast)`` in m^2/W; ``None`` with it.
     feedback_wavelength : float
         The pump wavelength of the estimate, m: the grid's reference wavelength.
     feedback_note : str
@@ -796,9 +795,9 @@ class CrystalReport(Displayed):
         eps_zz(0)`` evaluated when the static permittivity was stated, and saying
         that it was not evaluated otherwise.
     rectified_factor : float or None
-        ``2 eps_zz(2 omega) / eps_zz(0)``, the rectified field's index over
-        `feedback_index` (same sign), from the stated static permittivity; ``None``
-        when none was stated or the estimate has none.
+        ``2 eps_zz(2 omega) / eps_zz(0)``, the rectified field's index over the
+        longitudinal part of `feedback_parts` (same sign), from the stated static
+        permittivity; ``None`` when none was stated or the estimate has none.
     cone : ConeReport
         The degeneracy cone, its terms, each optic axis's least angle from ``z``
         over the band samples and its clearance, each branch's reach under the
@@ -840,6 +839,7 @@ class CrystalReport(Displayed):
     """
 
     feedback_index: tuple[float, float] | None
+    feedback_parts: tuple[tuple[float, float], tuple[float, float]] | None
     feedback_wavelength: float
     feedback_note: str
     rectified_factor: float | None
@@ -882,6 +882,7 @@ class CrystalReport(Displayed):
                 f"{_feedback_text(self.feedback_index)} (slow, fast) at "
                 f"{engineering(self.feedback_wavelength, 'm')}",
             ),
+            ("feedback parts", _parts_text(self.feedback_parts)),
             ("feedback note", self.feedback_note),
             (
                 "degeneracy cone",
@@ -952,6 +953,19 @@ def _feedback_text(index: tuple[float, float] | None) -> str:
         return "not evaluated"
     # Adding 0.0 turns a negative zero into 0, which would print "-0".
     return f"{index[0] + 0.0:.4g}, {index[1] + 0.0:.4g} m^2/W"
+
+
+def _parts_text(
+    parts: tuple[tuple[float, float], tuple[float, float]] | None,
+) -> str:
+    """Return the longitudinal and cascade parts of the feedback estimate, m^2/W."""
+    if parts is None:
+        return "not evaluated"
+    longitudinal, cascade = parts
+    return (
+        f"longitudinal {_feedback_text(longitudinal)}; backward-harmonic cascade "
+        f"{_feedback_text(cascade)} (slow, fast)"
+    )
 
 
 def _least_clearance(cone: ConeReport) -> float:
@@ -1056,7 +1070,7 @@ def crystal_report(
 
     Notes
     -----
-    The feedback estimate's sign, re-derived by eliminating the longitudinal field.
+    The longitudinal part's sign, re-derived by eliminating the longitudinal field.
     With ``chi_zxx = chi_xzx = chi_xxz = gamma`` and an ``x``-polarised pump at
     ``q = 0``, ``D_z = 0`` gives ``E_z = -P_z / (eps0 eps_zz)`` with ``P_z = eps0
     gamma E_x^2``, and ``P_x = 2 eps0 gamma E_x E_z = -2 eps0 gamma^2 E_x^3 /
@@ -1064,9 +1078,11 @@ def crystal_report(
     Kerr term of ``chi3 = -2 gamma^2 / eps_zz``, of index
     ``3 chi3 / (4 n_x^2 eps0 c) = -3 gamma^2 / (2 n_x^2 eps0 c eps_zz)``. The
     ``2 omega`` part of that is ``-gamma^2 / (2 n_x^2 eps0 c eps_zz)``, the
-    reported value, and the rest, twice it, the rectified part: negative, so
-    self-defocusing, and ``2 eps_zz(2 omega) / eps_zz(0)`` at equal
-    permittivities.
+    reported longitudinal part, and the rest, twice it, the rectified part:
+    negative, so self-defocusing, and ``2 eps_zz(2 omega) / eps_zz(0)`` at equal
+    permittivities. That tensor drives no harmonic wave at ``q = 0``, so its cascade
+    part is zero; :func:`~solprop.crystal.feedback.longitudinal_feedback_index`
+    derives the cascade part in general.
 
     Examples
     --------
@@ -1105,7 +1121,10 @@ def crystal_report(
     (0.0, 0.4)
     >>> report.admitted_share, report.phase_matching is None
     (1.0, True)
-    >>> "2 omega part only" in report.feedback_note
+    >>> longitudinal, cascade = report.feedback_parts  # each (slow, fast), m^2/W
+    >>> report.feedback_index[0] == longitudinal[0] + cascade[0]
+    True
+    >>> "not an error bar" in report.feedback_note
     True
     """
     spec = simulation.crystal
@@ -1118,13 +1137,14 @@ def crystal_report(
     static = _checked_static(static_permittivity_zz)
     arguments = None if phase_matching is None else _phase_matching(phase_matching)
     grid = simulation.grid
-    index, note, factor = _feedback(spec, grid, static)
+    index, parts, note, factor = _feedback(spec, grid, static)
     tables = crystal_tables_of(simulation.translate().route)
     assert tables is not None  # a crystal simulation translates to the crystal route
     active = build_masks(grid).active_mask
     admitted = np.asarray(tables.admitted)[:, active]
     return CrystalReport(
         feedback_index=index,
+        feedback_parts=parts,
         feedback_wavelength=float(grid.reference_wavelength),
         feedback_note=note,
         rectified_factor=factor,
@@ -1187,8 +1207,13 @@ def _phase_matching(given: object) -> dict[str, Any]:
 
 def _feedback(
     spec: CrystalSpec, grid: TimeGrid, static: float | None
-) -> tuple[tuple[float, float] | None, str, float | None]:
-    """Return the feedback estimate, its note and the rectified factor.
+) -> tuple[
+    tuple[float, float] | None,
+    tuple[tuple[float, float], tuple[float, float]] | None,
+    str,
+    float | None,
+]:
+    """Return the feedback estimate, its two parts, its note and the rectified factor.
 
     The estimate is the record's (taken at the grid's reference frequency); a refusal
     of it (a harmonic outside a model's range) is its note's reason.
@@ -1206,33 +1231,31 @@ def _feedback(
             f"Not evaluated: {refusal}.\n{_FEEDBACK_LIMIT}the rectified field "
             f"E_z(0).{_FEEDBACK_MANUAL}"
         )
-        return None, note, None
+        return None, None, note, None
+    total, longitudinal, cascade = ((float(part[0]), float(part[1])) for part in index)
     harmonic = float(
         spec.medium.permittivity_lab(np.array(2.0 * omega), spec.orientation)[2, 2]
     )
     note = (
         f"{_FEEDBACK_LIMIT}the rectified field E_z(0), of the same sign and "
-        f"2 eps_zz(2 omega) / eps_zz(0) = {2.0 * harmonic:.6g} / eps_zz(0) times this "
-        "value.\n"
+        f"2 eps_zz(2 omega) / eps_zz(0) = {2.0 * harmonic:.6g} / eps_zz(0) times the "
+        "longitudinal part.\n"
     )
     if static is None:
         note += (
             "eps_zz(0) is the static permittivity, lattice response included, which "
-            "the medium's optical models do not give: the rectified part was not "
-            "evaluated (state static_permittivity_zz). The two longitudinal parts "
-            "together exceed twice this value where eps_zz(0) < 2 eps_zz(2 omega); "
-            "the cross terms and the feedback on the harmonic are in neither.\n"
+            "the medium's optical models do not give.\n"
+            "The rectified part was not evaluated: state static_permittivity_zz.\n"
             f"{_RECTIFIED_CONDITIONS.rstrip()}{_FEEDBACK_MANUAL}"
         )
-        return (float(index[0]), float(index[1])), note, None
+        return total, (longitudinal, cascade), note, None
     factor = 2.0 * harmonic / static
     note += (
-        f"With the stated eps_zz(0) = {static!r} the factor is {factor:.6g}, so the "
-        f"2 omega and rectified parts together are {1.0 + factor:.6g} times this "
-        "value; the cross terms and the feedback on the harmonic are in neither.\n"
+        f"With the stated eps_zz(0) = {static!r} the factor is {factor:.6g}: the "
+        "rectified part is that many times the longitudinal part.\n"
         f"{_RECTIFIED_CONDITIONS.rstrip()}{_FEEDBACK_MANUAL}"
     )
-    return (float(index[0]), float(index[1])), note, factor
+    return total, (longitudinal, cascade), note, factor
 
 
 def _least_birefringence(spec: CrystalSpec, grid: TimeGrid) -> float:
@@ -1251,16 +1274,16 @@ def _least_birefringence(spec: CrystalSpec, grid: TimeGrid) -> float:
 
 def _construction_summary(spec: CrystalSpec, grid: TimeGrid) -> str:
     """Return the line logged at construction: the feedback, the cone, the clearance."""
-    index, _, _ = _feedback(spec, grid, None)
+    index, _, _, _ = _feedback(spec, grid, None)
     cone = cone_report(
         spec.medium, spec.orientation, grid, spec.space, thresholds=spec.thresholds
     )
     wavelength = engineering(grid.reference_wavelength, "m")
     return (
-        f"longitudinal-feedback index {_feedback_text(index)} (slow, fast; the "
-        f"2 omega part at normal incidence, at {wavelength}, without the "
-        "backward-harmonic cascade: in magnitude a lower bound, not an error bar; "
-        f"see the report's note), degeneracy cone {_angle(cone.cone)}, least "
+        f"omitted 2 omega self-phase index {_feedback_text(index)} (slow, fast; "
+        f"longitudinal feedback plus backward-harmonic cascade at normal incidence, at "
+        f"{wavelength}: an estimate, not an error bar; see the report's note), "
+        f"degeneracy cone {_angle(cone.cone)}, least "
         f"optic-axis clearance {_angle(_least_clearance(cone))} after angular_margin "
         f"{spec.thresholds.angular_margin!r} rad"
     )

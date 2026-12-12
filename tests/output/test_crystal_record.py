@@ -705,14 +705,14 @@ def test_crystal_record_medium_frame_labels_and_feedback():
         [-math.sin(0.4), 0.0, math.cos(0.4)],
         atol=4 * np.finfo(float).eps,  # three rounded trigonometric products
     )
-    # The frame's frequency, by default, and the closed form of SEP 8 section 4.6.
+    # The frame's frequency, by default, and the estimate's total (SEP 8 section 4.6).
     omega = 2.0 * math.pi * C / FRAME.wavelength  # type: ignore[operator]
     assert record["longitudinal_feedback_omega"] == omega
     assert np.array_equal(
         record["longitudinal_feedback_n2"],
         longitudinal_feedback_index(
             MEDIUM, ORIENTATION, omega=omega, separation_margin=1e-3
-        ),
+        ).total,
     )
     assert record["longitudinal_feedback_refused"] is None
     assert record["flux_convention"] == "equal-flux"

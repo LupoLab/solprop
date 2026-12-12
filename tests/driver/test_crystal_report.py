@@ -166,12 +166,12 @@ def _band(grid: FieldGrid = GRID, samples: int = 16) -> np.ndarray:
     return np.linspace(float(np.min(omega)), float(np.max(omega)), samples)
 
 
-# --- the longitudinal feedback (section 4.6) -------------------------------------
+# --- the omitted 2w self-phase (section 4.6) -------------------------------------
 
 
 def test_report_feedback_matches_closed_form():
-    # SEP 8 sections 4.6 and 5.6: the report's estimate is the closed form the record
-    # keeps, at the grid's reference wavelength, for each branch.
+    # SEP 8 sections 4.6 and 5.6: the report's estimate is the total the record
+    # keeps, at the grid's reference wavelength, for each branch, with its two parts.
     simulation = _zxx()
     report = simulation.crystal_report()
     crystal = simulation.crystal
@@ -182,10 +182,19 @@ def test_report_feedback_matches_closed_form():
         omega=OMEGA,
         separation_margin=TEST_THRESHOLDS.separation_margin,
     )
-    assert report.feedback_index == (float(expected[0]), float(expected[1]))
+    assert report.feedback_index == tuple(map(float, expected.total))
+    assert report.feedback_parts == (
+        tuple(map(float, expected.longitudinal)),
+        tuple(map(float, expected.cascade)),
+    )
     assert report.feedback_wavelength == 1e-6
     record = crystal_route.record(crystal, simulation.translate(), simulation.grid)
-    assert np.array_equal(np.asarray(record["longitudinal_feedback_n2"]), expected)
+    assert np.array_equal(
+        np.asarray(record["longitudinal_feedback_n2"]), expected.total
+    )
+    # This tensor drives no harmonic wave at q = 0: the cascade part is zero to the
+    # branch fields' rounding squared, so the total is the closed form below.
+    assert np.all(np.abs(expected.cascade) <= 1e-24 * np.abs(expected.total[0]))
     # The section 4.6 closed form: e_x = x / sqrt(n_x) at equal flux, so the x
     # (slow) branch has n2 = -gamma^2 / (2 n_x^2 eps0 c eps_zz(2w)). The branch field
     # carries gamma(64) times its condition number ||K|| / gap, about n_z / (n_x -
@@ -199,23 +208,24 @@ def test_report_feedback_matches_closed_form():
 
 
 def test_report_feedback_note_states_the_rectified_factor():
-    # SEP 8 section 4.6: the estimate is the 2w part only; the rectified field adds
-    # 2 eps_zz(2w) / eps_zz(0) times it, of the same sign. eps_zz(0) is a static
-    # permittivity the optical models cannot give: stated, the factor is computed;
-    # not stated, the note says the rectified part was not evaluated.
+    # SEP 8 section 4.6: the estimate is the longitudinal part plus the cascade; the
+    # rectified field adds 2 eps_zz(2w) / eps_zz(0) times the longitudinal part, of
+    # the same sign. eps_zz(0) is a static permittivity the optical models cannot
+    # give: stated, the factor is computed; not stated, the note says the rectified
+    # part was not evaluated.
     simulation = _zxx()
     plain = simulation.crystal_report()
     assert plain.rectified_factor is None
-    assert "the rectified part was not evaluated" in plain.feedback_note
+    assert "The rectified part was not evaluated" in plain.feedback_note
     harmonic_zz = float(_zxx_medium().principal_permittivity(np.array(2.0 * OMEGA))[2])
     assert f"= {2.0 * harmonic_zz:.6g} / eps_zz(0)" in plain.feedback_note
-    for words in ("2 omega part only", "normal incidence", "self-defocusing", "V-N9"):
+    for words in ("normal incidence", "self-defocusing", "V-N9", "q other than zero"):
         assert words in plain.feedback_note
-    # The backward-harmonic cascade, of the same order and sign, is named as left
-    # out: the index bounds the omitted 2 omega self-phase from below in magnitude.
+    # The note says what the index includes, and that it is an estimate.
     flat_note = " ".join(plain.feedback_note.split())
-    for words in ("backward-harmonic cascade", "lower bound", "not an error bar"):
+    for words in ("backward harmonic waves", "longitudinal", "not an error bar"):
         assert words in flat_note
+    assert "lower bound" not in flat_note
     # The value is the medium's tensor, in whatever form it was given; the rectified
     # part's conditions are those SEP 8's Part III records.
     assert "Kerr-like" not in plain.feedback_note
@@ -229,9 +239,8 @@ def test_report_feedback_note_states_the_rectified_factor():
     )
     assert f"the factor is {stated.rectified_factor:.6g}" in stated.feedback_note
     flat = " ".join(stated.feedback_note.split())
-    together = 1.0 + 2.0 * harmonic_zz / static
-    assert f"2 omega and rectified parts together are {together:.6g}" in flat
-    assert "the cross terms and the feedback on the harmonic are in neither" in flat
+    assert "the rectified part is that many times the longitudinal part" in flat
+    assert "Not included: the cross terms between the branches" in flat
     assert "whole omitted" not in flat
     assert "open circuit (D_z = 0)" in flat
     assert stated.feedback_index == plain.feedback_index
@@ -241,9 +250,11 @@ def test_report_feedback_note_states_the_rectified_factor():
     # (w / c) (1 + factor) n2 I L, I = eps0 c |a|^2 / 2. As in the slab oracle's own
     # tests the closed form drops relative corrections of order phase / (k L), with
     # coefficients up to about two (four allowed here), and the solver's tolerance
-    # puts 1e-10 rad on the phase: about 9e-6 in all. Measured: 3.06e-6.
-    assert stated.feedback_index is not None and stated.rectified_factor is not None
-    total = (1.0 + stated.rectified_factor) * stated.feedback_index[0]
+    # puts 1e-10 rad on the phase: about 9e-6 in all. Measured: 3.06e-6. The
+    # cascade part is zero here (no harmonic wave is driven).
+    assert stated.feedback_parts is not None and stated.rectified_factor is not None
+    longitudinal = stated.feedback_parts[0][0]
+    total = (1.0 + stated.rectified_factor) * longitudinal
     length, target_phase = 5.25e-6, 1e-4
     amplitude = math.sqrt(
         target_phase / (-(OMEGA / C) * total * 0.5 * EPS0 * C * length)
@@ -274,11 +285,12 @@ def test_report_feedback_note_states_the_rectified_factor():
     # carries the branch bound of the closed-form test; the factor two roundings.
     equal = simulation.crystal_report(static_permittivity_zz=harmonic_zz)
     assert equal.rectified_factor == pytest.approx(2.0, rel=gamma(2), abs=0.0)
-    assert equal.feedback_index is not None
+    assert equal.feedback_parts is not None
     n_x = ZXX_INDICES[0][0]
     kerr = -3.0 * ZXX_GAMMA**2 / (2.0 * n_x**2 * EPS0 * C * harmonic_zz)
     bound = 4.0 * gamma(64) * 1.60 / (1.50 - 1.45) + gamma(16)
-    assert_within(3.0 * equal.feedback_index[0], kerr, bound, what="instantaneous")
+    longitudinal = equal.feedback_parts[0][0]
+    assert_within(3.0 * longitudinal, kerr, bound, what="instantaneous")
 
 
 def test_report_feedback_not_evaluated_names_the_reason(caplog):
@@ -302,10 +314,12 @@ def test_report_feedback_not_evaluated_names_the_reason(caplog):
         )
     report = simulation.crystal_report(static_permittivity_zz=4.0)
     assert report.feedback_index is None and report.rectified_factor is None
+    assert report.feedback_parts is None
     assert report.feedback_note.startswith("Not evaluated: the second harmonic")
-    assert "2 omega part only" in report.feedback_note
+    assert "not an error bar" in report.feedback_note
     assert "feedback index not evaluated" in repr(report)
-    assert "longitudinal-feedback index not evaluated" in caplog.text
+    assert "feedback parts:" in str(report)
+    assert "self-phase index not evaluated" in caplog.text
 
 
 def test_report_prints_a_zero_feedback_index_without_a_sign(caplog):
@@ -322,9 +336,35 @@ def test_report_prints_a_zero_feedback_index_without_a_sign(caplog):
     assert report.feedback_index == (0.0, 0.0)
     assert "feedback index 0, 0 m^2/W" in repr(report)
     assert "0, 0 m^2/W (slow, fast)" in str(report)
+    assert "longitudinal 0, 0 m^2/W; backward-harmonic cascade 0, 0" in str(report)
     assert "-0" not in repr(report)
-    assert "longitudinal-feedback index 0, 0 m^2/W" in caplog.text
-    assert "backward-harmonic cascade" in caplog.text
+    assert "-0, " not in str(report) and "-0 m" not in str(report)
+    assert "self-phase index 0, 0 m^2/W" in caplog.text
+    assert "longitudinal feedback plus backward-harmonic cascade" in caplog.text
+
+
+@pytest.mark.parametrize("static", [None, 4.0])
+def test_report_prints_every_sentence_of_the_feedback_note_whole(static):
+    # The printed block wraps a line over at most four lines and cuts the rest: the
+    # note keeps one short sentence a line, so that str(report) shows each whole.
+    report = _zxx().crystal_report(static_permittivity_zz=static)
+    printed = " ".join(str(report).split())
+    for sentence in report.feedback_note.split("\n"):
+        assert " ".join(sentence.split()) in printed, sentence
+    assert "..." not in printed
+    # Key words of each sentence.
+    for words in (
+        "omits, at normal incidence (q = 0)",
+        "the driven backward harmonic waves mixing back (cascade)",
+        "It is an estimate, not an error bar.",
+        "lowers the branch's index (self-defocusing)",
+        "times the longitudinal part.",
+        "open circuit (D_z = 0) at zero frequency",
+        "holds the electronic response alone",
+        "any ionic part of the quasi-static (electro-optic) response is left out",
+        "Maxwell slab reference (SEP 8 section 7, V-N9)",
+    ):
+        assert words in printed, words
 
 
 def test_report_refuses_phase_matching_that_is_not_a_mapping():
@@ -869,7 +909,8 @@ def test_report_shown_at_construction(caplog):
     assert f"{report.feedback_index[0]:.4g}, {report.feedback_index[1]:.4g} m^2/W" in (
         message
     )
-    assert "2 omega part at normal incidence" in message
+    assert "longitudinal feedback plus backward-harmonic cascade" in message
+    assert "not an error bar" in message
     assert f"degeneracy cone {report.cone.cone:.4g} rad" in message
     assert f"clearance {report.cone.axes[0][3]:.4g} rad" in message
 

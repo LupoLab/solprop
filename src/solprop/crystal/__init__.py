@@ -77,8 +77,9 @@ object that is not a medium, an orientation or a table of branches) may raise
   length (sections 4.7 and 5.4).
 - **The omitted feedback**: :mod:`~solprop.crystal.feedback`,
   :func:`~solprop.crystal.feedback.longitudinal_feedback_index`, the nonlinear index
-  equivalent to the longitudinal feedback the forward model omits, per branch at normal
-  incidence (sections 4.6 and 5.6).
+  equivalent to the ``2 omega`` self-phase the forward model omits, per branch at
+  normal incidence: the longitudinal feedback plus the backward-harmonic cascade, each
+  part given (:class:`~solprop.crystal.feedback.FeedbackIndex`; sections 4.6 and 5.6).
 - **The thresholds and the frame**: :mod:`~solprop.crystal.thresholds`,
   :class:`~solprop.crystal.thresholds.CrystalThresholds`, every threshold of SEP 8
   Appendix E a run's translation uses, each stated by the caller, with the keywords
@@ -107,7 +108,7 @@ from solprop.crystal.branches import (
     masked_branches,
     source_map,
 )
-from solprop.crystal.feedback import longitudinal_feedback_index
+from solprop.crystal.feedback import FeedbackIndex, longitudinal_feedback_index
 from solprop.crystal.frame import CrystalFrame, frame_group_delay
 from solprop.crystal.gauge import (
     GAUGE_RULE,
@@ -163,6 +164,7 @@ __all__ = [
     "CrystalOrientation",
     "CrystalThresholds",
     "DegeneracyKeywords",
+    "FeedbackIndex",
     "ForwardBranches",
     "GaugeKeywords",
     "LabelRule",
