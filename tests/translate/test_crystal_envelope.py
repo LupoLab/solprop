@@ -21,13 +21,19 @@ from bounds import EPS, assert_within, fft_bound
 from envelope_grids import active_bins, parity_tolerance, state_map, twin_envelope_grid
 from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.pulses import GaussianPulse
+from solprop.translate.crystal_assembly import kerr_support_refusal
 from solprop.translate.crystal_envelope import (
     LATTICE_TOLERANCE,
     QUALIFIED_COLLAR_FRACTION,
+    CarrierLattice,
+    _rule_holds,
     carrier_lattice,
     carrier_samples,
     collar_qualifies,
+    envelope_support_refusal,
+    kerr_harmonics_on_band,
     moved_grid,
+    skipped_terms,
 )
 
 NINE = list(
@@ -237,3 +243,312 @@ def test_parity_tolerance_value():
     assert parity_tolerance(
         field, steps=8, stages=7, lipschitz=0.0, length=1e-4, r_collar=1e-12
     ) == pytest.approx(tolerance + 4e-12, rel=1e-12)
+
+
+# The temporal rules and the skip condition. The oracle builds the products with NumPy
+# alone: the real field Re(sum_k S_k exp(i k d_omega t)) on a real grid that holds
+# three times the highest bin, its exact quadratic and cubic products, and the
+# kernel's envelope formulas on an envelope grid of n samples (SEP 8 Appendix C.1):
+#   chi2: P_A = 1/2 Q(A, A) c + Q_s(A, A*) c*, Q(X, Y)_i = 2 d_iJ (X Y)_J (Voigt),
+#   Kerr: P_A = chi3/4 [s A c^2 + G + conj(G) c*^2], s = A.A, n = A.A*,
+#         G = s A* + 2 n A,
+# with c = exp(+i omega0 t) on the centred axis t_n = (n - n/2) T/n. An alias moves a
+# product by a multiple of n bins; the widest distance from a product's support to an
+# in-band bin is 2h - l (chi2: the sum reaches 2h, the difference -(h - l)) and 3h - l
+# (Kerr: the third harmonic reaches 3h, the doubly conjugated group l - 2h).
+
+_VOIGT = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+
+
+def _voigt(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """The six Voigt products of two (3, n) fields, off-diagonal ones doubled."""
+    return np.array([x[a] * y[b] * (1 if a == b else 2) for a, b in _VOIGT])
+
+
+def _real_products(spectra, bins, d, chi3, n_real):
+    """Exact in-band phasors of 2 d:EE + chi3 (E.E) E on a real grid of n_real.
+
+    E(t_n) = Re(sum_k S_k exp(2 pi i k (n - n_real/2) / n_real)); the phasor of bin k
+    is P_k with P(t) = Re(sum_k P_k exp(i k d_omega t)).
+    """
+    signs = (-1.0) ** bins
+    half = np.zeros((3, n_real // 2 + 1), dtype=complex)
+    half[:, bins] = 0.5 * n_real * signs * spectra
+    field = np.fft.irfft(half, n_real, axis=-1)
+    product = 2.0 * d @ _voigt(field, field)
+    product = product + chi3 * np.sum(field * field, axis=0) * field
+    return 2.0 / n_real * signs * np.fft.rfft(product, axis=-1)[:, bins]
+
+
+def _envelope_products(spectra, bins, m, n, d, chi3, *, harmonics=True):
+    """In-band phasors of the kernel's envelope products on n samples, carrier m."""
+    offsets = bins - m
+    signs = (-1.0) ** offsets
+    stored = np.zeros((3, n), dtype=complex)
+    stored[:, offsets % n] = n * signs * spectra
+    a = np.fft.ifft(stored, axis=-1)
+    carrier = np.exp(2j * np.pi * m * (np.arange(n) - n / 2) / n)
+    sym = np.real(_voigt(a, np.conj(a)))  # Re(A_j A_k*), off-diagonal doubled
+    out = 0.5 * (2.0 * d @ _voigt(a, a)) * carrier + (2.0 * d @ sym) * np.conj(carrier)
+    if chi3:
+        s = np.sum(a * a, axis=0)
+        g = s * np.conj(a) + 2.0 * np.sum(np.abs(a) ** 2, axis=0) * a
+        out = out + 0.25 * chi3 * g
+        if harmonics:
+            out = out + 0.25 * chi3 * s * a * carrier**2
+            out = out + 0.25 * chi3 * np.conj(g) * np.conj(carrier) ** 2
+    return signs * np.fft.fft(out, axis=-1)[:, offsets % n] / n
+
+
+def _in_band_departure(lowest, highest, m, n, order, *, harmonics=True):
+    """Normwise in-band departure of the envelope products from the real ones.
+
+    Two tones, at the band's edges l and h, with random complex vectors: the pair
+    the widest alias joins. Order 2 is chi2 alone (random d), order 3 Kerr alone.
+    Returns the departure and the oracle's real-grid size.
+    """
+    rng = np.random.default_rng(1000 * lowest + highest + m)
+    bins = np.arange(lowest, highest + 1)
+    spectra = np.zeros((3, bins.size), dtype=complex)
+    spectra[:, [0, -1]] = rng.standard_normal((3, 2)) + 1j * rng.standard_normal((3, 2))
+    d = rng.standard_normal((3, 6)) if order == 2 else np.zeros((3, 6))
+    chi3 = 0.7 if order == 3 else 0.0
+    n_real = 8 * (3 * highest + 8)
+    expected = _real_products(spectra, bins, d, chi3, n_real)
+    actual = _envelope_products(spectra, bins, m, n, d, chi3, harmonics=harmonics)
+    return np.linalg.norm(actual - expected) / np.linalg.norm(expected), n_real
+
+
+def _oracle_bound(n_real: int) -> float:
+    """Bound the oracle's rounding: four transforms (the real field and its product,
+    the envelope and its products) at the repository's fixed per-transform ladder
+    bound, set before any measurement and generous by design (measured 3e-16 to
+    4e-14, 1e-4 to 7e-3 of it). The aliases it separates from rounding are 0.07 or
+    more, so the slack costs no power to detect them."""
+    return 4 * fft_bound(n_real)
+
+
+ALIAS_FLOOR = 1e-2
+"""The least in-band departure asserted at a rule's equality: the alias of the
+edge tones lands on the band with a weight of order one (measured 0.1 to 1)."""
+
+RULE_BANDS = [
+    (20, 105, 48),  # the carrier inside the band, even bin
+    (20, 105, 49),  # inside, odd
+    (20, 105, 10),  # below the band, even
+    (20, 105, 111),  # above the band, odd
+    (7, 96, 49),  # odd 2h - l and 3h - l
+]
+"""(l, h, m): absolute band edges and carrier bin; every band has 3 l <= h, so the
+Kerr term keeps its harmonic groups."""
+
+
+@pytest.mark.parametrize("order", [2, 3])
+@pytest.mark.parametrize(("lowest", "highest", "m"), RULE_BANDS)
+def test_rule_at_equality_aliases_and_one_above_does_not(order, lowest, highest, m):
+    limit = order * highest - lowest
+    assert 3 * lowest <= highest  # premise: Kerr keeps its harmonic groups
+    at, n_real = _in_band_departure(lowest, highest, m, limit, order)
+    above, _ = _in_band_departure(lowest, highest, m, limit + 1, order)
+    assert at > ALIAS_FLOOR, f"n = {limit}: departure {at:.2e}"
+    assert above <= _oracle_bound(n_real), f"n = {limit + 1}: departure {above:.2e}"
+    assert not _rule_holds(limit, lowest, highest, order)
+    assert _rule_holds(limit + 1, lowest, highest, order)
+
+
+@pytest.mark.parametrize(
+    ("lowest", "highest"), [(20, 105), (7, 96), (40, 119), (100, 299)]
+)
+def test_rules_are_strict(lowest, highest):
+    for order in (2, 3):
+        limit = order * highest - lowest
+        assert not _rule_holds(limit, lowest, highest, order)
+        assert _rule_holds(limit + 1, lowest, highest, order)
+        assert not _rule_holds(limit - 1, lowest, highest, order)
+
+
+SKIP_BANDS = [
+    (40, 119, 80),  # 3l - h = 1: skipped
+    (40, 119, 81),
+    (40, 119, 30),  # carrier below the band
+    (40, 120, 80),  # 3l = h: the harmonics touch the band
+    (40, 120, 81),
+    (40, 121, 125),  # 3l < h; carrier above the band, odd
+    (100, 299, 200),
+    (100, 300, 201),
+]
+
+
+def _lattice(lowest: int, highest: int, m: int) -> CarrierLattice:
+    """A carrier lattice on bin m with the active band [lowest, highest]."""
+    return CarrierLattice(
+        mu=float(m),
+        bin=m,
+        lowest=float(lowest),
+        highest=float(highest),
+        on_lattice=True,
+    )
+
+
+@pytest.mark.parametrize(("lowest", "highest", "m"), SKIP_BANDS)
+def test_skipping_the_harmonic_groups_is_exact_iff_three_l_above_h(lowest, highest, m):
+    off_band = 3 * lowest > highest
+    assert kerr_harmonics_on_band(_lattice(lowest, highest, m)) is (not off_band)
+    # On a window that holds the full cubic, the skipped groups are the departure.
+    wide = 3 * highest - lowest + 1
+    departure, n_real = _in_band_departure(lowest, highest, m, wide, 3, harmonics=False)
+    if off_band:
+        assert departure <= _oracle_bound(n_real)
+        # With the groups skipped, the quadratic rule's window is enough for Kerr.
+        narrow = 2 * highest - lowest + 1
+        departure, _ = _in_band_departure(
+            lowest, highest, m, narrow, 3, harmonics=False
+        )
+        assert departure <= _oracle_bound(n_real)
+    else:
+        assert departure > ALIAS_FLOOR
+
+
+def test_harmonics_skip_condition():
+    assert not kerr_harmonics_on_band(_lattice(40, 119, 80))
+    assert kerr_harmonics_on_band(_lattice(40, 120, 80))
+    assert kerr_harmonics_on_band(_lattice(40, 121, 80))
+    # In absolute bins: with the offsets from the carrier the verdict would change.
+    assert not kerr_harmonics_on_band(_lattice(40, 119, 30))
+    assert kerr_harmonics_on_band(_lattice(40, 120, 125))
+
+    narrow = twin_envelope_grid(
+        FieldGrid.from_limits(1e-4, 800e-9, (700e-9, 900e-9), 1e-13)
+    )
+    lattice = carrier_lattice(narrow)
+    assert lattice.highest / lattice.lowest < 3
+    assert not kerr_harmonics_on_band(lattice)
+    assert skipped_terms(lattice, 5e-22) == (
+        "Kerr third-harmonic group",
+        "Kerr doubly conjugated group",
+    )
+    assert skipped_terms(lattice, 0.0) == ()
+    # With the groups skipped, a window between 2h - l = 96 and 3h - l = 155 runs Kerr.
+    assert (round(lattice.lowest), round(lattice.highest)) == (22, 59)
+    between = twin_envelope_grid(
+        FieldGrid.from_limits(1e-4, 800e-9, (700e-9, 900e-9), 1e-13), n_to=104
+    )
+    assert envelope_support_refusal(between, 5e-22, 0.45) is None
+    assert (
+        skipped_terms(carrier_lattice(twin_envelope_grid(_field_grid())), 5e-22) == ()
+    )
+
+
+def test_rule_through_a_grid():
+    field = _field_grid()
+    lattice = carrier_lattice(twin_envelope_grid(field))
+    assert (round(lattice.lowest), round(lattice.highest)) == (20, 105)
+    # 3h - l = 295 and 2h - l = 190.
+    assert (
+        envelope_support_refusal(twin_envelope_grid(field, n_to=348), 5e-22, 0.45)
+        is None
+    )
+    middle = twin_envelope_grid(field, n_to=232)
+    assert envelope_support_refusal(middle, 0.0, 0.6) is None
+    text = envelope_support_refusal(middle, 5e-22, 0.45)
+    assert text is not None
+    assert "232" in text
+    assert "295" in text
+    assert "EnvelopeGrid.from_limits(..., ffac=...)" in text
+    # The bounds subtract l: windows above 2h - l and 3h - l but not above 2h = 210
+    # and 3h = 315 pass.
+    assert (
+        envelope_support_refusal(twin_envelope_grid(field, n_t=200, n_to=200), 0.0, 0.6)
+        is None
+    )
+    assert (
+        envelope_support_refusal(
+            twin_envelope_grid(field, n_t=150, n_to=300), 5e-22, 0.45
+        )
+        is None
+    )
+    small = twin_envelope_grid(field, n_to=116)
+    text = envelope_support_refusal(small, 0.0, 0.6)
+    assert text is not None
+    assert "116" in text
+    assert "190" in text
+    assert "EnvelopeGrid.from_limits(..., ffac=...)" in text
+    assert "quadratic products" in text
+    assert "Kerr" not in text
+    # With Kerr present the quadratic rule, applied always, refuses first and names
+    # the cubic rule's bound as well.
+    both = envelope_support_refusal(small, 5e-22, 0.45)
+    assert both is not None
+    assert both.startswith(text.split("; build")[0])
+    assert "3 x 105 - 20 = 295" in both
+
+
+def test_rule_uses_absolute_bins():
+    field = _field_grid()
+    grids = [twin_envelope_grid(field, m=m, n_t=120, n_to=240) for m in (48, 60)]
+    lattices = [carrier_lattice(grid) for grid in grids]
+    assert [lattice.bin for lattice in lattices] == [48, 60]
+    # The lattice's edges carry the rounding of mu; they are the same bins.
+    for name in ("lowest", "highest"):
+        values = [getattr(lattice, name) for lattice in lattices]
+        assert values[0] == pytest.approx(values[1], abs=1e-12 * 105)
+    verdicts = [envelope_support_refusal(grid, 5e-22, 0.45) for grid in grids]
+    # 2h - l = 190 < 240 <= 295 = 3h - l: the Kerr rule refuses both alike.
+    assert all(verdict is not None and "295" in verdict for verdict in verdicts)
+    assert verdicts[0] == verdicts[1]
+
+
+def test_margin_refused_first():
+    field = _field_grid()
+    expected = kerr_support_refusal(field, 5e-22, 0.5)
+    assert expected is not None
+    assert expected.startswith("chi3 is")
+    # Refused first: on a window the temporal rules refuse as well.
+    small = twin_envelope_grid(field, n_to=116)
+    assert envelope_support_refusal(small, 5e-22, 0.5) == expected
+    text = envelope_support_refusal(small, 5e-22, 0.45)
+    assert text is not None
+    assert text != expected
+    # Without Kerr the one-half rule does not apply.
+    assert envelope_support_refusal(twin_envelope_grid(field), 0.0, 0.6) is None
+
+
+def test_default_grids():
+    grid = moved_grid(
+        EnvelopeGrid.from_limits(1e-4, 800e-9, (400e-9, 1000e-9), 1e-13, thg=True)
+    )
+    lattice = carrier_lattice(grid)
+    assert (grid.n_to, round(lattice.lowest), round(lattice.highest)) == (288, 20, 105)
+    assert envelope_support_refusal(grid, 0.0, 0.6) is None
+    text = envelope_support_refusal(grid, 5e-22, 0.45)
+    assert text is not None
+    assert "288" in text
+    assert "295" in text
+
+    wider = moved_grid(
+        EnvelopeGrid.from_limits(
+            1e-4, 800e-9, (400e-9, 1000e-9), 1e-13, thg=True, ffac=7.0
+        )
+    )
+    lattice = carrier_lattice(wider)
+    assert wider.n_to == 384
+    assert 3 * round(lattice.highest) - round(lattice.lowest) == 338
+    assert envelope_support_refusal(wider, 5e-22, 0.45) is None
+
+
+def test_rule_off_the_lattice_uses_the_real_bins():
+    limits = (400e-9, 1e-6)
+    grid = EnvelopeGrid.from_limits(1e-4, 1030e-9, limits, 1e-13, thg=True)
+    lattice = carrier_lattice(grid)
+    assert not lattice.on_lattice
+    assert grid.n_to > 3 * lattice.highest - lattice.lowest
+    assert envelope_support_refusal(grid, 5e-22, 0.45) is None
+    coarse = EnvelopeGrid.from_limits(1e-4, 1030e-9, limits, 1e-13, thg=True, ffac=2.0)
+    lattice = carrier_lattice(coarse)
+    assert not lattice.on_lattice
+    limit = 2 * lattice.highest - lattice.lowest
+    assert coarse.n_to == 128
+    assert limit == pytest.approx(185.635, abs=1e-3)
+    text = envelope_support_refusal(coarse, 0.0, 0.6)
+    assert text is not None
+    assert "185.635" in text

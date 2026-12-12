@@ -19,6 +19,12 @@ route needs to know and do about that:
   time axis, built from integers on a lattice grid.
 - :func:`collar_qualifies`: whether the grid's temporal collar is as wide as the case
   the move was measured on (section 4.9; Part II, Phase 0 report, measurement 3).
+- :func:`envelope_support_refusal`: whether the fine window holds the products without
+  aliasing them onto the band (sections 4.9, 4.10 and 6.7), and the transverse
+  one-half rule of a Kerr term.
+- :func:`kerr_harmonics_on_band` and :func:`skipped_terms`: whether the Kerr term's
+  two groups at ``+/- 2 omega0`` can reach the band, and the terms the route skips
+  when they cannot.
 
 **Conventions.** Kernel convention: the arrays hold ``E_a = A exp(+i omega0 t)``, the
 complex conjugate of the optics convention's carrier (``docs/dev/conventions.md``). The
@@ -32,13 +38,14 @@ sign is invisible at even ``m``.
 import dataclasses
 import math
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 import numpy as np
 from jaxtyping import Complex
 
 from solprop import fourier
 from solprop.constants import C
+from solprop.crystal.thresholds import CUBIC_PRODUCT_LIMIT
 from solprop.grid import EnvelopeGrid, _fft_order
 
 __all__ = [
@@ -48,7 +55,10 @@ __all__ = [
     "carrier_lattice",
     "carrier_samples",
     "collar_qualifies",
+    "envelope_support_refusal",
+    "kerr_harmonics_on_band",
     "moved_grid",
+    "skipped_terms",
 ]
 
 LATTICE_TOLERANCE: Final = 1e-9
@@ -69,6 +79,16 @@ each collar was ``(167.4 - 133.9) / 2 / 167.4 = 0.1000`` of the period (section 
 It is the measured value, deliberately not tied to
 :data:`~solprop.grid.DEFAULT_COLLAR_FRACTION`, so that a change of the grid's default
 cannot change what qualifies without a measurement."""
+
+KERR_HARMONIC_GROUPS: Final = (
+    "Kerr third-harmonic group",
+    "Kerr doubly conjugated group",
+)
+"""The names of the Kerr term's two groups at ``+2 omega0`` and ``-2 omega0``.
+
+The third-harmonic group ``(A.A) A c^2`` and the doubly conjugated group
+``conj(G) conj(c)^2`` of the envelope's cubic (section 4.10, Appendix C.1), named
+together by :func:`skipped_terms`."""
 
 _COLLAR_RTOL: Final = 1e-12
 """Relative slack on the collar comparison.
@@ -273,3 +293,224 @@ def collar_qualifies(grid: EnvelopeGrid) -> bool:
     least = QUALIFIED_COLLAR_FRACTION * grid.n_to * grid.dt_fine * (1.0 - _COLLAR_RTOL)
     collar = grid.t_collar
     return collar.width_low >= least and collar.width_high >= least
+
+
+def kerr_harmonics_on_band(lattice: CarrierLattice) -> bool:
+    """Return whether the Kerr term's ``+/- 2 omega0`` groups can reach the band.
+
+    In absolute bins, with ``l`` and ``h`` the lowest and highest active bins, the
+    third-harmonic group has the support ``[3 l, 3 h]`` and the doubly conjugated
+    group ``[l - 2 h, h - 2 l]`` (section 4.10). Both lie wholly off the band
+    ``[l, h]`` exactly when ``3 l > h``; then neither contributes to an active bin and
+    not evaluating them is exact. They skip together: each is off the band under the
+    same condition. At ``3 l = h`` both touch the band's edge.
+
+    Parameters
+    ----------
+    lattice : CarrierLattice
+        The grid's carrier lattice (:func:`carrier_lattice`).
+
+    Returns
+    -------
+    bool
+        False if ``3 l > h``: both groups lie off the band and may be skipped.
+
+    Examples
+    --------
+    >>> from solprop.translate.crystal_envelope import (
+    ...     CarrierLattice, kerr_harmonics_on_band,
+    ... )
+    >>> kerr_harmonics_on_band(CarrierLattice(80.0, 80, 40.0, 119.0, True))
+    False
+    >>> kerr_harmonics_on_band(CarrierLattice(80.0, 80, 40.0, 120.0, True))
+    True
+    """
+    return not 3.0 * lattice.lowest > lattice.highest
+
+
+def skipped_terms(lattice: CarrierLattice, chi3: float) -> tuple[str, ...]:
+    """Return the names of the product terms the route does not evaluate.
+
+    Only the Kerr term's two groups at ``+/- 2 omega0`` are ever skipped, together,
+    and only when their whole support is off the band (:func:`kerr_harmonics_on_band`).
+    No quadratic term is skipped: both lie off the band only when ``2 l > h``, which
+    no grid built by :meth:`~solprop.grid.EnvelopeGrid.from_limits` has (its active
+    band always spans more than a factor 2.2).
+
+    Parameters
+    ----------
+    lattice : CarrierLattice
+        The grid's carrier lattice (:func:`carrier_lattice`).
+    chi3 : float
+        The medium's Kerr coefficient, m^2/V^2; zero is no Kerr term.
+
+    Returns
+    -------
+    tuple of str
+        Empty, or ``("Kerr third-harmonic group", "Kerr doubly conjugated group")``.
+
+    Examples
+    --------
+    >>> from solprop.translate.crystal_envelope import CarrierLattice, skipped_terms
+    >>> lattice = CarrierLattice(80.0, 80, 40.0, 119.0, True)
+    >>> skipped_terms(lattice, 5e-22)
+    ('Kerr third-harmonic group', 'Kerr doubly conjugated group')
+    >>> skipped_terms(lattice, 0.0)
+    ()
+    """
+    if chi3 == 0.0 or kerr_harmonics_on_band(lattice):
+        return ()
+    return KERR_HARMONIC_GROUPS
+
+
+def envelope_support_refusal(
+    grid: EnvelopeGrid, chi3: float, product_margin: float
+) -> str | None:
+    """Return why the crystal route's products cannot run on an envelope grid, or None.
+
+    The fine envelope grid holds absolute bins modulo ``n_to``: a product at bin ``s``
+    lands on bin ``t`` of the band when ``s - t`` is a nonzero multiple of ``n_to``,
+    whatever the carrier. With ``l`` and ``h`` the lowest and highest active bins
+    (:func:`carrier_lattice`), the checks run in this order and the first that fails
+    is returned:
+
+    1. With a Kerr term (``chi3`` nonzero), the transverse one-half rule: the stated
+       product margin must lie below
+       :data:`~solprop.crystal.thresholds.CUBIC_PRODUCT_LIMIT` (section 6.7), in the
+       words of :func:`~solprop.translate.crystal_assembly.kerr_support_refusal`.
+    2. Always, the quadratic rule ``n_to > 2 h - l``: the sum frequencies reach
+       ``2 h`` and the difference frequencies ``-(h - l)``, each at most ``2 h - l``
+       from an active bin (sections 4.9 and 6.7).
+    3. With a Kerr term whose ``+/- 2 omega0`` groups can reach the band
+       (:func:`kerr_harmonics_on_band`), the cubic rule ``n_to > 3 h - l``: the third
+       harmonic reaches ``3 h`` and the doubly conjugated group ``l - 2 h``
+       (section 4.10). With those groups skipped, the Kerr term's remaining group
+       reaches ``2 l - h`` to ``2 h - l`` and asks only ``n_to > 2 (h - l)``, which
+       rule 2 implies since ``l > 0``.
+
+    The rules are strict: at equality the alias lands on the band's edge with a
+    weight of order one. On a grid on the lattice ``l`` and ``h`` are integers and the
+    rules are necessary and sufficient. Off the lattice they are real, the carrier is
+    not a bin shift and the products leak across all bins at the window's wrap, so
+    the rules are necessary, not sufficient.
+
+    Parameters
+    ----------
+    grid : EnvelopeGrid
+        The envelope grid, with at least one active bin.
+    chi3 : float
+        The medium's Kerr coefficient, m^2/V^2; zero is no Kerr term.
+    product_margin : float
+        The stated product margin, the transverse box's half-width over ``k_max``.
+
+    Returns
+    -------
+    str or None
+        The refusal's text, naming ``n_to``, the bound it fails and both bins, with
+        :meth:`EnvelopeGrid.from_limits(..., ffac=...)
+        <solprop.grid.EnvelopeGrid.from_limits>` as the control (starting
+        "insufficient temporal product support"), or the margin and the one-half rule;
+        ``None`` when every rule holds.
+
+    Examples
+    --------
+    >>> from solprop.grid import EnvelopeGrid
+    >>> from solprop.translate.crystal_envelope import (
+    ...     envelope_support_refusal, moved_grid,
+    ... )
+    >>> grid = moved_grid(
+    ...     EnvelopeGrid.from_limits(1e-4, 800e-9, (4e-7, 1e-6), 1e-13, thg=True)
+    ... )
+    >>> envelope_support_refusal(grid, 0.0, 0.6) is None
+    True
+    >>> print(envelope_support_refusal(grid, 5e-22, 0.45).split(";")[0])
+    insufficient temporal product support for the Kerr term (chi3 = 5e-22 m^2/V^2) \
+on an envelope grid: the fine window's n_to = 288 samples are not more than \
+3 x 105 - 20 = 295 bins
+    """
+    kerr = chi3 != 0.0
+    if kerr and product_margin >= CUBIC_PRODUCT_LIMIT:
+        return _margin_refusal(chi3, product_margin)
+    lattice = carrier_lattice(grid)
+    lowest, highest = lattice.lowest, lattice.highest
+    if lattice.on_lattice:
+        # Integers on the lattice: the edges carry only the rounding of mu.
+        lowest, highest = float(round(lowest)), float(round(highest))
+    harmonics = kerr and kerr_harmonics_on_band(lattice)
+    if not _rule_holds(grid.n_to, lowest, highest, 2):
+        return _temporal_refusal(grid.n_to, lowest, highest, 2, chi3, harmonics)
+    if harmonics and not _rule_holds(grid.n_to, lowest, highest, 3):
+        return _temporal_refusal(grid.n_to, lowest, highest, 3, chi3, harmonics)
+    return None
+
+
+def _rule_holds(n_to: int, lowest: float, highest: float, order: Literal[2, 3]) -> bool:
+    """Return whether ``n_to > order * highest - lowest``: strict, absolute bins."""
+    return n_to > order * highest - lowest
+
+
+def _bins(value: float) -> str:
+    """Write a bin count: an integer as such, a real one to three decimals."""
+    return f"{value:.0f}" if value == round(value) else f"{value:.3f}"
+
+
+def _temporal_refusal(  # noqa: PLR0917 - the rule's inputs, in order
+    n_to: int,
+    lowest: float,
+    highest: float,
+    order: Literal[2, 3],
+    chi3: float,
+    harmonics: bool,
+) -> str:
+    """Write the text of a failed temporal rule of :func:`envelope_support_refusal`."""
+    bound = order * highest - lowest
+    if order == 2:
+        what = "the quadratic products"
+        reach = (
+            f"the sum frequencies reach bin 2 x {_bins(highest)} and the difference "
+            f"frequencies bin -({_bins(highest)} - {_bins(lowest)})"
+        )
+    else:
+        what = f"the Kerr term (chi3 = {chi3!r} m^2/V^2)"
+        reach = (
+            f"its third-harmonic group reaches bin 3 x {_bins(highest)} and its "
+            f"doubly conjugated group bin {_bins(lowest)} - 2 x {_bins(highest)}, "
+            f"and both can reach the band since 3 x {_bins(lowest)} is not above "
+            f"{_bins(highest)}"
+        )
+    also = (
+        f"; the Kerr term needs n_to above 3 x {_bins(highest)} - {_bins(lowest)} = "
+        f"{_bins(3 * highest - lowest)} as well"
+        if order == 2 and harmonics
+        else ""
+    )
+    return (
+        f"insufficient temporal product support for {what} on an envelope grid: "
+        f"the fine window's n_to = {n_to} samples are not more than {order} x "
+        f"{_bins(highest)} - {_bins(lowest)} = {_bins(bound)} bins; with the active "
+        f"band on absolute bins {_bins(lowest)} to {_bins(highest)} (omega / "
+        f"d_omega), {reach}, and the window stores bins modulo n_to, so a product "
+        f"{_bins(bound)} or fewer bins from the band aliases onto it (SEP 8 sections "
+        f"4.9, 4.10 and 6.7){also}; build the grid with a larger ffac, "
+        "EnvelopeGrid.from_limits(..., ffac=...)"
+    )
+
+
+def _margin_refusal(chi3: float, product_margin: float) -> str:
+    """Write the one-half rule's refusal, word for word the field grid's.
+
+    The same sentence as
+    :func:`~solprop.translate.crystal_assembly.kerr_support_refusal`'s, written here
+    because that module builds on this one.
+    """
+    return (
+        f"chi3 is {chi3!r} m^2/V^2 with product_margin = {product_margin!r}: "
+        "with a Kerr term the stated product margin must lie below one half, "
+        "on every kind, the plane wave included (the one-half rule, SEP 8 "
+        "section 6.7; on a transverse axis a cubic Kerr product of three fields "
+        "in the product box reaches three times its half-width, which the "
+        "grid's period folds back into the box unless the box lies within less "
+        "than one half of the axis, and at exactly one half the edge column's "
+        "cube folds onto the opposite edge); state product_margin < "
+        f"{CUBIC_PRODUCT_LIMIT:g}"
+    )
