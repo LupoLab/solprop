@@ -5,6 +5,7 @@
 """The crystal route's leaf and the plane-wave transform (SEP 8 section 6.5, C1)."""
 
 import dataclasses
+import re
 import tracemalloc
 
 import numpy as np
@@ -27,10 +28,25 @@ from solprop.translate.crystal_tables import CrystalTables, plane_wave_transform
 
 
 def _nan_at_first(values: np.ndarray) -> np.ndarray:
-    """A writeable copy with NaN in its first entry."""
-    spoiled = values.astype(np.float64)
+    """A writeable copy with NaN in its first entry, of the same kind of float."""
+    spoiled = values.astype(np.complex128 if np.iscomplexobj(values) else np.float64)
     spoiled.flat[0] = np.nan
     return spoiled
+
+
+_QUARTER_TURNS = np.array([1.0, 1.0j, -1.0, -1.0j])
+"""Pure phases exact in any precision: a carrier wrong only in its dtype."""
+
+
+def _carrier(n_to: int, m: int = 49) -> np.ndarray:
+    """``exp(+i omega0 t_n)`` on a centred axis of `n_to` samples, ``omega0`` on bin m.
+
+    With ``t_n = (n - n_to / 2) T / n_to`` and ``omega0 = 2 pi m / T`` the phase is
+    ``2 pi m n / n_to - pi m``, so the factor is ``(-1)^m exp(2 pi i (m n mod n_to)
+    / n_to)``, built from integers; an odd m keeps the sign. Writeable.
+    """
+    n = np.arange(n_to)
+    return (-1) ** m * np.exp(2j * np.pi * ((m * n) % n_to) / n_to)
 
 
 def _off_mask(tables: CrystalTables) -> np.ndarray:
@@ -87,6 +103,16 @@ MUTATIONS = {
     "chi3 array": ("chi3", lambda t: np.array(1e-22)),
     "chi3 vector": ("chi3", lambda t: np.array([1e-22])),
     "chi3 string": ("chi3", lambda t: "1e-22"),
+    "carrier dtype": ("carrier", lambda t: _QUARTER_TURNS.astype(np.complex64)),
+    "carrier real": ("carrier", lambda t: np.real(_QUARTER_TURNS).copy()),
+    "carrier not an array": ("carrier", lambda t: _carrier(64).tolist()),
+    "carrier two-dimensional": ("carrier", lambda t: _carrier(64).reshape(8, 8)),
+    "carrier empty": ("carrier", lambda t: np.zeros(0, np.complex128)),
+    "carrier NaN": ("carrier", lambda t: _nan_at_first(_carrier(64))),
+    "carrier off the unit circle": ("carrier", lambda t: 2.0 * _carrier(64)),
+    "kerr_harmonics int": ("kerr_harmonics", lambda t: 1),
+    "kerr_harmonics NumPy bool": ("kerr_harmonics", lambda t: np.True_),
+    "kerr_harmonics None": ("kerr_harmonics", lambda t: None),
 }
 
 
@@ -290,6 +316,82 @@ def test_the_one_half_rule_is_strict_because_the_edge_column_folds_into_the_box(
         assert abs(coefficient - expected) <= 8 * np.finfo(float).eps, column
     folded = 2.0 * np.fft.rfft(np.cos(edge * x) ** 3)[edge].real / n
     assert abs(folded / 0.75 - 4.0 / 3.0) <= 8 * np.finfo(float).eps
+
+
+def test_tables_default_carrier_is_none():
+    """A field grid's tables: no carrier, and the Kerr term evaluated whole.
+
+    The two fields come last with these defaults, so tables built without them are
+    those of a field grid. On an envelope grid the carrier is held as given (no
+    copy), and ``kerr_harmonics`` keeps either value.
+    """
+    tables = hand_tables("line")
+    assert tables.carrier is None
+    assert tables.kerr_harmonics is True
+    carrier = hold(_carrier(64))
+    for harmonics in (True, False):
+        envelope = hand_tables("line", carrier=carrier, kerr_harmonics=harmonics)
+        assert envelope.carrier is carrier
+        assert envelope.kerr_harmonics is harmonics
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        # Exact unit values, so that only the dtype is wrong (complex64 rounding of a
+        # general phase would also fail the modulus).
+        (_QUARTER_TURNS.astype(np.complex64), "must be complex128 of shape (4,)"),
+        (
+            np.real(_QUARTER_TURNS).copy(),
+            "must be complex128 of shape (4,), got float64",
+        ),
+        (_QUARTER_TURNS.reshape(2, 2), "one-dimensional array of at least one"),
+        (np.zeros(0, np.complex128), "got a ndarray of shape (0,)"),
+        (list(_QUARTER_TURNS), "got a list"),
+        (_nan_at_first(_QUARTER_TURNS), "has 1 of 4 entries not finite"),
+        (2.0 * _QUARTER_TURNS, "its modulus departs from 1 by up to 1.0"),
+    ],
+    ids=["complex64", "real", "2-D", "empty", "list", "NaN", "modulus"],
+)
+def test_tables_refuse_each_malformed_carrier_by_its_rule(value, expected):
+    """Each rule of the carrier's row refuses by its own words, not by another's."""
+    if isinstance(value, np.ndarray):
+        value.setflags(write=False)
+    tables = hand_tables("line")
+    object.__setattr__(tables, "carrier", value)  # past the annotation check
+    with pytest.raises(TranslationError, match=re.escape(expected)):
+        tables.validate()
+
+
+def test_tables_refuse_a_carrier_off_the_unit_circle():
+    """The carrier is a pure phase: ``|carrier| = 1`` within 4 EPS, inclusive.
+
+    Built from integers on a lattice, or as ``exp(1j omega0 t)``, its modulus departs
+    from 1 by at most 1.0 EPS (measured over n_to up to 98304); 4 EPS leaves a factor
+    4. A sample of modulus ``1 + 4 EPS`` is admitted and one of ``1 + 5 EPS``
+    refused by name; both moduli are exact in binary. A writeable carrier is refused:
+    arrays crossing the seam are frozen.
+    """
+    eps = np.finfo(float).eps
+    carrier = _carrier(432)
+    assert np.max(np.abs(np.abs(carrier) - 1.0)) <= 1.0 * eps  # the premise
+    assert carrier[0] == -1.0  # m = 49 is odd: the first sample is exactly -1
+    for scale, refused in ((1.0 + 4 * eps, False), (1.0 + 5 * eps, True)):
+        spoiled = carrier.copy()
+        spoiled[0] *= scale
+        assert abs(abs(spoiled[0]) - 1.0) == (scale - 1.0)  # exact, so the edge holds
+        spoiled.setflags(write=False)
+        if refused:
+            with pytest.raises(
+                TranslationError,
+                match=r"CrystalTables\.carrier must lie on the unit circle",
+            ):
+                hand_tables("line", carrier=spoiled)
+        else:
+            assert hand_tables("line", carrier=spoiled).carrier is spoiled
+    writeable = carrier.copy()
+    with pytest.raises(TranslationError, match=r"CrystalTables\.carrier must be read"):
+        hand_tables("line", carrier=writeable)
 
 
 def test_crystal_tables_anchor_and_frame_are_kept():

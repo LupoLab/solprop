@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
-from jaxtyping import Bool, Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop._ownership import hold
 from solprop._validation import is_real
@@ -34,6 +34,15 @@ from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.modal import Transform
 
 __all__ = ["CrystalTables", "plane_wave_transform"]
+
+_CARRIER_MODULUS_TOLERANCE: Final = 4.0 * float(np.finfo(np.float64).eps)
+"""How far the modulus of a carrier sample may depart from 1, absolutely.
+
+A carrier built as ``exp(1j phase)``, or from integers on the carrier lattice as
+``(-1)^m exp(2 pi i (m n mod n_to) / n_to)``, rounds its cosine and sine and the modulus
+once each, so its modulus departs from 1 by at most about one ``eps`` (one ``eps``
+exactly, the largest seen over fine axes of 64 to 98 304 samples); four leaves a factor
+four, and refuses a carrier that is not a pure phase."""
 
 _KERR_LEAST_FFAC: Final = 4.5
 """The least ``ffac`` the Kerr term's temporal rule suggests, a tenth above 4.4.
@@ -164,6 +173,20 @@ class CrystalTables:
         finite and real, of either sign; ``0.0``, the default, for none (``-0.0`` is
         held as ``0.0``). Nonzero only with a product margin below one half (SEP 8
         section 6.7).
+    carrier : numpy.ndarray or None, optional
+        The carrier factor of an envelope grid's products (SEP 8 section 4.9),
+        complex128, one-dimensional, read-only, a pure phase (modulus 1 within four
+        ``eps``): the kernel's ``exp(+i omega0 t)`` on the fine time axis, ``n_to``
+        samples, the conjugate of the optics convention's factor, since the kernel
+        holds the envelope as ``A exp(+i omega0 t)``.
+        ``None``, the default, on a field grid, which resolves the carrier. Its length
+        is the problem's to check against the grid (``PropagationProblem.validate``).
+    kerr_harmonics : bool, optional
+        Whether the Kerr term's two carrier-harmonic groups are formed on an envelope
+        grid: the third-harmonic group, ``2 omega0`` above the carrier, and the doubly
+        conjugated one, ``2 omega0`` below it. ``False`` skips both. ``True``, the
+        default, and the only value a field grid admits, whose real cubic is
+        evaluated whole.
 
     Raises
     ------
@@ -210,6 +233,8 @@ class CrystalTables:
     frame: CrystalFrame
     thresholds: CrystalThresholds
     chi3: float = 0.0
+    carrier: Complex[np.ndarray, " n_to"] | None = None
+    kerr_harmonics: bool = True
 
     def __post_init__(self) -> None:
         """Check the tables on construction (:meth:`validate`).
@@ -227,8 +252,10 @@ class CrystalTables:
         Shapes, dtypes, frozen storage and finiteness; the field map exactly zero off
         the mask; the rates' signs; the anchor on an admitted bin; the gauge rule; the
         frame's and thresholds' types; the product box reproduced exactly from `q` and
-        the thresholds' product margin; and the Kerr coefficient finite and real, and
-        zero unless that margin is below one half.
+        the thresholds' product margin; the Kerr coefficient finite and real, and
+        zero unless that margin is below one half; the carrier, when present, a
+        frozen, finite, one-dimensional complex128 array of pure phases; and
+        ``kerr_harmonics`` a ``bool``.
 
         Raises
         ------
@@ -283,6 +310,13 @@ class CrystalTables:
         self._check_records()
         self._check_product_box()
         self._check_chi3()
+        self._check_carrier()
+        if not isinstance(self.kerr_harmonics, bool):
+            msg = (
+                "CrystalTables.kerr_harmonics must be a bool, got a "
+                f"{type(self.kerr_harmonics).__name__} ({self.kerr_harmonics!r})"
+            )
+            raise TranslationError(msg)
 
     def _check_field_map(self) -> tuple[int, int]:
         """Check the field map, whose shape sets ``(n_modes, n_omega)``."""
@@ -395,6 +429,32 @@ class CrystalTables:
                 "kind, the plane wave included (the one-half rule: on a transverse "
                 "axis a cubic Kerr product folds back into a box reaching one half "
                 f"or more of it); state product_margin < {CUBIC_PRODUCT_LIMIT!r}"
+            )
+            raise TranslationError(msg)
+
+    def _check_carrier(self) -> None:
+        """Check the carrier, when present: a frozen, finite vector of pure phases.
+
+        Finiteness is checked before the modulus, which a NaN would pass.
+        """
+        carrier = self.carrier
+        if carrier is None:
+            return
+        if not isinstance(carrier, np.ndarray) or carrier.ndim != 1 or not carrier.size:
+            shape = carrier.shape if isinstance(carrier, np.ndarray) else None
+            msg = (
+                "CrystalTables.carrier must be None or a one-dimensional array of at "
+                f"least one sample, got a {type(carrier).__name__}"
+                + ("" if shape is None else f" of shape {shape}")
+            )
+            raise TranslationError(msg)
+        _check_array("carrier", carrier, carrier.shape, np.complex128)
+        departure = float(np.max(np.abs(np.abs(carrier) - 1.0)))
+        if departure > _CARRIER_MODULUS_TOLERANCE:
+            msg = (
+                "CrystalTables.carrier must lie on the unit circle within "
+                f"{_CARRIER_MODULUS_TOLERANCE!r}; its modulus departs from 1 by up to "
+                f"{departure!r}"
             )
             raise TranslationError(msg)
 

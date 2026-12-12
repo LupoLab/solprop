@@ -744,7 +744,10 @@ class PropagationProblem:
 
         Before the shapes' own check, which runs later: the state's two polarisation
         slots are the two forward branches, and the field map and mask index the
-        state's columns and bins. What the route admits beside its tables, the run's
+        state's columns and bins. The tables' carrier follows the grid kind: an
+        envelope grid needs one of ``grids.n_to`` samples (SEP 8 section 4.9); a field
+        grid carries none and forms the Kerr term's harmonics whole
+        (``tables.kerr_harmonics``). What the route admits beside its tables, the run's
         statistics included, is checked once the shapes are
         (:meth:`_check_crystal_contract`).
         """
@@ -772,13 +775,38 @@ class PropagationProblem:
                 f"shape {self.shape}"
             )
             raise TranslationError(msg)
-        if self.grid_kind != "field":
-            msg = (
-                "the crystal route runs on a field grid; an envelope grid waits for "
-                "its carrier lattice (SEP 8 section 4.9, Phase 2), so use a field "
-                f"grid; got grid_kind {self.grid_kind!r}"
-            )
-            raise TranslationError(msg)
+        carrier = tables.carrier
+        n_to = self.grids.n_to
+        if self.grid_kind == "envelope":
+            if carrier is None:
+                msg = (
+                    "the crystal route on an envelope grid needs tables.carrier, the "
+                    "kernel's carrier factor exp(+i omega0 t) on the fine time axis "
+                    f"of grids.n_to = {n_to} samples (SEP 8 section 4.9); got None"
+                )
+                raise TranslationError(msg)
+            if carrier.shape != (n_to,):
+                msg = (
+                    f"tables.carrier has {carrier.size} samples; an envelope grid's "
+                    "carrier is sampled on the fine time axis, grids.n_to = "
+                    f"{n_to} (SEP 8 section 4.9)"
+                )
+                raise TranslationError(msg)
+        else:
+            if carrier is not None:
+                msg = (
+                    "a field grid carries no carrier: tables.carrier must be None on "
+                    f"grid_kind {self.grid_kind!r}, got an array of {carrier.size} "
+                    "samples"
+                )
+                raise TranslationError(msg)
+            if not tables.kerr_harmonics:
+                msg = (
+                    "tables.kerr_harmonics must be True on a field grid, whose real "
+                    "cubic is evaluated whole; the Kerr term's carrier-harmonic "
+                    "groups are skipped only on an envelope grid"
+                )
+                raise TranslationError(msg)
 
     def _check_crystal_contract(
         self, tables: CrystalTables, run: _RunPolicy | None

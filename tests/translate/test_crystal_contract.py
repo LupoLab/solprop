@@ -73,11 +73,8 @@ _EVANESCENT = EVANESCENT_RATE
 
 _KINDS = KINDS
 
-_ENVELOPE = (
-    "the crystal route runs on a field grid; an envelope grid waits for its carrier "
-    "lattice (SEP 8 section 4.9, Phase 2), so use a field grid"
-)
-"""The refusal of an envelope grid, by the assembly and by the contract alike."""
+_NO_CARRIER = "the crystal route on an envelope grid needs tables.carrier"
+"""The contract's refusal of an envelope grid whose tables carry no carrier."""
 
 
 def _with_design(
@@ -296,9 +293,85 @@ def _with_noise(problem: PropagationProblem) -> PropagationProblem:
 
 
 def _envelope(problem: PropagationProblem) -> None:
-    # The assembly refuses an envelope grid before building anything, so the contract's
-    # own check is reached by declaring the valid problem's grid an envelope one.
+    # The contract's own check is reached by declaring the valid problem's grid an
+    # envelope one, its tables still those of a field grid (no carrier).
     dataclasses.replace(problem, grid_kind="envelope").validate()
+
+
+def _carrier(n_to: int, m: int = 49) -> np.ndarray:
+    """``exp(+i omega0 t_n)`` on a centred axis of `n_to` samples, frozen.
+
+    ``omega0`` on bin m: ``(-1)^m exp(2 pi i (m n mod n_to) / n_to)``.
+    """
+    n = np.arange(n_to)
+    return hold((-1) ** m * np.exp(2j * np.pi * ((m * n) % n_to) / n_to))
+
+
+def _as_envelope(problem: PropagationProblem, **tables: object) -> PropagationProblem:
+    """The problem declared on an envelope grid, its tables changed by `tables`."""
+    return dataclasses.replace(_with_tables(problem, **tables), grid_kind="envelope")
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_contract_envelope_needs_a_carrier(kind):
+    # SEP 8 section 4.9: on an envelope grid the products carry the carrier factor,
+    # which crosses the seam in the tables. Without it the route is refused by name;
+    # with one on the fine axis the route's own check passes, with the Kerr term's
+    # harmonic groups formed or skipped.
+    problem = _problem(kind)
+    n_to = problem.grids.n_to
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    assert route.tables.carrier is None  # the premise: field-grid tables
+    with pytest.raises(TranslationError, match=re.escape(_NO_CARRIER)) as refused:
+        _as_envelope(problem)._check_route(None)
+    assert f"grids.n_to = {n_to}" in str(refused.value)
+    for harmonics in (True, False):
+        admitted = _as_envelope(
+            problem, carrier=_carrier(n_to), kerr_harmonics=harmonics
+        )
+        assert admitted._check_route(None) is None
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_contract_field_refuses_a_carrier(kind):
+    # A field grid resolves the carrier: its tables carry none, and its real cubic
+    # has no harmonic groups to skip.
+    problem = _problem(kind)
+    n_to = problem.grids.n_to
+    assert problem.grid_kind == "field"
+    with pytest.raises(
+        TranslationError,
+        match=re.escape(
+            "a field grid carries no carrier: tables.carrier must be None on "
+            f"grid_kind 'field', got an array of {n_to} samples"
+        ),
+    ):
+        _with_tables(problem, carrier=_carrier(n_to)).validate()
+    with pytest.raises(
+        TranslationError, match=re.escape("tables.kerr_harmonics must be True")
+    ):
+        _with_tables(problem, kerr_harmonics=False).validate()
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_contract_carrier_length_is_n_to(kind):
+    # The carrier is sampled on the fine time axis, n_to samples, not the coarse n_t:
+    # the grid's oversampling makes the two differ, so a check against the wrong one
+    # admits a carrier of n_t samples and refuses one of n_to.
+    problem = _problem(kind)
+    n_to, n_t = problem.grids.n_to, problem.shape[-1]
+    assert n_to != n_t and n_to - 1 != n_t  # the premise: three distinct lengths
+    for length in (n_t, n_to - 1, n_to + 1):
+        with pytest.raises(
+            TranslationError,
+            match=re.escape(
+                f"tables.carrier has {length} samples; an envelope grid's carrier is "
+                f"sampled on the fine time axis, grids.n_to = {n_to}"
+            ),
+        ):
+            _as_envelope(problem, carrier=_carrier(length))._check_route(None)
+    assert _as_envelope(problem, carrier=_carrier(n_to))._check_route(None) is None
 
 
 def _kerr(problem: PropagationProblem) -> None:
@@ -324,8 +397,8 @@ def _kerr(problem: PropagationProblem) -> None:
 
 
 _REFUSALS = {
-    # SEP 8 section 4.9: an envelope grid's carrier lattice is not built yet.
-    "envelope": (_envelope, f"{_ENVELOPE}; got grid_kind 'envelope'"),
+    # SEP 8 section 4.9: an envelope grid's products need the carrier in the tables.
+    "envelope": (_envelope, _NO_CARRIER),
     # SEP 8 section 6.7: one draw of noise would project onto both branches of every
     # sample; none is defined.
     "noise": (

@@ -461,5 +461,22 @@ def test_a_problem_checks_its_crystal_route_against_its_state(spatial_problem):
         crystal(
             shape=(n_modes, 2, N_OMEGA - 1), state=(n_modes, 2, N_OMEGA - 1)
         )._check_route(None)
-    with pytest.raises(TranslationError, match="field grid"):
+    # SEP 8 section 4.9: an envelope grid needs the carrier on the fine time axis, and
+    # a field grid carries none.
+    n_to = problem.grids.n_to
+    n = np.arange(n_to)
+    carrier = np.exp(2j * np.pi * ((49 * n) % n_to) / n_to) * -1.0
+    carrier.setflags(write=False)
+    with_carrier = dataclasses.replace(
+        route, tables=dataclasses.replace(route.tables, carrier=carrier)
+    )
+    with pytest.raises(TranslationError, match=r"needs tables\.carrier"):
         crystal(grid_kind="envelope")._check_route(None)
+    assert crystal(grid_kind="envelope", route=with_carrier)._check_route(None) is None
+    with pytest.raises(TranslationError, match=r"tables\.carrier has 7 samples"):
+        short = dataclasses.replace(route.tables, carrier=carrier[:7])
+        crystal(
+            grid_kind="envelope", route=dataclasses.replace(route, tables=short)
+        )._check_route(None)
+    with pytest.raises(TranslationError, match="a field grid carries no carrier"):
+        crystal(route=with_carrier)._check_route(None)
