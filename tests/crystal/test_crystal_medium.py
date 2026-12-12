@@ -9,6 +9,7 @@ principal permittivities and the tensor in the principal frame, the orientation 
 proper rotation whose columns are the principal axes in the laboratory frame.
 """
 
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,7 +36,7 @@ from solprop.crystal.tensor import (
     symmetric_part,
 )
 from solprop.exceptions import CrystalError, MaterialRangeWarning
-from solprop.nonlinear.quadratic import quadratic_polarisation
+from solprop.nonlinear.quadratic import kerr_polarisation, quadratic_polarisation
 from solprop.physdata.glasses import GlassIndex, OptmatGlass, fused_silica
 
 _OMEGA = 2.0 * np.pi * C / 800e-9
@@ -324,6 +325,89 @@ def test_medium_keeps_a_sourced_chi3():
     medium = biaxial_medium(1.5, 1.6, 1.7, chi3=2e-22)
     assert medium.chi3 == 2e-22
     assert medium.chi3_source == "a test chi3"
+
+
+@pytest.mark.parametrize(
+    "chi3",
+    [
+        True,
+        False,
+        np.bool_(True),
+        1e-22 + 0j,
+        np.complex128(1e-22),
+        np.array(1e-22 + 0j),
+        np.nan,
+        -np.inf,
+        np.array([1e-22]),
+        np.array([[1e-22]]),
+        "1e-22",
+        b"1e-22",
+        object(),
+        10**400,
+    ],
+    ids=[
+        "true",
+        "false",
+        "numpy-bool",
+        "python-complex",
+        "numpy-complex",
+        "complex-0d-array",
+        "nan",
+        "minus-inf",
+        "1d-array",
+        "2d-array",
+        "string",
+        "bytes",
+        "object",
+        "int-beyond-float",
+    ],
+)
+def test_medium_refuses_a_chi3_that_is_not_a_finite_real_number(chi3):
+    # A chi3 of the wrong kind is refused by CrystalError naming chi3 and the value:
+    # never truncated (a complex number's imaginary part, a bool's 1), never a bare
+    # TypeError or a NumPy warning (warnings are errors here).
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(CrystalError) as refused:
+            _build_unchecked(chi3=chi3, chi3_source="a source")
+    assert str(refused.value) == f"chi3 must be finite and real, got {chi3!r}"
+
+
+@pytest.mark.parametrize(
+    ("chi3", "held"),
+    [
+        (-2e-22, -2e-22),
+        (0.0, 0.0),
+        (3, 3.0),
+        (np.float64(2e-22), 2e-22),
+        (np.float32(0.5), 0.5),
+        (np.int64(-1), -1.0),
+        (np.array(2e-22), 2e-22),
+    ],
+    ids=["negative", "zero", "int", "float64", "float32", "numpy-int", "0d-array"],
+)
+def test_medium_holds_a_real_chi3_as_its_float(chi3, held):
+    # A finite real number of any sign (a negative chi3 is self-defocusing) or a 0-d
+    # real array is accepted and held as the Python float of its value.
+    medium = _build_unchecked(chi3=chi3, chi3_source="a source")
+    assert type(medium.chi3) is float
+    assert medium.chi3 == held
+
+
+def test_medium_and_kerr_polarisation_refuse_chi3_alike():
+    # One check serves both: the checked polarisation refuses what the medium refuses,
+    # with the same message, and takes what it takes.
+    field = np.array([0.0, 0.0, 1e9])
+    for chi3 in (True, 1e-22 + 0j, np.complex128(1e-22), np.array([1e-22]), "x"):
+        with pytest.raises(CrystalError) as medium_refusal:
+            _build_unchecked(chi3=chi3, chi3_source="a source")
+        with pytest.raises(CrystalError) as kerr_refusal:
+            unchecked(kerr_polarisation)(chi3, field)
+        assert str(kerr_refusal.value) == str(medium_refusal.value)
+    assert (
+        unchecked(kerr_polarisation)(np.array(2e-22), field)[2]
+        == (kerr_polarisation(2e-22, field)[2])
+    )
 
 
 # --- CrystalMedium: the stated optic class ------------------------------------------

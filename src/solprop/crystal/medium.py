@@ -28,7 +28,7 @@ from typing import Literal
 import numpy as np
 from jaxtyping import Float
 
-from solprop._validation import choice, finite, real_array, real_finite
+from solprop._validation import choice, finite, finite_real, real_array, real_finite
 from solprop.constants import C
 from solprop.crystal.tensor import (
     contract,
@@ -264,8 +264,15 @@ class CrystalMedium:
         The handedness of the principal frame. Only a right-handed frame is
         supported; default "right".
     chi3 : float or None, optional
-        An isotropic intrinsic third-order susceptibility in m^2/V^2, finite; None
-        (the default) for none.
+        The coefficient of the isotropic, instantaneous Kerr term, χ⁽³⁾ in m^2/V^2:
+        the polarisation ``P = eps0 chi3 (E.E) E`` on the real three-component field
+        (SEP 8 section 4.10), an approximation to the crystal's anisotropic
+        third-order response, which it replaces by one scalar. Finite and real, of
+        either sign; held as a float (a 0-d real array is taken as its value).
+        ``None`` (the default) for no Kerr term. ``0.0`` gives the same fields as
+        ``None``, but is a different stated input, with a different configuration
+        hash. A quoted ``n2`` of a quadratic crystal may contain the cascaded
+        χ⁽²⁾ part, which the χ⁽²⁾ term already models.
     chi3_source : str or None, optional
         Where `chi3` comes from, required when it is given.
     d : numpy.ndarray
@@ -292,8 +299,10 @@ class CrystalMedium:
         `source` is not a non-empty string; if `symmetrise` is not a bool; if
         `symmetry_tolerance` is not a finite non-negative number; if the tensor's
         Kleinman defect exceeds `symmetry_tolerance` and `symmetrise` is not set; if
-        `handedness` is not "right"; or if `chi3` is not finite or is given without
-        a non-empty string `chi3_source`.
+        `handedness` is not "right"; or if `chi3` is not a finite real number (a
+        ``bool``, a complex number of Python or NumPy, a string or an array of one or
+        more dimensions included) or is given without a non-empty string
+        `chi3_source`.
 
     Examples
     --------
@@ -398,8 +407,8 @@ class CrystalMedium:
         symmetrise : bool, optional
             Whether to take the tensor's fully symmetric part. Default False.
         chi3 : float or None, optional
-            An isotropic third-order susceptibility in m^2/V^2; None (the default)
-            for none.
+            The coefficient of the isotropic, instantaneous Kerr term in m^2/V^2, as
+            for the class; None (the default) for none.
         chi3_source : str or None, optional
             Where `chi3` comes from, required when it is given.
 
@@ -483,7 +492,9 @@ class CrystalMedium:
             )
             raise CrystalError(msg)
         if self.chi3 is not None:
-            finite(self.chi3, "chi3", CrystalError)
+            object.__setattr__(
+                self, "chi3", finite_real(self.chi3, "chi3", CrystalError)
+            )
             source = self.chi3_source
             if not isinstance(source, str) or not source.strip():
                 msg = (

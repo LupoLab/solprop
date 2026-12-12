@@ -31,6 +31,7 @@ __all__ = [
     "PACKAGE_FILES",
     "choice",
     "finite",
+    "finite_real",
     "first_non_finite",
     "positive",
     "real_array",
@@ -84,6 +85,37 @@ def finite(
     number = math.nan if isinstance(value, str | bytes) else float(value)
     if not math.isfinite(number):
         raise error(f"{name} must be finite, got {value!r}", parameter=parameter)
+    return number
+
+
+def finite_real(
+    value: object,
+    name: str,
+    error: type[SolpropError],
+    *,
+    parameter: ParameterPath | None = None,
+) -> float:
+    """Return a finite real scalar as a float, or refuse it by name.
+
+    A real number (``int``, ``float`` or a NumPy integer or floating scalar) or a 0-d
+    array of one is returned as its float. Refused, never converted: ``bool`` and
+    NumPy booleans (not a count of one), complex numbers of Python or NumPy (whose
+    imaginary part a float would drop), strings, arrays of one or more dimensions,
+    any other object, and NaN or an infinity.
+    """
+    item = value
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        item = value[()]
+    real = isinstance(item, int | float | np.integer | np.floating) and not isinstance(
+        item, bool | np.bool_
+    )
+    try:
+        number = float(item) if real else math.nan  # pyright: ignore[reportArgumentType]
+    except OverflowError:  # an int beyond the float range
+        number = math.inf
+    if not math.isfinite(number):
+        msg = f"{name} must be finite and real, got {value!r}"
+        raise error(msg, parameter=parameter)
     return number
 
 

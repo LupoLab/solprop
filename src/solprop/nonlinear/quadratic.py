@@ -25,7 +25,7 @@ frame; :func:`solprop.crystal.tensor.rotate_tensor` carries a tensor between fra
 import numpy as np
 from jaxtyping import Float
 
-from solprop._validation import finite, real_array, real_finite
+from solprop._validation import finite_real, real_array, real_finite
 from solprop.constants import EPS0
 from solprop.exceptions import CrystalError
 
@@ -247,8 +247,9 @@ def kerr_polarisation(
     Raises
     ------
     CrystalError
-        If `chi3` is not finite, `field` has no last axis of length 3, or `field` is
-        complex or has a non-finite sample.
+        If `chi3` is not a finite real number (as
+        :class:`~solprop.crystal.medium.CrystalMedium` refuses it), `field` has no last
+        axis of length 3, or `field` is complex or has a non-finite sample.
 
     Examples
     --------
@@ -258,7 +259,7 @@ def kerr_polarisation(
     >>> f"{p[2]:.4e}"  # eps0 chi3 E^3
     '8.8542e-04'
     """
-    chi3 = finite(chi3, "chi3", CrystalError)
+    chi3 = finite_real(chi3, "chi3", CrystalError)
     field = _checked_field(field)
     squared_norm = np.sum(field * field, axis=-1, keepdims=True)
     return EPS0 * chi3 * squared_norm * field
