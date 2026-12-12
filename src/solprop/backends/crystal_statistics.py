@@ -101,7 +101,7 @@ REAL_SPACE_STATISTICS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class MaskShares:
-    r"""Where a quadratic polarisation's spectral content falls (SEP 8 V-E1).
+    r"""Where a nonlinear polarisation's spectral content falls (SEP 8 V-E1).
 
     Four sums of ``nu_m w |P~_k|^2`` over the fine spectrum of the windowed
     polarisation, classified by the stored sample each part belongs to
@@ -775,9 +775,10 @@ def warn_mask_share(
 
     The warning reads ``mask_shares[2]``, the in-band part of the polarisation off the
     sample mask relative to its part on it, which the mask discards (SEP 8 section
-    5.6): the parts below and above the band are dominated by optical rectification
-    and say nothing about the mask. Logged at ``WARNING`` through this module's
-    logger, never raised; a run calls this until it has warned once.
+    5.6): the parts below and above the band follow the source (optical
+    rectification, and a Kerr term's third harmonic) and say nothing about the mask.
+    Logged at ``WARNING`` through this module's logger, never raised; a run calls
+    this until it has warned once.
 
     Parameters
     ----------
@@ -819,7 +820,7 @@ def warn_mask_share(
     if level is None or not ratio > level:
         return False
     logger.warning(
-        "the quadratic polarisation's in-band part off the sample mask is %.3g of its "
+        "the nonlinear polarisation's in-band part off the sample mask is %.3g of its "
         "part on the mask (mask_shares[2]) at z = %.6g m, above the warning level "
         "mask_warning = %.3g: the mask discards that much of the source (SEP 8 "
         "section 5.6); warned once per run",

@@ -2343,7 +2343,7 @@ class Simulation(Displayed):
             the settings the route does not take left at their defaults.
         mask_warning : float or None
             Required, no default (SEP 8 Appendix E, section 5.6): the level of the
-            quadratic polarisation's in-band part off the mask over its part on the
+            nonlinear polarisation's in-band part off the mask over its part on the
             mask (``mask_shares[2]``) above which the run warns, finite and positive,
             or ``None``; its record keeps the same value.
         launch_budget : float, optional

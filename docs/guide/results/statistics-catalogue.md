@@ -309,12 +309,15 @@ across the seam to reconstruct them.
      - ``(4,)``
      - dimensionless
      - no
-     - Crystal route: how the quadratic polarisation's :math:`\sum\lvert
-       \widetilde P\rvert^2` over the fine grid is shared between frequencies below
-       the band, above it, frequencies in band but off the sample mask in
-       transverse wavevector, and the mask itself. Optical rectification dominates
-       the total: for any narrowband field most of it lies at zero frequency, below
-       the band. The quadratic product of one carrier lies at zero frequency and at
+     - Crystal route: how the nonlinear polarisation's :math:`\sum\lvert
+       \widetilde P\rvert^2` (the quadratic part, and the cubic one with a Kerr
+       term) over the fine grid is shared between frequencies below the band, above
+       it, frequencies in band but off the sample mask in transverse wavevector, and
+       the mask itself. Without a Kerr term optical rectification dominates the
+       total: for any narrowband field most of it lies at zero frequency, below the
+       band. Where a Kerr term dominates the source, the part on the mask does, and
+       the cube of one carrier puts 1/9 of its on-frequency power at the third
+       harmonic, above the band when the band ends below it. The quadratic product of one carrier lies at zero frequency and at
        its second harmonic, so it puts nothing above the band when the active band
        holds that harmonic; on a band that ends below it (800 to 1100 nm for a
        1030 nm carrier, say) the harmonic itself is counted above the band. The four

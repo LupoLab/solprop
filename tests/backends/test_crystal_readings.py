@@ -317,12 +317,19 @@ def test_mask_warning_logs_once(caplog):
 def test_warn_mask_share_reads_the_off_mask_ratio(caplog):
     shares = np.array([5.0, 5.0, 1e-4, 0.1])
     with caplog.at_level(logging.WARNING, logger=LOGGER):
-        # The rectification-dominated ratios never warn, whatever they are.
+        # The ratios below and above the band (rectification, a Kerr term's third
+        # harmonic) never warn, whatever they are.
         assert not warn_mask_share(shares, 1e-3, z=0.0)
         assert not warn_mask_share(shares, None, z=0.0)
         assert warn_mask_share(shares, 1e-5, z=0.0)
         assert not warn_mask_share(np.array([0, 0, 1e-3, 1.0]), 1e-3, z=0.0)
-    assert len(_warning_records(caplog)) == 1
+    (record,) = _warning_records(caplog)
+    # The diagnostic reads the whole source, the cubic part included with a Kerr term:
+    # the message names the nonlinear polarisation, not only the quadratic one.
+    message = record.getMessage()
+    assert message.startswith("the nonlinear polarisation's in-band part off")
+    assert "quadratic" not in message
+    assert "mask is 0.0001 of its part on the mask (mask_shares[2])" in message
 
 
 def _gnlse():

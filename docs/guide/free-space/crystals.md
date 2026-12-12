@@ -255,10 +255,15 @@ other one shows. What each decides:
 | the controller's `rtol`, `atol` | The step error; no tolerance is qualified on this route (SEP 8 Q9) | — | not in the report; the run's step history |
 
 `mask_shares` ([statistics](../results/statistics-catalogue.md#the-crystal-route)) is the
-reading for the mask: where the quadratic polarisation's $\sum|\widetilde P|^2$ lands,
-as three ratios to the part on the mask (below the band, above it, in band but off the
-mask) and the on-mask part's share of the total. Optical rectification dominates the
-total, so only $r_2$, the in-band part off the mask over the part on it, is informative; it is identically zero on a plane wave. The warning reads
+reading for the mask: where the nonlinear polarisation's $\sum|\widetilde P|^2$ lands
+(the quadratic part, and the cubic one too with a [Kerr term](#the-kerr-term)), as three
+ratios to the part on the mask (below the band, above it, in band but off the mask) and
+the on-mask part's share of the total. The first two follow the source's own physics, not
+the mask. Without a Kerr term optical rectification dominates the total: for one carrier
+the part below the band is twice the part on the mask. Where the cubic dominates the
+source, the part on the mask does instead, about 0.9 of the total. Only $r_2$, the
+in-band part off the mask over the part on it, reads the mask; it is identically zero on
+a plane wave. The warning reads
 $r_2$ at every saved plane once a level is stated, even when `mask_shares` is not asked
 for. Nothing stops a run on it.
 
@@ -517,14 +522,18 @@ transverse grid ([below](#margins-instead-of-padding)).
 drives it with a fast phase, its large mismatch with the pump, which an adaptive step
 must follow: it can shorten the steps against the same run without the term.
 
-**The mask reading.** The cubic's third-harmonic product carries about one quarter of
-a tone's cubic, at $3\omega$. Where $3\omega$ lies above the band, the `mask_shares`
-ratio above the band grows with the Kerr term towards $(1/4)^2/(3/4)^2=1/9$ of the part
-on the mask: 0.11 in a line run of a model crystal with a test value of `chi3` large
-enough to dominate the source, against 2e-5 without the term. A level read off χ⁽²⁾
-runs for that ratio does not carry over to Kerr runs. The `mask_warning` level is not
-affected by it: the warning reads only $r_2$, the in-band part off the mask, and a third
-harmonic above the band is not in band.
+**The mask reading.** The cube of one tone, $\cos^3\omega t=\tfrac34\cos\omega t+
+\tfrac14\cos3\omega t$, puts a quarter of its amplitude at $3\omega$ and three quarters
+at $\omega$: the third harmonic carries $(1/4)^2/(3/4)^2=1/9$ of the power at the
+tone's own frequency. Where $3\omega$ lies above the band and the cubic dominates the
+source, the `mask_shares` ratio above the band therefore tends to 1/9: 0.111 in runs like
+the example above (θ = 0.5 rad, 100 µm) on the plane wave and on a line, with a test value
+`chi3=1e-18` m²/V². At BBO's own value and 1 J/m² the quadratic source still dominates
+and the ratio stays at its χ⁽²⁾ size (1.2e-3 without the term, 8.5e-4 with it, at the
+crystal's exit). A level read off χ⁽²⁾ runs for that ratio does not carry over to runs
+whose cubic dominates. The `mask_warning` level is not affected by it: the warning reads
+only $r_2$, the in-band part off the mask, and a third harmonic above the band is not in
+band.
 
 ### Margins instead of padding
 
@@ -722,7 +731,11 @@ on every frequency bin and the weight $w$ on the bins whose vacuum wavelength
 $2\pi c/\omega$ lies inside each band, given in metres with both ends included. Given to
 `PIController(weights=...)`, a weight $w$ holds those bins to rtol × $w$ instead of
 rtol, still relative to the whole state's norm; on the case above a weight $w$ acted
-exactly as a tolerance of rtol × $w$ (rtol 1e-3 to 1e-7, $w$ 1e-2 and 1e-3).
+exactly as a tolerance of rtol × $w$ (rtol 1e-3 to 1e-7, $w$ 1e-2 and 1e-3). A band's
+ends may come in either order. The controller scores only the active bins (with
+`region="band"`, only the requested band's), so a weight elsewhere has no effect: a
+band with no active bin is refused, and the part of a band beyond the active band is
+weighted to no effect.
 
 ```python
 from solprop.stepper import band_weights
