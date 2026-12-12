@@ -124,7 +124,7 @@ def plot_stats(output: Output, **kwargs: Any) -> list[Figure]:
     (1, 5)
     >>> plt.close("all")
     """
-    _refuse_crystal(output, "plot_stats")
+    _refuse_crystal(output, "plot_stats", "statistics")
     stored = output.stat_names
     figures = []
     for title, names in (

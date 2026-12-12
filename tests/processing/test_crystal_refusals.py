@@ -40,12 +40,55 @@ from solprop.optics import (
 from solprop.output import MemoryOutput
 from solprop.output.capability import CRYSTAL_READERS
 from solprop.output.store import Output
-from solprop.processing._examples import example_output
+from solprop.processing._examples import example_crystal_output, example_output
 from solprop.processing.axes import _refuse_crystal
-from solprop.processing.crystal import _example_crystal_output
 
-READERS_AT_LEAST = 66
-"""The enumerated readers when the crystal readers arrived: 62 others and those four."""
+READERS_AT_LEAST = 67
+"""The enumerated readers when the crystal readers arrived: 62 others and five."""
+
+REASONS: Mapping[str, tuple[str, str]] = {
+    "plot_stats": (
+        "plots statistics in the units of modal and spatial runs",
+        "solprop.processing.crystal.crystal_statistic(output, name)",
+    ),
+    "per_width": (
+        "gives the units of a modal or spatial run's transverse integrals",
+        "per_unit_area on the plane wave",
+    ),
+    "transverse_units": (
+        "gives the units of a modal or spatial run's transverse integrals",
+        "per_unit_area on the plane wave",
+    ),
+    "field_modes": ("reads a modal run's modes or channels", "branch_amplitudes"),
+    "mode_labels": ("reads a modal run's modes or channels", "branch_amplitudes"),
+    "channel_labels": ("reads a modal run's modes or channels", "branch_amplitudes"),
+    "get_power_weight": ("reads a modal run's modes or channels", "branch_amplitudes"),
+    "species_ionisation": (
+        "reads a gas's species and their ionisation",
+        "a crystal run has no gas",
+    ),
+    "species_ionisation_energy": (
+        "reads a gas's species and their ionisation",
+        "a crystal run has no gas",
+    ),
+    "absorbed_spectral_energy": (
+        "reads a gas's species and their ionisation",
+        "a crystal run has no gas",
+    ),
+    "spatial_grid_of": (
+        "rebuilds a spatial run's transverse grid",
+        "solprop.processing.crystal",
+    ),
+    "default_spec_range": (
+        "sets the spectral range of the plots of modal and spatial columns",
+        "solprop.processing.crystal",
+    ),
+}
+"""The readers that read no columns: what each refusal says it reads, and the way on.
+
+Every other refusing reader reads modal or spatial columns and says so, pointing to
+:mod:`solprop.processing.crystal`.
+"""
 
 
 def _is_handler(annotation: object) -> bool:
@@ -185,6 +228,7 @@ ADMITTED: Mapping[str, tuple[tuple[object, ...], dict[str, object]]] = {
     "rebuilt_field_map": ((), {}),
     "laboratory_field": ((0.0,), {}),
     "branch_amplitudes": ((0.0,), {}),
+    "crystal_statistic": (("energy",), {}),
 }
 """The readers a crystal file admits, with the least arguments each takes."""
 
@@ -192,7 +236,7 @@ ADMITTED: Mapping[str, tuple[tuple[object, ...], dict[str, object]]] = {
 @pytest.fixture(scope="module")
 def crystal_output():
     """A crystal run's handler: a plane wave's record and its entrance plane."""
-    return _example_crystal_output()
+    return example_crystal_output()
 
 
 def test_every_reader_refuses_a_crystal_file(crystal_output):
@@ -205,13 +249,17 @@ def test_every_reader_refuses_a_crystal_file(crystal_output):
     assert set(ADMITTED) == CRYSTAL_READERS
     assert set(readers) == set(arguments) | set(ADMITTED)
     assert not set(arguments) & set(ADMITTED)
+    assert set(REASONS) <= set(arguments)
     for name, (positional, keywords) in arguments.items():
         handler = [crystal_output] if name == "g12_of" else crystal_output
         with pytest.raises(OutputError) as refused:
             readers[name](handler, *positional, **keywords)
         message = str(refused.value)
-        assert message.startswith(f"{name} reads modal or spatial columns"), message
-        assert "solprop.processing.crystal" in message
+        reason, way = REASONS.get(
+            name, ("reads modal or spatial columns", "solprop.processing.crystal")
+        )
+        assert message.startswith(f"{name} {reason}"), message
+        assert way in message, message
     for name, (positional, keywords) in ADMITTED.items():
         readers[name](crystal_output, *positional, **keywords)
 

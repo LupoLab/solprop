@@ -409,11 +409,36 @@ With solprop, {py:mod}`solprop.processing.crystal` reads the file:
 gauge rule made it; {py:func}`~solprop.processing.crystal.branch_amplitudes` and
 {py:func}`~solprop.processing.crystal.laboratory_field` return the amplitudes and
 `E_c = F_E A` of the saved plane nearest a position, in the optics convention unless the
-kernel's is asked for; and {py:func}`~solprop.processing.crystal.rebuilt_field_map`
+kernel's is asked for; {py:func}`~solprop.processing.crystal.rebuilt_field_map`
 rebuilds the map from the recorded permittivity, rotation, thresholds and anchor bin, as
-a check, and refuses a gauge rule other than its own by name. Every other processing and
-plotting reader refuses a crystal file by name: none of them interprets branch
-amplitudes.
+a check, and refuses a gauge rule other than its own by name; and
+{py:func}`~solprop.processing.crystal.crystal_statistic` returns a stored statistic
+against `z`. A position outside the saved planes is refused, not clamped to the end
+plane; inside, the nearest plane is read
+({py:func}`~solprop.processing.fields.nearest_plane` names it). Every other processing
+and plotting reader refuses a crystal file by name and says why: most read modal or
+spatial columns, which a crystal file does not hold; the plot of statistics reads them
+in the units of modal and spatial runs.
+
+The energy against `z` is a statistic the run was asked for (`energy`, the two branches
+together, or `branch_energy`, each branch's):
+
+```{code-block} python
+from solprop.processing.crystal import crystal_statistic
+
+z, energy = crystal_statistic(handler, "energy")   # the same as handler["stats/energy"]
+                                                   # against handler["z"]
+```
+
+Its units are the file's `transverse_measure`: J/m² on the plane wave, J/m on a line
+(per metre of `y`), J on a Cartesian grid; the other integrals over the transverse
+plane, such as the spectra, are per unit area and per metre in the same way.
+
+solprop reads the crystal record from `meta/json`, as it reads every run record; the
+`/crystal` group mirrors it for `h5py` alone. The readers compare the two copies of
+what they rely on, the gauge rule and the anchor bin for the rebuild and, on the plane
+wave, the map, and refuse a file on which they differ: such a file was altered after the
+run wrote it.
 
 The map, the mask and the wavenumbers are stored with the run record. When an array is
 larger than the record's inline limit (`RECORD_ARRAY_LIMIT`, 4096 values), it is stored

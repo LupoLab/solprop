@@ -226,7 +226,7 @@ def spatial_grid_of(output: Output) -> RadialGrid | FreeGrid | PlanarGrid:
         ...
     solprop.exceptions.ProcessingError: this run's record carries no transverse grid
     """
-    _refuse_crystal(output, "spatial_grid_of")
+    _refuse_crystal(output, "spatial_grid_of", "grid")
     metadata = output.metadata
     if metadata is None:
         msg = (
@@ -343,7 +343,7 @@ def transverse_units(output: Output) -> TransverseUnits:
     >>> transverse_units(example_output()).power
     'W'
     """
-    _refuse_crystal(output, "transverse_units")
+    _refuse_crystal(output, "transverse_units", "measure")
     metadata = output.metadata
     # Only a crystal record measures per unit area, and it is refused above.
     measure = cast(
@@ -574,15 +574,62 @@ def _refuse_by_basis(output: Output, name: str) -> None:
         raise OutputError(refusal)
 
 
-def _refuse_crystal(output: Output | Sequence[Output] | None, name: str) -> None:
-    """Refuse a crystal file to a reader of modal or spatial columns, by name.
+_CrystalReason = Literal[
+    "columns", "modes", "measure", "grid", "species", "statistics", "plot_range"
+]
+"""Why a reader refuses a crystal file: what it reads that a crystal file is not."""
+
+_TO_CRYSTAL_READERS = "use solprop.processing.crystal"
+
+_CRYSTAL_REASONS: Mapping[str, str] = {
+    "modes": (
+        "reads a modal run's modes or channels; a crystal run has none, its columns "
+        "are transverse plane waves on two branches: "
+        f"{_TO_CRYSTAL_READERS} (branch_amplitudes, laboratory_field)"
+    ),
+    "measure": (
+        "gives the units of a modal or spatial run's transverse integrals; a crystal "
+        "file states its own in its transverse_measure (per_unit_area on "
+        "the plane wave, per_unit_width on a line, area on a Cartesian grid): "
+        f"{_TO_CRYSTAL_READERS} (crystal_statistic states each statistic's units)"
+    ),
+    "grid": (
+        "rebuilds a spatial run's transverse grid; a crystal file records its grid "
+        "in its crystal record's space, and each column's wavevector in its q: "
+        f"{_TO_CRYSTAL_READERS}"
+    ),
+    "species": (
+        "reads a gas's species and their ionisation; a crystal run has no gas and "
+        "no plasma"
+    ),
+    "statistics": (
+        "plots statistics in the units of modal and spatial runs, which the crystal "
+        "kinds do not share; read a crystal statistic against z with "
+        "solprop.processing.crystal.crystal_statistic(output, name), or "
+        "output['stats/<name>'] against output['z']"
+    ),
+    "plot_range": (
+        "sets the spectral range of the plots of modal and spatial columns, which "
+        f"refuse a crystal file: {_TO_CRYSTAL_READERS}"
+    ),
+}
+"""The refusal of each reason but ``"columns"``, which is the capability gate's."""
+
+
+def _refuse_crystal(
+    output: Output | Sequence[Output] | None,
+    name: str,
+    reason: _CrystalReason = "columns",
+) -> None:
+    """Refuse a crystal file to a reader of modal or spatial runs, by name and reason.
 
     The crystal half of :func:`_refuse_by_basis`, for the readers that do not ask the
     whitelist of other bases: a crystal file holds equal-flux branch amplitudes in V/m
-    per transverse column, which none of them interprets (SEP 8 section 5.6), so each
-    calls this once, under its own name, and refuses it whatever its name. A file of
-    any other kind, or no handler, passes unchanged: nothing else these readers do is
-    gated here.
+    per transverse column (SEP 8 section 5.6), which none of them interprets, so each
+    calls this once, under its own name, with what it reads: ``"columns"`` (the
+    capability gate's text, :func:`~solprop.output.capability.reading_refusal`),
+    or one of :data:`_CRYSTAL_REASONS`. A file of any other kind, or no handler,
+    passes unchanged: nothing else these readers do is gated here.
 
     - ``output``: the reader's handler, several handlers, or ``None`` (a compression
       of a spectrum given directly).
@@ -594,7 +641,11 @@ def _refuse_crystal(output: Output | Sequence[Output] | None, name: str) -> None
         metadata = handler.metadata
         if metadata is None or capability_of(metadata) != "crystal":
             continue
-        refusal = reading_refusal(metadata, name)
+        refusal = (
+            reading_refusal(metadata, name)
+            if reason == "columns"
+            else f"{name} {_CRYSTAL_REASONS[reason]}"
+        )
         if refusal is not None:
             raise OutputError(refusal)
 

@@ -31,7 +31,6 @@ amplitudes to the laboratory electric field, the sample mask and the axial roots
 
 import logging
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -534,7 +533,6 @@ def branch_tiles(
         space,
         anchor_bin=anchor_index,
         thresholds=thresholds,
-        principal_permittivity=medium.principal_permittivity,
     )
 
 
@@ -545,8 +543,6 @@ def branch_tiles_from_permittivity(
     *,
     anchor_bin: int,
     thresholds: CrystalThresholds,
-    principal_permittivity: Callable[[Float[np.ndarray, ""]], Float[np.ndarray, "3"]]
-    | None = None,
 ) -> BranchTables:
     """Return the gauged branch tables of a laboratory permittivity, built in tiles.
 
@@ -575,12 +571,6 @@ def branch_tiles_from_permittivity(
         must be active.
     thresholds : CrystalThresholds
         The run's thresholds (SEP 8 Appendix E).
-    principal_permittivity : callable or None, optional
-        The medium's principal permittivity as a function of the angular frequency
-        (:meth:`~solprop.crystal.CrystalMedium.principal_permittivity`), from which
-        a sign-ambiguity refusal states the largest index ``n_hi`` at its sample.
-        ``None`` takes the largest eigenvalue of `permittivity` there, the same
-        value to rounding.
 
     Returns
     -------
@@ -694,9 +684,7 @@ def branch_tiles_from_permittivity(
                 thresholds,
                 columns=tile,
                 bins=active,
-                n_high=_largest_index(
-                    permittivity, omega, principal_permittivity, refusal.sample[1]
-                ),
+                n_high=_largest_index(permittivity, refusal.sample[1]),
             ) from refusal
         # Bins last, as the kernel's layout has them; inactive bins stay zero.
         field_map[tile, :, :, active] = np.moveaxis(gauged.electric, 1, -1)
@@ -712,20 +700,15 @@ def branch_tiles_from_permittivity(
     )
 
 
-def _largest_index(
-    permittivity: np.ndarray,
-    omega: np.ndarray,
-    principal: Callable[[Float[np.ndarray, ""]], Float[np.ndarray, "3"]] | None,
-    position: int,
-) -> float:
+def _largest_index(permittivity: np.ndarray, position: int) -> float:
     """Return the largest principal index at the active bin `position`.
 
-    From the medium's own principal permittivity where it is given, otherwise from
-    the largest eigenvalue of the laboratory tensor there, equal to rounding.
+    The root of the largest eigenvalue of the laboratory tensor there: the one value
+    a run and a reader rebuilding its tables from the laboratory permittivity both
+    hold, so that both state one remedy. It is the medium's largest principal index
+    to a unit or two of rounding.
     """
-    if principal is None:
-        return math.sqrt(float(np.max(np.linalg.eigvalsh(permittivity[position]))))
-    return math.sqrt(float(np.max(principal(np.array(omega[position])))))
+    return math.sqrt(float(np.max(np.linalg.eigvalsh(permittivity[position]))))
 
 
 def crystal_operator(

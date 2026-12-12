@@ -45,6 +45,7 @@ from solprop.crystal import (
     apply_gauge,
     check_no_degeneracy,
     forward_branches,
+    laboratory_permittivity,
     masked_branches,
     optic_axes,
     source_map,
@@ -672,8 +673,8 @@ def test_a_sign_ambiguity_remedy_shows_its_value_on_the_right_side(
     # Each bound is chosen so that three significant figures land on the wrong side.
     # The gauge is made to refuse the second tile's sample (2, 5), branch 1, as above;
     # n_hi is taken there as the restatement takes it.
-    omega = np.array(_GRID.omega[_ACTIVE[5]])
-    n_high = math.sqrt(float(np.max(_BIAXIAL.principal_permittivity(omega))))
+    lab = _BIAXIAL.permittivity_lab(_GRID.omega[_ACTIVE], _TILTED)
+    n_high = math.sqrt(float(np.max(np.linalg.eigvalsh(lab[5]))))
     target = n_high * bound
     cutoff = {
         "below": target * (1 - 1e-9),
@@ -714,6 +715,45 @@ def test_a_sign_ambiguity_remedy_shows_its_value_on_the_right_side(
             assert float(shown.group(2)) == cutoff, message
         else:
             assert float(shown.group(2)) < cutoff, message
+
+
+def test_a_run_and_a_rebuild_state_one_remedy_at_an_equal_cutoff(monkeypatch):
+    # SEP 8 section 6.3 part 4: a run's builder and a reader's rebuild from the
+    # recorded principal permittivity and rotation take n_hi from one laboratory
+    # tensor, so that at a cutoff equal to n_hi sign_bound, where the comparison is
+    # decided by the last bit of n_hi, both state the same remedy. A biaxial crystal
+    # cut off a principal plane, the refusal forced at the second tile's sample (2, 5).
+    orientation = CrystalOrientation.from_wave_normal(0.3, 0.0)
+    omega = _GRID.omega[_ACTIVE]
+    principal = _BIAXIAL.principal_permittivity(omega)
+    rebuilt = laboratory_permittivity(principal, orientation.rotation)
+    n_high = math.sqrt(float(np.max(np.linalg.eigvalsh(rebuilt[5]))))
+    thresholds = dataclasses.replace(
+        _THRESHOLDS, sign_bound=0.04, cutoff_fraction=n_high * 0.04
+    )
+    gauge = crystal.apply_gauge
+    calls = []
+
+    def refuse_second_tile(*args, **kwargs):
+        calls.append(None)
+        if len(calls) % 2 == 0:
+            raise SignAmbiguityError("test", sample=(2, 5), branch=1, cosine=-0.004)
+        return gauge(*args, **kwargs)
+
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", 3 * _ACTIVE.size)
+    monkeypatch.setattr(crystal, "apply_gauge", refuse_second_tile)
+    with pytest.raises(CrystalError, match="is ambiguous against the anchor") as run:
+        _tables(_BIAXIAL, orientation, _SPACE, thresholds)
+    with pytest.raises(CrystalError, match="is ambiguous against the anchor") as read:
+        crystal.branch_tiles_from_permittivity(
+            rebuilt,
+            _GRID,
+            _SPACE,
+            anchor_bin=crystal.anchor_bin(_FRAME, _GRID),
+            thresholds=thresholds,
+        )
+    assert "equals n_hi sign_bound" in str(run.value), str(run.value)
+    assert str(read.value) == str(run.value)
 
 
 def test_beside_takes_seventeen_figures_where_sixteen_tie():

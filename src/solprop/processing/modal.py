@@ -476,7 +476,7 @@ def channel_labels(output: Output) -> tuple[ChannelLabel, ...]:
     >>> [label.display_label for label in channel_labels(example_general_output())]
     ['HE1,1:even']
     """
-    _refuse_crystal(output, "channel_labels")
+    _refuse_crystal(output, "channel_labels", "modes")
     metadata = output.metadata
     if metadata is None:
         msg = "channel_labels needs an opened output holding its run record"

@@ -19,7 +19,27 @@ read it:
   run built it with: a check of the stored map (SEP 8 V-G5), refused for a gauge
   rule other than this code's :data:`~solprop.crystal.GAUGE_RULE`;
 - :func:`laboratory_field`: ``E = F_E a`` per column at a saved plane, V/m;
-- :func:`branch_amplitudes`: the stored amplitudes at a saved plane, V/m.
+- :func:`branch_amplitudes`: the stored amplitudes at a saved plane, V/m;
+- :func:`crystal_statistic`: a statistic the run stored, against ``z``.
+
+Memory: opening a handler reads the run record, so the field map, 48 bytes per
+column-bin sample (float64, three components of two branches), is held from then on,
+whichever reader is called. :func:`branch_amplitudes` reads one plane of ``/field``,
+32 bytes per sample; :func:`laboratory_field` allocates a further complex array of
+shape (n_columns, 3, n_omega), 48 bytes per sample; :func:`rebuilt_field_map` builds
+the branch tables again, in the tiles the run used.
+
+A saved plane is chosen by position: `z` must lie within the saved planes' span, and
+the nearest saved plane is read (:func:`~solprop.processing.fields.nearest_plane`
+names it); a `z` outside the span is refused, not clamped.
+
+solprop reads the record from ``meta/json``, the run record every file holds. The
+``/crystal`` group mirrors it for ``h5py`` alone. Where the readers depend on an entry
+that both hold, they compare the two and refuse a file on which they differ:
+:func:`rebuilt_field_map` the gauge rule and the anchor bin, and the plane wave's
+readers of the map its two copies (a line's or a Cartesian grid's map is held once,
+linked). A malformed record, an entry of the wrong type, an unknown threshold or a
+non-finite permittivity or rotation, is refused by the entry's name.
 
 The file stores the optics convention, ``(-1)^k`` times the conjugate of the kernel's
 DFT samples at bin ``k`` (``conventions.md`` section 2); the readers return that by
@@ -29,27 +49,28 @@ transverse wavevector ``q_c`` of the record's ``q``. The record's
 page is ``docs/guide/results/output.md`` ("A crystal run's record").
 """
 
+import dataclasses
 from collections.abc import Mapping
 from typing import Literal, cast
 
+import h5py
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Complex, Float, Shaped
 
 from solprop._validation import choice
-from solprop.constants import C
 from solprop.crystal import GAUGE_RULE, CrystalThresholds
 from solprop.crystal.medium import laboratory_permittivity
 from solprop.exceptions import OutputError
 from solprop.grid import FreeGrid, PlaneWaveGrid
-from solprop.output.memory import MemoryOutput
+from solprop.output.hdf5 import HDF5Output
 from solprop.output.store import Output
-from solprop.processing.axes import _space_from_record, grid_of
-from solprop.processing.fields import nearest_plane
+from solprop.processing.axes import _nearest_plane, _space_from_record, grid_of
 from solprop.translate.crystal import branch_tiles_from_permittivity, crystal_columns
 
 __all__ = [
     "branch_amplitudes",
     "crystal_field_map",
+    "crystal_statistic",
     "laboratory_field",
     "rebuilt_field_map",
 ]
@@ -79,7 +100,13 @@ def _record(output: Output, name: str) -> Mapping[str, object]:
 def _space(record: Mapping[str, object]) -> PlaneWaveGrid | FreeGrid:
     """Return the transverse grid a crystal record names, rebuilt from its arguments."""
     space = record["space"]
-    if cast("Mapping[str, object]", space).get("__class__") == _PLANE_WAVE:
+    if not isinstance(space, Mapping):
+        msg = (
+            "the crystal record's entry 'space' must be the transverse grid's record, "
+            f"a mapping with its '__class__', got {space!r}"
+        )
+        raise OutputError(msg)
+    if space.get("__class__") == _PLANE_WAVE:
         return PlaneWaveGrid()
     rebuilt = _space_from_record(space)
     if not isinstance(rebuilt, FreeGrid):
@@ -91,6 +118,88 @@ def _space(record: Mapping[str, object]) -> PlaneWaveGrid | FreeGrid:
 def _array(record: Mapping[str, object], key: str) -> np.ndarray:
     """Return a record entry as an array."""
     return np.asarray(record[key])
+
+
+def _finite(record: Mapping[str, object], key: str) -> Float[np.ndarray, "..."]:
+    """Return a real record entry as a float array; refuse a non-finite one by name."""
+    values = np.asarray(record[key], dtype=float)
+    if not np.all(np.isfinite(values)):
+        msg = (
+            f"the crystal record's entry {key!r} holds a non-finite value: the "
+            "permittivity the run used cannot be formed from it"
+        )
+        raise OutputError(msg)
+    return values
+
+
+def _thresholds(record: Mapping[str, object]) -> CrystalThresholds:
+    """Return the record's thresholds; refuse an entry that is not one, by name."""
+    entry = record["thresholds"]
+    names = {field.name for field in dataclasses.fields(CrystalThresholds)}
+    if not isinstance(entry, Mapping):
+        msg = (
+            f"the crystal record's entry 'thresholds' must be a mapping, got {entry!r}"
+        )
+        raise OutputError(msg)
+    unknown = sorted(set(entry) - names)
+    missing = sorted(names - set(entry))
+    if unknown or missing:
+        msg = (
+            "the crystal record's entry 'thresholds' does not hold the thresholds of "
+            f"this code: unknown {unknown}, missing {missing}"
+        )
+        raise OutputError(msg)
+    return CrystalThresholds(**cast("Mapping[str, float]", entry))  # pyright: ignore[reportArgumentType] - checked above
+
+
+def _group_entries(output: Output, names: tuple[str, ...]) -> dict[str, np.ndarray]:
+    """Return the named datasets of a file's ``/crystal`` group, those it holds.
+
+    Empty for a handler that is not a file, or a file without the group.
+    """
+    if not isinstance(output, HDF5Output):
+        return {}
+    with h5py.File(output.path, "r") as file:
+        group = file.get("crystal")
+        if not isinstance(group, h5py.Group):
+            return {}
+        return {
+            name: np.asarray(cast("h5py.Dataset", group[name])[()])
+            for name in names
+            if name in group
+        }
+
+
+def _field_map(output: Output, name: str) -> Float[np.ndarray, "n_columns 3 2 n_omega"]:
+    """Return the record's field map; on the plane wave, check the group's copy.
+
+    The plane wave's map is small enough to be held in the record's text and in
+    ``/crystal/field_map`` both; they must agree bit for bit.
+    """
+    record = _record(output, name)
+    field_map = _array(record, "field_map")
+    if isinstance(_space(record), PlaneWaveGrid):
+        group = _group_entries(output, ("field_map",))
+        if "field_map" in group and not np.array_equal(group["field_map"], field_map):
+            msg = (
+                f"{name}: the plane wave's field map in meta/json and its copy in "
+                "/crystal/field_map differ: the file has been altered since the run "
+                "wrote it"
+            )
+            raise OutputError(msg)
+    return field_map
+
+
+def _plane(output: Output, z: float, name: str) -> int:
+    """Return the saved plane nearest `z`; refuse a `z` outside the saved span."""
+    positions = np.asarray(output["z"], dtype=float)
+    if positions.size and not positions.min() <= z <= positions.max():
+        msg = (
+            f"{name}: z = {z!r} m lies outside the saved planes, "
+            f"{positions.min()!r} to {positions.max()!r} m; a plane is not clamped"
+        )
+        raise OutputError(msg)
+    return _nearest_plane(output, z)
 
 
 def crystal_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omega"]:
@@ -116,16 +225,17 @@ def crystal_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
     Raises
     ------
     solprop.exceptions.OutputError
-        If the handler carries no metadata, or its run is not a crystal run.
+        If the handler carries no metadata, its run is not a crystal run, or the
+        plane wave's two copies of the map differ.
 
     Examples
     --------
-    >>> from solprop.processing.crystal import (
-    ...     _example_crystal_output, crystal_field_map)
-    >>> crystal_field_map(_example_crystal_output()).shape
+    >>> from solprop.processing._examples import example_crystal_output
+    >>> from solprop.processing.crystal import crystal_field_map
+    >>> crystal_field_map(example_crystal_output()).shape
     (1, 3, 2, 129)
     """
-    return _array(_record(output, "crystal_field_map"), "field_map")
+    return _field_map(output, "crystal_field_map")
 
 
 def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omega"]:
@@ -173,19 +283,40 @@ def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
         :data:`~solprop.crystal.GAUGE_RULE`, the only rule this code applies, naming
         both (the stored map is still read by :func:`crystal_field_map`); or if the
         record's active bins, their frequencies or its columns' wavevectors are not
-        those of the grids rebuilt from it, or its anchor bin is not active.
+        those of the grids rebuilt from it, or its anchor bin is not active; if the
+        ``/crystal`` group's gauge rule or anchor bin is not the record's; or if the
+        record is malformed (an entry named).
 
     Examples
     --------
     >>> import numpy as np
-    >>> from solprop.processing.crystal import (
-    ...     _example_crystal_output, crystal_field_map, rebuilt_field_map)
-    >>> output = _example_crystal_output()
+    >>> from solprop.processing._examples import example_crystal_output
+    >>> from solprop.processing.crystal import crystal_field_map, rebuilt_field_map
+    >>> output = example_crystal_output()
     >>> bool(np.array_equal(rebuilt_field_map(output), crystal_field_map(output)))
     True
     """
     record = _record(output, "rebuilt_field_map")
     rule = record["gauge_rule"]
+    group = _group_entries(output, ("gauge_rule", "anchor_bin"))
+    mirrored = {
+        "gauge_rule": (
+            group["gauge_rule"].item().decode() if "gauge_rule" in group else None,
+            rule,
+        ),
+        "anchor_bin": (
+            int(group["anchor_bin"]) if "anchor_bin" in group else None,
+            record["anchor_bin"],
+        ),
+    }
+    for key, (stored, read) in mirrored.items():
+        if stored is not None and stored != read:
+            msg = (
+                f"rebuilt_field_map reads the record in meta/json, whose {key} is "
+                f"{read!r}, and the /crystal group mirrors it as {stored!r}: the file "
+                "has been altered since the run wrote it"
+            )
+            raise OutputError(msg)
     if rule != GAUGE_RULE:
         msg = (
             f"rebuilt_field_map applies the gauge rule {GAUGE_RULE!r}, and the file's "
@@ -221,11 +352,9 @@ def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
             "time grid rebuilt from the file's grid record: the gauge has no anchor"
         )
         raise OutputError(msg)
-    thresholds = CrystalThresholds(
-        **cast("Mapping[str, float]", record["thresholds"])  # pyright: ignore[reportArgumentType] - the record's own fields
-    )
+    thresholds = _thresholds(record)
     permittivity = laboratory_permittivity(
-        _array(record, "principal_permittivity"), _array(record, "rotation")
+        _finite(record, "principal_permittivity"), _finite(record, "rotation")
     )
     tables = branch_tiles_from_permittivity(
         permittivity,
@@ -253,8 +382,9 @@ def branch_amplitudes(
     output : solprop.output.store.Output
         An opened handler of a crystal run.
     z : float
-        Position along the crystal, m; the nearest saved plane is read
-        (:func:`~solprop.processing.fields.nearest_plane`).
+        Position along the crystal, m, within the saved planes' span; the nearest
+        saved plane is read, the one :func:`~solprop.processing.fields.nearest_plane`
+        names.
     convention : {'optics', 'kernel'}, optional
         ``'optics'``, the default, as the file stores them: ``(-1)^k`` times the
         conjugate of the kernel's DFT samples, the phase origin at the window's
@@ -270,15 +400,20 @@ def branch_amplitudes(
     Raises
     ------
     solprop.exceptions.OutputError
-        If the handler holds no crystal run, the plane kept no field, or
-        `convention` is neither.
+        If the handler holds no crystal run, `z` lies outside the saved planes, the
+        plane kept no field, or `convention` is neither.
+
+    Notes
+    -----
+    Reads one plane of ``/field``, 32 bytes per sample, besides the map the handler
+    holds from opening.
 
     Examples
     --------
     >>> import numpy as np
-    >>> from solprop.processing.crystal import (
-    ...     _example_crystal_output, branch_amplitudes)
-    >>> output = _example_crystal_output()
+    >>> from solprop.processing._examples import example_crystal_output
+    >>> from solprop.processing.crystal import branch_amplitudes
+    >>> output = example_crystal_output()
     >>> optics = branch_amplitudes(output, 0.0)
     >>> kernel = branch_amplitudes(output, 0.0, convention="kernel")
     >>> sign = (-1.0) ** np.arange(optics.shape[-1])
@@ -286,9 +421,16 @@ def branch_amplitudes(
     True
     """
     choice(convention, "convention", ("optics", "kernel"), OutputError)
-    _record(output, "branch_amplitudes")
+    return _amplitudes(output, z, convention, "branch_amplitudes")
+
+
+def _amplitudes(
+    output: Output, z: float, convention: str, name: str
+) -> Complex[np.ndarray, "n_columns 2 n_omega"]:
+    """Return the stored amplitudes of the plane `name` asks for, in `convention`."""
+    _record(output, name)
     stored = "optics" if convention == "optics" else "fft"
-    return output.plane_field(nearest_plane(output, z), stored)
+    return output.plane_field(_plane(output, z, name), stored)
 
 
 def laboratory_field(
@@ -307,7 +449,9 @@ def laboratory_field(
     output : solprop.output.store.Output
         An opened handler of a crystal run.
     z : float
-        Position along the crystal, m; the nearest saved plane is read.
+        Position along the crystal, m, within the saved planes' span; the nearest
+        saved plane is read, the one :func:`~solprop.processing.fields.nearest_plane`
+        names.
     optics : bool, optional
         True, the default: in the optics convention, as the file stores the
         amplitudes. False: the kernel's DFT samples.
@@ -321,105 +465,79 @@ def laboratory_field(
     Raises
     ------
     solprop.exceptions.OutputError
-        If the handler holds no crystal run, or the plane kept no field.
+        If the handler holds no crystal run, `z` lies outside the saved planes, the
+        plane kept no field, or the plane wave's two copies of the map differ.
+
+    Notes
+    -----
+    Reads one plane of ``/field``, 32 bytes per sample, and allocates the result, a
+    further 48 bytes per sample, besides the map the handler holds from opening.
 
     Examples
     --------
     >>> import numpy as np
-    >>> from solprop.processing.crystal import (
-    ...     _example_crystal_output, laboratory_field)
-    >>> field = laboratory_field(_example_crystal_output(), 0.0)
+    >>> from solprop.processing._examples import example_crystal_output
+    >>> from solprop.processing.crystal import laboratory_field
+    >>> field = laboratory_field(example_crystal_output(), 0.0)
     >>> field.shape, bool(np.any(field[0, 1] != 0))  # the slow ordinary branch is y
     ((1, 3, 129), True)
     """
-    field_map = _array(_record(output, "laboratory_field"), "field_map")
-    amplitudes = branch_amplitudes(
-        output, z, convention="optics" if optics else "kernel"
+    field_map = _field_map(output, "laboratory_field")
+    amplitudes = _amplitudes(
+        output, z, "optics" if optics else "kernel", "laboratory_field"
     )
     return np.einsum("cujk,cjk->cuk", field_map, amplitudes)
 
 
-def _example_crystal_output() -> MemoryOutput:
-    """Return a crystal run's handler with one plane, the launch, for the examples.
+def crystal_statistic(
+    output: Output, name: str
+) -> tuple[Float[np.ndarray, " n_z"], Shaped[np.ndarray, "n_z ..."]]:
+    """Return a statistic a crystal run stored, with the positions of its planes.
 
-    A plane wave in a uniaxial crystal of constant indices 1.6 and 1.5, cut at 0.5
-    rad, a Gaussian pulse on both branches; the record is the one
-    :func:`solprop.driver.crystal_record.crystal_record` writes. Nothing is solved:
-    the entrance plane is the launch.
+    ``output["stats/<name>"]`` against ``output["z"]``, refused by name when the file
+    holds no such statistic. The crystal statistics are those of
+    :data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS`, each in the units of its
+    catalogue entry (:data:`~solprop.stats.catalogue.CATALOGUE`). An energy and the
+    other integrals over the transverse plane carry the file's
+    ``transverse_measure``: per unit area on the plane wave (an energy in J/m^2), per
+    metre of ``y`` on a line (J/m), whole on a Cartesian grid (J); where the entry
+    gives one unit it is the Cartesian grid's, where three, they are in that order.
+    ``energy`` is the total of both branches, ``branch_energy`` each branch's.
+
+    Parameters
+    ----------
+    output : solprop.output.store.Output
+        An opened handler of a crystal run.
+    name : str
+        The statistic's name, as ``output.stat_names`` lists it.
+
+    Returns
+    -------
+    z : numpy.ndarray
+        The saved planes' positions, m, shape (n_z,).
+    values : numpy.ndarray
+        The statistic at each plane, shape (n_z, *shape of the entry).
+
+    Raises
+    ------
+    solprop.exceptions.OutputError
+        If the handler holds no crystal run, or the file holds no statistic `name`,
+        naming those it holds.
+
+    Examples
+    --------
+    >>> from solprop.processing._examples import example_crystal_output
+    >>> from solprop.processing.crystal import crystal_statistic
+    >>> z, energy = crystal_statistic(example_crystal_output(), "energy")
+    >>> z.shape, energy.shape
+    ((1,), (1,))
     """
-    # Imported here: a documentation fixture of the run's own builders.
-    from solprop.crystal import (  # noqa: PLC0415
-        CrystalFrame,
-        CrystalMedium,
-        CrystalOrientation,
-    )
-    from solprop.driver.crystal_record import crystal_record  # noqa: PLC0415
-    from solprop.driver.metadata import metadata_for  # noqa: PLC0415
-    from solprop.grid import FieldGrid  # noqa: PLC0415
-    from solprop.output.records import SavedPlane  # noqa: PLC0415
-    from solprop.physdata import SellmeierGlass  # noqa: PLC0415
-    from solprop.stepper import PIController  # noqa: PLC0415
-    from solprop.translate.crystal_assembly import assemble_crystal  # noqa: PLC0415
-    from solprop.translate.routes import crystal_tables_of  # noqa: PLC0415
-
-    def constant(index: float) -> SellmeierGlass:
-        return SellmeierGlass(
-            name="test",
-            source="constant",
-            wavelength_range=(2e-7, 5e-6),
-            citation="a dispersionless index",
-            poles=((index**2 - 1.0, 0.0),),
+    _record(output, "crystal_statistic")
+    names = output.stat_names
+    if name not in names:
+        msg = (
+            f"crystal_statistic: the file holds no statistic {name!r}; it holds "
+            f"{', '.join(names) or 'none'}"
         )
-
-    medium = CrystalMedium.uniaxial(
-        ordinary=constant(1.6),
-        extraordinary=constant(1.5),
-        chi2=np.zeros((3, 6)),
-        form="d",
-        source="no tensor",
-        symmetry_tolerance=0.0,
-    )
-    orientation = CrystalOrientation.from_wave_normal(0.5, 0.0)
-    thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
-        cutoff_fraction=0.05,
-        separation_margin=1e-3,
-        angular_margin=0.05,
-        birefringence_tolerance=1e-4,
-        n_band_samples=16,
-        anchor_tolerance=1e-3,
-        sign_bound=0.5,
-        product_margin=0.5,
-    )
-    grid = FieldGrid.from_limits(1e-4, 1e-6, (5e-7, 2e-6), 1e-13)
-    space = PlaneWaveGrid()
-    carrier = 2.0 * np.pi * C / 1e-6
-    spectrum = np.exp(-(((grid.omega - carrier) / 1e14) ** 2)) * grid.active_mask
-    launch = np.stack([spectrum, 0.5 * spectrum])[np.newaxis].astype(complex)
-    problem, request = assemble_crystal(
-        grid,
-        space,
-        medium,
-        orientation,
-        launch,
-        frame=CrystalFrame.direct(5e-9),
-        thresholds=thresholds,
-        controller=PIController(rtol=1e-8, atol=1e-14),
-        save_planes=[1e-4],
-        dz_max=1e-4,
-        dz_init=1e-5,
-    )
-    tables = crystal_tables_of(problem.route)
-    assert tables is not None
-    record = crystal_record(
-        problem,
-        tables,
-        medium=medium,
-        orientation=orientation,
-        space=space,
-        feedback_omega=None,
-        mask_warning=None,
-    )
-    output = MemoryOutput()
-    output.open(metadata_for(problem, request, grid, crystal=record))
-    output.save(SavedPlane(z=0.0, field=launch))
-    return output
+        raise OutputError(msg)
+    return np.asarray(output["z"], dtype=float), np.asarray(output[f"stats/{name}"])

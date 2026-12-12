@@ -61,7 +61,7 @@ def species_ionisation(output: Output) -> Float[np.ndarray, "n_z n_species n_nod
     ProcessingError
         If the run did not record this statistic.
     """
-    _refuse_crystal(output, "species_ionisation")
+    _refuse_crystal(output, "species_ionisation", "species")
     return _statistic(output, "species_ionisation")
 
 
@@ -87,7 +87,7 @@ def species_ionisation_energy(output: Output) -> Float[np.ndarray, "n_z n_specie
     ProcessingError
         If the run did not record this statistic.
     """
-    _refuse_crystal(output, "species_ionisation_energy")
+    _refuse_crystal(output, "species_ionisation_energy", "species")
     return _statistic(output, "species_ionisation_energy")
 
 
@@ -123,7 +123,7 @@ def absorbed_spectral_energy(
     ProcessingError
         If the label, saved-plane data or species attribution is unavailable.
     """
-    _refuse_crystal(output, "absorbed_spectral_energy")
+    _refuse_crystal(output, "absorbed_spectral_energy", "species")
     record = _record(output)
     if record["cross_section_m2"] is None:
         raise ProcessingError(str(record["absorption_unavailable"]))
@@ -179,7 +179,7 @@ def get_power_weight(output: Output) -> Float[np.ndarray, "n_z n_modes n_pol n_o
         run, which propagates a physical field and has no modal weight -- or if its
         saved planes are not recorded positions.
     """
-    _refuse_crystal(output, "get_power_weight")
+    _refuse_crystal(output, "get_power_weight", "modes")
     record = _record(output)
     if record.get("power_weight_terms") is None:
         raise ProcessingError(

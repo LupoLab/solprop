@@ -18,6 +18,8 @@ import dataclasses
 import numpy as np
 from jaxtyping import Complex
 
+from solprop.constants import EPS0, C
+from solprop.fourier import energy_weights
 from solprop.grid import EnvelopeGrid, FieldGrid, TimeGrid
 from solprop.modes.guide import ModalGuide
 from solprop.modes.protocol import ChannelLabel
@@ -40,6 +42,7 @@ from solprop.stats import (
 from solprop.translate.modal_tables import ModalTransformTables
 
 __all__ = [
+    "example_crystal_output",
     "example_general_output",
     "example_general_run",
     "example_grid",
@@ -332,6 +335,96 @@ def example_general_run() -> tuple[MemoryOutput, ModalTransformTables, ModalGuid
         guide, grid, z_max=length, omega_reference=float(grid.omega0)
     ).tables
     return output, tables, guide
+
+
+def example_crystal_output() -> MemoryOutput:
+    """Return a crystal run's handler with one plane, the launch, for the examples.
+
+    A plane wave in a uniaxial crystal of constant indices 1.6 and 1.5, cut at 0.5
+    rad, a Gaussian pulse on both branches; the record is the one
+    :func:`solprop.driver.crystal_record.crystal_record` writes. Nothing is solved:
+    the entrance plane is the launch, saved with its ``energy`` statistic, J/m^2,
+    ``(eps0 c / 2) sum |a|^2`` with the field grid's energy weights (the plane wave's
+    one column has weight 1), as the run's collector forms it (SEP 8 section 6.5).
+    """
+    # Imported here: a documentation fixture of the run's own builders.
+    from solprop.crystal import (  # noqa: PLC0415
+        CrystalFrame,
+        CrystalMedium,
+        CrystalOrientation,
+        CrystalThresholds,
+    )
+    from solprop.driver.crystal_record import crystal_record  # noqa: PLC0415
+    from solprop.driver.metadata import metadata_for  # noqa: PLC0415
+    from solprop.grid import PlaneWaveGrid  # noqa: PLC0415
+    from solprop.physdata import SellmeierGlass  # noqa: PLC0415
+    from solprop.stepper import PIController  # noqa: PLC0415
+    from solprop.translate.crystal_assembly import assemble_crystal  # noqa: PLC0415
+    from solprop.translate.routes import crystal_tables_of  # noqa: PLC0415
+
+    def constant(index: float) -> SellmeierGlass:
+        return SellmeierGlass(
+            name="test",
+            source="constant",
+            wavelength_range=(2e-7, 5e-6),
+            citation="a dispersionless index",
+            poles=((index**2 - 1.0, 0.0),),
+        )
+
+    medium = CrystalMedium.uniaxial(
+        ordinary=constant(1.6),
+        extraordinary=constant(1.5),
+        chi2=np.zeros((3, 6)),
+        form="d",
+        source="no tensor",
+        symmetry_tolerance=0.0,
+    )
+    orientation = CrystalOrientation.from_wave_normal(0.5, 0.0)
+    thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+        cutoff_fraction=0.05,
+        separation_margin=1e-3,
+        angular_margin=0.05,
+        birefringence_tolerance=1e-4,
+        n_band_samples=16,
+        anchor_tolerance=1e-3,
+        sign_bound=0.5,
+        product_margin=0.5,
+    )
+    grid = FieldGrid.from_limits(1e-4, 1e-6, (5e-7, 2e-6), 1e-13)
+    space = PlaneWaveGrid()
+    carrier = 2.0 * np.pi * C / 1e-6
+    spectrum = np.exp(-(((grid.omega - carrier) / 1e14) ** 2)) * grid.active_mask
+    launch = np.stack([spectrum, 0.5 * spectrum])[np.newaxis].astype(complex)
+    problem, request = assemble_crystal(
+        grid,
+        space,
+        medium,
+        orientation,
+        launch,
+        frame=CrystalFrame.direct(5e-9),
+        thresholds=thresholds,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[1e-4],
+        dz_max=1e-4,
+        dz_init=1e-5,
+    )
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    record = crystal_record(
+        problem,
+        tables,
+        medium=medium,
+        orientation=orientation,
+        space=space,
+        feedback_omega=None,
+        mask_warning=None,
+    )
+    output = MemoryOutput()
+    output.open(metadata_for(problem, request, grid, crystal=record))
+    weights = energy_weights(grid.n_omega, grid.dt, kind="field")
+    energy = 0.5 * EPS0 * C * float(np.sum(np.abs(launch) ** 2 * weights))
+    output.save(SavedPlane(z=0.0, field=launch, stats={"energy": np.array(energy)}))
+    return output
 
 
 def _example_rows(  # noqa: PLR0917 - called positionally

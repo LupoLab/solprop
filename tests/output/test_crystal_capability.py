@@ -117,6 +117,7 @@ def test_crystal_readers_are_the_crystal_and_layout_readers():
                 "rebuilt_field_map",
                 "laboratory_field",
                 "branch_amplitudes",
+                "crystal_statistic",
             }
         )
         == CRYSTAL_READERS

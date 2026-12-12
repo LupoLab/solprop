@@ -208,6 +208,7 @@ CRYSTAL_READERS: frozenset[str] = frozenset(
         "rebuilt_field_map",
         "laboratory_field",
         "branch_amplitudes",
+        "crystal_statistic",
     }
 )
 """The readers a crystal file admits, by name; every other reader is refused.

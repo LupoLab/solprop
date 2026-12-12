@@ -38,7 +38,7 @@ from runtime_types import unchecked
 from sessions.runs import final_field
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
-from solprop.constants import C
+from solprop.constants import EPS0, C
 from solprop.crystal import GAUGE_RULE, CrystalFrame, ForwardBranches
 from solprop.driver.crystal_record import crystal_record
 from solprop.driver.metadata import metadata_for
@@ -47,15 +47,20 @@ from solprop.exceptions import OutputError, SignAmbiguityError, TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid
 from solprop.output import MemoryOutput
 from solprop.output.hdf5 import HDF5Output, open_file
-from solprop.processing._examples import example_output
+from solprop.processing._examples import example_crystal_output, example_output
+from solprop.processing.axes import grid_of
 from solprop.processing.crystal import (
     branch_amplitudes,
     crystal_field_map,
+    crystal_statistic,
     laboratory_field,
     rebuilt_field_map,
 )
+from solprop.stats import StatsSpec
 from solprop.translate import crystal
+from solprop.translate.problem import validate_run
 from solprop.translate.routes import CrystalKind, crystal_tables_of
+from solprop.translate.run_request import describe_run
 
 KINDS: tuple[CrystalKind, ...] = ("plane_wave", "line", "cartesian")
 
@@ -76,7 +81,7 @@ def _write(path, problem, request, *, space) -> None:
         feedback_omega=None,
         mask_warning=None,
     )
-    backend = NumpyRefBackend(problem, request)
+    backend = NumpyRefBackend(problem, request, grid=GRID)
     try:
         with HDF5Output(path) as handler:
             run_problem(
@@ -85,6 +90,7 @@ def _write(path, problem, request, *, space) -> None:
                 handler,
                 start=Start.entrance(problem),
                 metadata=metadata_for(problem, request, GRID, crystal=record),
+                mask_warning=None,
             )
     finally:
         backend.close()
@@ -292,6 +298,12 @@ def test_v_g1_resigned_tables_give_the_same_laboratory_output(
 X_OFFSET = 112.5e-6
 """The launch's displacement along +x, m: three node spacings of the 600 um window."""
 
+Y_OFFSET = -75e-6
+"""The launch's displacement along y on the Cartesian grid, m: one node spacing down.
+
+The line is uniform in y and the plane wave has no nodes: neither is displaced in y.
+"""
+
 DELAY = 25e-15
 """The fast branch's delay after the slow one, s."""
 
@@ -312,11 +324,12 @@ CARRIER = 2.0 * math.pi * C / 1030e-9
 
 
 def _located_launch(admitted, box, grid, space):
-    """Two branches' pulses, displaced by X_OFFSET, the fast one delayed by DELAY.
+    """Two branches' pulses, displaced by X_OFFSET (and Y_OFFSET), the fast one delayed.
 
     The real equal-flux field of branch ``j`` is ``PEAK g(t - tau_j) cos(omega_0
-    (t - tau_j) - phase_j)`` times ``exp(-((x - X_OFFSET)^2 + y^2) / WAIST^2)`` at the
-    nodes, ``tau = (0, DELAY)``, ``t`` from the window centre, so that its optics
+    (t - tau_j) - phase_j)`` times ``exp(-((x - X_OFFSET)^2 + (y - y_0)^2) /
+    WAIST^2)`` at the nodes, ``y_0`` Y_OFFSET on the Cartesian grid and 0 on the
+    line, ``tau = (0, DELAY)``, ``t`` from the window centre, so that its optics
     analytic signal at ``t = tau_j`` at the beam's centre is ``PEAK exp(1j
     phase_j)``. In the kernel's convention: raw forward transforms, the temporal one
     of the fine grid cropped and divided by its pad scale, the transverse ``fft2``
@@ -327,7 +340,8 @@ def _located_launch(admitted, box, grid, space):
         transverse = np.ones(1, dtype=complex)
     else:
         x, y = np.asarray(space.x), np.asarray(space.y)
-        nodes = np.exp(-np.add.outer(y**2, (x - X_OFFSET) ** 2) / WAIST**2)
+        y_0 = Y_OFFSET if y.size > 1 else 0.0
+        nodes = np.exp(-np.add.outer((y - y_0) ** 2, (x - X_OFFSET) ** 2) / WAIST**2)
         transverse = np.fft.fft2(nodes).ravel()
     launch = np.zeros((transverse.size, 2, grid.n_omega), dtype=complex)
     for branch, (delay, phase) in enumerate(zip((0.0, DELAY), PHASES, strict=True)):
@@ -455,11 +469,17 @@ def test_laboratory_field_is_the_file_s_and_places_the_beam_and_the_delay(
     if not isinstance(space, PlaneWaveGrid):
         assert isinstance(space, FreeGrid)
         assert x[column] == pytest.approx(X_OFFSET, abs=1e-12)
-        assert y[row] == 0.0
+        y_0 = Y_OFFSET if y.size > 1 else 0.0
+        assert y[row] == pytest.approx(y_0, abs=1e-12)
         mirror = int(np.argmin(np.abs(x + X_OFFSET)))
         # exp(-2 (2 X_OFFSET)^2 / WAIST^2) = 1.5e-8 of the peak fluence for a beam
         # held exactly; the product box's clipping leaves 4.3e-5 (measured).
         assert fluence[row, mirror] < 1e-3 * fluence[row, column]
+        if y.size > 1:
+            # Mirrored in y: exp(-2 (2 Y_OFFSET)^2 / WAIST^2) = 3.4e-4 for a beam held
+            # exactly; 5.2e-4 measured, the product box clipping it as in x.
+            flipped = int(np.argmin(np.abs(y + Y_OFFSET)))
+            assert fluence[flipped, column] < 1e-3 * fluence[row, column]
     centre = signal[row, column]
     # The arrival of each laboratory component: the intensity-weighted mean time.
     weights = np.abs(centre) ** 2
@@ -574,6 +594,7 @@ def test_v_g2_anchor_sign_reversal_on_read_both_frames(frame, framed_runs, monke
         ("rebuilt_field_map", rebuilt_field_map),
         ("laboratory_field", lambda output: laboratory_field(output, 0.0)),
         ("branch_amplitudes", lambda output: branch_amplitudes(output, 0.0)),
+        ("crystal_statistic", lambda output: crystal_statistic(output, "energy")),
     ],
 )
 def test_crystal_readers_refuse_a_run_that_is_not_a_crystal_one(name, reader):
@@ -645,13 +666,13 @@ def test_branch_tiles_from_permittivity_refuses_samples_it_cannot_place():
         )
 
 
-def test_branch_tiles_from_permittivity_names_n_hi_without_a_medium(monkeypatch):
+def test_branch_tiles_from_permittivity_names_n_hi_from_the_laboratory_tensor(
+    monkeypatch,
+):
     # SEP 8 section 6.3 part 4: a sign-ambiguity refusal states the largest index at
-    # its sample; without the medium's principal permittivity it is the largest
-    # eigenvalue's root of the laboratory tensor, the same index to rounding (here
-    # 1.66, printed to four figures either way).
-    gauge = crystal.apply_gauge
-
+    # its sample, the root of the laboratory tensor's largest eigenvalue there, which
+    # a run and a rebuild from the recorded permittivity both hold (here 1.66, printed
+    # to four figures).
     def refuse(*args, **kwargs):
         raise SignAmbiguityError("test", sample=(2, 5), branch=1, cosine=-0.004)
 
@@ -665,16 +686,299 @@ def test_branch_tiles_from_permittivity_names_n_hi_without_a_medium(monkeypatch)
         crystal.branch_tiles_from_permittivity(
             lab, GRID, crystal_space("line"), **arguments
         )
-    with pytest.raises(SignAmbiguityError) as medium:
-        crystal.branch_tiles_from_permittivity(
-            lab,
-            GRID,
-            crystal_space("line"),
-            principal_permittivity=MEDIUM.principal_permittivity,
-            **arguments,
-        )
-    monkeypatch.setattr(crystal, "apply_gauge", gauge)
     assert "(n_hi = 1.66)" in str(alone.value)
-    assert str(alone.value) == str(medium.value)
     eigen = math.sqrt(float(np.max(np.linalg.eigvalsh(lab[5]))))
     assert abs(eigen - 1.66) <= 8 * EPSILON * 1.66
+
+
+# ------------------------------------------------------------ the record and its group
+
+
+def _group_value(item: object) -> object:
+    """A /crystal dataset's value, as the record's text holds the entry."""
+    assert isinstance(item, h5py.Dataset)
+    if item.shape is None:
+        return None
+    if h5py.check_string_dtype(item.dtype) is not None:
+        text = item.asstr()[()]
+        return text.tolist() if isinstance(text, np.ndarray) else str(text)
+    return np.asarray(item[()])
+
+
+def _assert_mirrored(record: object, item: object, path: str) -> None:
+    """Assert the /crystal group holds `record` entry for entry, bit for bit."""
+    if isinstance(item, h5py.Group):
+        assert isinstance(record, dict), path
+        assert set(item) == set(record), path
+        for key, value in record.items():
+            _assert_mirrored(value, item[key], f"{path}/{key}")
+        return
+    stored = _group_value(item)
+    if isinstance(record, dict):
+        # The transverse grid's record is its JSON text.
+        assert isinstance(stored, str), path
+        assert json.loads(stored) == record, path
+    elif isinstance(record, np.ndarray):
+        assert isinstance(stored, np.ndarray), path
+        assert stored.dtype == record.dtype and stored.shape == record.shape, path
+        assert stored.tobytes() == record.tobytes(), path
+    elif isinstance(record, str | list) or record is None:
+        assert stored == record, path
+    else:
+        assert isinstance(stored, np.ndarray) and stored.shape == (), path
+        assert stored.item() == record, path
+        assert isinstance(stored.item(), type(record)), path
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_crystal_group_mirrors_the_record_solprop_reads(kind, shared_runs):
+    # SEP 8 section 5.6: solprop reads the record from meta/json; the /crystal group,
+    # what h5py alone reads, must hold the same entries, bit for bit, on every kind.
+    path, _ = shared_runs[kind]
+    record = open_file(path).metadata
+    assert record is not None and record.crystal is not None
+    with h5py.File(path, "r") as file:
+        _assert_mirrored(dict(record.crystal), file["crystal"], "crystal")
+
+
+def _edited_group(source, target, **entries) -> None:
+    """Copy a crystal file and set entries of its /crystal group alone."""
+    shutil.copyfile(source, target)
+    with h5py.File(target, "r+") as file:
+        for key, value in entries.items():
+            assert f"crystal/{key}" in file
+            del file[f"crystal/{key}"]
+            file[f"crystal/{key}"] = value
+
+
+@pytest.mark.parametrize(
+    ("entry", "value"), [("gauge_rule", "sep8-other-1"), ("anchor_bin", 0)]
+)
+def test_rebuilt_field_map_refuses_a_group_that_is_not_the_record(
+    shared_runs, tmp_path, entry, value
+):
+    # The rebuild reads the gauge rule and the anchor from meta/json; a /crystal group
+    # that says otherwise is refused by the entry's name, both values shown.
+    source, _ = shared_runs["line"]
+    path = tmp_path / "group.h5"
+    _edited_group(source, path, **{entry: value})
+    with pytest.raises(OutputError) as refused:
+        rebuilt_field_map(open_file(path))
+    message = str(refused.value)
+    assert f"meta/json, whose {entry} is" in message
+    assert f"mirrors it as {value!r}" in message
+    # The stored map is still read: neither entry enters it.
+    assert np.array_equal(
+        crystal_field_map(open_file(path)), crystal_field_map(open_file(source))
+    )
+
+
+def test_a_file_without_its_crystal_group_is_read_from_its_record(
+    shared_runs, tmp_path
+):
+    # The record solprop reads is meta/json: a file whose /crystal group is gone has
+    # nothing to compare, and the rebuild and the plane wave's map read as before.
+    for kind in ("plane_wave", "line"):
+        source, _ = shared_runs[kind]
+        path = tmp_path / f"{kind}.h5"
+        shutil.copyfile(source, path)
+        with h5py.File(path, "r+") as file:
+            del file["crystal"]
+        output = open_file(path)
+        stored = crystal_field_map(output)
+        assert np.array_equal(stored, crystal_field_map(open_file(source)))
+        assert np.array_equal(rebuilt_field_map(output), stored)
+
+
+def test_the_plane_wave_s_two_copies_of_the_map_must_agree(shared_runs, tmp_path):
+    # The plane wave's map is held in the record's text and in /crystal/field_map; the
+    # readers of the map refuse a file on which the two differ, by a sign or by one
+    # bit of one sample.
+    source, _ = shared_runs["plane_wave"]
+    stored = crystal_field_map(open_file(source))
+    flat = stored.ravel()
+    sample = int(np.flatnonzero(flat)[0])
+    for label, change in (("sign", -1.0), ("bit", 1.0 + EPSILON)):
+        altered = flat.copy()
+        altered[sample] *= change
+        assert altered[sample] != flat[sample]
+        path = tmp_path / f"{label}.h5"
+        _edited_group(source, path, field_map=altered.reshape(stored.shape))
+        output = open_file(path)
+        for name, read in (
+            ("crystal_field_map", crystal_field_map),
+            ("laboratory_field", lambda output: laboratory_field(output, 0.0)),
+        ):
+            with pytest.raises(OutputError, match=f"^{name}: the plane wave's field"):
+                read(output)
+    # A line's map is held once, linked: nothing to compare, nothing refused.
+    with h5py.File(shared_runs["line"][0], "r") as file:
+        linked = file["crystal/field_map"]
+        arrays = file["meta/arrays"]
+        assert isinstance(linked, h5py.Dataset) and isinstance(arrays, h5py.Group)
+        assert any(arrays[name].id == linked.id for name in arrays)
+
+
+# ------------------------------------------------------------------ malformed records
+
+
+@pytest.mark.parametrize(
+    ("entry", "value", "match"),
+    [
+        ("space", "line", "entry 'space' must be the transverse grid's record"),
+        ("thresholds", "loose", "entry 'thresholds' must be a mapping"),
+        ("thresholds", {"extra": 1.0}, r"unknown \['extra'\], missing \[\]"),
+        ("thresholds", {}, r"unknown \[\], missing \['angular_margin'"),
+        ("principal_permittivity", "nan", "'principal_permittivity' holds a non-fin"),
+        ("rotation", "inf", "'rotation' holds a non-finite value"),
+    ],
+)
+def test_rebuilt_field_map_refuses_a_malformed_record_by_entry(
+    shared_runs, tmp_path, entry, value, match
+):
+    # Each entry the rebuild reads is checked as it is read: a grid record that is not
+    # a mapping, thresholds that are not this code's, a non-finite permittivity or
+    # rotation. Each is refused by the entry's name, not as a TypeError or a NaN map.
+    source, _ = shared_runs["line"]
+    record = open_file(source).metadata
+    assert record is not None and record.crystal is not None
+    if entry == "thresholds" and isinstance(value, dict):
+        thresholds = dict(_mapping(record.crystal["thresholds"]))
+        if value:
+            thresholds.update(value)
+        else:
+            thresholds = {
+                key: number
+                for key, number in thresholds.items()
+                if key != "angular_margin"
+            }
+        value = thresholds
+    elif value in ("nan", "inf"):
+        array = np.array(record.crystal[entry], dtype=float)
+        array.flat[3] = float(value)
+        value = array
+    path = tmp_path / "malformed.h5"
+    _edited_text(source, path, **{entry: value})
+    with pytest.raises(OutputError, match=match):
+        rebuilt_field_map(open_file(path))
+
+
+def _mapping(value: object) -> dict[str, object]:
+    """A record entry known to be a mapping."""
+    assert isinstance(value, dict)
+    return value
+
+
+def _edited_text(source, target, **entries) -> None:
+    """Copy a crystal file and set entries of the record's text alone."""
+    shutil.copyfile(source, target)
+    with h5py.File(target, "r+") as file:
+        stored = file["meta/json"]
+        assert isinstance(stored, h5py.Dataset)
+        record = json.loads(str(stored.asstr()[()]))
+        for key, value in entries.items():
+            assert key in record["crystal"]
+            record["crystal"][key] = (
+                {
+                    "__ndarray__": value.tolist(),
+                    "dtype": str(value.dtype),
+                    "shape": list(value.shape),
+                }
+                if isinstance(value, np.ndarray)
+                else value
+            )
+        del file["meta/json"]
+        file.create_dataset(
+            "meta/json", data=json.dumps(record), dtype=h5py.string_dtype()
+        )
+
+
+# ---------------------------------------------------------------- planes and statistics
+
+
+def test_a_position_outside_the_saved_planes_is_refused(shared_runs):
+    # A plane is chosen by position within the saved span, the nearest one read; a
+    # position outside it is refused rather than clamped to the end plane.
+    output = open_file(shared_runs["line"][0])
+    z = np.asarray(output["z"])
+    assert z[0] == 0.0 and z[-1] == LENGTH
+    inside = 0.4 * LENGTH
+    assert np.array_equal(
+        branch_amplitudes(output, inside), branch_amplitudes(output, 0.0)
+    )
+    for name, read in (
+        ("branch_amplitudes", branch_amplitudes),
+        ("laboratory_field", laboratory_field),
+    ):
+        for outside in (-1e-9, LENGTH * (1.0 + 4.0 * EPSILON)):
+            with pytest.raises(OutputError, match=f"^{name}: z = .* lies outside"):
+                read(output, outside)
+        assert np.shape(read(output, LENGTH))[0] == np.shape(read(output, 0.0))[0]
+
+
+@pytest.fixture(scope="module")
+def statistic_runs(tmp_path_factory):
+    """Each kind's shared problem run into a file with its energies at each plane."""
+    paths = {}
+    for kind in KINDS:
+        problem, request = make_crystal_problem(kind)
+        request = describe_run(
+            request.stepper, stats=StatsSpec(names=("energy", "branch_energy"))
+        )
+        validate_run(problem, request)
+        path = tmp_path_factory.mktemp(f"statistics-{kind}") / "crystal.h5"
+        _write(path, problem, request, space=crystal_case(kind).space)
+        paths[kind] = path
+    return paths
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_crystal_statistic_is_the_file_s_against_z(kind, statistic_runs):
+    # SEP 8 section 6.5: a crystal statistic against z is the file's stats/<name>
+    # against its z, as h5py alone reads them; an absent name is refused, naming the
+    # statistics the file holds.
+    path = statistic_runs[kind]
+    output = open_file(path)
+    with h5py.File(path, "r") as file:
+        z = _read(file, "z")
+        stored = {
+            name: _read(file, f"stats/{name}") for name in ("energy", "branch_energy")
+        }
+    assert z.size == 2
+    for name, values in stored.items():
+        found_z, found = crystal_statistic(output, name)
+        assert np.array_equal(found_z, z)
+        assert found.dtype == values.dtype
+        assert np.array_equal(found, values)
+        assert found.shape[0] == z.size
+    assert np.all(stored["energy"] > 0.0)
+    assert stored["branch_energy"].shape == (2, 2)
+    with pytest.raises(OutputError) as refused:
+        crystal_statistic(output, "peak_power")
+    assert str(refused.value) == (
+        "crystal_statistic: the file holds no statistic 'peak_power'; it holds "
+        "branch_energy, energy"
+    )
+
+
+def test_the_example_s_energy_is_its_launch_s():
+    # The examples' crystal run saves its launch's energy per unit area, (eps0 c / 2)
+    # sum w_b |a|^2 on the plane wave's one column of weight 1, as the route's
+    # collector forms it (SEP 8 section 6.5). Against the time domain: each branch's
+    # real equal-flux field e(t) carries the flux eps0 c e^2, so the energy is eps0 c
+    # sum e^2 dt over the fine grid, e the kernel spectrum's inverse transform times
+    # the pad scale. Parseval, to the transforms' rounding (measured 1.2e-14).
+    output = example_crystal_output()
+    grid = grid_of(output)
+    metadata = output.metadata
+    assert metadata is not None and metadata.crystal is not None
+    assert np.array_equal(np.asarray(metadata.crystal["column_weight"]), [1.0])
+    state = output.plane_field(0, "fft")[0]
+    padded = np.zeros((2, grid.n_to // 2 + 1), dtype=complex)
+    padded[:, grid.crop_index] = state * grid.pad_scale
+    field = np.fft.irfft(padded, grid.n_to, axis=-1)
+    expected = EPS0 * C * float(np.sum(field**2)) * float(np.diff(grid.t_fine[:2])[0])
+    z, energy = crystal_statistic(output, "energy")
+    assert (z.tolist(), energy.shape) == ([0.0], (1,))
+    assert expected > 0.0
+    assert abs(float(energy[0]) - expected) <= fft_bound(grid.n_to) * expected
