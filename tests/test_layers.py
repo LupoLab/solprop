@@ -83,10 +83,12 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("solprop.processing.beams", "solprop.translate.flux"): _RECORD,
     ("solprop.processing.crystal", "solprop.translate.crystal"): _RECORD,
     ("solprop.processing._examples", "solprop.translate.crystal_assembly"): (
-        "the doctests' crystal run is built as a user builds one"
+        "the doctests' crystal fixture is a plane-wave problem assembled by hand, "
+        "nothing solved"
     ),
     ("solprop.processing._examples", "solprop.translate.routes"): (
-        "the doctests' crystal run is built as a user builds one"
+        "the doctests' crystal fixture is a plane-wave problem assembled by hand, "
+        "nothing solved"
     ),
     ("solprop.processing._examples", "solprop.translate.general"): (
         "the doctests' general modal run is built as a user builds one"

@@ -57,22 +57,29 @@ def test_cutoff_fraction_for_angle_sets_the_cone():
 
 
 @pytest.mark.parametrize(
-    ("angle", "samples", "match"),
+    ("angle", "samples", "parameter"),
     [
-        (0.0, 16, "max_angle must be a real number in"),
-        (math.pi / 2, 16, "max_angle must be a real number in"),
-        (math.nan, 16, "max_angle must be a real number in"),
-        (True, 16, "max_angle must be a real number in"),
-        ("0.3", 16, "max_angle must be a real number in"),
-        (0.3, 1, "n_band_samples must be an integer"),
-        (0.3, True, "n_band_samples must be an integer"),
+        (0.0, 16, "max_angle"),
+        (math.pi / 2, 16, "max_angle"),
+        (math.nan, 16, "max_angle"),
+        (True, 16, "max_angle"),
+        ("0.3", 16, "max_angle"),
+        (0.3, 1, "n_band_samples"),
+        (0.3, True, "n_band_samples"),
     ],
 )
-def test_cutoff_fraction_for_angle_refusals(angle, samples, match):
-    with pytest.raises(DriverError, match=match):
+def test_cutoff_fraction_for_angle_refusals(angle, samples, parameter):
+    # Each refusal names its parameter in the text and in the error's `parameter`,
+    # which a front end reads to mark the field.
+    match = {
+        "max_angle": "max_angle must be a real number in",
+        "n_band_samples": "n_band_samples must be an integer",
+    }[parameter]
+    with pytest.raises(DriverError, match=match) as refused:
         unchecked(cutoff_fraction_for_angle)(
             MEDIUM, GRID, angle, n_band_samples=samples
         )
+    assert refused.value.parameter == parameter
 
 
 def test_cutoff_fraction_for_angle_takes_any_real_angle():
@@ -114,6 +121,7 @@ def test_cutoff_fraction_for_angle_refuses_a_fraction_above_a_branch():
             medium, grid, 0.05, n_band_samples=16, orientation=orientation
         )
     assert f"is {fraction:.6g}, at or above {least:.6g}" in str(refused.value)
+    assert refused.value.parameter == "max_angle"
     unchecked_value = cutoff_fraction_for_angle(medium, grid, 0.05, n_band_samples=16)
     assert unchecked_value == 1.66 * math.cos(0.05)
 
