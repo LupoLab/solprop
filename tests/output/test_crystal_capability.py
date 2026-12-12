@@ -61,7 +61,11 @@ _GENERAL_MODAL = frozenset(
 
 
 def _crystal_record():
-    return dataclasses.replace(_example_metadata(), simulation_kind="crystal")
+    # The capability reads the kind; the crystal record a crystal run requires is
+    # reduced to its own kind here.
+    return dataclasses.replace(
+        _example_metadata(), simulation_kind="crystal", crystal={"kind": "cartesian"}
+    )
 
 
 def test_existing_capabilities_unchanged():
