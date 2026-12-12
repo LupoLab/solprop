@@ -32,6 +32,8 @@ def test_crystal_export_is_the_state_per_kind(kind):
         sign = (-1.0) ** np.arange(state.shape[-1])
         optics = sign * np.conj(state)
         assert np.any(state != 0.0)
+        # The launch plane exports the problem's launch itself, which is zero off M.
+        assert np.array_equal(state, problem.initial.field0)
         powered = final_field(
             backend, problem, request, export=CONSUMER, observations=1
         )

@@ -648,3 +648,85 @@ def test_a_stated_level_is_forgotten_when_the_session_ends():
         drive(Started(session), export=IDENTITY)
     session.close()
     backend.close()
+
+
+def _laboratory_off_mask_ratio(problem, state, space) -> float:
+    """``mask_shares[2]`` synthesised here, for a line or a Cartesian grid.
+
+    The field ``F_E a`` per column, summed over the branches, to the nodes (inverse
+    transverse transform) and to the fine time grid (the coarse spectrum zero-padded);
+    the Voigt products ``(Ex^2, Ey^2, Ez^2, 2EyEz, 2ExEz, 2ExEy)`` contracted with the
+    laboratory tensor, times the temporal window; back to the fine spectrum and the
+    columns; ``nu |P~|^2`` with the column weights, on the active band, split by the
+    admission mask. The constants (2 eps0, the pad scale) cancel in the ratio.
+    """
+    tables = _tables(problem)
+    grids = problem.grids
+    electric = np.einsum("ckjb,cjb->ckb", tables.field_map, state)
+    n_x, n_y = len(space.x), len(space.y)
+    shape = (n_y, n_x, *electric.shape[1:])
+    nodes = np.fft.ifft2(electric.reshape(shape), axes=(0, 1)).reshape(electric.shape)
+    padded = np.zeros((*nodes.shape[:2], grids.n_to // 2 + 1), dtype=complex)
+    padded[..., grids.crop_index] = nodes
+    x, y, z = np.moveaxis(np.fft.irfft(padded, grids.n_to, axis=-1), 1, 0)
+    voigt = np.stack([x * x, y * y, z * z, 2 * y * z, 2 * x * z, 2 * x * y], axis=1)
+    polarisation = np.einsum("iJ,nJt->nit", tables.d_lab, voigt) * grids.t_window_fine
+    spectrum = np.fft.rfft(polarisation, axis=-1)
+    shape = (n_y, n_x, *spectrum.shape[1:])
+    columns = np.fft.fft2(spectrum.reshape(shape), axes=(0, 1)).reshape(spectrum.shape)
+    one_sided = np.full(spectrum.shape[-1], 2.0)
+    one_sided[[0, -1]] = 1.0
+    power = (
+        one_sided * np.sum(np.abs(columns) ** 2, axis=1) * tables.column_weight[:, None]
+    )
+    band = np.zeros(spectrum.shape[-1], dtype=bool)
+    band[grids.crop_index[grids.active_mask]] = True
+    admitted = np.zeros(power.shape, dtype=bool)
+    admitted[:, grids.crop_index] = tables.admitted
+    on_mask = math.fsum(power[admitted & band].ravel())
+    off_mask = math.fsum(power[~admitted & band].ravel())
+    return off_mask / on_mask
+
+
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_off_mask_ratio_against_a_laboratory_synthesis(kind):
+    # SEP 8 V-E1 on the cutoff grids, a random state on M: the statistic's off-mask
+    # ratio is the test's own synthesis of the polarisation (above), to the rounding
+    # of the transforms of the two passes, each within fft_bound of the norm: measured
+    # 4.0e-16 (line) and 1.4e-16 (Cartesian) relative, for ratios of 0.41
+    # and 0.79.
+    from backends.crystal_cases import crystal_case as builder_case  # noqa: PLC0415
+
+    problem, request = make_crystal_problem(kind, off_mask=True)
+    tables = _tables(problem)
+    state = _off_mask_state(problem, 7) * tables.admitted[:, None, :]
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    workspace = backend.workspace
+    workspace.load(state, None, z=0.0, resume=False)
+    workspace.bind_crystal_statistics(mask_warning=None)
+    found = float(
+        workspace.stats(StatsSpec(names=("mask_shares",)), 0.0)["mask_shares"][2]
+    )
+    backend.close()
+    space = builder_case(kind, off_mask=True).space
+    expected = _laboratory_off_mask_ratio(problem, state, space)
+    assert expected > 0.1
+    grids = problem.grids
+    bound = 4.0 * (fft_bound(grids.n_to) + fft_bound(len(tables.column_weight)))
+    assert abs(found - expected) <= bound * expected
+
+
+def test_the_timing_probe_releases_its_held_account():
+    # A trial read back by the timing probe is never committed: its finished state is
+    # not held with an account afterwards, and the committed account is unchanged.
+    problem, request = _with_stats(
+        make_crystal_problem("plane_wave"), ("absorbed_energy",)
+    )
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    probe = backend.timing_probe(Start.entrance(problem))
+    probe.trial()
+    probe.field()
+    workspace = backend.workspace
+    assert workspace._pending is None
+    assert np.array_equal(workspace.absorbed_energy(), np.zeros(2))
+    backend.close()

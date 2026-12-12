@@ -469,6 +469,15 @@ class NumpyWorkspace:
             self._interpolated = None
         self._state = state
 
+    def drop_pending(self) -> None:
+        """Drop the account :meth:`finish` holds for a state that is not installed.
+
+        A trial read back and never committed (a timing probe) leaves its finished
+        state held with its account until the next :meth:`finish`; this releases it.
+        The committed account is unchanged.
+        """
+        self._pending = None
+
     def hold_interpolated(
         self, state: _State, *, start: float, dz: float, position: float
     ) -> None:

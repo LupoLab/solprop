@@ -682,7 +682,10 @@ class _TrialProbe:
         if self._length is None:
             raise BackendError("take a trial before reading its field")
         engine = cast("NumpyRungeKutta", self._engine)
-        finished, _ = self._backend.workspace.finish(engine.trial_state, self._length)
+        workspace = self._backend.workspace
+        finished, _ = workspace.finish(engine.trial_state, self._length)
+        # The trial is read, never committed: its held account goes with it.
+        workspace.drop_pending()
         self._length = None
         return np.array(finished)
 

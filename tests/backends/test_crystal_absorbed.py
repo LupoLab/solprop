@@ -1061,16 +1061,21 @@ def test_absorbed_energy_statistic_reads_the_account():
 # --- The account at an interpolated plane, and on a resumed start --------------------
 
 
-def _dense(case: CrystalCase, planes: list[float], names: tuple[str, ...]):
-    """Run `case` adaptively, its planes interpolated, steps at most LENGTH / 8."""
+def _dense(
+    case: CrystalCase,
+    planes: list[float],
+    names: tuple[str, ...],
+    dz_max: float = LENGTH / 8,
+):
+    """Run `case` adaptively, its planes interpolated, steps at most `dz_max`."""
     problem, request = case.translation
     stepper = dataclasses.replace(
         request.stepper,
         schedule=None,
         interpolate_planes=True,
         save_planes=planes,
-        dz_max=LENGTH / 8,
-        dz_init=LENGTH / 8,
+        dz_max=dz_max,
+        dz_init=dz_max,
     )
     request = describe_run(stepper, stats=StatsSpec(names=names))
     validate_run(problem, request)
@@ -1149,6 +1154,47 @@ def test_absorbed_energy_at_an_interpolated_plane(channel, monkeypatch):
     ledger = backend.workspace.absorbed_ledger
     assert ledger is not None
     assert last.tolist() == [ledger.node_collar, ledger.temporal]
+
+
+@pytest.mark.medium
+def test_absorbed_energy_at_an_interpolated_plane_of_one_step(monkeypatch):
+    # The whole length in one step (dz = L), the node collar in-stage, a plane at
+    # 0.37 L inside it: the account there is the launch's (zero) plus the trapezoid
+    # to the plane, and U_0 less the interpolated state's energy closes it within the
+    # trapezoid's excess over that interval, (alpha_max 0.37 L)^2 / 12 of the account,
+    # plus the interpolant's error and the safety ramp's removal, measured as in the
+    # test above against a fixed-step run landing on the plane.
+    case = _collar_line(LENGTH, 1)
+    problem = case.translation.problem
+    plane = 0.37 * LENGTH
+    held: list[float] = []
+    hold = workspace_module.NumpyWorkspace.hold_interpolated
+
+    def spy(self, state, *, start, dz, position):
+        held.append(dz)
+        hold(self, state, start=start, dz=dz, position=position)
+
+    monkeypatch.setattr(workspace_module.NumpyWorkspace, "hold_interpolated", spy)
+    result, _ = _dense(
+        case, [plane, LENGTH], ("absorbed_energy", "absorbed_power"), dz_max=LENGTH
+    )
+    assert held == [LENGTH]  # one step over the whole length crossed the plane
+    geometry = problem.transform.geometry
+    assert geometry is not None
+    alpha_max = float(np.max(np.asarray(geometry.absorber_rate)))
+    initial = energy(problem.initial.field0, case)
+    account = float(result.observations[1].stats["absorbed_energy"][0])
+    interpolated = energy(result.fields[1], case)
+    fine = energy(_run(_collar_line(plane, 16))[0].fields[-1], case)
+    coarse = energy(_run(_collar_line(plane, 8))[0].fields[-1], case)
+    interpolant = abs(interpolated - fine) + abs(fine - coarse)
+    trapezoid = (alpha_max * plane) ** 2 / 12.0 * account
+    ramp = _ramp_bound(result, plane)
+    rounding = 2.0 * gamma(problem.initial.field0.size) * initial
+    excess = account - (initial - interpolated)
+    assert -(interpolant + ramp + rounding) <= excess
+    assert excess <= trapezoid + interpolant + rounding
+    assert account > 1e-3 * initial
 
 
 def test_absorbed_energy_at_an_interpolated_plane_needs_its_step():
