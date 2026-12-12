@@ -397,13 +397,15 @@ def cutoff_fraction_for_angle(
 
     The cone bounds the admitted wave normals; it is not what each branch reaches.
     The mask compares a sample's smaller forward root with ``f_c omega / c`` (SEP 8
-    section 4.5, condition 2), so a branch of index ``n_j`` below ``n_hi`` is
-    admitted only to about ``arccos(f_c / n_j)``, less than `max_angle`, and no
-    sample of a frequency is admitted at all once ``f_c`` reaches the smaller root's
-    index there at normal incidence. Given `orientation`, a fraction at or above the
-    least forward index over the band at ``q = 0`` is refused, since it leaves bins
-    of the band with no admitted sample; without it, the caller must make that
-    check.
+    section 4.5, condition 2), so both branches stop at the transverse wavenumber
+    where the smaller root, of index ``n_s`` at normal incidence, meets the cutoff:
+    ``q = (omega / c) sqrt(n_s^2 - f_c^2)``. The branch of the smaller root reaches
+    about ``arccos(f_c / n_s)`` there, less than `max_angle`; the other, of index
+    ``n_j > n_s``, reaches only ``arcsin(sqrt(n_s^2 - f_c^2) / n_j)``, less again.
+    No sample of a frequency is admitted at all once ``f_c`` reaches ``n_s``.
+    Given `orientation`, a fraction at or above the least forward index over the
+    band at ``q = 0`` is refused, since it leaves bins of the band with no admitted
+    sample; without it, the caller must make that check.
 
     It is a convenience for a value the caller states: nothing takes it by default,
     and the number goes into :class:`~solprop.crystal.CrystalThresholds` by hand.
