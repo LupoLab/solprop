@@ -413,6 +413,17 @@ def test_harmonics_skip_condition():
     assert not kerr_harmonics_on_band(_lattice(40, 119, 80))
     assert kerr_harmonics_on_band(_lattice(40, 120, 80))
     assert kerr_harmonics_on_band(_lattice(40, 121, 80))
+    # At 3l = h on the lattice, the rounding of mu (shared by both edges) does not
+    # decide: 3 (l + e) > h + e for any e > 0.
+    rounded = CarrierLattice(
+        mu=80.00000000000001,
+        bin=80,
+        lowest=40.00000000000001,
+        highest=120.00000000000001,
+        on_lattice=True,
+    )
+    assert 3 * rounded.lowest > rounded.highest
+    assert kerr_harmonics_on_band(rounded)
     # In absolute bins: with the offsets from the carrier the verdict would change.
     assert not kerr_harmonics_on_band(_lattice(40, 119, 30))
     assert kerr_harmonics_on_band(_lattice(40, 120, 125))

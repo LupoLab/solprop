@@ -325,7 +325,8 @@ def kerr_harmonics_on_band(lattice: CarrierLattice) -> bool:
     >>> kerr_harmonics_on_band(CarrierLattice(80.0, 80, 40.0, 120.0, True))
     True
     """
-    return not 3.0 * lattice.lowest > lattice.highest
+    lowest, highest = _edges(lattice)
+    return not 3.0 * lowest > highest
 
 
 def skipped_terms(lattice: CarrierLattice, chi3: float) -> tuple[str, ...]:
@@ -432,16 +433,25 @@ on an envelope grid: the fine window's n_to = 288 samples are not more than \
     if kerr and product_margin >= CUBIC_PRODUCT_LIMIT:
         return _margin_refusal(chi3, product_margin)
     lattice = carrier_lattice(grid)
-    lowest, highest = lattice.lowest, lattice.highest
-    if lattice.on_lattice:
-        # Integers on the lattice: the edges carry only the rounding of mu.
-        lowest, highest = float(round(lowest)), float(round(highest))
+    lowest, highest = _edges(lattice)
     harmonics = kerr and kerr_harmonics_on_band(lattice)
     if not _rule_holds(grid.n_to, lowest, highest, 2):
         return _temporal_refusal(grid.n_to, lowest, highest, 2, chi3, harmonics)
     if harmonics and not _rule_holds(grid.n_to, lowest, highest, 3):
         return _temporal_refusal(grid.n_to, lowest, highest, 3, chi3, harmonics)
     return None
+
+
+def _edges(lattice: CarrierLattice) -> tuple[float, float]:
+    """Return the band's edges ``l`` and ``h``, as integers on the lattice.
+
+    On the lattice the edges are ``m`` plus integer offsets and carry only the rounding
+    of ``mu``, which would decide a comparison at equality (``3 l = h``, ``n_to = 2 h
+    - l``) by its sign; off the lattice they are real.
+    """
+    if lattice.on_lattice:
+        return float(round(lattice.lowest)), float(round(lattice.highest))
+    return lattice.lowest, lattice.highest
 
 
 def _rule_holds(n_to: int, lowest: float, highest: float, order: Literal[2, 3]) -> bool:
