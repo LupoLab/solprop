@@ -112,7 +112,7 @@ def focused_j(
     geometry: Geometry,
     rtol: float = 1e-10,
 ) -> complex:
-    """Return the focusing integral ``J`` over the crystal, in units of its length.
+    """Return ``J / L``: the focusing integral over the crystal divided by its length.
 
     ``J / L = (1 / (2 xi)) int exp(i sigma tau) (1 + i tau)^-p dtau`` from
     ``-xi (1 - mu)`` to ``xi (1 + mu)``, with ``p = 1`` (Cartesian) or ``1/2`` (line),
@@ -271,7 +271,8 @@ class FocusedPulse:
 
 
 _SPEED = 299792458.0
-"""The speed of light in vacuum, m/s (exact)."""
+"""The speed of light in vacuum, m/s (exact). The oracle keeps its own constant rather
+than ``solprop.constants.C``, so that it shares nothing with the package it checks."""
 
 
 def _hermite(count: int) -> tuple[np.ndarray, np.ndarray]:

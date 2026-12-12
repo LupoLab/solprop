@@ -394,3 +394,30 @@ def test_focused_j_refuses_bad_input(call, message):
     # input would pass for a value.
     with pytest.raises(ValueError, match=message):
         call()
+
+
+@pytest.mark.parametrize("geometry", ["cartesian", "line"])
+@pytest.mark.parametrize("phase", [1.6, -1.6])
+def test_pulsed_on_axis_plane_wave_limit(geometry, phase):
+    # On a 1 m waist the on-axis reference is the plane-wave pulse's analytic signal at
+    # its peak: the harmonic at Omega weighed by FT s^2 ~ exp(-T^2 Omega^2 / 4) once,
+    # times kappa's omega_3 / (2 omega_1) and the slice sum
+    # int_0^L exp(i dk(Omega) (L - z)) dz = L exp(i dk L / 2) sinc(dk L / 2), with
+    # dk(Omega) = dk (omega_3 / 2 omega_1) for constant indices; the fundamental's
+    # signal at its peak is 1. Written with 60 Gauss-Hermite nodes. The beam's own
+    # terms are of order xi and (2 / k_1 w_0)^2, below 1e-8; held to 1e-8 relative;
+    # measured 1.3e-10. The pulse's own factor is 1.3e-4.
+    fwhm, length, n_1 = 90e-15, 1e-3, 1.5
+    mismatch = -2.0 * phase / length
+    n_2 = n_1 + mismatch * C / (2.0 * OMEGA_1)
+    pulse = FocusedPulse(geometry, OMEGA_1, n_1, n_2, 1.0, length, length / 2, fwhm)
+    spread = fwhm / (2.0 * math.sqrt(math.log(2.0)))
+    nodes, weights = np.polynomial.hermite.hermgauss(60)
+    scale = 1.0 + (2.0 * nodes / spread) / (2.0 * OMEGA_1)
+    dk = mismatch * scale
+    slices = length * np.exp(0.5j * dk * length) * np.sinc(dk * length / (2 * math.pi))
+    expected = complex(np.sum(weights * scale * slices) / np.sum(weights))
+    assert abs(pulsed_on_axis(pulse) / expected - 1.0) <= 1e-8
+    # The pulse's factor is resolved against the continuous wave's.
+    continuous = length * np.exp(0.5j * mismatch * length) * math.sin(phase) / phase
+    assert abs(expected / continuous - 1.0) > 1e-5
