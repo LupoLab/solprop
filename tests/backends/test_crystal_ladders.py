@@ -22,16 +22,26 @@ ladder asserts that the differences fall at every level, that each ratio
 the runs' rounding (measured at most 4e-13 when written, between the 1.2 and 2.4 ps
 windows): 1e-11.
 
-- Step: 4, 8, 16, 32 uniform steps. DOPRI5 is fifth order: an asymptotic ratio of
-  ``2^5 = 32``; the bracket is half of it below and ``2^8`` above (an order above
-  ``p + 3`` is not a convergence order). Observed 38, 40: about ``2^5.3``.
-- Temporal band: the active band's top edge (``1.1 omega_max``, where the spectral
-  collar reaches zero) at ``2 omega_1 + k (2 / T)``, ``k = 3, 4, 5, 6`` (``2 / T`` the
-  harmonic's 1/e half-width in amplitude, ``T = fwhm / (2 sqrt(ln 2))``), on one fine
-  ``dt`` so the bins coincide; ``k = 3, 4, 5``. Compared on ``|Omega| <= 2 (2 / T)``
-  about the harmonic. A Gaussian tail: no fixed order, a ratio of at least 10 per
-  level. Observed 599 (and 797 on to ``k = 6``, whose difference, 2.3e-12, is too
-  near the rounding to assert on).
+- Step: 4, 8, 16, 32 uniform steps. DOPRI5 is fifth order: the ratio tends to
+  ``2^5 = 32``. Observed 38, 40: ``2^5.25`` and ``2^5.32``, above the asymptote by
+  0.3 in ``log2`` in this pre-asymptotic range. The lower bound ``2^4.5 = 22.6`` lies
+  half-way between orders 4 and 5, so it separates them provided the excess stays
+  below 0.5, as it does here; the upper, ``2^8``, refuses an order above ``p + 3``,
+  which is not a convergence order.
+- Temporal band: the top edge of the active band (``1.1 omega_max``) at
+  ``2 omega_1 + k (2 / T)``, ``k = 3, 4, 5`` (``2 / T`` the harmonic's 1/e half-width
+  in amplitude, ``T = fwhm / (2 sqrt(ln 2))``), on one fine ``dt`` so the bins
+  coincide; compared on ``|Omega| <= 2 (2 / T)`` about the harmonic. The crystal
+  route refuses a polarisation taper, so no spectral collar acts: the ladder moves a
+  hard edge, where the harmonic's amplitude is ``exp(-k^2)``, and the difference
+  between levels ``k`` and ``k + 1`` goes as that amplitude: a ratio
+  ``exp((k + 1)^2 - k^2) = exp(2 k + 1)``, 1097 at ``k = 3``. The bracket is a
+  factor 4 either side (the feedback onto the compared bins carries an
+  ``O(1)`` coefficient that varies with ``k``). Observed 599 (and 797 on to
+  ``k = 6``, whose difference, 2.3e-12, is too near the rounding to assert on). It
+  covers where the active band's edge cuts a generated wave; it does not cover a
+  spectral collar (none acts on this route) or products outside the band (third
+  harmonic, difference frequency), which no level admits.
 - Temporal window: 0.4, 0.8, 1.6 ps (the coarse bins of each are every other bin of
   the next). At least 10 per level; observed 2e5 (the pulse's tails at the 0.4 ps
   window's edges, 2e-6 of its peak field, set the first difference).
@@ -92,7 +102,7 @@ WAIST = 30e-6
 FLOOR = 1e-11
 """The finest difference must exceed this: 25 times the rounding floor measured."""
 
-STEP_BRACKET = (16.0, 256.0)
+STEP_BRACKET = (2.0**4.5, 2.0**8)
 """Per halving of the step: half of DOPRI5's ``2^5`` to ``2^8``."""
 
 SPECTRAL_LEAST = 10.0
@@ -214,7 +224,7 @@ def test_crystal_ladder_in_the_temporal_band(record_property):
     # one fine dt (2e-16 s, below every level's own) so that the bins coincide.
     spectra = []
     for k in (3.0, 4.0, 5.0):
-        top = (2.0 * OMEGA_1 + k * HARMONIC_WIDTH) / 1.1  # omega_max; zero at 1.1x
+        top = (2.0 * OMEGA_1 + k * HARMONIC_WIDTH) / 1.1  # the active edge is 1.1x
         grid = FieldGrid.from_limits(
             LENGTH, WAVELENGTH, (2.0 * math.pi * C / top, 3000e-9), 1e-12, dt=2e-16
         )
@@ -222,7 +232,9 @@ def test_crystal_ladder_in_the_temporal_band(record_property):
         case, state, seconds = _run(PlaneWaveGrid(), grid, 32)
         record_property(f"band {k} s", seconds)
         spectra.append(_temporal(case, state, half_band=2.0 * HARMONIC_WIDTH))
-    _assert_ladder(spectra, (SPECTRAL_LEAST, math.inf), "band", record_property)
+    # exp(2 k + 1) at the first level, k = 3: a factor 4 either side (docstring).
+    tail = math.exp(2.0 * 3.0 + 1.0)
+    _assert_ladder(spectra, (tail / 4.0, 4.0 * tail), "band", record_property)
 
 
 def test_crystal_ladder_in_the_temporal_window(record_property):
