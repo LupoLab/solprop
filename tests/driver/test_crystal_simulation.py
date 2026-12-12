@@ -57,8 +57,10 @@ from solprop.driver.routes.crystal import (
     cone_report,
     crystal_kind_name,
     crystal_translation,
+    describe,
 )
 from solprop.driver.settings import keyword_settings
+from solprop.driver.summary import run_summary
 from solprop.exceptions import (
     CrystalError,
     DriverError,
@@ -1113,3 +1115,67 @@ def test_switched_off_boundaries_in_the_settings_equal_the_keywords(kind):
 def test_switched_off_absorber_in_the_settings_and_a_keyword_absorber_refused():
     with pytest.raises(DriverError, match=r"already declare absorber=False"):
         _simulation(settings=_switched_off(absorber=False), absorber=no_absorber(GRID))
+
+
+def _printed_row(simulation: Simulation, key: str) -> str | None:
+    """The value a row of ``str(simulation)`` gives, its wrapped lines joined."""
+    for name, value in describe(simulation)[1]:
+        if name == key:
+            return str(value)
+    return None
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_printed_transverse_boundary_is_the_summary_s(kind):
+    # A line or Cartesian crystal prints its transverse boundary as the run summary
+    # states it, before translation and after; the plane wave has none. The two
+    # grids share the row's code; the line stands for both.
+    simulation = _simulation(kind)
+    before = _printed_row(simulation, "transverse boundary")
+    if kind == "plane_wave":
+        assert before is None
+        assert "transverse boundary" not in str(simulation)
+        return
+    summary = run_summary(
+        simulation.translate(),
+        simulation.run_request(),
+        simulation.metadata(),
+        backend="numpy_ref",
+        execution={},
+        output=MemoryOutput(),
+        boundary_check=simulation.settings.boundary_check,
+    )
+    stated = dict(summary.rows)["transverse boundary"]
+    assert before == stated == _printed_row(simulation, "transverse boundary")
+    assert stated.startswith("wall or wrap with the safety ramp; not watched")
+    assert "transverse boundary" in str(simulation)
+
+
+@pytest.mark.medium
+def test_printed_collar_is_resolved_at_translation():
+    # A requested collar's rate and design check are what translation resolves: the
+    # printed row says so, then gives the summary's once the run is translated.
+    settings = _settings(spatial_absorber=SpatialAbsorber())
+    simulation = Simulation.from_crystal(
+        GRID,
+        LineGrid(300e-6, 64, collar_fraction=1.1),  # room for the collar
+        MEDIUM,
+        ORIENTATION,
+        CrystalLaunch.ordinary(_beam("line")),
+        thresholds=TEST_THRESHOLDS,
+        settings=settings,
+        mask_warning=1e-3,  # a test value
+        launch_budget=BUDGET,
+    )
+    assert _printed_row(simulation, "transverse boundary") == (
+        "requested collar, rate and design check at translation; safety ramp; not "
+        "watched (a crystal run's monitor watches the time window's edges only)"
+    )
+    simulation.translate()
+    after = _printed_row(simulation, "transverse boundary")
+    assert after is not None and after.startswith("requested collar, alpha0 ")
+    no_ramp = _simulation("line", spatial_absorber=False)
+    assert _printed_row(no_ramp, "transverse boundary") == (
+        "wall or wrap, no safety ramp; not watched (a crystal run's monitor watches "
+        "the time window's edges only)"
+    )

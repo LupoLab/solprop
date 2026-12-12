@@ -1705,6 +1705,11 @@ def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
         ),
         ("orientation", orientation_text(np.asarray(spec.orientation.rotation))),
         ("frame", repr(spec.frame)),
+        *(
+            ()
+            if isinstance(spec.space, PlaneWaveGrid)
+            else (("transverse boundary", _boundary_text(simulation)),)
+        ),
         ("thresholds", thresholds_text(_threshold_values(spec.thresholds))),
         ("launch", launch_text(spec.launch, _ENERGY_UNITS[kind], spec.launch_budget)),
         ("mask warning", repr(spec.mask_warning)),
@@ -1712,6 +1717,33 @@ def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
         ("settings", str(simulation.settings)),
     ]
     return f"Simulation: {kind}", rows
+
+
+def _boundary_text(simulation: "Simulation") -> str:
+    """Return a line or Cartesian crystal's transverse boundary, as its summary says.
+
+    The run summary's wording once the simulation is translated; before that, the
+    same wording from the specification, a requested collar's rate and design check
+    being what translation resolves.
+    """
+    from solprop.driver import summary  # noqa: PLC0415 - summary imports this module
+
+    spec = simulation.crystal
+    assert spec is not None  # the caller dispatches on it
+    problem = simulation._problem
+    boundary = spec.spatial_absorber
+    if problem is not None:
+        text = summary._transverse_boundary(problem)
+    elif boundary is None:
+        text = "wall or wrap, no safety ramp"
+    elif boundary.real_space:
+        text = "requested collar, rate and design check at translation; safety ramp"
+    else:
+        text = "wall or wrap with the safety ramp"
+    return (
+        f"{text}; not watched (a crystal run's monitor watches the time window's "
+        "edges only)"
+    )
 
 
 def summary_rows(
