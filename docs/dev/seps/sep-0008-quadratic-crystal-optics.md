@@ -6673,7 +6673,14 @@ Part I or on later phases, with where each is recorded, and then this part's.
   relative to the whole state: on U7 they carried 3.1e-6 of ‖y‖ with an error of
   4.27 × rtol‖y‖ (1.4e-3 relative to themselves). A per-bin weight $w$ is exactly
   equivalent to rtol × $w$ (rtol 1e-3 with $w=10^{-2}$ takes the 84 steps of rtol 1e-5
-  unweighted). How to weight such bins is a design question for the maintainers.
+  unweighted). (As first measured; see *Per-band weights on a weak band* in *Kerr on
+  field grids* (Phase 2): the equivalence holds when the weighted band carries nearly
+  all of the error estimate, and in general a weight acts as a tolerance of
+  rtol$/\sqrt{1-f+f/w^2}$, $f$ the band's share of the squared estimate. There the whole
+  state's error over the active bins, relative to its norm, reached 0.84 to 0.96 × rtol
+  at 0.11 GW/cm² and rtol 1e-4; that is a different metric from the 0.28 above, which is
+  over the requested band.) How to weight such bins is a design question for the
+  maintainers.
 - **The degeneracy check is slow with optmat media**: about 18 ms per band sample (0.3 s
   at 16 samples, 0.6 s at 32). Its message for an isotropic crossing names "principal
   axis 1 is an optic axis", which reads wrongly for a crossing.
@@ -7042,7 +7049,13 @@ margin, the mask warning level and the symmetry tolerance.
   only to about rtol/$r$ relative to itself: on U1 ($\phi=75°$) the weak o + o → o band
   is 2.7e-4 of ‖y‖ and its own error is 35 to 75 × rtol at rtol ≤ 1e-6. A per-bin
   weight $w$ on a band is exactly equivalent to running at rtol × $w$, in step counts
-  and errors (U1 30 fs, rtol 1e-3 to 1e-7, $w$ 1e-2 and 1e-3). The active bins beyond
+  and errors (U1 30 fs, rtol 1e-3 to 1e-7, $w$ 1e-2 and 1e-3). (As first measured; see
+  *Per-band weights on a weak band* in *Kerr on field grids* (Phase 2): the equivalence
+  holds when the weighted band carries nearly all of the error estimate, and in general
+  a weight acts as a tolerance of rtol$/\sqrt{1-f+f/w^2}$. There the whole state's error
+  over the active bins reached 0.84 to 0.96 × rtol at 0.11 GW/cm² and rtol 1e-4, a
+  different metric from the 0.28 here, which is over the requested band.) The active
+  bins beyond
   the requested band are scored alike, so only relative to the whole state: on U7 they
   carried 3.1e-6 of ‖y‖ with an error of 4.27 × rtol‖y‖ (1.4e-3 relative to themselves,
   against a reference error of 2.0e-10‖y‖ there), where in band the error is
@@ -8132,6 +8145,53 @@ the end of Phase 1.
   the step changes the shares by at most 3.3e-8 and the energies by at most 1e-9
   (relative).
 
+**Per-band weights on a weak band** (plane wave, χ⁽²⁾ only).
+
+- *Case.* Phase 1's U1 as in the step counts above (800 nm type I, 30 fs, 200 µm,
+  $\phi=75°$, the model tensor), without the Kerr term, measured on a frozen copy of
+  8df89216; the commits after it change text only. Peak intensities 0.11, 11 and
+  3000 GW/cm², at which the harmonic's conversion is 1e-4, 1e-2 and 0.78; the last is
+  far above any physical intensity and is used only as numerics. rtol 1e-4 to 1e-9,
+  atol 0. Weights from `band_weights` of 0.1 to 0.001, on the harmonic band (320 to
+  533 nm) and on the fundamental's. The reference is a run of 2000 fixed steps: halving
+  it changes the fields by about 1e-12, a rounding loss of 6e-16 per step.
+- *The rule.* A weight $w$ on a band whose share of the squared error estimate is $f$
+  multiplies the controller's norm by $\sqrt{1-f+f/w^2}$, so it acts as a global
+  tolerance of $\mathrm{rtol}/\sqrt{1-f+f/w^2}$ (exactly, if $f$ is the same on every
+  step). Step counts predicted from it agree with those measured within 4 %, and every
+  band's error lies on the unweighted runs' error-against-steps curve within 2 to 5 %.
+- *Which band carries the estimate.* In this case the harmonic's bins carry 95 to 100 %
+  of the estimate at every conversion tested. They do so through the phase-mismatched
+  o + o → o wave on the ordinary branch, whose mismatch period is 12.3 µm, not through
+  the phase-matched harmonic, whose share is 2e-6 to 1.5e-2. So a weight on the harmonic
+  band is the tolerance rtol × $w$, with the same steps and the same errors: the step
+  counts are equal in all but one of 20 distinct settings, and that one differs by the
+  rule for the last step. A weight on the fundamental does nothing until $w^2$ falls to
+  its share (1e-5 to 5e-2).
+- *What weights buy.* They saved nothing against lowering rtol in any run. There is one
+  step size for all bins, so a band's error is fixed by the step sequence however the
+  tolerance is stated; weights are a way to state the tolerance on a chosen band. A
+  saving would need the band's error to arise in a different part of the crystal from
+  the rest's (not tested), or a weight per branch (not available).
+- *A weak band without weights.* The whole state's error over the active bins was
+  0.011 to 0.96 × rtol relative to its norm. A weak band of norm share $r$ (the square
+  root of its energy share) is held to between about 0.011 × rtol/$r$ and rtol/$r$
+  itself. The first is a small-step limit (rtol ≤ 1e-7, default start): 0.0615, the
+  controller's steady scaled norm, times 0.18, which is measured and specific to this
+  case; it is not a rule. At 0.11 GW/cm² and rtol 1e-4 the bound is reached: the
+  o + o → o wave, 1.7e-4 of the norm, was wrong by 49 to 56 % in field, its steps
+  having reached 0.93 of its mismatch period, while the whole state's error was 0.84 ×
+  rtol (0.96 with `dz_init` = $L/100$) and the matched harmonic and the fundamental
+  were good to 3e-7 and 5e-7. In fixed steps the band's error rises 114-fold between
+  0.68 and 0.96 of the period: a mismatched band fails abruptly once the step passes
+  about two thirds of its period.
+- *A remedy, checked once.* A step bound of half the mismatch period (`dz_max` =
+  6.155 µm) on the same run takes 84 steps against 76, and the mismatched band's error
+  falls from 0.488 to 9.7e-4. One case at one tolerance.
+- *Not tested:* the Kerr term; line and Cartesian grids; `region="band"`; atol > 0;
+  other crystals and lengths; a case in which the bands' shares of the estimate vary
+  strongly along the crystal; a weight per branch.
+
 **Not covered by the measurements.**
 
 - Other cases, lengths, durations and tensors; a real BBO d tensor.
@@ -8224,9 +8284,13 @@ evidence. None is applied: Part I is unchanged.
     query fails, or reports zero or less) the check is skipped and the report says so."
     *Evidence:* decision 12, choices 3 to 5.
 11. **Q9.** *Proposed addition:* "Answered for Phase 2 without a controller change:
-    `band_weights` gives per-band weights for the norm; a weight $w$ acts as rtol ×
-    $w$ on its bins. Per-bin weights cannot separate two branches at one frequency."
-    *Evidence:* decision 13; the band-weight run test.
+    `band_weights` gives per-band weights for the norm. A weight $w$ on a band whose
+    share of the squared error estimate is $f$ acts as a tolerance of
+    rtol$/\sqrt{1-f+f/w^2}$: rtol × $w$ when the band carries nearly all of the
+    estimate. There is one step size for all bins, so weights state the tolerance on a
+    band but save no steps against the equivalent rtol, and cannot separate two branches
+    at one frequency." *Evidence:* decision 13; the band-weight run test; *Measurements*,
+    per-band weights.
 12. **§11, *Tests whose phase is to be confirmed*, item 4.** *Present:* "V-E5 is in Phase
     1 'with and without the Kerr term', which Phase 2 builds." *Proposed:* "V-E5 runs
     without the Kerr term in Phase 1 and with it in Phase 2." *Evidence:* the validation
@@ -8305,6 +8369,15 @@ Raised by the build:
 11. Is a malformed scan variable that makes the memory query fail to be treated as an
     unknown limit (done), or raised?
 12. Is `Decimal` to be refused for `chi3` (done) while `Fraction` is taken?
+13. Per-bin weights cannot give a weak band its own error control: there is one step
+    size for all bins (*Measurements*, per-band weights). Is that enough for Q9, or is a
+    weight per branch, or a separate control, wanted?
+14. Should the route warn, or bound the step, when a phase-mismatched band's period is
+    shorter than the step? In the measured case such a band was wrong by 49 to 56 % with
+    the whole state within rtol.
+15. The docstring of `weighted_norm_scale` says that a whole-field norm leaves a weak
+    observable with "no error control at all". It is controlled, relative to the whole
+    state (to rtol/$r$ at most). Should the wording be softened?
 
 ## Part III — History
 
