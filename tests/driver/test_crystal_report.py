@@ -5,7 +5,8 @@
 """The construction report of a crystal run (SEP 8 sections 4.6, 5.4 and 5.6).
 
 ``Simulation.crystal_report`` states what construction found before the run: the
-longitudinal-feedback estimate and the limit it holds in, the degeneracy cone against
+estimate of the omitted 2 omega self-phase (the longitudinal part plus the
+backward-harmonic cascade) and the limit it holds in, the degeneracy cone against
 the optic axes with each branch's reach and the remedies, the least birefringence,
 the admitted share of the band, what the launch removed and, on request, the
 phase-matching angles. Each reading is checked against an independent construction:
@@ -205,6 +206,78 @@ def test_report_feedback_matches_closed_form():
     assert report.feedback_index is not None
     assert_within(report.feedback_index[0], closed, bound, what="slow branch")
     assert report.feedback_index[0] < 0.0
+
+
+XXX_D = 2e-12
+"""d_xxx added to the section 4.6 crystal, m/V: it drives an x harmonic wave."""
+
+XYY_D = 1e-12
+"""d_xyy (and its Kleinman partner d_yxy) added, m/V: the fast pump drives it too."""
+
+
+def _cascading_medium():
+    """The section 4.6 crystal with d_xxx and d_xyy = d_yxy besides d_zxx = d_xzx."""
+    d = np.zeros((3, 6))
+    d[2, 0] = d[0, 4] = ZXX_GAMMA / 2.0
+    d[0, 0] = XXX_D
+    d[0, 1] = d[1, 5] = XYY_D
+    models = [
+        polynomial_index((low, (high - low) / OMEGA), OMEGA)
+        for low, high in ZXX_INDICES
+    ]
+    return biaxial_medium(models[0], models[1], models[2], d)
+
+
+def test_report_feedback_total_includes_a_nonzero_cascade(caplog):
+    # SEP 8 sections 4.6 and 5.6: the report's index, its printed rows and the
+    # logged line are the total, longitudinal plus cascade, on a tensor that drives
+    # harmonic waves at q = 0. Written out here with the principal axes along the
+    # lab's: the slow pump is e = x / sqrt(n_x), the fast e = y / sqrt(n_y); the
+    # harmonic branches are x / sqrt(n_x(2w)) and y / sqrt(n_y(2w)). G = d e e, so
+    # the slow pump has G = (d_xxx, 0, d_zxx) / n_x and the fast (d_xyy, 0, 0) / n_y;
+    # each drives the x harmonic alone, G_m^2 = G_x^2 / n_x(2w). The parts are
+    # -2 G_z^2 / (eps0 c eps_zz(2w)) and -G_m^2 / (eps0 c (n_1 + n_x(2w))).
+    with caplog.at_level(logging.INFO, logger=crystal_route.__name__):
+        simulation = _build(
+            PlaneWaveGrid(),
+            _cascading_medium(),
+            CrystalOrientation(np.eye(3)),
+            CrystalLaunch.slow(_pulse(1e-6)),
+            grid=FEEDBACK_GRID,
+        )
+    report = simulation.crystal_report()
+    (n_x, n_x2), (n_y, _), (_, n_z2) = ZXX_INDICES
+    longitudinal = -2.0 * (ZXX_GAMMA / 2.0 / n_x) ** 2 / (EPS0 * C * n_z2**2)
+    cascade = (
+        -((XXX_D / n_x) ** 2) / n_x2 / (EPS0 * C * (n_x + n_x2)),
+        -((XYY_D / n_y) ** 2) / n_x2 / (EPS0 * C * (n_y + n_x2)),
+    )
+    total = (longitudinal + cascade[0], cascade[1])
+    # The two parts are of one size on the slow branch: the total is neither.
+    assert 0.2 < cascade[0] / longitudinal < 0.5
+    # The bound of the closed-form test above: the branch fields' conditioning.
+    bound = 4.0 * gamma(64) * 1.60 / (1.50 - 1.45) + gamma(16)
+    assert report.feedback_index is not None and report.feedback_parts is not None
+    for branch, what in enumerate(("slow", "fast")):
+        assert_within(report.feedback_index[branch], total[branch], bound, what=what)
+        assert_within(report.feedback_parts[1][branch], cascade[branch], bound)
+        # The total is the sum of the parts.
+        assert report.feedback_index[branch] == sum(
+            part[branch] for part in report.feedback_parts
+        )
+    assert_within(report.feedback_parts[0][0], longitudinal, bound, what="slow")
+    # The fast pump drives no D_z: zero to the branch fields' rounding squared.
+    assert abs(report.feedback_parts[0][1]) <= 1e-24 * abs(total[1])
+    # Printed: the fast longitudinal part as the report holds it (about -6e-85).
+    printed = " ".join(str(report).split())
+    assert f"{total[0]:.4g}, {total[1]:.4g} m^2/W (slow, fast)" in printed
+    assert (
+        f"longitudinal {longitudinal:.4g}, {report.feedback_parts[0][1]:.4g} m^2/W; "
+        f"backward-harmonic cascade {cascade[0]:.4g}, {cascade[1]:.4g} m^2/W "
+        "(slow, fast)"
+    ) in printed
+    assert f"feedback index {total[0]:.4g}, {total[1]:.4g} m^2/W" in repr(report)
+    assert f"self-phase index {total[0]:.4g}, {total[1]:.4g} m^2/W" in caplog.text
 
 
 def test_report_feedback_note_states_the_rectified_factor():

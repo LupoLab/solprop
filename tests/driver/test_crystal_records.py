@@ -638,6 +638,52 @@ def test_crystal_resume_refuses_another_configuration(fixed_files, tmp_path):
         _quietly(_crystal("line", spatial_absorber=False), line, resume=True)
 
 
+def _budgeted(**budget) -> Simulation:
+    """The plane-wave run of `fixed_files`, its launch budget stated or omitted."""
+    return Simulation.from_crystal(
+        GRID,
+        PlaneWaveGrid(),
+        MEDIUM,
+        ORIENTATION,
+        CrystalLaunch.ordinary(_beam("plane_wave")),
+        thresholds=TEST_THRESHOLDS,
+        settings=_planed(),
+        mask_warning=1e-3,  # a test value
+        **budget,
+    )
+
+
+@pytest.mark.medium
+@pytest.mark.usefixtures("no_power_conversion")
+def test_crystal_budget_in_force_is_the_run_identity(tmp_path):
+    # The configuration holds the budget in force, max(launch_budget, rounding
+    # share), not the stated one: the keyword omitted, 0.0, 1e-20 and the rounding
+    # share 8 n_columns n_omega eps (written out) are one run, with one hash, and a
+    # file written under 0.0 resumes under each of the others to the unbroken run
+    # bit for bit; a stated budget above the rounding share is another run.
+    rounding = 8 * GRID.n_omega * float(np.finfo(float).eps)
+    same = {
+        "omitted": _budgeted(),
+        "0.0": _budgeted(launch_budget=0.0),
+        "1e-20": _budgeted(launch_budget=1e-20),
+        "rounding": _budgeted(launch_budget=rounding),
+    }
+    hashes = {name: run.metadata().configuration_hash() for name, run in same.items()}
+    assert len(set(hashes.values())) == 1, hashes
+    larger = _budgeted(launch_budget=2.0 * rounding)
+    assert larger.metadata().configuration_hash() != hashes["0.0"]
+    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
+    _quietly(same["0.0"], whole)
+    _interrupted(lambda: same["0.0"], part)
+    for name in ("omitted", "1e-20", "rounding"):
+        copy = tmp_path / f"part-{name}.h5"
+        shutil.copyfile(part, copy)
+        _quietly(same[name], copy, resume=True)
+        _assert_same_run(copy, whole)
+    with pytest.raises(OutputError, match=r"configuration\.launch_budget"):
+        _quietly(larger, part, resume=True)
+
+
 @pytest.mark.medium
 def test_crystal_resume_refuses_another_warning_level(fixed_files, tmp_path):
     # The level is not keyed (it changes what the run reports, not what it computes),

@@ -251,15 +251,20 @@ def crystal_launch_state(
         the window's edge at the launch plane; if a member puts more than the
         budget in force of its in-band norm off the mask or outside the box, naming
         the share and the budget; if `launch_budget` is not finite and in
-        ``[0, 1)``; or if a member puts no light on the mask in the box.
+        ``[0, 1)``; or if a member puts no light on the mask in the box, or too
+        little to scale to its request in floating point (a
+        :class:`~solprop.pulses.SpatialPulse` with nothing in the active band is
+        refused before that, as a `PulseError`).
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`,
         :func:`~solprop.crystal.frame.frame_group_delay` and
         :func:`~solprop.crystal.labels.label_rule`.
     PulseError
-        As :meth:`~solprop.pulses.SpatialPulse.build`, and for a tilt that reaches
-        the grid's transverse band, a pulse-front delay across the beam beyond half
-        the time window, or a y tilt or displacement on a line.
+        As :meth:`~solprop.pulses.SpatialPulse.build`, among them a member on a line
+        or Cartesian grid with no light in the active band ("no positive forward
+        flux"); and for a tilt that reaches the grid's transverse band, a
+        pulse-front delay across the beam beyond half the time window, or a y tilt
+        or displacement on a line.
 
     Examples
     --------
@@ -791,14 +796,17 @@ def _scaled(
     target = float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
     measured = _equal_flux_energy(amplitudes, column_weight, weights)
-    if not measured > 0.0:
+    # A remnant on the mask so small that the factor overflows (a subnormal energy)
+    # is no light either, as SpatialPulse.build's flux underflows to none there.
+    factor = math.sqrt(target / measured) if measured > 0.0 else math.inf
+    if not math.isfinite(factor):
         msg = (
             f"the launch member {_name(member)} puts no light on the sample mask in "
             "the product box: its band or its transverse shape misses the crystal's "
             "propagating samples"
         )
         raise TranslationError(msg)
-    return amplitudes * math.sqrt(target / measured)
+    return amplitudes * factor
 
 
 def _equal_flux_energy(

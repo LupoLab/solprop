@@ -1707,13 +1707,15 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         grid, a missing frame, a bad `mask_warning` or `launch_budget`; then an optic
         axis inside the cone.
     TranslationError
-        As :func:`~solprop.translate.crystal_launch.crystal_launch_state`.
+        As :func:`~solprop.translate.crystal_launch.crystal_launch_state`: a member
+        on the plane wave with no light on the mask, among others.
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`, but for an optic axis
         inside the cone, which is re-raised as a DriverError with its remedies.
     PulseError
         As :func:`~solprop.translate.crystal_launch.crystal_launch_state`: a tilt
-        that reaches the grid's transverse band, among others.
+        that reaches the grid's transverse band, or a member on a line or Cartesian
+        grid with no light in the active band, among others.
     """
     _refuse_input_types(
         {
@@ -1863,7 +1865,8 @@ def record(
     problem : solprop.translate.problem.PropagationProblem
         Its translated problem.
     grid : solprop.grid.TimeGrid
-        Its field grid: the longitudinal-feedback estimate is taken at its
+        Its field grid: the estimate of the omitted ``2 omega`` self-phase (the
+        longitudinal part plus the backward-harmonic cascade) is taken at its
         reference frequency.
 
     Returns

@@ -22,6 +22,7 @@ only at a stated budget (1e-6 in its test). The Cartesian case is a 40 x 40 grid
 import dataclasses
 import math
 import pickle
+import warnings
 from dataclasses import dataclass
 from fractions import Fraction
 from types import SimpleNamespace
@@ -61,6 +62,7 @@ from solprop.spatial import SpatialMedium
 from solprop.translate.crystal import degeneracy_cone, product_box
 from solprop.translate.crystal_launch import (
     _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
+    _removed_share,  # pyright: ignore[reportPrivateUsage]
     crystal_launch_state,
     launch_budget_refusal,
 )
@@ -568,6 +570,14 @@ def test_launch_budget_zeroes_a_stated_share_and_rescales_to_the_request():
     assert realised.budget == 1e-6
     assert_within(realised.removed_share, share, gamma(samples), what="share")
     state = realised.state
+    # The budget is a share the member may reach: stated as exactly its share the
+    # member launches, the same state; one ulp below the share it is refused.
+    removed = realised.removed_share
+    at = _realised(CrystalLaunch.ordinary(beam), COARSE, launch_budget=removed)
+    assert at.budget == removed and np.array_equal(at.state, state)
+    below = math.nextafter(removed, 0.0)
+    with pytest.raises(TranslationError, match="above the launch budget"):
+        _realised(CrystalLaunch.ordinary(beam), COARSE, launch_budget=below)
     assert np.all(state[np.broadcast_to(~keep[:, None, :], state.shape)] == 0.0)
     launched = (
         0.5
@@ -582,6 +592,23 @@ def test_launch_budget_zeroes_a_stated_share_and_rescales_to_the_request():
         )
     )
     assert_within(launched, _requested(beam.temporal), gamma(samples), what="energy")
+
+
+def test_removed_share_is_of_the_in_band_norm():
+    # The share judged is of the weighted squared norm in the band alone, as
+    # SpatialPulse.build judges its columns: content outside the band is cut, not
+    # counted in the numerator or the denominator. Two columns of weights 1 and 3,
+    # every active bin filled: column 1 off `keep` in band, column 0 on it, and
+    # a large amplitude outside the band in both. Written out: 3 / (1 + 3) of the
+    # band's norm, whatever lies outside it.
+    band = np.asarray(GRID.active_mask)
+    field = np.zeros((2, 2, GRID.n_omega), complex)
+    field[:, 0, band] = 1.0
+    field[:, 1, ~band] = 1e3
+    keep = np.zeros((2, GRID.n_omega), bool)
+    keep[0] = True
+    share = _removed_share(field, keep, band, GRID, np.array([1.0, 3.0]))
+    assert_within(share, 0.75, gamma(GRID.n_omega), what="share")
 
 
 def test_launch_default_budget_is_the_free_routes_rounding_share():
@@ -1144,20 +1171,48 @@ def test_launch_realisation_refusals():
         )
     with pytest.raises(TranslationError, match="puts no light on the sample mask"):
         _realised(CrystalLaunch.ordinary(_BelowTheBand(dark=True)), PlaneWaveGrid())
+    # On a line or a Cartesian grid the member's waist is SpatialPulse.build's, which
+    # refuses a beam with nothing in the band first, by its own class and message.
+    for space in (LINE, CARTESIAN):
+        with pytest.raises(PulseError, match="no positive forward flux"):
+            _realised(
+                CrystalLaunch.ordinary(SpatialPulse(_BelowTheBand(), WAIST)), space
+            )
+
+
+def test_launch_refuses_a_remnant_too_small_to_scale():
+    # A pulse of 1e12 one bin below the band and 1.5e-151 in it: the in-band energy
+    # is subnormal and the factor to the request overflows. Refused as no light
+    # (SpatialPulse.build's flux underflows to zero there), with no NaN, Inf or
+    # overflow warning on the way; at 1e-140 in band the factor is finite and the
+    # member launches.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(TranslationError, match="puts no light on the sample mask"):
+            _realised(
+                CrystalLaunch.ordinary(_BelowTheBand(tail=1.5e-151)), PlaneWaveGrid()
+            )
+        realised = _realised(
+            CrystalLaunch.ordinary(_BelowTheBand(tail=1e-140)), PlaneWaveGrid()
+        )
+    assert np.all(np.isfinite(realised.state))
 
 
 class _BelowTheBand:
     """A temporal pulse whose stored spectrum is one bin below the active band.
 
-    ``dark``: no spectrum at all.
+    ``dark``: no spectrum at all. ``tail``: an amplitude besides it at the sixth
+    active bin, against 1e12 below the band.
     """
 
-    def __init__(self, *, dark: bool = False) -> None:
+    def __init__(self, *, dark: bool = False, tail: float = 0.0) -> None:
         self.dark = dark
+        self.tail = tail
 
     def build(self, grid):
         spectrum = np.zeros((1, 1, grid.n_omega), complex)
-        spectrum[0, 0, 1] = 0.0 if self.dark else 1.0
+        spectrum[0, 0, 1] = 0.0 if self.dark else (1e12 if self.tail else 1.0)
+        spectrum[0, 0, np.flatnonzero(grid.active_mask)[5]] = self.tail
         assert not grid.active_mask[1]
         return spectrum
 

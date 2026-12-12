@@ -301,7 +301,10 @@ def test_feedback_index_matches_a_time_domain_construction():
     # and index). Then the total field's P(t) again, its phasor at w (only the cross
     # term lands there), and the branch drive a' = i S P from the source map. The
     # phase rate Re(S P / a) is (w / c) n2 I with I = eps0 c |a|^2 / 2. Each driven
-    # field enters the cross term linearly, so each part is formed alone.
+    # field enters the cross term linearly, so each part is formed alone. The
+    # backward field is taken from the Notes, so for the cascade this checks the
+    # mixing back, not the backward solution: the slab tests below are the
+    # independent check of that.
     rng = np.random.default_rng(3)
     medium = biaxial_medium(1.52, 1.60, 1.70, random_kleinman_tensor(rng))
     orientation = CrystalOrientation(random_rotation(rng))
@@ -445,8 +448,9 @@ def _omitted_phase(medium, orientation, branch, *, target, length):
     )
     incident = np.zeros(2)
     incident[branch] = amplitude
-    # The solver's tolerance does not limit the result: 1e-10 gives the same phase
-    # to the digits compared.
+    # The solver's tolerance does not limit the result at 1e-8: 1e-10 gives the same
+    # phase to the digits compared. It is needed: at 1e-6 the residual against the
+    # prediction is 8e-4, above the bound.
     slab = solve_slab(
         permittivity_1=permittivity[0],
         permittivity_2=permittivity[1],
@@ -503,6 +507,9 @@ def _voigt(field: np.ndarray) -> np.ndarray:
 # 6.9e-4 at 10 urad, linear in the intensity; the slab's tolerance (1e-8 to 1e-10)
 # changes none of these digits. Without the end transient written out the residual
 # is 5.5e-4 to 6.0e-4 at 1 urad: the end transient of the slab limits that form.
+# The bound is calibrated, not derived: three times the largest residual measured at
+# 1 urad (6.9e-5), which is that next order; it holds the random tensors' residuals
+# too (at most 1.5e-5).
 _TARGET = -1e-6
 _NEXT_ORDER = 2e-4
 
