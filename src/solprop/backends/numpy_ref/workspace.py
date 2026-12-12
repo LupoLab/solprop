@@ -495,7 +495,11 @@ class NumpyWorkspace:
 
         The one place a crystal state is masked: at load, at the finish of an
         accepted step and at the end of every branch of the split collar, each through
-        :meth:`mask`, so what ``M`` removes can be counted here.
+        :meth:`mask`, so what ``M`` removes from the state can be counted here. The
+        other place ``M`` removes content is the in-stage absorber term, whose part off
+        ``M`` is zeroed inside
+        :meth:`~solprop.backends.numpy_ref.crystal_pass.CrystalPass.absorber_term`;
+        an account of what ``M`` removes (SEP 8 section 6.6) reads both.
         """
         assert self._admitted is not None
         return apply_sample_mask(state, self._admitted)
