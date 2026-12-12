@@ -831,9 +831,8 @@ def crystal_prefactor(
     C-contiguous (kernel contract section 1). It is 32 B per sample (one column and
     bin, two branches of complex128), and the compiled responses hold a second copy as
     their constant prefactor: 64 B per sample in all (not counted in SEP 8 section
-    6.8). Building it
-    holds no other full-size volume: the peak, measured with :mod:`tracemalloc`, is
-    the 32 B per sample held.
+    6.8). Building it holds no other full-size volume: the peak, measured with
+    :mod:`tracemalloc`, is the 32 B per sample held.
 
     Parameters
     ----------
