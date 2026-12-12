@@ -98,7 +98,7 @@ from solprop.processing import crystal as processing_crystal
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec, default_spec
-from solprop.stepper import PIController
+from solprop.stepper import PIController, band_weights
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.schedule import FixedSchedule
@@ -1919,3 +1919,53 @@ def test_a_plane_wave_run_with_a_kerr_term_completes():
         runs[name] = field
     change = np.linalg.norm(runs["kerr"] - runs["none"]) / np.linalg.norm(runs["none"])
     assert change > 1e-4
+
+
+@pytest.mark.medium
+def test_a_band_weight_on_every_active_bin_runs_as_rtol_times_the_weight():
+    # The controller's per-bin scale is rtol * w * max(|y|, |y_new|) + atol
+    # (weighted_norm_scale); with w on every bin the norm scores and atol 0 it is the
+    # weak scale of rtol * w, bin by bin the same product, so an adaptive Kerr run
+    # takes exactly the steps of an unweighted run at rtol * w: the same count, the
+    # same z and the same norms, bit for bit. The weights come from band_weights over
+    # the active band's wavelengths (test values: rtol 1e-4, w 1e-2).
+    rtol, weight = 1e-4, 1e-2
+    active = np.asarray(GRID.omega)[GRID.active_mask]
+    band = (
+        2.0 * math.pi * C / float(active.max()),
+        2.0 * math.pi * C / float(active.min()),
+    )
+    weights = band_weights(GRID, [band], weight)
+    assert np.all(weights[GRID.active_mask] == weight)
+    histories = []
+    for controller in (
+        PIController(rtol=rtol, atol=0.0, weights=weights),
+        PIController(rtol=rtol * weight, atol=0.0),
+        PIController(rtol=rtol, atol=0.0),
+    ):
+        simulation = _simulation(
+            medium=KERR_MEDIUM,
+            thresholds=KERR_TEST_THRESHOLDS,
+            settings=_settings(
+                controller=controller,
+                schedule=None,
+                dz_init=LENGTH / 50,
+                dz_max=LENGTH,
+            ),
+        )
+        with warnings.catch_warnings():
+            # The boundary check reports the pulse's tails at the window's edges.
+            warnings.simplefilter("ignore", BoundaryWarning)
+            output = cast("MemoryOutput", simulation.run())
+        histories.append(
+            {
+                name: np.asarray(output[f"step_history/{name}"])
+                for name in ("z", "h", "norm")
+            }
+        )
+    weighted, plain, loose = histories
+    # Not vacuous: the weight changes the march (measured 22 steps against 20 at
+    # rtol alone).
+    assert weighted["z"].size > loose["z"].size
+    for name in ("z", "h", "norm"):
+        assert np.array_equal(weighted[name], plain[name]), name
