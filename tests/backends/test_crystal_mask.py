@@ -52,6 +52,7 @@ from backends.crystal_runs import (
 )
 from bounds import assert_within, fft_bound
 from builders import uniaxial_medium
+from solprop.backends.numpy_ref import crystal_pass as crystal_pass_module
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import (
     CrystalPass,
@@ -753,6 +754,37 @@ def test_mask_shares_sum_to_the_real_space_total(kind, off_mask):
     weights = _node_weights(problem)
     expected = problem.grids.n_to * float(
         np.sum(weights[:, None, None] * polarisation**2)
+    )
+    assert found.total == pytest.approx(expected, rel=_shares_bound(problem), abs=0.0)
+
+
+def test_mask_shares_weigh_the_zero_and_nyquist_bins_once(monkeypatch):
+    # SEP 8 V-E1 (second half): a quadratic polarisation of a field in the active
+    # band has no content at the fine Nyquist bin (the fine grid reaches twice the
+    # band's top), so the test above cannot see that bin's weight. A white
+    # polarisation in place of the contraction has content in every fine bin; the
+    # shares must still sum to n_to sum_nodes w_node sum_t sum_k P_k^2.
+    problem, _ = make_crystal_problem("line", off_mask=True)
+    rng = np.random.default_rng(11)
+    drawn: list[np.ndarray] = []
+
+    def _white(d, field):
+        values = rng.standard_normal(field.shape)
+        drawn.append(values.copy())
+        return values
+
+    monkeypatch.setattr(crystal_pass_module, "contract_quadratic", _white)
+    found = CrystalPass(problem, node_chunk=4).mask_shares(
+        _on_mask_state(problem, seed=12)
+    )
+    polarisation = np.concatenate(drawn) * problem.grids.t_window_fine
+    spectrum = np.fft.rfft(polarisation, axis=-1)
+    # The Nyquist and zero bins carry a share well above rounding (about 1 / n_to
+    # each for white noise).
+    edges = np.sum(np.abs(spectrum[..., [0, -1]]) ** 2) / np.sum(np.abs(spectrum) ** 2)
+    assert edges > 1e-4
+    expected = problem.grids.n_to * float(
+        np.sum(_node_weights(problem)[:, None, None] * polarisation**2)
     )
     assert found.total == pytest.approx(expected, rel=_shares_bound(problem), abs=0.0)
 
