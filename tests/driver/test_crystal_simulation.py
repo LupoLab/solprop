@@ -242,6 +242,7 @@ def test_from_crystal_runs_each_kind(kind):
     assert abs(launched - requested * (1 - share)) <= gamma(samples) * launched
 
 
+@pytest.mark.medium
 def test_from_crystal_conserves_energy_with_the_tensor():
     # V-E5 at the interface, on the plane wave with the tensor (d22, d12 = d26): the
     # drift is the stepper's error, falling about 2^6.5 from 8 to 16 steps when
@@ -628,6 +629,7 @@ def _hash(simulation: Simulation) -> str:
     return simulation.metadata().configuration_hash()
 
 
+@pytest.mark.medium
 def test_configuration_hash_keys_the_launch_and_boundaries():
     # The launch is the run's recorded input, so each of its requests keys the hash;
     # the budget sets the launch and is keyed too; the boundaries are recorded as
@@ -666,6 +668,7 @@ def test_configuration_hash_keys_the_launch_and_boundaries():
     assert _hash(first) != _hash(second)
 
 
+@pytest.mark.medium
 def test_configuration_hash_keys_the_temporal_absorber():
     # A spectral-only collar and a full temporal one under the split scheme are
     # different runs; their records differ as on every other route.
@@ -703,6 +706,7 @@ _HASH_SCRIPT = textwrap.dedent(
 )
 
 
+@pytest.mark.medium
 def test_configuration_hash_is_the_same_across_processes(request):
     tests = str(request.config.rootpath / "tests")
     result = subprocess.run(
