@@ -29,9 +29,10 @@ whichever reader is called. :func:`branch_amplitudes` reads one plane of ``/fiel
 shape (n_columns, 3, n_omega), 48 bytes per sample; :func:`rebuilt_field_map` builds
 the branch tables again, in the tiles the run used.
 
-A saved plane is chosen by position: `z` must lie within the saved planes' span, and
-the nearest saved plane is read (:func:`~solprop.processing.fields.nearest_plane`
-names it); a `z` outside the span is refused, not clamped.
+A saved plane is chosen by position, as every reader chooses one: the saved plane
+nearest `z` is read (:func:`~solprop.processing.fields.nearest_plane` names it), so
+that a `z` beyond the last plane, or before the first, reads that plane. A NaN `z`
+names no plane and is refused.
 
 solprop reads the record from ``meta/json``, the run record every file holds. The
 ``/crystal`` group mirrors it for ``h5py`` alone. Where the readers depend on an entry
@@ -50,6 +51,7 @@ page is ``docs/guide/results/output.md`` ("A crystal run's record").
 """
 
 import dataclasses
+import math
 from collections.abc import Mapping
 from typing import Literal, cast
 
@@ -191,13 +193,9 @@ def _field_map(output: Output, name: str) -> Float[np.ndarray, "n_columns 3 2 n_
 
 
 def _plane(output: Output, z: float, name: str) -> int:
-    """Return the saved plane nearest `z`; refuse a `z` outside the saved span."""
-    positions = np.asarray(output["z"], dtype=float)
-    if positions.size and not positions.min() <= z <= positions.max():
-        msg = (
-            f"{name}: z = {z!r} m lies outside the saved planes, "
-            f"{positions.min()!r} to {positions.max()!r} m; a plane is not clamped"
-        )
+    """Return the saved plane nearest `z`, as every reader does; refuse a NaN `z`."""
+    if math.isnan(z):
+        msg = f"{name}: z is NaN, which names no saved plane; give a position in m"
         raise OutputError(msg)
     return _nearest_plane(output, z)
 
@@ -382,9 +380,9 @@ def branch_amplitudes(
     output : solprop.output.store.Output
         An opened handler of a crystal run.
     z : float
-        Position along the crystal, m, within the saved planes' span; the nearest
-        saved plane is read, the one :func:`~solprop.processing.fields.nearest_plane`
-        names.
+        Position along the crystal, m. The nearest saved plane is read, the one
+        :func:`~solprop.processing.fields.nearest_plane` names: the first or the
+        last for a `z` outside the saved planes.
     convention : {'optics', 'kernel'}, optional
         ``'optics'``, the default, as the file stores them: ``(-1)^k`` times the
         conjugate of the kernel's DFT samples, the phase origin at the window's
@@ -400,7 +398,7 @@ def branch_amplitudes(
     Raises
     ------
     solprop.exceptions.OutputError
-        If the handler holds no crystal run, `z` lies outside the saved planes, the
+        If the handler holds no crystal run, `z` is NaN, the
         plane kept no field, or `convention` is neither.
 
     Notes
@@ -449,9 +447,9 @@ def laboratory_field(
     output : solprop.output.store.Output
         An opened handler of a crystal run.
     z : float
-        Position along the crystal, m, within the saved planes' span; the nearest
-        saved plane is read, the one :func:`~solprop.processing.fields.nearest_plane`
-        names.
+        Position along the crystal, m. The nearest saved plane is read, the one
+        :func:`~solprop.processing.fields.nearest_plane` names: the first or the
+        last for a `z` outside the saved planes.
     optics : bool, optional
         True, the default: in the optics convention, as the file stores the
         amplitudes. False: the kernel's DFT samples.
@@ -465,7 +463,7 @@ def laboratory_field(
     Raises
     ------
     solprop.exceptions.OutputError
-        If the handler holds no crystal run, `z` lies outside the saved planes, the
+        If the handler holds no crystal run, `z` is NaN, the
         plane kept no field, or the plane wave's two copies of the map differ.
 
     Notes

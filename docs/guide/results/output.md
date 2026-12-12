@@ -413,9 +413,9 @@ kernel's is asked for; {py:func}`~solprop.processing.crystal.rebuilt_field_map`
 rebuilds the map from the recorded permittivity, rotation, thresholds and anchor bin, as
 a check, and refuses a gauge rule other than its own by name; and
 {py:func}`~solprop.processing.crystal.crystal_statistic` returns a stored statistic
-against `z`. A position outside the saved planes is refused, not clamped to the end
-plane; inside, the nearest plane is read
-({py:func}`~solprop.processing.fields.nearest_plane` names it). Every other processing
+against `z`. As every reader does, they read the saved plane nearest the position asked
+for ({py:func}`~solprop.processing.fields.nearest_plane` names it), the first or the
+last for a position outside the saved planes; a NaN position is refused. Every other processing
 and plotting reader refuses a crystal file by name and says why: most read modal or
 spatial columns, which a crystal file does not hold; the plot of statistics reads them
 in the units of modal and spatial runs.

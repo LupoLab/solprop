@@ -47,6 +47,7 @@ from solprop.exceptions import OutputError, SignAmbiguityError, TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid
 from solprop.output import MemoryOutput
 from solprop.output.hdf5 import HDF5Output, open_file
+from solprop.output.records import SavedPlane
 from solprop.processing._examples import example_crystal_output, example_output
 from solprop.processing.axes import grid_of
 from solprop.processing.crystal import (
@@ -56,6 +57,7 @@ from solprop.processing.crystal import (
     laboratory_field,
     rebuilt_field_map,
 )
+from solprop.processing.fields import nearest_plane
 from solprop.stats import StatsSpec
 from solprop.translate import crystal
 from solprop.translate.problem import validate_run
@@ -896,24 +898,50 @@ def _edited_text(source, target, **entries) -> None:
 # ---------------------------------------------------------------- planes and statistics
 
 
-def test_a_position_outside_the_saved_planes_is_refused(shared_runs):
-    # A plane is chosen by position within the saved span, the nearest one read; a
-    # position outside it is refused rather than clamped to the end plane.
+def test_a_position_reads_the_nearest_saved_plane_as_every_reader_does(shared_runs):
+    # A plane is chosen by position as every reader chooses one: the nearest saved
+    # plane, the first or the last for a position outside them, so that rounding at
+    # the end plane cannot refuse it. A NaN position names no plane and is refused.
     output = open_file(shared_runs["line"][0])
     z = np.asarray(output["z"])
-    assert z[0] == 0.0 and z[-1] == LENGTH
-    inside = 0.4 * LENGTH
+    assert z.tolist() == [0.0, LENGTH]
+    first, last = branch_amplitudes(output, 0.0), branch_amplitudes(output, LENGTH)
+    assert not np.array_equal(first, last)
+    for position, expected in (
+        (0.4 * LENGTH, first),
+        (LENGTH * (1.0 + EPSILON), last),
+        (-1e-9, first),
+        (-1.0, first),
+        (1e3, last),
+    ):
+        assert np.array_equal(branch_amplitudes(output, position), expected), position
+        assert nearest_plane(output, position) == (0 if expected is first else 1)
     assert np.array_equal(
-        branch_amplitudes(output, inside), branch_amplitudes(output, 0.0)
+        laboratory_field(output, 1e3), laboratory_field(output, LENGTH)
     )
     for name, read in (
         ("branch_amplitudes", branch_amplitudes),
         ("laboratory_field", laboratory_field),
     ):
-        for outside in (-1e-9, LENGTH * (1.0 + 4.0 * EPSILON)):
-            with pytest.raises(OutputError, match=f"^{name}: z = .* lies outside"):
-                read(output, outside)
-        assert np.shape(read(output, LENGTH))[0] == np.shape(read(output, 0.0))[0]
+        with pytest.raises(OutputError) as refused:
+            read(output, math.nan)
+        assert str(refused.value) == (
+            f"{name}: z is NaN, which names no saved plane; give a position in m"
+        )
+
+
+def test_a_sum_that_rounds_past_a_plane_reads_that_plane():
+    # 0.1 + 0.2 is one ulp above 0.3: a last plane saved at 0.3 is read for it.
+    output = example_crystal_output()
+    launch = output.plane_field(0, "fft")
+    output.save(SavedPlane(z=0.3, field=2.0 * launch, stats={"energy": np.array(0.0)}))
+    assert 0.1 + 0.2 > 0.3
+    assert np.array_equal(
+        branch_amplitudes(output, 0.1 + 0.2, convention="kernel"), 2.0 * launch
+    )
+    assert np.array_equal(
+        laboratory_field(output, 0.1 + 0.2), laboratory_field(output, 0.3)
+    )
 
 
 @pytest.fixture(scope="module")
