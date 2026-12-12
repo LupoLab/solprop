@@ -292,7 +292,7 @@ is in {ref}`the SEP's measurements <sep-0008-measurements>`.
 | `product_margin` | One case, type I SHG in BBO at 1030 nm on a line, 50 µm long: the on-axis error is 1.5–2 times the harmonic's share outside the product box, and reaches 1e-6 where $f\,q_{\max}w_0$ is between about 5 and 10 | narrowed, one case |
 | `tangential_fraction` | rule output 0.1; one reading, a near miss over 1 mm, changes kind between fractions 0.056 and 0.1 | rule output |
 | `mask_warning` | No level can be read: in a fine line run of the 800 nm type I case the in-flight off-mask ratio stayed at or below 5e-6 | open |
-| the controller's `rtol` | The error over the requested band stayed within 0.28 × rtol of the state's norm: the 800 nm type I case at rtol 1e-3 to 1e-9 and 0.27–100 GW/cm², the other six at rtol 1e-9 (0.067–1.08 GW/cm²); a weak band is held only relative to the whole state ([error control](#error-control)) | no value chosen |
+| the controller's `rtol` | The error over the requested band stayed within 0.28 × rtol of the state's norm: the 800 nm type I case at rtol 1e-3 to 1e-9 and 0.27–100 GW/cm², the other six at rtol 1e-9 (0.067–1.08 GW/cm²). The whole state's error over the active bins, relative to its norm, reached 0.96 × rtol in the 800 nm type I case at 0.11 GW/cm² and rtol 1e-4. A weak band is held only relative to the whole state, and at loose tolerances is lost ([error control](#error-control)) | no value chosen |
 
 What to watch: the launch budget. Test beams of waist 2.5 grid spacings had a removed share
 of at least 4.6e-6 on a line and 1.4e-6 on a Cartesian grid, more than a budget of 1e-6
@@ -719,19 +719,40 @@ fluence centroid, so they do not show a beam walking towards the edge.
 The adaptive controller scores one norm of the whole state over the active bins
 (`PIController(region="active")`, the default; `region="band"` scores the requested band
 only) and holds that norm's error to the stated tolerance: on the seven measured cases the
-error over the requested band stayed within 0.28 × rtol of the state's norm. A weak
-generated band that holds a fraction $r$ of the state's norm is therefore held only to
-about rtol$/r$ relative to itself. In the 800 nm type I case at $\varphi=75°$ a weak
+error over the requested band stayed within 0.28 × rtol of the state's norm. The
+whole state's error over the active bins, relative to its norm, came closer to rtol: in the
+800 nm type I case at 0.11 GW/cm² and rtol 1e-4 it was 0.84 × rtol, and 0.96 × rtol
+with `dz_init` $=L/100$. A weak generated band that holds a fraction $r$ of the state's
+norm (the square root of its share of the energy) is therefore held only to about
+rtol$/r$ relative to itself. In the 800 nm type I case at $\varphi=75°$ a weak
 o + o → o band held 2.7e-4 of the norm, and its own error was 35–75 times rtol at rtol
 1e-6 and below.
 
-Per-bin weights tighten such a band.
+At loose tolerances that bound is reached. With 1.7e-4 of the norm and rtol 1e-4 the
+same band was wrong by about half in field, while the whole state's error stayed below
+rtol and the phase-matched harmonic and the fundamental were good to parts in $10^7$.
+One step size serves every bin, and a phase-mismatched band fails abruptly once the step
+exceeds about two-thirds of its mismatch period $2\pi/\Delta k$ (12 µm there): the
+band's step error, small beside the whole state's norm, gives the controller no reason
+to refuse such steps. Keep rtol well below the norm share of any band that matters, or
+hold the step under half the band's mismatch period with `dz_max` in the settings: on
+that case `dz_max` $=6.2$ µm took 84 steps instead of 76 and brought the band's error
+to about 1e-3.
+
+Per-bin weights state the tolerance on a chosen band.
 {py:func}`~solprop.stepper.controller.band_weights` returns them for a run's grid: 1
 on every frequency bin and the weight $w$ on the bins whose vacuum wavelength
 $2\pi c/\omega$ lies inside each band, given in metres with both ends included. Given to
 `PIController(weights=...)`, a weight $w$ holds those bins to rtol × $w$ instead of
-rtol, still relative to the whole state's norm; on the case above a weight $w$ acted
-exactly as a tolerance of rtol × $w$ (rtol 1e-3 to 1e-7, $w$ 1e-2 and 1e-3). A band's
+rtol, still relative to the whole state's norm. A weight saves no steps against the
+tolerance it is equivalent to: one step sequence sets the error of every band, and with
+$f$ the band's share of the squared error estimate, a weight $w$ acts as a tolerance of
+rtol$/\sqrt{1-f+f/w^2}$. On the case above the harmonic bins carried nearly all of the
+estimate, through the mismatched o + o → o wave rather than the phase-matched harmonic,
+so a weight $w$ on them acted as a tolerance of rtol × $w$, with the same steps and the
+same errors (rtol 1e-3 to 1e-7, $w$ 0.1 to 1e-3), and a weight on the fundamental
+changed nothing until $w^2$ fell to its share of the estimate. That is the whole of
+what was measured: one plane-wave case, χ⁽²⁾ only. A band's
 ends may come in either order. The controller scores only the active bins (with
 `region="band"`, only the requested band's), so a weight elsewhere has no effect: a
 band with no active bin is refused, and the part of a band beyond the active band is
@@ -751,7 +772,8 @@ bands take one weight each, `band_weights(grid, [band_1, band_2], [w_1, w_2])`; 
 may overlap only where their weights agree. A bin is a frequency, not a branch or a
 transverse column: per-bin weights cannot treat the two branches at one frequency
 differently, so a weak wave on one branch and a strong one on the other at the same
-frequencies are tightened together.
+frequencies are tightened together: on the case above, the weight that holds the
+phase-matched harmonic also holds the mismatched o + o → o wave.
 
 The same holds for the active bins beyond the requested band: they are scored, but only
 relative to the whole state. In the 8 fs case they carried 3.1e-6 of the norm, with an

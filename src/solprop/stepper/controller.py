@@ -179,8 +179,13 @@ def band_weights(
     bins whose vacuum wavelength ``2 pi c / omega`` lies inside a band, both ends
     included. Given to ``PIController(weights=...)``, a weight ``w`` holds those
     bins' share of the error norm to ``rtol * w`` instead of ``rtol``
-    (:func:`weighted_norm_scale`): the way to control a weak generated band, which the
-    whole-state norm holds only relative to the whole state. A bin is a frequency,
+    (:func:`weighted_norm_scale`): the way to state the tolerance on a weak generated
+    band, which the whole-state norm holds only relative to the whole state. A weight
+    saves no steps against the tolerance it is equivalent to: one step sequence sets
+    the error of every band, and with ``f`` the band's share of the squared error
+    estimate, a weight ``w`` acts as a tolerance ``rtol / sqrt(1 - f + f / w**2)``,
+    so ``rtol * w`` where the band carries the estimate and ``rtol`` where it carries
+    far less than ``w**2`` of it. A bin is a frequency,
     not a mode or a branch: per-bin weights cannot treat two fields at one frequency
     differently.
 

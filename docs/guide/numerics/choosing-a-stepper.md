@@ -43,7 +43,7 @@ The crystal route ([χ⁽²⁾ crystals](../free-space/crystals.md)) has no qual
 tolerance: SEP 37's protocol has not been run on it and the error control of its weak,
 mismatched bands is open (SEP 8 Q9), so its row holds none and a crystal run states its
 controller. It refuses the multistep integrator and any noise model. What its controller
-was measured to hold, and how per-bin weights tighten a weak band, is on the crystal page
+was measured to hold, and what per-bin weights do for a weak band, is on the crystal page
 ([error control](../free-space/crystals.md#error-control)).
 
 The spatial interfaces' tolerances apply where their `SimulationSettings` give no
