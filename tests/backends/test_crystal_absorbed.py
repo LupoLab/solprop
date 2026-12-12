@@ -365,6 +365,7 @@ def _collar_line(
     grid_nodes: int = 32,
     fraction: float = 1.5,
     x0: float = 700e-6,
+    every_step: bool = False,
 ) -> CrystalCase:
     """The node collar alone, in-stage, on a line, the beam inside the collar."""
     return _linear_case(
@@ -373,6 +374,7 @@ def _collar_line(
         length=length,
         steps=steps,
         spatial_absorber=SpatialAbsorber(),
+        every_step=every_step,
     )
 
 
@@ -380,11 +382,14 @@ def _ramp_bound(result, length: float) -> float:
     """What the safety ramp removed, bounded by the length times its largest power.
 
     The ramp's columns lie outside the product box, so the launch has nothing there;
-    the node collar's spectrum feeds them, at a power that grows along the run.
+    the node collar's spectrum feeds them, at a power that grows along the run. The
+    bound holds where it grows at every accepted step, which a run observed at every
+    step shows: asserted here.
     """
-    return length * max(
-        float(plane.stats["absorbed_power"][1]) for plane in result.observations
-    )
+    powers = [float(plane.stats["absorbed_power"][1]) for plane in result.observations]
+    assert len(powers) > 2, "the ramp's growth is read at every accepted step"
+    assert np.all(np.diff(powers) >= 0.0)
+    return length * max(powers)
 
 
 def _g(x):
@@ -399,9 +404,12 @@ def test_absorbed_energy_node_collar():
     # integrates its exact power by the trapezoid, which overestimates a step by
     # g(alpha dz) <= (alpha dz)^2 / 12 relative per node (alternating series), so by
     # at most (alpha_max dz)^2 / 12 of the ledger; 32 steps put that at 6.3e-9 of U_0.
-    # The stepper's error on this linear problem is measured by halving the step.
+    # The stepper's error is below the rounding term: with d = 0 the stage is linear
+    # and smooth, DOPRI5's error falls as dz^5 (the state moves by 7.9e-12 relative
+    # from 1 to 2 steps and 2.4e-13 from 2 to 4 on the V-E2 collar line, 2^5 per
+    # halving), and halving 32 steps here moves the final energy by 6e-17 of U_0.
     length, steps = LENGTH, 32
-    case = _collar_line(length, steps)
+    case = _collar_line(length, steps, every_step=True)
     problem = case.translation.problem
     geometry = problem.transform.geometry
     assert geometry is not None
@@ -413,12 +421,10 @@ def test_absorbed_energy_node_collar():
     assert found[_ae("temporal")] == 0.0
     trapezoid = (alpha_max * length / steps) ** 2 / 12.0 * found[0]
     assert trapezoid <= 1e-8 * initial
-    halved, _ = _run(_collar_line(length, 2 * steps), ("absorbed_energy",))
-    stepper = abs(energy(halved.fields[-1], case) - final)
     ramp = _ramp_bound(result, length)
     # The removal's own rounding: the two energies, gamma(n) each.
     rounding = 2.0 * gamma(problem.initial.field0.size) * initial
-    bound = trapezoid + stepper + ramp + rounding
+    bound = trapezoid + ramp + rounding
     assert 0.0 <= found[0] - (initial - final) <= bound
     assert ramp <= 1e-2 * trapezoid
 
@@ -601,7 +607,11 @@ def test_absorbed_energy_temporal_in_stage():
     # with constant indices D vanishes on M to the frame's rounding, so K = -P alpha P
     # / 2 is symmetric with eigenvalues in [0, alpha_max / 2]: per eigenmode the
     # trapezoid overestimates by g(lambda dz), at most (alpha_max dz)^2 / 12 of the
-    # ledger; 128 steps put it at 4.5e-9 of U_0. DOPRI5 on top: measured by halving.
+    # ledger; 128 steps put it at 4.5e-9 of U_0. DOPRI5 on top: K is constant, so a
+    # step multiplies by its stability polynomial R(z) = sum_{k <= 5} z^k / k! +
+    # z^6 / 600, z = lambda dz, whose departure from exp(z) is z^6 (1/600 - 1/720)
+    # and higher terms, below |z|^6 / 1000 for |z| <= 1/2: N steps move the energy
+    # by at most 2 N |z|^6 / 1000 of U_0 (here 2e-30), rounding aside.
     length, steps = LENGTH, 128
     case = _linear_case(
         PlaneWaveGrid(),
@@ -622,13 +632,12 @@ def test_absorbed_energy_temporal_in_stage():
     final = energy(result.fields[-1], case)
     trapezoid = (alpha_max * length / steps) ** 2 / 12.0 * found[1]
     assert trapezoid <= 1e-8 * initial
-    halved = _linear_case(
-        PlaneWaveGrid(), _delayed_pulse, steps=2 * steps, absorber_=TEMPORAL
-    )
-    halved_run, _ = _run(halved, ("absorbed_energy",))
-    stepper = abs(energy(halved_run.fields[-1], case) - final)
+    z = 0.5 * alpha_max * length / steps
+    assert z <= 0.5
+    stepper = 2.0 * steps * z**6 / 1000.0 * initial
     rounding = 2.0 * gamma(problem.initial.field0.size) * initial
-    assert abs((initial - final) - exact) <= stepper + rounding + 1e-12 * initial
+    # Measured 6.1e-16 of U_0 against a rounding term of 1.1e-13.
+    assert abs((initial - final) - exact) <= stepper + rounding
     assert 0.0 <= found[1] - exact <= trapezoid + stepper + rounding
     assert exact > 1e-3 * initial  # the collar takes a measurable share
 
@@ -908,28 +917,14 @@ def test_v_e2_mask_removal_is_counted_with_the_split_absorber(configuration):
     ramp = _ramp_bound(result, LENGTH)
     rounding = (steps * 8.0 * EPS + 2.0 * gamma(problem.initial.field0.size)) * initial
     balance = initial - final - float(np.sum(absorbed))
-    assert abs(balance) <= trapezoid + ramp + rounding + _halving_error(configuration)
-
-
-def _halving_error(configuration: str) -> float:
-    """The stepper's error in the in-stage removal, by halving the step.
-
-    Only the node collar is integrated by the stepper: the split's removal is exact,
-    and without an in-stage term each stage is ``exp(D h)`` (``d = 0``), so the
-    cutoff configuration has none. Halving the split itself would change the split
-    scheme's own answer (one coarse factor per step), not measure the stepper, so the
-    collar is halved alone, with the temporal absorber off.
-    """
-    if configuration == "cutoff":
-        return 0.0
-    finals = []
-    for steps in (16, 32):
-        case = _linear_case(
-            COLLAR_LINE, _edge_launch("band"), steps=steps, spatial_absorber=EDGE_COLLAR
-        )
-        result, _ = _run(case, ("absorbed_energy",))
-        finals.append(energy(result.fields[-1], case))
-    return abs(finals[1] - finals[0])
+    # No stepper term: the split's removal is exact, and without an in-stage term
+    # each stage is exp(D h) (d = 0), so the cutoff configuration has none; the
+    # collar's in-stage term is linear and smooth, and DOPRI5's error on it falls as
+    # dz^5 (the state moves by 7.9e-12 relative from 1 to 2 steps, 2.4e-13 from 2 to
+    # 4, 7.6e-15 from 4 to 16 and 1.6e-15 from 16 to 32, with the temporal absorber
+    # off), so at 16 steps it is about 1e-17 of the state, and halving 16 steps
+    # leaves the final energy unchanged to the last bit: below the rounding term.
+    assert abs(balance) <= trapezoid + ramp + rounding
 
 
 @pytest.mark.parametrize("configuration", ["collar", "cutoff"])
