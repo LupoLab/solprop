@@ -116,7 +116,8 @@ A χ⁽²⁾ crystal run (SEP 8) keys on what its crystal record holds of the re
 the exact inputs ([a crystal run's record](output.md#a-crystal-runs-record)). Those are
 the transverse grid and its columns, the permittivity at the active frequencies, the
 orientation, the medium and its laboratory tensor, and the frame as requested. They
-also include the gauge rule and its anchor, the label family, the thresholds, the rates
+also include the gauge rule and its anchor, the label family and the label names, the
+thresholds, the rates
 and the frequency of the feedback estimate.
 
 What the solver derives is stored but not keyed: the field map, the sample mask, the

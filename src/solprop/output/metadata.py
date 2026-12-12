@@ -440,8 +440,8 @@ _CRYSTAL_FIELD_CONVENTION = (
 """What a crystal file's stored field is, written as its ``field_convention``."""
 
 _CRYSTAL_SPECTRAL_AXIS = (
-    "physical q_x, q_y of the column (x fastest; the stored axes are the kernel's, "
-    "-q), then branch (slow, fast)"
+    "physical q_x, q_y of the column (x fastest; the kernel grid's wavenumber axes "
+    "are -q), then branch (slow, fast)"
 )
 """What a crystal file's transverse spectral axis is, written as an attribute."""
 
@@ -494,8 +494,8 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     "q": (
         "rad/m",
         "the physical transverse wavevector (q_x, q_y) each column was solved at, "
-        "shape (n_columns, 2), columns x fastest; the stored spectral axes are its "
-        "negative",
+        "shape (n_columns, 2), columns x fastest; the kernel grid's wavenumber axes "
+        "(k_x, k_y of the grid record) are its negative",
     ),
     "column_weight": (
         "1 (plane wave), m (line) or m^2 (Cartesian)",

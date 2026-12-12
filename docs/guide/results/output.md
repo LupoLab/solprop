@@ -356,9 +356,9 @@ route): bin `k` holds `(-1)^k` times the conjugate of the kernel's DFT sample, a
 column `c` holds the physical transverse wavevector `q_c`. A crystal file says so in its
 root attributes: `field_units = "V/m"`, `field_convention` (the sentence above),
 `transverse_spectral_axis` (the physical `q_x, q_y` of each column, `x` fastest, then
-the branch, slow before fast; the stored spectral axes of the grid record are the
-kernel's, `-q`) and `transverse_measure`: `"per_unit_area"` on the plane wave (energies
-in J/m²), `"per_unit_width"` on a line (J/m) and `"area"` on a Cartesian grid (J). Its
+the branch, slow before fast; the kernel grid's wavenumber axes are `-q`) and
+`transverse_measure`: `"per_unit_area"` on the plane wave (energies in J/m²),
+`"per_unit_width"` on a line (J/m) and `"area"` on a Cartesian grid (J). Its
 run record has no `spatial` entry; it has a `crystal` one
 ({py:func}`~solprop.driver.crystal_record.crystal_record`), which is also written as the
 group `/crystal`, one dataset per entry, each with `units` and `description` attributes,
@@ -380,8 +380,11 @@ so that `h5py` alone reads it:
 The laboratory field of a stored column is `E = F_E a`. `F_E` is real, so this holds in
 the stored optics convention as in the kernel's. The map is what the run used, stored
 rather than rebuilt, so that the file is read without the solver. It costs 48 bytes per
-transverse-spectral sample (three components of two branches, float64), once per file
-however many planes are saved: about one and a half saved planes.
+transverse-spectral sample (three components of two branches, float64), however many
+planes are saved: about one and a half saved planes. A map above the record's inline
+limit, as on a line or a Cartesian grid of any useful size, is held once per file (see
+below). A smaller one, such as the plane wave's, is held twice: in the record's text and
+in its dataset.
 
 `/crystal/synthesis` holds what forms the laboratory field `E(r, t)` at the transverse
 nodes from a saved plane `A`, with `h5py` and `numpy` alone, and its `recipe` states the

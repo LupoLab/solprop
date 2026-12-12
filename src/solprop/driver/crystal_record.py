@@ -139,28 +139,38 @@ def _feedback(
 
 SYNTHESIS_RECIPE = (
     "The laboratory field E(r, t), V/m, at the transverse nodes from a saved plane "
-    "A = field[plane], shape (n_columns, 2, n_omega), in the optics convention. "
+    "A = /field[plane], shape (n_columns, 2, n_omega), in the optics convention; "
+    "u = x, y, z is the laboratory component, j the branch, k the frequency bin, c "
+    "the column and n the time sample. "
     "(1) a[c, j, k] = (-1)^k conj(A[c, j, k]) is the kernel's spectrum, whose phase "
-    "origin is the first time sample, t_first. "
-    "(2) E_c[i, k] = sum_j field_map[c, i, j, k] a[c, j, k], i = x, y, z (F_E is real: "
-    "E = F_E A holds in the optics convention too). "
-    "(3) At the node r = (x[m_x], y[m_y]), with r_0 = (x[0], y[0]): "
-    "E[i, k](r) = (1 / n_columns) sum_c E_c[i, k] exp(-i q_c . (r - r_0)), columns "
-    "c = i_x + n_x i_y, x fastest; the node spacing is dx = 2 pi / (n_x dq_x), the "
-    "same in y. The plane wave has one column, which is the field. "
-    "(4) E(r, t_n) = irfft(E[i, :](r), n_t)[n] (numpy.fft.irfft, which divides by "
-    "n_t) at t_n = t_first + n dt, t the time in the frame moving at beta1. "
-    "The kernel's plane wave is exp(i(omega t - q . r - k_z z)); the optics "
-    "convention's is its conjugate, about the window centre t_origin."
+    "origin is the first time sample, /crystal/synthesis/t_first. "
+    "(2) E_c[u, k] = sum_j /crystal/field_map[c, u, j, k] a[c, j, k] (the map is "
+    "real, so E = F_E A holds in the optics convention too). "
+    "(3) At the node r = (/crystal/synthesis/x[m_x], /crystal/synthesis/y[m_y]), "
+    "with r_0 = (x[0], y[0]) and q_c = /crystal/q[c]: "
+    "E[u, k](r) = (1 / n_columns) sum_c E_c[u, k] exp(-1j q_c . (r - r_0)). The node "
+    "spacing is dx = 2 pi / (n_x dq_x), with n_x = len(x) and dq_x the spacing of "
+    "the distinct q_x of /crystal/q, and the same in y. The plane wave has one "
+    "column, which is the field. "
+    "(4) E(r, t_n) = irfft(E[u, :](r), n_t)[n] (numpy.fft.irfft, which divides by "
+    "n_t), n_t = /crystal/synthesis/n_t, at t_n = t_first + n dt, "
+    "dt = /crystal/synthesis/dt, t the time in the frame moving at /crystal/beta1. "
+    "The kernel's plane wave is exp(1j (omega t - q . r - k_z z)). A reader working "
+    "in the optics convention throughout uses its conjugate: the transverse factor "
+    "exp(+1j q_c . (r - r_0)), with the same origin r_0, on A itself, and the "
+    "spectrum's phase origin is the window centre, /crystal/synthesis/t_origin."
 )
 """How a reader forms the laboratory field of a crystal file without solprop."""
 
 _ROUNDING = 64 * np.finfo(np.float64).eps
-"""Relative bound on the anchor's axial wavenumbers, recomputed against the run's.
+"""The rounding factor of the checks that the medium and orientation are the run's.
 
-The rounding of one eigenvalue problem solved twice: the record's numbers are the
-operator's, which the branch solver produced; a mismatched permittivity moves them by
-its own relative change, far above this.
+An axial wavenumber is compared on the scale ``|k_z| + |beta1 omega|``: the record's
+is read off the operator as ``-Im D + beta1 omega``, which rounds on that scale, and
+the eigenvalue problem solved again rounds on the scale of ``|k_z|``. A branch field's
+products are compared on the scale of the column's largest, within this factor divided
+by the run's ``separation_margin``: an eigenvector solved again moves by the rounding
+over the relative separation of its root, which the mask holds above that margin.
 """
 
 
@@ -185,6 +195,33 @@ def _synthesis(
     }
 
 
+def _checked_columns(tables: CrystalTables) -> np.ndarray:
+    """Return the columns the anchor bin is checked at: ``q = 0`` and off-axis ones.
+
+    Column 0 (``q = 0``); on a line or a Cartesian grid the admitted column of the
+    largest ``|q_x|``; on a Cartesian grid also the admitted one with ``q_y != 0`` of
+    the largest ``|q_x| + |q_y|``. The off-axis ones break the mirror symmetries a
+    ``q = 0`` sample does not see in the wavenumbers.
+    """
+    anchor = int(tables.anchor_bin)
+    admitted = np.flatnonzero(tables.admitted[:, anchor])
+    q = tables.q
+    columns = [0]
+    if len(q) > 1:
+        columns.append(int(admitted[np.argmax(np.abs(q[admitted, 0]))]))
+        transverse = admitted[q[admitted, 1] != 0.0]
+        if transverse.size:
+            spread = np.abs(q[transverse, 0]) + np.abs(q[transverse, 1])
+            columns.append(int(transverse[np.argmax(spread)]))
+    return np.array(columns)
+
+
+def _refuse_another(what: str) -> None:
+    """Raise the refusal of a medium or orientation that is not the run's."""
+    msg = f"the medium and orientation given are not the run's: {what}"
+    raise DriverError(msg)
+
+
 def _check_crystal(
     tables: CrystalTables,
     k_z: np.ndarray,
@@ -194,34 +231,69 @@ def _check_crystal(
 ) -> np.ndarray:
     """Refuse a medium or orientation that is not the run's; return ``d_lab``.
 
-    The laboratory tensor must contract to the tables' exactly (the same arithmetic),
-    and the two forward branches at the anchor (column 0, ``q = 0``) must have the
-    run's axial wavenumbers within rounding.
+    Three comparisons, with the bounds of :data:`_ROUNDING`:
+
+    - the laboratory tensor must contract to the tables' exactly (the same
+      arithmetic);
+    - the forward branches' axial wavenumbers at ``q = 0`` must be the run's at every
+      admitted active bin;
+    - at the anchor bin, on the columns of :func:`_checked_columns`, the axial
+      wavenumbers and the products ``e_i e_k`` of each branch's laboratory field,
+      which the gauge's sign leaves unchanged, must be the run's.
     """
     d_lab = rotate_tensor(expand_contracted(medium.d), orientation.rotation)
     if not np.array_equal(contract(d_lab), tables.d_lab):
-        msg = (
-            "the medium and orientation given are not the run's: their laboratory "
-            "tensor differs from the one the tables were built with"
+        _refuse_another(
+            "their laboratory tensor differs from the one the tables were built with"
         )
-        raise DriverError(msg)
-    anchor = int(tables.anchor_bin)
-    branches = forward_branches(
-        medium.permittivity_lab(omega[anchor : anchor + 1], orientation)[0],
-        np.asarray(omega[anchor]),
-        np.asarray(0.0),
-        np.asarray(0.0),
-        separation_margin=tables.thresholds.separation_margin,
+    separation = tables.thresholds.separation_margin
+    scale = np.abs(tables.beta1 * omega)
+    # q = 0 at every admitted active bin.
+    bins = np.flatnonzero(tables.admitted[0])
+    axis = forward_branches(
+        medium.permittivity_lab(omega[bins], orientation),
+        omega[bins],
+        np.zeros(bins.size),
+        np.zeros(bins.size),
+        separation_margin=separation,
     )
-    recomputed = np.asarray(branches.k_z)
-    run = k_z[0, :, anchor]
-    if not np.all(np.abs(recomputed - run) <= _ROUNDING * np.abs(run)):
-        msg = (
-            "the medium and orientation given are not the run's: at the anchor bin "
-            f"{anchor} their axial wavenumbers {recomputed.tolist()} rad/m differ from "
-            f"the run's {run.tolist()}"
+    run = k_z[0][:, bins].T
+    error = np.abs(np.asarray(axis.k_z) - run) / (np.abs(run) + scale[bins, None])
+    if np.max(error, initial=0.0) > _ROUNDING:
+        worst = int(bins[np.argmax(np.max(error, axis=-1))])
+        _refuse_another(
+            f"at q = 0 their axial wavenumbers differ from the run's beyond rounding, "
+            f"by {np.max(error):.3g} relative at bin {worst}"
         )
-        raise DriverError(msg)
+    # The anchor bin, on and off the axis.
+    anchor = int(tables.anchor_bin)
+    columns = _checked_columns(tables)
+    q = tables.q[columns]
+    branches = forward_branches(
+        np.broadcast_to(
+            medium.permittivity_lab(omega[anchor : anchor + 1], orientation)[0],
+            (columns.size, 3, 3),
+        ),
+        np.full(columns.size, omega[anchor]),
+        q[:, 0],
+        q[:, 1],
+        separation_margin=separation,
+    )
+    run = k_z[columns][:, :, anchor]
+    error = np.abs(np.asarray(branches.k_z) - run) / (np.abs(run) + scale[anchor])
+    electric = np.asarray(branches.electric)
+    recorded = tables.field_map[columns][..., anchor]
+    products = np.einsum("cij,ckj->cikj", electric, electric)
+    expected = np.einsum("cij,ckj->cikj", recorded, recorded)
+    largest = np.max(np.abs(expected), axis=(1, 2, 3))
+    field_error = np.max(np.abs(products - expected), axis=(1, 2, 3)) / largest
+    if np.max(error) > _ROUNDING or np.max(field_error) > _ROUNDING / separation:
+        _refuse_another(
+            f"at the anchor bin {anchor}, on the columns of q = "
+            f"{q.tolist()} rad/m, their axial wavenumbers or branch fields differ from "
+            f"the run's beyond rounding (by {np.max(error):.3g} and "
+            f"{np.max(field_error):.3g} relative)"
+        )
     return d_lab
 
 
@@ -297,10 +369,11 @@ def crystal_record(
       ``x`` and ``y`` (m), and ``recipe``, :data:`SYNTHESIS_RECIPE`: how the
       laboratory field ``E(r, t)`` is formed from a saved plane without solprop.
 
-    The resume key leaves out what the solver derives and the texts of refusals
-    (:data:`solprop.output.metadata._CRYSTAL_UNKEYED`): the map, the mask, ``k_z``,
-    ``beta1``, the label direction, the feedback index, the reasons, the warning
-    level and ``synthesis``.
+    The resume key holds what the caller asked for and the exact inputs. It leaves
+    out what the solver derives (the map, the mask, ``k_z``, ``beta1``, the label
+    direction and the feedback index), the texts of refusals, the warning level,
+    which changes what a run reports and not what it computes, and ``synthesis``,
+    which follows from the keyed grid.
 
     Parameters
     ----------
@@ -332,12 +405,31 @@ def crystal_record(
     Raises
     ------
     DriverError
-        If `tables` is not the problem's route's, `space` is not the grid its columns
-        were solved on, `medium` and `orientation` are not the run's (their laboratory
-        tensor differs from the tables', or the axial wavenumbers of their forward
-        branches at the anchor differ from the run's beyond rounding), or
-        `feedback_omega` or `mask_warning` is neither ``None`` nor finite and
+        If `tables` is not the problem's route's; if `space` is not the grid its
+        columns were solved on; if `medium` and `orientation` give another laboratory
+        tensor than the tables', other axial wavenumbers at ``q = 0`` at any admitted
+        active bin, or, at the anchor bin, other axial wavenumbers or branch-field
+        products ``e_i e_k`` at ``q = 0``, at the admitted column of the largest
+        ``|q_x|`` and, on a Cartesian grid, at an admitted one with ``q_y != 0``; or
+        if `feedback_omega` or `mask_warning` is neither ``None`` nor finite and
         positive.
+
+    Notes
+    -----
+    The check compares what the given medium and orientation make, not the rotation
+    itself. A rotation that gives the run's laboratory permittivity and tensor is the
+    same crystal to the run and is accepted, with its own rotation recorded: a
+    uniaxial crystal turned by pi about its optic axis, for one, which on a run with
+    ``d = 0`` changes no number the run computed. A mirror that reverses the
+    laboratory ``eps_xz`` or ``eps_yz`` (``psi = pi``, or ``theta`` for
+    ``-theta``) keeps the wavenumbers at ``q = 0`` but reverses the sign of each
+    branch's ``E_z`` relative to its ``E_x``: it is refused on every kind by the
+    field products at the anchor, the plane wave's one column included, and on a
+    line or a Cartesian grid by the off-axis wavenumbers as well. On a plane wave
+    with ``d = 0`` such a mirror propagates exactly as the run did; what differs is
+    the laboratory ``E_z``, and the direction of walk-off, that a field map rebuilt
+    from the record would give. A permittivity that is the run's at some bins only is
+    refused by the comparison at ``q = 0`` at every admitted active bin.
 
     Examples
     --------

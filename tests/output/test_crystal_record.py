@@ -10,6 +10,7 @@ no other kind's record or key changes but for the schema number.
 """
 
 import dataclasses
+import functools
 import json
 import math
 from collections.abc import Mapping
@@ -27,7 +28,7 @@ from backends.crystal_cases import (
     crystal_case,
     make_crystal_problem,
 )
-from builders import biaxial_medium, uniaxial_medium
+from builders import biaxial_medium, polynomial_index, uniaxial_medium
 from sessions.runs import final_field
 from solprop import fourier
 from solprop._identity import canonical_digest
@@ -254,12 +255,8 @@ def test_crystal_record_keys_the_request_and_the_exact_inputs(path):
 @pytest.mark.parametrize(
     ("medium", "orientation", "match"),
     [
-        # Another crystal of the same tensor: the anchor's wavenumbers differ.
-        (
-            uniaxial_medium(1.6, 1.5, MEDIUM.d),
-            ORIENTATION,
-            "at the anchor bin .* differ from the run's",
-        ),
+        # Another crystal of the same tensor: its wavenumbers at q = 0 differ.
+        (uniaxial_medium(1.6, 1.5, MEDIUM.d), ORIENTATION, "at q = 0"),
         # The run's crystal turned: its laboratory tensor differs.
         (
             MEDIUM,
@@ -273,6 +270,89 @@ def test_crystal_record_keys_the_request_and_the_exact_inputs(path):
 def test_crystal_record_refuses_another_crystal(medium, orientation, match):
     with pytest.raises(DriverError, match=match):
         _record("line", medium=medium, orientation=orientation)
+
+
+ZERO_TENSOR = uniaxial_medium(1.66, 1.55)
+"""The shared crystal's indices with d = 0: no tensor tells an orientation apart."""
+
+
+@functools.cache
+def _zero_tensor_problem(kind: CrystalKind):
+    """A `kind` crystal problem of :data:`ZERO_TENSOR`, its tables, and its space."""
+    case = crystal_case(kind)
+    problem, _ = assemble_crystal(
+        GRID,
+        case.space,
+        ZERO_TENSOR,
+        ORIENTATION,
+        np.zeros((len(case.space.k_x) * len(case.space.k_y), 2, GRID.n_omega), complex),
+        frame=FRAME,
+        thresholds=case.thresholds,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[1e-4],
+        dz_max=1e-4,
+        dz_init=1e-5,
+    )
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    return problem, tables, case.space
+
+
+def _zero_tensor_record(kind: CrystalKind, medium, orientation) -> dict[str, Any]:
+    problem, tables, space = _zero_tensor_problem(kind)
+    return crystal_record(
+        problem,
+        tables,
+        medium=medium,
+        orientation=orientation,
+        space=space,
+        feedback_omega=None,
+        mask_warning=None,
+    )
+
+
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_crystal_record_refuses_a_crystal_right_at_the_anchor_alone(kind):
+    # An ordinary index equal to the run's at the anchor bin and up to 4.1 % off it
+    # at the admitted bins: the anchor alone passes it; every admitted bin at q = 0
+    # does not.
+    _, tables, _ = _zero_tensor_problem(kind)
+    anchor = GRID.omega[tables.anchor_bin]
+    medium = uniaxial_medium(polynomial_index((1.66, 3e-17), anchor), 1.55)
+    with pytest.raises(DriverError, match="at q = 0 their axial wavenumbers differ"):
+        _zero_tensor_record(kind, medium, ORIENTATION)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+@pytest.mark.parametrize(
+    "mirrored",
+    [
+        CrystalOrientation.from_wave_normal(-0.4, 0.0),
+        CrystalOrientation.from_wave_normal(0.4, 0.0, math.pi),
+    ],
+    ids=["theta=-0.4", "psi=pi"],
+)
+def test_crystal_record_refuses_a_mirrored_orientation(kind, mirrored):
+    # With d = 0 and the same wavenumbers at q = 0, a mirror reverses each branch's
+    # E_z against its E_x (and, off the axis, the wavenumbers): refused on every
+    # kind, the plane wave's one column included.
+    with pytest.raises(DriverError, match="at the anchor bin"):
+        _zero_tensor_record(kind, ZERO_TENSOR, mirrored)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_crystal_record_accepts_a_rotation_that_is_the_same_crystal(kind):
+    # A uniaxial crystal turned by pi about its optic axis (azimuth pi) has the run's
+    # laboratory permittivity and, at d = 0, tensor: the same crystal to the run. Its
+    # own rotation is recorded, and gives the run's laboratory permittivity.
+    turned = CrystalOrientation.from_wave_normal(0.4, math.pi)
+    record = _zero_tensor_record(kind, ZERO_TENSOR, turned)
+    assert np.array_equal(record["rotation"], turned.rotation)
+    rotation = np.asarray(record["rotation"])
+    principal = np.asarray(record["principal_permittivity"])
+    rebuilt = np.einsum("ji,bi,ki->bjk", rotation, principal, rotation)
+    run = ZERO_TENSOR.permittivity_lab(np.asarray(record["omega_active"]), ORIENTATION)
+    assert np.max(np.abs(rebuilt - run)) <= 8 * EPSILON * np.max(np.abs(run))
 
 
 @pytest.fixture(scope="module")
@@ -342,6 +422,23 @@ def _laboratory_field(path, plane: int) -> np.ndarray:
     return np.fft.irfft(np.einsum("nc,cik->nik", phases, columns), n_t, axis=-1)
 
 
+def _optics_field(path, plane: int) -> np.ndarray:
+    """E(r, t) as :func:`_laboratory_field`, but in the optics convention throughout."""
+    with h5py.File(path, "r") as file:
+        stored = _dataset(file, "field")[plane]
+        field_map = _dataset(file, "crystal/field_map")
+        q = _dataset(file, "crystal/q")
+        n_t = int(_dataset(file, "crystal/synthesis/n_t"))
+        x = _dataset(file, "crystal/synthesis/x")
+        y = _dataset(file, "crystal/synthesis/y")
+    columns = np.einsum("cijk,cjk->cik", field_map, stored)
+    nodes_x, nodes_y = np.meshgrid(x - x[0], y - y[0])
+    offsets = np.column_stack((nodes_x.ravel(), nodes_y.ravel()))
+    optics = np.einsum("nc,cik->nik", np.exp(1j * (offsets @ q.T)) / len(q), columns)
+    bins = np.arange(stored.shape[-1])
+    return np.fft.irfft((-1.0) ** bins * np.conj(optics), n_t, axis=-1)
+
+
 @pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
 def test_crystal_file_forms_the_laboratory_field_without_solprop(kind, crystal_runs):
     # The recipe the file states, followed with h5py and numpy alone, gives the field
@@ -365,7 +462,12 @@ def test_crystal_file_forms_the_laboratory_field_without_solprop(kind, crystal_r
     with h5py.File(path, "r") as file:
         recipe = file["crystal/synthesis/recipe"]
         assert isinstance(recipe, h5py.Dataset)
-        assert "exp(-i q_c . (r - r_0))" in recipe.asstr()[()]
+        text = recipe.asstr()[()]
+    assert "exp(-1j q_c . (r - r_0))" in text
+    assert "exp(+1j q_c . (r - r_0))" in text
+    # The optics form the text states, on the stored plane itself: the conjugate
+    # transverse factor, then (-1)^k conj back to the kernel's spectrum.
+    assert np.max(np.abs(_optics_field(path, -1) - expected)) <= 16 * EPSILON * peak
 
 
 def test_crystal_record_tables_are_the_run_s():
@@ -595,8 +697,8 @@ def test_crystal_file_attributes_are_self_describing(tmp_path):
         "the physical transverse wavevector q_c"
     )
     assert attributes["transverse_spectral_axis"] == (
-        "physical q_x, q_y of the column (x fastest; the stored axes are the kernel's, "
-        "-q), then branch (slow, fast)"
+        "physical q_x, q_y of the column (x fastest; the kernel grid's wavenumber "
+        "axes are -q), then branch (slow, fast)"
     )
     assert attributes["transverse_measure"] == "per_unit_width"
     assert attributes["schema_version"] == 4
