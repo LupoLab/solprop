@@ -154,7 +154,11 @@ def crystal_node_bytes(n_to: int) -> int:
     absorber term, two branches per node, 4.3 to 5.94, at most 6.0; the two are
     never live together, since the absorber term is formed before the source pass
     starts. So the larger, the source pass, sizes the chunk, and the sum of its two
-    parts bounds it with room to spare.
+    parts bounds it with room to spare. The isotropic Kerr term, when the tables
+    carry one, adds no transform and is added in place once the contraction's
+    products are freed, holding two ``n_to`` reals beside the field and the
+    polarisation: the source pass's measured peak is the same with it, and this
+    value does not depend on it, so neither does a run's node chunk.
 
     Parameters
     ----------
