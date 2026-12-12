@@ -68,6 +68,7 @@ from solprop.translate.crystal import (
     product_box,
 )
 from solprop.translate.crystal_launch import (
+    _energy_unit,  # pyright: ignore[reportPrivateUsage]
     _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
     _removed_share,  # pyright: ignore[reportPrivateUsage]
     crystal_launch_state,
@@ -1191,8 +1192,9 @@ def test_launch_refuses_a_remnant_too_small_to_scale():
     # A pulse of 1e12 one bin below the band and 1.5e-151 in it: the in-band energy
     # is subnormal and the factor to the request overflows. Refused (SpatialPulse.
     # build's flux underflows to zero there), with no NaN, Inf or overflow warning on
-    # the way, naming the in-band energy it has and the request, not calling it no
-    # light; at 1e-140 in band the factor is finite and the member launches.
+    # the way, naming the in-band energy it has and the request in the plane wave's
+    # unit, a fluence, not calling it no light; at 1e-140 in band the factor is
+    # finite and the member launches.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with pytest.raises(TranslationError) as refusal:
@@ -1203,8 +1205,8 @@ def test_launch_refuses_a_remnant_too_small_to_scale():
         assert "no light" not in text
         assert "the factor overflows" in text
         found = re.search(
-            r"in-band energy of (\S+) on the sample mask in the product box, too "
-            r"little to rescale to its requested energy of (\S+) ",
+            r"in-band energy of (\S+) J/m\^2 on the sample mask in the product box, "
+            r"too little to rescale to its requested energy of (\S+) J/m\^2: ",
             text,
         )
         assert found is not None, text
@@ -1217,6 +1219,14 @@ def test_launch_refuses_a_remnant_too_small_to_scale():
             CrystalLaunch.ordinary(_BelowTheBand(tail=1e-140)), PlaneWaveGrid()
         )
     assert np.all(np.isfinite(realised.state))
+
+
+def test_launch_refusals_name_the_energy_unit_of_the_kind():
+    # A crystal run's energies are fluences on the plane wave, energies per metre of
+    # y on a line and energies on a Cartesian grid (SEP 8 section 6.5).
+    assert _energy_unit(PlaneWaveGrid()) == "J/m^2"
+    assert _energy_unit(LINE) == "J/m"
+    assert _energy_unit(CARTESIAN) == "J"
 
 
 class _BelowTheBand:

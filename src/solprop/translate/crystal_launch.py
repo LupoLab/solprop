@@ -126,7 +126,7 @@ from solprop.crystal.launch import CrystalLaunch, LaunchLabel, LaunchMember
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
 from solprop.exceptions import PlaneNormalRequiredError, TranslationError
-from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
+from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 
 # The alignment checks and edge test are SpatialPulse's own: a crystal launch is
 # refused exactly where SpatialPulse would refuse the same beam, by the same code,
@@ -381,7 +381,7 @@ def crystal_launch_state(
         if aligned:
             _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
         removed = max(removed, share)
-        state += _scaled(amplitudes, member, grid, column_weight)
+        state += _scaled(amplitudes, member, grid, column_weight, _energy_unit(space))
     return LaunchState(state, removed, condition, budget), tables
 
 
@@ -800,8 +800,12 @@ def _scaled(
     member: LaunchMember,
     grid: TimeGrid,
     column_weight: Float[np.ndarray, " n_modes"],
+    unit: str,
 ) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
-    """Scale a member's amplitudes to its requested energy (step 6)."""
+    """Scale a member's amplitudes to its requested energy (step 6).
+
+    `unit` is the unit of the run's energies, for the refusal's text.
+    """
     beam = member.beam
     temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
     target = float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
@@ -814,10 +818,10 @@ def _scaled(
     if measured > 0.0 and not math.isfinite(factor):
         msg = (
             f"the launch member {_name(member)} keeps an in-band energy of "
-            f"{measured:.3e} on the sample mask in the product box, too little to "
-            f"rescale to its requested energy of {target:.3e} (both in the grid's "
-            "measure, J/m^2, J/m or J): the factor overflows. Its band or its "
-            "transverse shape almost misses the crystal's propagating samples"
+            f"{measured:.3e} {unit} on the sample mask in the product box, too little "
+            f"to rescale to its requested energy of {target:.3e} {unit}: the factor "
+            "overflows. Its band or its transverse shape almost misses the crystal's "
+            "propagating samples"
         )
         raise TranslationError(msg)
     if not math.isfinite(factor):
@@ -828,6 +832,13 @@ def _scaled(
         )
         raise TranslationError(msg)
     return amplitudes * factor
+
+
+def _energy_unit(space: object) -> str:
+    """Return the unit of a crystal run's energies on `space`'s kind."""
+    if isinstance(space, PlaneWaveGrid):
+        return "J/m^2"  # a fluence
+    return "J/m" if isinstance(space, LineGrid) else "J"  # per metre of y, or J
 
 
 def _equal_flux_energy(
