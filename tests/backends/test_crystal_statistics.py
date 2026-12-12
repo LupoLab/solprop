@@ -32,7 +32,7 @@ from backends.crystal_cases import (
 )
 from backends.spatial_cases import make_problem
 from bounds import EPS, gamma
-from builders import biaxial_medium
+from builders import biaxial_medium, run_python
 from runtime_types import unchecked
 from solprop._ownership import hold
 from solprop.backends.crystal_statistics import (
@@ -573,6 +573,26 @@ def test_crystal_readings_refuse_malformed_readings(absorbed, shares, match):
         unchecked(CrystalReadings.__init__)(
             readings, absorbed_energy=absorbed, mask_shares=shares
         )
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["solprop.backends.crystal_statistics", "solprop.backends.numpy_ref.crystal_pass"],
+)
+def test_crystal_statistics_imports_first_and_alone(tmp_path, first):
+    # The collector and the reference backend's pass share the energy and the mask
+    # record; whichever a fresh interpreter imports first, the other must follow.
+    script = tmp_path / "first.py"
+    script.write_text(
+        f"import {first}\n"
+        "from solprop.backends import crystal_statistics\n"
+        "from solprop.backends.numpy_ref import crystal_pass\n"
+        "assert crystal_pass.MaskShares is crystal_statistics.MaskShares\n"
+        "assert crystal_pass.crystal_energy is crystal_statistics.crystal_energy\n"
+        "assert crystal_pass.off_mask_energy is crystal_statistics.off_mask_energy\n",
+        encoding="utf-8",
+    )
+    run_python(script)
 
 
 def test_crystal_readings_hold_a_mask_diagnostic():

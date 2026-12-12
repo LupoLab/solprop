@@ -31,19 +31,21 @@ axis ``k^(s) = -q``, columns with x fastest.
 """
 
 import operator
-from dataclasses import dataclass
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float
 
 from solprop import fourier
+from solprop.backends.crystal_statistics import (
+    MaskShares,
+    crystal_energy,
+    off_mask_energy,
+)
 from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.backends.numpy_ref.passes.stepping import stage_output
 from solprop.backends.numpy_ref.passes.transforms import to_frequency, to_time
-from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError
 from solprop.nonlinear.quadratic import contract_quadratic
-from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import crystal_tables_of, route_name
 
@@ -72,46 +74,6 @@ frees, the source pass's in the order it holds them (the scratch, the node buffe
 the projection), then the in-stage absorber term, which is formed before them and held
 beside them, and exists only when an absorber acts in-stage; then the arrays the route
 holds for the whole run (its tables, operator and prefactor)."""
-
-
-@dataclass(frozen=True)
-class MaskShares:
-    r"""Where a quadratic polarisation's spectral content falls (SEP 8 V-E1).
-
-    Four sums of ``nu_m w |P~_k|^2`` over the fine spectrum of the windowed
-    polarisation, classified by the stored sample each part belongs to
-    (:meth:`CrystalPass.mask_shares`). Each is in (C/m^2)^2 times the transverse
-    measure: m^2 (Cartesian), m (line) or 1 (plane wave). The raw transforms carry no
-    sample spacing, so :attr:`total` is ``n_to`` times the node-weighted sum of
-    ``P_k(t)^2`` over the fine time samples; the shares are meant as ratios to it.
-
-    Attributes
-    ----------
-    below : float
-        Fine bins below the lowest active bin, the zero frequency included.
-    above : float
-        Fine bins above the highest active bin, up to the fine Nyquist bin.
-    off_mask : float
-        Active bins at a column whose sample is off the mask ``M``.
-    on_mask : float
-        Active bins at a column whose sample is on ``M``: what the projection keeps.
-
-    Examples
-    --------
-    >>> from solprop.backends.numpy_ref.crystal_pass import MaskShares
-    >>> MaskShares(below=1.0, above=0.5, off_mask=0.25, on_mask=2.25).total
-    4.0
-    """
-
-    below: float
-    above: float
-    off_mask: float
-    on_mask: float
-
-    @property
-    def total(self) -> float:  # numpydoc ignore=RT01
-        """The four shares' sum, in their unit."""
-        return self.below + self.above + self.off_mask + self.on_mask
 
 
 class CrystalPass:
@@ -738,165 +700,6 @@ def crystal_ledger(
             responses.prefactor_constant,
         ),
     }
-
-
-def crystal_energy(
-    state: Complex[np.ndarray, "n_modes 2 n_omega"],
-    tables: CrystalTables,
-    weights: Float[np.ndarray, " n_omega"],
-) -> float:
-    r"""Return the equal-flux energy of a two-branch state (SEP 8 section 4.4).
-
-    ``U = (eps0 c / 2) sum_{c, j, b} |a_j[c, b]|^2 w_c w_b``: each branch amplitude
-    carries the axial flux ``eps0 c |a|^2 / 2``, and the two branches are
-    flux-orthogonal, so their energies add. ``w_c`` is the column weight and ``w_b``
-    the temporal energy weights. It holds one real volume of ``|a|^2`` (8 B per
-    sample) and NumPy's temporaries of the weighted product.
-
-    Parameters
-    ----------
-    state : numpy.ndarray
-        The branch amplitudes, complex128, shape ``(n_modes, 2, n_omega)``, in V/m,
-        in either picture (the picture's phase does not enter).
-    tables : CrystalTables
-        The route's tables, whose ``column_weight`` is the transverse weight: m^2
-        (Cartesian), m (line) or 1 (plane wave).
-    weights : numpy.ndarray
-        The temporal energy weights, s, shape ``(n_omega,)``:
-        :func:`solprop.fourier.energy_weights` of the field grid.
-
-    Returns
-    -------
-    float
-        The energy: J (Cartesian), J/m (line) or J/m^2 (plane wave).
-
-    Raises
-    ------
-    BackendError
-        If `state` is not ``(n_modes, 2, n_omega)`` of the tables' mask, or
-        `weights` is not ``(n_omega,)``.
-
-    Examples
-    --------
-    The plane wave's one column, of unit measure, and four bins, the middle two on
-    the mask; a unit amplitude on one branch at a bin of weight 1e-15 s:
-
-    >>> import numpy as np
-    >>> from solprop._ownership import hold
-    >>> from solprop.constants import C
-    >>> from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
-    >>> from solprop.translate.crystal_tables import CrystalTables
-    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
-    ...     cutoff_fraction=0.01, separation_margin=1e-3, angular_margin=1e-3,
-    ...     birefringence_tolerance=1e-6, n_band_samples=8, anchor_tolerance=1e-3,
-    ...     sign_bound=0.5, product_margin=0.5)
-    >>> field_map = np.zeros((1, 3, 2, 4))
-    >>> field_map[0, 0, 0, 1:3] = field_map[0, 1, 1, 1:3] = 1.0
-    >>> tables = CrystalTables(
-    ...     field_map=hold(field_map),
-    ...     admitted=hold(np.array([[False, True, True, False]])),
-    ...     q=hold(np.zeros((1, 2))), column_weight=hold(np.ones(1)),
-    ...     product_box=hold(np.ones(1, bool)), d_lab=hold(np.zeros((3, 6))),
-    ...     spectral_rate=hold(np.zeros(4)), transverse_rate=hold(np.zeros(1)),
-    ...     evanescent_rate=200.0, beta1=1.65 / C, anchor_bin=1,
-    ...     gauge_rule=GAUGE_RULE, frame=CrystalFrame.direct(1.65 / C),
-    ...     thresholds=thresholds)
-    >>> from solprop.backends.numpy_ref.crystal_pass import crystal_energy
-    >>> state = np.zeros((1, 2, 4), complex)
-    >>> state[0, 0, 1] = 1.0
-    >>> f"{crystal_energy(state, tables, np.full(4, 1e-15)):.4e} J/m^2"
-    '1.3272e-18 J/m^2'
-    """
-    _check_energy_shapes(state, tables, weights)
-    column = np.asarray(tables.column_weight)[:, None, None]
-    return 0.5 * EPS0 * C * float(np.sum(column * weights * np.abs(state) ** 2))
-
-
-def off_mask_energy(
-    state: Complex[np.ndarray, "n_modes 2 n_omega"],
-    tables: CrystalTables,
-    weights: Float[np.ndarray, " n_omega"],
-) -> float:
-    r"""Return the energy the sample mask would remove from a state.
-
-    :func:`crystal_energy` of the state's samples off the mask ``M``
-    (``tables.admitted``; SEP 8 section 4.5), in band or outside it: zero for a
-    state on ``M``, as every state of a run is. It holds a masked copy of the state
-    (16 B per sample) beside :func:`crystal_energy`'s buffers.
-
-    Parameters
-    ----------
-    state : numpy.ndarray
-        The branch amplitudes, complex128, shape ``(n_modes, 2, n_omega)``, in V/m.
-    tables : CrystalTables
-        The route's tables: the mask ``admitted`` and the column weight.
-    weights : numpy.ndarray
-        The temporal energy weights, s, shape ``(n_omega,)``.
-
-    Returns
-    -------
-    float
-        The energy off ``M``: J (Cartesian), J/m (line) or J/m^2 (plane wave).
-
-    Raises
-    ------
-    BackendError
-        As :func:`crystal_energy`.
-
-    Examples
-    --------
-    The tables of :func:`crystal_energy`'s example, whose mask admits two of the
-    four bins; ones everywhere:
-
-    >>> import numpy as np
-    >>> from solprop._ownership import hold
-    >>> from solprop.constants import C
-    >>> from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
-    >>> from solprop.translate.crystal_tables import CrystalTables
-    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
-    ...     cutoff_fraction=0.01, separation_margin=1e-3, angular_margin=1e-3,
-    ...     birefringence_tolerance=1e-6, n_band_samples=8, anchor_tolerance=1e-3,
-    ...     sign_bound=0.5, product_margin=0.5)
-    >>> field_map = np.zeros((1, 3, 2, 4))
-    >>> field_map[0, 0, 0, 1:3] = field_map[0, 1, 1, 1:3] = 1.0
-    >>> tables = CrystalTables(
-    ...     field_map=hold(field_map),
-    ...     admitted=hold(np.array([[False, True, True, False]])),
-    ...     q=hold(np.zeros((1, 2))), column_weight=hold(np.ones(1)),
-    ...     product_box=hold(np.ones(1, bool)), d_lab=hold(np.zeros((3, 6))),
-    ...     spectral_rate=hold(np.zeros(4)), transverse_rate=hold(np.zeros(1)),
-    ...     evanescent_rate=200.0, beta1=1.65 / C, anchor_bin=1,
-    ...     gauge_rule=GAUGE_RULE, frame=CrystalFrame.direct(1.65 / C),
-    ...     thresholds=thresholds)
-    >>> from solprop.backends.numpy_ref.crystal_pass import (
-    ...     crystal_energy, off_mask_energy)
-    >>> state = np.ones((1, 2, 4), complex)
-    >>> weights = np.full(4, 1e-15)
-    >>> bool(off_mask_energy(state, tables, weights)
-    ...      == crystal_energy(state, tables, weights) / 2.0)
-    True
-    """
-    _check_energy_shapes(state, tables, weights)
-    off = np.where(~tables.admitted[:, None, :], state, 0.0)
-    return crystal_energy(off, tables, weights)
-
-
-def _check_energy_shapes(
-    state: np.ndarray, tables: CrystalTables, weights: np.ndarray
-) -> None:
-    """Refuse a state or weights that would broadcast against the tables' samples.
-
-    A state of one column against many column weights would otherwise give a wrong
-    energy silently.
-    """
-    n_modes, n_omega = tables.admitted.shape
-    if np.shape(state) != (n_modes, 2, n_omega) or np.shape(weights) != (n_omega,):
-        msg = (
-            f"the crystal energy needs a state of shape {(n_modes, 2, n_omega)} and "
-            f"weights of shape {(n_omega,)}, the tables' (n_modes, 2, n_omega); got "
-            f"state {np.shape(state)} and weights {np.shape(weights)}"
-        )
-        raise BackendError(msg)
 
 
 def _weighted_power(
