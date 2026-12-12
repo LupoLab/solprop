@@ -32,7 +32,7 @@ from backends.crystal_cases import (
     crystal_space,
     make_crystal_problem,
 )
-from backends.crystal_runs import crystal_case, quasi_cw_launch
+from backends.crystal_runs import coarse_analytic, crystal_case, quasi_cw_launch
 from backends.spatial_cases import make_problem
 from bounds import EPS, fft_bound, gamma
 from builders import biaxial_medium, run_python, scaled_berreman
@@ -534,16 +534,6 @@ _CENTRE = 2.0 * math.pi * C / WAVELENGTH
 """The carrier, rad/s."""
 
 
-def _analytic(spectra: np.ndarray) -> np.ndarray:
-    """The analytic signal of kernel spectra (..., n_omega): positive bins doubled."""
-    # The zero-frequency and Nyquist bins are not doubled; every state here is zero
-    # there, which the callers assert, so the convention does not enter.
-    full = np.zeros((*spectra.shape[:-1], GRID.n_t), dtype=complex)
-    full[..., : GRID.n_omega] = spectra
-    full[..., 1 : GRID.n_omega - 1] *= 2.0
-    return np.fft.ifft(full, axis=-1)
-
-
 def _pulses(
     problem,
     *pulses,
@@ -673,7 +663,7 @@ def test_crystal_peak_power_total_matches_a_direct_synthesis(name):
     electric, magnetic, conditioning = _solved_fields(
         problem, state, medium, orientation
     )
-    e_t, h_t = _analytic(electric), _analytic(magnetic)
+    e_t, h_t = coarse_analytic(electric, GRID.n_t), coarse_analytic(magnetic, GRID.n_t)
     weight = np.asarray(tables.column_weight)
     branch_flux = np.einsum("c,cjt->jt", weight, _axial_flux(e_t, h_t))
     total_flux = weight @ _axial_flux(e_t.sum(axis=1), h_t.sum(axis=1))
@@ -705,7 +695,9 @@ def test_crystal_peak_power_total_matches_a_direct_synthesis(name):
     branch_energy = energies["branch_energy"]
     integrated = GRID.dt * np.sum(branch_flux, axis=1)
     assert np.all(np.abs(integrated - branch_energy) <= parseval * branch_energy)
-    diagonal = _CONVERSION * (weight @ np.sum(np.abs(_analytic(state)) ** 2, axis=1))
+    diagonal = _CONVERSION * (
+        weight @ np.sum(np.abs(coarse_analytic(state, GRID.n_t)) ** 2, axis=1)
+    )
     assert abs(GRID.dt * float(np.sum(diagonal)) - energy) <= parseval * energy
     # Transverse Parseval: the flux of the real-space analytic field at the nodes,
     # integrated over the window (the kernel's inverse transverse transform divides
@@ -756,7 +748,7 @@ def test_crystal_peak_power_is_per_branch(kind):
 def _diagonal_peak(problem, state) -> float:
     """max_t sum_c w_c eps0 c / 2 sum_j |a_{j,c}(t)|^2, synthesised here."""
     weight = np.asarray(_tables(problem).column_weight)
-    power = np.sum(np.abs(_analytic(state)) ** 2, axis=1)
+    power = np.sum(np.abs(coarse_analytic(state, GRID.n_t)) ** 2, axis=1)
     return float(np.max(_CONVERSION * (weight @ power)))
 
 
@@ -949,7 +941,9 @@ def test_crystal_peak_intensity_matches_real_space_synthesis(name):
     assert isinstance(space, FreeGrid)
     state = _pulses(problem, *_BROAD, waist=100e-6, shift=shift, tilt=tilt)
     electric, magnetic, conditioning = _real_space(problem, state, space)
-    flux = _axial_flux(_analytic(electric), _analytic(magnetic))
+    flux = _axial_flux(
+        coarse_analytic(electric, GRID.n_t), coarse_analytic(magnetic, GRID.n_t)
+    )
     peak = float(np.max(flux))
     # The reference's own convention: the beam is where its phase put it.
     assert np.unravel_index(np.argmax(flux), flux.shape)[:2] == node
@@ -999,7 +993,10 @@ def test_crystal_on_axis_is_the_window_centre():
             tilt=(1.5e4, 0.0),
         )
         electric, magnetic, conditioning = _real_space(problem, state, space)
-        axis = _axial_flux(_analytic(electric[i_y, i_x]), _analytic(magnetic[i_y, i_x]))
+        axis = _axial_flux(
+            coarse_analytic(electric[i_y, i_x], GRID.n_t),
+            coarse_analytic(magnetic[i_y, i_x], GRID.n_t),
+        )
         size = GRID.n_t * space.n_x * space.n_y
         rounding = fft_bound(size) + gamma(64) * conditioning
         values = _collect(problem, StatsSpec(names=names), state)

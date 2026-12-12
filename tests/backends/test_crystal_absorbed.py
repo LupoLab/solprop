@@ -45,8 +45,11 @@ from backends.crystal_runs import (
     CrystalCase,
     band,
     crystal_case,
+    delayed_pulse,
     energy,
+    periodic_pulse,
     quasi_cw_launch,
+    with_stats,
 )
 from bounds import EPS, assert_within, fft_bound, gamma
 from builders import scaled_berreman, uniaxial_medium
@@ -64,7 +67,7 @@ from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stats import StatsSpec
 from solprop.translate.masks import AbsorberScheme
-from solprop.translate.problem import Translation, validate_run
+from solprop.translate.problem import validate_run
 from solprop.translate.routes import CrystalKind, CrystalRoute, crystal_tables_of
 from solprop.translate.run_request import describe_run
 
@@ -111,17 +114,9 @@ def _ae(name: str) -> int:
     return {"node_collar": 0, "temporal": 1}[name]
 
 
-def _requested(case: CrystalCase, names: tuple[str, ...]) -> Translation:
-    """The case's problem with a request that asks for `names` at its planes."""
-    problem, request = case.translation
-    request = describe_run(request.stepper, stats=StatsSpec(names=names))
-    validate_run(problem, request)
-    return Translation(problem, request)
-
-
 def _run(case: CrystalCase, names: tuple[str, ...] = ("absorbed_energy",)):
     """Run a case asking for `names`; return the run and its backend."""
-    problem, request = _requested(case, names)
+    problem, request = with_stats(case.translation, names)
     backend = NumpyRefBackend(problem, request, grid=case.grid)
     # A test value: no mask-share warning (SEP 8 Appendix E sets no level).
     backend.workspace.bind_crystal_statistics(mask_warning=None)
@@ -556,19 +551,8 @@ T0 = 6.0e-14
 """The delayed pulse's centre, s: on the temporal collar's ramp."""
 
 
-def _delayed_pulse(admitted, box, grid, space):
-    """An ordinary 10 fs pulse centred at :data:`T0`, periodic, on the plane wave."""
-    t = np.asarray(grid.t)
-    period = grid.n_t * grid.dt
-    omega = 2.0 * math.pi * C / WAVELENGTH
-    field = np.zeros_like(t)
-    for image in (-1, 0, 1):
-        delay = t - T0 - image * period
-        envelope = np.exp(-2.0 * math.log(2.0) * delay**2 / (10e-15) ** 2)
-        field += 1e7 * envelope * np.cos(omega * delay)
-    launch = np.zeros((1, 2, grid.n_omega), dtype=complex)
-    launch[:, 0] = np.where(admitted & box[:, None], np.fft.rfft(field), 0.0)
-    return launch
+_delayed_pulse = delayed_pulse(centre=T0, fwhm=10e-15)
+"""An ordinary 10 fs pulse centred at :data:`T0`, periodic, on the plane wave."""
 
 
 def _in_stage_solution(problem, length: float) -> np.ndarray:
@@ -654,9 +638,7 @@ def _split_case(kind: CrystalKind, steps: int = 16) -> CrystalCase:
 
 def _pulse_at_t0(admitted, box, grid, space):
     """The delayed pulse at every node of a 75 um beam; one column on the plane wave."""
-    temporal = _delayed_pulse(
-        np.ones((1, grid.n_omega), dtype=bool), np.ones(1, dtype=bool), grid, space
-    )[0, 0]
+    temporal = periodic_pulse(grid, centre=T0, fwhm=10e-15)
     if isinstance(space, PlaneWaveGrid):
         transverse = np.ones(1, dtype=complex)
     else:
@@ -869,7 +851,9 @@ def test_v_e2_mask_removal_is_counted_with_the_split_absorber(configuration):
     )
     steps = len(case.translation.request.stepper.save_planes)
     previous = 0.0
-    problem_, request = _requested(case, ("absorbed_energy", "absorbed_power"))
+    problem_, request = with_stats(
+        case.translation, ("absorbed_energy", "absorbed_power")
+    )
     backend = NumpyRefBackend(problem_, request, grid=GRID)
     backend.workspace.bind_crystal_statistics(mask_warning=None)  # a test value
     # The mask's removal after the split, read at every observation.
@@ -1016,7 +1000,7 @@ def test_absorbed_energy_commits_only_the_installed_step():
     # and never committed (a timing probe) adds nothing, and installing any other
     # state leaves the account alone.
     case = _split_case("plane_wave", 16)
-    problem, request = _requested(case, ("absorbed_energy",))
+    problem, request = with_stats(case.translation, ("absorbed_energy",))
     workspace = NumpyRefBackend(problem, request, grid=GRID).workspace
     launch = problem.initial.field0
     workspace.load(launch, None, z=0.0, resume=False)
@@ -1196,7 +1180,7 @@ def test_absorbed_energy_at_an_interpolated_plane_needs_its_step():
     # An interpolated state whose step is not the last one committed is refused by
     # name, rather than read against the wrong step's start.
     case = _in_stage_temporal(LENGTH, 8)
-    problem, request = _requested(case, ("absorbed_energy",))
+    problem, request = with_stats(case.translation, ("absorbed_energy",))
     workspace = NumpyRefBackend(problem, request, grid=GRID).workspace
     workspace.load(problem.initial.field0, None, z=0.0, resume=False)
     state = np.array(workspace.committed())
@@ -1223,7 +1207,7 @@ def test_absorbed_energy_at_an_interpolated_plane_needs_its_step():
 def test_absorbed_energy_refused_on_a_resumed_start():
     # The account runs from the launch; a resumed start would restart it at zero.
     case = _in_stage_temporal(LENGTH, 8)
-    problem, request = _requested(case, ("absorbed_energy",))
+    problem, request = with_stats(case.translation, ("absorbed_energy",))
     workspace = NumpyRefBackend(problem, request, grid=GRID).workspace
     with pytest.raises(BackendError, match="absorbed_energy is accounted from a run's"):
         workspace.load(problem.initial.field0, None, z=0.0, resume=True)

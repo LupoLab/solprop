@@ -22,7 +22,14 @@ import numpy as np
 import pytest
 
 from backends.crystal_cases import FRAME, GRID
-from backends.crystal_runs import centroid, crystal_case, extraordinary_index
+from backends.crystal_runs import (
+    centroid,
+    coarse_analytic,
+    crystal_case,
+    extraordinary_index,
+    periodic_pulse,
+    with_stats,
+)
 from bounds import fft_bound, gamma
 from builders import uniaxial_medium
 from sessions.executors import IDENTITY, Started, drive
@@ -46,9 +53,6 @@ from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
-from solprop.stats import StatsSpec
-from solprop.translate.problem import Translation, validate_run
-from solprop.translate.run_request import describe_run
 from solprop.transverse_monitor import TransverseEdge
 
 LINEAR = uniaxial_medium(1.66, 1.55)
@@ -95,15 +99,7 @@ def _edge_pulse(*, shift: float = 0.0, branches=BOTH):
     """
 
     def spec(admitted, box, grid, space):
-        t = np.asarray(grid.t)
-        period = grid.n_t * grid.dt
-        omega = 2.0 * math.pi * C / 1030e-9
-        field = np.zeros_like(t)
-        for image in (-1, 0, 1):
-            delay = t - T0 - image * period
-            envelope = np.exp(-2.0 * math.log(2.0) * delay**2 / (10e-15) ** 2)
-            field += 1e7 * envelope * np.cos(omega * delay)
-        temporal = np.fft.rfft(field)
+        temporal = periodic_pulse(grid, centre=T0, fwhm=10e-15)
         if isinstance(space, PlaneWaveGrid):
             transverse = np.ones(1, dtype=complex)
         else:
@@ -145,13 +141,6 @@ def _case(
     )
 
 
-def _requested(case, names: tuple[str, ...]) -> Translation:
-    problem, request = case.translation
-    request = describe_run(request.stepper, stats=StatsSpec(names=names))
-    validate_run(problem, request)
-    return Translation(problem, request)
-
-
 def _monitor(
     case, *, rate=None, split=False, check: BoundaryCheck | None = None
 ) -> BoundaryMonitor:
@@ -173,13 +162,6 @@ def _nodes(spectra, space) -> np.ndarray:
     return np.fft.ifft2(shaped, axes=(0, 1)).reshape(spectra.shape)
 
 
-def _analytic(spectra) -> np.ndarray:
-    """The analytic signal on the coarse samples: real part ``irfft(spectra)``."""
-    factor = np.full(spectra.shape[-1], 2.0)
-    factor[[0, -1]] = 1.0  # n_t is even
-    return np.fft.ifft(spectra * factor, n=GRID.n_t, axis=-1)
-
-
 def _node_weight(case) -> float:
     """The uniform node weight: column weight times the number of columns."""
     columns = case.tables.column_weight
@@ -194,7 +176,7 @@ def _laboratory_powers(state, case) -> tuple[np.ndarray, np.ndarray]:
     """
     nodes = _nodes(state, case.space)
     real = np.fft.irfft(nodes, GRID.n_t, axis=-1)
-    analytic = _analytic(nodes)
+    analytic = coarse_analytic(nodes, GRID.n_t)
     weight = _node_weight(case)
     instantaneous = weight * np.einsum("njt->t", real**2)
     cycle = 0.5 * weight * np.einsum("njt->t", np.abs(analytic) ** 2)
@@ -230,8 +212,8 @@ def _poynting(state, case, problem) -> np.ndarray:
     )
     electric = np.einsum("ckjb,cjb->ckb", tables.field_map, state)
     magnetic = np.einsum("ckjb,cjb->ckb", magnetic, state)
-    e_t = _analytic(_nodes(electric, case.space))
-    h_t = _analytic(_nodes(magnetic, case.space))
+    e_t = coarse_analytic(_nodes(electric, case.space), GRID.n_t)
+    h_t = coarse_analytic(_nodes(magnetic, case.space), GRID.n_t)
     flux = e_t[:, 0] * np.conj(h_t[:, 1]) - e_t[:, 1] * np.conj(h_t[:, 0])
     return 0.5 * _node_weight(case) * np.real(flux).sum(axis=0)
 
@@ -361,7 +343,7 @@ def test_crystal_monitor_split_sums_against_the_absorbed_account(kind, shift):
     # twice-carrier term is bounded by Cauchy-Schwarz on its band
     # (_twice_carrier_bound: measured 3.3e-8 U against a bound of 1.9e-4 U).
     case = _case(kind, _edge_pulse(shift=shift), steps=1, absorber_=TEMPORAL)
-    problem, request = _requested(case, ("absorbed_energy",))
+    problem, request = with_stats(case.translation, ("absorbed_energy",))
     tables = case.tables
     backend = NumpyRefBackend(problem, request, grid=GRID)
     workspace = backend.workspace
@@ -380,6 +362,7 @@ def test_crystal_monitor_split_sums_against_the_absorbed_account(kind, shift):
     assert after is not None
     sums = crystal_split_sums(monitor, state, dz)
     assert record.removed == float(sums[0])
+    assert record.found is not None
     assert np.array_equal(record.found, sums[1:])
     factor = -np.expm1(-rate * dz)
     _, cycle = _laboratory_powers(state, case)
@@ -519,7 +502,7 @@ def test_crystal_run_with_the_monitor_removes_what_the_account_removes():
     case = _case(
         "plane_wave", _edge_pulse(), steps=steps, absorber_=TEMPORAL, save_planes=planes
     )
-    problem, request = _requested(case, ("absorbed_energy",))
+    problem, request = with_stats(case.translation, ("absorbed_energy",))
     backend = NumpyRefBackend(problem, request, grid=GRID)
     workspace = backend.workspace
     workspace.bind_crystal_statistics(mask_warning=None)

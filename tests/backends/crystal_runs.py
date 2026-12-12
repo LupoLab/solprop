@@ -10,14 +10,17 @@ thresholds of ``backends/crystal_cases.py``; :func:`run_final` runs it on the
 reference backend. The readers reconstruct fields with NumPy alone, independently of
 the backend's pass:
 
+- :func:`with_stats` asks a translated problem's run for statistics at its planes;
 - :func:`quasi_cw_launch` builds the branch amplitudes of a Gaussian pulse,
   :func:`both_branch_pulses` one on each branch and :func:`sum_launches` several
-  together;
+  together; :func:`periodic_pulse` is a pulse's coarse spectrum at a delay, and
+  :func:`delayed_pulse` its launch on the plane wave's ordinary branch;
 - :func:`d22_medium` is the ``d22`` crystal and :func:`extraordinary_index` the
   extraordinary index of a uniaxial one;
 - :func:`band` selects the bins of a frequency band;
 - :func:`branch_signal` returns one branch's optics-convention analytic signal at each
-  node;
+  node, and :func:`coarse_analytic` the kernel-convention analytic signal of spectra on
+  the coarse samples;
 - :func:`peak_amplitude` and :func:`peak_ratio` read that signal at the pulse peak;
 - :func:`centroid` and :func:`second_moment` are a branch's energy-weighted moments
   over the transverse nodes;
@@ -61,6 +64,7 @@ from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.physdata.glasses import GlassIndex
 from solprop.spatial_absorber import SpatialAbsorber
+from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
@@ -80,18 +84,22 @@ __all__ = [
     "both_branch_pulses",
     "branch_signal",
     "centroid",
+    "coarse_analytic",
     "crystal_case",
     "d22_medium",
+    "delayed_pulse",
     "energy",
     "extraordinary_index",
     "nonlinear_grid",
     "peak_amplitude",
     "peak_ratio",
+    "periodic_pulse",
     "quasi_cw_launch",
     "run_final",
     "second_moment",
     "sum_launches",
     "with_method",
+    "with_stats",
 ]
 
 LaunchSpec = Callable[
@@ -275,6 +283,74 @@ def quasi_cw_launch(
         return launch
 
     return spec
+
+
+def periodic_pulse(
+    grid: FieldGrid,
+    *,
+    centre: float,
+    fwhm: float,
+    wavelength: float = 1030e-9,
+    peak_field: float = 1e7,
+) -> np.ndarray:
+    """Return the coarse spectrum of a pulse centred at `centre`, periodic in time.
+
+    The real field ``peak exp(-2 ln2 (t - centre)^2 / fwhm^2) cos(omega (t -
+    centre))`` on the coarse samples, with its images one window either side so that
+    a pulse near an edge wraps, and its raw ``rfft``; `fwhm` is the intensity FWHM,
+    s, and `peak_field` the peak, V/m.
+    """
+    t = np.asarray(grid.t)
+    period = grid.n_t * grid.dt
+    omega = 2.0 * math.pi * C / wavelength
+    field = np.zeros_like(t)
+    for image in (-1, 0, 1):
+        delay = t - centre - image * period
+        envelope = np.exp(-2.0 * math.log(2.0) * delay**2 / fwhm**2)
+        field += peak_field * envelope * np.cos(omega * delay)
+    return np.fft.rfft(field)
+
+
+def delayed_pulse(*, centre: float, fwhm: float) -> LaunchSpec:
+    """Return the launch spec of :func:`periodic_pulse` on the ordinary branch.
+
+    On the plane wave's one column, branch 0, 1030 nm and 1e7 V/m; zero off the mask
+    and outside the box.
+    """
+
+    def spec(
+        admitted: np.ndarray,
+        box: np.ndarray,
+        grid: FieldGrid,
+        space: PlaneWaveGrid | FreeGrid,
+    ) -> np.ndarray:
+        assert isinstance(space, PlaneWaveGrid)
+        spectrum = periodic_pulse(grid, centre=centre, fwhm=fwhm)
+        launch = np.zeros((1, 2, grid.n_omega), dtype=complex)
+        launch[:, 0] = np.where(admitted & box[:, None], spectrum, 0.0)
+        return launch
+
+    return spec
+
+
+def with_stats(translation: Translation, names: tuple[str, ...]) -> Translation:
+    """Return the problem with a request that asks for `names` at its planes."""
+    problem, request = translation
+    request = describe_run(request.stepper, stats=StatsSpec(names=names))
+    validate_run(problem, request)
+    return Translation(problem, request)
+
+
+def coarse_analytic(spectra: np.ndarray, n_t: int) -> np.ndarray:
+    """The analytic signal of kernel spectra ``(..., n_omega)`` on `n_t` samples.
+
+    The positive bins doubled, the zero and Nyquist bins kept once (`n_t` is even),
+    inverted with ``numpy.fft.ifft``: its real part is ``irfft(spectra, n_t)`` where
+    the zero and Nyquist bins are real.
+    """
+    factor = np.full(spectra.shape[-1], 2.0)
+    factor[[0, -1]] = 1.0
+    return np.fft.ifft(spectra * factor, n=n_t, axis=-1)
 
 
 def sum_launches(*specs: LaunchSpec) -> LaunchSpec:

@@ -13,6 +13,7 @@ could take around the crystal statistics' refusals.
 import logging
 import math
 import types
+from typing import Any
 
 import numpy as np
 import pytest
@@ -24,6 +25,7 @@ from backends.crystal_runs import (
     d22_medium,
     quasi_cw_launch,
     sum_launches,
+    with_stats,
 )
 from bounds import EPS, fft_bound, gamma
 from runtime_types import unchecked
@@ -54,9 +56,7 @@ from solprop.fourier import energy_weights
 from solprop.grid import PlaneWaveGrid
 from solprop.output import MemoryOutput
 from solprop.stats import StatsSpec
-from solprop.translate.problem import Translation, validate_run
 from solprop.translate.routes import crystal_tables_of
-from solprop.translate.run_request import describe_run
 
 LOGGER = "solprop.backends.crystal_statistics"
 """The logger the mask warning goes to."""
@@ -75,14 +75,6 @@ def _tables(problem):
     tables = crystal_tables_of(problem.route)
     assert tables is not None
     return tables
-
-
-def _with_stats(translation: Translation, names: tuple[str, ...]) -> Translation:
-    """The problem with a request that asks for `names` at its planes."""
-    problem, request = translation
-    request = describe_run(request.stepper, stats=StatsSpec(names=names))
-    validate_run(problem, request)
-    return Translation(problem, request)
 
 
 def _two_pulse_case():
@@ -144,7 +136,7 @@ def test_v_e1_mask_shares_statistic_is_the_diagnostic():
     # part on M, and the shares of the total it determines are the test's own
     # unmasked synthesis of the polarisation. About 0.5 s (the nonlinear grid).
     case = _two_pulse_case()
-    problem, request = _with_stats(case.translation, ("mask_shares", "energy"))
+    problem, request = with_stats(case.translation, ("mask_shares", "energy"))
     backend = NumpyRefBackend(problem, request, grid=case.grid)
     handler = MemoryOutput()
     record = crystal_record(
@@ -356,7 +348,7 @@ def _gnlse():
 
 def test_crystal_statistics_need_the_warning_level():
     # Section 5.6, Appendix E: no level is defaulted anywhere.
-    problem, request = _with_stats(make_crystal_problem("line"), ("energy",))
+    problem, request = with_stats(make_crystal_problem("line"), ("energy",))
     backend = NumpyRefBackend(problem, request, grid=GRID)
     workspace = backend.workspace
     workspace.load(np.array(problem.initial.field0), None, z=0.0, resume=False)
@@ -412,7 +404,7 @@ def test_crystal_statistics_need_the_warning_level():
 def test_run_problem_binds_the_level_where_the_session_reads_it(monkeypatch):
     # The level reaches bind_crystal_statistics once the session exists; a crystal
     # run without statistics needs none beside a record that states none.
-    problem, request = _with_stats(make_crystal_problem("plane_wave"), ("energy",))
+    problem, request = with_stats(make_crystal_problem("plane_wave"), ("energy",))
     record = crystal_record(
         problem,
         _tables(problem),
@@ -442,7 +434,7 @@ def test_run_problem_binds_the_level_where_the_session_reads_it(monkeypatch):
     backend.close()
     plain, plain_request = make_crystal_problem("plane_wave")
     assert not plain_request.observation.stats.names
-    arguments = _record_arguments("plane_wave") | {"mask_warning": None}
+    arguments = _record_arguments("plane_wave", level=None)
     unstated = crystal_record(plain, _tables(plain), **arguments)
     backend = NumpyRefBackend(plain, plain_request, grid=GRID)
     run_problem(
@@ -474,7 +466,7 @@ def test_run_problem_refuses_a_level_its_record_does_not_state(
     record = crystal_record(
         plain,
         _tables(plain),
-        **(_record_arguments("plane_wave") | {"mask_warning": recorded}),
+        **_record_arguments("plane_wave", level=recorded),
     )
     backend = NumpyRefBackend(plain, plain_request, grid=GRID)
     bound = []
@@ -497,14 +489,17 @@ def test_run_problem_refuses_a_level_its_record_does_not_state(
     backend.close()
 
 
-def _record_arguments(kind, **options):
+def _record_arguments(
+    kind, *, level: float | None = LEVEL, **options
+) -> dict[str, Any]:
+    """The crystal record's arguments for a kind's case, with the warning `level`."""
     case = builder_case(kind, **options)
     return {
         "medium": case.medium,
         "orientation": case.orientation,
         "space": case.space,
         "feedback_omega": None,
-        "mask_warning": LEVEL,
+        "mask_warning": level,
     }
 
 
@@ -603,7 +598,7 @@ def test_crystal_reading_rows_are_counted_at_their_shapes(kind):
 
 def _cutoff_run(level: float | None, names: tuple[str, ...]) -> MemoryOutput:
     """Run the cutoff line through run_problem with `names` and the level."""
-    problem, request = _with_stats(make_crystal_problem("line", off_mask=True), names)
+    problem, request = with_stats(make_crystal_problem("line", off_mask=True), names)
     case = builder_case("line", off_mask=True)
     record = crystal_record(
         problem,
@@ -696,7 +691,7 @@ def test_a_stated_level_is_forgotten_when_the_session_ends():
     # A level bound by run_problem for one run does not serve a session started
     # directly afterwards on the same backend: that session's statistics meet the
     # unbound-level refusal.
-    problem, request = _with_stats(make_crystal_problem("plane_wave"), ("energy",))
+    problem, request = with_stats(make_crystal_problem("plane_wave"), ("energy",))
     record = crystal_record(
         problem, _tables(problem), **_record_arguments("plane_wave")
     )
@@ -739,9 +734,12 @@ def test_no_path_leaves_a_stated_level_bound(path, caplog, monkeypatch):
     # end is test_a_stated_level_is_forgotten_when_the_session_ends.
     problem, request = make_crystal_problem("line", off_mask=True)
     tables = _tables(problem)
-    arguments = _record_arguments("line", off_mask=True)
-    stated = crystal_record(problem, tables, **(arguments | {"mask_warning": 1e-30}))
-    unstated = crystal_record(problem, tables, **(arguments | {"mask_warning": None}))
+    stated, unstated = (
+        crystal_record(
+            problem, tables, **_record_arguments("line", off_mask=True, level=level)
+        )
+        for level in (1e-30, None)
+    )
     backend = NumpyRefBackend(problem, request, grid=GRID)
     start = Start.entrance(problem)
     output = MemoryOutput()
@@ -851,7 +849,7 @@ def test_off_mask_ratio_against_a_laboratory_synthesis(kind):
 def test_the_timing_probe_releases_its_held_account():
     # A trial read back by the timing probe is never committed: its finished state is
     # not held with an account afterwards, and the committed account is unchanged.
-    problem, request = _with_stats(
+    problem, request = with_stats(
         make_crystal_problem("plane_wave"), ("absorbed_energy",)
     )
     backend = NumpyRefBackend(problem, request, grid=GRID)

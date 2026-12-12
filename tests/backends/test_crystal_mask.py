@@ -48,6 +48,7 @@ from backends.crystal_runs import (
     both_branch_pulses,
     crystal_case,
     d22_medium,
+    delayed_pulse,
     energy,
     quasi_cw_launch,
     run_final,
@@ -463,19 +464,8 @@ PULSE_FWHM = 10e-15
 active band's edges."""
 
 
-def _delayed_pulse(admitted, box, grid, space):
-    """An ordinary pulse centred at :data:`T0` on the coarse grid, periodic."""
-    t = np.asarray(grid.t)
-    period = grid.n_t * grid.dt
-    omega = 2.0 * math.pi * C / WAVELENGTH
-    field = np.zeros_like(t)
-    for image in (-1, 0, 1):
-        delay = t - T0 - image * period
-        envelope = np.exp(-2.0 * math.log(2.0) * delay**2 / PULSE_FWHM**2)
-        field += 1e7 * envelope * np.cos(omega * delay)
-    launch = np.zeros((1, 2, grid.n_omega), dtype=complex)
-    launch[:, 0] = np.where(admitted & box[:, None], np.fft.rfft(field), 0.0)
-    return launch
+_delayed_pulse = delayed_pulse(centre=T0, fwhm=PULSE_FWHM)
+"""An ordinary pulse centred at :data:`T0` on the coarse grid, periodic."""
 
 
 @functools.cache
