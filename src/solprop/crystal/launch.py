@@ -32,10 +32,17 @@ axial Poynting flux. A temporal pulse whose request is not an energy (a
 :class:`~solprop.pulses.CWPulse`) is refused by name.
 
 The launch lies **inside** the crystal, at its entrance plane: no Fresnel factor of a
-crossing from outside is applied. A beam's `tilt` and `displacement` are those of the
-beam at its waist, and its `propz` carries it from the waist to the launch plane by
-the run's own linear operator, so a negative `propz` puts the waist at ``z = -propz``
-inside the crystal. A laboratory-field member takes no tilt.
+crossing from outside is applied. As for :class:`~solprop.pulses.SpatialPulse` on the
+free-space route, a beam's `tilt` and `displacement` are applied at the launch plane,
+after `propz`: the beam's centre enters at `displacement`, and `propz` carries the
+centred, untilted waist to the launch plane by each branch's own linear operator, so
+that a negative `propz` puts the waist at ``z = -propz`` inside the crystal. The waist
+lies where the physics puts it: an extraordinary beam's is displaced from the
+ordinary one's by the walk-off over ``|propz|``. `tilt` is the internal wave-normal
+angle, applied with each branch's own axial wavenumber ``k_{z,j}(omega, 0)``: one tilt
+gives transverse wavenumbers in the ratio ``q_e / q_o = n_e(theta) / n_o``, and an
+extraordinary beam moves at ``tan(tilt)`` plus its walk-off. A laboratory-field member
+takes no tilt.
 
 The run's moving frame defaults, in
 :meth:`Simulation.from_crystal <solprop.driver.Simulation.from_crystal>`, to the

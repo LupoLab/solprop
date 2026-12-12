@@ -41,12 +41,13 @@ from solprop import fourier
 from solprop.backends.crystal_statistics import crystal_energy
 from solprop.constants import C
 from solprop.crystal import (
+    CrystalFrame,
     apply_gauge,
     forward_branches,
     masked_branches,
 )
 from solprop.crystal.launch import CrystalLaunch
-from solprop.exceptions import TranslationError
+from solprop.exceptions import PulseError, TranslationError
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
@@ -604,6 +605,123 @@ def test_launch_propz_places_the_waist():
     assert float(np.max(np.abs(phase))) <= bound
 
 
+def _ray_slope(tilt: float, *, n_o: float, n_e: float) -> float:
+    """The centroid's dx/dz of an extraordinary plane wave tilted by `tilt` in x.
+
+    From the index surface alone: with the optic axis ``a = R e_3`` in the
+    laboratory and ``k = (q, 0, k_z)`` in units of omega / c, the extraordinary
+    wave obeys ``(k.a)^2 / n_o^2 + (|k|^2 - (k.a)^2) / n_e^2 = 1``, a quadratic in
+    ``k_z``; the ray moves at ``-dk_z/dq`` (the surface's normal), taken at
+    ``q = k_z(0) sin(tilt)``, the launch's own tilt, by a centred difference of
+    step 1e-6 (its truncation, the third derivative times h^2 / 6, is about 1e-13).
+    """
+    axis = np.asarray(ORIENTATION.rotation)[:, 2]
+
+    def k_z(q: float) -> float:
+        quadratic = axis[2] ** 2 / n_o**2 + (1 - axis[2] ** 2) / n_e**2
+        linear = 2 * q * axis[0] * axis[2] * (1 / n_o**2 - 1 / n_e**2)
+        constant = q**2 * (axis[0] ** 2 / n_o**2 + (1 - axis[0] ** 2) / n_e**2) - 1
+        root = math.sqrt(linear**2 - 4 * quadratic * constant)
+        return (root - linear) / (2 * quadratic)
+
+    q, step = k_z(0.0) * math.sin(tilt), 1e-6
+    return -(k_z(q + step) - k_z(q - step)) / (2 * step)
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("label", ["ordinary", "extraordinary"])
+def test_launch_enters_at_its_displacement_and_finds_its_waist(label):
+    # SpatialPulse's convention: the tilt and the displacement act at the launch
+    # plane, after propz, so the beam's centroid at z = 0 is the displacement for
+    # either branch: the carried waist is recentred bin by bin (an extraordinary
+    # branch walks off over propz), the tilt's screen keeps |.| at each node, and
+    # the shift moves the circular centroid by x0 exactly but for the wrapped pair
+    # of band-edge columns, where the field is exp(-(pi w / dx)^2 / 4) ~ 1e-61 of
+    # its peak. So the launch is held to rounding: one FFT round trip's bound of
+    # the half-window (measured 7e-16 of it when written).
+    # Propagated linearly (no tensor) by the run's own exp(D z), the beam's second
+    # moment is least at z = -propz (the scan's step is 25 um; the tilt moves the
+    # focus by about (k''(q0) / k''(0) - 1) |propz|, 0.1 um), and its centroid there
+    # is x0 - propz dx/dz: tan(tilt) for the ordinary wave and the ray slope of the
+    # extraordinary one at its tilted wave normal, 0.0549, which tan(tilt) +
+    # tan(rho) = 0.0546 misses by its change with the tilt. The beam's spread in q
+    # changes the mean slope by about 3 / (2 (k w)^2) = 2.4e-5 relative (the tilt
+    # test's correction): the bound is 1e-4 of the shift (measured 2.4e-5 for the
+    # ordinary wave, 1.6e-6 for the extraordinary, when written).
+    assert _clearance(FOCUS_LINE) > 0.0
+    n_o, n_e = 1.66, 1.55
+    medium = uniaxial_medium(n_o, n_e)
+    x0, tilt, propz = 20e-6, 0.003, -5e-4
+    beam = SpatialPulse(
+        _pulse(ENERGY["line"]),
+        25e-6,
+        tilt=(tilt, 0.0),
+        displacement=(x0, 0.0),
+        propz=propz,
+    )
+    frame = CrystalFrame.branch(label, wavelength=WAVELENGTH)
+    state = crystal_launch_state(
+        getattr(CrystalLaunch, label)(beam),
+        GRID,
+        FOCUS_LINE,
+        medium,
+        ORIENTATION,
+        frame=frame,
+        thresholds=TEST_THRESHOLDS,
+    ).state
+    branch = 0 if label == "ordinary" else 1  # negative uniaxial: o is slow
+    case = crystal_case(
+        FOCUS_LINE,
+        medium,
+        ORIENTATION,
+        lambda *_: state,
+        frame=frame,
+        length=2 * abs(propz),
+        steps=4,
+        grid=GRID,
+    )
+    operator = np.asarray(case.translation.problem.linear.phi_constant)
+    entry = centroid(state, case, branch=branch)[0]
+    rounding = fft_bound(FOCUS_LINE.n_columns * GRID.n_omega)
+    assert_within(entry, x0, rounding, scale=FOCUS_LINE.radius_x, what="entry")
+    z = np.linspace(0.0, 2 * abs(propz), 41)
+    spread = [
+        variance(state * np.exp(operator * step), case, branch=branch) for step in z
+    ]
+    assert z[int(np.argmin(spread))] == -propz
+    slope = (
+        math.tan(tilt) if label == "ordinary" else _ray_slope(tilt, n_o=n_o, n_e=n_e)
+    )
+    waist = centroid(state * np.exp(operator * -propz), case, branch=branch)[0]
+    assert_within(waist - x0, -propz * slope, 1e-4, what="centroid at the waist")
+
+
+@pytest.mark.medium
+def test_launch_plane_field_is_spatial_pulse_build():
+    # With propz = 0, an ordinary-branch launch is SpatialPulse.build's launch-plane
+    # field in a medium of the ordinary index, tilted and displaced alike: the
+    # crystal's tilt uses the root's k_z(omega, 0), n_o omega / c to the eigen
+    # solver's rounding, where the build uses n omega / c. Compared on the kept
+    # samples up to one scale (the launch normalises to the equal-flux energy):
+    # the phase differs by at most dk x sin(tilt), gamma(64) k W sin(tilt) = 1e-14
+    # rad, under one FFT round trip's bound of the peak (measured 2.8e-16).
+    x0, tilt = 30e-6, (0.003, 0.0)
+    beam = SpatialPulse(
+        _pulse(ENERGY["line"]), WAIST, tilt=tilt, displacement=(x0, 0.0)
+    )
+    state = _realised(CrystalLaunch.ordinary(beam), LINE).state[:, 0]
+    built = beam.build(GRID, LINE, medium=SpatialMedium(material=1.66 + 0j))[:, 0]
+    keep = state != 0.0
+    scale = np.vdot(built[keep], state[keep]) / np.vdot(built[keep], built[keep])
+    assert_within(
+        state[keep],
+        scale * built[keep],
+        fft_bound(LINE.n_columns * GRID.n_omega),
+        scale=float(np.max(np.abs(state))),
+        what="launch-plane field",
+    )
+
+
 @pytest.mark.parametrize("space", [PlaneWaveGrid(), LINE], ids=["plane_wave", "line"])
 def test_launch_sum_normalises_each_member(space):
     # Each member is normalised alone: two members on different branches at
@@ -666,12 +784,48 @@ def test_launch_realisation_refusals():
             frame=FRAME,
             thresholds=TEST_THRESHOLDS,
         )
+    # SpatialPulse's own refusals of an aligned beam, at the largest principal
+    # index's wavenumber (the largest of any branch).
     steep = SpatialPulse(pulse, WAIST, tilt=(0.5, 0.0))
-    with pytest.raises(TranslationError, match=r"tilt of 0\.5 rad in x reaches"):
+    with pytest.raises(PulseError, match=r"tilt of 0\.5 rad in x reaches"):
         _realised(CrystalLaunch.ordinary(steep), LINE)
     sideways = SpatialPulse(pulse, WAIST, tilt=(0.0, 0.01))
-    with pytest.raises(TranslationError, match="uniform in y"):
+    with pytest.raises(PulseError, match="uniform in y"):
         _realised(CrystalLaunch.ordinary(sideways), LINE)
+    with pytest.raises(PulseError, match="uniform in y"):
+        _realised(
+            CrystalLaunch.ordinary(SpatialPulse(pulse, WAIST, displacement=(0, 1e-5))),
+            LINE,
+        )
+    # The pulse-front delay across a beam tilted by theta, as SpatialPulse
+    # estimates it: its width to the 1e-6 fluence edge, 5.26 w for a Gaussian of
+    # 1/e^2 radius w, times sin(theta) n_hi omega_hi / (c omega_max), omega_hi the
+    # active band's top and omega_max the grid's: 38 fs at w = 150 um and 0.012
+    # rad, against half a 53 fs window. The 4.7 um spacing keeps the tilt inside
+    # the product box and the beam inside the window.
+    fine = LineGrid(600e-6, 256)
+    short = FieldGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 4e-14)
+    tilted = SpatialPulse(
+        GaussianPulse(wavelength=WAVELENGTH, fwhm=10e-15, energy=1e-3),
+        150e-6,
+        tilt=(0.012, 0.0),
+    )
+    with pytest.raises(PulseError, match="delays the pulse front"):
+        crystal_launch_state(
+            CrystalLaunch.ordinary(tilted),
+            short,
+            fine,
+            MEDIUM,
+            ORIENTATION,
+            frame=FRAME,
+            thresholds=TEST_THRESHOLDS,
+        )
+    # An aligned beam whose launch-plane fluence reaches the window's edge: 250 um
+    # from the centre of a 300 um half-window puts exp(-2 (50 / 60)^2) = 0.25 of
+    # the peak there.
+    edge = SpatialPulse(pulse, WAIST, displacement=(250e-6, 0.0))
+    with pytest.raises(TranslationError, match="edge at the launch plane"):
+        _realised(CrystalLaunch.ordinary(edge), LINE)
     # A pulse with no content in the active band puts no light on M. The library's
     # pulses always leave rounding there (a transform's) or refuse such a band
     # (DataPulse): a pulse of the protocol's own makes the case.

@@ -22,45 +22,58 @@ kernel convention (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisf
 
 **Each member, in order.**
 
-1. Its shape in the kernel convention: on a line or Cartesian grid the beam built by
-   :meth:`~solprop.pulses.SpatialPulse.build` with its tilt and `propz` set to zero,
-   in a constant-index medium at the crystal's largest principal index at the grid's
-   reference wavelength (the widest propagating cone, so that the build's check of
-   nonpropagating content refuses least); on the plane wave the temporal pulse's
-   spectrum. A laboratory-field member's shape is its ``x`` and ``y`` fields.
+1. Its waist in the kernel convention: on a line or Cartesian grid the beam built by
+   :meth:`~solprop.pulses.SpatialPulse.build` centred, untilted and with `propz`
+   zero, in a constant-index medium at the crystal's largest principal index at the
+   grid's reference wavelength (the widest propagating cone, so that the build's
+   check of nonpropagating content refuses least); on the plane wave the temporal
+   pulse's spectrum. A laboratory-field member's waist is its ``x`` and ``y`` fields.
 2. A labelled member's root at each bin, decided at ``q = 0`` (column 0) by
    :func:`~solprop.crystal.labels.root_of_label`, or fixed for "slow" (0) and "fast"
    (1), and used for every column: with no degeneracy in the domain the root order
    is constant over a frequency's cone (SEP 8 section 4.5).
-3. A labelled member's tilt: the samples of the inverse transverse DFT multiplied by
-   ``exp(-i k (x' sin(theta_x) + y' sin(theta_y)))``, ``k = k_{z,j}(omega, 0)`` the
-   branch's own axial root at ``q = 0`` and ``x'``, ``y'`` measured from the beam's
-   displaced centre. In the kernel convention a beam travelling towards ``+x``
-   carries ``exp(-i q x)`` (the conjugate of the optics convention's
-   ``exp(+i q x)``), so its content lies at stored ``k^(s) = -q``, physical ``+q``:
-   the sign :class:`~solprop.pulses.SpatialPulse` uses. A tilt whose transverse
-   wavenumber ``max k |sin theta|`` reaches the grid's band is refused.
-4. The share of the member's weighted squared field norm
-   ``sum_c w_c sum_pol |.|^2`` over the active bins that lies off ``M`` or outside the
-   box (``w_c`` the column weight; the labelled member's shape, or the laboratory
-   ``E_x``, ``E_y``), which is then zeroed. Above the rounding budget
-   ``8 n_columns n_omega eps`` the launch is refused: the transforms that formed
-   the beam carry a few rounding units of its norm per bin they sum, so content
-   above that is physical, and no energy can be assigned to it (the budget
-   :meth:`~solprop.pulses.SpatialPulse.build` applies to nonpropagating columns).
-   A labelled member's bins at which its root is not admitted at ``q = 0`` count as
-   off ``M``.
-5. The amplitudes: a labelled member's shape on its root, zero on the other branch;
-   a laboratory-field member's ``a = F_xy^-1 E_xy`` at each kept sample, ``F_xy``
-   the ``x`` and ``y`` rows of the field map, solved in batches of at most
-   :data:`~solprop.translate.crystal.TILE_SAMPLES` samples, with the largest 2 x 2
-   condition number recorded.
-6. `propz`: ``a exp(D propz)`` with ``D = -i (k_{z,j} - beta1 omega)`` the run's
-   linear operator on ``M`` (SEP 8 section 6.4) and ``beta1`` the frame's group
-   delay per length. The launch at ``z = 0`` is the waist's field carried by
+3. `propz`, on each sample of ``M``: ``a exp(D propz)`` with
+   ``D = -i (k_{z,j} - beta1 omega)`` the run's linear operator (SEP 8 section 6.4)
+   and ``beta1`` the frame's group delay per length; the laboratory-field member is
+   first projected (step 5). The field at ``z = 0`` is the waist's carried by
    `propz` under the run's own operator, so a negative `propz` puts the waist at
-   ``z = -propz``.
-7. The scale: the member's requested energy, its temporal pulse's
+   ``z = -propz``. Samples off ``M`` are left as they are, to be zeroed below. Each
+   branch is then shifted back, bin by bin, by the centroid of its ``|.|^2`` over
+   the transverse nodes: an extraordinary branch's walk-off over `propz`, nothing
+   (to rounding) for an ordinary one. The beam so enters centred, and its waist
+   lies off the centre by the walk-off over ``|propz|``.
+4. Then, at the launch plane, as :class:`~solprop.pulses.SpatialPulse` aligns its
+   beam after `propz`: a labelled member's tilt, the samples of the inverse
+   transverse DFT multiplied by ``exp(-i k (x sin(theta_x) + y sin(theta_y)))``, with
+   ``k = k_{z,j}(omega, 0)`` the branch's own axial root at ``q = 0`` (so `tilt` is
+   the internal wave-normal angle of that branch); then the displacement, the factor
+   ``exp(-i (k^(s)_x x0 + k^(s)_y y0))`` on each stored column. In the kernel
+   convention a beam travelling towards ``+x`` carries ``exp(-i q x)`` (the conjugate
+   of the optics convention's ``exp(+i q x)``), so its content lies at stored
+   ``k^(s) = -q``, physical ``+q``: the sign :class:`~solprop.pulses.SpatialPulse`
+   uses. The beam's centre enters at `displacement`. The refusals are
+   :class:`~solprop.pulses.SpatialPulse`'s, made with the largest principal index's
+   wavenumber, the largest of any branch: a tilt whose transverse wavenumber reaches
+   the grid's band, a pulse-front delay across the beam beyond half the time window,
+   a y tilt or displacement on a line, and an aligned beam whose launch-plane
+   fluence reaches the window's edge (above ``1e-6`` of its peak, read on the
+   branch amplitudes).
+5. The share of the member's weighted squared field norm
+   ``sum_c w_c sum_pol |.|^2`` over the active bins that lies off ``M`` or outside
+   the box (``w_c`` the column weight; the labelled member's field at the launch
+   plane, or the laboratory ``E_x``, ``E_y`` at the waist, whose share the diagonal
+   `propz` and displacement do not change), which is then zeroed. Above the rounding
+   budget ``8 n_columns n_omega eps`` the launch is refused: the transforms that
+   formed the beam carry a few rounding units of its norm per bin they sum, so
+   content above that is physical, and no energy can be assigned to it (the budget
+   :meth:`~solprop.pulses.SpatialPulse.build` applies to nonpropagating columns).
+   A labelled member's bins at which its root is not admitted at
+   ``q = 0`` count as off ``M``. The amplitudes: a labelled member's field on its
+   root, zero on the other branch; a laboratory-field member's ``a = F_xy^-1 E_xy``
+   at each kept sample, ``F_xy`` the ``x`` and ``y`` rows of the field map, solved in
+   batches of at most :data:`~solprop.translate.crystal.TILE_SAMPLES` samples, with
+   the largest 2 x 2 condition number recorded.
+6. The scale: the member's requested energy, its temporal pulse's
    ``fourier.energy_omega``, over ``(eps0 c / 2) sum w_c w_b |a|^2``, with ``w_c``
    the grid's spectral weights and ``w_b`` the field grid's energy weights.
 
@@ -96,7 +109,12 @@ from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
 from solprop.exceptions import TranslationError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
-from solprop.pulses import SpatialPulse
+from solprop.pulses import (
+    _EDGE_FLUENCE,
+    SpatialPulse,
+    _Aligner,
+    _edge,
+)
 from solprop.spatial import SpatialMedium
 from solprop.translate.crystal import (
     TILE_SAMPLES,
@@ -187,8 +205,8 @@ def crystal_launch_state(
     TranslationError
         If the grid is an envelope grid; if a member's beam does not suit the
         transverse grid (a temporal pulse on a line or Cartesian grid, a
-        :class:`~solprop.pulses.SpatialPulse` on the plane wave); if a tilt reaches
-        the grid's transverse band, or tilts a line in ``y``; if a member puts more
+        :class:`~solprop.pulses.SpatialPulse` on the plane wave); if an aligned
+        beam reaches the window's edge at the launch plane; if a member puts more
         than the rounding budget of its norm off the mask or outside the box,
         naming the share; or if a member puts no light on the mask in the box.
     CrystalError
@@ -196,7 +214,9 @@ def crystal_launch_state(
         :func:`~solprop.crystal.frame.frame_group_delay` and
         :func:`~solprop.crystal.labels.label_rule`.
     PulseError
-        As :meth:`~solprop.pulses.SpatialPulse.build`.
+        As :meth:`~solprop.pulses.SpatialPulse.build`, and for a tilt that reaches
+        the grid's transverse band, a pulse-front delay across the beam beyond half
+        the time window, or a y tilt or displacement on a line.
 
     Examples
     --------
@@ -252,40 +272,47 @@ def crystal_launch_state(
     index = _largest_index(medium, grid)
     state = np.zeros((space.n_columns, 2, grid.n_omega), dtype=np.complex128)
     removed, condition = 0.0, 1.0
+    bins = np.arange(grid.n_omega)
     for member in launch.members:
         formed = _shape(member, grid, space, index)
+        beam = member.beam
+        # A spatial beam lies on a FreeGrid: _refuse_grids keeps the plane wave's
+        # beams temporal.
+        free = cast("FreeGrid", space)
+        spatial = beam if isinstance(beam, SpatialPulse) else None
+        aligned = spatial is not None and _refuse_alignment(spatial, grid, free, index)
         keep = kept
-        root = None
         if member.label is not None:
             root = _roots(member.label, tables, medium, orientation)
             # A bin whose root is not admitted at q = 0 names no branch.
             keep = kept & tables.admitted[0][None, :]
-            if isinstance(member.beam, SpatialPulse) and any(member.beam.tilt):
-                wavenumber = tables.k_z[0, root, np.arange(grid.n_omega)]
-                # A FreeGrid: _refuse_grids keeps the plane wave's beams temporal.
-                grid_space = cast("FreeGrid", space)
-                formed = _tilted(formed, member.beam, grid_space, wavenumber)
-        share = _removed_share(formed, keep, grid, column_weight)
-        if share > budget:
-            msg = (
-                f"the launch member {_name(member)} puts {share:.3e} of its field norm "
-                "off the sample mask (below cutoff, crowded or evanescent) or outside "
-                f"the product box, above the rounding budget of {budget:.3e}: widen "
-                "the waist, refine the transverse grid or raise product_margin"
-            )
-            raise TranslationError(msg)
-        removed = max(removed, share)
-        formed = np.where(keep[:, None, :], formed, 0.0)
-        if root is None:
+            if spatial is not None and spatial.propz != 0:
+                carry = _carried(
+                    tables.k_z[:, root, bins], tables.admitted, spatial, beta1, grid
+                )
+                formed = _recentred(formed * carry[:, None, :], free)
+            if spatial is not None:
+                formed = _aligned(formed, spatial, free, tables.k_z[0, root, bins])
+            share = _removed_share(formed, keep, grid, column_weight)
+            _refuse_share(share, budget, member)
+            amplitudes = np.zeros_like(state)
+            amplitudes[:, root, bins] = np.where(keep, formed[:, 0, :], 0.0)
+        else:
+            share = _removed_share(formed, keep, grid, column_weight)
+            _refuse_share(share, budget, member)
+            formed = np.where(keep[:, None, :], formed, 0.0)
             amplitudes, member_condition = _projected(formed, tables, keep)
             condition = max(condition, member_condition)
-        else:
-            amplitudes = np.zeros_like(state)
-            amplitudes[:, root, np.arange(grid.n_omega)] = formed[:, 0, :]
-        beam = member.beam
-        if isinstance(beam, SpatialPulse) and beam.propz != 0:
-            operator = -1j * (tables.k_z - beta1 * np.asarray(grid.omega))
-            amplitudes *= np.exp(operator * beam.propz)
+            if spatial is not None and spatial.propz != 0:
+                carry = _carried(
+                    tables.k_z, tables.admitted[:, None, :], spatial, beta1, grid
+                )
+                amplitudes = _recentred(amplitudes * carry, free)
+            if spatial is not None:
+                amplitudes = _aligned(amplitudes, spatial, free, None)
+        if aligned:
+            _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
+        removed = max(removed, share)
         state += _scaled(amplitudes, member, grid, column_weight)
     return LaunchState(state, removed, condition)
 
@@ -333,7 +360,7 @@ def _shape(
     space: PlaneWaveGrid | FreeGrid,
     index: float,
 ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
-    """Return a member's untilted waist field, kernel convention, at any scale.
+    """Return a member's centred, untilted waist field, kernel convention, any scale.
 
     One component for a labelled member, the laboratory ``x`` and ``y`` for a
     laboratory-field member.
@@ -342,7 +369,9 @@ def _shape(
     if isinstance(beam, SpatialPulse):
         # A FreeGrid here: _refuse_grids keeps the plane wave's beams temporal.
         assert isinstance(space, FreeGrid)
-        waist = dataclasses.replace(beam, tilt=(0.0, 0.0), propz=0.0)
+        waist = dataclasses.replace(
+            beam, tilt=(0.0, 0.0), displacement=(0.0, 0.0), propz=0.0
+        )
         return waist.build(grid, space, medium=SpatialMedium(material=complex(index)))
     temporal = beam.build(grid)
     if member.jones is None:
@@ -366,47 +395,135 @@ def _roots(
     return root_of_label(rule, electric, cast("BranchLabel", label))
 
 
-def _tilted(
+def _refuse_alignment(
+    beam: SpatialPulse, grid: TimeGrid, space: FreeGrid, index: float
+) -> bool:
+    """Refuse a tilt or displacement as SpatialPulse does; say whether there is one.
+
+    :class:`~solprop.pulses.SpatialPulse`'s refusals at the launch medium of the
+    largest principal index, the largest wavenumber of any branch: a tilt reaching
+    the grid's band, a pulse-front delay over half the time window, and a y tilt or
+    displacement on a line.
+    """
+    medium = SpatialMedium(material=complex(index))
+    return _Aligner.of(beam, grid, space, medium, 0.0) is not None
+
+
+def _carried(
+    k_z: Float[np.ndarray, "..."],
+    admitted: Bool[np.ndarray, "..."],
+    beam: SpatialPulse,
+    beta1: float,
+    grid: TimeGrid,
+) -> Complex[np.ndarray, "..."]:
+    """Return ``exp(D propz)`` on the samples of ``M``, and 1 off it (`propz` nonzero).
+
+    ``D = -i (k_z - beta1 omega)``, the run's linear operator, with `k_z` and
+    `admitted` broadcast against each other with the bins last.
+    """
+    operator = -1j * (k_z - beta1 * np.asarray(grid.omega))
+    return np.where(admitted, np.exp(operator * beam.propz), 1.0)
+
+
+def _recentred(
+    field: Complex[np.ndarray, "n_modes n_pol n_omega"], space: FreeGrid
+) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+    """Shift each component at each bin so that its centroid lies at the origin.
+
+    The centroid of ``|.|^2`` over the nodes of the inverse transverse DFT, in x and
+    y; a component with no norm at a bin is left as it is. The shift by ``-c`` is
+    the factor ``exp(+i k^(s) c)`` on each stored column.
+    """
+    cube = field.reshape(space.n_y, space.n_x, *field.shape[1:])
+    density = np.abs(np.fft.ifft2(cube, axes=(0, 1))) ** 2
+    total = np.sum(density, axis=(0, 1))
+    live = total > 0
+    norm = np.where(live, total, 1.0)
+    x_mean = np.sum(density * np.asarray(space.x)[None, :, None, None], (0, 1)) / norm
+    y_mean = np.sum(density * np.asarray(space.y)[:, None, None, None], (0, 1)) / norm
+    shift = np.exp(
+        1j
+        * (
+            np.asarray(space.k_x)[None, :, None, None] * x_mean
+            + np.asarray(space.k_y)[:, None, None, None] * y_mean
+        )
+    )
+    return (cube * shift).reshape(field.shape)
+
+
+def _aligned(
     field: Complex[np.ndarray, "n_modes n_pol n_omega"],
     beam: SpatialPulse,
     space: FreeGrid,
-    wavenumber: Float[np.ndarray, " n_omega"],
+    wavenumber: Float[np.ndarray, " n_omega"] | None,
 ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
-    """Tilt a labelled member's waist field about its centre with its root's ``k``.
+    """Tilt a launch-plane field with its root's ``k``, then displace it.
 
-    ``wavenumber`` is ``k_{z,j}(omega, 0)`` of the member's root at each bin, rad/m.
+    ``wavenumber`` is ``k_{z,j}(omega, 0)`` of the member's root at each bin, rad/m;
+    ``None`` for a laboratory-field member, which takes no tilt. As
+    :class:`~solprop.pulses.SpatialPulse` aligns: the tilt about the grid's origin,
+    the displacement after it.
     """
-    if isinstance(space, LineGrid) and beam.tilt[1]:
+    cube = field.reshape(space.n_y, space.n_x, *field.shape[1:])
+    if wavenumber is not None and any(beam.tilt):
+        nodes = np.fft.ifft2(cube, axes=(0, 1))
+        projection = np.asarray(space.x)[None, :] * math.sin(beam.tilt[0]) + np.asarray(
+            space.y
+        )[:, None] * math.sin(beam.tilt[1])
+        # On the samples of the inverse DFT, a beam travelling towards +x carries
+        # exp(-i k x sin(theta)) in the kernel convention.
+        screen = np.exp(-1j * projection[:, :, None] * wavenumber[None, None, :])
+        cube = np.fft.fft2(nodes * screen[:, :, None, :], axes=(0, 1))
+    if any(beam.displacement):
+        shift = np.exp(
+            -1j
+            * (
+                np.asarray(space.k_y)[:, None] * beam.displacement[1]
+                + np.asarray(space.k_x)[None, :] * beam.displacement[0]
+            )
+        )
+        cube = cube * shift[:, :, None, None]
+    return cube.reshape(field.shape)
+
+
+def _refuse_edge(
+    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
+    beam: SpatialPulse,
+    space: FreeGrid,
+) -> None:
+    """Refuse an aligned beam whose launch-plane fluence reaches the window's edge.
+
+    :class:`~solprop.pulses.SpatialPulse`'s test on the launch-plane field, read on
+    the branch amplitudes: a node at or beyond the window's half-width above
+    ``1e-6`` of the peak, summed over the branches and the bins.
+    """
+    cube = amplitudes.reshape(space.n_y, space.n_x, *amplitudes.shape[1:])
+    fluence = np.sum(np.abs(np.fft.ifft2(cube, axes=(0, 1))) ** 2, axis=(2, 3))
+    edge = _edge(space.x, space.radius_x)[None, :]
+    if not isinstance(space, LineGrid):
+        edge = edge | _edge(space.y, space.radius_y)[:, None]
+    peak = float(np.max(fluence))
+    if float(np.max(fluence[np.broadcast_to(edge, fluence.shape)])) > (
+        _EDGE_FLUENCE * peak
+    ):
         msg = (
-            f"a line grid is uniform in y: its beam takes no y tilt, got "
-            f"tilt={beam.tilt!r}"
+            f"the beam, displaced by {beam.displacement} m and tilted by {beam.tilt} "
+            "rad, reaches the window's edge at the launch plane: keep it inside the "
+            "window or widen the grid"
         )
         raise TranslationError(msg)
-    for axis, angle, k in (
-        ("x", beam.tilt[0], space.k_x),
-        ("y", beam.tilt[1], space.k_y),
-    ):
-        reach = float(np.max(wavenumber)) * abs(math.sin(angle))
-        band = float(np.max(np.abs(k)))
-        if angle and reach >= band:
-            msg = (
-                f"a tilt of {angle!r} rad in {axis} reaches {reach:.4g} rad/m, at or "
-                f"beyond the grid's transverse band ({band:.4g} rad/m): refine the "
-                f"grid in {axis} or tilt less"
-            )
-            raise TranslationError(msg)
-    cube = field.reshape(space.n_y, space.n_x, *field.shape[1:])
-    nodes = np.fft.ifft2(cube, axes=(0, 1))
-    # Measured from the displaced centre: the tilt turns the beam about itself, as
-    # SpatialPulse tilts before it displaces.
-    projection = (np.asarray(space.x) - beam.displacement[0])[None, :] * math.sin(
-        beam.tilt[0]
-    ) + (np.asarray(space.y) - beam.displacement[1])[:, None] * math.sin(beam.tilt[1])
-    # On the samples of the inverse DFT, a beam travelling towards +x carries
-    # exp(-i k x sin(theta)) in the kernel convention.
-    screen = np.exp(-1j * projection[:, :, None] * wavenumber[None, None, :])
-    tilted = np.fft.fft2(nodes * screen[:, :, None, :], axes=(0, 1))
-    return tilted.reshape(field.shape)
+
+
+def _refuse_share(share: float, budget: float, member: LaunchMember) -> None:
+    """Refuse a member that puts more than the budget off the mask or box."""
+    if share > budget:
+        msg = (
+            f"the launch member {_name(member)} puts {share:.3e} of its field norm "
+            "off the sample mask (below cutoff, crowded or evanescent) or outside "
+            f"the product box, above the rounding budget of {budget:.3e}: widen "
+            "the waist, refine the transverse grid or raise product_margin"
+        )
+        raise TranslationError(msg)
 
 
 def _removed_share(
