@@ -829,7 +829,8 @@ _CRYSTAL_REFUSAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "it needs a general modal guide's certified modal metric, and the crystal "
-        "route's equal-flux branch amplitudes have none: their energy is energy",
+        "route's equal-flux branch amplitudes have none: their energy is the energy "
+        "statistic",
         ("physical_energy",),
     ),
     (

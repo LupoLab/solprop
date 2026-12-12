@@ -1008,7 +1008,7 @@ def test_crystal_admission_partitions_the_catalogue():
         ("omega0", "use branch_spectrum"),
         ("fwhm_t", "peak_power per branch"),
         ("fwhm_t_outer", "peak_power per branch"),
-        ("physical_energy", "certified modal metric"),
+        ("physical_energy", "their energy is the energy statistic"),
         ("zdw", "no modes"),
         ("density", "no gas fill"),
         ("pressure", "no gas fill"),
