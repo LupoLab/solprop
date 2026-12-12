@@ -12,7 +12,9 @@ in V/m, sample by sample:
 - :func:`contract_quadratic`, its unchecked core, with the components on axis -2 and
   time last, the layout a propagation route's node chunks hold;
 - :func:`kerr_polarisation`, ``P = eps0 chi3 (E.E) E``, the isotropic approximation to
-  a crystal's third-order response.
+  a crystal's third-order response;
+- :func:`contract_cubic`, its unchecked core, in the quadratic core's layout, which
+  can add into a given polarisation.
 
 Both are the gradients of an energy density when the response conserves energy:
 ``V3 = (2/3) eps0 d_ijk E_i E_j E_k`` for a fully symmetric ``d`` and
@@ -27,7 +29,12 @@ from solprop._validation import finite, real_array, real_finite
 from solprop.constants import EPS0
 from solprop.exceptions import CrystalError
 
-__all__ = ["contract_quadratic", "kerr_polarisation", "quadratic_polarisation"]
+__all__ = [
+    "contract_cubic",
+    "contract_quadratic",
+    "kerr_polarisation",
+    "quadratic_polarisation",
+]
 
 
 def _checked_field(field: np.ndarray) -> np.ndarray:
@@ -151,6 +158,68 @@ def contract_quadratic(
     polarisation = np.einsum("ij,...jt->...it", d, products)
     polarisation *= 2.0 * EPS0
     return polarisation
+
+
+def contract_cubic(
+    chi3: float,
+    field: Float[np.ndarray, "*batch 3 n_t"],
+    out: Float[np.ndarray, "*batch 3 n_t"] | None = None,
+) -> Float[np.ndarray, "*batch 3 n_t"]:
+    """Return ``eps0 chi3 (E.E) E``, unchecked, or add it into `out`.
+
+    The core of :func:`kerr_polarisation` in the layout of :func:`contract_quadratic`:
+    the components on axis -2 and the samples last. It validates nothing, for the
+    reason the quadratic core does not; a caller in a stage loop has validated
+    `chi3`. Given `out`, it adds the cubic into it in place and returns it, so that a
+    pass can sum the quadratic and the Kerr polarisations in one array (SEP 8
+    section 6.7, step 3).
+
+    Beside `field` and `out` it allocates ``E.E`` and one product, two reals per
+    sample of ``n_t``; without `out`, the returned array as well.
+
+    Parameters
+    ----------
+    chi3 : float
+        The third-order susceptibility in m^2/V^2, finite (any sign).
+    field : numpy.ndarray
+        The real electric field in V/m, shape (..., 3, n_t): any leading axes, the
+        Cartesian components (x, y, z) on axis -2, the samples last.
+    out : numpy.ndarray or None, optional
+        A float64 array of the shape of `field` into which the polarisation is added;
+        ``None`` for a new array.
+
+    Returns
+    -------
+    numpy.ndarray
+        The polarisation in C/m^2, shape (..., 3, n_t): `out` when given, holding its
+        former values plus the cubic.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.nonlinear.quadratic import contract_cubic
+    >>> field = np.array([[0.0, 1e10], [0.0, 0.0], [1e10, 0.0]])  # (3, n_t = 2)
+    >>> p = contract_cubic(1e-22, field)
+    >>> [f"{v:.4e}" for v in (p[2, 0], p[0, 1])]  # eps0 chi3 E^3 at each sample
+    ['8.8542e-04', '8.8542e-04']
+    >>> out = np.ones((3, 2))
+    >>> contract_cubic(1e-22, field, out=out) is out
+    True
+    """
+    # The order of the roundings is that of `kerr_polarisation`: E.E summed x, y, z,
+    # scaled by eps0 chi3, times each component.
+    squared = np.multiply(field[..., 0, :], field[..., 0, :])
+    product = np.empty_like(squared)
+    for component in (1, 2):
+        np.multiply(field[..., component, :], field[..., component, :], out=product)
+        squared += product
+    squared *= EPS0 * chi3
+    if out is None:
+        return np.multiply(squared[..., None, :], field)
+    for component in range(3):
+        np.multiply(squared, field[..., component, :], out=product)
+        out[..., component, :] += product
+    return out
 
 
 def kerr_polarisation(

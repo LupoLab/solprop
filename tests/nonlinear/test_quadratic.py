@@ -25,6 +25,7 @@ from solprop.constants import EPS0
 from solprop.crystal.tensor import contract, expand_contracted, symmetric_part
 from solprop.exceptions import CrystalError
 from solprop.nonlinear.quadratic import (
+    contract_cubic,
     contract_quadratic,
     kerr_polarisation,
     quadratic_polarisation,
@@ -369,3 +370,77 @@ def test_contract_quadratic_doubles_a_mixed_voigt_column():
     assert_within(
         polarisation[:, 0], expected, gamma(3) * np.abs(expected), elementwise=True
     )
+
+
+def _cubic_magnitude(chi3: float, field: np.ndarray) -> np.ndarray:
+    # eps0 |chi3| (E.E) |E_c|, the size of each component of the cubic, components on
+    # axis -2: E.E is a sum of squares, so it has no cancellation to measure apart.
+    return (
+        EPS0 * abs(chi3) * np.sum(field * field, axis=-2, keepdims=True) * np.abs(field)
+    )
+
+
+@given(
+    chi3=st.floats(-1e-21, 1e-21, allow_subnormal=False).filter(
+        lambda value: value == 0.0 or abs(value) > 1e-25
+    ),
+    field=hnp.arrays(
+        np.float64,
+        st.tuples(st.integers(1, 3), st.just(3), st.integers(1, 6)),
+        elements=_UNIT,
+    ),
+)
+def test_contract_cubic_equals_the_checked_kerr_polarisation(chi3, field):
+    # SEP 8 section 4.10: the unchecked core, components on axis -2 and time last,
+    # against the checked public eps0 chi3 (E.E) E on the components moved last.
+    field = field * 1e9  # V/m
+    expected = np.moveaxis(kerr_polarisation(chi3, np.moveaxis(field, -2, -1)), -1, -2)
+    actual = contract_cubic(chi3, field)
+    assert actual.shape == field.shape
+    magnitude = _cubic_magnitude(chi3, field)
+    if not np.any(magnitude):
+        # Structural: a zero coefficient or field gives exactly zero.
+        assert np.array_equal(actual, np.zeros_like(field))
+        return
+    # Each side rounds eps0 chi3 once, each square once, the two additions of E.E
+    # (positive summands, no cancellation), the scale and the product with E_c once:
+    # six roundings, within gamma_6(u) of the magnitude; the two within
+    # 2 gamma_6(u) = gamma(6) of the EPS ladder.
+    assert_within(actual, expected, gamma(6) * magnitude, elementwise=True)
+
+
+def test_contract_cubic_adds_into_out():
+    # SEP 8 sections 4.10 and 6.7: given `out`, the core adds the cubic into it in place
+    # and returns it, so the pass adds the Kerr term to the quadratic polarisation
+    # without another node-sized array.
+    rng = np.random.default_rng(53)
+    chi3 = 5e-22  # m^2/V^2, a test value
+    field = rng.standard_normal((2, 3, 32)) * 1e9  # V/m
+    quadratic = contract_quadratic(random_kleinman_tensor(rng), field)
+    out = quadratic.copy()
+    returned = contract_cubic(chi3, field, out=out)
+    assert returned is out
+    # Structural: the in-place sum is the sum of the same two arrays, one rounding of
+    # one addition per sample on either side, so the bits agree.
+    assert np.array_equal(out, quadratic + contract_cubic(chi3, field))
+    # The cubic itself is nonzero here, so the sum is not the quadratic alone.
+    assert not np.array_equal(out, quadratic)
+
+
+def test_contract_cubic_holds_two_reals_per_sample():
+    # SEP 8 section 6.8: added into `out`, the core holds E.E and one product beside
+    # the field and the output, 2 reals per sample, under the quadratic core's 9.
+    rng = np.random.default_rng(59)
+    n_t = 2**16
+    field = rng.standard_normal((1, 3, n_t)) * 1e9  # V/m
+    out = np.zeros_like(field)
+    contract_cubic(5e-22, field, out=out)  # warm-up
+    tracemalloc.start()
+    try:
+        contract_cubic(5e-22, field, out=out)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # 16 KiB of slack for interpreter objects is far below one more row (n_t reals,
+    # 512 KiB), which fails this.
+    assert peak <= 2 * 8 * n_t + 16 * 1024
