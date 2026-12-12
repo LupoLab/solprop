@@ -201,6 +201,22 @@ def _laboratory_powers(state, case) -> tuple[np.ndarray, np.ndarray]:
     return instantaneous, cycle
 
 
+def _turning_share(state, case) -> float:
+    """The energy-weighted mean of sin^2 of each eigenpolarisation's turn in the band.
+
+    Per column and branch, the angle between the gauged map's electric vector at
+    each bin and at the state's most energetic bin, at the column's fixed q; its
+    sin^2 averaged with the weights of the state's energy, ``w_c w_b |a|^2``.
+    """
+    fields = np.asarray(case.tables.field_map)  # (c, k, j, b)
+    energies = case.tables.column_weight[:, None, None] * np.abs(state) ** 2 * WEIGHTS
+    reference = fields[..., [int(np.argmax(energies.sum(axis=(0, 1))))]]
+    overlap = np.abs(np.einsum("ckjb,ckjb->cjb", fields, np.conj(reference))) ** 2
+    norms = np.sum(np.abs(fields) ** 2, axis=1) * np.sum(np.abs(reference) ** 2, axis=1)
+    sine = 1.0 - np.divide(overlap, norms, out=np.ones_like(overlap), where=norms > 0)
+    return float(np.sum(energies * sine) / np.sum(energies))
+
+
 def _poynting(state, case, problem) -> np.ndarray:
     """The laboratory ``sum_n w_n <S_z>(x_n, t)``, W/m^2 times m or m^2, written here.
 
@@ -236,7 +252,15 @@ def test_crystal_monitor_reads_the_cycle_averaged_flux(kind):
     # 4.6e-15 of the total, held at the transform pairs' rounding, 1.4e-12); the
     # Cartesian grid's out-of-plane columns carry a cross-frequency flux, their
     # eigenpolarisations turning with frequency at fixed q, which the equal-flux
-    # power leaves out: measured 1.4e-8 of the total, held at 1e-6. The beam displaced
+    # power leaves out. A pair of bins whose polarisations differ by theta_12 departs
+    # from the equal-flux pairing by 1 - cos(theta_12) <= sin^2(theta_12) <=
+    # 2 (sin^2 theta_1 + sin^2 theta_2), the angles taken from a common reference,
+    # so the guards' share departs by about 4 times the energy-weighted mean of
+    # sin^2 theta (_turning_share; an estimate, not a proof): measured 1.36e-8 of the
+    # total against 1.6e-7 (11 times), and 3.1e-8 against 6.9e-7 at 5 fs and 2.2e-9
+    # against 4.1e-8 at 20 fs (probes). On the line the turn is in the plane of
+    # incidence, which leaves S_z's pairing as it is (4.6e-15 measured against a
+    # share of 2.4e-9). The beam displaced
     # by one and two waists reads the same guard shares to rounding (measured 6e-17):
     # a displacement is a phase per column, which |z|^2 does not see, where the
     # columns' instantaneous power moves the guard shares by 8.6e-4 (low) and 1.6e-3
@@ -260,7 +284,7 @@ def test_crystal_monitor_reads_the_cycle_averaged_flux(kind):
         held = (
             fft_bound(GRID.n_t) + fft_bound(len(case.tables.column_weight))
             if kind == "line"
-            else 1e-6
+            else 4.0 * _turning_share(state, case)
         )
         expected = monitor.weights @ flux
         assert np.all(np.abs(np.asarray(reading.regions) - expected) <= held * total)
@@ -354,11 +378,25 @@ def test_crystal_monitor_split_sums_against_the_absorbed_account(kind, shift):
     backend.close()
     assert before is not None
     assert after is not None
-    assert record.removed == float(crystal_split_sums(monitor, state, dz)[0])
+    sums = crystal_split_sums(monitor, state, dz)
+    assert record.removed == float(sums[0])
+    assert np.array_equal(record.found, sums[1:])
     factor = -np.expm1(-rate * dz)
     _, cycle = _laboratory_powers(state, case)
     taken = math.fsum(cycle * factor)
-    assert abs(record.removed - taken) <= gamma(GRID.n_t + state.size) * taken
+    rounding = gamma(GRID.n_t + state.size)
+    assert abs(record.removed - taken) <= rounding * taken
+    # After the split, P exp(-alpha h / 2): the energy, then the guards' and the
+    # collar's shares by the monitor's weights, from the laboratory nodes; each
+    # entry to the same rounding, of the whole energy after the split (the weights
+    # lie in [0, 1]): measured 1.7e-16 at most, against 1.1e-13 to 7.4e-12, gamma(n)
+    # being the worst case of a sum of n terms where the typical error grows as
+    # sqrt(n) eps. A full factor exp(-alpha h) in place of the half moves the entries
+    # by 3.0e-4 to 2.8e-2 of it.
+    half = cycle * np.exp(-0.5 * rate * dz)
+    remaining = math.fsum(half)
+    expected = [remaining, *(math.fsum(row * half) for row in monitor.weights[:3])]
+    assert np.all(np.abs(sums[1:] - np.array(expected)) <= rounding * remaining)
     energy = crystal_energy(state, tables, WEIGHTS)
     increment = after.temporal - before.temporal
     mask = after.mask_after_split - before.mask_after_split
@@ -396,8 +434,15 @@ def test_crystal_monitor_reads_a_walked_off_beam():
     moved = centroid(final, case, branch=1)[0] - centroid(launch, case, branch=1)[0]
     # The walk: tan(rho) L = 77 um, two nodes; the centroid's shift is exact for a
     # real, even launch (crystal_runs.centroid), to the rounding of the run's two
-    # steps and of the circular mean: measured 1.2e-13 relative.
-    assert abs(abs(moved) - tan_rho * length) <= 1e-12 * tan_rho * length
+    # steps: a relative change e of the state turns the circular mean by at most
+    # about 2 e, which moves it by (W / 2 pi) 2 e, W the window, with e at most
+    # fft_bound per transform pair and step: measured 1.2e-13 relative of the walk,
+    # against 6.7e-12.
+    window = 2.0 * 300e-6
+    steps = 2
+    pairs = fft_bound(GRID.n_t) + fft_bound(len(case.tables.column_weight))
+    walk = tan_rho * length
+    assert abs(abs(moved) - walk) <= window / math.pi * steps * pairs
     monitor = _monitor(case)
     for state in (launch, final):
         energies = crystal_boundary_energies(monitor, state)
@@ -462,7 +507,9 @@ def test_crystal_run_with_the_monitor_removes_what_the_account_removes():
     # step saved. With d = 0 each step before its split is the committed state carried
     # by the linear flow, rebuilt here from the saved planes, so the monitor's removed
     # fraction is the test's sum of each step's sum_t P f over the launch's sum_t P,
-    # to the rounding of four steps (measured 1.4e-16 relative, held at 1e-13). The
+    # to the rounding of the two sums over four steps: measured 1.4e-16 relative,
+    # against their worst case gamma(n), 5.7e-13, where the typical error grows as
+    # sqrt(n) eps. The
     # account's removal less the mask's part differs from it by each step's
     # twice-carrier term less its end bins, as in the one-step identity above: exactly
     # to rounding (measured 1.9e-16 of the launch energy, held at 2e-15 as there),
@@ -505,7 +552,8 @@ def test_crystal_run_with_the_monitor_removes_what_the_account_removes():
     found = record["removed_fraction"]
     assert isinstance(found, float)
     assert found > 1e-3
-    assert abs(found - expected) <= 1e-13 * expected
+    rounding = gamma(steps * (GRID.n_t + launch.size)) + gamma(GRID.n_t + launch.size)
+    assert abs(found - expected) <= rounding * expected
     energy = crystal_energy(launch, case.tables, WEIGHTS)
     account = (absorbed - ledger.mask_after_split) / energy
     scale = EPS0 * C * GRID.dt
