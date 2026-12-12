@@ -481,8 +481,10 @@ the accepted steps, which overestimates a step of a constant rate $\alpha$ by ab
 $(\alpha\,dz)^2/12$, and the split temporal absorber exactly, the mask's removal after
 it included. At a plane the run interpolates rather than lands on, it is the account
 at the step's start plus a trapezoid to the plane with the interpolated state's power.
-The run keeps the account only when the statistic is asked, and a resumed run refuses
-it: the account is kept from the launch and a resumed start does not carry it.
+The run keeps the account only when the statistic is asked. It is written with the
+run's outcome at each saved plane and a resumed run continues it from there
+([resuming](resuming.md)); a file written before the account was recorded is refused
+by name.
 
 The two readings are dimensionless and have the same shape on every kind.
 `mask_shares` (shape `(4,)`) reads the mask diagnostic of the state at the plane, one

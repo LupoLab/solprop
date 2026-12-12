@@ -422,7 +422,10 @@ class Start:
     march : solprop.output.records.MarchSnapshot or None
         A method history to restore, when resuming one that was retained.
     ledgers : collections.abc.Mapping or None
-        Persisted call ledgers to restore (TDSE and budgeted sources).
+        Persisted ledgers to restore: the call ledgers of TDSE and budgeted sources,
+        and on the crystal route ``"absorbed_energy"``, the account of what the node
+        collar and the temporal absorber removed, as the backend recorded it with the
+        run's outcome (SEP 8 section 6.6).
     monitor : collections.abc.Mapping or None
         When resuming a monitored run, the monitor's continuation: ``"record"``, its
         persisted record; ``"plane"``, whether the resumed position is a saved plane;

@@ -407,9 +407,9 @@ class NumpyWorkspace:
             # it at zero and report the resumed leg's removal as the run's.
             msg = (
                 "absorbed_energy is accounted from a run's launch (SEP 8 section 6.6), "
-                "and a resumed start does not carry the account of the run it "
-                "resumes; run from the launch, or leave absorbed_energy out of a "
-                "resumed run's statistics"
+                "and the resumed file records no account at its last plane: it was "
+                "written before the account was recorded; rerun from the launch, or "
+                "start a new run from a saved plane"
             )
             raise BackendError(msg)
         self._state = self.mask(values)
@@ -868,8 +868,8 @@ class NumpyWorkspace:
             msg = (
                 "absorbed_energy cannot continue from a plane interpolated inside a "
                 "step: the account there is the step's start plus a trapezoid to the "
-                "plane, not one a step committed (SEP 8 section 6.6); resume from a "
-                "landed plane, or leave absorbed_energy out"
+                "plane, not one a step committed (SEP 8 section 6.6); rerun with "
+                "planes the steps land on, or start a new run from a saved plane"
             )
             raise BackendError(msg)
         try:

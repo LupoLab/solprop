@@ -122,9 +122,27 @@ thresholds, the rates and the frequency of the feedback estimate.
 What the solver derives is stored but not keyed: the field map, the sample mask, the
 axial wavenumbers, the frame's group delay, the label direction and the feedback index.
 What determines them is keyed, and an eigensolver on another build may round their last
-bit differently. The texts of refusals are not keyed either. Nor is the mask-share
-warning level, a check's level like the boundary check's budget below: it changes what
-the run reports, not what it computes.
+bit differently. The texts of refusals are not keyed either.
+
+Nor is the mask-share warning level: it changes what the run reports, not what it
+computes. It is recorded with the crystal record, though, and a resume states the
+level the file records: another level, `None` included, is refused by name. A resumed
+file keeps one record, written when the run began, so a level changed halfway would
+leave the record untrue of the planes after the resume. To resume, state the file's
+level (`metadata.crystal["mask_warning"]`); to read the run against another level,
+read the `mask_shares` statistic after the run, which holds the ratios the warning
+compares. The boundary check's budget below differs because its monitor records its
+own checks with each plane and continues that record across the resume, so a relaxed
+budget is recorded where it applies; the mask warning has no such per-plane record.
+
+A crystal run's `absorbed_energy` account is carried across a resume: the backend
+writes it with the run's outcome at each saved plane, and the resumed run continues it
+from there. A resume from a fixed schedule takes the same steps from the same state, so
+its fields, statistics and account equal the unbroken run's to the bit. An adaptive
+resume restarts the controller's memory, as on every route (`reset` below), so its
+steps and its account differ from the unbroken run's within the run's own
+discretisation error. A file written before the account was recorded is refused by
+name: rerun it from the launch, or start a new run from a saved plane.
 
 The record and key of every other kind of run carry no crystal entry at all, so output
 schema 4 changed nothing in them but the schema number.
