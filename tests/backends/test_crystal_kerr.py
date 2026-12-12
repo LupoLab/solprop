@@ -965,8 +965,9 @@ def test_v_k4_kerr_and_cascade_add_with_a_second_order_residual():
 
 # --- V-E5 with the Kerr term -----------------------------------------------------
 #
-# SEP 8 section 4.5, row V-E5: energy is conserved in a lossless run whose in-band
-# source falls partly off the mask, here with the cubic in the source. The Kerr term
+# SEP 8 section 7, row V-E5 (the mask of section 4.5): energy is conserved in a
+# lossless run whose in-band source falls partly off the mask, here with the cubic in
+# the source. The Kerr term
 # is lossless in the same sense as the quadratic: P = eps0 chi3 (E.E) E is the gradient
 # of eps0 chi3 (E.E)^2 / 4, so the work it does on the field over a period integrates
 # to zero, and its projection on the branches conserves their energy as the
