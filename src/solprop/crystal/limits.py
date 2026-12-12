@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The plane-wave analytic limits of second-order mixing (SEP 8 section 4.11).
+"""The plane-wave analytic limits of second-order mixing and the Kerr term (SEP 8).
 
 These closed forms are not part of the model: they are the references against which
 its signs and constants are checked, and the reductions a reader can compare it with.
@@ -57,6 +57,24 @@ and ``P`` at ``w``, so that ``A' = i w / (2 eps0 c n) P e^{-ikz}``:
   ``e_r = x / sqrt(n_r)`` and ``a_r = sqrt(n_r) A_r`` recover the first equation.
 
 All six agree with SEP 8 section 4.11.
+
+The isotropic Kerr term of SEP 8 section 4.10, ``P = eps0 chi3 (E.E) E`` on the real
+three-component field, re-derived on one branch at ``q = 0``. The field is
+``E = Re[e a e^{-i w t}]`` with ``e`` the branch's real equal-flux field and ``a`` its
+amplitude, of axial flux ``I = (1/2) eps0 c |a|^2``:
+
+- *Phasor.* With ``u = e a``, the part of ``(E.E) E`` at ``w`` has the phasor
+  ``(1/4) [(u.u) u^* + 2 (u.u^*) u] = (3/4) |e|^2 |a|^2 a e``, ``e`` being real.
+- *Phase rate.* The branch equation ``a' = i k_z a + i w / (2 eps0 c) e . P`` gives
+  ``a' - i k_z a = i (3 w chi3 |e|^4 / (8 c)) |a|^2 a``, a phase advancing at
+  ``(w / c) n_K I`` with the Kerr index ``n_K = 3 chi3 |e|^4 / (4 eps0 c)``.
+- *Transverse field.* Where ``E`` is normal to ``k``, ``|e|^2 = 1 / n``, and ``n_K``
+  is SEP 8 section 4.10's ``n2 = 3 chi3 / (4 eps0 c n^2)``. On an extraordinary branch
+  ``E`` is tilted by the walk-off ``rho``: the flux is ``n |E|^2 cos^2 rho / (2 Z0)``,
+  so ``|e|^2 = 1 / (n cos^2 rho)`` and ``n_K`` is ``n2`` over ``cos^4 rho``, ``n`` the
+  branch's phase index.
+
+These agree with SEP 8 section 4.10.
 """
 
 import cmath
@@ -65,7 +83,7 @@ import math
 import numpy as np
 from jaxtyping import Complex, Float
 
-from solprop._validation import finite, positive, real_finite, shape
+from solprop._validation import finite, finite_real, positive, real_finite, shape
 from solprop.constants import EPS0, C
 from solprop.crystal.tensor import expand_contracted
 from solprop.exceptions import CrystalError
@@ -74,6 +92,9 @@ __all__ = [
     "branch_coupling",
     "cascading_phase_rate",
     "coupled_wave_derivative",
+    "kerr_index",
+    "kerr_index_transverse",
+    "kerr_phase_rate",
     "opa_gain_coefficient",
     "shg_derivative",
     "shg_undepleted_intensity",
@@ -568,3 +589,150 @@ def branch_coupling(
         for name, given in (("e_3", e_3), ("e_1", e_1), ("e_2", e_2))
     ]
     return float(np.einsum("ijk,i,j,k->", d3, *fields))
+
+
+def kerr_index(chi3: float, *, field: Float[np.ndarray, "3"]) -> float:
+    r"""Return the Kerr index the isotropic Kerr term applies to one branch, m^2/W.
+
+    SEP 8 section 4.10, derived in the module docstring: ``3 chi3 |e|^4 / (4 eps0 c)``
+    for the real equal-flux three-component field ``e`` of a branch at ``q = 0`` (a
+    column of :attr:`~solprop.crystal.branches.ForwardBranches.electric`), so that a
+    wave of axial flux ``I = (1/2) eps0 c |a|^2`` sees the index change ``n_K I``
+    (:func:`kerr_phase_rate`). Where ``e`` is normal to the wave vector it equals
+    :func:`kerr_index_transverse` at the branch's phase index; on an extraordinary
+    branch, whose field is tilted by the walk-off angle ``rho``, it is larger by
+    ``1 / cos^4 rho``.
+
+    Parameters
+    ----------
+    chi3 : float
+        The Kerr coefficient of ``P = eps0 chi3 (E.E) E`` in m^2/V^2, finite and
+        real (either sign).
+    field : numpy.ndarray
+        The branch's equal-flux field ``e``, dimensionless, shape (3,), real, finite.
+
+    Returns
+    -------
+    float
+        The Kerr index in m^2/W.
+
+    Raises
+    ------
+    CrystalError
+        If `chi3` is not a finite real number, or `field` is complex, of another
+        shape or has a non-finite entry.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import kerr_index
+    >>> e = np.array([0.0, 1.0, 0.0]) / np.sqrt(1.5)  # y in an index of 1.5
+    >>> f"{kerr_index(1e-21, field=e):.4e}"  # 3 chi3 / (4 eps0 c 1.5^2)
+    '1.2558e-19'
+    """
+    return _kerr_index(
+        finite_real(chi3, "chi3", CrystalError),
+        real_finite(field, "field", CrystalError, expected=(3,)),
+    )
+
+
+def _kerr_index(chi3: float, e: np.ndarray) -> float:
+    """``3 chi3 |e|^4 / (4 eps0 c)`` of validated arguments, m^2/W."""
+    squared = float(e @ e)
+    return 3.0 * chi3 * squared**2 / (4.0 * EPS0 * C)
+
+
+def kerr_index_transverse(chi3: float, *, index: float) -> float:
+    r"""Return ``n2 = 3 chi3 / (4 eps0 c n^2)``, the Kerr index of a transverse field.
+
+    SEP 8 section 4.10: the self-phase index change ``n2 I`` of a linearly polarised
+    wave of index ``n`` whose field is normal to its wave vector, ``I`` its intensity.
+    It is :func:`kerr_index` of such a wave's equal-flux field, of squared length
+    ``1 / n``; an extraordinary branch's is larger by ``1 / cos^4 rho``.
+
+    Parameters
+    ----------
+    chi3 : float
+        The Kerr coefficient of ``P = eps0 chi3 (E.E) E`` in m^2/V^2, finite and
+        real (either sign).
+    index : float
+        The wave's phase index, finite and positive.
+
+    Returns
+    -------
+    float
+        ``n2`` in m^2/W.
+
+    Raises
+    ------
+    CrystalError
+        If `chi3` is not a finite real number or `index` is not finite and positive.
+
+    Examples
+    --------
+    >>> from solprop.crystal import kerr_index_transverse
+    >>> f"{kerr_index_transverse(1e-21, index=1.5):.4e}"
+    '1.2558e-19'
+    """
+    chi3 = finite_real(chi3, "chi3", CrystalError)
+    index = positive(index, "index", CrystalError)
+    return 3.0 * chi3 / (4.0 * EPS0 * C * index**2)
+
+
+def kerr_phase_rate(
+    chi3: float,
+    *,
+    field: Float[np.ndarray, "3"],
+    intensity: float,
+    omega: float,
+) -> float:
+    r"""Return the self-phase rate of one branch under the isotropic Kerr term, rad/m.
+
+    SEP 8 section 4.10, derived in the module docstring: ``(w / c) n_K I`` with
+    ``n_K`` = :func:`kerr_index` of the branch's equal-flux field ``e`` and ``I`` the
+    axial flux ``(1/2) eps0 c |a|^2`` of the branch amplitude ``a``, not
+    ``(1/2) eps0 c n |E|^2``. Equivalently ``3 w chi3 |e|^4 |a|^2 / (8 c)``. In the
+    optics convention the phase of ``a`` advances at this rate for ``chi3 > 0``. A
+    narrowband limit: a pulse's envelope adds self-steepening of relative order
+    ``1 / (w tau)``.
+
+    Parameters
+    ----------
+    chi3 : float
+        The Kerr coefficient of ``P = eps0 chi3 (E.E) E`` in m^2/V^2, finite and
+        real (either sign).
+    field : numpy.ndarray
+        The branch's equal-flux field ``e``, dimensionless, shape (3,), real, finite.
+    intensity : float
+        The axial flux ``I`` in W/m^2, finite and non-negative.
+    omega : float
+        The wave's angular frequency in rad/s, finite and positive.
+
+    Returns
+    -------
+    float
+        The phase rate ``d arg(a) / dz`` beyond the linear ``k_z``, in rad/m.
+
+    Raises
+    ------
+    CrystalError
+        If `chi3` is not a finite real number, `field` is complex, of another shape
+        or has a non-finite entry, `intensity` is negative or not finite, or `omega`
+        is not finite and positive.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal import kerr_phase_rate
+    >>> e = np.array([0.0, 1.0, 0.0]) / np.sqrt(1.5)
+    >>> rate = kerr_phase_rate(
+    ...     1e-21, field=e, intensity=1e15, omega=2 * np.pi * C / 1030e-9)
+    >>> f"{rate:.4f}"  # rad/m at 1e15 W/m^2 (100 GW/cm^2)
+    '766.0409'
+    """
+    chi3 = finite_real(chi3, "chi3", CrystalError)
+    e = real_finite(field, "field", CrystalError, expected=(3,))
+    intensity = _non_negative(intensity, "intensity")
+    omega = positive(omega, "omega", CrystalError)
+    return omega / C * _kerr_index(chi3, e) * intensity

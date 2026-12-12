@@ -50,6 +50,9 @@ from solprop.crystal import (
     coupled_wave_derivative,
     expand_contracted,
     forward_branches,
+    kerr_index,
+    kerr_index_transverse,
+    kerr_phase_rate,
     opa_gain_coefficient,
     shg_derivative,
     shg_undepleted_intensity,
@@ -820,3 +823,170 @@ def test_limits_refuse_invalid_arguments_by_name() -> None:
         CrystalError, match=r"d_lab must be finite, got nan at index \(0, 0\)"
     ):
         branch_coupling(np.full((3, 6), np.nan), e_3=vector, e_1=vector, e_2=vector)
+
+
+# --- The isotropic Kerr term (SEP 8 sections 4.10 and 4.11) -----------------------
+
+_CHI3 = 1e-20
+"""A Kerr coefficient, m^2/V^2: a test value."""
+
+_KERR_OMEGA = 2.0 * np.pi * C / 1030e-9
+"""A 1030 nm wave, rad/s."""
+
+_N_O, _N_E = 1.7, 1.5
+"""A uniaxial model crystal's ordinary and extraordinary indices, of a birefringence
+that tilts the extraordinary field by about 0.12 rad at 45 degrees."""
+
+
+def _uniaxial_branches(theta: float):
+    """The model crystal's forward branches at q = 0 and the Kerr test frequency.
+
+    Branch 0, the slow one, is ordinary (1.7 above every extraordinary index); branch 1
+    is extraordinary.
+    """
+    frequencies = np.array([_KERR_OMEGA])
+    zero = np.zeros(1)
+    medium = uniaxial_medium(_N_O, _N_E)
+    return forward_branches(
+        medium.permittivity_lab(
+            frequencies, CrystalOrientation.from_wave_normal(theta, 0.0)
+        ),
+        frequencies,
+        zero,
+        zero,
+        separation_margin=_SEPARATION_MARGIN,
+    )
+
+
+def _walk_off(theta: float) -> tuple[float, float]:
+    """The extraordinary index and walk-off angle at ``theta`` from the optic axis.
+
+    In the principal frame ``k = (sin, 0, cos)``, ``D`` is along ``(cos, 0, -sin)`` and
+    ``E = eps^-1 D = (cos / n_o^2, 0, -sin / n_e^2)``: ``E . D = 1 / n^2`` and
+    ``|E x D| = sin cos |1 / n_o^2 - 1 / n_e^2|``, so ``tan rho = (n^2 / 2) sin 2 theta
+    |1 / n_e^2 - 1 / n_o^2|``. ``D`` is transverse, so ``rho`` is also the field's tilt
+    out of the plane normal to ``k``.
+    """
+    inverse = math.cos(theta) ** 2 / _N_O**2 + math.sin(theta) ** 2 / _N_E**2
+    index = 1.0 / math.sqrt(inverse)
+    rho = math.atan(
+        0.5 * index**2 * math.sin(2.0 * theta) * abs(1.0 / _N_E**2 - 1.0 / _N_O**2)
+    )
+    return index, rho
+
+
+def test_kerr_index_of_a_transverse_field_is_the_textbook_n2() -> None:
+    # An isotropic wave of index n: its equal-flux field is a unit vector over sqrt(n)
+    # (flux eps0 c n |E|^2 / 2 = eps0 c |a|^2 / 2), so |e|^4 = 1 / n^2 and both forms
+    # are n2 = 3 chi3 / (4 eps0 c n^2), written out here. Class R: a handful of
+    # roundings each side, 8 eps.
+    for n in (1.0, 1.5, 2.3):
+        written = 3.0 * _CHI3 / (4.0 * EPS0 * C * n**2)
+        for direction in (np.array([1.0, 0.0, 0.0]), np.array([0.6, -0.8, 0.0])):
+            found = kerr_index(_CHI3, field=direction / math.sqrt(n))
+            assert found == pytest.approx(written, rel=gamma(8))
+        assert kerr_index_transverse(_CHI3, index=n) == pytest.approx(
+            written, rel=gamma(8)
+        )
+    # Either sign: a negative chi3 is self-defocusing, and zero is no term.
+    assert kerr_index(-_CHI3, field=np.array([1.0, 0.0, 0.0])) < 0.0
+    assert kerr_index(0.0, field=np.array([1.0, 0.0, 0.0])) == 0.0
+
+
+@pytest.mark.parametrize("theta", [0.3, math.pi / 4, 1.2])
+def test_kerr_index_of_an_extraordinary_branch_grows_as_the_walk_off(
+    theta: float,
+) -> None:
+    # A tilted uniaxial crystal at q = 0: the extraordinary branch's equal-flux field
+    # carries E_z, tilted by the walk-off rho out of the transverse plane. Its axial
+    # flux is |S| cos rho with |S| = n |E|^2 cos rho / (2 Z0) (only E's component
+    # normal to k makes H), so |e|^2 = 1 / (n cos^2 rho) and the Kerr index is the
+    # transverse value with the branch's phase index over cos^4 rho. The ordinary
+    # branch is transverse and the two forms agree. The branches come from the
+    # crystal package's root solve, the reference from the closed forms above.
+    # Class R on the closed forms; the root solve's eigenvectors carry a few hundred
+    # eps (normalised products of 3 x 3 eigenproblem roundings): 1e-13 relative,
+    # measured below 2e-15 on every comparison.
+    index, rho = _walk_off(theta)
+    branches = _uniaxial_branches(theta)
+    fields = branches.electric[0]
+    n_found = branches.k_z[0] * C / _KERR_OMEGA
+    assert n_found[0] == pytest.approx(_N_O, rel=1e-13)
+    assert n_found[1] == pytest.approx(index, rel=1e-13)
+    # The ordinary field is transverse; the extraordinary one tilted by rho.
+    assert abs(fields[2, 0]) <= 1e-15
+    tilt = math.asin(abs(fields[2, 1]) / float(np.linalg.norm(fields[:, 1])))
+    assert tilt == pytest.approx(rho, rel=1e-13)
+    ordinary = kerr_index(_CHI3, field=fields[:, 0])
+    assert ordinary == pytest.approx(
+        kerr_index_transverse(_CHI3, index=_N_O), rel=1e-13
+    )
+    extraordinary = kerr_index(_CHI3, field=fields[:, 1])
+    assert extraordinary == pytest.approx(
+        kerr_index_transverse(_CHI3, index=index) / math.cos(rho) ** 4, rel=1e-13
+    )
+    # The transverse components alone make the transverse value, short by cos^4 rho:
+    # what a Kerr term on E_x and E_y alone would apply. The 1e-13 of each index
+    # over the difference, 1 / cos^4 rho - 1 >= 0.024 here: 1e-11 (measured 7e-15).
+    transverse = fields[:, 1].copy()
+    transverse[2] = 0.0
+    assert extraordinary / kerr_index(_CHI3, field=transverse) - 1.0 == pytest.approx(
+        1.0 / math.cos(rho) ** 4 - 1.0, rel=1e-11
+    )
+
+
+@pytest.mark.parametrize("theta", [0.3, math.pi / 4])
+def test_kerr_phase_rate_is_the_projected_cubic_of_one_wave(theta: float) -> None:
+    # The rate derived anew from the propagation equation of SEP 8 section 4.4,
+    # a' = i k_z a + (i w / (2 eps0 c)) e . P~ (optics convention), with the cubic
+    # formed on time samples of E = e Re[a exp(-i w t)] over one period and its
+    # phasor at w taken by a sum: P~ = (2 / N) sum_m P(t_m) exp(+i w t_m), exact for
+    # N > 6 (the cubic reaches 3 w). The phasor of (E.E) E at w is (3/4) |e|^2 |a|^2 a
+    # e, so a' / a - i k_z = i (3 w chi3 |e|^4 / (8 c)) |a|^2: a phase rate, which with
+    # I = eps0 c |a|^2 / 2 is (w / c) kerr_index I. Both branches of the crystal at
+    # two angles (the extraordinary field has E_z at each); a complex amplitude with
+    # a phase of 0.7 rad, so that a conjugated phasor would show. Class R: the sum
+    # over N = 16 samples of products of a few roundings each, 64 eps relative
+    # (measured below 1 eps).
+    samples = 16
+    t = np.arange(samples) * (2.0 * np.pi / _KERR_OMEGA) / samples
+    amplitude = 3e8 * np.exp(0.7j)
+    intensity = 0.5 * EPS0 * C * abs(amplitude) ** 2
+    for column in range(2):
+        e = _uniaxial_branches(theta).electric[0, :, column]
+        field = e[:, None] * np.real(amplitude * np.exp(-1j * _KERR_OMEGA * t))
+        cubic = EPS0 * _CHI3 * np.sum(field * field, axis=0) * field
+        phasor = (2.0 / samples) * np.sum(cubic * np.exp(1j * _KERR_OMEGA * t), axis=1)
+        derivative = 1j * _KERR_OMEGA / (2.0 * EPS0 * C) * (e @ phasor)
+        ratio = derivative / amplitude
+        rate = kerr_phase_rate(_CHI3, field=e, intensity=intensity, omega=_KERR_OMEGA)
+        assert rate > 0.0  # self-focusing: the phase advances for chi3 > 0
+        assert abs(ratio.real) <= gamma(64) * rate
+        assert ratio.imag == pytest.approx(rate, rel=gamma(64))
+
+
+def test_kerr_limits_refuse_invalid_arguments_by_name() -> None:
+    field = np.array([1.0, 0.0, 0.0])
+    good = {"field": field, "intensity": 1e14, "omega": _KERR_OMEGA}
+    for chi3 in (np.nan, np.inf, True, 1e-20 + 0j):
+        with pytest.raises(CrystalError, match="chi3 must be finite and real"):
+            unchecked(kerr_index)(chi3, field=field)
+        with pytest.raises(CrystalError, match="chi3 must be finite and real"):
+            unchecked(kerr_index_transverse)(chi3, index=1.5)
+        with pytest.raises(CrystalError, match="chi3 must be finite and real"):
+            unchecked(kerr_phase_rate)(chi3, **good)
+    with pytest.raises(CrystalError, match="field must have shape"):
+        unchecked(kerr_index)(_CHI3, field=np.ones(2))
+    with pytest.raises(CrystalError, match="field must be finite"):
+        kerr_index(_CHI3, field=np.array([0.0, np.nan, 0.0]))
+    with pytest.raises(CrystalError, match="field must be real"):
+        unchecked(kerr_phase_rate)(_CHI3, **{**good, "field": field + 1e-3j})
+    for index in (0.0, -1.5, np.nan):
+        with pytest.raises(CrystalError, match="index"):
+            kerr_index_transverse(_CHI3, index=index)
+    for intensity in (-1.0, np.inf):
+        with pytest.raises(CrystalError, match="intensity"):
+            kerr_phase_rate(_CHI3, **{**good, "intensity": intensity})
+    for omega in (0.0, -1.0, np.nan):
+        with pytest.raises(CrystalError, match="omega"):
+            kerr_phase_rate(_CHI3, **{**good, "omega": omega})

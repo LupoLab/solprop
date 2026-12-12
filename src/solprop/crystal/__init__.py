@@ -70,7 +70,10 @@ object that is not a medium, an orientation or a table of branches) may raise
   :func:`~solprop.crystal.limits.shg_undepleted_intensity`, the parametric gain
   :func:`~solprop.crystal.limits.opa_gain_coefficient`, the cascaded phase
   :func:`~solprop.crystal.limits.cascading_phase_rate` and the general
-  :func:`~solprop.crystal.limits.branch_coupling`.
+  :func:`~solprop.crystal.limits.branch_coupling`; and of section 4.10's isotropic Kerr
+  term, the Kerr index of a branch :func:`~solprop.crystal.limits.kerr_index`, its
+  transverse value :func:`~solprop.crystal.limits.kerr_index_transverse` and the
+  self-phase rate :func:`~solprop.crystal.limits.kerr_phase_rate`.
 - **The phase matching**: :mod:`~solprop.crystal.phase_matching`,
   :func:`~solprop.crystal.phase_matching.crystal_phase_matching`, the angles at which a
   collinear three-wave process is phase matched
@@ -126,6 +129,9 @@ from solprop.crystal.limits import (
     branch_coupling,
     cascading_phase_rate,
     coupled_wave_derivative,
+    kerr_index,
+    kerr_index_transverse,
+    kerr_phase_rate,
     opa_gain_coefficient,
     shg_derivative,
     shg_undepleted_intensity,
@@ -195,6 +201,9 @@ __all__ = [
     "expand_contracted",
     "forward_branches",
     "frame_group_delay",
+    "kerr_index",
+    "kerr_index_transverse",
+    "kerr_phase_rate",
     "kleinman_defect",
     "label_rule",
     "laboratory_permittivity",
