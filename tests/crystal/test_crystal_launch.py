@@ -135,6 +135,19 @@ def test_crystal_launch_members_and_labels():
         _ = both + 1  # pyright: ignore[reportOperatorIssue]
 
 
+def test_crystal_launch_fields_reads_jones_given_as_an_iterator_once():
+    # A generator is read once and kept as its values; a spent one is refused with
+    # what it held.
+    launch = unchecked(CrystalLaunch.fields.__func__)(
+        CrystalLaunch, PULSE, jones=(value for value in (0.6, 0.8j))
+    )
+    assert launch.members[0].jones == (0.6, 0.8j)
+    with pytest.raises(CrystalError, match=r"two numbers, got \(1\.0,\)"):
+        unchecked(CrystalLaunch.fields.__func__)(
+            CrystalLaunch, PULSE, jones=iter((1.0,))
+        )
+
+
 @pytest.mark.parametrize("jones", [1.0, ("x", "y"), (1.0, 0.0, 0.0), (True, False)])
 def test_crystal_launch_fields_refuses_jones_that_is_not_two_numbers(jones):
     # Past the test session's type hook, as production runs: a scalar, strings, three

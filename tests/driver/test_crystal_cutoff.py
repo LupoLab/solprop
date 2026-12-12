@@ -158,6 +158,42 @@ def test_cutoff_fraction_for_angle_takes_any_real_angle():
     )
 
 
+def test_cutoff_fraction_for_angle_takes_any_integer_sample_count():
+    # A numpy integer is a sample count like any other: the same fraction as for the
+    # Python int. Past the session's annotation hook, as production calls it.
+    fraction = unchecked(cutoff_fraction_for_angle)(
+        MEDIUM, GRID, 0.3, n_band_samples=np.int64(16)
+    )
+    assert fraction == cutoff_fraction_for_angle(MEDIUM, GRID, 0.3, n_band_samples=16)
+
+
+@pytest.mark.parametrize(
+    ("keywords", "parameter"),
+    [
+        ({"medium": None}, "medium"),
+        ({"orientation": (0.4, 0.0)}, "orientation"),
+        ({"thresholds": None}, "thresholds"),
+    ],
+)
+def test_cone_report_refuses_an_input_of_another_type(keywords, parameter):
+    # Refused by name before any attribute is read, as cutoff_fraction_for_angle
+    # refuses, past the session's type hook.
+    arguments = {
+        "medium": MEDIUM,
+        "orientation": ORIENTATION,
+        "thresholds": TEST_THRESHOLDS,
+    } | keywords
+    with pytest.raises(DriverError, match=f"{parameter} must be a Crystal") as refused:
+        unchecked(cone_report)(
+            arguments["medium"],
+            arguments["orientation"],
+            GRID,
+            LineGrid(64e-6, 64),
+            thresholds=arguments["thresholds"],
+        )
+    assert refused.value.parameter == parameter
+
+
 def _type_one_case():
     """Uniaxial 1.66 / 1.55 with its optic axis 29 deg from z, dispersionless."""
     medium = uniaxial_medium(1.66, 1.55)

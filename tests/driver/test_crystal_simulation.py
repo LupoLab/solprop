@@ -69,6 +69,7 @@ from solprop.exceptions import (
     CrystalError,
     DriverError,
     PlaneNormalRequiredError,
+    PulseError,
 )
 from solprop.grid import (
     EnvelopeGrid,
@@ -610,6 +611,14 @@ def test_from_crystal_refuses_an_input_of_the_wrong_type(
         _unchecked_body(**{keyword: value})
     assert refused.value.parameter == keyword
     assert type(value).__name__ in str(refused.value)
+
+
+def test_from_crystal_lets_a_tilt_reaching_the_band_escape_as_a_pulse_error():
+    # The launch's own PulseError, as SpatialPulse raises it, reaches the caller
+    # unconverted, as on the free-space route: the documented type.
+    steep = CrystalLaunch.ordinary(_beam("line", tilt=(0.5, 0.0)))
+    with pytest.raises(PulseError, match=r"tilt of 0\.5 rad in x reaches"):
+        _simulation("line", steep)
 
 
 def test_from_crystal_takes_a_launch_budget_of_any_real_type():
@@ -1242,15 +1251,8 @@ def test_absorber_false_in_the_settings_is_refused(kind):
     )
 
 
-@pytest.mark.parametrize(
-    "kind",
-    [
-        "line",
-        # Medium: two Cartesian builds (5.3 s measured); the resolution does not
-        # depend on the kind, and the line covers the run.
-        pytest.param("cartesian", marks=pytest.mark.medium),
-    ],
-)
+@pytest.mark.medium  # two builds and a run: 2.0 s on the line, 5.1 s Cartesian
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
 def test_spatial_absorber_false_in_the_settings_equals_the_keyword(kind):
     # spatial_absorber=False is a value of the settings' field, and written there
     # switches the transverse boundary off as the keyword does: the same hash,

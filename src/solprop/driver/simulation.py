@@ -2365,7 +2365,7 @@ class Simulation(Displayed):
 
         Raises
         ------
-        DriverError, TranslationError, CrystalError
+        DriverError, TranslationError, CrystalError, PulseError
             As :func:`solprop.driver.routes.crystal.from_crystal_body`.
 
         Examples

@@ -447,14 +447,20 @@ class CrystalLaunch(Displayed):
             )
             raise CrystalError(msg)
         else:
-            if _two_components(jones) is None:
+            # Read once: an iterator given as jones is spent by its first reading.
+            values: object = (
+                tuple(cast("Iterable[object]", jones))
+                if isinstance(jones, Iterable) and not isinstance(jones, str | bytes)
+                else jones
+            )
+            if _two_components(values) is None:
                 msg = (
                     "jones must hold the two (x, y) components of the polarisation, "
-                    f"two numbers, got {jones!r}"
+                    f"two numbers, got {values!r}"
                 )
                 raise CrystalError(msg)
             # Kept as given: the member's record shows the caller's values.
-            vector = cast("tuple[complex, complex]", tuple(jones))
+            vector = cast("tuple[complex, complex]", values)
         return cls((LaunchMember(beam, None, vector),))
 
     def __add__(self, other: "CrystalLaunch") -> "CrystalLaunch":

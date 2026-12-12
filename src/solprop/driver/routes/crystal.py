@@ -378,6 +378,10 @@ def cone_report(
 
     Raises
     ------
+    DriverError
+        If `medium` is not a :class:`~solprop.crystal.medium.CrystalMedium`,
+        `orientation` not a :class:`~solprop.crystal.medium.CrystalOrientation` or
+        `thresholds` not a :class:`~solprop.crystal.thresholds.CrystalThresholds`.
     CrystalError
         If the crystal is isotropic at a band sample (every direction is an optic
         axis), or the band is outside a model's range.
@@ -413,6 +417,19 @@ def cone_report(
     >>> round(report.cutoff_to_clear, 3), round(report.spacing_to_clear[0] * 1e6, 2)
     (1.49, 2.81)
     """
+    _refuse_medium(medium)
+    if not isinstance(orientation, CrystalOrientation):
+        msg = (
+            "orientation must be a CrystalOrientation, got "
+            f"{type(orientation).__name__}: {orientation!r}"
+        )
+        raise DriverError(msg, parameter="orientation")
+    if not isinstance(thresholds, CrystalThresholds):
+        msg = (
+            "thresholds must be a CrystalThresholds, got "
+            f"{type(thresholds).__name__}: {thresholds!r}"
+        )
+        raise DriverError(msg, parameter="thresholds")
     band, n_low, n_high = _band_indices(medium, grid, thresholds.n_band_samples)
     omega_low = float(band[0])
     cone = degeneracy_cone(
@@ -452,6 +469,13 @@ def cone_report(
         least_normal_index=least_normal,
         branch_reach=_branch_reach(normal, thresholds.cutoff_fraction),
     )
+
+
+def _refuse_medium(medium: object) -> None:
+    """Refuse, by name, a `medium` that is not a CrystalMedium."""
+    if not isinstance(medium, CrystalMedium):
+        msg = f"medium must be a CrystalMedium, got {type(medium).__name__}: {medium!r}"
+        raise DriverError(msg, parameter="medium")
 
 
 def _normal_indices(
@@ -568,9 +592,7 @@ def cutoff_fraction_for_angle(
     >>> round(fraction, 6), round(1.66 * math.cos(0.45), 6)
     (1.494742, 1.494742)
     """
-    if not isinstance(medium, CrystalMedium):
-        msg = f"medium must be a CrystalMedium, got {type(medium).__name__}: {medium!r}"
-        raise DriverError(msg, parameter="medium")
+    _refuse_medium(medium)
     if orientation is not None and not isinstance(orientation, CrystalOrientation):
         msg = (
             "orientation must be a CrystalOrientation or None, got "
@@ -587,13 +609,13 @@ def cutoff_fraction_for_angle(
         raise DriverError(msg, parameter="max_angle")
     if (
         isinstance(n_band_samples, bool)
-        or not isinstance(n_band_samples, int)
+        or not isinstance(n_band_samples, numbers.Integral)
         or n_band_samples < 2
     ):
         msg = f"n_band_samples must be an integer of at least 2, got {n_band_samples!r}"
         raise DriverError(msg, parameter="n_band_samples")
     # The band and indices cone_report and degeneracy_cone take.
-    band, _, n_high = _band_indices(medium, grid, n_band_samples)
+    band, _, n_high = _band_indices(medium, grid, int(n_band_samples))
     fraction = n_high * math.cos(float(max_angle))
     if orientation is not None:
         least = float(np.min(_normal_indices(medium, orientation, band)))
@@ -1689,6 +1711,9 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`, but for an optic axis
         inside the cone, which is re-raised as a DriverError with its remedies.
+    PulseError
+        As :func:`~solprop.translate.crystal_launch.crystal_launch_state`: a tilt
+        that reaches the grid's transverse band, among others.
     """
     _refuse_input_types(
         {
