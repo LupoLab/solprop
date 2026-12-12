@@ -190,6 +190,9 @@ reported energy of light there is not exactly conserved. The two quantities diff
 the fraction $1/\cos\theta-1$ of that light's flux at angle $\theta$; how much the two
 terms exchange over a length is not bounded.
 
+The aperture, its angle and what it conserves are set out in
+[SEP 59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md).
+
 For $\Re q\le0$ the column is evanescent, and the declared numerical model uses the
 attenuation `min(abs(Im(sqrt(q))), 200)` in m⁻¹ and the clamped prefactor `-i*omega/2`.
 The value 200 m⁻¹ is a numerical choice that keeps evanescent columns bounded; it is not

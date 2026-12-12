@@ -1,4 +1,5 @@
-An envelope grid built without third harmonic is oversampled by default: `ffac` is 4
+An envelope grid built without third harmonic is oversampled by default (SEP 59):
+`ffac` is 4
 (`solprop.grid.ENVELOPE_FFAC`) where it was 2, and its coarse grid, which holds the
 state, is cropped from a fine grid twice its size, the path `thg=True` grids already
 take. A cubic response's products of the active band `[a, b]` reach `[2a - b, 2b - a]`;

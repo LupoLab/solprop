@@ -74,7 +74,8 @@ Four conventions change what the numbers mean:
 - **The free-space nonlinear source stops at a nonlinear aperture.** solprop switches the
   source off smoothly beyond 45° from the axis by default, where Luna.jl keeps the exact
   $1/\operatorname{Re}k_z$ on every propagating column; `nonlinear_aperture=math.pi / 2`
-  restores it ([the nonlinear aperture](../free-space/model.md#exact-longitudinal-operator)).
+  restores it ([the nonlinear aperture](../free-space/model.md#exact-longitudinal-operator);
+  [SEP 59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md)).
 - **The unrotated `HE_1m` mode is polarised along x**; Luna's is polarised along y. The
   two are the two members of the degenerate pair, a quarter turn apart
   ($\phi_\text{solprop} = \pi/(2n) - \phi_\text{Luna}$ for a family of order $n$).
@@ -286,7 +287,7 @@ error.
   ([building an envelope grid](../setup/grids.md#building-an-envelope-grid)). Luna's
   envelope grid takes `ffac = 2`, with coincident coarse and fine grids, on which a
   spectrum that fills the window aliases its Kerr products into it. `ffac=2` reproduces
-  Luna's grid.
+  Luna's grid ([SEP 59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md)).
 - **Ionisation rate tables** are uniform in $\log E$ and refined to a tolerance (Luna's
   $2^{16}$ uniform samples reach about 1 %); above the table the last value is held
   (Luna raises mid-propagation).
