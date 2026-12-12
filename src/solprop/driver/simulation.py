@@ -115,6 +115,7 @@ from solprop.driver.routes.spatial import (
     _planar_medium,
     _rechecked,
     _refuse_pending_check,
+    _refuse_plane_wave,
     _selected_medium,
     _selected_planar,
     _transverse_specification,
@@ -441,6 +442,7 @@ class Simulation(Displayed):
         materials: MaterialSelection | None = None,
     ) -> None:
         """Adopt the physics objects and the settings; translate nothing yet."""
+        _refuse_plane_wave(spatial_grid, "spatial_grid")
         _check_selection_carrier(materials, grid.reference_wavelength)
         self._base_grid = grid
         declared = tuple(responses)
