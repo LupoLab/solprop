@@ -22,6 +22,8 @@ the backend's pass:
   node, and :func:`coarse_analytic` the kernel-convention analytic signal of spectra on
   the coarse samples;
 - :func:`peak_amplitude` and :func:`peak_ratio` read that signal at the pulse peak;
+- :func:`optics_signal` is the analytic signal of a stored (optics-convention)
+  spectrum, and :func:`optics_spectrum` its inverse;
 - :func:`centroid` and :func:`second_moment` are a branch's energy-weighted moments
   over the transverse nodes;
 - :func:`energy` is the equal-flux energy of SEP 8 section 4.4.
@@ -111,6 +113,8 @@ __all__ = [
     "mixed_medium",
     "mixed_mismatch_o",
     "nonlinear_grid",
+    "optics_signal",
+    "optics_spectrum",
     "peak_amplitude",
     "peak_ratio",
     "periodic_pulse",
@@ -473,6 +477,35 @@ def branch_signal(
     fine[:, grid.crop_index] = values
     real = np.fft.irfft(fine, grid.n_to, axis=-1) * grid.pad_scale
     return np.conj(scipy.signal.hilbert(real, axis=-1))
+
+
+def optics_signal(spectrum: np.ndarray, grid: FieldGrid) -> np.ndarray:
+    """The optics-convention analytic signal of optics-convention spectra, V/m.
+
+    `spectrum` ``(..., n_omega)`` as ``/field`` stores it (``(-1)^k`` times the
+    conjugate of the kernel's raw transform: phase origin at the window's centre);
+    the result ``(..., n_to)`` on ``grid.t_fine`` (centred), ``psi(t) = (2 / n_t)
+    sum_k S_k exp(-i omega_k t)``, so that the real field is ``Re psi`` wherever the
+    zero and Nyquist bins are empty. Written from the convention alone: it never
+    passes through the kernel's conjugate.
+    """
+    full = np.zeros((*spectrum.shape[:-1], grid.n_to), dtype=complex)
+    full[..., grid.crop_index] = spectrum
+    # exp(-i omega_k (t_m - T/2)) = (-1)^k exp(-2 pi i k m / n_to): numpy's forward
+    # transform, sample m = n_to / 2 at t = 0.
+    centre = (-1.0) ** np.arange(grid.n_to)
+    return (2.0 / grid.n_t) * np.fft.fft(full * centre, axis=-1)
+
+
+def optics_spectrum(signal: np.ndarray, grid: FieldGrid) -> np.ndarray:
+    """The inverse of :func:`optics_signal`: the coarse optics spectrum of a signal.
+
+    ``S_k = (n_t / 2) (-1)^k ifft(psi)[k]`` at the coarse bins; exact for a signal of
+    positive frequencies inside the coarse grid's bins.
+    """
+    centre = (-1.0) ** np.arange(grid.n_to)
+    full = (grid.n_t / 2.0) * centre * np.fft.ifft(signal, axis=-1)
+    return full[..., grid.crop_index]
 
 
 def peak_amplitude(
