@@ -431,7 +431,11 @@ def collect_crystal(
     :func:`magnetic_field_map`, and sum the cycle-averaged axial flux
     ``S_c(t) = Re(E_x H_y* - E_y H_x*) / 2`` over the columns with the column weights
     (transverse Parseval; section 6.5 note 1). No transverse transform is taken. Each
-    is a peak over the grid's ``n_t`` time samples, in W/m^2, W/m or W by kind:
+    is a peak over the grid's ``n_t`` time samples, in W/m^2, W/m or W by kind. A
+    peak between two samples is underestimated: for a Gaussian of intensity FWHM
+    ``tau`` whose peak lies ``delta <= dt / 2`` from the nearest sample, by the
+    relative amount ``1 - exp(-4 ln2 delta^2 / tau^2) <= 4 ln2 delta^2 / tau^2``;
+    ``peak_intensity`` and ``on_axis_intensity`` are sampled the same way.
 
     - ``peak_power_total``, ``()``: the peak of ``sum_c w_c S_c(t)`` of both
       branches' fields together, the cross-branch and cross-frequency flux included;
@@ -469,8 +473,8 @@ def collect_crystal(
     Memory (:mod:`tracemalloc`, a 16 x 8 grid of 129 bins and 256 time samples):
 
     - ``energy`` is :func:`crystal_energy` on the whole state, for bit-for-bit
-      agreement with it: about 23 B per sample (1.5 times the state) at a chunk of
-      16 columns;
+      agreement with it: 1.38 times the state asked alone, whatever the chunk, when
+      the chunked pass below is skipped;
     - the other whole-plane statistics are chunked: 0.26 times the state at a chunk of
       16 columns, a few real arrays of the chunk's size;
     - the time-domain statistics hold, per column of a chunk, four complex signals of
@@ -627,6 +631,8 @@ def _whole_plane(
         return {}
     conversion = 0.5 * EPS0 * C
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    if wanted == {"energy"}:
+        return {"energy": np.asarray(crystal_energy(state, tables, weights))}
     regions = spec.spectral_regions if "region_spectrum" in wanted else np.zeros((0, 4))
     # sum_c w_c |a_j|^2 per branch and bin, and per region and bin over both branches.
     branches = np.zeros((2, grid.n_omega))
@@ -708,7 +714,9 @@ def _time_domain(
         # one branch at a time: a chunk holds four of its columns' signals at most.
         for e_component, h_component, half in ((0, 1, 0.5), (1, 0, -0.5)):
             pair = (electric[:, e_component], magnetic[:, h_component])
-            summed = [np.zeros((len(amplitudes), grid.n_t), np.complex128)] * 2
+            summed = [
+                np.zeros((len(amplitudes), grid.n_t), np.complex128) for _ in range(2)
+            ]
             for branch in (0, 1):
                 e_t, h_t = (
                     analytic_field(grid, table[:, branch] * amplitudes[:, branch])

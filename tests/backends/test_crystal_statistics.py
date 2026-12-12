@@ -694,6 +694,19 @@ def test_crystal_peak_power_total_matches_a_direct_synthesis(name):
     # the biaxial one, where the total is not the branches' sum.
     cross = abs(peak - float(np.max(branch_flux.sum(axis=0))))
     assert (cross > 1e3 * bound) if exchanged else (cross <= bound)
+    # Temporal Parseval ties the reference's normalisation, doubling and H signs to
+    # the energy: dt sum_t of the doubled half-spectrum's flux is sum_b w_b
+    # Re(E_b H_b*) / 2 (interior weight 4 dt / n_t; the end bins are empty), and at
+    # one omega and q the cross-branch flux cancels, so it is the equal-flux energy.
+    energies = _collect(problem, StatsSpec(names=("energy", "branch_energy")), state)
+    energy = float(energies["energy"])
+    parseval = fft_bound(GRID.n_t) + gamma(64) * conditioning
+    assert abs(GRID.dt * float(np.sum(total_flux)) - energy) <= parseval * energy
+    branch_energy = energies["branch_energy"]
+    integrated = GRID.dt * np.sum(branch_flux, axis=1)
+    assert np.all(np.abs(integrated - branch_energy) <= parseval * branch_energy)
+    diagonal = _CONVERSION * (weight @ np.sum(np.abs(_analytic(state)) ** 2, axis=1))
+    assert abs(GRID.dt * float(np.sum(diagonal)) - energy) <= parseval * energy
     # Transverse Parseval: the flux of the real-space analytic field at the nodes,
     # integrated over the window (the kernel's inverse transverse transform divides
     # by the node count), against the column sum.
@@ -816,9 +829,12 @@ def test_crystal_power_units_by_kind():
     # cos(omega t - phase), whose analytic signal is F exp(-2 ln2 t^2 / fwhm^2)
     # exp(-i (omega t - phase)) up to the envelope spectrum's reach below zero
     # frequency, exp(-(omega fwhm)^2 / (8 ln2)) ~ 1e-190 here: the peak is F, at
-    # t = 0, which is a sample of the window. 1C's launch-energy check holds it at
-    # 1e-10: at 16 fs the envelope falls to 1e-12 of F at the window's edges and the
-    # spectrum to 1e-36 at the band's long edge; the rest is rounding.
+    # t = 0, which is a sample of the window. The launch-energy check of
+    # test_crystal_admission.py holds it at 1e-10; here the leading terms are bound:
+    # the envelope's truncation at the window's edges (its value there, in amplitude,
+    # so twice that in intensity; the spectrum at the band's long edge, 1e-36, is
+    # below it), one FFT round trip, and the eigen-rounding of E x H against the
+    # equal flux eps0 c / 2.
     peak_field = 1e8
     launch = quasi_cw_launch(
         branch=0, wavelength=WAVELENGTH, fwhm=16e-15, peak_field=peak_field, phase=0.7
@@ -829,7 +845,10 @@ def test_crystal_power_units_by_kind():
     spec = StatsSpec(names=("peak_power_total",))
     found = float(_collect(plane, spec, state)["peak_power_total"])
     intensity = 0.5 * EPS0 * C * peak_field**2
-    assert found == pytest.approx(intensity, rel=1e-10, abs=0.0)
+    edge = math.exp(-2.0 * math.log(2.0) * (GRID.n_t * GRID.dt / 2) ** 2 / 16e-15**2)
+    _, _, conditioning = _solved_fields(plane, state)
+    units = 2.0 * edge + fft_bound(GRID.n_t) + gamma(64) * conditioning
+    assert abs(found - intensity) <= units * intensity
     # The same amplitudes in the line's q = 0 column alone: times its width, W/m.
     line, _ = make_crystal_problem("line")
     line_tables = _tables(line)
@@ -942,6 +961,13 @@ def test_crystal_peak_intensity_matches_real_space_synthesis(name):
     bound = (fft_bound(size) + gamma(64) * conditioning) * peak
     assert abs(float(values["peak_intensity"]) - peak) <= bound
     assert values["peak_intensity"].shape == ()
+    # Temporal and transverse Parseval: dt dA times the sum of S_z over times and
+    # nodes is the equal-flux energy (the inverse transform divides by the node
+    # count, which the column weight dA / n carries).
+    area = float(space.x[1] - space.x[0]) * float(space.y[1] - space.y[0])
+    energy = float(_collect(problem, StatsSpec(names=("energy",)), state)["energy"])
+    integrated = GRID.dt * area * float(np.sum(flux))
+    assert abs(integrated - energy) <= (bound / peak) * energy
     # The column chunk changes the order of the sums alone.
     for chunk in (1, state.shape[0]):
         again = _collect(problem, spec, state, node_chunk=chunk)
