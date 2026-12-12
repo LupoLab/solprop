@@ -1663,7 +1663,9 @@ acceptance. State on 2026-12-08:
     two runs differ there and gives no size. The narrow-band form is the scored
     one. Its criterion as written before the run added a term to the
     proposal's, the fifth-order share of the atom's current, and that term was
-    replaced after the result (below).
+    replaced after the result (below). The maintainer has since ruled that the
+    difference is a result of the model and not a failure, and that the
+    criterion asked for an agreement the design does not intend (below).
   - *Check 4 for the complement has another form and tolerance than the
     proposal's.* The proposal asks that the run with the atom's current zeroed
     equal a Kerr-only run with $1-r$ of the coefficient to rounding, with the
@@ -1753,7 +1755,9 @@ acceptance. State on 2026-12-08:
     Runs: Kerr only ($K$), the complement ($C$), the complement with the atom's
     current replaced by zero ($C_0$), and the linear exit $L$. The unit is the Kerr
     effect $|K-L|$ at the exit, which is $3.2\times10^{-3}$ of the field.
-  - *Check 5 does not meet its criterion.* Measured: $|C-K|/|K-L|=0.106$.
+  - *Check 5 does not meet its criterion as written, and the maintainer rules
+    the difference a result* (the last item here). Measured:
+    $|C-K|/|K-L|=0.106$.
     - The proposal's criterion is the controller's tolerance plus the residual
       of the fit that gives $r$, $7\times10^{-3}$ of the Kerr term. Against it
       the check fails by a factor of fifteen.
@@ -1791,8 +1795,21 @@ acceptance. State on 2026-12-08:
     to measurements in section 4.7 (1484 atomic units) the complement's third
     harmonic is 3% low and optmat's constant is 15% low, so at the third
     harmonic the Kerr-only run is the less accurate of the two that the check
-    compares. Whether the criterion is restated for the pump's band is for the
-    maintainers; nothing was changed to make the check pass.
+    compares. Nothing was changed to make the check pass.
+    - *The maintainer's ruling, 12 December 2026:* this is a result and not a
+      failure. A larger response at the third harmonic than optmat's Kerr term
+      gives is expected of the atom's model and is part of why the complement
+      was made: the measured response in the ultraviolet is larger than that
+      term predicts (section 4.7, where the fit to measurements has 1484
+      atomic units for the third harmonic of 800 nm against the constant's
+      1258). The criterion asked the two runs to agree over the whole band,
+      which the design does not intend. The number against the criterion as
+      written stays in this record. The part of the check that the design does
+      intend is the agreement at the pump, $7.1\times10^{-3}$ of the Kerr
+      effect against a fit residual of $7.0\times10^{-3}$. It is reported and
+      not scored, since no criterion for the pump's band was written before the
+      run. A form of the check for the pump's band, with its tolerance written
+      first, is carried to Phase 3.
   - *Check 4 passes in the form that was run* (deviations). Written before the run:
     $|(C_0-L)-(1-r)(K-L)|/|K-L|\le|K-L|/|L|+2\times10^{-3}$ (the second order
     in the Kerr coefficient, and the pulse's content in the tapers) plus the
@@ -1866,7 +1883,8 @@ acceptance. State on 2026-12-08:
 - **Handoff:** Phase 3 has a draft of the band rule on a branch from this one,
   with the model's first line measured on the provider: 11.94 eV with measured
   thresholds and 12.21 eV with Hartree-Fock ones. Check 8 with an installed
-  provider and check 14 for the complement are carried to it.
+  provider, check 14 for the complement and check 5 in a form for the pump's
+  band are carried to it.
 
 ## Part III — History
 
@@ -1985,6 +2003,12 @@ acceptance. State on 2026-12-08:
   and not the assembled source, and checks 4 and 5 were not run for the cubic
   replacement: each is now a recorded deviation. The tests' copy of the
   provider's presets follows their move to a largest angular momentum of 30.
+- 2026-12-12: the maintainer ruled on check 5 of Phase 2. The larger third
+  harmonic with the complement is a result of the model and not a failure:
+  the criterion asked for agreement with optmat's Kerr term over the whole
+  band, which the design does not intend. The record keeps the number against
+  the criterion as written, and a form of the check for the pump's band is
+  carried to Phase 3.
 
 ### AI review — 2026-12-06 — Opus 5.5
 

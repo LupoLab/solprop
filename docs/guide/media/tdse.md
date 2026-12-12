@@ -641,9 +641,9 @@ a small basis (SEP 56, Phase 2). With the atom's current set to zero the run sho
 agrees with the Kerr-only run at the pump to 0.7% of the Kerr effect, and its third
 harmonic is 16% larger in field. That is near what the single-atom numbers above
 give, where the third harmonic of 800 nm has 1438 atomic units against the 1258 of
-optmat's constant (14% more) and the fit to measurements has 1484. A check that
-asked the two runs to agree over the whole band therefore did not pass, and nothing
-was changed to make it pass. No longer propagation with this policy is reported.
+optmat's constant (14% more) and the fit to measurements has 1484. The larger
+third harmonic is the model's dispersion of the third order, which this policy is
+meant to keep. No longer propagation with this policy is reported.
 
 The ratio above belongs to those presets and to a reference wavelength of 800 nm,
 and solprop checks neither. A consistency diagnostic that measures $r$ and compares
