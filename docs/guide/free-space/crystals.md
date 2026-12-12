@@ -42,7 +42,7 @@ The transverse grid sets the geometry and the measure of every energy:
 | {py:class}`~solprop.grid.FreeGrid` | $(q_x, q_y)$ | J | W |
 
 The time axis is a field grid ({py:class}`~solprop.grid.FieldGrid`); an envelope grid is
-refused, and waits for SEP 8's Phase 2.
+refused, and waits for a later part of SEP 8's Phase 2.
 
 The run's moving frame, {py:class}`~solprop.crystal.frame.CrystalFrame`, is the group
 delay per length of a branch at a wavelength, `CrystalFrame.branch(label,
@@ -205,7 +205,12 @@ angle, applied with each branch's own $k_z$. The launch lies inside the crystal:
 **The launch budget.** The launch is built as the free-space route builds
 {py:class}`~solprop.pulses.SpatialPulse`: what the grid and the mask cannot hold is
 zeroed, and then each member is rescaled to its requested energy. Spectrum outside the
-active band is cut and rescaled away, as on the free-space route, and not judged. The
+active band is cut and rescaled away, as on the free-space route, and not judged: a
+member is rescaled to its requested energy from its in-band part, however small. A
+420 nm, 30 fs pulse on a grid whose active band is 459 to 3879 nm has 4.9e-9 of its
+energy in band; it is launched, with no warning, at its full requested energy, as a
+spectrum peaked at the band's edge, and `launch_removed_share` does not show it. Put
+each member's carrier inside the active band. The
 transverse content off the sample mask or outside the product box is judged: its share of
 the member's in-band norm may not exceed the budget in force, the larger of
 `launch_budget` and the rounding share $8\,n_{\rm columns}n_\omega\epsilon$ the forming
@@ -529,8 +534,9 @@ tone's own frequency. Where $3\omega$ lies above the band and the cubic dominate
 source, the `mask_shares` ratio above the band therefore tends to 1/9: 0.111 in runs like
 the example above (θ = 0.5 rad, 100 µm) on the plane wave and on a line, with a test value
 `chi3=1e-18` m²/V². At BBO's own value and 1 J/m² the quadratic source still dominates
-and the ratio stays at its χ⁽²⁾ size (1.2e-3 without the term, 8.5e-4 with it, at the
-crystal's exit). A level read off χ⁽²⁾ runs for that ratio does not carry over to runs
+and the ratio stays at its χ⁽²⁾ size: at the exit of the Kerr example above, 1.50e-3
+without the term and 1.55e-3 with it; in the θ = 0.5 rad case, off phase matching,
+1.2e-3 and 8.5e-4. The term can move the ratio either way. A level read off χ⁽²⁾ runs for that ratio does not carry over to runs
 whose cubic dominates. The `mask_warning` level is not affected by it: the warning reads
 only $r_2$, the in-band part off the mask, and a third harmonic above the band is not in
 band.
@@ -812,22 +818,27 @@ DOPRI5, 11 state volumes beside the state, 352 B per column and bin), the nonlin
 pass's scratch and node buffers, and the transients of the table build, measured below;
 these set the peak. An admitted run can therefore exceed the limit several times over:
 admitted with a limit just above its sum, a 32 × 32 Cartesian construction grew the
-process by 4.5 times that limit, and on the grids measured the peak resident memory of a
-run was 6.7–9.3 times the sum. Check the limit against the peak, not against the sum.
+process by 4.4 times that limit, and on the lines and Cartesian grids measured the peak
+resident memory of a run was 6.7–9.2 times the sum. Check the limit against the peak, not against the sum.
 When the memory query fails (the operating system refuses it, or an environment variable
 it reads is malformed) or returns no positive limit, the check is skipped and the
 construction report says that the limit is unknown, and why; otherwise the report prints
 the sum and the limit construction checked it against.
 
-A Kerr term adds no held array and does not change these figures: its cubic is formed
-in the nonlinear pass's node buffers, whose peak the quadratic products already set.
+A Kerr term adds no held array and does not change the sum: its cubic is formed in the
+nonlinear pass's node buffers, whose peak the quadratic products already set. Its traced
+memory, held or peak, was unchanged on the lines and Cartesian grids measured (within
+0.14 B per column and bin), but the process's peak resident memory rose with it by 15 to
+33 B per column and bin (1 to 1.5 %) on the lines and on the 16² Cartesian grid, and
+not on the 32² one.
 
 Constructing the simulation realises the launch: it builds the branch tables, about
 1.2 kB per column and bin at a measured 32 × 32 × 433 size, before any estimate can be
 asked for, and the first translation takes those tables rather than build them again (a
 pickled copy of an untranslated simulation builds its own). Until then a constructed
-simulation holds them, 65 B per column and bin beside its 32 B launch state, which counts
-when many simulations are built before any is run. The peak resident memory, measured
+simulation holds them, 65 B per column and bin beside its 32 B launch state, and only
+translating it (which the construction report does) releases them; this counts when
+many simulations are built before any is run. The peak resident memory, measured
 one build per process with a baseline process subtracted, was about 2.4 kB per column
 and bin on lines of 32–512 columns and about 1.9 kB per column and bin plus 0.14 GB on
 Cartesian grids of 16² to 88² columns:

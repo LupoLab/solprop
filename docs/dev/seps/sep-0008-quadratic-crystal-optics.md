@@ -4875,7 +4875,8 @@ need. Part I is unchanged.
 16. **Refusals until a later part (§5.5, §6.5).** Refused by name: any statistic, until
     the route defines them (since *The statistics and output*, those of §6.5 are
     admitted and the rest refused by name); every envelope grid, not only one without a collar, until
-    Phase 2; a medium with χ⁽³⁾; any declared response; noise; the polarisation taper;
+    Phase 2; a medium with χ⁽³⁾ (as first built; admitted on field grids since *Kerr on
+    field grids* (Phase 2)); any declared response; noise; the polarisation taper;
     a radial or other non-free grid; a spatial absorber on the plane wave; a product
     margin above 2/3; a frame frequency outside the active band; insufficient temporal
     product support (*Findings*). Part I's "missing frame reference for a two-branch
@@ -5071,7 +5072,8 @@ revision of 2026-12-11, and the build agrees with it; the others are choices abo
 4. §6.5 places a SEP 40 transverse design on the route, but that design takes a scalar
    medium: choice 17.
 5. §6.5 item 7 (a Kerr coefficient in the tables) against the refusal of χ⁽³⁾ until
-   Phase 2: choice 6.
+   Phase 2 (as first built; admitted on field grids since *Kerr on field grids*
+   (Phase 2)): choice 6.
 6. §6.7, §6.8 and Q4 spoke of transverse padding. Resolved: no padding, a product margin.
 7. C6's list of predicates is incomplete: choice 19.
 8. The prefactor must have the problem's full shape and be C-contiguous, so it is two
@@ -5561,9 +5563,9 @@ it is reported for an issue, not patched here.
 
 ##### Part I and *The seam* against the code
 
-1. The model `crystal_memory` counts the operator as one volume (32 B), where §6.8
-   counts 96 B (the operator and its coefficient arrays; as first built: 96 B since
-   *Kerr on field grids* (Phase 2)); neither counts the prefactor
+1. The model `crystal_memory` counts the operator as one volume (32 B; as first built:
+   96 B since *Kerr on field grids* (Phase 2)), where §6.8 counts 96 B (the operator and
+   its coefficient arrays); neither counts the prefactor
    (64 B, two held copies). The build holds 160 B per sample beyond the state and
    tables: *Findings*, memory.
 2. `crystal_memory` cannot model the plane wave, so §6.8's plane-wave case has no model:
@@ -7547,7 +7549,7 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   - any change to the controller's default norm.
 - Implemented on 2026-12-12 by Opus 5.5 (AI) for Chris Brahms, the contributor revising
   this SEP.
-- Commits, from 8a95b9ff (the last commit of Phase 1's record) to 8df89216:
+- Commits after 8a95b9ff (the last commit of Phase 1's record):
   - one build of the tables: 5557e292, d49844a8;
   - the memory check: 6e9f9aaa, de97d654, 638ca8ab;
   - the cubic core, the seam and the pass: f057e404, 73d5c94e, 85203dd8, 5eac0665,
@@ -7558,8 +7560,10 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   - the report, the summary, the band weights and the manual: a4ed80d9, ccc1adea,
     1791d8a0, 38a36955, 8aca763d, c0503e91, b03296d6, 4d35290c, d25ab7c9, c2e2ebe2,
     45df0ba1, 6f2ca832, 8df89216;
-  - then this record.
-- Changed across 8a95b9ff..8df89216 (`git diff --shortstat`):
+  - the error-control text and the `band_weights` docstring: eb7c7d31;
+  - then this record, and corrections to it and to the code it describes.
+- Changed across 8a95b9ff..8df89216 (`git diff --shortstat`, so without eb7c7d31 and
+  what follows it):
   - 22 source files, +1514 and −129 lines;
   - 24 test files, +3991 and −87;
   - 21 documentation, changelog and configuration files, +235 and −45.
@@ -7635,10 +7639,13 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
 *Decided by the SEP's author group on 2026-12-12, before the build.* Where Part I says
 otherwise, the wording proposed for it is under *Proposed corrections to Part I*.
 
-1. **Two parts**, as above.
+1. **Two parts**, as above. Cost: a Kerr term on an envelope grid, V-K3, V-P1 and the
+   envelope half of V-K2 wait for the second part.
 2. **The Kerr coefficient across the seam (§6.5 item 7).** It is the fifteenth field
    `CrystalTables.chi3`, a float defaulting to 0.0 so that existing constructions stand.
-   A declared `KerrResponse` on a crystal problem stays refused (§6.7, §5.5).
+   A declared `KerrResponse` on a crystal problem stays refused (§6.7, §5.5). Cost: a
+   scalar cannot hold the anisotropic third-order tensor, which will need a field of its
+   own; and tables built by hand without the field carry no Kerr term, with no warning.
 3. **The temporal rule under the Kerr term (§4.10, *Resolution*).** With the term, the
    fine grid's Nyquist bin index $N$ must be strictly greater than twice the highest
    active bin index $h$, compared as integers. χ⁽²⁾-only runs keep $N\ge2h$.
@@ -7652,7 +7659,9 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
    lie below one half; choice 1 below makes the bound strict. χ⁽²⁾-only runs keep two
    thirds. The rule bounds the launch and the product-margin reading, not the run: light
    the run generates, by self-focusing in particular, can leave the box, and only the
-   reading reports it.
+   reading reports it. Cost: for the same beam and window a Kerr run needs about 4/3 as
+   many transverse samples per axis as a χ⁽²⁾-only run at its two thirds, and light
+   leaving the box during the run is reported, not refused.
 5. **The core.** An unchecked `contract_cubic` beside `contract_quadratic`, added in place.
    `crystal_node_bytes` is unchanged, so that χ⁽²⁾-only runs keep their node chunk and
    with it their bits.
@@ -7694,11 +7703,18 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
       limit and SLURM's.
     - There is no tunable fraction and no override.
     - When the query fails, the check is skipped and the report says so.
+    - Cost: the bound is a lower bound, so an admitted run can exceed the limit several
+      times over (*Findings*); with no override, a run refused against a limit its user
+      knows to be wrong can only be admitted by changing the environment that sets it.
 13. **Q9.** The controller and its defaults are not changed. `band_weights` returns
-    per-bin weights for `PIController(weights=...)`.
+    per-bin weights for `PIController(weights=...)`. Cost: weights state the tolerance
+    on a band but give it no error control of its own, since there is one step size for
+    all bins (*Measurements*, per-band weights). The decision covered Kerr runs; the
+    weights were measured without the Kerr term only, so its Kerr case is untested.
 14. **The record.** There is no new key and no schema change. `chi3 = 0.0` and
     `chi3 = None` give bit-identical fields and stay distinct keyed inputs, with different
-    configuration hashes.
+    configuration hashes. Cost: two hashes for one computation, so a resume or a cache
+    keyed on the hash treats the two as different runs (question 6).
 15. **The value the manual gives for BBO.**
     - χ⁽³⁾ = 5.0e-22 m²/V² (±15 %) at 800 nm, in the convention
       $\mathbf P=\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\mathbf E$ on the real
@@ -7743,9 +7759,14 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
    - Cost: no check in such an environment.
    - The pool's own admission is unchanged.
 5. **The report prints the limit that construction checked**, stored on the
-   specification, rather than querying it a second time.
+   specification, rather than querying it a second time. Reason: the report then states
+   what the check compared. Cost: a limit that changed after construction is not shown.
 6. **The Kerr rules at construction.** The driver checks both before any table is built.
-   The χ⁽²⁾ temporal rule stays where Phase 1 put it, at assembly.
+   The χ⁽²⁾ temporal rule stays where Phase 1 put it, at assembly. Reason: the Kerr rules
+   are new and cheap to check before the tables are built; Phase 1's placement is kept
+   so that χ⁽²⁾-only runs are untouched. Cost: on a grid too short for the quadratic
+   products, a χ⁽²⁾-only construction builds its tables and launch before translation
+   refuses it, while a Kerr construction is refused at once.
 7. **`chi3` takes any real number but a bool** and holds it as a Python float.
    - Accepted: `int`, `float`, NumPy integers and floats, `Fraction`, and, in the medium,
      a 0-d real array.
@@ -7759,7 +7780,9 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
 8. **`crystal_record` compares the coefficient exactly** (both sides hold the same Python
    float) and refuses a mismatch, naming both values. Reason: before this part `chi3` was
    always `None`. Now a direct caller could record a Kerr term the run did not have,
-   under the wrong configuration hash. `from_crystal` cannot reach the mismatch.
+   under the wrong configuration hash. `from_crystal` cannot reach the mismatch. Cost: a
+   coefficient that differs by one rounding, recomputed from $n_2$ for instance, is
+   refused; the caller must pass the run's own value.
 9. **Handing the tables over.**
    - Also refused: tables without inputs, inputs without tables, and inputs that are not
      six objects.
@@ -7774,9 +7797,10 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
     - Cost: a band beyond the active band is refused where it could have been taken as
       a no-op.
 11. **The mask warning is unchanged.** It reads only the in-band off-mask ratio
-    (*Findings*).
+    (*Findings*). Cost: above-band light that a Kerr term generates is not warned about
+    (question 8).
 12. **The run summary** names the Kerr term in its medium and responses rows. With `chi3`
-    `None` or 0.0, every printed text is byte-identical to Phase 1's.
+    `None` or 0.0, every printed text is byte-identical to Phase 1's. Cost: none found.
 13. **The temporal refusal suggests a grid.** It names the least `ffac` that passes,
     $\max(\lceil10\,\text{ffac}\,(2h+1)/N\rceil/10,\ 4.5)$. A scan of `from_limits` over
     `ffac` from 2.2 to 8.0 in steps of 0.01, on four windows, found every `ffac` above 4.4
@@ -7838,8 +7862,10 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
     on-mask share of the total is 0.9. Measured on a line: $\lvert r_1-1/9\rvert\le
     1.2\times10^{-16}$ at every plane.
   - At BBO's value and ordinary intensities the quadratic source still dominates. In one
-    plane-wave case at 1 J/m², the above-band ratio is 1.2e-3 without the term and
-    8.5e-4 with it.
+    plane-wave case at 1 J/m² (θ = 0.5 rad, off phase matching, eight fixed steps), the
+    above-band ratio is 1.2e-3 without the term and 8.5e-4 with it; in the manual's
+    phase-matched example it is 1.50e-3 and 1.55e-3. The term moves the ratio either
+    way, by an amount that depends on the case.
   - So a level read off χ⁽²⁾ runs for the above-band ratio does not carry over to Kerr
     runs; the warning's own level does.
   - No Kerr run has exercised the warning: the beam measured on a line had no in-band
@@ -7900,14 +7926,17 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
   compares a lower bound on held memory with the limit, so a problem admitted near its
   limit is not held to it. In the measured case (Cartesian 32², *Measurements*, time and
   memory), admitted with a limit 1 MiB above its bound, construction alone grew the
-  process to 4.5 times that limit (2.6 times in traced memory), and the run's peak
-  resident memory is 7.4 to 9.3 times the bound on the grids measured. The manual says
+  process by 4.4 times that limit (2.6 times in traced memory), and the run's peak
+  resident memory is 6.7 to 9.2 times the bound on the lines and Cartesian grids
+  measured. The manual says
   so. Whether the check should bound the run's peak too is a question for the authors
   (below).
 - **One build of the tables.**
   - The case: 32 × 32 Cartesian columns × 433 bins, the constant-index test medium. This
     is Phase 1's size but not its medium (Phase 1 used optmat's BBO), so the times are
     not comparable with Phase 1's 2.7 s + 5.6 s and 1.16 GB.
+  - The figures in this item are one case of three processes each, taken while the
+    tables' single build was written; *Measurements* (time and memory) supersedes them.
   - Construction plus first translation fell from about 4.4 s to 2.3 s; the translation
     alone from 2.2 s to 0.05 s.
   - Peak resident memory fell from 695 to 666 MB. The peak is the launch's build.
@@ -8041,14 +8070,14 @@ the end of Phase 1.
 
 *How they were taken.*
 
-- On a frozen copy of commit bbdf7452, on the reference backend with DOPRI5. The commits
-  after it change refusal and report texts and docstrings, and add `band_weights` and a
-  closed form; none changes what a run computes.
+- On frozen copies of the commit named with each measurement (bbdf7452 unless one is
+  named), on the reference backend with DOPRI5. The commits after bbdf7452 change
+  refusal and report texts and docstrings, and add `band_weights` and a closed form;
+  none changes what a run computes.
 - The raw HDF5 files, one per script run with its commit, script and units, and the
   scripts are kept outside the repository.
-- Every number below was recomputed from the raw files by an independent check, which
-  corrected four statements of the first reading; each correction is given where it
-  applies.
+- Every number below was recomputed from the raw files by an independent check; each
+  correction of a first reading is given where it applies.
 
 *Their assumptions.*
 
@@ -8226,12 +8255,15 @@ the end of Phase 1.
   three fixed DOPRI5 steps of 25 µm, in three media: χ⁽²⁾ alone, χ⁽³⁾ alone ($d=0$) and
   both, χ⁽³⁾ being decision 15's value. Grids: the plane wave (865 bins); lines of 64,
   256 and 512 columns; Cartesian grids of 16², 32², 64² and 104² columns. Each figure is
-  compared with the start of this part, 8a95b9ff, which runs χ⁽²⁾ alone.
+  compared with the start of this part, 8a95b9ff, which runs χ⁽²⁾ alone. Measured on a
+  frozen copy of 8df89216; the commits after it change no source but a docstring.
 - *How.* Each measurement ran in its own fresh process with one thread, on one laptop
-  (18 cores, 64 GiB) under load from other work (one-minute load 2.7 to 4.5). Times are
-  ratios of the medians of five processes, interleaved; they are ratios, not benchmarks.
-  Memory was traced in a separate process per grid and medium, one each, with a baseline
-  process subtracted from the resident figures.
+  (18 cores, 64 GiB) under load from other work (one-minute load 2.7 to 4.5 for the
+  timings, 1.5 to 2.9 for the memory runs). Times are ratios of the medians of five
+  processes, interleaved; they are ratios, not benchmarks. Memory was traced in a
+  separate process per grid and medium, one each, with a baseline process subtracted
+  from the resident figures. The Cartesian memory runs use a 0.25 ps window (433 bins),
+  the timings 0.5 ps (865 bins).
 - *Time per step.* The Kerr term multiplies the time of a step by 1.07 on the line of 256
   columns and by 1.06 on the Cartesian 32² grid. On the plane wave (2 ms steps) its 1.02
   lies inside the spread (0.98 to 1.11). χ⁽³⁾ alone costs as much as both terms. The
@@ -8240,23 +8272,29 @@ the end of Phase 1.
   0.51 of their former time on the three timed grids. Construction is unchanged;
   translation itself takes 0.4 to 1.5 % of its former time, since it no longer builds
   the tables.
-- *Memory with the Kerr term.* It adds no held memory and no traced peak: 0 ± 0.1 B per
-  sample on every grid.
+- *Memory with the Kerr term.* It adds no traced memory, held or peak, on lines and
+  Cartesian grids (within 0.14 B per sample); on the plane wave's 865 samples it adds a
+  fixed 4 kB or so (4 to 5 B per sample). The process's peak resident memory is 15 to
+  33 B per sample higher with the term on the lines and on Cartesian 16² (1 to 1.5 %),
+  and unchanged on 32²; the traced memory shows none of it, so it lies outside the
+  Python heap (not traced further).
 - *Memory with one build.* The traced peak during translation falls by 356 to 405 B per
   sample on the lines and on Cartesian grids up to 32². On 64² it does not: there the
   former translation's peak was already low, and the difference is +16 B. The run's peak
   is unchanged (within 0.2 B per sample), and the run sets the process's peak on every
   grid.
 - *Against the bound.* The memory traced as held after translation is 1.005 to 1.038
-  times the bound's translated set (273 B per sample), and the construction report's
-  figure equals the bound's total on every grid. The peak resident memory after a run is
-  7.4 to 9.3 times the bound's total on grids of 16² columns or more (6.7 at 104²). The
+  times the bound's translated set (273 B per sample) on the lines and Cartesian grids
+  (2.96 to 2.98 on the plane wave), and the construction report's figure equals the
+  bound's total on every grid. The peak resident memory after a run is 6.7 to 9.2 times
+  the bound's total on the lines and the Cartesian grids (6.7 at 104², 7.5 to 9.2 on
+  the others); on the plane wave's 865 samples the fixed cost dominates (22 times). The
   bound is a lower bound on what construction holds, not on what the run needs.
 - *The refusal* (Cartesian 32², both terms, bound 115.44 MiB, the limit set through the
   SLURM allocation, three processes per side). At a limit of 115 MiB, just below the
   bound, construction is refused in about 2 ms, with no table built and at most
   0.2 MB of resident growth. At 116 MiB, just above, it is admitted, and the
-  construction then grew the process by 540 MB resident and a 318 MB traced peak: 4.5
+  construction then grew the process by 540 MB resident and a 318 MB traced peak: 4.4
   and 2.6 times the limit that admitted it (*Findings*).
 - *Largest grid tried.* A Cartesian 104² run (construction, translation and three steps,
   traced) took 50 s and 8.6 GB above the baseline. Larger grids were not tried.
@@ -8454,8 +8492,16 @@ Raised by the build:
     observable with "no error control at all". It is controlled, relative to the whole
     state (to rtol/$r$ at most). Should the wording be softened?
 16. Should the memory check bound the run's peak too? Admitted just above its lower
-    bound, one construction grew the process to 4.5 times the limit, and runs peak at 7
+    bound, one construction grew the process by 4.4 times the limit, and runs peak at 7
     to 9 times the bound (*Findings*).
+17. Should the launch refuse, or warn about, a member whose carrier lies outside the
+    active band? Each member is rescaled to its requested energy from its in-band part,
+    however small, and the out-of-band spectrum is not counted (Phase 1's launch rule).
+    A 420 nm, 30 fs pulse on a grid whose active band is 459 to 3879 nm has 4.9e-9 of its
+    energy in band; it is launched at the full requested energy, its spectrum peaked at
+    the band edge, with no warning. The launch budget cannot see this: it is a share of
+    the in-band norm. Possible rules: refuse a member whose carrier lies outside the
+    band, or refuse or warn below a stated in-band share of the member's own energy.
 
 ## Part III — History
 

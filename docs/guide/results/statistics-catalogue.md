@@ -331,7 +331,7 @@ across the seam to reconstruct them.
        informative one: a crystal run warns once, in its log, when it exceeds the
        level the run states (``mask_warning``; SEP 8 Appendix E sets none). A stated
        level takes the diagnostic at every saved plane even when ``mask_shares`` is
-       not asked: one more pass of the quadratic source on the fine grid, about 30
+       not asked: one more pass of the nonlinear source on the fine grid, about 30
        times the cost of ``energy`` (2.6 ms against 0.09 ms per plane measured on
        16 x 8 columns with 256 time samples). On the plane wave :math:`r_2` is
        identically 0, since its one column admits the whole active band, so the
@@ -491,7 +491,7 @@ by name.
 
 The two readings are dimensionless and have the same shape on every kind.
 `mask_shares` (shape `(4,)`) reads the mask diagnostic of the state at the plane, one
-more pass of the quadratic source; its entries are ratios to the part on the mask, as
+more pass of the nonlinear source; its entries are ratios to the part on the mask, as
 the table above says. On a plane wave the off-mask ratio is identically 0: its one
 column, $\mathbf q=0$, is never off the mask. The diagnostic is taken where
 `mask_shares` is asked and at every saved plane of a run that states a warning level:
