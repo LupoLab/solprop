@@ -808,8 +808,18 @@ def _scaled(
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
     measured = _equal_flux_energy(amplitudes, column_weight, weights)
     # A remnant on the mask so small that the factor overflows (a subnormal energy)
-    # is no light either, as SpatialPulse.build's flux underflows to none there.
+    # cannot be launched either, as SpatialPulse.build's flux underflows to none there;
+    # but it is light, and the refusal says how much.
     factor = math.sqrt(target / measured) if measured > 0.0 else math.inf
+    if measured > 0.0 and not math.isfinite(factor):
+        msg = (
+            f"the launch member {_name(member)} keeps an in-band energy of "
+            f"{measured:.3e} on the sample mask in the product box, too little to "
+            f"rescale to its requested energy of {target:.3e} (both in the grid's "
+            "measure, J/m^2, J/m or J): the factor overflows. Its band or its "
+            "transverse shape almost misses the crystal's propagating samples"
+        )
+        raise TranslationError(msg)
     if not math.isfinite(factor):
         msg = (
             f"the launch member {_name(member)} puts no light on the sample mask in "

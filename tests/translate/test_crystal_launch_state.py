@@ -22,6 +22,7 @@ only at a stated budget (1e-6 in its test). The Cartesian case is a 40 x 40 grid
 import dataclasses
 import math
 import pickle
+import re
 import warnings
 from dataclasses import dataclass
 from fractions import Fraction
@@ -1188,16 +1189,30 @@ def test_launch_realisation_refusals():
 
 def test_launch_refuses_a_remnant_too_small_to_scale():
     # A pulse of 1e12 one bin below the band and 1.5e-151 in it: the in-band energy
-    # is subnormal and the factor to the request overflows. Refused as no light
-    # (SpatialPulse.build's flux underflows to zero there), with no NaN, Inf or
-    # overflow warning on the way; at 1e-140 in band the factor is finite and the
-    # member launches.
+    # is subnormal and the factor to the request overflows. Refused (SpatialPulse.
+    # build's flux underflows to zero there), with no NaN, Inf or overflow warning on
+    # the way, naming the in-band energy it has and the request, not calling it no
+    # light; at 1e-140 in band the factor is finite and the member launches.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        with pytest.raises(TranslationError, match="puts no light on the sample mask"):
+        with pytest.raises(TranslationError) as refusal:
             _realised(
                 CrystalLaunch.ordinary(_BelowTheBand(tail=1.5e-151)), PlaneWaveGrid()
             )
+        text = " ".join(str(refusal.value).split())
+        assert "no light" not in text
+        assert "the factor overflows" in text
+        found = re.search(
+            r"in-band energy of (\S+) on the sample mask in the product box, too "
+            r"little to rescale to its requested energy of (\S+) ",
+            text,
+        )
+        assert found is not None, text
+        measured, requested = float(found.group(1)), float(found.group(2))
+        # The light is there (subnormal, not zero), and the ratio the factor's square
+        # is formed from exceeds the largest double: the overflow the message names.
+        assert 0.0 < measured < np.finfo(np.float64).tiny, text
+        assert requested / np.finfo(np.float64).max > measured, text
         realised = _realised(
             CrystalLaunch.ordinary(_BelowTheBand(tail=1e-140)), PlaneWaveGrid()
         )
