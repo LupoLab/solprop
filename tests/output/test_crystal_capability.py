@@ -16,10 +16,12 @@ import re
 import pytest
 
 from backends.crystal_cases import make_crystal_problem
+from solprop import processing
 from solprop.backends.numpy_ref import statistics as reference_statistics
+from solprop.capabilities import OPERATIONS
 from solprop.capabilities import output as capabilities_output
 from solprop.driver import Simulation
-from solprop.exceptions import BackendError, DriverError
+from solprop.exceptions import BackendError, DriverError, OutputError
 from solprop.output import capability
 from solprop.output.capability import (
     ACCESSOR_WHITELIST,
@@ -225,33 +227,36 @@ def test_the_driver_gate_admits_general_names_on_a_crystal_problem():
 
 def test_the_output_statement_of_a_crystal_file():
     # SEP 8 section 5.6: the statement a front end shows says what the gates say. A
-    # crystal file admits its statistics of the laboratory fields, refuses the
-    # general modal accessors and compression, and every column reader refuses it;
-    # its own readers are not among the refusals.
+    # crystal file refuses every operation: the readers of energy, peak_power and
+    # peak_intensity read columns as modes and refuse it (its statistics of those
+    # names are read with crystal_statistic), as do the general modal accessors and
+    # compression. Every column reader refuses it; its own readers are not among the
+    # refusals.
     statement = capabilities_output(example_crystal_output())
     assert statement.basis == "crystal"
     assert statement.simulation_kind == "crystal"
     assert set(statement.quantities) == {"field"}
-    assert set(statement.refused) == {
-        "physical_energy",
-        "reconstructed_flux",
-        "electric_field",
-        "compression",
-    }
+    assert set(statement.refused) == set(OPERATIONS)
+    for name in ("energy", "peak_power", "peak_intensity"):
+        assert not statement.admits(name)
+        assert "solprop.processing.crystal" in statement.refused[name]
+    # What admits() says is what the readers do.
+    output = example_crystal_output()
+    for reader in (processing.energy, processing.peak_power):
+        with pytest.raises(OutputError, match=re.escape("solprop.processing.crystal")):
+            reader(output)
     assert set(statement.refused_readers) == set(COLUMN_READINGS)
     assert not set(statement.refused_readers) & CRYSTAL_READERS
     for text in statement.refused_readers.values():
         assert "solprop.processing.crystal" in text
     # The readers it admits are stated whole: a reader outside them, listed among
     # the column readers or not, refuses the file. admits() answers for the
-    # operations only: the energy operation is the statistic, admitted, while the
-    # energy reader refuses; a reader's name is refused by name.
+    # operations only; a reader's name is refused by name.
     assert statement.admitted_readers == CRYSTAL_READERS
     record = _crystal_record()
     for reader in ("get_field", "fluence_map", "energy", "species_ionisation"):
         assert reader not in statement.admitted_readers
         assert reading_refusal(record, reader) is not None
-    assert statement.admits("energy")
     for reader in ("get_field", "fluence_map", "species_ionisation"):
         with pytest.raises(
             DriverError, match=f"admits covers the operations.*{reader}"

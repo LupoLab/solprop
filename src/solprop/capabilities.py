@@ -31,7 +31,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Final, cast
 
 import numpy as np
 
@@ -115,8 +115,10 @@ class OutputCapabilities:
     refused : collections.abc.Mapping
         For each of :data:`OPERATIONS` the file's basis refuses, its refusal. A
         spatial file admits ``energy``: its statistic is the beam's physical energy.
-        A crystal file admits ``energy``, ``peak_power`` and ``peak_intensity``, its
-        statistics of the laboratory fields, and refuses the rest.
+        A crystal file refuses every one: its readers are those of
+        :mod:`solprop.processing.crystal` (``admitted_readers``), and its statistics
+        of those names are read with
+        :func:`~solprop.processing.crystal.crystal_statistic`.
     refused_readers : collections.abc.Mapping
         For each processing or plotting reader of
         :data:`~solprop.output.capability.COLUMN_READINGS` that refuses the file, its
@@ -241,6 +243,13 @@ def _statement(handler: Output, resumable: Resumability | None) -> OutputCapabil
         )
         if refusal is not None:
             refused[name] = refusal
+    if basis == "crystal":
+        # The gate admits the crystal statistics named energy, peak_power and
+        # peak_intensity, but every reader of those names reads columns as modes and
+        # refuses the file: the operation is refused, with where its readers are.
+        for name in OPERATIONS:
+            if name not in refused:
+                refused[name] = cast("str", reading_refusal(metadata, name))
     needs: dict[str, str] = {}
     if basis == "general_modal" and metadata.modal is not None:
         held = sorted(key for key in ("tables", "guide") if key in metadata.modal)
