@@ -69,7 +69,7 @@ from solprop.stats import (
     collect,
     weight_refusal_for,
 )
-from solprop.stats.catalogue import _crystal_only_refusal, crystal_refusal
+from solprop.stats.catalogue import crystal_only_refusal, crystal_refusal
 from solprop.translate.coupled import metric_at
 from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
@@ -829,7 +829,7 @@ def _refuse_inadmissible(problem: PropagationProblem, spec: StatsSpec) -> None:
     refusal = (
         crystal_refusal(spec.names, route.kind)
         if isinstance(route, CrystalRoute)
-        else _crystal_only_refusal(spec.names)
+        else crystal_only_refusal(spec.names)
     )
     if refusal is not None:
         raise BackendError(refusal)

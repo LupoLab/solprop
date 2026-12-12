@@ -53,6 +53,7 @@ __all__ = [
     "PROFILE_STATISTICS",
     "WITHHELD_WITH_A_FLOW",
     "StatDefinition",
+    "crystal_only_refusal",
     "crystal_refusal",
 ]
 
@@ -957,11 +958,27 @@ def crystal_refusal(
     return None
 
 
-def _crystal_only_refusal(names: Iterable[str]) -> str | None:
+def crystal_only_refusal(names: Iterable[str]) -> str | None:
     """Return why a route that is not the crystal route refuses a name, or ``None``.
 
     The statistics only the crystal route defines (their entries require
     ``"crystal_route"``) are refused by name, before any other door's reason.
+
+    Parameters
+    ----------
+    names : iterable of str
+        The statistics asked for, in order.
+
+    Returns
+    -------
+    str or None
+        The refusal of the first crystal-only statistic, or ``None`` when none is.
+
+    Examples
+    --------
+    >>> from solprop.stats.catalogue import crystal_only_refusal
+    >>> crystal_only_refusal(["energy"]) is None
+    True
     """
     for name in names:
         entry = CATALOGUE.get(name)

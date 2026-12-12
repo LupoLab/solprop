@@ -70,7 +70,7 @@ from solprop.log import StopFlag
 from solprop.noise import NoiseRealisation
 from solprop.output.records import MarchSnapshot
 from solprop.stats import CATALOGUE, PLASMA_INTEGRATION_STATISTICS
-from solprop.stats.catalogue import _crystal_only_refusal, crystal_refusal
+from solprop.stats.catalogue import crystal_only_refusal, crystal_refusal
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalRoute
 from solprop.translate.run_request import RunRequest
@@ -276,7 +276,7 @@ def _route_refusal(problem: PropagationProblem, asked: Sequence[str]) -> str | N
     if isinstance(problem.route, CrystalRoute):
         # First: the plane wave has no geometry, and would read as modal below.
         return crystal_refusal(asked, problem.route.kind)
-    refusal = _crystal_only_refusal(asked)
+    refusal = crystal_only_refusal(asked)
     if refusal is not None:
         return refusal
     if problem.transform.geometry is not None:
