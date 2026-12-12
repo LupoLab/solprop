@@ -11,6 +11,12 @@ conventions in detail. For a complete calculation using a field grid, see the
 calculation, see the [N = 3 soliton](../../introduction/lessons/plot_02_soliton.rst).
 The spatial grid or mode set is a separate choice, described in
 [spatial decompositions](spatial-decompositions.md).
+A χ⁽²⁾ crystal run ([crystals](../free-space/crystals.md)) also takes a
+{py:class}`~solprop.grid.PlaneWaveGrid`, a transverse grid of one column at zero
+transverse wavevector with unit measure: the field is uniform and unbounded in x and y,
+so its energies are fluences in J/m² and its powers intensities in W/m². It has no
+window or collar, and it is the crystal route's alone: the other routes refuse it by
+name.
 
 ## Choose a field or an envelope
 

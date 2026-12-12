@@ -415,10 +415,16 @@ a check, and refuses a gauge rule other than its own by name; and
 {py:func}`~solprop.processing.crystal.crystal_statistic` returns a stored statistic
 against `z`. As every reader does, they read the saved plane nearest the position asked
 for ({py:func}`~solprop.processing.fields.nearest_plane` names it), the first or the
-last for a position outside the saved planes; a NaN position is refused. Every other processing
-and plotting reader refuses a crystal file by name and says why: most read modal or
-spatial columns, which a crystal file does not hold; the plot of statistics reads them
-in the units of modal and spatial runs.
+last for a position outside the saved planes; a NaN position is refused. Besides these,
+`grid_of`, `nearest_plane` and `layout` read a crystal file; every other processing and
+plotting reader refuses it by name and says why: most read modal or spatial columns,
+which a crystal file does not hold; the plot of statistics reads them in the units of
+modal and spatial runs. A file's capability statement names the readers it admits,
+`solprop.capabilities.output(handler).admitted_readers` on a crystal file. A live view of
+a running crystal run (an `observe_plane` reporter) reads the plane's `z`, `stats` and
+`stored()`; its field and spectrum readers refuse when called, and the observer is then
+detached with a warning while the run continues. Setting up and reading a crystal run is
+on [its own page](../free-space/crystals.md).
 
 The energy against `z` is a statistic the run was asked for (`energy`, the two branches
 together, or `branch_energy`, each branch's):

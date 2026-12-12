@@ -11,8 +11,9 @@ the low-storage march, a four-wave-mixing delay scan run through one backend wit
 statistics-only planes, far-field spectra collected through apertures in a mask
 plane, a beam prepared by Kerr self-focusing in a gas gap and coupled into a
 capillary, a transverse window sized with the boundary monitor, a radial beam and a
-line beam under the Kerr effect built from plain objects, and two beams crossing in
-argon, launched together as a sum of beams.
+line beam under the Kerr effect built from plain objects, two beams crossing in
+argon, launched together as a sum of beams, and type I second-harmonic generation in a
+χ⁽²⁾ crystal, whose harmonic walks off the pump.
 
 For the full filament and crossing-beam lessons, begin with the
 :doc:`/introduction/index`.
@@ -250,6 +251,23 @@ For the full filament and crossing-beam lessons, begin with the
     </div>
 
 
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="A χ⁽²⁾ crystal run (/guide/free-space/crystals) on a line: an 800 nm pulse on the ordinary branch of BBO, cut for type I phase matching (o + o → e), generates its second harmonic on the extraordinary branch, whose energy flows at the walk-off angle rho to the wave normal. Over a crystal of length L the harmonic, made all along the pump&#x27;s path and carried sideways from where it was made, comes out centred at tan(rho) L / 2 in the limit of negligible diffraction, while the ordinary pump stays put. The run measures that centre and compares it with rho from optmat&#x27;s BBO indices.">
+
+.. only:: html
+
+  .. image:: /auto_tutorials/free_space/images/thumb/sphx_glr_plot_13_crystal_shg_thumb.png
+    :alt:
+
+  :doc:`/auto_tutorials/free_space/plot_13_crystal_shg`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">Type I second-harmonic generation in BBO, with walk-off</div>
+    </div>
+
+
 .. thumbnail-parent-div-close
 
 .. raw:: html
@@ -273,4 +291,5 @@ For the full filament and crossing-beam lessons, begin with the
    /auto_tutorials/free_space/plot_11_line_beam
    /auto_tutorials/free_space/plot_11_radial_filament
    /auto_tutorials/free_space/plot_12_crossing_beams_kerr
+   /auto_tutorials/free_space/plot_13_crystal_shg
 
