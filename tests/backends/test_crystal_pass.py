@@ -483,9 +483,9 @@ def _with_tables(problem, **changes):
     return dataclasses.replace(problem, route=route)
 
 
-def _kerr_alone(problem):
-    """The problem with no quadratic tensor and the test's Kerr coefficient."""
-    return _with_tables(problem, d_lab=hold(np.zeros((3, 6))), chi3=KERR)
+def _kerr_alone(problem, chi3: float = KERR):
+    """The problem with no quadratic tensor and a Kerr coefficient (the test's)."""
+    return _with_tables(problem, d_lab=hold(np.zeros((3, 6))), chi3=chi3)
 
 
 def _without_window(problem):
@@ -496,8 +496,9 @@ def _without_window(problem):
     return dataclasses.replace(problem, grids=grids)
 
 
+@pytest.mark.parametrize("sign", [1.0, -1.0])
 def test_pass_polarisation_with_kerr_equals_the_existing_field_kerr_response(
-    any_case,
+    any_case, sign
 ):
     # V-K1, first half (SEP 8 sections 4.10 and 6.7): with d = 0, the pass's windowed
     # polarisation on the fine time grid of each node equals the field routes' own
@@ -506,12 +507,14 @@ def test_pass_polarisation_with_kerr_equals_the_existing_field_kerr_response(
     # window, on the physical laboratory field. That field is formed here with NumPy
     # alone and scaled by n_to / n_t from the grid's sample counts, not by the pass's
     # pad scale: the cubic is third order in the field, so a scale applied to the
-    # polarisation instead of the field would be off by the pad scale squared.
+    # polarisation instead of the field would be off by the pad scale squared. With
+    # chi3 of either sign: a negative one (self-defocusing) is admitted, and its sign
+    # must reach the polarisation.
     problem, tables, state = any_case
     n_modes = tables.admitted.shape[0]
     grids = problem.grids
     assert grids.n_to == GRID.n_to and grids.n_t == GRID.n_t
-    crystal_pass = CrystalPass(_kerr_alone(problem), node_chunk=n_modes)
+    crystal_pass = CrystalPass(_kerr_alone(problem, sign * KERR), node_chunk=n_modes)
     found = crystal_pass._node_polarisation(  # pyright: ignore[reportPrivateUsage]
         crystal_pass._synthesise(state),  # pyright: ignore[reportPrivateUsage]
         slice(None),
@@ -525,9 +528,9 @@ def test_pass_polarisation_with_kerr_equals_the_existing_field_kerr_response(
     fine = np.zeros((n_modes, 3, GRID.n_to // 2 + 1), complex)
     fine[..., grids.crop_index] = spectrum.transpose(1, 0, 2)
     field = np.fft.irfft(fine, n=GRID.n_to, axis=-1) * (GRID.n_to / GRID.n_t)
-    coefficients = kerr_coefficients(KerrResponse(chi3=KERR), GRID)
+    coefficients = kerr_coefficients(KerrResponse(chi3=sign * KERR), GRID)
     assert coefficients.cubic_form == "real"
-    assert coefficients.coefficient == EPS0 * KERR
+    assert coefficients.coefficient == EPS0 * sign * KERR
     expected = kerr_polarisation(field, coefficients, 1.0) * grids.t_window_fine
     # Rounding (class R): the two fields differ by their transform pairs in time
     # (n_to) and across the columns (n_modes; none on the plane wave), each within

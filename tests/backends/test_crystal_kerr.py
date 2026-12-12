@@ -45,8 +45,10 @@ At the peak of a symmetric pulse the odd orders vanish, so its phase is
 B = 1 the first-order terms are 1.1e-2 of the field, the second 2.8e-4. The test
 compares with the series through the second order and bounds the remainder by the
 next term of a geometric series, ``T2^2 / T1``. Third-harmonic generation is
-absent: 3 w0 (343 nm) lies 1.3e15 rad/s, 23 spectral widths of the cube, above the
-active band's top (455 nm), so the projection drops it and the reference has none.
+absent: 3 w0 (343 nm) lies 1.34e15 rad/s above the active band's top (455 nm), 33
+times the 1/e half-width of the cube's spectral amplitude (``sqrt(24 ln 2) / tau``,
+4.1e13 rad/s), where that amplitude is e^-1086 of its peak; so the projection drops
+it and the reference has none.
 
 Tolerances. Rounding bounds (class R) come from :mod:`bounds`; the stepper's error
 (class T) is estimated by halving the step, and an envelope is that estimate times
@@ -309,7 +311,8 @@ def _peak_phase_error(case: str, b_integral: float, steps: int) -> tuple[float, 
     estimate; the series' next order at the peak (``u^4``: odd orders vanish),
     estimated by the geometric term (second-order term)^2 / B and taken ten times
     (its measured coefficient is 3.4 times the estimate); and the rounding of the
-    steps' transforms.
+    steps' transforms. Both terms of the series are odd in B, so a negative chi3
+    enters through their magnitudes.
     """
     grid = _grid()
     centre = grid.n_to // 2
@@ -328,32 +331,35 @@ def _peak_phase_error(case: str, b_integral: float, steps: int) -> tuple[float, 
     second_order = measured_b - _peak_phase(measured_b)
     tolerance = (
         2.0 * abs(phase - halved_phase)
-        + 10.0 * second_order**2 / measured_b
+        + 10.0 * second_order**2 / abs(measured_b)
         + steps * fft_bound(grid.n_to)
     )
     # Not vacuous: the second-order term is resolved.
-    assert second_order > 10.0 * tolerance
+    assert abs(second_order) > 10.0 * tolerance
     return phase - _peak_phase(measured_b), tolerance
 
 
 @pytest.mark.medium
-@pytest.mark.parametrize(("b_integral", "steps"), [(0.1, 8), (1.0, 16)])
+@pytest.mark.parametrize(("b_integral", "steps"), [(0.1, 8), (-0.1, 8), (1.0, 16)])
 def test_v_k1_self_phase_against_the_b_integral(b_integral, steps):
-    # 1.2 s and 1.3 s: three plane-wave runs of 1536 samples each (the linear one
-    # shared).
+    # 1.2 s, 0.4 s and 1.3 s: three plane-wave runs of 1536 samples each (the linear
+    # one shared).
     # V-K1 (SEP 8 section 7, note 1), second half: chi(2) off, a diagonal biaxial
     # crystal along principal axis 3, a 100 fs pulse at 1030 nm on the y branch
-    # (E_z = 0), B = 0.1 and 1 (chi3 = 1e-21 and 1e-20 at one launch). The scalar
-    # model's n2 with that axis's index is the branch's Kerr index (its field is
+    # (E_z = 0), B = 0.1, -0.1 and 1 (chi3 = 1e-21, -1e-21 and 1e-20 at one launch):
+    # the negative one, a self-defocusing medium, holds the sign of chi3 to the
+    # field, which a Kerr term of |chi3|, or one skipped below zero, would lose. The
+    # scalar model's n2 with that axis's index is the branch's Kerr index (its field is
     # y / sqrt(1.6)).
     make, orientation, branch, _ = _CASES["biaxial"]
     e = _branch_field(make(CHI3), orientation, branch)
     assert kerr_index(CHI3, field=e) == pytest.approx(
         kerr_index_transverse(CHI3, index=_SLOW_INDEX), rel=1e-13
     )
-    # The phase at the peak, optics convention: advancing for chi3 > 0. Measured
-    # 4.4e-12 rad against 2.4e-11 (B = 0.1; stepper estimate 2.2e-14) and 4.4e-7
-    # against 1.3e-6 (B = 1; stepper estimate 3.4e-9).
+    # The phase at the peak, optics convention: advancing for chi3 > 0, retarding
+    # for chi3 < 0. Measured 4.4e-12 rad against 2.4e-11 (B = 0.1; stepper estimate
+    # 2.2e-14), -4.4e-12 against 2.4e-11 (B = -0.1, a phase of -0.09999964 rad) and
+    # 4.4e-7 against 1.3e-6 (B = 1; stepper estimate 3.4e-9).
     error, tolerance = _peak_phase_error("biaxial", b_integral, steps)
     assert abs(error) <= tolerance, (error, tolerance)
 
@@ -378,7 +384,7 @@ def test_v_k1_self_phase_against_the_b_integral(b_integral, steps):
     stepper = float(np.linalg.norm(optics_spectrum(halved, grid) - found)) / norm
     residual = float(np.linalg.norm(found - reference)) / norm
     tolerance = 4.0 * t2**2 / t1 + 2.0 * stepper + steps * fft_bound(grid.n_to)
-    # Measured: 7.6e-9 against 2.2e-8 (B = 0.1; T1 8.5e-4, T2 2.2e-6) and 9.5e-6
+    # Measured: 7.6e-9 against 2.2e-8 (B = +-0.1; T1 8.5e-4, T2 2.2e-6) and 9.5e-6
     # against 2.8e-5 (B = 1; T1 1.1e-2, T2 2.8e-4).
     assert residual <= tolerance, (residual, tolerance)
     # The first-order and the SPM-only references miss by their omitted terms, to
@@ -513,6 +519,8 @@ def test_v_k2_pairing_through_the_pass(plane):
     lab = branch_amplitudes(
         output, 0.0 if plane == "launch" else LENGTH, convention="kernel"
     )
+    # The synthesis F a, formed here; on the plane wave it is the pass's own
+    # (CrystalPass._synthesise gives the same array, no transverse transform).
     spectrum = np.einsum("ckjb,cjb->kcb", tables.field_map, lab)[:, 0]
     polarisation = CrystalPass(problem, node_chunk=1).polarisation(lab)[:, 0]
     fundamental = omega < 2.0 * _PAIR_OMEGA
@@ -577,7 +585,8 @@ def test_v_k2_pairing_through_the_pass(plane):
             )
         )
     )
-    ratio = -4.0 * step / (grid.n_t * EPS0 * CHI3 * _PAIR_OMEGA) * modified / overlap
+    scale = -4.0 * step / (grid.n_t * EPS0 * CHI3 * _PAIR_OMEGA) / overlap
+    ratio = scale * modified
     times = step * np.arange(grid.n_to)
     a_1 = psi_1 * np.exp(1j * _PAIR_OMEGA * times)
     a_3 = psi_3 * np.exp(3j * _PAIR_OMEGA * times)
@@ -588,8 +597,6 @@ def test_v_k2_pairing_through_the_pass(plane):
         np.sum(np.real(np.einsum("km,km->m", np.conj(a_3), cube_slope)))
     )
     correction = -bandwidth / (4.0 * _PAIR_OMEGA * overlap)
-    # The exact form to rounding (measured 3e-16 and 7e-17).
-    assert abs(ratio - 0.75 - correction) <= 1e-12
     # The narrowband statement: 3/4 to the bandwidth term, bounded by the triangle
     # inequality, int |A_3| |d/dt((A_1 . A_1) A_1)| dt / (4 w |O|) (4.3e-3 and 7.1e-3).
     # Measured |ratio - 3/4| 3e-16 at the launch (the symmetric cancellation the
@@ -601,8 +608,32 @@ def test_v_k2_pairing_through_the_pass(plane):
         )
         / (4.0 * _PAIR_OMEGA * abs(overlap))
     )
+    # The exact form to rounding (class R): `modified` to the bound above, times the
+    # normalisation, and the bandwidth term's own transform pair, within fft_bound
+    # of its triangle bound. Measured 1.2e-16 and 8e-17 against 9.9e-12 and 1.7e-11:
+    # fft_bound is a worst-case bound (512 eps log2 n per pair), 1e5 above these.
+    rounding = fft_bound(grid.n_to) * (
+        abs(scale) * (magnitude + removed_magnitude) + bound
+    )
+    assert abs(ratio - 0.75 - correction) <= rounding, rounding
     assert abs(ratio - 0.75) <= bound
     assert bound < 1e-2
+
+    # The pass's own sum, split at 2 w: the w band's half and the 3 w band's, in the
+    # same units. Appendix C.2 read off the polarisation: the doubly conjugated term
+    # of p_1 gives +3/4 and the (1/4) A_1^3 term of p_3 cancels it, so the halves are
+    # +3/4 and -3/4, each to its bandwidth terms (of the self- and cross-phase
+    # products as well as the cube's), which vanish at the launch by symmetry. Their
+    # tolerance is the cube's triangle bound above, taken as the size of a bandwidth
+    # term (not derived for the halves). Measured +-0.750000 at the launch and
+    # +-0.750040 after 100 um. A pass without the Kerr term, with its sign flipped, or
+    # with a wrong coefficient fails here; the zero of (i) alone does not see them.
+    terms = scale * omega * np.imag(np.conj(spectrum) * polarisation)
+    halves = (
+        float(np.sum(terms[:, fundamental])),
+        float(np.sum(terms[:, ~fundamental])),
+    )
+    assert abs(halves[0] - 0.75) <= bound and abs(halves[1] + 0.75) <= bound, halves
 
 
 def _energy(lab: np.ndarray, grid: FieldGrid, keep: np.ndarray) -> float:
@@ -618,9 +649,12 @@ def test_v_k2_pair_conserves_energy_while_the_harmonic_takes_it():
     # The run of the pair above, lossless (no absorber): the Kerr term is the
     # gradient of (1/4) eps0 chi3 (E.E)^2 and does no net work, while the
     # phase-matched (dispersionless) third harmonic exchanges energy with the
-    # fundamental. Class T: the fluence's drift against the stepper's envelope,
-    # twice its halving estimate; it must converge (by at least 8 on halving, a
-    # third-order method's; measured 65).
+    # fundamental. Class T: measured drifts +6.2e-5, +3.3e-7, -5.1e-9, -3.0e-10 and
+    # -1.1e-11 at 8, 16, 32, 64 and 128 steps, ratios 185, 65, 17 and 28 with a sign
+    # change between 16 and 32: not an asymptotic order. Asserted: the drift falls by
+    # at least 8 from 16 to 32 steps, so a loss that does not fall with the step and
+    # exceeds |drift(16)| / 8 = 4e-8 fails; and an absolute bound at 32 steps,
+    # empirical (20 times the measured 5.1e-9), a guard against a gross change.
     grid = _pair_grid()
     harmonic = np.asarray(grid.omega) > 2.0 * _PAIR_OMEGA
     everything = np.ones(grid.n_omega, dtype=bool)
@@ -637,9 +671,8 @@ def test_v_k2_pair_conserves_energy_while_the_harmonic_takes_it():
                 _energy(end, grid, harmonic) / start,
             )
         )
-    # Measured drift 3.3e-7 (16 steps) and -5.1e-9 (32).
-    assert abs(drifts[0]) <= 2.0 * abs(drifts[0] - drifts[1])
     assert abs(drifts[1]) <= abs(drifts[0]) / 8.0
+    assert abs(drifts[1]) <= 1e-7
     # The harmonic's share went from 0.20 to 0.51: 0.31 of the energy moved, six
     # orders above the drift.
     (before, after), _ = shares

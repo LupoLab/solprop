@@ -383,9 +383,9 @@ def test_the_kerr_term_s_transverse_rule_is_below_one_half(kind, sign):
     # SEP 8 section 6.7, the one-half rule, strict: with chi3 of either sign, the
     # float below 0.5 is admitted and 0.5 itself refused by name, with the value and
     # the remedy (the box includes its edge, whose column's cube folds onto the
-    # opposite edge); without chi3 (None or 0.0) 0.5 and the quadratic's 2/3 are
-    # admitted as before. The text is true on the plane wave, which has no
-    # transverse axis: the margin is a stated threshold on every kind.
+    # opposite edge); without chi3, the next test. The text is true on the plane
+    # wave, which has no transverse axis: the margin is a stated threshold on every
+    # kind.
     kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=sign * _KERR)
     below = dataclasses.replace(_THRESHOLDS, product_margin=math.nextafter(0.5, 0.0))
     _assemble_kerr(kind, medium=kerr, thresholds=below)
@@ -397,14 +397,18 @@ def test_the_kerr_term_s_transverse_rule_is_below_one_half(kind, sign):
     assert "below one half, on every kind, the plane wave included" in message
     assert "each transverse axis" not in message
     assert message.endswith("state product_margin < 0.5")
-    two_thirds = dataclasses.replace(_THRESHOLDS, product_margin=2.0 / 3.0)
-    for none in (None, 0.0):
-        for thresholds in (_THRESHOLDS, two_thirds):
-            _assemble(
-                kind,
-                medium=biaxial_medium(1.5, 1.6, 1.7, chi3=none),
-                thresholds=thresholds,
-            )
+
+
+@pytest.mark.parametrize("margin", [0.5, 2.0 / 3.0])
+@pytest.mark.parametrize("chi3", [None, 0.0])
+@pytest.mark.parametrize("kind", _KINDS)
+def test_without_the_kerr_term_a_margin_of_one_half_is_admitted(kind, chi3, margin):
+    # SEP 8 section 6.7: without chi3 (None or 0.0) the quadratic's rule holds, so
+    # 0.5 and the quadratic's 2/3 are admitted as before.
+    thresholds = dataclasses.replace(_THRESHOLDS, product_margin=margin)
+    _assemble(
+        kind, medium=biaxial_medium(1.5, 1.6, 1.7, chi3=chi3), thresholds=thresholds
+    )
 
 
 @pytest.mark.parametrize("kind", _KINDS)

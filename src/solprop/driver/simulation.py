@@ -2333,7 +2333,7 @@ class Simulation(Displayed):
         space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
             The transverse grid.
         medium, orientation : solprop.crystal.CrystalMedium, CrystalOrientation
-            The crystal (a set ``chi3`` adds the isotropic Kerr term) and its rotation.
+            The crystal (a ``chi3`` adds the isotropic Kerr term) and its rotation.
         launch : solprop.crystal.CrystalLaunch
             Temporal pulses on the plane wave, spatial beams otherwise.
         thresholds : solprop.crystal.CrystalThresholds

@@ -307,12 +307,18 @@ def _kerr_record(tables_chi3: float, medium_chi3: float | None) -> dict[str, Any
 
 @pytest.mark.parametrize(
     ("tables_chi3", "medium_chi3"),
-    [(0.0, 5e-22), (5e-22, None), (5e-22, -5e-22), (5e-22, 0.0)],
+    [
+        (0.0, 5e-22),
+        (5e-22, None),
+        (5e-22, -5e-22),
+        (5e-22, 0.0),
+        (5e-22, math.nextafter(5e-22, 1.0)),
+    ],
 )
 def test_crystal_record_refuses_another_kerr_coefficient(tables_chi3, medium_chi3):
     # The record states the medium's chi3 and keys it: a medium whose coefficient is
     # not the one the run's tables carry would state a Kerr term the run did not
-    # have, or hide one it had.
+    # have, or hide one it had. The comparison is exact: one ulp apart is refused.
     with pytest.raises(DriverError, match=r"medium's chi3 .* is not the Kerr"):
         _kerr_record(tables_chi3, medium_chi3)
 

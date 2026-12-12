@@ -1657,7 +1657,7 @@ def _on(grid: FieldGrid, medium, kind: str = "plane_wave", **keywords) -> Simula
 def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch, kind, sign):
     # SEP 8 section 6.7, at construction and before any table: with chi3 of either
     # sign, a fine Nyquist bin at twice the highest active bin is refused by name on
-    # every kind; one bin more, or no Kerr term (None or 0.0) at equality, builds.
+    # every kind; one bin more builds (no Kerr term at equality: the next test).
     kerr = uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=sign * KERR)
     assert _kerr_bins(EDGE) == (192, 96)
     assert _kerr_bins(ABOVE_EDGE) == (81, 40)
@@ -1678,8 +1678,18 @@ def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch, kind, sign):
         assert words in message, words
     monkeypatch.setattr(crystal_route, "crystal_launch_state", realise)
     _on(ABOVE_EDGE, kerr, kind, thresholds=KERR_TEST_THRESHOLDS).translate()
-    for none in (MEDIUM, uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)):
-        _on(EDGE, none, kind).translate()
+
+
+@pytest.mark.parametrize("chi3", [None, 0.0])
+@pytest.mark.parametrize(
+    "kind", ["plane_wave", "line", pytest.param("cartesian", marks=pytest.mark.medium)]
+)
+def test_from_crystal_builds_without_kerr_at_the_nyquist_edge(kind, chi3):
+    # 1.3 s each on the Cartesian grid, 0.2 to 0.3 s on the others.
+    # SEP 8 section 6.7: without a Kerr term (None or 0.0) the quadratic's rule
+    # admits the fine Nyquist bin at twice the highest active bin.
+    assert _kerr_bins(EDGE) == (192, 96)
+    _on(EDGE, uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=chi3), kind).translate()
 
 
 @pytest.mark.usefixtures("no_tables")
