@@ -257,7 +257,13 @@ class NumpyWorkspace:
         # step's account waits beside its state until that state is installed, so a
         # trial that is finished and never committed (a timing probe) adds nothing.
         self._ledger: AbsorbedLedger | None = None
-        self._pending: tuple[_State, AbsorbedLedger] | None = None
+        self._pending: tuple[_State, AbsorbedLedger, float] | None = None
+        # The account as it stood at the start of the last committed step, and that
+        # step's length, m: what a plane interpolated inside the step reads from.
+        self._step_start: tuple[AbsorbedLedger, float] | None = None
+        # A dense observation's interpolated state, its distance from the start of
+        # the step that crossed it, m, and that step's length, while it is the state.
+        self._interpolated: tuple[_State, float, float] | None = None
         self._energy_weights: Float[np.ndarray, " n_omega"] | None = None
         if tables is not None and "absorbed_energy" in request.observation.stats.names:
             self._ledger = AbsorbedLedger()
@@ -379,14 +385,25 @@ class NumpyWorkspace:
                     values, drawn, self._problem.grids.active_mask
                 )
             values = values + drawn
+        if self._ledger is not None and resume:
+            # The account is kept from a run's launch; a resumed start would restart
+            # it at zero and report the resumed leg's removal as the run's.
+            msg = (
+                "absorbed_energy is accounted from a run's launch (SEP 8 section 6.6), "
+                "and a resumed start does not carry the account of the run it "
+                "resumes; run from the launch, or leave absorbed_energy out of a "
+                "resumed run's statistics"
+            )
+            raise BackendError(msg)
         self._state = self.mask(values)
         if self._ledger is not None:
-            # The account starts at the loaded state; a resumed run's is restored by
-            # its caller.
+            # The account starts at the loaded state, the run's launch.
             self._ledger = AbsorbedLedger(
                 start_powers=self._absorber_powers(self._state)
             )
             self._pending = None
+            self._step_start = None
+            self._interpolated = None
         self._noise = drawn if model == "modified" else None
         self._input_floor = drawn if model == "input" else None
         self.stage_source.reset_alarm()
@@ -429,7 +446,8 @@ class NumpyWorkspace:
 
         A crystal run's absorbed-energy account takes the step :meth:`finish` last
         accounted when the state installed is the one it returned; any other state
-        leaves the account where it is.
+        leaves the account where it is, and forgets an interpolated state
+        (:meth:`hold_interpolated`) that is no longer the state.
 
         Parameters
         ----------
@@ -438,9 +456,39 @@ class NumpyWorkspace:
         """
         pending = self._pending
         if pending is not None and state is pending[0]:
+            self._step_start = (
+                None if self._ledger is None else (self._ledger, pending[2])
+            )
             self._ledger = pending[1]
             self._pending = None
+        interpolated = self._interpolated
+        if interpolated is not None and state is not interpolated[0]:
+            self._interpolated = None
         self._state = state
+
+    def hold_interpolated(
+        self, state: _State, *, start: float, dz: float, position: float
+    ) -> None:
+        """Note that the state is a dense observation's, inside the last step.
+
+        A dense observation installs the crossing step's interpolated field as the
+        state and calls this, so that :meth:`absorbed_energy` reads the account at
+        the plane rather than at the step's end. Nothing is kept without the account.
+
+        Parameters
+        ----------
+        state : numpy.ndarray
+            The interpolated state, already installed.
+        start : float
+            Where the crossing step started, m.
+        dz : float
+            Its length, m.
+        position : float
+            The plane, m, inside ``[start, start + dz]``.
+        """
+        if self._ledger is None:
+            return
+        self._interpolated = (state, position - start, dz)
 
     def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
         """State the crystal statistics' mask-share warning level, for :meth:`stats`.
@@ -687,6 +735,14 @@ class NumpyWorkspace:
         integrated here, so the launch energy is the state's energy plus this sum
         only while they remove nothing.
 
+        At a plane a dense observation interpolates inside a step
+        (:meth:`hold_interpolated`), the account is the one at the step's start plus
+        the trapezoid from there to the plane, ``(z_p - z_s) / 2 (P(z_s) + P(z_p))``,
+        with ``P(z_p)`` each in-stage absorber's power at the interpolated state: the
+        same rule over a shorter last interval, its error the trapezoid's plus the
+        interpolant's. A split temporal absorber's channel is the account at the
+        step's start: the interpolated state has not been through the step's split.
+
         Returns
         -------
         numpy.ndarray
@@ -698,6 +754,7 @@ class NumpyWorkspace:
         BackendError
             If the run keeps no account: the problem is not a crystal problem or its
             request does not ask for ``absorbed_energy``.
+            At an interpolated plane whose step is not the last one committed.
         """
         ledger = self._ledger
         if ledger is None:
@@ -707,7 +764,31 @@ class NumpyWorkspace:
                 f"{route_name(self._problem.route)} workspace keeps no account"
             )
             raise BackendError(msg)
-        return np.array([ledger.node_collar, ledger.temporal])
+        interpolated = self._interpolated
+        if interpolated is None or self._state is not interpolated[0]:
+            return np.array([ledger.node_collar, ledger.temporal])
+        state, offset, dz = interpolated
+        step_start = self._step_start
+        if step_start is None or step_start[1] != dz:
+            msg = (
+                "absorbed_energy at an interpolated plane reads the account at the "
+                "start of the step that crossed it, and the last committed step "
+                "(length "
+                f"{'none' if step_start is None else f'{step_start[1]:.6g} m'}) is "
+                f"not the interpolated one ({dz:.6g} m)"
+            )
+            raise BackendError(msg)
+        before = step_start[0]
+        # The trapezoid from the step's start to the plane; a split temporal
+        # absorber has no in-stage power, so its channel stays at the start's.
+        powers = self._absorber_powers(state)
+        return np.array(
+            [
+                before.node_collar
+                + 0.5 * offset * (before.start_powers[0] + powers[0]),
+                before.temporal + 0.5 * offset * (before.start_powers[1] + powers[1]),
+            ]
+        )
 
     def committed(self) -> _State:
         """Return the committed state, refusing an unloaded workspace.
@@ -1315,6 +1396,14 @@ class NumpyWorkspace:
         after it and the mask; and the in-stage powers of the returned state open the
         next step's trapezoid.
 
+        The account costs memory while it runs: each in-stage absorber's power forms
+        that absorber's term, a state-sized array with the transverse transforms'
+        temporaries beside it, twice per step (at `state` and at the returned state),
+        and the returned state is held with the step's account until it is installed.
+        Measured on a 32-node line, the local peak above the call's inputs is about
+        7.0 states with an in-stage absorber against 1.1 without the account, and 5.8
+        against 5.0 under the split scheme.
+
         Parameters
         ----------
         state : numpy.ndarray
@@ -1400,6 +1489,7 @@ class NumpyWorkspace:
                 mask_after_split=after_split,
                 start_powers=start,
             ),
+            dz,
         )
 
     def _split(

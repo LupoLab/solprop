@@ -25,6 +25,7 @@ the units test uses.
 import dataclasses
 import functools
 import math
+import weakref
 
 import numpy as np
 import pytest
@@ -391,6 +392,7 @@ def _g(x):
     return (x / 2.0) / np.tanh(x / 2.0) - 1.0
 
 
+@pytest.mark.medium
 def test_absorbed_energy_node_collar():
     # V-E3: the node collar alone, in-stage, on a line whose beam sits in the collar.
     # The launch energy less the final energy is what the collar removed; the ledger
@@ -591,6 +593,7 @@ def _in_stage_solution(problem, length: float) -> np.ndarray:
     return final
 
 
+@pytest.mark.medium
 def test_absorbed_energy_temporal_in_stage():
     # V-E3: the temporal absorber alone, in-stage, on a plane-wave pulse on its ramp.
     # The exact removal is U_0 less the energy of expm(K L) a_0, K the discrete
@@ -665,21 +668,34 @@ def test_absorbed_energy_temporal_split_is_exact(kind):
     # exactly exp(D h)), a few EPS per step, plus the subtractions' rounding. That
     # holds for any split operator, the per-node one on a line or a plane included:
     # no transform's rounding enters, only the energies of the states the run holds.
-    # The test's own two energy sums differ from the run's by gamma(n) each.
-    steps = 16
+    # The test's two energies are compensated sums, exact to an EPS or so, so the
+    # bound is the steps' alone; the run's own sums, uncompensated, are measured
+    # inside it (residuals 1e-15 U and below against 1.4e-14 U). The mask's removal
+    # after the splits is 2.9e-11 U on every kind, 2000 times the bound, so the
+    # bound sees it counted, dropped or doubled.
+    steps = 8
     case = _split_case(kind, steps)
     problem = case.translation.problem
     result, backend = _run(case, ("absorbed_energy",))
     found = result.observations[-1].stats["absorbed_energy"]
     assert found[_ae("node_collar")] == 0.0
-    initial = energy(problem.initial.field0, case)
-    removed = initial - energy(result.fields[-1], case)
+    initial = _compensated_energy(problem.initial.field0, case)
+    removed = initial - _compensated_energy(result.fields[-1], case)
     assert removed > 1e-3 * initial
-    bound = (steps * 8.0 * EPS + 2.0 * gamma(problem.initial.field0.size)) * initial
+    bound = steps * 8.0 * EPS * initial
     assert abs(found[1] - removed) <= bound
     ledger = backend.workspace.absorbed_ledger
     assert ledger is not None
     assert 0.0 < ledger.mask_after_split < found[1]
+
+
+def _compensated_energy(state: np.ndarray, case: CrystalCase) -> float:
+    """:func:`energy` summed with :func:`math.fsum`: exact to an EPS or so."""
+    grid = case.grid
+    weights = np.asarray(case.tables.column_weight)[:, None, None] * energy_weights(
+        grid.n_omega, grid.dt, kind="field"
+    )
+    return 0.5 * EPS0 * C * math.fsum((weights * np.abs(state) ** 2).ravel())
 
 
 def _column_zero(admitted, box, grid, space):
@@ -697,7 +713,7 @@ def test_absorbed_energy_units_by_kind():
     # transform returns it to column 0 (other columns at rounding level). The line's
     # removal is the plane wave's times column_weight[0] (dx / n, m), to the transverse
     # transform pairs' rounding, one per step.
-    steps = 16
+    steps = 8
     plane_case = _split_case("plane_wave", steps)
     line_case = _linear_case(
         LineGrid(300e-6, 16),
@@ -826,6 +842,7 @@ def _exh_energy(case: CrystalCase, state: np.ndarray, medium, orientation, margi
     return float(np.sum(weights * flux)), conditioning
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("configuration", ["collar", "cutoff"])
 def test_v_e2_mask_removal_is_counted_with_the_split_absorber(configuration):
     # V-E2 (SEP 8 sections 6.5 and 6.6): the split temporal absorber spreads content
@@ -1039,3 +1056,142 @@ def test_absorbed_energy_statistic_reads_the_account():
     last = result.observations[-1].stats["absorbed_energy"]
     assert np.array_equal(last, backend.workspace.absorbed_energy())
     assert result.observations[0].stats["absorbed_energy"].tolist() == [0.0, 0.0]
+
+
+# --- The account at an interpolated plane, and on a resumed start --------------------
+
+
+def _dense(case: CrystalCase, planes: list[float], names: tuple[str, ...]):
+    """Run `case` adaptively, its planes interpolated, steps at most LENGTH / 8."""
+    problem, request = case.translation
+    stepper = dataclasses.replace(
+        request.stepper,
+        schedule=None,
+        interpolate_planes=True,
+        save_planes=planes,
+        dz_max=LENGTH / 8,
+        dz_init=LENGTH / 8,
+    )
+    request = describe_run(stepper, stats=StatsSpec(names=names))
+    validate_run(problem, request)
+    backend = NumpyRefBackend(problem, request, grid=case.grid)
+    backend.workspace.bind_crystal_statistics(mask_warning=None)  # a test value
+    return run(backend, problem, request), backend
+
+
+def _in_stage_temporal(length: float, steps: int) -> CrystalCase:
+    return _linear_case(
+        PlaneWaveGrid(), _delayed_pulse, length=length, steps=steps, absorber_=TEMPORAL
+    )
+
+
+@pytest.mark.parametrize(
+    "channel", [pytest.param("node_collar", marks=pytest.mark.medium), "temporal"]
+)
+def test_absorbed_energy_at_an_interpolated_plane(channel, monkeypatch):
+    # A plane inside an accepted step (0.37 L, inside the step from L/4 to 3L/8 or a
+    # shorter one) observes the step's interpolated state; the account there is the
+    # step start's plus the trapezoid to the plane. U_0 less the interpolated state's
+    # energy then closes it within the trapezoid's excess, (alpha_max dz_max)^2 / 12
+    # of the account, plus the interpolated energy's own error: measured here as its
+    # departure from a fixed-step run landing on the plane, 16 steps, whose own error
+    # is its departure from 8 steps (both measured 1e-15 U_0 and below, against a
+    # trapezoid term of 4e-8 and 4e-7 U_0). The account at the crossing step's end
+    # would be off by the removal over the rest of the step, 2e-4 U_0.
+    if channel == "node_collar":
+        case_of = functools.partial(_collar_line, grid_nodes=32, fraction=1.5)
+        names: tuple[str, ...] = ("absorbed_energy", "absorbed_power")
+    else:
+        case_of = _in_stage_temporal
+        names = ("absorbed_energy",)
+    case = case_of(LENGTH, 8)
+    problem = case.translation.problem
+    plane = 0.37 * LENGTH
+    held: list[float] = []
+    hold = workspace_module.NumpyWorkspace.hold_interpolated
+
+    def spy(self, state, *, start, dz, position):
+        held.append(position)
+        hold(self, state, start=start, dz=dz, position=position)
+
+    monkeypatch.setattr(workspace_module.NumpyWorkspace, "hold_interpolated", spy)
+    result, backend = _dense(case, [plane, LENGTH], names)
+    assert held == [plane]  # the plane is interpolated, the end is landed
+    geometry = problem.transform.geometry
+    rate = (
+        (None if geometry is None else geometry.absorber_rate)
+        if channel == "node_collar"
+        else problem.responses.temporal_absorber_fine
+    )
+    assert rate is not None
+    alpha_max = float(np.max(np.asarray(rate)))
+    initial = energy(problem.initial.field0, case)
+    observed = result.observations[1]
+    assert observed.z == plane
+    found = observed.stats["absorbed_energy"]
+    assert found[1 - _ae(channel)] == 0.0
+    account = float(found[_ae(channel)])
+    interpolated = energy(result.fields[1], case)
+    fine = energy(_run(case_of(plane, 16))[0].fields[-1], case)
+    coarse = energy(_run(case_of(plane, 8))[0].fields[-1], case)
+    interpolant = abs(interpolated - fine) + abs(fine - coarse)
+    trapezoid = (alpha_max * LENGTH / 8) ** 2 / 12.0 * account
+    # The safety ramp's removal (the node collar's case) and the two energies'
+    # rounding lower the closure; neither is in the account.
+    ramp = _ramp_bound(result, plane) if channel == "node_collar" else 0.0
+    rounding = 2.0 * gamma(problem.initial.field0.size) * initial
+    excess = account - (initial - interpolated)
+    assert -(interpolant + ramp + rounding) <= excess
+    assert excess <= trapezoid + interpolant + rounding
+    assert trapezoid <= 1e-6 * initial
+    # The landed end reads the committed account, unchanged.
+    last = result.observations[-1].stats["absorbed_energy"]
+    ledger = backend.workspace.absorbed_ledger
+    assert ledger is not None
+    assert last.tolist() == [ledger.node_collar, ledger.temporal]
+
+
+def test_absorbed_energy_at_an_interpolated_plane_needs_its_step():
+    # An interpolated state whose step is not the last one committed is refused by
+    # name, rather than read against the wrong step's start.
+    case = _in_stage_temporal(LENGTH, 8)
+    problem, request = _requested(case, ("absorbed_energy",))
+    workspace = NumpyRefBackend(problem, request, grid=GRID).workspace
+    workspace.load(problem.initial.field0, None, z=0.0, resume=False)
+    state = np.array(workspace.committed())
+    workspace.install(state)
+    workspace.hold_interpolated(state, start=0.0, dz=LENGTH / 8, position=LENGTH / 16)
+    with pytest.raises(BackendError, match=r"interpolated plane .* \(length none\)"):
+        workspace.absorbed_energy()
+    # A committed step of another length is not the interpolated one's.
+    finished, _ = workspace.finish(workspace.committed(), LENGTH / 4)
+    workspace.install(finished)
+    state = np.array(finished)
+    workspace.install(state)
+    workspace.hold_interpolated(state, start=0.0, dz=LENGTH / 8, position=LENGTH / 16)
+    with pytest.raises(BackendError, match="is not the interpolated one"):
+        workspace.absorbed_energy()
+    # Another state installed forgets the interpolated one, and releases it.
+    held = weakref.ref(state)
+    workspace.install(np.array(state))
+    del state
+    assert held() is None
+    assert workspace.absorbed_energy()[1] > 0.0
+
+
+def test_absorbed_energy_refused_on_a_resumed_start():
+    # The account runs from the launch; a resumed start would restart it at zero.
+    case = _in_stage_temporal(LENGTH, 8)
+    problem, request = _requested(case, ("absorbed_energy",))
+    workspace = NumpyRefBackend(problem, request, grid=GRID).workspace
+    with pytest.raises(BackendError, match="absorbed_energy is accounted from a run's"):
+        workspace.load(problem.initial.field0, None, z=0.0, resume=True)
+    # Without the account a resumed start loads as before.
+    plain = NumpyRefBackend(*case.translation, grid=GRID).workspace
+    plain.load(problem.initial.field0, None, z=0.0, resume=True)
+    # and keeps no interpolated state for an account it does not run.
+    state = np.array(plain.committed())
+    held = weakref.ref(state)
+    plain.hold_interpolated(state, start=0.0, dz=LENGTH / 8, position=LENGTH / 16)
+    del state
+    assert held() is None
