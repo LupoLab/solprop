@@ -6129,13 +6129,13 @@ behaviour:
   the twice-carrier term and the zero and Nyquist bins; a comment says where the
   monitor's power equals the analytic signal's.
 - Tests: the monitor's sums after the split are checked against the factor
-  $e^{-lpha\,dz/2}$ (a full factor moved them by 3e-4 to 3e-2 and passed every
+  $e^{-\alpha\,dz/2}$ (a full factor moved them by 3e-4 to 3e-2 and passed every
   earlier test); the Cartesian guard's bound is derived from the eigenpolarisation's
   turn in the band (measured 11 to 22 times below it on 5, 10 and 20 fs pulses), and
   the other monitor and record bounds from $\gamma(n)$ and `fft_bound`; the account
   tests' halving runs, which changed the result by rounding only (bit-identical at 16
   and 32 steps, the stepper's error about 1e-17 at 16), are replaced by the stepper's
-  bound $\lvert zvert^6/1000$ per step; new tests check every statistic at a chunk of
+  bound $\lvert z\rvert^6/1000$ per step; new tests check every statistic at a chunk of
   one node and of every node, on odd node counts too, and every family of statistics at
   an interpolated plane against the interpolated state, bit for bit.
 - The catalogue page had three escapes turned into control characters, and now states
