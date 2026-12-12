@@ -627,6 +627,25 @@ def test_launch_counts_content_outside_the_band_as_off_the_mask(kind):
         _realised(CrystalLaunch.ordinary(violet), space, launch_budget=0.5)
 
 
+def test_launch_reports_the_largest_member_share_not_the_last():
+    # The removed share is the largest of the members' (SEP 8 section 5.5): a 60 fs
+    # member, which the 142 fs window cuts and so leaks out of the band (1.2e-4 when
+    # written), ahead of a 30 fs member that leaks far less, reports the first one's
+    # share, each member's realised alone.
+    space = PlaneWaveGrid()
+    wide = GaussianPulse(wavelength=WAVELENGTH, fwhm=60e-15, energy=1.0)
+    short = GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1.0)
+    budget = 1e-3  # a test value
+    alone = [
+        _realised(CrystalLaunch.ordinary(one), space, launch_budget=budget)
+        for one in (wide, short)
+    ]
+    shares = [one.removed_share for one in alone]
+    assert shares[0] > 10.0 * shares[1] > 0.0
+    both = CrystalLaunch.ordinary(wide) + CrystalLaunch.ordinary(short)
+    assert _realised(both, space, launch_budget=budget).removed_share == shares[0]
+
+
 @pytest.mark.parametrize("budget", [-1e-9, 1.0, math.nan, math.inf, True, "0"])
 def test_launch_budget_is_validated(budget):
     # Past the test session's type hook, as production runs: the function's own
