@@ -33,6 +33,7 @@ from solprop.backends.crystal_statistics import (
     MaskShares,
     collect_crystal,
     crystal_energy,
+    mask_share_ratios,
     off_mask_energy,
     warn_mask_share,
 )
@@ -663,6 +664,32 @@ def test_a_stated_level_warns_at_a_plane_with_no_statistics(caplog):
         assert "mask_shares" not in workspace.stats(StatsSpec(), 0.0)
     assert len(_warning_records(caplog)) == 1
     backend.close()
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+def test_a_non_finite_mask_diagnostic_is_refused(bad):
+    # A state carrying NaN or Inf gives non-finite mask parts, which fail every
+    # comparison: the ratios would read 0.0 and the warning would never fire. With a
+    # level stated and no statistics asked the plane is refused by name instead, as
+    # it is with mask_shares asked; so are the functions called directly.
+    problem, request = make_crystal_problem("line", off_mask=True)
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    workspace = backend.workspace
+    state = np.array(problem.initial.field0)
+    state[0, 0, np.flatnonzero(_tables(problem).admitted[0])[0]] = bad
+    workspace.load(state, None, z=0.0, resume=False)
+    refusal = r"mask diagnostic is not finite.*mask_shares"
+    workspace.bind_crystal_statistics(mask_warning=1e-13)
+    with pytest.raises(BackendError, match=refusal):
+        workspace.stats(StatsSpec(), 0.0)
+    workspace.bind_crystal_statistics(mask_warning=None)
+    with pytest.raises(BackendError, match=r"\['mask_shares'\].*need a finite state"):
+        workspace.stats(StatsSpec(names=("mask_shares",)), 0.0)
+    backend.close()
+    with pytest.raises(BackendError, match=refusal):
+        mask_share_ratios(MaskShares(1.0, 0.0, bad, 2.0))
+    with pytest.raises(BackendError, match=r"not finite at z = 0\.5 m"):
+        warn_mask_share(np.array([2.0, 0.0, bad, 0.3]), None, z=0.5)
 
 
 def test_a_stated_level_is_forgotten_when_the_session_ends():

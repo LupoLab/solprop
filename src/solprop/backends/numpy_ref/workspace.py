@@ -1471,7 +1471,9 @@ class NumpyWorkspace:
         if monitor is not None and monitor.split:
             # The time factor acts alike on every column of any transverse basis, so
             # the stored state's power is what the split takes of, wherever it acts.
-            # What it finds is what the occupancies are judged on.
+            # What it finds is what the occupancies are judged on. On a crystal
+            # problem `removed` is the cycle-averaged removal (crystal_split_sums),
+            # not the account's below, which differences the real signal's energies.
             sums = (
                 monitor.split_sums(masked, dz)
                 if self._admitted is None

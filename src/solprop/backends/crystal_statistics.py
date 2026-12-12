@@ -714,6 +714,11 @@ def mask_share_ratios(shares: MaskShares) -> Float[np.ndarray, "4"]:
     numpy.ndarray
         The four ratios, float64, shape ``(4,)``.
 
+    Raises
+    ------
+    BackendError
+        If a part is not finite, as for a state that carries NaN or Inf.
+
     Examples
     --------
     >>> from solprop.backends.crystal_statistics import MaskShares, mask_share_ratios
@@ -722,6 +727,13 @@ def mask_share_ratios(shares: MaskShares) -> Float[np.ndarray, "4"]:
     """
     parts = (shares.below, shares.above, shares.off_mask)
     on_mask, total = shares.on_mask, shares.total
+    if not all(math.isfinite(part) for part in (*parts, on_mask)):
+        # NaN fails every comparison below, and would read as 0.0: refused instead.
+        msg = (
+            f"the mask diagnostic is not finite ({shares}): the state carries NaN or "
+            "Inf, so mask_shares and the mask-share warning cannot be evaluated"
+        )
+        raise BackendError(msg)
     if on_mask > 0.0:
         return np.array([*(part / on_mask for part in parts), on_mask / total])
     return np.array([*(math.inf if part > 0.0 else 0.0 for part in parts), 0.0])
@@ -782,6 +794,11 @@ def warn_mask_share(
     bool
         Whether the warning was logged.
 
+    Raises
+    ------
+    BackendError
+        If a share is not finite, as on a state that carries NaN or Inf.
+
     Examples
     --------
     >>> import numpy as np
@@ -790,6 +807,15 @@ def warn_mask_share(
     False
     """
     ratio = float(mask_shares[2])
+    if not np.all(np.isfinite(mask_shares)):
+        # A non-finite state would fail `ratio > level` silently: never a warning
+        # that cannot fire.
+        msg = (
+            f"the mask diagnostic is not finite at z = {z:.6g} m (mask_shares = "
+            f"{np.asarray(mask_shares).tolist()}): the state carries NaN or Inf, so "
+            "the mask-share warning cannot be evaluated"
+        )
+        raise BackendError(msg)
     if level is None or not ratio > level:
         return False
     logger.warning(
@@ -853,6 +879,12 @@ def crystal_monitor_power(
     >>> crystal_monitor_power(spectrum, np.ones(1), 8).round(12).tolist()
     [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
     """
+    # The statistics' analytic signal (stats.definitions.analytic_field) weights the
+    # bins alike, 1 at the zero and Nyquist bins and 2 between; it inverts the real
+    # signal (irfft), which drops those two bins' imaginary parts, so the two agree to
+    # rounding (3e-16 relative measured) when both are real, as on M, where both are
+    # zero. Built here a column chunk at a time, without the real signal's second
+    # transform pair; not bit-identical to it.
     values = np.asarray(state, dtype=np.complex128)
     factor = np.full(values.shape[-1], 2.0)
     # A field grid's n_t is even (2 (n_omega - 1)), so the last bin is Nyquist.
@@ -901,6 +933,11 @@ def crystal_split_sums(
     The same sums, of :func:`crystal_monitor_power`: what the split takes,
     ``P (1 - exp(-alpha h))`` summed over time, then the energy and the guards' and
     the collar's energies of ``P exp(-alpha h / 2)``.
+
+    What the split takes is the cycle-averaged removal, of ``P(t)``. The
+    absorbed-energy account takes the real signal's energies before and after the
+    split, so the two differ by the split's weighting of the real power's term at
+    twice the carrier, which ``P`` averages out, and by the zero and Nyquist bins.
 
     Parameters
     ----------
