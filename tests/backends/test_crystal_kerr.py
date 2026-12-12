@@ -626,9 +626,12 @@ def test_v_k2_pairing_through_the_pass(plane):
     # +3/4 and -3/4, each to its bandwidth terms (of the self- and cross-phase
     # products as well as the cube's), which vanish at the launch by symmetry. Their
     # tolerance is the cube's triangle bound above, taken as the size of a bandwidth
-    # term (not derived for the halves). Measured +-0.750000 at the launch and
-    # +-0.750040 after 100 um. A pass without the Kerr term, with its sign flipped, or
-    # with a wrong coefficient fails here; the zero of (i) alone does not see them.
+    # term: an estimate, not derived for the halves (their own extra term, the
+    # cross-phase exchange, is not bounded here), so a guard. Measured |half -+ 3/4|
+    # 0 at the launch and 4.0e-5 after 100 um, against 4.3e-3 and 7.1e-3. A pass
+    # without the Kerr term, with its sign flipped, or with a coefficient wrong by 1 %
+    # fails here; the zero of (i) alone does not see them. The coefficient itself is
+    # held far more tightly by V-K1's phase.
     terms = scale * omega * np.imag(np.conj(spectrum) * polarisation)
     halves = (
         float(np.sum(terms[:, fundamental])),
@@ -691,8 +694,8 @@ def test_v_k2_pair_conserves_energy_while_the_harmonic_takes_it():
 # ordinary wave is the fast branch, dk = 2 w1 (n(theta) - n_o) / c = +1.86e5 1/m,
 # |dk| L = 56, and the cascade's phase is negative, of the opposite sign to a positive
 # chi3's, as in a crystal such as beta-barium borate. Three runs per intensity: chi3
-# alone (d = 0), chi(2) alone, and both; and one linear run, whose phase (the frame's
-# centred difference, 6e-8 rad) every reading subtracts.
+# alone (d = 0), chi(2) alone, and both; and one linear run, whose phase (-3.6e-8 rad,
+# measured: the frame's centred difference) every reading subtracts.
 #
 # The residual R = phi_both - phi_K - phi_c, derived here (not in the SEP). In
 # equal-flux amplitudes with the linear phases removed, undepleted, per time slice at
@@ -711,16 +714,20 @@ def test_v_k2_pair_conserves_energy_while_the_harmonic_takes_it():
 # law). Three terms of order chi3 C^2 I^2 do not cancel in R:
 #
 # - the shift: delta Phi'(dk), with Phi'(dk) = (kappa^2 A^2 L / dk^2)
-#   (1 + cos x - 2 sin(x) / x), x = dk L; its 1/dk asymptote is -phi_c delta / dk, and
-#   the free harmonic's interference (cos x = 0.82 here) nearly doubles it;
+#   (1 + cos x - 2 sin(x) / x), x = dk L: -phi_c (delta / dk) (1 + cos x) to order
+#   1 / x, the cos x (0.82 here) from the free harmonic's interference;
 # - the harmonic's cross-phase on the fundamental, x1 |b|^2;
 # - the fundamental's self-phase lost to the harmonic: the exchange conserves
 #   |a1|^2 + |a2|^2, so s |a1|^2 = s (A^2 - |b|^2).
 #
 # The last two give (x1 - s) int |b|^2 dz, with
-# int |b|^2 dz = 2 kappa^2 A^4 (L - sin(x) / dk) / dk^2, which is again
-# -phi_c delta / dk asymptotically: the full leading term is about twice the shift's
-# asymptote, -2 phi_c delta / dk. The cascade's own next order (C^4 I^2) is the same
+# int |b|^2 dz = 2 kappa^2 A^4 (L - sin(x) / dk) / dk^2, and delta = 2 A^2 (x1 - s):
+# -phi_c delta / dk to order 1 / x. In all, with phi_c = Phi(dk),
+#
+#     R2 = -phi_c (delta / dk) (2 + cos x - 3 sin(x) / x) / (1 - sin(x) / x),
+#
+# 2.82 times -phi_c delta / dk here (2 + cos x = 2.818; the 1 / x terms add
+# 2e-3). The cascade's own next order (C^4 I^2) is the same
 # with and without chi3 and cancels in R, and so does the Kerr term's self-steepening;
 # what remains is of third order in I (conversion, delta^2 and their products):
 # R / I^2 is c2 + c3 I + ... with c2 the term above. The pulse adds the
@@ -878,7 +885,7 @@ def _vk4_readings(chi3: float, peak: float, steps: int) -> tuple[float, float, f
 
 @pytest.mark.medium
 def test_v_k4_kerr_and_cascade_add_with_a_second_order_residual():
-    # 11 s: 13 plane-wave runs of 64 steps and 6 of 128.
+    # 9 s: 13 plane-wave runs of 64 steps and 3 of 128.
     # V-K4 (SEP 8 section 7): the nonlinear phases add at leading order, and what
     # remains, R(I), is the cross term derived above. One chi3, chosen so that the Kerr
     # phase cancels the cascade's at the lowest intensity (1.98e-22 m^2/V^2, a test
@@ -893,16 +900,11 @@ def test_v_k4_kerr_and_cascade_add_with_a_second_order_residual():
     readings = [_vk4_readings(chi3, peak, _VK4_STEPS) for peak in peaks]
     residuals = np.array([both - kerr - cascade for kerr, cascade, both in readings])
     derived = np.array([_vk4_derived(chi3, peak) for peak in peaks])
-    # The stepper: halving the step at the ends of the range. Measured 2.4e-4 and
-    # 2.2e-4 of R.
-    halved = []
-    for peak in (peaks[0], peaks[-1]):
-        kerr, cascade, both = _vk4_readings(chi3, peak, 2 * _VK4_STEPS)
-        halved.append(both - kerr - cascade)
-    stepper = max(
-        abs(halved[0] - residuals[0]) / abs(residuals[0]),
-        abs(halved[1] - residuals[-1]) / abs(residuals[-1]),
-    )
+    # The stepper: halving the step at the top intensity, where the nonlinear phases
+    # are largest. Measured 2.2e-4 of R there; halving at the lowest intensity too gave
+    # 2.4e-4, the same share, so that run is not repeated here.
+    kerr, cascade, both = _vk4_readings(chi3, peaks[-1], 2 * _VK4_STEPS)
+    stepper = abs(both - kerr - cascade - residuals[-1]) / abs(residuals[-1])
     assert stepper < 1e-3
 
     # R is of second order: the slope of log|R| against log I is 2 within the
@@ -916,8 +918,10 @@ def test_v_k4_kerr_and_cascade_add_with_a_second_order_residual():
 
     # No term linear in I: R = c1 I + c2 I^2 + c3 I^3 + c4 I^4 through the four
     # points (I in units of the lowest); c1 is a combination of the R's, whose
-    # stepper errors (the larger measured share above, times R) it can carry with the
-    # weights of the interpolation's first row. Measured -5.3e-12 rad against 9e-9.
+    # stepper errors (the measured share above, times R) it can carry with the
+    # weights of the interpolation's first row. Measured -5.3e-12 rad against 8.4e-9:
+    # the bound is that envelope, 1600 times the measured value, which is not the
+    # stepper's error but the interpolation's alias of the I^5 term (weight -64 on c1).
     scales = np.array(_VK4_SCALES)
     vandermonde = np.vstack([scales**power for power in (1, 2, 3, 4)]).T
     weights = np.linalg.inv(vandermonde)[0]
@@ -955,10 +959,8 @@ def test_v_k4_kerr_and_cascade_add_with_a_second_order_residual():
     kerr, cascade, both = readings[0]
     assert abs(kerr + cascade) <= 1e-3 * abs(both)
     assert abs(both) <= 1e-3 * abs(kerr)
-    third = abs(
-        np.polyfit(scales, residuals / scales**2, 2)[-2]
-        / np.polyfit(scales, residuals / scales**2, 2)[-1]
-    )
+    fit = np.polyfit(scales, residuals / scales**2, 2)
+    third = abs(fit[-2] / fit[-1])
     assert abs(both / derived[0] - 1.0) <= tolerance + third + abs(
         kerr + cascade
     ) / abs(both), (both, derived[0])
@@ -1105,8 +1107,11 @@ def test_v_e5_kerr_drift_falls_at_the_stepper_s_order(d):
 # at angle theta_q has |e|^2 = 1 / (n cos theta_q). The first correction to K for a
 # Gaussian exp(-x^2 / w^2) at one frequency, derived with these two (by series in
 # q / k, symbolic algebra), is a factor 1 + 31 / (4 (k w)^2): 2.3e-4 here, 3 and 14
-# times the test's two tolerances, so the test includes it. The next term,
-# 669 / (32 (k w)^4), is 8e-9.
+# times the test's two tolerances, so the test includes it. The next term is of
+# order 1 / (k w)^4 = 9e-10 here, times a coefficient not derived here. The route
+# also has a term of second order in chi3, even in chi3, which the paraxial identity
+# does not have and the reference omits; the test reads it from the two signs
+# (below).
 #
 # The case: an ordinary pulse (n_o = 1.66, the field along y for every column of a
 # line in the x-z plane, so no longitudinal field) at 1030 nm, 100 fs, waist 18 um on
@@ -1227,9 +1232,12 @@ def test_kerr_self_focusing_bends_the_beam_width_by_the_virial_identity():
     # The diffraction term first, exact for the route's propagator: free columns move
     # ballistically at dx/dz = q / k_z, so V'' = 2 <q^2 / k_z^2> over the launch, and
     # V is quadratic in z, which the extrapolation takes exactly. Measured -1.4e-12
-    # of it. The bound is the rounding of the differences: V(0) / (V'' h^2) = 135
-    # times a 27712-term sum's worst-case rounding, carried by the stencil's weights
-    # 17 / 6: 2.3e-9, 1700 times the residual, as a worst-case sum bound is.
+    # of it, the same at both levels and at each of the four planes (against
+    # V(0) + V'' z^2 / 2): systematic, not the sums' rounding, and its source is not
+    # identified (the discrete x moment against the q-space sum is part of it). The
+    # bound is the worst-case rounding of the differences: V(0) / (V'' h^2) = 135 times
+    # the rounding of the nested sums (433 bins, then 64 nodes: depth 497), carried by
+    # the stencil's weights (16 + 15 + 1) / 6: 7.9e-11, 56 times the residual.
     lab = branch_amplitudes(linear, 0.0, convention="kernel")
     weights = energy_weights(grid.n_omega, grid.dt, kind="field")
     density = weights * np.abs(lab[:, 0, :]) ** 2
@@ -1242,7 +1250,7 @@ def test_kerr_self_focusing_bends_the_beam_width_by_the_virial_identity():
     exact = 2.0 * float(np.sum(density * slope) / np.sum(density))
     step = _FOCUS_LENGTH / 4
     v0 = _focus_second_moment(linear, 0.0)
-    rounding = gamma(density.size) * v0 / (exact * step**2) * 17.0 / 6.0
+    rounding = gamma(sum(density.shape)) * v0 / (exact * step**2) * 32.0 / 6.0
     assert abs(lin_fine / exact - 1.0) <= rounding, (lin_fine, exact, rounding)
 
     # The Kerr term: -(n_K eps0 c / 2n) sum |psi|^4 / sum |psi|^2 over the launch's
@@ -1260,20 +1268,36 @@ def test_kerr_self_focusing_bends_the_beam_width_by_the_virial_identity():
     )
     kw = _FOCUS_INDEX * OMEGA / C * _FOCUS_WAIST
     nonparaxial = 31.0 / (4.0 * kw**2)
+    relatives, estimates = [], []
     for sign in (1.0, -1.0):
         output = _focus_run(sign * CHI3, 16)
         fine, coarse = _focus_curvature(output)
         measured = fine - lin_fine
         relative = measured / (sign * paraxial) - 1.0
-        # Class T: the extrapolation's error, bounded by twice the difference of the
-        # two levels; measured 8.4e-6 (+) and 3.5e-5 (-) of K. The residual after the
-        # correction: -6.9e-6 (+) and +1.0e-5 (-), against 1.7e-5 and 7.0e-5. The
-        # stepper's (halving the step): 3e-12 and 2e-11 of K.
+        # Class T. The fine level's truncation error is (coarse - fine) / 15 to
+        # leading order: 5.6e-7 (+) and 2.3e-6 (-) of K. The residual after the
+        # correction, -6.9e-6 (+) and +1.0e-5 (-), is mostly the term of second order
+        # in chi3 that the reference omits: even in chi3, so of opposite signs in the
+        # two relative readings, 7.6e-6 of K (their half-difference less the
+        # truncation estimates). The tolerance, twice the difference of the two levels
+        # (1.7e-5 and 7.0e-5), is 30 times the truncation estimate and covers that
+        # term by a factor of 2.4 (+): calibrated, not derived. The stepper's share
+        # (halving the step): 3e-12 and 2e-11 of K.
         tolerance = 2.0 * abs(coarse - fine) / abs(paraxial)
         assert abs(relative - nonparaxial) <= tolerance, (sign, relative, tolerance)
         # The correction is resolved.
         assert tolerance < 0.5 * nonparaxial
+        relatives.append(relative)
+        estimates.append(abs(coarse - fine) / abs(paraxial) / 15.0)
         # The beam stays well inside the product box: share at its margin, measured
-        # 6.8e-10 (+) and 9.0e-10 (-) on the ordinary branch.
+        # 6.8e-10 (+) and 9.0e-10 (-) on the ordinary branch. A guard, 11 times the
+        # larger.
         _, shares = crystal_statistic(output, "product_margin_share")
-        assert np.asarray(shares)[-1][0] < 1e-6
+        assert np.asarray(shares)[-1][0] < 1e-8
+    # The even term cancels in the mean of the two readings, which holds the
+    # correction to the extrapolation's truncation: measured 1.6e-6 of K from it,
+    # against a mean truncation estimate of 1.4e-6 (the residual also holds the next
+    # nonparaxial term, of order 1 / (k w)^4). Tolerance four times that estimate.
+    mean = 0.5 * (relatives[0] + relatives[1])
+    truncation = 0.5 * (estimates[0] + estimates[1])
+    assert abs(mean - nonparaxial) <= 4.0 * truncation, (mean, truncation)
