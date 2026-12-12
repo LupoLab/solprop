@@ -53,6 +53,7 @@ from solprop.output.store import Output, PlaneStore
 from solprop.processing.axes import (
     _check_plane_or_z,
     _plane_field,
+    _refuse_crystal,
     grid_of,
     spatial_grid_of,
 )
@@ -248,6 +249,7 @@ def fluence_map(
     >>> beam.axis_names, beam.fluence.shape, beam.z
     (('r',), (16,), 0.001)
     """
+    _refuse_crystal(output, "fluence_map")
     space = spatial_grid_of(output)
     index, position = _selected(output, plane, z)
     fluence = _plane_fluence(output, index, position, space)
@@ -523,6 +525,7 @@ def field_plane(
     >>> plane.basis.identity is None  # a run from a script, read without its source
     True
     """
+    _refuse_crystal(output, "field_plane")
     metadata = output.metadata
     if metadata is None:
         msg = "field_plane needs an opened output holding its run record"

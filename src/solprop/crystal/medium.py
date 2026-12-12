@@ -12,6 +12,8 @@
   tensor in the principal frame with its form and source, and an optional isotropic
   Kerr coefficient. It is validated once, on construction, and gives the laboratory
   permittivity ``R diag(eps) R^T`` and tensor ``R_ia R_jb R_kc d_abc``.
+- :func:`laboratory_permittivity` is that permittivity's formula, given the principal
+  values, for a reader that holds a run's recorded values rather than its models.
 
 The crystal is transparent: a permittivity with an imaginary part is refused (linear
 loss is not modelled yet, issue #957).
@@ -38,7 +40,7 @@ from solprop.crystal.tensor import (
 from solprop.exceptions import CrystalError, MaterialRangeWarning
 from solprop.physdata.glasses import GlassIndex
 
-__all__ = ["CrystalMedium", "CrystalOrientation"]
+__all__ = ["CrystalMedium", "CrystalOrientation", "laboratory_permittivity"]
 
 _ORTHOGONALITY_TOLERANCE = 1e-12
 """Largest ``|R R^T - 1|`` entry accepted as a rotation.
@@ -48,6 +50,43 @@ functions, is orthogonal to a few tens of units of rounding (about 1e-15); 1e-12
 accepts such a matrix and refuses one typed to a handful of digits, which is not a
 rotation to the accuracy the tensor's transformation needs.
 """
+
+
+def laboratory_permittivity(
+    principal: Float[np.ndarray, "*shape 3"], rotation: Float[np.ndarray, "3 3"]
+) -> Float[np.ndarray, "*shape 3 3"]:
+    """Return the laboratory relative permittivity ``R diag(eps) R^T``.
+
+    The one formula :meth:`CrystalMedium.permittivity_lab` applies, given here the
+    principal permittivity itself, so that a reader holding the recorded principal
+    values and rotation of a run forms the run's laboratory tensor bit for bit.
+
+    Parameters
+    ----------
+    principal : numpy.ndarray
+        The principal relative permittivities ``eps_1, eps_2, eps_3``, dimensionless,
+        shape ``(..., 3)``.
+    rotation : numpy.ndarray
+        The rotation ``R`` from the principal frame to the laboratory
+        (:attr:`CrystalOrientation.rotation`), shape (3, 3).
+
+    Returns
+    -------
+    numpy.ndarray
+        The real tensor, dimensionless, shape ``principal.shape[:-1] + (3, 3)``;
+        exactly symmetric.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal.medium import laboratory_permittivity
+    >>> quarter = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    >>> np.diag(laboratory_permittivity(np.array([2.0, 3.0, 4.0]), quarter))
+    array([3., 2., 4.])
+    """
+    lab = np.einsum("ia,...a,ja->...ij", rotation, principal, rotation)
+    # The (i, j) and (j, i) sums round differently; the mean is symmetric exactly.
+    return 0.5 * (lab + np.swapaxes(lab, -1, -2))
 
 
 def _read_only(array: np.ndarray) -> np.ndarray:
@@ -616,11 +655,9 @@ class CrystalMedium:
         >>> np.round(np.diag(lab), 6)  # axis 3, the extraordinary one, lies along lab x
         array([2.56, 2.25, 2.25])
         """
-        principal = self.principal_permittivity(omega)
-        rotation = orientation.rotation
-        lab = np.einsum("ia,...a,ja->...ij", rotation, principal, rotation)
-        # The (i, j) and (j, i) sums round differently; the mean is symmetric exactly.
-        return 0.5 * (lab + np.swapaxes(lab, -1, -2))
+        return laboratory_permittivity(
+            self.principal_permittivity(omega), orientation.rotation
+        )
 
     def d_lab(self, orientation: CrystalOrientation) -> Float[np.ndarray, "3 6"]:
         """Return the contracted tensor in the laboratory frame.

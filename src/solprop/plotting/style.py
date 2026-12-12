@@ -36,6 +36,7 @@ from solprop.output.store import Output, PlaneStore
 from solprop.processing.axes import (
     SPECTRAL_AXES,
     SpectralAxis,
+    _refuse_crystal,
     transverse_units,
 )
 from solprop.processing.time import half_max_range
@@ -241,6 +242,7 @@ def per_width(output: Output) -> str:
     >>> per_width(example_output())
     ''
     """
+    _refuse_crystal(output, "per_width")
     return "/m" if transverse_units(output).measure == "per_unit_width" else ""
 
 
@@ -513,6 +515,7 @@ def field_modes(output: Output) -> int:
     >>> field_modes(example_output(n_modes=2))
     2
     """
+    _refuse_crystal(output, "field_modes")
     if isinstance(output, PlaneStore) and output.field_shape:
         return int(output.field_shape[0])
     return int(output["field"].shape[1])
@@ -546,6 +549,7 @@ def mode_labels(output: Output, n_modes: int) -> list[str]:
     >>> mode_labels(example_output(n_modes=2), 2)
     ['mode 1', 'mode 2']
     """
+    _refuse_crystal(output, "mode_labels")
     metadata = output.metadata
     records = () if metadata is None else metadata.modes
     angles = [record.configuration.get("phi") for record in records[:n_modes]]

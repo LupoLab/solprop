@@ -19,7 +19,9 @@ object that is not a medium, an orientation or a table of branches) may raise
   its provenance, validated once; a uniaxial crystal is stated by
   :meth:`~solprop.crystal.medium.CrystalMedium.uniaxial`) and
   :class:`~solprop.crystal.medium.CrystalOrientation` (the rotation from the principal
-  frame to the laboratory).
+  frame to the laboratory), with
+  :func:`~solprop.crystal.medium.laboratory_permittivity`, the laboratory
+  permittivity of given principal values.
 - **The branches**: :mod:`~solprop.crystal.branches`, the Berreman matrices
   :func:`~solprop.crystal.branches.berreman_matrices` of a sample, the flux form
   :data:`~solprop.crystal.branches.FLUX_FORM`, the forward branches
@@ -118,7 +120,11 @@ from solprop.crystal.limits import (
     shg_derivative,
     shg_undepleted_intensity,
 )
-from solprop.crystal.medium import CrystalMedium, CrystalOrientation
+from solprop.crystal.medium import (
+    CrystalMedium,
+    CrystalOrientation,
+    laboratory_permittivity,
+)
 from solprop.crystal.memory import CrystalMemory, crystal_memory
 from solprop.crystal.phase_matching import PhaseMatch, crystal_phase_matching
 from solprop.crystal.poynting import axial_flux_density, magnetic_map
@@ -172,6 +178,7 @@ __all__ = [
     "frame_group_delay",
     "kleinman_defect",
     "label_rule",
+    "laboratory_permittivity",
     "longitudinal_feedback_index",
     "magnetic_map",
     "masked_branches",

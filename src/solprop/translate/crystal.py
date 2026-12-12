@@ -19,7 +19,9 @@ amplitudes to the laboratory electric field, the sample mask and the axial roots
 - :func:`anchor_bin`: the active bin of the gauge's anchor, nearest the frame's
   frequency (section 6.3 part 3).
 - :func:`branch_tiles`: the tables themselves (:class:`BranchTables`), built a tile of
-  whole columns at a time, at most :data:`TILE_SAMPLES` samples each.
+  whole columns at a time, at most :data:`TILE_SAMPLES` samples each, through
+  :func:`branch_tiles_from_permittivity`, which builds them from the laboratory
+  permittivity alone, as a reader rebuilding a run's field map does.
 - :func:`crystal_operator`: the dense linear operator ``D`` of the branch roots, the
   absorbers and the evanescent cap (section 6.4).
 - :func:`crystal_prefactor` and :func:`crystal_prefactor_values`: the nonlinear
@@ -29,6 +31,7 @@ amplitudes to the laboratory electric field, the sample mask and the axial roots
 
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -62,6 +65,7 @@ __all__ = [
     "BranchTables",
     "anchor_bin",
     "branch_tiles",
+    "branch_tiles_from_permittivity",
     "crystal_columns",
     "crystal_operator",
     "crystal_prefactor",
@@ -524,8 +528,125 @@ def branch_tiles(
         **thresholds.degeneracy_keywords(),
     )
 
-    permittivity = medium.permittivity_lab(omega, orientation)
-    at_anchor = int(np.flatnonzero(active == anchor_index)[0])
+    return branch_tiles_from_permittivity(
+        medium.permittivity_lab(omega, orientation),
+        grid,
+        space,
+        anchor_bin=anchor_index,
+        thresholds=thresholds,
+        principal_permittivity=medium.principal_permittivity,
+    )
+
+
+def branch_tiles_from_permittivity(
+    permittivity: Float[np.ndarray, "n_active 3 3"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    *,
+    anchor_bin: int,
+    thresholds: CrystalThresholds,
+    principal_permittivity: Callable[[Float[np.ndarray, ""]], Float[np.ndarray, "3"]]
+    | None = None,
+) -> BranchTables:
+    """Return the gauged branch tables of a laboratory permittivity, built in tiles.
+
+    Steps 3 and 4 of :func:`branch_tiles`, which calls it, so that a run and a reader
+    that rebuilds a run's field map from its recorded permittivity
+    (:func:`solprop.processing.crystal.rebuilt_field_map`) run one function: the
+    anchor's forward branches at ``q = 0`` on `anchor_bin`, then, a tile of whole
+    columns at a time, the masked branches at each active bin and column's physical
+    ``q``, signed against the anchor by :func:`~solprop.crystal.gauge.apply_gauge`
+    (SEP 8 sections 6.3 and 6.4). It takes no medium and makes no degeneracy check:
+    :func:`branch_tiles` makes that check before it calls this.
+
+    Parameters
+    ----------
+    permittivity : numpy.ndarray
+        The laboratory relative permittivity at the grid's active bins, in index
+        order, dimensionless, shape (n_active, 3, 3), as
+        :meth:`~solprop.crystal.CrystalMedium.permittivity_lab` gives it there.
+    grid : TimeGrid
+        The run's time grid, whose active band
+        (:func:`~solprop.translate.masks.build_masks`) gives the bins.
+    space : PlaneWaveGrid or FreeGrid
+        The transverse grid.
+    anchor_bin : int
+        The bin of the gauge's anchor on ``grid.omega`` (:func:`anchor_bin`); it
+        must be active.
+    thresholds : CrystalThresholds
+        The run's thresholds (SEP 8 Appendix E).
+    principal_permittivity : callable or None, optional
+        The medium's principal permittivity as a function of the angular frequency
+        (:meth:`~solprop.crystal.CrystalMedium.principal_permittivity`), from which
+        a sign-ambiguity refusal states the largest index ``n_hi`` at its sample.
+        ``None`` takes the largest eigenvalue of `permittivity` there, the same
+        value to rounding.
+
+    Returns
+    -------
+    BranchTables
+        The field map, mask and roots, with `anchor_bin`.
+
+    Raises
+    ------
+    TranslationError
+        If `permittivity` does not hold one tensor per active bin, or `anchor_bin`
+        is not an active bin.
+    CrystalError
+        As :func:`branch_tiles`, but for the degeneracy check.
+
+    Examples
+    --------
+    The tables of :func:`branch_tiles`' example, from its laboratory permittivity.
+
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.translate.crystal import (
+    ...     anchor_bin, branch_tiles, branch_tiles_from_permittivity)
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> orientation = CrystalOrientation.from_wave_normal(0.5, 0.0)
+    >>> frame = CrystalFrame.direct(5e-9)
+    >>> lab = medium.permittivity_lab(grid.omega[grid.active_mask], orientation)
+    >>> rebuilt = branch_tiles_from_permittivity(
+    ...     lab, grid, PlaneWaveGrid(), anchor_bin=anchor_bin(frame, grid),
+    ...     thresholds=thresholds)
+    >>> tables = branch_tiles(
+    ...     medium, orientation, grid, PlaneWaveGrid(), frame=frame,
+    ...     thresholds=thresholds)
+    >>> bool(np.array_equal(rebuilt.field_map, tables.field_map))
+    True
+    """
+    active = np.flatnonzero(build_masks(grid).active_mask)
+    omega = grid.omega[active]
+    if permittivity.shape != (active.size, 3, 3):
+        msg = (
+            f"the permittivity must hold one 3 x 3 tensor per active bin, shape "
+            f"({active.size}, 3, 3), got {permittivity.shape}"
+        )
+        raise TranslationError(msg)
+    position = np.flatnonzero(active == anchor_bin)
+    if position.size == 0:
+        msg = (
+            f"anchor_bin {anchor_bin!r} is not an active bin of the grid, whose "
+            f"active bins run from {int(active[0])} to {int(active[-1])}"
+        )
+        raise TranslationError(msg)
+    at_anchor = int(position[0])
     anchor = forward_branches(
         permittivity[at_anchor],
         np.asarray(omega[at_anchor]),
@@ -568,7 +689,14 @@ def branch_tiles(
             # The one refusal of the gauge a grid's extent causes: restated with the
             # run's grid sample. Every other refusal passes through as it is.
             raise _ambiguous_sign(
-                refusal, masked, medium, thresholds, columns=tile, bins=active
+                refusal,
+                masked,
+                thresholds,
+                columns=tile,
+                bins=active,
+                n_high=_largest_index(
+                    permittivity, omega, principal_permittivity, refusal.sample[1]
+                ),
             ) from refusal
         # Bins last, as the kernel's layout has them; inactive bins stay zero.
         field_map[tile, :, :, active] = np.moveaxis(gauged.electric, 1, -1)
@@ -580,8 +708,24 @@ def branch_tiles(
         field_map=hold(field_map),
         admitted=hold(admitted),
         k_z=hold(k_z),
-        anchor_bin=anchor_index,
+        anchor_bin=anchor_bin,
     )
+
+
+def _largest_index(
+    permittivity: np.ndarray,
+    omega: np.ndarray,
+    principal: Callable[[Float[np.ndarray, ""]], Float[np.ndarray, "3"]] | None,
+    position: int,
+) -> float:
+    """Return the largest principal index at the active bin `position`.
+
+    From the medium's own principal permittivity where it is given, otherwise from
+    the largest eigenvalue of the laboratory tensor there, equal to rounding.
+    """
+    if principal is None:
+        return math.sqrt(float(np.max(np.linalg.eigvalsh(permittivity[position]))))
+    return math.sqrt(float(np.max(principal(np.array(omega[position])))))
 
 
 def crystal_operator(
@@ -885,11 +1029,11 @@ def crystal_prefactor(
 def _ambiguous_sign(
     refusal: SignAmbiguityError,
     masked: MaskedBranches,
-    medium: CrystalMedium,
     thresholds: CrystalThresholds,
     *,
     columns: slice,
     bins: np.ndarray,
+    n_high: float,
 ) -> SignAmbiguityError:
     """Return the gauge's sign-ambiguity refusal restated with the grid's sample.
 
@@ -899,7 +1043,8 @@ def _ambiguous_sign(
     ``(column, bin)``; its branch and cosine are the gauge's. The remedy depends on
     the cause: below ``cutoff_fraction = n_hi sign_bound`` the mask admits wave
     normals steep enough to turn the field past the bound; above it the field has
-    turned at a moderate tilt, near an optic axis or under strong walk-off.
+    turned at a moderate tilt, near an optic axis or under strong walk-off;
+    `n_high` is the largest principal index at the sample (:func:`_largest_index`).
     """
     column, position = refusal.sample
     branch = refusal.branch
@@ -910,7 +1055,6 @@ def _ambiguous_sign(
     omega = float(branches.omega[column, position])
     k_z = float(branches.k_z[column, position, branch])
     angle = math.atan2(math.hypot(q_x, q_y), k_z)
-    n_high = math.sqrt(float(np.max(medium.principal_permittivity(np.array(omega)))))
     cutoff, bound = thresholds.cutoff_fraction, thresholds.sign_bound
     target = n_high * bound
     shown = _beside(target, cutoff)

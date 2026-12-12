@@ -920,6 +920,7 @@ MODULES = {
                 "planes",
                 "plane_file",
                 "scans",
+                "crystal",
             ),
         ),
         Module(

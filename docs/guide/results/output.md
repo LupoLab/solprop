@@ -404,6 +404,17 @@ steps:
 The kernel's plane wave is `exp(i(omega t - q . r - k_z z))`, and the optics
 convention's is its conjugate.
 
+With solprop, {py:mod}`solprop.processing.crystal` reads the file:
+{py:func}`~solprop.processing.crystal.crystal_field_map` returns the stored map, whatever
+gauge rule made it; {py:func}`~solprop.processing.crystal.branch_amplitudes` and
+{py:func}`~solprop.processing.crystal.laboratory_field` return the amplitudes and
+`E_c = F_E A` of the saved plane nearest a position, in the optics convention unless the
+kernel's is asked for; and {py:func}`~solprop.processing.crystal.rebuilt_field_map`
+rebuilds the map from the recorded permittivity, rotation, thresholds and anchor bin, as
+a check, and refuses a gauge rule other than its own by name. Every other processing and
+plotting reader refuses a crystal file by name: none of them interprets branch
+amplitudes.
+
 The map, the mask and the wavenumbers are stored with the run record. When an array is
 larger than the record's inline limit (`RECORD_ARRAY_LIMIT`, 4096 values), it is stored
 beside the record in `/meta/arrays/<name>` and linked from `/crystal`, so it is held

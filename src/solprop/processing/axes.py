@@ -41,7 +41,7 @@ from solprop.grid import (
 )
 from solprop.modes.protocol import TransverseMeasure
 from solprop.modes.slab import PlanarGrid
-from solprop.output.capability import reading_refusal
+from solprop.output.capability import capability_of, reading_refusal
 from solprop.output.records import Convention, GridRecord
 from solprop.output.store import Output, PlaneStore
 
@@ -226,6 +226,7 @@ def spatial_grid_of(output: Output) -> RadialGrid | FreeGrid | PlanarGrid:
         ...
     solprop.exceptions.ProcessingError: this run's record carries no transverse grid
     """
+    _refuse_crystal(output, "spatial_grid_of")
     metadata = output.metadata
     if metadata is None:
         msg = (
@@ -342,10 +343,13 @@ def transverse_units(output: Output) -> TransverseUnits:
     >>> transverse_units(example_output()).power
     'W'
     """
+    _refuse_crystal(output, "transverse_units")
     metadata = output.metadata
-    return TransverseUnits.of(
-        "area" if metadata is None else metadata.transverse_measure
+    # Only a crystal record measures per unit area, and it is refused above.
+    measure = cast(
+        "TransverseMeasure", "area" if metadata is None else metadata.transverse_measure
     )
+    return TransverseUnits.of(measure)
 
 
 def spectral_order(grid: TimeGrid) -> Int[np.ndarray, " n_omega"]:
@@ -568,6 +572,31 @@ def _refuse_by_basis(output: Output, name: str) -> None:
     refusal = reading_refusal(metadata, name, recorded=output.stat_names)
     if refusal is not None:
         raise OutputError(refusal)
+
+
+def _refuse_crystal(output: Output | Sequence[Output] | None, name: str) -> None:
+    """Refuse a crystal file to a reader of modal or spatial columns, by name.
+
+    The crystal half of :func:`_refuse_by_basis`, for the readers that do not ask the
+    whitelist of other bases: a crystal file holds equal-flux branch amplitudes in V/m
+    per transverse column, which none of them interprets (SEP 8 section 5.6), so each
+    calls this once, under its own name, and refuses it whatever its name. A file of
+    any other kind, or no handler, passes unchanged: nothing else these readers do is
+    gated here.
+
+    - ``output``: the reader's handler, several handlers, or ``None`` (a compression
+      of a spectrum given directly).
+    """
+    handlers = (
+        () if output is None else (output,) if isinstance(output, Output) else output
+    )
+    for handler in handlers:
+        metadata = handler.metadata
+        if metadata is None or capability_of(metadata) != "crystal":
+            continue
+        refusal = reading_refusal(metadata, name)
+        if refusal is not None:
+            raise OutputError(refusal)
 
 
 def _plane_field(

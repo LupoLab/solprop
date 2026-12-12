@@ -301,7 +301,7 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <text x="317.0" y="1880.5" font-size="12" class="dim">beams · axes · fields · spectra</text>
 <text x="317.0" y="1896.0" font-size="12" class="dim">time · coherence · compression</text>
 <text x="317.0" y="1911.5" font-size="12" class="dim">mixtures · modal · planes</text>
-<text x="317.0" y="1927.0" font-size="12" class="dim">plane_file · scans</text>
+<text x="317.0" y="1927.0" font-size="12" class="dim">plane_file · scans · crystal</text>
 <rect x="541.6" y="1843.0" width="224.60000000000002" height="97.0" rx="7" ry="7" class="fill-x" />
 <text x="551.6" y="1865.0" font-size="15" class="bold ink-x">plotting/</text>
 <text x="551.6" y="1880.5" font-size="12" class="dim">propagation · statistics</text>
