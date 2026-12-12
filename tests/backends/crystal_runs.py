@@ -26,6 +26,13 @@ the backend's pass:
 Every array is in the kernel's convention: raw forward transforms (temporal ``rfft``,
 transverse ``fft2`` over ``(y, x)`` with x fastest), the stored spectrum's phase origin
 at the first time sample.
+
+Two helpers share a name with another meaning: ``crystal_cases.crystal_case(kind)``
+returns the shared builder's configuration of a kind (a ``crystal_cases.CrystalCase``:
+grid, medium, orientation, thresholds, waist, launch energy), while this module's
+:func:`crystal_case` assembles a problem from what it is given and returns this
+module's :class:`CrystalCase`, which holds the assembled translation. A test that
+needs both imports one under another name.
 """
 
 import dataclasses

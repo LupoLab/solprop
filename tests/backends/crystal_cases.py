@@ -32,6 +32,10 @@ state with content there, for example centred between 1.6 and 3.9 um.
 
 The problems built with the default schedule and no absorber are cached and shared:
 every array they hold is read-only and every record frozen.
+
+:func:`crystal_case` and :class:`CrystalCase` here are a kind's configuration;
+``crystal_runs.crystal_case`` and ``crystal_runs.CrystalCase``, of the same names,
+assemble and hold a problem built from an explicit grid, medium and launch.
 """
 
 import functools
