@@ -2,9 +2,11 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The isotropic Kerr term on the crystal route in runs: V-K1, E_z and V-K2 (SEP 8).
+"""The isotropic Kerr term on the crystal route in runs: V-K1, E_z, V-K2, V-K4, V-E5.
 
-Each run is built with ``Simulation.from_crystal`` on the plane wave, with a medium
+SEP 8. The sections after V-K2 (V-K4 with cascading, V-E5 with the Kerr term, and
+self-focusing on a line grid) state their own cases in their comments. Up to V-K2,
+each run is built with ``Simulation.from_crystal`` on the plane wave, with a medium
 carrying ``chi3`` (``CrystalMedium(chi3=..., chi3_source=...)``, a test value), no
 χ⁽²⁾, constant indices and the frame on the launched branch, and read back from
 ``/field`` in the optics convention (:func:`backends.crystal_runs.optics_signal`):
@@ -51,17 +53,39 @@ Tolerances. Rounding bounds (class R) come from :mod:`bounds`; the stepper's err
 two. Run times in the comments were measured serially on the development machine.
 """
 
+import dataclasses
 import functools
+import itertools
 import math
 
 import numpy as np
 import pytest
 
-from backends.crystal_cases import KERR_TEST_THRESHOLDS
-from backends.crystal_runs import optics_signal, optics_spectrum
+from backends.crystal_cases import (
+    CUTOFF_ORIENTATION,
+    CUTOFF_THRESHOLDS,
+    KERR_TEST_THRESHOLDS,
+)
+from backends.crystal_runs import (
+    CrystalCase,
+    band,
+    crystal_case,
+    extraordinary_index,
+    nonlinear_grid,
+    optics_signal,
+    optics_spectrum,
+    peak_amplitude,
+    quasi_cw_launch,
+    run_final,
+    sum_launches,
+)
 from bounds import fft_bound, gamma
 from builders import biaxial_medium, uniaxial_medium
-from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+from solprop.backends.numpy_ref.crystal_pass import (
+    CrystalPass,
+    crystal_energy,
+    off_mask_energy,
+)
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     CrystalFrame,
@@ -69,17 +93,19 @@ from solprop.crystal import (
     CrystalMedium,
     CrystalOrientation,
     forward_branches,
+    kerr_cross_phase_rate,
     kerr_index,
     kerr_index_transverse,
     kerr_phase_rate,
 )
 from solprop.driver import Simulation, SimulationSettings
 from solprop.fourier import energy_weights
-from solprop.grid import FieldGrid, PlaneWaveGrid
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.output import MemoryOutput
 from solprop.output.store import Output
-from solprop.processing.crystal import branch_amplitudes
-from solprop.pulses import GaussianPulse
+from solprop.processing.crystal import branch_amplitudes, crystal_statistic
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate.routes import crystal_tables_of
 
@@ -620,3 +646,581 @@ def test_v_k2_pair_conserves_energy_while_the_harmonic_takes_it():
     assert before == pytest.approx(0.2, rel=1e-6)
     assert after - before > 0.25
     assert after - before > 1e5 * abs(drifts[0])
+
+
+# --- V-K4: Kerr with cascading ------------------------------------------------------
+#
+# SEP 8 section 7, row V-K4. The Phase 1 cascading case (V-N6 in
+# test_crystal_nonlinear.py): d12 = d26 alone, o + o -> e at theta = 0.4 from the optic
+# axis, 300 um, a 150 fs pulse at 1030 nm on the ordinary branch, plane wave, the frame
+# on the ordinary branch. Here n_o = 1.55 and n_e = 1.66 (V-N6's "dk > 0" case): the
+# ordinary wave is the fast branch, dk = 2 w1 (n(theta) - n_o) / c = +1.86e5 1/m,
+# |dk| L = 56, and the cascade's phase is negative, of the opposite sign to a positive
+# chi3's, as in a crystal such as beta-barium borate. Three runs per intensity: chi3
+# alone (d = 0), chi(2) alone, and both; and one linear run, whose phase (the frame's
+# centred difference, 6e-8 rad) every reading subtracts.
+#
+# The residual R = phi_both - phi_K - phi_c, derived here (not in the SEP). In
+# equal-flux amplitudes with the linear phases removed, undepleted, per time slice at
+# the pulse peak (kappa = w1 C / c, C the branch coupling; s, x1 the self- and
+# cross-phase rates on the fundamental per unit |a|^2, x2 = 2 x1 the cross-phase rate on
+# the harmonic; the fields are orthogonal, so each cross bracket is |e1|^2 |e2|^2):
+#
+#     a1' = i kappa a2 a1^* e^{i dk z} + i (s |a1|^2 + x1 |a2|^2) a1,
+#     a2' = i kappa a1^2 e^{-i dk z} + i x2 |a1|^2 a2.
+#
+# With a1 = A e^{i s A^2 z}, the harmonic is a2 = b e^{i x2 A^2 z},
+# b = kappa A^2 (1 - e^{-i D z}) / D, with the mismatch shifted to D = dk + delta,
+# delta = A^2 (x2 - 2 s): the Kerr term's shift of the mismatch. The cascade then turns
+# the fundamental at kappa^2 A^2 (cos D z - 1) / D, whose integral is
+# Phi(D) = -kappa^2 A^2 L f(D L) / D with f(x) = 1 - sin(x) / x (V-N6's finite-length
+# law). Three terms of order chi3 C^2 I^2 do not cancel in R:
+#
+# - the shift: delta Phi'(dk), with Phi'(dk) = (kappa^2 A^2 L / dk^2)
+#   (1 + cos x - 2 sin(x) / x), x = dk L; its 1/dk asymptote is -phi_c delta / dk, and
+#   the free harmonic's interference (cos x = 0.82 here) nearly doubles it;
+# - the harmonic's cross-phase on the fundamental, x1 |b|^2;
+# - the fundamental's self-phase lost to the harmonic: the exchange conserves
+#   |a1|^2 + |a2|^2, so s |a1|^2 = s (A^2 - |b|^2).
+#
+# The last two give (x1 - s) int |b|^2 dz, with
+# int |b|^2 dz = 2 kappa^2 A^4 (L - sin(x) / dk) / dk^2, which is again
+# -phi_c delta / dk asymptotically: the full leading term is about twice the shift's
+# asymptote, -2 phi_c delta / dk. The cascade's own next order (C^4 I^2) is the same
+# with and without chi3 and cancels in R, and so does the Kerr term's self-steepening;
+# what remains is of third order in I (conversion, delta^2 and their products):
+# R / I^2 is c2 + c3 I + ... with c2 the term above. The pulse adds the
+# harmonic's walk-off from the fundamental, nu L = 15 fs with nu = (n(theta) - n_o) / c:
+# the free harmonic at the peak is weighed by exp(-a nu^2 z^2), a = 4 ln2 / fwhm^2, a
+# relative change of at most a (nu L)^2 = 0.029 of R. A solver of the two equations
+# above confirms the derivation (R = -2.655e-5 against the run's -2.661e-5 at 7e8 V/m).
+# The third harmonic is kept off the band: the band's top is 409 nm, and 3 w1 (343 nm)
+# lies 8.9e14 rad/s above it, 27 FWHM of the cube's power spectrum (4 sqrt(3) ln2 /
+# fwhm = 3.2e13 rad/s), where that spectrum is e^-2100 of its peak.
+
+_VK4_LENGTH = 300e-6
+_VK4_STEPS = 64
+"""4.7 um steps, 0.87 rad of dk each (V-N6's)."""
+
+_VK4_INDICES = (1.55, 1.66, 0.4)
+"""n_o, n_e (constant) and the wave normal's angle from the optic axis, rad."""
+
+_VK4_D = 2e-12
+"""d12 = d26, m/V (a test value)."""
+
+_VK4_FWHM = 150e-15
+_VK4_PHASE = 0.5
+_VK4_FIELD = 3.5e8
+"""The lowest equal-flux peak amplitude, V/m: the cancellation's."""
+
+_VK4_SCALES = (1.0, 2.0, 4.0, 8.0)
+"""The intensities over the lowest one."""
+
+_VK4_ORDINARY = 1
+"""The ordinary branch's index: the fast one, n_o < n(theta)."""
+
+
+def _vk4_medium(d: float, chi3: float | None) -> CrystalMedium:
+    tensor = np.zeros((3, 6))
+    tensor[0, 1] = tensor[1, 5] = d
+    n_o, n_e, _ = _VK4_INDICES
+    return uniaxial_medium(n_o, n_e, tensor, chi3=chi3)
+
+
+@functools.cache
+def _vk4_phase(d: float, chi3: float | None, peak: float, steps: int) -> float:
+    """The fundamental's phase at the pulse peak at the exit, less the launch's."""
+    grid = nonlinear_grid(_VK4_LENGTH)
+    case = crystal_case(
+        PlaneWaveGrid(),
+        _vk4_medium(d, chi3),
+        CrystalOrientation.from_wave_normal(_VK4_INDICES[2], 0.0),
+        quasi_cw_launch(
+            branch=_VK4_ORDINARY,
+            wavelength=WAVELENGTH,
+            fwhm=_VK4_FWHM,
+            peak_field=peak,
+            phase=_VK4_PHASE,
+        ),
+        frame=CrystalFrame.branch("ordinary", wavelength=WAVELENGTH),
+        length=_VK4_LENGTH,
+        steps=steps,
+        grid=grid,
+        thresholds=KERR_TEST_THRESHOLDS,  # test values: Appendix E sets none
+    )
+    state = run_final(case)
+    fundamental = band(grid, 0.5 * OMEGA, 1.5 * OMEGA)
+    amplitude = peak_amplitude(state, case, branch=_VK4_ORDINARY, band=fundamental)
+    return float(np.angle(amplitude / peak)) - _VK4_PHASE
+
+
+def _vk4_fields() -> tuple[np.ndarray, np.ndarray]:
+    """The ordinary field at w1 and the extraordinary one at 2 w1, crystal package."""
+    orientation = CrystalOrientation.from_wave_normal(_VK4_INDICES[2], 0.0)
+    fields = []
+    for omega, branch in ((OMEGA, _VK4_ORDINARY), (2.0 * OMEGA, 1 - _VK4_ORDINARY)):
+        frequencies = np.array([omega])
+        zero = np.zeros(1)
+        branches = forward_branches(
+            _vk4_medium(_VK4_D, None).permittivity_lab(frequencies, orientation),
+            frequencies,
+            zero,
+            zero,
+            separation_margin=KERR_TEST_THRESHOLDS.separation_margin,
+        )
+        fields.append(branches.electric[0, :, branch])
+    return fields[0], fields[1]
+
+
+def _vk4_constants() -> tuple[float, float, float]:
+    """kappa = w1 |C| / c (1/m per V/m), dk (1/m) and the walk-off nu (s/m).
+
+    ``|C| = d12 cos(theta) n(theta)^1.5 / n_o^3`` (derived in V-N6's
+    ``_type_one_coupling``; it enters squared).
+    """
+    n_o, n_e, theta = _VK4_INDICES
+    n_theta = extraordinary_index(n_o, n_e, theta)
+    coupling = _VK4_D * math.cos(theta) * n_theta**1.5 / n_o**3
+    return OMEGA * coupling / C, 2.0 * OMEGA * (n_theta - n_o) / C, (n_theta - n_o) / C
+
+
+def _vk4_derived(chi3: float, peak: float) -> float:
+    """The derived leading residual R at an equal-flux peak amplitude, rad."""
+    e1, e2 = _vk4_fields()
+    kappa, mismatch, _ = _vk4_constants()
+    flux = 0.5 * EPS0 * C * peak**2
+    shift = kerr_cross_phase_rate(
+        chi3, field=e2, pump_field=e1, pump_intensity=flux, omega=2.0 * OMEGA
+    ) - 2.0 * kerr_phase_rate(chi3, field=e1, intensity=flux, omega=OMEGA)
+    x = mismatch * _VK4_LENGTH
+    slope = (
+        kappa**2
+        * peak**2
+        * _VK4_LENGTH
+        / mismatch**2
+        * (1.0 + math.cos(x) - 2.0 * math.sin(x) / x)
+    )
+    # (x1 - s) per unit flux of the harmonic, times its flux integrated over z.
+    exchange = kerr_cross_phase_rate(
+        chi3, field=e1, pump_field=e2, pump_intensity=1.0, omega=OMEGA
+    ) - kerr_phase_rate(chi3, field=e1, intensity=1.0, omega=OMEGA)
+    harmonic = (
+        0.5
+        * EPS0
+        * C
+        * 2.0
+        * kappa**2
+        * peak**4
+        * (_VK4_LENGTH - math.sin(x) / mismatch)
+        / mismatch**2
+    )
+    return shift * slope + exchange * harmonic
+
+
+def _vk4_cancelling_chi3() -> float:
+    """The chi3 whose self-phase cancels the cascade's at the lowest intensity.
+
+    From the chi(2)-alone run's phase and the closed-form self-phase per unit chi3
+    (exact for these short, weak runs: V-K1).
+    """
+    linear = _vk4_phase(0.0, None, _VK4_FIELD, _VK4_STEPS)
+    cascade = _vk4_phase(_VK4_D, None, _VK4_FIELD, _VK4_STEPS) - linear
+    e1, _ = _vk4_fields()
+    unit = kerr_phase_rate(
+        1.0, field=e1, intensity=0.5 * EPS0 * C * _VK4_FIELD**2, omega=OMEGA
+    )
+    return -cascade / (unit * _VK4_LENGTH)
+
+
+def _vk4_readings(chi3: float, peak: float, steps: int) -> tuple[float, float, float]:
+    """phi_K, phi_c and phi_both at one intensity, each less the linear phase."""
+    linear = _vk4_phase(0.0, None, _VK4_FIELD, _VK4_STEPS)
+    return (
+        _vk4_phase(0.0, chi3, peak, steps) - linear,
+        _vk4_phase(_VK4_D, None, peak, steps) - linear,
+        _vk4_phase(_VK4_D, chi3, peak, steps) - linear,
+    )
+
+
+@pytest.mark.medium
+def test_v_k4_kerr_and_cascade_add_with_a_second_order_residual():
+    # 11 s: 13 plane-wave runs of 64 steps and 6 of 128.
+    # V-K4 (SEP 8 section 7): the nonlinear phases add at leading order, and what
+    # remains, R(I), is the cross term derived above. One chi3, chosen so that the Kerr
+    # phase cancels the cascade's at the lowest intensity (1.98e-22 m^2/V^2, a test
+    # value); four intensities over a factor of eight.
+    vk4_grid = nonlinear_grid(_VK4_LENGTH)
+    omega_top = float(np.max(np.asarray(vk4_grid.omega)[vk4_grid.active_mask]))
+    cube_width = 4.0 * math.sqrt(3.0) * math.log(2.0) / _VK4_FWHM
+    assert 3.0 * OMEGA - 20.0 * cube_width > omega_top
+    chi3 = _vk4_cancelling_chi3()
+    assert chi3 > 0.0  # dk > 0: the cascade defocuses
+    peaks = [_VK4_FIELD * math.sqrt(scale) for scale in _VK4_SCALES]
+    readings = [_vk4_readings(chi3, peak, _VK4_STEPS) for peak in peaks]
+    residuals = np.array([both - kerr - cascade for kerr, cascade, both in readings])
+    derived = np.array([_vk4_derived(chi3, peak) for peak in peaks])
+    # The stepper: halving the step at the ends of the range. Measured 2.4e-4 and
+    # 2.2e-4 of R.
+    halved = []
+    for peak in (peaks[0], peaks[-1]):
+        kerr, cascade, both = _vk4_readings(chi3, peak, 2 * _VK4_STEPS)
+        halved.append(both - kerr - cascade)
+    stepper = max(
+        abs(halved[0] - residuals[0]) / abs(residuals[0]),
+        abs(halved[1] - residuals[-1]) / abs(residuals[-1]),
+    )
+    assert stepper < 1e-3
+
+    # R is of second order: the slope of log|R| against log I is 2 within the
+    # third-order terms' share at the top, of the order of delta L (0.038), phi_K
+    # (0.056) and phi_c / (dk L) (1e-3) there. The bound, 0.05, allows a third-order
+    # share of up to 0.05 ln 8 = 10 % at the top. Measured 2.0065.
+    # R has the derived sign (negative: delta < 0 for chi3 > 0) at every intensity.
+    assert np.all(np.sign(residuals) == np.sign(derived))
+    slope = np.polyfit(np.log(_VK4_SCALES), np.log(np.abs(residuals)), 1)[0]
+    assert abs(slope - 2.0) <= 0.05, slope
+
+    # No term linear in I: R = c1 I + c2 I^2 + c3 I^3 + c4 I^4 through the four
+    # points (I in units of the lowest); c1 is a combination of the R's, whose
+    # stepper errors (the larger measured share above, times R) it can carry with the
+    # weights of the interpolation's first row. Measured -5.3e-12 rad against 9e-9.
+    scales = np.array(_VK4_SCALES)
+    vandermonde = np.vstack([scales**power for power in (1, 2, 3, 4)]).T
+    weights = np.linalg.inv(vandermonde)[0]
+    c1 = float(weights @ residuals)
+    assert abs(c1) <= 2.0 * stepper * float(np.abs(weights) @ np.abs(residuals))
+
+    # The I^2 coefficient: R / I^2 = c2 + c3 I + c4 I^2 through the four points,
+    # against the derived term at the lowest intensity (R2 is exactly quadratic in
+    # the field's square). The tolerance: the walk-off's bound a (nu L)^2 (0.029), the
+    # stepper's envelope (twice the measured share) and the fit's spread, the c2 of
+    # the same fit through the lower three points with c4 dropped. Measured c2 within
+    # 2.2e-3 of the derived term (tolerance 0.030); the two equations above solved
+    # with the walk-off give +3.1e-3.
+    c2, spread_fit = (
+        np.polyfit(scales[:count], residuals[:count] / scales[:count] ** 2, count - 2)[
+            -1
+        ]
+        for count in (4, 3)
+    )
+    _, _, nu = _vk4_constants()
+    walk_off = 4.0 * math.log(2.0) / _VK4_FWHM**2 * (nu * _VK4_LENGTH) ** 2
+    tolerance = walk_off + 2.0 * stepper + abs(spread_fit / c2 - 1.0)
+    assert abs(c2 / derived[0] - 1.0) <= tolerance, (c2, derived[0], tolerance)
+    # The cross term is resolved: without the cross-phase and self-phase-depletion
+    # terms, delta Phi'(dk) alone is 0.64 of it; the 1/dk asymptote -phi_c delta / dk
+    # alone is 0.35 of it.
+    assert tolerance < 0.1
+
+    # The cancellation case: at the lowest intensity the Kerr phase cancels the
+    # cascade's (phi_K + phi_c is 7.7e-9 of phi_K and 3.2e-5 of R, measured), so the
+    # combined run's phase is R itself: 2.4e-4 of the Kerr phase. Against the derived
+    # term with the tolerance above, the third-order share at this intensity (c3 / c2
+    # of the fit, 2.9e-3) and the imbalance: measured 5.0e-3 (2.2e-3 of it the pulse's,
+    # as for c2).
+    kerr, cascade, both = readings[0]
+    assert abs(kerr + cascade) <= 1e-3 * abs(both)
+    assert abs(both) <= 1e-3 * abs(kerr)
+    third = abs(
+        np.polyfit(scales, residuals / scales**2, 2)[-2]
+        / np.polyfit(scales, residuals / scales**2, 2)[-1]
+    )
+    assert abs(both / derived[0] - 1.0) <= tolerance + third + abs(
+        kerr + cascade
+    ) / abs(both), (both, derived[0])
+
+
+# --- V-E5 with the Kerr term -----------------------------------------------------
+#
+# SEP 8 section 4.5, row V-E5: energy is conserved in a lossless run whose in-band
+# source falls partly off the mask, here with the cubic in the source. The Kerr term
+# is lossless in the same sense as the quadratic: P = eps0 chi3 (E.E) E is the gradient
+# of eps0 chi3 (E.E)^2 / 4, so the work it does on the field over a period integrates
+# to zero, and its projection on the branches conserves their energy as the
+# quadratic's does. The case is V-E5's off-mask case in test_crystal_nonlinear.py: two
+# 20 fs pulses at 650 and 900 nm with a 0.5 um waist on the 16 x 8 grid, the optic axis
+# along x, cutoff 0.9, 20 um, d22 and d12 = d26 at 2e-12 m/V, 5e9 V/m, with the product
+# box at the Kerr test margin 0.45. chi3 = 1e-21 m^2/V^2 (a test value): about 0.5 rad
+# of self-phase at the peak. Run with chi3 alone and with both terms.
+
+_VE5_LENGTH = 20e-6
+_VE5_CHI3 = 1e-21
+
+
+def _ve5_case(d: float, steps: int) -> CrystalCase:
+    """V-E5's off-mask case with chi3, and d22 = d12 = d26 = `d` (m/V)."""
+    tensor = np.zeros((3, 6))
+    tensor[1, 1] = tensor[0, 1] = tensor[1, 5] = d
+    pulses = [
+        quasi_cw_launch(
+            branch=0,
+            wavelength=wavelength,
+            fwhm=20e-15,
+            peak_field=5e9,
+            waist=0.5e-6,
+            phase=phase,
+        )
+        for wavelength, phase in ((650e-9, 0.5), (900e-9, -0.3))
+    ]
+    return crystal_case(
+        FreeGrid(2.5e-6, 16, 2.5e-6, 8),
+        uniaxial_medium(1.6, 1.5, tensor, chi3=_VE5_CHI3),
+        CUTOFF_ORIENTATION,
+        sum_launches(*pulses),
+        frame=CrystalFrame.branch("ordinary", wavelength=WAVELENGTH),
+        length=_VE5_LENGTH,
+        steps=steps,
+        grid=FieldGrid.from_limits(_VE5_LENGTH, WAVELENGTH, (5e-7, 2e-6), 4e-13),
+        thresholds=dataclasses.replace(
+            CUTOFF_THRESHOLDS, product_margin=KERR_TEST_THRESHOLDS.product_margin
+        ),
+    )
+
+
+def _ve5_drift(case: CrystalCase) -> tuple[float, np.ndarray]:
+    """The run's relative change of ``crystal_energy``, and its final state."""
+    launch = case.translation.problem.initial.field0
+    state = run_final(case)
+    weights = energy_weights(case.grid.n_omega, case.grid.dt, kind="field")
+    before = crystal_energy(launch, case.tables, weights)
+    return crystal_energy(state, case.tables, weights) / before - 1.0, state
+
+
+_VE5_TERMS = [pytest.param(0.0, id="chi3"), pytest.param(2e-12, id="chi2-chi3")]
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("d", _VE5_TERMS)
+def test_v_e5_energy_is_conserved_with_the_kerr_term_off_the_mask(d):
+    # 5.3 s per case: 16 and 32 steps on 128 columns at n_to = 2048.
+    coarse, fine = _ve5_case(d, 16), _ve5_case(d, 32)
+    problem = fine.translation.problem
+    launch = problem.initial.field0
+    # The source with the cubic in it falls partly off M in the band: off-M shares of
+    # the in-band source of 3.4e-3 (chi3 alone) and 0.11 (both), measured.
+    shares = CrystalPass(problem, node_chunk=fine.tables.admitted.shape[0]).mask_shares(
+        launch
+    )
+    assert shares.off_mask >= 1e-3 * (shares.off_mask + shares.on_mask)
+    drift_coarse, _ = _ve5_drift(coarse)
+    drift, state = _ve5_drift(fine)
+    weights = energy_weights(fine.grid.n_omega, fine.grid.dt, kind="field")
+    assert off_mask_energy(state, fine.tables, weights) == 0.0
+    # Class T, as V-E5's: the drift is the stepper's error on the oscillating
+    # coefficients, measured 4.5e-8 and 1.1e-9 at 16 and 32 steps (chi3 alone), 5.9e-8
+    # and 1.2e-9 (both), ratios of 42 and 48, pre-asymptotic (the slow test below shows
+    # them rising to 130 by 128 steps). A defect that does not fall with the step
+    # shows in the two-level check above |drift(16)| / 2^4 = 4e-9. The bound on
+    # drift(32) is empirical, about 25 times the measured 1.2e-9: a guard against a
+    # gross change; the claim, no floor, is the two-level check's.
+    assert abs(drift) < 3e-8
+    assert abs(drift) <= abs(drift_coarse) / 2**4
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("d", _VE5_TERMS)
+def test_v_e5_kerr_drift_falls_at_the_stepper_s_order(d):
+    # 24 s per case: 16 to 128 steps. The medium test's two-level check extended to
+    # four levels: each halving divides the drift by at least 2^5 from 32 steps on,
+    # measured 101 and 130 (chi3 alone), 103 and 131 (both), so no floor down to
+    # 1e-13 of the energy.
+    drifts = [_ve5_drift(_ve5_case(d, steps))[0] for steps in (16, 32, 64, 128)]
+    assert abs(drifts[0]) < 3e-7
+    for coarse, fine in itertools.pairwise(drifts[1:]):
+        assert abs(fine) <= abs(coarse) / 2**5, drifts
+
+
+# --- Self-focusing on a line grid --------------------------------------------------
+#
+# The Kerr term's transverse effect: the beam's width. On a line grid the paraxial
+# equation of one branch, a_z = (i / 2k) a_xx + i g |a|^2 a with g = (w / c) n_K
+# eps0 c / 2 (the self-phase rate per unit |a|^2: V-K1), has the virial identity
+# (the variance identity, derived here, not taken from the SEP): for the
+# second moment V = int x^2 |a|^2 / N about the centroid, with N = int |a|^2,
+#
+#     V''(z) = (2 / k^2) int |a_x|^2 / N - (g / k) int |a|^4 / N,
+#
+# at a plane where the phase is flat (V' = 0) and with the centroid at rest. In one
+# transverse dimension the Kerr term is the second one, and g / k = n_K eps0 c / (2 n)
+# is the same at every frequency, so over the pulse (V and N summed over the time
+# slices of the equal-flux analytic signal psi) the Kerr part of V''(0) is
+#
+#     K = -(n_K eps0 c / (2 n)) sum |psi|^4 / sum |psi|^2,
+#
+# negative (focusing) for chi3 > 0 and positive for chi3 < 0. The route is not
+# paraxial: its propagator is sqrt(k^2 - q^2) and the equal-flux field of a column
+# at angle theta_q has |e|^2 = 1 / (n cos theta_q). The first correction to K for a
+# Gaussian exp(-x^2 / w^2) at one frequency, derived with these two (by series in
+# q / k, symbolic algebra), is a factor 1 + 31 / (4 (k w)^2): 2.3e-4 here, 3 and 14
+# times the test's two tolerances, so the test includes it. The next term,
+# 669 / (32 (k w)^4), is 8e-9.
+#
+# The case: an ordinary pulse (n_o = 1.66, the field along y for every column of a
+# line in the x-z plane, so no longitudinal field) at 1030 nm, 100 fs, waist 18 um on
+# 64 nodes over 200 um, 0.4 mm (a quarter of the Rayleigh length), chi3 = +-1e-20, at
+# 0.2 of the critical intensity of the 1D Gaussian (B = 0.07). V''(0) is read from
+# five saved planes by Richardson extrapolation of the centred differences, and the
+# linear run's V'' (the diffraction term) is subtracted.
+
+_FOCUS_LENGTH = 4e-4
+_FOCUS_WAIST = 18e-6
+_FOCUS_SPACE = LineGrid(100e-6, 64)
+_FOCUS_INDEX = 1.66
+_FOCUS_POWER_RATIO = 0.2
+"""Peak intensity over 2 sqrt(2) / (n k0^2 n_K w^2), the 1D Gaussian's critical one."""
+
+
+def _focus_grid() -> FieldGrid:
+    """800 to 1400 nm, 600 fs (n_t 864): the band holds the pulse to 1e-30."""
+    return FieldGrid.from_limits(_FOCUS_LENGTH, WAVELENGTH, (800e-9, 1400e-9), 6 * FWHM)
+
+
+def _focus_kerr_index() -> float:
+    field = np.array([0.0, 1.0 / math.sqrt(_FOCUS_INDEX), 0.0])
+    return kerr_index(CHI3, field=field)
+
+
+def _focus_run(chi3: float | None, steps: int) -> Output:
+    """Five planes over the length, `steps` fixed steps, chi3 or none."""
+    grid = _focus_grid()
+    k0 = OMEGA / C
+    intensity = (
+        _FOCUS_POWER_RATIO
+        * 2.0
+        * math.sqrt(2.0)
+        / (_FOCUS_INDEX * k0**2 * _focus_kerr_index() * _FOCUS_WAIST**2)
+    )
+    # Line energy, J/m: peak flux times the Gaussian's x and t integrals.
+    energy = (
+        intensity
+        * _FOCUS_WAIST
+        * math.sqrt(math.pi / 2.0)
+        * FWHM
+        * math.sqrt(math.pi / (4.0 * math.log(2.0)))
+    )
+    settings = SimulationSettings(
+        backend="numpy_ref",
+        controller=PIController(rtol=1e-6, atol=0.0),
+        n_save=5,
+        schedule=FixedSchedule.uniform(0.0, _FOCUS_LENGTH, _FOCUS_LENGTH / steps),
+        dz_init=_FOCUS_LENGTH / steps,
+        dz_max=_FOCUS_LENGTH / steps,
+        stats=StatsSpec(names=("product_margin_share",)),
+    )
+    simulation = Simulation.from_crystal(
+        grid,
+        _FOCUS_SPACE,
+        uniaxial_medium(_FOCUS_INDEX, 1.55, chi3=chi3),
+        CrystalOrientation.from_wave_normal(0.4, 0.0),
+        CrystalLaunch.ordinary(
+            SpatialPulse(
+                GaussianPulse(wavelength=WAVELENGTH, fwhm=FWHM, energy=energy),
+                _FOCUS_WAIST,
+            )
+        ),
+        thresholds=KERR_TEST_THRESHOLDS,  # test values: Appendix E sets none
+        settings=settings,
+        mask_warning=None,
+        launch_budget=1e-6,  # measured removed share 1e-16
+        frame=CrystalFrame.branch("ordinary", wavelength=WAVELENGTH),
+        absorber=False,
+        spatial_absorber=False,
+    )
+    return simulation.run(MemoryOutput())
+
+
+def _focus_nodes(output: Output, z: float) -> np.ndarray:
+    """The ordinary branch at the nodes, (node, bin), kernel convention."""
+    lab = branch_amplitudes(output, z, convention="kernel")
+    return np.fft.ifft(lab[:, 0, :], axis=0)
+
+
+def _focus_second_moment(output: Output, z: float) -> float:
+    """The energy-weighted second moment in x about the centroid, m^2."""
+    grid = _focus_grid()
+    weights = energy_weights(grid.n_omega, grid.dt, kind="field")
+    density = np.sum(weights * np.abs(_focus_nodes(output, z)) ** 2, axis=-1)
+    x = np.asarray(_FOCUS_SPACE.x)
+    centroid = np.sum(density * x) / np.sum(density)
+    return float(np.sum(density * (x - centroid) ** 2) / np.sum(density))
+
+
+def _focus_curvature(output: Output) -> tuple[float, float]:
+    """V''(0) by Richardson from planes 0, h, 2h and from 0, 2h, 4h (fine, coarse).
+
+    ``V(h) - V(0) = V'' h^2 / 2 + V'''' h^4 / 24`` when V' and V''' vanish at 0,
+    so ``(16 D(h) - D(2h)) / (6 h^2)`` is V''(0) to order h^4.
+    """
+    z = np.asarray(output["z"])
+    moments = [_focus_second_moment(output, float(plane)) for plane in z]
+    step = float(z[1] - z[0])
+
+    def richardson(level: int) -> float:
+        h = level * step
+        near = moments[level] - moments[0]
+        far = moments[2 * level] - moments[0]
+        return (16.0 * near - far) / (6.0 * h**2)
+
+    return richardson(1), richardson(2)
+
+
+@pytest.mark.medium
+def test_kerr_self_focusing_bends_the_beam_width_by_the_virial_identity():
+    # 2.5 s: a linear run of 4 steps and two Kerr runs of 16 on 64 nodes.
+    grid = _focus_grid()
+    linear = _focus_run(None, 4)
+    lin_fine, _ = _focus_curvature(linear)
+
+    # The diffraction term first, exact for the route's propagator: free columns move
+    # ballistically at dx/dz = q / k_z, so V'' = 2 <q^2 / k_z^2> over the launch, and
+    # V is quadratic in z, which the extrapolation takes exactly. Measured -1.4e-12
+    # of it. The bound is the rounding of the differences: V(0) / (V'' h^2) = 135
+    # times a 27712-term sum's worst-case rounding, carried by the stencil's weights
+    # 17 / 6: 2.3e-9, 1700 times the residual, as a worst-case sum bound is.
+    lab = branch_amplitudes(linear, 0.0, convention="kernel")
+    weights = energy_weights(grid.n_omega, grid.dt, kind="field")
+    density = weights * np.abs(lab[:, 0, :]) ** 2
+    q = np.asarray(_FOCUS_SPACE.k_x)[:, None]
+    k = _FOCUS_INDEX * np.asarray(grid.omega)[None, :] / C
+    # Only where the launch is (on the mask: propagating, k_z > 0); the low bins
+    # and the steep columns, where k^2 <= q^2, hold none of it.
+    held = density > 0.0
+    slope = np.divide(q**2, k**2 - q**2, out=np.zeros_like(density), where=held)
+    exact = 2.0 * float(np.sum(density * slope) / np.sum(density))
+    step = _FOCUS_LENGTH / 4
+    v0 = _focus_second_moment(linear, 0.0)
+    rounding = gamma(density.size) * v0 / (exact * step**2) * 17.0 / 6.0
+    assert abs(lin_fine / exact - 1.0) <= rounding, (lin_fine, exact, rounding)
+
+    # The Kerr term: -(n_K eps0 c / 2n) sum |psi|^4 / sum |psi|^2 over the launch's
+    # nodes and fine time samples, psi the equal-flux analytic signal in V/m.
+    nodes = _focus_nodes(linear, 0.0)
+    full = np.zeros((nodes.shape[0], grid.n_to), dtype=complex)
+    full[:, np.asarray(grid.crop_index)] = nodes
+    psi = (2.0 / grid.n_t) * grid.n_to * np.fft.ifft(full, axis=-1)
+    paraxial = (
+        -_focus_kerr_index()
+        * EPS0
+        * C
+        / (2.0 * _FOCUS_INDEX)
+        * float(np.sum(np.abs(psi) ** 4) / np.sum(np.abs(psi) ** 2))
+    )
+    kw = _FOCUS_INDEX * OMEGA / C * _FOCUS_WAIST
+    nonparaxial = 31.0 / (4.0 * kw**2)
+    for sign in (1.0, -1.0):
+        output = _focus_run(sign * CHI3, 16)
+        fine, coarse = _focus_curvature(output)
+        measured = fine - lin_fine
+        relative = measured / (sign * paraxial) - 1.0
+        # Class T: the extrapolation's error, bounded by twice the difference of the
+        # two levels; measured 8.4e-6 (+) and 3.5e-5 (-) of K. The residual after the
+        # correction: -6.9e-6 (+) and +1.0e-5 (-), against 1.7e-5 and 7.0e-5. The
+        # stepper's (halving the step): 3e-12 and 2e-11 of K.
+        tolerance = 2.0 * abs(coarse - fine) / abs(paraxial)
+        assert abs(relative - nonparaxial) <= tolerance, (sign, relative, tolerance)
+        # The correction is resolved.
+        assert tolerance < 0.5 * nonparaxial
+        # The beam stays well inside the product box: share at its margin, measured
+        # 6.8e-10 (+) and 9.0e-10 (-) on the ordinary branch.
+        _, shares = crystal_statistic(output, "product_margin_share")
+        assert np.asarray(shares)[-1][0] < 1e-6
