@@ -171,8 +171,18 @@ An axial wavenumber is compared on the scale ``|k_z| + |beta1 omega|``: the reco
 is read off the operator as ``-Im D + beta1 omega``, which rounds on that scale, and
 the eigenvalue problem solved again rounds on the scale of ``|k_z|``. A branch field's
 products are compared on the scale of the column's largest, within this factor divided
-by the run's ``separation_margin``: an eigenvector solved again moves by the rounding
-over the relative separation of its root, which the mask holds above that margin.
+by the separation of the branch's root from its nearest other root, in units of
+``omega / c``: an eigenvector solved again moves by the rounding over that
+separation. The nearest root is a backward one, which the mask holds at least the
+run's ``separation_margin`` away, or the other forward one, whose distance the
+degeneracy and birefringence checks keep only above about ``birefringence_tolerance``
+times a power of the angular margin, far below ``separation_margin`` near an optic
+axis; so each sample is divided by the smaller of ``separation_margin`` and its own
+forward split. The axial wavenumbers are compared within this factor alone, about a
+thousand times tighter than the products on the builder's crystals (the products'
+bound is divided by ``separation_margin``, 1e-3 there): a medium whose indices differ
+from the run's by 5e-13 relative is refused by the wavenumbers, its products lying
+within theirs.
 """
 
 
@@ -262,10 +272,11 @@ def _check_crystal(
     field = np.max(np.abs(products - expected), axis=(1, 2, 3)) / np.max(
         np.abs(expected), axis=(1, 2, 3)
     )
-    excess = np.maximum(
-        wavenumber / _ROUNDING,
-        field * tables.thresholds.separation_margin / _ROUNDING,
-    )
+    # The nearer of a backward root (at least the margin away on the mask) and the
+    # other forward root sets how far an eigenvector solved again can move.
+    split = np.abs(run[:, 0] - run[:, 1]) * C / omega[bins]
+    separation = np.minimum(tables.thresholds.separation_margin, split)
+    excess = np.maximum(wavenumber / _ROUNDING, field * separation / _ROUNDING)
     if np.max(excess) > 1.0:
         worst = int(np.argmax(excess))
         _refuse_another(

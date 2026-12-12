@@ -13,6 +13,7 @@ import dataclasses
 import functools
 import json
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -323,6 +324,29 @@ def test_crystal_record_refuses_a_crystal_right_at_the_anchor_alone(kind):
     medium = uniaxial_medium(polynomial_index((1.66, 3e-17), anchor), 1.55)
     with pytest.raises(DriverError, match="beyond rounding"):
         _zero_tensor_record(kind, medium, ORIENTATION)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_crystal_record_refuses_by_the_wavenumbers_what_the_products_pass(kind):
+    # Both indices scaled by 1 + 5e-13: k_z moves by about 5e-13 relative (2.5e-13
+    # on the scale |k_z| + |beta1 omega|, about 18 times its 64 eps bound), and the
+    # equal-flux field products by 5e-13 relative, within their bound of 64 eps over
+    # the separation margin (1e-3 here, the forward split being larger): the
+    # wavenumber comparison alone refuses it.
+    scale = 1.0 + 5e-13
+    medium = uniaxial_medium(1.66 * scale, 1.55 * scale)
+    with pytest.raises(DriverError, match="beyond rounding") as refused:
+        _zero_tensor_record(kind, medium, ORIENTATION)
+    found = re.search(
+        r"axial wavenumber by (\S+), field products by (\S+), relative",
+        str(refused.value),
+    )
+    assert found is not None
+    wavenumber, products = (float(value) for value in found.groups())
+    rounding = 64 * EPSILON
+    margin = crystal_case(kind).thresholds.separation_margin
+    assert wavenumber > 10.0 * rounding
+    assert products * margin < 0.1 * rounding
 
 
 @pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
