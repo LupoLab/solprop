@@ -43,28 +43,26 @@ from scipy.optimize import brentq
 
 from backends.crystal_cases import MEDIUM, ORIENTATION, TEST_THRESHOLDS
 from backends.crystal_runs import (
+    FUNDAMENTAL_BAND,
+    HARMONIC_BAND,
+    MIXED_FIELD,
+    MIXED_FWHM,
+    MIXED_OMEGA,
+    MIXED_ORDINARY,
     CrystalCase,
     band,
+    branch_vector,
     centroid,
     d22_medium,
+    delayed_generation,
+    mixed_branches,
+    mixed_group_delay,
+    mixed_length,
+    mixed_matching_angle,
+    mixed_medium,
+    mixed_mismatch_o,
     nonlinear_grid,
     peak_amplitude,
-)
-from backends.test_crystal_nonlinear import (
-    _FUNDAMENTAL_BAND,
-    _HARMONIC_BAND,
-    _MIXED_FIELD,
-    _MIXED_FWHM,
-    _ORDINARY,
-    OMEGA_1,
-    _delayed_generation,
-    _group_delay,
-    _matching_angle,
-    _mismatch_o,
-    _mixed_branches,
-    _mixed_length,
-    _mixed_medium,
-    _vector,
 )
 from bounds import EPS, fft_bound, gamma
 from builders import biaxial_medium, polynomial_index, uniaxial_medium
@@ -314,7 +312,15 @@ def _between_the_samples() -> None:
     # Measured: theta 5.84e-3 rad, cone 3.73e-2 rad, the azimuth 0.0622 rad from the
     # nearest column's, so 3.6e-4 rad from every sampled direction.
     assert margin.angular_margin < theta < cone
-    assert math.asin(math.sin(theta) * math.sin(apart)) > 0.0
+    # The nearest columns are the two designed neighbours, half their azimuthal gap
+    # away (to the rounding of the azimuths, a few eps).
+    assert abs(apart - 0.5 * math.atan2(1, 8)) <= 8 * EPS
+    # The floor: a direction is resolved here to the rounding of an arccos of a
+    # rotated component, 4 eps / sin(theta) (1.5e-13 rad, as the named angle below);
+    # the separation must exceed it for "off every sampled direction" to mean
+    # anything (measured 3.6e-4 rad).
+    separation = math.asin(math.sin(theta) * math.sin(apart))
+    assert separation > 4.0 * EPS / math.sin(theta)
     assert clearance < 0.0
     pulse = GaussianPulse(wavelength=1030e-9, fwhm=30e-15, energy=1e-7)
     refused = _refusal(
@@ -359,6 +365,9 @@ def _zero_birefringence() -> None:
         birefringence, to_omega / 5.0e-6, to_omega / 3.5e-6, xtol=1e-3, rtol=4 * EPS
     )
     assert 4.62e-6 < to_omega / crossing < 4.63e-6  # 4.6255 um
+    # 576 samples, above the fast tier's 256: the 5e-13 s window is the least that
+    # holds the 100 fs pulse at 2 um with the active band reaching the crossing (0.29
+    # s in all, most of it the optmat models' evaluations).
     grid = FieldGrid.from_limits(LENGTH, 2e-6, (1e-6, 2.5e-6), 5e-13)
     active = _active(grid)
     shortest, longest = ordinary.wavelength_range
@@ -429,7 +438,7 @@ class _Tabulated(GlassIndex):
 
 def _tabulated(model: GlassIndex, nodes: np.ndarray) -> _Tabulated:
     """The model's index and slope evaluated once at `nodes`, under no name."""
-    index, slope = model._index_and_derivative(nodes)
+    index, slope = model.index(nodes), model.dindex_domega(nodes)
     return _Tabulated(
         name="tabulated",
         source="a table of numbers",
@@ -467,6 +476,8 @@ def test_v_a5_material_name_independence():
     # and slope, evaluated once at the frequencies the run reads: the active bins,
     # and the feedback estimate's omega and 2 omega at the reference wavelength. The
     # same tensor (the shared test crystal's, test values) and orientation.
+    # 512 samples, above the fast tier's 256: on the 1e-13 s window (256) the 30 fs
+    # pulse at 100 J/m^2 trips the collar warning (3.4e-5); 0.5 s in all.
     grid = FieldGrid.from_limits(LENGTH, 1030e-9, (5e-7, 2e-6), 2e-13)
     reference = 2.0 * math.pi * C / grid.reference_wavelength
     nodes = np.unique(np.concatenate([_active(grid), [reference, 2.0 * reference]]))
@@ -594,14 +605,111 @@ def test_v_e4_polarisation_taper_refused():
 _CONTROLLER_RTOL = 1e-8
 """The controller's relative tolerance on the mixed run (a test value)."""
 
+_LOOSE_RTOL = 1e-2
+"""A loose tolerance, at which the controller's norm does not limit the step."""
 
+_ORDINARY = MIXED_ORDINARY
+
+
+def _controlled_ratios(rtol: float) -> tuple[complex, complex, int, Simulation]:
+    """The mixed run under the PI controller: ``A_2 / A_1^2`` of e and o, and steps.
+
+    Each harmonic's amplitude over the fundamental's squared, at the fundamental's
+    peak, read through the public readers; the accepted step count.
+    """
+    theta = mixed_matching_angle()
+    length = mixed_length()
+    grid = nonlinear_grid(length, 2e-12)
+    orientation = CrystalOrientation.from_wave_normal(theta, 0.0)
+    cone, clearance = _clearance(
+        mixed_medium(), orientation, grid, PlaneWaveGrid(), FEW_SAMPLES
+    )
+    assert cone == 0.0 and clearance > 0.0
+    settings = SimulationSettings(
+        backend="numpy_ref", controller=PIController(rtol=rtol, atol=0.0), n_save=2
+    )
+    pulse = GaussianPulse(
+        wavelength=1030e-9,
+        fwhm=MIXED_FWHM,
+        energy=_fluence(MIXED_FIELD, MIXED_FWHM),
+    )
+    simulation = _build(
+        grid,
+        PlaneWaveGrid(),
+        mixed_medium(),
+        orientation,
+        CrystalLaunch.ordinary(pulse),
+        settings=settings,
+        thresholds=FEW_SAMPLES,
+    )
+    output = simulation.run(MemoryOutput())
+    steps = int(np.sum(np.asarray(output["step_history/accepted"])))
+    assert simulation.run_request().replay is None  # the controller steps
+    case = _case(simulation)
+    fundamental_band = band(grid, *FUNDAMENTAL_BAND)
+    harmonic_band = band(grid, *HARMONIC_BAND)
+    start = branch_amplitudes(output, 0.0, convention="kernel")
+    end = branch_amplitudes(output, length, convention="kernel")
+    # The launch's peak is the requested 1e7 V/m: the fluence formula and the
+    # launch's normalisation agree to rounding over the 5120 samples' sums.
+    launched = peak_amplitude(start, case, branch=_ORDINARY, band=fundamental_band)
+    assert abs(abs(launched) / MIXED_FIELD - 1.0) <= gamma(4 * grid.n_t)
+    first = peak_amplitude(end, case, branch=_ORDINARY, band=fundamental_band)
+    ratio_e = (
+        peak_amplitude(end, case, branch=1 - _ORDINARY, band=harmonic_band) / first**2
+    )
+    ratio_o = peak_amplitude(end, case, branch=_ORDINARY, band=harmonic_band) / first**2
+    return ratio_e, ratio_o, steps, simulation
+
+
+def _mixed_references(simulation: Simulation) -> tuple[complex, complex]:
+    """The undepleted references of the e and o harmonics, as the fixed-step row.
+
+    Couplings from the crystal package's branch vectors (signed by the run's gauge),
+    the mismatch and the group delays from the branches' roots.
+    """
+    theta = mixed_matching_angle()
+    case = _case(simulation)
+    fundamental = mixed_branches(theta, MIXED_OMEGA)
+    harmonic = mixed_branches(theta, 2.0 * MIXED_OMEGA)
+    d_lab = mixed_medium().d_lab(CrystalOrientation.from_wave_normal(theta, 0.0))
+    e_1 = fundamental.electric[0, :, _ORDINARY]
+    couplings = []
+    for branch in (1 - _ORDINARY, _ORDINARY):
+        e_3 = harmonic.electric[0, :, branch]
+        sign = np.sign(e_3 @ branch_vector(case, branch, 2.0 * MIXED_OMEGA))
+        couplings.append(sign * branch_coupling(d_lab, e_3=e_3, e_1=e_1, e_2=e_1))
+    delay = mixed_group_delay(theta, MIXED_OMEGA, _ORDINARY)
+    scale = 1j * MIXED_OMEGA / C
+    reference_e = (
+        scale
+        * couplings[0]
+        * delayed_generation(
+            mismatch=0.0,
+            delay=mixed_group_delay(theta, 2.0 * MIXED_OMEGA, 1 - _ORDINARY) - delay,
+        )
+    )
+    reference_o = (
+        scale
+        * couplings[1]
+        * delayed_generation(
+            mismatch=mixed_mismatch_o(),
+            delay=mixed_group_delay(theta, 2.0 * MIXED_OMEGA, _ORDINARY) - delay,
+        )
+    )
+    return reference_e, reference_o
+
+
+@pytest.mark.medium
 def test_v_n7_controller_resolves_the_weak_band(record_property):
-    # 0.8 s. SEP 8 section 7, V-N7 note 3 (and section 6.8): the mixed run
-    # of the fixed-step row (tests/backends/test_crystal_nonlinear.py) through the
-    # public constructor under the PI controller instead of a schedule: type I
-    # o + o -> e (d12), phase-matched, beside o + o -> o (d22) at |dk| L = 15 pi, a
-    # 300 fs ordinary pulse of 1e7 V/m peak at 1030 nm. Each harmonic's A_2 / A_1^2
-    # at the fundamental's peak against the same undepleted reference with the group
+    # 1.6 s serial (about 1.1 s the tight run, 0.5 s the loose one), medium: 5120 time
+    # samples, which the 300 fs pulse and the 2 ps window of the fixed-step row
+    # need. SEP 8 section 7, V-N7 note 3 (and section 6.8): the mixed run of the
+    # fixed-step row (tests/backends/test_crystal_nonlinear.py) through the public
+    # constructor under the PI controller instead of a schedule: type I o + o -> e
+    # (d12), phase-matched, beside o + o -> o (d22) at |dk| L = 15 pi, a 300 fs
+    # ordinary pulse of 1e7 V/m peak at 1030 nm. Each harmonic's A_2 / A_1^2 at the
+    # fundamental's peak against the same undepleted reference with the group
     # delay, to the same tolerances (1e-4 in magnitude, 1e-3 in phase and in the
     # complex ratio; that row measured 2.25e-4 on the o harmonic from the
     # reference's omitted dispersion).
@@ -611,90 +719,25 @@ def test_v_n7_controller_resolves_the_weak_band(record_property):
     # tolerance. The first step is the default, L / 1e4, growing at most 1.1 times a
     # step. Measured at rtol 1e-8: 100 steps, the last 2.0 um (0.88 rad of dk), each
     # norm at the controller's equilibrium (0.061); o against the fixed 64-step run
-    # 8.0e-8. At rtol 1e-2 and 1e-4 the norm stays below 1 and the step grows
-    # unchecked to 9.3 um (74 steps): o is off by 5.9e-3 against that run, e by
-    # 2e-8. Run times: 0.4 s (1e-2), 0.5 s (1e-8), 0.8 s (1e-10).
-    theta = _matching_angle()
-    length = _mixed_length()
-    grid = nonlinear_grid(length, 2e-12)
-    medium = _mixed_medium()
-    orientation = CrystalOrientation.from_wave_normal(theta, 0.0)
-    cone, clearance = _clearance(
-        medium, orientation, grid, PlaneWaveGrid(), FEW_SAMPLES
-    )
-    assert cone == 0.0 and clearance > 0.0
-    settings = SimulationSettings(
-        backend="numpy_ref",
-        controller=PIController(rtol=_CONTROLLER_RTOL, atol=0.0),
-        n_save=2,
-    )
-    simulation = _build(
-        grid,
-        PlaneWaveGrid(),
-        medium,
-        orientation,
-        CrystalLaunch.ordinary(
-            GaussianPulse(
-                wavelength=1030e-9,
-                fwhm=_MIXED_FWHM,
-                energy=_fluence(_MIXED_FIELD, _MIXED_FWHM),
-            )
-        ),
-        settings=settings,
-        thresholds=FEW_SAMPLES,
-    )
-    output = simulation.run(MemoryOutput())
-    steps = int(np.sum(np.asarray(output["step_history/accepted"])))
+    # 8.0e-8.
+    ratio_e, ratio_o, steps, simulation = _controlled_ratios(_CONTROLLER_RTOL)
     record_property("steps", steps)
-    assert simulation.run_request().replay is None  # the controller steps
-    case = _case(simulation)
-    fundamental_band = band(grid, *_FUNDAMENTAL_BAND)
-    harmonic_band = band(grid, *_HARMONIC_BAND)
-    start = branch_amplitudes(output, 0.0, convention="kernel")
-    end = branch_amplitudes(output, length, convention="kernel")
-    # The launch's peak is the requested 1e7 V/m: the fluence formula and the
-    # launch's normalisation agree to rounding over the 5120 samples' sums.
-    launched = peak_amplitude(start, case, branch=_ORDINARY, band=fundamental_band)
-    assert abs(abs(launched) / _MIXED_FIELD - 1.0) <= gamma(4 * grid.n_t)
-    first = peak_amplitude(end, case, branch=_ORDINARY, band=fundamental_band)
-    ratio_e = (
-        peak_amplitude(end, case, branch=1 - _ORDINARY, band=harmonic_band) / first**2
-    )
-    ratio_o = peak_amplitude(end, case, branch=_ORDINARY, band=harmonic_band) / first**2
-
-    # The reference, as the fixed-step row forms it: couplings from the crystal
-    # package's branch vectors (signed by the run's gauge), the mismatch and the
-    # group delays from the branches' roots.
-    fundamental = _mixed_branches(theta, OMEGA_1)
-    harmonic = _mixed_branches(theta, 2.0 * OMEGA_1)
-    d_lab = medium.d_lab(orientation)
-    e_1 = fundamental.electric[0, :, _ORDINARY]
-    couplings = []
-    for branch in (1 - _ORDINARY, _ORDINARY):
-        e_3 = harmonic.electric[0, :, branch]
-        sign = np.sign(e_3 @ _vector(case, branch, 2.0 * OMEGA_1))
-        couplings.append(sign * branch_coupling(d_lab, e_3=e_3, e_1=e_1, e_2=e_1))
-    delay_fundamental = _group_delay(theta, OMEGA_1, _ORDINARY)
-    scale = 1j * OMEGA_1 / C
-    reference_e = (
-        scale
-        * couplings[0]
-        * _delayed_generation(
-            mismatch=0.0,
-            delay=_group_delay(theta, 2.0 * OMEGA_1, 1 - _ORDINARY) - delay_fundamental,
-        )
-    )
-    reference_o = (
-        scale
-        * couplings[1]
-        * _delayed_generation(
-            mismatch=_mismatch_o(),
-            delay=_group_delay(theta, 2.0 * OMEGA_1, _ORDINARY) - delay_fundamental,
-        )
-    )
+    reference_e, reference_o = _mixed_references(simulation)
     assert abs(ratio_e) == pytest.approx(abs(reference_e), rel=1e-4, abs=0.0)
     assert abs(np.angle(ratio_e / reference_e)) < 1e-3
     assert abs(ratio_o / reference_o - 1.0) < 1e-3
+
+    # The detection note 3 names: at rtol 1e-2 the norm stays below 1 and the step
+    # grows unchecked, by 1.1 a step, to 9.3 um (74 steps, 4 rad of the mismatch):
+    # the weak o harmonic is not resolved, and the comparison above sees it. The
+    # floor is that comparison's own tolerance, 1e-3 (measured 5.7e-3); the phase-
+    # matched e harmonic is still resolved, to the row's complex-ratio tolerance
+    # (measured 2e-8 against the tight run).
+    loose_e, loose_o, loose_steps, _ = _controlled_ratios(_LOOSE_RTOL)
+    record_property("loose_steps", loose_steps)
+    assert loose_steps < steps
+    assert abs(loose_o / reference_o - 1.0) > 1e-3
+    assert abs(loose_e / ratio_e - 1.0) < 1e-3
 
 
 # --- V-N8: noncollinear sum-frequency generation -----------------------------------
@@ -706,8 +749,27 @@ _SFG_WAIST = 100e-6
 """The inputs' 1/e field radius, m: their |a(k_x)|^2 has a standard deviation 1/w."""
 
 
-def test_v_n8_noncollinear_sfg():
-    # 0.9 s. SEP 8 section 7, V-N8. Two ordinary beams, 1030 nm tilted by
+def _sfg_departure(angle: float, inputs: list[float], slowest: float) -> float:
+    """The bound on the generated centroid's departure from ``(L / 2) angle``, m.
+
+    `angle` is the generated light's mean ``k_x / k_z``, `inputs` the inputs' mean
+    ``k_x / k``, `slowest` the wavenumber of the faster-diffracting input, rad/m.
+    The sum of the overlap term and the two next-order terms the test states.
+    """
+    overlap = angle * (2.0 * _TILT**2 / _SFG_WAIST**2) * LENGTH**3 / 12.0
+    spread = sum((each - angle) ** 2 for each in inputs)
+    mismatch_order = abs(0.5 * LENGTH * angle) * spread * (LENGTH / _SFG_WAIST) ** 2
+    rayleigh = 0.5 * slowest * _SFG_WAIST**2
+    diffraction = _TILT * LENGTH**3 / rayleigh**2
+    return overlap + mismatch_order + diffraction
+
+
+@pytest.mark.medium
+def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside the checks
+    # 1.7 s serial, medium: 64 columns by 1024 time samples (the 100 fs pulses need
+    # the 400 fs window, the tilted beams the columns), and a second, linear run to
+    # remove the launch's own content from the generated band. SEP 8 section 7,
+    # V-N8. Two ordinary beams, 1030 nm tilted by
     # +0.01 rad and 1550 nm by -0.01 rad, meet at the entrance of a d22 crystal
     # (o + o -> o; constant indices 1.66 and 1.55, so collinear o + o -> o is matched
     # at every frequency and the generated wave does not walk off). 100 fs pulses
@@ -819,16 +881,65 @@ def test_v_n8_noncollinear_sfg():
     assert bound < abs(float(q_x[1] - q_x[0]))  # under one column spacing
     assert abs(residual) <= bound
 
-    # Spatial separation: at the exit the inputs' centroids sit at +-L tan(tilt) (1
-    # um; measured 1.00005 and -1.00004 um) and the sum frequency between them, near
-    # (k_x3 / k_3) L / 2 = 0.10 um (measured 0.1008 um; made
-    # uniformly along the crystal where the beams overlap, at x = 0, then carried at
-    # its own angle). The generated wave is ordinary: no walk-off widens the interval.
-    x_1, x_2, x_3 = (
-        centroid(np.where(selected, end, 0.0), case, branch=_ORDINARY)[0]
-        for selected in bands
+    # Spatial separation. At the exit the inputs' centroids sit at +-L tan(tilt) (1
+    # um; measured 1.0000359 and -1.0000377 um) and the sum frequency between them.
+    # With equal waists the inputs' product is centred midway between them, at x = 0
+    # at every z (tilts +-0.01 rad), so the light made at z leaves from x = 0 and
+    # travels L - z at its own angle: made uniformly along the crystal, it arrives at
+    # (L / 2) <k_x / k_z>, the mean over its own spectrum at the exit (0.1008 um; the
+    # centre frequencies' sin(tilt) (omega_1 - omega_2) / (omega_1 + omega_2) L / 2
+    # differs by 1e-4 relative, the bandwidth's share). The generated wave is
+    # ordinary: no walk-off. The launch's own content in the sum-frequency band
+    # (rounding-level, 3e-8 of the generated energy) is removed by subtracting a run
+    # with d22 = 0 (the same launch and linear propagation), worth 2e-13 m here.
+    linear = _build(
+        grid,
+        space,
+        d22_medium(d22=0.0),
+        ORIENTATION,
+        beam(1030e-9, _TILT) + beam(1550e-9, -_TILT),
+        frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
+        thresholds=FEW_SAMPLES,
     )
+    made = end - branch_amplitudes(
+        linear.run(MemoryOutput()), LENGTH, convention="kernel"
+    )
+    x_1, x_2 = (
+        centroid(np.where(selected, end, 0.0), case, branch=_ORDINARY)[0]
+        for selected in bands[:2]
+    )
+    x_3 = centroid(np.where(bands[2], made, 0.0), case, branch=_ORDINARY)[0]
     assert x_2 < x_3 < x_1
+    density = weights[bands[2]] * np.abs(made[:, _ORDINARY][:, bands[2]]) ** 2
+    k_3 = index * np.asarray(grid.omega)[bands[2]][None, :] / C
+    slope = q_x[:, None] / np.sqrt(k_3**2 - q_x[:, None] ** 2)
+    angle = float(np.sum(density * slope) / np.sum(density))
+    predicted = 0.5 * LENGTH * angle
+    # The departures, each computed:
+    # - the overlap: the product's amplitude falls as exp(-2 (tilt z)^2 / w^2) as the
+    #   inputs part, so less light is made late; to first order the centroid moves
+    #   by angle c L^3 / 12, c = 2 tilt^2 / w^2 (3.4e-12 m);
+    # - the next order of the paraxial expansion, which the picture above drops: the
+    #   phase mismatch's gradient across the inputs' angular spread, g_i = (k_x,i /
+    #   k_i - angle), over the spread 1 / w and the length, squared, times x_3
+    #   (2.1e-11 m), and the inputs' unequal diffraction, which moves the product's
+    #   centre off the real axis by about tilt z^2 / z_R and the intensity centroid
+    #   by that times L / z_R, z_R = k w^2 / 2 of the faster-diffracting input
+    #   (8.8e-12 m); both are order estimates with coefficient one;
+    # - rounding of the circular mean, (W / 2 pi) gamma(n) over the summed nodes,
+    #   W = 2 pi / dk_x the window (7e-16 m).
+    # Measured: 8.2e-12 m against 3.3e-11 m. A flipped transverse momentum would put
+    # x_3 at -0.1 um, a wave carried at either input's angle at +-0.5 um.
+    tolerance = _sfg_departure(
+        angle,
+        [
+            mean / (index * omega / C)
+            for (mean, _, _), omega in ((first, omega_1), (second, omega_2))
+        ],
+        index * omega_2 / C,
+    )
+    tolerance += gamma(space.n_x * grid.n_omega) / abs(float(q_x[1] - q_x[0]))
+    assert abs(x_3 - predicted) <= tolerance
 
 
 # --- V-N9: longitudinal feedback ---------------------------------------------------
@@ -860,7 +971,7 @@ def _zxx_medium(gamma_zxx: float) -> CrystalMedium:
 
 
 def test_v_n9_longitudinal_feedback_against_slab():
-    # 0.5 s. SEP 8 section 7, V-N9, and section 4.6: the chi_zxx-only crystal at
+    # 0.4 s. SEP 8 section 7, V-N9, and section 4.6: the chi_zxx-only crystal at
     # q = 0, principal axes along the laboratory's, a 100 fs pulse on the slow (x)
     # branch over 5.25 um at the peak intensity whose omitted phase is 1e-4 rad
     # (gamma = 4 pm/V). The route keeps only forward transverse fields: P_z(2 omega)
@@ -869,6 +980,9 @@ def test_v_n9_longitudinal_feedback_against_slab():
     # slab reference finds, the stated limitation (SEP 8 Appendix E, Q3), measured.
     length, target = 5.25e-6, 1e-4
     fwhm = 100e-15
+    # 1536 samples, above the fast tier's 256: the 100 fs pulse at 1 um needs the
+    # 6e-13 s window for its launched peak to match the request to rounding (at
+    # 4e-13 s it is off by 9.6e-9); 0.4 s in all, two 8-step plane-wave runs.
     grid = FieldGrid.from_limits(length, 1e-6, (5e-7, 2e-6), 6e-13)
     orientation = CrystalOrientation(np.eye(3))
     medium = _zxx_medium(_ZXX_GAMMA)
@@ -931,20 +1045,25 @@ def test_v_n9_longitudinal_feedback_against_slab():
     # quotient and its angle (measured 1.9e-17 rad; the two states are equal bit for
     # bit): its error, route - slab, is minus the slab's phase.
     assert abs(route) <= gamma(8)
-    assert abs((route - slab) + slab) <= gamma(8)
-    # The report's estimate and the section 4.6 closed form (the target, at the
-    # launched peak) predict the slab's phase. Both are first order in the intensity;
-    # the slab's phase departs from them at the next order, a relative amount of
-    # order the index change |n2| I / n_x (2.0e-6 here; measured 1.53 times it,
-    # growing in proportion over 2.5e-5 to 2e-4 rad), and its solve (tolerance 1e-10
-    # of the amplitude) adds about 1e-10 rad. Bound: twice the first plus the second,
-    # relative.
+    # The section 4.6 closed form (the target, at the launched peak) and the
+    # report's estimate predict the slab's phase to first order in the intensity.
+    # At q = 0 the slab's feedback is local: E_z(2 omega) = -P_z / (eps0 eps_zz)
+    # follows E_x^2 where it stands, so the fundamental sees n^2 + x, x = K |E_x|^2,
+    # and its phase is k0 L (sqrt(n^2 + x) - n). Two corrections enter at the next
+    # order, with dn = x0 / (2 n) the closed form's index change at the launched
+    # flux: the square root's curvature, -x^2 / (8 n^3), a relative -dn / (2 n);
+    # and the field at fixed flux, |E|^2 = a^2 / sqrt(n^2 + x), a relative -dn / n.
+    # Together the slab's phase exceeds the closed form by 3/2 dn / n relative
+    # (dn / n = 2.0e-6 here; measured 1.51 times it), with a remainder of order
+    # (dn / n)^2, and the slab's solve (tolerance 1e-10 of the amplitude) adds up to
+    # 1e-10 rad. dn comes from the closed form, not from the report's index under
+    # test.
+    intensity = 0.5 * EPS0 * C * amplitude**2
+    change = abs(closed) * intensity / _ZXX_INDICES[0][0]
+    bound = 1.5 * change + change**2 + 1e-10 / abs(slab)
+    # Measured: 3.06e-6 against 4.0e-6, both predictions.
+    assert abs(-target / slab - 1.0) <= bound
     report = simulation.crystal_report()
     assert report.feedback_index is not None
-    index = report.feedback_index[0]
-    intensity = 0.5 * EPS0 * C * amplitude**2
-    predicted = (_PUMP / C) * index * intensity * length
-    change = abs(index) * intensity / _ZXX_INDICES[0][0]
-    bound = 2.0 * change + 1e-10 / abs(slab)
-    assert abs(-target / slab - 1.0) <= bound
+    predicted = (_PUMP / C) * report.feedback_index[0] * intensity * length
     assert abs(predicted / slab - 1.0) <= bound

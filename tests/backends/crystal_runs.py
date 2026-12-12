@@ -39,15 +39,19 @@ needs both imports one under another name.
 """
 
 import dataclasses
+import functools
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import scipy.signal
+from scipy.integrate import quad
+from scipy.optimize import brentq
 
 from backends.crystal_cases import TEST_THRESHOLDS
-from builders import uniaxial_medium
+from builders import one_pole_index, uniaxial_medium
 from sessions.executors import IDENTITY
 from sessions.runs import final_field
 from solprop.backends.export import ExportRecipe
@@ -59,6 +63,8 @@ from solprop.crystal import (
     CrystalMedium,
     CrystalOrientation,
     CrystalThresholds,
+    ForwardBranches,
+    forward_branches,
 )
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
@@ -78,18 +84,32 @@ from solprop.translate.routes import crystal_tables_of
 from solprop.translate.run_request import describe_run
 
 __all__ = [
+    "FUNDAMENTAL_BAND",
+    "HARMONIC_BAND",
+    "MIXED_FIELD",
+    "MIXED_FWHM",
+    "MIXED_OMEGA",
+    "MIXED_ORDINARY",
     "CrystalCase",
     "LaunchSpec",
     "band",
     "both_branch_pulses",
     "branch_signal",
+    "branch_vector",
     "centroid",
     "coarse_analytic",
     "crystal_case",
     "d22_medium",
+    "delayed_generation",
     "delayed_pulse",
     "energy",
     "extraordinary_index",
+    "mixed_branches",
+    "mixed_group_delay",
+    "mixed_length",
+    "mixed_matching_angle",
+    "mixed_medium",
+    "mixed_mismatch_o",
     "nonlinear_grid",
     "peak_amplitude",
     "peak_ratio",
@@ -575,3 +595,147 @@ def energy(state: np.ndarray, case: CrystalCase) -> float:
         grid.n_omega, grid.dt, kind="field"
     )
     return 0.5 * EPS0 * C * float(np.sum(weights * np.abs(state) ** 2))
+
+
+# --- The mixed-process case of V-N7 -------------------------------------------------
+#
+# Shared by the fixed-step row (tests/backends/test_crystal_nonlinear.py, which keeps
+# its own copies) and the controller row (tests/backends/test_crystal_rows.py): a
+# one-pole uniaxial crystal with d22 and d12 = d26, cut for type I o + o -> e at
+# 1030 nm, where o + o -> o is mismatched.
+
+MIXED_OMEGA = 2.0 * math.pi * C / 1030e-9
+"""The mixed run's fundamental, 1030 nm, rad/s."""
+
+FUNDAMENTAL_BAND = (0.5 * MIXED_OMEGA, 1.5 * MIXED_OMEGA)
+"""The fundamental's band, rad/s."""
+
+HARMONIC_BAND = (1.5 * MIXED_OMEGA, 2.5 * MIXED_OMEGA)
+"""The second harmonic's band, rad/s."""
+
+MIXED_FWHM = 300e-15
+"""The mixed run's pulse, intensity FWHM, s."""
+
+MIXED_FIELD = 1e7
+"""The mixed run's peak equal-flux amplitude, V/m: undepleted, Gamma L below 1e-5."""
+
+MIXED_ORDINARY = 0
+"""The ordinary branch's index in the mixed run (the slow one at omega and 2 omega)."""
+
+_MIXED_D = 2e-12
+"""Every nonzero tensor element of the mixed crystal, m/V (a test value)."""
+
+
+@functools.cache
+def mixed_medium() -> CrystalMedium:
+    """One-pole indices, ordinary (1.7, 0.15 um) and extraordinary (1.5, 0.15 um).
+
+    ``d22`` drives ``o + o -> o``, ``d12`` ``o + o -> e`` and ``d26`` its
+    back-conversion, each :data:`_MIXED_D`, Kleinman-symmetric.
+    """
+    d = np.zeros((3, 6))
+    d[1, 1] = d[0, 1] = d[1, 5] = _MIXED_D
+    return uniaxial_medium(one_pole_index(1.7, 0.15), one_pole_index(1.5, 0.15), d)
+
+
+def mixed_branches(theta: float, omega: float) -> ForwardBranches:
+    """The crystal package's forward branches at ``q = 0``, from the medium itself."""
+    frequencies = np.array([omega])
+    zero = np.zeros(1)
+    return forward_branches(
+        mixed_medium().permittivity_lab(
+            frequencies, CrystalOrientation.from_wave_normal(theta, 0.0)
+        ),
+        frequencies,
+        zero,
+        zero,
+        separation_margin=TEST_THRESHOLDS.separation_margin,
+    )
+
+
+def _mixed_k_z(theta: float, omega: float, branch: int) -> float:
+    """A branch's axial wavenumber at ``q = 0``, rad/m."""
+    return float(mixed_branches(theta, omega).k_z[0, branch])
+
+
+def mixed_group_delay(theta: float, omega: float, branch: int) -> float:
+    """``d k_z / d omega`` at ``q = 0`` by a centred difference of 1e-3 omega, s/m.
+
+    The truncation, of relative order 1e-7, and the rounding, about 1e-12 relative,
+    are far below what the delay's correction needs.
+    """
+    step = 1e-3 * omega
+    return (
+        _mixed_k_z(theta, omega + step, branch)
+        - _mixed_k_z(theta, omega - step, branch)
+    ) / (2.0 * step)
+
+
+@functools.cache
+def mixed_matching_angle() -> float:
+    """The ``theta`` of type I ``o + o -> e`` phase matching at 1030 nm: 0.818 rad."""
+
+    def mismatch(theta: float) -> float:
+        return _mixed_k_z(theta, 2.0 * MIXED_OMEGA, 1 - MIXED_ORDINARY) - 2.0 * (
+            _mixed_k_z(theta, MIXED_OMEGA, MIXED_ORDINARY)
+        )
+
+    return brentq(mismatch, 0.3, 1.5, xtol=1e-15, rtol=1e-15)
+
+
+def mixed_mismatch_o() -> float:
+    """``dk`` of ``o + o -> o`` at the matching angle, from the branches' roots, 1/m."""
+    theta = mixed_matching_angle()
+    return _mixed_k_z(theta, 2.0 * MIXED_OMEGA, MIXED_ORDINARY) - 2.0 * _mixed_k_z(
+        theta, MIXED_OMEGA, MIXED_ORDINARY
+    )
+
+
+@functools.cache
+def mixed_length() -> float:
+    """``15 pi / |dk|`` of ``o + o -> o``, 107.0 um: a maximum of the sinc law."""
+    return 15.0 * math.pi / abs(mixed_mismatch_o())
+
+
+def delayed_generation(*, mismatch: float, delay: float) -> complex:
+    """The undepleted harmonic's integral at the fundamental's peak, with group delay.
+
+    ``int_0^L (1 + i a delta s / omega) exp(-a delta^2 s^2) exp(i dk s) ds`` over the
+    distance ``s`` from the exit, ``L`` = :func:`mixed_length`, ``a`` the curvature
+    ``4 ln2 / fwhm^2`` of the :data:`MIXED_FWHM` pulse's square and ``delta`` the
+    harmonic's group delay per length against the fundamental's. By weighted
+    quadrature (``weight="cos"``/``"sin"``), which takes the oscillation exactly.
+    """
+    curvature = 4.0 * math.log(2.0) / MIXED_FWHM**2
+    length = mixed_length()
+
+    def envelope(s: float) -> float:
+        return math.exp(-curvature * delay**2 * s**2)
+
+    def slope(s: float) -> float:
+        return curvature * delay * s / MIXED_OMEGA * envelope(s)
+
+    def weighted(
+        function: Callable[[float], float], weight: Literal["cos", "sin"]
+    ) -> float:
+        return quad(
+            function,
+            0.0,
+            length,
+            weight=weight,
+            wvar=mismatch,
+            epsabs=1e-14 * length,
+            epsrel=1e-12,
+        )[0]
+
+    # (1 + i x)(cos + i sin) = cos - x sin + i (sin + x cos).
+    return complex(
+        weighted(envelope, "cos") - weighted(slope, "sin"),
+        weighted(envelope, "sin") + weighted(slope, "cos"),
+    )
+
+
+def branch_vector(case: CrystalCase, branch: int, omega: float) -> np.ndarray:
+    """The equal-flux field of a branch at ``q = 0`` in the bin nearest `omega`."""
+    nearest = int(np.argmin(np.abs(np.asarray(case.grid.omega) - omega)))
+    return case.tables.field_map[0, :, branch, nearest]
