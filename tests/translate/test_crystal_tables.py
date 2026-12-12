@@ -238,13 +238,17 @@ def test_crystal_tables_refuse_kerr_at_or_above_the_one_half_margin():
     assert hand_tables("cartesian", chi3=5e-22, thresholds=narrow).chi3 == 5e-22
     for kind in ("plane_wave", "line", "cartesian"):
         for margin in (0.5, above):
-            message = (
-                rf"CrystalTables\.chi3 is 5e-22 with a product margin of {margin!r}.*"
-                r"one-half rule.*product_margin < 0\.5"
-            )
-            thresholds = dataclasses.replace(THRESHOLDS, product_margin=margin)
-            with pytest.raises(TranslationError, match=message):
-                hand_tables(kind, thresholds=thresholds, chi3=5e-22)
+            # Either sign: aliasing does not depend on it.
+            for chi3, text in ((5e-22, "5e-22"), (-5e-22, "-5e-22")):
+                message = (
+                    rf"CrystalTables\.chi3 is {text} with a product margin of "
+                    rf"{margin!r}: with a Kerr term the stated margin must lie below "
+                    r"one half on every kind, the plane wave included \(the one-half "
+                    r"rule.*product_margin < 0\.5"
+                )
+                thresholds = dataclasses.replace(THRESHOLDS, product_margin=margin)
+                with pytest.raises(TranslationError, match=message):
+                    hand_tables(kind, thresholds=thresholds, chi3=chi3)
 
 
 @pytest.mark.parametrize("n", [8, 16, 32])

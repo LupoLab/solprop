@@ -702,14 +702,15 @@ def test_crystal_file_keys_its_kerr_coefficient(tmp_path):
 
 
 @pytest.mark.medium
-def test_no_kerr_term_and_a_zero_one_run_alike_under_two_hashes(tmp_path):
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_no_kerr_term_and_a_zero_one_run_alike_under_two_hashes(kind, tmp_path):
     # chi3 = None and chi3 = 0.0 both mean no Kerr term: the fields of a run are the
-    # same to the bit on each saved plane. They stay distinct stated inputs, keyed
-    # by the configuration hash; a nonzero chi3 changes the fields.
+    # same to the bit on each saved plane, on every kind. They stay distinct stated
+    # inputs, keyed by the configuration hash; a nonzero chi3 changes the fields.
     runs = {
-        "none": _crystal(settings=_planed(), medium=MEDIUM),
-        "zero": _crystal(settings=_planed(), medium=_with_chi3(0.0)),
-        "kerr": _crystal(settings=_planed(), medium=KERR_MEDIUM),
+        "none": _crystal(kind, settings=_planed(), medium=MEDIUM),
+        "zero": _crystal(kind, settings=_planed(), medium=_with_chi3(0.0)),
+        "kerr": _crystal(kind, settings=_planed(), medium=KERR_MEDIUM),
     }
     hashes = {name: run.metadata().configuration_hash() for name, run in runs.items()}
     assert len(set(hashes.values())) == 3, hashes

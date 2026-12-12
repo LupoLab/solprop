@@ -18,6 +18,7 @@ so that any module may use it; of other packages only NumPy, for the array check
 """
 
 import math
+import numbers
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -97,18 +98,18 @@ def finite_real(
 ) -> float:
     """Return a finite real scalar as a float, or refuse it by name.
 
-    A real number (``int``, ``float`` or a NumPy integer or floating scalar) or a 0-d
-    array of one is returned as its float. Refused, never converted: ``bool`` and
-    NumPy booleans (not a count of one), complex numbers of Python or NumPy (whose
-    imaginary part a float would drop), strings, arrays of one or more dimensions,
-    any other object, and NaN or an infinity.
+    A real number (any :class:`numbers.Real`: ``int``, ``float``,
+    :class:`fractions.Fraction`, a NumPy integer or floating scalar) or a 0-d array
+    of one is returned as its float. Refused, never converted: ``bool`` and NumPy
+    booleans (not a count of one), complex numbers of Python or NumPy (whose
+    imaginary part a float would drop), :class:`decimal.Decimal` (not a
+    :class:`numbers.Real`), strings, arrays of one or more dimensions, any other
+    object, and NaN or an infinity.
     """
     item = value
     if isinstance(value, np.ndarray) and value.ndim == 0:
         item = value[()]
-    real = isinstance(item, int | float | np.integer | np.floating) and not isinstance(
-        item, bool | np.bool_
-    )
+    real = isinstance(item, numbers.Real) and not isinstance(item, bool | np.bool_)
     try:
         number = float(item) if real else math.nan  # pyright: ignore[reportArgumentType]
     except OverflowError:  # an int beyond the float range

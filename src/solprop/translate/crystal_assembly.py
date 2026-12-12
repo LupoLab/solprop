@@ -580,12 +580,14 @@ index, 2 x 96 = 192
         )
     if product_margin >= CUBIC_PRODUCT_LIMIT:
         return (
-            f"chi3 is {chi3!r} m^2/V^2 with product_margin = {product_margin!r}: a "
-            "cubic Kerr product of three fields in the product box reaches three "
-            "times its half-width, which the grid's period folds back into the box "
-            "unless the box lies within less than one half of each transverse axis "
-            "(the one-half rule, SEP 8 section 6.7; at exactly one half the edge "
-            "column's cube folds onto the opposite edge); state product_margin < "
+            f"chi3 is {chi3!r} m^2/V^2 with product_margin = {product_margin!r}: "
+            "with a Kerr term the stated product margin must lie below one half, "
+            "on every kind, the plane wave included (the one-half rule, SEP 8 "
+            "section 6.7; on a transverse axis a cubic Kerr product of three fields "
+            "in the product box reaches three times its half-width, which the "
+            "grid's period folds back into the box unless the box lies within less "
+            "than one half of the axis, and at exactly one half the edge column's "
+            "cube folds onto the opposite edge); state product_margin < "
             f"{CUBIC_PRODUCT_LIMIT:g}"
         )
     return None

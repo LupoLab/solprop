@@ -319,9 +319,10 @@ class CrystalTables:
         if chi3 != 0.0 and margin >= CUBIC_PRODUCT_LIMIT:
             msg = (
                 f"CrystalTables.chi3 is {chi3!r} with a product margin of {margin!r}: "
-                "a cubic Kerr product folds back into the box unless it lies within "
-                "less than one half of each transverse axis (the one-half rule); "
-                f"state product_margin < {CUBIC_PRODUCT_LIMIT!r}"
+                "with a Kerr term the stated margin must lie below one half on every "
+                "kind, the plane wave included (the one-half rule: on a transverse "
+                "axis a cubic Kerr product folds back into a box reaching one half "
+                f"or more of it); state product_margin < {CUBIC_PRODUCT_LIMIT!r}"
             )
             raise TranslationError(msg)
 

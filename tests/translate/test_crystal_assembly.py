@@ -339,15 +339,17 @@ def test_assemble_crystal_admits_a_kerr_coefficient(kind, chi3):
     assert type(tables.chi3) is float
 
 
-def test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge():
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge(sign):
     # SEP 8 section 6.7: a cubic product of the highest active bin h reaches 3 h,
     # which the fine Nyquist bin N folds back to 2 N - 3 h, above the band only when
     # N > 2 h. At N = 2 h (from_limits at ffac 4.4) it lands on bin h: refused with
-    # chi3, naming both indices and an ffac that suffices; one bin more is admitted;
-    # without chi3 (None or 0.0) the quadratic rule admits equality, as before.
+    # chi3 of either sign (aliasing does not depend on it), naming both indices and
+    # an ffac that suffices; one bin more is admitted; without chi3 (None or 0.0)
+    # the quadratic rule admits equality, as before.
     assert _bins(_EDGE) == (192, 96)
     assert _bins(_ABOVE_EDGE) == (81, 40)
-    kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=_KERR)
+    kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=sign * _KERR)
     with pytest.raises(TranslationError) as refused:
         _assemble_kerr("plane_wave", grid=_EDGE, medium=kerr)
     message = str(refused.value)
@@ -365,7 +367,7 @@ def test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge():
     assert nyquist > 2 * highest
     problem, _ = _assemble_kerr("plane_wave", grid=_ABOVE_EDGE, medium=kerr)
     tables = crystal_tables_of(problem.route)
-    assert tables is not None and tables.chi3 == _KERR
+    assert tables is not None and tables.chi3 == sign * _KERR
     for none in (None, 0.0):
         _assemble(
             "plane_wave",
@@ -375,13 +377,16 @@ def test_the_kerr_term_s_temporal_rule_is_strict_at_the_nyquist_edge():
         )
 
 
+@pytest.mark.parametrize("sign", [1.0, -1.0])
 @pytest.mark.parametrize("kind", _KINDS)
-def test_the_kerr_term_s_transverse_rule_is_below_one_half(kind):
-    # SEP 8 section 6.7, the one-half rule, strict: with chi3, the float below 0.5 is
-    # admitted and 0.5 itself refused by name, with the value and the remedy (the
-    # box includes its edge, whose column's cube folds onto the opposite edge);
-    # without chi3 (None or 0.0) 0.5 and the quadratic's 2/3 are admitted as before.
-    kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=_KERR)
+def test_the_kerr_term_s_transverse_rule_is_below_one_half(kind, sign):
+    # SEP 8 section 6.7, the one-half rule, strict: with chi3 of either sign, the
+    # float below 0.5 is admitted and 0.5 itself refused by name, with the value and
+    # the remedy (the box includes its edge, whose column's cube folds onto the
+    # opposite edge); without chi3 (None or 0.0) 0.5 and the quadratic's 2/3 are
+    # admitted as before. The text is true on the plane wave, which has no
+    # transverse axis: the margin is a stated threshold on every kind.
+    kerr = biaxial_medium(1.5, 1.6, 1.7, chi3=sign * _KERR)
     below = dataclasses.replace(_THRESHOLDS, product_margin=math.nextafter(0.5, 0.0))
     _assemble_kerr(kind, medium=kerr, thresholds=below)
     with pytest.raises(TranslationError) as refused:
@@ -389,6 +394,8 @@ def test_the_kerr_term_s_transverse_rule_is_below_one_half(kind):
     message = str(refused.value)
     assert "product_margin = 0.5" in message
     assert "(the one-half rule, SEP 8 section 6.7;" in message
+    assert "below one half, on every kind, the plane wave included" in message
+    assert "each transverse axis" not in message
     assert message.endswith("state product_margin < 0.5")
     two_thirds = dataclasses.replace(_THRESHOLDS, product_margin=2.0 / 3.0)
     for none in (None, 0.0):

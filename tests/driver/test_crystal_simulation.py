@@ -1633,8 +1633,8 @@ def _kerr_bins(grid: FieldGrid) -> tuple[int, int]:
     return nyquist, highest
 
 
-def _on(grid: FieldGrid, medium, **keywords) -> Simulation:
-    """A plane-wave simulation on `grid` of `medium`."""
+def _on(grid: FieldGrid, medium, kind: str = "plane_wave", **keywords) -> Simulation:
+    """A `kind` simulation on `grid` of `medium`."""
     arguments = {
         "thresholds": TEST_THRESHOLDS,
         "settings": _settings(),
@@ -1644,18 +1644,21 @@ def _on(grid: FieldGrid, medium, **keywords) -> Simulation:
     arguments.update(keywords)
     return Simulation.from_crystal(
         grid,
-        PlaneWaveGrid(),
+        _space(kind),
         medium,
         ORIENTATION,
-        CrystalLaunch.ordinary(_beam("plane_wave")),
+        CrystalLaunch.ordinary(_beam(kind)),
         **arguments,
     )
 
 
-def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch):
-    # SEP 8 section 6.7, at construction and before any table: with chi3, a fine
-    # Nyquist bin at twice the highest active bin is refused by name; one bin more,
-    # or no Kerr term (None or 0.0) at equality, builds.
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch, kind, sign):
+    # SEP 8 section 6.7, at construction and before any table: with chi3 of either
+    # sign, a fine Nyquist bin at twice the highest active bin is refused by name on
+    # every kind; one bin more, or no Kerr term (None or 0.0) at equality, builds.
+    kerr = uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=sign * KERR)
     assert _kerr_bins(EDGE) == (192, 96)
     assert _kerr_bins(ABOVE_EDGE) == (81, 40)
     realise = crystal_route.crystal_launch_state
@@ -1665,7 +1668,7 @@ def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch):
 
     monkeypatch.setattr(crystal_route, "crystal_launch_state", refused)
     with pytest.raises(DriverError) as refusal:
-        _on(EDGE, KERR_MEDIUM, thresholds=KERR_TEST_THRESHOLDS)
+        _on(EDGE, kerr, kind, thresholds=KERR_TEST_THRESHOLDS)
     message = str(refusal.value)
     for words in (
         "Nyquist bin index 192 is not above twice the highest active bin index, "
@@ -1674,22 +1677,28 @@ def test_from_crystal_refuses_kerr_at_the_nyquist_edge(monkeypatch):
     ):
         assert words in message, words
     monkeypatch.setattr(crystal_route, "crystal_launch_state", realise)
-    _on(ABOVE_EDGE, KERR_MEDIUM, thresholds=KERR_TEST_THRESHOLDS).translate()
+    _on(ABOVE_EDGE, kerr, kind, thresholds=KERR_TEST_THRESHOLDS).translate()
     for none in (MEDIUM, uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=0.0)):
-        _on(EDGE, none).translate()
+        _on(EDGE, none, kind).translate()
 
 
 @pytest.mark.usefixtures("no_tables")
-def test_from_crystal_refuses_a_kerr_margin_of_one_half():
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_from_crystal_refuses_a_kerr_margin_of_one_half(kind, sign):
     # SEP 8 section 6.7, the one-half rule at construction, before any table: with
-    # chi3, a margin of 0.5 itself is refused by name, with the remedy (the box
-    # includes its edge, whose column's cube folds onto the opposite edge).
+    # chi3 of either sign, a margin of 0.5 itself is refused by name on every kind,
+    # with the remedy (the box includes its edge, whose column's cube folds onto the
+    # opposite edge). The text holds on the plane wave, which has no transverse axis.
+    kerr = uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=sign * KERR)
     with pytest.raises(DriverError) as refusal:
-        _simulation(medium=KERR_MEDIUM, thresholds=TEST_THRESHOLDS)
+        _simulation(kind, medium=kerr, thresholds=TEST_THRESHOLDS)
     message = str(refusal.value)
     assert TEST_THRESHOLDS.product_margin == 0.5
     assert "product_margin = 0.5" in message
     assert "(the one-half rule, SEP 8 section 6.7;" in message
+    assert "below one half, on every kind, the plane wave included" in message
+    assert "each transverse axis" not in message
     assert message.endswith("state product_margin < 0.5")
 
 

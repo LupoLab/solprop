@@ -404,7 +404,9 @@ def crystal_record(
     ------
     DriverError
         If `tables` is not the problem's route's; if `space` is not the grid its
-        columns were solved on; if `medium` and `orientation` give another laboratory
+        columns were solved on; if `medium`'s ``chi3`` is not the tables' Kerr
+        coefficient (``None`` holds as 0.0); if `medium` and `orientation` give
+        another laboratory
         tensor than the tables', or other axial wavenumbers or branch-field products
         ``e_u e_v`` beyond rounding at any admitted active bin of ``q = 0`` or, on a
         line or a Cartesian grid, of the column of the largest ``|q_x|`` admitted at
@@ -490,6 +492,16 @@ def crystal_record(
         msg = (
             f"space {space!r} is not the grid the tables' {tables.q.shape[0]} columns "
             "were solved on: their wavevectors differ"
+        )
+        raise DriverError(msg)
+    # The tables hold no Kerr term as 0.0 and a coefficient as its float, so the
+    # comparison is exact.
+    chi3 = 0.0 if medium.chi3 is None else medium.chi3
+    if chi3 != tables.chi3:
+        msg = (
+            f"medium's chi3 {medium.chi3!r} is not the Kerr coefficient the run's "
+            f"tables carry, {tables.chi3!r}: the record would state a Kerr term the "
+            "run did not have"
         )
         raise DriverError(msg)
     warning = _positive_or_none(mask_warning, "mask_warning")

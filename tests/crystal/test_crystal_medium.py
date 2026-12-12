@@ -9,8 +9,11 @@ principal permittivities and the tensor in the principal frame, the orientation 
 proper rotation whose columns are the principal axes in the laboratory frame.
 """
 
+import dataclasses
 import warnings
 from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -26,6 +29,7 @@ from builders import (
     random_rotation,
     uniaxial_medium,
 )
+from crystal_route_cases import THRESHOLDS, hand_tables
 from runtime_types import unchecked
 from solprop.constants import C
 from solprop.crystal import CrystalMedium, CrystalOrientation
@@ -35,7 +39,7 @@ from solprop.crystal.tensor import (
     kleinman_defect,
     symmetric_part,
 )
-from solprop.exceptions import CrystalError, MaterialRangeWarning
+from solprop.exceptions import CrystalError, MaterialRangeWarning, TranslationError
 from solprop.nonlinear.quadratic import kerr_polarisation, quadratic_polarisation
 from solprop.physdata.glasses import GlassIndex, OptmatGlass, fused_silica
 
@@ -344,6 +348,7 @@ def test_medium_keeps_a_sourced_chi3():
         b"1e-22",
         object(),
         10**400,
+        Decimal("1e-22"),
     ],
     ids=[
         "true",
@@ -360,6 +365,7 @@ def test_medium_keeps_a_sourced_chi3():
         "bytes",
         "object",
         "int-beyond-float",
+        "decimal",
     ],
 )
 def test_medium_refuses_a_chi3_that_is_not_a_finite_real_number(chi3):
@@ -383,15 +389,53 @@ def test_medium_refuses_a_chi3_that_is_not_a_finite_real_number(chi3):
         (np.float32(0.5), 0.5),
         (np.int64(-1), -1.0),
         (np.array(2e-22), 2e-22),
+        (Fraction(1, 10**22), 1e-22),
+        (np.float16(0.5), 0.5),
+        (np.longdouble(-0.25), -0.25),
     ],
-    ids=["negative", "zero", "int", "float64", "float32", "numpy-int", "0d-array"],
+    ids=[
+        "negative",
+        "zero",
+        "int",
+        "float64",
+        "float32",
+        "numpy-int",
+        "0d-array",
+        "fraction",
+        "float16",
+        "longdouble",
+    ],
 )
 def test_medium_holds_a_real_chi3_as_its_float(chi3, held):
-    # A finite real number of any sign (a negative chi3 is self-defocusing) or a 0-d
-    # real array is accepted and held as the Python float of its value.
+    # A finite real number of any sign (a negative chi3 is self-defocusing), any
+    # numbers.Real (a Fraction too, as the tables take it), or a 0-d real array is
+    # accepted and held as the Python float of its value. A Decimal is not a
+    # numbers.Real and is refused, by the tables as by the medium.
     medium = _build_unchecked(chi3=chi3, chi3_source="a source")
     assert type(medium.chi3) is float
     assert medium.chi3 == held
+
+
+def test_medium_and_tables_take_the_same_kinds_of_chi3():
+    # The medium's coefficient crosses into the run's tables: both take any
+    # numbers.Real but a bool (a Fraction too) as its float, and both refuse a
+    # Decimal, which is not a numbers.Real. Production runs past the session's
+    # annotation checks, which would refuse a Fraction for its float annotation;
+    # the tables' check runs as their validation does.
+    margin = dataclasses.replace(THRESHOLDS, product_margin=0.45)  # a test value
+    fraction = Fraction(1, 10**22)
+    decimal = Decimal("1e-22")
+    assert _build_unchecked(chi3=fraction, chi3_source="a source").chi3 == 1e-22
+    with pytest.raises(CrystalError, match=r"chi3 must be finite and real"):
+        _build_unchecked(chi3=decimal, chi3_source="a source")
+    tables = hand_tables("line", thresholds=margin)
+    object.__setattr__(tables, "chi3", fraction)
+    tables.validate()
+    assert type(tables.chi3) is float
+    assert tables.chi3 == 1e-22
+    object.__setattr__(tables, "chi3", decimal)
+    with pytest.raises(TranslationError, match=r"CrystalTables\.chi3 must be a finite"):
+        tables.validate()
 
 
 def test_medium_and_kerr_polarisation_refuse_chi3_alike():

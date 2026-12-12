@@ -27,6 +27,7 @@ from backends.crystal_cases import (
     MEDIUM,
     ORIENTATION,
     crystal_case,
+    kerr_tables,
     make_crystal_problem,
 )
 from builders import biaxial_medium, polynomial_index, uniaxial_medium
@@ -280,6 +281,50 @@ def test_crystal_record_keys_the_request_and_the_exact_inputs(path):
 def test_crystal_record_refuses_another_crystal(medium, orientation, match):
     with pytest.raises(DriverError, match=match):
         _record("line", medium=medium, orientation=orientation)
+
+
+def _kerr_record(tables_chi3: float, medium_chi3: float | None) -> dict[str, Any]:
+    """The plane wave's record with tables carrying `tables_chi3`, of a medium of
+    the shared crystal's indices and tensor with `medium_chi3` (test values)."""
+    problem, _ = make_crystal_problem("plane_wave")
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    if tables_chi3 != 0.0:
+        tables = kerr_tables(tables, tables_chi3)
+        route = dataclasses.replace(problem.route, tables=tables)
+        problem = dataclasses.replace(problem, route=route)
+    case = crystal_case("plane_wave")
+    return crystal_record(
+        problem,
+        tables,
+        medium=uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=medium_chi3),
+        orientation=case.orientation,
+        space=case.space,
+        feedback_omega=None,
+        mask_warning=LEVEL,
+    )
+
+
+@pytest.mark.parametrize(
+    ("tables_chi3", "medium_chi3"),
+    [(0.0, 5e-22), (5e-22, None), (5e-22, -5e-22), (5e-22, 0.0)],
+)
+def test_crystal_record_refuses_another_kerr_coefficient(tables_chi3, medium_chi3):
+    # The record states the medium's chi3 and keys it: a medium whose coefficient is
+    # not the one the run's tables carry would state a Kerr term the run did not
+    # have, or hide one it had.
+    with pytest.raises(DriverError, match=r"medium's chi3 .* is not the Kerr"):
+        _kerr_record(tables_chi3, medium_chi3)
+
+
+@pytest.mark.parametrize(
+    ("tables_chi3", "medium_chi3"),
+    [(0.0, None), (0.0, 0.0), (5e-22, 5e-22), (-5e-22, -5e-22)],
+)
+def test_crystal_record_takes_the_run_s_kerr_coefficient(tables_chi3, medium_chi3):
+    # No Kerr term is 0.0 in the tables, from None or from 0.0.
+    record = _kerr_record(tables_chi3, medium_chi3)
+    assert record["kind"] == "plane_wave"
 
 
 ZERO_TENSOR = uniaxial_medium(1.66, 1.55)
