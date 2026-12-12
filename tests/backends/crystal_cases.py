@@ -7,7 +7,8 @@
 :func:`make_crystal_problem` assembles a valid crystal problem with
 :func:`solprop.translate.crystal_assembly.assemble_crystal` over :data:`LENGTH` on a
 fixed uniform schedule, as ``spatial_cases.make_problem`` does for the free-space
-routes: the plane wave, a 16-sample line or a 16 x 8 Cartesian grid at 300 um, a
+routes: the plane wave, a 16-sample line or a 16 x 8 Cartesian grid at a half-width
+of 300 um (a 600 um window; spacing 37.5 um in x and 75 um in y), a
 uniaxial crystal of constant indices cut at 0.4 rad from its optic axis, and a
 Gaussian launch on both branches whose equal-flux energy is :data:`LAUNCH_ENERGY`
 (SEP 8 section 4.4).
@@ -17,7 +18,8 @@ by the lowest active frequency, far inside the optic axis's 0.4 rad less the ang
 margin, and every active sample is on the mask.
 
 A second configuration, ``off_mask=True`` (line and Cartesian only), has in-band
-samples off the mask: a 2.5 um grid, whose steep columns are evanescent or below a
+samples off the mask: a grid at a half-width of 2.5 um (a 5 um window, spacing
+0.3125 um in x), whose steep columns are evanescent or below a
 cutoff fraction of 0.9 (:data:`CUTOFF_THRESHOLDS`), in a crystal whose optic axis lies
 along laboratory x, 34 degrees outside the 55.8 degree cone that cutoff admits. Its
 launch (1 um waist, centred at 1030 nm) puts essentially no light near those samples:

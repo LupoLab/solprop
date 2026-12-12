@@ -363,12 +363,16 @@ def centroid(
 
     The circular mean of the energy density ``rho`` at each node
     (``sum_b w_b |ifft2(a_j)|^2``, ``w_b`` the field grid's energy weights): on each
-    axis of period ``W = n dx``, ``(W / 2 pi) arg sum rho exp(2 pi i x / W)``, the
-    phase of the density's first spatial harmonic, in ``[-W/2, W/2)``. It is defined
-    however the beam wraps, a tail far from the beam moves it only by that tail's
-    share of the energy, and it equals the first moment for any beam symmetric about
-    its centre (the harmonic's magnitude falls with the beam's width, its phase does
-    not). A line's ``y`` is zero. The plane wave is refused with a ``ValueError``.
+    axis of period ``W = n dx`` (the whole window, twice the grid's half-width),
+    ``(W / 2 pi) arg sum rho exp(2 pi i x / W)``, the phase of the density's first
+    spatial harmonic, in ``[-W/2, W/2)``. It is defined however the beam wraps, and it
+    equals the first moment for any beam symmetric about its centre (the harmonic's
+    magnitude falls with the beam's width, its phase does not). Its shift under
+    propagation by ``k_z = alpha . q + s(q)``, ``s`` even, is exactly ``-alpha L``
+    when the launch ``a(q)`` is real up to a linear phase and even in ``q`` on a
+    support symmetric in ``q``; ``|a|`` even is not enough (an even phase, a focus
+    away from the launch plane, breaks the pairing of ``q`` with ``-q - K``). A
+    line's ``y`` is zero. The plane wave is refused with a ``ValueError``.
     """
     density, x, y = _node_energy(state, case, branch=branch)
 
@@ -389,8 +393,10 @@ def second_moment(state: np.ndarray, case: CrystalCase, *, branch: int) -> float
     ``sum (x - x_m)^2 rho / sum rho`` over the nodes, ``x_m = sum x rho / sum rho``,
     with ``rho`` the energy density of :func:`centroid` and ``x`` the centred axis
     ``space.x``. Unlike the centroid it reads the window as the interval
-    ``[-W/2, W/2)``: the beam must stay clear of the edges, and its energy there is a
-    lever arm of ``(W/2)^2``, which the caller bounds.
+    ``[-W/2, W/2)``: the beam must stay clear of the edges, and a launch cut by a hard
+    spectral edge (the product box) departs from the continuum's variance by a
+    periodic-window artefact that falls as the window grows, which the caller
+    bounds.
     """
     density, x, _ = _node_energy(state, case, branch=branch)
     total = float(np.sum(density))

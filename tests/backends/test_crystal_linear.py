@@ -15,7 +15,8 @@ The crystal is uniaxial with constant indices, ``n_o = 1.66`` and ``n_e = 1.55``
 optic axis 0.4 rad from the laboratory ``z`` in the ``xz`` plane, and no ``d`` except
 in the line-against-Cartesian test. At ``q = 0`` the extraordinary index is
 ``n(theta) = 1.641805``, below ``n_o``, so the extraordinary branch is the fast one
-(branch 1) and walks off in ``x`` by 0.0516 rad.
+(branch 1) and walks off towards +x, away from the optic axis, by the angle
+``rho = 0.0515 rad`` (``tan rho = 0.0516``).
 
 Every reference comes from the medium's own numbers: closed forms in the indices, or
 ``k_z`` and the branch fields of ``solprop.crystal.masked_branches``, which has its own
@@ -77,7 +78,11 @@ ORDINARY_FRAME = CrystalFrame.branch("ordinary", wavelength=WAVELENGTH)
 """The ordinary branch's group delay at 1030 nm."""
 
 FRAME_STEP = 1e-5
-"""The relative frequency step of a branch frame's centred difference (SEP 8 4.8)."""
+"""The relative frequency step of a branch frame's centred difference.
+
+Stated in SEP 8's Phase 1 report (The seam, choices where Part I is silent, item 3,
+the frame); it mirrors the private step of ``solprop/crystal/frame.py``.
+"""
 
 FRAME_ROUNDING = 4.0 * EPS / FRAME_STEP
 """The relative rounding of a branch frame's ``beta1``, 8.9e-11.
@@ -183,9 +188,11 @@ def test_walk_off_follows_minus_grad_q_k_z():
     phase of the density's first spatial harmonic ``K = 2 pi / W``. Per frequency
     that harmonic is ``sum_q conj(a(q)) a(q + K)`` up to a constant, and propagation
     multiplies each term by ``exp(-i (k_z(q + K) - k_z(q)) L)``. With ``k_z = alpha . q
-    + s(q)``, ``s`` even (the uniaxial quadratic), and a launch whose ``|a|`` is even
-    in ``q`` (a centred Gaussian in a symmetric box), the terms at ``q`` and
-    ``-q - K`` carry opposite phases of ``s`` with equal weights: the harmonic's phase
+    + s(q)``, ``s`` even (the uniaxial quadratic), and a launch ``a(q)`` real up to a
+    linear phase and even in ``q``, on a support (mask and box) symmetric in ``q`` (a
+    centred Gaussian at its waist), the terms at ``q`` and ``-q - K`` carry opposite
+    phases of ``s`` with equal weights (an even phase of ``a``, a focus away from the
+    launch plane, would break this pairing): the harmonic's phase
     turns by exactly ``-K alpha_x L``, and the centroid moves by exactly
     ``-alpha_x L = -d k_z / d q_x (0) L``, however the box truncates the beam. What is
     left is rounding: of the phase ``k_z L`` (about 1000 rad, so 1e-13 rad, 2e-12 of
@@ -246,6 +253,30 @@ def test_walk_off_follows_minus_grad_q_k_z():
     assert_within(direction, -gradient, 2e-11, what="S_perp / S_z")
     assert abs(float(direction[0])) > 0.05
 
+    # A check of the orientation that shares nothing with the solver. In the plane of
+    # the optic axis and the wave normal k (at theta from the axis), D is normal to
+    # k: D = (cos theta, -sin theta) in (normal to the axis, along the axis), and
+    # E = D / (eps0 n^2) per component, (cos theta / n_o^2, -sin theta / n_e^2). Then
+    # E . k = sin theta cos theta (1/n_o^2 - 1/n_e^2) and E . D = 1 / n(theta)^2, so
+    # E turns from D by rho, tan rho = (n(theta)^2 / 2)(1/n_e^2 - 1/n_o^2) sin 2 theta,
+    # and S, normal to E in the same plane, turns from k by rho, to cos(theta + rho)
+    # along the axis: for n_e < n_o, rho > 0 and the beam walks away from the axis.
+    # The axis in the laboratory is R e_3 = (-sin theta, 0, cos theta), so
+    # S_x / S_z = -sign(axis_x) tan rho = +0.0516. The closed form is exact for a
+    # uniaxial crystal of constant indices with the wave normal along z (q = 0):
+    # against S_perp / S_z what is left is the branch fields' rounding,
+    # eps ||K|| / gap ~ 2e-14 (measured 1.3e-16, tolerance 1e-13); against the
+    # run's shift, the phase rounding the centroid's tolerance already carries
+    # (measured 3.1e-14).
+    axis = ORIENTATION.rotation[:, 2]
+    tan_rho = (
+        _n_theta() ** 2 / 2.0 * (1.0 / N_E**2 - 1.0 / N_O**2) * math.sin(2.0 * THETA)
+    )
+    walk = -math.copysign(tan_rho, float(axis[0]))
+    assert_within(direction[0], walk, 1e-13, what="tan rho")
+    assert_within(shift[0], walk * length, tolerance, what="walk-off against tan rho")
+    assert walk > 0.0 and shift[0] > 0.0
+
 
 def test_walk_off_width_follows_the_hessian():
     """V-L1 width: ``var_x(L) - var_x(0) = L^2 var(d k_z / d q_x)`` for a flat phase.
@@ -257,14 +288,16 @@ def test_walk_off_width_follows_the_hessian():
     samples: ``sum_s P_s (g_s - g_bar)^2 / sum_s P_s``, ``P_s = w_b |a(q, omega)|^2``,
     ``g_bar = sum_s P_s g_s / sum_s P_s``.
 
-    The line is 64 samples on a 600 um window (9.4 um apart), and the product box
-    keeps ``|q| <= pi / (2 dx)``. A waist of 40 um meets the box's edge at 1.3e-5 of
-    its peak amplitude; a 15 um waist would meet it at 0.21, and its sidelobes over
-    the window's lever arm move the variance by 7 %. Two terms remain: the centred
-    difference's ``O(h^2)``, 1.1e-6 at ``h = 1e-3 n omega / c`` and so 1.1e-8 at the
-    ``1e-4`` used (measured from the two steps), and the truncation's sidelobes,
-    whose share scales as the square of the edge amplitude (1.9e-5 at 1.8e-3, so about
-    1e-9 here). Measured 1.0e-8; tolerance 1e-7.
+    The line is 64 samples at a half-width of 300 um (a 600 um window, 9.4 um apart),
+    and the product box keeps ``|q| <= pi / (2 dx)``. A waist of 40 um meets the box's
+    edge at 1.3e-5 of its peak amplitude; a 15 um waist meets it at 0.21. In the
+    continuum the law holds for the cut launch too (``a`` real: the cross term
+    vanishes, and the edge term cancels in the difference); on the periodic window the
+    hard spectral edge makes the 15 um case miss by 7.2 %, a window artefact that
+    falls as the window grows at fixed spacing (7.2, 3.7 and 1.9 % at 600, 1200 and
+    2400 um). At 40 um it is below the remaining term, the centred difference's
+    ``O(h^2)``: -1.1e-6, -1.0e-8 and +1.5e-9 at ``h = 1e-3, 1e-4, 1e-5`` times
+    ``n omega / c``; ``1e-4`` is used. Measured 1.0e-8; tolerance 1e-7.
     """
     length = 1e-3
     space = LineGrid(300e-6, 64)
@@ -336,19 +369,24 @@ def _all_bins(grid: FieldGrid) -> np.ndarray:
     return np.ones(grid.n_omega, dtype=bool)
 
 
-def test_extraordinary_pulse_arrives_by_its_group_delay():
+@pytest.mark.parametrize("frame", ["branch", "direct"])
+def test_extraordinary_pulse_arrives_by_its_group_delay(frame):
     """V-L2: in the ordinary frame an extraordinary pulse arrives by its group delay.
 
-    The delay is ``(n(theta) - n_o) L / c``.
+    The delay is ``(n(theta) - n_o) L / c``. Dispersionless, ``k_z = n(theta) omega /
+    c`` at ``q = 0``, so the pulse's phase ``-(k_z - beta1 omega) L`` is linear in
+    ``omega``: a pure delay of a band-limited pulse, -18.2 fs, earlier. The pulse is
+    1.2e15 rad/s (65 of its spectral FWHMs) from the active band's nearer edge and the
+    spectral absorber is off; its intensity at the 1.28 ps window's edge is 2e-21 of
+    its peak.
 
-    Dispersionless, ``k_z = n(theta) omega / c`` at ``q = 0``, so the pulse's phase
-    ``-(k_z - beta1 omega) L`` is linear in ``omega``: a pure delay of a band-limited
-    pulse, -18.2 fs, earlier. The pulse is 1.2e15 rad/s (65 of its spectral FWHMs)
-    from the active band's nearer edge and the spectral absorber is off; its
-    intensity at the 1.28 ps window's edge is 2e-21 of its peak. What is left is the
-    frame's rounding: the ordinary ``beta1`` to :data:`FRAME_ROUNDING`, amplified by
-    ``n_o / |n(theta) - n_o|`` = 91 in the difference. Measured 1.9e-9; tolerance
-    8.1e-9.
+    Two frames carry two checks. ``"direct"``, ``beta1 = n_o / c`` given exactly,
+    holds the delay as the row intends: what is left is the rounding of the roots'
+    phase, a few ulps of ``k_z`` amplified by ``n_o / |n(theta) - n_o|`` = 91, about
+    1e-13. Measured 3.6e-13; tolerance 1e-11, inside the row's 1e-9. ``"branch"``,
+    the ordinary branch's frame at 1030 nm, is the frame-sign convention test with
+    the route's own ``beta1``: its rounding, :data:`FRAME_ROUNDING`, amplified by the
+    same 91. Measured 1.9e-9; tolerance 8.1e-9.
 
     A wrong sign of ``beta1 omega`` in ``D`` moves the pulse 3.3 ps later.
     """
@@ -358,7 +396,7 @@ def test_extraordinary_pulse_arrives_by_its_group_delay():
         quasi_cw_launch(
             branch=EXTRAORDINARY, wavelength=WAVELENGTH, fwhm=FWHM, peak_field=1.0
         ),
-        ORDINARY_FRAME,
+        ORDINARY_FRAME if frame == "branch" else CrystalFrame.direct(N_O / C),
         length,
     )
     bins = _all_bins(case.grid)
@@ -367,8 +405,10 @@ def test_extraordinary_pulse_arrives_by_its_group_delay():
     ) - _time_centroid(_launch(case), case, branch=EXTRAORDINARY, bins=bins)
     expected = (_n_theta() - N_O) * length / C
     assert expected < 0.0  # earlier: the extraordinary branch is the fast one
-    tolerance = FRAME_ROUNDING * N_O / abs(_n_theta() - N_O)
-    assert_within(shift, expected, tolerance, what="group delay")
+    tolerance = (
+        FRAME_ROUNDING * N_O / abs(_n_theta() - N_O) if frame == "branch" else 1e-11
+    )
+    assert_within(shift, expected, tolerance, what=f"group delay, {frame} frame")
 
 
 def _one_pole_group_delay(
