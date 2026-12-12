@@ -49,6 +49,7 @@ import numpy as np
 
 from solprop._interrupts import poll
 from solprop._ownership import hold
+from solprop.backends.crystal_statistics import crystal_monitor_refusal
 from solprop.backends.engines import AcceptRecord
 from solprop.backends.events import (
     Eligibility,
@@ -1934,7 +1935,10 @@ class HostPrepared:
         (:func:`~solprop.backends.session.foreign_request`).
     solprop.exceptions.BackendError
         If the request asks for statistics the problem does not carry
-        (:func:`~solprop.backends.session.statistics_unavailable`).
+        (:func:`~solprop.backends.session.statistics_unavailable`), or binds a
+        boundary monitor a crystal problem cannot use
+        (:func:`~solprop.backends.crystal_statistics.crystal_monitor_refusal`; the
+        workspace refuses it again where a session binds it).
     """
 
     def __init__(
@@ -1942,6 +1946,13 @@ class HostPrepared:
     ) -> None:
         """Bind the problem and the request to the backend."""
         check_preparation(backend.name, backend.request, problem, request)
+        monitor = request.boundary.monitor
+        refusal = None if monitor is None else crystal_monitor_refusal(monitor, problem)
+        if refusal is not None:
+            # Before any session starts; a session built directly meets the same
+            # refusal where it binds the monitor (NumpyWorkspace.bind_monitor).
+            msg = f"{backend.name} cannot prepare this run: {refusal}"
+            raise BackendError(msg)
         self._backend = backend
         self._problem = problem
         self._request = request

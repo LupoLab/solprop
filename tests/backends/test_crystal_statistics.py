@@ -147,14 +147,14 @@ def test_statistics_unavailable_refuses_a_crystal_statistic_off_the_crystal_rout
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_the_reference_backend_refuses_crystal_statistics_by_name(kind):
-    # Translation admits them; the reference backend does not build every one yet,
-    # and says which, rather than failing in a branch written for another route.
+def test_the_reference_statistics_refuse_mask_shares_without_its_reading(kind):
+    # SEP 8 section 5.6: mask_shares reads the mask diagnostic the workspace takes of
+    # the state; a collection given none refuses it by name rather than guess.
     problem, request = make_crystal_problem(kind)
     statistics = NumpyRefBackend(problem, request, grid=GRID).workspace.statistics
     names = ("energy", "peak_power", "mask_shares")
     with pytest.raises(
-        BackendError, match=r"\['mask_shares'\] on the .* not built yet"
+        BackendError, match=r"mask_shares on the .*CrystalReadings\.mask_shares"
     ):
         statistics.collect(
             StatsSpec(names=names),
@@ -1229,30 +1229,12 @@ _REAL_SPACE = (
     "beam_radius",
 )
 
-_NOT_BUILT = ("mask_shares", "product_margin_share")
+_READINGS = ("absorbed_power", "absorbed_energy", "mask_shares", "product_margin_share")
 
 
-def test_the_built_and_unbuilt_statistics_partition_the_admitted_set():
-    built = (
-        set(_WHOLE_PLANE)
-        | set(_TIME_DOMAIN)
-        | set(_REAL_SPACE)
-        | {"absorbed_power", "absorbed_energy"}
-    )
-    assert built.isdisjoint(_NOT_BUILT)
-    assert built | set(_NOT_BUILT) == CRYSTAL_STATISTICS
-
-
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("name", _NOT_BUILT)
-def test_crystal_statistics_not_built_yet_are_refused_by_name(kind, name):
-    problem, _ = make_crystal_problem(kind)
-    state = _random_on_mask(problem, 22)
-    windows = np.array([[-np.inf, np.inf]])
-    spec = StatsSpec(names=("energy", name), energy_windows=windows)
-    pattern = rf"\['{name}'\] on the .* route are not built yet"
-    with pytest.raises(BackendError, match=pattern):
-        _collect(problem, spec, state)
+def test_the_collector_builds_every_admitted_statistic():
+    built = set(_WHOLE_PLANE) | set(_TIME_DOMAIN) | set(_REAL_SPACE) | set(_READINGS)
+    assert built == CRYSTAL_STATISTICS
 
 
 def test_crystal_absorbed_energy_reads_its_reading():

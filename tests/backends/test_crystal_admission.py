@@ -55,6 +55,7 @@ from solprop.stats import StatsSpec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.settings import PropagatorMode
+from solprop.translate.routes import crystal_tables_of
 
 WAVELENGTH = 1030e-9
 """The fundamental's wavelength and the frame's, m."""
@@ -343,16 +344,22 @@ def test_crystal_refuses_multistep_by_name():
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_crystal_refuses_a_boundary_monitor_by_name(kind):
-    # SEP 8 section 6.5: the boundary monitor is to be redefined on the branch
-    # amplitudes. Until it is, a run that binds one is refused by name where the run's
-    # request meets the backend, before any session starts.
+def test_crystal_refuses_a_modal_boundary_monitor_by_name(kind):
+    # SEP 8 section 6.5: the boundary monitor reads the branch amplitudes with the
+    # tables' column weights. One built without them, as for a modal run, is refused
+    # by name where the run's request meets the backend, before any session starts.
     problem, request = make_crystal_problem(kind)
     backend = NumpyRefBackend(problem, request, grid=GRID)
     monitor = BoundaryMonitor.build(GRID, None, BoundaryCheck())
-    with pytest.raises(BackendError, match=r"crystal route.*boundary monitor"):
+    with pytest.raises(BackendError, match=r"crystal route.*column_weight"):
         backend.prepare(problem, request.for_run(monitor=monitor))
-    # Without a monitor the same run prepares.
+    # With them, or without a monitor, the same run prepares.
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    crystal_monitor = BoundaryMonitor.build(
+        GRID, None, BoundaryCheck(), columns=tables.column_weight
+    )
+    backend.prepare(problem, request.for_run(monitor=crystal_monitor)).close()
     backend.prepare(problem, request.for_run(monitor=None)).close()
     backend.close()
 

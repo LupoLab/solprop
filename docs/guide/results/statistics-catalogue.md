@@ -317,8 +317,16 @@ across the seam to reconstruct them.
        the band. The quadratic product of one carrier lies at zero frequency and at
        its second harmonic, so it puts nothing above the band when the active band
        holds that harmonic; on a band that ends below it (800 to 1100 nm for a
-       1030 nm carrier, say) the harmonic itself is counted above the band. The
-       in-band share off the mask beside the share on it is the informative part. A
+       1030 nm carrier, say) the harmonic itself is counted above the band. The four
+       entries are :math:`r_0 = s_{\rm below}/s_{\rm on}`,
+       :math:`r_1 = s_{\rm above}/s_{\rm on}`, :math:`r_2 = s_{\rm off}/s_{\rm on}`
+       and :math:`r_3 = s_{\rm on}/s_{\rm total}`: the share of the total of part
+       :math:`i` is :math:`r_i r_3`, and the four shares add to 1. With nothing on
+       the mask the first three are ``inf`` where their part is nonzero and 0 where
+       it is zero, and :math:`r_3` is 0 (four zeros for a zero polarisation).
+       :math:`r_2`, the in-band part off the mask beside the part on it, is the
+       informative one: a crystal run warns once, in its log, when it exceeds the
+       level the run states (``mask_warning``; SEP 8 Appendix E sets none). A
        diagnostic recorded at saved planes; it stops nothing.
    * - ``product_margin_share``
      - ``(2,)``
@@ -429,8 +437,15 @@ the peak of each branch's field alone and `peak_power_window` (shape `(n_windows
 the same for the light in each half-open window, in W/m², W/m or W.
 `analytic_flux` is the branch-diagonal peak, each branch counted as
 $\tfrac{\varepsilon_0c}{2}\lvert a_j(t)\rvert^2$: it leaves out the flux carried by
-the cross-frequency and cross-branch terms, which `peak_power_total` includes. It does
-not build the other statistics yet, and refuses them by name.
+the cross-frequency and cross-branch terms, which `peak_power_total` includes.
+
+The two readings are dimensionless and have the same shape on every kind.
+`mask_shares` (shape `(4,)`) reads the mask diagnostic of the state at the plane, one
+more pass of the quadratic source, taken only when it is asked; its entries are ratios
+to the part on the mask, as the table above says. `product_margin_share` (shape
+`(2,)`) is each branch's energy in the columns outside the product box, where
+`branch_energy`'s weights are used, divided by the branch's energy; 0 for an empty
+branch.
 
 ### Spatial width requirements
 

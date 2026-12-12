@@ -22,10 +22,11 @@ section 14. The manual page is
 ``docs/guide/setup/running.md``.
 """
 
+import enum
 import logging
 import warnings
 from collections.abc import Mapping, Sequence
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 
@@ -78,7 +79,7 @@ from solprop.stats import StatsSpec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import crystal_tables_of, tdse_descriptor
+from solprop.translate.routes import crystal_tables_of, route_name, tdse_descriptor
 from solprop.translate.run_request import HistoryPolicy, RunRequest
 from solprop.translate.tdse import TDSEBinding
 
@@ -98,6 +99,17 @@ logger = logging.getLogger(__name__)
 
 # Refused here and, before the atomic provider is started, by Simulation.run.
 _TDSE_OUTPUT_REFUSAL = "TDSE output must support terminal checkpoints and call ledgers"
+
+
+class _Unstated(enum.Enum):
+    """The marker of a ``mask_warning`` the caller did not pass."""
+
+    UNSTATED = "unstated"
+
+
+# Not None: None is a crystal caller's explicit "no warning" (SEP 8 Appendix E sets no
+# level), which must not be mistaken for a level left out.
+_UNSTATED = _Unstated.UNSTATED
 
 
 def history_of(history: BackendHistory) -> StepHistory:
@@ -276,6 +288,7 @@ def run_problem(
     recipe: RecipeRecord | None = None,
     restoration: Mapping[str, object] | None = None,
     interpolated_resume: bool = False,
+    mask_warning: float | Literal[_Unstated.UNSTATED] | None = _UNSTATED,
 ) -> None:
     """Run one translated problem to its save planes, writing each one out.
 
@@ -392,11 +405,22 @@ def run_problem(
         to the annotation
         :data:`~solprop.output.metadata.INTERPOLATED_RESUMES_ANNOTATION` before the
         first step, so a run stopped or failed later still records it.
+    mask_warning : float or None, optional
+        A crystal problem's mask-share warning level (SEP 8 section 5.6): the run
+        logs one warning the first time ``mask_shares[2]``, the in-band part of the
+        polarisation off the sample mask relative to its part on it, exceeds it.
+        Finite and positive, or ``None`` for no warning. Required on a crystal
+        problem whose run collects statistics, since SEP 8 Appendix E sets no level;
+        refused on any other problem. It reaches the backend's
+        ``bind_crystal_statistics`` before the session starts.
 
     Raises
     ------
     DriverError
-        If the statistics given here disagree with the request's own about the
+        If `mask_warning` is given for a problem that is not a crystal problem, or
+        left out on a crystal problem whose run collects statistics, or the backend
+        cannot take it; if the statistics given here disagree with the request's
+        own about the
         between-planes channel; if the record and the problem disagree about
         whether this is a general modal run; if the start's ``plane_index`` is not a
         plane of this problem; or if the field retention is not valid, names a plane
@@ -435,6 +459,7 @@ def run_problem(
     """
     prepared = backend.request
     spec = prepared.observation.stats if stats_spec is None else stats_spec
+    _bind_crystal_statistics(problem, backend, spec, mask_warning)
     planes = np.asarray(prepared.observation.save_planes, dtype=np.float64)
     start_plane = start.plane_index
     _refuse_unrunnable(
@@ -516,6 +541,47 @@ def run_problem(
         )
     finally:
         session.close()
+
+
+def _bind_crystal_statistics(
+    problem: PropagationProblem,
+    backend: Backend,
+    spec: StatsSpec,
+    mask_warning: float | Literal[_Unstated.UNSTATED] | None,
+) -> None:
+    """Hand a crystal run's mask-share warning level to its backend, or refuse it.
+
+    The level travels beside the boundary monitor's path, not in the run's request,
+    whose sections every route's record shares; the backend's workspace keeps it for
+    every session it serves. Checked before anything else of the run, by name.
+    """
+    route = route_name(problem.route)
+    if crystal_tables_of(problem.route) is None:
+        if mask_warning is not _UNSTATED:
+            msg = (
+                "mask_warning is the crystal route's mask-share warning level (SEP 8 "
+                f"section 5.6), and the {route} route has none; got {mask_warning!r}"
+            )
+            raise DriverError(msg)
+        return
+    if mask_warning is _UNSTATED:
+        if spec.names or spec.periodic:
+            msg = (
+                f"statistics {[*spec.names, *spec.periodic]!r} on the {route} route "
+                "need mask_warning, the level of mask_shares[2] above which the run "
+                "warns once, or None for no warning: SEP 8 Appendix E sets no value, "
+                "so there is no default"
+            )
+            raise DriverError(msg)
+        return
+    bind = getattr(backend, "bind_crystal_statistics", None)
+    if bind is None:
+        msg = (
+            f"the {backend.name} backend takes no mask_warning, which the {route} "
+            "route's statistics need"
+        )
+        raise DriverError(msg)
+    bind(mask_warning=mask_warning)
 
 
 def _restored(

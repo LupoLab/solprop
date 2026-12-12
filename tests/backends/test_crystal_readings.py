@@ -1,0 +1,553 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The crystal route's readings: the mask diagnostic and the product box (SEP 8).
+
+``mask_shares`` (section 5.6, V-E1) and ``product_margin_share`` (section 6.7) at
+saved planes, the once-per-run mask warning, and the warning level's path from
+:func:`solprop.driver.run.run_problem` to the workspace, with the doors a request
+could take around the crystal statistics' refusals.
+"""
+
+import logging
+import math
+import types
+
+import numpy as np
+import pytest
+
+from backends.crystal_cases import FRAME, GRID, KINDS, make_crystal_problem
+from backends.crystal_runs import (
+    crystal_case,
+    d22_medium,
+    quasi_cw_launch,
+    sum_launches,
+)
+from bounds import EPS, fft_bound, gamma
+from runtime_types import unchecked
+from sessions.executors import IDENTITY, Started, drive
+from solprop.backends.crystal_statistics import (
+    CrystalReadings,
+    MaskShares,
+    collect_crystal,
+    crystal_energy,
+    off_mask_energy,
+    warn_mask_share,
+)
+from solprop.backends.numpy_ref.backend import NumpyRefBackend
+from solprop.backends.numpy_ref.session import HostPrepared, HostSession
+from solprop.backends.registry import select
+from solprop.backends.session import Start
+from solprop.crystal import CrystalOrientation
+from solprop.driver import Simulation
+from solprop.driver import run as driver_run
+from solprop.driver.crystal_record import crystal_record
+from solprop.driver.estimate import plane_bytes
+from solprop.driver.metadata import metadata_for
+from solprop.driver.run import run_problem
+from solprop.exceptions import BackendError, DriverError
+from solprop.fourier import energy_weights
+from solprop.grid import PlaneWaveGrid
+from solprop.output import MemoryOutput
+from solprop.stats import StatsSpec
+from solprop.translate.problem import Translation, validate_run
+from solprop.translate.routes import crystal_tables_of
+from solprop.translate.run_request import describe_run
+
+LOGGER = "solprop.backends.crystal_statistics"
+"""The logger the mask warning goes to."""
+
+WAVELENGTH = 1030e-9
+"""The fundamental, m; its second harmonic, 515 nm, lies inside the active band."""
+
+ORIENTATION = CrystalOrientation.from_wave_normal(0.4, 0.0)
+"""The optic axis at 0.4 rad from laboratory z, in the xz plane."""
+
+LEVEL = 1e-3
+"""A test value of the mask-share warning level: SEP 8 Appendix E sets none."""
+
+
+def _tables(problem):
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    return tables
+
+
+def _with_stats(translation: Translation, names: tuple[str, ...]) -> Translation:
+    """The problem with a request that asks for `names` at its planes."""
+    problem, request = translation
+    request = describe_run(request.stepper, stats=StatsSpec(names=names))
+    validate_run(problem, request)
+    return Translation(problem, request)
+
+
+def _two_pulse_case():
+    """The plane wave in the d22 crystal, co-timed 1030 nm and 515 nm pulses.
+
+    On the nonlinear grid (active band 409 to 5908 nm, n_t = 2560): rectification
+    lies below the band, the sum frequency (343 nm) and the fourth harmonic (257 nm)
+    above it. One 1030 nm pulse alone would put nothing above the band.
+    """
+    launch = sum_launches(
+        *(
+            quasi_cw_launch(
+                branch=0, wavelength=wavelength, fwhm=150e-15, peak_field=1e8
+            )
+            for wavelength in (WAVELENGTH, WAVELENGTH / 2.0)
+        )
+    )
+    return crystal_case(
+        PlaneWaveGrid(),
+        d22_medium(),
+        ORIENTATION,
+        launch,
+        frame=FRAME,
+        length=1e-4,
+        steps=2,
+    )
+
+
+def _synthesised_shares(case, state) -> tuple[float, float, float]:
+    """Below, in and above the band, as shares of sum nu |P~|^2, synthesised here.
+
+    The d22 crystal's only product on the plane wave is o + o -> o, P_y = 2 eps0 d22
+    E_y^2, with E_y the ordinary field: so P is a constant times E_y(t)^2 and its
+    shares are those of the windowed square of E_y on the fine grid, unmasked. E_y is
+    the zero-padded coarse spectrum's inverse transform; the constants cancel.
+    """
+    grids = case.translation.problem.grids
+    field = case.tables.field_map[0, 1, 0, :] * state[0, 0, :]
+    padded = np.zeros(grids.n_to // 2 + 1, dtype=complex)
+    padded[grids.crop_index] = field
+    signal = np.fft.irfft(padded, grids.n_to)
+    spectrum = np.fft.rfft(grids.t_window_fine * signal**2)
+    # One-sided: the zero and Nyquist bins stand for themselves, the rest for two.
+    weight = np.full(spectrum.size, 2.0)
+    weight[[0, -1]] = 1.0
+    power = weight * np.abs(spectrum) ** 2
+    active = grids.crop_index[grids.active_mask]
+    assert np.all(np.diff(active) == 1)
+    bins = np.arange(spectrum.size)
+    total = float(np.sum(power))
+    below = float(np.sum(power[bins < active[0]])) / total
+    above = float(np.sum(power[bins > active[-1]])) / total
+    return below, 1.0 - below - above, above
+
+
+def test_v_e1_mask_shares_statistic_is_the_diagnostic():
+    # SEP 8 V-E1, section 5.6: run through run_problem with the level, the launch
+    # plane's mask_shares is the mask diagnostic of the state there, relative to its
+    # part on M, and the shares of the total it determines are the test's own
+    # unmasked synthesis of the polarisation. About 0.5 s (the nonlinear grid).
+    case = _two_pulse_case()
+    problem, request = _with_stats(case.translation, ("mask_shares", "energy"))
+    backend = NumpyRefBackend(problem, request, grid=case.grid)
+    handler = MemoryOutput()
+    record = crystal_record(
+        problem,
+        case.tables,
+        medium=case.medium,
+        orientation=ORIENTATION,
+        space=case.space,
+        feedback_omega=None,
+        mask_warning=None,
+    )
+    run_problem(
+        problem,
+        backend,
+        handler,
+        start=Start.entrance(problem),
+        metadata=metadata_for(problem, request, case.grid, crystal=record),
+        mask_warning=None,
+    )
+    found = np.asarray(handler["stats/mask_shares"])[0]
+    assert found.shape == (4,)
+    # The launch plane's committed state is the launch, which lies on M.
+    crystal_pass = backend.workspace._crystal
+    assert crystal_pass is not None
+    shares = crystal_pass.mask_shares(problem.initial.field0)
+    backend.close()
+    expected = np.array(
+        [
+            shares.below / shares.on_mask,
+            shares.above / shares.on_mask,
+            shares.off_mask / shares.on_mask,
+            shares.on_mask / shares.total,
+        ]
+    )
+    assert np.array_equal(found, expected)
+    assert shares.below > 0.0
+    assert shares.above > 0.0
+    # The shares of the total, r_i r_3 and r_3, add to 1 (three products and a sum).
+    on = found[3]
+    recovered = [found[0] * on, found[1] * on, found[2] * on, on]
+    assert abs(math.fsum(recovered) - 1.0) <= 8 * EPS
+    # Against the test's own synthesis, to the rounding of the transform pairs
+    # (measured 5.6e-17): below, on M (nothing is off M at q = 0), above.
+    below, inside, above = _synthesised_shares(case, problem.initial.field0)
+    bound = fft_bound(problem.grids.n_to)
+    assert abs(recovered[0] - below) <= bound
+    assert abs(recovered[3] - inside) <= bound
+    assert abs(recovered[1] - above) <= bound
+    assert recovered[2] == 0.0
+    # Equal envelopes on cos(wt) and cos(2wt): the mean squares of E^2's terms give
+    # 4/9 below (DC), 5/18 above (3w, 4w) and 5/18 in band (w, 2w).
+    assert abs(below - 4 / 9) <= bound
+    assert abs(above - 5 / 18) <= bound
+
+
+def test_mask_shares_of_a_zero_part_on_the_mask():
+    # Section 5.6, as the statistic documents: with nothing on M the ratios are inf
+    # where their part is nonzero and 0.0 where it is zero, the fourth 0.0; a zero
+    # polarisation gives four zeros.
+    problem, _ = make_crystal_problem("line")
+    state = np.zeros(problem.shape, dtype=complex)
+    spec = StatsSpec(names=("mask_shares",))
+
+    def collect(shares: MaskShares) -> np.ndarray:
+        values = collect_crystal(
+            spec,
+            state,
+            0.0,
+            grid=GRID,
+            problem=problem,
+            tables=_tables(problem),
+            node_chunk=4,
+            mask_warning=LEVEL,
+            readings=CrystalReadings(absorbed_energy=None, mask_shares=shares),
+        )
+        return values["mask_shares"]
+
+    found = collect(MaskShares(below=1.0, above=0.0, off_mask=2.0, on_mask=0.0))
+    assert np.array_equal(found, [math.inf, 0.0, math.inf, 0.0])
+    found = collect(MaskShares(below=0.0, above=0.0, off_mask=0.0, on_mask=0.0))
+    assert np.array_equal(found, np.zeros(4))
+    # Through the workspace, the zero state's own diagnostic.
+    backend = NumpyRefBackend(*make_crystal_problem("line"), grid=GRID)
+    workspace = backend.workspace
+    workspace.load(state, None, z=0.0, resume=False)
+    workspace.bind_crystal_statistics(mask_warning=LEVEL)
+    assert np.array_equal(workspace.stats(spec, 0.0)["mask_shares"], np.zeros(4))
+    backend.close()
+
+
+def _off_mask_state(problem, seed: int) -> np.ndarray:
+    """A random two-branch state on every in-band sample, on M and off it, V/m."""
+    rng = np.random.default_rng(seed)
+    shape = problem.shape
+    state = 1e6 * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+    return state * problem.grids.active_mask[None, None, :]
+
+
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_v_e1_off_mask_content_reads_zero_after_a_step(kind):
+    # SEP 8 V-E1, on the cutoff grid (the 300 um grids hold no in-band sample off M):
+    # content off M inside the band, handed to finish (translation refuses such a
+    # launch and load zeroes it), is exactly zero after it, stronger than the SEP's
+    # "decays": the cap of D is never exercised by a run. The statistics then read
+    # the energy of the part on M, and an evanescent removal of 0.0.
+    problem, request = make_crystal_problem(kind, off_mask=True)
+    tables = _tables(problem)
+    weights = energy_weights(GRID.n_omega, GRID.dt, kind="field")
+    state = _off_mask_state(problem, 31)
+    off = ~tables.admitted & problem.grids.active_mask
+    assert off.any()
+    assert off_mask_energy(state, tables, weights) > 0.0
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    workspace = backend.workspace
+    workspace.load(state, None, z=0.0, resume=False)
+    workspace.bind_crystal_statistics(mask_warning=None)
+    spec = StatsSpec(names=("energy", "absorbed_power"))
+    # Read off M before the step: the cap's rate is seen.
+    workspace.install(state)
+    assert workspace.stats(spec, 0.0)["absorbed_power"][2] > 0.0
+    finished, _ = workspace.finish(state, 1e-5)
+    workspace.install(finished)
+    assert np.all(finished.transpose(0, 2, 1)[off] == 0.0)
+    on_mask = state * tables.admitted[:, None, :]
+    assert np.array_equal(finished, on_mask)
+    values = workspace.stats(spec, 1e-5)
+    assert values["energy"] == crystal_energy(on_mask, tables, weights)
+    assert values["absorbed_power"][2] == 0.0
+    backend.close()
+
+
+def _warning_records(caplog) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.name == LOGGER and record.levelno == logging.WARNING
+    ]
+
+
+def test_mask_warning_logs_once(caplog):
+    # Section 5.6: on the cutoff line with off-M content in the polarisation (a
+    # random state on M; the quadratic product falls partly off M), a level below the
+    # measured mask_shares[2] warns once over two saved planes, naming the value and
+    # the level; a new run (a load) may warn again; None never warns.
+    problem, request = make_crystal_problem("line", off_mask=True)
+    tables = _tables(problem)
+    state = _off_mask_state(problem, 32) * tables.admitted[:, None, :]
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    workspace = backend.workspace
+    spec = StatsSpec(names=("mask_shares",))
+    workspace.load(state, None, z=0.0, resume=False)
+    workspace.bind_crystal_statistics(mask_warning=None)
+    measured = workspace.stats(spec, 0.0)["mask_shares"][2]
+    assert measured > 0.0
+    level = 0.5 * float(measured)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        workspace.stats(spec, 0.0)
+        assert not _warning_records(caplog)
+        workspace.bind_crystal_statistics(mask_warning=level)
+        workspace.stats(spec, 0.0)
+        workspace.stats(spec, 1e-5)
+        records = _warning_records(caplog)
+        assert len(records) == 1
+        message = records[0].getMessage()
+        assert f"{measured:.3g}" in message
+        assert f"{level:.3g}" in message
+        assert "mask_shares[2]" in message
+        workspace.load(state, None, z=0.0, resume=False)
+        workspace.stats(spec, 0.0)
+        assert len(_warning_records(caplog)) == 2
+        workspace.bind_crystal_statistics(mask_warning=2.0 * float(measured))
+        workspace.load(state, None, z=0.0, resume=False)
+        workspace.stats(spec, 0.0)
+        assert len(_warning_records(caplog)) == 2
+    backend.close()
+
+
+def test_warn_mask_share_reads_the_off_mask_ratio(caplog):
+    shares = np.array([5.0, 5.0, 1e-4, 0.1])
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        # The rectification-dominated ratios never warn, whatever they are.
+        assert not warn_mask_share(shares, 1e-3, z=0.0)
+        assert not warn_mask_share(shares, None, z=0.0)
+        assert warn_mask_share(shares, 1e-5, z=0.0)
+        assert not warn_mask_share(np.array([0, 0, 1e-3, 1.0]), 1e-3, z=0.0)
+    assert len(_warning_records(caplog)) == 1
+
+
+def _gnlse():
+    simulation = Simulation.from_gnlse(
+        0.11,
+        0.01,
+        [0.0, 0.0, -1.183e-26],
+        wavelength=835e-9,
+        wavelength_limits=(500e-9, 2e-6),
+        trange=1e-12,
+        width=100e-15,
+        peak_power=9.8,
+        shape="sech",
+        n_save=2,
+    )
+    problem = simulation.translate()
+    request = simulation.run_request()
+    backend = select(
+        "numpy_ref", problem, request, grid=simulation.grid, modes=simulation.modes
+    )
+    return problem, request, backend, simulation
+
+
+def test_crystal_statistics_need_the_warning_level():
+    # Section 5.6, Appendix E: no level is defaulted anywhere.
+    problem, request = _with_stats(make_crystal_problem("line"), ("energy",))
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    workspace = backend.workspace
+    workspace.load(np.array(problem.initial.field0), None, z=0.0, resume=False)
+    with pytest.raises(BackendError, match=r"bind_crystal_statistics"):
+        workspace.stats(request.observation.stats, 0.0)
+    record = crystal_record(problem, _tables(problem), **_record_arguments("line"))
+    metadata = metadata_for(problem, request, GRID, crystal=record)
+    # Left out on a crystal run with statistics: refused by name, before the run.
+    with pytest.raises(
+        DriverError, match=r"\['energy'\].*need mask_warning.*Appendix E"
+    ):
+        run_problem(
+            problem,
+            backend,
+            MemoryOutput(),
+            start=Start.entrance(problem),
+            metadata=metadata,
+        )
+    # A backend that cannot take it.
+    stub = types.SimpleNamespace(request=request, name="stub")
+    with pytest.raises(DriverError, match="stub backend takes no mask_warning"):
+        # Past the runtime check of the annotations, as production calls it.
+        unchecked(driver_run._bind_crystal_statistics)(
+            problem, stub, request.observation.stats, LEVEL
+        )
+    # An invalid level is refused by the backend, by name.
+    with pytest.raises(BackendError, match="mask-share warning level"):
+        run_problem(
+            problem,
+            backend,
+            MemoryOutput(),
+            start=Start.entrance(problem),
+            metadata=metadata,
+            mask_warning=0.0,
+        )
+    backend.close()
+    # Given on any other route: refused by name.
+    gnlse, gnlse_request, gnlse_backend, simulation = _gnlse()
+    with pytest.raises(DriverError, match=r"mask_warning.*modal|mask_warning is the"):
+        run_problem(
+            gnlse,
+            gnlse_backend,
+            MemoryOutput(),
+            start=Start.entrance(gnlse),
+            metadata=metadata_for(
+                gnlse, gnlse_request, simulation.grid, modes=simulation.modes
+            ),
+            mask_warning=0.1,
+        )
+    gnlse_backend.close()
+
+
+def test_run_problem_binds_the_level_where_the_session_reads_it(monkeypatch):
+    # The level reaches bind_crystal_statistics before the session starts; a crystal
+    # run without statistics needs none.
+    problem, request = _with_stats(make_crystal_problem("plane_wave"), ("energy",))
+    record = crystal_record(
+        problem,
+        _tables(problem),
+        **_record_arguments("plane_wave"),
+    )
+    metadata = metadata_for(problem, request, GRID, crystal=record)
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    bound = []
+    original = backend.workspace.bind_crystal_statistics
+
+    def spy(*, mask_warning):
+        bound.append(mask_warning)
+        original(mask_warning=mask_warning)
+
+    monkeypatch.setattr(backend.workspace, "bind_crystal_statistics", spy)
+    handler = MemoryOutput()
+    run_problem(
+        problem,
+        backend,
+        handler,
+        start=Start.entrance(problem),
+        metadata=metadata,
+        mask_warning=LEVEL,
+    )
+    assert bound == [LEVEL]
+    assert np.asarray(handler["stats/energy"]).size == handler.n_saved
+    backend.close()
+    plain, plain_request = make_crystal_problem("plane_wave")
+    assert not plain_request.observation.stats.names
+    backend = NumpyRefBackend(plain, plain_request, grid=GRID)
+    run_problem(
+        plain,
+        backend,
+        MemoryOutput(),
+        start=Start.entrance(plain),
+        metadata=metadata_for(plain, plain_request, GRID, crystal=record),
+    )
+    backend.close()
+
+
+def _record_arguments(kind):
+    from backends.crystal_cases import crystal_case as builder_case  # noqa: PLC0415
+
+    case = builder_case(kind)
+    return {
+        "medium": case.medium,
+        "orientation": case.orientation,
+        "space": case.space,
+        "feedback_omega": None,
+        "mask_warning": LEVEL,
+    }
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_crystal_statistics_refusals_hold_on_every_path(kind):
+    # The crystal refusals (admission by kind, the plane-wave widths, the level) are
+    # met whatever the path: backend.prepare and HostPrepared check the run's
+    # request (check_preparation); a HostSession built directly skips that check, and
+    # meets the collector's own refusal by name at its first plane.
+    problem, request = make_crystal_problem(kind)
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    foreign = "omega0"
+    for name in (foreign, *(("fwhm_r",) if kind == "plane_wave" else ())):
+        run = request.for_run(stats=StatsSpec(names=(name,)))
+        with pytest.raises(BackendError, match=name):
+            backend.prepare(problem, run)
+        with pytest.raises(BackendError, match=name):
+            HostPrepared(backend, problem, run)
+        backend.workspace.bind_crystal_statistics(mask_warning=None)
+        session = HostSession(
+            backend, problem, run, Start.entrance(problem), owns=False
+        )
+        with pytest.raises(BackendError, match=name):
+            drive(Started(session), export=IDENTITY)
+        session.close()
+    backend.close()
+    # The level is required on the direct path too.
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    run = request.for_run(stats=StatsSpec(names=("energy",)))
+    session = HostSession(backend, problem, run, Start.entrance(problem), owns=False)
+    with pytest.raises(BackendError, match="bind_crystal_statistics"):
+        drive(Started(session), export=IDENTITY)
+    session.close()
+    backend.close()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_product_margin_share_counts_columns_outside_the_box(kind):
+    # SEP 8 section 6.7: energy in exactly the columns outside the product box, on
+    # branch 1 only (admitted samples; a constructed state), reads (0.0, 1.0); the
+    # plane wave's one column is inside: (0.0, 0.0) exactly.
+    problem, _ = make_crystal_problem(kind)
+    tables = _tables(problem)
+    rng = np.random.default_rng(41)
+    shape = problem.shape
+    state = 1e6 * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+    state *= tables.admitted[:, None, :]
+    spec = StatsSpec(names=("product_margin_share", "branch_energy"))
+
+    def collect(values: np.ndarray) -> dict[str, np.ndarray]:
+        return collect_crystal(
+            spec,
+            values,
+            0.0,
+            grid=GRID,
+            problem=problem,
+            tables=tables,
+            node_chunk=5,
+            mask_warning=None,
+        )
+
+    outside = ~tables.product_box
+    if kind == "plane_wave":
+        assert not outside.any()
+        assert np.array_equal(collect(state)["product_margin_share"], [0.0, 0.0])
+        return
+    assert (tables.admitted & outside[:, None]).any()
+    held = state * outside[:, None, None]
+    held[:, 0] = 0.0
+    assert np.array_equal(collect(held)["product_margin_share"], [0.0, 1.0])
+    # A mixed state, against the test's own sums with branch_energy's weights; the
+    # ratio of two sums of the same order differs by gamma(n) of each.
+    weights = energy_weights(GRID.n_omega, GRID.dt, kind="field")
+    per = tables.column_weight[:, None] * np.einsum(
+        "cjb,b->cj", np.abs(state) ** 2, weights
+    )
+    expected = per[outside].sum(axis=0) / per.sum(axis=0)
+    found = collect(state)["product_margin_share"]
+    assert np.all(found > 0.0)
+    assert np.all(np.abs(found - expected) <= 2 * gamma(state.size) * expected)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_crystal_reading_rows_are_counted_at_their_shapes(kind):
+    # The estimate's plane bytes count each reading at its stored shape, (4,) and
+    # (2,) float64 on every kind.
+    problem, _ = make_crystal_problem(kind)
+    base = StatsSpec(names=("energy",))
+    for name, size in (("mask_shares", 4), ("product_margin_share", 2)):
+        spec = StatsSpec(names=("energy", name))
+        assert plane_bytes(problem, spec) - plane_bytes(problem, base) == 8 * size

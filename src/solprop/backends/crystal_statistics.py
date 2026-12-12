@@ -26,10 +26,13 @@ problem. :func:`crystal_energy`, the route's one definition of the energy,
 in a module that imports no backend, so that a backend's pass and this collector share
 them without importing each other. :func:`magnetic_field_map` forms the branches'
 magnetic field map ``F_H`` from the route's tables and operator, which the tables do not
-hold (section 6.5).
+hold (section 6.5). :func:`warn_mask_share` is the mask diagnostic's warning, and
+:func:`crystal_monitor_refusal` says why a boundary monitor cannot watch a crystal
+problem.
 """
 
 import itertools
+import logging
 import math
 import numbers
 from dataclasses import dataclass
@@ -43,6 +46,7 @@ from solprop.constants import EPS0, C
 from solprop.crystal import magnetic_map
 from solprop.exceptions import BackendError
 from solprop.grid import TimeGrid
+from solprop.monitor import BoundaryMonitor
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import crystal_refusal
 from solprop.stats.definitions import analytic_field
@@ -59,9 +63,13 @@ __all__ = [
     "check_mask_warning",
     "collect_crystal",
     "crystal_energy",
+    "crystal_monitor_refusal",
     "magnetic_field_map",
     "off_mask_energy",
+    "warn_mask_share",
 ]
+
+logger = logging.getLogger(__name__)
 
 WHOLE_PLANE_STATISTICS: frozenset[str] = frozenset(
     {
@@ -492,6 +500,29 @@ def collect_crystal(
       node collar and the temporal absorber removed since the launch, read from
       `readings`.
 
+    The readings of the mask and the product box (sections 5.6 and 6.7), both
+    dimensionless, the same shape on every kind:
+
+    - ``mask_shares``, ``(4,)``: from the :class:`MaskShares` ``s`` of the state at
+      the plane, read from `readings`, ``(s.below / s.on_mask, s.above / s.on_mask,
+      s.off_mask / s.on_mask, s.on_mask / s.total)``: the first three relative to the
+      part on the mask, the fourth that part's share of the total. The share of the
+      total of part ``i`` is ``r_i r_3`` (and ``r_3`` for the mask itself), so the
+      four add to 1. The ratios read ``sum nu |P~|^2`` over the fine grid, of which
+      optical rectification puts most below the band (two thirds for one
+      narrowband carrier), so only ``r_2``, the in-band part off the mask beside the
+      part on it, says how much of the source the mask discards. When the part on
+      the mask is zero each of the first three is ``inf`` where its part is nonzero
+      and 0.0 where it is zero, and the fourth is 0.0 (all four 0.0 for a zero
+      polarisation);
+    - ``product_margin_share``, ``(2,)``: per branch, the energy in the columns where
+      ``tables.product_box`` is False divided by the branch's energy, every bin
+      counted with the weights of ``branch_energy``; 0.0 for an empty branch, and
+      exactly 0.0 on the plane wave, whose one column is in the box.
+
+    No warning is issued here: a run warns once when ``mask_shares[2]`` exceeds its
+    level (:func:`warn_mask_share`).
+
     Memory (:mod:`tracemalloc`, a 16 x 8 grid of 129 bins and 256 time samples):
 
     - ``energy`` is :func:`crystal_energy` on the whole state, for bit-for-bit
@@ -513,7 +544,9 @@ def collect_crystal(
       ``peak_intensity``, ``beam_radius`` or ``fwhm_r``, with the node chunk's
       analytic signals, is measured at 5.0 times the state at a chunk of one node,
       5.6 at a chunk of 16 and 14 with every node in one chunk; the on-axis
-      statistics alone synthesise nothing at the nodes: 2.1, 2.7 and 5.8 times.
+      statistics alone synthesise nothing at the nodes: 2.1, 2.7 and 5.8 times;
+    - ``product_margin_share`` is chunked as the whole-plane statistics are;
+      ``mask_shares`` holds nothing here (its pass is the caller's).
 
     Parameters
     ----------
@@ -535,7 +568,8 @@ def collect_crystal(
         The columns a pass holds at once, at least 1.
     mask_warning : float or None
         The mask-share warning level, finite and positive, or ``None`` for no
-        warning. Required: SEP 8 Appendix E sets no value.
+        warning. Required: SEP 8 Appendix E sets no value. Checked here; the warning
+        is the run's (:func:`warn_mask_share`).
     readings : CrystalReadings or None, optional
         What the run recorded beside the state, for the statistics that read it.
 
@@ -547,12 +581,12 @@ def collect_crystal(
     Raises
     ------
     BackendError
-        If a name is not admitted on the route (naming it), is admitted but not
-        built here yet, or reads a reading not supplied; if the state, the grid and
-        the tables disagree in shape; if the state is not finite (naming the
-        statistics asked); if `node_chunk` is below 1 or `mask_warning` is
-        invalid; or if a value is not finite, other than a width NaN where the
-        fluence does not define it.
+        If a name is not admitted on the route (naming it), or reads a reading not
+        supplied; if the state, the grid and the tables disagree in shape; if the
+        state is not finite (naming the statistics asked); if `node_chunk` is below
+        1 or `mask_warning` is invalid; or if a value is not finite, other than a
+        width NaN where the fluence does not define it and a ``mask_shares`` ratio
+        ``inf`` where the part on the mask is zero.
     """
     del z  # No statistic here depends on the position.
     route = problem.route
@@ -566,7 +600,6 @@ def collect_crystal(
     if refusal is not None:
         raise BackendError(refusal)
     check_mask_warning(mask_warning)
-    _refuse_unbuilt(spec.names, route_name(route))
     n_columns, n_omega = tables.admitted.shape
     if state.shape != (n_columns, 2, n_omega) or grid.n_omega != n_omega:
         msg = (
@@ -614,9 +647,22 @@ def collect_crystal(
         values["absorbed_power"] = _absorbed_power(state, grid, tables, node_chunk)
     if "absorbed_energy" in wanted:
         values["absorbed_energy"] = _absorbed_reading(readings, route_name(route))
+    if "mask_shares" in wanted:
+        values["mask_shares"] = _mask_ratios(readings, route_name(route))
+    if "product_margin_share" in wanted:
+        values["product_margin_share"] = _product_margin_share(
+            state, grid, tables, node_chunk
+        )
     for name, value in values.items():
-        # A width the profile does not define is NaN by the catalogue's definition.
-        undefined = np.isnan(value) if name in _WIDTHS else False
+        # A width the profile does not define is NaN by the catalogue's definition,
+        # and a mask ratio is inf where the part on the mask is zero.
+        undefined = (
+            np.isnan(value)
+            if name in _WIDTHS
+            else np.isposinf(value)
+            if name == "mask_shares"
+            else False
+        )
         if not np.all(np.isfinite(value) | undefined):
             msg = f"the crystal statistic {name} is not finite at this plane"
             raise BackendError(msg)
@@ -626,16 +672,175 @@ def collect_crystal(
 _WIDTHS = frozenset({"beam_radius", "fwhm_r"})
 """The widths: NaN where the fluence defines none, as ``cartesian_fluence_widths``."""
 
-_NOT_BUILT_YET = frozenset({"mask_shares", "product_margin_share"})
-"""Admitted statistics the reference backend does not form on the crystal route yet."""
 
+def _mask_ratios(
+    readings: CrystalReadings | None, route: str
+) -> Float[np.ndarray, "4"]:
+    """Return ``mask_shares`` from the mask diagnostic, or refuse it without one.
 
-def _refuse_unbuilt(names: tuple[str, ...], route: str) -> None:
-    """Refuse the admitted statistics not formed on the crystal route yet, by name."""
-    unbuilt = [name for name in names if name in _NOT_BUILT_YET]
-    if unbuilt:
-        msg = f"statistics {unbuilt!r} on the {route} route are not built yet"
+    The first three parts relative to the part on the mask, then that part's share
+    of the total; ``inf`` and 0.0 where the part on the mask is zero, as
+    :func:`collect_crystal` documents.
+    """
+    if readings is None or readings.mask_shares is None:
+        msg = (
+            f"mask_shares on the {route} route reads the mask diagnostic of the state "
+            "at the plane (CrystalReadings.mask_shares), and this collection was not "
+            "given one"
+        )
         raise BackendError(msg)
+    shares = readings.mask_shares
+    parts = (shares.below, shares.above, shares.off_mask)
+    on_mask, total = shares.on_mask, shares.total
+    if on_mask > 0.0:
+        return np.array([*(part / on_mask for part in parts), on_mask / total])
+    return np.array([*(math.inf if part > 0.0 else 0.0 for part in parts), 0.0])
+
+
+def _product_margin_share(
+    state: Complex[np.ndarray, "n_columns 2 n_omega"],
+    grid: TimeGrid,
+    tables: CrystalTables,
+    node_chunk: int,
+) -> Float[np.ndarray, "2"]:
+    """Return each branch's share of its energy in the columns outside the box.
+
+    Section 6.7: a quadratic product of columns outside the product box aliases. The
+    box is the tables' own per-column rule; the energy has ``branch_energy``'s
+    weights, its ``eps0 c / 2`` cancelling. The branch's energy is the sum of the
+    parts inside and outside, so a branch held wholly outside reads exactly 1.0.
+    """
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    inside = tables.product_box
+    # Per part (inside, outside) and branch: sum_c w_c sum_b w_b |a|^2.
+    parts = np.zeros((2, 2))
+    for first in range(0, len(state), node_chunk):
+        stop = min(first + node_chunk, len(state))
+        per_column = tables.column_weight[first:stop, None] * (
+            np.abs(state[first:stop]) ** 2 @ weights
+        )
+        box = inside[first:stop]
+        parts[0] += np.sum(per_column[box], axis=0)
+        parts[1] += np.sum(per_column[~box], axis=0)
+    total = parts[0] + parts[1]
+    return np.divide(parts[1], total, out=np.zeros(2), where=total > 0.0)
+
+
+def warn_mask_share(
+    mask_shares: Float[np.ndarray, "4"], level: float | None, *, z: float
+) -> bool:
+    """Log the mask diagnostic's warning when the share off the mask exceeds a level.
+
+    The warning reads ``mask_shares[2]``, the in-band part of the polarisation off the
+    sample mask relative to its part on it, which the mask discards (SEP 8 section
+    5.6): the parts below and above the band are dominated by optical rectification
+    and say nothing about the mask. Logged at ``WARNING`` through this module's
+    logger, never raised; a run calls this until it has warned once.
+
+    Parameters
+    ----------
+    mask_shares : numpy.ndarray
+        The ``mask_shares`` statistic at a plane, shape ``(4,)``, dimensionless.
+    level : float or None
+        The level, dimensionless, as :func:`check_mask_warning` returns it; ``None``
+        never warns.
+    z : float
+        The plane's position, m, for the message.
+
+    Returns
+    -------
+    bool
+        Whether the warning was logged.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.backends.crystal_statistics import warn_mask_share
+    >>> warn_mask_share(np.array([2.0, 0.0, 1e-4, 0.3]), 1e-3, z=0.01)
+    False
+    """
+    ratio = float(mask_shares[2])
+    if level is None or not ratio > level:
+        return False
+    logger.warning(
+        "the quadratic polarisation's in-band part off the sample mask is %.3g of its "
+        "part on the mask (mask_shares[2]) at z = %.6g m, above the warning level "
+        "mask_warning = %.3g: the mask discards that much of the source (SEP 8 "
+        "section 5.6); warned once per run",
+        ratio,
+        z,
+        level,
+    )
+    return True
+
+
+def crystal_monitor_refusal(
+    monitor: BoundaryMonitor, problem: PropagationProblem
+) -> str | None:
+    r"""Return why a boundary monitor cannot watch a crystal problem, or ``None``.
+
+    On the crystal route the monitor reads the stored branch amplitudes as its proxy
+    power, ``P(t) = sum_c w_c sum_j |x_{j,c}(t)|^2`` with ``x_{j,c}`` the real
+    signal of column ``c`` and branch ``j`` on the coarse time samples and ``w_c``
+    the tables' column weight (SEP 8 section 6.5): the equal-flux energy without its
+    ``eps0 c / 2`` and ``dt``, which judging fractions does not need. So it must be
+    built with ``columns=tables.column_weight``
+    (:meth:`~solprop.monitor.BoundaryMonitor.build`); one built without them would
+    weigh a line's or a plane's columns as modes. It watches the time window's edges
+    only: summed over every column, it reads a pulse at a time edge wherever the
+    beam is in the transverse window. Its total over time is the laboratory field's
+    (transverse Parseval). Pointwise in time it differs from the laboratory field's
+    power ``sum_nodes w_node x_node(t)^2`` by terms at twice the carrier: each
+    column's real signal pairs ``omega`` at ``q`` with ``-omega`` at ``q``, where the
+    field pairs it with ``-omega`` at ``-q``. The two agree on the plane wave and
+    for a beam real and even in ``q``; for a displaced beam the guards' readings
+    move by about the energy of a few carrier cycles at the guard's edge. A
+    transverse edge
+    (:class:`~solprop.transverse_monitor.TransverseEdge`) is refused: it reads the
+    columns as a free-space beam's, and spaces its reads by the diffraction reach of
+    the spectrum, which a beam's walk-off away from the wave normal, present at
+    ``q = 0``, does not enter.
+
+    Parameters
+    ----------
+    monitor : solprop.monitor.BoundaryMonitor
+        The monitor.
+    problem : solprop.translate.problem.PropagationProblem
+        The problem; ``None`` is returned for a route that is not a crystal route.
+
+    Returns
+    -------
+    str or None
+        The reason, naming the monitor and the route, or ``None``.
+    """
+    route = problem.route
+    if not isinstance(route, CrystalRoute):
+        return None
+    tables = route.tables
+    name = route_name(route)
+    if monitor.transverse is not None:
+        return (
+            f"a boundary monitor on the {name} route watches the time window's edges "
+            "only: its transverse edge reads the columns as a free-space beam's and "
+            "spaces its reads by the spectrum's diffraction reach, which the beam's "
+            "walk-off does not enter (SEP 8 section 6.5); build it without one"
+        )
+    columns = monitor.columns
+    if (
+        columns is None
+        or columns.shape != tables.column_weight.shape
+        or not np.array_equal(columns, tables.column_weight)
+        or monitor.kind != problem.grid_kind
+    ):
+        given = None if columns is None else columns.shape
+        return (
+            f"a boundary monitor on the {name} route reads the branch amplitudes "
+            "with the tables' column weights (SEP 8 section 6.5): build it with "
+            "columns=tables.column_weight on the problem's "
+            f"{problem.grid_kind!r} grid; it was built with columns {given} on a "
+            f"{monitor.kind!r} grid"
+        )
+    return None
 
 
 def _absorbed_reading(

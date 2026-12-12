@@ -40,7 +40,9 @@ from solprop.backends.crystal_statistics import (
     CrystalReadings,
     check_mask_warning,
     crystal_energy,
+    crystal_monitor_refusal,
     off_mask_energy,
+    warn_mask_share,
 )
 from solprop.backends.engines import AcceptRecord, BoundaryReading
 from solprop.backends.memory import adams_memory, reference_base_memory
@@ -246,6 +248,9 @@ class NumpyWorkspace:
         # (bind_crystal_statistics), since SEP 8 Appendix E sets no value.
         self._mask_warning: float | None = None
         self._mask_warning_bound = False
+        # Whether this run has logged the mask-share warning, which it does once;
+        # forgotten at every load, where a run starts.
+        self._mask_warned = False
         # The absorbers' energy account (SEP 8 section 6.6), kept only for a run that
         # asks for absorbed_energy: each accepted step then pays one absorber term per
         # in-stage absorber and, under the split scheme, two energy sums. A finished
@@ -386,6 +391,7 @@ class NumpyWorkspace:
         self._input_floor = drawn if model == "input" else None
         self.stage_source.reset_alarm()
         self._launch = None
+        self._mask_warned = False
 
     def hold_launch(self, z: float, *, resume: bool) -> None:
         """Keep the loaded state as the launch field nonlinear apertures subtract.
@@ -466,13 +472,25 @@ class NumpyWorkspace:
         """Read a boundary monitor's energies from now on, or stop with ``None``.
 
         A monitor of the ``"split_step"`` scheme also has each accepted step's
-        :meth:`finish` take the split collar's sums.
+        :meth:`finish` take the split collar's sums. On a crystal problem the monitor
+        reads the branch amplitudes with the tables' column weights, and one that
+        cannot is refused here, where every session binds its monitor
+        (:func:`~solprop.backends.crystal_statistics.crystal_monitor_refusal`).
 
         Parameters
         ----------
         monitor : solprop.monitor.BoundaryMonitor or None
             The run's monitor.
+
+        Raises
+        ------
+        BackendError
+            If the problem is a crystal problem and the monitor was not built for it.
         """
+        if monitor is not None:
+            refusal = crystal_monitor_refusal(monitor, self._problem)
+            if refusal is not None:
+                raise BackendError(f"{self.name}: {refusal}")
         self._monitor = monitor
 
     def reading(self) -> BoundaryReading:
@@ -1490,6 +1508,12 @@ class NumpyWorkspace:
     def stats(self, spec: StatsSpec, z: float) -> dict[str, np.ndarray]:
         """Collect the requested statistics of the committed state at a position.
 
+        On a crystal problem the level bound by :meth:`bind_crystal_statistics` is
+        passed on, and the first plane whose ``mask_shares[2]`` exceeds it since the
+        last :meth:`load` logs the warning
+        (:func:`~solprop.backends.crystal_statistics.warn_mask_share`); later planes
+        do not.
+
         Parameters
         ----------
         spec : solprop.stats.StatsSpec
@@ -1515,14 +1539,17 @@ class NumpyWorkspace:
                 )
                 raise BackendError(msg)
             # The absorbed-energy account where the run keeps one; a statistic that
-            # reads a reading not kept is refused by name.
+            # reads a reading not kept is refused by name. The mask diagnostic is one
+            # more pass over the state, taken only where it is asked.
             readings = CrystalReadings(
                 absorbed_energy=None
                 if self._ledger is None
                 else self.absorbed_energy(),
-                mask_shares=None,
+                mask_shares=self._crystal.mask_shares(state)
+                if "mask_shares" in spec.names
+                else None,
             )
-            return self.statistics.collect(
+            values = self.statistics.collect(
                 spec,
                 state,
                 z,
@@ -1530,6 +1557,11 @@ class NumpyWorkspace:
                 mask_warning=self._mask_warning,
                 readings=readings,
             )
+            if "mask_shares" in values and not self._mask_warned:
+                self._mask_warned = warn_mask_share(
+                    values["mask_shares"], self._mask_warning, z=z
+                )
+            return values
         nonlinear = None
         if self._launch is not None and holds_launch(spec):
             # N = E - U(z, z0) E0: at the launch U is exp(0) = 1 and the state is the

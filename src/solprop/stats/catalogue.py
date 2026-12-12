@@ -563,9 +563,11 @@ def _catalogue() -> dict[str, StatDefinition]:
         StatDefinition(
             name="mask_shares",
             summary=(
-                "Shares of a crystal's sum |P|^2 over the fine grid, which optical "
-                "rectification dominates: below the band, above it, in band off the "
-                "mask, and on the mask."
+                "Where a crystal's sum |P|^2 over the fine grid falls, which optical "
+                "rectification dominates: the parts below the band, above it and in "
+                "band off the mask, each relative to the part on the mask, then the "
+                "part on the mask as a share of the total (a share of the total is "
+                "r_i r_3; inf where the part on the mask is zero)."
             ),
             shape="(4,)",
             units="1",

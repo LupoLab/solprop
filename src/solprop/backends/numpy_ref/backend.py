@@ -439,14 +439,38 @@ class NumpyRefBackend:
 
         Raises
         ------
+        solprop.backends.session.SessionError
+            If the request is not one run of this backend's own.
         solprop.exceptions.BackendError
-            If the run binds a boundary monitor on a crystal route, which is not built
-            there yet (SEP 8 section 6.5).
+            If the request asks for statistics the problem does not carry, or binds a
+            boundary monitor a crystal problem cannot use (:class:`HostPrepared
+            <solprop.backends.numpy_ref.session.HostPrepared>`).
         """
-        route = problem.route
-        if isinstance(route, CrystalRoute) and request.boundary.monitor is not None:
-            _refuse_crystal_monitor(route)
         return HostPrepared(cast("Backend", self), problem, request)
+
+    def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
+        """State the crystal statistics' mask-share warning level for later runs.
+
+        :meth:`NumpyWorkspace.bind_crystal_statistics
+        <solprop.backends.numpy_ref.workspace.NumpyWorkspace.bind_crystal_statistics>`
+        on this backend's workspace, which every session of it reads:
+        :func:`solprop.driver.run.run_problem` calls it with its ``mask_warning``.
+
+        Parameters
+        ----------
+        mask_warning : float or None
+            The level of the off-mask share of the polarisation relative to its part
+            on the mask (``mask_shares[2]``), finite and positive; ``None`` for no
+            warning. SEP 8 Appendix E sets no value.
+
+        Raises
+        ------
+        BackendError
+            If the backend is closed, the problem is not a crystal problem, or the
+            level is invalid.
+        """
+        self._check_open()
+        self._workspace.bind_crystal_statistics(mask_warning=mask_warning)
 
     def timing_probe(self, start: Start) -> TimingProbe:
         """Load a start and return single trials of this run's march from it.
@@ -693,20 +717,3 @@ def _refuse_crystal(route: CrystalRoute, stepper: StepperSettings) -> None:
     if isinstance(stepper.integrator, Multistep):
         msg = f"numpy_ref does not run the {name} route with a multistep integrator"
         raise BackendError(msg)
-
-
-def _refuse_crystal_monitor(route: CrystalRoute) -> None:
-    """Refuse a boundary monitor on a crystal route, by name (SEP 8 section 6.5).
-
-    The run's request carries the monitor (``RunRequest.for_run``), so this is
-    checked where a run is prepared, not where the backend is built. The generic
-    monitor reads each stored column as a real signal, which pairs ``omega`` at
-    ``q`` with ``-omega`` at ``q`` on the line and Cartesian kinds; its redefinition on
-    the branch amplitudes lifts this refusal.
-    """
-    msg = (
-        f"numpy_ref does not watch the {route_name(route)} route with a boundary "
-        "monitor: the monitor on the crystal route's branch amplitudes is not built "
-        "yet (SEP 8 section 6.5)"
-    )
-    raise BackendError(msg)
