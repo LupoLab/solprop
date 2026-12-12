@@ -770,6 +770,9 @@ def test_cone_refusal_names_the_cone_and_its_remedies():
     )
     assert round(cone, 3) == 0.668 and round(cutoff, 3) == 1.490
     assert round(spacing * 1e6, 2) == 2.81
+    report = cone_report(medium, orientation, grid, space, thresholds=thresholds)
+    assert (report.cone, report.mask_term) == (cone, mask_term)
+    assert report.grid_term == grid_term
     beam = SpatialPulse(
         GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 15e-6
     )

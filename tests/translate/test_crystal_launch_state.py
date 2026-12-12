@@ -1095,3 +1095,53 @@ def test_cutoff_fraction_for_angle_refusals(angle, samples, match):
         unchecked(cutoff_fraction_for_angle)(
             MEDIUM, GRID, angle, n_band_samples=samples
         )
+
+
+@pytest.mark.parametrize(("jones", "branch"), [((0.0, 1.0), 0), ((1.0, 0.0), 1)])
+def test_fields_launch_enters_at_its_displacement(jones, branch):
+    # Laboratory fields carried by propz take the branches' own k_z, then are
+    # recentred as a labelled beam is. On a line every wave normal lies in the xz
+    # plane, which holds the optic axis (R[:, 2] = (-0.389, 0, 0.921)): y is the
+    # ordinary polarisation, and x lies in the extraordinary one's plane, so each
+    # Jones vector fills one branch alone (the other holds 6e-33 of its norm when
+    # written: rounding), and that branch enters at the displacement to one FFT
+    # round trip's bound of the half-window.
+    medium = uniaxial_medium(1.66, 1.55)
+    beam = SpatialPulse(
+        _pulse(ENERGY["line"]), 25e-6, displacement=(20e-6, 0.0), propz=-5e-4
+    )
+    launch = CrystalLaunch.fields(dataclasses.replace(beam, jones=jones))
+    frame = CrystalFrame.branch("ordinary", wavelength=WAVELENGTH)
+    state = crystal_launch_state(
+        launch,
+        GRID,
+        FOCUS_LINE,
+        medium,
+        ORIENTATION,
+        frame=frame,
+        thresholds=TEST_THRESHOLDS,
+        launch_budget=0.0,
+    ).state
+    norms = [float(np.sum(np.abs(state[:, one]) ** 2)) for one in (0, 1)]
+    rounding = fft_bound(FOCUS_LINE.n_columns * GRID.n_omega)
+    assert norms[1 - branch] <= rounding**2 * norms[branch]
+    case = crystal_case(
+        FOCUS_LINE,
+        medium,
+        ORIENTATION,
+        lambda *_: state,
+        frame=frame,
+        length=1e-3,
+        steps=4,
+        grid=GRID,
+    )
+    entry = centroid(state, case, branch=branch)[0]
+    assert_within(entry, 20e-6, rounding, scale=FOCUS_LINE.radius_x, what="entry")
+
+
+def test_launch_refuses_a_beam_at_the_y_edge():
+    # A Cartesian grid checks the y edge as well: 250 um up a 300 um half-window
+    # puts exp(-2 (50 / 60)^2) = 0.25 of the peak fluence there.
+    pulse = SpatialPulse(_pulse(ENERGY["cartesian"]), WAIST, displacement=(0.0, 250e-6))
+    with pytest.raises(TranslationError, match="edge at the launch plane"):
+        _realised(CrystalLaunch.ordinary(pulse), CARTESIAN)
