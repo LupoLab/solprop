@@ -823,13 +823,14 @@ def open_run(
         The handler's checkpoint interface, or ``None`` for a handler without one.
     """
     # A session that holds its monitor from the start (the native session) reports
-    # the launch's zeros here. The execution record carries the monitor instead
-    # (`_record_execution`); a scan writes the opening record into every point's
-    # metadata.
+    # the launch's zeros here, and a crystal workspace its absorbed-energy account at
+    # the launch. The execution record carries both instead (`_record_execution`,
+    # the outcome a resume reads the account from); a scan writes the opening record
+    # into every point's metadata.
     executed = {
         name: value
         for name, value in backend.metadata().items()
-        if name != "boundary_monitor"
+        if name not in {"boundary_monitor", "absorbed_energy"}
     }
     if binding is not None:
         executed = {**executed, "tdse": dict(binding.metadata())}

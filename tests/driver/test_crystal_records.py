@@ -41,7 +41,7 @@ from driver.test_crystal_simulation import (
     _beam,
     _settings,
 )
-from driver.test_resume import CrashError, Interrupt
+from driver.test_resume import CrashError, Interrupt, StopAtTheEntrance
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref import workspace as workspace_module
 from solprop.boundaries import absorber
@@ -412,6 +412,37 @@ def test_crystal_resume_equals_unbroken_twice_interrupted(fixed_files, tmp_path)
     assert _read(part, "z").size == 4
     _quietly(simulation, part, resume=True)
     _assert_same_run(part, whole)
+
+
+@pytest.mark.medium
+@pytest.mark.usefixtures("no_power_conversion")
+def test_crystal_account_is_in_the_outcome_not_the_opening_record(
+    fixed_files, tmp_path
+):
+    # The opening record's backend entry is written before the first step, so an
+    # account there would be the launch's zeros beside the true one in the outcome;
+    # it is left out. The outcome carries the account from the launch plane on: a run
+    # stopped there, before any step, resumes to the unbroken run bit for bit.
+    whole, _ = fixed_files
+    part = tmp_path / "part.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        with pytest.raises(CrashError):
+            _crystal(settings=_planed()).run(part, progress=StopAtTheEntrance())
+    with open_file(part) as handler:
+        metadata, outcome = handler.metadata, handler.outcome
+    assert metadata is not None and metadata.backend is not None
+    assert outcome is not None
+    assert "absorbed_energy" not in metadata.backend.settings
+    account = cast("dict[str, object]", outcome.execution["absorbed_energy"])
+    assert account["interpolated"] is False
+    assert [account[name] for name in ("node_collar", "temporal")] == [0.0, 0.0]
+    assert _read(part, "z").size == 1  # the entrance alone
+    _quietly(_crystal(settings=_planed()), part, resume=True)
+    _assert_same_run(part, whole)
+    with open_file(part) as handler:
+        backend = handler.metadata.backend if handler.metadata else None
+        assert backend is not None and "absorbed_energy" not in backend.settings
 
 
 @pytest.mark.medium
