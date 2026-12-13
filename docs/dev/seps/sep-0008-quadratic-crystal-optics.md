@@ -6,12 +6,12 @@
 | **Title** | Second-order nonlinearity and birefringent crystal optics |
 | **Author** | John Travers |
 | **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route); Fable 5.2 (2026-12-09 focused-beam verification case); Fable 5.2 (2026-12-10 restructure of Part I for readability); Opus 5.5 (2026-12-11 Phase 0 findings applied to Part I); Opus 5.5 (2026-12-11 decisions for the Phase 1 build recorded in Part I) |
-| **Status** | Draft |
+| **Status** | Accepted |
 | **Review status** | Reviewed |
 | **Reviewers** | Fable 5.2 (AI); GPT-6 (AI); Chris Brahms (human) |
 | **Type** | Feature |
 | **Created** | 2026-09-27 |
-| **Resolution** | — |
+| **Resolution** | Accepted by John Travers, 2026-12-13, in pull request [#1015](https://github.com/LupoLab/solprop/pull/1015); Part I is frozen from here |
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -3755,6 +3755,10 @@ decides whether a root is real, are internal constants and are not listed here.
   window's edges on a field grid and none runs on an envelope grid; and §5.5 lists the
   settings, statistics and readers that refuse a crystal run or its file. Drafted by
   Claude (Opus 5.5), an AI.
+- 2026-12-13: Accepted by John Travers in pull request
+  [#1015](https://github.com/LupoLab/solprop/pull/1015); Part I is frozen from here. Status
+  `Accepted`; review status `Reviewed`, by Fable 5.2 and GPT-6 (AI) and Chris Brahms
+  (human). Recorded by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
