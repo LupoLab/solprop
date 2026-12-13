@@ -1140,8 +1140,8 @@ window edge relative to its peak. The jump is then of order $r^2$ of the peak pr
 a quadratic term, and $r^3$ for the third-harmonic carrier term of the Kerr expansion.
 These sizes are derived. Phase 0 could not resolve the $r^3$ case; Phase 2 measured the
 $r^2$ case (Part II, *Envelope grids*, *Measurements*); the $r^3$ case is not measured.
-The jump is negligible for a pulse that vanishes at the
-edges, and today's third-harmonic envelope runs live with it.
+The jump is negligible for a pulse that vanishes at the edges, and today's third-harmonic
+envelope runs live with it.
 
 Moving $\omega_0$ to the nearest commensurate value removes the jump, but it is not free:
 it puts the pulse's carrier between frequency samples. Phase 0 measured this on the
@@ -1155,9 +1155,8 @@ on the moved grid; the report prints the requested and used carrier and the shif
 the file stores them. The default frame and the launch stay at the requested carrier. An
 envelope grid needs a temporal collar of at least 0.1 of the realised window,
 $n_{to}\,dt_{\rm fine}$ (the fine grid's $n_{to}$ samples of spacing $dt_{\rm fine}$), on
-each side, the Phase 0 case's, and a temporal absorber; a
-periodic window (`collar_fraction=0`), which has no temporal collar, is refused by name
-(§5.5).
+each side, the Phase 0 case's, and a temporal absorber; a periodic window
+(`collar_fraction=0`), which has no temporal collar, is refused by name (§5.5).
 
 **The temporal rules.** The fine envelope grid holds absolute bins modulo $n_{to}$. With
 $l$ and $h$ the active band's lowest and highest bins in units of $\delta\omega$, the
@@ -1245,9 +1244,8 @@ field grids and on envelope grids. On an envelope grid whose band spans less tha
 of 3 ($3l>h$ in absolute bins), the third-harmonic group and the doubly conjugated group
 lie wholly off the band and are skipped together; the construction report names each,
 and says that the mask diagnostic's share above the band then lacks the third harmonic.
-The carrier lattice of §4.9 applies to the
-$e^{\pm 2i\omega_0t}$ factors as well. A reduced interaction, with its own conservation and
-parity tests, is a follow-up.
+The carrier lattice of §4.9 applies to the $e^{\pm 2i\omega_0t}$ factors as well. A
+reduced interaction, with its own conservation and parity tests, is a follow-up.
 
 **Resolution.** A cubic product of the band reaches three times its highest active
 frequency (bin $h$). On a real field grid, whose Nyquist bin is $N$, a product at bin
@@ -1590,11 +1588,11 @@ reports the label and the root index.
 lattice bin, by at most half a bin (§4.9), and reports the shift. An envelope grid needs
 a temporal collar of at least 0.1 of the realised window on each side and a temporal
 absorber; a periodic window (`collar_fraction=0`) is refused by name (§4.9; open
-question Q4, §12). When construction moves $\omega_0$, the
-frame's reference frequency stays the physical carrier. The explicit reference of §4.8
-already ensures this on the crystal route, since it names its frequency rather than
-taking the grid's $\omega_0$. Taken at the moved $\omega_0$, the frame would delay every
-output by $\beta_2\,\delta\omega_0\,L$, with $\delta\omega_0$ the shift and $\beta_2$ the
+question Q4, §12). When construction moves $\omega_0$, the frame's reference frequency
+stays the physical carrier. The explicit reference of §4.8 already ensures this on the
+crystal route, since it names its frequency rather than taking the grid's $\omega_0$.
+Taken at the moved $\omega_0$, the frame would delay every output by
+$\beta_2\,\delta\omega_0\,L$, with $\delta\omega_0$ the shift and $\beta_2$ the
 frequency derivative of the reference group delay per length (s²/m).
 
 **Refusals.** The constructor refuses each of the following, with an error that names it.
