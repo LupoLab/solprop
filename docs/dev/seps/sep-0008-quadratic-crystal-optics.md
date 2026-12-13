@@ -10006,6 +10006,787 @@ Raised by the build:
 - `Simulation.from_crystal` is bound from `driver/routes/crystal.py` (`from_crystal`,
   formerly `from_crystal_body`), as `crystal_report` is.
 
+### Phase 3 report
+
+Phase 3 brings the route to `solprop-native`, for the CPU build and the device builds, on
+field grids (§11). It is built in parts. Each part leaves the tree passing, refuses by
+name what it does not yet build, and is compared with `numpy_ref` through the parity
+catalogue. This report holds the first part, *The native stage on field grids (CPU)*.
+
+**Phase 3 is not complete.** Still to come, and refused by name until then:
+
+- every absorber term: the in-stage temporal absorber, the split step and the node
+  collar;
+- every statistic, the boundary monitor and the absorbed-energy account;
+- dense output and the phase-plane lattice;
+- the low-storage march;
+- `Simulation.from_crystal`'s admission of `backend="native"` (and of `"auto"` where it
+  resolves to native);
+- the memory check at construction for native and device memory (Q8);
+- the device qualification run that lifts a device build's refusal (§6.9).
+
+Envelope grids on native are deferred beyond this proposal (§11).
+
+#### The native stage on field grids (CPU)
+
+This part was drafted by Opus 5.5 (AI) from the commits, the tests, the notes kept while
+the work was done and their independent checks. Every number is as reported when its
+test was written or last changed, unless it says otherwise. Where an independent run
+measured a number again, both are given. It is for the author and the maintainers to
+check. Section numbers (§) and row identifiers are those of Part I as accepted on
+2026-12-13.
+
+##### Scope
+
+- The crystal route's Runge–Kutta stage on the native CPU build, on the plane wave, the
+  line and the Cartesian grid, with the χ⁽²⁾ contraction and the isotropic Kerr term.
+  This covers the native problem group and its checks, the node pass, the stage, the
+  lowering, and the backend's admission of the route with its refusals.
+- The four comparisons of §6.9 that need no statistic: one linear application, one
+  nonlinear evaluation, one step and eight steps. That is V-P2 on the CPU build, without
+  its statistics and its short run.
+- Device code written to the native device rules, compiled for CUDA, and run as a parity
+  comparison on one device for 20 rows (*Verification*). A device build still refuses
+  the route.
+- Not in this part: absorbers, statistics, the monitor, dense output, the low-storage
+  march, the driver's admission, the memory check, benchmarks and the device
+  qualification (above).
+- Implemented on 2026-12-13 by Opus 5.5 (AI) for Chris Brahms, the contributor revising
+  this SEP.
+- Commits after f58c601b (the last commit of Part I's Phase 3 wording before the build):
+  - the split of native's free-space predicate: 247d7ced, 62866d94;
+  - the parity rows and their reference-side checks: d39da56d, 318ec2c0;
+  - the problem group, its lowering and its checks: 9e598293, 7e6b0abb, a8ed2c27,
+    4bb340b0, 201d6115;
+  - the node pass: eca04a99, 1f782b80, 4bcb5207, 063b92af;
+  - the stage and the backend's admission: 391bc89c, 204ae4ea, a8c4a9c1, 59765857,
+    70575792, 634dddbd, 32ed955c;
+  - the rows in the catalogue and the device test: 7a5d1146, 4636959a, 0aa32b50,
+    09e36b47, ad37f7c4;
+  - in the same range but not part of this work: two test fixes of earlier code
+    (f0351902, d372c9e9), and the SEP's corrections from its acceptance (f39f0ff5,
+    a76cd442, 05483b0f, 8ff11b90, 1bc57369, with their merges);
+  - then this record.
+- Changed by this part across f58c601b..ad37f7c4 (`git diff --stat`, the two test fixes
+  left out): 42 files under `native/` and `tests/`, +5908 and −169 lines. Nothing under
+  `src/` changed. *Measurements* counts the lines by kind.
+
+##### Delivered
+
+- **The predicate split.** `Problem::separable_geometry()` is replaced by two predicates
+  in `native/include/solprop_native/problem/problem.hpp`:
+  - `has_transverse_grid()` (`spatial.n_x != 0`): the transverse FFT grid, its chunked
+    buffers, scratch and plans;
+  - `has_separable_operator()`: a transverse grid with the separable coefficients, read
+    from `spatial.k_squared`.
+
+  Each of the old predicate's 69 call sites was assigned to one or both, at host level
+  only. On every existing route the two predicates are equal. A crystal problem has the
+  grid without the operator (contract item C6).
+- **The problem group.** `Problem::Crystal` (`problem.hpp`), bound as
+  `_core.Problem.Crystal` with the stubs regenerated. Its fields:
+  - `enabled`;
+  - `epsilon0` (F/m) and `chi3` (m²/V²);
+  - `field_map`, `(n_modes, 3, 2, n_omega)`;
+  - `phi`, the dense operator $D$, `(n_modes, 2, n_omega)`, in 1/m;
+  - `prefactor`, `(n_omega)`, one row over frequency;
+  - `admitted`, `(n_modes, n_omega)`;
+  - `d_lab`, `(3, 6)`, in m/V, with columns xx, yy, zz, yz, xz, xy;
+  - `column_weight`, `(n_modes)`;
+  - `node_rate`, `(n_nodes)`, in 1/m.
+
+  The group declares its extents, and `Problem::validate()` holds each recorded shape to
+  them, so a transposed `field_map` or `d_lab` of the right size is refused.
+- **The checks.** `require_crystal` and `require_crystal_features`
+  (`native/src/general/checks.cpp`) run first in `require_general_problem`. They work as
+  an allow-list.
+  - Every feature this part does not run is refused by name, with its field and value.
+    These are the Kerr, plasma, Raman, dispersive, general, flow and profile groups, the
+    flux closure, the modified noise, the weighted controller, the low-storage march, the
+    node collar, and the in-stage and split-step absorbers. Any array of a disabled
+    group is refused too.
+  - They hold the layout: two state slots, one transform slot, `n_modes = n_nodes =
+    n_x n_y`, no separable or modal data, one empty fixed term and no z table.
+  - They hold every array at its extent and finite, and `omega_window` all ones.
+  - They hold the prefactor zero off the active band, `field_map` exactly zero where
+    `admitted` is false, and `admitted` false off the band.
+- **The node pass.** `CrystalSource`, in `native/include/solprop_native/response/crystal.hpp`
+  and `native/src/response/crystal.cpp`, with the named functors `CrystalSynthesis`,
+  `CrystalProjection`, `QuadraticContraction`, `CubicContraction` and
+  `CrystalContraction<Cubic>`.
+  - Per node chunk it packs the coarse spectra into the fine grid at `1/n_t`, applies a
+    real inverse transform, and contracts in place. The cubic term runs only in the
+    `Cubic` instantiation, chosen at construction when `chi3 != 0.0`. It then applies the
+    fine time window, a real forward transform and the crop.
+  - Around the chunks runs the transverse pair, skipped for one node.
+  - The scratch is three padded component volumes `(n_omega, n_y, n_x)`, with x fastest.
+  - The pass applies exactly two scale factors: `1/(n_x n_y)` on the stage input, before
+    the unnormalised backward transverse transform, and `1/n_t` at the pack. It applies
+    nothing on the way back.
+  - `require_crystal_source` refuses what the pass cannot run, among others an odd
+    `n_to`, a crop that is not the identity, and a chunk above the node count.
+- **The stage.** `native/src/general/trial_crystal.inc`, on `GeneralWorkspace`:
+  - `crystal_stage_input` forms $e^{\delta_iD}(u+dz\sum_ja_{ij}k_j)$ for both branches,
+    and stores the three components through the field map at `1/(n_x n_y)`. The last
+    stage also writes the step's whole propagator $e^{\delta D}$.
+  - `CrystalSource::evaluate` runs the pass.
+  - `crystal_finish` writes $e^{-\delta_iD}\,P(\omega)\,W(\omega)\sum_kF_{kj}\tilde P_k$
+    on the mask, and exactly zero off it.
+  - `evaluate_crystal_stage` is dispatched from `evaluate_stage_source`
+    (`trial_stage.inc`), before the separable branch.
+  - The exponentials are formed again at each stage from $D$, which is held once.
+  - The first-same-as-last stage is recycled, so a DOPRI5 or Tsit5 step evaluates the
+    pass six times (§6.8).
+  - The state is masked by `admitted` at load and after an accepted step, through
+    `column_mask()`.
+- **Allocation and ledger** (`native/src/general/setup.cpp`).
+  - `allocate_crystal` and `upload_crystal` are new.
+  - On the route, these are not allocated: the separable coefficients, the free route's
+    transverse plans, the workspace's temporal rows and its statistics rows.
+  - The node pass is planned inside the workspace's FFT planning scope and its
+    device-growth window.
+  - Ledger rows: `crystal_scratch`, `crystal_node_buffers` and `crystal_tables` (the
+    pass's), and `crystal_operator` and `crystal_prefactor` (the workspace's). Each is
+    zero on every other route.
+- **Native refusals beyond the checks.** Each names the feature on a crystal problem, so
+  that a caller below the Python adapter meets a named refusal and never reaches
+  free-space or modal arithmetic. They cover:
+  - the setup records: z slots and table, flow guard, dense weights, Adams, low storage
+    and occupancy;
+  - a run's or a probe's start with a lattice, dense planes, a monitor or edge, or
+    statistics (`Workspace::refuse_crystal_run`);
+  - the Adams march, a Runge–Kutta march's dense extension and the low-storage march, at
+    their entries;
+  - eight statistics and monitor entries of the state.
+- **The lowering** (`native/src/solprop_native/_lowering.py`).
+  - `_lower_crystal` fills the group from the tables. $D$ comes from
+    `linear.phi_constant`, and the prefactor from the one row of
+    `responses.prefactor_constant`. A prefactor that is not finite, or whose rows differ,
+    is refused.
+  - The plane wave lowers as a 1 × 1 grid.
+  - A node chunk given by the caller is clamped to the node count.
+  - `crystal_refusal(problem, request)` names an envelope grid, a multistep march, dense
+    output, a lattice, a monitor and any statistic. The lowering and the session
+    (`session.py`) call it first.
+- **The backend** (`native/src/solprop_native/backend.py`).
+  - `_refuse_unsupported` admits `CrystalRoute`.
+  - `_refuse_crystal_route` refuses, in the user's terms: an envelope grid; a device
+    build (unless the private `_CRYSTAL_ON_DEVICE` is set, as the device test sets it);
+    `Multistep`; `LowStorageRungeKutta`; `PIController(weights=...)`; a
+    `TemporalAbsorber`; a `SpatialAbsorber`'s collar; and a split crossing.
+  - The session drops the power conversion of an export on every crystal route, the
+    plane wave included, as the reference does (equal-flux amplitudes, §4.4).
+- **Tests.**
+  - GoogleTest: `native/tests/native/test_crystal.cpp` (the node pass) and
+    `native/tests/native/test_crystal_checks.cpp` (the checks).
+  - `tests/backends/test_native_crystal_seam.py` covers the lowering and every refusal.
+    `tests/backends/test_native_crystal_stage.py` covers the stage against the
+    reference, the mask, the ledger and the refusals. `tests/backends/test_native_crystal_gpu.py`
+    is in the `gpu` lane.
+  - `tests/backends/crystal_rows.py` holds the V-P2 rows, registered in
+    `tests/capability_routes.py`. `tests/backends/test_crystal_rows_reference.py` checks
+    their premises on the reference. The fixtures in `tests/backends/crystal_cases.py`
+    gain a builder of variants, with the defaults unchanged.
+  - Elsewhere: one test in `native/tests/test_workspace.py` (the group's declared
+    extents); one in `tests/backends/test_native_error_norm.py` (the recycled stage); and
+    the native-backend cases of `tests/backends/test_crystal_refusals.py` now expect the
+    stage to run.
+- **Documentation.** `docs/dev/kernel-contract.md` and `docs/dev/backends.md`. No release
+  note: nothing a user can reach changes while `Simulation.from_crystal` refuses native.
+
+##### Decisions and choices
+
+*Decided by Chris Brahms, the contributor revising this SEP, on 2026-12-13, before the
+build.* Those that Part I records (§6.9, §11) are not repeated.
+
+1. **The split of the free-space predicate.** It is a refactor of its own that leaves
+   every other route bit-identical, in place of crystal guards at each site. Cost: 69
+   sites assigned one by one, and edited conditions in files that every free-space route
+   uses.
+2. **The plane wave is a 1 × 1 free geometry** on native, with the transverse transforms
+   skipped for one node. The alternative was the modal layout, which would give the route
+   two code paths.
+3. **$D$ is stored once, at 32 B per sample, and $e^{\pm\delta D}$ is recomputed at each
+   stage**, on the host and on a device (contract item C4). Tabulation waits for the
+   low-storage march. Cost: about 10 % of a step on the Cartesian fixture
+   (*Measurements*).
+4. **Absorbers are refused by name in this part.** The in-stage term and the split step
+   come together later. The split goes through the transverse pair at each node, never
+   through the free route's stored-column shortcut.
+5. **Statistics are all native**, built in two later parts. The driver's refusal of
+   native is lifted with the first of them, for named statistics.
+6. **The prefactor is lowered as one vector over frequency**, and the lowering refuses a
+   `prefactor_constant` whose rows differ. The alternative was a dense prefactor, 32 B per
+   sample more.
+7. **The node chunk is the reference's plan** (`crystal_node_bytes`) on both backends,
+   until the benchmarks. Native holds 0.40 of the reference's bytes per node
+   (*Measurements*), so on native the chunk is conservative.
+8. **The device track.** The device code is written and compiled with each part, and the
+   part's rows are run on a device. A device build refuses the route until the
+   qualification run is recorded here. The device test lifts the refusal through a
+   private module constant (`_CRYSTAL_ON_DEVICE`), not an environment variable.
+
+*Choices of the build*, each with its reason and its cost if wrong.
+
+1. **A spectral-only absorber is admitted.** Its rate is folded into $D$ as
+   $-\text{rate}/2$. It builds no temporal absorber, no collar and no split crossing, so
+   the stage sees only a $D$ with ${\rm Re}\,D\neq0$, which §6.4's dense operator carries.
+   The refusal covers the node collar, the in-stage temporal absorber and the split step.
+   Cost if wrong: one parity row moves to the absorbers' part.
+2. **The weighted error controller is refused on native** in the user's terms
+   (`PIController(weights=...)`): "solprop-native does not yet build it for this route;
+   numpy_ref runs it". The native check (`stepper.weighted_controller`) stays behind it.
+   Cost: a crystal run with weighted control needs `numpy_ref` until a later part builds
+   it. Part I does not list this as a limit of native (*Proposed corrections to Part I*).
+3. **A run's features are refused twice**: in the lowering and the session, and again
+   natively, at the setup records, the run's and probe's start and the state's entries.
+   Reason: the private test seams bypass the Python refusals, and a crystal problem that
+   reached a statistics kernel would read unallocated separable buffers. Cost: eight
+   one-line guards in shared statistics and monitor entries, each tested.
+4. **The checks are an allow-list.** They also refuse by name every array of a disabled
+   group (plasma, Raman) and an elided low-storage stage register. Cost: a feature added
+   to another route later must be named here to be refused on this route. Until then
+   the allow-list refuses it only if it sets a field the checks read.
+5. **Workspace buffers the route does not use are not allocated.** There are no
+   workspace temporal rows and no statistics rows (host-level branches in `allocate`),
+   so the plans of the dropped buffers are not made. Cost: the statistics rows come back
+   with the statistics.
+6. **The contraction is not compiled as strict code.** The strict list protects the
+   marches' decision arithmetic. Response kernels contract, and are held to rounding
+   budgets; the parity bound allows $\gamma_{40}$ for the pointwise operations. Cost:
+   host builds may differ in the last bits (x86 against arm64 contraction choices).
+7. **The node pass keeps its own copies** of the fine time window and the crop index,
+   about $12n_{to}$ B, so that it can be built from the `Problem` alone.
+8. **The streaming-store switch moved into `traversal.hpp`.** The node pass includes that
+   header directly, and the switch was defined only in `kernels.hpp`. On x86-64, two
+   inline functions would therefore have had different bodies in two translation units.
+   The preprocessor block moved verbatim; no function body or token changed. On x86-64
+   the preprocessed `trial.cpp` is byte-identical before and after the move.
+9. **The parity rows guard each term on its own.** A row with both terms has a twin
+   whose guard zeroes `chi3` alone, beside its own guard, which zeroes `d_lab`. So
+   neither term can clear the guard for the other.
+10. **The rows use a generic tensor, `GENERIC_D`.** It is dense, with 18 distinct
+    non-zero entries in the laboratory frame. It is not Kleinman-symmetric, and is
+    admitted with a symmetry tolerance of 10. It describes no lossless crystal, and
+    serves only to compare the two backends' contractions. Reason: the fixtures' Kleinman
+    4mm tensor, rotated about the laboratory y axis, left 8 of 18 laboratory entries
+    exactly zero, which would hide a swapped Voigt column.
+11. **A zero Kerr coefficient keeps the quadratic bits.** That includes `−0.0` where the
+    quadratic sum of negative products of a zero field gives it, though NumPy's `einsum`
+    gives `+0.0` there. The two differ only in the sign of an exact zero, which no
+    product of the stage can turn into a value.
+12. **The allocation test admits Kokkos's zero-byte team-scratch events** (CUDA and HIP
+    labels), which every team launch fires while its level-1 scratch is zero. Any
+    allocation of one byte or more fails the test.
+
+##### Findings
+
+- **The bit-identity baseline needs pinned transform plans.** FFTW plans chosen by
+  measurement differ from process to process on one build. A control that measured its
+  plans afresh failed its own comparison on the same build with 260 differences, and on
+  a second build with 266. The default thread count also changes the rounding: 9 of 11
+  states differ between one thread and the default on the 18-core laptop. The
+  bit-identity check of other routes therefore runs on estimated plans, one thread and
+  calibration off (*Verification*).
+- **A true-power export of a plane-wave crystal raised on native.** The session tested
+  for a spatial geometry, which the plane wave lacks, and kept the conversion. The code
+  existed before this part and became reachable with the route. It now uses the
+  reference's test (any crystal route) and is tested on both backends.
+- **The linear rung reads 4.4e-61 to 8.3e-38 against bounds of 5.1e-13 to 9.6e-13.**
+  Both backends form $e^{\delta D}u$ bit-identically (the same libm, and an exactly unit
+  modulus at ${\rm Re}\,D=0$). What remains is the nonlinear term of a launch scaled by
+  1e-20. The rung does test the whole step's propagator ($\lvert{\rm Im}\,D\rvert dz$ about
+  3 rad on every row), but not the per-stage exponentials, which the marching rungs hold.
+  A test against the exact $e^{D\,dz}u$ on the mask, independent of both backends, reads
+  8.4e-17 to 1.8e-16 against bounds of 5.1e-13 to 9.1e-13.
+- **The evaluation rungs are about 2.3 orders inside their bounds; the marching rungs
+  4.7 or more.**
+  - One evaluation's bound is about 330 eps of the peak on the plane wave, and up to 620
+    eps on the 9 × 12 grid at $n_{to}/n_t=4$.
+  - Native lands at 0.9 to 3.7 eps of the peak, on the source's peak bins. That is the
+    floor: in an independent run, a one-ulp perturbation of the launch moved the
+    reference's own source by 1.5 to 3.7 eps.
+  - The marching rungs are looser still, because the nonlinear increment of a step is
+    about 1e-4 of the field. So the march alone sees only gross nonlinear errors. An
+    omitted fine time window moves the Cartesian Kerr row's one step by 0.18 bounds and
+    its eight steps by 0.22, which would pass. The source rung catches it on every row
+    (*Mutants*).
+- **Kokkos fires a zero-byte allocation on every team launch** while the launch's level-1
+  scratch is zero (CUDA and HIP). The node pass's pack and crop are team launches, so an
+  evaluation of the Cartesian grid at chunk 7 on an A40 counted 64 such events in two
+  passes. None holds memory, and the free route's crossings fire the same events.
+- **On native, the march does not read the problem's `stepper.tableau_nodes`.** It takes
+  the stage nodes from the setup record, so a node changed in the problem record alone
+  changes nothing. This is an observation about native's records, not a defect.
+- **A device build fails the catalogue's crystal rows rather than skipping them**, as it
+  fails the z-table session rows. The default lane is qualified on CPU builds, and device
+  builds run the `gpu` lane.
+- **A GCC-only error.** At 4bcb5207 a CUDA build under GCC 14 failed with `-Wshadow` as an
+  error on a lambda parameter in the checks, which Apple clang did not flag. Fixed in
+  201d6115.
+- **A commit message states a direction the wrong way round.** The message of 391bc89c
+  says the stage carries the state into the interaction picture with $e^{+\delta D}$. In
+  fact $e^{+\delta D}$ carries the interaction-picture state to the laboratory frame for
+  the pass, and $e^{-\delta D}$ brings the stage back. The code and its comments are
+  right.
+
+*Shared code, observed and unchanged.*
+
+- Two native Python tests fail on the laptop both at the start of this part and after it.
+  Both expect a thread count:
+  `test_profile_import.py::test_an_exact_row_sets_the_pool_the_wait_and_the_workspace`
+  and `test_band_plasma.py::test_response_column_boundary_preserves_full_and_tail_windows[19]`.
+- Two C++ tests fail on a CUDA build of `main` as on this branch (issue
+  [#1016](https://github.com/LupoLab/solprop/issues/1016)).
+
+##### Verification and the validation record
+
+**V-P2 on the CPU build.** The parity catalogue
+(`test_parity_catalogue.py::test_every_rung_agrees_with_the_reference`) has twenty
+crystal rows. Each runs these rungs on native and on `numpy_ref`:
+
+- `source`, one nonlinear evaluation;
+- `derivative`, one stage's derivative;
+- `linear`, one step of the operator alone, with the launch scaled by 1e-20;
+- `one_step`;
+- `steps`, eight steps.
+
+*Rows.*
+
+- The grids: the plane wave (one node); the line of 16 nodes with a node chunk of 7; and
+  the Cartesian 9 × 12 grid (108 nodes, not a power of two) with a chunk of 7. The line
+  and the grid both leave a remainder chunk.
+- At $n_{to}/n_t=2$ ($n_t=256$, $n_{to}=512$), each grid with χ⁽²⁾ alone, the Kerr term
+  alone and both terms.
+- At $n_{to}/n_t=4$ ($n_t=216$, $n_{to}=864$), each grid with both terms.
+- A twin of each row with both terms, whose guard is the Kerr term.
+- One line row with χ⁽²⁾ and a spectral loss, with ${\rm Re}\,D$ down to −1000 1/m.
+- One line row with both terms, marched by Tsit5.
+- Every row has branch phases (0.3, −1.1) rad and the generic tensor. Every line and
+  Cartesian row has a tilted beam. The Kerr coefficient is a model value, 1e-22 m²/V².
+
+*Bounds*, fixed before the run in `crystal_rows.py`.
+
+- Per evaluation:
+  $32\,\varepsilon\,(\lceil\log_2n_{to}\rceil+\lceil\log_2n_x\rceil+\lceil\log_2n_y\rceil)
+  +\gamma_{40}$ of the peak.
+- After $s$ steps: `ladder_bound("native", E·per_evaluation, n_to, E)`, with
+  $E=\max(1,7s)$.
+- The peak metric throughout.
+- Each guard (the row's term switched off) must move the reference by more than 1000
+  bounds. The smallest moves it by 1.1e7 bounds (the Cartesian Kerr twin, eight steps).
+
+*Premises* asserted in each row: the grid's shape and oversampling; the terms present
+or absent as claimed; the phases; the tilt (the launch's centroid more than a quarter
+column off axis); a remainder chunk; 18 distinct non-zero tensor entries; and on the
+loss row, ${\rm Re}\,D=-\text{rate}/2$ exactly on the mask.
+
+The table gives the measured residual divided by the bound. The `linear` rung is
+discussed under *Findings*. Rows with a Kerr twin read the same as their twin; the
+twin's ratios are equal to the row's on every rung it runs. The "independent" column is
+the source rung measured again in an independent run.
+
+| Row | source, derivative | independent | one_step | steps |
+|---|---|---|---|---|
+| plane wave, χ⁽²⁾, 2 | 4.5e-3 | 4.5e-3 | 1.9e-5 | 9.3e-6 |
+| plane wave, Kerr, 2 | 4.0e-3 | 4.0e-3 | 5.2e-8 | 3.2e-8 |
+| plane wave, both, 2 | 2.8e-3 | 2.8e-3 | 8.2e-6 | 7.4e-6 |
+| line, χ⁽²⁾, 2 | 5.2e-3 | 4.3e-3 | 1.2e-5 | 5.9e-6 |
+| line, Kerr, 2 | 5.9e-3 | 5.9e-3 | 1.8e-7 | 5.8e-6 |
+| line, both, 2 | 3.9e-3 | 3.9e-3 | 6.9e-6 | 4.6e-6 |
+| Cartesian 9 × 12, χ⁽²⁾, 2 | 4.9e-3 | 3.8e-3 | 2.8e-6 | 2.4e-6 |
+| Cartesian 9 × 12, Kerr, 2 | **6.2e-3** | **6.3e-3** | 5.4e-9 | 5.7e-7 |
+| Cartesian 9 × 12, both, 2 | 4.3e-3 | 4.3e-3 | 9.2e-6 | 2.3e-6 |
+| plane wave, both, 4 | 5.1e-3 | 5.1e-3 | 1.2e-5 | 8.8e-6 |
+| line, both, 4 | 3.3e-3 | 3.0e-3 | 8.6e-6 | 4.5e-6 |
+| Cartesian 9 × 12, both, 4 | 5.0e-3 | 5.0e-3 | 4.4e-6 | 2.2e-6 |
+| line, χ⁽²⁾, 2, ${\rm Re}\,D\neq0$ | 5.2e-3 | 4.3e-3 | 6.2e-6 | 3.4e-6 |
+| line, both, 2, Tsit5 | 3.9e-3 | not run | 2.2e-5 | 1.2e-5 |
+
+- The worst case is the Cartesian Kerr row's source rung: 8.08e-16 against 1.30e-13, a
+  ratio of 6.2e-3. The independent run measured 6.3e-3, which is 3.68 eps of the peak.
+- The bounds run from 7.3e-14 to 1.4e-13 for one evaluation, 5.1e-13 to 9.6e-13 for one
+  step, and 4.1e-12 to 7.7e-12 for eight steps.
+- The two runs' source ratios differ by up to 1.1e-3, on four rows. Both are given, and
+  neither is near its bound.
+
+**The stage against the reference** (`test_native_crystal_stage.py` unless named), with
+bounds derived before the run.
+
+| Test | Case | Result |
+|---|---|---|
+| `test_one_embedded_step_is_the_reference_s`, every row | Solution, error estimate and error norm of one trial | Solution within 1.9e-5 of `field_bound(1)`, error estimate within 2.7e-4 of it; norm difference about 1e-12 against a derived bound of about 1e-6. Tsit5: 1.55e-17 and 1.46e-16 against 7.09e-13; norm 5.6e-14 against 2.1e-8 (relative) |
+| `test_a_pair_ending_below_one_carries_the_whole_step` | Loss row, two pairs that are not first-same-as-last: midpoint/Euler ($c_{\rm last}=\tfrac12$) and a three-stage pair ($c_{\rm last}=\tfrac34$); bound $E$ = stages × steps evaluations | One step 6.6e-18 / 2.0e-13 and 1.7e-17 / 3.0e-13; eight steps 1.9e-16 / 1.6e-12 and 1.4e-16 / 2.4e-12 |
+| `test_the_linear_rung_is_the_exact_propagator_s` | Plane wave, Cartesian, loss row, against `where(M, exp(D dz) u, 0)` | 8.4e-17, 1.8e-16, 1.8e-16 against 5.1e-13, 9.1e-13, 7.1e-13 |
+| `test_the_recycled_stage_is_the_one_it_replaces` (`test_native_error_norm.py`) | DOPRI5 | Within `2·field_bound(1)`; six evaluations a step asserted |
+| `test_the_load_and_the_stages_leave_nothing_off_the_mask`, `test_the_step_s_finish_zeroes_an_end_state_off_the_mask` | The off-mask line: the load, every native and reference stage row, the end state; an end state seeded off the mask | Exactly zero off $M$; on-mask values unchanged |
+| `test_the_ledger_holds_the_route_s_allocations`, `test_the_crystal_rows_are_zero_on_another_route` | The five crystal rows; ten dropped workspace rows | Exact bytes; zero on a capillary problem |
+| `test_a_plane_wave_s_power_export_is_the_reference_s` | Plane wave, `power=True` | Equal to the identity export on both backends; native within `field_bound(8)` of the reference |
+| Refusals | Each Python, session, setup-record, run-start, probe-start and state refusal | Fires, with its message |
+
+An independent run of the stage measured the following:
+
+- Adaptive runs through the session (no schedule, `PIController`) take identical accepted
+  and rejected step counts on both backends: line 19/1, Cartesian 16/1, loss row 19/1,
+  plane wave 50/1. Their end fields agree within 4e-16 to 6e-16 of the peak.
+- A start at a later plane, with and without `resume`, agrees to 9e-18.
+- Node chunks of 1, 7, 108, 500 (clamped) and the default agree with the reference to
+  1.7e-17 to 4.6e-17 after eight steps.
+- Error estimates agree to 1.3e-16 to 1.8e-16 (2e-4 to 3e-4 of the bound), and error
+  norms to 6e-14 relative.
+
+**The node pass** (`test_crystal.cpp`; bounds stated above each test; arm64, Debug).
+
+| Test | Reference | Bound | Measured |
+|---|---|---|---|
+| Each of the 18 tensor entries alone | Hand values, three unequal components, window ≠ 1 | $\gamma_8$ = 1.78e-15 | 3.39e-16 |
+| The Kerr term along x, y, z and (1,1,1) | Hand values | $\gamma_{16}$ = 3.55e-15 | 4.01e-16 |
+| A monochromatic plane wave at $n_{to}=2n_t$ and $4n_t$ | Analytic harmonics from the two scale factors | 5.15e-14, 5.86e-14 | 1.62e-16, 1.84e-16 |
+| Synthesis then projection, orthonormal map | Identity; a transposed map must miss by 1000 bounds | 1.78e-15 | 2.27e-16; transposed 1.32 |
+| 9 × 12 grid in chunks of 7, $n_{to}/n_t$ = 1, 2, 4 | A direct-sum host pass in the reference's normalisation | 4.70e-13 to 5.44e-13 | 9.51e-16 to 9.58e-16 |
+| Chunks of 7, 1 and 5 against one chunk; a line along x against along y | Native | 2.84e-13, 2.27e-13 | 0 (bit-identical) |
+| `chi3 = 0` launches no cubic kernel and keeps the quadratic bits | Kernel labels; a `−0.0` witness | Exact | Pass |
+| An evaluation allocates nothing | Kokkos allocation callback, two passes after a warm-up | No allocation of 1 B or more | 0 |
+
+An independent emulation of the pass's steps in NumPy, against the reference's own
+functions, agreed to 0.7e-16 to 2.2e-16 of the peak. It covered the 9 × 12 grid at three
+ratios, the two lines and one node.
+
+**Mutants.** Each fault was planted in a copy of the tree outside the repository, built
+there, and run against the rows through the function the catalogue calls. "Bounds" is how
+far the failing rung moved. The rows were measured when there were 19 of them. The Tsit5
+row was added afterwards, with its own two faults (last line).
+
+| Fault | Rows that fail | Rungs and size (bounds) | Equivalent where |
+|---|---|---|---|
+| `1/n_to` for `1/n_t` at the pack | 19/19 | source 5.8e12–1.2e13; one_step, steps 1.1e7–2.4e10 | — |
+| Voigt columns yz and xy swapped | 16/19 (every χ⁽²⁾ row) | source 1.5e13–2.8e13; steps 6.5e8–4.2e9 | Kerr-only rows |
+| Voigt columns xx and yy swapped | 16/19 | source 9.6e12–1.8e13; steps 8.7e8–6e9 | Kerr-only rows |
+| Factor 2 missing on the yz product | 16/19 | source 6.1e11–1.2e12; steps 2.7e7–1.8e8 | Kerr-only rows |
+| Factor 2 missing on the xy product | 16/19 | source 5.1e12–9.6e12; steps 2.3e8–1.5e9 | Kerr-only rows |
+| Cubic coefficient × 3 | 15/19 (every Kerr row) | source 5.7e10–2.8e13; one_step, steps 2.3e7–5.4e8 | χ⁽²⁾-only rows |
+| Cubic coefficient × 1.001 | 15/19 | source 2.9e7–1.4e10; one_step, steps 1.1e4–2.7e5 | χ⁽²⁾-only rows |
+| Fine time window omitted | 19/19 | source 1.1e5–7.9e7 | The march alone, in an independent emulation: 0.18 and 0.22 bounds on the Cartesian Kerr row, 1.55 and 1.83 on the line Kerr row, 3.97 and 4.69 on the plane-wave Kerr row. The source rung catches it on every row |
+| Sign of $\delta$ in the stage input | 19/19 | one_step 9.1e6–1.9e10; steps 8e6–1.1e10 | The evaluation and linear rungs ($\delta=0$ there; linear uses the whole propagator) |
+| Sign of $\delta$ in the finish | 19/19 | one_step 8.4e6–4.9e9; steps 8e6–1.4e10 | As above |
+| Prefactor omitted | 19/19 | source 7.3e12–1.4e13; one_step, steps 1.2e7–3e10 | — |
+| Prefactor taken from the next sample down, or up | 19/19 | source 9.3e10–3.3e11; steps 3e5–3.6e8 | — |
+| Synthesis scale `1/(n_x n_y)` omitted | 13/19 (every line and Cartesian row) | source 2.4e15–9.7e18; one_step and steps 4.2e11 and 1.6e11 on the line Kerr row; the other twelve marches diverge | The plane wave, $n_xn_y=1$ |
+| Branches swapped in the projection | 19/19 | source 7.2e12–1.9e13; one_step 6.9e6–2.9e10 | — |
+| ${\rm Re}\,D$ ignored in the propagators | 1/19 (the loss row) | linear, one_step, steps 6.5e9 | Every row without loss, where ${\rm Re}\,D$ is a signed zero |
+| x and y transposed in the scratch | 6/19 (every 9 × 12 row) | source 3.2e12–4.6e12; one_step, steps 7.4e6–2.1e9 | The line (16 × 1 and 1 × 16 are one contiguous transform) and the plane wave |
+| Remainder chunk skipped | 13/19 (line and Cartesian, chunk 7) | source 5.6e24–6.4e27; every march diverges | The plane wave, one chunk |
+| Whole propagator at the last stage's $\delta$ instead of the step's | 0/19 | — | Every row: DOPRI5 and Tsit5 end at $c_7=1$, where the two are equal. The whole-propagator test above kills it; its pairs end at $\tfrac12$ and $\tfrac34$, and the fault moves the end state by 0.40 and 0.20 of the peak (2e12 and 7e11 bounds) |
+| Tsit5's matrix replaced by DOPRI5's in the lowering; one Tsit5 node changed in the setup record | The Tsit5 row | one_step 5.9e8 and 3.1e7; steps 1.6e8 and 7.3e6 | — |
+
+Two masks are without effect in this part by construction. Each is tested another way.
+
+- *The mask in the finish.* The checks hold `field_map` exactly zero where `admitted` is
+  false. So the projection $\sum_kF_{kj}\tilde P_k$ is an exact zero there for any finite
+  $\tilde P$, and the finish's mask cannot change a value. (A non-finite $\tilde P$
+  would give NaN off $M$ on the reference and zero natively. It spreads to every column
+  through the forward transverse transform, so it shows on $M$ anyway.) The finish
+  keeps the mask so as not to rest on the map.
+- *The mask after an accepted step.* On every problem the assembly builds, it changes at
+  most the sign of a zero:
+  - the load masks by $M$;
+  - every stage row is exactly zero off $M$;
+  - off $M$ the operator is real and non-positive (measured
+    ${\rm Re}\,D\,dz\in[-0.0025,0]$, ${\rm Im}\,D=0$), so the whole propagator times zero
+    is zero.
+
+  The reference applies this mask because its finish also serves the split collar. A
+  unit test (`test_the_step_s_finish_zeroes_an_end_state_off_the_mask`) seeds an end
+  state off the mask through a private seam. It fails without the mask, and fails with a
+  band mask in its place. The absorbers' part will make the mask observable in the rows.
+
+The rest of the evidence was checked against faults in the same way.
+
+- *The seam:* 27 faults, each failing at least one test. Among them: the field map's axes
+  swapped, the prefactor-row check removed, $n_x$ and $n_y$ swapped, and refusals named
+  after the wrong field.
+- *The node pass:* 20 faults, each failing a GoogleTest. Among them: a `1/n_to` pack, two
+  Voigt columns swapped, a missing factor 2, the cubic run at `chi3 = 0`, the window
+  applied before the cubic, the gaps zeroed on the first chunk only, a remainder chunk
+  skipped, a View allocated in an evaluation, and the fine Nyquist bin halved.
+- *The stage:* each native refusal removed in turn, and the post-step mask removed, each
+  failing its test. The dropped workspace rows kept, failing the ledger test.
+
+**Other routes are unchanged, bit for bit.** A check outside the repository runs 38 cases
+on native and compares SHA-256 digests with a baseline written at f36d1a7d. It compares
+the final state, every statistic of every observation, every exported field, the run's
+joined step history (`z`, `dz`, error norm, accepted), the periodic rows, the monitor's
+records, and every ledger row by key. The ledger row `fft_plan_heap_growth`, a measured
+heap delta, is checked for its presence only.
+
+- *What it covers.* The 38 cases are catalogue rows (modal fibre and capillary, Raman,
+  Adams, free line, Cartesian and radial, planar, slab guide, general modal, low storage,
+  index profiles, plasma, dispersive, coupled flow, optmat, an envelope Raman case),
+  adaptive runs with rejections, dense output, monitors, collar edge lines and a launch.
+  - They were chosen with a coverage build, so that they execute 67 of the 69 call sites
+    of the predicate that was split, 52 of them with both outcomes of the condition.
+  - No probe of the catalogue's rows reaches a site outcome these 38 miss.
+  - The two sites not executed are a diagnostic reached only through the private test
+    module, and the TDSE host source's binding.
+- *How it runs.* Every case runs with FFTW plans estimated rather than measured, with
+  calibration off and with one thread (*Findings*). A second build of the baseline's
+  commit, with a different build fingerprint, passes bit-identically. The check fails on
+  a tampered baseline.
+- *Result.* It passed at each commit that changed native code, the last of them
+  32ed955c: 38 cases bit-identical, and every baseline ledger row unchanged. The new
+  crystal ledger rows are zero on every other route.
+- *What it gives up.* It runs on estimated plans, not the measured plans production uses,
+  and on small grids (at most 108 nodes). A plan choice changes only the rounding of a
+  transform, and the catalogue holds every route to its bounds under the default
+  settings.
+
+**Shared files touched.** No body of an existing kernel (a lambda or functor launched
+through Kokkos) was edited. Every edit in a file that other routes use is at host level.
+
+| File | What changed |
+|---|---|
+| `problem.hpp`, `problem.cpp`, `bindings/problem.cpp`, `bindings/module.cpp`, `_core.pyi` | The group, its shape checks and its registration; the two predicates |
+| 17 files of `src/general/` and `src/response/` | The predicate split: each call site's condition, nothing else (69 sites) |
+| `general/checks.cpp` | The crystal checks first in `require_general_problem`; the free-space block of `require_spatial` skipped on a crystal problem |
+| `general/general_workspace.hpp`, `general/setup.cpp` | The source, $D$ and the prefactor as members; `column_mask()` serves the crystal; allocation, upload, planning and ledger rows; the dropped rows (ternaries gated on `crystal.enabled`) |
+| `general/trial.cpp`, `general/trial_stage.inc` | The fragment's include; a four-line dispatch in `evaluate_stage_source` |
+| `general/trial_adams.inc`, `general/trial_low_storage.inc`, `general/statistics.cpp`, `general/statistics_monitor.inc` | One refusal line at the entry of a function |
+| `general/kernels.hpp`, `general/traversal.hpp` | The streaming-store switch moved (choice 8) |
+| `workspace/workspace.hpp`, `workspace/workspace.cpp` | The refusals of setup records and of a run's and probe's start |
+| `CMakeLists.txt` | Two list entries |
+| `_lowering.py`, `backend.py`, `session.py` | The crystal branches, the admission and its refusals, the export's power conversion |
+| `tests/capability_routes.py`, `native/tests/test_workspace.py`, `tests/backends/test_crystal_refusals.py`, `tests/backends/crystal_cases.py`, `tests/backends/test_native_error_norm.py` | The family registered; one schema test; the native cases inverted; the variant builder; the recycled-stage test |
+
+**Counts and checks.**
+
+- On 32ed955c (the last commit that changed `native/`):
+  - GoogleTest: 276 passed under the `cpu-debug` and `cpu-sanitize` presets, with no
+    sanitizer report.
+  - The native package's Python tests: 708 passed, 11 skipped and 2 failed. The two
+    failures are those of *Findings*, which also fail at the start of this part.
+  - clang-format, clang-tidy and `stubs.py --check`: clean.
+- On ad37f7c4:
+  - the parity catalogue: 564 passed (544 before, and 20 crystal rows);
+  - `tests/backends -k crystal`: 866 passed;
+  - `poe types`: 0 errors; ruff and codespell clean;
+  - the repository's checks that scan the tree (tolerance defaults, skips, layers,
+    process, tools, SEPs, capability queries, distribution): 1094 passed, 3 skipped, and
+    3 expected failures that predate this part.
+- On a7b279c2 (before the device test's assertions, the Tsit5 row and three type-checker
+  comments): lint, format, types (0 errors), docstrings, spelling, licences, and the
+  changelog and size checks pass. The default lane: 25058 passed, 59 skipped and 5
+  expected failures, in 829 s. The documentation builds.
+
+**On a device.** Built for CUDA 13 with GCC 14 (Kokkos architecture AMPERE86) on a
+cluster, and run on one NVIDIA A40.
+
+| What | Commit | Result |
+|---|---|---|
+| The node pass's GoogleTests | eca04a99 | Compiles; 11 of 12 pass. The allocation test counted 64 allocations (*Findings*), and was changed after this run |
+| The build and the lambda-tag check | a8c4a9c1 | Compiles; 562 extended-lambda helpers, none shared between object files |
+| The C++ suite | a8c4a9c1 | 272 run, 259 passed, 2 failed: the two of issue [#1016](https://github.com/LupoLab/solprop/issues/1016), which fail on `main` too. The allocation test passes, with 64 zero-byte team-scratch events |
+| The V-P2 rows (`test_native_crystal_gpu.py`), the device refusal lifted by the test | 4636959a | 20 passed in 39 s. Each row reported `build cuda AMPERE86` and the device node-chunk rule. Over the 94 printed rung comparisons, the largest residual is 8.1e-4 of its bound. For example, plane wave, χ⁽²⁾, $n_{to}/n_t=2$: source 3.4e-16 against 1.0e-12, one step 3.9e-18 against 7.2e-12, eight steps 6.1e-17 against 5.7e-11 |
+| The repository's `gpu` lane on the same build | 4636959a | `tests/`: 343 passed, 1 skipped. `native/`: 31 passed, 1 skipped. Before any native crystal code (f58c601b, same machine): 323 passed and 1 skipped; 31 passed and 1 skipped |
+
+- The device bounds are the device envelope of `ladder_bound`, about 1.0e-12 for one
+  evaluation at $n_{to}=512$, against 7.3e-14 to 1.4e-13 on the CPU.
+- The device run predates the test's assertion that it ran on a device, and predates the
+  Tsit5 row (0aa32b50, 09e36b47). So the device evidence is for 20 rows at 4636959a.
+  The Tsit5 row and the new assertions have not yet run on a device.
+- The native code at 4636959a is that of this part's head.
+- CI's device compile jobs (CUDA on two architectures, and HIP) have not yet run on these
+  commits. No HIP build was made.
+- Outside this test, a device build still refuses the route. It does so until the
+  qualification run, which also needs each statistic and a short run (§6.9).
+
+**Row coverage of §7 after this part.**
+
+| Row | Where validated | Not covered, or the limit |
+|---|---|---|
+| V-P2 | This part, on the CPU build: one linear application, one nonlinear evaluation, one step and eight steps, 20 rows. On one CUDA device, the same four comparisons on 19 of the rows plus an automatic-chunk row, at 4636959a | Each statistic and a short run (later parts); the Tsit5 row on a device; a HIP device; the qualification run |
+
+##### Measurements
+
+**Memory.** The native ledger of the Cartesian 9 × 12 row ($n_{to}=512$), measured when
+the workspace's unused rows were dropped (59765857):
+
+| Node chunk | Before | After |
+|---|---|---|
+| default (108) | 19.0 MB | 10.83 MB |
+| 7 | 9.09 MB | 8.48 MB |
+
+- An independent run measured 10.83 MB at the default chunk after the change, and
+  11.54 MB at $n_{to}/n_t=4$.
+- Before the change, 8.2 MB of the 19.0 MB sat in nine unused chunk-sized buffers (0.55
+  MB of 9.1 MB at chunk 7).
+- The march holds 14 state-sized volumes: the state and 13 beside it (§6.8 as
+  corrected). $D$ is one more.
+
+Per sample (one column at one frequency) and per node, against the reference's rows
+(backends.md §8):
+
+| Row | Native | `numpy_ref` |
+|---|---|---|
+| `crystal_operator` | 32 B ($D$ alone) | 96 B ($D$ and its expansion coefficients) |
+| `crystal_prefactor` | 16 B per bin, one row | 64 B per sample |
+| `crystal_tables` | field map 48 B, the fine window and the crop and gap indices; the mask is a row of `masks` | field map 48 B, mask 1 B, the vectors |
+| `crystal_scratch` | 48 B, each component volume padded to 64 B | 48 B |
+| `crystal_projection`, `crystal_absorber` | none | 32 B each |
+| `crystal_node_buffers`, per node | $48(n_{to}/2+1)+24n_{to}$: 24 624 B at $n_{to}=512$, 41 520 B at 864 | $96n_{to}+48(n_{to}/2+1)$: 61 488 B and 103 728 B (native holds 0.40 of it) |
+
+On a device, each of the pass's real row plans adds about $96n_{to}$ B per node. Only the
+ledger's plan-growth row sees it. This figure comes from reading the code; it was not
+measured.
+
+**Speed.** This is one laptop measurement, not a benchmark.
+
+- One embedded DOPRI5 step of the Cartesian fixture (16 × 8 columns, $n_\omega=129$,
+  $n_{to}=512$), 50 repetitions after a warm-up, at native's default thread count:
+  native 1.98 ms, `numpy_ref` 19.2 ms, a ratio of 9.7.
+- In a release build of a copy, 200 repetitions per variant, one run each: 1.89 ms as
+  built; 1.71 ms with $e^{\pm\delta D}$ replaced by 1; and 0.80 ms with the node pass
+  removed.
+- So the exponentials take about 0.19 ms a step (about 10 %), and the node pass about
+  1.09 ms (about 58 %). These are differences of single measurements, good to about
+  ±0.05 ms.
+
+**Size against §6.10.** Net lines added in this part's files (f58c601b..ad37f7c4, the two
+test fixes left out), counted by kind with a script outside the repository. Licence
+headers count as comments.
+
+| Kind | Code | Docstrings and comments | Blank |
+|---|---|---|---|
+| Native C++ | 1164 | 281 | 74 |
+| Native Python adapter | 166 | 42 (28 docstring, 14 comment) | 9 |
+| C++ tests | 897 | 140 | 57 |
+| Python tests | 2041 | 443 (361 docstring, 82 comment) | 398 |
+
+There are also 25 lines of regenerated stubs and 2 of CMake.
+
+- §6.10 estimates the native work of the whole SEP at 650–1050 lines of code. **This
+  first part alone adds 1330 lines of code.** That is 280 above the top of the range,
+  1.27 times the top and 2.05 times the bottom.
+- The tests add 2938 lines of code, 3976 lines in all. That is 49–73 % of §6.10's
+  4000–6000 lines of tests for the whole SEP (66–99 % counting every line).
+- The parts still to come add the absorbers, the statistics, the low-storage march and
+  the benchmarks. So Phase 3 will exceed §6.10's native figure by more than this part
+  does. This is inferred, not measured.
+
+##### Proposed corrections to Part I
+
+Each gives the section, the present text, the proposed text and the evidence.
+
+1. **§6.8, the operator's memory.**
+   - *Present:* "The dense $D$ is 96 B, three state volumes: 32 B for the operator
+     itself and 64 B for the coefficient arrays that the existing constructor of the
+     dense constant operator stores beside it".
+   - *Proposed:* add "On native, $D$ is held alone, 32 B, one state volume, and the
+     prefactor as one row over frequency; the stage forms $e^{\pm\delta D}$ at each
+     stage."
+   - *Evidence:* the native ledger (*Measurements*); decision 3.
+2. **§6.9, "the same order of operations".**
+   - *Present:* "Native CPU comes after, with the same route and the same order of
+     operations."
+   - *Proposed:* "…with the same route, and the same order of operations up to where
+     each backend applies its transforms' scale factors."
+   - *Evidence:* the node pass scales the stage input by `1/(n_x n_y)` before the
+     backward transverse transform, and by `1/n_t` at the pack. The reference's `ifft2`
+     and `irfft` scale after their sums and multiply by the pad scale. The results agree
+     to rounding (the node pass's table above).
+3. **§6.10, the native estimate.**
+   - *Present:* "native | 650–1050".
+   - *Proposed:* state that this first part of Phase 3 alone added 1330 lines of native
+     code, and carry a revised figure for Phase 3 into the closing report.
+   - *Evidence:* *Measurements*.
+
+*Differences that are not corrections.*
+
+- §6.9 says native runs "the same route". Native refuses the weighted error controller on
+  this route, which `numpy_ref` runs (choice 2). Part I does not list this as a limit.
+- §6.8's "six on native", the recycled stage, is built as stated, and asserted.
+- §6.8's corrected count of thirteen state volumes beside the state on native agrees with
+  the native ledger.
+
+##### What later parts inherit
+
+*The absorbers' part.*
+
+- The in-stage absorber term must be zeroed off $M$ inside the stage, as the reference's
+  `CrystalPass.absorber_term` does. The finish's own mask covers the projection only.
+- The split step goes through the transverse pair at each node, never through the
+  stored-column shortcut. Its post-step mask is the one the reference applies to the
+  split collar, with the energy it removes recorded.
+- Native does not check ${\rm Re}\,D\le0$ off $M$. On a problem built by hand with
+  ${\rm Re}\,D\,dz>709$ there, the whole propagator would be infinite, and the step NaN
+  but for the post-step mask. A check is wanted, or the mask must be kept.
+- If a crystal path ever reaches the workspace's own stage entry, it finds null plans
+  and empty views: undefined behaviour, not an exception. One `logic_error` there would
+  make it a refusal.
+
+*The statistics parts.*
+
+- The workspace's statistics rows, dropped here.
+- The driver's admission of native.
+- `_testing.projected_to_host` returns an empty array on the route, though the docstring
+  of `sessions.runs.native_source` promises the evaluation's projected spectra.
+
+*The low-storage part and the benchmarks.*
+
+- Tabulated propagators.
+- Performance only: the stage input walks a frequency-major scratch node by node, and
+  the node pass's crossings of it are plain `Range2` launches.
+- The node chunk, measured against the reference's plan.
+
+*The device qualification.*
+
+- The V-P2 rows on a device, at the final commit of the part that completes them, with
+  `-rP` or `--junitxml` to keep the per-rung record (`poe test-gpu`'s `-rs` hides it).
+  Then `_CRYSTAL_ON_DEVICE` can be retired.
+- The device envelope of the bounds (`ladder_bound` on a device) counts the time
+  transform's depth only, not the transverse transforms'. At $n_{to}=512$ it is still
+  1.0e-12 for one evaluation, 8 to 14 times the CPU budgets of 7.3e-14 to 1.3e-13,
+  which do count them.
+
+*Small items.*
+
+- The metadata names the synthesis and projection provider "kokkos-fft" on the route, the
+  plane wave included.
+- A refusal text at `trial_adams.inc` says "a separable operator has no Phi terms" where
+  a crystal reaches it.
+- The native refusal text is written twice, in `workspace.cpp` and in
+  `trial_crystal.inc`.
+
+##### Not done and not covered
+
+- **Not covered by this part's evidence:**
+  - An error in the shared lowering: the prefactor's crop scale, the fine time window,
+    the field map. Both backends read the same lowered arrays, so parity cannot see such
+    an error. The reference's own validation rows cover the translation.
+  - Tsit5 beyond one row (the line with both terms).
+  - An odd $n_t$ (no coarse Nyquist bin): every row uses an even one.
+  - ${\rm Re}\,D\neq0$ beside the Kerr term or on a Cartesian grid: the loss row is a
+    χ⁽²⁾ line.
+  - Small errors: the per-evaluation bound is loose (330 to 620 eps of the peak, against
+    0.9 to 3.7 eps measured), so an error below about 1e-13 of the peak would pass.
+  - Errors that only GCC reports: the local presets build with clang, and one such error
+    was found only by the cluster's GCC build.
+  - Device code paths beyond the 20 rows at 4636959a on one CUDA device; no HIP device.
+- **Not run:** `poe check-native`'s wheel stage, the slow lane, Linux and Windows CPU
+  builds, and a HIP build.
+
+##### Questions for the SEP's authors and the maintainers
+
+1. Should the weighted error controller be built on native for this route (and in which
+   part)? Or is its refusal on native accepted, with `numpy_ref` as its executor (choice
+   2)?
+2. The first part alone exceeds §6.10's native estimate. Should the estimate be revised
+   only in the closing report, or should the remaining parts be scoped against it?
+3. Is the admission in this part of a spectral-only absorber, folded into $D$, accepted
+   (choice 1)?
+4. The bit-identity check of other routes lives outside the repository. Should a form of
+   it (estimated plans, one thread, calibration off) join the repository's tests, so
+   that later parts and other contributors can run it?
+
 ## Part III — History
 
 - 2026-09-27: Drafted. Proposed a Maxwell-based vector crystal route, constant
