@@ -710,9 +710,36 @@ void require_crystal_features(const Problem& problem) {
                    "grid.power_weight"},
         std::tuple{problem.grid.time_window_derivative.size(),
                    "a plasma column's window derivative",
-                   "grid.time_window_derivative"}})
+                   "grid.time_window_derivative"},
+        // The disabled plasma and Raman groups' arrays, which their own checks read
+        // only when the group is enabled.
+        std::tuple{problem.plasma.envelope_rule_nodes.size(), "a plasma response",
+                   "plasma.envelope_rule_nodes"},
+        std::tuple{problem.plasma.envelope_rule_weights.size(), "a plasma response",
+                   "plasma.envelope_rule_weights"},
+        std::tuple{problem.plasma.envelope_drude_factor.size(), "a plasma response",
+                   "plasma.envelope_drude_factor"},
+        std::tuple{problem.plasma.envelope_loss_factor.size(), "a plasma response",
+                   "plasma.envelope_loss_factor"},
+        std::tuple{problem.plasma.rate_coefficients.size(), "a plasma response",
+                   "plasma.rate_coefficients"},
+        std::tuple{problem.plasma.channel_parameters.size(), "a plasma response",
+                   "plasma.channel_parameters"},
+        std::tuple{problem.plasma.channel_coefficients.size(), "a plasma response",
+                   "plasma.channel_coefficients"},
+        std::tuple{problem.raman.undamped.size(), "a Raman response", "raman.undamped"},
+        std::tuple{problem.raman.tensor_weights.size(), "a Raman response",
+                   "raman.tensor_weights"},
+        std::tuple{problem.raman.row_component.size(), "a Raman response",
+                   "raman.row_component"},
+        std::tuple{problem.raman.component_fraction.size(), "a Raman response",
+                   "raman.component_fraction"}})
     if (size != 0)
       refuse_feature(feature, concat(field, " size"), std::to_string(size));
+  // The march elides its stage register on free space's low-storage march alone.
+  if (!problem.stepper.low_storage_stage_register)
+    refuse_feature("the low-storage march's elided stage register",
+                   "stepper.low_storage_stage_register", "false");
 }
 
 // A crystal array at its extent, the layout named.
@@ -952,12 +979,6 @@ void require_general_problem(const Problem& problem) {
   require_plasma(problem);
   require_raman(problem, extents.effective_node_pol);
   require_profile(problem);
-  // The crystal stage is not built yet: a crystal problem that passes every check
-  // above is refused here, so that no workspace runs another route's stage on it.
-  if (problem.crystal.enabled)
-    throw std::invalid_argument(
-        "solprop-native does not yet run the crystal route's stage (SEP 8 section "
-        "11, Phase 3); this crystal problem passes its checks");
 }
 
 void GeneralWorkspace::require_trial_scalars(const TrialScalars& scalars) const {

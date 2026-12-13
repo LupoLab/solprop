@@ -176,7 +176,7 @@ void GeneralWorkspace::allocate() {
   crop_index_ = IndexView("solprop_native.transform.crop_index", n);
   active_mask_ = ByteView("solprop_native.mask.active", n);
   norm_mask_ = ByteView("solprop_native.mask.norm", n);
-  if (problem_.general.enabled)
+  if (problem_.general.enabled || problem_.crystal.enabled)
     column_mask_ = ByteView("solprop_native.mask.columns", columns * n);
   omega_window_ = RealView("solprop_native.window.omega", n);
   omega_ = RealView("solprop_native.statistics.omega", problem_.grid.omega.size());
@@ -358,6 +358,10 @@ void GeneralWorkspace::form_profile() {
 
 // A separable geometry's transverse scratch, gaps and statistics geometry.
 void GeneralWorkspace::allocate_separable(const std::size_t n) {
+  // The crystal route's stage reads no two-branch scratch and no separable operator:
+  // its node pass holds its own (`CrystalSource`).
+  if (problem_.crystal.enabled)
+    return;
   if (problem_.has_transverse_grid()) {
     // Keeping transform axes trailing avoids Kokkos-FFT's per-execution
     // transpose allocations. The canonical state retains omega-contiguous columns.
@@ -454,9 +458,13 @@ void GeneralWorkspace::allocate_statistics(const std::size_t columns,
                                       statistics_rows, problem_.dims.n_t);
   statistics_time_ = ComplexView2("solprop_native.statistics.time", statistics_rows,
                                   problem_.dims.n_t);
-  statistics_power_weight_ =
-      RealView2("solprop_native.statistics.power_weight",
-                problem_.spatial.spectral_weights.empty() ? columns : 0, n);
+  // The crystal route's columns carry their own weights, and it evaluates no statistic
+  // natively yet (solprop SEP 8 section 11).
+  statistics_power_weight_ = RealView2(
+      "solprop_native.statistics.power_weight",
+      problem_.spatial.spectral_weights.empty() && !problem_.crystal.enabled ? columns
+                                                                             : 0,
+      n);
   graph::deep_copy(execution_space_, statistics_power_weight_, 1.0);
   // A spatial run's rows hold the magnetic closure in time (solprop SEP 34) when a
   // local flux statistic is asked for.
@@ -1151,6 +1159,8 @@ void GeneralWorkspace::allocate_parts() {
     std::vector<Complex>().swap(problem_.general.delayed_spectrum);
     std::vector<std::size_t>().swap(problem_.general.node_response);
   }
+  if (problem_.crystal.enabled)
+    allocate_crystal();
   if (problem_.free_geometry() && !problem_.spatial.spectral_weights.empty())
     far_field_ = std::make_unique<FarFieldPass>(problem_, execution_space_);
   if (problem_.spatial.far_field_launch)
@@ -1206,6 +1216,41 @@ void GeneralWorkspace::allocate_parts() {
     std::vector<Complex>().swap(problem_.flow.fallback_vectors);
     std::vector<Complex>().swap(problem_.flow.fallback_triangular);
   }
+}
+
+// solprop SEP 8: the crystal route's node pass (its field map, scratch, node-chunk
+// buffers and transforms), its dense operator D, a row per state column, and its
+// prefactor, the one row over frequency every column shares (the lowering refuses one
+// that is not).
+void GeneralWorkspace::allocate_crystal() {
+  crystal_ = std::make_unique<CrystalSource>(problem_);
+  crystal_phi_ = ComplexView2("solprop_native.crystal.operator", problem_.n_columns(),
+                              problem_.dims.n_omega);
+  crystal_prefactor_ =
+      ComplexView("solprop_native.crystal.prefactor", problem_.dims.n_omega);
+}
+
+// D and the prefactor, and the sample mask M as a row per column, column c taking its
+// transverse column's row c / 2 (both branches together, solprop's
+// `apply_sample_mask`). The node pass holds its own copies of the tables, so the host's
+// largest arrays, which nothing reads again, are released.
+void GeneralWorkspace::upload_crystal() {
+  auto& crystal = problem_.crystal;
+  copy_vector(execution_space_, crystal_phi_, crystal.phi);
+  copy_vector(execution_space_, crystal_prefactor_, crystal.prefactor);
+  const auto n = problem_.dims.n_omega;
+  const auto n_pol = problem_.dims.n_pol_state;
+  std::vector<unsigned char> rows(problem_.n_columns() * n);
+  for (std::size_t column = 0; column < problem_.n_columns(); ++column)
+    for (std::size_t index = 0; index < n; ++index)
+      rows[column * n + index] = static_cast<unsigned char>(
+          crystal.admitted[column / n_pol * n + index] != 0U);
+  copy_vector(execution_space_, column_mask_, rows);
+  execution_space_.fence("solprop_native crystal upload");
+  std::vector<double>().swap(crystal.field_map);
+  std::vector<Complex>().swap(crystal.phi);
+  std::vector<Complex>().swap(crystal.prefactor);
+  std::vector<unsigned char>().swap(crystal.admitted);
 }
 
 void GeneralWorkspace::upload() {
@@ -1267,6 +1312,8 @@ void GeneralWorkspace::upload() {
   }
   copy_vector(execution_space_, active_mask_, problem_.grid.active_mask);
   copy_vector(execution_space_, norm_mask_, problem_.grid.norm_mask);
+  if (problem_.crystal.enabled)
+    upload_crystal();
   if (problem_.general.enabled) {
     // Each column takes its channel's row: column c is channel c / n_pol.
     const auto n = problem_.dims.n_omega;
@@ -1430,7 +1477,9 @@ void GeneralWorkspace::plan() {
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
   // Seed every measured shape before the first plan exists: a Kokkos-FFT plan made
   // before its wisdom stays at FFTW_ESTIMATE for the run.
-  if (problem_.free_geometry())
+  // The crystal route's node pass seeds its own transforms' (`CrystalSource::plan`);
+  // the workspace's own temporal pair is never executed on it.
+  if (problem_.free_geometry() && !problem_.crystal.enabled)
     seed_free_wisdom();
   else if (!problem_.has_transverse_grid())
     seed_modal_wisdom();
@@ -1469,6 +1518,10 @@ void GeneralWorkspace::plan() {
   }
   if (general_)
     general_->plan();
+  // Inside the workspace's planning scope and its measurement of the plans' heap and
+  // device growth, which counts a device's transverse work area the pass makes here.
+  if (crystal_)
+    crystal_->plan();
   if (dispersive_)
     dispersive_->plan(fft_pool_);
   if (separable_dispersive_)
@@ -1652,6 +1705,9 @@ void GeneralWorkspace::plan() {
 // The transverse plans of a separable geometry: the slab's y transforms, or free
 // space's planes (and on a device its volume route).
 void GeneralWorkspace::plan_transverse() {
+  // The crystal route holds no two-branch scratch (`allocate_separable`).
+  if (problem_.crystal.enabled)
+    return;
   if (problem_.slab_geometry()) {
     // The y transforms are many short ones; below the threaded-plan threshold they
     // run on one FFTW thread, as every other small plan (`fft_space_for`).
@@ -1867,6 +1923,11 @@ std::map<std::string, std::size_t> GeneralWorkspace::memory_ledger() const {
                : general_ && general_->dispersive() != nullptr
                    ? general_->dispersive()->memory_ledger()
                    : DispersiveResponse::empty_ledger());
+  ledger.merge(crystal_ ? crystal_->memory_ledger() : CrystalSource::empty_ledger());
+  // The crystal route's operator D and its prefactor row (solprop's
+  // `crystal_operator` and `crystal_prefactor`); its sample mask is a row of `masks`.
+  ledger.emplace("crystal_operator", bytes(crystal_phi_));
+  ledger.emplace("crystal_prefactor", bytes(crystal_prefactor_));
   ledger.merge(base_memory_ledger());
   if (host_source_)
     // solprop SEP 49: the host's field and source rows and the source's view.
@@ -1990,6 +2051,11 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
                     problem_.plasma.rate_coefficients,
                     problem_.plasma.channel_parameters,
                     problem_.plasma.channel_coefficients) +
+           // solprop SEP 8: the crystal route's small tables, kept after upload.
+           reserved(problem_.crystal.field_map, problem_.crystal.phi,
+                    problem_.crystal.prefactor, problem_.crystal.admitted,
+                    problem_.crystal.d_lab, problem_.crystal.column_weight,
+                    problem_.crystal.node_rate) +
            reserved(problem_.raman.undamped, problem_.raman.tensor_weights,
                     problem_.raman.row_component, problem_.raman.component_fraction) +
            reserved(problem_.general.synthesis, problem_.general.projection,

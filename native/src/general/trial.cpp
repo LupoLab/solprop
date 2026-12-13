@@ -876,6 +876,7 @@ void GeneralWorkspace::adopt(const std::vector<Complex>& field, const double dz)
 #include "trial_low_storage.inc"
 #include "trial_adams.inc"
 #include "trial_separable.inc"
+#include "trial_crystal.inc"
 #include "trial_stage.inc"
 #include "trial_response.inc"
 #include "trial_finish.inc"

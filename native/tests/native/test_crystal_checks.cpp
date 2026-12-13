@@ -6,7 +6,8 @@
 // that Python cannot reach, because `Problem::validate` refuses a bound array of the
 // wrong shape first: each crystal array's extent and the counts that size them, on a
 // problem built in C++, which records no shapes. A whole plane-wave problem passes
-// every check up to the refusal of the crystal stage, which native does not run yet.
+// every check and builds; the arrays of a group the route does not run, and a march
+// that elides its stage register, are refused by name.
 
 #include "general_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
@@ -66,10 +67,46 @@ std::string refusal(native::Problem problem) {
   return "built";
 }
 
-TEST(CrystalChecks, APlaneWaveProblemPassesEveryCheckUpToTheStage) {
-  const auto found = refusal(crystal_problem());
-  EXPECT_NE(found.find("this crystal problem passes its checks"), std::string::npos)
-      << found;
+TEST(CrystalChecks, APlaneWaveProblemPassesEveryCheckAndBuilds) {
+  EXPECT_EQ(refusal(crystal_problem()), "built");
+}
+
+TEST(CrystalChecks, ADisabledGroupsArraysAndAnElidedRegisterAreRefusedByName) {
+  const std::vector<std::pair<std::function<void(native::Problem&)>, std::string>>
+      cases = {
+          {[](native::Problem& p) { p.plasma.rate_coefficients = {1.0}; },
+           "(plasma.rate_coefficients size = 1)"},
+          {[](native::Problem& p) { p.plasma.channel_parameters = {1.0}; },
+           "(plasma.channel_parameters size = 1)"},
+          {[](native::Problem& p) { p.plasma.channel_coefficients = {1.0}; },
+           "(plasma.channel_coefficients size = 1)"},
+          {[](native::Problem& p) { p.plasma.envelope_rule_nodes = {1.0}; },
+           "(plasma.envelope_rule_nodes size = 1)"},
+          {[](native::Problem& p) { p.plasma.envelope_rule_weights = {1.0}; },
+           "(plasma.envelope_rule_weights size = 1)"},
+          {[](native::Problem& p) { p.plasma.envelope_drude_factor = {1.0}; },
+           "(plasma.envelope_drude_factor size = 1)"},
+          {[](native::Problem& p) { p.plasma.envelope_loss_factor = {Complex{}}; },
+           "(plasma.envelope_loss_factor size = 1)"},
+          {[](native::Problem& p) { p.raman.undamped = {1.0}; },
+           "(raman.undamped size = 1)"},
+          {[](native::Problem& p) { p.raman.tensor_weights = {1.0}; },
+           "(raman.tensor_weights size = 1)"},
+          {[](native::Problem& p) { p.raman.row_component = {1.0}; },
+           "(raman.row_component size = 1)"},
+          {[](native::Problem& p) { p.raman.component_fraction = {1.0}; },
+           "(raman.component_fraction size = 1)"},
+          {[](native::Problem& p) { p.stepper.low_storage_stage_register = false; },
+           "(stepper.low_storage_stage_register = false)"},
+  };
+  for (const auto& [spoil, message] : cases) {
+    auto problem = crystal_problem();
+    spoil(problem);
+    const auto found = refusal(std::move(problem));
+    EXPECT_NE(found.find("the native crystal route does not run "), std::string::npos)
+        << found;
+    EXPECT_NE(found.find(message), std::string::npos) << found;
+  }
 }
 
 TEST(CrystalChecks, EachArrayIsHeldToItsExtentByName) {
@@ -96,7 +133,8 @@ TEST(CrystalChecks, EachArrayIsHeldToItsExtentByName) {
           {[](native::Problem& p) { p.grid.time_window.pop_back(); },
            "grid.time_window holds 7 values, not 8 (n_to)"},
           {[](native::Problem& p) { p.dims.n_omega = 0; }, "dims.n_omega = 0"},
-          {[](native::Problem& p) { p.dims.n_modes = 0; }, "dims.n_modes = 0"},
+          {[](native::Problem& p) { p.dims.n_modes = 0; },
+           "a crystal problem needs columns: dims.n_modes = 0"},
   };
   for (const auto& [spoil, message] : cases) {
     auto problem = crystal_problem();

@@ -23,6 +23,7 @@
 #endif
 
 #include "kernels.hpp"
+#include "solprop_native/response/crystal.hpp"
 #include "solprop_native/runtime/host_source.hpp"
 
 #include <array>
@@ -241,6 +242,8 @@ public:
     result.merge(raman_tail_pool_.sizing());
     if (general_)
       result.merge(general_->execution_sizing());
+    if (crystal_)
+      result.merge(crystal_->execution_sizing());
     return result;
   }
   std::map<std::string, std::size_t> base_memory_ledger() const;
@@ -346,6 +349,10 @@ public:
   void allocate_plasma(std::size_t chunk_rows);
   void allocate_split(std::size_t n, std::size_t temporal_columns);
   void allocate_parts();
+  // solprop SEP 8: the crystal route's node pass, its operator D and its prefactor,
+  // and its sample mask as a row per column (setup.cpp).
+  void allocate_crystal();
+  void upload_crystal();
   void upload();
   void upload_trial(const TrialScalars& scalars, const TrialScalars* sample = nullptr,
                     const std::vector<double>* rate = nullptr);
@@ -416,6 +423,13 @@ public:
   void require_flux_closure();
   void fill_statistics_closure();
   void evaluate_separable_stage(std::size_t stage, double dz, bool accumulate);
+  // solprop SEP 8's crystal route (trial_crystal.inc): a stage's input synthesised to
+  // the node pass's three components, the pass, and its finish into the stage row.
+  void evaluate_crystal_stage(std::size_t stage, double dz, bool accumulate);
+  void crystal_stage_input(std::size_t stage, double dz);
+  void crystal_finish(std::size_t stage);
+  // Refuse, naming `feature`, what the crystal route does not run (SEP 8 section 11).
+  void refuse_on_crystal(std::string_view feature) const;
   void seed_free_wisdom();
   void seed_modal_wisdom();
   void seed_stream_wisdom();
@@ -645,9 +659,11 @@ public:
   void separable_split_step(double dz, const ComplexView2& advanced);
   void mask(const ComplexView2& values);
   // The mask each column's spectrum is written through (`ColumnMask`): the hard mask's
-  // and the in-stage absorber's on every march.
+  // and the in-stage absorber's on every march; a row per column on the general modal
+  // route (its channel's) and on the crystal route (the sample mask M of solprop SEP 8
+  // section 4.5), the active band on every other.
   [[nodiscard]] ColumnMask column_mask() const noexcept {
-    return problem_.general.enabled
+    return problem_.general.enabled || problem_.crystal.enabled
                ? ColumnMask{.bins = column_mask_, .stride = problem_.dims.n_omega}
                : ColumnMask{.bins = active_mask_, .stride = 0};
   }
@@ -1091,6 +1107,11 @@ public:
   std::unique_ptr<ForwardRealPlan> retained_forward_plan_, retained_tail_forward_plan_;
   // solprop's general modal route; null on every other route.
   std::unique_ptr<GeneralModalSource> general_;
+  // solprop SEP 8's crystal route: its node pass, its dense operator D `(n_columns,
+  // n_omega)` and its prefactor `(n_omega)`; null and empty on every other route.
+  std::unique_ptr<CrystalSource> crystal_;
+  ComplexView2 crystal_phi_;
+  ComplexView crystal_prefactor_;
   bool absorber_quiet_ = false;
   // solprop's boundary monitor (SEP 21, ADR-057), bound for a run that watches its
   // window: its four time weights `(4, n_t)` (low guard, high guard, the collar's

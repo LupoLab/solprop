@@ -11,6 +11,7 @@
 
 #include "solprop_native/march/dense.hpp"
 #include "solprop_native/runtime/refuse.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
 #include "solprop_native/workspace/run_records.hpp"
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace solprop_native {
@@ -192,7 +194,7 @@ void Probe::close() noexcept {
 Workspace::Workspace(Problem problem)
     : columns_(problem.n_columns()),
       elements_(problem.n_columns() * problem.dims.n_omega),
-      stages_(problem.stepper.n_stages) {
+      stages_(problem.stepper.n_stages), crystal_(problem.crystal.enabled) {
   problem.validate();
   const auto setup = std::move(problem.setup);
   state_ = std::make_shared<GeneralState>(std::move(problem));
@@ -220,6 +222,27 @@ void Workspace::apply(const Setup& setup) {
   set_occupancy(setup.occupancy);
   if (setup.crossing_workers != 0)
     state().set_crossing_workers(setup.crossing_workers);
+}
+
+void Workspace::refuse_on_crystal(const std::string_view feature) const {
+  if (crystal_)
+    refuse(feature, " is not run on the crystal route by solprop-native (solprop SEP 8 "
+                    "section 11): it is refused on this crystal problem");
+}
+
+void Workspace::refuse_crystal_run(const RunStart& start) const {
+  if (!crystal_)
+    return;
+  const auto& records = start.records;
+  if (start.lattice)
+    refuse_on_crystal("a lattice of phase planes");
+  if (records.planes.dense)
+    refuse_on_crystal("dense output");
+  if (records.monitor || start.monitor || start.edge)
+    refuse_on_crystal("a boundary monitor");
+  for (const auto* plan : {start.plane_statistics.get(), start.row_statistics.get()})
+    if (plan != nullptr && !plan->outputs.empty())
+      refuse_on_crystal("a statistic");
 }
 
 void Workspace::require_built() const {
@@ -298,10 +321,12 @@ void Workspace::set_stage_tables(stage::Tables tables) {
 
 void Workspace::configure_z_slots(const ZSlotsConfig& slots) {
   require_open();
+  refuse_on_crystal("a z table's slots");
   z_slots_.configure(slots.phi, slots.prefactor, slots.slots, slots.rate);
 }
 
 void Workspace::upload_z_table(const ZTable& table) {
+  refuse_on_crystal("a z table");
   auto& state = this->state();
   if (table.edges.size() < 2)
     refuse("a z table needs at least two breakpoints");
@@ -313,6 +338,7 @@ void Workspace::upload_z_table(const ZTable& table) {
 
 void Workspace::configure_flow_guard(FlowGuard guard) {
   require_open();
+  refuse_on_crystal("a coupled flow's guard");
   const std::size_t sections = guard.row_sum.size();
   if (sections == 0 || guard.condition_bound.size() % sections != 0)
     throw std::invalid_argument("the flow guard's certificate is one row a section");
@@ -324,6 +350,8 @@ void Workspace::configure_runge_kutta(RungeKuttaConfig config) {
   require_open();
   if (config.nodes.size() != stages_)
     throw std::invalid_argument("the march's nodes are the tableau's stages");
+  if (!config.dense_weights.empty())
+    refuse_on_crystal("dense output");
   runge_kutta_ = std::move(config);
 }
 
@@ -339,6 +367,7 @@ void Workspace::configure_adams(const AdamsConfig& config) {
 
 void Workspace::configure_low_storage(const rk::low_storage::Config config) {
   require_open();
+  refuse_on_crystal("the low-storage march");
   if (config.flows > 2)
     throw std::invalid_argument("the low-storage march holds at most two flows");
   low_storage_ = config;
@@ -348,6 +377,8 @@ void Workspace::set_occupancy(std::optional<Occupancy> occupancy) {
   require_open();
   if (occupancy && (occupancy->buckets.empty() || occupancy->count == 0))
     refuse("a split collar's occupancy needs its buckets and their count");
+  if (occupancy)
+    refuse_on_crystal("a split collar's occupancy");
   occupancy_ = std::move(occupancy);
   occupancy_bound_ = false;
 }
@@ -458,6 +489,8 @@ Workspace::trial_engine(std::unique_ptr<session::Dense>* const dense) {
     return low_storage_engine();
   if (!runge_kutta_)
     throw std::logic_error("the native Runge-Kutta trial is not configured");
+  if (dense != nullptr)
+    refuse_on_crystal("dense output");
   auto engine = std::make_unique<engines::ResidentRungeKutta>(
       general,
       [this](const double z, const double dz) { return staged_trial(z, dz, false); },
@@ -643,6 +676,7 @@ void Workspace::configure_march(const RunRecordsRecord& records,
 
 std::unique_ptr<Run> Workspace::start(RunStart start) {
   require_open();
+  refuse_crystal_run(start);
   const auto method_kind = kind();
   auto& records = start.records;
   std::variant<march::State, rk::State> initial;
@@ -767,6 +801,7 @@ std::unique_ptr<Probe> Workspace::probe(std::vector<Complex> field,
 
 std::unique_ptr<Probe> Workspace::probe(const RunStart& start) {
   require_open();
+  refuse_crystal_run(start);
   // The low-storage replay's landings and table keys come from the run's records; an
   // Adams workspace's probe takes Runge-Kutta trials, which read none of them.
   if (kind() != MethodKind::adams)

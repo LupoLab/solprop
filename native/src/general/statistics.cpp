@@ -109,6 +109,7 @@ std::vector<double> GeneralWorkspace::statistics(
     const double preionisation, const double intensity_factor,
     const std::vector<double>& channel_preionisation,
     const std::vector<double>& power_weight) {
+  refuse_on_crystal("a statistic");
   const auto& selected_weight =
       power_weight.empty() ? problem_.grid.power_weight : power_weight;
   statistics_unit_weight_ =
@@ -1208,6 +1209,7 @@ std::vector<double> GeneralWorkspace::plane_fluence_trace(
     const double center_x, const double center_y, const double dx, const double dy,
     const double extent, const double spacing, const std::size_t n_radii,
     const std::vector<double>& cosines, const std::vector<double>& sines) {
+  refuse_on_crystal("a statistic");
   if (!plane_fluence_held_)
     throw std::logic_error("a plane's fluence trace follows the call that holds it");
   plane_fluence_held_ = false;
@@ -1469,6 +1471,7 @@ std::vector<double> GeneralWorkspace::aperture_statistics(
     const std::uint64_t flags, const std::vector<double>& apertures, const int exponent,
     const std::vector<double>& regions, const double intensity_factor,
     const bool nonlinear, const double z) {
+  refuse_on_crystal("a statistic");
   if (!initialized_ || !far_field_)
     throw std::logic_error(
         "far-field statistics need an initial field on a Cartesian or line grid");
@@ -1485,6 +1488,7 @@ std::vector<double> GeneralWorkspace::aperture_statistics(
 }
 
 void GeneralWorkspace::hold_launch(const double z) {
+  refuse_on_crystal("a statistic");
   if (!initialized_ || !far_field_)
     throw std::logic_error("a launch field needs a loaded state on a Cartesian grid");
   // Allocated at construction for the problem's own request; a run whose request asks
@@ -1520,6 +1524,7 @@ FarFieldPass::Inputs GeneralWorkspace::far_field_inputs() const {
 std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t flags,
                                                          const double intensity_factor,
                                                          const double z) {
+  refuse_on_crystal("a statistic");
   if (!initialized_ || spatial_spectral_weights_.empty())
     throw std::logic_error(
         "spatial statistics need an initial field and spatial geometry");

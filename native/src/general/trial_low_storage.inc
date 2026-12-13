@@ -175,6 +175,7 @@ void register_traversal(const char* label, const ExecutionSpace& execution,
 
 double GeneralWorkspace::low_storage_step(const double dz, const TrialScalars& scalars,
                                           const bool rebuild_table) {
+  refuse_on_crystal("the low-storage march");
   if (!initialized_)
     throw std::logic_error("no initial field has been loaded");
   if (!problem_.stepper.low_storage)

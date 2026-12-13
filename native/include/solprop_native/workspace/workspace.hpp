@@ -34,6 +34,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -250,6 +251,11 @@ private:
   void apply(const Setup& setup);
   void require_built() const;
   void require_open() const;
+  /** Refuse `feature` on a crystal problem (solprop SEP 8 section 11), by name. */
+  void refuse_on_crystal(std::string_view feature) const;
+  /** Refuse a crystal run's start that asks for what the route does not run: a lattice
+      of phase planes, dense output, a boundary monitor or a statistic. */
+  void refuse_crystal_run(const RunStart& start) const;
   void bind_run_monitor(const MonitorBinding& monitor,
                         const std::optional<EdgeBinding>& edge);
   /** The march a session runs: from the run's policy and schedule and the stage tables,
@@ -262,6 +268,9 @@ private:
   std::size_t columns_ = 0;
   std::size_t elements_ = 0;
   std::size_t stages_ = 0;
+  // Whether the problem takes solprop SEP 8's crystal route, recorded before the
+  // problem moves into the state.
+  bool crystal_ = false;
   std::shared_ptr<GeneralState> state_;
   std::optional<stage::Tables> stage_tables_;
   stage::Anchor stage_anchor_;

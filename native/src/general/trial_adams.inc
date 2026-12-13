@@ -25,6 +25,7 @@
 
 void GeneralWorkspace::adams_allocate(const std::size_t slots, const bool compensated,
                                       const bool interpolate) {
+  refuse_on_crystal("the Adams march");
   if (slots == 0 || slots > adams_max_samples)
     throw std::invalid_argument("the Adams history needs 1 to 8 rows");
   if (compensated && problem_.has_separable_operator())
@@ -3316,6 +3317,7 @@ struct StepExponent {
 } // namespace
 
 void GeneralWorkspace::rk_dense_allocate(const std::vector<double>& weights) {
+  refuse_on_crystal("dense output");
   if (problem_.stepper.low_storage || stages_.extent(0) == 0)
     throw std::logic_error("Runge-Kutta dense output needs the Runge-Kutta stages");
   if (weights.size() != problem_.stepper.n_stages ||

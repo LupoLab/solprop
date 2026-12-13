@@ -15,6 +15,7 @@
 // allocated at the first bind and kept; the split's accumulator starts at zero.
 void GeneralWorkspace::bind_monitor(const std::vector<double>& weights,
                                     const std::vector<double>& column_weights) {
+  refuse_on_crystal("a boundary monitor");
   const auto n_t = problem_.dims.n_t;
   const auto columns = problem_.n_columns();
   require_extent(weights.size(), 4 * n_t, "monitor weights");
@@ -375,6 +376,7 @@ void GeneralWorkspace::bind_edge_lines(const EdgeLines& lines) {
 EdgeNumbers GeneralWorkspace::edge_reading(const bool faces, const bool whole,
                                            const bool totals, const bool strip,
                                            const bool want_current) {
+  refuse_on_crystal("a boundary monitor");
   if (!initialized_)
     throw std::logic_error("no initial field has been loaded");
   if (edge_faces_.extent(0) == 0)
@@ -546,6 +548,7 @@ std::optional<std::array<double, 5>> GeneralWorkspace::split_sums() {
 }
 
 std::vector<double> GeneralWorkspace::monitor_reading() {
+  refuse_on_crystal("a boundary monitor");
   if (!initialized_)
     throw std::logic_error("no initial field has been loaded");
   if (!monitor_bound_)

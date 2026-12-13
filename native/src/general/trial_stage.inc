@@ -274,6 +274,10 @@ void GeneralWorkspace::evaluate_stage_source(const std::size_t stage, const doub
     evaluate_separable_stage(stage, dz, accumulate);
     return;
   }
+  if (crystal_) {
+    evaluate_crystal_stage(stage, dz, accumulate);
+    return;
+  }
   stage_entry(stage, dz);
   // solprop SEP 57's radial remainder, from the input's bins before the stage's
   // transforms consume them; it is finished beside the source, or alone.
