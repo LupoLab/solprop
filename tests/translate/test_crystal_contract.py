@@ -832,6 +832,14 @@ def test_the_envelope_seam_refuses_a_carrier_of_another_value(kind):
     for spoiled in (hold(np.conj(route.tables.carrier)), neighbour):
         with pytest.raises(TranslationError, match=re.escape(_CARRIER_REFUSAL)):
             with_tables(problem, carrier=spoiled).validate()
+    # The bound is at rounding: a carrier 1e-12 off in frequency departs by about
+    # pi mu 1e-12 = 1.5e-10 at the window's ends, some 550 times the bound
+    # 8 eps (1 + pi mu) = 2.7e-13 at bin 48, and is refused.
+    detuned = _carrier(dataclasses.replace(grids, omega0=grids.omega0 * (1.0 + 1e-12)))
+    departure = np.max(np.abs(detuned - route.tables.carrier))
+    assert 1e-10 < departure < 1e-9  # the premise
+    with pytest.raises(TranslationError, match=re.escape(_CARRIER_REFUSAL)):
+        with_tables(problem, carrier=detuned).validate()
     # Off the lattice the carrier is the floating phase, held to the same check.
     field = _problem(kind)
     fine = field.grids
