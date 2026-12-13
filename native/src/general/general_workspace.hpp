@@ -428,6 +428,10 @@ public:
   void evaluate_crystal_stage(std::size_t stage, double dz, bool accumulate);
   void crystal_stage_input(std::size_t stage, double dz);
   void crystal_finish(std::size_t stage);
+  // The same pair with an in-stage absorber: the input also into the absorber volumes,
+  // and the finish adding the term on the sample mask M.
+  void crystal_stage_input_absorbing(std::size_t stage, double dz);
+  void crystal_finish_absorbing(std::size_t stage);
   // Refuse, naming `feature`, what the crystal route does not run (SEP 8 section 11).
   void refuse_on_crystal(std::string_view feature) const;
   void seed_free_wisdom();

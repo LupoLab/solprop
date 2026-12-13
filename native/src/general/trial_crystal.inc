@@ -10,8 +10,12 @@
 // projection onto the two branches times the prefactor and the omega window, zero off
 // the sample mask M, carried back by `exp(-delta_i D)`. D is the dense operator
 // `(n_columns, n_omega)`, a state column `node * 2 + branch`; its exponentials are
-// formed again at each stage from D itself. The refusal of what the route does not run
-// sits here too.
+// formed again at each stage from D itself. With an in-stage absorber (SEP 8 section
+// 6.5: a node collar, or the temporal absorber inside each stage) a sibling pair runs
+// instead: the input also written at `1 / (n_x n_y)` into the absorber volumes, the
+// term formed beside the node pass (`CrystalSource::evaluate_absorber`), and the term
+// added on M beside the normalised polarisation, before `exp(-delta_i D)`. The
+// refusal of what the route does not run sits here too.
 //
 // Part of trial.cpp's translation unit (included there, in order; never
 // compiled alone).
@@ -87,11 +91,130 @@ void GeneralWorkspace::crystal_finish(const std::size_t stage) {
       });
 }
 
+namespace {
+
+// The stage input with an in-stage absorber (`crystal_stage_input_absorbing`):
+// `crystal_stage_input`'s element, which also writes both branches times `scale`
+// (`1 / (n_x n_y)`) into the absorber volumes at the column, the term's input.
+struct CrystalAbsorbingInput {
+  ComplexView2 current, phi, whole;
+  ComplexView3 stages;
+  RealView tableau, delta;
+  CrystalSynthesis synthesis;
+  CrystalCells absorber;
+  double dz{}, scale{};
+  std::size_t stage{}, n_stages{};
+  bool last{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t node,
+                                         const std::size_t omega) const {
+    Complex branch[crystal_branches];
+    for (std::size_t j = 0; j < crystal_branches; ++j) {
+      const std::size_t column = node * crystal_branches + j;
+      Complex accumulated{};
+      for (std::size_t previous = 0; previous < stage; ++previous)
+        accumulated +=
+            tableau(stage * n_stages + previous) * stages(previous, column, omega);
+      const Complex linear = phi(column, omega);
+      branch[j] = general::propagator_exp(delta(stage) * linear) *
+                  (current(column, omega) + dz * accumulated);
+      if (last)
+        whole(column, omega) = general::propagator_exp(delta(n_stages) * linear);
+      absorber(j, omega, node) = scale * branch[j];
+    }
+    synthesis.store(node, omega, branch[0], branch[1]);
+  }
+};
+
+// The finish with an in-stage absorber (`crystal_finish_absorbing`): on M,
+// `exp(-delta D) (prefactor window projection + term)`, the term from the absorber
+// volumes added beside the normalised polarisation and not multiplied by the
+// prefactor (the reference's `stage_output`); off M exactly zero, `exp(-delta D)`
+// never formed there.
+struct CrystalAbsorbingFinish {
+  ComplexView3 stages;
+  ComplexView2 phi;
+  ComplexView prefactor;
+  RealView window, delta;
+  ColumnMask admitted;
+  CrystalProjection projection;
+  CrystalCells term;
+  std::size_t stage{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t node,
+                                         const std::size_t omega) const {
+    for (std::size_t j = 0; j < crystal_branches; ++j) {
+      const std::size_t column = node * crystal_branches + j;
+      Complex value{};
+      if (admitted(column, omega) != 0U) {
+        const Complex normalised =
+            prefactor(omega) * window(omega) * projection.value(node, j, omega) +
+            term(j, omega, node);
+        value =
+            general::propagator_exp(-delta(stage) * phi(column, omega)) * normalised;
+      }
+      stages(stage, column, omega) = value;
+    }
+  }
+};
+
+} // namespace
+
+// `crystal_stage_input`, and both branches times `1 / (n_x n_y)` into the absorber
+// volumes: the in-stage term reads the laboratory amplitudes the node pass reads.
+void GeneralWorkspace::crystal_stage_input_absorbing(const std::size_t stage,
+                                                     const double dz) {
+  const auto n_stages = problem_.stepper.n_stages;
+  const double scale = crystal_->inverse_area_count();
+  general::cartesian_for(
+      "solprop_native.crystal.stage_input_absorbing", execution_space_,
+      problem_.spatial.n_x * problem_.spatial.n_y, problem_.dims.n_omega,
+      CrystalAbsorbingInput{.current = current_,
+                            .phi = crystal_phi_,
+                            .whole = whole_propagator_,
+                            .stages = stages_,
+                            .tableau = tableau_,
+                            .delta = stage_phi_delta_,
+                            .synthesis = crystal_->synthesis(current_, scale),
+                            .absorber = crystal_->absorber_cells(),
+                            .dz = dz,
+                            .scale = scale,
+                            .stage = stage,
+                            .n_stages = n_stages,
+                            .last = stage + 1 == n_stages});
+}
+
+// `crystal_finish` with the in-stage term added on M, inside the mask's branch.
+void GeneralWorkspace::crystal_finish_absorbing(const std::size_t stage) {
+  general::cartesian_for(
+      "solprop_native.crystal.finish_absorbing", execution_space_,
+      problem_.spatial.n_x * problem_.spatial.n_y, problem_.dims.n_omega,
+      CrystalAbsorbingFinish{.stages = stages_,
+                             .phi = crystal_phi_,
+                             .prefactor = crystal_prefactor_,
+                             .window = omega_window_,
+                             .delta = stage_phi_delta_,
+                             .admitted = column_mask(),
+                             .projection = crystal_->projection(ComplexView2{}),
+                             .term = crystal_->absorber_cells(),
+                             .stage = stage});
+}
+
+// With an in-stage absorber (a node collar, or the temporal absorber inside each stage)
+// the absorbing pair runs, and the term beside the node pass; otherwise the pair
+// without it, whose kernels the term does not touch.
 void GeneralWorkspace::evaluate_crystal_stage(const std::size_t stage, const double dz,
                                               const bool accumulate) {
-  crystal_stage_input(stage, dz);
-  crystal_->evaluate();
-  crystal_finish(stage);
+  if (crystal_->in_stage_temporal() || crystal_->collar()) {
+    crystal_stage_input_absorbing(stage, dz);
+    crystal_->evaluate();
+    crystal_->evaluate_absorber();
+    crystal_finish_absorbing(stage);
+  } else {
+    crystal_stage_input(stage, dz);
+    crystal_->evaluate();
+    crystal_finish(stage);
+  }
   if (!accumulate)
     return;
   const auto stages = stages_;

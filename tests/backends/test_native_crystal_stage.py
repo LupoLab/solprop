@@ -50,7 +50,7 @@ from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
 from bounds import ladder_bound
 from builders import load_reference
 from parity_ladder import Built, Row
-from sessions.runs import load_native, native_trial, run
+from sessions.runs import final_field, load_native, native_trial, run
 from solprop.backends.export import ExportRecipe
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
@@ -101,8 +101,9 @@ def _param(row: Row):
     return pytest.param(row, id=row.id, marks=marks)
 
 
-ROWS = [_param(row) for row in crystal_rows.rows()]
-"""Every crystal parity row."""
+ROWS = [_param(row) for row in crystal_rows.base_rows()]
+"""Every crystal parity row without an absorber (``test_native_crystal_absorber.py``
+holds the in-stage absorbers' rows)."""
 
 
 def _native(built: Built, request: RunRequest | None = None) -> Any:
@@ -194,6 +195,16 @@ def _native_trial(built: Built, launch: np.ndarray, dz: float) -> _Trial:
 def test_one_embedded_step_is_the_reference_s(row: Row, record_property):
     """The solution, the embedded error estimate and the error norm of one trial.
 
+    As :func:`check_embedded_step` holds them.
+    """
+    check_embedded_step(row, record_property)
+
+
+def check_embedded_step(
+    row: Row, record_property: Any, *, resolution: float = 1e-6
+) -> None:
+    """Assert one trial's solution, error estimate and norm are the reference's.
+
     Each stage is at most seven evaluations from the state, so it departs from the
     reference's by at most ``b = field_bound(1)`` of the stages' peak ``K``. The
     solution is compared as the ``one_step`` rung is, at ``b`` of its peak. The error
@@ -202,6 +213,7 @@ def test_one_embedded_step_is_the_reference_s(row: Row, record_property):
     end (``|P| <= 1``, ``Re D <= 0``), at most ``sqrt(N_M)`` times its peak, over the
     scale ``s``, plus the norm's relative change with ``s``: the end state's, at most
     ``sqrt(N_M) b`` of its peak over its norm, and ``3 eps`` for the norm's own sums.
+    The norm's bound is premised below `resolution` of the norm.
     """
     built = row.build()
     problem, request = built.problem, built.run_request
@@ -242,7 +254,7 @@ def test_one_embedded_step_is_the_reference_s(row: Row, record_property):
         + math.sqrt(counted) * dz * spread * bound * peak / scale
     )
     # The norm's bound leaves it meaning: far below the norm itself.
-    assert norm_bound < 1e-6 * reference.norm
+    assert norm_bound < resolution * reference.norm
     solution = parity_ladder.peak_departure(ours.advanced, reference.advanced)
     error = float(np.max(np.abs(ours_estimate - estimate))) / (spread * peak)
     norm = abs(ours.norm - reference.norm)
@@ -258,7 +270,7 @@ def test_one_embedded_step_is_the_reference_s(row: Row, record_property):
 
 def test_the_loss_row_s_operator_decays():
     """The loss row's premise: ``Re D`` non-zero, through D alone (no absorber)."""
-    (row,) = [one for one in crystal_rows.rows() if crystal_rows.case_of(one).loss]
+    (row,) = [one for one in crystal_rows.base_rows() if crystal_rows.case_of(one).loss]
     problem = row.build().problem
     phi = np.asarray(problem.linear.phi_constant)
     assert np.min(np.real(phi)) < 0.0
@@ -372,7 +384,7 @@ def test_the_recycled_stage_is_the_one_it_replaces(record_property):
     """
     (row,) = [
         one
-        for one in crystal_rows.rows()
+        for one in crystal_rows.base_rows()
         if one.id == "crystal cartesian 9x12 chi2 n_to/n_t 2"
     ]
     built = row.build()
@@ -409,7 +421,7 @@ def test_the_ledger_holds_the_route_s_allocations():
     """The node pass's rows, D and the prefactor, at the bytes the views hold."""
     (row,) = [
         one
-        for one in crystal_rows.rows()
+        for one in crystal_rows.base_rows()
         if one.id == "crystal cartesian 9x12 chi2 n_to/n_t 2"
     ]
     built = row.build()
@@ -544,24 +556,57 @@ def test_a_weighted_controller_is_refused_in_the_user_s_terms():
     NumpyRefBackend(problem, asked).close()
 
 
-def test_each_absorber_is_refused_in_the_user_s_terms():
+def test_a_split_step_absorber_is_refused_in_the_user_s_terms():
+    """Alone and beside a node collar: the split is refused by name."""
     from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
 
-    temporal = _assembled_with("plane_wave", steps=40, absorber=build_absorber(GRID))
-    with pytest.raises(BackendError, match=r"does not run a TemporalAbsorber"):
-        NativeBackend(*temporal)
     split = _assembled_with(
         "plane_wave", absorber=build_absorber(GRID), absorber_scheme="split_step"
     )
-    with pytest.raises(BackendError, match=r"does not run a TemporalAbsorber"):
-        NativeBackend(*split)
+    collared = _assembled_with(
+        "line",
+        LineGrid(300e-6, 32, collar_fraction=1.5),
+        absorber=build_absorber(GRID),
+        absorber_scheme="split_step",
+        spatial_absorber=SpatialAbsorber(),
+    )
+    for problem, request in (split, collared):
+        with pytest.raises(
+            BackendError, match=r"does not run a split-step TemporalAbsorber"
+        ):
+            NativeBackend(problem, request)
+
+
+def test_a_user_s_in_stage_absorbers_are_built_and_run():
+    """A user's own temporal absorber, its spectral rate in ``D``, and a node collar.
+
+    The temporal absorber's spectral collar makes ``Re D`` non-zero on M, where the
+    in-stage term meets it: its march's end is the reference's within
+    ``field_bound(40)``. The collar's march ends finite.
+    """
+    from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
+
+    problem, request = _assembled_with(
+        "plane_wave", steps=40, absorber=build_absorber(GRID)
+    )
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    admitted = np.broadcast_to(
+        np.asarray(route.tables.admitted)[:, None, :], problem.shape
+    )
+    # Premise: the spectral rate is not zeroed, so D decays on M.
+    assert np.any(np.real(np.asarray(problem.linear.phi_constant))[admitted] < 0.0)
+    ours = final_field(NativeBackend(problem, request), problem, owns=True)
+    theirs = final_field(NumpyRefBackend(problem, request), problem, owns=True)
+    bound = crystal_rows.field_bound(40, Built(problem, request, GRID))
+    assert parity_ladder.peak_departure(ours, theirs) <= bound
     collar = _assembled_with(
         "line",
         LineGrid(300e-6, 32, collar_fraction=1.5),
         spatial_absorber=SpatialAbsorber(),
     )
-    with pytest.raises(BackendError, match=r"does not run a SpatialAbsorber's collar"):
-        NativeBackend(*collar)
+    ended = final_field(NativeBackend(*collar), collar[0], owns=True)
+    assert np.all(np.isfinite(ended)) and np.any(ended != 0.0)
 
 
 def test_a_split_crossing_is_refused_in_the_user_s_terms():
@@ -919,7 +964,7 @@ def test_a_given_node_chunk_is_clamped_to_the_node_count():
 
 LINEAR_ROWS = [
     _param(row)
-    for row in crystal_rows.rows()
+    for row in crystal_rows.base_rows()
     if row.id
     in {
         "crystal plane wave chi2 n_to/n_t 2",
@@ -1002,7 +1047,7 @@ def test_a_pair_ending_below_one_carries_the_whole_step(
     ``n_stages`` evaluations, none recycled; the bound is the row's per-evaluation
     budget times the evaluations, as ``crystal_rows.field_bound`` forms it for seven.
     """
-    (row,) = [one for one in crystal_rows.rows() if crystal_rows.case_of(one).loss]
+    (row,) = [one for one in crystal_rows.base_rows() if crystal_rows.case_of(one).loss]
     built = row.build()
     problem = built.problem
     request = dataclasses.replace(

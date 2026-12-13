@@ -1174,13 +1174,12 @@ def _refuse_crystal_route(
     """Refuse by name, in the user's terms, what the native crystal route does not run.
 
     solprop SEP 8 section 11: a field grid's Runge-Kutta march on a CPU build, without
-    an absorber of any kind and with the unweighted error norm. A request's dense
-    output, lattice, monitor and statistics are refused where it is lowered
-    (`_lowering.crystal_refusal`) and by the session.
+    a split-step absorber and with the unweighted error norm; the in-stage absorbers
+    (a SpatialAbsorber's collar, a TemporalAbsorber under the nonlinear scheme) run. A
+    request's dense output, lattice, monitor and statistics are refused where it is
+    lowered (`_lowering.crystal_refusal`) and by the session.
     """
     integrator = stepper.integrator
-    geometry = problem.transform.geometry
-    rate = None if geometry is None else geometry.absorber_rate
     envelope, multistep = _crystal_shared_refusals(problem, integrator)
     refusals = (
         envelope,
@@ -1201,13 +1200,10 @@ def _refuse_crystal_route(
             "does not yet build it for this route; numpy_ref runs it",
         ),
         (
-            problem.responses.temporal_absorber is not None,
-            "a TemporalAbsorber (the problem's temporal_absorber is set)",
-        ),
-        (
-            rate is not None and bool(np.any(rate)),
-            "a SpatialAbsorber's collar (collar_fraction leaves a non-zero "
-            "absorber_rate)",
+            problem.responses.temporal_absorber is not None
+            and problem.responses.absorber_scheme == "split_step",
+            "a split-step TemporalAbsorber (the problem's absorber_scheme is "
+            "'split_step')",
         ),
         (
             problem.split_crossing is not None,

@@ -17,11 +17,12 @@ import dataclasses
 import functools
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
 
+import parity_ladder
 from backends import crystal_rows
 from backends.crystal_cases import (
     BRANCH_AMPLITUDES,
@@ -34,6 +35,7 @@ from backends.crystal_cases import (
     make_envelope_crystal_problem,
 )
 from parity_ladder import Built, Row
+from sessions.runs import load_native, native_trial
 from solprop.backends.node_chunk import plan_node_chunk
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.boundaries import absorber
@@ -57,6 +59,7 @@ from solprop.translate.stage import terms
 solprop_native = pytest.importorskip("solprop_native")
 
 from solprop_native import (  # noqa: E402 - after the importorskip  # pyright: ignore[reportMissingImports]
+    NativeBackend,
     _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
 )
 from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -82,8 +85,9 @@ def _param(row: Row):
     return pytest.param(row, id=row.id, marks=marks)
 
 
-ROWS = [_param(row) for row in crystal_rows.rows()]
-"""Every crystal parity row: each kind, both oversamplings, the loss row."""
+ROWS = [_param(row) for row in crystal_rows.base_rows()]
+"""Every crystal parity row without an absorber: each kind, both oversamplings, the
+loss row."""
 
 
 def _lowered(
@@ -208,7 +212,7 @@ def test_each_parity_row_lowers_and_is_admitted(row: Row):
 
 def test_a_spectral_only_loss_is_admitted_through_the_operator():
     """The loss row: Re D non-zero, no temporal absorber, no collar, no crossing."""
-    (row,) = [one for one in crystal_rows.rows() if crystal_rows.case_of(one).loss]
+    (row,) = [one for one in crystal_rows.base_rows() if crystal_rows.case_of(one).loss]
     built = row.build()
     problem = built.problem
     phi = problem.linear.phi_constant
@@ -734,8 +738,19 @@ def test_each_field_of_a_disabled_group_is_refused_by_name(name: str):
 # -- the absorbers, lowered -----------------------------------------------------------
 
 
-def _assembled_with(kind: str, space: object = None, *, steps: int = 8, **changes):
-    """:func:`make_crystal_problem`'s assembly of `kind`, on `space` when given."""
+def _assembled_with(
+    kind: str,
+    space: object = None,
+    *,
+    steps: int = 8,
+    schedule: FixedSchedule | Literal["uniform"] | None = "uniform",
+    **changes,
+):
+    """:func:`make_crystal_problem`'s assembly of `kind`, on `space` when given.
+
+    First steps of ``LENGTH / steps``, on that uniform schedule by default; a
+    `schedule` of ``None`` marches adaptively from them.
+    """
     case = crystal_case(kind)  # pyright: ignore[reportArgumentType]
     if space is not None:
         case = dataclasses.replace(case, space=space)
@@ -752,20 +767,34 @@ def _assembled_with(kind: str, space: object = None, *, steps: int = 8, **change
         save_planes=[LENGTH],
         dz_max=LENGTH,
         dz_init=LENGTH / steps,
-        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / steps),
+        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / steps)
+        if schedule == "uniform"
+        else schedule,
         **changes,
     )
 
 
-def test_an_in_stage_temporal_absorber_is_refused_as_lowered():
+def _runs(problem: PropagationProblem, request: RunRequest) -> None:
+    """Assert native takes one finite trial of `problem` from its launch."""
+    native = NativeBackend(problem, request)
+    try:
+        load_native(native, parity_ladder.masked_launch(problem))
+        partials = native_trial(native, 0.0, LENGTH / 40)
+    finally:
+        native.close()
+    assert np.all(np.isfinite(partials)) and np.any(partials != 0.0)
+
+
+def test_an_in_stage_temporal_absorber_is_built_and_runs_as_lowered():
     """The temporal collar under the nonlinear scheme, on steps it is stable on."""
     problem, request = _assembled_with("plane_wave", steps=40, absorber=absorber(GRID))
     assert problem.responses.absorber_scheme == "nonlinear"
     native = _lowered(problem, request)
     assert native.absorber.in_stage
+    assert native.crystal.temporal_in_stage
     assert native.absorber.fine.size == problem.grids.n_to
-    with pytest.raises(ValueError, match=re.escape("(absorber.in_stage = true)")):
-        _core.Workspace(native)
+    _admitted_by_the_checks(native)
+    _runs(problem, request)
 
 
 def test_a_split_step_absorber_is_refused_as_lowered():
@@ -779,11 +808,11 @@ def test_a_split_step_absorber_is_refused_as_lowered():
         _core.Workspace(native)
 
 
-def test_a_node_collar_is_refused_as_lowered_by_its_first_node():
-    """A line with room for a real-space collar: named by its rate, not a flag."""
+def test_a_node_collar_is_built_and_runs_as_lowered():
+    """A line with room for a real-space collar: its rate crosses as the node rate."""
     space = LineGrid(300e-6, 32, collar_fraction=1.5)
     problem, request = _assembled_with(
-        "line", space, spatial_absorber=SpatialAbsorber()
+        "line", space, steps=40, spatial_absorber=SpatialAbsorber()
     )
     geometry = problem.transform.geometry
     assert geometry is not None
@@ -791,10 +820,9 @@ def test_a_node_collar_is_refused_as_lowered_by_its_first_node():
     assert np.any(rate > 0.0)
     native = _lowered(problem, request)
     assert np.array_equal(native.crystal.node_rate, rate)
-    first = int(np.flatnonzero(rate)[0])
-    expected = f"a node collar (crystal.node_rate[{first}] = {g(rate[first])})"
-    with pytest.raises(ValueError, match=re.escape(expected)):
-        _core.Workspace(native)
+    assert native.absorber.in_stage and not native.crystal.temporal_in_stage
+    _admitted_by_the_checks(native)
+    _runs(problem, request)
 
 
 # -- the absorber group's own checks ---------------------------------------------------
@@ -846,15 +874,15 @@ def test_the_lowering_marks_an_in_stage_temporal_absorber(config: str, in_stage:
         _admitted_by_the_checks(native)
 
 
-@pytest.mark.parametrize(
-    "config", ["collar + temporal in-stage", "collar + temporal split"]
-)
-def test_a_collar_beside_a_temporal_absorber_is_consistent(config: str):
-    """Both combined configurations pass every consistency check of the group and
-    stop at the refusal of a feature the route does not run yet, not at a "needs"."""
-    native = _lowered(*_absorbing(config))
+def test_a_collar_beside_a_temporal_absorber_is_consistent():
+    """Both combined configurations pass every consistency check of the group: the
+    in-stage one is built, the split one stops at the refusal of the split step, a
+    feature the route does not run yet, and not at a "needs"."""
+    _admitted_by_the_checks(_lowered(*_absorbing("collar + temporal in-stage")))
+    native = _lowered(*_absorbing("collar + temporal split"))
     with pytest.raises(
-        ValueError, match="the native crystal route does not run"
+        ValueError,
+        match=re.escape("a split-step absorber (absorber.split_step = true)"),
     ) as caught:
         _core.Workspace(native)
     assert "needs" not in str(caught.value)
