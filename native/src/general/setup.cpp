@@ -249,7 +249,9 @@ void GeneralWorkspace::allocate() {
                                 fine_spectrum_size());
   if (!problem_.has_transverse_grid() && problem_.dims.n_omega != fine_spectrum_size())
     fine_gaps_ = IndexView("solprop_native.fft.fine_gaps", 3 * fine_gap_runs().size());
-  if (problem_.has_transverse_grid() && problem_.dims.n_omega != fine_spectrum_size()) {
+  // The separable stage's gaps; the crystal route's node pass holds its own.
+  if (problem_.has_transverse_grid() && !problem_.crystal.enabled &&
+      problem_.dims.n_omega != fine_spectrum_size()) {
     std::vector<std::size_t> bins;
     for (const auto& [bin, length] : fine_gap_runs())
       for (std::size_t offset = 0; offset < length; ++offset)
@@ -1239,8 +1241,9 @@ void GeneralWorkspace::allocate_crystal() {
 
 // D and the prefactor, and the sample mask M as a row per column, column c taking its
 // transverse column's row c / 2 (both branches together, solprop's
-// `apply_sample_mask`). The node pass holds its own copies of the tables, so the host's
-// largest arrays, which nothing reads again, are released.
+// `apply_sample_mask`). The node pass holds its own copies of the tables and factors,
+// so the host's arrays that nothing reads again are released: all but the column
+// weights, kept for the route's statistics (counted in `crystal_tables`).
 void GeneralWorkspace::upload_crystal() {
   auto& crystal = problem_.crystal;
   copy_vector(execution_space_, crystal_phi_, crystal.phi);
@@ -1258,6 +1261,8 @@ void GeneralWorkspace::upload_crystal() {
   std::vector<Complex>().swap(crystal.phi);
   std::vector<Complex>().swap(crystal.prefactor);
   std::vector<unsigned char>().swap(crystal.admitted);
+  std::vector<double>().swap(crystal.d_lab);
+  std::vector<double>().swap(crystal.node_rate);
 }
 
 void GeneralWorkspace::upload() {
@@ -1938,6 +1943,11 @@ std::map<std::string, std::size_t> GeneralWorkspace::memory_ledger() const {
                    ? general_->dispersive()->memory_ledger()
                    : DispersiveResponse::empty_ledger());
   ledger.merge(crystal_ ? crystal_->memory_ledger() : CrystalSource::empty_ledger());
+  // The crystal route's tables include the host's column weights (8 B a transverse
+  // column), the one crystal array kept after upload (`upload_crystal`), as the
+  // reference's `crystal_tables` counts its column weights.
+  if (crystal_)
+    ledger["crystal_tables"] += reserved(problem_.crystal.column_weight);
   // The crystal route's operator D and its prefactor row (solprop's
   // `crystal_operator` and `crystal_prefactor`); its sample mask is a row of `masks`.
   ledger.emplace("crystal_operator", bytes(crystal_phi_));
@@ -2065,11 +2075,11 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
                     problem_.plasma.rate_coefficients,
                     problem_.plasma.channel_parameters,
                     problem_.plasma.channel_coefficients) +
-           // solprop SEP 8: the crystal route's small tables, kept after upload.
+           // solprop SEP 8: the crystal route's tables, released at upload (zero
+           // here); the column weights it keeps are counted in `crystal_tables`.
            reserved(problem_.crystal.field_map, problem_.crystal.phi,
                     problem_.crystal.prefactor, problem_.crystal.admitted,
-                    problem_.crystal.d_lab, problem_.crystal.column_weight,
-                    problem_.crystal.node_rate) +
+                    problem_.crystal.d_lab, problem_.crystal.node_rate) +
            reserved(problem_.raman.undamped, problem_.raman.tensor_weights,
                     problem_.raman.row_component, problem_.raman.component_fraction) +
            reserved(problem_.general.synthesis, problem_.general.projection,

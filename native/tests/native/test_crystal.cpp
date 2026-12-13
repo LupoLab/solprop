@@ -863,7 +863,10 @@ TEST(Crystal, TheLedgerRowsAreTheAllocatedViews) {
   EXPECT_EQ(ledger.at("crystal_tables"),
             (problem.crystal.field_map.size() + shape.n_to) * sizeof(double) +
                 (n_omega + gaps) * sizeof(std::size_t));
-  EXPECT_EQ(ledger.size(), 3U);
+  // No absorber: no branch volumes and no split rows.
+  EXPECT_EQ(ledger.at("crystal_absorber"), 0U);
+  EXPECT_EQ(ledger.at("crystal_split_rows"), 0U);
+  EXPECT_EQ(ledger.size(), 5U);
   for (const auto& [row, bytes] : native::CrystalSource::empty_ledger()) {
     EXPECT_EQ(bytes, 0U);
     EXPECT_TRUE(ledger.contains(row)) << row;
@@ -1957,6 +1960,138 @@ TEST(Crystal, ASplitOnACroppedCoarseSpectrumIsRefusedByName) {
   } catch (const std::length_error& error) {
     EXPECT_NE(std::string(error.what()).find("crystal split rows"), std::string::npos)
         << error.what();
+  }
+}
+
+// The scratch's bytes are refused by name from the extents alone: a field map of
+// 6 n_nodes n_omega doubles that a vector can hold leaves the scratch's padded volumes
+// inside a size_t, so the rule is checked before the tables are read. No assembled
+// problem can reach it (the workspace's checks need the field map at its extent
+// first): the extents are set on a hand-built problem.
+TEST(Crystal, AScratchTooLargeIsRefusedByName) {
+  const Shape shape{.n_x = 3, .n_y = 2, .n_t = 8, .n_to = 16, .chunk = 4};
+  auto huge = crystal_problem(shape, Tensor{}, 0.0);
+  // 2^57 nodes and five bins: a padded volume of 5 * 2^57 + 4 values.
+  huge.spatial.n_x = std::size_t{1} << 31U;
+  huge.spatial.n_y = std::size_t{1} << 26U;
+  const std::size_t nodes = std::size_t{1} << 57U;
+  huge.dims.n_modes = nodes;
+  huge.dims.n_nodes = nodes;
+  const auto volume = nodes * huge.dims.n_omega;
+  const auto limit = std::numeric_limits<std::size_t>::max();
+  // Premises: the three padded volumes overflow a size_t of bytes, and their field
+  // map could not be held, so behind its check the rule could not fire.
+  ASSERT_EQ(huge.dims.n_omega, 5U);
+  ASSERT_GT(volume + 4, limit / (3 * sizeof(Complex)));
+  ASSERT_GT(volume, std::vector<double>().max_size() / 6);
+  try {
+    native::require_crystal_source(huge);
+    ADD_FAILURE() << "no refusal of the scratch";
+  } catch (const std::length_error& error) {
+    EXPECT_NE(std::string(error.what()).find("crystal scratch"), std::string::npos)
+        << error.what();
+  }
+  EXPECT_THROW(native::CrystalSource{huge}, std::length_error);
+}
+
+// Every View the source allocates at construction is in a ledger row, at the bytes of
+// each row's own formula, by absorber configuration; planning adds no row. On a host
+// build planning allocates no View: the FFTW plans' memory is the process heap's,
+// which the workspace counts as its plans' heap growth. On a device the row plans'
+// work rows (`RealRowPlan`) and the transverse work area are allocated in `plan`,
+// counted as the workspace's plans' device growth: listed, not asserted. A device's
+// host mirrors of the uploaded tables (`_mirror`) are freed at construction.
+TEST(Crystal, TheLedgerRowsAreEveryViewTheSourceAllocates) {
+  const Shape grid{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  const Shape plane{.n_t = 16, .n_to = 32, .chunk = 1};
+  const auto fine = varying_rate(grid.n_to, 1.0);
+  const auto coarse = varying_rate(grid.n_t, 1.0);
+  std::vector<double> node_rate(108, 0.0);
+  node_rate[17] = 2.0;
+  struct Case {
+    const char* name;
+    native::Problem problem;
+    bool collar, temporal, split;
+  };
+  const auto make = [](const char* label, native::Problem built, const bool collared,
+                       const bool timed, const bool after_step) {
+    return Case{.name = label,
+                .problem = std::move(built),
+                .collar = collared,
+                .temporal = timed,
+                .split = after_step};
+  };
+  const std::array cases{
+      make("plain", crystal_problem(grid, Tensor{}, 0.0), false, false, false),
+      make("temporal in-stage", absorbing_problem(grid, fine, true, {}), false, true,
+           false),
+      make("collar", absorbing_problem(grid, {}, false, node_rate), true, false, false),
+      make("collar + temporal in-stage", absorbing_problem(grid, fine, true, node_rate),
+           true, true, false),
+      make("split", split_problem(grid, coarse), false, false, true),
+      make("collar + split", split_problem(grid, coarse, node_rate), true, false, true),
+      make("plane wave temporal in-stage",
+           absorbing_problem(plane, varying_rate(plane.n_to, 1.0), true, {0.0}), false,
+           true, false),
+      make("plane wave split", split_problem(plane, varying_rate(plane.n_t, 1.0)),
+           false, false, true),
+  };
+  for (const auto& [name, problem, collar, temporal, split] : cases) {
+    SCOPED_TRACE(name);
+    const auto nodes = problem.dims.n_nodes;
+    const auto chunk = problem.dims.node_chunk;
+    const auto n_t = problem.dims.n_t;
+    const auto n_to = problem.dims.n_to;
+    const auto n_omega = problem.dims.n_omega;
+    // Premise: a short last chunk off the plane wave.
+    if (nodes > 1)
+      ASSERT_NE(nodes % chunk, 0U);
+    const auto stride = (nodes * n_omega + 3) / 4 * 4;
+    const auto gaps = n_to / 2 + 1 - n_omega;
+    const std::map<std::string, std::size_t> expected{
+        {"crystal_scratch", 3 * stride * 16},
+        {"crystal_node_buffers", 3 * chunk * ((n_to / 2 + 1) * 16 + n_to * 8)},
+        {"crystal_tables",
+         8 * (problem.crystal.field_map.size() + n_to + n_omega + gaps +
+              (temporal ? n_to : 0) + (collar ? nodes : 0) + (split ? 2 * n_t : 0))},
+        {"crystal_absorber", collar || temporal || split ? 2 * stride * 16 : 0},
+        {"crystal_split_rows", split ? 2 * chunk * ((n_t / 2 + 1) * 16 + n_t * 8) : 0},
+    };
+    std::size_t constructed = 0;
+    std::map<std::string, std::size_t> ledger;
+    {
+      ToolCapture capture;
+      native::CrystalSource source(problem);
+      Kokkos::fence();
+      // The source's own Views; an execution-space instance's thread scratch
+      // (`Kokkos::OpenMP::scratch_mem`) is the runtime's, sized for its launches.
+      for (const auto& [label, bytes] : allocated)
+        if (label.starts_with("solprop_native.") && !label.ends_with("_mirror"))
+          constructed += bytes;
+      const auto listed = allocation_list();
+      ledger = source.memory_ledger();
+      EXPECT_EQ(ledger, expected);
+      std::size_t total = 0;
+      for (const auto& [row, bytes] : ledger)
+        total += bytes;
+      EXPECT_EQ(constructed, total) << listed;
+      allocated.clear();
+      source.plan();
+      Kokkos::fence();
+      // Every View planning allocates but a thread scratch of the runtime's.
+      std::size_t planned = 0;
+      for (const auto& [label, bytes] : allocated)
+        if (label != "Kokkos::OpenMP::scratch_mem")
+          planned += bytes;
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+      std::cout << "[ measured ] " << name << ": plan-time device Views " << planned
+                << " B\n"
+                << allocation_list();
+#else
+      EXPECT_EQ(planned, 0U) << allocation_list();
+#endif
+      EXPECT_EQ(source.memory_ledger(), ledger);
+    }
   }
 }
 

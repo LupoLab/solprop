@@ -70,12 +70,12 @@ inline constexpr std::size_t crystal_component_alignment = 4;
  * Called by the constructor before any allocation: the group enabled on a field grid,
  * the transverse extents, the node chunk; under the split step an even `n_t` with
  * `n_omega = n_t / 2 + 1` (its pack fills the whole coarse spectrum from the stored
- * bins), an `absorber.coarse` of `n_t` finite values and the bytes of its rows; the
- * bytes of the absorber volumes (under either absorber scheme), the crop, the time
- * window and the tables at their extents, finite; and the in-stage absorbers' rates the
- * constructor reads: `node_rate` empty or one finite value a node, an in-stage temporal
- * absorber's `absorber.fine` of `n_to` finite values, and `absorber.in_stage` beside
- * either in-stage absorber.
+ * bins), an `absorber.coarse` of `n_t` finite values and the bytes of its rows; from
+ * the extents alone, the bytes of the scratch and of the absorber volumes (under either
+ * absorber scheme); the crop, the time window and the tables at their extents, finite;
+ * and the in-stage absorbers' rates the constructor reads: `node_rate` empty or one
+ * finite value a node, an in-stage temporal absorber's `absorber.fine` of `n_to` finite
+ * values, and `absorber.in_stage` beside either in-stage absorber.
  */
 void require_crystal_source(const Problem& problem);
 
@@ -458,10 +458,11 @@ public:
   [[nodiscard]] const ComplexView2& node_spectrum() const noexcept { return spectrum_; }
 
   /** Persistent allocations made at construction, by row: `crystal_scratch`,
-      `crystal_node_buffers`, `crystal_tables`; bytes. Plan-time memory (the plans and
-      a device's transverse work area) is not among them, and neither yet are the
-      absorber volumes and the absorbers' field factors, which have no row of their
-      own. */
+      `crystal_node_buffers`, `crystal_tables` (with the absorbers' factors and the
+      split's rate and factor), `crystal_absorber` (the two branch volumes) and
+      `crystal_split_rows`; bytes. Plan-time memory (the plans, a device's transverse
+      work area and its row plans' work rows) is not among them: the workspace counts
+      it as its plans' growth. */
   [[nodiscard]] std::map<std::string, std::size_t> memory_ledger() const;
   /** The same rows, all zero, for a problem that does not take the route. */
   [[nodiscard]] static std::map<std::string, std::size_t> empty_ledger();

@@ -475,7 +475,7 @@ def _lower(
     _lower_dispersive(native, problem)
     _lower_profile(native, problem)
     _lower_flux(native, problem, request.observation.stats)
-    _lower_crystal(problem, plan, native)
+    _lower_crystal(problem, native)
     if plan.setup is not None:
         # The set-once data, each part read through its record's table (SEP 52).
         held: Any = native
@@ -552,9 +552,7 @@ def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | N
     return None
 
 
-def _lower_crystal(
-    problem: PropagationProblem, plan: _LowerPlan, lowered: _core.Problem
-) -> None:
+def _lower_crystal(problem: PropagationProblem, lowered: _core.Problem) -> None:
     """Fill the crystal route's group from its tables, nothing on another route.
 
     solprop SEP 8 sections 6.4 and 6.7: the field map, the sample mask, the laboratory
@@ -568,7 +566,6 @@ def _lower_crystal(
     not finite, or whose rows differ as values (a zero of either sign is one value), is
     refused by name.
     """
-    del plan
     route = problem.route
     if not isinstance(route, CrystalRoute):
         return

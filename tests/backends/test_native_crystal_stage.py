@@ -435,40 +435,151 @@ def test_the_recycled_stage_is_the_one_it_replaces(record_property):
 # -- the memory ledger ----------------------------------------------------------------
 
 
-def test_the_ledger_holds_the_route_s_allocations():
-    """The node pass's rows, D and the prefactor, at the bytes the views hold."""
+def _row(row_id: str) -> Row:
+    """The crystal row `row_id`, with or without an absorber."""
     (row,) = [
         one
-        for one in crystal_rows.base_rows()
-        if one.id == "crystal cartesian 9x12 chi2 n_to/n_t 2"
+        for one in (
+            *crystal_rows.base_rows(),
+            *crystal_rows.in_stage_rows(),
+            *crystal_rows.split_rows(),
+        )
+        if one.id == row_id
     ]
-    built = row.build()
+    return row
+
+
+def crystal_ledger(built: Built, chunk: int, *, device: bool = False) -> dict[str, int]:
+    """The crystal route's rows of native's ledger, bytes, from the problem's extents.
+
+    Written from the allocations the route makes, not read from native: the three
+    padded component volumes (``stride``: the samples rounded up to four complex
+    values, 64 B); the node pass's rows, ``3 chunk`` of ``n_to / 2 + 1`` complex and
+    ``n_to`` real values; the tables (the field map, the fine window, the crop and the
+    fine bins outside it as 8-byte indices, the host's column weights), with the
+    in-stage temporal factor (``n_to``), the collar's (``n_nodes``) and the split's
+    rate and factor (``n_t`` each), each when it acts; the two branch volumes under an
+    in-stage absorber or the split; the split's own rows, ``2 chunk`` of
+    ``n_t / 2 + 1`` complex and ``n_t`` real values. Beside them the workspace's
+    temporal rates as lowered: ``absorber.fine`` (``n_to``) under an in-stage absorber
+    and ``absorber.coarse`` (``n_t``) beside a temporal absorber under either scheme;
+    a device build holds its own split factor (``n_t``) as well. There is no
+    projection row (the reference holds 32 B a sample in ``crystal_projection``): the
+    projection is formed in the stage's finish.
+    """
+    problem = built.problem
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    n_modes, n_pol, n_omega = problem.shape
+    n_t, n_to = problem.grids.n_t, problem.grids.n_to
+    geometry = problem.transform.geometry
+    collar = geometry is not None and bool(np.any(geometry.absorber_rate))
+    responses = problem.responses
+    temporal = responses.temporal_absorber is not None
+    in_stage = temporal and responses.absorber_scheme == "nonlinear"
+    split = temporal and responses.absorber_scheme == "split_step"
+    stride = -(-n_modes * n_omega // 4) * 4
+    gaps = n_to // 2 + 1 - n_omega
+    tables = (
+        8 * (route.tables.field_map.size + n_to + n_omega + gaps + n_modes)
+        + (8 * n_to if in_stage else 0)
+        + (8 * n_modes if collar else 0)
+        + (16 * n_t if split else 0)
+    )
+    return {
+        "crystal_scratch": 3 * stride * 16,
+        "crystal_node_buffers": 3 * chunk * ((n_to // 2 + 1) * 16 + n_to * 8),
+        "crystal_tables": tables,
+        "crystal_absorber": 2 * stride * 16 if collar or in_stage or split else 0,
+        "crystal_split_rows": (
+            2 * chunk * ((n_t // 2 + 1) * 16 + n_t * 8) if split else 0
+        ),
+        "crystal_operator": n_modes * n_pol * n_omega * 16,
+        "crystal_prefactor": n_omega * 16,
+        "absorber_rates": (8 * n_to if collar or in_stage else 0)
+        + (8 * n_t if temporal else 0)
+        + (8 * n_t if split and device else 0),
+        # The separable stage's gaps are not allocated: the node pass holds its own.
+        "fine_gaps": 0,
+    }
+
+
+LEDGER_CASES = {
+    "9x12 no absorber": "crystal cartesian 9x12 chi2 n_to/n_t 2",
+    "9x12 temporal in-stage": "crystal cartesian 9x12 temporal in-stage",
+    "9x12 split": "crystal cartesian 9x12 temporal split",
+    "line no absorber": "crystal line chi2 n_to/n_t 2",
+    "line temporal in-stage": "crystal line temporal in-stage",
+    "line collar": "crystal line collar",
+    "line collar + temporal in-stage": "crystal line collar + temporal in-stage",
+    "line split": "crystal line temporal split",
+    "line collar + split": "crystal line collar + temporal split",
+    "plane wave no absorber": "crystal plane wave chi2 n_to/n_t 2",
+    "plane wave temporal in-stage": "crystal plane wave temporal in-stage",
+    "plane wave split": "crystal plane wave temporal split",
+}
+"""Each absorber configuration's row: on the 9 x 12 plane where the catalogue has
+one, on the line otherwise and beside it, and on the plane wave under both schemes."""
+
+
+def _ledger_param(name: str):
+    marks = [pytest.mark.medium] if name.startswith("9x12") else []
+    return pytest.param(LEDGER_CASES[name], id=name, marks=marks)
+
+
+LEDGER_PARAMS = [_ledger_param(name) for name in LEDGER_CASES]
+"""The ledger's configurations, the 9 x 12 plane's medium as its rows are."""
+
+
+@pytest.mark.parametrize("row_id", LEDGER_PARAMS)
+def test_the_ledger_holds_the_absorber_s_allocations(row_id: str):
+    """Every crystal row at its bytes, by configuration, and the rates the workspace
+    still holds (:func:`crystal_ledger`).
+
+    The collar's factor is a table row of its own only when a rate is not zero; the
+    split's rows and its rate and factor only under ``"split_step"``; the branch
+    volumes under either. The node pass's rows are the same with every absorber:
+    the in-stage temporal pair runs on their leading rows.
+    """
+    built = _row(row_id).build()
+    problem = built.problem
+    native = _native(built)
+    try:
+        ledger = native.memory_ledger()
+        chunk = native.metadata()["node_chunk"]
+    finally:
+        native.close()
+    assert isinstance(chunk, int)
+    n_modes, _, n_omega = problem.shape
+    # Premises: the node chunk the route runs, with a remainder off the plane wave,
+    # and a fine spectrum wider than the stored one.
+    if problem.transform.geometry is None:
+        assert n_modes == 1 and chunk == 1
+    else:
+        assert chunk == crystal_rows.NODE_CHUNK and n_modes % chunk != 0
+    assert problem.grids.n_to // 2 + 1 > n_omega
+    expected = crystal_ledger(built, chunk)
+    assert {name: ledger[name] for name in expected} == expected
+
+
+def test_the_ledger_holds_the_route_s_allocations():
+    """The node pass's rows, D and the prefactor, at the bytes the views hold; the
+    workspace's own buffers the route does not read are not allocated."""
+    built = _row("crystal cartesian 9x12 chi2 n_to/n_t 2").build()
     problem = built.problem
     native = _native(built)
     try:
         ledger = native.memory_ledger()
     finally:
         native.close()
-    n_modes, n_pol, n_omega = problem.shape
+    n_modes, _, n_omega = problem.shape
     n_to = problem.grids.n_to
     chunk = crystal_rows.NODE_CHUNK
-    route = problem.route
-    assert isinstance(route, CrystalRoute)
     # Premise: a chunk that leaves a remainder, and a grid whose fine spectrum is wider
-    # than the stored one.
+    # than the stored one, whose gaps the separable stage would hold.
     assert n_modes % chunk != 0 and n_to // 2 + 1 > n_omega
-    stride = -(-n_modes * n_omega // 4) * 4
-    gaps = n_to // 2 + 1 - n_omega
-    assert ledger["crystal_scratch"] == 3 * stride * 16
-    assert ledger["crystal_node_buffers"] == 3 * chunk * (
-        (n_to // 2 + 1) * 16 + n_to * 8
-    )
-    assert (
-        ledger["crystal_tables"]
-        == (route.tables.field_map.size + n_to) * 8 + (n_omega + gaps) * 8
-    )
-    assert ledger["crystal_operator"] == n_modes * n_pol * n_omega * 16
-    assert ledger["crystal_prefactor"] == n_omega * 16
+    expected = crystal_ledger(built, chunk)
+    assert {name: ledger[name] for name in expected} == expected
     # The two-branch scratch and the statistics weight are not allocated, nor the
     # workspace's own chunk-sized temporal rows and spectra: the node pass holds its
     # own (``crystal_node_buffers``).
@@ -500,10 +611,12 @@ def test_the_crystal_rows_are_zero_on_another_route(capillary_problem, field_gri
         "crystal_scratch",
         "crystal_node_buffers",
         "crystal_tables",
+        "crystal_absorber",
+        "crystal_split_rows",
         "crystal_operator",
         "crystal_prefactor",
     )
-    assert all(ledger[name] == 0 for name in rows)
+    assert {name: ledger[name] for name in rows} == dict.fromkeys(rows, 0)
 
 
 # -- the refusals: the backend, in the user's terms ------------------------------------

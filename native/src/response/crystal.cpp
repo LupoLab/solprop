@@ -13,6 +13,8 @@
 
 #include "solprop_native/response/crystal.hpp"
 
+// The free route's traversals, private to the general unit (no public include path
+// holds them); the node pass moves the scratch as that route moves its own.
 #include "../general/traversal.hpp"
 #include "solprop_native/runtime/launch.hpp"
 #include "solprop_native/runtime/refuse.hpp"
@@ -107,16 +109,20 @@ void require_crystal_source(const Problem& problem) {
     require_allocation(checked_product(split_rows, n_t, "crystal split rows"),
                        sizeof(double), "crystal split rows");
   }
-  // The absorber volumes: the scratch's rule (below), two volumes more. Checked from
-  // the extents alone, before the tables' sizes are read.
-  if (absorber.in_stage || absorber.split_step) {
-    const auto volume = checked_product(nodes, n_omega, "crystal absorber volumes");
-    const auto padded =
-        checked_sum(volume, crystal_component_alignment, "crystal absorber volumes");
+  // The scratch, padded per component, checked from the extents alone, before the
+  // tables' sizes are read: behind the field map's check it could never fire, since a
+  // field map of 6 n_nodes n_omega doubles that a vector can hold leaves the scratch's
+  // 48 (n_nodes n_omega + 4) bytes inside a size_t.
+  const auto volume = checked_product(nodes, n_omega, "crystal scratch");
+  const auto padded =
+      checked_sum(volume, crystal_component_alignment, "crystal scratch");
+  require_allocation(checked_product(padded, crystal_components, "crystal scratch"),
+                     sizeof(Complex), "crystal scratch");
+  // The absorber volumes: the scratch's rule, two volumes more.
+  if (absorber.in_stage || absorber.split_step)
     require_allocation(checked_product(padded, crystal_components + crystal_branches,
                                        "crystal absorber volumes"),
                        sizeof(Complex), "crystal absorber volumes");
-  }
   // A field grid's coarse bins are the leading bins of the fine one-sided spectrum
   // (solprop `fourier.crop_index`): the only crop the pass is built and tested for.
   const auto& crop = problem.grid.crop_index;
@@ -163,12 +169,7 @@ void require_crystal_source(const Problem& problem) {
            "crystal.temporal_in_stage = ",
            crystal.temporal_in_stage ? "true" : "false",
            ", a non-zero crystal.node_rate: ", collared ? "yes" : "no");
-  // The scratch, padded per component, and the chunk's rows.
-  const auto volume = checked_product(nodes, n_omega, "crystal scratch");
-  const auto padded =
-      checked_sum(volume, crystal_component_alignment, "crystal scratch");
-  require_allocation(checked_product(padded, crystal_components, "crystal scratch"),
-                     sizeof(Complex), "crystal scratch");
+  // The chunk's rows.
   const auto rows = checked_product(problem.dims.node_chunk, crystal_components,
                                     "crystal chunk rows");
   require_allocation(checked_product(rows, n_to, "crystal chunk"), sizeof(Complex),
@@ -673,9 +674,8 @@ void CrystalSource::crop(const std::size_t first, const std::size_t count) {
 
 std::map<std::string, std::size_t> CrystalSource::empty_ledger() {
   return {
-      {"crystal_scratch", 0},
-      {"crystal_node_buffers", 0},
-      {"crystal_tables", 0},
+      {"crystal_scratch", 0},  {"crystal_node_buffers", 0}, {"crystal_tables", 0},
+      {"crystal_absorber", 0}, {"crystal_split_rows", 0},
   };
 }
 
@@ -688,10 +688,25 @@ std::map<std::string, std::size_t> CrystalSource::memory_ledger() const {
       // `plan` and is not counted here: it is plan-time device memory, which a caller
       // that plans inside its own measurement window counts there.
       {"crystal_scratch", scratch_.size() * complex_bytes},
+      // The node pass's rows; the in-stage temporal absorber's pair reuses their
+      // leading rows. A device's row plans allocate their work rows with the plan
+      // (`RealRowPlan`), counted as the workspace's plan growth, not here.
       {"crystal_node_buffers",
        spectrum_.size() * complex_bytes + time_.size() * real_bytes},
-      {"crystal_tables", (field_map_.size() + time_window_.size()) * real_bytes +
-                             (crop_.size() + gaps_.size()) * index_bytes},
+      // The field map, window, crop and gaps; the absorbers' factors, the temporal
+      // one's (n_to) and the collar's (n_nodes), each when it acts; the split's rate
+      // and factor (n_t each).
+      {"crystal_tables",
+       (field_map_.size() + time_window_.size() + temporal_factor_.size() +
+        collar_factor_.size() + split_rate_.size() + split_factor_.size()) *
+               real_bytes +
+           (crop_.size() + gaps_.size()) * index_bytes},
+      // The two branch volumes, padded as the scratch's, held under an in-stage
+      // absorber or the split step.
+      {"crystal_absorber", absorber_.size() * complex_bytes},
+      // The split's own rows, `(2 * chunk, n_t / 2 + 1)` and `(2 * chunk, n_t)`.
+      {"crystal_split_rows",
+       split_spectrum_.size() * complex_bytes + split_time_.size() * real_bytes},
   };
 }
 

@@ -13,6 +13,8 @@
 //   trial_low_storage.inc  the low-storage RK4IP march (SEP 24)
 //   trial_adams.inc        the Adams history and trials, and the RK dense output
 //   trial_separable.inc    the separable geometries' stage path
+//   trial_crystal.inc      the crystal route's stage, its in-stage absorbers' input
+//                          and finish, and its split step (solprop SEP 8)
 //   trial_stage.inc        the stage's orchestration and the synthesis
 //   trial_response.inc     response dispatch, band plasma, Raman, envelope plasma
 //   trial_finish.inc       transforms, projection, absorber, finishes, quadrature, mask

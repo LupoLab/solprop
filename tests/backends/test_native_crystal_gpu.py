@@ -34,6 +34,11 @@ import pytest
 import parity_ladder
 from backends import crystal_rows
 from backends.crystal_cases import CrystalVariant
+from backends.test_native_crystal_stage import (
+    LEDGER_CASES,
+    _row,  # pyright: ignore[reportPrivateUsage]
+    crystal_ledger,
+)
 from bounds import device_backend
 from parity_ladder import Built, Reading, Row
 
@@ -136,3 +141,40 @@ def test_every_rung_agrees_with_the_reference_on_a_device(
     monkeypatch.setattr(parity_ladder, "Reading", _printed(row.id, record_property))
     readings = parity_ladder.check(solprop_native.NativeBackend, row)
     assert {reading.rung for reading in readings} == set(row.rungs)
+
+
+@pytest.mark.parametrize(
+    "row_id", [pytest.param(v, id=k) for k, v in LEDGER_CASES.items()]
+)
+def test_the_ledger_holds_the_absorber_s_allocations_on_a_device(
+    row_id: str, crystal_on_device: None
+) -> None:
+    """The crystal rows of the ledger on a device, as on a CPU build but one row.
+
+    The workspace holds a split factor of its own (``n_t``) on a device build, which
+    its own split step reads and the route's does not: ``absorber_rates`` grows by
+    8 n_t bytes under the split. The row plans' work rows and the transverse work
+    area are the plans' device growth (``fft_plan_device_growth``), not a crystal
+    row.
+    """
+    del crystal_on_device
+    built = _row(row_id).build()
+    backend = solprop_native.NativeBackend(
+        built.problem, built.run_request, grid=built.grid, options=built.options
+    )
+    try:
+        ledger = backend.memory_ledger()
+        chunk = backend.metadata()["node_chunk"]
+    finally:
+        backend.close()
+    assert isinstance(chunk, int)
+    if built.problem.transform.geometry is None:
+        assert chunk == 1
+    else:
+        assert chunk == crystal_rows.NODE_CHUNK
+    expected = crystal_ledger(built, chunk, device=True)
+    print(  # noqa: T201 - the device's record
+        f"{row_id} | crystal ledger {expected}, plan device growth "
+        f"{ledger['fft_plan_device_growth']} B"
+    )
+    assert {name: ledger[name] for name in expected} == expected
