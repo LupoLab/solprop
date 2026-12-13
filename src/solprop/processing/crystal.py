@@ -21,8 +21,8 @@ read it:
 - :func:`laboratory_field`: ``E = F_E a`` per column at a saved plane, V/m;
 - :func:`branch_amplitudes`: the stored amplitudes at a saved plane, V/m;
 - :func:`crystal_statistic`: a statistic the run stored, against ``z``;
-- :func:`requested_frame_wavelength`: an envelope run's carrier as it was requested,
-  before the run moved it onto the frequency lattice.
+- :func:`requested_frame_wavelength`: the wavelength an envelope run's frame was
+  built at, to pass as the frame when the run is rebuilt from its file's grid.
 
 The readers take a run on a field grid and one on an envelope grid alike. On a field
 grid the frequency bins are the one-sided axis ``k domega``; on an envelope grid they
@@ -564,15 +564,22 @@ def crystal_statistic(
 
 
 def requested_frame_wavelength(record: Mapping[str, object]) -> float | None:
-    """Return the carrier wavelength an envelope run asked for, or None.
+    """Return the wavelength an envelope run's branch frame was built at, or None.
 
     A run on an envelope grid moves its carrier onto the frequency lattice before it
     starts, so the grid its file records, and every grid rebuilt from it, has the
-    moved carrier. A crystal frame left to its default takes the grid's carrier, so
-    a run rebuilt from the file's grid with the default frame would be framed at the
-    moved carrier, not at the one the file's run was framed at. To rebuild that run,
-    pass ``frame=CrystalFrame.branch(label, wavelength=w)`` with ``w`` this
-    function's value: the record's ``carrier/requested_reference_wavelength``.
+    moved carrier. A crystal frame left to its default takes the requested carrier,
+    and the grid read back is already on the lattice, so a run rebuilt from the
+    file's grid with the default frame would be framed at the moved carrier. To
+    rebuild the file's run, pass ``frame=CrystalFrame.branch(label,
+    wavelength=w, plane_normal_axis=axis)`` with ``w`` this function's value and
+    ``label`` and ``axis`` the record's ``frame/label`` and
+    ``frame/plane_normal_axis``. The value is the record's ``frame/wavelength``:
+    the frame the run was built with, the requested carrier's when the frame was
+    left to its default and the given one's otherwise. A run rebuilt this way
+    records the same frame, so the value holds for every file in a chain of
+    rebuilds; the record's ``carrier/requested_reference_wavelength`` does not,
+    since it is the reference wavelength of the grid that run was built from.
 
     Parameters
     ----------
@@ -582,18 +589,17 @@ def requested_frame_wavelength(record: Mapping[str, object]) -> float | None:
     Returns
     -------
     float or None
-        The requested carrier's vacuum wavelength, m; ``None`` for a run on a field
-        grid, which has no carrier.
+        The branch frame's vacuum wavelength, m; ``None`` for a run on a field grid,
+        whose carrier is not moved: its frame's default is the grid's own.
 
     Raises
     ------
     solprop.exceptions.OutputError
-        If the record's ``carrier`` is not a mapping holding a finite, positive
-        ``requested_reference_wavelength``; or if the record is an envelope run's
-        (its ``synthesis`` holds the carrier ``omega0``) without a ``carrier``
-        group, which does not say which carrier was requested: a record written
-        without one, as on an envelope grid off the frequency lattice, which is
-        not moved and whose carrier is then the grid's own ``reference_wavelength``.
+        If the record is an envelope run's (it holds a ``carrier`` group, or its
+        ``synthesis`` holds the carrier ``omega0``) and its ``frame`` is a direct
+        one (a ``group_delay`` and no wavelength), which a rebuild passes as
+        ``CrystalFrame.direct(group_delay)``; or if its ``frame`` is not a mapping
+        holding a finite, positive ``wavelength`` or a ``group_delay``.
 
     Examples
     --------
@@ -602,28 +608,19 @@ def requested_frame_wavelength(record: Mapping[str, object]) -> float | None:
     >>> record = example_crystal_output().metadata.crystal  # a field-grid run
     >>> print(requested_frame_wavelength(record))
     None
-    >>> requested_frame_wavelength({"carrier": {
-    ...     "requested_reference_wavelength": 1.03e-6}})
+    >>> requested_frame_wavelength({
+    ...     "carrier": {"requested_reference_wavelength": 1.0364e-6},
+    ...     "frame": {"label": "ordinary", "wavelength": 1.03e-6}})
     1.03e-06
     """
-    if "carrier" not in record:
-        synthesis = record.get("synthesis")
-        if isinstance(synthesis, Mapping) and "omega0" in synthesis:
-            msg = (
-                "the crystal record is an envelope run's (its synthesis holds the "
-                "carrier omega0) and has no carrier group, so it does not say which "
-                "carrier was requested: it was written without one, as on an "
-                "envelope grid off the frequency lattice, which is not moved; read "
-                "the carrier the run used from the grid record's reference_wavelength"
-            )
-            raise OutputError(msg)
-        return None
-    carrier = record["carrier"]
-    value = (
-        carrier.get("requested_reference_wavelength")
-        if isinstance(carrier, Mapping)
-        else None
+    synthesis = record.get("synthesis")
+    envelope = "carrier" in record or (
+        isinstance(synthesis, Mapping) and "omega0" in synthesis
     )
+    if not envelope:
+        return None
+    frame = record.get("frame")
+    value = frame.get("wavelength") if isinstance(frame, Mapping) else None
     if (
         isinstance(value, int | float)
         and not isinstance(value, bool)
@@ -631,9 +628,19 @@ def requested_frame_wavelength(record: Mapping[str, object]) -> float | None:
         and value > 0.0
     ):
         return float(value)
+    if value is None and isinstance(frame, Mapping):
+        delay = frame.get("group_delay")
+        if isinstance(delay, int | float) and not isinstance(delay, bool):
+            msg = (
+                "the envelope run's frame is a direct one, group_delay = "
+                f"{float(delay)!r} s/m, with no wavelength: rebuild it with "
+                "frame=CrystalFrame.direct(group_delay), which does not depend on "
+                "the grid's carrier"
+            )
+            raise OutputError(msg)
     msg = (
-        "the crystal record's entry 'carrier' must hold the requested carrier's "
-        "wavelength in m, finite and positive, as requested_reference_wavelength; "
-        f"got {carrier!r}"
+        "the crystal record's entry 'frame' must hold the branch frame's wavelength "
+        "in m, finite and positive, as wavelength, or a direct frame's group_delay; "
+        f"got {frame!r}"
     )
     raise OutputError(msg)

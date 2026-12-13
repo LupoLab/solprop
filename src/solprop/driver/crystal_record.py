@@ -583,9 +583,7 @@ def crystal_record(
         group; a field grid takes only ``None``, and so, in effect, does an envelope
         grid off the frequency lattice, whose carrier has no bin. An envelope grid
         on the lattice refuses ``None``: a record without the group would not say
-        which carrier was requested, and
-        :func:`solprop.processing.crystal.requested_frame_wavelength` refuses such
-        a record.
+        which carrier the run's grid was built from, nor whether it was moved.
 
     Returns
     -------

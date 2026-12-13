@@ -1043,19 +1043,26 @@ def test_readers_on_an_envelope_record(tmp_path):
     assert np.array_equal(laboratory_field(output, 0.0), sign * np.conj(expected))
     metadata = output.metadata
     assert metadata is not None and metadata.crystal is not None
+    # The reader gives the frame the run was built with, here given explicitly at
+    # another wavelength than the requested carrier, which the carrier group keeps.
     requested = requested_frame_wavelength(metadata.crystal)
-    assert requested == ODD_CARRIER
-    assert requested != case.carrier["reference_wavelength"]
-    assert requested == case.requested.reference_wavelength
+    assert requested == FRAME.wavelength
+    assert requested not in (ODD_CARRIER, case.carrier["reference_wavelength"])
+    carrier = metadata.crystal["carrier"]
+    assert isinstance(carrier, dict)
+    assert carrier["requested_reference_wavelength"] == ODD_CARRIER
+    assert ODD_CARRIER == case.requested.reference_wavelength
 
 
-def test_requested_frame_wavelength_refuses_an_envelope_record_without_carrier():
-    # An envelope record written without its carrier group does not say which
-    # carrier was requested: refused, not answered as a field grid's None.
+def test_requested_frame_wavelength_reads_the_frame_without_a_carrier_group():
+    # An envelope record written without its carrier group (a grid off the lattice,
+    # not moved) still holds its frame: the reader returns the frame's wavelength,
+    # not a field grid's None.
     record = envelope_record(envelope_case(ODD_CARRIER), carrier=None)
     assert "carrier" not in record
-    with pytest.raises(OutputError, match=r"envelope run's .* no carrier group"):
-        requested_frame_wavelength(record)
+    frame = record["frame"]
+    assert isinstance(frame, dict) and frame["wavelength"] is not None
+    assert requested_frame_wavelength(record) == frame["wavelength"]
 
 
 def test_requested_frame_wavelength_is_none_on_a_field_record(shared_runs):
@@ -1066,18 +1073,29 @@ def test_requested_frame_wavelength_is_none_on_a_field_record(shared_runs):
 
 
 @pytest.mark.parametrize(
-    "carrier",
+    "frame",
     [
         "1.03e-6",
-        {"reference_wavelength": 1.03e-6},
-        {"requested_reference_wavelength": math.nan},
-        {"requested_reference_wavelength": -1.03e-6},
-        {"requested_reference_wavelength": True},
+        {"label": "ordinary"},
+        {"label": "ordinary", "wavelength": math.nan},
+        {"label": "ordinary", "wavelength": -1.03e-6},
+        {"label": "ordinary", "wavelength": True},
     ],
 )
-def test_requested_frame_wavelength_refuses_a_malformed_carrier(carrier):
-    with pytest.raises(OutputError, match="requested_reference_wavelength"):
-        requested_frame_wavelength({"carrier": carrier})
+def test_requested_frame_wavelength_refuses_a_malformed_frame(frame):
+    record = {"carrier": {"requested_reference_wavelength": 1.03e-6}, "frame": frame}
+    with pytest.raises(OutputError, match="entry 'frame'"):
+        requested_frame_wavelength(record)
+
+
+def test_requested_frame_wavelength_refuses_a_direct_frame():
+    # A direct frame has no wavelength: the rebuild passes its group delay.
+    record = {
+        "carrier": {"requested_reference_wavelength": 1.03e-6},
+        "frame": {"label": None, "wavelength": None, "group_delay": 5.4e-9},
+    }
+    with pytest.raises(OutputError, match=r"CrystalFrame\.direct\(group_delay\)"):
+        requested_frame_wavelength(record)
 
 
 def test_rebuilt_field_map_refuses_an_envelope_record_in_another_order():

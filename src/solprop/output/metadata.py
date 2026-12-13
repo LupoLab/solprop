@@ -773,8 +773,10 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "carrier.requested_reference_wavelength": (
         "m",
-        "the vacuum wavelength of the carrier the run asked for, before it was "
-        "moved onto the frequency lattice",
+        "the reference wavelength of the grid the run was built from, before its "
+        "carrier was moved onto the frequency lattice; for a grid already on the "
+        "lattice, such as one read back from a file, that grid's own carrier, with "
+        "shift 0. The frame the run was built with is frame/wavelength",
     ),
     "carrier.reference_wavelength": (
         "m",

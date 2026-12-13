@@ -963,6 +963,73 @@ def test_rebuild_from_a_file_grid(tmp_path):
         assert np.array_equal(_read(part, key), _read(whole, key)), key
 
 
+def _rebuilt(path) -> Simulation:
+    """The run of `path`'s file rebuilt from its grid and frame, as the manual says.
+
+    In the dispersive crystal, so that the frame's wavelength changes the run.
+    """
+    with open_file(path) as handler:
+        metadata = handler.metadata
+    assert metadata is not None and metadata.crystal is not None
+    stored = metadata.crystal["frame"]
+    assert isinstance(stored, dict)
+    wavelength = requested_frame_wavelength(metadata.crystal)
+    assert wavelength is not None
+    frame = CrystalFrame.branch(
+        stored["label"],
+        wavelength=wavelength,
+        plane_normal_axis=stored["plane_normal_axis"],
+    )
+    grid = grid_from_record(metadata.grid)
+    return _envelope(grid=grid, medium=DISPERSIVE, frame=frame)
+
+
+def _carrier_of(path) -> dict[str, float]:
+    """The file's carrier group, read with h5py alone."""
+    names = ("requested_reference_wavelength", "reference_wavelength", "shift", "bin")
+    return {name: _read(path, f"crystal/carrier/{name}").item() for name in names}
+
+
+@pytest.mark.medium  # four runs: about 1 s
+def test_a_chain_of_rebuilds_keeps_the_requested_frame(tmp_path):
+    # Built at 1030 nm (moved by -0.25 of a bin) in a dispersive crystal, run, and
+    # rebuilt twice in turn from each file's grid with the reader's frame: the
+    # frame stays the requested one in every file, and the third run equals the
+    # first bit for bit. Each file's carrier group states the grid its run was
+    # built from: the second's is the lattice grid, with shift 0.
+    first = _envelope(medium=DISPERSIVE)
+    grid = first.grid
+    assert grid.reference_wavelength != WAVELENGTH  # the premise: moved
+    paths = [tmp_path / f"run{index}.h5" for index in range(3)]
+    first.run(paths[0])
+    second = _rebuilt(paths[0])
+    second.run(paths[1])
+    third = _rebuilt(paths[1])
+    third.run(paths[2])
+    for simulation in (second, third):
+        spec = simulation.crystal
+        assert spec is not None and spec.frame.wavelength == WAVELENGTH
+        assert simulation.grid.omega0 == grid.omega0
+    for key in ("field", "z"):
+        assert np.array_equal(_read(paths[2], key), _read(paths[0], key)), key
+    assert _carrier_of(paths[0])["requested_reference_wavelength"] == WAVELENGTH
+    assert _carrier_of(paths[1]) == {
+        "requested_reference_wavelength": grid.reference_wavelength,
+        "reference_wavelength": grid.reference_wavelength,
+        "shift": 0.0,
+        "bin": 40,
+    }
+    # The premise: framed at the moved carrier instead, the run differs visibly.
+    moved = _envelope(
+        grid=grid,
+        medium=DISPERSIVE,
+        frame=CrystalFrame.branch("ordinary", wavelength=grid.reference_wavelength),
+    )
+    first_end = np.asarray(first.run().fields("fft")[-1])
+    moved_end = np.asarray(moved.run().fields("fft")[-1])
+    assert np.max(np.abs(moved_end - first_end)) > 1e-3 * np.max(np.abs(first_end))
+
+
 def test_field_report_and_record_unchanged():
     # On a field grid the report has no carrier, rule, skipped or left-out row and
     # the fields' defaults, and the record no carrier group: it is the record
