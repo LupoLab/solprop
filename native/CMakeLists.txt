@@ -632,6 +632,7 @@ if(BUILD_TESTING)
     tests/native/test_dispersive.cpp
     tests/native/test_far_field.cpp
     tests/native/test_crystal.cpp
+    tests/native/test_crystal_checks.cpp
     tests/native/test_vmath.cpp
     tests/native/test_workspace.cpp
   )

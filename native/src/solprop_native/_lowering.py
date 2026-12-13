@@ -524,7 +524,8 @@ def _lower_crystal(
     ``linear.phi_constant``; the prefactor as the one row over frequency that every
     column and branch of ``responses.prefactor_constant`` shares, its crop scale
     inside; the node collar's power rate as the geometry's, zero on the plane wave's
-    one node. A prefactor whose rows differ is refused by name.
+    one node. A prefactor that is not finite, or whose rows differ as values (a zero
+    of either sign is one value), is refused by name.
     """
     del plan
     route = problem.route
@@ -541,6 +542,15 @@ def _lower_crystal(
         )
         raise BackendError(msg)
     rows = np.asarray(prefactor).reshape(-1, prefactor.shape[-1])
+    if not np.all(np.isfinite(rows)):
+        msg = (
+            "solprop-native's crystal route needs a finite prefactor; "
+            f"prefactor_constant holds {int(np.sum(~np.isfinite(rows)))} non-finite "
+            "values"
+        )
+        raise BackendError(msg)
+    # Compared as values: a zero's sign changes no product, so -0.0 and 0.0 are one
+    # value, and row 0's is the one lowered.
     differ = np.flatnonzero(np.any(rows != rows[0], axis=1))
     if differ.size:
         msg = (

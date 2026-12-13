@@ -24,8 +24,12 @@ import pytest
 
 from backends import crystal_rows
 from backends.crystal_cases import (
+    BRANCH_AMPLITUDES,
+    FRAME,
     GRID,
     LENGTH,
+    _gaussian_launch,  # pyright: ignore[reportPrivateUsage]
+    crystal_case,
     make_crystal_problem,
     make_envelope_crystal_problem,
 )
@@ -35,11 +39,15 @@ from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.boundaries import absorber
 from solprop.constants import EPS0
 from solprop.exceptions import BackendError
-from solprop.grid import EnvelopeGrid
+from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
+from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stats import StatsSpec
+from solprop.stepper import PIController
 from solprop.stepper.lattice import layout_lattice
 from solprop.stepper.multistep import Multistep
+from solprop.stepper.schedule import FixedSchedule
+from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_envelope import moved_grid
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalRoute
@@ -238,12 +246,44 @@ def test_the_grid_crosses_as_the_reference_pass_reads_it(row: Row):
     assert native.dims.n_to == n_to
     assert native.dims.n_t * pad_scale == n_to
     assert np.all(native.grid.omega_window == 1.0)
-    # The row's own chunk, which leaves a remainder off the plane wave.
+    # The row's own chunk, which leaves a remainder off the plane wave; the plane
+    # wave's one node is one chunk.
     if built.options is not None:
         assert native.dims.node_chunk == built.options.node_chunk
+    else:
+        assert native.dims.n_nodes == native.dims.node_chunk == 1
 
 
 # -- the lowering's refusals --------------------------------------------------------
+
+
+def _with_prefactor(problem: PropagationProblem, prefactor: np.ndarray):
+    responses = dataclasses.replace(problem.responses, prefactor_constant=prefactor)
+    return dataclasses.replace(problem, responses=responses)
+
+
+def test_a_zero_of_either_sign_is_one_prefactor_value():
+    """Row 0's zeros are lowered; another row's negative zeros do not differ."""
+    problem, request, _ = _kind("line")
+    prefactor = np.array(problem.responses.prefactor_constant)
+    zeros = prefactor[0, 0] == 0.0
+    assert np.any(zeros)
+    assert not np.any(np.signbit(prefactor[0, 0].real[zeros]))
+    prefactor[5, 1, zeros] = complex(-0.0, -0.0)
+    native = _lowered(_with_prefactor(problem, prefactor), request)
+    lowered = np.asarray(native.crystal.prefactor)
+    assert np.array_equal(lowered, prefactor[0, 0])
+    assert not np.any(np.signbit(lowered.real[zeros]))
+
+
+def test_a_prefactor_that_is_not_finite_is_refused():
+    problem, request, _ = _kind("line")
+    prefactor = np.array(problem.responses.prefactor_constant)
+    prefactor[:, :, 40] = complex(np.nan, 0.0)
+    with pytest.raises(
+        BackendError, match=r"prefactor_constant holds 32 non-finite values"
+    ):
+        _lowered(_with_prefactor(problem, prefactor), request)
 
 
 def test_a_prefactor_whose_rows_differ_is_refused():
@@ -323,6 +363,15 @@ def test_a_request_the_route_does_not_run_is_refused(name: str):
 # -- the native checks' refusals ----------------------------------------------------
 
 
+def g(value: float) -> str:
+    """`value` as the native checks print it (C's ``%.17g``)."""
+    return f"{value:.17g}"
+
+
+def gc(value: complex) -> str:
+    return f"({g(value.real)}, {g(value.imag)})"
+
+
 def _set(native: Any, path: str, value: object) -> None:
     group, name = path.split(".")
     held = getattr(native, group)
@@ -344,224 +393,384 @@ def _array(native: Any, path: str) -> np.ndarray:
     return values.reshape(shapes.get(path, values.shape))
 
 
-def _with(path: str, change: Callable[[np.ndarray], np.ndarray]):
-    """A spoiler that sets the array at `path` to `change` of a copy of it."""
-
-    def spoil(native: Any) -> None:
-        _set(native, path, change(_array(native, path)))
-
-    return spoil
+Spoil = Callable[[Any], str]
+"""A change to a lowered line, returning the exact text its refusal must hold."""
 
 
-def _value(path: str, value: object):
-    def spoil(native: Any) -> None:
+def _value(path: str, value: object, shown: str) -> Spoil:
+    """Set the scalar at `path`; the refusal names `path` and `shown`."""
+
+    def spoil(native: Any) -> str:
         _set(native, path, value)
+        return f"{path} = {shown}"
 
     return spoil
 
 
-def _at(values: np.ndarray, index: int, value: complex) -> np.ndarray:
-    values.reshape(-1)[index] = value
-    return values
+def _flag(path: str) -> Spoil:
+    return _value(path, True, "true")
 
 
-def _field_map_off_mask(native: Any) -> None:
-    """The field map's z component of branch 0 non-zero on a bin off the mask."""
-    admitted = _array(native, "crystal.admitted")
-    column, bin_ = np.argwhere(~admitted)[-1]
-    values = _array(native, "crystal.field_map")
-    values[column, 2, 0, bin_] = 1e-300
-    _set(native, "crystal.field_map", values)
+def _filled(path: str, size: int, dtype: type) -> Spoil:
+    """Fill the empty array at `path`; the refusal names it and its size."""
+
+    def spoil(native: Any) -> str:
+        _set(native, path, np.ones(size, dtype=dtype))
+        return f"{path} size = {size}"
+
+    return spoil
 
 
-def _admitted_off_band(native: Any) -> None:
+def _separable(name: str, dtype: type) -> Spoil:
+    def spoil(native: Any) -> str:
+        _set(native, f"spatial.{name}", np.ones(3, dtype=dtype))
+        return f"no separable operator: spatial.{name} holds 3"
+
+    return spoil
+
+
+def _at(path: str, index: int, value: complex) -> Spoil:
+    """Write `value` at flat `index` of the array at `path`."""
+
+    def spoil(native: Any) -> str:
+        values = _array(native, path)
+        values.reshape(-1)[index] = value
+        _set(native, path, values)
+        shown = gc(value) if np.iscomplexobj(values) else g(value.real)
+        return f"{path}[{index}] = {shown}"
+
+    return spoil
+
+
+def _field_map_off_mask(row: int) -> Spoil:
+    """One of the six component-branch rows non-zero on a bin off the mask."""
+
+    def spoil(native: Any) -> str:
+        admitted = _array(native, "crystal.admitted")
+        column, bin_ = (int(one) for one in np.argwhere(~admitted)[-1])
+        values = _array(native, "crystal.field_map")
+        values[column, row // 2, row % 2, bin_] = 1e-300
+        _set(native, "crystal.field_map", values)
+        return (
+            f"crystal.field_map[{column}, {row // 2}, {row % 2}, {bin_}] = {g(1e-300)}"
+        )
+
+    return spoil
+
+
+def _admitted_off_band(native: Any) -> str:
     active = _array(native, "grid.active_mask").astype(bool)
+    bin_ = int(np.flatnonzero(~active)[0])
     values = _array(native, "crystal.admitted")
-    values[2, int(np.flatnonzero(~active)[0])] = True
+    values[2, bin_] = True
     _set(native, "crystal.admitted", values)
+    return f"crystal.admitted[2, {bin_}] = true"
 
 
-def _prefactor_off_band(native: Any) -> None:
+def _prefactor_off_band(native: Any) -> str:
     active = _array(native, "grid.active_mask").astype(bool)
+    bin_ = int(np.flatnonzero(~active)[-1])
     values = _array(native, "crystal.prefactor")
-    values[int(np.flatnonzero(~active)[-1])] = 1e-300j
+    values[bin_] = 1e-300j
     _set(native, "crystal.prefactor", values)
+    return f"crystal.prefactor[{bin_}] = {gc(1e-300j)}"
 
 
-def _reshaped(path: str, shape: Callable[[Any], tuple[int, ...]]):
-    def spoil(native: Any) -> None:
-        _set(native, path, _array(native, path).reshape(shape(native)))
+def _short(path: str) -> Spoil:
+    """Drop the last sample of a grid array, which `validate` does not hold."""
 
-    return spoil
-
-
-def _fine(native: Any) -> None:
-    _set(native, "absorber.fine", np.ones(native.dims.n_to))
-
-
-def _separable(name: str, dtype: type):
-    def spoil(native: Any) -> None:
-        _set(native, f"spatial.{name}", np.ones(native.dims.n_omega, dtype=dtype))
+    def spoil(native: Any) -> str:
+        values = _array(native, path)
+        _set(native, path, np.ascontiguousarray(values[:-1]))
+        return f"{path} holds {values.size - 1} values, not {values.size}"
 
     return spoil
 
 
-def _phi_terms(native: Any) -> None:
-    n = native.dims.n_omega * native.dims.n_modes * 2
-    _set(native, "linear.phi_terms", np.zeros((1, n), dtype=complex))
-
-
-def _synthesis(native: Any) -> None:
-    _set(native, "transform.synthesis_matrix", np.ones((0, 0)))
-    _set(native, "transform.synthesis", 1.0)
-
-
-def _raman(native: Any) -> None:
+def _raman(native: Any) -> str:
     """A Raman response the problem's own shapes admit, one term."""
     _set(native, "raman.n_terms", 1)
     _set(native, "raman.undamped", np.zeros((1, 2 * native.dims.n_to)))
     _set(native, "raman.tensor_weights", np.array([[1.0, 0.0]]))
     _set(native, "raman.enabled", True)
+    return "raman.enabled = true"
 
 
-def _disabled(native: Any) -> None:
-    _set(native, "crystal.enabled", False)
+def _envelope_plasma(native: Any) -> str:
+    """An envelope plasma column the problem's own shapes admit (no channels)."""
+    n_omega = native.dims.n_omega
+    _set(native, "plasma.envelope_drude_factor", np.zeros(n_omega))
+    _set(native, "plasma.envelope_loss_factor", np.zeros(n_omega, dtype=complex))
+    _set(native, "plasma.envelope", True)
+    return "plasma.envelope = true"
 
 
-REFUSALS: dict[str, tuple[Callable[[Any], None], str]] = {
-    # The allow-list: each feature the native crystal route does not run.
-    "envelope family": (
-        _value("dims.family", _core.FieldFamily.envelope),
-        r"an envelope grid .*\(dims.family = envelope\)",
+def _nodes(native: Any) -> str:
+    _set(native, "dims.n_nodes", 8)
+    _set(native, "dims.node_chunk", 8)
+    _set(native, "crystal.node_rate", np.zeros(8))
+    return "dims.n_nodes = 8, not n_modes = 16"
+
+
+def _terms(path: str) -> Spoil:
+    def spoil(native: Any) -> str:
+        n = native.dims.n_omega * native.dims.n_modes * 2
+        _set(native, path, np.zeros((1, n), dtype=complex))
+        return f"{path} holds {n} values"
+
+    return spoil
+
+
+def _matrix(path: str, shape: tuple[int, ...]) -> Spoil:
+    def spoil(native: Any) -> str:
+        _set(native, path, np.ones(shape))
+        return f"no modal transform: {path} holds {int(np.prod(shape))} values"
+
+    return spoil
+
+
+def _carrier(native: Any) -> str:
+    values = _array(native, "grid.carrier")
+    values[5] = 1j
+    _set(native, "grid.carrier", values)
+    return f"(grid.carrier[5] = {gc(1j)})"
+
+
+FEATURES: dict[str, Spoil] = {
+    # The allow-list: each feature the native crystal route does not run, by field.
+    "envelope family": _value("dims.family", _core.FieldFamily.envelope, "envelope"),
+    "analytic family": _value(
+        "dims.family", _core.FieldFamily.field_analytic, "field_analytic"
     ),
-    "analytic family": (
-        _value("dims.family", _core.FieldFamily.field_analytic),
-        r"analytic-signal field family \(dims.family = field_analytic\)",
-    ),
-    "Kerr group": (_value("kerr.nonlinear", True), r"\(kerr.nonlinear = true\)"),
-    "plasma": (_value("plasma.enabled", True), r"a plasma response"),
-    "Raman": (_raman, r"a Raman response"),
-    "dispersive": (_value("dispersive.enabled", True), r"a dispersive response"),
-    "general": (_value("general.enabled", True), r"the general modal route"),
-    "flow": (_value("flow.enabled", True), r"a coupled flow"),
-    "profile": (_value("profile.enabled", True), r"a transverse index profile"),
-    "flux closure": (_value("flux.closure", True), r"the magnetic flux closure"),
-    "flux measure": (_value("flux.table", True), r"a non-separable plane measure"),
-    "modified noise": (_value("stepper.modified_noise", True), r"modified noise"),
-    "weighted controller": (
-        _value("stepper.weighted_controller", True),
-        r"the weighted error controller",
-    ),
-    "low-storage march": (
-        _value("stepper.low_storage", True),
-        r"the low-storage march \(stepper.low_storage = true\)",
-    ),
-    "node collar": (
-        _with("crystal.node_rate", lambda rate: _at(rate, 3, 250.0)),
-        r"a node collar \(crystal.node_rate\[3\] = 250\)",
-    ),
-    "in-stage absorber": (
-        _value("absorber.in_stage", True),
-        r"an in-stage absorber \(absorber.in_stage = true\)",
-    ),
-    "split-step absorber": (
-        _value("absorber.split_step", True),
-        r"a split-step absorber \(absorber.split_step = true\)",
-    ),
-    "temporal absorber": (_fine, r"a temporal absorber"),
-    # The layout: two branches, one transform slot, the transverse grid's columns.
-    "one branch": (_value("dims.n_pol_state", 1), r"two branches per column, not 1"),
-    "two transform slots": (
-        _value("dims.n_pol_transform", 2),
-        r"one transform slot, not 2",
-    ),
-    "no transverse grid": (_value("spatial.n_x", 0), r"n_x = 0, n_y = 1"),
-    "columns off the grid": (_value("spatial.n_y", 2), r"n_x = 16, n_y = 2"),
-    # The grid without the operator.
-    "separable operator": (
-        _separable("k_squared", complex),
-        r"no separable operator: spatial.k_squared holds 129",
-    ),
-    "spectral weights": (
-        _with("spatial.spectral_weights", lambda _: np.ones(16)),
-        r"spatial.spectral_weights holds 16",
-    ),
-    "evanescent rate": (
-        _value("spatial.evanescent_rate", 1.0),
-        r"spatial.evanescent_rate = 1",
-    ),
-    "two phi terms": (_value("linear.n_phi_terms", 2), r"n_phi_terms = 2"),
-    "phi term data": (_phi_terms, r"one empty fixed term of each"),
-    "z table": (_value("linear.phi_table", True), r"no z table"),
-    "modal transform": (_synthesis, r"no modal transform"),
-    # Extents, declared shapes and values.
-    "short prefactor": (
-        _with("crystal.prefactor", lambda values: values[:-1]),
-        r"crystal prefactor must have shape \(n_omega,\)",
-    ),
-    "transposed field map": (
-        _reshaped(
-            "crystal.field_map",
-            lambda native: (native.dims.n_modes, 2, 3, native.dims.n_omega),
-        ),
-        r"field_map must have shape \(n_modes, 3, 2, n_omega\)",
-    ),
-    "transposed tensor": (
-        _reshaped("crystal.d_lab", lambda _: (6, 3)),
-        r"d_lab must have shape \(3, 6\)",
-    ),
-    "transposed mask": (
-        _reshaped(
-            "crystal.admitted",
-            lambda native: (native.dims.n_omega, native.dims.n_modes),
-        ),
-        r"admitted must have shape \(n_modes, n_omega\)",
-    ),
-    "epsilon0": (_value("crystal.epsilon0", 0.0), r"crystal.epsilon0 must be finite"),
-    "chi3": (_value("crystal.chi3", np.nan), r"crystal.chi3 must be finite"),
-    "field map not finite": (
-        _with("crystal.field_map", lambda values: _at(values, 7, np.inf)),
-        r"crystal.field_map must be finite",
-    ),
-    "operator not finite": (
-        _with("crystal.phi", lambda values: _at(values, 5, complex(0.0, np.nan))),
-        r"crystal.phi must be finite",
-    ),
-    "prefactor not finite": (
-        _with("crystal.prefactor", lambda values: _at(values, 40, complex(np.inf))),
-        r"crystal.prefactor must be finite",
-    ),
-    "tensor not finite": (
-        _with("crystal.d_lab", lambda values: _at(values, 17, np.nan)),
-        r"crystal.d_lab must be finite",
-    ),
-    "column weight": (
-        _with("crystal.column_weight", lambda values: _at(values, 9, 0.0)),
-        r"crystal.column_weight\[9\] must be finite and positive, not 0",
-    ),
-    "polarisation taper": (
-        _with("grid.omega_window", lambda values: _at(values, 60, 0.5)),
-        r"polarisation taper .*omega_window\[60\] = 0.5",
-    ),
-    "prefactor off the band": (_prefactor_off_band, r"prefactor must be zero off"),
-    "field map off the mask": (
-        _field_map_off_mask,
-        r"field_map must be exactly zero off the sample mask",
-    ),
-    "mask off the band": (_admitted_off_band, r"outside the active band"),
-    "data while disabled": (_disabled, r"crystal data were supplied while"),
+    "kerr.nonlinear": _flag("kerr.nonlinear"),
+    "kerr.take_real": _flag("kerr.take_real"),
+    "kerr.coefficient": _value("kerr.coefficient", 0.5, "0.5"),
+    "kerr.self_factor": _value("kerr.self_factor", 0.25, "0.25"),
+    "kerr.conjugate_factor": _value("kerr.conjugate_factor", -1.0, "-1"),
+    "kerr.harmonic_factor": _value("kerr.harmonic_factor", 2.0, "2"),
+    "plasma.enabled": _flag("plasma.enabled"),
+    "plasma.envelope": _envelope_plasma,
+    "plasma.stash": _flag("plasma.stash"),
+    "plasma.band": _flag("plasma.band"),
+    "raman.enabled": _raman,
+    "raman.thg": _flag("raman.thg"),
+    "raman.tensor_capable": _flag("raman.tensor_capable"),
+    "dispersive.enabled": _flag("dispersive.enabled"),
+    "general.enabled": _flag("general.enabled"),
+    "flow.enabled": _flag("flow.enabled"),
+    "profile.enabled": _flag("profile.enabled"),
+    "profile.remainder_in_stage": _flag("profile.remainder_in_stage"),
+    "flux.closure": _flag("flux.closure"),
+    "flux.table": _flag("flux.table"),
+    "flux.k_squared": _filled("flux.k_squared", 129, complex),
+    "flux.k_squared_low": _filled("flux.k_squared_low", 129, complex),
+    "flux.kperp_sq": _filled("flux.kperp_sq", 16, float),
+    "flux.kperp_sq_low": _filled("flux.kperp_sq_low", 16, float),
+    "stepper.modified_noise": _flag("stepper.modified_noise"),
+    "stepper.weighted_controller": _flag("stepper.weighted_controller"),
+    "stepper.low_storage": _flag("stepper.low_storage"),
+    "stepper.low_storage_tiled_input": _flag("stepper.low_storage_tiled_input"),
+    "stepper.low_storage_flows": _value("stepper.low_storage_flows", 2, "2"),
+    "node collar": _at("crystal.node_rate", 3, 250.0),
+    "absorber.in_stage": _flag("absorber.in_stage"),
+    "absorber.split_step": _flag("absorber.split_step"),
+    "absorber.fine": _filled("absorber.fine", 512, float),
+    "absorber.coarse": _filled("absorber.coarse", 256, float),
+    "grid.power_weight": _filled("grid.power_weight", 129, float),
+    "grid.time_window_derivative": _filled("grid.time_window_derivative", 512, float),
+    "grid.carrier": _carrier,
 }
+
+LAYOUT: dict[str, Spoil] = {
+    # Two branches, one transform slot, the transverse grid's columns and nodes.
+    "dims.n_pol_state": _value("dims.n_pol_state", 1, "1"),
+    "dims.n_pol_transform": _value("dims.n_pol_transform", 2, "2"),
+    "spatial.n_x": _value("spatial.n_x", 0, "0"),
+    "spatial.n_y": _value("spatial.n_y", 0, "0"),
+    "spatial.n_p": _value("spatial.n_p", 1, "1"),
+    "dims.n_modes": lambda native: (
+        _value("spatial.n_y", 2, "2")(native) and "dims.n_modes = 16, not n_x n_y = 32"
+    ),
+    "dims.n_nodes": _nodes,
+    # The grid without the operator: each separable or planar field.
+    **{
+        f"spatial.{name}": _separable(name, dtype)
+        for name, dtype in (
+            ("k_squared", complex),
+            ("k_squared_low", complex),
+            ("numerator", complex),
+            ("clamped", complex),
+            ("kperp_sq", float),
+            ("kperp_sq_low", float),
+            ("frame", float),
+            ("spectral_rate", float),
+            ("user_rate", float),
+            ("absorber_rate", float),
+            ("kperp_rate", float),
+            ("aperture_edge", float),
+            ("k_x", float),
+            ("k_y", float),
+            ("kappa_sq", complex),
+            ("absorber_matrix", float),
+            ("spectral_weights", float),
+            ("on_axis", complex),
+        )
+    },
+    "spatial.far_field_slots": lambda native: (
+        _value("spatial.far_field_slots", 2, "2")(native)
+        and "spatial.far_field_slots holds 2"
+    ),
+    "spatial.far_field_exact": lambda native: (
+        _value("spatial.far_field_exact", 3, "3")(native)
+        and "spatial.far_field_exact holds 3"
+    ),
+    "spatial.evanescent_rate": _value("spatial.evanescent_rate", 1.0, "1"),
+    "spatial.far_field_launch": _flag("spatial.far_field_launch"),
+    # One empty fixed term of each kind, no z table, no modal transform.
+    "linear.n_phi_terms": _value("linear.n_phi_terms", 2, "2"),
+    "linear.n_prefactor_terms": _value("linear.n_prefactor_terms", 2, "2"),
+    "linear.phi_table": _flag("linear.phi_table"),
+    "linear.prefactor_table": _flag("linear.prefactor_table"),
+    "linear.phi_terms": _terms("linear.phi_terms"),
+    "linear.prefactor_terms": _terms("linear.prefactor_terms"),
+    "transform.synthesis_matrix": _matrix("transform.synthesis_matrix", (2, 2)),
+    "transform.projection_matrix": _matrix("transform.projection_matrix", (2, 3)),
+    "transform.projection_coarse_matrix": _matrix(
+        "transform.projection_coarse_matrix", (5,)
+    ),
+    "transform.synthesis": _value("transform.synthesis", 1.0, "1"),
+    "transform.projection": _value("transform.projection", 0.5, "0.5"),
+}
+
+VALUES: dict[str, Spoil] = {
+    # Extents of the grid arrays (the crystal arrays' are validate's, below, and the
+    # GoogleTest suite's for a problem built in C++).
+    "grid.active_mask": _short("grid.active_mask"),
+    "grid.omega_window": _short("grid.omega_window"),
+    "grid.time_window": _short("grid.time_window"),
+    # Values.
+    "crystal.epsilon0 zero": _value("crystal.epsilon0", 0.0, "0"),
+    "crystal.epsilon0 inf": _value("crystal.epsilon0", np.inf, "inf"),
+    "crystal.chi3": _value("crystal.chi3", np.nan, "nan"),
+    "crystal.field_map finite": _at("crystal.field_map", 7, np.inf),
+    "crystal.phi finite": _at("crystal.phi", 5, complex(0.0, np.nan)),
+    "crystal.prefactor finite": _at("crystal.prefactor", 40, complex(np.inf, 0.0)),
+    "crystal.d_lab finite": _at("crystal.d_lab", 17, np.nan),
+    "grid.time_window finite": _at("grid.time_window", 3, np.nan),
+    "crystal.column_weight zero": _at("crystal.column_weight", 9, 0.0),
+    "crystal.column_weight inf": _at("crystal.column_weight", 9, np.inf),
+    "grid.omega_window taper": _at("grid.omega_window", 60, 0.5),
+    "crystal.prefactor off the band": _prefactor_off_band,
+    **{
+        f"crystal.field_map off the mask, row {row}": _field_map_off_mask(row)
+        for row in range(6)
+    },
+    "crystal.admitted off the band": _admitted_off_band,
+}
+
+REFUSALS = FEATURES | LAYOUT | VALUES
 
 
 @pytest.mark.parametrize("name", REFUSALS)
-def test_each_feature_the_route_does_not_run_is_refused_by_name(name: str):
+def test_each_refusal_names_the_field_that_fired(name: str):
     problem, request, native = _kind("line")
     # The premise: the line passes every check until the stage's refusal.
     _admitted_by_the_checks(native)
     native = _lowered(problem, request)
-    spoil, message = REFUSALS[name]
-    spoil(native)
-    with pytest.raises(ValueError, match=message):
+    expected = REFUSALS[name](native)
+    with pytest.raises(ValueError, match=re.escape(expected)) as refused:
+        _core.Workspace(native)
+    assert ADMITTED not in str(refused.value)
+
+
+DISABLED: dict[str, tuple[object, str]] = {
+    "epsilon0": (EPS0, f"crystal.epsilon0 = {g(EPS0)}"),
+    "chi3": (1e-22, f"crystal.chi3 = {g(1e-22)}"),
+    "field_map": (np.zeros((1, 3, 2, 4)), "crystal.field_map holds 24 values"),
+    "phi": (np.zeros((1, 2, 4), dtype=complex), "crystal.phi holds 8 values"),
+    "prefactor": (np.zeros(4, dtype=complex), "crystal.prefactor holds 4 values"),
+    "admitted": (np.zeros((1, 4), dtype=bool), "crystal.admitted holds 4 values"),
+    "d_lab": (np.zeros((3, 6)), "crystal.d_lab holds 18 values"),
+    "column_weight": (np.ones(2), "crystal.column_weight holds 2 values"),
+    "node_rate": (np.zeros(3), "crystal.node_rate holds 3 values"),
+}
+
+
+@pytest.mark.parametrize("name", DISABLED)
+def test_each_field_of_a_disabled_group_is_refused_by_name(name: str):
+    """Another route's problem with one crystal field supplied."""
+    problem, request, _ = _kind("line")
+    native = _lowered(problem, request)
+    native.crystal = _core.Problem.Crystal()
+    value, expected = DISABLED[name]
+    _set(native, f"crystal.{name}", value)
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+# -- the absorbers, lowered -----------------------------------------------------------
+
+
+def _assembled_with(kind: str, space: object = None, *, steps: int = 8, **changes):
+    """:func:`make_crystal_problem`'s assembly of `kind`, on `space` when given."""
+    case = crystal_case(kind)  # pyright: ignore[reportArgumentType]
+    if space is not None:
+        case = dataclasses.replace(case, space=space)
+    launch = _gaussian_launch(case, GRID, BRANCH_AMPLITUDES, (0.0, 0.0))  # pyright: ignore[reportPrivateUsage]
+    return assemble_crystal(
+        GRID,
+        case.space,
+        case.medium,
+        case.orientation,
+        launch,
+        frame=FRAME,
+        thresholds=case.thresholds,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[LENGTH],
+        dz_max=LENGTH,
+        dz_init=LENGTH / steps,
+        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / steps),
+        **changes,
+    )
+
+
+def test_an_in_stage_temporal_absorber_is_refused_as_lowered():
+    """The temporal collar under the nonlinear scheme, on steps it is stable on."""
+    problem, request = _assembled_with("plane_wave", steps=40, absorber=absorber(GRID))
+    assert problem.responses.absorber_scheme == "nonlinear"
+    native = _lowered(problem, request)
+    assert native.absorber.in_stage
+    assert native.absorber.fine.size == problem.grids.n_to
+    with pytest.raises(ValueError, match=re.escape("(absorber.in_stage = true)")):
+        _core.Workspace(native)
+
+
+def test_a_split_step_absorber_is_refused_as_lowered():
+    problem, request = _assembled_with(
+        "plane_wave", absorber=absorber(GRID), absorber_scheme="split_step"
+    )
+    native = _lowered(problem, request)
+    assert native.absorber.split_step
+    assert not native.absorber.in_stage
+    with pytest.raises(ValueError, match=re.escape("(absorber.split_step = true)")):
+        _core.Workspace(native)
+
+
+def test_a_node_collar_is_refused_as_lowered_by_its_first_node():
+    """A line with room for a real-space collar: named by its rate, not a flag."""
+    space = LineGrid(300e-6, 32, collar_fraction=1.5)
+    problem, request = _assembled_with(
+        "line", space, spatial_absorber=SpatialAbsorber()
+    )
+    geometry = problem.transform.geometry
+    assert geometry is not None
+    rate = np.asarray(geometry.absorber_rate)
+    assert np.any(rate > 0.0)
+    native = _lowered(problem, request)
+    assert np.array_equal(native.crystal.node_rate, rate)
+    first = int(np.flatnonzero(rate)[0])
+    expected = f"a node collar (crystal.node_rate[{first}] = {g(rate[first])})"
+    with pytest.raises(ValueError, match=re.escape(expected)):
         _core.Workspace(native)
 
 
