@@ -9582,6 +9582,23 @@ Raised by the build:
     neither in the guide's page for the option nor in the `KerrResponse` docstring.
     Should it be, and is a change to the form, outside this SEP, wanted?
 
+#### Merge of main (2026-12-13)
+
+`main` was merged into the implementation branch. What it changed for the route:
+
+- The split collar's walk-off reads `M` through SEP 55's per-channel `active` band of
+  `walk_off_buckets`, `active_mask[None, :] & admitted`; the `admitted` keyword is gone.
+- `collar_fraction=0` now makes an envelope grid's time window periodic, with no temporal
+  collar; `collar_qualifies` returns false for it and the refusal names the window
+  periodic. Envelope grids oversample by default (`ffac` 4), which can satisfy the
+  quadratic rule without `thg=True`.
+- The settings `nonlinear_aperture` and `index_planes` (SEP 57) are not taken by the
+  route and are refused away from their defaults; the statistic `edge_energy` (SEP 55)
+  is refused with its own reason. A crystal medium cannot carry SEP 57's transverse
+  index profile.
+- `Simulation.from_crystal` is bound from `driver/routes/crystal.py` (`from_crystal`,
+  formerly `from_crystal_body`), as `crystal_report` is.
+
 ## Part III — History
 
 - 2026-09-27: Drafted. Proposed a Maxwell-based vector crystal route, constant
@@ -9857,8 +9874,9 @@ Raised by the build:
   Opus 5.5 (AI).
 - 2026-12-13: `main` merged into the implementation branch. Part II notes, dated, that
   the crystal's sample mask now reaches the split collar's walk-off reading as SEP 55's
-  per-channel `active` band instead of the `admitted` keyword, which was removed. Part I
-  is unchanged. Drafted by Opus 5.5 (AI).
+  per-channel `active` band instead of the `admitted` keyword, which was removed, and
+  records in a closing section what else the merge changed for the route. Part I is
+  unchanged. Drafted by Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
 

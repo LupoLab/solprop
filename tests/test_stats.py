@@ -997,6 +997,8 @@ def test_crystal_admission_is_the_sep_list():
         "aperture_spectrum",
         "aperture_on_axis_spectrum",
         "quadrature_error",
+        # SEP 55's statistic, added to the catalogue after section 6.5 was written.
+        "edge_energy",
     }
     assert {"fwhm_r", "beam_radius"} == catalogue.CRYSTAL_PLANE_WAVE_REFUSED
 
@@ -1034,6 +1036,7 @@ def test_crystal_admission_partitions_the_catalogue():
         ("aperture_spectrum", "#955"),
         ("aperture_on_axis_spectrum", "#955"),
         ("quadrature_error", "no modal quadrature"),
+        ("edge_energy", "no such limit"),
     ],
 )
 def test_crystal_refusal_names_each_group(name, reason):
@@ -1252,19 +1255,25 @@ def test_an_unknown_grid_kind_is_refused(grid_kind):
         refusal(["energy"], "line", grid_kind)
 
 
-# Written from the tree at 79266277, before the crystal rows: a StatsSpec is part of
-# every run's record and hash, so the rows must not move a byte of it.
+# Written from the tree at 79266277, before the crystal rows, and extended with the
+# edge-band fields from main at 369467e3, before the crystal rows were merged onto it:
+# a StatsSpec is part of every run's record and hash, so the rows must not move a
+# byte of it.
 _SPEC_RECORD = (
     '{"__class__": "solprop.stats.StatsSpec", "names": ["energy", "peak_power"], '
     '"energy_windows": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
     '"periodic": ["energy"], "period": 1, "apertures": null, '
-    '"spectral_regions": {"dtype": "float64", "shape": [0, 4], "__ndarray__": []}}'
+    '"spectral_regions": {"dtype": "float64", "shape": [0, 4], "__ndarray__": []}, '
+    '"edge_bands": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
+    '"edge_labels": [], "edge_threshold": 0.001}'
 )
 _EMPTY_SPEC_RECORD = (
     '{"__class__": "solprop.stats.StatsSpec", "names": [], '
     '"energy_windows": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
     '"periodic": [], "period": 1, "apertures": null, '
-    '"spectral_regions": {"dtype": "float64", "shape": [0, 4], "__ndarray__": []}}'
+    '"spectral_regions": {"dtype": "float64", "shape": [0, 4], "__ndarray__": []}, '
+    '"edge_bands": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
+    '"edge_labels": [], "edge_threshold": 0.001}'
 )
 
 
@@ -1279,6 +1288,9 @@ def test_stats_spec_record_is_unchanged():
         "period",
         "apertures",
         "spectral_regions",
+        "edge_bands",
+        "edge_labels",
+        "edge_threshold",
     ]
 
 

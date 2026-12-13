@@ -929,6 +929,12 @@ _CRYSTAL_REFUSAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "exact transverse transforms",
         ("quadrature_error",),
     ),
+    (
+        "it is the energy each general modal channel holds just above its frequency "
+        "limit (SEP 55), and a crystal's branches have no such limit: their support "
+        "is the sample mask M",
+        ("edge_energy",),
+    ),
 )
 """Each group of names the crystal route refuses, with the group's reason."""
 
