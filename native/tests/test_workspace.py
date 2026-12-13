@@ -145,6 +145,9 @@ def test_the_crystal_group_states_the_axes_a_transposed_table_swaps() -> None:
         ["n_omega"],
         ["n_nodes"],
     ]
+    # The temporal absorber's place, stated rather than derived from the rates.
+    assert crystal["temporal_in_stage"] == {"kind": "bool", "name": "temporal_in_stage"}
+    assert _core.Problem.Crystal().temporal_in_stage is False
     # Bound with the declared rank: a flattened field map is refused on assignment.
     group = _core.Problem.Crystal()
     with pytest.raises(ValueError, match=r"crystal\.field_map must be a C-contiguous"):

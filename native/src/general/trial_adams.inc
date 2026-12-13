@@ -726,7 +726,8 @@ GeneralWorkspace::table_terms_to_host(const TableKind kind,
 std::vector<Complex>
 GeneralWorkspace::phase_sum_to_host(const std::vector<double>& weights) {
   if (problem_.has_transverse_grid())
-    throw std::logic_error("a separable operator has no Phi terms");
+    throw std::logic_error("a transverse grid has no Phi terms: its operator is "
+                           "separable or, on the crystal route, crystal.phi");
   require_extent(weights.size(), problem_.linear.n_phi_terms, "phase weights");
   RealView row("solprop_native.diagnostic.phase_weights", weights.size());
   copy_vector(execution_space_, row, weights);

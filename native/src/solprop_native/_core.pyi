@@ -481,6 +481,8 @@ class Problem:
 
         node_rate: npt.NDArray[np.float64]
 
+        temporal_in_stage: bool
+
     stage_tables: Mapping[str, object] | None
 
     z_slots: Mapping[str, object] | None

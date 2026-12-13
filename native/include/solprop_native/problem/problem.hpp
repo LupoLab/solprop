@@ -401,7 +401,10 @@ struct Problem {
       inside it; the sample mask (n_modes, n_omega); the laboratory tensor (3, 6) in
       m/V, columns xx, yy, zz, yz, xz, xy (not the general modal route's order); each
       column's weight in a transverse sum (n_modes), in m^2, m or 1; and the node
-      collar's power rate (n_nodes) in 1/m. `epsilon0` is in F/m and `chi3`, the
+      collar's power rate (n_nodes) in 1/m, which acts inside each stage. Whether the
+      temporal absorber acts inside each stage (`temporal_in_stage`, its power rate
+      `absorber.fine`) rather than as a split step (`absorber.split_step`), stated by
+      solprop's lowering, not read from the rates. `epsilon0` is in F/m and `chi3`, the
       isotropic Kerr term's coefficient, in m^2/V^2, zero for none. The transverse
       extents are `spatial.n_x` and `spatial.n_y` (1 and 1 on the plane wave): a
       crystal problem has the transverse grid and no separable operator. Disabled,
@@ -417,6 +420,7 @@ struct Problem {
     std::vector<double> d_lab;
     std::vector<double> column_weight;
     std::vector<double> node_rate;
+    bool temporal_in_stage{};
     Shapes shapes;
   };
 
@@ -741,7 +745,8 @@ struct Problem {
       fields::array("admitted", &G::admitted, E::of("n_modes"), E::of("n_omega")),
       fields::array("d_lab", &G::d_lab, E::fixed(3), E::fixed(6)),
       fields::array("column_weight", &G::column_weight, E::of("n_modes")),
-      fields::array("node_rate", &G::node_rate, E::of("n_nodes")));
+      fields::array("node_rate", &G::node_rate, E::of("n_nodes")),
+      fields::value("temporal_in_stage", &G::temporal_in_stage));
 }
 
 /** Whether `problem` runs on a compact CPU team (`CpuExecution::compact_threads`): one

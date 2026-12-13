@@ -76,7 +76,10 @@ def _kerr_temporal_refusal(
       bins, of a field grid or of a problem's grids.
     """
     active = np.flatnonzero(active_mask)
-    if active.size == 0:  # nothing to fold; the grid's own checks refuse it
+    # No active bin, nothing to fold. A problem with none is refused by its
+    # prefactor's checks (`_check_prefactor_constant`, `_check_crystal_prefactor`);
+    # the assembly has no refusal of its own for it.
+    if active.size == 0:
         return None
     nyquist = n_to // 2
     highest = int(crop_index[active[-1]])

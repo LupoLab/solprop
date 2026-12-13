@@ -110,6 +110,7 @@ from ._host_source import TDSEHostSource
 from ._load import Loaded, StageCache, load, propagator_mode
 from ._lowering import (
     _chord_tables,
+    _crystal_shared_refusals,
     _edge_lines,
     _flux_tables,
     _lower,
@@ -1180,22 +1181,16 @@ def _refuse_crystal_route(
     integrator = stepper.integrator
     geometry = problem.transform.geometry
     rate = None if geometry is None else geometry.absorber_rate
+    envelope, multistep = _crystal_shared_refusals(problem, integrator)
     refusals = (
-        (
-            problem.grid_kind == "envelope",
-            f"an envelope grid (grid_kind = {problem.grid_kind!r}): it runs field "
-            "grids",
-        ),
+        envelope,
         (
             _on_device() and not _CRYSTAL_ON_DEVICE,
             "a device build (this build is "
             f"{str(_build_facts().info['device_backend']).upper()}): it runs on the "
             "CPU build",
         ),
-        (
-            isinstance(integrator, Multistep),
-            f"a multistep march ({type(integrator).__name__})",
-        ),
+        multistep,
         (
             isinstance(integrator, LowStorageRungeKutta),
             f"the low-storage march ({type(integrator).__name__})",

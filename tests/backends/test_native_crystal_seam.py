@@ -14,6 +14,7 @@ tensor with its axes swapped although its size is right.
 """
 
 import dataclasses
+import functools
 import re
 from collections.abc import Callable
 from typing import Any
@@ -570,11 +571,34 @@ FEATURES: dict[str, Spoil] = {
     "stepper.low_storage": _flag("stepper.low_storage"),
     "stepper.low_storage_tiled_input": _flag("stepper.low_storage_tiled_input"),
     "stepper.low_storage_flows": _value("stepper.low_storage_flows", 2, "2"),
-    "node collar": _at("crystal.node_rate", 3, 250.0),
-    "absorber.in_stage": _flag("absorber.in_stage"),
-    "absorber.split_step": _flag("absorber.split_step"),
-    "absorber.fine": _filled("absorber.fine", 512, float),
-    "absorber.coarse": _filled("absorber.coarse", 256, float),
+    # The absorber group's fields, one at a time on a line without absorbers: each
+    # meets the group's consistency checks before the stage's own refusal.
+    "node collar": lambda native: (
+        _at("crystal.node_rate", 3, 250.0)(native)
+        and "a non-zero crystal.node_rate needs absorber.in_stage: "
+        "crystal.node_rate[3] = 250, absorber.in_stage = false"
+    ),
+    "absorber.in_stage": lambda native: (
+        _flag("absorber.in_stage")(native)
+        and "absorber.in_stage without crystal.temporal_in_stage needs a non-zero "
+        "crystal.node_rate: every entry is zero"
+    ),
+    "absorber.split_step": lambda native: (
+        _flag("absorber.split_step")(native)
+        and "absorber.split_step needs an absorber.coarse of n_t = 256 entries: "
+        "absorber.coarse holds 0 values"
+    ),
+    "absorber.fine": lambda native: (
+        _filled("absorber.fine", 512, float)(native)
+        and "a non-empty absorber.fine needs n_to = 512 entries and absorber.in_stage: "
+        "absorber.fine holds 512 values, absorber.in_stage = false"
+    ),
+    "absorber.coarse": lambda native: (
+        _filled("absorber.coarse", 256, float)(native)
+        and "a non-empty absorber.coarse needs n_t = 256 entries and "
+        "crystal.temporal_in_stage or absorber.split_step: absorber.coarse holds 256 "
+        "values, crystal.temporal_in_stage = false, absorber.split_step = false"
+    ),
     "grid.power_weight": _filled("grid.power_weight", 129, float),
     "grid.time_window_derivative": _filled("grid.time_window_derivative", 512, float),
     "grid.carrier": _carrier,
@@ -691,6 +715,7 @@ DISABLED: dict[str, tuple[object, str]] = {
     "d_lab": (np.zeros((3, 6)), "crystal.d_lab holds 18 values"),
     "column_weight": (np.ones(2), "crystal.column_weight holds 2 values"),
     "node_rate": (np.zeros(3), "crystal.node_rate holds 3 values"),
+    "temporal_in_stage": (True, "disabled: crystal.temporal_in_stage = true"),
 }
 
 
@@ -770,6 +795,239 @@ def test_a_node_collar_is_refused_as_lowered_by_its_first_node():
     expected = f"a node collar (crystal.node_rate[{first}] = {g(rate[first])})"
     with pytest.raises(ValueError, match=re.escape(expected)):
         _core.Workspace(native)
+
+
+# -- the absorber group's own checks ---------------------------------------------------
+
+
+@functools.cache
+def _absorbing(config: str) -> tuple[PropagationProblem, RunRequest]:
+    """One absorber configuration, assembled once on 40 steps (the in-stage temporal
+    collar's stability check refuses 8): read-only throughout."""
+    collar = LineGrid(300e-6, 32, collar_fraction=1.5)
+    temporal = {"absorber": absorber(GRID)}
+    split = temporal | {"absorber_scheme": "split_step"}
+    on_line = {"spatial_absorber": SpatialAbsorber()}
+    kind, space, changes = {
+        "temporal in-stage": ("plane_wave", None, temporal),
+        "temporal split": ("plane_wave", None, split),
+        "collar": ("line", collar, on_line),
+        "collar + temporal in-stage": ("line", collar, on_line | temporal),
+        "collar + temporal split": ("line", collar, on_line | split),
+        "no temporal rate": (
+            "plane_wave",
+            None,
+            {"absorber": absorber(GRID, temporal=False)},
+        ),
+    }[config]
+    return _assembled_with(kind, space, steps=40, **changes)
+
+
+@pytest.mark.parametrize(
+    ("config", "in_stage"),
+    [
+        ("temporal in-stage", True),
+        ("temporal split", False),
+        ("collar", False),
+        ("collar + temporal in-stage", True),
+        ("collar + temporal split", False),
+        ("no temporal rate", False),
+    ],
+)
+def test_the_lowering_marks_an_in_stage_temporal_absorber(config: str, in_stage: bool):
+    """Set for a temporal absorber under the nonlinear scheme only, and admitted by the
+    group's checks; an all-zero temporal rate compiles to no absorber, and no rate."""
+    problem, request = _absorbing(config)
+    native = _lowered(problem, request)
+    assert native.crystal.temporal_in_stage is in_stage
+    assert _core.Problem.Crystal().temporal_in_stage is False
+    if config == "no temporal rate":
+        assert problem.responses.temporal_absorber_fine is None
+        assert native.absorber.fine.size == 0
+        _admitted_by_the_checks(native)
+
+
+def _written(native: Any, path: str, index: int, value: float) -> None:
+    values = _array(native, path)
+    values[index] = value
+    _set(native, path, values)
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"), [(-1.0, "-1"), (np.inf, "inf"), (np.nan, "nan")]
+)
+def test_a_node_rate_that_is_negative_or_not_finite_is_refused_by_name(
+    value: float, shown: str
+):
+    native = _lowered(*_absorbing("collar"))
+    _written(native, "crystal.node_rate", 3, value)
+    expected = (
+        "crystal.node_rate must be finite and not negative: "
+        f"crystal.node_rate[3] = {shown}"
+    )
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+@pytest.mark.parametrize(
+    ("config", "path"),
+    [("temporal in-stage", "absorber.fine"), ("temporal split", "absorber.coarse")],
+)
+@pytest.mark.parametrize(
+    ("value", "shown"), [(-1.0, "-1"), (np.inf, "inf"), (np.nan, "nan")]
+)
+def test_an_absorber_rate_that_is_negative_or_not_finite_is_refused_by_name(
+    config: str, path: str, value: float, shown: str
+):
+    native = _lowered(*_absorbing(config))
+    _written(native, path, 5, value)
+    expected = f"{path} must be finite and not negative: {path}[5] = {shown}"
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+def test_a_node_collar_on_the_plane_wave_is_refused_by_name():
+    """The plane wave's one node has no transverse extent for a collar to act on."""
+    _, _, native = _kind("plane_wave")
+    _set(native, "crystal.node_rate", np.array([250.0]))
+    expected = "the plane wave has no node collar: crystal.node_rate[0] = 250"
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+def _first_collar_node(native: Any) -> str:
+    rate = _array(native, "crystal.node_rate")
+    first = int(np.flatnonzero(rate)[0])
+    return f"crystal.node_rate[{first}] = {g(rate[first])}"
+
+
+def _zero_node_rate(native: Any) -> str:
+    _set(native, "crystal.node_rate", np.zeros(native.dims.n_nodes))
+    return (
+        "absorber.in_stage without crystal.temporal_in_stage needs a non-zero "
+        "crystal.node_rate: every entry is zero"
+    )
+
+
+def _no_in_stage_collar(native: Any) -> str:
+    _set(native, "absorber.in_stage", False)
+    return (
+        "a non-zero crystal.node_rate needs absorber.in_stage: "
+        f"{_first_collar_node(native)}, absorber.in_stage = false"
+    )
+
+
+INCONSISTENT: dict[str, tuple[str, Spoil]] = {
+    # Each on a lowered assembled problem, one value changed; the letter is the order
+    # in which the checks run.
+    "a: in-stage temporal rate without the in-stage flag": (
+        "temporal in-stage",
+        lambda native: (
+            _set(native, "absorber.in_stage", False)
+            or "crystal.temporal_in_stage needs absorber.in_stage and an absorber.fine "
+            "of n_to = 512 entries: absorber.in_stage = false, absorber.fine holds 512 "
+            "values"
+        ),
+    ),
+    "a: in-stage temporal rate one sample short": (
+        "temporal in-stage",
+        lambda native: (
+            _short("absorber.fine")(native)
+            and "crystal.temporal_in_stage needs absorber.in_stage and an "
+            "absorber.fine of n_to = 512 entries: absorber.in_stage = true, "
+            "absorber.fine holds 511 values"
+        ),
+    ),
+    "b: in-stage temporal rate beside a split": (
+        "temporal in-stage",
+        lambda native: (
+            _set(native, "absorber.split_step", True)
+            or "crystal.temporal_in_stage needs absorber.split_step to be false: the "
+            "temporal absorber acts inside each stage or as a split step, not both"
+        ),
+    ),
+    "c: a temporal rate in the collar's zeros": (
+        "collar",
+        lambda native: (
+            _written(native, "absorber.fine", 5, 1.0)
+            or "a non-zero absorber.fine needs crystal.temporal_in_stage: "
+            "absorber.fine[5] = 1"
+        ),
+    ),
+    "d: a split one sample short": (
+        "temporal split",
+        lambda native: (
+            _short("absorber.coarse")(native)
+            and "absorber.split_step needs an absorber.coarse of n_t = 256 entries: "
+            "absorber.coarse holds 255 values"
+        ),
+    ),
+    "e: an in-stage flag with no rate": ("collar", _zero_node_rate),
+    "f: a collar without the in-stage flag": ("collar", _no_in_stage_collar),
+    "g: a split rate with no split": (
+        "collar",
+        lambda native: (
+            _set(native, "absorber.coarse", np.ones(native.dims.n_t))
+            or "a non-empty absorber.coarse needs n_t = 256 entries and "
+            "crystal.temporal_in_stage or absorber.split_step: absorber.coarse holds "
+            "256 values, crystal.temporal_in_stage = false, absorber.split_step = false"
+        ),
+    ),
+    "h: an in-stage rate beside the split alone": (
+        "temporal split",
+        lambda native: (
+            _set(native, "absorber.fine", np.zeros(native.dims.n_to))
+            or "a non-empty absorber.fine needs n_to = 512 entries and "
+            "absorber.in_stage: absorber.fine holds 512 values, absorber.in_stage = "
+            "false"
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", INCONSISTENT)
+def test_an_inconsistent_absorber_group_is_refused_by_name(name: str):
+    config, spoil = INCONSISTENT[name]
+    native = _lowered(*_absorbing(config))
+    expected = spoil(native)
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+def test_a_growing_operator_off_the_mask_is_refused_by_name():
+    """Off the mask the stage multiplies by exp(-dz D), which overflows for Re D > 0
+    and meets the state's zero there: one in-band sample off M is enough."""
+    problem, _, native = _kind("line", off_mask=True)
+    off = ~_tables(problem).admitted
+    in_band = off & problem.grids.active_mask
+    phi = _array(native, "crystal.phi")
+    # The premise: the assembled operator does not grow at any sample off M, and M
+    # leaves enough of the band that the middle in-band sample off it is no band edge.
+    assert np.all(np.real(phi)[np.broadcast_to(off[:, None, :], phi.shape)] <= 0.0)
+    samples = np.argwhere(in_band)
+    assert len(samples) >= 250
+    column, bin_ = (int(one) for one in samples[len(samples) // 2])
+    value = complex(1.0, float(np.imag(phi[column, 1, bin_])))
+    phi[column, 1, bin_] = value
+    _set(native, "crystal.phi", phi)
+    expected = (
+        "crystal.phi must have a real part that is not positive off the sample mask: "
+        f"crystal.phi[{column}, 1, {bin_}] = {gc(value)}"
+    )
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+def test_the_phase_sum_diagnostic_is_refused_on_the_grid_by_name():
+    """The stage kernels' Phi-term sum, a testing entry point: a crystal's operator
+    is its own dense ``crystal.phi``, which no Phi term holds."""
+    _, _, native = _kind("line")
+    workspace = _core.Workspace(native)
+    try:
+        with pytest.raises(RuntimeError, match=r"on the crystal route, crystal\.phi"):
+            _core._testing.phase_sum_to_host(workspace, np.ones(1))  # pyright: ignore[reportPrivateUsage]
+    finally:
+        workspace.close()
 
 
 def test_a_transposed_field_map_or_tensor_is_refused_by_validate():

@@ -594,8 +594,14 @@ void require_profile(const Problem& problem) {
         "only a radial profile carries the inverse of its projection");
 }
 
-// A number as a refusal names it, to seventeen significant digits.
+// A number as a refusal names it, to seventeen significant digits; an infinity or a
+// NaN by name, as `inf`, `-inf` or `nan`, which `%.17g` spells differently from one C
+// library to another (and gives a NaN's sign).
 std::string shown(const double value) {
+  if (std::isnan(value))
+    return "nan";
+  if (std::isinf(value))
+    return value > 0.0 ? "inf" : "-inf";
   std::array<char, 32> buffer{};
   std::snprintf(buffer.data(), buffer.size(), "%.17g", value);
   return buffer.data();
@@ -629,8 +635,7 @@ template <class Value> std::size_t first_nonfinite(const std::vector<Value>& val
 // What a crystal problem is not: each feature the native crystal route does not run,
 // one condition per field, by the field and its value. An allow-list: anything the
 // crystal stage does not read is refused here, before the checks of the other routes,
-// which would read it as theirs. The node collar comes before the absorber flags that
-// the lowering sets beside it, so that it is named as itself.
+// which would read it as theirs. The absorber group is require_crystal's, at its end.
 void require_crystal_features(const Problem& problem) {
   if (problem.dims.family != FieldFamily::field_real)
     refuse_feature(problem.dims.family == FieldFamily::envelope
@@ -684,14 +689,6 @@ void require_crystal_features(const Problem& problem) {
   if (problem.stepper.low_storage_flows != 0)
     refuse_feature("the low-storage march", "stepper.low_storage_flows",
                    std::to_string(problem.stepper.low_storage_flows));
-  for (std::size_t node = 0; node < problem.crystal.node_rate.size(); ++node)
-    if (const double rate = problem.crystal.node_rate[node]; rate != 0.0)
-      refuse_feature("a node collar", concat("crystal.node_rate[", node, "]"),
-                     shown(rate));
-  if (problem.absorber.in_stage)
-    refuse_feature("an in-stage absorber", "absorber.in_stage", "true");
-  if (problem.absorber.split_step)
-    refuse_feature("a split-step absorber", "absorber.split_step", "true");
   for (const auto& [size, feature, field] :
        {std::tuple{problem.flux.k_squared.size(), "a non-separable plane measure",
                    "flux.k_squared"},
@@ -701,10 +698,6 @@ void require_crystal_features(const Problem& problem) {
                    "flux.kperp_sq"},
         std::tuple{problem.flux.kperp_sq_low.size(), "a non-separable plane measure",
                    "flux.kperp_sq_low"},
-        std::tuple{problem.absorber.fine.size(), "a temporal absorber",
-                   "absorber.fine"},
-        std::tuple{problem.absorber.coarse.size(), "a temporal absorber",
-                   "absorber.coarse"},
         std::tuple{problem.grid.power_weight.size(), "a modal power weight",
                    "grid.power_weight"},
         std::tuple{problem.grid.time_window_derivative.size(),
@@ -769,6 +762,100 @@ void require_crystal_empty(const Problem::Crystal& crystal) {
     if (size != 0)
       refuse("crystal data were supplied while the crystal route is disabled: ", field,
              " holds ", size, " values");
+  if (crystal.temporal_in_stage)
+    refuse("crystal data were supplied while the crystal route is disabled: "
+           "crystal.temporal_in_stage = true");
+}
+
+// The index of the first entry of `values` that is not zero, or their size.
+std::size_t first_nonzero(const std::vector<double>& values) {
+  std::size_t index = 0;
+  while (index < values.size() && values[index] == 0.0)
+    ++index;
+  return index;
+}
+
+const char* shown(const bool value) { return value ? "true" : "false"; }
+
+// The crystal route's absorbers (SEP 8 section 6.5): the node collar's power rate per
+// node (`crystal.node_rate`), acting inside each stage, and the temporal absorber's
+// power rate on the fine samples inside each stage (`crystal.temporal_in_stage`,
+// `absorber.fine`) or on the coarse samples as a split step after each accepted step
+// (`absorber.split_step`, `absorber.coarse`). Every rate finite and not negative, the
+// plane wave without a collar, and the group consistent as solprop lowers it: the
+// in-stage flag set exactly when a collar or an in-stage temporal rate acts there, the
+// fine rate (n_to) zero unless it is the temporal one, the coarse rate (n_t) beside a
+// temporal absorber under either scheme. Each "needs" refusal names the fields that
+// disagree.
+void require_crystal_absorbers(const Problem& problem) {
+  const auto& crystal = problem.crystal;
+  const auto& absorber = problem.absorber;
+  const auto& dims = problem.dims;
+  for (const auto& [values, field] :
+       {std::pair{&crystal.node_rate, "crystal.node_rate"},
+        std::pair{&absorber.fine, "absorber.fine"},
+        std::pair{&absorber.coarse, "absorber.coarse"}})
+    for (std::size_t index = 0; index < values->size(); ++index)
+      if (const double rate = (*values)[index]; !(rate >= 0.0) || !std::isfinite(rate))
+        refuse(field, " must be finite and not negative: ", field, "[", index,
+               "] = ", shown(rate));
+  const auto collar = first_nonzero(crystal.node_rate);
+  const bool collared = collar != crystal.node_rate.size();
+  // The plane wave's one node has no transverse extent for a collar to act on.
+  if (collared && problem.spatial.n_x == 1 && problem.spatial.n_y == 1)
+    refuse("the plane wave has no node collar: crystal.node_rate[", collar,
+           "] = ", shown(crystal.node_rate[collar]));
+  if (crystal.temporal_in_stage && absorber.split_step)
+    refuse("crystal.temporal_in_stage needs absorber.split_step to be false: the "
+           "temporal absorber acts inside each stage or as a split step, not both");
+  if (crystal.temporal_in_stage &&
+      (!absorber.in_stage || absorber.fine.size() != dims.n_to))
+    refuse("crystal.temporal_in_stage needs absorber.in_stage and an absorber.fine of "
+           "n_to = ",
+           dims.n_to, " entries: absorber.in_stage = ", shown(absorber.in_stage),
+           ", absorber.fine holds ", absorber.fine.size(), " values");
+  if (absorber.split_step && absorber.coarse.size() != dims.n_t)
+    refuse("absorber.split_step needs an absorber.coarse of n_t = ", dims.n_t,
+           " entries: absorber.coarse holds ", absorber.coarse.size(), " values");
+  if (collared && !absorber.in_stage)
+    refuse("a non-zero crystal.node_rate needs absorber.in_stage: crystal.node_rate[",
+           collar, "] = ", shown(crystal.node_rate[collar]),
+           ", absorber.in_stage = false");
+  if (!absorber.fine.empty() &&
+      (absorber.fine.size() != dims.n_to || !absorber.in_stage))
+    refuse("a non-empty absorber.fine needs n_to = ", dims.n_to,
+           " entries and absorber.in_stage: absorber.fine holds ", absorber.fine.size(),
+           " values, absorber.in_stage = ", shown(absorber.in_stage));
+  if (!absorber.coarse.empty() && (absorber.coarse.size() != dims.n_t ||
+                                   !(crystal.temporal_in_stage || absorber.split_step)))
+    refuse("a non-empty absorber.coarse needs n_t = ", dims.n_t,
+           " entries and crystal.temporal_in_stage or absorber.split_step: "
+           "absorber.coarse holds ",
+           absorber.coarse.size(),
+           " values, crystal.temporal_in_stage = ", shown(crystal.temporal_in_stage),
+           ", absorber.split_step = ", shown(absorber.split_step));
+  if (!crystal.temporal_in_stage)
+    if (const auto sample = first_nonzero(absorber.fine);
+        sample != absorber.fine.size())
+      refuse("a non-zero absorber.fine needs crystal.temporal_in_stage: absorber.fine[",
+             sample, "] = ", shown(absorber.fine[sample]));
+  if (absorber.in_stage && !crystal.temporal_in_stage && !collared)
+    refuse("absorber.in_stage without crystal.temporal_in_stage needs a non-zero "
+           "crystal.node_rate: every entry is zero");
+  // Not run yet: each absorber is refused by name once the group is consistent.
+  if (collared)
+    refuse_feature("a node collar", concat("crystal.node_rate[", collar, "]"),
+                   shown(crystal.node_rate[collar]));
+  if (absorber.in_stage)
+    refuse_feature("an in-stage absorber", "absorber.in_stage", "true");
+  if (absorber.split_step)
+    refuse_feature("a split-step absorber", "absorber.split_step", "true");
+  for (const auto& [size, field] :
+       {std::pair{absorber.fine.size(), "absorber.fine"},
+        std::pair{absorber.coarse.size(), "absorber.coarse"}})
+    if (size != 0)
+      refuse_feature("a temporal absorber", concat(field, " size"),
+                     std::to_string(size));
 }
 
 // solprop SEP 8's crystal route (`Problem::Crystal`): what the crystal stage reads,
@@ -779,8 +866,10 @@ void require_crystal_empty(const Problem::Crystal& crystal) {
 // plane wave's one included, with no separable operator; one fixed term of each kind
 // with no data, no z table and no modal transform; no polarisation taper (SEP 8
 // section 6.7) and a field grid's unit carrier; every array at its extent and finite,
-// the sample mask inside the active band, the field map exactly zero off it, and the
-// prefactor zero off the band. Each refusal names the field that fired and its value.
+// the sample mask inside the active band, the field map exactly zero off it, the
+// operator not growing off it, and the prefactor zero off the band; and the absorber
+// group consistent (require_crystal_absorbers). Each refusal names the field that
+// fired and its value.
 void require_crystal(const Problem& problem) {
   const auto& crystal = problem.crystal;
   if (!crystal.enabled) {
@@ -959,6 +1048,17 @@ void require_crystal(const Problem& problem) {
                column, ", ", bin, "] = true");
       }
     }
+  // Off the mask the stage multiplies the state's zero by exp(-dz D) (SEP 8 section
+  // 6.4), which overflows to inf, and inf times zero is a NaN, where Re D > 0.
+  for (std::size_t column = 0; column < modes; ++column)
+    for (std::size_t branch = 0; branch < 2; ++branch)
+      for (std::size_t bin = 0; bin < bins; ++bin)
+        if (const auto value = crystal.phi[((column * 2) + branch) * bins + bin];
+            crystal.admitted[column * bins + bin] == 0U && value.real() > 0.0)
+          refuse("crystal.phi must have a real part that is not positive off the "
+                 "sample mask: crystal.phi[",
+                 column, ", ", branch, ", ", bin, "] = ", shown(value));
+  require_crystal_absorbers(problem);
 }
 
 } // namespace

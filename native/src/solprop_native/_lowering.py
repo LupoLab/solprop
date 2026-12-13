@@ -71,6 +71,7 @@ __all__ = [
     "_LowerPlan",
     "_ZTables",
     "_chord_tables",
+    "_crystal_shared_refusals",
     "_edge_lines",
     "_flux_tables",
     "_lower",
@@ -368,9 +369,7 @@ def _lower(
     spatial_absorber = radial_absorber_matrix(
         problem.transform, problem.grids.pad_scale
     )
-    temporal_in_stage = (
-        absorber_fine is not None and problem.responses.absorber_scheme == "nonlinear"
-    )
+    temporal_in_stage = _temporal_in_stage(problem)
     geometry = problem.transform.geometry
     # Free space and schema 15's hybrid planar kind share the separable operator and
     # the transverse FFT engine; the planar kind adds its slab rule in x.
@@ -493,6 +492,35 @@ def _refuse_crystal(problem: PropagationProblem, request: RunRequest) -> None:
         raise BackendError(reason)
 
 
+def _temporal_in_stage(problem: PropagationProblem) -> bool:
+    """Whether the temporal absorber acts inside each stage: the nonlinear scheme's."""
+    return (
+        problem.responses.temporal_absorber_fine is not None
+        and problem.responses.absorber_scheme == "nonlinear"
+    )
+
+
+def _crystal_shared_refusals(
+    problem: PropagationProblem, method: object
+) -> tuple[tuple[bool, str], tuple[bool, str]]:
+    """The envelope grid's and the multistep march's refusals on the crystal route.
+
+    Each as ``(refused, what)``, in the one wording the lowering
+    (:func:`crystal_refusal`) and the backend's route refusal both print.
+    """
+    return (
+        (
+            problem.grid_kind == "envelope",
+            f"an envelope grid (grid_kind = {problem.grid_kind!r}): it runs field "
+            "grids",
+        ),
+        (
+            isinstance(method, Multistep),
+            f"a multistep march ({type(method).__name__})",
+        ),
+    )
+
+
 def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | None:
     """Return why the native crystal route refuses `request` on `problem`, or ``None``.
 
@@ -505,15 +533,7 @@ def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | N
     observation = request.observation
     stats = observation.stats
     refusals = (
-        (
-            problem.grid_kind == "envelope",
-            f"an envelope grid (grid_kind = {problem.grid_kind!r}): it runs field "
-            "grids",
-        ),
-        (
-            isinstance(request.integration.method, Multistep),
-            f"a multistep march ({type(request.integration.method).__name__})",
-        ),
+        *_crystal_shared_refusals(problem, request.integration.method),
         (observation.dense, f"dense output (observation.dense = {observation.dense})"),
         (request.lattice is not None, "a phase-plane lattice (lattice is set)"),
         (
@@ -543,8 +563,10 @@ def _lower_crystal(
     ``linear.phi_constant``; the prefactor as the one row over frequency that every
     column and branch of ``responses.prefactor_constant`` shares, its crop scale
     inside; the node collar's power rate as the geometry's, zero on the plane wave's
-    one node. A prefactor that is not finite, or whose rows differ as values (a zero
-    of either sign is one value), is refused by name.
+    one node; whether the temporal absorber acts inside each stage, stated rather than
+    read from the rates, so that an all-zero rate changes no path. A prefactor that is
+    not finite, or whose rows differ as values (a zero of either sign is one value), is
+    refused by name.
     """
     del plan
     route = problem.route
@@ -594,6 +616,7 @@ def _lower_crystal(
         if geometry is None
         else np.ascontiguousarray(geometry.absorber_rate, dtype=np.float64)
     )
+    crystal.temporal_in_stage = _temporal_in_stage(problem)
 
 
 def _lower_profile(native: _core.Problem, problem: PropagationProblem) -> None:

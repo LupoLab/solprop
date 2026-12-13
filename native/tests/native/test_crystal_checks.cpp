@@ -7,7 +7,9 @@
 // wrong shape first: each crystal array's extent and the counts that size them, on a
 // problem built in C++, which records no shapes. A whole plane-wave problem passes
 // every check and builds; the arrays of a group the route does not run, and a march
-// that elides its stage register, are refused by name.
+// that elides its stage register, are refused by name; so are an operator that grows
+// off the sample mask and a node collar's rate that is negative, not finite or on the
+// plane wave, each value printed by name on every platform.
 
 #include "general_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
@@ -15,8 +17,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -157,6 +161,68 @@ TEST(CrystalChecks, EachArrayIsHeldToItsExtentByName) {
     spoil(problem);
     const auto found = refusal(std::move(problem));
     EXPECT_NE(found.find(message), std::string::npos) << found;
+  }
+}
+
+// Off the sample mask the stage multiplies by exp(-dz D), which overflows for Re D > 0
+// and meets a zero there: an operator that grows off the mask is refused by its
+// column, branch and bin. On the mask, and at a real part of zero, it is admitted.
+TEST(CrystalChecks, AGrowingOperatorOffTheMaskIsRefusedByName) {
+  const std::vector<std::pair<std::function<void(native::Problem&)>, std::string>>
+      cases{
+          {[](native::Problem& p) { p.crystal.phi[2] = Complex(1.0, 2.0); },
+           "crystal.phi must have a real part that is not positive off the sample "
+           "mask: crystal.phi[0, 0, 2] = (1, 2)"},
+          {[](native::Problem& p) { p.crystal.phi[5] = Complex(1e-300, 0.0); },
+           "crystal.phi must have a real part that is not positive off the sample "
+           "mask: crystal.phi[0, 1, 2] = (1e-300, 0)"},
+          {[](native::Problem& p) { p.crystal.phi[1] = Complex(1.0, 2.0); }, "built"},
+          {[](native::Problem& p) { p.crystal.phi[4] = Complex(1.0, 0.0); }, "built"},
+          {[](native::Problem& p) { p.crystal.phi[5] = Complex(0.0, 2.0); }, "built"},
+          {[](native::Problem& p) { p.crystal.phi[2] = Complex(-0.0, 2.0); }, "built"},
+  };
+  for (const auto& [spoil, message] : cases) {
+    auto problem = crystal_problem();
+    spoil(problem);
+    const auto found = refusal(std::move(problem));
+    if (message == "built")
+      EXPECT_EQ(found, "built");
+    else
+      EXPECT_NE(found.find(message), std::string::npos) << found;
+  }
+}
+
+// The node collar's power rate: one entry a node, finite and not negative, and on the
+// plane wave, which has no transverse extent to absorb at, exactly zero. A value that
+// is not finite prints by name, a NaN of either sign as nan.
+TEST(CrystalChecks, TheNodeRateIsHeldToItsSizeSignAndFiniteness) {
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const std::vector<std::pair<std::vector<double>, std::string>> cases{
+      {{}, "crystal.node_rate holds 0 values, not 1 (n_nodes)"},
+      {{0.0, 0.0}, "crystal.node_rate holds 2 values, not 1 (n_nodes)"},
+      {{-1.0},
+       "crystal.node_rate must be finite and not negative: crystal.node_rate[0] = -1"},
+      {{inf},
+       "crystal.node_rate must be finite and not negative: crystal.node_rate[0] = inf"},
+      {{-inf},
+       "crystal.node_rate must be finite and not negative: crystal.node_rate[0] = "
+       "-inf"},
+      {{nan},
+       "crystal.node_rate must be finite and not negative: crystal.node_rate[0] = nan"},
+      {{std::copysign(nan, -1.0)},
+       "crystal.node_rate must be finite and not negative: crystal.node_rate[0] = nan"},
+      {{250.0}, "the plane wave has no node collar: crystal.node_rate[0] = 250"},
+      {{-0.0}, "built"},
+  };
+  for (const auto& [rate, message] : cases) {
+    auto problem = crystal_problem();
+    problem.crystal.node_rate = rate;
+    const auto found = refusal(std::move(problem));
+    if (message == "built")
+      EXPECT_EQ(found, "built");
+    else
+      EXPECT_NE(found.find(message), std::string::npos) << found;
   }
 }
 
