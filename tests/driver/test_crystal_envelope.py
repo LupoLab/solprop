@@ -1157,6 +1157,7 @@ def test_a_rebuild_from_the_file_grid_resumes_where_the_collar_edge_rounds(tmp_p
     assert spec is not None
     Simulation(rebuilt, (), (), spec.launch, settings=_settings(), crystal=spec)
     requested = requested_frame_wavelength(metadata.crystal)
+    assert requested is not None and requested == 790e-9
     frame = CrystalFrame.branch("ordinary", wavelength=requested)
     _planed_edge_ulp(rebuilt, frame=frame).run(part, resume=True)
     with h5py.File(whole, "r") as file:
