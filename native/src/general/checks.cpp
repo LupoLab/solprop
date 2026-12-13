@@ -887,10 +887,9 @@ void require_crystal(const Problem& problem) {
            shown(crystal.epsilon0));
   if (!std::isfinite(crystal.chi3))
     refuse("crystal.chi3 must be finite: crystal.chi3 = ", shown(crystal.chi3));
-  const auto require_finite = [](const auto& values, const char* field) {
+  const auto require_finite = [](const auto& values, const char* name) {
     if (const auto index = first_nonfinite(values); index != values.size())
-      refuse(field, " must be finite: ", field, "[", index,
-             "] = ", shown(values[index]));
+      refuse(name, " must be finite: ", name, "[", index, "] = ", shown(values[index]));
   };
   require_finite(crystal.field_map, "crystal.field_map");
   require_finite(crystal.phi, "crystal.phi");
