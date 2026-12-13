@@ -278,11 +278,15 @@ def test_report_feedback_total_includes_a_nonzero_cascade(caplog):
     assert_within(report.feedback_parts[0][0], longitudinal, bound, what="slow")
     # The fast pump drives no D_z: zero to the branch fields' rounding squared.
     assert abs(report.feedback_parts[0][1]) <= 1e-24 * abs(total[1])
-    # Printed: the fast longitudinal part as the report holds it (about -6e-85).
+    # Printed: the fast longitudinal part as the report holds it. That residue's
+    # value and sign depend on the platform's rounding (about -6e-85 on one, exactly
+    # -0.0 on another); the report prints a negative zero as 0, so adding 0.0 here
+    # does the same.
+    fast_longitudinal = report.feedback_parts[0][1] + 0.0
     printed = " ".join(str(report).split())
     assert f"{total[0]:.4g}, {total[1]:.4g} m^2/W (slow, fast)" in printed
     assert (
-        f"longitudinal {longitudinal:.4g}, {report.feedback_parts[0][1]:.4g} m^2/W; "
+        f"longitudinal {longitudinal:.4g}, {fast_longitudinal:.4g} m^2/W; "
         f"backward-harmonic cascade {cascade[0]:.4g}, {cascade[1]:.4g} m^2/W "
         "(slow, fast)"
     ) in printed
