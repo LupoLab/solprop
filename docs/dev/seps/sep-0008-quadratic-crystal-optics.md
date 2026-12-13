@@ -45,14 +45,15 @@ the true axial (E × H) energy, which the route reports.
 
 The route runs on real-field grids and analytic-envelope grids (called field grids and
 envelope grids below), in plane-wave, line (one transverse dimension) and Cartesian
-geometries, on the reference backend `numpy_ref` and on the native CPU build. In the code
-it needs a new route variant. On the line and Cartesian geometries it also needs a linear
-operator that holds a separate phase factor for each branch at each grid sample (a dense
-operator, §6.4), which they do not carry today. Success is judged against analytic mixing
-limits, an independent coupled-wave solution, checks of the branches against Maxwell's
-equations, conservation laws, and parity between field and envelope grids and between the
-two backends. Optical parametric generation (OPG) from vacuum, interfaces, dispersive
-χ⁽²⁾, domain reversal and loss are left to later proposals (§2.4).
+geometries, on the reference backend `numpy_ref` and on the native CPU build, and on the
+native device builds once qualified on a device (§6.9). In the code it needs a new route
+variant. On the line and Cartesian geometries it also needs a linear operator that holds a
+separate phase factor for each branch at each grid sample (a dense operator, §6.4), which
+they do not carry today. Success is judged against analytic mixing limits, an independent
+coupled-wave solution, checks of the branches against Maxwell's equations, conservation
+laws, and parity between field and envelope grids and between the two backends. Optical
+parametric generation (OPG) from vacuum, interfaces, dispersive χ⁽²⁾, domain reversal and
+loss are left to later proposals (§2.4).
 
 ### 2. Motivation and scope
 
@@ -107,7 +108,8 @@ A run has five parts. The equations are collected in §4.12.
 - True axial E × H energy and fluence, and per-branch diagnostics.
 - A phase-matching helper that finds every zero of the phase mismatch in an interval of
   angle and returns the branches, mismatch, walk-off and group-velocity mismatch.
-- `numpy_ref` and the native CPU build, with parity.
+- `numpy_ref` and the native CPU build, with parity; the native device builds (CUDA,
+  HIP), supported once that parity has passed on a device (§6.9).
 
 #### 2.4 Not in scope
 
@@ -2252,8 +2254,10 @@ The table is allocation arithmetic on that pattern, not a set of recommended gri
 and small Cartesian problems fit a workstation. The stepper's registers dominate large
 Cartesian ones, then $D$ with its coefficient arrays, then the tables and the scratch,
 which are equal in size. Large Cartesian runs are
-admitted or refused by the memory ledger. Q8 is about the tables alone. The tables are
-built in bounded tiles at translation and counted in the ledger.
+admitted or refused by the memory ledger. Q8 is about the tables alone; for Phase 3 the
+tables stay dense, and a run that does not fit is refused by the memory check at
+construction (§12). The tables are built in bounded tiles at translation and counted in
+the ledger.
 
 Before the launch is realised, construction refuses a problem whose itemised lower bound
 on held memory exceeds the machine's memory limit, naming the bound, the limit and the
@@ -2309,8 +2313,16 @@ the same order of operations. It is validated against `numpy_ref` within summati
 the tolerances that `testing.md` derives from the rounding of sums. The comparisons are
 one linear application, one nonlinear evaluation, one step, eight steps, each statistic,
 and a short run. The eigenproblems run at translation, in Python, for both backends.
-Qualification on a graphics processing unit (GPU) follows the standing policy of
-`backends.md`, later.
+
+Phase 3 also builds the route for the native device builds on a graphics processing unit
+(GPU), CUDA and HIP. Its kernels are written to the native device rules from the start
+and compile-checked in CI. A device path is supported once its tests pass on that device
+(`native/AGENTS.md`): until the parity matrix (V-P2) has passed on a device, a device
+build refuses the crystal route by name. That qualification run is made on a cluster and
+recorded in Part II. The condition for `Final` is unchanged: parity on `numpy_ref` and
+the native CPU build. This was taken forward on 2026-12-13 by Chris Brahms, the
+contributor revising this SEP, as decided for this build, to be re-worked if required;
+the maintainers' confirmation is still to come.
 
 #### 6.10 Cost
 
@@ -2517,9 +2529,9 @@ Notes:
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-P1 | Field/envelope | The same physical problem on a field grid and on an envelope grid, in two forms (note 1) | Complex spectra and conversion, not harmonic magnitudes alone | A count of roundings; a sum of measured terms (note 1) | 2 |
-| V-P2 | Backends | `numpy_ref` against native | The comparisons of §6.9 | Summation bounds, `testing.md` | 3 |
+| V-P2 | Backends | `numpy_ref` against native, on CPU and on a device (note 2) | The comparisons of §6.9 | Summation bounds, `testing.md` | 3 |
 
-Note:
+Notes:
 
 1. V-P1 is in two forms. The first: a field grid and an envelope grid on one window and
    lattice, the same launch realised on each, fixed steps, held to a count of roundings;
@@ -2529,6 +2541,10 @@ Note:
    scheme on the Cartesian grid, compared through regridding and held to a sum of
    measured terms, among them the transverse ramp's difference between time lattices.
    Neither tests the temporal absorber.
+2. V-P2 runs on the native CPU build in CI. On a device build (CUDA, HIP) it runs in a
+   qualification run on a cluster, recorded in Part II; until it has passed there, a
+   device build refuses the crystal route by name (§6.9). `Final` needs V-P2 on
+   `numpy_ref` and the native CPU build only.
 
 **The slab reference.** The forward approximation (Q3) is bounded against a small
 independent Maxwell calculation, built in Phase 0. It is a resolved, weakly nonlinear
@@ -2746,12 +2762,22 @@ route. Phase 0 has been implemented; its report is Part II.
 - *Tests:* field/envelope parity in complex spectra, conversion and back-conversion
   (V-P1); the Kerr tests V-K1 to V-K4, including the octave-spanning one.
 
-**Phase 3 — native CPU.**
+**Phase 3 — native, CPU and device builds.**
 
-- *Builds:* the same route and passes; the memory ledger.
-- *Measures:* benchmarks on ten steps.
-- *Decides:* the storage of the tables for large Cartesian runs (Q8).
-- *Tests:* the backend parity matrix (V-P2).
+- *Builds:* the same route and passes on native, for CPU and for the device builds (CUDA,
+  HIP), with kernels written to the native device rules from the start and
+  compile-checked in CI (§6.9); the memory ledger, with the memory check at construction
+  extended to native and to device memory. Field grids are built first; envelope grids on
+  native follow in a later part of the phase, and until then native refuses an envelope
+  grid on the crystal route by name. A device build refuses the crystal route by name
+  until V-P2 has passed on a device.
+- *Measures:* benchmarks on ten steps; where the memory limit falls for large Cartesian
+  runs, and the tables' share of held memory (Q8).
+- *Tests:* the backend parity matrix (V-P2) on CPU; on a device, in a qualification run
+  made on a cluster and recorded in Part II.
+- These were taken forward on 2026-12-13 by Chris Brahms, the contributor revising this
+  SEP, as decided for this build, to be re-worked if required; the maintainers'
+  confirmation is still to come.
 
 **Phase 4 — Closure.**
 
@@ -2898,6 +2924,15 @@ use them as they are. In Phase 3 there are three options for large Cartesian run
 For the first two, the proposal requires "errors bounded in $L\,\delta k_z$, source and
 flux, never by relative index error alone", where $\delta k_z$ is the error in a root. The
 products are already chunked by the free-space pattern (§6.8).
+
+Decision for Phase 3, taken forward on 2026-12-13 by Chris Brahms, the contributor
+revising this SEP, as decided for this build, to be re-worked if required: dense tables,
+with a run that does not fit refused by the memory check at construction, extended to
+native and to device memory. Compression and tiled recomputation are not built, and go to
+an issue if a use case needs them. Phase 3 measures where the limit falls and the tables'
+share of held memory. The reason is in the table of §6.8: the tables are about a tenth of
+held memory, behind the stepper's registers and the dense operator, so compressing them
+would not move the limit much. The maintainers' confirmation is still to come.
 
 **Q9 — Weak-band error control; Phase 1.** Is the global norm, or the provisional weighted
 norm, adequate for small conversion and for the mismatched products (§6.8)? Phase 1
@@ -10284,6 +10319,17 @@ Raised by the build:
   [#1015](https://github.com/LupoLab/solprop/pull/1015); Part I is frozen from here. Status
   `Accepted`; review status `Reviewed`, by Fable 5.2 and GPT-6 (AI) and Chris Brahms
   (human). Recorded by Claude (Opus 5.5), an AI.
+- 2026-12-13: Part I records three decisions for Phase 3, taken forward by Chris Brahms,
+  the contributor revising this SEP, as decided for this build, to be re-worked if
+  required; the maintainers' confirmation is still to come. They belong to the text
+  accepted in the same pull request. Phase 3 builds the route on native for CPU and for
+  the device builds (CUDA, HIP), a device build refusing the route by name until V-P2
+  has passed on a device in a qualification run on a cluster; `Final`'s condition is
+  unchanged (§1, §2.3, §6.9, §7 V-P2 and its note 2, §11). Phase 3 builds field grids
+  first, native refusing an envelope grid on the route by name until a later part of the
+  phase (§11). Q8: dense tables, a run that does not fit refused by the memory check at
+  construction, compression and tiled recomputation not built (§6.8, §11, Q8 in §12).
+  Drafted by Claude (Opus 5.5), an AI.
 - 2026-12-13: Implementation recorded as in progress, on
   `feature/sep-0008-quadratic-crystal-optics` in pull request
   [#1014](https://github.com/LupoLab/solprop/pull/1014). Phases 0 to 2 were built on that
