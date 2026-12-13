@@ -15,7 +15,7 @@
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 reported in Part II, Phase 3 (native) next |
+| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 reported in Part II, Phase 3 (native, CPU and device builds; field grids first) next |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -10333,8 +10333,8 @@ Raised by the build:
 - 2026-12-13: Implementation recorded as in progress, on
   `feature/sep-0008-quadratic-crystal-optics` in pull request
   [#1014](https://github.com/LupoLab/solprop/pull/1014). Phases 0 to 2 were built on that
-  branch before acceptance and are reported in Part II; Phase 3 (native CPU) is next.
-  Recorded by Claude (Opus 5.5), an AI.
+  branch before acceptance and are reported in Part II; Phase 3 (native, CPU and device
+  builds; field grids first) is next. Recorded by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
