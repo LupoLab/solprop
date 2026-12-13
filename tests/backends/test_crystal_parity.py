@@ -68,15 +68,17 @@ collars, the default temporal absorber in-stage) and its carrier moved onto its
 lattice, compared through ``solprop.coupling.regrid`` within a tolerance summed from
 the terms each case states: rounding, the light at each window's and each band's
 edges, what the regrid reports, the absorbers (each run's own, and the coupling the
-envelope's leaves out), the window, and the columns at a transverse Nyquist
-wavenumber. A dispersive crystal (one-pole indices, test values) phase-matches type
-I at 1030 nm, so the runs convert about a percent to the second harmonic.
+envelope's leaves out), the window, and the transverse safety ramp, whose rate
+follows each time grid's lowest in-band bin. Both absorber schemes are run. A
+dispersive crystal (one-pole indices, test values) phase-matches type I at 1030 nm,
+so the runs convert about a percent to the second harmonic.
 """
 
 import dataclasses
 import functools
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -96,6 +98,7 @@ from solprop import fourier
 from solprop.backends.events import ObservationReady
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+from solprop.backends.numpy_ref.passes.stepping import apply_temporal_rate
 from solprop.backends.session import ExecutionOptions
 from solprop.boundaries import absorber, temporal_collar_rate
 from solprop.constants import C
@@ -112,6 +115,7 @@ from solprop.crystal import (
     CrystalMedium,
     CrystalOrientation,
     forward_branches,
+    kerr_phase_rate,
 )
 from solprop.crystal.launch import CrystalLaunch
 from solprop.driver import Simulation
@@ -842,13 +846,27 @@ def test_v_p1_shared_lattice_cartesian():
 
 # V-P1, second form: physical parity on different lattices, through the driver.
 #
-# A field grid and an envelope grid with different windows and lattices, each built
-# by its class from the same requested band, run the same crystal through
-# Simulation.from_crystal as a user builds it: the envelope grid is qualified (its
-# temporal collars and the default temporal absorber, the in-stage scheme) and the
-# driver moves its carrier onto the lattice. The field run's laboratory field
-# E = F a is moved onto the envelope run's grid with solprop.coupling.regrid and
-# compared with the envelope run's on its active band.
+# The first form (above) runs a field grid and its envelope twin on one lattice and
+# compares their states to rounding. The second runs a field grid and an envelope
+# grid with different windows and lattices, each built by its class from the same
+# requested band, through Simulation.from_crystal as a user builds them: the envelope
+# grid is qualified (its temporal collars and the default temporal absorber), the
+# driver moves its carrier onto the lattice, and both carry the default transverse
+# safety ramp. The field run's laboratory field E = F a is moved onto the envelope
+# run's grid with solprop.coupling.regrid and compared with the envelope run's on its
+# active band, within a tolerance summed from first-order bounds of measured
+# quantities (one of them, the band edges' share, a calibrated choice).
+#
+# Both absorber schemes are run on the plane wave and the line: "split_step", the
+# driver's default, which applies each grid's collar as an exact factor on its own
+# coarse samples after each step, and "nonlinear", which forms it inside every
+# stage. The pulse stays clear of both grids' collars (the absorbers act on 1e-10 of
+# the peak or less), so the row tests parity of light away from them and does not
+# test the temporal absorbers themselves: the envelope absorber against the real
+# field's is tested in test_crystal_envelope_pass.py
+# (test_envelope_absorber_term_is_the_field_term_less_the_conjugate_coupling,
+# test_envelope_run_with_a_temporal_absorber_matches_the_field_run and
+# test_envelope_absorber_drops_the_default_tapers_conjugate_coupling).
 
 PHYSICAL_LENGTH = 50e-6
 """The crystal's length, m (the grids' length: the run ends there)."""
@@ -867,12 +885,17 @@ from zero: the driver moves it by +0.23 of a bin to bin 117, odd, so that the
 carrier's sign (-1)^m is seen; 3 h - l = 856 < 1152."""
 
 PHYSICAL_STEPS = 50
-"""Fixed equal steps of 1 um on both grids: the default temporal absorber's in-stage
-rate (a reference length of 2.5 um) is stable at that step."""
+"""Fixed equal steps of 1 um on both grids. The default temporal collar's in-stage
+rate is stable up to 1.31 um (the explicit method's limit, which the driver states
+when it refuses a longer step): 76 % of it. A change of length or steps must stay
+below that limit under the in-stage scheme."""
 
 PHYSICAL_PLANES = 11
-"""Saved planes, every 5 um, at which the absorber's and the window's terms are
-read."""
+"""Saved planes, every 5 um, at which the absorbers', the window's and the ramp's
+terms are read."""
+
+PHYSICAL_FWHM = 30e-15
+"""The pulse's intensity FWHM, s."""
 
 
 def _dispersive_medium(chi3: float | None) -> CrystalMedium:
@@ -892,25 +915,54 @@ def _dispersive_medium(chi3: float | None) -> CrystalMedium:
 PHYSICAL_FRAME = CrystalFrame.branch("ordinary", wavelength=1030e-9)
 """One explicit frame object for both runs, at the requested carrier."""
 
+
+@dataclass(frozen=True)
+class PhysicalKind:
+    """A transverse kind of the second form: its grid, peak fluence and beam."""
+
+    space: PlaneWaveGrid | FreeGrid
+    fluence: float
+    """The peak fluence, J/m^2 (test values, set for about 1 % conversion)."""
+    waist: float | None
+    """The beam's 1/e field radius, m; None on the plane wave."""
+    shape: tuple[int, int] | None
+    """The stored columns' (y, x) shape; None on the plane wave."""
+
+    @property
+    def energy(self) -> float:
+        """The launch energy: J/m^2, J/m or J."""
+        if self.waist is None:
+            return self.fluence
+        if self.shape is not None and self.shape[0] == 1:
+            return self.fluence * math.sqrt(math.pi / 2.0) * self.waist
+        return self.fluence * math.pi * self.waist**2 / 2.0
+
+
 PHYSICAL_KINDS = {
-    "plane_wave": (PlaneWaveGrid(), 20.0, None),
-    "line": (LineGrid(300e-6, 32), 20.0 * math.sqrt(math.pi / 2.0) * 75e-6, 75e-6),
-    "cartesian": (
-        FreeGrid(300e-6, 16, 300e-6, 16),
-        20.0 * math.pi * 160e-6**2 / 2.0,
-        160e-6,
-    ),
+    "plane_wave": PhysicalKind(PlaneWaveGrid(), 20.0, None, None),
+    "line": PhysicalKind(LineGrid(300e-6, 16), 28.0, 75e-6, (1, 16)),
+    "cartesian": PhysicalKind(FreeGrid(300e-6, 8, 300e-6, 8), 40.0, 200e-6, (8, 8)),
 }
-"""Each kind's transverse grid, energy and waist: the same peak fluence, 20 J/m^2
-(about 1 % conversion over the length), J/m^2, J/m or J."""
+"""A Gaussian beam converts less than a plane wave at its peak fluence, so the line
+and the Cartesian grid have higher peak fluences: each converts about 1 %. On 16
+samples (18.75 um apart) the transverse ramp covers the Nyquist column alone; on
+the 8 x 8 grid (37.5 um) its row and column."""
 
 
-def _physical_simulation(kind: str, grid, medium: CrystalMedium) -> Simulation:
-    space, energy, waist = PHYSICAL_KINDS[kind]
+Scheme = Literal["split_step", "nonlinear"]
+
+
+def _physical_simulation(
+    kind: str, grid, medium: CrystalMedium, scheme: Scheme
+) -> Simulation:
+    spec = PHYSICAL_KINDS[kind]
     pulse = GaussianPulse(
-        wavelength=1030e-9, fwhm=30e-15, energy=energy, phases=(0.7, 0, 2e-29)
+        wavelength=1030e-9,
+        fwhm=PHYSICAL_FWHM,
+        energy=spec.energy,
+        phases=(0.7, 0, 2e-29),
     )
-    beam = pulse if waist is None else SpatialPulse(pulse, waist)
+    beam = pulse if spec.waist is None else SpatialPulse(pulse, spec.waist)
     step = PHYSICAL_LENGTH / PHYSICAL_STEPS
     settings = SimulationSettings(
         backend="numpy_ref",
@@ -923,7 +975,7 @@ def _physical_simulation(kind: str, grid, medium: CrystalMedium) -> Simulation:
     )
     return Simulation.from_crystal(
         grid,
-        space,
+        spec.space,
         medium,
         CrystalOrientation.from_wave_normal(mixed_matching_angle(), 0.0),
         CrystalLaunch.ordinary(beam),
@@ -932,32 +984,33 @@ def _physical_simulation(kind: str, grid, medium: CrystalMedium) -> Simulation:
         mask_warning=None,  # a test value: no warning
         launch_budget=1e-2,
         frame=PHYSICAL_FRAME,
-        absorber_scheme="nonlinear",
+        absorber_scheme=scheme,
     )
 
 
 @dataclass(frozen=True)
 class Physical:
-    """A kind's two runs and the field grid's run without the Kerr term."""
+    """A kind's two runs under one absorber scheme."""
 
     kind: str
+    scheme: Scheme
     field: Simulation
     envelope: Simulation
     problems: tuple[PropagationProblem, PropagationProblem]
     states: tuple[np.ndarray, np.ndarray]
     """Each run's saved planes, kernel convention, (planes, columns, 2, n_omega)."""
-    without_kerr: np.ndarray
     z: tuple[np.ndarray, np.ndarray]
 
 
 @functools.cache
-def _physical(kind: str) -> Physical:
-    field = _physical_simulation(kind, PHYSICAL_FIELD, _dispersive_medium(CHI3))
-    envelope = _physical_simulation(kind, PHYSICAL_ENVELOPE, _dispersive_medium(CHI3))
-    plain = _physical_simulation(kind, PHYSICAL_FIELD, _dispersive_medium(None))
-    outputs = [simulation.run() for simulation in (field, envelope, plain)]
+def _physical(kind: str, scheme: Scheme) -> Physical:
+    medium = _dispersive_medium(CHI3)
+    field = _physical_simulation(kind, PHYSICAL_FIELD, medium, scheme)
+    envelope = _physical_simulation(kind, PHYSICAL_ENVELOPE, medium, scheme)
+    outputs = [simulation.run() for simulation in (field, envelope)]
     return Physical(
         kind,
+        scheme,
         field,
         envelope,
         (field.translate(), envelope.translate()),
@@ -965,7 +1018,6 @@ def _physical(kind: str) -> Physical:
             np.asarray(outputs[0].fields("fft")),
             np.asarray(outputs[1].fields("fft")),
         ),
-        np.asarray(outputs[2].fields("fft"))[-1],
         (np.asarray(outputs[0]["z"]), np.asarray(outputs[1]["z"])),
     )
 
@@ -1027,6 +1079,24 @@ def _band_edge(spectrum: np.ndarray, grid) -> float:
     return float(np.max(magnitude[..., outer]) / np.max(magnitude))
 
 
+def _nodes(amplitudes: np.ndarray, shape) -> np.ndarray:
+    """Stored columns to laboratory nodes (the identity on the plane wave)."""
+    if shape is None:
+        return amplitudes
+    return np.fft.ifft2(
+        amplitudes.reshape(*shape, *amplitudes.shape[1:]), axes=(0, 1)
+    ).reshape(amplitudes.shape)
+
+
+def _columns(nodes: np.ndarray, shape) -> np.ndarray:
+    """Laboratory nodes to stored columns (the identity on the plane wave)."""
+    if shape is None:
+        return nodes
+    return np.fft.fft2(nodes.reshape(*shape, *nodes.shape[1:]), axes=(0, 1)).reshape(
+        nodes.shape
+    )
+
+
 def _carrier_coupling(
     problem: PropagationProblem, grid: EnvelopeGrid, amplitudes: np.ndarray, shape
 ) -> np.ndarray:
@@ -1043,11 +1113,7 @@ def _carrier_coupling(
     period = grid.n_to * grid.dt_fine
     t = (np.arange(samples) - samples / 2) * period / samples
     offsets = np.rint((grid.omega - grid.omega0) / grid.d_omega).astype(np.int64)
-    nodes = amplitudes
-    if shape is not None:
-        nodes = np.fft.ifft2(
-            amplitudes.reshape(*shape, *amplitudes.shape[1:]), axes=(0, 1)
-        ).reshape(amplitudes.shape)
+    nodes = _nodes(amplitudes, shape)
     fine = np.zeros((*nodes.shape[:-1], samples), complex)
     fine[..., offsets % samples] = nodes * (samples / grid.n_to)
     envelope = np.fft.ifft(fine, axis=-1)
@@ -1061,80 +1127,119 @@ def _carrier_coupling(
     carrier = np.exp(1j * grid.omega0 * t)
     product = -0.5 * rate * np.conj(envelope) * np.conj(carrier) ** 2
     term = np.fft.fft(product, axis=-1)[..., offsets % samples] * (grid.n_to / samples)
-    if shape is not None:
-        term = np.fft.fft2(term.reshape(*shape, *term.shape[1:]), axes=(0, 1)).reshape(
-            term.shape
-        )
     tables = crystal_tables_of(problem.route)
     assert tables is not None
-    return np.where(np.asarray(tables.admitted)[:, None, :], term, 0.0)
+    return np.where(np.asarray(tables.admitted)[:, None, :], _columns(term, shape), 0.0)
 
 
-def _absorbed(problem: PropagationProblem, state: np.ndarray) -> float:
-    """The largest ``|F T|`` of the run's own in-stage temporal absorber term ``T``."""
-    term = CrystalPass(problem, node_chunk=4).absorber_term(state, channel="temporal")
-    assert term is not None  # the in-stage scheme: the pass forms it
+def _absorbed(physical: Physical, run: int, state: np.ndarray) -> float:
+    """The largest ``|F T|`` of a run's own temporal absorber's rate of removal.
+
+    In-stage, ``T`` is the pass's temporal term. Split, it is what one step's exact
+    factor removes, per metre: ``(a - S(a)) / dz`` with ``S`` the factor on the
+    grid's coarse samples at each laboratory node, at most ``alpha a / 2``.
+    """
+    problem = physical.problems[run]
+    if physical.scheme == "nonlinear":
+        term = CrystalPass(problem, node_chunk=4).absorber_term(
+            state, channel="temporal"
+        )
+        assert term is not None  # the in-stage scheme: the pass forms it
+    else:
+        rate = problem.responses.temporal_absorber
+        assert rate is not None
+        shape = PHYSICAL_KINDS[physical.kind].shape
+        step = PHYSICAL_LENGTH / PHYSICAL_STEPS
+        nodes = _nodes(state, shape)
+        kind = "field" if run == 0 else "envelope"
+        kept = apply_temporal_rate(nodes, np.asarray(rate), step, kind=kind)
+        term = _columns(nodes - kept, shape) / step
     return float(np.max(np.abs(_laboratory(problem, term))))
 
 
-def _node_shape(kind: str):
-    """The stored columns' (y, x) shape, None on the plane wave."""
-    return {"plane_wave": None, "line": (1, 32), "cartesian": (16, 16)}[kind]
+def _physical_kerr_phase(physical: Physical) -> float:
+    """The peak self-phase over the length, rad: ``kerr_phase_rate`` at the peak.
+
+    From the tables' ``chi3``, the ordinary branch's equal-flux field at 1030 nm and
+    the peak intensity of a Gaussian pulse of the kind's peak fluence, ``I = 2
+    sqrt(ln 2 / pi) F / tau``; an upper estimate (conversion and dispersion lower
+    the peak).
+    """
+    tables = crystal_tables_of(physical.problems[0].route)
+    assert tables is not None and tables.chi3 == CHI3
+    grid = physical.field.grid
+    omega = 2.0 * math.pi * C / 1030e-9
+    bin_ = int(np.argmin(np.abs(np.asarray(grid.omega) - omega)))
+    field = np.asarray(tables.field_map)[0, :, 0, bin_]
+    assert np.allclose(np.imag(field), 0.0)
+    fluence = PHYSICAL_KINDS[physical.kind].fluence
+    intensity = 2.0 * math.sqrt(math.log(2.0) / math.pi) * fluence / PHYSICAL_FWHM
+    rate = kerr_phase_rate(
+        tables.chi3, field=np.real(field), intensity=intensity, omega=omega
+    )
+    return rate * PHYSICAL_LENGTH
 
 
-def _nyquist_columns(kind: str) -> np.ndarray:
-    """The stored columns at a transverse Nyquist wavenumber, on either axis."""
-    shape = _node_shape(kind)
-    if shape is None:
-        return np.zeros(1, dtype=bool)
-    rows, columns = np.indices(shape)
-    nyquist = (columns == shape[1] // 2) & (shape[1] > 1)
-    nyquist |= (rows == shape[0] // 2) & (shape[0] > 1)
-    return nyquist.ravel()
+def _physical_harmonic_share(physical: Physical) -> float:
+    """The envelope run's energy share above 1.5 omega(1030 nm) at the end."""
+    grid = physical.envelope.grid
+    tables = crystal_tables_of(physical.problems[1].route)
+    assert tables is not None
+    column = np.asarray(tables.column_weight)[:, None, None]
+    energy = np.sum(column * np.abs(physical.states[1][-1]) ** 2, axis=(0, 1))
+    upper = grid.omega > 1.5 * 2.0 * math.pi * C / 1030e-9
+    return float(np.sum(energy[upper]) / np.sum(energy))
 
 
 def _physical_terms(physical: Physical) -> dict[str, float]:
     """The tolerance's terms, each relative to the envelope run's largest |E|.
 
-    - ``rounding``: form A's budget on the field grid's n_to (1536, 11 levels:
-      45 456 unit roundoffs per stage), 50 steps of 7 stages, grown by
-      ``exp(L z)``, ``L = 3 (phi_Kerr + Gamma) / length``: 1.8e-9 times the growth.
+    Each but ``band_edges`` is a first-order bound of a measured quantity; the sum is
+    a calibrated estimate through that one term.
+
+    - ``rounding``: the first form's operation count as ``parity_tolerance`` states
+      it, on the field grid's n_to (1536, 11 levels: 45 456 unit roundoffs per
+      stage), 50 steps of 7 stages, grown by ``exp(L z)``,
+      ``L = 3 (phi_Kerr + Gamma) / length``.
     - ``time_edges``: each window's largest field where its temporal window is
-      below one, at the launch and every saved plane, field and envelope: light
-      there is absorbed by each grid's own collar and window and, in the field
-      run, is what the regrid's zero exterior cuts.
-    - ``band_edges``: each band's largest amplitude in its outer 5 %, at the launch
-      and the end: the two bands' edges fall at different frequencies, so light
-      there is held by one run and absorbed or projected away by the other.
+      below one, at every saved plane, field and envelope: light there is absorbed
+      by each grid's own collar and window and, in the field run, is what the
+      regrid's zero exterior cuts.
+    - ``band_edges``: each band's largest amplitude in its outer 5 % (a choice), at
+      the launch and the end: the two bands' edges fall at different frequencies,
+      so light there is held by one run and absorbed or projected away by the
+      other.
     - ``regrid``: the amplitude share regrid reports outside the target band or
       window, ``sqrt(band_loss + window_loss)``.
-    - ``absorber``: the coupling the envelope absorber leaves out, integrated:
-      ``growth length max |F coupling|`` over the saved planes (the oracle
-      above), a stated assumption that the steps between planes hold no more.
-    - ``collars``: each run's own temporal absorber term, integrated alike and
-      added: the two collars begin at different times (130 and 150 fs), so what
-      one absorbs the other may still hold; the sum of both bounds it, the left-out
-      coupling included.
-    - ``nyquist``: twice the largest amplitude either run holds in the columns at
-      a transverse Nyquist wavenumber, over the saved planes. Those columns are
-      filled only by products of columns outside the product box (the launch puts
-      nothing there), and the two runs differ there by about 5e-5 of what the
-      columns hold (measured on a 16-sample line: 5.4e-9 of the peak where the
-      column holds 1.1e-4; on twin grids of one lattice they agree to rounding).
-      The cause is not established; the term bounds the difference by the
-      content, and the line and the Cartesian grid are sampled finely enough to
-      keep that content small.
+    - ``collars``: each run's own temporal absorber's rate of removal
+      (:func:`_absorbed`), integrated, ``growth length max |F T|`` over the saved
+      planes (a stated assumption that the steps between planes hold no more), the
+      two runs added: their collars begin at different times (130 and 150 fs) and
+      act on different samples, so what one removes the other may keep. The sum
+      bounds any difference in how they remove, the rotating-wave coupling the
+      envelope absorber leaves out (SEP 8 section 6.5) included.
+    - ``absorber``: that left-out coupling formed on its own by an oracle, in the
+      in-stage scheme (0 under the split scheme, where ``collars`` holds it).
     - ``window``: the temporal window's part of each run's source (windowed less
       window one, from the pass), integrated alike: on different lattices it
       cannot be differenced, so both parts are added.
+    - ``ramp``: the transverse safety ramp (the spatial absorber on the outer 10 %
+      of the transverse wavenumbers, in the route's linear operator) has its power
+      rate set from the wavenumber at each time grid's lowest in-band bin, so the
+      two runs' rates differ (0.3 % here). A ramp column obeys
+      ``da/dz = S - (alpha / 2) a``, so the runs differ there by at most
+      ``L |d_alpha| / 2`` times the largest amplitude the column holds, grown:
+      ``growth L max |d_alpha| / 2 max |E|`` over the ramp's columns and the saved
+      planes. For content growing linearly in z the difference is half of that.
     - ``carrier``: 0. The frame is one object at the requested carrier (its group
       delay is asserted equal in the two runs' tables) and the launch is the
       requested pulse on both grids (asserted to agree at the launch plane), so the
       move of the envelope grid's carrier changes no physical quantity.
     - ``steps``: 0 as a separate term: both runs march the same interaction-picture
       equation, at the same absolute frequencies and frame, on the same fixed
-      steps, so their truncation errors are those of one problem; what differs
-      between the grids' samples is in the edge terms.
+      steps, so their truncation errors are those of one problem (measured: the
+      plane wave's parity is 7.0e-12, 4.5e-12 and 4.3e-12 at 50, 100 and 200 steps,
+      while one route moves by 5.9e-10 between 50 and 100).
     """
     field_problem, envelope_problem = physical.problems
     field_grid, envelope_grid = physical.field.grid, physical.envelope.grid
@@ -1144,11 +1249,7 @@ def _physical_terms(physical: Physical) -> dict[str, float]:
     lab_f = [_laboratory(field_problem, state) for state in states_f]
     scale_e = [float(np.max(np.abs(lab))) for lab in lab_e]
     scale_f = [float(np.max(np.abs(lab))) for lab in lab_f]
-    # Kerr phase at the end, against the run without the term; the harmonic's
-    # amplitude share from its energy share above 1.5 omega(1030 nm).
-    with_kerr, without = states_f[-1], physical.without_kerr
-    peak = np.unravel_index(np.argmax(np.abs(without)), without.shape)
-    phi = abs(float(np.angle(with_kerr[peak] / without[peak])))
+    phi = _physical_kerr_phase(physical)
     gamma = math.sqrt(_physical_harmonic_share(physical))
     lipschitz = 3.0 * (phi + gamma) / PHYSICAL_LENGTH
     growth = propagation_growth(lipschitz, PHYSICAL_LENGTH)
@@ -1168,21 +1269,25 @@ def _physical_terms(physical: Physical) -> dict[str, float]:
         _band_edge(lab_f[0], field_grid), _band_edge(lab_f[-1], field_grid)
     ) + max(_band_edge(lab_e[0], envelope_grid), _band_edge(lab_e[-1], envelope_grid))
     _, _, report = _moved(physical, -1)
-    shape = _node_shape(physical.kind)
-    coupling = max(
-        float(
-            np.max(
-                np.abs(
-                    _laboratory(
-                        envelope_problem,
-                        _carrier_coupling(envelope_problem, envelope_grid, s, shape),
+    shape = PHYSICAL_KINDS[physical.kind].shape
+    coupling = 0.0
+    if physical.scheme == "nonlinear":
+        coupling = max(
+            float(
+                np.max(
+                    np.abs(
+                        _laboratory(
+                            envelope_problem,
+                            _carrier_coupling(
+                                envelope_problem, envelope_grid, s, shape
+                            ),
+                        )
                     )
                 )
             )
+            / scale
+            for s, scale in zip(states_e, scale_e, strict=True)
         )
-        / scale
-        for s, scale in zip(states_e, scale_e, strict=True)
-    )
     window = max(
         float(
             np.max(np.abs(_laboratory(field_problem, _window_part(field_problem, f))))
@@ -1197,39 +1302,34 @@ def _physical_terms(physical: Physical) -> dict[str, float]:
         for f, e, sf, se in zip(states_f, states_e, scale_f, scale_e, strict=True)
     )
     absorbed = max(
-        _absorbed(field_problem, f) / sf + _absorbed(envelope_problem, e) / se
+        _absorbed(physical, 0, f) / sf + _absorbed(physical, 1, e) / se
         for f, e, sf, se in zip(states_f, states_e, scale_f, scale_e, strict=True)
     )
-    nyquist = _nyquist_columns(physical.kind)
+    tables_f = crystal_tables_of(field_problem.route)
+    tables_e = crystal_tables_of(envelope_problem.route)
+    assert tables_f is not None and tables_e is not None
+    rate_f = np.asarray(tables_f.transverse_rate)
+    rate_e = np.asarray(tables_e.transverse_rate)
+    ramp = (rate_f > 0.0) | (rate_e > 0.0)
     held = max(
-        float(np.max(np.abs(lab[nyquist]), initial=0.0)) / scale
+        float(np.max(np.abs(lab[ramp]), initial=0.0)) / scale
         for lab, scale in zip(lab_f + lab_e, scale_f + scale_e, strict=True)
     )
+    rate_difference = float(np.max(np.abs(rate_f - rate_e), initial=0.0))
     return {
         "phi": phi,
         "gamma": gamma,
-        "nyquist": 2.0 * held,
-        "collars": growth * PHYSICAL_LENGTH * absorbed,
         "rounding": rounding,
         "time_edges": time_edges,
         "band_edges": band_edges,
         "regrid": math.sqrt(report.band_loss + report.window_loss),
+        "collars": growth * PHYSICAL_LENGTH * absorbed,
         "absorber": growth * PHYSICAL_LENGTH * coupling,
         "window": growth * PHYSICAL_LENGTH * window,
+        "ramp": growth * PHYSICAL_LENGTH * 0.5 * rate_difference * held,
         "carrier": 0.0,
         "steps": 0.0,
     }
-
-
-def _physical_harmonic_share(physical: Physical) -> float:
-    """The envelope run's energy share above 1.5 omega(1030 nm) at the end."""
-    grid = physical.envelope.grid
-    tables = crystal_tables_of(physical.problems[1].route)
-    assert tables is not None
-    column = np.asarray(tables.column_weight)[:, None, None]
-    energy = np.sum(column * np.abs(physical.states[1][-1]) ** 2, axis=(0, 1))
-    upper = grid.omega > 1.5 * 2.0 * math.pi * C / 1030e-9
-    return float(np.sum(energy[upper]) / np.sum(energy))
 
 
 PHYSICAL_TERMS = (
@@ -1237,14 +1337,18 @@ PHYSICAL_TERMS = (
     "time_edges",
     "band_edges",
     "regrid",
-    "absorber",
     "collars",
+    "absorber",
     "window",
-    "nyquist",
+    "ramp",
 )
 
 
-def _assert_physical_parity(physical: Physical) -> None:
+def _printed(values: dict[str, float]) -> str:
+    return ", ".join(f"{name} {value:.3e}" for name, value in values.items())
+
+
+def _assert_physical_parity(physical: Physical) -> tuple[float, dict[str, float]]:
     field_problem, envelope_problem = physical.problems
     envelope_grid = physical.envelope.grid
     assert isinstance(envelope_grid, EnvelopeGrid)
@@ -1254,16 +1358,21 @@ def _assert_physical_parity(physical: Physical) -> None:
     assert lattice.on_lattice and lattice.bin % 2 == 1
     assert envelope_grid.omega0 != PHYSICAL_ENVELOPE.omega0
     assert envelope_grid.d_omega != physical.field.grid.d_omega  # other lattices
-    # One frame: the same group delay in both runs' tables, exactly.
+    # One frame: the same group delay in both runs' tables, exactly; one scheme.
     tables_f = crystal_tables_of(field_problem.route)
     tables_e = crystal_tables_of(envelope_problem.route)
     assert tables_f is not None and tables_e is not None
     assert tables_f.beta1 == tables_e.beta1
-    # The same planes on the same fixed steps; a temporal absorber on both, the
-    # envelope grid qualified as the driver requires.
+    for problem in physical.problems:
+        assert problem.responses.absorber_scheme == physical.scheme
+        assert problem.responses.temporal_absorber is not None
+    # The transverse ramp acts on the same columns of both runs.
+    assert np.array_equal(
+        np.asarray(tables_f.transverse_rate) > 0.0,
+        np.asarray(tables_e.transverse_rate) > 0.0,
+    )
+    # The same planes on the same fixed steps.
     assert np.array_equal(physical.z[0], physical.z[1])
-    assert field_problem.responses.temporal_absorber is not None
-    assert envelope_problem.responses.temporal_absorber is not None
     # The launch: the requested pulse on each grid agrees through the regrid.
     launch_moved, launch_e, _ = _moved(physical, 0)
     active = envelope_grid.active_mask
@@ -1273,19 +1382,20 @@ def _assert_physical_parity(physical: Physical) -> None:
     assert launch_departure <= 64 * fft_bound(physical.field.grid.n_t), launch_departure
     terms = _physical_terms(physical)
     tolerance = sum(terms[name] for name in PHYSICAL_TERMS)
-    # Premises: conversion near a percent (1.1 % on the plane wave, 0.8 % on the
-    # line, 0.57 % on the Cartesian grid), a Kerr phase, both far above the
-    # tolerance; the tolerance itself far below any physical effect.
+    # Premises: per cent conversion and a Kerr phase, both far above the tolerance;
+    # the tolerance itself far below any physical effect.
     share = _physical_harmonic_share(physical)
-    assert share >= 5e-3 and share >= 1e3 * tolerance, (share, terms)
-    assert terms["phi"] >= 1e-3, terms
-    assert tolerance <= 1e-6, terms
+    message = f"share {share:.3e}, tolerance {tolerance:.3e}: {_printed(terms)}"
+    assert share >= 1e-2 and share >= 1e3 * tolerance, message
+    assert terms["phi"] >= 1e-3, message
+    assert tolerance <= 1e-6, message
     moved, envelope_lab, report = _moved(physical, -1)
     assert report.method == "direct"
     departure = float(np.max(np.abs(moved - envelope_lab)[..., active])) / float(
         np.max(np.abs(envelope_lab))
     )
-    assert departure <= tolerance, (departure, terms)
+    assert departure <= tolerance, f"departure {departure:.3e} > {message}"
+    return departure, terms
 
 
 def test_v_p1_regrid_matches_a_direct_sum():
@@ -1349,27 +1459,37 @@ def test_v_p1_regrid_matches_a_direct_sum():
 
 
 @pytest.mark.medium
-def test_v_p1_physical_plane_wave():
-    # V-P1 on the plane wave through the driver: 30 fs at 1030 nm, type I
-    # phase-matched at 0.818 rad in the one-pole crystal, chi(2) and Kerr, 50 um.
-    # Measured: 1.1 % converted, Kerr phase 0.011 rad; departure 5.4e-11 of the
-    # peak against 1.9e-8 (collars 1.5e-8, rounding 2.5e-9, band edges 1.7e-9,
-    # time edges 9e-11, the left-out coupling 7.6e-13, window and regrid 0).
-    _assert_physical_parity(_physical("plane_wave"))
+@pytest.mark.parametrize("scheme", ["split_step", "nonlinear"])
+def test_v_p1_physical_plane_wave(scheme):
+    # V-P1 on the plane wave through the driver, under each absorber scheme: 30 fs
+    # at 1030 nm, type I phase-matched at 0.818 rad in the one-pole crystal, chi(2)
+    # and Kerr, 50 um. Measured: 1.13 % converted; departure 6.6e-11 (split) and
+    # 5.4e-11 (in-stage) of the peak against 8.3e-9 and 1.9e-8, the collars' terms
+    # 3.9e-9 and 1.5e-8, rounding 2.6e-9, band edges 1.8e-9. A relative error of
+    # 1e-5 in the envelope's Kerr coefficient departs by 1.1e-7, one of 1e-6 in its
+    # chi(2) by 9.0e-8 (1e-6 and 1e-7: 1.1e-8 and 9.0e-9, caught under split only).
+    _assert_physical_parity(_physical("plane_wave", scheme))
 
 
 @pytest.mark.medium
-def test_v_p1_physical_line():
-    # V-P1 on a 32-sample line (18.75 um spacing), 75 um waist: the extraordinary
-    # harmonic walks off in x. Measured: 0.80 % converted, Kerr phase 6.6e-3 rad;
-    # departure 2.5e-11 against 2.0e-7 (Nyquist column 1.9e-7, collars 6.5e-9,
-    # rounding 2.4e-9, band edges 8.4e-10, time edges 4.3e-11).
-    _assert_physical_parity(_physical("line"))
+@pytest.mark.parametrize("scheme", ["split_step", "nonlinear"])
+def test_v_p1_physical_line(scheme):
+    # V-P1 on a 16-sample line, 75 um waist, under each absorber scheme: the
+    # extraordinary harmonic walks off in x, and the transverse ramp covers the
+    # Nyquist column, which holds 1e-4 of the peak, so the ramp's term is tested at
+    # its own size here. Measured: 1.04 % converted; departure 7.5e-9 of the peak,
+    # all of it in the ramp's column (4.9e-5 of what it holds, the rates 1319.17 and
+    # 1323.27 1/m), against 3.0e-8 (split) and 3.8e-8 (in-stage), of which the ramp
+    # 2.3e-8. Relative errors of 1e-5 in the envelope's Kerr coefficient and 1e-6 in
+    # its chi(2) depart by 8.9e-8 and 7.5e-8: 2.0 to 3.0 times the tolerance.
+    _assert_physical_parity(_physical("line", scheme))
 
 
 @pytest.mark.slow
 def test_v_p1_physical_cartesian():
-    # V-P1 on a 16 x 16 Cartesian grid (37.5 um spacing), 160 um waist. Measured:
-    # 0.57 % converted; departure 1.2e-11 against 8.6e-8 (Nyquist columns 8.1e-8,
-    # collars 2.9e-9, rounding 2.2e-9, band edges 4.2e-10).
-    _assert_physical_parity(_physical("cartesian"))
+    # V-P1 on an 8 x 8 Cartesian grid, 200 um waist, the driver's default scheme.
+    # Measured: 1.17 % converted; departure 3.9e-10 against 9.1e-9 (collars 3.1e-9,
+    # rounding 2.7e-9, ramp 1.8e-9, band edges 1.3e-9). Relative errors of 1e-5 in
+    # the envelope's Kerr coefficient and 1e-6 in its chi(2) depart by 8.3e-8 and
+    # 6.9e-8.
+    _assert_physical_parity(_physical("cartesian", "split_step"))
