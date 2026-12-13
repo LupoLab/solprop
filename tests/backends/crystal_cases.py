@@ -465,7 +465,9 @@ def _generic_d() -> np.ndarray:
 
 
 GENERIC_D = _generic_d()
-""":func:`_generic_d`'s tensor: the variants' χ⁽²⁾ tensor."""
+""":func:`_generic_d`'s tensor: the variants' χ⁽²⁾ tensor. It is not Kleinman
+symmetric, so it describes no lossless crystal: it is for comparing two backends'
+contractions only, never for a physical result."""
 
 GENERIC_SYMMETRY_TOLERANCE = 10.0
 """The Kleinman defect the variants' medium accepts: any, so that :data:`GENERIC_D` is
@@ -533,7 +535,9 @@ def spectral_loss(grid: FieldGrid, peak: float) -> Absorber:
     omega = np.asarray(grid.omega)
     active = np.asarray(grid.active_mask)
     low, high = omega[active].min(), omega[active].max()
-    rate = np.where(active, peak * (omega - low) / (high - low), 0.0)
+    # The fraction first: at the highest active frequency it is exactly one, so the
+    # rate there is exactly `peak` on any grid.
+    rate = np.where(active, peak * ((omega - low) / (high - low)), 0.0)
     return dataclasses.replace(base, spectral_rate=rate)
 
 

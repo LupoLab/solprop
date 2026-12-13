@@ -23,9 +23,9 @@ and ``backends/session_rows.py``, and the general route's and the mixture's
 ``backends/general_rows.py``, ``backends/mixture_rows.py`` and
 ``backends/ladder_rows.py``, the coupled flow's ``backends/flow_rows.py``, and the last
 family's ``backends/driver_rows.py``, ``backends/axis_plasma_rows.py`` and
-``backends/vector_raman_rows.py``) and is collected here. A row may also write its
-readings into an accuracy record (``Row.record``), as the free-space ladders and the
-validation ladder's soliton do.
+``backends/vector_raman_rows.py``, and the crystal route's ``backends/crystal_rows.py``)
+and is collected here. A row may also write its readings into an accuracy record
+(``Row.record``), as the free-space ladders and the validation ladder's soliton do.
 
 **Claims.** Every row states the physical claim it holds (``why``, one sentence, such
 as "the response must not filter the drive"), and a row whose bound has a floor, a
@@ -75,7 +75,10 @@ driver's other fixed-schedule runs (``backends/driver_rows.py``: the slab guide'
 projected multimode launch, the entry points and the Runge-Kutta replays), the
 on-axis plasma statistics at the launch (``backends/axis_plasma_rows.py``) and the
 vector Raman on the spatial geometries and the modal complete run
-(``backends/vector_raman_rows.py``).
+(``backends/vector_raman_rows.py``). The crystal route joined with its source, first
+stage, operator, one step and fixed march on field grids (``backends/crystal_rows.py``,
+SEP 8 V-P2); ``tests/backends/test_native_crystal_gpu.py`` runs the same rows on a
+device build.
 
 **What stays outside.** An adaptive march's comparisons (#809), and an adaptive march's
 periodic rows, which no rung marches; a source evaluation beside a coupled flow, whose
@@ -433,6 +436,7 @@ def catalogue() -> tuple[Row, ...]:
     from backends import (  # noqa: PLC0415
         axis_plasma_rows,
         column_rows,
+        crystal_rows,
         dispersive_rows,
         driver_rows,
         flow_rows,
@@ -464,6 +468,7 @@ def catalogue() -> tuple[Row, ...]:
         *driver_rows.rows(),
         *axis_plasma_rows.rows(),
         *vector_raman_rows.rows(),
+        *crystal_rows.rows(),
     )
     assert len({row.id for row in rows}) == len(rows)
     return rows
