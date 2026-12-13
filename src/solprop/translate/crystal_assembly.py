@@ -277,10 +277,11 @@ def assemble_crystal(
     unqualified_envelope : bool, optional
         Admit an envelope grid that does not qualify: off the lattice, with a narrow
         collar or without a temporal absorber, for a measurement of what
-        qualification protects against. Its carrier is then
-        ``exp(1j omega0 t_fine)``, which jumps at the window's wrap, and on a grid
-        off the lattice the product rules are necessary, not sufficient: products
-        leak across all bins there. Default False; no effect on a field grid.
+        qualification protects against. Off the lattice its carrier is
+        ``exp(1j omega0 t_fine)``, which jumps at the window's wrap, and the product
+        rules are necessary, not sufficient: products leak across all bins there.
+        The product rules, the margin and every other refusal still apply. Default
+        False; no effect on a field grid.
 
     Returns
     -------
@@ -719,7 +720,8 @@ def _refuse_unqualified(grid: EnvelopeGrid) -> None:
     and were measured harmless with a temporal collar of
     :data:`~solprop.translate.crystal_envelope.QUALIFIED_COLLAR_FRACTION` of the window
     on each side (SEP 8 Part II, Phase 0 report, measurement 3); the temporal
-    absorber, the third condition, is checked once the responses are compiled.
+    absorber, the third condition, is checked in :func:`_refuse_inputs` after the
+    product rules, before the branch tables.
     """
     lattice = carrier_lattice(grid)
     if not lattice.on_lattice:
@@ -748,17 +750,27 @@ def _refuse_unqualified(grid: EnvelopeGrid) -> None:
 
 
 def _absorber_refusal(absorber: Absorber | None) -> str:
-    """Write the refusal of an envelope grid run without a temporal absorber."""
-    given = (
-        "absorber=None"
-        if absorber is None
-        else "an absorber without its temporal part (temporal=False)"
-    )
+    """Write the refusal of an envelope grid run without a temporal absorber.
+
+    An absorber whose temporal rates are all zero compiles no temporal absorber
+    (:func:`~solprop.translate.masks.temporal_rates`), however it was built.
+    """
+    if absorber is None:
+        given = "absorber=None"
+        remedy = "pass absorber=solprop.boundaries.absorber(grid)"
+    else:
+        given = (
+            "an absorber whose temporal rates are all zero on both time axes "
+            "(as solprop.boundaries.absorber(grid, temporal=False) builds)"
+        )
+        remedy = (
+            "pass an absorber with a nonzero temporal rate in the collar, such as "
+            "solprop.boundaries.absorber(grid) with its default temporal=True"
+        )
     return (
         "the crystal route on an envelope grid needs a temporal absorber in its "
         "temporal collar, the absorber the envelope products were measured with "
-        f"(SEP 8 section 4.9); got {given}: pass "
-        "absorber=solprop.boundaries.absorber(grid)"
+        f"(SEP 8 section 4.9); got {given}: {remedy}"
     )
 
 

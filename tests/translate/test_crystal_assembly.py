@@ -28,8 +28,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from optmat.solid.models.registry import default_model
 
 from backends.crystal_cases import kerr_bins
+from bounds import EPS
 from builders import biaxial_medium, uniaxial_medium
 from envelope_grids import twin_envelope_grid
 from solprop.boundaries import SplitCrossing, absorber, split_bucket_rates
@@ -51,6 +53,7 @@ from solprop.grid import (
     TimeGrid,
 )
 from solprop.physdata import SellmeierGlass
+from solprop.physdata.glasses import OptmatGlass
 from solprop.spatial import EVANESCENT_RATE, SpatialDispersion, SpatialMedium
 from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stats import StatsSpec
@@ -1329,16 +1332,30 @@ def test_assembly_refuses_a_narrow_collar(monkeypatch):
     assert repr(narrow.n_to * narrow.dt_fine) in message
 
 
-@pytest.mark.parametrize("temporal", [None, False])
+@pytest.mark.parametrize("temporal", [None, False, "zeroed"])
 def test_assembly_refuses_without_a_temporal_absorber(temporal, monkeypatch):
     # SEP 8 section 4.9: the qualified case ran with the temporal absorber on. The
     # compiled responses would carry none (temporal_rates), and the refusal comes
     # before the branch tables.
     monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
-    boundary = None if temporal is None else absorber(_ENV, temporal=False)
+    if temporal is None:
+        boundary = None
+    elif temporal is False:
+        boundary = absorber(_ENV, temporal=False)
+    else:
+        # Built with its temporal part, then its temporal rates zeroed by hand.
+        built = absorber(_ENV)
+        boundary = dataclasses.replace(
+            built,
+            temporal_rate=np.zeros_like(built.temporal_rate),
+            temporal_rate_fine=np.zeros_like(built.temporal_rate_fine),
+        )
     with pytest.raises(TranslationError, match="temporal absorber") as refusal:
         _assemble_envelope("plane_wave", _ENV, absorber=boundary)
-    assert ("absorber=None" in str(refusal.value)) is (temporal is None)
+    message = str(refusal.value)
+    assert ("absorber=None" in message) is (temporal is None)
+    assert ("temporal rates are all zero" in message) is (temporal is not None)
+    assert "nonzero temporal rate" in message or temporal is None
 
 
 def test_assembly_accepts_all_three_when_unqualified():
@@ -1453,7 +1470,9 @@ either rule; off the lattice the rules compare real band edges."""
 
 
 @pytest.mark.parametrize(("grid", "chi3", "unqualified"), _SEAM_CASES)
-def test_the_seam_agrees_with_the_assembly_on_envelope_grids(grid, chi3, unqualified):
+def test_the_seam_agrees_with_the_assembly_on_envelope_grids(
+    grid, chi3, unqualified, monkeypatch
+):
     # The assembly refuses exactly what the envelope rule refuses, and every problem it
     # admits passes the problem's own checks, which apply the same rules from the
     # problem's data alone.
@@ -1468,6 +1487,10 @@ def test_the_seam_agrees_with_the_assembly_on_envelope_grids(grid, chi3, unquali
         # The bypass needs no absorber, and the coarse grid's collars hold none.
         arguments["absorber"] = None
     if expected is not None:
+        # The assembly's own refusal, before the branch tables, not the problem's
+        # check after them, which words it alike (the bypass skips the
+        # qualification, never the product rules).
+        monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
         with pytest.raises(TranslationError) as refusal:
             _assemble_envelope("plane_wave", grid, **arguments)
         assert str(refusal.value) == expected
@@ -1562,3 +1585,95 @@ def test_envelope_grid_refuses_the_field_grid_statistics(monkeypatch):
         match="peak_power is unavailable on an envelope grid of the crystal route",
     ):
         _assemble_envelope("plane_wave", _ENV, stats_spec=statistics)
+
+
+def test_envelope_tables_equal_their_field_twin_per_absolute_bin():
+    # Form A's premise at the seam (SEP 8 section 7, V-P1): on one window and one
+    # lattice, the envelope problem's quantities at its bin j are the field problem's
+    # at bin m + j. A dispersive crystal (the package's BBO model), an odd carrier
+    # bin, a line with a spatial absorber and the split collar, so that the operator,
+    # the polarisation vectors, the spectral rate, the prefactor and the walk-off
+    # buckets are each built on the FFT-ordered envelope axis. Each must use the
+    # absolute frequency, in the axis's own order.
+    field = FieldGrid.from_limits(_LENGTH, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=4.5)
+    m = 49
+    twin = twin_envelope_grid(field, m=m)
+    assert carrier_lattice(twin).bin == m
+    assert round(field.omega0 / twin.d_omega) != m  # the twin's own carrier, moved
+    medium = uniaxial_medium(
+        OptmatGlass.from_model(default_model("BBO", axis="o")),
+        OptmatGlass.from_model(default_model("BBO", axis="e")),
+    )
+    frame = CrystalFrame.branch("slow", wavelength=800e-9)
+    problems = []
+    for grid in (field, twin):
+        problem, _ = _assemble(
+            "line",
+            grid=grid,
+            space=_COLLAR_LINE,
+            medium=medium,
+            orientation=CrystalOrientation.from_wave_normal(0.5, 0.3),
+            frame=frame,
+            # Four samples per band in the degeneracy check, which reads the BBO
+            # model thousands of times: the tables compared do not depend on it.
+            thresholds=dataclasses.replace(_THRESHOLDS, n_band_samples=4),
+            launch=np.zeros((_COLLAR_LINE.n_columns, 2, grid.n_omega), complex),
+            absorber=absorber(grid),
+            absorber_scheme="split_step",
+            spatial_absorber=_SPATIAL,
+        )
+        problems.append(problem)
+    pf, pe = problems
+    # Envelope bin j (signed offset from the carrier) holds absolute bin m + j.
+    offsets = np.rint((twin.omega - twin.omega0) / twin.d_omega).astype(int)
+    active = twin.active_mask
+    k = m + offsets[active]
+    assert np.array_equal(field.active_mask[k], np.ones(k.size, bool))
+    assert np.count_nonzero(field.active_mask) == k.size
+    # The FFT order: the active band spans the axis's wrap, so a sorted or shifted
+    # array would put other bins here.
+    assert not np.all(np.diff(twin.omega[active]) > 0)
+    d_omega = np.abs(twin.omega[active] - field.omega[k])
+    assert float(np.max(d_omega)) <= 64 * EPS * float(np.max(field.omega))
+
+    # The operator's phase per metre, k_z - beta1 omega (minus the rates). The axes
+    # agree to the rounding d_omega above, so the phases differ by at most
+    # |d phi / d omega| d_omega, with |d phi / d omega| <= |d k_z / d omega| + beta1
+    # < 4 / c (group indices below 2 in BBO's band here), plus 8 roundings of the
+    # terms of the difference, k_z and beta1 omega, each at most about beta1 omega_max
+    # here (measured: 7.5e-9 rad/m against 4.6e-8, a fraction 0.16). An offset frame
+    # term would differ by beta1 omega0.
+    phi_f, phi_e = pf.linear.phi_constant, pe.linear.phi_constant
+    assert phi_f is not None and phi_e is not None
+    phi_f, phi_e = phi_f[..., k], phi_e[..., active]
+    beta1 = pe.route.tables.beta1
+    terms = beta1 * float(np.max(field.omega[k])) + float(np.max(np.abs(phi_f)))
+    tolerance = 4.0 / C * d_omega[None, None, :] + 8 * EPS * terms
+    assert np.all(np.abs(phi_e - phi_f) <= tolerance)
+    # A frame term built at the offset frequency omega - omega0 would be off by
+    # beta1 omega0 on every bin, far above the tolerance.
+    assert beta1 * twin.omega0 > 1e6 * np.max(tolerance)
+
+    tables_f, tables_e = pf.route.tables, pe.route.tables
+    scale = np.max(np.abs(tables_f.field_map))
+    assert (
+        np.max(np.abs(tables_e.field_map[..., active] - tables_f.field_map[..., k]))
+        <= 64 * EPS * scale
+    )
+    assert np.array_equal(tables_e.admitted[:, active], tables_f.admitted[:, k])
+    rate_f = tables_f.spectral_rate[k]
+    assert np.any(rate_f > 0.0)  # premise: the collar rate is not empty in the band
+    assert np.all(
+        np.abs(tables_e.spectral_rate[active] - rate_f)
+        <= 64 * EPS * np.max(tables_f.spectral_rate)
+    )
+    # The prefactor -i omega crop / (2 eps0 c): the crop scales are the raw fine
+    # DFT normalisations of the two grids.
+    ratio = twin.crop_scale / field.crop_scale
+    pre_f = pf.responses.prefactor_constant[..., k]
+    pre_e = pe.responses.prefactor_constant[..., active] / ratio
+    assert np.max(np.abs(pre_e - pre_f)) <= 64 * EPS * np.max(np.abs(pre_f))
+    crossing_f, crossing_e = pf.split_crossing, pe.split_crossing
+    assert crossing_f is not None and crossing_e is not None
+    assert np.array_equal(crossing_e.buckets[:, active], crossing_f.buckets[:, k])
+    assert len(np.unique(crossing_f.buckets[:, k])) > 1  # premise: rates vary
