@@ -1,0 +1,842 @@
+// SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Tests of the crystal route's node pass (`response/crystal.hpp`, SEP 8 section 6.7)
+// built directly from a hand-made problem: the contraction against hand values for
+// each of the eighteen tensor entries and the Kerr term along each axis, no Kerr kernel
+// at a zero coefficient, the harmonics of a monochromatic plane wave against their
+// amplitudes from the two scale factors, synthesis and projection, a 9 x 12 grid in
+// chunks of seven against a direct host evaluation, chunking and the axis of a line,
+// no allocation in an evaluation, the ledger and the refusals.
+
+#include "bounds.hpp"
+#include "execution.hpp"
+#include "solprop_native/problem/problem.hpp"
+#include "solprop_native/response/crystal.hpp"
+#include "solprop_native/runtime/execution.hpp"
+#include "solprop_native/runtime/launch.hpp"
+
+#include <Kokkos_Core.hpp>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+namespace native = solprop_native;
+using native::Complex;
+using native::test::gamma;
+using Value = std::complex<double>;
+
+constexpr double kEpsilon = std::numeric_limits<double>::epsilon();
+constexpr std::size_t kComponents = 3;
+constexpr std::size_t kVoigt = 6;
+// A vacuum permittivity other than one, so that a missing factor shows.
+constexpr double kEpsilon0 = 0.75;
+constexpr double kTwoPi = 2.0 * std::numbers::pi_v<double>;
+
+using Tensor = std::array<double, kComponents * kVoigt>;
+
+std::size_t ceil_log2(const std::size_t value) {
+  std::size_t levels = 0;
+  while ((std::size_t{1} << levels) < value)
+    ++levels;
+  return levels;
+}
+
+// The per-evaluation rounding budget of SEP 8's parity rows: 32 eps per level of each
+// transform (temporal and transverse, the pair) and gamma(40) for the pointwise work
+// (synthesis, six products and their sum, the cubic, the window, the projection).
+double evaluation_bound(const std::size_t n_to, const std::size_t n_x,
+                        const std::size_t n_y) {
+  return 32.0 * kEpsilon *
+             static_cast<double>(ceil_log2(n_to) + ceil_log2(n_x) + ceil_log2(n_y)) +
+         gamma(40);
+}
+
+// A deterministic, non-degenerate fill.
+double fill(const std::size_t index, const double scale) {
+  return scale * std::sin(0.7 * static_cast<double>(index) + 0.3);
+}
+
+struct Shape {
+  std::size_t n_x{1}, n_y{1}, n_t{16}, n_to{32}, chunk{1};
+};
+
+// A window that is not all ones: 1 + a cos(2 pi k / n_to), fine bins 0 and +-1 only.
+constexpr double kWindowDepth = -0.3;
+std::vector<double> cosine_window(const std::size_t n_to) {
+  std::vector<double> window(n_to);
+  for (std::size_t k = 0; k < n_to; ++k)
+    window[k] = 1.0 + kWindowDepth * std::cos(kTwoPi * static_cast<double>(k) /
+                                              static_cast<double>(n_to));
+  return window;
+}
+
+native::Problem crystal_problem(const Shape& shape, const Tensor& d,
+                                const double chi3) {
+  native::Problem problem;
+  problem.cpu_execution = native::test::table();
+  const auto nodes = shape.n_x * shape.n_y;
+  problem.dims.n_t = shape.n_t;
+  problem.dims.n_to = shape.n_to;
+  problem.dims.n_omega = shape.n_t / 2 + 1;
+  problem.dims.n_modes = nodes;
+  problem.dims.n_nodes = nodes;
+  problem.dims.n_pol_state = 2;
+  problem.dims.node_chunk = shape.chunk;
+  problem.dims.family = native::FieldFamily::field_real;
+  problem.spatial.n_x = shape.n_x;
+  problem.spatial.n_y = shape.n_y;
+  // A field grid's crop: the coarse bins are the leading fine bins.
+  problem.grid.crop_index.resize(problem.dims.n_omega);
+  std::iota(problem.grid.crop_index.begin(), problem.grid.crop_index.end(), 0U);
+  problem.grid.time_window = cosine_window(shape.n_to);
+  problem.crystal.enabled = true;
+  problem.crystal.epsilon0 = kEpsilon0;
+  problem.crystal.chi3 = chi3;
+  problem.crystal.d_lab.assign(d.begin(), d.end());
+  const auto maps = nodes * kComponents * 2 * problem.dims.n_omega;
+  problem.crystal.field_map.resize(maps);
+  for (std::size_t index = 0; index < maps; ++index)
+    problem.crystal.field_map[index] = fill(index + 5, 1.0);
+  return problem;
+}
+
+std::size_t map_index(const native::Problem& problem, const std::size_t column,
+                      const std::size_t component, const std::size_t branch,
+                      const std::size_t omega) {
+  return ((column * kComponents + component) * 2 + branch) * problem.dims.n_omega +
+         omega;
+}
+
+using LabView = Kokkos::View<Complex**, native::Layout, native::MemorySpace>;
+
+LabView upload_lab(const native::Problem& problem, const std::vector<Value>& lab) {
+  LabView view("test.crystal.lab", problem.dims.n_modes * 2, problem.dims.n_omega);
+  auto host = Kokkos::create_mirror_view(view);
+  for (std::size_t row = 0; row < view.extent(0); ++row)
+    for (std::size_t w = 0; w < view.extent(1); ++w)
+      host(row, w) = Complex(lab[row * view.extent(1) + w].real(),
+                             lab[row * view.extent(1) + w].imag());
+  Kokkos::deep_copy(view, host);
+  return view;
+}
+
+std::vector<Value> lab_fill(const native::Problem& problem) {
+  std::vector<Value> lab(problem.dims.n_modes * 2 * problem.dims.n_omega);
+  for (std::size_t index = 0; index < lab.size(); ++index)
+    lab[index] = Value(fill(index + 17, 1.0), fill(index + 23, 1.0));
+  return lab;
+}
+
+// The scratch after `evaluate`, as [component][column][bin].
+std::vector<Value> read_scratch(const native::CrystalSource& source,
+                                const native::Problem& problem) {
+  const auto host =
+      Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, source.scratch());
+  const auto cells = source.cells();
+  const auto columns = problem.dims.n_modes;
+  const auto n_omega = problem.dims.n_omega;
+  std::vector<Value> result(kComponents * columns * n_omega);
+  for (std::size_t k = 0; k < kComponents; ++k)
+    for (std::size_t c = 0; c < columns; ++c)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        const auto& value = host(k * cells.stride + w * cells.plane + c);
+        result[(k * columns + c) * n_omega + w] = Value(value.real(), value.imag());
+      }
+  return result;
+}
+
+std::vector<Value> evaluated(const native::Problem& problem,
+                             const std::vector<Value>& lab) {
+  native::CrystalSource source(problem);
+  source.plan();
+  const auto view = upload_lab(problem, lab);
+  source.synthesise(view);
+  source.evaluate();
+  return read_scratch(source, problem);
+}
+
+// solprop's crystal pass (`CrystalPass.polarisation`), written as direct sums in the
+// reference's order of steps, with the reference's normalisation: the inverse
+// transverse DFT with 1/(n_x n_y), the inverse real DFT onto n_to samples with
+// 1/n_to times the pad scale n_to/n_t, the contraction, the Kerr term and the window,
+// and raw forward DFTs.
+std::vector<Value> reference_polarisation(const native::Problem& problem,
+                                          const std::vector<Value>& lab) {
+  const auto n_x = problem.spatial.n_x;
+  const auto n_y = problem.spatial.n_y;
+  const auto nodes = n_x * n_y;
+  const auto n_omega = problem.dims.n_omega;
+  const auto n_to = problem.dims.n_to;
+  const auto n_t = problem.dims.n_t;
+  const auto& crop = problem.grid.crop_index;
+  const auto& window = problem.grid.time_window;
+  const auto& d = problem.crystal.d_lab;
+  const double eps0 = problem.crystal.epsilon0;
+  const double chi3 = problem.crystal.chi3;
+  // The transverse phase of column c at node n, exp(sign 2 pi i (x_c x_n / n_x +
+  // y_c y_n / n_y)), its arguments reduced exactly first.
+  const auto transverse_phase = [&](const std::size_t c, const std::size_t n,
+                                    const double sign) {
+    const auto xc = c % n_x;
+    const auto yc = c / n_x;
+    const auto xn = n % n_x;
+    const auto yn = n / n_x;
+    const double turns =
+        static_cast<double>((xc * xn) % n_x) / static_cast<double>(n_x) +
+        static_cast<double>((yc * yn) % n_y) / static_cast<double>(n_y);
+    return std::polar(1.0, sign * kTwoPi * turns);
+  };
+  const auto temporal_phase = [&](const std::size_t q, const std::size_t t,
+                                  const double sign) {
+    return std::polar(1.0, sign * kTwoPi * static_cast<double>((q * t) % n_to) /
+                               static_cast<double>(n_to));
+  };
+  // 1. Synthesis at the columns.
+  std::vector<Value> columns(kComponents * nodes * n_omega);
+  for (std::size_t k = 0; k < kComponents; ++k)
+    for (std::size_t c = 0; c < nodes; ++c)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value sum{};
+        for (std::size_t j = 0; j < 2; ++j)
+          sum += problem.crystal.field_map[map_index(problem, c, k, j, w)] *
+                 lab[(2 * c + j) * n_omega + w];
+        columns[(k * nodes + c) * n_omega + w] = sum;
+      }
+  // 2. The inverse transverse DFT to the nodes.
+  std::vector<Value> node_spectrum(columns.size());
+  for (std::size_t k = 0; k < kComponents; ++k)
+    for (std::size_t n = 0; n < nodes; ++n)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value sum{};
+        for (std::size_t c = 0; c < nodes; ++c)
+          sum += columns[(k * nodes + c) * n_omega + w] * transverse_phase(c, n, 1.0);
+        node_spectrum[(k * nodes + n) * n_omega + w] = sum / static_cast<double>(nodes);
+      }
+  // 3.-5. Per node: the field on the fine grid, the polarisation, its raw spectrum.
+  std::vector<Value> node_polarisation(columns.size());
+  for (std::size_t n = 0; n < nodes; ++n) {
+    std::vector<std::array<double, kComponents>> field(n_to);
+    for (std::size_t k = 0; k < kComponents; ++k) {
+      for (std::size_t t = 0; t < n_to; ++t) {
+        double sum = 0.0;
+        for (std::size_t w = 0; w < n_omega; ++w) {
+          const auto q = crop[w];
+          const auto value = node_spectrum[(k * nodes + n) * n_omega + w];
+          // The real inverse reads the real part of the zero and Nyquist bins.
+          if (q == 0 || 2 * q == n_to)
+            sum += value.real() * temporal_phase(q, t, 1.0).real();
+          else
+            sum += 2.0 * (value * temporal_phase(q, t, 1.0)).real();
+        }
+        // irfft's 1 / n_to times the pad scale n_to / n_t.
+        field[t][k] = sum / static_cast<double>(n_to) *
+                      (static_cast<double>(n_to) / static_cast<double>(n_t));
+      }
+    }
+    std::vector<std::array<double, kComponents>> polarisation(n_to);
+    for (std::size_t t = 0; t < n_to; ++t) {
+      const auto& e = field[t];
+      const std::array<double, kVoigt> products = {
+          e[0] * e[0],       e[1] * e[1],       e[2] * e[2],
+          2.0 * e[1] * e[2], 2.0 * e[0] * e[2], 2.0 * e[0] * e[1]};
+      const double squared = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+      for (std::size_t i = 0; i < kComponents; ++i) {
+        double sum = 0.0;
+        for (std::size_t j = 0; j < kVoigt; ++j)
+          sum += d[i * kVoigt + j] * products[j];
+        polarisation[t][i] =
+            (2.0 * eps0 * sum + eps0 * chi3 * squared * e[i]) * window[t];
+      }
+    }
+    for (std::size_t i = 0; i < kComponents; ++i)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value sum{};
+        for (std::size_t t = 0; t < n_to; ++t)
+          sum += polarisation[t][i] * temporal_phase(crop[w], t, -1.0);
+        node_polarisation[(i * nodes + n) * n_omega + w] = sum;
+      }
+  }
+  // 6. The forward transverse DFT back to the columns.
+  std::vector<Value> result(columns.size());
+  for (std::size_t k = 0; k < kComponents; ++k)
+    for (std::size_t c = 0; c < nodes; ++c)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value sum{};
+        for (std::size_t n = 0; n < nodes; ++n)
+          sum += node_polarisation[(k * nodes + n) * n_omega + w] *
+                 transverse_phase(c, n, -1.0);
+        result[(k * nodes + c) * n_omega + w] = sum;
+      }
+  return result;
+}
+
+double peak(const std::vector<Value>& values) {
+  double result = 0.0;
+  for (const auto& value : values)
+    result = std::max(result, std::abs(value));
+  return result;
+}
+
+double max_deviation(const std::vector<Value>& left, const std::vector<Value>& right) {
+  EXPECT_EQ(left.size(), right.size());
+  double result = 0.0;
+  for (std::size_t index = 0; index < left.size(); ++index) {
+    const double deviation = std::abs(left[index] - right[index]);
+    EXPECT_TRUE(std::isfinite(deviation)) << "element " << index;
+    result = std::max(result, deviation);
+  }
+  return result;
+}
+
+// Kokkos Tools callbacks: the kernels launched and the allocations made while a capture
+// lives.
+std::vector<std::string> launched_kernels;
+std::size_t allocations = 0;
+
+struct ToolCapture {
+  Kokkos::Tools::Experimental::EventSet previous =
+      Kokkos::Tools::Experimental::get_callbacks();
+
+  ToolCapture() {
+    launched_kernels.clear();
+    allocations = 0;
+    Kokkos::Tools::Experimental::set_begin_parallel_for_callback(
+        [](const char* name, std::uint32_t /*device*/, std::uint64_t* /*id*/) {
+          launched_kernels.emplace_back(name);
+        });
+    Kokkos::Tools::Experimental::set_allocate_data_callback(
+        [](Kokkos::Profiling::SpaceHandle /*space*/, const char* /*label*/,
+           const void* /*pointer*/, std::uint64_t /*size*/) { ++allocations; });
+  }
+  ~ToolCapture() { Kokkos::Tools::Experimental::set_callbacks(previous); }
+  ToolCapture(const ToolCapture&) = delete;
+  ToolCapture& operator=(const ToolCapture&) = delete;
+  ToolCapture(ToolCapture&&) = delete;
+  ToolCapture& operator=(ToolCapture&&) = delete;
+};
+
+bool launched(const std::string& label) {
+  return std::ranges::find(launched_kernels, label) != launched_kernels.end();
+}
+
+// The contraction of one plane-wave node, on its fine time rows directly: `field(t)`
+// gives the three components at sample t; returns the rows after `contract`.
+template <class Field>
+std::vector<std::array<double, kComponents>>
+contracted(const Tensor& d, const double chi3, const Field& field) {
+  const Shape shape{.n_x = 1, .n_y = 1, .n_t = 4, .n_to = 8, .chunk = 1};
+  auto problem = crystal_problem(shape, d, chi3);
+  // A window with a distinct value at each sample: a missing multiplication shows.
+  for (std::size_t t = 0; t < shape.n_to; ++t)
+    problem.grid.time_window[t] = 0.5 + 0.0625 * static_cast<double>(t);
+  native::CrystalSource source(problem);
+  source.plan();
+  auto rows = Kokkos::create_mirror_view(source.node_time());
+  for (std::size_t t = 0; t < shape.n_to; ++t) {
+    const auto e = field(t);
+    for (std::size_t k = 0; k < kComponents; ++k)
+      rows(k, t) = e[k];
+  }
+  Kokkos::deep_copy(source.node_time(), rows);
+  source.contract(1);
+  Kokkos::deep_copy(rows, source.node_time());
+  std::vector<std::array<double, kComponents>> result(shape.n_to);
+  for (std::size_t t = 0; t < shape.n_to; ++t)
+    for (std::size_t k = 0; k < kComponents; ++k)
+      result[t][k] = rows(k, t);
+  return result;
+}
+
+double window_at(const std::size_t t) { return 0.5 + 0.0625 * static_cast<double>(t); }
+
+// Each of the eighteen entries of d alone, on a field whose three components are
+// non-zero and unequal, so that the six products differ from each other and from their
+// halves: P_i = w(t) 2 eps0 d_ij p_j with p = (Ex^2, Ey^2, Ez^2, 2 Ey Ez, 2 Ex Ez,
+// 2 Ex Ey), every other component exactly zero. This pins the Voigt order xx, yy, zz,
+// yz, xz, xy and the factor two of the off-diagonal products.
+// Bound, fixed before the run: the pass rounds the product, d times it, the factor and
+// the window (four roundings; the two is exact) and the hand value as many, so
+// gamma(8) of the value.
+TEST(Crystal, EachTensorEntryAloneGivesItsHandValue) {
+  const std::array<double, kComponents> base = {1.5, -0.7, 2.3};
+  const auto field = [&](const std::size_t t) {
+    std::array<double, kComponents> e{};
+    for (std::size_t k = 0; k < kComponents; ++k)
+      e[k] = base[k] * (1.0 + 0.125 * static_cast<double>(t));
+    return e;
+  };
+  // Premise: the six products are distinct, and none is another's half.
+  {
+    const auto e = field(0);
+    const std::array<double, kVoigt> p = {e[0] * e[0],       e[1] * e[1],
+                                          e[2] * e[2],       2.0 * e[1] * e[2],
+                                          2.0 * e[0] * e[2], 2.0 * e[0] * e[1]};
+    for (std::size_t a = 0; a < kVoigt; ++a)
+      for (std::size_t b = 0; b < kVoigt; ++b)
+        if (a != b) {
+          ASSERT_NE(p[a], p[b]);
+          ASSERT_NE(p[a], 0.5 * p[b]);
+        }
+  }
+  const double entry = 0.6;
+  double worst = 0.0;
+  for (std::size_t i = 0; i < kComponents; ++i)
+    for (std::size_t j = 0; j < kVoigt; ++j) {
+      Tensor d{};
+      d[i * kVoigt + j] = entry;
+      const auto result = contracted(d, 0.0, field);
+      for (std::size_t t = 0; t < result.size(); ++t) {
+        const auto e = field(t);
+        const std::array<double, kVoigt> products = {
+            e[0] * e[0],       e[1] * e[1],       e[2] * e[2],
+            2.0 * e[1] * e[2], 2.0 * e[0] * e[2], 2.0 * e[0] * e[1]};
+        const double expected = window_at(t) * 2.0 * kEpsilon0 * entry * products[j];
+        for (std::size_t k = 0; k < kComponents; ++k) {
+          if (k == i) {
+            EXPECT_LE(std::abs(result[t][k] - expected), gamma(8) * std::abs(expected))
+                << "d[" << i << "][" << j << "] at sample " << t;
+            worst =
+                std::max(worst, std::abs(result[t][k] - expected) / std::abs(expected));
+          } else {
+            EXPECT_EQ(result[t][k], 0.0) << "d[" << i << "][" << j << "] row " << k;
+          }
+        }
+      }
+    }
+  std::cout << "[ measured ] tensor entries: " << worst << " of the value, bound "
+            << gamma(8) << '\n';
+}
+
+// The Kerr term alone (d zero) for a field along each axis and along (1, 1, 1):
+// P = w eps0 chi3 (E.E) E, exactly zero across a field along one axis. Then with d's
+// xx entry beside it, the sum of both. Bound, fixed before the run: three squares, two
+// sums, the coefficient, the product and the window on each side, gamma(16) of the
+// magnitudes summed.
+TEST(Crystal, TheKerrTermAlongEachAxisAndTheDiagonalIsItsHandValue) {
+  const double chi3 = 0.9;
+  const auto amplitude = [](const std::size_t t) {
+    return 1.25 - 0.2 * static_cast<double>(t);
+  };
+  double worst = 0.0;
+  for (std::size_t axis = 0; axis <= kComponents; ++axis) {
+    // axis == 3 is the diagonal (1, 1, 1).
+    const auto field = [&](const std::size_t t) {
+      std::array<double, kComponents> e{};
+      for (std::size_t k = 0; k < kComponents; ++k)
+        e[k] = axis == kComponents || axis == k ? amplitude(t) : 0.0;
+      return e;
+    };
+    for (const double quadratic : {0.0, 0.6}) {
+      Tensor d{};
+      d[0] = quadratic;
+      const auto result = contracted(d, chi3, field);
+      for (std::size_t t = 0; t < result.size(); ++t) {
+        const auto e = field(t);
+        const double squared = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+        for (std::size_t k = 0; k < kComponents; ++k) {
+          const double kerr = window_at(t) * kEpsilon0 * chi3 * squared * e[k];
+          const double square =
+              k == 0 ? window_at(t) * 2.0 * kEpsilon0 * quadratic * e[0] * e[0] : 0.0;
+          const double expected = kerr + square;
+          if (expected == 0.0) {
+            EXPECT_EQ(result[t][k], 0.0) << "axis " << axis << " row " << k;
+          } else {
+            const double magnitude = std::abs(kerr) + std::abs(square);
+            EXPECT_LE(std::abs(result[t][k] - expected), gamma(16) * magnitude)
+                << "axis " << axis << " row " << k << " sample " << t;
+            worst = std::max(worst, std::abs(result[t][k] - expected) / magnitude);
+          }
+        }
+      }
+    }
+  }
+  std::cout << "[ measured ] Kerr term: " << worst << " of the magnitudes, bound "
+            << gamma(16) << '\n';
+}
+
+// A zero coefficient runs the contraction without the Kerr term: no kernel of the
+// Kerr instantiation is launched (that instantiation is the pass built without the
+// cubic, so its bits are that pass's), and a non-zero one runs only that kernel.
+TEST(Crystal, AZeroKerrCoefficientLaunchesNoKerrKernel) {
+  const Shape shape{.n_x = 3, .n_y = 2, .n_t = 16, .n_to = 32, .chunk = 4};
+  Tensor d{};
+  d[3] = 0.6;
+  for (const double chi3 : {0.0, 0.9}) {
+    const auto problem = crystal_problem(shape, d, chi3);
+    native::CrystalSource source(problem);
+    source.plan();
+    EXPECT_EQ(source.cubic(), chi3 != 0.0);
+    const auto view = upload_lab(problem, lab_fill(problem));
+    source.synthesise(view);
+    ToolCapture capture;
+    source.evaluate();
+    Kokkos::fence();
+    EXPECT_EQ(launched("solprop_native.crystal.contraction_cubic"), chi3 != 0.0);
+    EXPECT_EQ(launched("solprop_native.crystal.contraction"), chi3 == 0.0);
+  }
+}
+
+// A monochromatic plane wave: branch 0 maps to x alone and carries A at coarse bin m,
+// d's xx entry and chi3 act. Derivation, by hand, from the two scale factors:
+//   the stored spectrum is the raw forward DFT of the coarse samples, so the field is
+//   E(t) = (1/n_t)(A e^{i theta} + conj) = E0 cos(theta + phi), E0 = 2|A|/n_t,
+//   theta = 2 pi m t / n_to on the fine grid. The pass packs A with 1/n_t and takes an
+//   unnormalised complex-to-real transform: the same E(t) at every fine sample.
+//   P_x = 2 eps0 d E^2 + eps0 chi3 E^3, with
+//   E^2 = (E0^2/2)(1 + cos 2(theta + phi)),
+//   E^3 = (E0^3/4)(3 cos(theta + phi) + cos 3(theta + phi)).
+//   The raw forward DFT of c e^{i b theta / m} is n_to c at bin b, so
+//   P~[2m] = n_to (2 eps0 d)(E0^2/4) e^{2 i phi} = 2 n_to eps0 d A^2 / n_t^2,
+//   P~[3m] = n_to (eps0 chi3)(E0^3/8) e^{3 i phi} = n_to eps0 chi3 A^3 / n_t^3.
+// A pack scale of 1/n_to for 1/n_t would scale the second by (n_t/n_to)^2 and the third
+// by (n_t/n_to)^3: at n_to = 2 n_t a factor 4 and 8, at 4 n_t 16 and 64, so the two
+// ratios and the two terms tell a wrong scale apart from a wrong power. The window
+// 1 + a cos(2 pi t / n_to) moves a/2 of each line to its neighbours, bins b +- 1, and
+// leaves the lines themselves; every bin is checked, against the exponential sums.
+// Bound, fixed before the run: the per-evaluation budget at n_x = n_y = 1, relative to
+// the peak.
+TEST(Crystal, AMonochromaticPlaneWaveGivesItsHarmonicsFromTheTwoScaleFactors) {
+  const std::size_t n_t = 32;
+  const std::size_t m = 3;
+  const double d_xx = 0.6;
+  const double chi3 = 0.9;
+  const Value amplitude = std::polar(3.0 * static_cast<double>(n_t) / 2.0, 0.7);
+  for (const std::size_t ratio : {std::size_t{2}, std::size_t{4}}) {
+    const Shape shape{.n_x = 1, .n_y = 1, .n_t = n_t, .n_to = ratio * n_t, .chunk = 1};
+    Tensor d{};
+    d[0] = d_xx;
+    auto problem = crystal_problem(shape, d, chi3);
+    const auto n_omega = problem.dims.n_omega;
+    const auto n_to = shape.n_to;
+    std::ranges::fill(problem.crystal.field_map, 0.0);
+    for (std::size_t w = 0; w < n_omega; ++w)
+      problem.crystal.field_map[map_index(problem, 0, 0, 0, w)] = 1.0;
+    std::vector<Value> lab(2 * n_omega);
+    lab[m] = amplitude;
+    const auto result = evaluated(problem, lab);
+    // The polarisation's exponential sum, c_b at fine bin b, then times the window.
+    const double e0 = 2.0 * std::abs(amplitude) / static_cast<double>(n_t);
+    const double phi = std::arg(amplitude);
+    std::map<long, Value> lines;
+    const auto add = [&](const long bin, const Value value) { lines[bin] += value; };
+    const auto m_bin = static_cast<long>(m);
+    for (const long sign : {-1L, 1L}) {
+      const auto s = static_cast<double>(sign);
+      add(2 * sign * m_bin,
+          2.0 * kEpsilon0 * d_xx * (e0 * e0 / 4.0) * std::polar(1.0, 2.0 * s * phi));
+      add(sign * m_bin,
+          kEpsilon0 * chi3 * (3.0 * e0 * e0 * e0 / 8.0) * std::polar(1.0, s * phi));
+      add(3 * sign * m_bin,
+          kEpsilon0 * chi3 * (e0 * e0 * e0 / 8.0) * std::polar(1.0, 3.0 * s * phi));
+    }
+    add(0, 2.0 * kEpsilon0 * d_xx * (e0 * e0 / 2.0));
+    std::map<long, Value> windowed;
+    for (const auto& [bin, value] : lines) {
+      windowed[bin] += value;
+      windowed[bin - 1] += 0.5 * kWindowDepth * value;
+      windowed[bin + 1] += 0.5 * kWindowDepth * value;
+    }
+    std::vector<Value> expected(kComponents * n_omega);
+    for (const auto& [bin, value] : windowed)
+      if (bin >= 0 && std::cmp_less(bin, n_omega))
+        expected[static_cast<std::size_t>(bin)] = static_cast<double>(n_to) * value;
+    // Premises: the lines sit inside the coarse band, apart from each other.
+    ASSERT_LT(3 * m + 1, n_omega);
+    ASSERT_GT(2 * m - 1, m + 1);
+    // The two lines from the scale factors, as derived above.
+    const auto a = amplitude;
+    const auto nt = static_cast<double>(n_t);
+    const Value second =
+        2.0 * static_cast<double>(n_to) * kEpsilon0 * d_xx * a * a / (nt * nt);
+    const Value third =
+        static_cast<double>(n_to) * kEpsilon0 * chi3 * a * a * a / (nt * nt * nt);
+    const double scale = peak(expected);
+    const double bound = evaluation_bound(n_to, 1, 1) * scale;
+    EXPECT_LE(std::abs(expected[2 * m] - second), bound);
+    EXPECT_LE(std::abs(expected[3 * m] - third), bound);
+    EXPECT_LE(std::abs(result[2 * m] - second), bound) << "ratio " << ratio;
+    EXPECT_LE(std::abs(result[3 * m] - third), bound) << "ratio " << ratio;
+    const double deviation = max_deviation(result, expected);
+    EXPECT_LE(deviation, bound) << "ratio " << ratio;
+    std::cout << "[ measured ] harmonics at n_to = " << ratio
+              << " n_t: " << deviation / scale << " of the peak, bound "
+              << evaluation_bound(n_to, 1, 1) << '\n';
+  }
+}
+
+// A field map orthonormal per column and bin (two columns of a rotation) makes the
+// projection undo the synthesis; the same numbers with the component and branch axes
+// transposed do not. Bound, fixed before the run: two products and a sum each way and
+// the map's own rounding, gamma(8) of the peak; the transposed map must miss by a
+// thousand bounds.
+TEST(Crystal, SynthesisThenProjectionIsTheIdentityForAnOrthonormalMap) {
+  const Shape shape{.n_x = 3, .n_y = 2, .n_t = 8, .n_to = 16, .chunk = 2};
+  for (const bool transposed : {false, true}) {
+    auto problem = crystal_problem(shape, Tensor{}, 0.0);
+    const auto n_omega = problem.dims.n_omega;
+    for (std::size_t c = 0; c < problem.dims.n_modes; ++c)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        const double alpha = 0.3 + 0.4 * static_cast<double>(c);
+        const double beta = 0.2 + 0.1 * static_cast<double>(w);
+        const double gamma_angle = 0.5 + 0.05 * static_cast<double>(c + w);
+        const double ca = std::cos(alpha);
+        const double sa = std::sin(alpha);
+        const double cb = std::cos(beta);
+        const double sb = std::sin(beta);
+        const double cg = std::cos(gamma_angle);
+        const double sg = std::sin(gamma_angle);
+        // The first two columns of Rz(alpha) Ry(beta) Rx(gamma).
+        const double rotation[kComponents][2] = {{ca * cb, ca * sb * sg - sa * cg},
+                                                 {sa * cb, sa * sb * sg + ca * cg},
+                                                 {-sb, cb * sg}};
+        for (std::size_t k = 0; k < kComponents; ++k)
+          for (std::size_t j = 0; j < 2; ++j) {
+            const std::size_t index =
+                transposed ? ((c * 2 + j) * kComponents + k) * n_omega + w
+                           : map_index(problem, c, k, j, w);
+            problem.crystal.field_map[index] = rotation[k][j];
+          }
+      }
+    native::CrystalSource source(problem);
+    const auto lab = lab_fill(problem);
+    const auto view = upload_lab(problem, lab);
+    LabView out("test.crystal.projected", view.extent(0), view.extent(1));
+    native::launch::parallel_for("test.crystal.synthesis",
+                                 native::Range2(native::ExecutionSpace{}, {0, 0},
+                                                {problem.dims.n_modes, n_omega}),
+                                 source.synthesis(view, 1.0));
+    source.project(out);
+    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, out);
+    std::vector<Value> projected(lab.size());
+    for (std::size_t index = 0; index < lab.size(); ++index)
+      projected[index] = Value(host.data()[index].real(), host.data()[index].imag());
+    const double bound = gamma(8) * peak(lab);
+    const double deviation = max_deviation(projected, lab);
+    if (transposed)
+      EXPECT_GT(deviation, 1000.0 * bound);
+    else
+      EXPECT_LE(deviation, bound);
+    std::cout << "[ measured ] " << (transposed ? "transposed" : "orthonormal")
+              << " map: " << deviation / peak(lab) << " of the peak, bound " << gamma(8)
+              << '\n';
+  }
+}
+
+// A 9 x 12 grid (108 nodes, not a power of two) in chunks of seven (fifteen and a
+// remainder of three), at n_to = 2 n_t and 4 n_t, with d's eighteen entries and chi3
+// all non-zero and the window not all ones, against solprop's pass as direct sums.
+// Bound, fixed before the run, relative to the peak as SEP 8's parity rows hold the
+// pass: its per-evaluation budget plus the direct sums' gamma(2 n_x n_y + n_omega +
+// n_to + 40), tripled, since an error in the field grows at most threefold through a
+// cubic.
+TEST(Crystal, AGridInChunksOfSevenMatchesTheDirectHostPass) {
+  Tensor d{};
+  for (std::size_t index = 0; index < d.size(); ++index)
+    d[index] = fill(index + 31, 0.8);
+  ASSERT_TRUE(std::ranges::none_of(d, [](const double value) { return value == 0.0; }));
+  for (const std::size_t ratio : {std::size_t{2}, std::size_t{4}}) {
+    const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = ratio * 16, .chunk = 7};
+    const auto problem = crystal_problem(shape, d, 6.0);
+    ASSERT_NE(problem.dims.n_nodes % shape.chunk, 0U);
+    ASSERT_TRUE(std::ranges::any_of(problem.grid.time_window,
+                                    [](const double value) { return value != 1.0; }));
+    const auto lab = lab_fill(problem);
+    const auto reference = reference_polarisation(problem, lab);
+    const auto result = evaluated(problem, lab);
+    const double scale = peak(reference);
+    ASSERT_GT(scale, 0.0);
+    const double budget =
+        3.0 *
+        (evaluation_bound(shape.n_to, shape.n_x, shape.n_y) +
+         gamma(2 * problem.dims.n_nodes + problem.dims.n_omega + shape.n_to + 40));
+    const double deviation = max_deviation(result, reference);
+    EXPECT_LE(deviation, budget * scale) << "ratio " << ratio;
+    std::cout << "[ measured ] grid at n_to = " << ratio
+              << " n_t: " << deviation / scale << " of the peak, bound " << budget
+              << '\n';
+  }
+}
+
+// Chunks of 7, 1 and 5 nodes against one chunk of all 108: only the temporal
+// transforms' batching differs. Bound, fixed before the run, relative to the peak: each
+// side's temporal pair, 32 eps per level of n_to, its field's error grown at most
+// threefold through the cubic and the forward transform's added, twice.
+TEST(Crystal, AnyNodeChunkAgreesWithOneChunk) {
+  Tensor d{};
+  for (std::size_t index = 0; index < d.size(); ++index)
+    d[index] = fill(index + 31, 0.8);
+  const Shape whole{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 108};
+  const auto problem = crystal_problem(whole, d, 6.0);
+  const auto lab = lab_fill(problem);
+  const auto expected = evaluated(problem, lab);
+  const double scale = peak(expected);
+  ASSERT_GT(scale, 0.0);
+  const double budget =
+      2.0 * 4.0 * 32.0 * kEpsilon * static_cast<double>(ceil_log2(whole.n_to));
+  for (const std::size_t chunk : {std::size_t{7}, std::size_t{1}, std::size_t{5}}) {
+    auto chunked = problem;
+    chunked.dims.node_chunk = chunk;
+    const double deviation = max_deviation(evaluated(chunked, lab), expected);
+    EXPECT_LE(deviation, budget * scale) << "chunk " << chunk;
+    std::cout << "[ measured ] chunk " << chunk << ": " << deviation / scale
+              << " of the peak, bound " << budget << '\n';
+  }
+}
+
+// A line along x (12 x 1) and the same columns along y (1 x 12) are one problem: the
+// transverse transform runs along the other axis. Bound, fixed before the run, relative
+// to the peak: each side's transverse pair, 32 eps per level of 12, grown as above,
+// twice.
+TEST(Crystal, ALineAlongXEqualsTheSameLineAlongY) {
+  Tensor d{};
+  for (std::size_t index = 0; index < d.size(); ++index)
+    d[index] = fill(index + 7, 0.8);
+  const Shape along_x{.n_x = 12, .n_y = 1, .n_t = 16, .n_to = 32, .chunk = 5};
+  const Shape along_y{.n_x = 1, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 5};
+  const auto x_problem = crystal_problem(along_x, d, 6.0);
+  const auto y_problem = crystal_problem(along_y, d, 6.0);
+  const auto lab = lab_fill(x_problem);
+  const auto x_result = evaluated(x_problem, lab);
+  const auto y_result = evaluated(y_problem, lab);
+  const double scale = peak(x_result);
+  ASSERT_GT(scale, 0.0);
+  const double budget =
+      2.0 * 4.0 * 32.0 * kEpsilon * static_cast<double>(ceil_log2(12));
+  const double deviation = max_deviation(x_result, y_result);
+  EXPECT_LE(deviation, budget * scale);
+  std::cout << "[ measured ] line axes: " << deviation / scale << " of the peak, bound "
+            << budget << '\n';
+}
+
+// An evaluation, and the synthesis and projection beside it, allocate nothing: every
+// View and plan was made at construction and in `plan`.
+TEST(Crystal, AnEvaluationAllocatesNothing) {
+  Tensor d{};
+  d[5] = 0.6;
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  const auto problem = crystal_problem(shape, d, 0.9);
+  native::CrystalSource source(problem);
+  source.plan();
+  const auto view = upload_lab(problem, lab_fill(problem));
+  LabView out("test.crystal.projected", view.extent(0), view.extent(1));
+  const auto ledger = source.memory_ledger();
+  {
+    ToolCapture capture;
+    // Premise: the capture counts an allocation.
+    {
+      const Kokkos::View<double*> probe("test.crystal.probe", 1);
+    }
+    ASSERT_EQ(allocations, 1U);
+    allocations = 0;
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      source.synthesise(view);
+      source.evaluate();
+      source.project(out);
+    }
+    Kokkos::fence();
+    EXPECT_EQ(allocations, 0U);
+    EXPECT_TRUE(launched("solprop_native.crystal.pack"));
+  }
+  EXPECT_EQ(source.memory_ledger(), ledger);
+}
+
+TEST(Crystal, TheLedgerRowsAreTheAllocatedViews) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 64, .chunk = 7};
+  const auto problem = crystal_problem(shape, Tensor{}, 0.0);
+  native::CrystalSource source(problem);
+  const auto ledger = source.memory_ledger();
+  source.plan();
+  const auto n_omega = problem.dims.n_omega;
+  const auto volume = problem.dims.n_modes * n_omega;
+  const auto stride = (volume + 3) / 4 * 4;
+  std::size_t work = 0;
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  work = source.memory_ledger().at("crystal_scratch") - 3 * stride * sizeof(Complex);
+#endif
+  EXPECT_EQ(source.memory_ledger().at("crystal_scratch"),
+            (3 * stride + work) * sizeof(Complex));
+  const auto rows = 3 * shape.chunk;
+  EXPECT_EQ(ledger.at("crystal_node_buffers"),
+            rows * (shape.n_to / 2 + 1) * sizeof(Complex) +
+                rows * shape.n_to * sizeof(double));
+  const auto gaps = shape.n_to / 2 + 1 - n_omega;
+  EXPECT_EQ(ledger.at("crystal_tables"),
+            (problem.crystal.field_map.size() + shape.n_to) * sizeof(double) +
+                (n_omega + gaps) * sizeof(std::size_t));
+  EXPECT_EQ(ledger.size(), 3U);
+  for (const auto& [row, bytes] : native::CrystalSource::empty_ledger()) {
+    EXPECT_EQ(bytes, 0U);
+    EXPECT_TRUE(ledger.contains(row)) << row;
+  }
+}
+
+TEST(Crystal, AnUnplannedSourceRefusesToEvaluate) {
+  const auto problem = crystal_problem(Shape{}, Tensor{}, 0.0);
+  native::CrystalSource source(problem);
+  EXPECT_THROW(source.evaluate(), std::logic_error);
+}
+
+// Each refusal names its field.
+TEST(Crystal, AProblemThePassCannotRunIsRefusedByName) {
+  const Shape shape{.n_x = 3, .n_y = 2, .n_t = 8, .n_to = 16, .chunk = 4};
+  const auto base = crystal_problem(shape, Tensor{}, 0.0);
+  EXPECT_NO_THROW(native::require_crystal_source(base));
+  const auto refused = [](const native::Problem& problem, const std::string& name) {
+    try {
+      native::require_crystal_source(problem);
+    } catch (const std::invalid_argument& error) {
+      EXPECT_NE(std::string(error.what()).find(name), std::string::npos)
+          << error.what();
+      return;
+    }
+    ADD_FAILURE() << "no refusal naming " << name;
+  };
+  auto disabled = base;
+  disabled.crystal.enabled = false;
+  refused(disabled, "crystal group");
+  auto envelope = base;
+  envelope.dims.family = native::FieldFamily::envelope;
+  refused(envelope, "envelope");
+  auto modes = base;
+  modes.dims.n_modes = 5;
+  refused(modes, "n_modes");
+  auto chunk = base;
+  chunk.dims.node_chunk = 7;
+  refused(chunk, "node_chunk");
+  auto map = base;
+  map.crystal.field_map.pop_back();
+  refused(map, "field_map");
+  auto tensor = base;
+  tensor.crystal.d_lab.pop_back();
+  refused(tensor, "d_lab");
+  auto window = base;
+  window.grid.time_window.pop_back();
+  refused(window, "time_window");
+  auto crop = base;
+  crop.grid.crop_index.back() = shape.n_to;
+  refused(crop, "crop_index");
+  auto kerr = base;
+  kerr.crystal.chi3 = std::numeric_limits<double>::infinity();
+  refused(kerr, "chi3");
+  EXPECT_THROW(native::CrystalSource{disabled}, std::invalid_argument);
+}
+
+} // namespace

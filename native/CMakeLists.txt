@@ -476,7 +476,7 @@ endif()
 
 add_library(solprop_native_core STATIC src/runtime/cpu_execution.cpp src/runtime/crossing.cpp
   src/general/checks.cpp src/general/setup.cpp src/general/trial.cpp
-  src/general/statistics.cpp src/general/state.cpp src/general/memory.cpp src/response/general_modal.cpp src/response/coupled_flow.cpp src/response/dispersive.cpp src/response/far_field.cpp
+  src/general/statistics.cpp src/general/state.cpp src/general/memory.cpp src/response/general_modal.cpp src/response/coupled_flow.cpp src/response/dispersive.cpp src/response/far_field.cpp src/response/crystal.cpp
   src/march/adams_march.cpp src/session/watch.cpp src/march/rk_march.cpp src/march/engines.cpp src/session/session.cpp
   src/session/statistics_plan.cpp src/session/session_widths.cpp src/march/low_storage.cpp src/session/transverse.cpp
   src/session/session_edge.cpp src/march/dense.cpp src/problem/problem.cpp
@@ -631,6 +631,7 @@ if(BUILD_TESTING)
     tests/native/test_coupled_flow.cpp
     tests/native/test_dispersive.cpp
     tests/native/test_far_field.cpp
+    tests/native/test_crystal.cpp
     tests/native/test_vmath.cpp
     tests/native/test_workspace.cpp
   )
