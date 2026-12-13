@@ -9291,6 +9291,16 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   288 against 295). Every refused grid was admitted at some `ffac` of 7 or less, and none
   was refused again at a larger one. The least admitted: 2.25 to 4.5 for χ⁽²⁾ without
   `thg`, 2.5 to 7.0 with a Kerr term without it, 6.25 to 7.0 with it.
+
+  *Re-measured on 2026-12-13*, after the merge of `main`, which raised the default
+  envelope oversampling to `ffac` 4. These counts are for a different set of 24 default
+  grids, not the 108 above, so the two sets are not comparable grid by grid: 1 mm long;
+  the reference wavelength and band 800 nm with 760 to 840, 700 to 900, 350 to 1000 and
+  380 to 1200 nm, 1030 nm with 480 to 1100 and 900 to 1200 nm, 600 nm with 380 to
+  900 nm, and 1500 nm with 700 to 1700 nm; windows of 100 fs, 300 fs and 1 ps; each
+  carrier moved onto the lattice, and the rules checked at a product margin of 0.45. At
+  the default oversampling (4), 3 of the 24 were refused for χ⁽²⁾ alone and 15 with the
+  Kerr term; with `thg=True` (6), 0 and 3.
 - **The skip of decision 7 is nearly unreachable.** It applies if and only if $3l>h$;
   a band that holds a fundamental and its second harmonic has $h/l\ge4.4$. It is
   reachable only when $\omega_{\max}/\omega_{\min}<30/22\approx1.36$, and then saves at
@@ -9891,7 +9901,10 @@ Raised by the build:
     product). Options: accept it as the scheme's discretisation (done), or apply the
     factor on the fine grid.
 13. **The strict temporal rules refuse most default grids** (*Findings*: 87 of 108
-    without `thg`, 15 of 108 with it under the Kerr term). Options: keep the rules and
+    without `thg`, 15 of 108 with it under the Kerr term; re-measured on 2026-12-13,
+    after the merge of `main` raised the default envelope oversampling to 4, on a
+    different set of 24 default grids defined in *Findings*: 3 refused for χ⁽²⁾ alone
+    and 15 with the Kerr term at the default, 0 and 3 with `thg=True`). Options: keep the rules and
     the named `ffac` (done); raise `from_limits`'s default for crystal runs; or relax the
     rules where a product's alias would land off the mask.
 14. **The eleven refused statistics** agree with their field twins (`analytic_flux` to
