@@ -354,8 +354,9 @@ that is acceptable; it is the reference against which every other backend is val
 the supported executor of any feature `native` does not run yet, of which there is none
 since the TDSE response joined the native CPU build (SEP 49, ADR-078;
 [the list](../guide/performance/backends.md#features-that-run-on-the-reference-backend)),
-apart from the χ⁽²⁾ crystal route of SEP 8, which runs on `numpy_ref` alone while that
-proposal is built, reached through `Simulation.from_crystal` (§9).
+apart from the χ⁽²⁾ crystal route of SEP 8, which a user reaches through
+`Simulation.from_crystal` on `numpy_ref` alone while that proposal is built; the native
+CPU build runs its Runge–Kutta stage on field grids, below the driver (§9).
 A new feature joins the list only as an accepted exception (§10).
 
 **The fused-pass route.** `backends/numpy_ref/passes/` holds one pure
@@ -1997,6 +1998,30 @@ subtracts its channel's `kappa_sq` last. Ten fixed steps agree with `numpy_ref` 
 1.2e-14 to 6.6e-14 against bounds of 2.5e-11 and more, and thread counts agree within
 those bounds.
 
+**The crystal route** ([SEP 8](seps/sep-0008-quadratic-crystal-optics.md) §6.4 to §6.9)
+runs on the CPU build on field grids, with no absorber term and no statistic. Its source is
+`CrystalSource` (`src/response/crystal.cpp`), and its stage is `trial_crystal.inc`,
+dispatched from `evaluate_stage_source` before the separable branch.
+
+- A crystal problem has a transverse grid without the separable operator
+  (`Problem::has_transverse_grid()` true, `has_separable_operator()` false). The plane
+  wave is a 1 × 1 grid.
+- The stage input is `exp(delta_i D)` times the stage sum, stored through the field map
+  at `1 / (n_x n_y)`.
+- Per node chunk the pass packs the spectra at `1 / n_t`, applies a real inverse
+  transform, contracts with the laboratory tensor (and the Kerr term, compiled in only
+  when `chi3` is non-zero), applies the fine time window and a real forward transform,
+  and crops.
+- The finish writes `exp(-delta_i D)` times the prefactor, the window and the projection
+  on the mask, and zero off it.
+- The first-same-as-last stage is recycled, so a step evaluates the pass six times.
+- The checks (`require_crystal`, `require_crystal_features`) are an allow-list that
+  names each refused field and its value.
+- The adapter (`_lower_crystal`, `crystal_refusal`, `_refuse_crystal_route`) refuses by
+  name everything this build does not run (§9).
+- Twenty rows of the parity catalogue hold it to `numpy_ref` at one linear application,
+  one evaluation, one step and eight steps.
+
 **The dispersive electronic response** (`src/response/dispersive.cpp`, `DispersiveResponse`;
 [SEP 6](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0006-dispersive-nonlinearity.md)) runs on every route
 `numpy_ref` runs it, with the structure of §3.11 route by route: the fused node
@@ -2254,6 +2279,19 @@ projection row, and SEP 8's Phase 1 report compares the two (with the model's ea
 32 B operator). `crystal.construction_memory`, which construction checks against the
 machine's memory limit, counts the held arrays and the simulation's own launch state.
 
+The native ledger (`memory_ledger()`) has five crystal rows, zero on every other route.
+The workspace holds `crystal_operator`, 32 B per sample (`D` alone; the stage forms its
+exponentials at each stage), and `crystal_prefactor`, one row of 16 B per frequency.
+The node pass (`CrystalSource::memory_ledger()`) holds `crystal_scratch`, the three
+component volumes of 16 B per sample, each padded to 64 B; `crystal_node_buffers`, the
+chunk times `48 (n_to/2 + 1) + 24 n_to` B, 0.40 of the reference's field-grid figure at
+`n_to` = 512 and 864; and `crystal_tables`, the field map (48 B per sample), the fine
+time window and the crop and gap indices. The mask is a row of `masks`. Native has no
+`crystal_projection` or `crystal_absorber` row, and it allocates neither the workspace's
+temporal rows nor its statistics rows on the route. The node chunk is still planned by
+`crystal_node_bytes`, so on native it is conservative. On a device each real row plan of
+the pass holds about `96 n_to` B per node more, which only the plan-growth row sees.
+
 **Statistics.** The modal power weight enters the statistics alone: `numpy_ref` evaluates
 the analytic Poynting functional, and `native` consumes the weights in its
 statistics kernels. The extra weighted inverse transform is confined to diagnostics; the
@@ -2285,7 +2323,7 @@ that execution space.
 | field-free observation (a plane without its field, SEP 22), the runner, a transverse collar's rate and a set evanescent rate on the separable element | yes | yes (field-free observation needs no native change; the rate is one view in `SpatialCoefficients`) | compiles; not qualified |
 | materials from optmat: gas Raman leaves of many rows on gradients, rate tables, optmat walls, the silica bundles | yes | yes | not qualified |
 | coupling between runs (`field_plane`, `regrid`, `couple`, `Outcouple`, `transport`, `with_input`; SEP 31) | host-side: any source and receiving backend | host-side | receiving runs not qualified |
-| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, with the isotropic Kerr term when the medium states `chi3`, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds or the mask warning level (SEP 8 Appendix E); the launch budget defaults to the rounding share | refused by name (the route's type, without the kind); `Simulation.from_crystal` refuses `backend="native"`, and `"auto"`, which resolves to it, by name before any table is built; SEP 8 Phase 3 brings the route to the native CPU build | refused by name |
+| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, with the isotropic Kerr term when the medium states `chi3`, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds or the mask warning level (SEP 8 Appendix E); the launch budget defaults to the rounding share | field grids, below the driver: the Runge-Kutta march (fixed or adaptive), with the χ⁽²⁾ contraction and the isotropic Kerr term, and a spectral-only absorber folded into `D`; an envelope grid, the multistep and low-storage marches, a weighted controller, a temporal absorber, a collar, a split crossing, dense output, a lattice, a monitor or edge and every statistic are refused by name. `Simulation.from_crystal` refuses `backend="native"`, and `"auto"`, which resolves to it, by name before any table is built; later parts of SEP 8 Phase 3 bring the rest | refused by name until V-P2 has passed on a device (SEP 8 §6.9); the parity rows, with the refusal lifted by the test, run on an NVIDIA A40, not yet qualified |
 
 **Materials from optmat** ([SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md), a run under
 `MaterialSelection`) reach the backends as the arrays any other run carries: index and

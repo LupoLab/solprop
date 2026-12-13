@@ -120,8 +120,13 @@ resource, the atomic binding, is the driver's and crosses explicitly (§6).
 §6.5) on the plane wave, a line or a Cartesian grid: the state's two polarisation slots are
 the two forward branches of each column, read through the route's tables. It carries no
 plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
-the grid's own weights. In this release `numpy_ref` executes the crystal route on field
-and envelope grids, and `native` refuses it by name.
+the grid's own weights. `numpy_ref` executes the crystal route on field and envelope
+grids. The native CPU build executes its Runge–Kutta stage on field grids, without
+absorbers or statistics, and refuses by name an envelope grid, a device build and every
+feature it does not yet run (SEP 8 §11, Phase 3); `Simulation.from_crystal` still refuses
+`backend="native"`. On native, the route is lowered as `Problem.Crystal`: the field map,
+the mask, the laboratory tensor, the Kerr coefficient, `D` held once, and the prefactor
+as one row over frequency.
 `validate` holds a crystal problem to its tables: two polarisation slots, the carrier
 its grid kind needs (`tables.carrier`, below), the temporal rules of its grid kind
 (`tables.chi3`, below), on an envelope grid a coarse axis that is an envelope grid's
