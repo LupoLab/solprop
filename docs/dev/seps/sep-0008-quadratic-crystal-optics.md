@@ -8584,14 +8584,16 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   - then this record: 5178a9dc, acab2861;
   - corrections after it: to the code and tests, 9b7b4a7e, 2053f32b (two driver
     refusals), eb989772 (the carrier's value at the seam), b8c39dc7, 52e11fbc,
-    430a0597; to this record, the manual and the release notes, 8a5d2ae0, 710c1248 and
-    the commit that adds this line.
-- Changed across 1b866188..430a0597 (`git diff --shortstat`):
-  - 23 source files, +2786 and −273 lines;
-  - 22 test files, +9440 and −68;
-  - 14 documentation, changelog and figure files, this record aside, +382 and −39,
+    430a0597, f720881b (the shared grid reader's collar edge), 52949304 (the refusal
+    names the fields that differ), 22e2277c (the carrier bound pinned), 3f4900e8; to
+    this record, the manual and the release notes, 8a5d2ae0, 710c1248, 7788bcae,
+    e0d918d7 and the commit that adds this line.
+- Changed across 1b866188..3f4900e8 (`git diff --shortstat`):
+  - 24 source files, +2819 and −274 lines;
+  - 23 test files, +9566 and −68;
+  - 14 documentation, changelog and figure files, this record aside, +392 and −39,
     before the documents' commit that adds this line.
-- The default lane (the fast and medium tiers) at 430a0597: 24015 passed, 58 skipped,
+- The default lane (the fast and medium tiers) at 3f4900e8: 24021 passed, 58 skipped,
   5 xfailed, 0 failed.
 
   One source module is new, `solprop.translate.crystal_envelope`. The tests gain
@@ -8647,8 +8649,10 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   and in floating point off it, within $8\epsilon(1+\pi|\mu|)$, $\mu$ the carrier in
   lattice bins, so that a conjugated carrier or another bin's is refused. Two correct
   constructions differ by at most half the bound in the derivation's worst case; on
-  bins 40, 41, 480 and 512 by 6.3 to 10.6 times less than the bound, and over 6450 real grids
-  (6000 of them moved, on bins 2 to 42 790) by at most 0.41 of it, a margin of about 2.5.
+  bins 40, 41, 480 and 512 by 6.3 to 10.6 times less than the bound, and over 6450 real
+  grids (6000 of them moved, on bins 2 to 42 790) by at most 0.41 of it, a margin of
+  about 2.5. A test pins the bound at rounding: a carrier detuned by 1e-12 relative
+  departs by 1.5e-10, about 550 times the bound at bin 48, and is refused.
 - **The launch.** `crystal_launch_state` realises a launch on an envelope grid with that
   grid's energy weights, and carries a waist placed by `propz` at each sample's absolute
   frequency.
@@ -8690,8 +8694,11 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   the absorber refusal, whose remedies would not work there (*Findings*). A
   `CrystalSpec` whose `requested_grid` is not the grid the run's grid was moved from
   (field by field, through `moved_grid`), or that has one on a field grid, is refused as
-  `crystal`, naming both reference wavelengths, whenever settings are assigned. The default statistics are reduced, and no boundary
-  monitor runs (choice 10). The memory check adds one envelope node of the pass and the
+  `crystal` whenever settings are assigned; the message names both reference
+  wavelengths and then each field that differs with its two values ("The requested
+  grid, moved, and the run's grid differ in: t_collar, ... against ..."; an array by its
+  first differing sample or its two shapes), or says "A field grid is never moved". The
+  default statistics are reduced, and no boundary monitor runs (choice 10). The memory check adds one envelope node of the pass and the
   carrier, and its refusal names a smaller `ffac` as a remedy. The default frame is
   resolved at the requested carrier.
 - **The report.** `CrystalReport` gains `requested_reference_wavelength`,
@@ -8947,6 +8954,15 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   and 0.15 fail on the grid's spectral collar, 0.2 and 0.3 are admitted), and neither
   is a window a few per cent longer (63 and 66 fs fail the same way; 70, 80, 90 and
   120 fs are admitted).
+- **A grid read back from a file could differ from the grid written by one unit in the
+  last place in its temporal collar's edge.** Found while checking the requested-grid
+  refusal: the shared reader `grid_from_record` formed the edge as half of `n_t dt`,
+  where the builders form half of `n_to dt_fine`; on 458 of 17 536 `from_limits` grids
+  swept (324 field, 134 envelope) the two differed by an ulp, so the requested-grid
+  refusal refused a run rebuilt from such a file. Fixed in the shared reader for every
+  route (f720881b): on 11 567 grids every field of the grid read back equals the grid
+  written, and a run rebuilt from the file of a grid where the edge rounds resumes and
+  equals the unbroken run bit for bit.
 - **The refused statistics agree with their field twins too.** `analytic_flux` agrees to
   5.6e-16 and a line's on-axis spectrum to 2.2e-10, so the eleven refusals of choice 9
   are a choice of scope; the nine admitted agree with their twins to 5.7e-16 and with the
@@ -9466,6 +9482,9 @@ evidence. None is applied: Part I is unchanged.
   - a real crystal's d tensor.
 - **Not run:** the slow lane as a whole, `poe check`, the native backends, Linux and
   Windows.
+- **Not done:** a spectral collar too narrow for its grid reaches the user of
+  `from_crystal` as a `GridError` raised in the shared boundary code, naming no
+  parameter; that code is shared with every route and was not changed.
 
 ##### Questions for the SEP's authors and the maintainers
 

@@ -512,7 +512,10 @@ The report's *temporal rules* row prints `n_to`, the band's bins and each rule's
 
 A `CrystalSpec` built by hand whose `requested_grid` is not the grid the run's grid was
 moved from, or that has one on a field grid, is refused as `crystal` when settings are
-assigned, naming both reference wavelengths: build the run with
+assigned. The message names both reference wavelengths and then each field in which the
+moved request and the run's grid differ, with its two values ("The requested grid,
+moved, and the run's grid differ in: ..."; an array by its first differing sample or its
+two shapes), or says "A field grid is never moved". Build the run with
 `Simulation.from_crystal`, which keeps the pair.
 
 ### The Kerr term's carrier groups
