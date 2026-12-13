@@ -10337,7 +10337,7 @@ Raised by the build:
   not built in a later part of Phase 3. Native builds the crystal route on field grids
   and refuses an envelope grid on it by name, and `Final` needs backend parity on field
   grids only. The earlier wording misstated the decision of Chris Brahms; the
-  maintainers' confirmation is still to come.
+  maintainers' confirmation is still to come. Drafted by Claude (Fable 5.2), an AI.
 - 2026-12-13: Implementation recorded as in progress, on
   `feature/sep-0008-quadratic-crystal-optics` in pull request
   [#1014](https://github.com/LupoLab/solprop/pull/1014). Phases 0 to 2 were built on that
