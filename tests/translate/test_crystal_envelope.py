@@ -195,9 +195,20 @@ def test_default_collar_qualifies_and_a_narrow_one_does_not():
     limits = (400e-9, 1000e-9)
     assert collar_qualifies(EnvelopeGrid.from_limits(1e-4, 800e-9, limits, 1e-13))
     narrow = EnvelopeGrid.from_limits(
+        1e-4, 800e-9, limits, 1e-13, thg=True, collar_fraction=0.02
+    )
+    assert not narrow.periodic
+    assert not collar_qualifies(narrow)
+    # A periodic window (collar_fraction=0) has no collar: its nominal collar lies
+    # outside the window, each side half of it wide, and does not qualify.
+    periodic = EnvelopeGrid.from_limits(
         1e-4, 800e-9, limits, 1e-13, thg=True, collar_fraction=0.0
     )
-    assert not collar_qualifies(narrow)
+    assert periodic.periodic
+    assert periodic.t_collar.width_low > QUALIFIED_COLLAR_FRACTION * (
+        periodic.n_to * periodic.dt_fine
+    )
+    assert not collar_qualifies(periodic)
     # A collar placed inside the window is 0.1 T less a rounding: the slack admits it.
     inside = EnvelopeGrid.from_limits(
         1e-4, 616e-9, (300e-9, 2e-6), 3e-14, thg=True, collar_placement="inside"

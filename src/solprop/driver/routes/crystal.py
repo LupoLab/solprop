@@ -1985,10 +1985,16 @@ def _refuse_support(
     if isinstance(grid, EnvelopeGrid):
         if not collar_qualifies(grid):
             window = grid.n_to * grid.dt_fine
-            msg = (
-                "the envelope grid's temporal collar is "
+            collar = (
+                "the envelope grid's time window is periodic (collar_fraction=0) and "
+                "has no temporal collar"
+                if grid.periodic
+                else "the envelope grid's temporal collar is "
                 f"{grid.t_collar.width_low!r} s wide below the window and "
-                f"{grid.t_collar.width_high!r} s above it, in a window n_to dt_fine = "
+                f"{grid.t_collar.width_high!r} s above it"
+            )
+            msg = (
+                f"{collar}, in a window n_to dt_fine = "
                 f"{window!r} s: the crystal route on an envelope grid needs each side "
                 f"at least {QUALIFIED_COLLAR_FRACTION:g} of the window, "
                 f"{QUALIFIED_COLLAR_FRACTION * window!r} s, the collar its products "
