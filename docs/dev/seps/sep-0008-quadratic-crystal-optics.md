@@ -15,7 +15,7 @@
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 reported in Part II, Phase 3 (native, CPU and device builds; field grids first) next |
+| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 reported in Part II, Phase 3 (native, CPU and device builds; field grids) next |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -2320,7 +2320,8 @@ and compile-checked in CI. A device path is supported once its tests pass on tha
 (`native/AGENTS.md`): until the parity matrix (V-P2) has passed on a device, a device
 build refuses the crystal route by name. That qualification run is made on a cluster and
 recorded in Part II. The condition for `Final` is unchanged: parity on `numpy_ref` and
-the native CPU build. This was taken forward on 2026-12-13 by Chris Brahms, the
+the native CPU build, on the grids native builds, which are field grids (§11). This was
+taken forward on 2026-12-13 by Chris Brahms, the
 contributor revising this SEP, as decided for this build, to be re-worked if required;
 the maintainers' confirmation is still to come.
 
@@ -2544,7 +2545,8 @@ Notes:
 2. V-P2 runs on the native CPU build in CI. On a device build (CUDA, HIP) it runs in a
    qualification run on a cluster, recorded in Part II; until it has passed there, a
    device build refuses the crystal route by name (§6.9). `Final` needs V-P2 on
-   `numpy_ref` and the native CPU build only.
+   `numpy_ref` and the native CPU build only, on field grids: native does not build
+   envelope grids on this route (§11).
 
 **The slab reference.** The forward approximation (Q3) is bounded against a small
 independent Maxwell calculation, built in Phase 0. It is a resolved, weakly nonlinear
@@ -2767,10 +2769,10 @@ route. Phase 0 has been implemented; its report is Part II.
 - *Builds:* the same route and passes on native, for CPU and for the device builds (CUDA,
   HIP), with kernels written to the native device rules from the start and
   compile-checked in CI (§6.9); the memory ledger, with the memory check at construction
-  extended to native and to device memory. Field grids are built first; envelope grids on
-  native follow in a later part of the phase, and until then native refuses an envelope
-  grid on the crystal route by name. A device build refuses the crystal route by name
-  until V-P2 has passed on a device.
+  extended to native and to device memory. Native builds the route on field grids only:
+  envelope grids on native are deferred beyond this proposal and tracked in an issue,
+  and native refuses an envelope grid on the crystal route by name. A device build
+  refuses the crystal route by name until V-P2 has passed on a device.
 - *Measures:* benchmarks on ten steps; where the memory limit falls for large Cartesian
   runs, and the tables' share of held memory (Q8).
 - *Tests:* the backend parity matrix (V-P2) on CPU; on a device, in a qualification run
@@ -10330,11 +10332,17 @@ Raised by the build:
   phase (§11). Q8: dense tables, a run that does not fit refused by the memory check at
   construction, compression and tiled recomputation not built (§6.8, §11, Q8 in §12).
   Drafted by Claude (Opus 5.5), an AI.
+- 2026-12-13: The second of those decisions is corrected in §11, §6.9 and note 2 of §7:
+  envelope grids on native are deferred beyond this proposal and tracked in an issue,
+  not built in a later part of Phase 3. Native builds the crystal route on field grids
+  and refuses an envelope grid on it by name, and `Final` needs backend parity on field
+  grids only. The earlier wording misstated the decision of Chris Brahms; the
+  maintainers' confirmation is still to come.
 - 2026-12-13: Implementation recorded as in progress, on
   `feature/sep-0008-quadratic-crystal-optics` in pull request
   [#1014](https://github.com/LupoLab/solprop/pull/1014). Phases 0 to 2 were built on that
   branch before acceptance and are reported in Part II; Phase 3 (native, CPU and device
-  builds; field grids first) is next. Recorded by Claude (Opus 5.5), an AI.
+  builds; field grids) is next. Recorded by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
