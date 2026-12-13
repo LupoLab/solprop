@@ -44,8 +44,9 @@ is given: a crystal of constant indices with an optional Kerr term
 so that a field grid and its envelope twin (SEP 8 section 4.9) are built alike.
 
 :func:`make_crystal_variant` assembles, cached by its :class:`CrystalVariant`, a
-problem beside the defaults for comparing two backends: a Kerr term with or without
-the χ⁽²⁾ tensor, ``n_to / n_t`` of 2 or 4 (:data:`OVERSAMPLED`), a 9 x 12 plane
+problem beside the defaults for comparing two backends: a dense χ⁽²⁾ tensor with no
+symmetry (:data:`GENERIC_D`, every laboratory entry non-zero and distinct), a Kerr
+term with or without it, ``n_to / n_t`` of 2 or 4 (:data:`OVERSAMPLED`), a 9 x 12 plane
 (:data:`VARIANT_CARTESIAN`) in place of the 16 x 8 one, phases on the launch's
 branches, a tilted beam, and a spectral power rate folded into the operator's real
 part (:func:`spectral_loss`). The default problems above are unchanged by it.
@@ -447,12 +448,47 @@ transverse spectrum (1/e half-width 13 000 rad/m) sits mostly inside the product
 (three by five columns at a product margin of 0.45)."""
 
 
+def _generic_d() -> np.ndarray:
+    """A dense ``d`` of order 1 pm/V with no symmetry, m/V, read-only.
+
+    Each of the 18 entries drawn once (seed 0) with a random sign and a magnitude
+    between 0.5 and 1.5 pm/V. Not Kleinman symmetric (its defect is 1.14 of the
+    largest entry), so that no two contraction terms share a coefficient: in the
+    laboratory, at :data:`ORIENTATION`, every entry of ``d_lab`` is non-zero (the
+    least is 0.079 of the largest) and the 18 magnitudes are distinct (their
+    closest pair is 0.008 of the largest apart).
+    """
+    rng = np.random.default_rng(0)
+    d = rng.choice([-1.0, 1.0], (3, 6)) * rng.uniform(0.5, 1.5, (3, 6)) * 1e-12
+    d.setflags(write=False)
+    return d
+
+
+GENERIC_D = _generic_d()
+""":func:`_generic_d`'s tensor: the variants' χ⁽²⁾ tensor."""
+
+GENERIC_SYMMETRY_TOLERANCE = 10.0
+"""The Kleinman defect the variants' medium accepts: any, so that :data:`GENERIC_D` is
+taken as given (its defect is 1.14). The route's model is the symmetric tensor of an
+energy-conserving interaction; a backend comparison needs only that both backends
+contract the same ``d_lab``."""
+
+
+def generic_medium(chi3: float | None, *, quadratic: bool = True) -> CrystalMedium:
+    """:data:`MEDIUM`'s indices with :data:`GENERIC_D` (or ``d = 0``) and `chi3`."""
+    d = GENERIC_D if quadratic else np.zeros((3, 6))
+    return uniaxial_medium(
+        1.66, 1.55, d, chi3=chi3, symmetry_tolerance=GENERIC_SYMMETRY_TOLERANCE
+    )
+
+
 @dataclass(frozen=True)
 class CrystalVariant:
     """A crystal problem beside the defaults, for comparing two backends.
 
     ``chi3`` is the Kerr coefficient (m^2/V^2, zero for none) and ``quadratic``
-    whether the crystal has its χ⁽²⁾ tensor; ``oversampling`` is ``n_to / n_t``, 2
+    whether the crystal has its χ⁽²⁾ tensor, the dense :data:`GENERIC_D`
+    (:func:`generic_medium`); ``oversampling`` is ``n_to / n_t``, 2
     or 4 (:data:`OVERSAMPLED`); ``phases`` the launch's phase on each branch, rad;
     ``tilt`` the centre of its transverse spectrum, ``(k_x, k_y)`` in rad/m, zero on
     the plane wave; ``loss`` the peak of a spectral power rate (1/m) that rises
@@ -513,7 +549,7 @@ def make_crystal_variant(variant: CrystalVariant) -> Translation:
         raise ValueError(msg)
     case = CrystalCase(
         variant.space,
-        kerr_medium(variant.chi3 or None, quadratic=variant.quadratic),
+        generic_medium(variant.chi3 or None, quadratic=variant.quadratic),
         ORIENTATION,
         KERR_TEST_THRESHOLDS,
         VARIANT_WAIST[variant.kind],

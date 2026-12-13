@@ -18,7 +18,10 @@ wrong scale factor, a conjugated or mis-signed term or a lost remainder shows:
 - the plane wave, the 16-column line and a 9 x 12 plane (108 columns, not a power
   of two), the line and the plane in node chunks of seven, which leave a remainder
   chunk (two columns on the line, three on the plane);
-- the χ⁽²⁾ term alone, the Kerr term alone, and both;
+- the χ⁽²⁾ term alone, the Kerr term alone, and both, the χ⁽²⁾ tensor dense and
+  with no symmetry (``crystal_cases.GENERIC_D``): all 18 entries of ``d_lab`` are
+  non-zero and their magnitudes distinct, so that every contraction term reaches the
+  source with a coefficient of its own;
 - ``n_to / n_t`` of 2 (256 and 512 samples) and 4 (216 and 864, the 4 rows with
   both terms);
 - the launch's branches at phases of 0.3 and -1.1 rad, and on the line and the
@@ -168,10 +171,28 @@ def transverse_shape(problem: PropagationProblem) -> tuple[int, int]:
     return (1, 1) if geometry is None else tuple(geometry.shape)  # pyright: ignore[reportReturnType]
 
 
+DISTINCT = 1e-3
+"""How far apart, relative to the largest, two of ``d_lab``'s magnitudes must be."""
+
+
+def generic_tensor(d_lab: object) -> bool:
+    """Return whether every entry of ``d_lab`` is non-zero and no two share a magnitude.
+
+    Two magnitudes are distinct when they differ by :data:`DISTINCT` of the largest.
+    """
+    magnitudes = np.sort(np.abs(np.asarray(d_lab, dtype=float)).ravel())
+    return bool(
+        magnitudes.size == 18
+        and magnitudes[0] > 0.0
+        and np.min(np.diff(magnitudes)) > DISTINCT * magnitudes[-1]
+    )
+
+
 def premises(case: CrystalVariant) -> Callable[[Built], bool]:
     """Return the predicate that the built row has the features the case claims.
 
-    The oversampling; the claimed terms non-zero and the others zero; a node chunk
+    The oversampling; the claimed terms non-zero (the χ⁽²⁾ tensor generic,
+    :func:`generic_tensor`) and the others zero; a node chunk
     that leaves a remainder; a tilt; ``Re D`` non-zero exactly when the case has a
     loss; on the plane, ``n_x n_y`` not a power of two.
     """
@@ -185,7 +206,9 @@ def premises(case: CrystalVariant) -> Callable[[Built], bool]:
         real = np.real(np.asarray(problem.linear.phi_constant))
         checks = [
             row.grid.n_to == case.oversampling * row.grid.n_t,
-            bool(np.any(tables.d_lab)) == case.quadratic,
+            generic_tensor(tables.d_lab)
+            if case.quadratic
+            else not np.any(tables.d_lab),
             (tables.chi3 != 0.0) == (case.chi3 != 0.0),
             bool(np.any(real)) == (case.loss != 0.0),
             all(math.cos(phase) != 1.0 for phase in case.phases),
@@ -280,8 +303,9 @@ KIND_NAMES: dict[CrystalKind, str] = {
 
 MEDIUM_KINDS = frozenset({"cartesian"})
 """The kinds whose rows are medium: the 9 x 12 plane's reference side alone, its
-rungs and its guard, takes 0.4 to 0.8 s, so the row with native beside it is not
-under a second; the plane wave's and the line's take under 0.3 s."""
+build, rungs and guard, takes 1.0 to 1.1 s (measured on one process), so the row with
+native beside it is not under a second; the plane wave's and the line's take 0.25 to
+0.4 s."""
 
 
 def _features(kind: CrystalKind, oversampling: int) -> str:

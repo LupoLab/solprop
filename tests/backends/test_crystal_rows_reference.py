@@ -21,7 +21,7 @@ import pytest
 
 import parity_ladder
 from backends import crystal_rows
-from backends.crystal_cases import CrystalVariant, make_crystal_variant
+from backends.crystal_cases import CrystalVariant, make_crystal_variant, with_tables
 from parity_ladder import DETECTION, Built, Row
 from solprop.backends.numpy_ref import NumpyRefBackend
 
@@ -62,7 +62,12 @@ def test_a_row_builds_a_valid_problem_with_the_features_it_claims(row: Row):
     assert problem.shape[0] == columns
     assert built.grid.n_to == case.oversampling * built.grid.n_t
     assert built.grid.n_to != built.grid.n_t
-    assert bool(np.any(tables.d_lab)) == case.quadratic
+    if case.quadratic:
+        assert crystal_rows.generic_tensor(tables.d_lab), (
+            f"d_lab has a zero or two equal magnitudes: {np.asarray(tables.d_lab)}"
+        )
+    else:
+        assert not np.any(tables.d_lab)
     assert tables.chi3 == case.chi3
     assert case.quadratic or case.chi3 != 0.0, "the row has no source term"
     assert all(np.cos(phase) != 1.0 for phase in case.phases)
@@ -160,6 +165,41 @@ def test_each_term_of_two_has_its_own_share_of_the_first_stage(row: Row):
         )
 
 
+QUADRATIC = [
+    _param(row)
+    for row in crystal_rows.rows()
+    if crystal_rows.case_of(row).quadratic and "linear" in row.rungs
+]
+"""The rows with the χ⁽²⁾ term, once each (not a Kerr guard's second row)."""
+
+
+@pytest.mark.parametrize("row", QUADRATIC)
+def test_every_contraction_term_has_its_own_share_of_the_first_stage(row: Row):
+    """Zeroing any one of ``d_lab``'s 18 entries moves the derivative by DETECTION.
+
+    So that a backend that dropped, mis-indexed or mis-weighted any one contraction
+    term (``d_lab[i, m]`` against the field product ``m`` into component ``i``) would
+    miss the reference by more than a thousand bounds.
+    """
+    built = row.build()
+    tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    d_lab = np.asarray(tables.d_lab)
+    weakest = []
+    for entry in np.ndindex(d_lab.shape):
+        one_off = d_lab.copy()
+        one_off[entry] = 0.0
+        one_off.setflags(write=False)
+        other = dataclasses.replace(
+            built, problem=with_tables(built.problem, d_lab=one_off)
+        )
+        weakest.append((_share(row, built, other, "derivative"), entry))
+    share, entry = min(weakest)
+    assert share > DETECTION, (
+        f"zeroing d_lab{list(entry)} moves the derivative by {share:.3g} bounds, not "
+        f"more than {DETECTION:g}"
+    )
+
+
 def test_the_loss_row_decays_and_its_rate_moves_the_march():
     """``Re D`` is the ramped rate's ``-rate / 2``, never a gain, and it is felt.
 
@@ -181,7 +221,8 @@ def test_the_loss_row_decays_and_its_rate_moves_the_march():
     assert np.array_equal(np.imag(phi), np.imag(bare))
     assert not np.any(np.real(bare))
     assert np.all(np.real(phi) <= 0.0)
-    assert np.isclose(-2.0 * np.real(phi).min(), crystal_rows.LOSS, rtol=1e-12)
+    # The top active bin's rate is peak * 1.0, and D takes -(0 + rate) / 2: exact.
+    assert -2.0 * np.real(phi).min() == crystal_rows.LOSS
     tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
     rate = np.asarray(tables.spectral_rate)
     admitted = np.asarray(tables.admitted)
@@ -193,6 +234,7 @@ def test_the_loss_row_decays_and_its_rate_moves_the_march():
     lit = np.abs(np.asarray(built.problem.initial.field0)).max(axis=1) > 0
     assert np.count_nonzero(lit & admitted & (rate > 0)) > 0.9 * np.count_nonzero(lit)
     assert built.problem.responses.temporal_absorber is None
+    assert built.problem.split_crossing is None
     guard = _share(row, built, lossless, "steps")
     assert guard > DETECTION, f"the rate moves eight steps by {guard:.3g} bounds"
 
