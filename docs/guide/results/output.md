@@ -375,6 +375,8 @@ so that `h5py` alone reads it:
   beta1, anchor_bin, gauge_rule, ...                 the frame's delay, the gauge
   longitudinal_feedback_n2  (2,)                     m^2/W  the omitted 2 omega self-phase's estimate
   synthesis/            omega, n_t, dt, t_first, t_origin, x, y, recipe
+                        (and omega0, carrier_sign on an envelope grid)
+  carrier/              an envelope grid's requested and used carrier (below)
 ```
 
 The laboratory field of a stored column is `E = F_E a`. `F_E` is real, so this holds in
@@ -403,6 +405,22 @@ steps:
 
 The kernel's plane wave is `exp(i(omega t - q . r - k_z z))`, and the optics
 convention's is its conjugate.
+
+On an envelope grid the stored bins are those of one complex envelope about the carrier
+`omega0`, in FFT order, `omega[k] = omega0 + p_k domega` with the offsets
+`p_k = 0, 1, ..., n_t/2 - 1, -n_t/2, ..., -1` and `domega = 2 pi / (n_t dt)`, and
+`n_omega = n_t`. Steps 1 to 3 are the same; step 4 becomes
+`E(r, t_n) = Re(numpy.fft.ifft(E(r))[n] exp(1j omega0 t_n))`, the full sum over every
+bin with weight 1, at `t_n = (n - n_t/2) dt`, with `carrier_sign = +1` the sign of the
+kernel's carrier. A unit tone `cos((omega0 + p domega) t)` is stored as `n_t`. The run
+moved its carrier onto the frequency lattice before it started
+([envelope grids](../free-space/crystals.md#envelope-grids)), and `/crystal/carrier`
+records the move: `requested_reference_wavelength` and `reference_wavelength` (m, the
+carrier asked for and the one used), `shift` (rad/s, used less requested) and `bin`
+(the used carrier's bin on the lattice `2 pi / (n_t dt)`). It is not in the
+configuration hash, which holds the grid the run used and the frame as requested.
+{py:func}`~solprop.processing.crystal.requested_frame_wavelength` reads the requested
+carrier, to rebuild the run with its frame.
 
 With solprop, {py:mod}`solprop.processing.crystal` reads the file:
 {py:func}`~solprop.processing.crystal.crystal_field_map` returns the stored map, whatever

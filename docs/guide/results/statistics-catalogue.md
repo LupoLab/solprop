@@ -502,6 +502,19 @@ statistics on a 16 × 8 grid with 256 time samples); `None` costs nothing.
 the product box, where `branch_energy`'s weights are used, divided by the branch's
 energy; 0 for an empty branch, and exactly 0 on a plane wave.
 
+On an envelope grid the route forms nine of these: `energy`, `branch_energy`,
+`energy_window`, `spectral_flux`, `beam_spectrum`, `branch_spectrum`,
+`region_spectrum`, `mask_shares` and `product_margin_share`, with the envelope
+grid's energy weights (`dt / n_t` on every bin) and the same units. The other eleven
+({py:data}`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`) are refused there by
+name, with the grid kind in the reason (`crystal_refusal(names, kind, grid_kind)`), and
+a field grid forms them. The default statistics on an envelope grid are `energy`,
+`branch_energy`, `mask_shares` and `product_margin_share`. `mask_shares` sorts the fine
+spectrum by absolute frequency, so its classes mean what they mean on a field grid;
+where the Kerr term's groups at twice the carrier are skipped (a band under a factor of
+3), its share above the band leaves out the third harmonic
+([envelope grids](../free-space/crystals.md#the-kerr-terms-carrier-groups)).
+
 ### Spatial width requirements
 
 `fwhm_r` is implemented for radial geometry. It requires the transverse coordinates

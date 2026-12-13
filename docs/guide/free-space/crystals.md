@@ -41,14 +41,16 @@ The transverse grid sets the geometry and the measure of every energy:
 | {py:class}`~solprop.grid.LineGrid` | $q_x$, uniform in $y$ | J/m, per metre of $y$ | W/m |
 | {py:class}`~solprop.grid.FreeGrid` | $(q_x, q_y)$ | J | W |
 
-The time axis is a field grid ({py:class}`~solprop.grid.FieldGrid`); an envelope grid is
-refused, and waits for a later part of SEP 8's Phase 2.
+The time axis is a field grid ({py:class}`~solprop.grid.FieldGrid`) or an envelope grid
+({py:class}`~solprop.grid.EnvelopeGrid`), which needs more than a field grid does
+([below](#envelope-grids)).
 
 The run's moving frame, {py:class}`~solprop.crystal.frame.CrystalFrame`, is the group
 delay per length of a branch at a wavelength, `CrystalFrame.branch(label,
 wavelength=...)`, or one given directly in s/m, `CrystalFrame.direct(group_delay)`. With
 `frame=None` the run takes the branch of a launch of one labelled member at the grid's
-reference wavelength; a launch of laboratory fields, or of several members, is refused
+reference wavelength, as requested (an envelope grid's carrier moves, the frame does
+not); a launch of laboratory fields, or of several members, is refused
 until it states `frame=`. The operator advances each sample by $k_z-\beta_1\omega$, with
 $\beta_1$ the frame's group delay per length, so light at that group delay stays put in
 the time window and other light drifts by its difference in group delay times the
@@ -207,9 +209,12 @@ angle, applied with each branch's own $k_z$. The launch lies inside the crystal:
 zeroed, and then each member is rescaled to its requested energy. Spectrum outside the
 active band is cut and rescaled away, as on the free-space route, and not judged: a
 member is rescaled to its requested energy from its in-band part, however small. A
-420 nm, 30 fs pulse on a grid whose active band is 459 to 3879 nm has 4.9e-9 of its
-energy in band; it is launched, with no warning, at its full requested energy, as a
-spectrum peaked at the band's edge, and `launch_removed_share` does not show it. Put
+420 nm, 30 fs pulse on a grid whose active band is 459 to 3879 nm has, as sampled on a
+100 fs window, 4.9e-9 of its energy in band; construction builds it with no warning at
+its full requested energy, as a spectrum peaked at the band's edge, and
+`launch_removed_share` does not show it. A run with the default boundary check then
+stops at the launch with a `BoundaryError`: the edge-peaked spectrum is long in time,
+and 0.535 of the energy lies in the time window's guards. Put
 each member's carrier inside the active band. The
 transverse content off the sample mask or outside the product box is judged: its share of
 the member's in-band norm may not exceed the budget in force, the larger of
@@ -356,6 +361,202 @@ print(report)
 
 The report reads the run's own branch tables. On a fresh simulation the first report
 costs a full translation, in time and memory, which the run then reuses.
+
+## Envelope grids
+
+On an {py:class}`~solprop.grid.EnvelopeGrid` the state holds each branch's complex
+envelope about one carrier $\omega_0$, on the bins $\omega_0+p\,\delta\omega$ about it,
+and every frequency of the band, the harmonics and the difference frequencies included,
+lies inside that one envelope (SEP 8 §4.9). The products are those of the real field:
+on the fine time grid the field is $\mathbf E=\mathrm{Re}(\mathbf A\,e^{i\omega_0t})$ (in
+the kernel's convention), and the χ⁽²⁾ and Kerr products keep every term the real field's
+would, each with its power of the carrier, before the projection keeps the active band.
+The grid stores the bins about the band, where a field grid stores every frequency
+from zero up.
+
+The first example on an envelope grid, its file, and a simulation rebuilt from that
+file:
+
+```python
+from solprop.crystal import CrystalFrame
+from solprop.grid import EnvelopeGrid
+from solprop.output import open_file
+from solprop.processing import grid_of
+from solprop.processing.crystal import requested_frame_wavelength
+
+
+def envelope_run(grid, frame=None):
+    return Simulation.from_crystal(
+        grid,
+        PlaneWaveGrid(),
+        medium,
+        CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+        CrystalLaunch.ordinary(
+            GaussianPulse(wavelength=wavelength, fwhm=100e-15, energy=1.0)  # 1 J/m^2
+        ),
+        thresholds=thresholds,
+        settings=SimulationSettings(
+            backend="numpy_ref",
+            controller=PIController(rtol=1e-6, atol=0.0),  # illustrative tolerance
+            save_planes=[0.0, length],
+        ),
+        mask_warning=1e-3,  # illustrative
+        frame=frame,
+    )
+
+
+# thg=True samples the fine time grid finely enough for the products.
+requested = EnvelopeGrid.from_limits(
+    length, wavelength, (350e-9, 1.2e-6), 600e-15, thg=True
+)
+envelope = envelope_run(requested)
+moved = envelope.crystal_report()
+print(
+    f"carrier moved {moved.carrier_shift / moved.bin_spacing:+.4f} bin, "
+    f"to {envelope.grid.reference_wavelength * 1e9:.3f} nm"
+)
+envelope_output = envelope.run("envelope.h5", progress="none")
+print("branch energies at the exit, J/m^2:", envelope_output["stats/branch_energy"][-1])
+
+# Rebuilt from the file: its grid is the moved one, so state the requested frame.
+with open_file("envelope.h5") as handler:
+    stored = grid_of(handler)
+    record = handler.metadata.crystal
+again = envelope_run(
+    stored,
+    CrystalFrame.branch("ordinary", wavelength=requested_frame_wavelength(record)),
+)
+```
+
+The carrier moves by +0.3333 of a bin, from 800 to 799.108 nm, and the run's branch
+energies at the exit are the field grid's to 1.3e-14 and 3.2e-14 of each.
+
+### The carrier moves onto the lattice
+
+The fine time grid's window, of length $T$, is periodic for the transforms, and the
+carrier factor $e^{i\omega_0t}$ is periodic in $T$ only when $\omega_0$ is a whole
+number of bins of the lattice $\delta\omega=2\pi/T$. Otherwise the carrier jumps where
+the window wraps, and the products carry that jump. Construction therefore moves the
+grid's carrier to the nearest lattice bin, by at most half a bin (a tie goes to the even
+bin), and builds the tables, the launch, the absorber and the run on the moved grid.
+The time axes and the bin spacing are unchanged; the frequency axis shifts by the move.
+
+- **Where it shows.** `simulation.grid` is the moved grid, and the printed simulation
+  shows its reference wavelength (799.1 nm above). The construction report's *carrier*
+  row prints the requested and the used carrier, the shift in rad/s and in bins, and the
+  used bin; {py:class}`~solprop.driver.routes.crystal.CrystalReport` holds them as
+  `requested_reference_wavelength`, `carrier_shift` (rad/s, used less requested),
+  `bin_spacing` and `carrier_bin`. The file holds them in `/crystal/carrier`
+  ([a crystal run's record](../results/output.md#a-crystal-runs-record)).
+- **What stays at the requested carrier.** The default frame: the branch's group delay
+  at the requested wavelength, so that light at the requested carrier stays put in the
+  window. A frame at the moved carrier would make a pulse walk by 0.2 to 1.0 fs per mm in
+  the cases measured. The launch's pulses keep their own carrier, so the launched light
+  is where it was asked for.
+- **What it avoids.** On one plane-wave χ⁽²⁾ case, without collar or absorber, a
+  carrier a fraction $\delta$ of a bin off the lattice added an error of about
+  $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm, $r$ the
+  envelope's relative amplitude where the window wraps, and up to 57 to 291 times the
+  on-lattice error for a pulse 16 fs off the centre of a 128 fs window; on the lattice the
+  run is exact to rounding against a $T$-periodic reference. The measurement and its
+  limits are in SEP 8's record.
+
+### What an envelope grid needs
+
+Each of these is refused by name, with the parameter, before any table is built:
+
+- **A temporal collar** of at least 0.1 of the window $T$ on each side, the collar the
+  products were measured with in SEP 8's Phase 0. The default `collar_fraction` of
+  `EnvelopeGrid.from_limits` gives one; the realised collar is what is checked, so a
+  grid asked for with a smaller `collar_fraction` can still qualify.
+- **A temporal absorber**: the default absorber has one. `absorber=False`, or an absorber
+  without a temporal rate, is refused.
+- **Fine sampling for the products.** With $l$ and $h$ the lowest and highest active
+  bins in absolute frequency, $\omega/\delta\omega$, the fine grid's `n_to` samples must
+  exceed $2h-l$, and with a Kerr term whose groups at $\pm2\omega_0$ are formed (below),
+  $3h-l$ too: the window stores bins modulo `n_to`, and a product nearer the band than
+  that would alias onto it. `EnvelopeGrid.from_limits` at its default `ffac` is too
+  coarse for most crystal runs: 87 of 108 default grids scanned were refused, the 800 nm,
+  400 nm to 1 µm, 100 fs grid among them (`n_to` 128 against 210). With `thg=True`, whose
+  oversampling is 6, none was refused without a Kerr term, and 15 of the 108 were refused
+  with one; each was admitted at an `ffac` of 7 or less. The refusal names an `ffac` that
+  admits the grid when it is built again with no `dt` requested: on 2630 refused grids,
+  every one was admitted at the factor named, which was at most 1.24 times the least
+  that works without a Kerr term and 1.94 times with one.
+- **With a Kerr term**, `product_margin` below 1/2, as on a field grid; it is checked
+  first.
+
+The report's *temporal rules* row prints `n_to`, the band's bins and each rule's bound.
+
+### The Kerr term's carrier groups
+
+The Kerr term on an envelope grid has four groups: the self and cross terms at the
+carrier, the third harmonic $\tfrac14(\mathbf A\cdot\mathbf A)\mathbf A\,e^{2i\omega_0t}$, and
+the doubly conjugated group at $e^{-2i\omega_0t}$, which carries the exchange between a
+wave and its third harmonic and without which the term does not conserve energy
+(SEP 8 Appendix C). The run forms all four. When the band spans less than a factor of 3,
+$3l>h$, the two carrier groups lie wholly off it, and the run skips them; the report
+names each, with its support. The [mask diagnostic](#the-sample-mask-and-its-diagnostic)
+then lacks the third harmonic: its share above the band no longer shows it (on a 700 to
+900 nm pair, 0.101 of the field grid's total against 6e-4 of the envelope's), and the
+report says so. The in-band shares, which the warning reads, are unaffected.
+
+### What is refused, and the defaults
+
+- **Statistics.** Nine are formed: `energy`, `branch_energy`, `energy_window`,
+  `spectral_flux`, `beam_spectrum`, `branch_spectrum`, `region_spectrum`, `mask_shares`
+  and `product_margin_share`. The other eleven of the route
+  ({py:data}`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`: the peak powers and
+  intensities, `analytic_flux`, the on-axis readings, the widths and the absorbed power
+  and energy) are refused by name on an envelope grid, and a field grid forms them.
+- **Defaults.** The default statistics are `energy`, `branch_energy`, `mask_shares` and
+  `product_margin_share`; the report's *left out* row names the field grid's defaults
+  that are dropped.
+- **Boundary monitor.** None runs: the default `boundary_check` is accepted and any
+  other is refused, so nothing watches the time window's edges during the run. Read the
+  energy statistics instead.
+- **The file.** Its capability statement admits `energy` among the reductions that read
+  statistics.
+
+### The absorber and the field grid's twin
+
+The temporal absorber multiplies each branch's envelope by its rate on the fine time
+grid, the form SEP 8 §6.5 states. The same absorber on the real field would also couple,
+through the rate's content near $2\omega_0$, the field's negative frequencies into the
+band; the envelope form leaves that out. Both are passive. With the default absorber the
+part left out is 7e-6 to 3.3e-3 of the absorber's term, and it sets how closely an
+envelope run follows a field run on the same lattice: to 6.0e-11 of the peak for a pulse
+well inside the band, 2.3e-6 for a pulse centred in the window whose band-edge spectrum
+rings into the collar, 1.4e-4 with 1.5e-3 of its energy in the collar and 1.3e-3 with
+most of it there. Keep the light away from the temporal collar.
+
+### Memory
+
+The memory check adds, beside the per-sample rows, one node of the pass on the fine grid,
+288 B per fine sample, and the carrier, 16 B per fine sample. The sum stays a lower
+bound, further below the peak than on a field grid: 113 kB against a measured peak of
+1.43 MB on a plane wave, and 2.31 MB against 13.1 MB on a 64-column line. A refusal
+names a smaller `ffac` as a remedy beside fewer columns or bins.
+
+### Rebuilding a run from its file
+
+The grid a file records, and {py:func}`~solprop.processing.axes.grid_of` rebuilds, is the
+moved grid. Given to `from_crystal` with the default frame, it frames the run at the
+moved carrier, not at the one the file's run was framed at; the configuration hash holds
+the frame as requested, so resuming the file with it is refused, naming
+`crystal.frame.wavelength`. State the frame:
+`CrystalFrame.branch(label, wavelength=requested_frame_wavelength(record))`, with
+{py:func}`~solprop.processing.crystal.requested_frame_wavelength` reading the record's
+requested carrier, as the example above does. It returns `None` for a field grid's
+record.
+
+### Forming the field from the file
+
+An envelope file's `/crystal/synthesis` holds the carrier `omega0` and its sign, and its
+recipe forms the laboratory field at the transverse nodes as on a field grid, then sums
+the envelope: $E(\mathbf r,t_n)=\mathrm{Re}\big(\mathrm{ifft}(E)[n]\,e^{i\omega_0t_n}\big)$,
+the full sum over every bin with weight 1, at $t_n=(n-n_t/2)\,dt$, the bins in FFT order
+about $\omega_0$ ([a crystal run's record](../results/output.md#a-crystal-runs-record)).
 
 ## Limits
 
@@ -900,9 +1101,11 @@ print(sorted(statement(output).admitted_readers))
 The statistics a crystal run admits, their units on each kind (J/m², J/m, J for
 energies) and their widths about the fluence centroid are in the
 [statistics catalogue](../results/statistics-catalogue.md#the-crystal-route), with
-`absorbed_energy`, `absorbed_power` and the mask shares. The boundary monitor watches the
+`absorbed_energy`, `absorbed_power` and the mask shares; an envelope grid forms nine of
+them ([above](#what-is-refused-and-the-defaults)). The boundary monitor watches the
 time window's edges only: a transverse edge is refused, as the monitor reads each column's
-cycle-averaged power, which has no edge in node space. What a live view of a running
+cycle-averaged power, which has no edge in node space. It does not run on an envelope
+grid. What a live view of a running
 crystal run reads is in [a crystal run's record](../results/output.md#a-crystal-runs-record).
 
 No reader forms the real-space field $E(x, y, t)$ of a crystal file:
@@ -916,3 +1119,5 @@ A crystal run resumes as other runs do, with what is particular to it in
 [resuming](../results/resuming.md): a fixed-step resume is exact, an adaptive one
 restarts the controller, the `absorbed_energy` account is carried across, and a different
 mask-warning level is refused. A crystal run cannot start a new run from a saved plane.
+An envelope run rebuilt from its file states its frame
+([above](#rebuilding-a-run-from-its-file)).
