@@ -58,7 +58,7 @@ launch is ``1e-20`` of the row's, so the source is ``1e-20`` (the χ⁽²⁾ ter
 import dataclasses
 import functools
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 
 import numpy as np
@@ -79,6 +79,8 @@ from backends.crystal_cases import (
 from bounds import gamma, ladder_bound
 from parity_ladder import Built, Row
 from solprop.backends.session import ExecutionOptions
+from solprop.constants import EPS0, C
+from solprop.fourier import energy_weights
 from solprop.stepper import TSIT5
 from solprop.stepper.tableau import Tableau
 from solprop.translate.problem import PropagationProblem
@@ -600,8 +602,15 @@ def absorber_premises(case: CrystalVariant) -> Callable[[Built], bool]:
     return holds
 
 
-ABSORBER_RUNG_STEPS = {"derivative": 0, "one_step": 1}
-"""The steps each absorber rung marches but ``steps``, the row's whole schedule."""
+IN_STAGE_RUNGS = ("derivative", "one_step", "steps")
+"""An in-stage absorber row's rungs: the derivative sees the term."""
+
+SPLIT_RUNGS = ("one_step", "steps")
+"""A split row's rungs. Not ``derivative``: the split acts after an accepted step,
+so the first stage does not see it and its guard could not pass."""
+
+CUTOFF_STEPS = 32
+"""The cutoff rows' uniform step count."""
 
 
 def absorber_row(
@@ -610,7 +619,7 @@ def absorber_row(
     name: str,
     features: str,
     why: str,
-    rungs: tuple[str, ...],
+    rungs: tuple[str, ...] = IN_STAGE_RUNGS,
     medium: bool = False,
 ) -> Row:
     """Return an absorber row: peak-normalised, each rung at :func:`field_bound`.
@@ -618,7 +627,7 @@ def absorber_row(
     The ``steps`` rung is bound at the row's own step count; the guard switches
     every absorber off (:func:`without_absorber`).
     """
-    counts = ABSORBER_RUNG_STEPS | {"steps": len(case.step_lengths)}
+    counts = STEPS | {"steps": len(case.step_lengths)}
     response = "none" if case.cutoff else "chi2+kerr"
     return Row(
         id=f"crystal {name}",
@@ -665,9 +674,12 @@ def collar_variant(kind: CrystalKind, **changes: object) -> CrystalVariant:
     """Return a node collar row's variant: both terms, on a collar grid.
 
     On the line the beam is centred :data:`~backends.crystal_cases.COLLAR_OFFSET`
-    from the first node, between the collar's two sides, whose nodes hold 3.5e-3 of
-    the launch's energy; on the plane it is centred on the first node and the collar
-    covers 431 of the 440 nodes.
+    from the first node, between the collar's two sides, whose nodes hold 3.49e-3
+    of the launch's energy. On the plane it is centred on the first node, the
+    corner, where the collar covers 431 of the 440 nodes and holds 0.99997 of the
+    launch's energy; there, switching the collar off moves the reference by 3.56e12
+    bounds on ``derivative`` and 8.14e7 on ``one_step`` and ``steps``. Faults of
+    the collar measured on a launch centred on the plane do not apply to this row.
     """
     offset = COLLAR_OFFSET if kind == "line" else 0.0
     return dataclasses.replace(
@@ -692,190 +704,182 @@ def cutoff_variant(kind: CrystalKind, **changes: object) -> CrystalVariant:
     )
 
 
-CUTOFF_STEPS = 32
-"""The cutoff rows' uniform step count."""
-
-IN_STAGE_RUNGS = ("derivative", "one_step", "steps")
-"""An in-stage absorber row's rungs: the derivative sees the term."""
-
-SPLIT_RUNGS = ("one_step", "steps")
-"""A split row's rungs. Not ``derivative``: the split acts after an accepted step,
-so the first stage does not see it and its guard could not pass."""
+_IN_STAGE = "temporal absorber in-stage"
+_SPLIT = "temporal absorber split"
+_CHUNKED = "tilted beam, node chunk 7 with a remainder"
+_OFF_MASK = f"in-band samples off the mask, {CUTOFF_STEPS} steps"
 
 
 @functools.cache
 def in_stage_rows() -> tuple[Row, ...]:
     """Return the rows with an in-stage absorber alone (scheme ``"nonlinear"``)."""
-    temporal = "temporal absorber in-stage"
-    rows_: list[tuple[str, CrystalVariant, str, str, bool]] = [
-        (
-            "line temporal in-stage",
-            temporal_variant("line"),
-            f"{temporal}, pulse on the ramp, tilted beam, node chunk 7 with a "
-            "remainder",
-            "On the crystal line the temporal absorber acts in-stage at each "
-            "laboratory node as the reference's does.",
-            False,
-        ),
-        (
-            "cartesian 9x12 temporal in-stage",
-            temporal_variant("cartesian"),
-            f"{temporal}, n_x != n_y, tilted beam, node chunk 7 with a remainder",
-            "On the crystal 9 x 12 plane the temporal absorber acts in-stage at each "
-            "laboratory node as the reference's does.",
-            True,
-        ),
-        (
-            "line temporal in-stage n_to/n_t 4",
-            temporal_variant("line", oversampling=4),
-            f"{temporal}, n_to/n_t = 4",
-            "On the crystal line with n_to/n_t = 4 the in-stage temporal term's "
-            "transform scale is the reference's.",
-            False,
-        ),
-        (
-            "plane wave temporal in-stage",
-            temporal_variant("plane_wave"),
-            f"{temporal}, {PLANE_WAVE_STEPS} steps",
-            "On the crystal plane wave the temporal absorber acts in-stage as the "
-            "reference's does.",
-            False,
-        ),
-        (
-            "line collar",
-            collar_variant("line"),
-            "node collar, 3.5e-3 of the beam on its nodes",
-            "On the crystal line the designed node collar acts in-stage at each "
-            "laboratory node as the reference's does.",
-            False,
-        ),
-        (
-            "cartesian 20x22 collar",
-            collar_variant("cartesian"),
-            "node collar, n_x != n_y",
-            "On the crystal 20 x 22 plane the designed node collar acts in-stage at "
-            "each laboratory node, in the reference's node order.",
-            True,
-        ),
-        (
-            "line collar + temporal in-stage",
-            collar_variant("line", absorber="temporal", delay=TEMPORAL_DELAY),
-            f"node collar and {temporal}",
-            "On the crystal line the node collar and the in-stage temporal absorber "
-            "add as the reference's do.",
-            False,
-        ),
-        (
-            "cutoff line temporal in-stage",
-            cutoff_variant("line", absorber="temporal"),
-            f"{temporal}, in-band samples off the mask, {CUTOFF_STEPS} steps",
-            "On the crystal cutoff line the in-stage temporal term is masked as the "
-            "reference's is.",
-            False,
-        ),
-        (
-            "cutoff line node rate",
-            cutoff_variant("line", node_rate_peak=NODE_RATE_PEAK),
-            f"hand-built node rate, in-band samples off the mask, {CUTOFF_STEPS} steps",
-            "On the crystal cutoff line the in-stage node term alone is masked as the "
-            "reference's is.",
-            False,
-        ),
-    ]
-    return tuple(
+    return (
         absorber_row(
-            case,
-            name=name,
-            features=features,
-            why=why,
-            rungs=IN_STAGE_RUNGS,
-            medium=medium,
-        )
-        for name, case, features, why, medium in rows_
+            temporal_variant("line"),
+            name="line temporal in-stage",
+            features=f"{_IN_STAGE}, pulse on the ramp, {_CHUNKED}",
+            why="On the crystal line the temporal absorber acts in-stage at each "
+            "laboratory node as the reference's does.",
+        ),
+        absorber_row(
+            temporal_variant("cartesian"),
+            name="cartesian 9x12 temporal in-stage",
+            features=f"{_IN_STAGE}, n_x != n_y, {_CHUNKED}",
+            why="On the crystal 9 x 12 plane the temporal absorber acts in-stage at "
+            "each laboratory node as the reference's does.",
+            medium=True,
+        ),
+        absorber_row(
+            temporal_variant("line", oversampling=4),
+            name="line temporal in-stage n_to/n_t 4",
+            features=f"{_IN_STAGE}, n_to/n_t = 4",
+            why="On the crystal line with n_to/n_t = 4 the in-stage temporal term's "
+            "transform scale is the reference's.",
+        ),
+        absorber_row(
+            temporal_variant("plane_wave"),
+            name="plane wave temporal in-stage",
+            features=f"{_IN_STAGE}, {PLANE_WAVE_STEPS} steps",
+            why="On the crystal plane wave the temporal absorber acts in-stage as the "
+            "reference's does.",
+        ),
+        absorber_row(
+            collar_variant("line"),
+            name="line collar",
+            features="node collar, 3.49e-3 of the beam on its nodes",
+            why="On the crystal line the designed node collar acts in-stage at each "
+            "laboratory node as the reference's does.",
+        ),
+        absorber_row(
+            collar_variant("cartesian"),
+            name="cartesian 20x22 collar",
+            features="node collar, n_x != n_y, beam on the corner node",
+            why="On the crystal 20 x 22 plane the designed node collar acts in-stage "
+            "at each laboratory node, in the reference's node order.",
+            medium=True,
+        ),
+        absorber_row(
+            collar_variant("line", absorber="temporal", delay=TEMPORAL_DELAY),
+            name="line collar + temporal in-stage",
+            features=f"node collar and {_IN_STAGE}",
+            why="On the crystal line the node collar and the in-stage temporal "
+            "absorber add as the reference's do.",
+        ),
+        absorber_row(
+            cutoff_variant("line", absorber="temporal"),
+            name="cutoff line temporal in-stage",
+            features=f"{_IN_STAGE}, {_OFF_MASK}",
+            why="On the crystal cutoff line the in-stage temporal term is masked as "
+            "the reference's is.",
+        ),
+        absorber_row(
+            cutoff_variant("line", node_rate_peak=NODE_RATE_PEAK),
+            name="cutoff line node rate",
+            features=f"hand-built node rate, {_OFF_MASK}",
+            why="On the crystal cutoff line the in-stage node term alone is masked as "
+            "the reference's is.",
+        ),
     )
 
 
 @functools.cache
 def split_rows() -> tuple[Row, ...]:
     """Return the rows with the temporal absorber split after each accepted step."""
-    split = "temporal absorber split"
-    rows_: list[tuple[str, CrystalVariant, str, str, tuple[str, ...], bool]] = [
-        (
-            "line temporal split",
+    split_row = partial(absorber_row, rungs=SPLIT_RUNGS)
+    return (
+        split_row(
             temporal_variant("line", scheme="split_step"),
-            f"{split}, pulse on the ramp, tilted beam, node chunk 7 with a remainder",
-            "On the crystal line the split temporal absorber acts after each step at "
-            "each laboratory node as the reference's does.",
-            SPLIT_RUNGS,
-            False,
-        ),
-        (
-            "cartesian 9x12 temporal split",
-            temporal_variant("cartesian", scheme="split_step"),
-            f"{split}, n_x != n_y, tilted beam, node chunk 7 with a remainder",
-            "On the crystal 9 x 12 plane the split temporal absorber acts after each "
+            name="line temporal split",
+            features=f"{_SPLIT}, pulse on the ramp, {_CHUNKED}",
+            why="On the crystal line the split temporal absorber acts after each "
             "step at each laboratory node as the reference's does.",
-            SPLIT_RUNGS,
-            True,
         ),
-        (
-            "plane wave temporal split",
+        split_row(
+            temporal_variant("cartesian", scheme="split_step"),
+            name="cartesian 9x12 temporal split",
+            features=f"{_SPLIT}, n_x != n_y, {_CHUNKED}",
+            why="On the crystal 9 x 12 plane the split temporal absorber acts after "
+            "each step at each laboratory node as the reference's does.",
+            medium=True,
+        ),
+        split_row(
             temporal_variant("plane_wave", scheme="split_step"),
-            f"{split}, {PLANE_WAVE_STEPS} steps",
-            "On the crystal plane wave the split temporal absorber acts after each "
-            "step as the reference's does.",
-            SPLIT_RUNGS,
-            False,
+            name="plane wave temporal split",
+            features=f"{_SPLIT}, {PLANE_WAVE_STEPS} steps",
+            why="On the crystal plane wave the split temporal absorber acts after "
+            "each step as the reference's does.",
         ),
-        (
-            "cutoff line temporal split",
+        split_row(
             cutoff_variant("line", absorber="temporal", scheme="split_step"),
-            f"{split}, in-band samples off the mask, {CUTOFF_STEPS} steps",
-            "On the crystal cutoff line the mask after the split removes what the "
-            "reference's removes.",
-            SPLIT_RUNGS,
-            False,
+            name="cutoff line temporal split",
+            features=f"{_SPLIT}, {_OFF_MASK}",
+            why="On the crystal cutoff line the mask after the split removes what "
+            "the reference's removes.",
         ),
-        (
-            "cutoff cartesian temporal split",
+        split_row(
             cutoff_variant("cartesian", absorber="temporal", scheme="split_step"),
-            f"{split}, in-band samples off the mask, {CUTOFF_STEPS} steps",
-            "On the crystal cutoff plane the mask after the split removes what the "
-            "reference's removes, on both axes.",
-            SPLIT_RUNGS,
-            True,
+            name="cutoff cartesian temporal split",
+            features=f"{_SPLIT}, {_OFF_MASK}",
+            why="On the crystal cutoff plane the mask after the split removes what "
+            "the reference's removes, on both axes.",
+            medium=True,
         ),
-        (
-            "line temporal split non-uniform",
+        split_row(
             temporal_variant("line", scheme="split_step", schedule=NONUNIFORM_STEPS),
-            f"{split}, non-uniform schedule",
-            "On the crystal line each step's split factor is formed from that step's "
-            "length, as the reference's is.",
-            ("steps",),
-            False,
+            name="line temporal split non-uniform",
+            features=f"{_SPLIT}, non-uniform schedule",
+            why="On the crystal line each step's split factor is formed from that "
+            "step's length, as the reference's is.",
+            rungs=("steps",),
         ),
-        (
-            "line collar + temporal split",
+        split_row(
             collar_variant(
                 "line", absorber="temporal", delay=TEMPORAL_DELAY, scheme="split_step"
             ),
-            f"node collar in-stage and {split}",
-            "On the crystal line the node collar stays in-stage beside the split "
+            name="line collar + temporal split",
+            features=f"node collar in-stage and {_SPLIT}",
+            why="On the crystal line the node collar stays in-stage beside the split "
             "temporal absorber, as the reference's does.",
-            SPLIT_RUNGS,
-            False,
         ),
-    ]
-    return tuple(
-        absorber_row(
-            case,
-            name=name,
-            features=features,
-            why=why,
-            rungs=rungs,
-            medium=medium,
-        )
-        for name, case, features, why, rungs, medium in rows_
+    )
+
+
+def state_energy_bound(state: np.ndarray, bound: float, built: Built) -> float:
+    """Return how far a state's energy can move under a peak-normalised field bound.
+
+    A state ``a`` within ``|delta| <= bound P`` of the reference at every sample,
+    ``P = max |a|``, has ``||a + delta|^2 - |a|^2| <= bound P (2 |a| + bound P)``
+    there; weighted as SEP 8 section 4.4's energy, ``(eps0 c / 2) sum w_c w_b``:
+    J/m^2, J/m or J.
+    """
+    tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    weights = np.asarray(tables.column_weight)[:, None, None] * energy_weights(
+        built.grid.n_omega, built.grid.dt, kind="field"
+    )
+    magnitude = np.abs(state)
+    spread = bound * float(magnitude.max())
+    terms = weights * spread * (2.0 * magnitude + spread)
+    return 0.5 * EPS0 * C * math.fsum(terms.ravel())
+
+
+def split_removal_bound(
+    pairs: Sequence[tuple[np.ndarray, np.ndarray]], built: Built
+) -> float:
+    """Return the bound on the split's removal over a run, from the field bound.
+
+    The removal is ``sum_k E(before_k) - E(after_k)``: each step's masked state
+    before its split, less the state after the split and its mask. If both states of
+    step ``k`` are within that step's field bound ``field_bound(k, built)`` of the
+    reference's (peak-normalised), the removal moves by at most the sum over the
+    steps of :func:`state_energy_bound` of both states. `pairs` are the reference's
+    ``(before_k, after_k)`` in step order. The field rows compare the state at the
+    ends of the first step and of the schedule alone: that every step's two states
+    are within its bound is this bound's premise, not a result.
+    """
+    return math.fsum(
+        state_energy_bound(state, field_bound(step, built), built)
+        for step, pair in enumerate(pairs, start=1)
+        for state in pair
     )
 
 

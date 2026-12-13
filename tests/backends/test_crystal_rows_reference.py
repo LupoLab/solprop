@@ -24,7 +24,9 @@ steps differ.
 
 import dataclasses
 import math
+from collections.abc import Callable
 from functools import partial
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -33,10 +35,11 @@ import parity_ladder
 from backends import crystal_rows
 from backends.crystal_cases import CrystalVariant, make_crystal_variant, with_tables
 from backends.crystal_runs import with_stats
-from bounds import ladder_bound
+from bounds import EPS, gamma, ladder_bound
 from parity_ladder import DETECTION, Built, Row
 from sessions.runs import run
 from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.backends.numpy_ref.workspace import AbsorbedLedger
 from solprop.constants import EPS0, C
 from solprop.fourier import energy_weights
 from solprop.translate.problem import Translation
@@ -262,18 +265,17 @@ def test_the_plane_wave_refuses_a_tilt():
 
 # --- the absorber rows ----------------------------------------------------------------
 
-ABSORBER_ROWS = [
-    _param(row) for row in (*crystal_rows.in_stage_rows(), *crystal_rows.split_rows())
-]
 
-
-def _absorber_rows(keep) -> list:
+def _absorber_rows(keep: Callable[[CrystalVariant], bool]) -> list:
     """The absorber rows whose case `keep` accepts."""
     return [
         _param(row)
         for row in (*crystal_rows.in_stage_rows(), *crystal_rows.split_rows())
         if keep(crystal_rows.case_of(row))
     ]
+
+
+ABSORBER_ROWS = _absorber_rows(lambda _: True)
 
 
 def _energy(state: np.ndarray, built: Built, select: np.ndarray | None = None) -> float:
@@ -286,6 +288,50 @@ def _energy(state: np.ndarray, built: Built, select: np.ndarray | None = None) -
     if select is not None:
         power = np.where(select[:, None, :], power, 0.0)
     return 0.5 * EPS0 * C * math.fsum(power.ravel())
+
+
+class SplitRun(NamedTuple):
+    """What :func:`_split_run` reads of a reference run under the split scheme."""
+
+    ledger: AbsorbedLedger
+    pairs: list[tuple[np.ndarray, np.ndarray]]
+    """Each step's masked state before its split and the state after it and its
+    mask, in step order."""
+    before_mask: list[np.ndarray]
+    """Each step's state after its split factor, before the mask that ends it."""
+
+
+def _split_run(built: Built) -> SplitRun:
+    """Run the row's schedule on the reference with its absorbed-energy account.
+
+    The states around each split are read by wrapping the workspace's split and the
+    mask that ends it, which they then call unchanged.
+    """
+    problem, request = with_stats(
+        Translation(built.problem, built.run_request), ("absorbed_energy",)
+    )
+    backend = NumpyRefBackend(problem, request, grid=built.grid, options=built.options)
+    # A test value: no mask-share warning (SEP 8 Appendix E sets no level).
+    backend.workspace.bind_crystal_statistics(mask_warning=None)
+    workspace = backend.workspace
+    pairs: list[tuple[np.ndarray, np.ndarray]] = []
+    before_mask: list[np.ndarray] = []
+    split, split_mask = workspace._split, workspace._split_mask
+
+    def wrapped_split(masked, rate, dz, *, removed=None):
+        after = split(masked, rate, dz, removed=removed)
+        pairs.append((np.array(masked), np.array(after)))
+        return after
+
+    def wrapped_mask(state, removed):
+        before_mask.append(np.array(state))
+        return split_mask(state, removed)
+
+    workspace._split, workspace._split_mask = wrapped_split, wrapped_mask
+    run(backend, problem, request)
+    ledger = workspace.absorbed_ledger
+    assert ledger is not None
+    return SplitRun(ledger, pairs, before_mask)
 
 
 def _in_band_off_mask(built: Built) -> np.ndarray:
@@ -346,7 +392,7 @@ def test_every_absorber_rung_runs_on_the_reference_and_the_absorbers_move_it(
 ):
     """Each rung's reference is finite; without the absorbers it moves by DETECTION.
 
-    Measured: 6.70e7 to 7.22e12 bounds over the rows and rungs.
+    Measured: 6.70e7 to 7.21e12 bounds over the rows and rungs.
     """
     built = row.build()
     off = dataclasses.replace(built, problem=row.switch_off(built.problem))
@@ -366,11 +412,11 @@ def test_every_absorber_rung_runs_on_the_reference_and_the_absorbers_move_it(
 
 REMOVED = 4e-2
 """The least share of the launch energy the temporal absorber removes over a row's
-schedule (measured: 4.85e-2 to 7.31e-2)."""
+schedule (measured: 4.85e-2 to 7.30e-2)."""
 
 ASYMMETRY = 1e-3
 """How far apart, relative to the peak, ``|a(k)|`` and ``|a(-k)|`` must be somewhere
-on a tilted launch (measured: 0.81 on the line, 0.90 on the plane)."""
+on a tilted launch (measured: 0.81 on the line, 0.89 on the plane)."""
 
 
 @pytest.mark.parametrize(
@@ -455,11 +501,11 @@ def test_a_collar_row_s_beam_reaches_the_collar(row: Row):
 
 OFF_MASK_ENERGY = 1e-8
 """The least in-band energy off M after the first split factor, over the launch's
-(measured: 1.42e-7 on the cutoff line, 8.82e-8 on the cutoff plane)."""
+(measured: 1.41e-7 on the cutoff line, 8.81e-8 on the cutoff plane)."""
 
 MASK_SHARE = (1e-4, 3e-4)
-"""The mask's share of the split's whole removal (measured: 1.754e-4 on the cutoff
-line, 1.623e-4 on the plane)."""
+"""The mask's share of the split's whole removal (measured: 1.7543e-4 on the cutoff
+line, 1.6227e-4 on the plane)."""
 
 
 @pytest.mark.parametrize(
@@ -470,33 +516,53 @@ def test_the_cutoff_split_leaves_content_off_the_mask_for_the_mask_to_remove(row
 
     More than :data:`OFF_MASK_ENERGY` of the launch's energy, and the mask after the
     split removes :data:`MASK_SHARE` of the split's removal over the run (the
-    reference's absorbed-energy account): a missing or misplaced mask shows.
+    reference's absorbed-energy account): a missing or misplaced mask after the
+    split moves these rows' fields (their ``one_step`` and ``steps`` rungs).
     """
     built = row.build()
-    problem, request = with_stats(
-        Translation(built.problem, built.run_request), ("absorbed_energy",)
+    split = _split_run(built)
+    off_mask = _energy(split.before_mask[0], built, _in_band_off_mask(built)) / (
+        _energy(np.asarray(built.problem.initial.field0), built)
     )
-    backend = NumpyRefBackend(problem, request, grid=built.grid, options=built.options)
-    # A test value: no mask-share warning (SEP 8 Appendix E sets no level).
-    backend.workspace.bind_crystal_statistics(mask_warning=None)
-    workspace = backend.workspace
-    before_mask: list[np.ndarray] = []
-    split_mask = workspace._split_mask
-
-    def capture(state, removed):
-        before_mask.append(np.array(state))
-        return split_mask(state, removed)
-
-    workspace._split_mask = capture
-    run(backend, problem, request)
-    ledger = workspace.absorbed_ledger
-    assert ledger is not None
-    off_mask = _energy(before_mask[0], built, _in_band_off_mask(built)) / _energy(
-        np.asarray(problem.initial.field0), built
-    )
+    ledger = split.ledger
     assert off_mask > OFF_MASK_ENERGY, f"{off_mask:.3e} of the launch off M in band"
     share = ledger.mask_after_split / ledger.temporal
     assert MASK_SHARE[0] < share < MASK_SHARE[1], f"the mask removes {share:.3e}"
+
+
+@pytest.mark.parametrize(
+    "row", _absorber_rows(lambda case: case.scheme == "split_step")
+)
+def test_the_split_removal_clears_its_bound_and_the_mask_s_part_does_not(row: Row):
+    """The split's removal over the run is above DETECTION removal bounds.
+
+    The bound is ``crystal_rows.split_removal_bound`` of the reference's states
+    around each split. So a native split whose removal, ``E(before) - E(after)``
+    summed over the steps, is missing or misses its half moves it by more than
+    ``DETECTION`` bounds (measured: missing, 2.10e8 bounds on the line split and
+    5.48e6 on the cutoff line split; a missing half, 1.94e8 and 5.37e6). The mask's
+    part of the removal is under ``DETECTION`` bounds on every split row (measured:
+    at most 961.6, on the cutoff line): a check of the removal does not see a
+    missing mask after the split, which the field rungs hold.
+    """
+    built = row.build()
+    split = _split_run(built)
+    ledger = split.ledger
+    assert len(split.pairs) == len(crystal_rows.case_of(row).step_lengths)
+    bound = crystal_rows.split_removal_bound(split.pairs, built)
+    assert ledger.temporal > DETECTION * bound, (
+        f"the split removes {ledger.temporal / bound:.3g} bounds"
+    )
+    assert ledger.mask_after_split < DETECTION * bound, (
+        f"the mask removes {ledger.mask_after_split / bound:.3g} bounds"
+    )
+
+
+def test_a_variant_refuses_a_loss_beside_an_absorber_and_a_rate_beside_a_collar():
+    with pytest.raises(ValueError, match="loss must be 0"):
+        make_crystal_variant(CrystalVariant("line", loss=1.0, absorber="temporal"))
+    with pytest.raises(ValueError, match="node_rate_peak needs collar=False"):
+        make_crystal_variant(CrystalVariant("line", collar=True, node_rate_peak=1.0))
 
 
 def test_the_non_uniform_schedule_has_unequal_steps():
@@ -513,18 +579,26 @@ def test_the_non_uniform_schedule_has_unequal_steps():
 def test_the_existing_rows_bounds_are_unchanged(row: Row):
     """Without an absorber every rung's bound is the one before the absorbers.
 
-    ``ladder_bound`` of seven evaluations a step at ``per_evaluation``, bit for bit:
-    the absorbers' additions are nothing on a row without one.
+    The bound as it was written before them, restated here: ``32 eps (ceil log2 n_to
+    + ceil log2 n_x + ceil log2 n_y) + gamma(40)`` per evaluation, seven a step,
+    through ``ladder_bound``; bit for bit, since the additions are nothing on a row
+    without an absorber.
     """
     built = row.build()
     assert not crystal_rows.in_stage_absorber(built.problem)
     assert not crystal_rows.split_absorber(built.problem)
+    geometry = built.problem.transform.geometry
+    n_x, n_y = (1, 1) if geometry is None else geometry.shape
+    depth = (
+        math.ceil(math.log2(built.grid.n_to))
+        + math.ceil(math.log2(n_x))
+        + math.ceil(math.log2(n_y))
+    )
+    per_evaluation = 32 * EPS * depth + gamma(40)
+    steps = {"source": 0, "derivative": 0, "linear": 1, "one_step": 1, "steps": 8}
     for rung, bound_of in row.rungs.items():
-        evaluations = max(1, 7 * crystal_rows.STEPS[rung])
+        evaluations = max(1, 7 * steps[rung])
         before = ladder_bound(
-            "native",
-            evaluations * crystal_rows.per_evaluation(built),
-            built.grid.n_to,
-            evaluations,
+            "native", evaluations * per_evaluation, built.grid.n_to, evaluations
         )
         assert bound_of(built) == before, rung

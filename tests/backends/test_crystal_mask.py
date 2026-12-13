@@ -36,6 +36,9 @@ import scipy.linalg
 
 from backends import crystal_cases
 from backends.crystal_cases import (
+    COLLAR_CARTESIAN,
+    COLLAR_KAPPA,
+    COLLAR_LINE,
     FRAME,
     GRID,
     LENGTH,
@@ -67,7 +70,7 @@ from solprop.boundaries import absorber
 from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
-from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.grid import FreeGrid, PlaneWaveGrid
 from solprop.spatial_absorber import SpatialAbsorber
 from solprop.translate.masks import AbsorberScheme
 from solprop.translate.routes import CrystalKind, crystal_tables_of
@@ -91,8 +94,8 @@ CONFIGURATIONS: list[tuple[CrystalKind, bool]] = [
 """Each kind, with in-band samples off M where the kind has columns to hold them."""
 
 COLLAR_SPACES: dict[CrystalKind, FreeGrid] = {
-    "line": LineGrid(300e-6, 32, collar_fraction=1.5),
-    "cartesian": FreeGrid(300e-6, 20, 320e-6, 22, collar_fraction=6.0),
+    "line": COLLAR_LINE,
+    "cartesian": COLLAR_CARTESIAN,
 }
 """Grids with room for a node collar outside the requested half-widths.
 
@@ -109,7 +112,7 @@ COLLAR_ABSORBERS: dict[CrystalKind, SpatialAbsorber] = {
     # A protected band of 1.3e4 rad/m: above what the Planck profile needs over the
     # collars (1.24e4 rad/m on x, 1.16e4 on y), below the safety ramps (1.35e4 and
     # 1.39e4 rad/m).
-    "cartesian": SpatialAbsorber(kappa=1.3e4),
+    "cartesian": SpatialAbsorber(kappa=COLLAR_KAPPA),
 }
 """The node collars: the line's band from its launch, the Cartesian one's declared."""
 

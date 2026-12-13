@@ -272,6 +272,21 @@ def crystal_launch(kind: CrystalKind, *, off_mask: bool = False) -> np.ndarray:
     )
 
 
+def _tables_and_box(
+    case: CrystalCase, grid: FieldGrid
+) -> tuple[crystal.BranchTables, np.ndarray]:
+    """The branch tables of `case` on `grid` about :data:`FRAME`, and the box."""
+    tables = crystal.branch_tiles(
+        case.medium,
+        case.orientation,
+        grid,
+        case.space,
+        frame=FRAME,
+        thresholds=case.thresholds,
+    )
+    return tables, crystal.product_box(case.space, case.thresholds.product_margin)
+
+
 def _gaussian_launch(
     case: CrystalCase,
     grid: FieldGrid,
@@ -284,15 +299,7 @@ def _gaussian_launch(
     the transverse Gaussian, ``(k_x, k_y)`` in rad/m, zero for an untilted beam.
     """
     space = case.space
-    tables = crystal.branch_tiles(
-        case.medium,
-        case.orientation,
-        grid,
-        space,
-        frame=FRAME,
-        thresholds=case.thresholds,
-    )
-    box = crystal.product_box(space, case.thresholds.product_margin)
+    tables, box = _tables_and_box(case, grid)
 
     omega = grid.omega
     centre = 2.0 * math.pi * C / WAVELENGTH
@@ -598,10 +605,15 @@ def spectral_loss(grid: FieldGrid, peak: float) -> Absorber:
 
 
 COLLAR_LINE = LineGrid(300e-6, 32, collar_fraction=1.5)
-"""The collar rows' line: 32 nodes over a 600 um window, a designed node collar."""
+"""The collar rows' line: 32 nodes over 1.5 mm (x from -750 to 703 um, spacing 46.9
+um), a 300 um half-width inside a collar of 1.5 times it, a designed node collar."""
 
 COLLAR_CARTESIAN = FreeGrid(300e-6, 20, 320e-6, 22, collar_fraction=6.0)
-"""The collar rows' plane: 20 x 22 nodes, ``n_x != n_y``, a designed node collar."""
+"""The collar rows' plane: 20 x 22 nodes, ``n_x != n_y``, a designed node collar.
+
+Its first node is the corner at (-2.1 mm, -2.24 mm). The collar rows launch the beam
+there (no offset), where the collar's rate is non-zero on 431 of the 440 nodes and
+0.99997 of the launch's energy lies on them."""
 
 COLLAR_KAPPA = 1.3e4
 """:data:`COLLAR_CARTESIAN`'s protected band, ``SpatialAbsorber(kappa=...)``, rad/m;
@@ -614,7 +626,7 @@ COLLAR_OFFSET = 700e-6
 """The collar rows' beam offset on :data:`COLLAR_LINE` from its first node, m.
 
 The first node is at x = -750 um, so the beam is centred at x = -50 um, between the
-collar's two sides (nodes with a non-zero rate at |x| >= 328 um): 3.5e-3 of the
+collar's two sides (nodes with a non-zero rate at |x| >= 328 um): 3.49e-3 of the
 launch's energy lies on the collar's nodes."""
 
 LINE_TILT = (1.5e4, 0.0)
@@ -680,23 +692,14 @@ def absorber_launch(
     transverse spectrum is a Gaussian of 1/e field radius `waist` (m) centred at
     `tilt` (``(k_x, k_y)``, rad/m), times ``exp(-i k_x offset)``: in the internal
     convention, whose phase origin is the first node, the beam centred `offset` (m)
-    along x from the first node, built in k as a phase ramp. On :data:`COLLAR_LINE`
-    a real-space Gaussian at x = :data:`COLLAR_OFFSET` is refused by the assembly
-    (the protected band on the x faces reaches the safety ramp); the ramp of that
-    offset centres the beam at x = -50 um, which it admits, as it admits a
-    real-space Gaussian there. Zero off the mask and outside the product box. Not
-    normalised to an energy.
+    along x from the first node, built in k as a phase ramp. The collar rows keep
+    this geometry because the faults of their absorbers were first measured on it:
+    on :data:`COLLAR_LINE` the ramp of :data:`COLLAR_OFFSET` centres the beam at
+    x = -50 um. Zero off the mask and outside the product box. Not normalised to an
+    energy.
     """
     space = case.space
-    tables = crystal.branch_tiles(
-        case.medium,
-        case.orientation,
-        grid,
-        space,
-        frame=FRAME,
-        thresholds=case.thresholds,
-    )
-    box = crystal.product_box(space, case.thresholds.product_margin)
+    tables, box = _tables_and_box(case, grid)
     temporal = _periodic_pulse(grid, delay)
     if isinstance(space, PlaneWaveGrid):
         transverse = np.ones(1, complex)
@@ -799,16 +802,7 @@ def _variant_launch(variant: CrystalVariant, case: CrystalCase) -> np.ndarray:
             tilt=variant.tilt,
             waist=case.waist,
         )
-    tables = crystal.branch_tiles(
-        case.medium,
-        case.orientation,
-        grid,
-        case.space,
-        frame=FRAME,
-        thresholds=case.thresholds,
-    )
-    box = crystal.product_box(case.space, case.thresholds.product_margin)
-    return edge_launch(tables, box, grid)
+    return edge_launch(*_tables_and_box(case, grid), grid)
 
 
 def _variant_spatial_absorber(variant: CrystalVariant) -> SpatialAbsorber | None:
@@ -831,6 +825,15 @@ def make_crystal_variant(variant: CrystalVariant) -> Translation:
     """
     if variant.kind == "plane_wave" and variant.tilt != (0.0, 0.0):
         msg = "the plane wave has one column at q = 0: it cannot be tilted"
+        raise ValueError(msg)
+    if variant.loss and variant.absorber != "none":
+        msg = "a variant has a spectral loss or an absorber, not both: loss must be 0"
+        raise ValueError(msg)
+    if variant.node_rate_peak and variant.collar:
+        msg = (
+            "a hand-built node rate replaces a designed collar's: node_rate_peak "
+            "needs collar=False"
+        )
         raise ValueError(msg)
     case = _variant_case(variant)
     grid = variant.grid
