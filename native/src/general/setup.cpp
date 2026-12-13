@@ -139,14 +139,21 @@ void GeneralWorkspace::allocate() {
       problem_.has_transverse_grid()
           ? 0
           : problem_.dims.n_nodes * problem_.dims.n_pol_transform;
-  // A planar chunk's temporal rows are its y rows' columns, not its nodes.
+  // A planar chunk's temporal rows are its y rows' columns, not its nodes. The crystal
+  // route's node pass holds its own node rows (`CrystalSource`): the workspace's
+  // temporal rows, spectra and statistics rows are empty there, and unplanned (`plan`).
   const auto temporal_columns =
-      problem_.slab_geometry() ? transverse_units_per_chunk() * problem_.spatial.n_p
-                               : (problem_.free_geometry() ? chunk_rows : columns);
-  separable_aliased_ = problem_.free_geometry() && !problem_.slab_geometry() &&
-                       !problem_.dispersive.enabled && temporal_columns == chunk_rows;
-  const auto statistic_nodes =
-      problem_.has_transverse_grid() ? problem_.dims.node_chunk : problem_.dims.n_modes;
+      problem_.crystal.enabled   ? std::size_t{0}
+      : problem_.slab_geometry() ? transverse_units_per_chunk() * problem_.spatial.n_p
+                                 : (problem_.free_geometry() ? chunk_rows : columns);
+  // On the crystal route the node rows alias the empty temporal rows.
+  separable_aliased_ = problem_.crystal.enabled ||
+                       (problem_.free_geometry() && !problem_.slab_geometry() &&
+                        !problem_.dispersive.enabled && temporal_columns == chunk_rows);
+  const auto statistic_nodes = problem_.crystal.enabled ? std::size_t{0}
+                               : problem_.has_transverse_grid()
+                                   ? problem_.dims.node_chunk
+                                   : problem_.dims.n_modes;
   // Spatial statistics reconstruct one chunk of physical nodes at a time.
   const auto statistics_rows = problem_.slab_geometry() ? chunk_rows : temporal_columns;
   allocate_separable(n);
@@ -1527,6 +1534,12 @@ void GeneralWorkspace::plan() {
   if (separable_dispersive_)
     separable_dispersive_->plan(fft_pool_);
   plan_transverse();
+  // The crystal route runs none of the workspace's own temporal transforms: its
+  // rows are empty (`allocate`), and a crystal stage dispatches before the modal
+  // stage that reads them (`evaluate_stage_source`). Raman and a split step are
+  // refused on it.
+  if (problem_.crystal.enabled)
+    return;
   constexpr int axis = -1;
   if (held_plasma()) {
     for (auto& stream : held_streams_) {
