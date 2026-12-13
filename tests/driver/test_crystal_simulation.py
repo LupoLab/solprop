@@ -1512,11 +1512,12 @@ def test_a_specification_copied_with_another_medium_builds_its_own_tables(builds
     # cannot use the tables built for the original's, so its translation builds
     # its own (for the new medium) and leaves the original's tables to the
     # original, whose translation then builds none. The copy's problem is the one a
-    # simulation of the new medium translates to.
+    # simulation of the new medium translates to. The new medium's tensor is twice
+    # MEDIUM's, so that tables built for the original would differ from the copy's.
     simulation = _simulation()
     spec = simulation.crystal
     assert spec is not None
-    other = uniaxial_medium(1.66, 1.55, MEDIUM.d)
+    other = uniaxial_medium(1.66, 1.55, 2.0 * MEDIUM.d)
     replaced = dataclasses.replace(spec, medium=other)
     assert replaced.handover is spec.handover
     copy = Simulation(
@@ -1531,9 +1532,13 @@ def test_a_specification_copied_with_another_medium_builds_its_own_tables(builds
     copied = copy.translate()
     assert len(builds) == 2
     assert spec.handover._tables is not None  # pyright: ignore[reportPrivateUsage]
-    simulation.translate()
+    original = simulation.translate()
     assert len(builds) == 2
     _same_problem(copied, _simulation(medium=other).translate())
+    ours, theirs = crystal_tables_of(copied.route), crystal_tables_of(original.route)
+    assert ours is not None and theirs is not None
+    assert np.array_equal(ours.d_lab, 2.0 * theirs.d_lab)
+    assert np.any(ours.d_lab != 0.0)
 
 
 def test_a_crystal_specification_defaults_its_internal_fields():
