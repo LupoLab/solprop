@@ -1,0 +1,1658 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Faults a native crystal statistics build could hold, emulated on the reference.
+
+Each fault of :data:`FAULTS` is one wrong line a native build of the crystal route's
+whole-plane statistics, boundary monitor or absorbed-energy account could hold. It is
+emulated by patching ``numpy_ref`` where that line would act, and measured on the
+statistics rows (``backends.crystal_statistics_rows``) in units of the bound the
+native comparison uses, so that before the fault is planted in the native code the
+row, rung and statistic that must fail, and by how much, are known, and no row is
+vacuous.
+
+**Where each fault is patched.** The reference's own functions, never a rewrite of
+what they compute:
+
+- a statistic's fault (``S``, ``P``) replaces a function of
+  :mod:`solprop.backends.crystal_statistics` that :func:`collect_crystal
+  <solprop.backends.crystal_statistics.collect_crystal>` calls (the whole-plane pass,
+  the absorbed power, the margin share, or the module's view of the temporal weights
+  and density), wrapping it so that its input or its output carries the fault;
+- a monitor fault (``M``, ``Q``, ``O``) replaces the monitor's power, split sums or
+  occupancy with :func:`monitor_power`, :func:`split_sums` or :func:`occupancy`,
+  ports of the reference's that are its arithmetic without the fault (asserted);
+  since native forms ``analytic_flux`` from the monitor's power, ``eps0 c max_t P``
+  of the port's power stands for that statistic (within a thousandth of its bound of
+  the reference's without a fault: asserted);
+- an account fault (``L``, ``N``) replaces a method of one reference workspace (its
+  powers, its step's hold, its load, its split, or its crystal pass's term) and runs
+  the row's schedule.
+
+**The measure.** A statistic's movement is ``max |faulty - reference|`` over its
+elements over the rule's bound at the rung (``statistic_rule`` under
+``crystal_rows.field_bound`` at the rung's step count), what the ladder's absolute
+comparison reads; the monitor's reading and split sums are measured against
+``monitor_bound``, the occupancy against :func:`occupancy_bound`. Each figure in
+:data:`FAULTS` is floored. A fault measured as exactly zero is measured with its
+patch shown to act (its calls counted).
+
+**What the steps rung does not carry.** The ladder's ``steps`` rung runs without the
+row's monitor, so a fault of the monitor's reading, split sums or occupancy reaches a
+row only through ``analytic_flux``; the rest is measured on the reference's states by
+direct calls, which a native test of the monitor's power or record reproduces. The
+``run`` and ``last_plane`` rungs of the rows built through the driver compare the
+statistics only (the driver's output holds no monitor reading), so of the monitor's
+faults they carry those that move ``analytic_flux``: on ``last_plane`` by the
+``steps`` rung's figure, on ``run`` by as much or more (:func:`driver_departures`).
+"""
+
+import contextlib
+import copy
+import dataclasses
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any, Literal, NamedTuple
+from unittest import mock
+
+import numpy as np
+
+import parity_ladder
+from backends import crystal_rows
+from backends import crystal_statistics_rows as rows
+from bounds import gamma
+from parity_ladder import Built
+from sessions.runs import run as session_run
+from solprop import fourier
+from solprop.backends import crystal_statistics
+from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.boundaries import SPLIT_RATE_BUCKETS
+from solprop.constants import EPS0, C
+from solprop.stats import StatsSpec
+
+# --- the reference's functions, before any patch --------------------------------------
+
+_WHOLE_PLANE = crystal_statistics._whole_plane
+_TIME_DOMAIN = crystal_statistics._time_domain
+_ABSORBED_POWER = crystal_statistics._absorbed_power
+_MARGIN_SHARE = crystal_statistics._product_margin_share
+MONITOR_POWER = crystal_statistics.crystal_monitor_power
+SPLIT_SUMS = crystal_statistics.crystal_split_sums
+
+
+class _Replaced:
+    """An object that reads as `base` but for the attributes given."""
+
+    def __init__(self, base: object, **replaced: object) -> None:
+        self._base = base
+        self.__dict__.update(replaced)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+
+def _with_fields(base: Any, **replaced: object) -> Any:
+    """A shallow copy of the dataclass `base` with the fields given set, not checked
+    again (a fault's field need not pass the class's own validation), so that it is
+    still of `base`'s class where the collector's signatures are checked."""
+    copied = copy.copy(base)
+    for name, value in replaced.items():
+        object.__setattr__(copied, name, value)
+    return copied
+
+
+class Fired:
+    """Count how many times a fault's patch acted."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self) -> None:
+        self.calls += 1
+
+
+def tables_of(built: Built) -> Any:
+    """Return the row's crystal tables."""
+    tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    assert tables is not None
+    return tables
+
+
+def _chunk(built: Built) -> int:
+    """Return the row's node chunk: the columns a native pass holds at once."""
+    if built.options is None or built.options.node_chunk is None:
+        return crystal_rows.NODE_CHUNK
+    return int(built.options.node_chunk)
+
+
+# --- the monitor's power, split sums and occupancy, ported ----------------------------
+
+
+def monitor_power(
+    state: np.ndarray,
+    columns: np.ndarray,
+    n_t: int,
+    *,
+    chunk: int = 64,
+    real: bool = False,
+    last: float = 1.0,
+    half: float = 0.5,
+    pack: float = 1.0,
+    forward: bool = False,
+    tail: bool = True,
+) -> np.ndarray:
+    """Return the crystal monitor's power ``P(t)``, with one fault if asked.
+
+    Without a switch, ``crystal_statistics.crystal_monitor_power`` operation for
+    operation (bit for bit at its chunk of 64: asserted): per chunk of columns the
+    stored spectrum times 1 at the zero and Nyquist bins and 2 between,
+    ``numpy.fft.ifft`` on ``n_t`` samples, ``P += 0.5 sum_c w_c |z|^2``. The
+    switches: `real`, the real signal's instantaneous power ``sum_c w_c x^2`` with
+    ``x = irfft(a, n_t)``, the other routes' monitor (M1, Q1); `last`, the Nyquist
+    bin's factor (M2: 2); `half`, the factor before the sum (M3: 1); `pack`, a scale
+    of the analytic signal (M4: ``n_t / n_to``, a pack at ``1 / n_to``); `forward`,
+    the forward transform over ``n_t`` (M6: ``P`` at ``-t``); `tail` False, the last
+    chunk left out when it is shorter than `chunk` (M7, at the native node chunk).
+    """
+    values = np.asarray(state, dtype=np.complex128)
+    factor = np.full(values.shape[-1], 2.0)
+    factor[0] = 1.0
+    factor[-1] = last
+    power = np.zeros(n_t)
+    n_columns = values.shape[0]
+    stop = n_columns if tail else n_columns - n_columns % chunk
+    for start in range(0, stop, chunk):
+        block = slice(start, min(start + chunk, stop))
+        if real:
+            signal = np.fft.irfft(values[block], n=n_t, axis=-1)
+            power += np.einsum("c,cjt->t", columns[block], signal**2)
+            continue
+        if forward:
+            analytic = np.fft.fft(values[block] * factor, n=n_t, axis=-1) / n_t
+        else:
+            analytic = np.fft.ifft(values[block] * factor, n=n_t, axis=-1)
+        if pack != 1.0:
+            analytic = analytic * pack
+        density = analytic.real**2 + analytic.imag**2
+        power += half * np.einsum("c,cjt->t", columns[block], density)
+    return power
+
+
+PowerOf = Callable[[np.ndarray, np.ndarray, int], np.ndarray]
+"""A monitor's power: ``(state, columns, n_t) -> P(t)``."""
+
+
+def split_sums(
+    monitor: Any,
+    state: np.ndarray,
+    step: float,
+    *,
+    power: PowerOf = MONITOR_POWER,
+    half: float = 0.5,
+    rate: np.ndarray | None = None,
+    linear: bool = False,
+) -> np.ndarray:
+    """Return a split's sums ``[taken, sum found, found's three regions]``, one fault.
+
+    Without a switch, ``crystal_statistics.crystal_split_sums`` operation for
+    operation (bit for bit: asserted): ``rate = monitor.weights[3]``, ``taken = P @
+    -expm1(-rate dz)``, ``found = P exp(-0.5 rate dz)``. The switches: `power`, the
+    power read (Q1: the real signal's); `half`, the found's factor of ``rate dz``
+    (Q3: 1); `rate`, another rate (Q4: the field rate, half the power rate, or the
+    problem's coarse rate); `linear`, ``taken = P @ (rate dz)`` (Q5).
+    """
+    assert monitor.columns is not None
+    values = power(state, monitor.columns, monitor.weights.shape[1])
+    used = monitor.weights[3] if rate is None else rate
+    taken = values @ (used * step) if linear else values @ -np.expm1(-used * step)
+    found = values * np.exp(-half * used * step)
+    return np.concatenate([[taken, found.sum()], monitor.weights[:3] @ found])
+
+
+def occupancy(
+    buckets: np.ndarray,
+    state: np.ndarray,
+    columns: np.ndarray,
+    *,
+    unit: bool = False,
+    weights: np.ndarray | None = None,
+    flat: bool = False,
+    branches: tuple[int, ...] = (0, 1),
+) -> np.ndarray:
+    """Return a state's energy per walk-off bucket, with one fault if asked.
+
+    Without a switch, ``SplitCrossing.occupancy``'s sums in another order (within
+    ``gamma`` of it: asserted): ``w_c sum_j |a_j|^2`` per ``(mode, omega)`` into the
+    bucket ``buckets[mode, omega]``, no frequency weight, ``SPLIT_RATE_BUCKETS``
+    buckets. The switches: `unit`, no column weight (O1); `weights`, a weight per bin
+    (O2: the energy weights); `flat`, each branch's samples binned with the bucket row
+    of their flat column ``2 mode + branch`` read as a mode, modulo ``n_modes`` (O3);
+    `branches`, the branches summed (O4: one).
+    """
+    n_modes, _, n_omega = state.shape
+    table = np.broadcast_to(np.asarray(buckets), (n_modes, n_omega))
+    weight = np.ones(n_modes) if unit else np.asarray(columns, dtype=float)
+    total = np.zeros(SPLIT_RATE_BUCKETS)
+    for branch in branches:
+        energy = weight[:, None] * np.abs(state[:, branch]) ** 2
+        if weights is not None:
+            energy = energy * weights
+        rows_of = table[(2 * np.arange(n_modes) + branch) % n_modes] if flat else table
+        total += np.bincount(
+            rows_of.ravel(), energy.ravel(), minlength=SPLIT_RATE_BUCKETS
+        )
+    return total
+
+
+# --- bounds ---------------------------------------------------------------------------
+
+Rung = Literal["launch", "steps"]
+
+
+def _cached(built: Built, key: str, make: Callable[[], float]) -> float:
+    """Return a number kept in ``built.readings`` under `key`, made once."""
+    key = f"faults: {key}"
+    if key not in built.readings:
+        built.readings[key] = make()
+    return built.readings[key]
+
+
+def _steps_bound(built: Built) -> float:
+    """Return the row's field bound at the end of its steps."""
+    return crystal_rows.field_bound(len(rows.reference_states(built).steps), built)
+
+
+def rung_bound(built: Built, name: str, rung: Rung) -> float:
+    """Return the rule's bound of statistic `name` at `rung`."""
+
+    def make() -> float:
+        field = crystal_rows.field_bound(0, built) if rung == "launch" else None
+        bound = _steps_bound(built) if field is None else field
+        return rows.statistic_rule(built, name, bound).bound
+
+    return _cached(built, f"bound of {name} at {rung}", make)
+
+
+def monitor_bound(built: Built) -> float:
+    """Return ``monitor_bound`` under the field bound at the end of the steps."""
+    return _cached(
+        built, "monitor bound", lambda: rows.monitor_bound(built, _steps_bound(built))
+    )
+
+
+def occupancy_bound(built: Built, field_bound: float) -> float:
+    """Return how far a bucket's occupancy can move under the field bound.
+
+    A bucket's occupancy is ``sum w_c sum_j |a_j|^2`` over its samples ``(mode,
+    omega)``, no frequency weight. A state within ``e = field_bound max |a|`` at every
+    sample moves each term by at most ``w_c e (2 |a| + e)`` (the energy's per-sample
+    form, ``crystal_statistics_rows``), so a bucket by at most that summed over its
+    samples. The largest over the buckets and over the states a reading reads (the
+    launch and every finished state), plus ``gamma(n_modes 2 n_omega)`` times the
+    whole occupancy for the sums' order. V^2/m^2 times the column weight.
+    """
+    states = rows.reference_states(built)
+    crossing = built.problem.split_crossing
+    assert crossing is not None, "the row has no split crossing"
+    columns = np.asarray(tables_of(built).column_weight, dtype=float)
+    n_modes, _, n_omega = built.problem.shape
+    table = np.broadcast_to(np.asarray(crossing.buckets), (n_modes, n_omega))
+    rounding = gamma(int(np.prod(built.problem.shape)))
+    worst = 0.0
+    for state in (states.launch, *(step.finished for step in states.steps)):
+        magnitude = np.abs(state)
+        spread = field_bound * float(magnitude.max())
+        moved = columns[:, None] * np.sum(spread * (2.0 * magnitude + spread), axis=1)
+        per_bucket = np.bincount(table.ravel(), moved.ravel(), minlength=1)
+        whole = float(np.sum(crossing.occupancy(state, columns)))
+        worst = max(worst, float(per_bucket.max()) + rounding * whole)
+    return worst
+
+
+# --- statistics' faults: patches of the collector -------------------------------------
+
+Replacements = dict[str, object]
+"""Attributes of ``solprop.backends.crystal_statistics`` and what replaces them."""
+
+
+def _whole_plane(
+    fired: Fired,
+    *,
+    spec: Callable[[Any], Any] | None = None,
+    state: Callable[[np.ndarray], np.ndarray] | None = None,
+    grid: Callable[[Any], Any] | None = None,
+    tables: Callable[[Any], Any] | None = None,
+    out: Callable[[dict], dict] | None = None,
+) -> Callable[..., dict]:
+    """Return the whole-plane pass with its inputs or output changed."""
+
+    def whole_plane(spec_, state_, grid_, tables_, node_chunk):
+        fired()
+        values = _WHOLE_PLANE(
+            spec_ if spec is None else spec(spec_),
+            state_ if state is None else state(state_),
+            grid_ if grid is None else grid(grid_),
+            tables_ if tables is None else tables(tables_),
+            node_chunk,
+        )
+        return values if out is None else out(values)
+
+    return whole_plane
+
+
+def _per_state(
+    original: Callable[..., np.ndarray],
+    fired: Fired,
+    *,
+    state: Callable[[np.ndarray], np.ndarray] | None = None,
+    tables: Callable[[Any], Any] | None = None,
+    out: Callable[[np.ndarray], np.ndarray] | None = None,
+) -> Callable[..., np.ndarray]:
+    """Return ``_absorbed_power`` or ``_product_margin_share`` with a change."""
+
+    def changed(state_, grid_, tables_, node_chunk):
+        fired()
+        value = original(
+            state_ if state is None else state(state_),
+            grid_,
+            tables_ if tables is None else tables(tables_),
+            node_chunk,
+        )
+        return value if out is None else out(value)
+
+    return changed
+
+
+def _unit_columns(tables: Any) -> Any:
+    return _with_fields(tables, column_weight=np.ones_like(tables.column_weight))
+
+
+def _swapped(state: np.ndarray) -> np.ndarray:
+    return state[:, ::-1]
+
+
+def _flat_layout(state: np.ndarray) -> np.ndarray:
+    """The state's flat columns (``2 mode + branch``) read branch-major."""
+    n_modes, n_branches, n_omega = state.shape
+    return state.reshape(n_branches, n_modes, n_omega).transpose(1, 0, 2)
+
+
+def _weights_with(
+    change: Callable[[np.ndarray, Any], np.ndarray], fired: Fired
+) -> Replacements:
+    """Return ``fourier`` with its energy weights changed by `change`."""
+
+    def energy_weights(n_omega, dt, kind):
+        fired()
+        return change(fourier.energy_weights(n_omega, dt, kind=kind), dt)
+
+    return {"fourier": _Replaced(fourier, energy_weights=energy_weights)}
+
+
+def _ends_four(weights: np.ndarray, _: Any) -> np.ndarray:
+    changed = weights.copy()
+    changed[0], changed[-1] = 4.0 * weights[0], 4.0 * weights[-1]
+    return changed
+
+
+def _density_end_rule(fired: Fired) -> Replacements:
+    def spectral_density(spectrum, dt, *, kind):
+        fired()
+        value = fourier.spectral_density(spectrum, dt, kind=kind).copy()
+        value[0] *= 0.25
+        value[-1] *= 0.25
+        return value
+
+    return {"fourier": _Replaced(fourier, spectral_density=spectral_density)}
+
+
+def _closed(edges: np.ndarray, columns: tuple[int, ...]) -> np.ndarray:
+    """`edges` with the given columns moved one ulp up: ``x < hi`` reads ``x <= hi``."""
+    changed = np.array(edges, dtype=float)
+    for column in columns:
+        changed[:, column] = np.nextafter(changed[:, column], np.inf)
+    return changed
+
+
+def _spec_with(**arrays: Callable[[np.ndarray], np.ndarray]):
+    def change(spec: StatsSpec) -> StatsSpec:
+        return dataclasses.replace(
+            spec, **{name: make(getattr(spec, name)) for name, make in arrays.items()}
+        )
+
+    return change
+
+
+def _branch_major(values: dict) -> dict:
+    if "energy_window" in values:
+        windows = values["energy_window"]
+        values = values | {"energy_window": windows.T.reshape(windows.shape)}
+    return values
+
+
+def _evanescent_once(value: np.ndarray) -> np.ndarray:
+    changed = value.copy()
+    changed[2] *= 0.5
+    return changed
+
+
+def _statistic_faults() -> dict[str, Callable[[Built, Fired], Replacements]]:
+    """Each whole-plane statistic's fault: the collector's functions it replaces."""
+
+    def tables_change(**change: Callable[[Any], Any]):
+        return lambda tables: _with_fields(
+            tables,
+            **{name: make(getattr(tables, name)) for name, make in change.items()},
+        )
+
+    return {
+        "S1": lambda built, fired: {
+            "_whole_plane": _whole_plane(fired, tables=_unit_columns),
+            "_product_margin_share": _per_state(
+                _MARGIN_SHARE, fired, tables=_unit_columns
+            ),
+        },
+        "S2": lambda built, fired: _weights_with(_ends_four, fired),
+        "S3": lambda built, fired: _weights_with(lambda w, _: 0.5 * w, fired),
+        "S4": lambda built, fired: _weights_with(
+            lambda w, _: (built.grid.n_t / built.problem.grids.n_to) * w, fired
+        ),
+        "S6": lambda built, fired: {
+            "_whole_plane": _whole_plane(fired, state=_swapped),
+            "_product_margin_share": _per_state(_MARGIN_SHARE, fired, state=_swapped),
+        },
+        "S7": lambda built, fired: {
+            "_whole_plane": _whole_plane(fired, state=_flat_layout),
+            "_product_margin_share": _per_state(
+                _MARGIN_SHARE, fired, state=_flat_layout
+            ),
+            "_absorbed_power": _per_state(_ABSORBED_POWER, fired, state=_flat_layout),
+        },
+        "S8": lambda built, fired: {
+            "_whole_plane": _whole_plane(
+                fired, spec=_spec_with(energy_windows=lambda w: _closed(w, (1,)))
+            )
+        },
+        "S9": lambda built, fired: {
+            "_whole_plane": _whole_plane(
+                fired,
+                grid=lambda grid: _with_fields(
+                    grid, omega=np.roll(np.asarray(grid.omega), 1)
+                ),
+            )
+        },
+        "S10a": lambda built, fired: {
+            "_whole_plane": _whole_plane(fired, tables=tables_change(q=lambda q: -q))
+        },
+        "S10b": lambda built, fired: {
+            "_whole_plane": _whole_plane(
+                fired, tables=tables_change(q=lambda q: np.asarray(q)[:, ::-1])
+            )
+        },
+        "S11": lambda built, fired: _density_end_rule(fired),
+        "S12": lambda built, fired: {
+            "_whole_plane": _whole_plane(
+                fired, spec=_spec_with(spectral_regions=lambda r: _closed(r, (1, 3)))
+            )
+        },
+        "S13": lambda built, fired: {
+            "_whole_plane": _whole_plane(fired, out=_branch_major)
+        },
+        "P1": lambda built, fired: {
+            "_absorbed_power": _per_state(
+                _ABSORBED_POWER,
+                fired,
+                tables=tables_change(spectral_rate=lambda r: 0.5 * np.asarray(r)),
+            )
+        },
+        "P2": lambda built, fired: {
+            "_absorbed_power": _per_state(
+                _ABSORBED_POWER,
+                fired,
+                tables=tables_change(transverse_rate=lambda r: np.asarray(r)[::-1]),
+            )
+        },
+        "P3": lambda built, fired: {
+            "_absorbed_power": _per_state(_ABSORBED_POWER, fired, tables=_unit_columns)
+        },
+        "P4": lambda built, fired: {
+            "_absorbed_power": _per_state(_ABSORBED_POWER, fired, out=_evanescent_once)
+        },
+    }
+
+
+# --- the monitor's faults -------------------------------------------------------------
+
+
+class MonitorFault(NamedTuple):
+    """A fault of the monitor's pass: its power, its split sums, ``analytic_flux``."""
+
+    power: Callable[[Built], PowerOf]
+    """The power the faulty pass forms, for a row."""
+    sums: Callable[[Built, PowerOf], Callable[..., np.ndarray]] | None = None
+    """The faulty split sums ``(monitor, before, after, dz)``, given the power; the
+    reference's of that power when ``None``."""
+    flux: float = EPS0 * C
+    """The factor of ``max_t P`` that makes ``analytic_flux``."""
+
+
+def _power(**switches: Any) -> Callable[[Built], PowerOf]:
+    def make(built: Built) -> PowerOf:
+        return lambda state, columns, n_t: monitor_power(
+            state, columns, n_t, **switches
+        )
+
+    return make
+
+
+def _native_tail(built: Built) -> PowerOf:
+    chunk = _chunk(built)
+    return lambda state, columns, n_t: monitor_power(
+        state, columns, n_t, chunk=chunk, tail=False
+    )
+
+
+def _native_pack(built: Built) -> PowerOf:
+    pack = built.grid.n_t / built.problem.grids.n_to
+    return lambda state, columns, n_t: monitor_power(state, columns, n_t, pack=pack)
+
+
+def _sums(**switches: Any):
+    def make(built: Built, power: PowerOf):
+        given = dict(switches)
+        if given.pop("problem_rate", False):
+            given["rate"] = np.asarray(built.problem.responses.temporal_absorber)
+        return lambda monitor, before, after, dz: split_sums(
+            monitor, before, dz, power=power, **given
+        )
+
+    return make
+
+
+def _field_rate(built: Built, power: PowerOf):
+    return lambda monitor, before, after, dz: split_sums(
+        monitor, before, dz, power=power, rate=0.5 * monitor.weights[3]
+    )
+
+
+def _after_split(built: Built, power: PowerOf):
+    return lambda monitor, before, after, dz: split_sums(
+        monitor, after, dz, power=power
+    )
+
+
+def _real_sums(built: Built, power: PowerOf):
+    real = _power(real=True)(built)
+    return lambda monitor, before, after, dz: split_sums(
+        monitor, before, dz, power=real
+    )
+
+
+MONITOR_FAULTS: Mapping[str, MonitorFault] = {
+    "none": MonitorFault(_power()),
+    "M1": MonitorFault(_power(real=True)),
+    "M2": MonitorFault(_power(last=2.0)),
+    "M3": MonitorFault(_power(half=1.0)),
+    "M4": MonitorFault(_native_pack),
+    "M5a": MonitorFault(_power(), flux=1.0),
+    "M5b": MonitorFault(_power(), flux=0.5 * EPS0 * C),
+    "M6": MonitorFault(_power(forward=True)),
+    "M7": MonitorFault(_native_tail),
+    "Q1": MonitorFault(_power(), _real_sums),
+    "Q2": MonitorFault(_power(), _after_split),
+    "Q3": MonitorFault(_power(), _sums(half=1.0)),
+    "Q4a": MonitorFault(_power(), _field_rate),
+    "Q4b": MonitorFault(_power(), _sums(problem_rate=True)),
+    "Q5": MonitorFault(_power(), _sums(linear=True)),
+}
+"""The monitor's faults; ``"none"`` is the native design without a fault."""
+
+
+def _flux_replacements(built: Built, fault: MonitorFault, fired: Fired) -> Replacements:
+    """The collector with the monitor's faulty power and ``analytic_flux`` from it."""
+    power = fault.power(built)
+
+    def crystal_monitor_power(state, columns, n_t, *, chunk=64):
+        del chunk  # The port's own chunk stands for native's.
+        fired()
+        return power(state, columns, n_t)
+
+    def time_domain(names, energy_windows, state, **keywords):
+        values = _TIME_DOMAIN(names, energy_windows, state, **keywords)
+        if "analytic_flux" in values:
+            tables = keywords["tables"]
+            peak = np.max(
+                crystal_monitor_power(state, tables.column_weight, keywords["grid"].n_t)
+            )
+            values["analytic_flux"] = np.asarray(fault.flux * peak)
+        return values
+
+    return {"crystal_monitor_power": crystal_monitor_power, "_time_domain": time_domain}
+
+
+# --- measuring a statistic's fault ----------------------------------------------------
+
+
+class Measured(NamedTuple):
+    """A fault's movements on one row, in bounds, and how often its patch acted."""
+
+    factors: dict[str, float]
+    """Keyed ``"<rung or reading> <name>"``: the largest movement over the elements
+    (and the states or steps of the reading) over the bound."""
+    calls: int
+
+
+def _spec(built: Built) -> StatsSpec:
+    """The row's statistics but the account, which is not a function of one state."""
+    spec = built.run_request.observation.stats
+    names = tuple(name for name in spec.names if name != "absorbed_energy")
+    return dataclasses.replace(spec, names=names)
+
+
+def collect(built: Built, state: np.ndarray) -> dict[str, np.ndarray]:
+    """Return the reference collector's statistics of `state`, the account aside."""
+    return crystal_statistics.collect_crystal(
+        _spec(built),
+        state,
+        0.0,
+        grid=built.grid,
+        problem=built.problem,
+        tables=tables_of(built),
+        node_chunk=_chunk(built),
+        mask_warning=None,
+    )
+
+
+@contextlib.contextmanager
+def patched(replacements: Replacements) -> Iterator[None]:
+    """Replace attributes of ``solprop.backends.crystal_statistics`` for a while."""
+    with contextlib.ExitStack() as stack:
+        for name, value in replacements.items():
+            stack.enter_context(mock.patch.object(crystal_statistics, name, value))
+        yield
+
+
+def _rung_states(built: Built) -> dict[Rung, np.ndarray]:
+    states = rows.reference_states(built)
+    return {"launch": states.launch, "steps": states.steps[-1].finished}
+
+
+def _statistic_departures(built: Built, replacements: Replacements) -> dict[str, float]:
+    """Each statistic's movement in bounds at the launch and the end of the steps."""
+    factors: dict[str, float] = {}
+    for rung, state in _rung_states(built).items():
+        expected = collect(built, state)
+        with patched(replacements):
+            found = collect(built, state)
+        for name, value in expected.items():
+            moved = float(np.max(np.abs(np.asarray(found[name]) - value)))
+            factors[f"{rung} {name}"] = moved / rung_bound(built, name, rung)
+    return factors
+
+
+def measure_statistic(fault: str, built: Built) -> Measured:
+    """Measure a whole-plane statistic's fault (``S``, ``P``) on a row."""
+    fired = Fired()
+    replacements = _statistic_faults()[fault](built, fired)
+    return Measured(_statistic_departures(built, replacements), fired.calls)
+
+
+def measure_flux(fault: str, built: Built) -> Measured:
+    """Measure a monitor fault on the row's ``analytic_flux`` (and nothing else)."""
+    fired = Fired()
+    replacements = _flux_replacements(built, MONITOR_FAULTS[fault], fired)
+    factors = _statistic_departures(built, replacements)
+    flux = {key: value for key, value in factors.items() if "analytic_flux" in key}
+    assert all(value == 0.0 for key, value in factors.items() if key not in flux)
+    return Measured(flux, fired.calls)
+
+
+_READING = ("total", "low", "high", "collar", "rate")
+_SPLIT = ("taken", "found", "found low", "found high", "found collar")
+
+
+def measure_monitor(fault: str, built: Built) -> Measured:
+    """Measure a monitor fault on the reading and the split sums, by direct calls.
+
+    The reading (``sum_t P`` and the four regions ``weights @ P``) at the launch and
+    at every finished state, the split sums at every split from the state before it
+    (or, for the fault that reads after it, the state after): the largest movement
+    of each entry over them, over ``monitor_bound``. The row's own monitor.
+    """
+    monitor = built.run_request.boundary.monitor
+    assert monitor is not None, "the row has no monitor"
+    states = rows.reference_states(built)
+    chosen = MONITOR_FAULTS[fault]
+    power = chosen.power(built)
+    fired = Fired()
+
+    def counted(state, columns, n_t):
+        fired()
+        return power(state, columns, n_t)
+
+    sums = (
+        (
+            lambda monitor, before, after, dz: split_sums(
+                monitor, before, dz, power=counted
+            )
+        )
+        if chosen.sums is None
+        else chosen.sums(built, counted)
+    )
+    moved = dict.fromkeys((*_READING, *_SPLIT), 0.0)
+    columns, n_t = monitor.columns, monitor.weights.shape[1]
+    assert columns is not None
+    for state in (states.launch, *(step.finished for step in states.steps)):
+        expected, found = (
+            MONITOR_POWER(state, columns, n_t),
+            counted(state, columns, n_t),
+        )
+        pairs = zip(
+            _READING,
+            (expected.sum(), *(monitor.weights @ expected)),
+            (found.sum(), *(monitor.weights @ found)),
+            strict=True,
+        )
+        for key, before, after in pairs:
+            moved[key] = max(moved[key], abs(after - before))
+    if monitor.split:
+        for (before, after), step in zip(states.splits, states.steps, strict=True):
+            expected = SPLIT_SUMS(monitor, before, step.dz)
+            found = sums(monitor, before, after, step.dz)
+            for key, one, other in zip(_SPLIT, expected, found, strict=True):
+                moved[key] = max(moved[key], abs(other - one))
+    bound = monitor_bound(built)
+    keys = _READING + (_SPLIT if monitor.split else ())
+    return Measured({f"monitor {key}": moved[key] / bound for key in keys}, fired.calls)
+
+
+OCCUPANCY_FAULTS: Mapping[str, Callable[[Built], dict[str, Any]]] = {
+    "none": lambda built: {},
+    "O1": lambda built: {"unit": True},
+    "O2": lambda built: {
+        "weights": fourier.energy_weights(
+            built.grid.n_omega, built.grid.dt, kind="field"
+        )
+    },
+    "O3": lambda built: {"flat": True},
+    "O4": lambda built: {"branches": (0,)},
+}
+"""The occupancy's faults, as switches of :func:`occupancy`."""
+
+
+def measure_occupancy(fault: str, built: Built) -> Measured:
+    """Measure an occupancy fault at the launch and every finished state, by direct
+    calls, against ``SplitCrossing.occupancy`` with the monitor's columns, over
+    :func:`occupancy_bound`."""
+    monitor = built.run_request.boundary.monitor
+    crossing = built.problem.split_crossing
+    assert monitor is not None and crossing is not None
+    assert monitor.columns is not None
+    states = rows.reference_states(built)
+    switches = OCCUPANCY_FAULTS[fault](built)
+    moved, calls = 0.0, 0
+    for state in (states.launch, *(step.finished for step in states.steps)):
+        expected = crossing.occupancy(state, monitor.columns)
+        found = occupancy(crossing.buckets, state, monitor.columns, **switches)
+        calls += 1
+        moved = max(moved, float(np.max(np.abs(found - expected))))
+    bound = _cached(
+        built,
+        "occupancy bound",
+        lambda: occupancy_bound(built, _steps_bound(built)),
+    )
+    return Measured({"monitor occupancy": moved / bound}, calls)
+
+
+# --- the account's faults: patches of one workspace -----------------------------------
+
+Patch = Callable[[Any, Fired], None]
+"""A change to one reference workspace."""
+
+
+def _hold(change: Callable[..., tuple]) -> Patch:
+    """Change the arguments the workspace's step hold is given."""
+
+    def patch(workspace: Any, fired: Fired) -> None:
+        original = workspace._hold_account
+
+        def hold(finished, ledger, dz, end, start, *, split=None):
+            fired()
+            finished, ledger, dz, end, start, split = change(
+                workspace, finished, ledger, dz, end, start, split
+            )
+            return original(finished, ledger, dz, end, start, split=split)
+
+        workspace._hold_account = hold
+
+    return patch
+
+
+def _powers(change: Callable[[tuple[float, float]], tuple[float, float]]) -> Patch:
+    """Change every in-stage power the account reads."""
+
+    def patch(workspace: Any, fired: Fired) -> None:
+        original = workspace._absorber_powers
+
+        def powers(state):
+            fired()
+            return change(original(state))
+
+        workspace._absorber_powers = powers
+
+    return patch
+
+
+def _end_after(workspace, finished, ledger, dz, end, start, split):
+    """L1: the trapezoid's end read from the finished state."""
+    return finished, ledger, dz, workspace._absorber_powers(finished), start, split
+
+
+def _start_stale(workspace, finished, ledger, dz, end, start, split):
+    """L2: under the split, the next start is the end before it."""
+    return finished, ledger, dz, end, end if split is not None else start, split
+
+
+def _rectangle(workspace, finished, ledger, dz, end, start, split):
+    """L5: the step's removal ``dz end``."""
+    ledger = dataclasses.replace(ledger, start_powers=end)
+    return finished, ledger, dz, end, start, split
+
+
+def _mask_left_out(workspace, finished, ledger, dz, end, start, split):
+    """L8: the split's removal less the mask's part after it."""
+    if split is not None:
+        split = (split[0] - split[1], split[1])
+    return finished, ledger, dz, end, start, split
+
+
+def _launch_not_taken(workspace: Any, fired: Fired) -> None:
+    """L6: the account starts with no in-stage power at the launch."""
+    original = workspace.load
+
+    def load(*arguments, **keywords):
+        fired()
+        original(*arguments, **keywords)
+        if workspace._ledger is not None:
+            workspace._ledger = dataclasses.replace(
+                workspace._ledger, start_powers=(0.0, 0.0)
+            )
+
+    workspace.load = load
+
+
+def _cycle_averaged(workspace: Any, fired: Fired) -> None:
+    """L7: the split's removal from the cycle-averaged power, ``eps0 c dt sum_t P (1 -
+    exp(-alpha dz))`` of the masked state before it, with the problem's coarse rate."""
+    split_of = workspace._split
+    held: list[np.ndarray] = []
+
+    def split(masked, rate, dz, *, removed=None):
+        held.append(np.array(masked))
+        return split_of(masked, rate, dz, removed=removed)
+
+    workspace._split = split
+    problem = workspace._problem
+    columns = np.asarray(problem.route.tables.column_weight)
+    rate = np.asarray(problem.responses.temporal_absorber)
+    dt, n_t = problem.grids.dt, problem.grids.n_t
+
+    def change(workspace, finished, ledger, dz, end, start, split_):
+        if split_ is not None:
+            power = MONITOR_POWER(held[-1], columns, n_t)
+            taken = EPS0 * C * dt * float(power @ -np.expm1(-rate * dz))
+            split_ = (taken, split_[1])
+        return finished, ledger, dz, end, start, split_
+
+    _hold(change)(workspace, fired)
+
+
+def _first_dz(workspace: Any, fired: Fired) -> None:
+    """L9: every step's removal with the first step's length."""
+    first: list[float] = []
+
+    def change(workspace, finished, ledger, dz, end, start, split):
+        first.append(dz)
+        return finished, ledger, first[0], end, start, split
+
+    _hold(change)(workspace, fired)
+
+
+def _term(change: Callable[[Callable[..., Any], Any, Any, Any], Any]) -> Patch:
+    """Change the crystal pass's absorber term where the account reads it, and only
+    there: inside the workspace's in-stage powers, not in a stage's own term."""
+
+    def patch(workspace: Any, fired: Fired) -> None:
+        crystal = workspace._crystal
+        original = crystal.absorber_term
+        powers = workspace._absorber_powers
+
+        def absorber_term(lab, *, channel=None):
+            fired()
+            return change(original, crystal, lab, channel)
+
+        def accounted(state):
+            crystal.absorber_term = absorber_term
+            try:
+                return powers(state)
+            finally:
+                del crystal.absorber_term
+
+        workspace._absorber_powers = accounted
+
+    return patch
+
+
+def _off_mask_too(original, crystal, lab, channel):
+    """L10: the term's part off ``M`` kept, so the power is summed there too."""
+    admitted = crystal._admitted
+    crystal._admitted = np.ones_like(admitted)
+    try:
+        return original(lab, channel=channel)
+    finally:
+        crystal._admitted = admitted
+
+
+def _summed_term(original, crystal, lab, channel):
+    """L11: a channel the problem holds reads the summed term of every absorber."""
+    del crystal
+    if original(lab, channel=channel) is None:
+        return None
+    return original(lab, channel=None)
+
+
+def _end_on_current(workspace: Any, fired: Fired) -> None:
+    """N3: the trapezoid's end read from the committed state, the step's start."""
+    finish = workspace.finish
+    powers = workspace._absorber_powers
+
+    def finished(state, dz):
+        calls: list[int] = []
+
+        def first_on_current(one):
+            calls.append(1)
+            if len(calls) == 1:
+                fired()
+                return powers(workspace.committed())
+            return powers(one)
+
+        workspace._absorber_powers = first_on_current
+        try:
+            return finish(state, dz)
+        finally:
+            workspace._absorber_powers = powers
+
+    workspace.finish = finished
+
+
+ACCOUNT_FAULTS: Mapping[str, Patch] = {
+    "L1": _hold(_end_after),
+    "L2": _hold(_start_stale),
+    "L3": _powers(lambda powers: (0.5 * powers[0], 0.5 * powers[1])),
+    "L4": _powers(lambda powers: (powers[1], powers[0])),
+    "L5": _hold(_rectangle),
+    "L6": _launch_not_taken,
+    "L7": _cycle_averaged,
+    "L8": _hold(_mask_left_out),
+    "L9": _first_dz,
+    "L10": _term(_off_mask_too),
+    "L11": _term(_summed_term),
+    "N3": _end_on_current,
+}
+"""The account's faults within one run, each a change to one workspace."""
+
+
+def _account_request(built: Built):
+    return built.run_request.for_run(stats=StatsSpec(names=("absorbed_energy",)))
+
+
+def account(built: Built, patch: Patch | None = None, *, runs: int = 1):
+    """Return the account at the end of the row's schedule, and the patch's calls.
+
+    The row's problem and schedule on ``numpy_ref``, the account alone asked, with
+    `patch` applied to the workspace; with `runs` above one, that many runs one after
+    another on the one workspace (the statistics bound again before each, as a
+    session's close forgets them), the last's account returned.
+    """
+    request = _account_request(built)
+    backend = parity_ladder._backend(NumpyRefBackend, built, request)
+    fired = Fired()
+    if patch is not None:
+        patch(backend.workspace, fired)
+    values = []
+    try:
+        for run in range(runs):
+            if run:
+                backend.bind_crystal_statistics(mask_warning=None)
+            result = session_run(backend, built.problem, request)
+            values.append(result.observations[-1].stats["absorbed_energy"])
+    finally:
+        backend.close()
+    return np.asarray(values[-1], dtype=float), fired.calls
+
+
+def _account_factors(built: Built, found: np.ndarray, key: str) -> dict[str, float]:
+    expected = _cached_account(built)
+    bound = rung_bound(built, "absorbed_energy", "steps")
+    moved = np.abs(found - expected) / bound
+    return {
+        f"{key} absorbed_energy": float(moved.max()),
+        f"{key} node_collar": float(moved[0]),
+        f"{key} temporal": float(moved[1]),
+    }
+
+
+def _cached_account(built: Built) -> np.ndarray:
+    key = "faults: account"
+    if key not in built.readings:
+        built.readings[key] = account(built)[0]
+    return built.readings[key]
+
+
+def measure_account(fault: str, built: Built) -> Measured:
+    """Measure an account fault at the end of the steps, against the rule's bound."""
+    found, calls = account(built, ACCOUNT_FAULTS[fault])
+    return Measured(_account_factors(built, found, "steps"), calls)
+
+
+def _not_reset(keep_powers: bool) -> Patch:
+    """N1, N2: a load that keeps the previous account's sums, or its start powers.
+
+    N1 keeps the sums (``node_collar``, ``temporal``, ``mask_after_split``) and takes
+    the new launch's powers; N2 resets the sums and keeps the start powers the
+    account held, which before a workspace's first run are its initial zeros.
+    """
+
+    def patch(workspace: Any, fired: Fired) -> None:
+        original = workspace.load
+
+        def load(*arguments, **keywords):
+            before = workspace._ledger
+            original(*arguments, **keywords)
+            fresh = workspace._ledger
+            if before is None or fresh is None:
+                return
+            fired()
+            workspace._ledger = (
+                dataclasses.replace(fresh, start_powers=before.start_powers)
+                if keep_powers
+                else dataclasses.replace(before, start_powers=fresh.start_powers)
+            )
+
+        workspace.load = load
+
+    return patch
+
+
+RELOAD_FAULTS: Mapping[str, Patch] = {
+    "N1": _not_reset(keep_powers=False),
+    "N2": _not_reset(keep_powers=True),
+}
+"""The launch's faults: what a load keeps of a previous run on the same workspace."""
+
+
+def measure_reload(fault: str, built: Built) -> Measured:
+    """Measure a launch fault on a second run on one workspace, and on a single run.
+
+    The second run's account against an unbroken run's (the reference's second run is
+    its first's bit for bit: asserted where it is used), and a single run on a fresh
+    workspace, whose load has nothing before it.
+    """
+    second, calls = account(built, RELOAD_FAULTS[fault], runs=2)
+    single, single_calls = account(built, RELOAD_FAULTS[fault])
+    return Measured(
+        _account_factors(built, second, "second run")
+        | _account_factors(built, single, "steps"),
+        calls + single_calls,
+    )
+
+
+def measure(fault: str, built: Built) -> Measured:
+    """Measure any fault of :data:`FAULTS` on a row, by its kind."""
+    if fault in _statistic_faults():
+        return measure_statistic(fault, built)
+    if fault in ACCOUNT_FAULTS:
+        return measure_account(fault, built)
+    if fault in RELOAD_FAULTS:
+        return measure_reload(fault, built)
+    if fault in OCCUPANCY_FAULTS:
+        return measure_occupancy(fault, built)
+    assert fault in MONITOR_FAULTS, fault
+    flux = (
+        measure_flux(fault, built)
+        if "analytic_flux" in built.run_request.observation.stats.names
+        else Measured({}, 0)
+    )
+    if built.run_request.boundary.monitor is None:
+        return flux
+    reading = measure_monitor(fault, built)
+    return Measured(flux.factors | reading.factors, flux.calls + reading.calls)
+
+
+def driver_departures(
+    built: Built, replacements: Replacements
+) -> tuple[dict[str, float], bool]:
+    """Each statistic's movement in bounds on the ``run`` and ``last_plane`` rungs.
+
+    The row built through the driver, run by the ladder's own ``run`` and
+    ``last_plane`` under the collector's `replacements`, against the reference's
+    rungs without them; the bound the rule's at the steps' field bound. Also whether
+    the faulty run raised (a monitor's check that fires).
+    """
+    assert built.simulation is not None, "the row is not built through the driver"
+    factors: dict[str, float] = {}
+    try:
+        with patched(replacements):
+            ran = parity_ladder.run(NumpyRefBackend, built)
+            last = parity_ladder.last_plane(NumpyRefBackend, built)
+    except Exception:
+        return factors, True
+    for rung, found in (("run", ran), ("last_plane", last)):
+        expected = parity_ladder.reference(built, rung)
+        for name, value in expected.statistics.items():
+            moved = float(np.max(np.abs(np.asarray(found.statistics[name]) - value)))
+            factors[f"{rung} {name}"] = moved / rung_bound(built, name, "steps")
+    return factors, False
+
+
+def flux_replacements(fault: str, built: Built, fired: Fired) -> Replacements:
+    """The collector's replacements of a monitor fault (:func:`driver_departures`)."""
+    return _flux_replacements(built, MONITOR_FAULTS[fault], fired)
+
+
+# --- the table ------------------------------------------------------------------------
+
+Kind = Literal["killed", "marginal", "structural", "not measurable"]
+
+
+@dataclasses.dataclass(frozen=True)
+class Fault:
+    """One fault of a native crystal statistics build, emulated on the reference.
+
+    `name` keys :func:`measure`; `row` is the statistics row (its id) and `key` the
+    reading (``"<rung> <statistic>"``, ``"monitor <reading>"`` for a direct call of the
+    monitor's port on the row's states, ``"second run <channel>"`` for a second run on
+    one workspace) where it is measured; `figure` the movement there in bounds,
+    floored; `kind` what that makes it: ``killed`` (1000 bounds or more), ``marginal``
+    (100 to 1000), ``structural`` (under 100 on every row, or exactly 0: `test` must
+    catch it), ``not measurable`` (no reference emulation; `test` must exist).
+    `zero_on` names rows where the fault is exactly invisible, its patch acting.
+    """
+
+    name: str
+    fault: str
+    kind: Kind
+    row: str
+    key: str
+    figure: int
+    test: str
+    zero_on: tuple[str, ...] = ()
+
+
+def _row(name: str) -> str:
+    return f"crystal {name} statistics"
+
+
+LINE = _row("line")
+PLANE_WAVE = "crystal plane wave statistics n_to/n_t 4"
+SPLIT = _row("line temporal split")
+IN_STAGE = _row("line temporal in-stage")
+COLLAR = _row("line collar")
+RE_D = _row("line Re D")
+
+FAULTS: tuple[Fault, ...] = (
+    Fault(
+        "S1",
+        "w_c taken as 1",
+        "killed",
+        LINE,
+        "steps energy",
+        16293310062485686,
+        "CrystalStatistics.TheColumnWeightIsReadPerModeNotPerFlatColumn (0 on the "
+        "plane wave, w_c = 1 there)",
+        zero_on=(PLANE_WAVE,),
+    ),
+    Fault(
+        "S2",
+        "end bins weighted 4",
+        "structural",
+        LINE,
+        "steps energy",
+        0,
+        "test_a_crystal_plan_is_lowered_on_its_own_route; "
+        "CrystalStatistics.TheEnergyAppliesTheBinWeightsItIsGiven",
+        zero_on=(LINE, PLANE_WAVE),
+    ),
+    Fault("S3", "weight 2 dt/n_t", "killed", LINE, "steps energy", 19093767480, ""),
+    Fault(
+        "S4",
+        "dt/n_to for dt/n_t",
+        "killed",
+        PLANE_WAVE,
+        "steps energy",
+        44988018181,
+        "(S3 there: 29992012121, a ratio of 1.5)",
+    ),
+    Fault(
+        "S6", "branches swapped", "killed", LINE, "steps branch_energy", 27718495448, ""
+    ),
+    Fault(
+        "S7",
+        "column read branch-major",
+        "killed",
+        LINE,
+        "steps product_margin_share",
+        133460842470,
+        "branch_energy 11951643027; energy exactly unmoved",
+    ),
+    Fault(
+        "S8",
+        "window closed at hi",
+        "killed",
+        LINE,
+        "steps energy_window",
+        24611643442,
+        "CrystalStatistics.TheWindowGateIsHalfOpen (0 on the plane wave)",
+    ),
+    Fault(
+        "S9",
+        "gate shifted one bin",
+        "killed",
+        LINE,
+        "steps energy_window",
+        24611643442,
+        "",
+    ),
+    Fault(
+        "S10a",
+        "region kernel reads -q",
+        "killed",
+        LINE,
+        "steps region_spectrum",
+        57775205847,
+        "421 on the line collar row: not claimed there",
+    ),
+    Fault(
+        "S10b",
+        "q_x, q_y swapped",
+        "killed",
+        _row("cartesian 9x12"),
+        "steps region_spectrum",
+        25294192104,
+        "",
+    ),
+    Fault(
+        "S11",
+        "density given the end-bin rule",
+        "structural",
+        LINE,
+        "steps beam_spectrum",
+        0,
+        "test_a_crystal_plan_is_lowered_on_its_own_route; "
+        "CrystalStatistics.TheSpectralDensityIsAppliedAtEveryBin",
+        zero_on=(LINE, PLANE_WAVE),
+    ),
+    Fault(
+        "S12",
+        "region box closed at its upper edge",
+        "killed",
+        LINE,
+        "steps region_spectrum",
+        25613582406,
+        "CrystalStatistics.ARegionBoxIsHalfOpenOnTheStoredQ",
+    ),
+    Fault(
+        "S13",
+        "energy_window packed branch-major",
+        "killed",
+        LINE,
+        "steps energy_window",
+        52794017560,
+        "CrystalStatistics.TheWindowsArePackedWindowMajor",
+    ),
+    Fault(
+        "P1",
+        "field rate for power rate",
+        "killed",
+        RE_D,
+        "steps absorbed_power",
+        16903244733,
+        "",
+    ),
+    Fault(
+        "P2",
+        "transverse_rate index reversed",
+        "killed",
+        COLLAR,
+        "steps absorbed_power",
+        317054,
+        "cartesian 20x22 collar: 19795",
+    ),
+    Fault(
+        "P3",
+        "no w_c in absorbed_power",
+        "killed",
+        RE_D,
+        "steps absorbed_power",
+        14424068366069962,
+        "",
+    ),
+    Fault(
+        "P4",
+        "evanescent channel without its 2",
+        "structural",
+        _row("cutoff line temporal split"),
+        "steps absorbed_power",
+        0,
+        "CrystalStatistics.TheEvanescentChannelCarriesTwiceTheRate",
+        zero_on=(_row("cutoff line temporal split"), LINE),
+    ),
+    Fault(
+        "M1",
+        "real-signal power in the monitor pass",
+        "killed",
+        LINE,
+        "steps analytic_flux",
+        60508716,
+        "guards: line temporal split monitor high 24467097; total unmoved; "
+        "CrystalMonitor.ThePowerIsTheCycleAverageNotTheRealSignal",
+    ),
+    Fault(
+        "M2",
+        "last bin doubled",
+        "structural",
+        SPLIT,
+        "monitor total",
+        0,
+        "CrystalMonitor.TheEndBinsAreNotDoubled",
+        zero_on=(SPLIT, LINE),
+    ),
+    Fault(
+        "M3",
+        "|z|^2 without the half",
+        "killed",
+        LINE,
+        "steps analytic_flux",
+        94851499,
+        "monitor total on the split rows 2.3e9 to 3.8e9",
+    ),
+    Fault(
+        "M4",
+        "monitor pack at 1/n_to",
+        "killed",
+        LINE,
+        "steps analytic_flux",
+        71138624,
+        "CrystalMonitor.ThePackScalesByTheCoarseCount",
+    ),
+    Fault(
+        "M5a",
+        "analytic_flux without eps0 c",
+        "killed",
+        LINE,
+        "steps analytic_flux",
+        35638583709,
+        "",
+    ),
+    Fault(
+        "M5b",
+        "analytic_flux with eps0 c / 2",
+        "killed",
+        LINE,
+        "steps analytic_flux",
+        47425749,
+        "",
+    ),
+    Fault(
+        "M6",
+        "forward transform",
+        "killed",
+        SPLIT,
+        "monitor high",
+        456387067,
+        "analytic_flux exactly unmoved; CrystalMonitor.TheTransformRunsBackward",
+    ),
+    Fault(
+        "M7",
+        "tail chunk's rows left out of P",
+        "killed",
+        LINE,
+        "steps analytic_flux",
+        5675605,
+        "CrystalMonitor.ATailChunkIsTheOneChunkPower",
+    ),
+    Fault(
+        "Q1",
+        "split sums from real-signal power",
+        "killed",
+        SPLIT,
+        "monitor found high",
+        20351286,
+        "taken 22, found 11: the bands carry it; "
+        "test_the_split_sums_are_the_host_s_from_the_monitor_power",
+    ),
+    Fault(
+        "Q2",
+        "sums read after the split",
+        "killed",
+        SPLIT,
+        "monitor found",
+        20778526,
+        "test_the_monitor_record_is_the_reference_s_step_by_step",
+    ),
+    Fault(
+        "Q3",
+        "found weighted exp(-rate dz)",
+        "killed",
+        SPLIT,
+        "monitor found",
+        10416173,
+        "the same",
+    ),
+    Fault(
+        "Q4a",
+        "a field rate in the share",
+        "killed",
+        SPLIT,
+        "monitor taken",
+        10416173,
+        "the same",
+    ),
+    Fault(
+        "Q4b",
+        "the problem's coarse rate in the share",
+        "structural",
+        SPLIT,
+        "monitor taken",
+        0,
+        "the rate equals the monitor's on every split row: a native test with "
+        "the two different",
+        zero_on=(SPLIT, _row("cutoff line temporal split many buckets")),
+    ),
+    Fault(
+        "Q5", "share linearised", "killed", SPLIT, "monitor taken", 108483, "the same"
+    ),
+    Fault(
+        "O1",
+        "occupancy without w_c",
+        "killed",
+        SPLIT,
+        "monitor occupancy",
+        185735124949939488,
+        "test_occupancy_is_the_reference_s",
+    ),
+    Fault(
+        "O2",
+        "occupancy with frequency weights",
+        "killed",
+        SPLIT,
+        "monitor occupancy",
+        27207297679,
+        "the same",
+    ),
+    Fault(
+        "O3",
+        "buckets indexed by flat column",
+        "killed",
+        _row("cutoff line temporal split many buckets"),
+        "monitor occupancy",
+        3362763306,
+        "0.19 on the line temporal split; "
+        "CrystalMonitor.OccupancyBinsByModeAndFrequency",
+    ),
+    Fault(
+        "O4",
+        "one branch only",
+        "killed",
+        SPLIT,
+        "monitor occupancy",
+        7201931738,
+        "the same",
+    ),
+    Fault(
+        "L1",
+        "end power read after mask and split",
+        "killed",
+        _row("cartesian collar + temporal split"),
+        "steps absorbed_energy",
+        8707,
+        "331 on the line collar + temporal split (marginal)",
+        zero_on=(LINE,),
+    ),
+    Fault(
+        "L2",
+        "start power stale across the split",
+        "killed",
+        _row("cartesian collar + temporal split"),
+        "steps absorbed_energy",
+        7752,
+        "295 on the line collar + temporal split (marginal)",
+    ),
+    Fault(
+        "L3",
+        "eps0 c / 2 for eps0 c",
+        "killed",
+        IN_STAGE,
+        "steps absorbed_energy",
+        763299210,
+        "line collar 2205692; 0 on the pure split rows",
+    ),
+    Fault(
+        "L4",
+        "channels swapped",
+        "killed",
+        IN_STAGE,
+        "steps node_collar",
+        1526598420,
+        "line collar 4411384",
+    ),
+    Fault(
+        "L5",
+        "rectangle rule",
+        "killed",
+        IN_STAGE,
+        "steps absorbed_energy",
+        29261713,
+        "line collar 9174; CrystalLedger.AStepIsATrapezoid",
+    ),
+    Fault(
+        "L6",
+        "launch power not taken",
+        "killed",
+        IN_STAGE,
+        "steps absorbed_energy",
+        111509610,
+        "line collar 280328",
+    ),
+    Fault(
+        "L7",
+        "split removal from the cycle-averaged share",
+        "marginal",
+        _row("cutoff line temporal split"),
+        "steps absorbed_energy",
+        915,
+        "46 on the line temporal split; "
+        "test_the_split_s_step_is_native_s_own_energy_difference",
+    ),
+    Fault(
+        "L8",
+        "mask-after-split left out",
+        "marginal",
+        _row("cutoff line temporal split"),
+        "steps absorbed_energy",
+        944,
+        "under 1 on the other split rows; "
+        "test_the_mask_s_removal_is_inside_the_temporal_channel",
+    ),
+    Fault(
+        "L9",
+        "first dz used for every step",
+        "killed",
+        _row("line temporal in-stage non-uniform"),
+        "steps absorbed_energy",
+        525491333,
+        "line collar non-uniform 1476040; "
+        "CrystalLedger.TwoStepsOfDifferentLengthUseTheirOwn",
+        zero_on=(IN_STAGE,),
+    ),
+    Fault(
+        "L10",
+        "power summed off M as well",
+        "structural",
+        IN_STAGE,
+        "steps absorbed_energy",
+        0,
+        "CrystalLedger.ThePowerIsSummedOnTheMaskOnly",
+        zero_on=(IN_STAGE, _row("cutoff line temporal split")),
+    ),
+    Fault(
+        "L11",
+        "no channel selection",
+        "structural",
+        _row("line collar + temporal split"),
+        "steps absorbed_energy",
+        0,
+        "Crystal.AChannelOfTheAbsorberTermIsItsPart (1.5e9 on a collar + temporal "
+        "in-stage case, not a row)",
+        zero_on=(_row("line collar + temporal split"), COLLAR, IN_STAGE),
+    ),
+    Fault(
+        "N1",
+        "the launch does not reset the account",
+        "killed",
+        IN_STAGE,
+        "second run absorbed_energy",
+        1526598420,
+        "test_a_second_run_on_one_workspace_starts_its_account_at_zero; "
+        "test_a_probe_before_the_run_changes_no_bit_of_the_account",
+    ),
+    Fault(
+        "N2",
+        "the launch keeps the old start_powers",
+        "killed",
+        IN_STAGE,
+        "steps absorbed_energy",
+        111509610,
+        "CrystalLedger.ALaunchResetsTheAccountAndTakesItsPowers",
+    ),
+    Fault(
+        "N3",
+        "end power evaluated on current_",
+        "killed",
+        IN_STAGE,
+        "steps absorbed_energy",
+        55902220,
+        "CrystalLedger.TheEndPowerIsReadFromTheStateBeingFinished",
+    ),
+    Fault(
+        "N4",
+        "absorber volumes leak into the next stage",
+        "not measurable",
+        "",
+        "",
+        0,
+        "test_asking_for_the_account_changes_no_field_bit (a field bit, "
+        "not a statistic: no reference emulation)",
+    ),
+)
+"""Every fault, its row, its figure and its class (measured, floored)."""
