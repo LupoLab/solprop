@@ -1173,8 +1173,9 @@ def _refuse_crystal_route(
     """Refuse by name, in the user's terms, what the native crystal route does not run.
 
     solprop SEP 8 section 11: a field grid's Runge-Kutta march on a CPU build, without
-    an absorber of any kind. A request's dense output, lattice, monitor and statistics
-    are refused where it is lowered (`_lowering.crystal_refusal`) and by the session.
+    an absorber of any kind and with the unweighted error norm. A request's dense
+    output, lattice, monitor and statistics are refused where it is lowered
+    (`_lowering.crystal_refusal`) and by the session.
     """
     integrator = stepper.integrator
     geometry = problem.transform.geometry
@@ -1200,6 +1201,11 @@ def _refuse_crystal_route(
             f"the low-storage march ({type(integrator).__name__})",
         ),
         (
+            stepper.controller.weights is not None,
+            "a weighted error controller (PIController(weights=...)): solprop-native "
+            "does not yet build it for this route; numpy_ref runs it",
+        ),
+        (
             problem.responses.temporal_absorber is not None,
             "a TemporalAbsorber (the problem's temporal_absorber is set)",
         ),
@@ -1210,7 +1216,7 @@ def _refuse_crystal_route(
         ),
         (
             problem.split_crossing is not None,
-            "a SpatialAbsorber's split crossing (split_crossing is set)",
+            "a split-step TemporalAbsorber's crossing limit (split_crossing is set)",
         ),
     )
     for refused, what in refusals:

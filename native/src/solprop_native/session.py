@@ -140,6 +140,7 @@ from solprop.stepper.low_storage import LOW_STORAGE_REAL_INTERVAL, LowStorageRun
 from solprop.stepper.multistep import Multistep
 from solprop.translate.linop import power_weight_at
 from solprop.translate.modal import QUADRATURE_ALARM, warn_quadrature
+from solprop.translate.routes import crystal_tables_of
 
 from . import _core, _counters, _transverse, _watch
 from ._load import Loaded, lattice_record
@@ -521,6 +522,11 @@ class NativeSession:
         # The input noise's readings the transverse edge's launch carries (`_prepare`).
         self._edge_noise: dict[str, object] | None = None
         self._spatial = problem.transform.geometry is not None
+        # A crystal route's equal-flux amplitudes are already the stored quantity
+        # (solprop SEP 8 section 4.4), the plane wave's included.
+        self._power_stored = (
+            self._spatial or crystal_tables_of(problem.route) is not None
+        )
         self._shape = tuple(problem.shape)
         spec = request.observation.stats
         self._row_names = tuple(spec.periodic)
@@ -1068,8 +1074,9 @@ class NativeSession:
             raise SessionError(msg)
         if out is not None:
             self._check_destination(out)
-        if recipe.power and self._spatial:
-            # A spatial route's field measure is already the stored quantity.
+        if recipe.power and self._power_stored:
+            # A spatial route's field measure, and a crystal route's equal-flux
+            # amplitudes, are already the stored quantity.
             recipe = dataclasses.replace(recipe, power=False)
         key = (ticket.receipt.sequence, ticket.generation, recipe)
         held = self._exports.get(key)
