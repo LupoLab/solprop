@@ -70,7 +70,7 @@ def test_cone_and_fraction_take_the_index_extremes_over_the_whole_band():
     omega_0 = 2.0 * math.pi * C / GRID.reference_wavelength
     slopes = {"o": (1.66, 2e-17), "e": (1.55, 1.5e-17)}
     medium = uniaxial_medium(
-        *(polynomial_index(slopes[ray], omega_0) for ray in ("o", "e"))
+        polynomial_index(slopes["o"], omega_0), polynomial_index(slopes["e"], omega_0)
     )
     samples = TEST_THRESHOLDS.n_band_samples
     active = np.asarray(GRID.omega)[build_masks(GRID).active_mask]
