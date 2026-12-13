@@ -121,12 +121,53 @@ resource, the atomic binding, is the driver's and crosses explicitly (§6).
 the two forward branches of each column, read through the route's tables. It carries no
 plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
 the grid's own weights. `numpy_ref` executes the crystal route on field and envelope
-grids. The native CPU build executes its Runge–Kutta stage on field grids, without
-absorbers or statistics, and refuses by name an envelope grid, a device build and every
-feature it does not yet run (SEP 8 §11, Phase 3); `Simulation.from_crystal` still refuses
+grids. The native CPU build executes its Runge–Kutta stage on field grids, with the
+route's absorbers and without statistics, and refuses by name an envelope grid, a device
+build and every feature it does not yet run (SEP 8 §11, Phase 3);
+`Simulation.from_crystal` still refuses
 `backend="native"`. On native, the route is lowered as `Problem.Crystal`: the field map,
-the mask, the laboratory tensor, the Kerr coefficient, `D` held once, and the prefactor
-as one row over frequency.
+the mask, the laboratory tensor, the Kerr coefficient, `D` held once, the prefactor
+as one row over frequency, the node collar's rate per laboratory node and
+`temporal_in_stage`, which says that the temporal absorber acts inside the stage.
+
+**The crystal route's absorbers on native.** Every rate is a power rate in 1/m, finite
+and not negative, so an amplitude takes half of it. The absorbers act on the two branch
+amplitudes at each laboratory node, between a backward and a forward transverse
+transform, never on a stored column. What the route's kernels may assume, and what
+their callers must supply:
+
+- *The mask.* The state is exactly zero off `tables.admitted` at load and after every
+  accepted step. The stage's finish forms `exp(-delta_i D)` and reads the absorber term
+  only on the mask and stores zero off it. The split step masks before and after.
+- *`Re D` is not positive off the mask* (checked), so `exp(+delta D)` cannot overflow in
+  the stage input or in the step's propagator there. Off the mask `exp(-delta D)` may
+  overflow, which is why the finish selects zero and never multiplies by the mask.
+- *Scale factors.* Every transform is unnormalised in both directions and each factor
+  is applied once, before the backward transform: `1 / (n_x n_y)` on the amplitudes
+  written for the transverse pair; `1 / n_to` at the in-stage term's pack, whose real
+  inverse transform has `n_to` samples; `1 / n_t` at the split step's pack, whose real
+  inverse transform has `n_t` samples. (The source pass packs at `1 / n_t` into `n_to`
+  samples: the pad scale times `1 / n_to`.) The real inverse transform at a node reads
+  the real parts alone of the zero and Nyquist bins.
+- *The in-stage term's place.* With `lab_j` the stage input of branch `j`,
+  `exp(+delta_i D) (u + dz sum_m a_im k_m)`, the term at a node is
+  `-0.5 node_rate lab_j + rfft(-0.5 fine(t) irfft(lab_j))`, the two parts added, with
+  `absorber.fine` on the fine grid (`n_to`). The stage's derivative on the mask is
+  `exp(-delta_i D) (prefactor window projection + term)`: the term is inside the same
+  inverse propagator as the polarisation and takes neither the prefactor nor the
+  frequency window.
+- *The split's place.* After an accepted step of length `dz`, and only then, the state
+  becomes `M fft2 rfft(exp(-0.5 coarse(t) dz) irfft(ifft2(M state)))`, with
+  `absorber.coarse` on the coarse grid (`n_t`): one whole factor from that step's own
+  `dz`, so the energy at a time sample falls by `exp(-coarse dz)`. The node collar is
+  not applied in it. A step under the split keeps no first-same-as-last stage, so it
+  has seven evaluations. Without a bound monitor the split's crossing limit clamps no
+  step; native refuses a monitor on the route and takes no occupancy record.
+- *Consistency* (`require_crystal_absorbers`). `temporal_in_stage` needs
+  `absorber.in_stage` and an `absorber.fine` of `n_to` entries and excludes
+  `absorber.split_step`; a split needs an `absorber.coarse` of `n_t` entries; a non-zero
+  node rate needs `absorber.in_stage`; the plane wave has no node collar.
+
 `validate` holds a crystal problem to its tables: two polarisation slots, the carrier
 its grid kind needs (`tables.carrier`, below), the temporal rules of its grid kind
 (`tables.chi3`, below), on an envelope grid a coarse axis that is an envelope grid's

@@ -1999,7 +1999,7 @@ subtracts its channel's `kappa_sq` last. Ten fixed steps agree with `numpy_ref` 
 those bounds.
 
 **The crystal route** ([SEP 8](seps/sep-0008-quadratic-crystal-optics.md) §6.4 to §6.9)
-runs on the CPU build on field grids, with no absorber term and no statistic. Its source is
+runs on the CPU build on field grids, with its absorbers and no statistic. Its source is
 `CrystalSource` (`src/response/crystal.cpp`), and its stage is `trial_crystal.inc`,
 dispatched from `evaluate_stage_source` after the separable branch and before the
 modal stage.
@@ -2015,13 +2015,46 @@ modal stage.
   and crops.
 - The finish writes `exp(-delta_i D)` times the prefactor, the window and the projection
   on the mask, and zero off it.
-- The first-same-as-last stage is recycled, so a step evaluates the pass six times.
+- The first-same-as-last stage is recycled, so a step evaluates the pass six times;
+  under the split-step scheme it is not, and a step evaluates the pass seven times.
+- *The in-stage absorbers* (the node collar under both schemes; the temporal absorber
+  under `"nonlinear"`, which the lowering states in `Problem.Crystal.temporal_in_stage`).
+  The stage is then a pair of sibling kernels (`CrystalAbsorbingInput`,
+  `CrystalAbsorbingFinish`), chosen at host level; the kernels above are not edited and
+  run unchanged without an absorber. The input also writes both branch amplitudes at
+  `1 / (n_x n_y)` into two absorber volumes. `CrystalSource::evaluate_absorber` forms
+  the term on them at the laboratory nodes: backward transverse transform; per node
+  chunk a pack at `1 / n_to`, a real inverse transform of length `n_to`, the product
+  with `-0.5 * absorber.fine`, a real forward transform and the crop, to which the
+  collar's `-0.5 * node_rate` times the untransformed node spectrum is added; forward
+  transverse transform. The rates are power rates in 1/m, so an amplitude takes half.
+  The finish adds the term to the prefactor, window and projection inside the same
+  `exp(-delta_i D)` (the term takes no prefactor), on the mask, and stores zero off it;
+  the exponential is formed only on the mask.
+- *The split step* (the temporal absorber under `"split_step"`). `split_step`
+  dispatches a crystal workspace to `crystal_split_step` before the free route's
+  per-column pass, which this route never takes. After an accepted step of length `dz`,
+  `CrystalSource::apply_split` masks the state and scales it by `1 / (n_x n_y)`, applies
+  the backward transverse transform, per node chunk packs at `1 / n_t`, applies a real
+  inverse transform of length `n_t`, multiplies by `exp(-0.5 * absorber.coarse * dz)`
+  (so the energy at a time sample falls by `exp(-rate * dz)`), applies a real forward
+  transform, then the forward transverse transform and the mask. The factor is formed
+  at each call from that step's `dz`. The collar is not applied in the split.
+- Both schemes run under a controller. Under the split the adapter passes no occupancy
+  on this route: `numpy_ref` clamps a step by the split's crossing limit only through a
+  bound monitor, and native refuses a monitor on the route.
 - The checks (`require_crystal`, `require_crystal_features`) are an allow-list that
-  names each refused field and its value.
+  names each refused field and its value. `require_crystal_absorbers` holds the node
+  rate and the temporal rates finite and not negative, refuses a collar on the plane
+  wave, and holds the absorber group consistent with `temporal_in_stage`. `Re D` must
+  not be positive off the mask, where `exp(+delta D)` would overflow.
 - The adapter (`_lower_crystal`, `crystal_refusal`, `_refuse_crystal_route`) refuses by
   name everything this build does not run (§9).
 - Twenty rows of the parity catalogue hold it to `numpy_ref` at one linear application,
-  one evaluation, one step and eight steps.
+  one evaluation, one step and eight steps. Sixteen absorber rows
+  (`tests/backends/crystal_rows.py`) hold the in-stage term at one derivative, and both
+  schemes at one step and over their schedules, with rows whose mask differs from the
+  band and a row of unequal steps.
 
 **The dispersive electronic response** (`src/response/dispersive.cpp`, `DispersiveResponse`;
 [SEP 6](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0006-dispersive-nonlinearity.md)) runs on every route
@@ -2280,16 +2313,23 @@ projection row, and SEP 8's Phase 1 report compares the two (with the model's ea
 32 B operator). `crystal.construction_memory`, which construction checks against the
 machine's memory limit, counts the held arrays and the simulation's own launch state.
 
-The native ledger (`memory_ledger()`) has five crystal rows, zero on every other route.
+The native ledger (`memory_ledger()`) has seven crystal rows, zero on every other route.
 The workspace holds `crystal_operator`, 32 B per sample (`D` alone; the stage forms its
 exponentials at each stage), and `crystal_prefactor`, one row of 16 B per frequency.
 The node pass (`CrystalSource::memory_ledger()`) holds `crystal_scratch`, the three
 component volumes of 16 B per sample, each padded to 64 B; `crystal_node_buffers`, the
 chunk times `48 (n_to/2 + 1) + 24 n_to` B, 0.40 of the reference's field-grid figure at
 `n_to` = 512 and 864; and `crystal_tables`, the field map (48 B per sample), the fine
-time window and the crop and gap indices. The mask is a row of `masks`. Native has no
-`crystal_projection` or `crystal_absorber` row, and it allocates neither the workspace's
-temporal rows nor its statistics rows on the route. The node chunk is still planned by
+time window, the crop and gap indices, the absorbers' factors (`8 n_to` B for the
+in-stage temporal factor, `8 n_nodes` B for the collar's, `8 n_t` B each for the split's
+rate and factor) and the host copy of the column weights. The mask is a row of `masks`.
+`crystal_absorber` is the two branch volumes the absorbers work on, 32 B per sample with
+the scratch's padding, allocated with a node collar, an in-stage temporal absorber or a
+split step; `crystal_split_rows` is the split's node rows, `2 chunk (16 (n_t/2 + 1) +
+8 n_t)` B. The workspace's own copies of the rates are in `absorber_rates`. Native has no
+`crystal_projection` row, and it allocates neither the workspace's
+temporal rows nor its statistics rows nor the free route's gap index on the route. The
+node chunk is still planned by
 `crystal_node_bytes`, so on native it is conservative. On a device each real row plan of
 the pass holds about `96 n_to` B per node more, which only the plan-growth row sees.
 
