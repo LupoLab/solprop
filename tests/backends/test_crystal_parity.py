@@ -36,9 +36,12 @@ What the runs carry, as facts of the two discretisations:
   grid's fine samples, whose product aliases differently on the two grids: the twins
   agree to a rounding only to within what the window removes. The pulses start clear
   of the collar, but the light the run generates is cut at the band's edges by the
-  projection and rings into it (up to about 1e-4 of the peak amplitude by the end),
-  so each case derives that term from the window's own part of the source on its
-  states and adds it to the rounding budget.
+  projection and rings into it (1.6e-5 to 1.6e-4 of the peak amplitude by the end in
+  the weak cases, 7e-3 in the strong one), so each case adds the difference of the
+  twins' window parts of the source to its budget, and asserts that the two parts
+  agree to a tenth of the part: a window missing, squared or moved on one grid fails
+  there. In the weak cases the window's whole effect is 8e-14 to 7e-11 of the state;
+  the strong case is the one where it acts above the rounding (6e-8 of the state).
 
 The cases: the plane wave at ``m = 48`` and ``49`` (the carrier's sign ``(-1)^m`` is
 invisible at even ``m``), the line, the second harmonic generated and returned to the
@@ -46,7 +49,17 @@ fundamental within the run (conversion and back-conversion, SEP 8 section 11), t
 Kerr term's groups at ``+/- 2 omega0`` formed (a band with ``3 l <= h``, a launch
 whose products reach the band through them) and skipped (``3 l > h``, where only the
 field twin can show a skip applied wrongly, since the skipped core conserves energy on
-its own), and the Cartesian grid in the slow tier.
+its own), the strong case (a dispersive crystal at type I phase matching: 2.8 %
+converted, a Kerr phase of 0.15 rad), and the Cartesian grid in the slow tier. All
+but the strong case are in the constant-index crystal, mismatched or matched for a
+return, and convert at most 1.7e-4.
+
+The tolerance counts the roundings of the operators, the stages and the source
+(``_tolerances``); it is 6e-13 to 1.7e-12 in the weak cases and 1.1e-10 in the
+strong one, 7.6 to 25 times the departure at the closest plane, and resolves a
+relative error of 1e-10 in the envelope source. The single-colour cases see the
+Kerr term's doubly conjugated group only through the tails of their spectra; the
+two-colour case carries that group, by margins of 1e5 and more.
 
 The second form of V-P1, after them: the same crystal through
 ``Simulation.from_crystal`` on a field grid and on an envelope grid of different
@@ -75,7 +88,7 @@ from backends.crystal_cases import (
     kerr_medium,
 )
 from backends.crystal_runs import mixed_matching_angle
-from bounds import fft_bound, propagation_growth
+from bounds import UNIT_ROUNDOFF, fft_bound, propagation_growth, step_budget
 from builders import one_pole_index, uniaxial_medium
 from envelope_grids import parity_tolerance, state_map, twin_envelope_grid
 from sessions.runs import run, saved
@@ -104,6 +117,7 @@ from solprop.crystal.launch import CrystalLaunch
 from solprop.driver import Simulation
 from solprop.driver.settings import SimulationSettings
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.physdata.glasses import GlassIndex
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
@@ -136,6 +150,39 @@ NO_KERR = kerr_medium(None)
 OMEGA_800 = 2.0 * math.pi * C / 800e-9
 """The fundamental of the single-colour cases, rad/s."""
 
+
+def _one_pole(n_800: float, n_400: float) -> GlassIndex:
+    """The one-pole Sellmeier index through two values, at 800 nm and at 400 nm.
+
+    ``n^2 = 1 + B l^2 / (l^2 - p^2)`` (``l`` in um), so ``1 / (n^2 - 1) = (1 - p^2 /
+    l^2) / B`` is linear in ``1 / l^2``: the two values fix ``B`` and ``p``.
+    """
+    a, b = 1.0 / (n_800**2 - 1.0), 1.0 / (n_400**2 - 1.0)
+    ratio = (a - b) / (1.0 / 0.16 - 1.0 / 0.64)  # p^2 / B, um^2
+    strength = 1.0 / (a + ratio / 0.64)
+    return one_pole_index(strength, math.sqrt(ratio * strength))
+
+
+def _dispersive(chi3: float | None) -> CrystalMedium:
+    """A normally dispersive negative uniaxial crystal: test values, no real material.
+
+    Ordinary 1.66 at 800 nm and 1.69 at 400 nm, extraordinary 1.54 and 1.57, and the
+    ``d`` of :data:`MEDIUM`: type I ``o + o -> e`` phase-matches at 800 nm near 0.5
+    rad from the optic axis (:func:`_matched_angle`), the harmonic walks off the
+    fundamental in time, and both branches' operators carry group-velocity
+    dispersion.
+    """
+    return uniaxial_medium(
+        _one_pole(1.66, 1.69), _one_pole(1.54, 1.57), np.array(MEDIUM.d), chi3=chi3
+    )
+
+
+MEDIA = {
+    "constant": (MEDIUM, NO_KERR),
+    "dispersive": (_dispersive(CHI3), _dispersive(None)),
+}
+"""Each crystal with and without its Kerr term."""
+
 STATISTICS = StatsSpec(names=("energy", "mask_shares"))
 
 
@@ -148,12 +195,12 @@ def _transverse(kind: str) -> PlaneWaveGrid | FreeGrid:
 
 
 @functools.cache
-def _k_z(theta: float, omega: float) -> np.ndarray:
+def _k_z(theta: float, omega: float, medium: str = "constant") -> np.ndarray:
     """The two branches' axial wavenumbers at ``q = 0``, ordinary first, rad/m."""
     frequencies = np.array([omega])
     zero = np.zeros(1)
     return forward_branches(
-        MEDIUM.permittivity_lab(
+        MEDIA[medium][0].permittivity_lab(
             frequencies, CrystalOrientation.from_wave_normal(theta, 0.0)
         ),
         frequencies,
@@ -163,9 +210,28 @@ def _k_z(theta: float, omega: float) -> np.ndarray:
     ).k_z[0]
 
 
-def _mismatch(theta: float) -> float:
+def _mismatch(theta: float, medium: str = "constant") -> float:
     """``dk`` of ``o + o -> e`` at 800 nm: ``k_e(2 omega) - 2 k_o(omega)``, 1/m."""
-    return float(_k_z(theta, 2.0 * OMEGA_800)[1] - 2.0 * _k_z(theta, OMEGA_800)[0])
+    return float(
+        _k_z(theta, 2.0 * OMEGA_800, medium)[1]
+        - 2.0 * _k_z(theta, OMEGA_800, medium)[0]
+    )
+
+
+@functools.cache
+def _matched_angle() -> float:
+    """The angle from the optic axis at which ``dk = 0`` in the dispersive crystal.
+
+    By bisection on the branches' own roots: ``dk`` is positive on the axis (normal
+    dispersion) and falls as the extraordinary index does.
+    """
+    low, high = 0.2, 1.2
+    assert _mismatch(low, "dispersive") > 0.0 > _mismatch(high, "dispersive")
+    for _ in range(60):
+        middle = 0.5 * (low + high)
+        above = _mismatch(middle, "dispersive") > 0.0
+        low, high = (middle, high) if above else (low, middle)
+    return 0.5 * (low + high)
 
 
 RETURN_LENGTH = 40e-6
@@ -204,6 +270,12 @@ class Case:
     """Each pulse's intensity FWHM, s."""
     waist: float = 75e-6
     """The beam's 1/e field radius on a line or a Cartesian grid, m."""
+    rtol: float = 1e-8
+    """The controller's tolerance. The steps are fixed, so it changes only the
+    session's report of a step too coarse for it."""
+    medium: str = "constant"
+    """The crystal, a key of :data:`MEDIA`; the dispersive one is cut at its
+    phase-matched angle (:func:`_matched_angle`)."""
 
 
 CASES = {
@@ -223,6 +295,19 @@ CASES = {
     # edge and rings into the temporal collar (8e-5 of the peak at the launch).
     "groups_skipped": Case(
         "narrow", "plane_wave", 47, ((870e-9, 20.0),), 20e-6, 8, fwhm=12e-15
+    ),
+    # Phase-matched in the dispersive crystal: 2.8 % of the energy converted and a
+    # Kerr phase of 0.15 rad, so both terms act at a level where the pump is
+    # depleted and the harmonic acts back on it. 40 J/m^2 is a test value.
+    "strong": Case(
+        "wide",
+        "plane_wave",
+        49,
+        ((800e-9, 40.0),),
+        100e-6,
+        8,
+        medium="dispersive",
+        rtol=1e-4,
     ),
     # 75 um spacing: a 200 um waist keeps the launch inside the product box.
     "cartesian": Case(
@@ -269,7 +354,7 @@ def _launch(case: Case, grid: FieldGrid | EnvelopeGrid) -> np.ndarray:
             CrystalLaunch.ordinary(beam),
             grid,
             _transverse(case.kind),
-            MEDIUM,
+            MEDIA[case.medium][0],
             _orientation(case),
             frame=ENVELOPE_FRAME,
             thresholds=KERR_TEST_THRESHOLDS,
@@ -280,6 +365,8 @@ def _launch(case: Case, grid: FieldGrid | EnvelopeGrid) -> np.ndarray:
 
 
 def _orientation(case: Case) -> CrystalOrientation:
+    if case.medium == "dispersive":
+        return CrystalOrientation.from_wave_normal(_matched_angle(), 0.0)
     if case.theta < 0.0:
         return CrystalOrientation.from_wave_normal(_return_angle(), 0.0)
     return (
@@ -305,7 +392,7 @@ def _problem(
         launch,
         frame=ENVELOPE_FRAME,
         thresholds=KERR_TEST_THRESHOLDS,
-        controller=PIController(rtol=1e-8, atol=1e-14),
+        controller=PIController(rtol=case.rtol, atol=1e-14),
         save_planes=[step * (i + 1) for i in range(case.steps)],
         dz_max=case.length,
         dz_init=step,
@@ -330,10 +417,11 @@ def _pair(name: str) -> Pair:
     field = FIELDS[case.field]
     twin = twin_envelope_grid(field, m=case.m)
     launches = (_launch(case, field), _launch(case, twin))
+    medium, no_kerr = MEDIA[case.medium]
     translations = [
-        _problem(case, field, launches[0], MEDIUM),
-        _problem(case, twin, launches[1], MEDIUM),
-        _problem(case, field, launches[0], NO_KERR),
+        _problem(case, field, launches[0], medium),
+        _problem(case, twin, launches[1], medium),
+        _problem(case, field, launches[0], no_kerr),
     ]
     runs = tuple(
         _run(problem, request, grid)
@@ -443,6 +531,14 @@ def _assert_premises(pair: Pair) -> None:
         phi_f, _ = _shared(np.asarray(getattr(field_problem.linear, name)), pair)
         phi_e = np.asarray(getattr(envelope_problem.linear, name))[..., active]
         assert _relative(phi_f, phi_e) <= 1e-12, name
+    # The linear phases differ by their rounding alone, since the difference enters
+    # the tolerance: k_z from the branches' roots and beta_1 omega, then their
+    # difference, about 8 u of |k_z| + |beta_1 omega| <= |phi| + 2 |beta_1 omega|,
+    # doubled (measured 2.5 to 4.4 u of it).
+    difference, largest = _operators(pair)
+    omega = float(np.max(pair.twin.omega[pair.twin.active_mask]))
+    scale = largest + 2.0 * abs(tables_e.beta1) * omega
+    assert difference <= 16 * UNIT_ROUNDOFF * scale, (difference, scale)
     # The launch: each grid's own realisation of the pulses, mapped, and its energy.
     launch_f, launch_e = pair.launches
     rounding = 64 * fft_bound(pair.field.n_t)
@@ -459,26 +555,74 @@ def _assert_premises(pair: Pair) -> None:
     assert _edge_amplitude(launch_e, pair.twin, envelope_problem) <= 1e-8
 
 
+STAGE_ROUNDINGS = 32
+"""Unit roundoffs a stage adds relative to the state, outside its source: the two
+phase factors of the interaction picture (a complex product each, 4 u) and the
+tableau's sum of up to seven terms (7 u), 15 u, doubled and rounded up."""
+
+STAGE_WEIGHT = 2.0
+"""The default tableau's sum of ``|b_i|`` (1.65), rounded up: how much of the stages'
+source rounding reaches a step."""
+
+WINDOW_AGREEMENT = 0.1
+"""How far the twins' window parts of the source may differ, relative to the part.
+
+The window multiplies the polarisation on each grid's own fine samples, so the
+parts differ by what aliases differently (measured 1e-5 to 6e-3 of the part over
+the cases and planes). A window missing on one grid makes the ratio 1, one squared
+or moved by one fine sample 0.28 or more.
+"""
+
+
+def _operators(pair: Pair) -> tuple[float, float]:
+    """The largest difference of the twins' linear phases and the largest phase, 1/m.
+
+    Each grid builds ``k_z - beta_1 omega`` on its own frequency axis (``k d_omega``
+    against ``omega0 + j d_omega``), so the two differ by that difference's rounding.
+    """
+    phi_f, active = _shared(np.asarray(pair.problems[0].linear.phi_constant), pair)
+    phi_e = np.asarray(pair.problems[1].linear.phi_constant)[..., active]
+    return float(np.max(np.abs(phi_f - phi_e))), float(np.max(np.abs(phi_e)))
+
+
 def _tolerances(pair: Pair) -> tuple[list[float], dict[str, float]]:
     """Each plane's tolerance relative to ``max |state|``, and the terms behind it.
 
-    The rounding (``envelope_grids.parity_tolerance`` without its calibrated collar
-    term): per stage four transforms of the field grid's ``n_to`` samples and 200 EPS
-    of products, maps and projection, ``2 (4 512 ceil(log2 n_to) + 200)`` = 37 264
-    unit roundoffs for ``n_to`` = 432 or 324; times 7 stages and the steps to the
-    plane; times the growth ``exp(L z)``, ``L = 3 (phi_Kerr + Gamma_SHG) / length``
-    (a stated assumption, from the Kerr phase and the harmonic's amplitude share
-    over the run). After 8 steps: 8 x 7 x 37 264 x 1.11e-16 = 2.3e-10 times the
-    growth (16 steps: 4.6e-10).
+    The twins' states part by roundings of three kinds, each from a count or from
+    the tables and none from the departure:
 
-    The window's term, derived: each grid's source is its source with the window set
-    to one plus the window's part ``D``. With the window one the twins' sources agree
-    to the rounding counted above, so the windowed ones differ by that and by
-    ``D_f - D_e`` (the field's mapped), read from the pass on each plane's pair of
-    states. Over a distance ``z`` it adds at most ``growth z max |D_f - D_e|``, the
-    largest over the planes up to ``z``: a stated assumption that a step's stages
-    hold no more collar content than the planes at its ends (it grows smoothly
-    over the run, as the light cut at the band's edges accumulates).
+    - **The operators.** The twins' linear phases differ by ``d_phi`` (the tables'
+      own difference, :func:`_operators`; 1e-8 to 3e-8 1/m, about ``u |k_z|``),
+      and each product ``phi z`` rounds by ``u |phi| z``: over a distance ``z`` the
+      states part by at most ``z (d_phi + 2 u max |phi|)``. This is the floor the
+      runs show: each case's departure is that of the same pair run without the
+      nonlinear terms, to three digits.
+    - **The stages.** :data:`STAGE_ROUNDINGS` unit roundoffs per stage.
+    - **The source.** Four transforms of the field grid's ``n_to`` samples and 200
+      roundings of products, maps and projection per evaluation, ``2 (4 512
+      ceil(log2 n_to) + 200)`` = 37 264 unit roundoffs for ``n_to`` = 432 or 324,
+      relative to the source. The source enters the state times the step, so over
+      ``z`` this adds that count times ``z max |source| / max |state|`` (read from
+      the field pass on the field run's planes, the reference) times
+      :data:`STAGE_WEIGHT`.
+
+    This differs from ``envelope_grids.parity_tolerance``, which charges the
+    transform count against the state on every stage: the source moves the state by
+    only 1e-2 to 0.3 of its magnitude over a run, and the linear part of a stage
+    holds no transform (the operator is diagonal in the stored basis), so that
+    budget is 200 to 400 times this one and would admit a relative error of 1e-9 in
+    the envelope source.
+
+    All three grow by ``exp(L z)``, ``L = 3 (phi_Kerr + Gamma_SHG) / length`` (a
+    stated assumption, from the Kerr phase and the harmonic's amplitude share).
+
+    The window's term: each grid's source is its source with the window set to one
+    plus the window's part ``D``; the twins' parts differ by ``D_f - D_e`` (the
+    field's mapped), read from the pass on each plane's pair of states, and over
+    ``z`` that adds at most ``growth z max |D_f - D_e|``, a stated assumption that a
+    step's stages hold no more collar content than the planes at its ends. The two
+    parts are asserted to agree within :data:`WINDOW_AGREEMENT`, so that the term
+    cannot grow to a window that one grid lacks or misplaces.
     """
     phi = _kerr_phase(pair)
     # The harmonic's amplitude share: what the run moves above 1.5 omega(800 nm)
@@ -489,7 +633,9 @@ def _tolerances(pair: Pair) -> tuple[list[float], dict[str, float]]:
     )
     lipschitz = 3.0 * (phi + gamma) / pair.case.length
     step = pair.case.length / pair.case.steps
-    tolerances, window = [], 0.0
+    difference, largest = _operators(pair)
+    operations = 2 * (4 * 512 * math.ceil(math.log2(pair.field.n_to)) + 200)
+    tolerances, window, source, agreement = [], 0.0, 0.0, 0.0
     for index, ((_, state_f), (_, state_e)) in enumerate(
         zip(pair.runs[0], pair.runs[1], strict=True)
     ):
@@ -499,23 +645,42 @@ def _tolerances(pair: Pair) -> tuple[list[float], dict[str, float]]:
             _window_part(pair.problems[0], state_f), pair.field, pair.twin
         )
         part_e = _window_part(pair.problems[1], state_e)
-        window = max(window, float(np.max(np.abs(part_f - part_e))) / scale)
-        rounding = parity_tolerance(
-            pair.field,
-            steps=index + 1,
-            stages=pair.stages,
-            lipschitz=lipschitz,
-            length=z,
-            r_collar=0.0,
+        apart = float(np.max(np.abs(part_f - part_e)))
+        part = float(np.max(np.abs(part_f)))
+        agreement = max(agreement, apart / part if part > 0.0 else math.inf)
+        window = max(window, apart / scale)
+        source = max(
+            source,
+            float(np.max(np.abs(_source(pair.problems[0], state_f))))
+            / float(np.max(np.abs(state_f))),
         )
-        tolerances.append(rounding + propagation_growth(lipschitz, z) * z * window)
-    terms = {"phi": phi, "gamma": gamma, "window": window * pair.case.length}
+        rounding = (
+            z * (difference + 2.0 * UNIT_ROUNDOFF * largest)
+            + step_budget(STAGE_ROUNDINGS, (index + 1) * pair.stages)
+            + step_budget(operations * STAGE_WEIGHT * z * source, 1)
+        )
+        tolerances.append(propagation_growth(lipschitz, z) * (rounding + z * window))
+    terms = {
+        "phi": phi,
+        "gamma": gamma,
+        "growth": propagation_growth(lipschitz, pair.case.length),
+        "operators": pair.case.length * (difference + 2.0 * UNIT_ROUNDOFF * largest),
+        "stages": step_budget(STAGE_ROUNDINGS, pair.case.steps * pair.stages),
+        "source": step_budget(operations * STAGE_WEIGHT * pair.case.length * source, 1),
+        "window": window * pair.case.length,
+        "agreement": agreement,
+        "difference": difference,
+    }
+    # Premise: the window acts alike on the twins.
+    assert agreement <= WINDOW_AGREEMENT, ", ".join(
+        f"{name} {value:.3e}" for name, value in terms.items()
+    )
     return tolerances, terms
 
 
 def _assert_parity(pair: Pair) -> list[float]:
     tolerances, _ = _tolerances(pair)
-    assert tolerances[-1] <= 1e-9, tolerances[-1]
+    assert tolerances[-1] <= 2e-10, tolerances[-1]
     departures = []
     for tolerance, (event_f, state_f), (event_e, state_e) in zip(
         tolerances, pair.runs[0], pair.runs[1], strict=True
@@ -547,9 +712,10 @@ def test_v_p1_shared_lattice_plane_wave(m):
     # at 0.4 rad, where o + o -> e is mismatched (|dk| = 2.9e5 1/m, so the harmonic
     # rises to 9.4e-5 of the energy and falls once over the length; Kerr phase
     # 0.016 rad). Measured at the end: 3.3e-14 (m = 48) and 3.7e-14 (m = 49) of the
-    # state, against 2.5e-10 (window term 4e-17). The tolerance is the operation
-    # count's worst case, about 7000 times the departure: the measured floor is the
-    # linear propagator's rounding, of the same size as these departures.
+    # state, against 1.1e-12 and 8.4e-13 (window term 4e-17); the smallest margin
+    # over the planes is 24 and 16, at the first. The departure is the linear
+    # propagator's rounding: the same pair run without the nonlinear terms departs
+    # by the same amount.
     pair = _pair(f"plane_wave_{m}")
     _assert_premises(pair)
     # Premises: both terms act, far above the tolerance.
@@ -562,8 +728,8 @@ def test_v_p1_shared_lattice_plane_wave(m):
 def test_v_p1_shared_lattice_line():
     # V-P1 on a 16-sample line, m = 49, 75 um waist: the columns' operator, the
     # transverse transforms and the column weights enter. Measured at the end:
-    # 6.3e-14 of the state against 2.4e-10 (harmonic 3.3e-5 of the energy at most,
-    # Kerr phase 4.7e-3 rad).
+    # 6.3e-14 of the state against 7.0e-13 (harmonic 3.3e-5 of the energy at most,
+    # Kerr phase 4.7e-3 rad); the smallest margin is 9.3, at the first plane.
     pair = _pair("line")
     _assert_premises(pair)
     assert _kerr_phase(pair) >= 1e-3
@@ -595,7 +761,8 @@ def test_v_p1_shared_lattice_back_conversion():
     departures = _assert_parity(pair)
     # Parity at every plane, the middle and the end among them. Measured: harmonic
     # 1.7e-4 of the energy at the middle and 7.1e-6 at the end; departures 1.1e-13
-    # (middle) and 2.1e-13 (end) against 2.7e-10 and 5.3e-10.
+    # (middle) and 2.1e-13 (end) against 8.1e-13 and 1.7e-12; the smallest margin is
+    # 7.6, at the fourth plane.
     assert len(departures) == pair.case.steps
 
 
@@ -620,7 +787,7 @@ def test_v_p1_shared_lattice_kerr_groups(groups):
     if groups == "formed":
         # Premise: the groups move the in-band source by far more than the
         # tolerance over the run (measured 2.5e-3 of the state over the length, the
-        # tolerance 3.0e-10). Measured departure at the end 6.2e-14.
+        # tolerance 1.1e-12). Measured departure at the end 6.2e-14.
         launch = pair.launches[1]
         formed = _source(pair.problems[1], launch)
         dropped = _source(_with_harmonics(pair.problems[1], False), launch)
@@ -633,14 +800,39 @@ def test_v_p1_shared_lattice_kerr_groups(groups):
     # Skipped: the quadratic products of the narrow band (near zero and near twice
     # the band) all lie off it, so the Kerr term carries the case; its phase is the
     # premise above (0.013 rad). Measured departure at the end 2.5e-15 against
-    # 2.4e-10.
+    # 5.7e-13.
+    _assert_parity(pair)
+
+
+@pytest.mark.medium
+def test_v_p1_shared_lattice_strong_conversion():
+    # V-P1 where both terms are strong: the dispersive crystal (test values) cut for
+    # type I phase matching at 800 nm, 10 fs, 100 um, 8 fixed steps, m = 49. The
+    # harmonic takes 2.8 % of the energy, so the pump is depleted and the
+    # difference-frequency term acts back on it at first order; the Kerr phase is
+    # 0.15 rad; both branches' operators are dispersive (|phi| L = 460 rad) and the
+    # harmonic walks off the pump in time. The generated light reaches the temporal
+    # collar (7e-3 of the peak amplitude at the end), so the window's part of the
+    # source is 6e-8 of the state over the length and the twins' parts agree to
+    # 6e-4 of it: the one case in which the window acts above the rounding, and
+    # alike on the two grids. Measured at the end: 1.3e-12 of the state (3.0e-13
+    # with the window set to one on both grids, the linear run's departure) against
+    # 1.1e-10 (operators 2.3e-12, stages 2e-13, source 1.8e-12, window 3.8e-11,
+    # all grown by 2.6); the smallest margin over the planes is 17, at the first.
+    pair = _pair("strong")
+    assert abs(_mismatch(_matched_angle(), "dispersive")) * pair.case.length <= 1e-6
+    _assert_premises(pair)
+    share = _harmonic_share(pair.runs[0][-1][1], pair)
+    phase = _kerr_phase(pair)
+    assert 1e-2 <= share <= 0.2, share
+    assert 0.05 <= phase <= 0.3, phase
     _assert_parity(pair)
 
 
 @pytest.mark.slow
 def test_v_p1_shared_lattice_cartesian():
     # V-P1 on an 8 x 8 Cartesian grid, m = 49, 200 um waist. Measured at the end:
-    # 3.7e-14 of the state against 2.4e-10.
+    # 3.7e-14 of the state against 8.0e-13; the smallest margin is 16.
     pair = _pair("cartesian")
     _assert_premises(pair)
     assert _kerr_phase(pair) >= 1e-3

@@ -23,23 +23,32 @@ and an envelope grid forms only by these terms; their references here:
   ``3 w`` band's ``-3/4`` (the third-harmonic group), and with the ``w`` band's
   third-harmonic product removed the total is ``+3/4``. The total alone holds for any
   conservative pass, an empty one included, and the self group alone is
-  conservative: the halves are what see a group missing.
+  conservative: the halves are what see a group missing. Each half also equals the
+  field pass's on the same state, to rounding. The sums are homogeneous of degree
+  zero in the state, so they cannot see a wrong factor in the state's map; V-K3 and
+  V-P1's launch premise do.
 - **V-K3.** A fundamental at absolute bin 66 and its second harmonic at bin 132 on
   the 410 to 2300 nm band (absolute bins 18 to 211, so ``3 l <= h`` and both
   ``+/- 2 omega0`` groups land on the band), 10 fs pulses, the Kerr term alone. The
   envelope run, 8 fixed steps, equals the map of the field run, whose real cores form
   every group without a switch, on every active bin, to a derived rounding budget;
   the doubly conjugated group carries a stated share of the admitted polarisation,
-  so that a pass without it, or with the groups skipped, departs by far more.
+  so that a pass without it, or with the groups skipped, departs by far more. V-K3
+  is scalar (one branch, ``d = 0``): the vector structure of ``G`` is invisible to
+  it and to V-K2, and V-P1's first form (``test_crystal_parity.py``) carries it
+  through the cross-polarised harmonic.
 
 Neither comparison involves a temporal absorber: the envelope absorber term is the
 rotating-wave form of the field grid's (section 6.5), which differs from it by a
 conjugate coupling of the field in the collar, a term that is not rounding. The V-K3
-envelope grid is therefore assembled without one (``unqualified_envelope``); both
-runs keep the temporal window, and the field in the collar enters the tolerance.
+envelope grid is therefore assembled without one (``unqualified_envelope``). Both
+V-K3 runs keep the temporal window: the light the run generates rings into the
+collar (1.5e-3 of the field's largest value there after 100 um), the window changes
+each run by 2.6e-9 of the state, and the twins' window parts of the source, which
+alias differently on their different fine grids, are asserted to agree to a tenth
+of the part, their difference entering the tolerance.
 """
 
-import dataclasses
 import functools
 import math
 
@@ -60,7 +69,8 @@ from backends.test_crystal_kerr import (
     _pair_grid,
     _pair_run,
 )
-from bounds import fft_bound
+from backends.test_crystal_parity import WINDOW_AGREEMENT, _window_part
+from bounds import fft_bound, propagation_growth
 from builders import biaxial_medium
 from envelope_grids import active_bins, parity_tolerance, state_map, twin_envelope_grid
 from sessions.executors import IDENTITY
@@ -249,6 +259,7 @@ def _balance(
     }
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("plane", ["launch", "end"])
 def test_v_k2_pairing_through_the_envelope_pass(plane):
     # 0.4 s for the shared field run (test_crystal_kerr.py), then 0.1 s.
@@ -271,7 +282,7 @@ def test_v_k2_pairing_through_the_envelope_pass(plane):
     for tone in (_PAIR_OMEGA, 3.0 * _PAIR_OMEGA):
         assert bins[0] < tone / grid.d_omega < bins[-1]
 
-    _, output = _pair_run(16)
+    simulation, output = _pair_run(16)
     lab_f = branch_amplitudes(
         output, 0.0 if plane == "launch" else LENGTH, convention="kernel"
     )
@@ -285,7 +296,11 @@ def test_v_k2_pairing_through_the_envelope_pass(plane):
 
     found = _balance(spectrum, polarisation, grid)
     # (i) The full cubic: zero to the rounding of one transform pair, as on the field
-    # grid. Measured 2.8e-17 (launch) and 0 (end) of the magnitudes.
+    # grid. Measured 2.8e-17 of the magnitudes at the launch; at the end the sum
+    # rounds to 0. That zero is an accident of the rounding, not an identity: at
+    # this magnitude the terms are multiples of 2^28 (the launch's sum is 3 x 2^28
+    # against a magnitude of 2.9e25), so a sum below the last bit kept lands on 0;
+    # the bound is what is asserted.
     assert abs(found["total"]) <= fft_bound(grid.n_to) * found["magnitude"], found
     # (ii) The w band's third-harmonic product removed: +3/4 with the bandwidth term
     # to rounding, and within the bandwidth term's triangle bound without it.
@@ -295,16 +310,50 @@ def test_v_k2_pairing_through_the_envelope_pass(plane):
     assert abs(found["ratio"] - 0.75 - found["correction"]) <= found["rounding"], found
     assert abs(found["ratio"] - 0.75) <= found["bound"] < 1e-2, found
     # (iii) The halves, read off the envelope pass's polarisation: +3/4 on the w band
-    # (the doubly conjugated group's), -3/4 on the 3 w band (the third harmonic's),
-    # each within the bandwidth bound, a guard as on the field grid (measured
-    # +/-0.75000000 and +/-0.75003993). Each half pins one group: without the
-    # doubly conjugated group the w band's half is 0 (half the group, +3/8; its sign
-    # flipped, -3/4), without the third harmonic the 3 w band's half is 0. A pass
-    # that skips both groups is conservative and passes (i) and (ii) (its total is
-    # zero, and the removed product the test forms itself gives +3/4): the halves,
-    # 0 and 0, are what fail it.
+    # (the doubly conjugated group's), -3/4 on the 3 w band (the third harmonic's).
+    # Each half pins one group: without the doubly conjugated group the w band's
+    # half is 0 (half the group, +3/8; its sign flipped, -3/4), without the third
+    # harmonic the 3 w band's half is 0. A pass that skips both groups is
+    # conservative and passes (i) and (ii) (its total is zero, and the removed
+    # product the test forms itself gives +3/4): the halves, 0 and 0, are what fail
+    # it. Against 3/4 they are held to a physical estimate, not a derived bound:
+    # they carry bandwidth terms of the cube's size, the cube's own (the ratio's
+    # correction above) and the cross-phase exchange between the bands, which
+    # vanishes only for stationary envelopes, so the cube's triangle bound is taken
+    # as the size of such a term (4.3e-3 at the launch, 7.1e-3 at the end; measured
+    # |half -+ 3/4| 0 and 4.0e-5), as on the field grid.
     assert abs(found["fundamental"] - 0.75) <= found["bound"], found
     assert abs(found["harmonic"] + 0.75) <= found["bound"], found
+    # (iv) The halves against the field pass's on the same state, derived: the
+    # spectrum maps with 2 (n_te / n_tf) (-1)^m and the raw polarisation with
+    # 2 (n_to,e / n_to,f) (-1)^m, so each band's sum of w Im(X^* . Y) is the field
+    # grid's times 4 n_te n_to,e / (n_tf n_to,f), to the rounding of each grid's
+    # transform pair on its magnitudes. The field pass forms every group of the real
+    # cube without a switch, so this holds each carrier group's factor to rounding:
+    # measured 3e-17 to 1e-16 of the magnitudes, against 2.8e-12, with each half
+    # 0.07 to 0.13 of them, so a relative error above about 4e-11 in either
+    # group's factor fails here.
+    field_problem = simulation.translate()
+    field_tables = crystal_tables_of(field_problem.route)
+    assert field_tables is not None
+    spectrum_f = np.einsum("ckjb,cjb->kcb", field_tables.field_map, lab_f)[:, 0]
+    polarisation_f = CrystalPass(field_problem, node_chunk=1).polarisation(lab_f)[:, 0]
+    omega_f = np.asarray(field_grid.omega)
+    factor = 4.0 * grid.n_t * grid.n_to / (field_grid.n_t * field_grid.n_to)
+    terms_f = factor * omega_f * np.imag(np.conj(spectrum_f) * polarisation_f)
+    terms_e = np.asarray(grid.omega) * np.imag(np.conj(spectrum) * polarisation)
+    magnitude_f = factor * float(
+        np.sum(omega_f * np.abs(spectrum_f) * np.abs(polarisation_f))
+    )
+    rounding = (fft_bound(grid.n_to) + fft_bound(field_grid.n_to)) * (
+        found["magnitude"] + magnitude_f
+    )
+    for lower in (True, False):
+        band_f = (omega_f < 2.0 * _PAIR_OMEGA) == lower
+        band_e = (np.asarray(grid.omega) < 2.0 * _PAIR_OMEGA) == lower
+        half_f = float(np.sum(terms_f[:, band_f]))
+        half_e = float(np.sum(terms_e[:, band_e]))
+        assert abs(half_e - half_f) <= rounding, (lower, half_e, half_f, rounding)
 
 
 # --- V-K3 ----------------------------------------------------------------------------
@@ -382,12 +431,13 @@ def _vk3_problem(grid: FieldGrid | EnvelopeGrid) -> Translation:
 def _vk3_translation(m: int | None) -> Translation:
     """The Kerr crystal (d = 0) on `grid`, the launch mapped onto it, no absorber.
 
-    The temporal window is set to one. With the window on, the twins sample its
+    The temporal window is kept, as a user's run keeps it. The twins sample its
     product with the polarisation on different fine grids, which is not a rounding:
     the run's products are cut at the band's edges and ring into the collar (1.5e-3
-    of the field's largest value there after 100 um). With the window one and no
-    absorber the two runs differ by rounding alone. The envelope pass's window is
-    tested against a pointwise real-field oracle in ``test_crystal_envelope_pass.py``.
+    of the field's largest value there after 100 um), so the tolerance carries the
+    difference of the twins' window parts (:func:`_vk3_window`). The envelope pass's
+    window is also tested against a pointwise real-field oracle in
+    ``test_crystal_envelope_pass.py``.
     """
     grid = VK3_GRID if m is None else _vk3_twin(m)
     launch = np.where(_vk3_admitted()[:, None, :], _vk3_launch(), 0.0)
@@ -402,10 +452,7 @@ def _vk3_translation(m: int | None) -> Translation:
         steps=VK3_STEPS,
         unqualified_envelope=True,
     )
-    grids = problem.grids
-    window = np.ones_like(grids.t_window_fine)
-    grids = dataclasses.replace(grids, t_window_fine=window)
-    return Translation(dataclasses.replace(problem, grids=grids), request)
+    return Translation(problem, request)
 
 
 def _run(grid: FieldGrid | EnvelopeGrid) -> np.ndarray:
@@ -419,6 +466,45 @@ def _vk3_field_run() -> np.ndarray:
     end = _run(VK3_GRID)
     end.setflags(write=False)
     return end
+
+
+@functools.cache
+def _vk3_envelope_run(m: int) -> np.ndarray:
+    """The envelope run's end, as the tolerance reads it (the code under test)."""
+    end = _run(_vk3_twin(m))
+    end.setflags(write=False)
+    return end
+
+
+def _vk3_window(m: int) -> tuple[float, float]:
+    """The twins' window parts of the source: their difference and their agreement.
+
+    Each grid's source is its source with the window set to one plus the window's
+    part ``D`` (``test_crystal_parity._window_part``); the parts differ by
+    ``D_f - D_e`` (the field's mapped), read at the launch and the end. Returned:
+    the largest ``|D_f - D_e|`` relative to the state, per metre, and relative to
+    ``|D_f|``. Reading two planes is a stated assumption: the collar's content is
+    generated light that accumulates over the run, so the end holds the most.
+    """
+    grid = _vk3_twin(m)
+    field_problem = _vk3_problem(VK3_GRID).problem
+    envelope_problem = _vk3_problem(grid).problem
+    states = (
+        (field_problem.initial.field0, envelope_problem.initial.field0),
+        (_vk3_field_run(), _vk3_envelope_run(m)),
+    )
+    apart, agreement = 0.0, 0.0
+    for state_f, state_e in states:
+        part_f = state_map(_window_part(field_problem, state_f), VK3_GRID, grid)
+        part_e = _window_part(envelope_problem, state_e)
+        difference = float(np.max(np.abs(part_f - part_e)))
+        apart = max(apart, difference / float(np.max(np.abs(state_e))))
+        # At the launch the window's part is exactly zero on both (the pulses'
+        # products vanish in the collar to below the smallest double).
+        part = float(np.max(np.abs(part_f)))
+        if part > 0.0 or difference > 0.0:
+            agreement = max(agreement, difference / part if part > 0.0 else math.inf)
+    return apart, agreement
 
 
 def _vk3_share(m: int) -> float:
@@ -458,20 +544,29 @@ def _vk3_phase() -> float:
 
 
 def _vk3_tolerance(m: int) -> tuple[float, float, float]:
-    """``parity_tolerance`` of the pair, the share and the phase."""
+    """``parity_tolerance`` of the pair with the window's term, the share, the phase.
+
+    The window's term is ``growth L max |D_f - D_e|`` (:func:`_vk3_window`), the
+    twins' window parts being asserted to agree within ``WINDOW_AGREEMENT`` of the
+    part, so that it cannot grow to a window that one grid lacks or misplaces.
+    """
     share, phase = _vk3_share(m), _vk3_phase()
     # The growth's rate: three times the largest nonlinear phase per length; the
     # fundamental's phase with the harmonic's cross-phase (twice its intensity, a
     # quarter of the fundamental's) is 1.5 times its self-phase, an upper estimate.
-    tolerance = parity_tolerance(
+    lipschitz = 3.0 * 1.5 * phase / LENGTH
+    rounding = parity_tolerance(
         VK3_GRID,
         steps=VK3_STEPS,
         stages=VK3_STAGES,
-        lipschitz=3.0 * 1.5 * phase / LENGTH,
+        lipschitz=lipschitz,
         length=LENGTH,
-        r_collar=0.0,  # no absorber, and the window is one on both grids
+        r_collar=0.0,  # no absorber; the window's term is added below
     )
-    return tolerance, share, phase
+    apart, agreement = _vk3_window(m)
+    assert agreement <= WINDOW_AGREEMENT, (apart, agreement)
+    window = propagation_growth(lipschitz, LENGTH) * LENGTH * apart
+    return rounding + window, share, phase
 
 
 def _vk3_departure(m: int) -> float:
@@ -521,7 +616,10 @@ def test_v_k3_doubly_conjugated_products_on_the_mask():
     margin = 1e-5 * share * phase / tolerance
     assert margin >= 1.0, (tolerance, share, phase, margin)
     # Measured 1.8e-13 against a tolerance of 6.3e-10 (2.8e-10 of rounding grown by
-    # exp(3 x 1.5 x 0.179) = 2.24); the margin is 104.
+    # exp(3 x 1.5 x 0.179) = 2.24, and the window's term, 4e-16); the margin is 104.
+    # The window's part of the source is 9.5e-9 of the state over the length at the
+    # end (zero at the launch), and the twins' parts agree to 2e-8 of it: a window
+    # missing, squared or moved on one grid fails the premise in _vk3_tolerance.
     departure = _vk3_departure(m)
     assert departure <= tolerance, (departure, tolerance, share, phase, margin)
 
