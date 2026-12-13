@@ -275,12 +275,13 @@ source, the part on the mask does instead, about 0.9 of the total. Only $r_2$, t
 in-band part off the mask over the part on it, reads the mask; it is identically zero on
 a plane wave. The warning reads
 $r_2$ at every saved plane once a level is stated, even when `mask_shares` is not asked
-for. Nothing stops a run on it. The ratios below and above the band are not comparable
-between a field grid and an [envelope grid](#envelope-grids): each counts what its own
-fine time grid holds, and products beyond it fold differently on the two kinds, so on
-twin grids whose states agree to 1e-12 the ratio above the band read 0.4329 on the
-field grid against 0.2346 on the envelope grid (χ⁽²⁾, a 40 fs pulse at 1030 nm). $r_2$
-does not depend on this.
+for. Nothing stops a run on it. The ratios below and above the band, and the on-mask
+share of the total, count only what the run's fine time grid holds: a product beyond it
+folds, on an [envelope grid](#envelope-grids) from above the window to below zero
+frequency, where it is not counted, and on a field grid onto other bins. They therefore
+depend on `n_to`: two grids of either kind with different fine sizes can report
+different shares for the same state, and grids whose fine grids both hold the products
+report the same shares. $r_2$ does not depend on this.
 
 ### What has been measured
 

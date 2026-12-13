@@ -511,12 +511,11 @@ name, each reason saying what the envelope grid does not form or account for, wi
 grid kind (`crystal_refusal(names, kind, grid_kind)`, which raises `GridError` for a grid
 kind other than `"field"` or `"envelope"`); a field grid forms them. The default statistics on an envelope grid are `energy`,
 `branch_energy`, `mask_shares` and `product_margin_share`. `mask_shares` sorts the fine
-spectrum by absolute frequency, so its classes mean what they mean on a field grid,
-but its ratios below and above the band are not comparable between the two kinds: each
-counts what its own fine time grid holds, and products beyond it fold differently (on
-twin grids whose states agree to 1e-12, the ratio above the band read 0.4329 on the
-field grid against 0.2346 on the envelope grid, with χ⁽²⁾); the in-band ratio $r_2$ does
-not depend on this. Where the Kerr term's groups at twice the carrier are skipped (a
+spectrum by absolute frequency, so its classes mean what they mean on a field grid.
+On either kind its ratios below and above the band count only what the fine time grid
+holds, so they depend on `n_to`: grids with different fine sizes can report different
+shares for the same state, and fine grids that both hold the products report the same
+shares; the in-band ratio $r_2$ does not depend on this. Where the Kerr term's groups at twice the carrier are skipped (a
 band under a factor of 3), its share above the band leaves out the third harmonic, and
 where the doubly conjugated group reaches above zero frequency its share below the band
 leaves out that group's part ([envelope grids](../free-space/crystals.md#the-kerr-terms-carrier-groups)).

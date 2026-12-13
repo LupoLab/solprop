@@ -8645,9 +8645,10 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   and a crop index equal to those offsets modulo `n_to`. It also compares the carrier's
   values with $e^{+i\omega_0t_n}$ on the fine axis, built from integers on the lattice
   and in floating point off it, within $8\epsilon(1+\pi|\mu|)$, $\mu$ the carrier in
-  lattice bins, so that a conjugated carrier or another bin's is refused; two correct
-  constructions differ by 6.3 to 10.6 times less than the bound on bins 40, 41, 480 and
-  512.
+  lattice bins, so that a conjugated carrier or another bin's is refused. Two correct
+  constructions differ by at most half the bound in the derivation's worst case; on
+  bins 40, 41, 480 and 512 by 6.3 to 10.6 times less than the bound, and over 6450 real grids
+  (6000 of them moved, on bins 2 to 42 790) by at most 0.41 of it, a margin of about 2.5.
 - **The launch.** `crystal_launch_state` realises a launch on an envelope grid with that
   grid's energy weights, and carries a waist placed by `propz` at each sample's absolute
   frequency.
@@ -8942,8 +8943,10 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   `absorber` at its default, or pass `solprop.boundaries.absorber(grid)`) do not work on
   such a grid. The driver now asks the boundaries module's own test first and refuses
   the grid, naming a longer time window: a 90 fs window at the same band holds a
-  temporal absorber. A larger `collar_fraction` is not named: at 0.15 the grid's
-  spectral collar fails instead.
+  temporal absorber. A larger `collar_fraction` is not named: it is not monotone (0.12
+  and 0.15 fail on the grid's spectral collar, 0.2 and 0.3 are admitted), and neither
+  is a window a few per cent longer (63 and 66 fs fail the same way; 70, 80, 90 and
+  120 fs are admitted).
 - **The refused statistics agree with their field twins too.** `analytic_flux` agrees to
   5.6e-16 and a line's on-axis spectrum to 2.2e-10, so the eleven refusals of choice 9
   are a choice of scope; the nine admitted agree with their twins to 5.7e-16 and with the
@@ -8994,16 +8997,18 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   conjugated group's part at bins 0 to $h-2l$ (the group spans $-(2h-l)$ to $h-2l$);
   on the report's test band that is 16 bins. The report names both; the in-band shares
   and the warning are unaffected.
-- **The shares below and above the band are not comparable between grid kinds.** As
-  the pass's docstring says, each kind counts what its own fine window holds, and
-  products beyond that window fold differently: on an envelope grid from above it to
-  below zero frequency, where they are not counted, and on a field grid onto other bins.
-  On a field grid and its envelope twin (one window and lattice; plane wave, 200 µm of
-  crystal, a 40 fs pulse at 1030 nm, χ⁽²⁾), whose states agree to 1e-12,
-  `mask_shares[1]` (the part above the band over the part on the mask) reads 0.4329 on
-  the field grid against 0.2346 on the envelope grid; the difference was not attributed
-  term by term. The in-band ratio, which the warning reads, does not depend on the
-  folding.
+- **The shares below and above the band depend on the fine grid's extent.** As the
+  pass's docstring says, each grid counts what its own fine window holds, and products
+  beyond it fold: on an envelope grid from above the window to below zero frequency,
+  where they are not counted, and on a field grid onto other bins. On a field grid
+  (`n_to` 2048) and its envelope twin with the least `n_to` of the quadratic rule (872;
+  plane wave, 200 µm of crystal, a 40 fs pulse at 1030 nm, χ⁽²⁾), whose states agree to
+  1e-12, `mask_shares[1]` (the part above the band over the part on the mask) reads
+  0.4329 against 0.2346: the band ends at bin 375, its sum-frequency products reach bin
+  750, and the twin's window ends at bin 594. With the twin's `n_to` at 1744 or more
+  both read 0.4329, and the on-mask share of the total 0.3634 on both (0.3916 on the
+  least twin). Equal shares on twins are what the pass's tests pin. The in-band ratio,
+  which the warning reads, does not depend on the folding.
 - **The energy the other routes' envelope Kerr response gains with `thg=True`.** What is
   documented: the response forms $\tfrac c4(3|A|^2+e^{2i\omega_0t}A^2)A$ and nothing at
   $e^{-2i\omega_0t}$, so Appendix C.1's doubly conjugated group is left out; Part I
