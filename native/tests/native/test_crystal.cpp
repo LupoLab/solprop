@@ -1324,8 +1324,7 @@ TEST(Crystal, TheAbsorberTermWithATailChunkIsTheOneChunkTerm) {
       source.evaluate();
       return std::pair{term, read_scratch(source, chunked)};
     };
-    const auto [expected, unused] = run(problem);
-    static_cast<void>(unused);
+    const auto [expected, whole_scratch] = run(problem);
     const double scale = peak(expected);
     ASSERT_GT(scale, 0.0);
     const double bound =
@@ -1336,17 +1335,21 @@ TEST(Crystal, TheAbsorberTermWithATailChunkIsTheOneChunkTerm) {
     const auto [term, scratch] = run(chunked);
     const double deviation = max_deviation(term, expected);
     EXPECT_LE(deviation, bound * scale) << nodes << " nodes";
-    // The same node pass on a problem with no absorber.
-    auto plain = chunked;
-    plain.absorber = {};
-    plain.crystal.temporal_in_stage = false;
-    plain.crystal.node_rate.clear();
-    const auto clean = evaluated(plain, lab);
-    ASSERT_EQ(scratch.size(), clean.size());
-    for (std::size_t index = 0; index < clean.size(); ++index) {
-      ASSERT_EQ(scratch[index].real(), clean[index].real()) << index;
-      ASSERT_EQ(scratch[index].imag(), clean[index].imag()) << index;
-    }
+    // The same node pass on a problem with no absorber, at each chunk setting.
+    const auto keeps_its_bits = [&lab](const std::vector<Value>& after,
+                                       native::Problem plain) {
+      plain.absorber = {};
+      plain.crystal.temporal_in_stage = false;
+      plain.crystal.node_rate.clear();
+      const auto clean = evaluated(plain, lab);
+      ASSERT_EQ(after.size(), clean.size());
+      for (std::size_t index = 0; index < clean.size(); ++index) {
+        ASSERT_EQ(after[index].real(), clean[index].real()) << index;
+        ASSERT_EQ(after[index].imag(), clean[index].imag()) << index;
+      }
+    };
+    keeps_its_bits(whole_scratch, problem);
+    keeps_its_bits(scratch, chunked);
     std::cout << "[ measured ] tail chunk on " << nodes
               << " nodes: " << deviation / scale << " of the peak, bound " << bound
               << '\n';
@@ -1471,8 +1474,10 @@ TEST(Crystal, TheAbsorberFlagsAreTheProblems) {
 
 // Absorber volumes whose bytes overflow are refused by name before any allocation, by
 // the scratch's rule with two volumes more: here the three scratch volumes fit in a
-// size_t of bytes and the five do not. The absorbers' rates are refused by name when
-// the term could not read them.
+// size_t of bytes and the five do not. No assembled problem can reach the rule: the
+// workspace's checks need the field map and the other tables at their extents first,
+// real arrays of the same order, so the extents are set on a hand-built problem. The
+// absorbers' rates are refused by name when the term could not read them.
 TEST(Crystal, AbsorberVolumesTooLargeAreRefusedByName) {
   const Shape shape{.n_x = 3, .n_y = 2, .n_t = 8, .n_to = 16, .chunk = 4};
   auto huge = absorbing_problem(shape, varying_rate(16, 1.0), true, {});
@@ -1530,10 +1535,25 @@ TEST(Crystal, AbsorberVolumesTooLargeAreRefusedByName) {
   auto short_fine = base;
   short_fine.absorber.fine.pop_back();
   refused(short_fine, "in-stage temporal absorber needs an absorber.fine of n_to = 16");
+  // At its size but not finite: the text only the finiteness arm reaches (the size
+  // arm prints a count other than n_to).
+  auto nan_fine = base;
+  nan_fine.absorber.fine[3] = std::numeric_limits<double>::quiet_NaN();
+  refused(nan_fine, "in-stage temporal absorber needs an absorber.fine of n_to = 16 "
+                    "finite values, got 16");
   auto no_flag = base;
   no_flag.absorber.in_stage = false;
   refused(no_flag,
           "absorber term needs absorber.in_stage: crystal.temporal_in_stage = true");
+  // A collar alone without the in-stage flag: its volumes would not be allocated
+  // (nor under a split, which holds them) for the term to write.
+  std::vector<double> one_node(6, 0.0);
+  one_node[4] = 1.0;
+  auto collar_only = absorbing_problem(shape, {}, false, one_node);
+  collar_only.absorber.in_stage = false;
+  refused(collar_only, "absorber term needs absorber.in_stage: "
+                       "crystal.temporal_in_stage = false, a non-zero "
+                       "crystal.node_rate: yes");
 }
 
 } // namespace

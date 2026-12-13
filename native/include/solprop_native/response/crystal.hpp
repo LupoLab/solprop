@@ -65,8 +65,11 @@ inline constexpr std::size_t crystal_component_alignment = 4;
  * Refuse a crystal problem this pass cannot execute, naming the field and its value.
  *
  * Called by the constructor before any allocation: the group enabled on a field grid,
- * the transverse extents, the node chunk, the crop, the time window and the tables at
- * their extents, finite.
+ * the transverse extents, the node chunk, the bytes of the absorber volumes (under
+ * either absorber scheme), the crop, the time window and the tables at their extents,
+ * finite; and the in-stage absorbers' rates the constructor reads: `node_rate` empty or
+ * one finite value a node, an in-stage temporal absorber's `absorber.fine` of `n_to`
+ * finite values, and `absorber.in_stage` beside either in-stage absorber.
  */
 void require_crystal_source(const Problem& problem);
 
@@ -336,10 +339,13 @@ public:
   CrystalSource(CrystalSource&&) = delete;
   CrystalSource& operator=(CrystalSource&&) = delete;
 
-  /** Create the temporal pair (with the short last chunk's) and, for more than one
-      node, the transverse pair. On a device the transverse plans' work area allocated
-      here is not in `memory_ledger`: the caller counts it, so a workspace calls `plan`
-      inside its own device-growth window (as it does its other plans). */
+  /** Create the temporal pair (with the short last chunk's), for more than one node
+      the transverse pair, and last, with an in-stage temporal absorber, the absorber
+      term's own temporal pair over the leading two-branch rows (with the short last
+      chunk's). On a device the work areas allocated here (the transverse plans', and
+      a row plan's split rows) are not in `memory_ledger`: the caller counts them, so a
+      workspace calls `plan` inside its own device-growth window (as it does its other
+      plans). */
   void plan();
   /** The node pass on the scratch, in place. */
   void evaluate();
@@ -389,7 +395,9 @@ public:
 
   /** Persistent allocations made at construction, by row: `crystal_scratch`,
       `crystal_node_buffers`, `crystal_tables`; bytes. Plan-time memory (the plans and
-      a device's transverse work area) is not among them. */
+      a device's transverse work area) is not among them, and neither yet are the
+      absorber volumes and the absorbers' field factors, which have no row of their
+      own. */
   [[nodiscard]] std::map<std::string, std::size_t> memory_ledger() const;
   /** The same rows, all zero, for a problem that does not take the route. */
   [[nodiscard]] static std::map<std::string, std::size_t> empty_ledger();
