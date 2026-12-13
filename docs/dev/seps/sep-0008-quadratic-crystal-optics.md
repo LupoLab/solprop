@@ -1052,10 +1052,9 @@ $-\beta_1(\omega_3-\omega_1-\omega_2)=0$. A constant wavenumber $\beta_0$ does n
 property. Subtracting it from every $k_z$ changes $\Delta k$ by $+\beta_0$, which adds
 factors $e^{\pm i\beta_0z}$ to the quadratic source. That is a false mismatch.
 
-The frame that solprop uses with third-harmonic generation already subtracts only
-$\beta_1\omega$. The crystal route uses that frame on field grids and on envelope grids.
-The choice is declared as "this run mixes carriers", and is not borrowed from a flag named
-for third harmonics.
+The crystal route's operator subtracts $\beta_1\omega$ from every $k_z$, with no
+$\beta_0$, at each sample's absolute frequency, on field grids and on envelope grids alike
+(§6.4). It does not use the frame object of the other routes.
 
 **One frame for everything.** The frame is common to both branches and all frequencies.
 The difference between their group delays is physics, and the frame must not remove it.
@@ -1138,8 +1137,9 @@ of a term such as $A_jA_ke^{-i\omega_0t}$ jumps by $|A_jA_k|\,|1-e^{-i\omega_0T}
 The jump is in a product, so its size depends on the term. Let $r$ be the field at the
 window edge relative to its peak. The jump is then of order $r^2$ of the peak product for
 a quadratic term, and $r^3$ for the third-harmonic carrier term of the Kerr expansion.
-These sizes are derived, not yet measured: Phase 0 could not resolve the $r^3$ case, and
-Phase 2 measures the $r^2$ case. The jump is negligible for a pulse that vanishes at the
+These sizes are derived. Phase 0 could not resolve the $r^3$ case; Phase 2 measured the
+$r^2$ case (Part II, *Envelope grids*, *Measurements*); the $r^3$ case is not measured.
+The jump is negligible for a pulse that vanishes at the
 edges, and today's third-harmonic envelope runs live with it.
 
 Moving $\omega_0$ to the nearest commensurate value removes the jump, but it is not free:
@@ -1149,8 +1149,20 @@ temporal grid adds beyond the requested window) or an absorber, the run erred by
 amount of order $r$. With the grid's default collar and the route's default absorber, the
 part of the error that depends on the carrier fell below 4e-8 of the band's peak. The
 envelope route therefore requires a grid with a collar. Construction moves $\omega_0$ to
-the nearest commensurate value there, and refuses an envelope grid without a collar
+the nearest lattice bin, by at most half a bin (a tie to the even bin), and builds the run
+on the moved grid; the report prints the requested and used carrier and the shift, and
+the file stores them. The default frame and the launch stay at the requested carrier. An
+envelope grid needs a temporal collar of at least 0.1 of the realised window,
+$n_{to}\,dt_{\rm fine}$ (the fine grid's $n_{to}$ samples of spacing $dt_{\rm fine}$), on
+each side, the Phase 0 case's, and a temporal absorber; a
+periodic window (`collar_fraction=0`), which has no temporal collar, is refused by name
 (§5.5).
+
+**The temporal rules.** The fine envelope grid holds absolute bins modulo $n_{to}$. With
+$l$ and $h$ the active band's lowest and highest bins in units of $\delta\omega$, the
+products stay off the band if and only if $n_{to}>2h-l$ (χ⁽²⁾) and, with the Kerr term's
+carrier groups formed, $n_{to}>3h-l$. The quadratic rule applies whatever the tensor. Off
+the lattice the band's ends are not bins and the rules are necessary, not sufficient.
 
 #### 4.10 The isotropic Kerr term
 
@@ -1227,8 +1239,12 @@ $+3/4$ in scaled units, with no aliasing, absorber or stepper involved. The test
 pairing* (V-K2, §7) uses this case.
 
 Unlike the existing envelope Kerr response, the crystal route therefore has no
-third-harmonic switch. It always evaluates the positive-frequency part of the full real
-cubic, on field grids and on envelope grids. The carrier lattice of §4.9 applies to the
+third-harmonic switch. It evaluates the positive-frequency part of the full real cubic, on
+field grids and on envelope grids. On an envelope grid whose band spans less than a factor
+of 3 ($3l>h$ in absolute bins), the third-harmonic group and the doubly conjugated group
+lie wholly off the band and are skipped together; the construction report names each,
+and says that the mask diagnostic's share above the band then lacks the third harmonic.
+The carrier lattice of §4.9 applies to the
 $e^{\pm 2i\omega_0t}$ factors as well. A reduced interaction, with its own conservation and
 parity tests, is a follow-up.
 
@@ -1569,9 +1585,11 @@ reports the label and the root index.
 
 #### 5.5 What construction adjusts and what it refuses
 
-**Carrier lattice.** On an envelope grid with a collar, construction moves $\omega_0$ to
-the nearest commensurate value (§4.9) and reports the shift. An envelope grid without a
-collar is refused (§4.9; open question Q4, §12). When construction moves $\omega_0$, the
+**Carrier lattice.** On an envelope grid, construction moves $\omega_0$ to the nearest
+lattice bin, by at most half a bin (§4.9), and reports the shift. An envelope grid needs
+a temporal collar of at least 0.1 of the realised window on each side and a temporal
+absorber; a periodic window (`collar_fraction=0`) is refused by name (§4.9; open
+question Q4, §12). When construction moves $\omega_0$, the
 frame's reference frequency stays the physical carrier. The explicit reference of §4.8
 already ensures this on the crystal route, since it names its frequency rather than
 taking the grid's $\omega_0$. Taken at the moved $\omega_0$, the frame would delay every
@@ -1591,7 +1609,9 @@ frequency derivative of the reference group delay per length (s²/m).
 *Grid and launch*
 
 - a radial grid;
-- an envelope grid without a collar (§4.9);
+- an envelope grid with a temporal collar of less than 0.1 of the realised window on
+  either side, or without a temporal absorber; a periodic window (`collar_fraction=0`)
+  is refused by name (§4.9);
 - a launch whose share of its in-band norm off the sample mask or outside the product box
   exceeds the launch budget in force, the larger of the stated budget and the rounding
   share ($8\,n_{\rm columns}n_\omega\epsilon_{\rm mach}$, the share of its norm that the
@@ -1608,10 +1628,14 @@ frequency derivative of the reference group delay per length (s²/m).
 - a degeneracy of the forward roots in the domain, or a sign rule that would be ambiguous
   (§4.5, §6.3);
 - any response other than the χ⁽²⁾ tensor and the medium's isotropic Kerr term (Q5);
-- a third-harmonic switch on that term (§4.10);
 - the polarisation taper (§6.7);
 - any noise model (Q6);
-- the statistics, absorbers and options that §6.5 and §6.6 list as refused.
+- the statistics, absorbers and options that §6.5 and §6.6 list as refused, and on an
+  envelope grid the statistics and boundary checks that §6.5 lists for it.
+
+The route has no third-harmonic switch to refuse (§4.10). On an envelope grid the Kerr
+term's carrier groups are formed or skipped by the band's span, and `thg=True` on the grid
+is accepted and sets only the grid's sampling (its default `ffac` of 6).
 
 **Thresholds.** Several rules of this proposal compare a quantity with a "stated"
 tolerance, margin or bound. None has a value yet. Phase 0's physics functions take each
@@ -1636,7 +1660,12 @@ The file stores:
 - from Phase 1, the estimate of the omitted feedback that construction reports (§4.6),
   the total of the longitudinal part and the backward-harmonic cascade: a closed form at
   normal incidence for the actual tensor and orientation, given as an equivalent
-  nonlinear index (m²/W).
+  nonlinear index (m²/W);
+- for an envelope run, the group `carrier`: the requested and used reference
+  wavelengths, the shift (rad/s, used less requested) and the bin. It is not part of the
+  configuration hash, which holds the moved grid and the frame as requested. Its
+  synthesis recipe sums the envelope with the carrier, `carrier_sign` = +1. A run rebuilt
+  from its file states its frame.
 
 Four rules govern reading:
 
@@ -2043,7 +2072,10 @@ The absorbers (defined in Appendix B) are treated in three groups.
 3. *Temporal absorber, either scheme.* It is applied to each branch's amplitude in time,
    per transverse column. The full mask $M$ is then applied, in place of the
    frequency-only active mask that the free-space routes re-apply. It is passive in the
-   energy norm by Parseval, with the same caveat.
+   energy norm by Parseval, with the same caveat. On an envelope grid the temporal rate
+   multiplies each branch's envelope on the fine time grid. The real field's term would
+   also couple, through the rate's content near $2\omega_0$, the field's negative
+   frequencies into the band; the envelope term leaves that out, and both are passive.
 
 **Monitors, diagnostics and output.**
 
@@ -2053,6 +2085,13 @@ The absorbers (defined in Appendix B) are treated in three groups.
 | Mask diagnostic (§5.6) | Recorded share of $\widetilde{\mathbf P}$ landing below the band, above it, and beyond the cutoff in $\mathbf q$ | A diagnostic; no stop |
 | Noise, dense observation | Noise refused (Q6). Dense observation admitted with the conversion of the next row | — |
 | `Observation` and saved fields | Branch amplitudes are the raw output. Laboratory fields are formed on the host by the output layer through $F_E$ (§5.6) | Exact |
+
+**On an envelope grid.** The route forms nine statistics (`energy`, `branch_energy`,
+`energy_window`, `spectral_flux`, `beam_spectrum`, `branch_spectrum`, `region_spectrum`,
+`mask_shares`, `product_margin_share`) and refuses by name the other eleven that a field
+grid admits; its default statistics are the first two and the last two; no boundary
+monitor runs, the default boundary check is dropped, and any other than the default or
+`None` is refused.
 
 #### 6.6 `absorbed_power` and `absorbed_energy`
 
@@ -2104,7 +2143,9 @@ One evaluation of the nonlinear term has four steps.
 frequency present, so the fine temporal grid must hold that support before cropping. The
 same holds in transverse wavevector: two populated wavevectors sum. Temporal padding does
 not prevent transverse aliasing. The cubic product of the Kerr term reaches three times
-the highest frequency (§4.10).
+the highest frequency (§4.10). On an envelope grid the fine grid holds absolute bins
+modulo $n_{to}$, and the products stay off the band if and only if $n_{to}>2h-l$, and
+$n_{to}>3h-l$ with the Kerr term's carrier groups formed, on the lattice (§4.9).
 
 The transverse products are not padded. The populated band is admitted with a margin, and
 a reading reports the risk. On one transverse axis, with $k_{\max}$ the axis's largest
@@ -2188,7 +2229,9 @@ built in bounded tiles at translation and counted in the ledger.
 Before the launch is realised, construction refuses a problem whose itemised lower bound
 on held memory exceeds the machine's memory limit, naming the bound, the limit and the
 sample count. It never refuses a problem that would fit. When the limit is unknown (the
-query fails, or reports zero or less) the check is skipped and the report says so.
+query fails, or reports zero or less) the check is skipped and the report says so. On an
+envelope grid every fine signal of the pass is complex: 36 $n_{to}$ reals per node. The
+construction check adds one node and the carrier.
 
 **Translation time.** Translation solves one 4×4 eigenproblem per sample in the domain:
 from about $5\times10^5$ (line) to $1.3\times10^8$ (large Cartesian). They are solved
@@ -2266,7 +2309,7 @@ material record describes a crystal (data validation, mostly optmat's).
 
 The tests are listed in eight tables by subject. Each test, also called a test row, has
 an identifier and a name. Longer set-ups are in the notes under each table. A dash under
-"Tolerance set by" means that the proposal does not yet say what sets the tolerance (ten
+"Tolerance set by" means that the proposal does not yet say what sets the tolerance (nine
 tests). The column "Phase" is a reading of §11: a dash means that no phase names the test,
 and an asterisk that the assignment rests on a reading of a group word. Section 11 lists
 every test whose phase is to be confirmed. The tolerance "Stepper envelope" is the
@@ -2435,8 +2478,19 @@ Notes:
 
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
-| V-P1 | Field/envelope | The same physical problem on a field grid and on an envelope grid | Complex spectra and conversion, not harmonic magnitudes alone | — | 2 |
+| V-P1 | Field/envelope | The same physical problem on a field grid and on an envelope grid, in two forms (note 1) | Complex spectra and conversion, not harmonic magnitudes alone | A count of roundings; a sum of measured terms (note 1) | 2 |
 | V-P2 | Backends | `numpy_ref` against native | The comparisons of §6.9 | Summation bounds, `testing.md` | 3 |
+
+Note:
+
+1. V-P1 is in two forms. The first: a field grid and an envelope grid on one window and
+   lattice, the same launch realised on each, fixed steps, held to a count of roundings;
+   without the temporal absorber, whose envelope form departs from the field's. The
+   second: through the driver, with each grid's own window and lattice and the default
+   absorbers, under both absorber schemes on the plane wave and the line and the default
+   scheme on the Cartesian grid, compared through regridding and held to a sum of
+   measured terms, among them the transverse ramp's difference between time lattices.
+   Neither tests the temporal absorber.
 
 **The slab reference.** The forward approximation (Q3) is bounded against a small
 independent Maxwell calculation, built in Phase 0. It is a resolved, weakly nonlinear
@@ -2750,7 +2804,11 @@ feedback, that is, the mask's margins.
   frame's reference stays the physical carrier (§4.9, §5.5). The jump at the wrap is of
   order $r^2$ for a quadratic term and $r^3$ for the third-harmonic carrier term; this
   is derived, Phase 0 could not resolve the $r^3$ case, and Phase 2 measures the $r^2$
-  case.
+  case. Measured for χ⁽²⁾ in one case (Part II, *Envelope grids*, *Measurements*): off
+  the lattice, without collar or absorber, the carrier's jump adds about
+  $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm, with $\delta$
+  the carrier's offset from the lattice in bins; with the collar and absorber its part
+  is not resolved. The Kerr term's $r^3$ case is not measured.
 - Phase 1: transverse product padding, or admission with a measured margin (§6.7)?
   Taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
   decided for this build, to be re-worked if required: no transverse padding. The
@@ -3311,6 +3369,7 @@ of §4.11 and of Appendix A are listed there. Symbols with more than one meaning
 | $\boldsymbol{\mathcal E}$, $\boldsymbol{\mathcal H}$, $\Pi_+$ | Analytic fields, $\boldsymbol{\mathcal E}=2\Pi_+\mathbf E$, and the projector onto strictly positive frequencies | V/m, A/m | §4.9 |
 | $\mathbf A$, $\omega_0$, $\Omega$ | Envelope, $\boldsymbol{\mathcal E}=\mathbf Ae^{-i\omega_0t}$, the carrier frequency, and the offset frequency of an envelope grid, $\omega=\omega_0+\Omega$ | V/m, rad/s | §4.9 |
 | $\boldsymbol{\mathcal P}$, $\mathbf P_A$ | Analytic polarisation $2\Pi_+\mathbf P$ and envelope polarisation $\boldsymbol{\mathcal P}e^{+i\omega_0t}$ | C/m² | §4.9 |
+| $n_{to}$, $l$, $h$ | Number of samples of the fine temporal grid, and the active band's lowest and highest bins in units of the frequency spacing | dimensionless | §4.9, §4.10 |
 | $\chi^{(3)}$ | Isotropic instantaneous cubic susceptibility | m²/V² | §4.10 |
 | $d_{\rm eff}$ | Real scalar coupling coefficient of one three-wave process | m/V | §4.11 |
 | $L$ | Length of the crystal | m | §4.11 |
