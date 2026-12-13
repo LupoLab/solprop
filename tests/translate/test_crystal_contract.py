@@ -32,9 +32,11 @@ from backends.crystal_cases import (
     crystal_space,
     kerr_tables,
     make_crystal_problem,
+    make_envelope_crystal_problem,
 )
+from solprop import fourier
 from solprop._ownership import hold
-from solprop.boundaries import SpatialAbsorber
+from solprop.boundaries import SpatialAbsorber, absorber
 from solprop.exceptions import TranslationError
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid
 from solprop.nonlinear.responses import KerrResponse
@@ -67,6 +69,7 @@ from solprop.translate.problem import (
     Flags,
     Initial,
     PropagationProblem,
+    _envelope_crop_refusal,
     _envelope_product_refusal,
     validate_run,
 )
@@ -349,6 +352,18 @@ def test_contract_envelope_needs_a_carrier(kind):
         _as_envelope(
             problem, carrier=_carrier(n_to), kerr_harmonics=False
         )._check_route(None)
+    # A Kerr term of either sign may skip its groups: the flag is refused only
+    # without one.
+    for chi3 in (_CHI3, -_CHI3):
+        tables = kerr_tables(
+            route.tables, chi3, carrier=_carrier(n_to), kerr_harmonics=False
+        )
+        skipped = dataclasses.replace(
+            problem,
+            grid_kind="envelope",
+            route=dataclasses.replace(route, tables=tables),
+        )
+        assert skipped._check_route(None) is None
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -546,39 +561,56 @@ def test_the_envelope_seam_s_quadratic_rule_is_strict_without_a_kerr_term():
     assert _refusal(_band(grids, 27, 45), 0.0) is None
 
 
-def test_the_envelope_seam_skips_the_cubic_rule_with_the_kerr_groups():
+@pytest.mark.parametrize("chi3", [_CHI3, -_CHI3])
+def test_the_envelope_seam_skips_the_cubic_rule_with_the_kerr_groups(chi3):
     # Off the band (3 l > h) the Kerr groups may be skipped, and then the products
     # need only n_to > 2 h - l: 160 > 98. On a band where the cubic rule fails
     # (bins 30 to 80: 3 h - l = 210 > 160 > 130 = 2 h - l) the skipped groups are
-    # admitted and the evaluated ones refused.
+    # admitted and the evaluated ones refused. A Kerr coefficient of either sign is a
+    # Kerr term: a self-defocusing one forms the same groups.
     grids = build_masks(_NARROW_THG)
     assert _edges(grids) == pytest.approx((22.0, 60.0, 160), abs=1e-9)
-    assert _refusal(grids, harmonics=False) is None
+    assert _refusal(grids, chi3, harmonics=False) is None
     band = _band(grids, 30, 80)
-    assert _refusal(band, harmonics=False) is None
-    refusal = _refusal(band)
+    assert _refusal(band, chi3, harmonics=False) is None
+    refusal = _refusal(band, chi3)
     assert refusal is not None
     assert "not more than 3 x 80 - 30 = 210 bins" in refusal
+    assert f"(chi3 = {chi3!r} m^2/V^2)" in refusal
     # Without a Kerr term there are no groups to evaluate.
     assert _refusal(band, 0.0) is None
 
 
-def test_the_envelope_seam_refuses_skipping_kerr_groups_on_the_band():
+@pytest.mark.parametrize("chi3", [_CHI3, -_CHI3])
+def test_the_envelope_seam_refuses_skipping_kerr_groups_on_the_band(chi3):
     # kerr_harmonics False drops both groups; they are skipped only when they lie off
-    # the band, 3 l > h, on the integer edges: at 3 l = h they touch it.
+    # the band, 3 l > h, on the integer edges: at 3 l = h they touch it. Whatever the
+    # sign of the coefficient.
     grids = build_masks(_THG_FFAC7)
-    refusal = _refusal(grids, harmonics=False)
+    refusal = _refusal(grids, chi3, harmonics=False)
     assert refusal is not None
     for words in (
         "tables.kerr_harmonics is False, but the Kerr term's groups at +/- 2 omega0 "
-        "reach the active band, absolute bins 22 to 120",
+        "reach the active band, absolute bins 22 to 120 (omega / d_omega)",
         "SEP 8 section 4.10",
     ):
         assert words in refusal, words
-    touching = _refusal(_band(grids, 40, 120), harmonics=False)
+    touching = _refusal(_band(grids, 40, 120), chi3, harmonics=False)
     assert touching is not None
-    assert "absolute bins 40 to 120" in touching
-    assert _refusal(_band(grids, 41, 120), harmonics=False) is None
+    assert "absolute bins 40 to 120 (" in touching
+    assert _refusal(_band(grids, 41, 120), chi3, harmonics=False) is None
+
+
+def test_the_skip_refusal_writes_its_edges_as_the_rules_do():
+    # The band's edges in the skip refusal are written as the temporal rules write
+    # theirs: integers on the lattice, three decimals off it (the unmoved 1030 nm
+    # grid, 0.365 bins off), never in a floating-point format of six figures.
+    grids = build_masks(_OFF_LATTICE)
+    lowest, highest, _ = _edges(grids)
+    assert 3 * lowest <= highest  # the premise: the groups reach the band
+    refusal = _refusal(grids, harmonics=False)
+    assert refusal is not None
+    assert f"absolute bins {lowest:.3f} to {highest:.3f} (" in refusal
 
 
 def test_the_envelope_seam_holds_an_incommensurate_grid_to_the_real_bins():
@@ -606,16 +638,30 @@ def test_the_envelope_seam_reads_no_band_without_active_bins():
     assert _refusal(empty) is None
 
 
+def _envelope_crop(grids: Grids) -> Grids:
+    """`grids` with each coarse bin at its offset from omega0 modulo n_to.
+
+    The crop index of an envelope grid's FFT-ordered spectrum, read from the axis: a
+    field problem declared envelope keeps its own otherwise, which the contract
+    refuses.
+    """
+    d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
+    offsets = np.rint((grids.omega - grids.omega0) / d_omega).astype(np.intp)
+    return dataclasses.replace(grids, crop_index=offsets % grids.n_to)
+
+
 def test_an_envelope_problem_takes_the_envelope_rule():
     # Through the problem: a plane-wave problem declared on an envelope grid with a
     # Kerr term passes the envelope rule; skipping the Kerr groups on its band, which
-    # spans more than a factor three, is refused.
+    # spans more than a factor three, is refused. Its crop index is set to the
+    # envelope layout of its axis, which the contract checks first.
     problem = _problem("plane_wave")
     route = problem.route
     assert isinstance(route, CrystalRoute)
     n_to = problem.grids.n_to
     kerr = dataclasses.replace(
         problem,
+        grids=_envelope_crop(problem.grids),
         grid_kind="envelope",
         route=dataclasses.replace(
             route, tables=kerr_tables(route.tables, _CHI3, carrier=_carrier(n_to))
@@ -637,6 +683,90 @@ def test_an_envelope_problem_takes_the_envelope_rule():
         TranslationError, match=re.escape("tables.kerr_harmonics is False")
     ):
         skipped.validate()
+
+
+_CROP_REFUSAL = (
+    "grids.crop_index does not place an envelope grid's coarse bins at their offsets "
+    "from the carrier"
+)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_the_envelope_seam_refuses_a_crop_index_of_another_layout(kind):
+    # SEP 8 section 4.9: the pass puts each coarse bin of an envelope grid at its
+    # offset from the carrier modulo n_to in the fine spectrum, where the crop index
+    # says. A field problem declared envelope keeps the field layout (bins 0, 1, ...
+    # of a one-sided spectrum): refused by name, with the first bin that differs.
+    # With the envelope layout of its own axis it is admitted; one pair of bins
+    # swapped is refused again, at the first of them.
+    problem = _problem(kind)
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    n_to = problem.grids.n_to
+    declared = dataclasses.replace(
+        problem,
+        grid_kind="envelope",
+        route=dataclasses.replace(
+            route,
+            tables=dataclasses.replace(route.tables, carrier=_carrier(n_to)),
+        ),
+    )
+    grids = declared.grids
+    n_omega = grids.n_omega
+    d_omega = 2.0 * np.pi / (n_to * grids.dt_fine)
+    first = round(float((grids.omega[0] - grids.omega0) / d_omega))
+    assert first % n_to != 0  # the premise: bin 0 is not at its offset
+    with pytest.raises(TranslationError, match=re.escape(_CROP_REFUSAL)) as refused:
+        declared.validate()
+    for words in (
+        f"{n_omega} of {n_omega} bins differ; bin 0, {first} bins from omega0",
+        f"is at fine bin 0, not at the offset modulo n_to = {n_to}, {first % n_to}",
+    ):
+        assert words in str(refused.value), words
+    consistent = _envelope_crop(grids)
+    assert dataclasses.replace(declared, grids=consistent).validate() is None
+    swapped = consistent.crop_index.copy()
+    swapped[[5, 9]] = swapped[[9, 5]]
+    spoiled = dataclasses.replace(consistent, crop_index=swapped)
+    with pytest.raises(TranslationError, match=re.escape(_CROP_REFUSAL)) as refused:
+        dataclasses.replace(declared, grids=spoiled).validate()
+    assert f"2 of {n_omega} bins differ; bin 5," in str(refused.value)
+
+
+def _zero_launch(grid: EnvelopeGrid) -> np.ndarray:
+    """A zero plane-wave state on `grid`: the check reads the grids alone."""
+    return np.zeros((1, 2, grid.n_omega), complex)
+
+
+@pytest.mark.parametrize("lattice", ["on", "off"])
+def test_an_assembled_envelope_problem_passes_the_crop_check(lattice):
+    # A problem assembled on an envelope grid holds the envelope layout: admitted,
+    # through the full check of a run. On the lattice (the 400 to 1000 nm grid moved,
+    # qualified, with its absorber) and off it (unmoved about 1030 nm, 0.365 bins off
+    # the lattice, as a measurement assembles it with unqualified_envelope): the
+    # offsets are counted from omega0, which need not be a lattice bin, so they are
+    # integers on either grid and the check is the same.
+    if lattice == "on":
+        grid = _THG
+        translation = make_envelope_crystal_problem(
+            "plane_wave", grid, _zero_launch(grid), steps=40, absorber=absorber(grid)
+        )
+    else:
+        grid = _OFF_LATTICE
+        translation = make_envelope_crystal_problem(
+            "plane_wave", grid, _zero_launch(grid), unqualified_envelope=True
+        )
+    problem, request = translation
+    on = carrier_lattice(grid).on_lattice
+    assert on is (lattice == "on")
+    offsets = (grid.omega - grid.omega0) / grid.d_omega
+    assert np.max(np.abs(offsets - np.rint(offsets))) < 1e-9
+    assert np.array_equal(
+        problem.grids.crop_index,
+        fourier.crop_index(grid.n_t, grid.n_to, kind="envelope"),
+    )
+    assert _envelope_crop_refusal(problem.grids) is None
+    validate_run(problem, request)
 
 
 def _kerr(problem: PropagationProblem) -> None:

@@ -11,7 +11,10 @@ the sample mask, the laboratory tensor and the Kerr coefficient are the route's 
 (:class:`~solprop.translate.crystal_tables.CrystalTables`), the prefactor is the
 compiled responses', and the contractions are
 :func:`~solprop.nonlinear.quadratic.contract_quadratic` and
-:func:`~solprop.nonlinear.quadratic.contract_cubic`. One evaluation:
+:func:`~solprop.nonlinear.quadratic.contract_cubic` on a field grid, and on an
+envelope grid :func:`~solprop.nonlinear.quadratic.contract_quadratic_envelope` and
+:func:`~solprop.nonlinear.quadratic.contract_cubic_envelope` with the tables' carrier
+(SEP 8 section 4.9). One evaluation:
 
 1. synthesises the laboratory spectrum ``E~_k = sum_j F[c, k, j, b] a_j`` one
    component at a time into a component-major scratch;
@@ -20,7 +23,7 @@ compiled responses', and the contractions are
 3. per chunk of nodes, takes the three components to the fine time grid with the pad
    scale, contracts the tensor, adds the Kerr term ``eps0 chi3 (E.E) E`` when its
    coefficient is not zero, applies the temporal window, and transforms back and
-   crops into the scratch;
+   crops into the scratch, with the transforms of the grid kind;
 4. takes each component back to the stored columns with the forward transverse
    transform, and projects onto the branches with the same field map,
    ``sum_k F[c, k, j, b] P~_k`` (section 4.3);
@@ -30,14 +33,18 @@ compiled responses', and the contractions are
 
 Every array is in the kernel's convention (``docs/dev/conventions.md`` section 2):
 raw forward transforms, inverse ones divided by their length, the stored transverse
-axis ``k^(s) = -q``, columns with x fastest.
+axis ``k^(s) = -q``, columns with x fastest. On an envelope grid the fine signals are
+the envelopes of the field and the polarisation about the carrier, ``E = Re(A c)``
+with ``c = exp(+i omega0 t)``. The envelope cores leave content at and below the zero
+absolute frequency, which the field map removes at the projection: it is zero outside
+the active band, which lies above zero.
 """
 
 import operator
 from typing import Literal
 
 import numpy as np
-from jaxtyping import Bool, Complex, Float
+from jaxtyping import Bool, Complex, Float, Inexact
 
 from solprop import fourier
 from solprop.backends.crystal_statistics import (
@@ -49,7 +56,13 @@ from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.backends.numpy_ref.passes.stepping import stage_output
 from solprop.backends.numpy_ref.passes.transforms import to_frequency, to_time
 from solprop.exceptions import BackendError
-from solprop.nonlinear.quadratic import contract_cubic, contract_quadratic
+from solprop.fourier import GridKind
+from solprop.nonlinear.quadratic import (
+    contract_cubic,
+    contract_cubic_envelope,
+    contract_quadratic,
+    contract_quadratic_envelope,
+)
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import crystal_tables_of, route_name
 
@@ -87,7 +100,8 @@ class CrystalPass:
     validate nothing: they call NumPy, the temporal transforms and the unchecked
     contraction core only.
 
-    The pass never holds a fine-grid volume. Per (column, bin) it holds the
+    The pass never holds a fine-grid volume. The figures below are a field grid's;
+    on an envelope grid the node buffers are complex. Per (column, bin) it holds the
     component-major scratch, three complex values (48 B); the transverse transforms
     run in place on it, and the projection adds the two-branch result (32 B) beside
     it. Per node of a chunk it holds the three field components, the core's six
@@ -193,17 +207,18 @@ class CrystalPass:
         if isinstance(node_chunk, bool) or not _is_positive_index(node_chunk):
             msg = f"node_chunk must be a positive integer, got {node_chunk!r}"
             raise BackendError(msg)
-        if problem.grid_kind != "field":
-            msg = (
-                "the reference backend's crystal pass runs on a field grid and does "
-                f"not run envelope grids; got grid_kind {problem.grid_kind!r}"
-            )
-            raise BackendError(msg)
         grids = problem.grids
         geometry = problem.transform.geometry
         self._field_map = tables.field_map
         self._d_lab = tables.d_lab
         self._chi3 = tables.chi3
+        # The grid kind selects the temporal transforms and the cores: on an envelope
+        # grid the tables carry the carrier exp(+i omega0 t) on the fine axis and say
+        # whether the Kerr term's +/- 2 omega0 groups are formed; on a field grid the
+        # carrier is None (the problem's contract ties the two).
+        self._kind: GridKind = problem.grid_kind
+        self._carrier = tables.carrier
+        self._kerr_harmonics = tables.kerr_harmonics
         self._crop_index = grids.crop_index
         self._n_to = grids.n_to
         self._pad_scale = grids.pad_scale
@@ -277,7 +292,7 @@ class CrystalPass:
             rows = slice(first, first + self._node_chunk)
             polarisation = self._node_polarisation(scratch, rows)
             scratch[:, rows] = to_frequency(
-                polarisation, self._crop_index, kind="field"
+                polarisation, self._crop_index, kind=self._kind
             ).transpose(1, 0, 2)
             # Freed here, so that it does not survive into the next chunk beside its
             # field and products.
@@ -313,30 +328,47 @@ class CrystalPass:
 
     def _node_polarisation(
         self, scratch: Complex[np.ndarray, "3 n_modes n_omega"], rows: slice
-    ) -> Float[np.ndarray, "n_nodes 3 n_to"]:
+    ) -> Inexact[np.ndarray, "n_nodes 3 n_to"]:
         """Return the windowed polarisation in time of a chunk of nodes, C/m^2.
 
         The field to the fine time grid times the pad scale, the contraction, the
         Kerr term when the tables carry one, and the temporal window. The field and
-        its products are freed at the return, so only the polarisation leaves.
+        its products are freed at the return, so only the polarisation leaves. On a
+        field grid the field and the polarisation are real; on an envelope grid they
+        are the complex envelopes, and the cores take the carrier (SEP 8 section 4.9).
         """
         field = to_time(
             scratch[:, rows].transpose(1, 0, 2),
             self._crop_index,
             self._n_to,
-            kind="field",
+            kind=self._kind,
         )
         # In place: a scaled copy would be one more fine-grid volume per node. The
         # scale makes `field` the physical field, so each term is formed at the field's
         # own power: the cubic needs it as much as the quadratic does.
         field *= self._pad_scale
-        polarisation = contract_quadratic(self._d_lab, field)
-        if self._chi3 != 0.0:
-            # Added in place once the quadratic core's products are freed: E.E and one
-            # product beside the field and the polarisation, 8 n_to reals per node
-            # against the core's 12. Skipped at 0.0, so that a run without the term
-            # keeps its bits.
-            contract_cubic(self._chi3, field, out=polarisation)
+        carrier = self._carrier
+        if carrier is None:
+            polarisation = contract_quadratic(self._d_lab, field)
+            if self._chi3 != 0.0:
+                # Added in place once the quadratic core's products are freed: E.E and
+                # one product beside the field and the polarisation, 8 n_to reals per
+                # node against the core's 12. Skipped at 0.0, so that a run without the
+                # term keeps its bits.
+                contract_cubic(self._chi3, field, out=polarisation)
+        else:
+            # 2 P c* less its one group at strictly negative frequencies: what it
+            # holds at and below the zero frequency is removed by the field map at the
+            # projection, which is zero outside the active band.
+            polarisation = contract_quadratic_envelope(self._d_lab, field, carrier)
+            if self._chi3 != 0.0:
+                contract_cubic_envelope(
+                    self._chi3,
+                    field,
+                    carrier,
+                    harmonics=self._kerr_harmonics,
+                    out=polarisation,
+                )
         polarisation *= self._t_window
         return polarisation
 

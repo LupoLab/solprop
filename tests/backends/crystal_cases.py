@@ -36,6 +36,12 @@ every array they hold is read-only and every record frozen.
 :func:`crystal_case` and :class:`CrystalCase` here are a kind's configuration;
 ``crystal_runs.crystal_case`` and ``crystal_runs.CrystalCase``, of the same names,
 assemble and hold a problem built from an explicit grid, medium and launch.
+
+:func:`make_envelope_crystal_problem` assembles, uncached, a problem of the plane wave
+or the line on a grid it is given, a field grid or an envelope one, with a launch it
+is given: a crystal of constant indices with an optional Kerr term
+(:func:`kerr_medium`), the frame :data:`ENVELOPE_FRAME` and the Kerr test thresholds,
+so that a field grid and its envelope twin (SEP 8 section 4.9) are built alike.
 """
 
 import dataclasses
@@ -56,7 +62,7 @@ from solprop.crystal import (
     CrystalThresholds,
 )
 from solprop.fourier import energy_weights
-from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate import crystal
 from solprop.translate.crystal_assembly import assemble_crystal
@@ -336,4 +342,60 @@ def _assembled(
         schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / steps),
         absorber=absorber,
         spatial_absorber=spatial_absorber,
+    )
+
+
+ENVELOPE_FRAME = CrystalFrame.branch("ordinary", wavelength=800e-9)
+"""The ordinary branch's group delay at 800 nm: the frame of the envelope cases."""
+
+
+def kerr_medium(chi3: float | None, *, quadratic: bool = True) -> CrystalMedium:
+    """:data:`MEDIUM` with a Kerr coefficient `chi3` (m^2/V^2), or with ``d = 0``.
+
+    With `quadratic` false the crystal has no χ⁽²⁾ tensor, so that the Kerr term is
+    its only nonlinearity.
+    """
+    d = _kleinman_d() if quadratic else np.zeros((3, 6))
+    return uniaxial_medium(1.66, 1.55, d, chi3=chi3)
+
+
+def make_envelope_crystal_problem(
+    kind: CrystalKind,
+    grid: TimeGrid,
+    launch: np.ndarray,
+    *,
+    chi3: float | None = None,
+    quadratic: bool = True,
+    steps: int = 8,
+    spatial_absorber: SpatialAbsorber | None = None,
+    absorber: Absorber | None = None,
+    unqualified_envelope: bool = False,
+) -> Translation:
+    """Assemble a `kind` crystal problem on `grid` over :data:`LENGTH`, uncached.
+
+    :func:`make_crystal_problem`'s assembly on a grid of the caller's: an envelope
+    grid, or the field grid of its twin, so that the two of a twin pair are built
+    alike, about :data:`ENVELOPE_FRAME`, under :data:`KERR_TEST_THRESHOLDS`, in
+    :func:`kerr_medium` (`chi3`, and `quadratic` false for no χ⁽²⁾ tensor), with
+    `launch` (shape ``(n_columns, 2, n_omega)``, equal-flux V/m) as the state at the
+    entrance. An envelope grid that does not qualify (no temporal absorber, say) is
+    assembled with `unqualified_envelope`; a field grid ignores it.
+    """
+    space = crystal_space(kind)
+    return assemble_crystal(
+        grid,
+        space,
+        kerr_medium(chi3, quadratic=quadratic),
+        ORIENTATION,
+        launch,
+        frame=ENVELOPE_FRAME,
+        thresholds=KERR_TEST_THRESHOLDS,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[LENGTH],
+        dz_max=LENGTH,
+        dz_init=LENGTH / steps,
+        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / steps),
+        absorber=absorber,
+        spatial_absorber=spatial_absorber,
+        unqualified_envelope=unqualified_envelope,
     )

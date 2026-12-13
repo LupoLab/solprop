@@ -87,17 +87,24 @@ def _envelope_problem(
 ) -> tuple[PropagationProblem, PropagationProblem]:
     """The shared field problem of `kind`, and the same problem declared envelope.
 
-    The envelope problem's tables carry a unit carrier of ``grids.n_to`` samples, so
-    that the contract's own check of an envelope grid passes and the statistics are
-    what is refused.
+    The envelope problem's tables carry a unit carrier of ``grids.n_to`` samples, and
+    its crop index puts each coarse bin at its offset from ``omega0`` modulo
+    ``n_to``, as an envelope grid's does, so that the contract's own checks of an
+    envelope grid pass and the statistics are what is refused.
     """
     problem = make_crystal_problem(kind).problem
     route = problem.route
     assert isinstance(route, CrystalRoute)
-    carrier = hold(np.exp(2j * np.pi * np.arange(problem.grids.n_to) / 7))
+    grids = problem.grids
+    carrier = hold(np.exp(2j * np.pi * np.arange(grids.n_to) / 7))
     tables = dataclasses.replace(route.tables, carrier=carrier)
+    d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
+    offsets = np.rint((grids.omega - grids.omega0) / d_omega).astype(np.intp)
     envelope = dataclasses.replace(
-        problem, grid_kind="envelope", route=dataclasses.replace(route, tables=tables)
+        problem,
+        grid_kind="envelope",
+        grids=dataclasses.replace(grids, crop_index=offsets % grids.n_to),
+        route=dataclasses.replace(route, tables=tables),
     )
     return problem, envelope
 

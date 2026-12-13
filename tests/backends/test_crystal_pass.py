@@ -18,16 +18,19 @@ field routes' own Kerr evaluation and with a reference free of aliasing.
 
 import dataclasses
 import functools
+import math
 import re
 import tracemalloc
 
 import numpy as np
 import pytest
 
+from backends import crystal_cases
 from backends.crystal_cases import (
     FRAME,
     GRID,
     KINDS,
+    LENGTH,
     MEDIUM,
     ORIENTATION,
     TEST_THRESHOLDS,
@@ -35,10 +38,11 @@ from backends.crystal_cases import (
     make_crystal_problem,
 )
 from backends.session_rows import small_loss
-from bounds import assert_within, fft_bound, gamma
+from bounds import assert_within, fft_bound, gamma, propagation_growth, step_budget
+from envelope_grids import state_map, twin_envelope_grid
 from runtime_types import unchecked
 from sessions.executors import IDENTITY
-from sessions.runs import run
+from sessions.runs import final_field
 from solprop._ownership import hold
 from solprop.backends.numpy_ref import crystal_pass as crystal_pass_module
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
@@ -49,12 +53,15 @@ from solprop.backends.session import ExecutionOptions
 from solprop.constants import EPS0, C
 from solprop.crystal import source_map
 from solprop.crystal.branches import ForwardBranches
-from solprop.exceptions import BackendError
+from solprop.crystal.launch import CrystalLaunch
+from solprop.exceptions import BackendError, TranslationError
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, PlaneWaveGrid
 from solprop.nonlinear.responses import KerrResponse
+from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stepper import PIController
 from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_launch import crystal_launch_state
 from solprop.translate.problem import validate_run
 from solprop.translate.responses import kerr_coefficients
 from solprop.translate.routes import crystal_tables_of
@@ -398,13 +405,16 @@ def test_crystal_pass_refuses_another_route_and_a_bad_chunk():
         CrystalPass(other, node_chunk=1)
 
 
+_TWIN_FIELD = FieldGrid.from_limits(LENGTH, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=4.5)
+"""n_t 216, n_to 432, active bins 20 to 105, both band edges off the lattice."""
+
+
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
-def test_crystal_pass_refuses_an_envelope_grid(kind):
-    # The pass's transforms are those of a field grid. A crystal problem declared on
-    # an envelope grid, with a carrier of n_to samples (odd bin 49, the kernel's
-    # exp(+i omega0 t) on a centred axis), passes the problem's own checks, so the
-    # pass refuses it by name, at construction and through a run, rather than
-    # computing it as the field problem it was built from.
+def test_a_field_problem_declared_envelope_is_refused(kind):
+    # A field problem relabelled envelope, with a carrier of n_to samples (odd bin
+    # 49), keeps the field grid's crop index, the leading bins of a one-sided
+    # spectrum; the pass would put its coarse bins at the wrong offsets from the
+    # carrier. The problem's check refuses it by name, before any run.
     translation = make_crystal_problem(kind)
     problem, request = translation.problem, translation.request
     tables = crystal_tables_of(problem.route)
@@ -416,20 +426,83 @@ def test_crystal_pass_refuses_an_envelope_grid(kind):
         problem.route, tables=dataclasses.replace(tables, carrier=carrier)
     )
     envelope = dataclasses.replace(problem, grid_kind="envelope", route=route)
-    validate_run(envelope, request)  # the premise: the problem's checks admit it
     refusal = re.escape(
-        "the reference backend's crystal pass runs on a field grid and does not run "
-        "envelope grids; got grid_kind 'envelope'"
+        "grids.crop_index does not place an envelope grid's coarse bins at their "
+        "offsets from the carrier"
     )
-    with pytest.raises(BackendError, match=refusal):
-        CrystalPass(envelope, node_chunk=1)
-    with pytest.raises(BackendError, match=refusal):
-        run(
-            NumpyRefBackend(envelope, request, options=ExecutionOptions(node_chunk=1)),
-            envelope,
-            request,
-            export=IDENTITY,
+    with pytest.raises(TranslationError, match=refusal):
+        validate_run(envelope, request)
+
+
+@pytest.mark.parametrize(("kind", "m"), [("plane_wave", 49), ("line", 48)])
+def test_crystal_pass_runs_an_envelope_grid(kind, m):
+    # SEP 8 sections 4.9 and 6.7: a crystal problem assembled on an envelope grid
+    # runs on the reference backend, and runs right. Its envelope twin of a field
+    # grid (one window and lattice, the carrier on bin m, odd and even) with the
+    # mapped launch, a 10 fs pulse at 800 nm, ends after 8 fixed steps of the
+    # quadratic and Kerr terms at the map of the field run's state,
+    # S_e[j] = 2 (n_te / n_tf) (-1)^m S_f[m + j]. With no absorber on either grid
+    # (the envelope one assembled unqualified for that): the absorbers' terms on an
+    # envelope grid are not under test here.
+    space = crystal_cases.crystal_space(kind)
+    energy = 20.0 if kind == "plane_wave" else 1e-3  # J/m^2, J/m
+    pulse = GaussianPulse(
+        wavelength=800e-9, fwhm=10e-15, energy=energy, t0=3e-15, phases=(0.7, 0, 2e-29)
+    )
+    beam = pulse if kind == "plane_wave" else SpatialPulse(pulse, 75e-6)
+    chi3 = 1e-21  # m^2/V^2
+    launched = crystal_launch_state(
+        CrystalLaunch.ordinary(beam),
+        _TWIN_FIELD,
+        space,
+        crystal_cases.kerr_medium(chi3),
+        crystal_cases.ORIENTATION,
+        frame=crystal_cases.ENVELOPE_FRAME,
+        thresholds=crystal_cases.KERR_TEST_THRESHOLDS,
+        launch_budget=1e-2,
+    )[0].state
+    twin = twin_envelope_grid(_TWIN_FIELD, m=m)
+    field = crystal_cases.make_envelope_crystal_problem(
+        kind, _TWIN_FIELD, launched, chi3=chi3
+    )
+    envelope = crystal_cases.make_envelope_crystal_problem(
+        kind,
+        twin,
+        state_map(launched, _TWIN_FIELD, twin),
+        unqualified_envelope=True,
+        chi3=chi3,
+    )
+    assert envelope.problem.grid_kind == "envelope"
+    envelope_tables = crystal_tables_of(envelope.problem.route)
+    assert envelope_tables is not None
+    assert envelope_tables.kerr_harmonics is True
+    ends = []
+    for problem, request in (field, envelope):
+        backend = NumpyRefBackend(
+            problem, request, options=ExecutionOptions(node_chunk=4)
         )
+        ends.append(final_field(backend, problem, request, export=IDENTITY))
+    mapped = state_map(ends[0], _TWIN_FIELD, twin)
+    scale = float(np.max(np.abs(mapped)))
+    change = float(np.max(np.abs(ends[0] - launched))) / float(np.max(np.abs(launched)))
+    assert change > 1e-2, change  # premise: the nonlinear terms act
+    # The rounding of 8 steps of the 7-stage tableau, each stage one evaluation of
+    # the source (four transforms of 432 samples and 200 EPS of products, maps and
+    # projection, as envelope_grids.parity_tolerance counts them), grown by
+    # exp(L z) over the run with L = 3 change / LENGTH, a stated assumption from the
+    # change the run makes. No collar term: neither grid has an absorber. Measured
+    # 1.9e-13 (plane wave, change 0.082) and 3.2e-13 to 4.6e-13 (line, change 0.024)
+    # of the scale, against bounds of 3.0e-10 and 2.5e-10. (A pulse at 1100 nm,
+    # whose spectrum the band's lower edge cuts, departs by 7e-11 on the plane wave,
+    # equally at m = 48 and 49: the window's product with its ringing in the collar
+    # aliases differently on the two grids. That is not a rounding, and this case
+    # keeps clear of it.)
+    stages = field.request.stepper.tableau.n_stages
+    operations = 2 * (4 * 512 * math.ceil(math.log2(_TWIN_FIELD.n_to)) + 200)
+    growth = propagation_growth(3.0 * change / LENGTH, LENGTH)
+    bound = step_budget(operations, 8 * stages, growth)
+    departure = float(np.max(np.abs(ends[1] - mapped))) / scale
+    assert departure <= bound, (departure, bound)
 
 
 def test_crystal_pass_peak_per_node_and_sample():

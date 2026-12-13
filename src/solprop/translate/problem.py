@@ -72,6 +72,8 @@ from solprop.translate.coupled import flow_edge_slack
 from solprop.translate.crystal import crystal_prefactor_values
 from solprop.translate.crystal_envelope import (
     _axis_lattice,
+    _bins,
+    _edges,
     _temporal_rules_refusal,
     kerr_harmonics_on_band,
 )
@@ -833,9 +835,10 @@ class PropagationProblem:
         The temporal rules follow the grid kind. On a field grid a Kerr term
         (``tables.chi3`` nonzero) needs the fine grid's Nyquist bin above twice the
         highest active bin, the assembly's strict rule in its words (SEP 8 section
-        6.7). On an envelope grid the products obey the assembly's rules in absolute
-        bins (:func:`_envelope_product_refusal`). The one-half rule on the margin is
-        the tables' own.
+        6.7). On an envelope grid the crop index places each coarse bin at its offset
+        from the carrier (:func:`_envelope_crop_refusal`), and the products obey the
+        assembly's rules in absolute bins (:func:`_envelope_product_refusal`). The
+        one-half rule on the margin is the tables' own.
 
         - ``run``: a statistic the route does not admit is refused by name, and any
           periodic one; ``None`` leaves them to :func:`validate_run`.
@@ -853,7 +856,7 @@ class PropagationProblem:
                 if kerr is not None:
                     raise TranslationError(kerr)
         else:
-            refusal = _envelope_product_refusal(
+            refusal = _envelope_crop_refusal(self.grids) or _envelope_product_refusal(
                 self.grids, tables.chi3, kerr_harmonics=tables.kerr_harmonics
             )
             if refusal is not None:
@@ -2420,6 +2423,37 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
     return [(name, table) for name, table in candidates if table is not None]
 
 
+def _envelope_crop_refusal(grids: Grids) -> str | None:
+    """Return why an envelope grid's crop index is not that of its axis, or None.
+
+    On an envelope grid the fine spectrum is in FFT order about the carrier, so the
+    coarse bin at the offset ``j = rint((omega - omega0) / d_omega)``, ``d_omega = 2 pi
+    / (n_to dt_fine)``, sits at the fine bin ``j mod n_to``
+    (:func:`~solprop.fourier.crop_index`): the pass's temporal transforms put each bin
+    there, and the temporal rules read the band from the same offsets. The offsets
+    are counted from ``omega0``, not from the zero frequency, so the check is the same
+    whether the carrier is on the frequency lattice or not. A field grid's crop index,
+    the leading bins of a one-sided spectrum, is refused on a problem declared
+    envelope.
+    """
+    n_to = grids.n_to
+    d_omega = 2.0 * math.pi / (n_to * grids.dt_fine)
+    offsets = np.rint((grids.omega - grids.omega0) / d_omega).astype(np.int64)
+    expected = offsets % n_to
+    wrong = np.flatnonzero(grids.crop_index != expected)
+    if not wrong.size:
+        return None
+    first = int(wrong[0])
+    return (
+        "grids.crop_index does not place an envelope grid's coarse bins at their "
+        f"offsets from the carrier: {wrong.size} of {grids.n_omega} bins differ; bin "
+        f"{first}, {int(offsets[first])} bins from omega0 (rint((omega - omega0) / "
+        f"d_omega), d_omega = 2 pi / (n_to dt_fine)), is at fine bin "
+        f"{int(grids.crop_index[first])}, not at the offset modulo n_to = {n_to}, "
+        f"{int(expected[first])} (SEP 8 section 4.9; solprop.fourier.crop_index)"
+    )
+
+
 def _envelope_product_refusal(
     grids: Grids, chi3: float, *, kerr_harmonics: bool
 ) -> str | None:
@@ -2443,10 +2477,11 @@ def _envelope_product_refusal(
     d_omega = 2.0 * math.pi / (grids.n_to * grids.dt_fine)
     lattice = _axis_lattice(grids.omega, grids.omega0, d_omega, grids.active_mask)
     if not kerr_harmonics and kerr_harmonics_on_band(lattice):
+        lowest, highest = _edges(lattice)
         return (
             "tables.kerr_harmonics is False, but the Kerr term's groups at +/- 2 "
             "omega0 reach the active band, absolute bins "
-            f"{lattice.lowest:.6g} to {lattice.highest:.6g} (omega / d_omega): "
+            f"{_bins(lowest)} to {_bins(highest)} (omega / d_omega): "
             "three times the lowest is not above the highest; they may be skipped "
             "only when they lie off the band (SEP 8 section 4.10)"
         )
