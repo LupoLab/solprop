@@ -1113,19 +1113,19 @@ def _unchanged_records() -> dict[str, RunMetadata]:
     return {"example": base, "free": free}
 
 
-# Digests written from the tree under output schema 3, before schema 4: of the hashed
-# part and of the stored record, each without its schema_version entry, and the
+# Digests written from main at 369467e3 under output schema 3, before schema 4: of the
+# hashed part and of the stored record, each without its schema_version entry, and the
 # resume key with schema_version 3, which was the record's whole key then.
 _BEFORE = {
     "example": (
-        "6e773229a5d3b5930cbd056ef4454a484155f90818dfc718aabbb22b74655b05",
-        "4456290a86c6861884073997ac9e3759cf8b9732fa9b7b7dca9fece235d4687c",
-        "7cf89527a88bf97f031f79b4447ec19cb89639e78db71e9c930b8fbd7717d8fe",
+        "ca8a63bf704932aef190dff504ed225d5293f457b4cebe9f7fb31fe4dc465f46",
+        "8cebb74a565ae72b1c1a1327a7162e2c245ec5a9e243b1faf2d6427829ab608b",
+        "d66bc3f0fb7fc5e0102923bf067ab7ee3c5f455d0ac84a61cdea283d99afa612",
     ),
     "free": (
-        "fb6becdbbd98157b0e5c6ed0c1e7e3ea26a515d14d15d511a7ee209a38960328",
-        "0438acb523ee0febb5c0bc43077f872cbb4724c99239e16474a2cfa364a22971",
-        "f0630179035afdd580ea1733c50d903cdb2970f74fab5928fe564d48b3c17039",
+        "93f0c1070f210ca3573653d763e6ba3949422087f56a7a291b0b570bec2c90db",
+        "b356df976baa0256d7ab0e168856e8b899e52d88c1ede3b53e0f0371035a8da6",
+        "6a8d6d14dec9eff19747d06217f4e77f3b3475925c7c216a3f8f95fc6324b017",
     ),
 }
 

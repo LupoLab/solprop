@@ -45,13 +45,14 @@ from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, CRYSTAL_STATISTICS
 
 driver_run = importlib.import_module("solprop.driver.run")
 
-# Written from the tree before the crystal capability: no existing basis admits a
-# name more or less than it did.
+# Written from the tree before the crystal capability, with main's edge_energy (SEP 55)
+# as main at 369467e3 has it: no existing basis admits a name more or less than it did.
 _GENERAL_MODAL = frozenset(
     {
         "analytic_flux",
         "channel_labels",
         "coordinate_intensity",
+        "edge_energy",
         "electric_field",
         "fwhm_t",
         "fwhm_t_outer",
