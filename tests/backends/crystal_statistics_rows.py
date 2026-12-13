@@ -210,6 +210,15 @@ def reference_states(built: Built) -> ReferenceStates:
         f"the reference accepted {len(steps)} steps of the schedule's "
         f"{None if schedule is None else len(schedule.steps)}"
     )
+    responses = built.problem.responses
+    splitting = (
+        responses.temporal_absorber is not None
+        and responses.absorber_scheme == "split_step"
+    )
+    assert len(splits) == (len(steps) if splitting else 0), (
+        f"{len(splits)} splits read over {len(steps)} steps: the reference no longer "
+        "splits through its workspace's own method"
+    )
     states = ReferenceStates(
         np.array(parity_ladder.masked_launch(built.problem)),
         tuple(steps),
@@ -479,10 +488,15 @@ def _share_bound(
     the product box, ``D`` the branch's energy (``eps0 c / 2`` cancels). With ``N``
     and ``D`` moved by at most ``eN`` and ``eD`` (:func:`_movement`'s form on their
     samples), ``N' / D' - s = (dN - s dD) / D'`` and ``D' >= D - eD``, so the share
-    moves by at most ``(eN + s eD) / (D - eD)``; the larger branch's, and
-    ``3 gamma(n_columns 2 n_omega)`` for the ratio of two rounded sums (each within
-    ``gamma``, the division within ``eps``) of a share at most 1. A branch with no
-    energy reads 0 on both sides; it adds the rounding term alone.
+    moves by at most ``(eN + s eD) / (D - eD)``. Rounding: ``N`` and ``D`` are sums
+    of non-negative terms, each computed within ``gamma = gamma(n_columns 2
+    n_omega)`` relative, and one division adds ``eps``, so the computed share is
+    ``s (1 + t_N)(1 + d) / (1 + t_D)`` with ``|t| <= gamma``, ``|d| <= eps``: within
+    ``(2 gamma + eps + O(gamma^2)) s <= 3 gamma s`` of ``s``, relative to the share,
+    not absolute. Per branch ``(eN + s eD) / (D - eD) + 3 gamma s``, the larger
+    branch's. A branch with no energy reads 0 on both sides and adds nothing; where
+    every term is 0 (a share exactly 0 at the launch's field bound of 0: the plane
+    wave, whose one column is in the box), ``3 gamma`` keeps the bound positive.
     """
     tables = _tables(built)
     box = np.asarray(tables.product_box, dtype=bool)
@@ -496,8 +510,12 @@ def _share_bound(
         moved_out = float(np.sum(weighted[~box, branch]))
         moved_all = float(np.sum(weighted[:, branch]))
         assert moved_all < whole, "the field bound moves the branch's energy by itself"
-        worst = max(worst, (moved_out + share * moved_all) / (whole - moved_all))
-    return worst + 3.0 * rounding
+        worst = max(
+            worst,
+            (moved_out + share * moved_all) / (whole - moved_all)
+            + 3.0 * rounding * share,
+        )
+    return worst if worst > 0.0 else 3.0 * rounding
 
 
 def monitor_bound(built: Built, field_bound: float) -> float:
@@ -545,6 +563,55 @@ def monitor_bound(built: Built, field_bound: float) -> float:
         total = norm**2 / (2.0 * grid.dt)
         worst = max(worst, form + rounding * total)
     return worst
+
+
+def flux_bound(built: Built, field_bound: float) -> float:
+    """Return how far ``analytic_flux = eps0 c max_t P(t)`` can move, absolute.
+
+    **Derivation.** ``z_{c, j}(t) = (1/n_t) sum_b f_b a_{c, j, b} exp(i omega_b t)``
+    (:func:`monitor_power`: ``f_b`` 1 at the zero and Nyquist bins, 2 between, the
+    one-sided spectrum zero-padded to ``n_t``). A state ``a + d`` with ``|d| <= e =
+    field_bound max |a|`` at every sample (the rows' peak metric) moves ``z`` at every
+    time sample by ``|dz(t)| <= (1/n_t) sum_b f_b |d_b| <= r e``, ``r = sum_b f_b /
+    n_t``, which is 1 when ``n_omega = n_t / 2 + 1`` and less with fewer bins. The
+    transform's own rounding moves ``z_{c, j}`` by at most ``tau ||z_{c, j}||`` in the
+    2-norm over the time samples and so at any one sample (``tau = 32 eps
+    ceil(log2 n_t)``, the crystal rows' budget per transform level, as in
+    :func:`monitor_bound`). With ``e_z = r e + tau ||z_{c, j}||`` per ``(c, j)``,
+    ``||z + dz|^2 - |z|^2| <= 2 |z| e_z + e_z^2``, so ``P(t)`` moves by at most
+    ``(1/2) sum_c w_c sum_j (2 |z(t)| e_z + e_z^2)``; and ``|max_t P' - max_t P| <=
+    max_t |P'(t) - P(t)|``. ``P(t)``'s own rounding, a sum of ``2 n_columns`` non-
+    negative terms of a few products each and the final product by ``eps0 c``, adds
+    ``gamma(2 n_columns + 6) P(t)``. The largest over the time samples and over every
+    state the reference's march reads (:meth:`ReferenceStates.observed`), times
+    ``eps0 c``.
+
+    A bound per time sample, not on a time sum: unlike the spectral per-sample form
+    (which :func:`monitor_bound` explains is no bound on ``P``), it bounds ``dz(t)``
+    itself, so a phase moved within one bin is covered. Tighter than ``eps0 c``
+    times :func:`monitor_bound`, the Cauchy-Schwarz form over the whole of ``(c, j,
+    t)``, which it replaces for the flux; the readings and split sums keep that one.
+    """
+    states = reference_states(built)
+    grid = built.grid
+    n_t = grid.n_t
+    column = np.asarray(_tables(built).column_weight, dtype=float)
+    transform = 32 * EPS * math.ceil(math.log2(n_t))
+    rounding = gamma(2 * built.problem.shape[0] + 6)
+    worst = 0.0
+    for state in states.observed():
+        factor = np.full(state.shape[-1], 2.0)
+        factor[0] = factor[-1] = 1.0
+        reach = math.fsum(factor) / n_t
+        assert reach <= 1.0
+        magnitude = np.abs(np.fft.ifft(state * factor, n=n_t, axis=-1))  # (c, j, t)
+        spread = reach * field_bound * float(np.abs(state).max())
+        level = transform * np.sqrt(np.sum(magnitude**2, axis=-1, keepdims=True))
+        moved = spread + level
+        form = 0.5 * np.einsum("c,cjt->t", column, moved * (2.0 * magnitude + moved))
+        power = 0.5 * np.einsum("c,cjt->t", column, magnitude**2)
+        worst = max(worst, float(np.max(form + rounding * power)))
+    return EPS0 * C * worst
 
 
 def account_bound(built: Built, field_bound: float) -> float:
@@ -648,13 +715,13 @@ def statistic_rule(built: Built, name: str, field_bound: float) -> Statistic:
       channel's own sum ``K sum rate w_c w_b |a|^2`` (a sum of non-negative terms),
       the largest channel; where no rate reaches the state, ``gamma`` times the
       largest rate the tables hold times the energy, so that the bound is positive.
-    - ``analytic_flux``: ``eps0 c monitor_bound(built, field_bound)``, the
-      norm-product form of :func:`monitor_bound`: W, W/m or W/m^2.
+    - ``analytic_flux``: :func:`flux_bound`, ``eps0 c`` times the per-time-sample
+      form of ``P``'s movement, the largest over the time samples: W, W/m or W/m^2.
     - ``absorbed_energy``: :func:`account_bound`.
     """
     states = reference_states(built)
     if name == "analytic_flux":
-        bound = EPS0 * C * monitor_bound(built, field_bound)
+        bound = flux_bound(built, field_bound)
     elif name == "absorbed_energy":
         bound = account_bound(built, field_bound)
     else:
@@ -703,6 +770,13 @@ def driver_built(case: CrystalVariant) -> Built:
     )
 
 
+RUNGS = ("launch", "steps")
+"""The rungs every statistics row runs."""
+
+DRIVER_RUNGS = ("launch", "steps", "run", "last_plane")
+"""The rungs a row built through the driver runs."""
+
+
 def case_of(row: Row) -> CrystalVariant:
     """Return the variant a statistics row builds, assembled or through the driver."""
     build = row.build
@@ -715,33 +789,47 @@ def case_of(row: Row) -> CrystalVariant:
     return case
 
 
-def cut(row: Row, *, stats: tuple[str, ...], monitor: bool | None = None) -> Row:
-    """Return the row asking for `stats` alone, without its monitor if asked.
+def cut(
+    row: Row,
+    *,
+    stats: tuple[str, ...],
+    monitor: bool | None = None,
+    rungs: tuple[str, ...] = RUNGS,
+) -> Row:
+    """Return the row asking for `stats` alone, without its monitor if asked, on
+    `rungs` alone.
 
     The row's variant with its request's statistics replaced by `stats` (``()``
     allowed) and, with ``monitor=False``, no monitor (``True`` asks for one, ``None``
     keeps the row's); the windows and regions are kept. Its build is the same
     function of the new variant, so it is cached under its own key: the problem
     object is the uncut row's (an assembled variant's request fields leave the
-    problem as it is), and the uncut row's own build is untouched. The id, the
-    rungs, the bounds, the switch-off and every other field are the row's.
+    problem as it is), and the uncut row's own build is untouched.
+
+    `rungs` (default :data:`RUNGS`, ``launch`` and ``steps``) keeps those of the
+    row's rungs, in the row's order, and their unguarded reasons: a driver row's
+    ``run`` and ``last_plane`` go through the driver, which runs a backend only once
+    it admits it, so a cut row runs on a backend that has the statistics, the
+    monitor or the account alone; ask for :data:`DRIVER_RUNGS` to keep them. The id,
+    the bounds, the switch-off and every other field are the row's.
     """
     case = case_of(row)
     build = row.build
     assert isinstance(build, partial)
+    unknown = set(rungs) - set(row.rungs)
+    assert not unknown, f"{row.id} has no rung {sorted(unknown)}"
     changed = dataclasses.replace(
         case, stats=tuple(stats), monitor=case.monitor if monitor is None else monitor
     )
-    return dataclasses.replace(row, build=partial(build.func, changed, *build.args[1:]))
+    return dataclasses.replace(
+        row,
+        build=partial(build.func, changed, *build.args[1:]),
+        rungs={rung: bound for rung, bound in row.rungs.items() if rung in rungs},
+        unguarded={rung: why for rung, why in row.unguarded.items() if rung in rungs},
+    )
 
 
 # --- the rows -------------------------------------------------------------------------
-
-RUNGS = ("launch", "steps")
-"""The rungs every statistics row runs."""
-
-DRIVER_RUNGS = ("launch", "steps", "run", "last_plane")
-"""The rungs a row built through the driver runs."""
 
 LAUNCH_UNGUARDED = (
     "The launch's statistics are read before any step: no term has acted, so "
@@ -750,15 +838,26 @@ LAUNCH_UNGUARDED = (
 )
 """Why the ``launch`` rung is unguarded."""
 
+DRIVER_UNGUARDED = (
+    "The driver runs only a problem that is its own translation: the switched-off "
+    "problem is refused before a step (chi(2) off: its laboratory tensor is not the "
+    "tables'; an absorber off under the split: the driver's split monitor finds no "
+    "split's reading). The steps rung carries the guard on the same problem."
+)
+"""Why a driver row's ``run`` and ``last_plane`` rungs are unguarded."""
+
 BOUND_NOTE = (
     "Field rungs: the crystal rows' bound (crystal_rows.field_bound) at the row's own "
     "step count. Statistics: absolute, each from its rung's field bound "
     "(statistic_rule): the energy form K sum w_c w_b e (2|a| + e) on the statistic's "
     "samples (e = bound max|a|), the per-bin maximum for a spectrum, the ratio form "
-    "for a share, rate times the form for a power, eps0 c times the norm-product "
-    "form (2||a|| ||d|| + ||d||^2) / (2 dt) for analytic_flux, the trapezoid of the "
-    "power's form plus the split's removal bound for absorbed_energy; each plus "
-    "gamma(n_columns 2 n_omega) of its scale; the largest over the reference's states."
+    "for a share, rate times the form for a power, eps0 c times the per-time-sample "
+    "form (1/2) sum_c w_c sum_j (2|z| e_z + e_z^2) for analytic_flux (|dz(t)| <= e "
+    "plus the transform's rounding), the trapezoid of the power's form plus the "
+    "split's removal bound for absorbed_energy; each plus gamma of its scale; the "
+    "largest over the reference's states. One number per statistic: an element far "
+    "below the statistic's largest (a weak window, a spectral bin far below the "
+    "peak) is held only to the largest element's bound."
 )
 
 
@@ -798,7 +897,8 @@ def statistics_row(
         switch_off=switch_off,
         bound_note=BOUND_NOTE,
         expect={"": premises},
-        unguarded={"launch": LAUNCH_UNGUARDED},
+        unguarded={"launch": LAUNCH_UNGUARDED}
+        | ({"run": DRIVER_UNGUARDED, "last_plane": DRIVER_UNGUARDED} if driver else {}),
         metric="peak",
         medium=medium,
         every_statistic=statistic_rule,
@@ -957,6 +1057,14 @@ def statistics_rows() -> tuple[Row, ...]:
             features="node collar in-stage and temporal absorber split, monitor",
             why="On the crystal line the node collar's account reads its end power "
             "before the split and its start power after it, as the reference's does.",
+            switch_off=absorbers,
+        ),
+        statistics_row(
+            _asked(collar("line", absorber="temporal", delay=TEMPORAL_DELAY), LEDGER),
+            name="line collar + temporal in-stage statistics",
+            features="node collar and temporal absorber, both in-stage",
+            why="On the crystal line each in-stage channel of the account reads its "
+            "own absorber's term, not the two summed, as the reference's does.",
             switch_off=absorbers,
         ),
         statistics_row(

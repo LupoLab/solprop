@@ -39,7 +39,12 @@ from parity_ladder import DETECTION, Built, Row
 from sessions.runs import run, to_planes
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.constants import EPS0, C
-from solprop.exceptions import BoundaryError, TranslationError
+from solprop.exceptions import (
+    BackendError,
+    BoundaryError,
+    DriverError,
+    TranslationError,
+)
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule
 from solprop.translate.run_request import describe_run
@@ -121,7 +126,8 @@ def test_the_reference_s_statistics_are_its_state_s_recomputation(row: Row):
 
     Recomputed from the reference's own states (``rows.recompute``); the account
     (``absorbed_energy``) is a sum over the march, not a function of one state, and is
-    held by its premises below. Measured: at most 1.8e-5 of the bound.
+    held by its premises below. Measured: at most 5.2e-4 of the bound (the plane
+    wave's energy at the launch), 2.1e-4 on every other row.
     """
     built = _built(row)
     states = rows.reference_states(built)
@@ -161,6 +167,27 @@ def test_a_driver_row_s_run_and_last_plane_run_on_the_reference(row: Row):
         assert planes.shape[1:] == np.shape(value), name
         bound = _bound(built, name)
         assert float(np.max(np.abs(planes[-1] - value))) <= bound / DETECTION, name
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_every_rung_s_guard_holds_on_the_reference_or_is_declared(row: Row):
+    """Each rung the row declares: guarded, switching its term off moves the reference
+    by more than ``DETECTION`` of the rung's bound (the ladder's own guard); unguarded,
+    it gives a reason, and a driver rung declared unguarded is refused on the
+    switched-off problem (the reason it is unguarded)."""
+    built = _built(row)
+    off = dataclasses.replace(built, problem=row.switch_off(built.problem))
+    for rung, bound_of in row.rungs.items():
+        if rung in row.unguarded:
+            assert row.unguarded[rung].strip(), rung
+            if rung in ("run", "last_plane"):
+                with pytest.raises((DriverError, BackendError)):
+                    parity_ladder.reference(off, rung, row)
+            continue
+        on = parity_ladder._field(parity_ladder.reference(built, rung, row))
+        moved = parity_ladder._field(parity_ladder.reference(off, rung, row))
+        guard = parity_ladder._share(moved, on, row.metric) / bound_of(built)
+        assert guard > DETECTION, f"{rung}: the guard is {guard:.3g} bounds"
 
 
 def _asks(name: str):
@@ -203,6 +230,7 @@ def test_a_window_s_upper_edge_is_a_bin_that_holds_content():
         assert spectrum[rows.WINDOW_EDGE_BIN] > 1e-3 * spectrum.max(), row.id
 
 
+@pytest.mark.medium
 def test_a_box_s_upper_edge_is_a_stored_q_that_holds_content():
     """The second box ends exactly on a column's stored ``q_x``, which holds content.
 
@@ -225,19 +253,25 @@ def test_a_box_s_upper_edge_is_a_stored_q_that_holds_content():
         assert power[at].max() > 1e-3 * power.max(), row.id
 
 
+UNCLAIMED_SHARES = {
+    "crystal plane wave statistics n_to/n_t 4": "its one column is in the box: 0.0",
+    "crystal line temporal split statistics": "its shares are 5e-19, 9.5 bounds",
+}
+"""The rows asking for ``product_margin_share`` whose shares are not claimed."""
+
+
 @pytest.mark.parametrize(
     "row",
     _rows(
         lambda row, case: (
-            "product_margin_share" in case.stats
-            and row.id
-            in {"crystal line statistics", "crystal cartesian 9x12 statistics"}
+            "product_margin_share" in case.stats and row.id not in UNCLAIMED_SHARES
         )
     ),
 )
 def test_the_margin_shares_clear_their_bound(row: Row):
-    """Above 1000 bounds on the base line and plane (measured: 2.6e8 and 2.3e7 bounds
-    for the smaller branch's share)."""
+    """Above 1000 bounds on every row but :data:`UNCLAIMED_SHARES` (measured, the
+    smaller branch's share: 1.0e9 on the line, 2.2e8 on the 9 x 12, 5.6e3 on the
+    line through the driver, 4.6e5 to 8.0e6 under an absorber)."""
     built = _built(row)
     shares = _statistics(built, row, "steps")["product_margin_share"]
     assert np.min(shares) > DETECTION * _bound(built, "product_margin_share")
@@ -278,8 +312,8 @@ def test_the_monitor_power_s_time_sum_is_the_energy(row: Row):
 
 GUARD_FLOOR = (2.5e-3, 5e-2)
 """The least share of the power the low and high guards hold on the split rows with
-a monitor, at the launch and the end of the steps: half the measurement, rounded
-down (measured: low 3.52e-3, high 0.1087 at the least)."""
+a monitor, at the launch and the end of the steps, below the least measured (low
+3.52e-3, high 0.1087): 0.71 and 0.46 of it."""
 
 
 @pytest.mark.parametrize(
@@ -314,7 +348,7 @@ def _claimed(case: CrystalVariant) -> tuple[bool, bool]:
 
 @pytest.mark.parametrize("row", _rows(_asks("absorbed_energy")))
 def test_the_account_s_channels_are_claimed_or_zero(row: Row):
-    """A claimed channel above 1000 bounds (measured: 1.1e5 to 1.5e9 bounds); the
+    """A claimed channel above 1000 bounds (measured: 1.06e5 to 1.52e9 bounds); the
     other exactly 0.0."""
     case = rows.case_of(row)
     built = _built(row)
@@ -409,8 +443,15 @@ def test_a_cut_row_asks_only_for_what_it_is_cut_to():
     ]
     whole = row.build()
     flux = rows.cut(row, stats=("analytic_flux",))
-    assert flux.id == row.id and flux.rungs == row.rungs
+    assert flux.id == row.id and tuple(flux.rungs) == rows.RUNGS
+    assert all(flux.rungs[rung] is row.rungs[rung] for rung in rows.RUNGS)
+    assert flux.unguarded == {"launch": row.unguarded["launch"]}
     assert flux.switch_off is row.switch_off and flux.bound_note == row.bound_note
+    parity_ladder._check_declarations(flux)
+    # The driver's rungs are kept only when asked for, with their reasons.
+    kept = rows.cut(row, stats=("analytic_flux",), rungs=rows.DRIVER_RUNGS)
+    assert kept.rungs == row.rungs and kept.unguarded == row.unguarded
+    parity_ladder._check_declarations(kept)
     cut_built = flux.build()
     assert _names(cut_built) == ("analytic_flux",)
     assert cut_built.run_request.boundary.monitor is not None
@@ -432,9 +473,11 @@ def test_a_cut_row_asks_only_for_what_it_is_cut_to():
     assert rows.cut(line, stats=()).build().problem is line.build().problem
 
 
+@pytest.mark.medium
 def test_the_existing_variants_are_unchanged():
-    """The 3a and 3b rows' variants take the new fields' defaults, and a variant's
-    statistics, windows, regions and monitor leave its problem the same object."""
+    """The existing crystal rows' variants take the new fields' defaults, and a
+    variant's statistics, windows, regions and monitor leave its problem the same
+    object."""
     existing = (
         *crystal_rows.base_rows(),
         *crystal_rows.in_stage_rows(),
@@ -448,6 +491,73 @@ def test_the_existing_variants_are_unchanged():
             case, stats=("energy",), windows=rows.WINDOWS, regions=rows.REGIONS
         )
         assert make_crystal_variant(asked).problem is make_crystal_variant(case).problem
+
+
+@pytest.mark.parametrize("row", _rows(_asks("analytic_flux")))
+def test_a_perturbation_aligned_at_the_peak_moves_the_flux_within_its_bound(row: Row):
+    """The flux bound is a bound and nearly reached: at every observed state, a
+    perturbation of ``e = field_bound max|a|`` at every sample, phased so that ``dz``
+    lines up with ``z`` at the peak's time sample, moves ``analytic_flux`` by at most
+    the rule's bound at the steps' field bound and by more than half of it at the
+    worst state (measured: 0.998 to 0.999 of it)."""
+    built = _built(row)
+    field_bound = crystal_rows.field_bound(
+        len(rows.reference_states(built).steps), built
+    )
+    bound = rows.statistic_rule(built, "analytic_flux", field_bound).bound
+    n_t = built.grid.n_t
+    worst = 0.0
+    for state in rows.reference_states(built).observed():
+        factor = np.full(state.shape[-1], 2.0)
+        factor[0] = factor[-1] = 1.0
+        analytic = np.fft.ifft(state * factor, n=n_t, axis=-1)
+        peak = int(np.argmax(rows.monitor_power(state, built)))
+        phase = np.exp(1j * np.angle(analytic[:, :, peak]))[:, :, None]
+        bins = np.arange(state.shape[-1])
+        spread = field_bound * float(np.abs(state).max())
+        moved = spread * phase * np.exp(-2j * np.pi * bins * peak / n_t)
+        flux = float(rows.recompute(built, state)["analytic_flux"])
+        departure = abs(
+            float(rows.recompute(built, state + moved)["analytic_flux"]) - flux
+        )
+        assert departure <= bound
+        worst = max(worst, departure)
+    assert worst > 0.5 * bound
+
+
+@pytest.mark.parametrize("row", _rows(_asks("absorbed_energy")))
+def test_an_in_stage_absorber_s_power_is_at_most_its_rate_times_the_energy(row: Row):
+    """The account's premise: each in-stage channel's power ``p(a)`` is at most
+    ``K r ||a||^2`` (:func:`rows.in_stage_rates`, ``K ||a||^2`` the energy) at every
+    state the account reads, through the reference's own power (measured: at most
+    0.998 of it)."""
+    built = _built(row)
+    rates = rows.in_stage_rates(built.problem)
+    request = built.run_request.for_run(stats=StatsSpec(names=("absorbed_energy",)))
+    backend = parity_ladder._backend(NumpyRefBackend, built, request)
+    workspace = backend.workspace
+    finish = workspace.finish
+    read: list[tuple[np.ndarray, tuple[float, float]]] = []
+
+    def finished(state, dz):
+        if not read:
+            launch = rows.reference_states(built).launch
+            read.append((launch, workspace._absorber_powers(launch)))
+        read.append((np.array(state), workspace._absorber_powers(state)))
+        done, record = finish(state, dz)
+        read.append((np.array(done), workspace._absorber_powers(done)))
+        return done, record
+
+    workspace.finish = finished
+    try:
+        run(backend, built.problem, request, owns=True)
+    finally:
+        backend.close()
+    assert len(read) == 1 + 2 * len(rows.reference_states(built).steps)
+    for state, powers in read:
+        energy = float(rows.recompute(built, state)["energy"])
+        for power, rate in zip(powers, rates, strict=True):
+            assert power <= rate * energy * (1 + 1e-12)
 
 
 def test_a_non_uniform_column_weight_is_refused():
