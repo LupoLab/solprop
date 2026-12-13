@@ -42,8 +42,16 @@ or the line on a grid it is given, a field grid or an envelope one, with a launc
 is given: a crystal of constant indices with an optional Kerr term
 (:func:`kerr_medium`), the frame :data:`ENVELOPE_FRAME` and the Kerr test thresholds,
 so that a field grid and its envelope twin (SEP 8 section 4.9) are built alike.
+
+:func:`make_crystal_variant` assembles, cached by its :class:`CrystalVariant`, a
+problem beside the defaults for comparing two backends: a Kerr term with or without
+the χ⁽²⁾ tensor, ``n_to / n_t`` of 2 or 4 (:data:`OVERSAMPLED`), a 9 x 12 plane
+(:data:`VARIANT_CARTESIAN`) in place of the 16 x 8 one, phases on the launch's
+branches, a tilted beam, and a spectral power rate folded into the operator's real
+part (:func:`spectral_loss`). The default problems above are unchanged by it.
 """
 
+import cmath
 import dataclasses
 import functools
 import math
@@ -54,6 +62,7 @@ import numpy as np
 from builders import uniaxial_medium
 from solprop._ownership import hold
 from solprop.boundaries import Absorber, SpatialAbsorber
+from solprop.boundaries import absorber as build_absorber
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     CrystalFrame,
@@ -256,37 +265,52 @@ def crystal_launch(kind: CrystalKind, *, off_mask: bool = False) -> np.ndarray:
     so that ``eps0 c / 2 sum |a|^2`` times the column weight and the field grid's
     temporal weights is the case's energy.
     """
-    case = crystal_case(kind, off_mask=off_mask)
+    return _gaussian_launch(
+        crystal_case(kind, off_mask=off_mask), GRID, BRANCH_AMPLITUDES, (0.0, 0.0)
+    )
+
+
+def _gaussian_launch(
+    case: CrystalCase,
+    grid: FieldGrid,
+    amplitudes: tuple[complex, ...],
+    tilt: tuple[float, float],
+) -> np.ndarray:
+    """:func:`crystal_launch`'s Gaussian of `case` on `grid`, read-only.
+
+    `amplitudes` are the two branches' complex amplitudes; `tilt` is the centre of
+    the transverse Gaussian, ``(k_x, k_y)`` in rad/m, zero for an untilted beam.
+    """
     space = case.space
     tables = crystal.branch_tiles(
         case.medium,
         case.orientation,
-        GRID,
+        grid,
         space,
         frame=FRAME,
         thresholds=case.thresholds,
     )
     box = crystal.product_box(space, case.thresholds.product_margin)
 
-    omega = GRID.omega
+    omega = grid.omega
     centre = 2.0 * math.pi * C / WAVELENGTH
     # (-1)^k moves the pulse from the first sample to the window centre.
-    to_centre = (-1.0) ** np.arange(GRID.n_omega)
+    to_centre = (-1.0) ** np.arange(grid.n_omega)
     spectral = np.exp(-(((omega - centre) / SPECTRAL_WIDTH) ** 2)) * to_centre
     if isinstance(space, PlaneWaveGrid):
         transverse = np.ones(1, complex)
     else:
         k_x, k_y = np.asarray(space.k_x), np.asarray(space.k_y)
-        k_squared = np.add.outer(k_y**2, k_x**2).ravel()
+        k_squared = np.add.outer((k_y - tilt[1]) ** 2, (k_x - tilt[0]) ** 2).ravel()
         # exp(+i k^(s) . r_0), r_0 the first sample: centres the beam at x = y = 0.
         offset = np.add.outer(k_y * space.y[0], k_x * space.x[0]).ravel()
         transverse = np.exp(-k_squared * case.waist**2 / 4.0 + 1j * offset)
     envelope = transverse[:, None] * spectral[None, :]
     envelope = np.where(tables.admitted & box[:, None], envelope, 0.0)
-    launch = np.stack([amplitude * envelope for amplitude in BRANCH_AMPLITUDES], axis=1)
+    launch = np.stack([amplitude * envelope for amplitude in amplitudes], axis=1)
 
     weights = np.asarray(space.spectral_weights)[:, None, None] * energy_weights(
-        GRID.n_omega, GRID.dt, kind="field"
+        grid.n_omega, grid.dt, kind="field"
     )
     energy = 0.5 * EPS0 * C * float(np.sum(weights * np.abs(launch) ** 2))
     launch *= math.sqrt(case.energy / energy)
@@ -398,6 +422,123 @@ def make_envelope_crystal_problem(
         absorber=absorber,
         spatial_absorber=spatial_absorber,
         unqualified_envelope=unqualified_envelope,
+    )
+
+
+GRID_X4 = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13, ffac=11)
+""":data:`GRID`'s request at ``ffac`` 11: 216 time samples and 864 fine ones, four
+times as many (:data:`GRID` has 256 and 512, twice as many); neither is a power of two.
+"""
+
+OVERSAMPLED: dict[int, FieldGrid] = {2: GRID, 4: GRID_X4}
+"""The variants' field grids by ``n_to / n_t``."""
+
+VARIANT_CARTESIAN = FreeGrid(300e-6, 9, 400e-6, 12)
+"""A 9 x 12 plane at half-widths of 300 and 400 um: 108 columns, not a power of two,
+spacing 66.7 um on both axes."""
+
+VARIANT_WAIST: dict[CrystalKind, float] = {
+    "plane_wave": WAIST,
+    "line": WAIST,
+    "cartesian": 150e-6,
+}
+"""The variants' 1/e field radius, m: on the 9 x 12 plane wide enough that the beam's
+transverse spectrum (1/e half-width 13 000 rad/m) sits mostly inside the product box
+(three by five columns at a product margin of 0.45)."""
+
+
+@dataclass(frozen=True)
+class CrystalVariant:
+    """A crystal problem beside the defaults, for comparing two backends.
+
+    ``chi3`` is the Kerr coefficient (m^2/V^2, zero for none) and ``quadratic``
+    whether the crystal has its χ⁽²⁾ tensor; ``oversampling`` is ``n_to / n_t``, 2
+    or 4 (:data:`OVERSAMPLED`); ``phases`` the launch's phase on each branch, rad;
+    ``tilt`` the centre of its transverse spectrum, ``(k_x, k_y)`` in rad/m, zero on
+    the plane wave; ``loss`` the peak of a spectral power rate (1/m) that rises
+    linearly from zero at the lowest active frequency, folded into the linear
+    operator as ``Re D = -rate / 2`` (:func:`spectral_loss`). Every variant is under
+    :data:`KERR_TEST_THRESHOLDS`, so that a Kerr term and its absence share a product
+    box.
+    """
+
+    kind: CrystalKind
+    chi3: float = 0.0
+    quadratic: bool = True
+    oversampling: int = 2
+    phases: tuple[float, float] = (0.0, 0.0)
+    tilt: tuple[float, float] = (0.0, 0.0)
+    loss: float = 0.0
+    steps: int = 8
+
+    @property
+    def grid(self) -> FieldGrid:
+        """The field grid of this oversampling."""
+        return OVERSAMPLED[self.oversampling]
+
+    @property
+    def space(self) -> PlaneWaveGrid | FreeGrid:
+        """The plane wave, :func:`crystal_space`'s line, or the 9 x 12 plane."""
+        if self.kind == "cartesian":
+            return VARIANT_CARTESIAN
+        return crystal_space(self.kind)
+
+
+def spectral_loss(grid: FieldGrid, peak: float) -> Absorber:
+    """A spectral-only absorber whose power rate ramps across the active band.
+
+    Zero at the lowest active frequency, `peak` (1/m) at the highest, and zero
+    outside the band; no temporal rate, so that it reaches the run through the linear
+    operator alone (``-rate / 2`` in ``Re D``) and compiles no temporal absorber.
+    Its reference length is :data:`LENGTH`, whose ceiling, 6e5 1/m, the peak must
+    stay under.
+    """
+    base = build_absorber(grid, temporal=False, boundary_length=LENGTH)
+    omega = np.asarray(grid.omega)
+    active = np.asarray(grid.active_mask)
+    low, high = omega[active].min(), omega[active].max()
+    rate = np.where(active, peak * (omega - low) / (high - low), 0.0)
+    return dataclasses.replace(base, spectral_rate=rate)
+
+
+@functools.cache
+def make_crystal_variant(variant: CrystalVariant) -> Translation:
+    """Assemble a variant over :data:`LENGTH` on its fixed steps, built once.
+
+    :func:`make_crystal_problem`'s assembly with the variant's crystal, grid, launch
+    and loss. The problem is shared: it is read-only throughout.
+    """
+    if variant.kind == "plane_wave" and variant.tilt != (0.0, 0.0):
+        msg = "the plane wave has one column at q = 0: it cannot be tilted"
+        raise ValueError(msg)
+    case = CrystalCase(
+        variant.space,
+        kerr_medium(variant.chi3 or None, quadratic=variant.quadratic),
+        ORIENTATION,
+        KERR_TEST_THRESHOLDS,
+        VARIANT_WAIST[variant.kind],
+        LAUNCH_ENERGY[variant.kind],
+    )
+    amplitudes = tuple(
+        amplitude * cmath.exp(1j * phase)
+        for amplitude, phase in zip(BRANCH_AMPLITUDES, variant.phases, strict=True)
+    )
+    grid = variant.grid
+    length, steps = LENGTH, variant.steps
+    return assemble_crystal(
+        grid,
+        case.space,
+        case.medium,
+        case.orientation,
+        _gaussian_launch(case, grid, amplitudes, variant.tilt),
+        frame=FRAME,
+        thresholds=case.thresholds,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[length],
+        dz_max=length,
+        dz_init=length / steps,
+        schedule=FixedSchedule.uniform(0.0, length, length / steps),
+        absorber=spectral_loss(grid, variant.loss) if variant.loss else None,
     )
 
 
