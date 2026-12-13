@@ -43,7 +43,7 @@ from scipy.integrate import quad_vec
 
 from solprop._helpers import Helpers
 from solprop._ownership import frozen_copy, hold
-from solprop.boundaries import split_rate_buckets
+from solprop.boundaries import Absorber, channel_collar_rate, split_rate_buckets
 from solprop.exceptions import TranslationError
 from solprop.grid import TimeGrid
 from solprop.linear import (
@@ -97,6 +97,7 @@ __all__ = [
     "PhiRepresentation",
     "RepresentationChoice",
     "build_phi",
+    "channel_absorber_rates",
     "constant_phi",
     "declared_paths",
     "delta_phi",
@@ -115,6 +116,12 @@ __all__ = [
     "walk_off_buckets",
     "with_power_weight",
 ]
+
+
+type _AbsorberRates = (
+    Float[np.ndarray, " n_omega"] | Float[np.ndarray, "n_modes n_omega"]
+)
+"""A spectral absorber rate in 1/m: one row for every mode, or one row per mode."""
 
 logger = logging.getLogger(__name__)
 
@@ -873,7 +880,7 @@ def build_phi(
     *,
     z_max: float,
     n_pol: int = 1,
-    absorber_rate: Float[np.ndarray, " n_omega"] | None = None,
+    absorber_rate: _AbsorberRates | None = None,
     loss: LossPolicy = DEFAULT_LOSS_POLICY,
     margin: float = DEFAULT_MARGIN,
     tol: float = DEFAULT_TOL,
@@ -926,7 +933,9 @@ def build_phi(
         mode, and is stored for each so that a birefringent mode needs no new layout.
     absorber_rate : numpy.ndarray or None, optional
         Spectral absorber rate in 1/m, shape ``(n_omega,)``, folded into ``D`` before
-        the integration so the collar is exact as a rate.
+        the integration so the collar is exact as a rate; or one row per mode, shape
+        ``(n_modes, n_omega)``, for channels with their own collar
+        (:func:`channel_absorber_rates`).
     loss : solprop.linear.LossPolicy, optional
         What to do with an attenuation too large to represent. Applied to ``D`` before
         ``Phi`` is integrated, never to an accumulated exponent afterwards.
@@ -1024,7 +1033,7 @@ def _dispersion_phi(
     *,
     z_max: float,
     n_pol: int = 1,
-    absorber_rate: Float[np.ndarray, " n_omega"] | None = None,
+    absorber_rate: _AbsorberRates | None = None,
     loss: LossPolicy = DEFAULT_LOSS_POLICY,
     margin: float = DEFAULT_MARGIN,
     tol: float = DEFAULT_TOL,
@@ -1617,7 +1626,7 @@ def _phi_expansion(  # noqa: PLR0917 - called positionally
     frame: Frame,
     n_pol: int,
     loss: LossPolicy,
-    absorber_rate: Float[np.ndarray, " n_omega"] | None,
+    absorber_rate: _AbsorberRates | None,
     *,
     span: float,
     tol: float,
@@ -1813,7 +1822,7 @@ def _operator_sampler(  # noqa: PLR0917 - called positionally
     frame: Frame,
     n_pol: int,
     loss: LossPolicy,
-    absorber_rate: Float[np.ndarray, " n_omega"] | None,
+    absorber_rate: _AbsorberRates | None,
 ) -> _OperatorAt:
     """Return a callable giving ``D`` in the canonical layout at one position.
 
@@ -1829,9 +1838,14 @@ def _operator_sampler(  # noqa: PLR0917 - called positionally
         shared = _shared_frame(modes[0], frame, z)
         columns = [
             dispersion_operator(
-                one, grid, shared, z, loss=loss, absorber_rate=absorber_rate
+                one,
+                grid,
+                shared,
+                z,
+                loss=loss,
+                absorber_rate=_channel_row(absorber_rate, number),
             )
-            for one in modes
+            for number, one in enumerate(modes)
         ]
         return _canonical(columns, n_pol)
 
@@ -1844,7 +1858,7 @@ def _operator_of_parameters(  # noqa: PLR0917 - called positionally
     frame: Frame,
     n_pol: int,
     loss: LossPolicy,
-    absorber_rate: Float[np.ndarray, " n_omega"] | None,
+    absorber_rate: _AbsorberRates | None,
 ) -> _OperatorOf:
     """Return a callable giving ``D`` at parameter values rather than at a position.
 
@@ -1879,13 +1893,90 @@ def _operator_of_parameters(  # noqa: PLR0917 - called positionally
         shared = _shared_frame(frozen[0], frame, 0.0)
         columns = [
             dispersion_operator(
-                one, grid, shared, 0.0, loss=loss, absorber_rate=absorber_rate
+                one,
+                grid,
+                shared,
+                0.0,
+                loss=loss,
+                absorber_rate=_channel_row(absorber_rate, number),
             )
-            for one in frozen
+            for number, one in enumerate(frozen)
         ]
         return _canonical(columns, n_pol)
 
     return operator_of
+
+
+def _channel_row(
+    rate: _AbsorberRates | None,
+    number: int,
+) -> Float[np.ndarray, " n_omega"] | None:
+    """Return the absorber rate of one channel: the shared row, or its own.
+
+    - ``rate``: one rate for every channel, one row per channel (a channel collar,
+      :func:`channel_absorber_rates`), or ``None``.
+    - Returns: the channel's rate, or ``None``.
+    """
+    if rate is None:
+        return None
+    rows = np.asarray(rate)
+    return rows if rows.ndim == 1 else rows[number]
+
+
+def channel_absorber_rates(
+    modes: Sequence[Mode], grid: TimeGrid, absorber: Absorber | None
+) -> _AbsorberRates | None:
+    """Return the spectral absorber rate of a mode set, with each channel's collar.
+
+    The grid collar's rate for every channel, plus, for a channel present from a
+    limit up with a channel collar (SEP 55 §4.4), that collar's rate
+    (:func:`solprop.boundaries.channel_collar_rate`) over the grid collar's own
+    reference length. With no channel collar it is the grid's one rate, shared,
+    so that a run without one takes the same operator as before.
+
+    Parameters
+    ----------
+    modes : sequence of solprop.modes.protocol.Mode
+        The channels; a mode's optional ``limit`` and ``collar`` are read.
+    grid : solprop.grid.TimeGrid
+        The grid the rates are on.
+    absorber : solprop.boundaries.Absorber or None
+        The grid's absorber, or ``None`` for none.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        The shared rate in 1/m, shape ``(n_omega,)``, or one row per channel, shape
+        ``(n_modes, n_omega)``; ``None`` with no absorber and no collar.
+
+    Raises
+    ------
+    TranslationError
+        If a channel declares a collar and there is no absorber to take its
+        reference length from.
+    """
+    collars = [
+        (getattr(one, "limit", None), float(getattr(one, "collar", 0.0)))
+        for one in modes
+    ]
+    if not any(width for _, width in collars):
+        return None if absorber is None else absorber.spectral_rate
+    if absorber is None:
+        msg = (
+            "a channel collar is converted over the grid collar's reference length, "
+            "and this run has no absorber: give it one, or build the guide with "
+            "cutoff_collar=0"
+        )
+        raise TranslationError(msg)
+    rows = np.empty((len(modes), grid.n_omega))
+    for number, (limit, width) in enumerate(collars):
+        rows[number] = absorber.spectral_rate
+        if width:
+            assert limit is not None
+            rows[number] += channel_collar_rate(
+                grid.omega, float(limit), width, absorber.reference_length
+            )
+    return rows
 
 
 def _canonical(
@@ -2448,9 +2539,7 @@ def _separable_phase(
 def walk_off_buckets(
     table: LinearOperator,
     omega: Float[np.ndarray, " n_omega"],
-    active: Bool[np.ndarray, " n_omega"],
-    *,
-    admitted: Bool[np.ndarray, "n_modes n_omega"] | None = None,
+    active: Bool[np.ndarray, " n_omega"] | Bool[np.ndarray, "n_modes_active n_omega"],
 ) -> tuple[UInt8[np.ndarray, "n_modes n_omega"], float]:
     """Return each bin's walk-off bucket, for the split collar's crossing limit.
 
@@ -2460,20 +2549,19 @@ def walk_off_buckets(
     one-sided at the edges of what may be read (the axis's ends, the active band's
     edges, the last propagating bin before evanescence), the fastest of its
     polarisations, as its bucket
-    (:func:`solprop.boundaries.split_rate_buckets`). Inactive bins, a separable
-    operator's evanescent bins and a dense operator's samples off `admitted` are in
-    the slowest bucket, and their neighbours read one-sided differences: no
-    propagating light sits there. A tabulated operator's columns, modes or a radial
-    grid's, are read as they are, which on a radial grid fine enough to hold an
-    evanescent column reads that column's frame rate. A separable operator is
-    constant along z and is read in chunks of columns; a tabulated one that varies is
-    read at its own nodes, every interval's start, middle and end, and each bin takes
-    its fastest. Between the nodes a smooth guide's rate is the interval's
-    interpolant's, whose excursion from its samples is not bounded here. A coupled
-    flow's operator carries the shared carrier for every channel, so each channel adds
-    the diagonal of the flow's generator, its own ``-i delta beta`` (and loss), read at
-    the flow's sections' starts, middles and ends too; a factored flow, which no
-    backend executes, is refused (:class:`~solprop.exceptions.TranslationError`).
+    (:func:`solprop.boundaries.split_rate_buckets`). Inactive bins, and a separable
+    operator's evanescent bins, are in the slowest bucket: no propagating light sits
+    there. A tabulated operator's columns, modes or a radial grid's, are read as they
+    are, which on a radial grid fine enough to hold an evanescent column reads that
+    column's frame rate. A separable operator is constant along z and is read in
+    chunks of columns; a tabulated one that varies is read at its own nodes, every
+    interval's start, middle and end, and each bin takes its
+    fastest. Between the nodes a smooth guide's rate is the interval's interpolant's,
+    whose excursion from its samples is not bounded here. A coupled flow's operator
+    carries the shared carrier for every channel, so each channel adds the diagonal of
+    the flow's generator, its own ``-i delta beta`` (and loss), read at the flow's
+    sections' starts, middles and ends too; a factored flow, which no backend executes,
+    is refused (:class:`~solprop.exceptions.TranslationError`).
 
     Parameters
     ----------
@@ -2483,12 +2571,10 @@ def walk_off_buckets(
         The coarse angular frequency axis, rad/s, shape ``(n_omega,)``, in the state's
         order.
     active : numpy.ndarray
-        Boolean, shape ``(n_omega,)``: the active band's bins.
-    admitted : numpy.ndarray or None, optional
-        Boolean, shape ``(n_modes, n_omega)``, in the state's frequency order: the
-        samples of a dense operator that may be read, the same for every
-        polarisation, such as a crystal's branch mask (SEP 8 section 6.4). ``None``,
-        the default, reads every active bin.
+        Boolean, shape ``(n_omega,)``: the active band's bins; or, for a tabulated
+        operator, shape ``(n_modes, n_omega)``: each channel's own bins, a channel
+        absent below its limit having no rate there (SEP 55,
+        :func:`solprop.linear.channel_band`).
 
     Returns
     -------
@@ -2497,14 +2583,6 @@ def walk_off_buckets(
     fastest : float
         The fastest rate read, s/m, which a rate past the fastest bucket's edge
         takes as that bucket's (:class:`solprop.boundaries.SplitCrossing`).
-
-    Raises
-    ------
-    TranslationError
-        If `admitted` is given with a separable operator, which reads its own
-        evanescent bins, with a coupled flow, whose channels add the flow's own rates,
-        or with a shape other than ``(n_modes, n_omega)``; and for a factored coupled
-        flow.
 
     Examples
     --------
@@ -2522,7 +2600,7 @@ def walk_off_buckets(
     """
     order = np.argsort(omega)
     axis = np.asarray(omega, dtype=np.float64)[order]
-    sorted_active, readable = _readable(table, active, admitted, order)
+    sorted_active = _sorted_band(table, active, order)
 
     def _rates(phase: np.ndarray, valid: np.ndarray) -> np.ndarray:
         """Return the slopes of sorted phases, zero where unreadable.
@@ -2589,7 +2667,12 @@ def walk_off_buckets(
         rate = _channel_rate(table, z, before, section)
         n_modes, n_pol, n_omega = rate.shape
         phase = -np.imag(rate.reshape(-1, n_omega))[:, order]
-        valid = np.broadcast_to(readable, phase.shape)
+        # The rows are mode-major, each channel's polarisations together.
+        valid = (
+            np.repeat(sorted_active, n_pol, axis=0)
+            if sorted_active.ndim == 2
+            else np.broadcast_to(sorted_active[None, :], phase.shape)
+        )
         each = _rates(phase, valid).reshape(n_modes, n_pol, n_omega)
         each = each.max(axis=1)
         widest = each if widest is None else np.maximum(widest, each)
@@ -2599,43 +2682,21 @@ def walk_off_buckets(
     return buckets, float(np.max(widest, initial=0.0))
 
 
-def _readable(
+def _sorted_band(
     table: LinearOperator,
-    active: Bool[np.ndarray, " n_omega"],
-    admitted: Bool[np.ndarray, "n_modes n_omega"] | None,
+    active: Bool[np.ndarray, " n_omega"] | Bool[np.ndarray, "n_modes n_omega"],
     order: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return the sorted active band and the samples of a dense operator to read.
+) -> Bool[np.ndarray, "..."]:
+    """Return a band mask in sorted frequency order, refusing a per-channel separable.
 
     - ``order``: the permutation that sorts the frequency axis.
-    - Returns: the active band, ``(n_omega,)``, and the readable samples on the sorted
-      axis, ``(1, n_omega)`` without `admitted`, else ``(n_modes n_pol, n_omega)`` in
-      the dense rows' mode-major order, each mode's mask serving every polarisation.
+    - Returns: the mask, its last axis sorted.
     """
-    sorted_active = np.asarray(active, dtype=bool)[order]
-    if admitted is None:
-        return sorted_active, sorted_active[None, :]
-    if table.separable is not None:
-        msg = (
-            "admitted applies to a dense operator; a separable operator reads its own "
-            "evanescent bins"
-        )
+    band = np.asarray(active, dtype=bool)[..., order]
+    if band.ndim == 2 and table.separable is not None:
+        msg = "a separable operator's walk-off is read over one active band"
         raise TranslationError(msg)
-    if table.coupled_flow is not None:
-        msg = (
-            "admitted applies to a dense operator without a coupled flow, whose "
-            "channels add the flow's own rates, which the mask does not describe"
-        )
-        raise TranslationError(msg)
-    n_modes, n_pol, _ = table.value_shape
-    if np.shape(admitted) != (n_modes, order.size):
-        msg = (
-            f"admitted must have shape {(n_modes, order.size)}, got "
-            f"{np.shape(admitted)}"
-        )
-        raise TranslationError(msg)
-    rows = np.repeat(np.asarray(admitted, dtype=bool)[:, order], n_pol, axis=0)
-    return sorted_active, sorted_active[None, :] & rows
+    return band
 
 
 def _rate_positions(

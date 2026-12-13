@@ -93,6 +93,7 @@ from solprop.translate.general import (
     interpolated_gram,
     metric_departure,
     modal_identity,
+    node_kerr_form,
     occupancy_weight,
 )
 from solprop.translate.modal_tables import project_transverse_field
@@ -208,7 +209,6 @@ GAS_KEYWORDS = {
     "n_theta": 9,
     "radial_rule": "gauss",
     "ionisation_field_range": (1e9, 1e11),
-    "envelope": True,
     "node_budget": 1024,
     "taper_coupling": False,
 }
@@ -222,7 +222,7 @@ are exactly the refusal table's.
 
 @pytest.mark.parametrize("keyword", sorted(GAS_KEYWORDS))
 def test_every_gas_keyword_is_refused_by_name_beside_a_provider(guide, grid, keyword):
-    """A guide owns its materials, responses, rule and grid kind (defence in depth)."""
+    """A guide owns its materials, responses and rule (defence in depth)."""
     with pytest.raises(DriverError, match=f"{keyword}="):
         build(guide, grid, **{keyword: GAS_KEYWORDS[keyword]})
 
@@ -285,14 +285,14 @@ def test_the_gas_route_still_needs_a_gas_and_refuses_the_guide_keywords():
             noise=None,
             integrator=Multistep(),
         )
-    # The default is not a value the gas route has to refuse: it names no model of
-    # its own, and `thg=` is where a gas-filled field run says the same thing.
+    # The default, which follows the grid, is not a value the gas route has to
+    # refuse: it names no model of its own.
     with pytest.raises(DriverError, match="needs a gas fill"):
         Simulation.from_waveguide(
             (),
             GENERAL_Z_END,
             wavelength=835e-9,
-            kerr_form="real",
+            kerr_form=None,
             noise=None,
             integrator=Multistep(),
         )
@@ -310,10 +310,48 @@ def test_modes_of_ones_own_are_refused_beside_a_guide(guide, grid):
         )
 
 
-def test_an_envelope_grid_is_refused_at_the_entry_point(guide):
-    envelope = EnvelopeGrid.from_limits(SHORT_Z, 835e-9, (815e-9, 860e-9), 60e-15)
-    with pytest.raises(DriverError, match="propagates on a field grid"):
-        build(guide, envelope)
+ENVELOPE_LIMITS = ((815e-9, 860e-9), 100e-15)
+"""The construction grid's wavelength limits, m, and time window, s.
+
+Wider in time than the field grid's 60 fs, which on an envelope grid is 32 bins and
+too few for the default spectral collar's taper."""
+
+
+def envelope_grid():
+    """The construction tests' band on an envelope grid."""
+    return EnvelopeGrid.from_limits(SHORT_Z, 835e-9, *ENVELOPE_LIMITS)
+
+
+def test_an_envelope_grid_builds_the_general_route_with_the_analytic_cubic():
+    """The kerr_form default follows the grid, and the run is an envelope one."""
+    envelope = envelope_grid()
+    simulation = build(general_guide(grid=envelope), envelope, absorber=None)
+    problem = simulation.translate()
+    assert problem.grid_kind == "envelope"
+    assert problem.transform.modal_tables is not None
+    np.testing.assert_array_equal(problem.transform.modal_tables.omega, envelope.omega)
+    assert node_kerr_form(problem.responses.regional_responses) == "analytic"
+
+
+def test_envelope_beside_a_provider_builds_an_envelope_grid():
+    envelope = envelope_grid()
+    simulation = build(
+        general_guide(grid=envelope),
+        None,
+        envelope=True,
+        wavelength_limits=ENVELOPE_LIMITS[0],
+        trange=ENVELOPE_LIMITS[1],
+        absorber=None,
+    )
+    assert simulation.grid.kind == "envelope"
+    np.testing.assert_array_equal(simulation.grid.omega, envelope.omega)
+
+
+def test_the_real_cubic_is_refused_beside_an_envelope_grid():
+    envelope = envelope_grid()
+    with pytest.raises(DriverError, match="kerr_form='real'") as caught:
+        build(general_guide(grid=envelope), envelope, absorber=None, kerr_form="real")
+    assert isinstance(caught.value.__cause__, TranslationError)
 
 
 def test_a_guide_narrower_than_the_active_band_is_refused_at_construction(grid):
@@ -389,13 +427,16 @@ def test_a_pulse_enters_the_channel_it_is_told_to(pair_guide, grid):
 
 
 def projected_tables(pair_guide, grid):
-    """Return the pair guide's reference tables on this grid."""
-    return general_modal_route(
+    """Return the pair guide's tables and its rebuilt E/H reference on this grid."""
+    route = general_modal_route(
         pair_guide,
         grid,
         z_max=GENERAL_Z_END,
         omega_reference=float(grid.omega0),
-    ).tables
+    )
+    reference = route.reference()
+    assert reference is not None
+    return route.tables, reference
 
 
 def test_a_declared_field_comes_back_as_the_amplitudes_it_was_built_from(
@@ -412,10 +453,10 @@ def test_a_declared_field_comes_back_as_the_amplitudes_it_was_built_from(
     whatever ``W`` is. The captured flux is ``a.H W a``, so it departs from
     ``sum|a|^2`` by the basis's own interpolated departure and by no more.
     """
-    tables = projected_tables(pair_guide, grid)
+    tables, reference = projected_tables(pair_guide, grid)
     amplitudes = np.array([1.0, 0.3 - 0.7j])[:, None] * np.ones(grid.n_omega)
-    field = np.einsum("qcmw,mw->qcw", tables.electric[0], amplitudes)
-    launched = project_transverse_field(tables, field)
+    field = np.einsum("qcmw,mw->qcw", reference.electric, amplitudes)
+    launched = project_transverse_field(reference, field)
     # Inside the guide's support: outside it the stored reference is an explicit
     # zero, so the synthesised field is zero there and so is what comes back.
     support = np.any(np.abs(field) > 0.0, axis=(0, 1))
@@ -462,11 +503,11 @@ def test_a_declared_field_the_channels_do_not_span_names_its_remainder(
     and neither orthogonal to them -- leaves a residual, and the projection says
     how much of the declared field's own quadrature norm it is.
     """
-    tables = projected_tables(pair_guide, grid)
+    _, reference = projected_tables(pair_guide, grid)
     amplitudes = np.array([1.0, 0.0])[:, None] * np.ones(grid.n_omega)
-    spoiled = np.einsum("qcmw,mw->qcw", tables.electric[0], amplitudes)
+    spoiled = np.einsum("qcmw,mw->qcw", reference.electric, amplitudes)
     spoiled[::2] *= -1.0
-    launched = project_transverse_field(tables, spoiled)
+    launched = project_transverse_field(reference, spoiled)
     # Exactly one: the sign-flipped pattern is orthogonal to both channels, so
     # the projection is zero and the whole declared field is the residual. The
     # share is **not** clipped at one -- on a basis that is not orthonormal the
@@ -478,7 +519,7 @@ def test_a_declared_field_the_channels_do_not_span_names_its_remainder(
     assert launched.residual_share < 1.0
     # The residual is a share of the declared field and is `nan` where nothing was
     # declared, rather than a zero that would read as "perfectly captured".
-    empty = np.einsum("q,qcw->w", tables.weights[0], np.abs(spoiled) ** 2) <= 0.0
+    empty = np.einsum("q,qcw->w", reference.weights, np.abs(spoiled) ** 2) <= 0.0
     assert np.all(np.isnan(launched.residual[empty]))
     assert np.all(launched.residual[~empty] >= 0.0)
 
@@ -659,7 +700,7 @@ def test_a_beam_the_channels_cannot_see_is_a_valid_zero_launch(incident_guide, g
     simulation.settings = dataclasses.replace(simulation.settings, boundary_check=None)
     report = account(simulation)
     assert simulation.general is not None
-    nodes = int(simulation.general.tables.electric.shape[1])
+    nodes = simulation.general.tables.n_nodes
     bound = (nodes * np.finfo(float).eps) ** 2
     assert 0.0 <= report.launched_energy < bound * report.incident_energy
     output = cast("MemoryOutput", simulation.run(progress="none"))

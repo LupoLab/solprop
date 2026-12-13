@@ -18,6 +18,7 @@ second-order tensor, on a plane wave, a line or a Cartesian grid.
 
 beams
 model
+guides
 flux
 hankel
 cartesian

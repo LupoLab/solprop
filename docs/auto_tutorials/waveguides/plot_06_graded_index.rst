@@ -310,23 +310,26 @@ is left over is the P1 discretisation of an analytic answer.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 178-182
+.. GENERATED FROM PYTHON SOURCE LINES 178-183
 
 A launch declared as a **field** rather than as a channel. The route projects
-it onto the channels through the record's coordinate dual and reports what the
-bound channels did not capture, so a profile the guide cannot carry says so
-instead of being quietly rescaled.
+it onto the channels through the coordinate dual of the guide's E/H reference
+and reports what the bound channels did not capture, so a profile the guide
+cannot carry says so instead of being quietly rescaled. A run does not hold that
+reference; the route rebuilds it from the guide's table when asked.
 
-.. GENERATED FROM PYTHON SOURCE LINES 182-193
+.. GENERATED FROM PYTHON SOURCE LINES 183-196
 
 .. code-block:: Python
 
     route = general_modal_route(
         guide, grid, z_max=length, omega_reference=float(grid.omega0)
     )
+    reference = route.reference()
+    assert reference is not None  # a guide that does not move
     weights = np.array([1.0, 0.5])
-    declared = np.einsum("qcmw,m->qcw", route.tables.electric[0], weights)
-    projected = project_transverse_field(route.tables, declared)
+    declared = np.einsum("qcmw,m->qcw", reference.electric, weights)
+    projected = project_transverse_field(reference, declared)
     print(projected)
     ratio = projected.amplitudes[1, centre] / projected.amplitudes[0, centre]
     declared_ratio = weights[1] / weights[0]
@@ -350,19 +353,19 @@ instead of being quietly rescaled.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 194-197
+.. GENERATED FROM PYTHON SOURCE LINES 197-200
 
 A field the channels cannot span leaves a remainder, and the projection names
 it rather than rescaling it away: here the same pattern with its sign flipped
 on every other node, which is no combination of the two channels at all.
 
-.. GENERATED FROM PYTHON SOURCE LINES 197-202
+.. GENERATED FROM PYTHON SOURCE LINES 200-205
 
 .. code-block:: Python
 
     spoiled = declared.copy()
     spoiled[::2] *= -1.0
-    missed = project_transverse_field(route.tables, spoiled).residual_share
+    missed = project_transverse_field(reference, spoiled).residual_share
     print(f"missed share {missed:.3f}")
 
 
@@ -378,7 +381,7 @@ on every other node, which is no combination of the two channels at all.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 203-209
+.. GENERATED FROM PYTHON SOURCE LINES 206-212
 
 The same happens, less obviously, to a profile declared at **one** frequency and
 held across the band: the channels' patterns change with frequency, so away from
@@ -387,14 +390,13 @@ projection reports that too. The share is a reconstruction residual on the
 guide's nodes, not radiated power: the energy account of an incident beam is
 what ``incident=`` records (:doc:`/guide/waveguides/general-modal`).
 
-.. GENERATED FROM PYTHON SOURCE LINES 209-215
+.. GENERATED FROM PYTHON SOURCE LINES 212-217
 
 .. code-block:: Python
 
     held = np.zeros_like(declared)
-    support = np.any(np.abs(route.tables.electric[0]) > 0.0, axis=(0, 1, 2))
-    held[:, :, support] = declared[:, :, centre][:, :, None]
-    held_share = project_transverse_field(route.tables, held).residual_share
+    held[:, :, reference.inside] = declared[:, :, centre][:, :, None]
+    held_share = project_transverse_field(reference, held).residual_share
     print(f"held-profile missed share {held_share:.4f}")
 
 
@@ -410,7 +412,7 @@ what ``incident=`` records (:doc:`/guide/waveguides/general-modal`).
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 216-222
+.. GENERATED FROM PYTHON SOURCE LINES 218-224
 
 Related reading
 ---------------
@@ -422,7 +424,7 @@ For a paced propagation lesson, return to
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 0.617 seconds)
+   **Total running time of the script:** (0 minutes 1.589 seconds)
 
 
 .. _sphx_glr_download_auto_tutorials_waveguides_plot_06_graded_index.py:

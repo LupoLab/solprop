@@ -1078,22 +1078,6 @@
    "name": "angle"
   }
  ],
- "np.any": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "any"
-  }
- ],
  "np.argmin": [
   {
    "is_class": false,
@@ -1555,6 +1539,47 @@
    "name": "complex128"
   }
  ],
+ "reference": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.translate.modal_tables",
+   "module_short": "solprop.translate.modal_tables",
+   "name": "ModalReference"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.translate",
+   "module_short": "solprop.translate",
+   "name": "ModalReference"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop",
+   "module_short": "solprop",
+   "name": "ModalReference"
+  }
+ ],
+ "reference.electric": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
+  }
+ ],
+ "reference.inside": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
+  }
+ ],
  "route": [
   {
    "is_class": false,
@@ -1578,36 +1603,41 @@
    "name": "GeneralModalRoute"
   }
  ],
- "route.tables": [
+ "route.reference": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "solprop.translate.modal_tables",
-   "module_short": "solprop.translate.modal_tables",
-   "name": "ModalTransformTables"
+   "module": "solprop.translate.general",
+   "module_short": "solprop.translate.general",
+   "name": "GeneralModalRoute.reference"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop.translate",
    "module_short": "solprop.translate",
-   "name": "ModalTransformTables"
+   "name": "GeneralModalRoute.reference"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop",
    "module_short": "solprop",
-   "name": "ModalTransformTables"
-  }
- ],
- "route.tables.electric": [
+   "name": "GeneralModalRoute.reference"
+  },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
+   "module": "solprop._display",
+   "module_short": "solprop._display",
+   "name": "Displayed.reference"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop",
+   "module_short": "solprop",
+   "name": "Displayed.reference"
   }
  ],
  "run": [
@@ -1880,15 +1910,6 @@
   }
  ],
  "spoiled": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
-  }
- ],
- "support": [
   {
    "is_class": false,
    "is_explicit": false,

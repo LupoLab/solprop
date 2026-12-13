@@ -221,7 +221,7 @@ from solprop.physdata.selection import MaterialLog, MaterialManifest, MaterialSe
 from solprop.physdata.sellmeier import GasSusceptibility
 from solprop.profiles import ZProfile
 from solprop.pulses import PlanarPulse, Pulse, SpatialPulse, SpatialPulseSum
-from solprop.spatial import SpatialDispersion, SpatialMedium
+from solprop.spatial import NONLINEAR_APERTURE, SpatialDispersion, SpatialMedium
 from solprop.stats import StatsSpec, default_spec
 from solprop.stepper.controller import PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
@@ -937,6 +937,7 @@ class Simulation(Displayed):
                     interval_cap=settings.interval_cap,
                     interpolate_planes=settings.interpolate_planes,
                     step_planes=settings.step_planes,
+                    index_planes=settings.index_planes,
                     # The contract carries the Runge-Kutta march as its tableau and
                     # no integrator; an Adams method or the low-storage march as the
                     # integrator, beside an unused DOPRI5.
@@ -973,6 +974,7 @@ class Simulation(Displayed):
                     taper_coupling=self.taper_coupling,
                     reuse=self._reuse,
                     evanescent_rate=settings.evanescent_rate,
+                    nonlinear_aperture=settings.nonlinear_aperture,
                     spatial_absorber=_transverse_specification(
                         settings.spatial_absorber, self.spatial_grid
                     ),
@@ -1052,6 +1054,15 @@ class Simulation(Displayed):
         """
         if self._crystal is not None:
             crystal_route.refuse_session_method("input_port")
+        return self._port(z, sampled=True)
+
+    def _port(self, z: float | None, *, sampled: bool) -> InputPort:
+        """Return the input port, with or without the fields its models sample.
+
+        - ``sampled``: false leaves out a general guide's E/H reference, which is
+          the largest array a launch reads and which :meth:`InputPort.accepts`
+          never compares: the port then admits the identity model alone.
+        """
         problem = self.translate()
         geometry = problem.transform.geometry
         kind = "multimode" if geometry is None else geometry.kind
@@ -1087,7 +1098,11 @@ class Simulation(Displayed):
             basis=basis,
             frame=_plane_frame(problem, self.grid, self.frame),
             medium=self.medium,
-            tables=None if self.general is None else self.general.tables,
+            reference=(
+                None
+                if self.general is None or not sampled
+                else self.general.reference()
+            ),
             z=z,
             modes=tuple(self.modes) if basis.kind == "modal" else (),
             guide=self.guide if isinstance(self.guide, ModalGuide) else None,
@@ -1312,7 +1327,9 @@ class Simulation(Displayed):
             raise DriverError(msg)
         entrance = launch.port.geometry.z
         interior = None if entrance == self.initial_z else entrance
-        refusal = self.input_port(interior).accepts(launch.port)
+        # The launch's own port already holds the fields; this side needs only
+        # what accepts compares.
+        refusal = self._port(interior, sampled=False).accepts(launch.port)
         if refusal is not None:
             msg = f"this launch was computed for another input port: {refusal}"
             raise DriverError(msg)
@@ -1637,6 +1654,13 @@ class Simulation(Displayed):
         if _quiet_collar(self.settings):
             configuration["quiet_collar"] = True
         if self.spatial_grid is not None:
+            # Recorded at its default too: the default bound changed the source model of
+            # a run that left it unset, which the resume key must tell apart.
+            configuration["nonlinear_aperture"] = (
+                NONLINEAR_APERTURE
+                if self.settings.nonlinear_aperture is None
+                else self.settings.nonlinear_aperture
+            )
             configuration.update(
                 spatial_grid=self.spatial_grid, medium=self.medium, frame=self.frame
             )
@@ -3434,9 +3458,9 @@ class Simulation(Displayed):
             ``None`` (the default) is ``MaterialSelection()``.
 
         tdse : solprop.nonlinear.tdse.TDSEGasResponse or None, optional
-            A helium TDSE response, SAE or haCC, used as the complete electronic
-            response of the fill instead of the Kerr, plasma and Raman responses
-            (SEP 20 section 5.2); ``plasma``, ``raman``, ``preionisation``,
+            A TDSE response (helium SAE or haCC, or argon TDCIS) used as the complete
+            electronic response of the fill instead of the Kerr, plasma and Raman
+            responses (SEP 20 section 5.2); ``plasma``, ``raman``, ``preionisation``,
             ``plasma_integration``, ``ionisation_field_range`` and ``thg`` must then
             be left unset and ``kerr`` true. ``backend="auto"`` resolves to
             ``"numpy_ref"``, the only backend that executes it; statistics default to
@@ -3495,7 +3519,7 @@ class Simulation(Displayed):
         channel: int | str | None = None,
         incident: SpatialPulse | None = None,
         coupling: CouplingModel | None = None,
-        kerr_form: KerrForm = "real",
+        kerr_form: KerrForm | None = None,
         pressure_floor: float | None = None,
         vacuum_end: VacuumEnd | None = None,
         wavelength: float,
@@ -3646,18 +3670,19 @@ class Simulation(Displayed):
             ``CouplingModel("vector_paraxial", model_error=...)``, whose budget the
             guide's contrast, closure and angular content must fit (SEP 31, section
             4.3); a strongly guiding core is refused. Requires `incident`.
-        kerr_form : {'real', 'analytic'}, optional
+        kerr_form : {'real', 'analytic'} or None, optional
             Which instantaneous cubic a general modal run's material regions respond
-            with. ``"real"``, the default, is the real-field cubic
-            ``P = eps0 chi3 (E.E) E`` the channel field route evaluates, third harmonic
-            included; ``"analytic"`` is the analytic-signal form
-            ``eps0 chi3 (2 |E|^2 E + (E.E) E*) / 4``, which carries the fundamental
-            band alone and is what a comparison with an envelope route wants. The real
-            form needs a grid with ``n_to >= 2 n_t``, which is ``FieldGrid``'s default
-            ``ffac=6``, and is refused on a narrower one. Under one of SEP 6's
-            dispersive electronic policies a region's gas fill takes the dispersive
-            cubic in the matching sector: ``"real"`` its full cubic, ``"analytic"``
-            its number-conserving sector. Requires `provider`.
+            with. ``"real"`` is the real-field cubic ``P = eps0 chi3 (E.E) E`` the
+            channel field route evaluates, third harmonic included; ``"analytic"`` is
+            the analytic-signal form ``eps0 chi3 (2 |E|^2 E + (E.E) E*) / 4``, which
+            carries the fundamental band alone. ``None``, the default, follows the
+            grid: ``"real"`` on a field grid and ``"analytic"`` on an envelope grid
+            (`envelope`, or an ``EnvelopeGrid`` as `grid`), where the real form is
+            refused. The real form needs a field grid with ``n_to >= 2 n_t``, which
+            is ``FieldGrid``'s default ``ffac=6``, and is refused on a narrower one.
+            Under one of SEP 6's dispersive electronic policies a region's gas fill
+            takes the dispersive cubic in the matching sector: ``"real"`` its full
+            cubic, ``"analytic"`` its number-conserving sector. Requires `provider`.
         pressure_floor : float or None, optional
             Lowest pressure the fill is allowed to reach, bar; ``None`` takes
             :data:`solprop.profiles.DEFAULT_PRESSURE_FLOOR_FRACTION` of the highest
@@ -3694,6 +3719,8 @@ class Simulation(Displayed):
         envelope : bool, optional
             Propagate an envelope. Plasma is off by default; explicit ``plasma=True``
             selects cycle averaging of instantaneous rates. Plasma forbids THG.
+            Beside `provider`, the general modal route propagates on the envelope
+            grid with the analytic-signal cubic (`kerr_form`).
         fwhm : float or None, optional
             Pulse duration at half maximum, s.
         width : float or None, optional
@@ -3932,7 +3959,7 @@ class Simulation(Displayed):
             ("channel", channel),
             ("incident", incident),
             ("coupling", coupling),
-            ("kerr_form", None if kerr_form == "real" else kerr_form),
+            ("kerr_form", kerr_form),
         ):
             if value is not None:
                 msg = (

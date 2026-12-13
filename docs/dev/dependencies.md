@@ -32,10 +32,10 @@ need no exception for them.
 
 ## Optional atomic-response engine
 
-Pyroraptor (`pyroraptor`) provides the helium atomic responses of the
-[TDSE response](../guide/media/tdse.md): the single-active-electron model of
+Pyroraptor (`pyroraptor`) provides the atomic responses of the
+[TDSE response](../guide/media/tdse.md): for helium the single-active-electron model of
 [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) and the haCC models of
-[SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md). It is not yet publicly available, so
+[SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md), and for argon the TDCIS model (research status). It is not yet publicly available, so
 solprop declares no dependency or extra for it, and imports it only when a TDSE response
 is prepared; ordinary imports and non-TDSE runs never initialise its runtime. A missing
 provider, an unsupported interpreter (the provider supports Python 3.14 only) or a

@@ -33,7 +33,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop.constants import C
 from solprop.exceptions import GridError, ModeError
@@ -45,6 +45,7 @@ __all__ = [
     "MAX_ATTENUATION_EXPONENT",
     "Frame",
     "LossPolicy",
+    "channel_band",
     "dispersion_operator",
     "frame_origin",
     "frame_quantities",
@@ -489,6 +490,45 @@ def _check_absorber(
     return values
 
 
+def channel_band(mode: Mode, grid: TimeGrid) -> Bool[np.ndarray, " n_omega"]:
+    """Return the bins of a grid a mode is carried over: its active band and support.
+
+    The grid's active band, restricted, for a channel present only from a limit up
+    (SEP 55), to the bins at or above that limit. A mode that declares no ``limit``
+    attribute, or ``None``, is carried over the whole active band, and the result is
+    then ``grid.active_mask`` itself. It is the one site that says which bins a
+    channel has: the linear operator, the general route's channel mask, its
+    prefactor and its walk-off all read it.
+
+    Parameters
+    ----------
+    mode : solprop.modes.protocol.Mode
+        The mode; only its optional ``limit``, in rad/s, is read.
+    grid : solprop.grid.TimeGrid
+        The grid; supplies ``omega`` and the active band.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean, shape ``(n_omega,)``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.linear import channel_band
+    >>> from solprop.nonlinear.gnlse import SpecifiedMode
+    >>> grid = FieldGrid.from_limits(1.0, 1030e-9, (700e-9, 2e-6), 200e-15)
+    >>> mode = SpecifiedMode.from_taylor([0.0], omega_ref=grid.omega0)
+    >>> bool(np.array_equal(channel_band(mode, grid), grid.active_mask))
+    True
+    """
+    limit = getattr(mode, "limit", None)
+    if limit is None:
+        return grid.active_mask
+    return grid.active_mask & (grid.omega >= float(limit))
+
+
 def dispersion_operator(
     mode: Mode,
     grid: TimeGrid,
@@ -501,12 +541,13 @@ def dispersion_operator(
     """Return the linear operator on the coarse frequency grid at one position.
 
     The mode is evaluated on the grid's **active band** only
-    (``omega_min/2 < omega < 1.1 omega_max``). Outside it the operator
-    is zero, because an effective index is not defined at zero frequency and the state
-    there is removed by the hard band mask anyway (see ``docs/dev/decisions.md``). The
-    absorber rate, in contrast, is added over the **whole** axis: with the collar
-    expressed as a rate, out-of-band bins must carry it rather than propagate
-    loss-free.
+    (``omega_min/2 < omega < 1.1 omega_max``), and for a channel present only from a
+    limit up, on the part of it at or above the limit (:func:`channel_band`). Outside
+    those bins the operator is zero, because an effective index is not defined at
+    zero frequency, nor below a channel's limit, and the state there is removed by
+    the hard mask anyway (see ``docs/dev/decisions.md``). The absorber rate, in
+    contrast, is added over the **whole** axis: with the collar expressed as a rate,
+    out-of-band bins must carry it rather than propagate loss-free.
 
     Parameters
     ----------
@@ -565,7 +606,7 @@ def dispersion_operator(
         )
         raise GridError(msg)
 
-    active = grid.active_mask
+    active = channel_band(mode, grid)
     omega = grid.omega[active]
     index = np.asarray(mode.neff(omega, z))
     if not np.all(np.isfinite(index)):

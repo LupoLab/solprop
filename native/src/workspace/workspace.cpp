@@ -596,11 +596,17 @@ void Workspace::bind_run_monitor(const MonitorBinding& monitor,
   }
 }
 
-void Workspace::configure_march(const RunRecordsRecord& records) {
+void Workspace::configure_march(const RunRecordsRecord& records,
+                                const std::optional<march::Lattice>& lattice) {
   require_open();
   if (!stage_tables_)
     throw std::logic_error("the native marches need the stage tables");
   auto schedule = records.schedule ? to_native(*records.schedule) : march::Schedule{};
+  if (lattice && kind() == MethodKind::adams)
+    // solprop refuses it (`StepperSettings`): an Adams history cannot be carried across
+    // the planes.
+    refuse("an Adams history cannot be carried across a transverse index profile's "
+           "phase planes");
   if (kind() == MethodKind::adams) {
     const auto* policy = std::get_if<march::Policy>(&records.policy);
     if (policy == nullptr)
@@ -613,6 +619,24 @@ void Workspace::configure_march(const RunRecordsRecord& records) {
     if (policy == nullptr)
       refuse("a Runge-Kutta workspace's run needs the Runge-Kutta march's policy");
     rk_policy_ = to_native(*policy);
+    if (lattice) {
+      // solprop SEP 57: the planes the march lands on, and a replayed schedule's edges
+      // the lattice's own positions (`FixedSchedule.from_edges`), not the running sum
+      // of its steps.
+      auto prepared = *lattice;
+      march::prepare(prepared);
+      if (!schedule.steps.empty()) {
+        double reach = 0.0;
+        for (const double edge : schedule.edges)
+          reach = std::max(reach, std::fabs(edge));
+        const auto ulps =
+            std::max(static_cast<std::size_t>(rk_policy_->landings.landing_ulps),
+                     schedule.steps.size());
+        march::snap_edges(prepared, schedule,
+                          static_cast<double>(ulps) * march::ulp(reach));
+      }
+      rk_policy_->lattice = std::move(prepared);
+    }
     rk_schedule_ = std::move(schedule);
   }
 }
@@ -634,7 +658,29 @@ std::unique_ptr<Run> Workspace::start(RunStart start) {
   }
   if (records.monitor && !start.monitor)
     refuse("a run with a boundary monitor needs its weights");
-  configure_march(records);
+  if (state().profiled() != start.lattice.has_value())
+    refuse("a run with a transverse index profile needs its lattice of phase planes, "
+           "and a run without one has none");
+  configure_march(records, start.lattice);
+  if (rk_policy_ && rk_policy_->lattice) {
+    // The march's cursor at the start's plane, which is a unit boundary: the run's
+    // start, a saved plane or a checkpoint (solprop's `LatticeCursor.load`).
+    auto& march_state = std::get<rk::State>(initial);
+    const auto& lattice = *rk_policy_->lattice;
+    const double reach =
+        std::max(std::fabs(march_state.z), std::fabs(lattice.ends.back()));
+    const auto ulps = std::max<std::uint64_t>(
+        static_cast<std::uint64_t>(rk_policy_->landings.landing_ulps),
+        lattice.n_planes);
+    const auto plane = march::index_at(lattice, march_state.z,
+                                       static_cast<double>(ulps) * march::ulp(reach));
+    if (!plane || *plane % 2 != 0)
+      refuse(
+          "z = ", march_state.z,
+          " m is not a boundary of the index profile's lattice: a run with a profile "
+          "starts and resumes at a unit boundary only");
+    march_state.lattice = march::Cursor{.plane = *plane, .opened = false};
+  }
   // The load first: a history's rows are read from a loaded state. They are every one
   // checked before any is copied, so that a refused history leaves the rows as they
   // were and starts no run.
@@ -724,7 +770,7 @@ std::unique_ptr<Probe> Workspace::probe(const RunStart& start) {
   // The low-storage replay's landings and table keys come from the run's records; an
   // Adams workspace's probe takes Runge-Kutta trials, which read none of them.
   if (kind() != MethodKind::adams)
-    configure_march(start.records);
+    configure_march(start.records, start.lattice);
   // The probe keeps the start to load again after a read-back: its own copy.
   return probe(std::vector<Complex>(start.field.begin(), start.field.end()),
                std::vector<Complex>(start.noise.begin(), start.noise.end()),

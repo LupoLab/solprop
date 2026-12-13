@@ -186,6 +186,11 @@ def test_tdse_execution_alone_and_a_foreign_record_are_refused():
         )
 
 
+def test_the_hacc_setup_cache_is_refused_beside_an_sae_response(tmp_path):
+    with pytest.raises(DriverError, match="hacc_cache"):
+        _capillary(tdse=_sae(), tdse_execution=TDSEExecution(hacc_cache=tmp_path))
+
+
 def test_an_explicit_backend_is_kept_for_a_tdse_run():
     # Both backends run the TDSE response (SEP 49).
     for backend in ("native", "numpy_ref"):

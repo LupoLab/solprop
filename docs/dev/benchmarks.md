@@ -417,6 +417,15 @@ spectrum only: `radial_filament_256` 0.928 at one thread, 0.954 at 16; the Raman
 over three-mode `ctc`'s modal products rather than its node drives: 0.884 at 16, at the cost
 of more FFT plans (a `ctc` worker's wall time, construction included, 16.3 → 17.7 s).
 
+The projection's mirror, on an Apple M5 Max at six threads (2026-12-09, `index_radial_plain`
+of the `sep57` set: 200 radial nodes in two chunks of 100, 40 961 bins, 163 840 fine
+samples, ten intervals; two interleaved runs a side on a shared machine): 11.6 → 9.3 s
+(0.80). Under the Kokkos region timer the projection and the modes' forward transform took
+4.59 + 0.81 s and the projection, its node transforms included, now 3.07 s; the projection
+GEMM about halves (2 `n_omega` interleaved columns against `n_to` real samples), and the
+crop, the scatter and the extra transform rows cost about 0.1 s. Peak RSS 6.49 → 6.39 GB:
+the modes' fine time rows (262 MB) go, a modal accumulator on the bins (131 MB) comes.
+
 ### Radial analytic chunk dispatch
 
 Partial radial node chunks through the interleaved real GEMM, instead of a scalar
@@ -431,6 +440,86 @@ profiles on an 18-core arm64 laptop (recorded by 2026-10-23; model not recorded)
 route's tensor work fell from 0.44 to 0.15 s and its FFTs from 1.00 to 0.84 s. Measured
 planning adds about 18 ms (general modal) and 120 ms (reduced comb-to-continuum) of
 construction.
+
+### The general route on a long window (SEP 55)
+
+`grin_long` and `grin_wide` (the `sep55` set) are SEP 55's use case: the 52 µm
+graded-index fibre pumped at 1064 nm, two channels on 40 961 bins and seven on 6 145, 384
+radial positions at two angles, `vector_paraxial` launch, `RungeKutta`. On an AMD EPYC
+7763 at 16 threads (2026-12-08, an interleaved three-round A/B against `main` on an
+exclusive node, 27 accepted steps in both arms) the step fell from 8.19 s to 0.97 s
+(`grin_long`, ratio 0.119) and from 0.98 s to 0.126 s (`grin_wide`, ratio 0.128), the
+peak RSS from 85.2 GB to 8.66 GB and from 45.7 GB to 5.97 GB, and construction from
+509 s to 47 s and from 175 s to 92 s. Single probes on shared nodes during the work
+gave 1.43 s and 0.134 s per step. In order:
+
+- the record keeps the two execution maps alone, the E/H reference rebuilt where it is
+  read (85.2 to 31.1 GB, with the build's copies removed first);
+- the maps carry the Cartesian components the field occupies, one for these LP guides
+  (`grin_wide` 1.0 to 0.31 s);
+- a launch holds the reference once instead of up to five times, and builds it once
+  (the peak, set by construction, to 8.7 GB);
+- nodes whose field is bit-identical in one region fold, the two angles of each radius
+  here (`grin_wide` to 0.14 s, `grin_long` 7.6 to 3.8 s);
+- a general chunk holds at least `GENERAL_MIN_NODE_CHUNK` nodes under the default budget.
+  At 163 840 time samples the 64 MiB budget admitted four nodes a chunk, and a chunk's
+  transforms thread by rows, so twelve of sixteen threads waited in libgomp. On an Intel
+  Xeon Gold 6240 at 16 threads, 16 nodes a chunk stepped in 0.748 s and 0.094 s against
+  1.858 s at four and 0.107 s at 28, and no chunk from 32 to 384 was faster on either.
+
+At these lengths `dz_max` does not bind: the controller's growth from its first step
+covers the run in 27 steps at every `dz_max` from a fortieth to two fifths of the
+imaging period, with bit-identical fields. `Multistep` took 71 cheaper steps in 0.65 of
+`RungeKutta`'s time, 4e-6 from it.
+
+### A transverse index profile on the free-space grids (SEP 57)
+
+The `sep57` set times a graded-index fibre (26 µm core radius, contrast 0.0088, Kerr)
+on the free-space grids against the same run without the profile: ten intervals of a
+twentieth of the ray period, 30.8 µm, replayed on a fixed schedule by
+`LowStorageRungeKutta(scheme="rk4ip")`. `index_radial` has 200 radial points, `index_cartesian_128`
+128 × 128 points on a 6 ps field grid, and `index_cartesian_128_envelope` the same points
+on a 40 ps envelope grid of 27 648 bins. A Raman twin of the envelope case and a taper
+on the radial grid (26 to 22.5 µm) complete it. Each case's `_plain` twin has no
+profile.
+
+The profile's cost, the wall time of ten intervals against its twin's:
+
+| Case | AMD EPYC 9R45, 16 threads | 64 threads | AMD Instinct MI325X |
+|---|---:|---:|---:|
+| `index_radial` | 1.10 | 1.07 | 1.51 |
+| `index_cartesian_128` | 1.53 | 1.20 | 1.38 |
+| `index_cartesian_128_envelope` | 2.03 | 1.78 | 1.59 |
+| `index_cartesian_128_envelope_raman` | 1.65 | 1.48 | 1.41 |
+| `index_radial_taper`, against `index_radial` | 1.20 | 1.19 | 1.19 |
+
+The CPU rows are an AWS c8a.16xlarge on 2026-12-09, from the CI wheel; the device rows a
+DigitalOcean MI325X (HIP 7.15) the same day, where the Raman and field-grid cases ran
+with a scratch-array remainder that was later reverted. With the profile, ten intervals
+took 5.2 s, 31 s, 77 s and 98 s on the 64 cores, and 1.3 s, 1.7 s, 7.0 s and 7.9 s on
+the device. The envelope case costs most because its transverse transforms, which the
+profile adds, are bound by memory bandwidth: about 0.59 s for a set at 16 threads on its
+7.2 GB state, where its transforms in time are of the bins' own length.
+
+Folding the Cartesian remainder into the response's pass, with one forward transform and
+a scratch of the state's size in place of its own inverse and forward pair, was slower:
+on an Intel Xeon Gold 6240 at 18 threads `index_cartesian_128_envelope` took 339.8 s
+against 328.2 s in its own pass (medians of three, 2026-12-09), so the remainder keeps
+its own pass and the profile adds no state there beyond `LowStorageRungeKutta()`'s stage
+register.
+
+### The general route on an envelope grid (#208)
+
+The `general-envelope` set runs each SEP 55 window twice more: `grin_long_envelope` and
+`grin_wide_envelope` on the envelope grid of the same limits and window (the analytic
+cubic, 27 648 and 4 096 samples), and `grin_long_analytic` and `grin_wide_analytic` on the
+field grid at its smallest `ffac` of 2.2 with the same cubic (55 296 and 9 216 samples), so
+that the like-for-like comparison isolates the grid. On an AMD EPYC 7763 at 16 threads
+(2026-12-09, a shared node, noise off, two timed runs each) the 27 steps of `grin_long`
+took 8.15 s on the envelope grid, 11.63 s on its field twin and 42.06 s on the default
+field run, and those of `grin_wide` 2.73 s, 2.83 s and 3.94 s. The like-for-like gain is
+small where per-bin work dominates: the two grids have about the same number of active
+bins.
 
 ### General-route symmetric contraction
 

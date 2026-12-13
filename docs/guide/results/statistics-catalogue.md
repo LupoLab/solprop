@@ -56,6 +56,17 @@ Use this reference to find the saved statistic, shape and units for your geometr
        the basis metric, integrated over frequency. A scalar, because a coordinate
        energy is not additive on a basis that is not orthonormal; on the identity
        metric it is :math:`\sum_m` ``energy``.
+   * - ``edge_energy``
+     - ``(n_modes,)``
+     - J
+     - yes
+     - The energy each channel holds in its edge band, the bins just above its limit,
+       ``edge_bands`` of the spec (SEP 55): zero for a channel with the whole band.
+       The general route adds it, beside ``physical_energy``, to a run on a guide with
+       a channel present over part of the band, and warns once per channel when it
+       passes ``edge_threshold`` of ``physical_energy``
+       ([graded-index fibres](../waveguides/graded-index.md)). Coordinate energy, by
+       channel, not the metric's.
    * - ``spectral_flux``
      - ``(n_omega,)``
      - J/(rad/s)

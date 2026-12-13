@@ -49,7 +49,11 @@ from solprop.backends.crystal_statistics import (
     warn_mask_share,
 )
 from solprop.backends.engines import AcceptRecord, BoundaryReading
-from solprop.backends.memory import adams_memory, reference_base_memory
+from solprop.backends.memory import (
+    adams_memory,
+    index_profile_memory,
+    reference_base_memory,
+)
 from solprop.backends.node_chunk import (
     NodeChunkPlan,
 )
@@ -71,8 +75,10 @@ from solprop.backends.numpy_ref.passes.stepping import (
     apply_hard_mask,
     apply_sample_mask,
     apply_temporal_rate,
+    band_mask,
     error_norm,
 )
+from solprop.backends.numpy_ref.planes import IndexPlanes
 from solprop.backends.numpy_ref.source import StageSource
 from solprop.backends.numpy_ref.statistics import ReferenceStatistics
 from solprop.backends.spatial import (
@@ -91,6 +97,7 @@ from solprop.profiles import ZProfile
 from solprop.stats import (
     StatsSpec,
 )
+from solprop.stepper.lattice import PlaneKind
 from solprop.stepper.settings import PropagatorMode, StepperSettings
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.linop import delta_phi, unitary_phase
@@ -216,6 +223,8 @@ class NumpyWorkspace:
         """Gather the problem's tables; no state is loaded yet."""
         self.name = name
         self._problem = problem
+        # The mask every hard mask of a march writes through (band_mask).
+        self._band_mask = band_mask(problem)
         self._stepper = request.stepper
         self._chunk_plan = chunk_plan
         self._propagator_mode = propagator_mode
@@ -286,12 +295,22 @@ class NumpyWorkspace:
             self._energy_weights = energy_weights(
                 problem.grids.n_omega, problem.grids.dt, kind="field"
             )
+        geometry = problem.transform.geometry
+        # A transverse index profile's planes and remainder (SEP 57), or None.
+        self.index_planes = (
+            IndexPlanes(problem, chunk_plan.chunk, request.profile_path)
+            if geometry is not None and geometry.profile is not None
+            else None
+        )
         self.stage_source = StageSource(
             problem,
             chunk_plan=chunk_plan,
             prefactor=self.prefactor,
             tdse_binding=tdse_binding,
             crystal=self._crystal,
+            remainder=None
+            if self.index_planes is None
+            else self.index_planes.remainder,
         )
         # The coupled flow's factors, the residual's kept actions, and the one step's
         # forward and inverse actions held for the section and length last seen.
@@ -457,6 +476,29 @@ class NumpyWorkspace:
             raise BackendError(msg)
         self._launch = self.committed().copy()
         self._launch_z = z
+
+    def phase_plane(self, kind: PlaneKind, delta: float, plane: int = 0) -> None:
+        """Multiply the committed state by one phase plane of the profile, and mask it.
+
+        Parameters
+        ----------
+        kind : solprop.stepper.lattice.PlaneKind
+            Which plane of a unit (SEP 57 section 4.4).
+        delta : float
+            The unit's interval, m.
+        plane : int, optional
+            The plane's number on the lattice, which a taper's numbers are read at.
+
+        Raises
+        ------
+        BackendError
+            If the problem carries no profile.
+        """
+        if self.index_planes is None:
+            raise BackendError("the problem carries no transverse index profile")
+        self._state = self.mask(
+            self.index_planes.apply(self.committed(), kind, delta, plane)
+        )
 
     def install(self, state: _State) -> None:
         """Make an array the committed state, as it is.
@@ -700,7 +742,7 @@ class NumpyWorkspace:
         """
         if self._admitted is not None:
             return self._crystal_mask(state)
-        return apply_hard_mask(state, self._problem.grids.active_mask)
+        return apply_hard_mask(state, self._band_mask)
 
     def _crystal_mask(
         self, state: _State, *, removed: list[float] | None = None
@@ -1885,10 +1927,7 @@ class NumpyWorkspace:
         general: dict[str, int] = dict.fromkeys(_GENERAL_LEDGER_ROWS, 0)
         maps = self.stage_source.general
         if maps is not None:
-            # The route exists exactly when the tables do (`_general_maps`).
-            tables = problem.transform.modal_tables
-            assert tables is not None
-            general = general_memory(maps, tables, problem.grids.n_to)
+            general = general_memory(maps, problem.grids.n_to, problem.grid_kind)
         crystal = self._crystal
         return adams_memory(problem, self._stepper) | {
             # The rows' one definition, in `solprop.backends.memory`.
@@ -1913,6 +1952,8 @@ class NumpyWorkspace:
                 else 0
             ),
             "far_field_exact_weights": self.statistics.exact_weight_bytes,
+            # A transverse index profile's matrices and column factor (SEP 57).
+            **index_profile_memory(problem, "numpy_ref"),
             "coupled_flow_factors": 0
             if self._flow is None
             else self._flow.vectors.nbytes
@@ -1966,12 +2007,6 @@ _GENERAL_LEDGER_ROWS = (
     "general_projection",
     "general_stage_maps",
     "general_tensor",
-    "general_electric",
-    "general_magnetic",
-    "general_backward_electric",
-    "general_backward_magnetic",
-    "general_reciprocal_gram",
-    "general_coordinate_dual",
     "general_scaled_state",
     "general_node_spectrum",
     "general_node_field",

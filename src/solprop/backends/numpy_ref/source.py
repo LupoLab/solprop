@@ -45,7 +45,11 @@ from solprop.backends.numpy_ref.passes.responses import (
     raman_spectrum,
     tensor_raman_spectrum,
 )
-from solprop.backends.numpy_ref.passes.stepping import absorber_term, stage_output
+from solprop.backends.numpy_ref.passes.stepping import (
+    absorber_term,
+    band_mask,
+    stage_output,
+)
 from solprop.backends.numpy_ref.passes.transforms import (
     project,
     synthesise,
@@ -101,6 +105,9 @@ class StageSource:
     crystal : solprop.backends.numpy_ref.crystal_pass.CrystalPass or None, optional
         The crystal route's pass, which evaluates every stage of a crystal problem;
         ``None`` on every other route.
+    remainder : callable or None, optional
+        ``remainder(lab)``, a transverse index profile's in-stage term ``-i R E`` in
+        the lab frame (SEP 57), added to every stage; ``None`` without a profile.
 
     Attributes
     ----------
@@ -117,8 +124,10 @@ class StageSource:
         prefactor: Callable[[StageScalars], _State],
         tdse_binding: TDSEBinding | None,
         crystal: CrystalPass | None = None,
+        remainder: Callable[[_State], _State] | None = None,
     ) -> None:
         """Gather the tables and caches the stages read."""
+        self._remainder = remainder
         self._problem = problem
         self._crystal = crystal
         self._node_chunk = chunk_plan.chunk
@@ -207,7 +216,7 @@ class StageSource:
         self._last_plasma = None
         self._spatial_absorber = np.empty((0, 0))
 
-    def evaluate(  # noqa: PLR0911 - one return per route's pass
+    def evaluate(
         self,
         lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
         bundle: StageScalars,
@@ -240,6 +249,22 @@ class StageSource:
         numpy.ndarray
             The stage derivative in the anchor's frame.
         """
+        derivative = self._evaluate(lab, bundle, inverse_propagator, purpose)
+        if self._remainder is None:
+            return derivative
+        # A transverse index profile's remainder (SEP 57 section 4.4): a linear term of
+        # its own, beside whatever the responses and the absorbers contribute, and
+        # carried back to the anchor by the same factor.
+        return derivative + inverse_propagator * self._remainder(lab)
+
+    def _evaluate(  # noqa: PLR0911 - one return per route's pass
+        self,
+        lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
+        bundle: StageScalars,
+        inverse_propagator: Complex[np.ndarray, "n_modes n_pol n_omega"],
+        purpose: TDSEPurpose,
+    ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+        """Evaluate the responses' and the absorbers' share of a stage derivative."""
         if self._crystal is not None:
             # First: the crystal route's response order is the accumulation alone,
             # which every branch below reads as no nonlinearity, and its quadratic
@@ -335,12 +360,13 @@ class StageSource:
         binding = self._tdse_binding
         assert binding is not None and tdse_of(problem.route) is not None
         modal_t = to_time(lab, grids.crop_index, grids.n_to, kind="field")
-        fields = tdse_source.node_fields(problem, lab, bundle)
+        whole = tdse_source.node_fields(problem, lab, bundle)
+        fields = tdse_source.drive_fields(problem, lab, bundle, whole)
         result = binding.evaluate(
             fields, z=bundle.z1, purpose=purpose, density=bundle.density
         )
         polarisation, current = tdse_source.atomic_sources(
-            fields, result, problem, bundle
+            fields, result, problem, bundle, whole=whole
         )
         source, projection = tdse_source.project_atomic_sources(
             polarisation,
@@ -349,7 +375,8 @@ class StageSource:
             problem,
             bundle,
             self._prefactor(bundle),
-            edge=tdse_source.atomic_edge_source(result, problem, bundle),
+            edge=tdse_source.atomic_edge_source(result, problem, bundle, fields=fields),
+            fields=fields,
         )
         self._tdse_last_purpose, self._tdse_last_z = purpose, bundle.z1
         self._tdse_last_projection = projection
@@ -401,6 +428,7 @@ class StageSource:
                 grids.crop_index,
                 n_to=grids.n_to,
                 pad_scale=grids.pad_scale,
+                kind=self._kind,
                 transform_weights=bundle.transform_weights,
                 dispersive_densities=bundle.dispersive_kerr_densities,
             )
@@ -904,7 +932,7 @@ class StageSource:
             rate if in_stage else None,
             radial,
             grids.crop_index,
-            grids.active_mask,
+            band_mask(self._problem),
             kind=self._kind,
         )
 
@@ -1087,7 +1115,6 @@ def _general_maps(
     tables = problem.transform.modal_tables
     if tables is None:
         return None
-    assert tables.synthesis is not None and tables.projection is not None
     chunk = general_planned_chunk(
         problem, plan_node_chunk(problem) if plan is None else plan
     )

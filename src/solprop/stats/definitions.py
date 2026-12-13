@@ -36,6 +36,7 @@ __all__ = [
     "DEFAULT_ZDW_RANGE",
     "analytic_field",
     "analytic_flux",
+    "edge_energy",
     "energy",
     "energy_window",
     "fwhm_t",
@@ -394,6 +395,65 @@ def energy(
     '1.000000e-06'
     """
     return fourier.energy_omega(field, grid.dt, kind=grid.kind)
+
+
+def edge_energy(
+    grid: TimeGrid,
+    field: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    edges: Float[np.ndarray, "n_modes 2"],
+) -> Float[np.ndarray, " n_modes"]:
+    """Return the energy each channel holds in its own edge band, in joules.
+
+    The band of channel ``m`` is row ``m`` of `edges`, half-open,
+    ``lo <= omega < hi`` as :func:`energy_window`'s gate is; ``(inf, inf)`` holds no
+    bin. On a general guide whose channels each cover part of the band (SEP 55), the
+    band ``[omega_m, omega_m (1 + epsilon))`` above a channel's limit is where the
+    model is least faithful, and this is how much of the run is there. A partial
+    guide declares no basis, so its metric is the identity and a channel's energy is
+    its own.
+
+    Parameters
+    ----------
+    grid : solprop.grid.TimeGrid
+        The grid the spectrum lives on.
+    field : numpy.ndarray
+        Stored spectrum, shape ``(n_modes, n_pol, n_omega)``, internal convention, in
+        the square root of watts.
+    edges : numpy.ndarray
+        Each channel's band, rad/s, shape ``(n_modes, 2)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Energy in each channel's band, shape ``(n_modes,)``, J.
+
+    Raises
+    ------
+    OutputError
+        If there is not one band per channel.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.stats import edge_energy
+    >>> grid = FieldGrid.from_limits(1.0, 1e-6, (0.8e-6, 1.3e-6), 1e-12)
+    >>> field = np.ones((2, 1, grid.n_omega), complex) * grid.active_mask
+    >>> edges = np.array([[np.inf, np.inf], [grid.omega0, 1.05 * grid.omega0]])
+    >>> values = edge_energy(grid, field, edges)
+    >>> bool(values[0] == 0.0), bool(values[1] > 0.0)
+    (True, True)
+    """
+    if edges.shape != (field.shape[0], 2):
+        msg = (
+            f"edge_energy needs one band per channel, {field.shape[0]}, got "
+            f"{edges.shape[0]}"
+        )
+        raise OutputError(msg)
+    omega = grid.omega
+    inside = (omega[None, :] >= edges[:, :1]) & (omega[None, :] < edges[:, 1:])
+    per_pol = fourier.energy_omega(field * inside[:, None, :], grid.dt, kind=grid.kind)
+    return np.sum(per_pol, axis=-1)
 
 
 def energy_window(

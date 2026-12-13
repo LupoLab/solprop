@@ -474,8 +474,8 @@ struct EdgeBinding {
    call, the march's state at the start (the Adams march's or the Runge-Kutta march's,
    none for a fresh state of its own), a resumed history's rows, the statistics plans,
    the monitor's launch readings of the input noise (its floor: energy, then four
-   regions' shares; and the edge's), and the run's monitor weights and edge tables where
-   the state lives. */
+   regions' shares; and the edge's), the run's monitor weights and edge tables where
+   the state lives, and a transverse index profile's lattice. */
 struct RunStart {
   RunRecordsRecord records;
   std::span<const Complex> field;
@@ -489,6 +489,9 @@ struct RunStart {
   std::optional<transverse::Noise> edge_noise;
   std::optional<MonitorBinding> monitor;
   std::optional<EdgeBinding> edge;
+  /** A transverse index profile's lattice of phase planes (solprop SEP 57), solprop's
+      `RunRequest.lattice`; none without a profile. */
+  std::optional<march::Lattice> lattice;
 };
 
 [[nodiscard]] constexpr auto describe(const RunStart* /*unused*/) {
@@ -502,7 +505,8 @@ struct RunStart {
       fields::value("plane_statistics", &R::plane_statistics),
       fields::value("row_statistics", &R::row_statistics),
       fields::value("floor", &R::floor), fields::value("edge_noise", &R::edge_noise),
-      fields::value("monitor", &R::monitor), fields::value("edge", &R::edge));
+      fields::value("monitor", &R::monitor), fields::value("edge", &R::edge),
+      fields::value("lattice", &R::lattice));
 }
 
 /** The Runge-Kutta march's policy from its record (kernel contract section 12): the

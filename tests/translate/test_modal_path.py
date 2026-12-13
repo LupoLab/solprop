@@ -40,7 +40,11 @@ from solprop.translate.modal_path import (
     transform_section,
     transform_weights,
 )
-from solprop.translate.modal_tables import modal_transform_tables, projection_map
+from solprop.translate.modal_tables import (
+    modal_transform_tables,
+    node_classes,
+    projection_map,
+)
 
 LENGTH = 1e-3
 """Length of every declared path here, m: a millimetre."""
@@ -387,6 +391,10 @@ def test_the_maps_reproduce_each_sampled_snapshot_and_a_fresh_solve_between(
     projection -- which carries the area weights of the moving rule and the inverse
     Gram -- by the same plus the fresh solve's Gram defect. The expanded basis is
     orthonormal there to the path's measured Gram departure.
+
+    The sector is of azimuthal order zero on a full polar rule, so its nodes fold
+    (``node_classes``): the record's rows of S are the representatives' and its
+    columns of Q the sums over each class.
     """
     grid, path, tables = moving_tables
     sampling = guide.sampling
@@ -394,6 +402,19 @@ def test_the_maps_reproduce_each_sampled_snapshot_and_a_fresh_solve_between(
     column = int(np.argmin(abs(grid.omega - grid.omega0)))
     assert tables.synthesis is not None and tables.projection is not None
     terms = tables.synthesis.reshape(-1, *tables.synthesis.shape[2:])
+    count = tables.n_components
+    representatives, classes = node_classes(*path.section_tables(0))
+    assert representatives.size == tables.n_nodes < classes.size
+
+    def folded(map_q):
+        """Sum a rule's Q columns over each class, as the record stores them."""
+        total = np.zeros(
+            (map_q.shape[0], representatives.size, *map_q.shape[2:]), complex
+        )
+        for column, group in enumerate(classes):
+            total[:, group] += map_q[:, column]
+        return total
+
     projection = tables.projection.reshape(-1, *tables.projection.shape[2:])
     scale = float(np.max(abs(terms[..., column])))
     positions = path.path.positions
@@ -402,8 +423,10 @@ def test_the_maps_reproduce_each_sampled_snapshot_and_a_fresh_solve_between(
         assert weights is not None
         synthesised = np.tensordot(weights, terms[..., column], axes=1)
         sample = table.evaluate(float(grid.omega[column]), float(position))
+        # The maps keep the components the field occupies; the rest are zero.
+        assert not np.any(sample.electric[:, count:])
         assert (
-            float(np.max(abs(synthesised - sample.electric)))
+            float(np.max(abs(synthesised - sample.electric[representatives, :count])))
             < 64 * np.finfo(float).eps * scale * 16
         )
     held = float(0.5 * (positions[0, 1] + positions[0, 2]))
@@ -415,8 +438,12 @@ def test_the_maps_reproduce_each_sampled_snapshot_and_a_fresh_solve_between(
     synthesised = np.tensordot(weights, terms[..., column], axes=1)
     projected = np.tensordot(weights, projection[..., column], axes=1)
     budget = sampling.path.z_error + sampling.profile_error
-    assert float(np.max(abs(synthesised - sample.electric))) <= budget * scale
-    expected = projection_map(sample, rule.weights)
+    assert not np.any(sample.electric[:, count:])
+    assert (
+        float(np.max(abs(synthesised - sample.electric[representatives, :count])))
+        <= budget * scale
+    )
+    expected = folded(projection_map(sample, rule.weights)[..., :count])
     assert float(np.max(abs(projected - expected))) <= (
         budget + fresh.gram_defect
     ) * float(np.max(abs(expected)))
@@ -429,7 +456,10 @@ def test_the_record_stores_its_sections_edges_and_one_region_per_node(moving_tab
     assert tables.synthesis is not None
     assert tables.synthesis.shape[:2] == (1, path.path.degree + 1)
     assert not tables.frozen_rule
-    assert np.array_equal(tables.region_index, path.tables[0].nodes.region_index)
+    representatives, _ = node_classes(*path.section_tables(0))
+    assert np.array_equal(
+        tables.region_index, path.tables[0].nodes.region_index[representatives]
+    )
     assert transform_section(tables, 0.5 * LENGTH) == 0
     assert transform_section(tables, 2 * LENGTH) == 0
     with pytest.raises(ModeError, match="run past its end"):
@@ -453,9 +483,6 @@ def test_the_weights_are_absent_for_maps_that_do_not_move(guide):
     )
     assert transform_weights(constant, 0.5 * LENGTH) is None
     assert transform_weights(None, 0.5 * LENGTH) is None
-    bare = dataclasses.replace(constant)
-    object.__setattr__(bare, "synthesis", None)
-    assert transform_weights(bare, 0.5 * LENGTH) is None
 
 
 def test_the_section_coefficients_are_the_chebyshev_interpolant():
@@ -568,8 +595,6 @@ def test_a_path_without_reciprocal_partners_stores_none_of_them():
     )
     grid = grin_grid()
     tables = path_transform_tables(path, grid.omega, z_end=LENGTH, profile_error=0.0)
-    assert tables.reciprocal_gram is None
-    assert tables.backward_electric is None and tables.backward_magnetic is None
     assert tables.synthesis is not None and tables.synthesis.shape[:2] == (1, 2)
 
 

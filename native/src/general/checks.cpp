@@ -4,11 +4,13 @@
 
 // What the general workspace refuses before it allocates, and a trial's scalars.
 // require_general_problem checks a Problem in groups, each refusing by name: the
-// extents and their size arithmetic (require_extents), the spatial measure and the
+// extents and their size arithmetic (require_extents), a general modal route's
+// channel mask (require_channel_mask), the spatial measure and the
 // separable and planar geometries (require_spatial), the windows, transforms,
 // operator, tableau and absorbers (require_operator), the plasma and Raman component
 // tables (require_components), the plasma column (require_plasma) and the Raman terms
-// and kernel (require_raman). GeneralWorkspace::require_trial_scalars checks a
+// and kernel (require_raman), and a transverse index profile (require_profile).
+// GeneralWorkspace::require_trial_scalars checks a
 // trial's TrialScalars against the bound problem.
 
 #include "general_workspace.hpp"
@@ -102,6 +104,24 @@ Extents require_extents(const Problem& problem) {
       .effective_node_pol = effective_node_pol, .field = field, .transform = transform};
 }
 
+// A general modal route's channel mask (solprop SEP 55): one row of bins per channel,
+// none outside the active band. Any other route carries none.
+void require_channel_mask(const Problem& problem) {
+  const auto& mask = problem.general.channel_mask;
+  if (!problem.general.enabled) {
+    if (!mask.empty())
+      throw std::invalid_argument("a channel mask requires general_modal");
+    return;
+  }
+  const auto n = problem.dims.n_omega;
+  require_extent(mask.size(), checked_product(problem.dims.n_modes, n, "channel mask"),
+                 "channel_mask");
+  for (std::size_t index = 0; index < mask.size(); ++index)
+    if (mask[index] != 0U && problem.grid.active_mask[index % n] == 0U)
+      throw std::invalid_argument(
+          "the channel mask holds a bin outside the active band");
+}
+
 // The spatial measure's and the separable and planar geometries' data.
 void require_spatial(const Problem& problem) {
   if (!problem.spatial.spectral_weights.empty()) {
@@ -173,6 +193,7 @@ void require_spatial(const Problem& problem) {
           std::tuple{spatial.frame.size(), bins, "spatial_frame"},
           std::tuple{spatial.spectral_rate.size(), bins, "spatial_spectral_rate"},
           std::tuple{spatial.user_rate.size(), bins, "spatial_user_rate"},
+          std::tuple{spatial.aperture_edge.size(), bins, "spatial_aperture_edge"},
           std::tuple{spatial.kperp_sq.size(), modes, "spatial_kperp_sq"},
           std::tuple{spatial.kperp_sq_low.size(), modes, "spatial_kperp_sq_low"},
           std::tuple{spatial.absorber_rate.size(), modes, "spatial_absorber_rate"},
@@ -204,6 +225,7 @@ void require_spatial(const Problem& problem) {
     require_real(spatial.kperp_sq_low, false, "spatial_kperp_sq_low must be finite");
     require_real(spatial.absorber_rate, true, "spatial_absorber_rate is invalid");
     require_real(spatial.kperp_rate, true, "spatial_kperp_rate is invalid");
+    require_real(spatial.aperture_edge, true, "spatial_aperture_edge is invalid");
     if (problem.free_geometry()) {
       // solprop SEP 23: the stored transverse axes the far-field statistics read.
       require_extent(problem.spatial.k_x.size(), problem.spatial.n_x, "spatial_k_x");
@@ -488,6 +510,79 @@ void require_raman(const Problem& problem, const std::size_t effective_node_pol)
   }
 }
 
+// solprop SEP 57's transverse index profile: one of its two lowered forms on a radial,
+// Cartesian or line grid, its per-bin wavenumber and columns, a radial grid's inverse
+// projection, and its remainder's own in-stage flag; nothing of it on any other route.
+void require_profile(const Problem& problem) {
+  const auto& profile = problem.profile;
+  if (!profile.enabled) {
+    if (profile.remainder_in_stage || !profile.coordinates.empty() ||
+        !profile.shape.empty() || !profile.gradient.empty() ||
+        !profile.wavenumber.empty() || !profile.kperp_sq.empty() ||
+        !profile.projection_inverse.empty())
+      throw std::invalid_argument(
+          "transverse index profile data were supplied while the profile is disabled");
+    return;
+  }
+  const bool radial = !problem.separable_geometry() &&
+                      !problem.spatial.spectral_weights.empty() &&
+                      problem.dims.n_modes == problem.dims.n_nodes;
+  if (!(radial || problem.free_geometry()) || problem.general.enabled ||
+      problem.flow.enabled || problem.dims.n_pol_transform != 1)
+    throw std::invalid_argument(
+        "a transverse index profile runs on a radial, Cartesian "
+        "or line grid with a scalar transform only");
+  if (!profile.remainder_in_stage)
+    throw std::invalid_argument(
+        "a transverse index profile carries its remainder in the stages");
+  const auto nodes = problem.dims.n_nodes;
+  require_extent(profile.wavenumber.size(), problem.dims.n_omega, "profile wavenumber");
+  require_extent(profile.kperp_sq.size(), problem.dims.n_modes, "profile kperp_sq");
+  require_extent(profile.coordinates.size(), checked_product(nodes, 2, "coordinates"),
+                 "profile coordinates");
+  if (profile.power_law) {
+    if (!profile.shape.empty() || !profile.gradient.empty())
+      throw std::invalid_argument(
+          "a power-law profile carries its shape as parameters, not arrays");
+    if (!(profile.radius > 0.0) || !std::isfinite(profile.radius) ||
+        !(profile.exponent >= 2.0) || !std::isfinite(profile.exponent) ||
+        !(profile.contrast >= 0.0 && profile.contrast <= 0.01) ||
+        !std::isfinite(profile.centre_x) || !std::isfinite(profile.centre_y))
+      throw std::invalid_argument("a power-law profile needs a positive radius, an "
+                                  "exponent of at least 2 and a contrast in [0, 0.01]");
+  } else {
+    require_extent(profile.shape.size(), nodes, "profile shape");
+    require_extent(profile.gradient.size(), checked_product(nodes, 2, "gradient"),
+                   "profile gradient");
+    if (!std::ranges::all_of(
+            profile.shape, [](double value) { return value >= 0.0 && value <= 0.01; }))
+      throw std::invalid_argument(
+          "a separable profile's Delta f lies in [0, 0.01] at every node");
+  }
+  if (!std::ranges::all_of(profile.gradient,
+                           [](double value) { return std::isfinite(value); }) ||
+      !std::ranges::all_of(profile.coordinates,
+                           [](double value) { return std::isfinite(value); }) ||
+      !std::ranges::all_of(profile.kperp_sq,
+                           [](double value) { return value >= 0.0; }) ||
+      !std::ranges::all_of(profile.wavenumber, [](const Complex& value) {
+        return std::isfinite(value.real()) && std::isfinite(value.imag());
+      }))
+    throw std::invalid_argument("a transverse index profile's arrays must be finite");
+  if (!(profile.aperture > 0.0) || !std::isfinite(profile.aperture) ||
+      !(profile.window_multiple > 0.0) || !(profile.window_rolloff > 0.0) ||
+      !(profile.window_rolloff <= 1.0))
+    throw std::invalid_argument(
+        "a transverse index profile's aperture and window must be positive");
+  if (radial)
+    require_extent(profile.projection_inverse.size(),
+                   checked_product(nodes, problem.dims.n_modes, "inverse projection"),
+                   "profile projection_inverse");
+  else if (!profile.projection_inverse.empty())
+    throw std::invalid_argument(
+        "only a radial profile carries the inverse of its projection");
+}
+
 } // namespace
 
 void require_general_problem(const Problem& problem) {
@@ -495,11 +590,13 @@ void require_general_problem(const Problem& problem) {
   require_coupled_flow(problem);
   require_dispersive(problem);
   const auto extents = require_extents(problem);
+  require_channel_mask(problem);
   require_spatial(problem);
   require_operator(problem, extents);
   require_components(problem);
   require_plasma(problem);
   require_raman(problem, extents.effective_node_pol);
+  require_profile(problem);
 }
 
 void GeneralWorkspace::require_trial_scalars(const TrialScalars& scalars) const {

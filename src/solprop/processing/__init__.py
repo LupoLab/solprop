@@ -100,6 +100,7 @@ from solprop.processing.modal import (
     electric_field,
     instantaneous_flux,
     magnetic_field,
+    mode_amplitudes,
     physical_energy,
     reconstructed_flux,
 )
@@ -207,6 +208,7 @@ __all__ = [
     "layout",
     "load_field_plane",
     "magnetic_field",
+    "mode_amplitudes",
     "moment",
     "nearest_plane",
     "node_fluence",

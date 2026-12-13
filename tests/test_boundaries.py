@@ -18,6 +18,7 @@ from solprop.boundaries import (
     Absorber,
     SpatialAbsorber,
     absorber,
+    channel_collar_rate,
     collar_rate,
     custom_absorber,
     nonlinear_absorber_term,
@@ -113,6 +114,25 @@ def test_a_bad_reference_length_is_rejected(bad):
 def test_a_profile_outside_the_unit_interval_is_rejected(bad):
     with pytest.raises(GridError, match=r"must lie in \[0, 1\]"):
         collar_rate(bad, 0.1)
+
+
+@pytest.mark.parametrize(
+    ("limit", "width", "length", "match"),
+    [
+        (0.0, 0.1, 0.1, "limit is a positive frequency"),
+        (-1.0, 0.1, 0.1, "limit is a positive frequency"),
+        (math.inf, 0.1, 0.1, "limit is a positive frequency"),
+        (math.nan, 0.1, 0.1, "limit is a positive frequency"),
+        (1.0, -0.1, 0.1, "width is non-negative and finite"),
+        (1.0, math.inf, 0.1, "width is non-negative and finite"),
+        (1.0, math.nan, 0.1, "width is non-negative and finite"),
+        (1.0, 0.1, 0.0, "reference_length must be positive"),
+        (1.0, 0.1, math.nan, "reference_length must be positive"),
+    ],
+)
+def test_a_bad_channel_collar_is_rejected(limit, width, length, match):
+    with pytest.raises(GridError, match=match):
+        channel_collar_rate(np.array([0.9, 1.0, 1.1]), limit, width, length)
 
 
 # ------------------------------------------- the two ADR-025 applications

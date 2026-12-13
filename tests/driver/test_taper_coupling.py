@@ -241,18 +241,6 @@ def test_a_wall_and_the_opt_out_are_refused_together():
         )
 
 
-def test_an_envelope_grid_beside_the_coupling_is_refused_naming_the_opt_out():
-    """No coupled flow is tabulated on an envelope grid's FFT-ordered axis."""
-    with pytest.raises(TranslationError, match="taper_coupling=False"):
-        lossless(
-            grid=None,
-            wavelength_limits=(400e-9, 1.6e-6),
-            trange=300e-15,
-            envelope=True,
-            absorber=None,
-        ).translate()
-
-
 def test_the_modified_noise_beside_the_coupling_is_refused_naming_the_opt_out():
     """A kept-apart draw through a coupled flow is not measured; the opt-out carries it.
 

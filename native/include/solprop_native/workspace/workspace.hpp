@@ -196,8 +196,11 @@ public:
   /** One call of the Runge-Kutta march, likewise. */
   rk::Result run_rk(rk::State& state, const march::Bounds& bounds);
   /** Take a run's march policy and schedule from its records without starting it (the
-      decision traces' configuration). */
-  void configure_march(const RunRecordsRecord& records);
+      decision traces' configuration), and a transverse index profile's lattice of
+      phase planes (solprop SEP 57), whose positions a replayed schedule's edges take.
+   */
+  void configure_march(const RunRecordsRecord& records,
+                       const std::optional<march::Lattice>& lattice = std::nullopt);
 
   // -- runs and probes
   /** Load a start as a fresh workspace's (SEP 22 section 4.7): the field and noise,

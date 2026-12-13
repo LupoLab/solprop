@@ -85,12 +85,15 @@ W_{mn}=\frac14\int(\mathbf e_n\times\mathbf h_m^*
                   +\mathbf e_m^*\times\mathbf h_n)_z\,dA.
 ```
 
-Every provider refuses an unsupported channel by name -- too near cutoff, an
-uncertifiable tail, a boundary residual above its bound -- rather than masking
-it, so `ModalSample.valid` is all `True` in any sample a provider returns. The
-field is there so that a future provider which can honestly return a partial set
-has somewhere to say so, and tracking refuses a sample whose mask is not all
-`True`.
+A provider's `solve` refuses an unsupported channel by name -- too near cutoff, an
+uncertifiable tail, a boundary residual above its bound -- rather than masking it,
+so `ModalSample.valid` is all `True` in any sample `solve` returns. A provider that
+can report a partial set is a `PartialModalProvider`: its `solve_partial` marks the
+channels it cannot certify at that frequency as absent instead (`valid` false). An
+absent channel holds no physics: its fields, its generator row and column and its
+residual are zero, and its row and column of the flux matrix are the identity's
+(`masked_sample`). `GradedIndexProvider` is one, and `ModalGuide.from_provider` uses
+it under `cutoff="drop"` to carry each channel over its own support (SEP 55).
 
 The fields are normalised over the full radial domain, separately from the
 caller's node rule. Their sampled flux matrix therefore exposes missing power in

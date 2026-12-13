@@ -80,12 +80,13 @@ class TDSEHostSource:
             problem = self._problem
             lab = np.array(field, dtype=np.complex128, copy=True).reshape(1, 1, -1)
             bundle = scalars(problem, float(z), float(z))
-            fields = tdse_source.node_fields(problem, lab, bundle)
+            whole = tdse_source.node_fields(problem, lab, bundle)
+            fields = tdse_source.drive_fields(problem, lab, bundle, whole)
             result = self._binding.evaluate(
                 fields, z=bundle.z1, purpose=purpose, density=bundle.density
             )
             polarisation, current = tdse_source.atomic_sources(
-                fields, result, problem, bundle
+                fields, result, problem, bundle, whole=whole
             )
             source, projection = tdse_source.project_atomic_sources(
                 polarisation,
@@ -94,7 +95,10 @@ class TDSEHostSource:
                 problem,
                 bundle,
                 self._prefactor(bundle),
-                edge=tdse_source.atomic_edge_source(result, problem, bundle),
+                edge=tdse_source.atomic_edge_source(
+                    result, problem, bundle, fields=fields
+                ),
+                fields=fields,
             )
             out[:] = source.reshape(-1)
             self.last = {"purpose": purpose, "z": bundle.z1, "projection": projection}

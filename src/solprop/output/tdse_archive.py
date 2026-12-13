@@ -389,6 +389,9 @@ _SERIALIZERS: dict[tuple[str, str], RecordSchema] = {
     ("sae", "total_current"): SAE_TOTAL_CURRENT_RESPONSE,
     ("hacc", "full"): HACC_GRID_RESPONSE,
     ("hacc", "total_current"): HACC_TOTAL_CURRENT_RESPONSE,
+    # Argon TDCIS runs on the provider's haCC plan and returns its records.
+    ("tdcis", "full"): HACC_GRID_RESPONSE,
+    ("tdcis", "total_current"): HACC_TOTAL_CURRENT_RESPONSE,
 }
 
 
@@ -397,8 +400,8 @@ def record_serializer(model: str, outputs: str) -> RecordSchema:
 
     Parameters
     ----------
-    model : {'sae', 'hacc'}
-        The atomic model.
+    model : {'sae', 'hacc', 'tdcis'}
+        The atomic model; ``tdcis`` takes the haCC serializers.
     outputs : {'full', 'total_current'}
         The provider's construction-time output selection.
 

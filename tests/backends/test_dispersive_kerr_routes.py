@@ -979,3 +979,36 @@ def test_a_gas_region_beyond_its_support_is_logged_once(caplog):
         _log_gas_regions([helium], grid)
     (message,) = [r.getMessage() for r in caplog.records if "cladding:He" in r.message]
     assert "best effort" in message and "is not refused" in message
+
+
+def test_a_general_problem_refuses_dispersive_channels_on_fewer_components():
+    """Translation keeps three components beside a gas fill; a problem built with
+    fewer is refused by name rather than run on a cut field."""
+    from backends.dispersive_route_cases import (  # noqa: PLC0415
+        ARGON_FILL,
+        general_problem,
+        strand,
+    )
+
+    problem, _, _ = general_problem(strand(ARGON_FILL), "symmetric", "real")
+    tables = problem.transform.modal_tables
+    assert tables is not None and tables.n_components == 3
+    cut = dataclasses.replace(
+        tables,
+        synthesis=tables.synthesis[:, :, :, :1],
+        projection=tables.projection[..., :1, :],
+    )
+    regional = problem.responses.regional_responses
+    reduced = dataclasses.replace(
+        problem,
+        route=dataclasses.replace(
+            problem.route,
+            transform=dataclasses.replace(problem.transform, modal_tables=cut),
+        ),
+        responses=dataclasses.replace(
+            problem.responses,
+            regional_responses=None if regional is None else regional.restricted(1),
+        ),
+    )
+    with pytest.raises(TranslationError, match="carry 1"):
+        reduced.validate()

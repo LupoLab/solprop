@@ -569,8 +569,20 @@ def test_every_row_of_the_table_is_measured_or_a_named_variant():
         *TABLE_ROWS.values(),
         "capillary tdse",
         "waveguide slab",
+        "radial guide",
+        "free guide",
         "crystal",
     }
+    # A transverse index profile's rows: the grid's, stepped by RungeKutta() because a
+    # phase plane is a jump an Adams history cannot be carried across (SEP 57).
+    for grid in ("radial", "free"):
+        guide, plain = route_defaults(f"{grid} guide"), route_defaults(grid)
+        assert guide.integrator == "RungeKutta"
+        assert (guide.rtol, guide.atol, guide.noise) == (
+            plain.rtol,
+            plain.atol,
+            plain.noise,
+        )
     assert route_defaults("capillary tdse").noise_reason == TDSE_NOISE
     # The crystal route (SEP 8) has no measured tolerance: none is qualified (Q9).
     assert route_defaults("crystal").rtol is None

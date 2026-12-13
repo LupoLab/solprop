@@ -6,5 +6,7 @@ ModalSampling: what a guide's channels were solved on
   nodes:         576
   degenerate:    none
   basis:         the provider's own
-  profile error: 5.025e-10
+  profile error: 5.024e-10
   path:          none (a snapshot)
+  cutoff:        drop
+  cutoff collar: 0

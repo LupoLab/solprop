@@ -103,7 +103,7 @@ def admitted_request(admitted_translation):
 def test_a_single_gas_helium_mode_refuses_a_separate_nonlinear_density(declaration):
     _, mode, _ = declaration
     assert mode.mixture is None
-    with pytest.raises(TranslationError, match=r"density.*helium fill"):
+    with pytest.raises(TranslationError, match=r"density.*gas fill"):
         compile_declaration(declaration, density=1.0)
 
 
@@ -481,4 +481,4 @@ def test_the_tdse_source_is_the_modal_route_s_alone(admitted):
     general = copy.copy(admitted.transform)
     object.__setattr__(general, "modal_tables", object())
     with pytest.raises(TranslationError, match="scalar resolved modal Adams"):
-        _route(general, tdse=source, flux=None, transverse=None)
+        _route(general, tdse=source, flux=None, transverse=None, channel_mask=None)

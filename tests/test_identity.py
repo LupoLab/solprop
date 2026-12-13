@@ -60,16 +60,16 @@ def test_a_numpy_scalar_is_written_as_the_number_it_holds():
     ("name", "digest"),
     [
         (
-            # Output schema 4 moved it from 7cf89527 (schema 3): the schema number is
+            # Output schema 4 moved it from d66bc3f0 (schema 3): the schema number is
             # part of the key, and nothing else of this record changed.
             "metadata",
-            "2b40497b0568b50ed1e22618abcda633424df5e851ab5a5fe0ba435932066848",
+            "2b031f17f213883c751fc168ea5733dd6b59be6e8cb515484e4f4d2ecb456514",
         ),
         ("scan", "80f9c7ee2c67bb3246215ab42ce1d49fa0cb9f93e774cd9b2d543229b4ae335b"),
         ("basis", "d7b11decb56fec6a504280a7c9e26f83c5f33d84fa111aa9a9b27f9e87481587"),
         (
             "lattice",
-            "1b956475d651c1aedd23cc23d6d6c51ab37b58c7173ff491c9d16c1772c1bc7b",
+            "402d0b21b217a4133f1d6cf90e6190e594c4177ccde56e36fffa428e626d0591",
         ),
         (
             "tdse_basis",

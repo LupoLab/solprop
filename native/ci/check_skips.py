@@ -41,6 +41,7 @@ EXPECTED: tuple[str, ...] = (
     r"the CI change filter runs in Linux Bash",
     # A platform's own branch, on the other platforms.
     r"the real Windows query",
+    r"no CPU affinity on this platform",
     r"NumPy's interp may fuse off x86-64",
     # Other backends and packages a lane doesn't install.
     r"Pyroraptor is not installed",

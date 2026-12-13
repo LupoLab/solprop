@@ -82,6 +82,7 @@ from solprop.stepper import PIController, RungeKutta
 from solprop.translate.coupled import CoupledFlowTables, ModalMetricTables
 from solprop.translate.general import GeneralModalRoute
 from solprop.translate.modal_tables import (
+    modal_reference,
     modal_transform_tables,
     project_transverse_field,
 )
@@ -172,10 +173,10 @@ def modal_records():
     grin_guide = ModalGuide.from_provider(
         grin, np.linspace(0.99 * grin_omega, 1.01 * grin_omega, 4)
     )
-    printed_tables = modal_transform_tables(
-        dense, np.linspace(0.995 * omega, 1.005 * omega, 4), profile_error=1e-9
+    printed_reference = modal_reference(
+        dense, np.linspace(0.995 * omega, 1.005 * omega, 4)
     )
-    printed_field = printed_tables.electric[0, :, :, 0, :]
+    printed_field = printed_reference.electric[:, :, 0, :]
     printed_wall = wall_operator(
         [MarcatiliMode(125e-6, "He", 1.0, m=index + 1) for index in range(3)],
         np.array([2.30e15, 2.356e15, 2.40e15]),
@@ -221,9 +222,10 @@ def modal_records():
         "ModalTransformTables": modal_transform_tables(
             dense, np.linspace(0.995 * omega, 1.005 * omega, 4), profile_error=1e-9
         ),
+        "ModalReference": printed_reference,
         # A declared transverse field projected onto this guide's one channel: the
         # channel's own profile, so the projection captures all of it.
-        "ProjectedLaunch": project_transverse_field(printed_tables, printed_field),
+        "ProjectedLaunch": project_transverse_field(printed_reference, printed_field),
         # A coupling's account: synthetic per-bin energies, a third captured.
         "CouplingReport": CouplingReport(
             "scalar_paraxial",
@@ -532,6 +534,7 @@ NAMES = sorted(
         "ChannelBasis",
         "ProviderChannelMode",
         "ModalTransformTables",
+        "ModalReference",
         "ProjectedLaunch",
         "CouplingReport",
         "GeneralModalRoute",
@@ -641,12 +644,12 @@ def without_optmat_release(value: object, *, materials: bool = False) -> object:
     return value
 
 
-RUN_RECORD_SKELETON = "25fc0f07ee352d8477f228a788dfc40c880bf0ef40b218abe5e2f9f81b7fe05b"
+RUN_RECORD_SKELETON = "d60eea229580e9bf3d5cafe26320eb55d13a04f065cf7211fae765632168a7a8"
 """The structure of the example run's record, without what an optmat release writes.
 
 A CoolProp release moves it: the backend version is part of each equation-of-state and
 transport record's digest. So does the output schema's number, an integer of the
-structure: output schema 4 moved it from ecc73615 (schema 3), and nothing else did."""
+structure: output schema 4 moved it from a2859676 (schema 3), and nothing else did."""
 
 
 def test_the_run_record_keeps_its_structure_and_numbers(examples):
@@ -927,6 +930,7 @@ def rounding(block: str) -> str:
         "ChannelBasis",
         "ProviderChannelMode",
         "ModalTransformTables",
+        "ModalReference",
         "ProjectedLaunch",
         "CouplingReport",
         "GeneralModalRoute",

@@ -114,7 +114,7 @@ def _prepare_atomic(
             descriptor,
             execution,
             problem.transform.n_nodes,
-            defer_plans=descriptor.model == "hacc",
+            defer_plans=descriptor.whole_atom,
             archive=archive,
             stop=stop,
         )
@@ -162,7 +162,7 @@ def _consistency_gate(  # noqa: PLR0917 - called positionally
     - ``binding``: the run's open atomic binding; None for a run without one.
     """
     descriptor = tdse_descriptor(problem.route)
-    if binding is None or descriptor is None or descriptor.model != "hacc":
+    if binding is None or descriptor is None or not descriptor.whole_atom:
         return
     declared = next(
         one for one in simulation.responses if isinstance(one, TDSEGasResponse)
@@ -381,6 +381,11 @@ def _check_tdse_execution(
         raise DriverError(
             "TDSE requires explicit Multistep and tdse_execution settings"
         )
+    if settings.tdse_execution.hacc_cache is not None and not any(
+        isinstance(one, TDSEGasResponse) and one.model == "hacc"
+        for one in simulation.responses
+    ):
+        raise DriverError("TDSEExecution(hacc_cache=...) applies to haCC responses")
     if simulation.noise is not None and simulation.noise.model == "modified":
         raise DriverError("TDSE refuses noise='modified'; use 'input' or None")
     if settings.schedule is not None or settings.interpolate_planes:
@@ -409,7 +414,9 @@ def _refined_tdse_collar(
     boundary = settings.absorber
     if boundary is None or boundary.temporal_rate_fine.shape == (refined.n_to,):
         return settings
-    original = collar(parent, boundary_length=boundary.reference_length)
+    original = collar(
+        parent, boundary_length=boundary.reference_length, temporal=boundary.temporal
+    )
     length = boundary.in_stage_length
 
     def temporal(grid: TimeGrid, axis: np.ndarray) -> np.ndarray:

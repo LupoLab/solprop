@@ -14,14 +14,16 @@ validated :class:`~solprop.translate.problem.PropagationProblem` and its run's
 :mod:`solprop.translate.validation`'s.
 """
 
+import itertools
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, cast
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float
 
 from solprop._ownership import hold
 from solprop._process import host_blas
@@ -32,7 +34,7 @@ from solprop.boundaries import (
 )
 from solprop.exceptions import TranslationError
 from solprop.grid import FreeGrid, RadialGrid, TimeGrid
-from solprop.linear import DEFAULT_LOSS_POLICY, Frame, LossPolicy
+from solprop.linear import DEFAULT_LOSS_POLICY, Frame, LossPolicy, channel_band
 from solprop.modes.capillary import shared_sampling
 from solprop.modes.protocol import (
     ChannelLabel,
@@ -48,13 +50,19 @@ from solprop.nonlinear.responses import MAX_N_POL
 from solprop.physdata import Gas
 from solprop.physdata.mixtures import Mixture
 from solprop.profiles import FromCallable, ZProfile
-from solprop.spatial import SpatialDispersion, SpatialMedium
+from solprop.spatial import (
+    EVANESCENT_RATE,
+    NONLINEAR_APERTURE,
+    SpatialDispersion,
+    SpatialMedium,
+)
 from solprop.spatial_absorber import (
     SpatialAbsorber,
     SpatialAbsorberDesign,
 )
 from solprop.stats import StatsSpec
 from solprop.stepper.controller import PIController, default_dz_min
+from solprop.stepper.lattice import PlaneLattice
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
@@ -73,6 +81,14 @@ from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.flux import flux_plan
 from solprop.translate.free import free_operators, free_transform
 from solprop.translate.general import GeneralModalRoute
+from solprop.translate.index_profile import (
+    IndexProfile,
+    check_remainder_step,
+    lower_profile,
+    profile_lattice,
+    profile_path,
+    remainder_step,
+)
 from solprop.translate.linop import (
     DEFAULT_MARGIN,
     LinearOperator,
@@ -200,13 +216,23 @@ def _spatial_assembly(
     - Returns: the operator, the transform, the already translated prefactor, the run's
       plane measure and its transverse boundary's design (SEP 40), ``None`` for none.
     """
-    dispersion = (
-        SpatialDispersion(medium, grid, frame)
+    dispersion = SpatialDispersion(
+        medium,
+        grid,
+        frame,
+        evanescent_rate=EVANESCENT_RATE
         if build.evanescent_rate is None
-        else SpatialDispersion(
-            medium, grid, frame, evanescent_rate=build.evanescent_rate
-        )
+        else build.evanescent_rate,
+        nonlinear_aperture=NONLINEAR_APERTURE
+        if build.nonlinear_aperture is None
+        else build.nonlinear_aperture,
     )
+    if isinstance(spatial_grid, PlanarGrid) and medium.profile is not None:
+        msg = (
+            "a transverse index profile acts on the radial, Cartesian and line grids; "
+            "a planar grid already resolves its guide in x through slab modes"
+        )
+        raise TranslationError(msg)
     reuse = build.reuse
     design = _transverse_design(spatial_grid, dispersion, build)
     ramp = None if design is None else design.ramp_rate
@@ -256,7 +282,7 @@ def _spatial_assembly(
             margin=build.margin,
             transverse_rate=ramp,
         )
-        transform = (
+        transform = _with_profile(
             reuse.transform
             if reuse is not None
             else free_transform(
@@ -265,7 +291,8 @@ def _spatial_assembly(
                 n_pol=build.n_pol,
                 collar_rate=collar_rate,
                 margin=build.margin,
-            )
+            ),
+            lower_profile(medium, spatial_grid, grid, dispersion.shared_values()[0]),
         )
         return (
             linear,
@@ -301,7 +328,7 @@ def _spatial_assembly(
         reuse_linear=None if reuse is None else reuse.phi_expansion,
         reuse_prefactor=None if reuse is None else reuse.prefactor_expansion,
     )
-    transform = (
+    transform = _with_profile(
         reuse.transform
         if reuse is not None
         else radial_transform(
@@ -310,7 +337,8 @@ def _spatial_assembly(
             z_max=build.z_max,
             collar_rate=collar_rate,
             margin=build.margin,
-        )
+        ),
+        lower_profile(medium, spatial_grid, grid, dispersion.shared_values()[0]),
     )
     return (
         linear,
@@ -318,6 +346,38 @@ def _spatial_assembly(
         prefactor,
         flux_plan(spatial_grid, dispersion, linear, tol=build.tol, admission=admission),
         design,
+    )
+
+
+def _with_profile(transform: Transform, profile: IndexProfile | None) -> Transform:
+    """Return the transform with a lowered transverse index profile on its geometry."""
+    geometry = transform.geometry
+    if geometry is None or geometry.profile is profile:
+        return transform
+    return replace(transform, geometry=replace(geometry, profile=profile))
+
+
+def _lattice_settings(
+    medium: SpatialMedium | None,
+    spatial_grid: RadialGrid | FreeGrid | PlanarGrid | None,
+    transform: Transform,
+    *,
+    initial_z: float,
+    planes: Float[np.ndarray, " n_z"],
+    index_planes: float | None,
+) -> PlaneLattice | None:
+    """Lay out the planes of a run whose geometry carries a profile (SEP 57)."""
+    geometry = transform.geometry
+    if geometry is None or geometry.profile is None:
+        return None
+    assert medium is not None and medium.profile is not None
+    assert isinstance(spatial_grid, RadialGrid | FreeGrid)
+    return profile_lattice(
+        medium.profile,
+        spatial_grid,
+        z_start=initial_z,
+        save_planes=planes,
+        spacing=index_planes,
     )
 
 
@@ -347,10 +407,11 @@ def _crossing_clamped(
     return dz_max, min(dz_init, dz_max)
 
 
-def _split_crossing(
+def _split_crossing(  # noqa: PLR0917 - called positionally
     compiled: CompiledResponses,
     linear: LinearOperator,
     grid: TimeGrid,
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None,
     launch: Complex[np.ndarray, "n_modes n_pol n_omega"],
     columns: Float[np.ndarray, " n_modes"] | None,
 ) -> SplitCrossing | None:
@@ -368,6 +429,7 @@ def _split_crossing(
     then by the boundary monitor from the state at every check. The in-stage scheme,
     and a run without a temporal collar, have no such limit.
 
+    - ``channel_mask``: a general route's channel bins, or ``None`` for the band.
     - ``columns``: the modes' quadrature weights, as the boundary monitor weighs them,
       or ``None`` for unit weights.
     - Returns: the limit, or ``None`` when none applies.
@@ -376,7 +438,9 @@ def _split_crossing(
         return None
     # A nonzero temporal rate lies in a collar of nonzero width.
     width = min(grid.t_collar.width_low, grid.t_collar.width_high)
-    buckets, fastest = walk_off_buckets(linear, grid.omega, grid.active_mask)
+    buckets, fastest = walk_off_buckets(
+        linear, grid.omega, grid.active_mask if channel_mask is None else channel_mask
+    )
     crossing = SplitCrossing(buckets, width, fastest=fastest)
     return replace(
         crossing,
@@ -438,12 +502,13 @@ def _transverse_design(
     return checked_design(design, spatial_grid, dispersion, build.launch, build.z_max)
 
 
-def _general_assembly(
+def _general_assembly(  # noqa: PLR0917 - called positionally
     route: GeneralModalRoute,
     grid: TimeGrid,
     modes: Sequence[Mode],
     frame: Frame,
     build: _Assembly,
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"],
 ) -> tuple[LinearOperator, Transform, PiecewiseChebyshev]:
     """Assemble the operator, the transform and the prefactor of a general guide.
 
@@ -466,6 +531,7 @@ def _general_assembly(
     :func:`solprop.translate.coupled.constant_schur_flow` itself: there is no wall
     vector, no validity ratio and no Marcatili mode in it.
 
+    - ``channel_mask``: each channel's bins (:func:`solprop.linear.channel_band`).
     - Returns: the operator carrying the identity metric and the unit power weight, the
       transform carrying the tables, and the prefactor row.
     """
@@ -499,7 +565,7 @@ def _general_assembly(
         margin=build.margin,
         tol=build.tol,
     )
-    prefactor = _general_prefactor(grid, linear, n_pol=build.n_pol)
+    prefactor = _general_prefactor(grid, linear, channel_mask, n_pol=build.n_pol)
     logger.debug(
         "general modal route: %d channels, Gram defect %.3e, %d response region(s), "
         "power weight 1, prefactor the crop scale %.6g",
@@ -847,7 +913,11 @@ def _modal_linear(
 
 
 def _general_prefactor(
-    grid: TimeGrid, linear: LinearOperator, *, n_pol: int
+    grid: TimeGrid,
+    linear: LinearOperator,
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"],
+    *,
+    n_pol: int,
 ) -> PiecewiseChebyshev:
     """Return the general modal route's prefactor row: the crop scale alone.
 
@@ -858,16 +928,18 @@ def _general_prefactor(
     ``n_t / n_to`` -- which stays here, as on every other route, because the
     projection is frequency dependent and folding a grid convention into it would
     hide it. It is real, and it is exactly zero outside the
-    active band as every other route's prefactor is, so no unnormalised
+    active band as every other route's prefactor is, and below a channel's limit
+    (SEP 55), so no unnormalised
     polarisation survives there for the stages or the error estimate to see.
 
     - ``linear``: the assembled operator, whose z span every other table must share.
+    - ``channel_mask``: each channel's bins, shape ``(n_modes, n_omega)``.
     - Returns: one interval of degree zero with value shape ``(n_modes, n_pol,
       n_omega)``.
     """
     n_modes = linear.value_shape[0]
     values = np.zeros((1, 1, n_modes, n_pol, grid.n_omega), dtype=np.complex128)
-    values[:, :, :, :, grid.active_mask] = grid.crop_scale
+    values[...] = np.where(channel_mask[:, None, :], grid.crop_scale, 0.0)
     return PiecewiseChebyshev(
         hold(values),
         hold(np.array(linear.z_span, dtype=np.float64)),
@@ -950,7 +1022,7 @@ def _stepper_settings(
 
 
 @host_blas()
-def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
+def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a run
     grid: TimeGrid,
     modes: Mode | Sequence[Mode] | None,
     responses: Sequence[object],
@@ -977,6 +1049,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     auto_init: bool = False,
     interpolate_planes: bool = False,
     step_planes: int = 0,
+    index_planes: float | None = None,
     propagator_mode: PropagatorMode = "auto",
     stats_spec: StatsSpec | None = None,
     shock: bool = True,
@@ -993,6 +1066,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     reuse: TranslationReuse | None = None,
     initial_z: float = 0.0,
     evanescent_rate: float | None = None,
+    nonlinear_aperture: float | None = None,
     spatial_absorber: SpatialAbsorber | None = None,
     adiabatic_accuracy: AdiabaticAccuracy | None = None,
 ) -> Translation:
@@ -1094,6 +1168,11 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     step_planes : int, optional
         Also save the end of every `step_planes`-th accepted step (SEP 14 phase 3);
         ``0``, the default, saves the requested planes only.
+    index_planes : float or None, optional
+        The interval between the phase planes of a medium's transverse index profile,
+        m; ``None`` takes the profile's default (SEP 57,
+        :func:`~solprop.translate.index_profile.default_plane_spacing`). Read only
+        beside a profile.
     propagator_mode : {'auto', 'tabulate', 'recompute'}, optional
         Whether the backend tabulates the stage propagators.
     stats_spec : solprop.stats.StatsSpec or None, optional
@@ -1165,6 +1244,10 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         The spatial operator's evanescent field attenuation cap in m^-1, positive and
         finite (SEP 22 section 4.4); ``None`` keeps
         :data:`solprop.spatial.EVANESCENT_RATE`. Refused without a spatial grid.
+    nonlinear_aperture : float or None, optional
+        The angle from the axis in rad, in ``(0, pi/2]``, beyond which the nonlinear
+        prefactor is bounded; ``None`` keeps
+        :data:`solprop.spatial.NONLINEAR_APERTURE`. Refused without a spatial grid.
     spatial_absorber : solprop.spatial_absorber.SpatialAbsorber or None, optional
         The transverse boundary (SEP 40): resolved against the grid, the medium and
         the noise-free `field0` into the safety ramp, folded into the operator as
@@ -1253,6 +1336,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     _check_operator_settings(
         spatial=spatial_grid is not None,
         evanescent_rate=evanescent_rate,
+        nonlinear_aperture=nonlinear_aperture,
         spatial_absorber=spatial_absorber,
     )
     if spatial_grid is None and len(mode_set) != n_modes:
@@ -1311,6 +1395,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         ),
         taper_coupling=taper_coupling,
         evanescent_rate=evanescent_rate,
+        nonlinear_aperture=nonlinear_aperture,
         spatial_absorber=spatial_absorber,
         launch=state,
         adiabatic_accuracy=adiabatic_accuracy,
@@ -1321,9 +1406,17 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         translated_prefactor = None
         flux = None
         design = None
+        # Each channel's bins, from its limit up (SEP 55): the leaf the backends mask
+        # with, and what the prefactor and the walk-off read.
+        channel_mask = (
+            None
+            if general is None
+            else np.stack([channel_band(mode, grid) for mode in mode_set])
+        )
         if general is not None:
+            assert channel_mask is not None
             linear, transform, translated_prefactor = _general_assembly(
-                general, grid, mode_set, working_frame, build
+                general, grid, mode_set, working_frame, build, channel_mask
             )
         elif spatial_grid is not None and medium is not None:
             linear, transform, translated_prefactor, flux, design = _spatial_assembly(
@@ -1386,10 +1479,19 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     # SEP 6, section 4.10: classified once, at translation, on the whole active band;
     # a field reaching beyond a gas's support is logged here and never refused.
     dispersive_regions(responses, grid, vector=transform.n_pol * n_pol > 1)
+    noise0 = None if noise is None else noise_spectrum(noise, state.shape)
+    if (
+        noise0 is not None
+        and channel_mask is not None
+        and not np.all(channel_mask == channel_mask[0])
+    ):
+        # A channel is not a port below its limit and carries no noise there (SEP 55):
+        # the floor the monitor and the processing subtract is the masked one.
+        noise0 = noise0 * channel_mask[:, None, :]
     initial = _power_initial(
         Initial(
             field0=state,
-            noise0=None if noise is None else noise_spectrum(noise, state.shape),
+            noise0=noise0,
             noise_model="none" if noise is None else noise.model,
             z=initial_z,
         ),
@@ -1403,12 +1505,63 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         compiled,
         linear,
         grid,
+        channel_mask,
         initial.field0,
         None
         if geometry is None or geometry.kind != "radial"
         else np.asarray(geometry.spectral_weights, dtype=np.float64),
     )
     dz_max, dz_init = _split_clamped(crossing, schedule, dz_max, dz_init)
+    lattice = _lattice_settings(
+        medium,
+        spatial_grid,
+        transform,
+        initial_z=initial_z,
+        planes=planes,
+        index_planes=index_planes,
+    )
+    if lattice is not None and noise is not None and noise.model == "modified":
+        # The modified model keeps its draw apart and advances it by the diagonal
+        # operator alone; the planes and the remainder act on the field, so the draw
+        # would acquire the remainder's action on it and miss the planes' (SEP 57).
+        msg = (
+            "solprop runs no 'modified' noise model beside a transverse index profile: "
+            "its retained draw is advanced by the uniform medium's operator alone, "
+            "not through the profile's planes and remainder; the 'input' model, whose "
+            "draw is part of the launched field, is admitted"
+        )
+        raise TranslationError(msg)
+    if lattice is not None:
+        # Every step lands on a plane: no step is longer than an interval, and the
+        # low-storage march replays the intervals themselves unless given a schedule
+        # (SEP 57 section 6.2), read off the lattice's integer layout.
+        # The step is also capped where the remainder stays well inside the march's
+        # stability region: a profile with no finite ray period (a constant offset)
+        # lays out one unit an interval, which no stage could integrate whole.
+        profile = transform.geometry.profile if transform.geometry else None
+        assert profile is not None
+        dz_max = min(dz_max, lattice.longest_interval, remainder_step(profile))
+        dz_init = min(dz_init, dz_max)
+        if schedule is None and isinstance(integrator, LowStorageRungeKutta):
+            schedule = FixedSchedule.from_edges(_subdivided(lattice.edges(), dz_max))
+            interval = lattice.longest_interval
+            if responses and schedule.max_step >= interval * (1 - 1e-9):
+                # One step an interval: the interval is the guide's, set for its linear
+                # propagation, and nothing has calibrated it as a step for the field.
+                # The march's fourth-order error in the nonlinear term then shows as a
+                # slow gain of energy, which no estimate of the march reports (#1004).
+                logger.warning(
+                    "LowStorageRungeKutta() takes the profile's lattice interval, "
+                    "%.4g m, as its step: an interval chosen for the guide's linear "
+                    "propagation, not a step calibrated for the field, and the march "
+                    "has no error estimate. Check the run against dz_max=%.4g (two "
+                    "steps an interval, the planes unchanged) or against RungeKutta(), "
+                    "which controls its error",
+                    interval,
+                    0.5 * interval,
+                )
+        elif schedule is not None:
+            check_remainder_step(profile, schedule.max_step)
     settings = _stepper_settings(
         linear,
         tableau=tableau,
@@ -1425,6 +1578,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         auto_init=auto_init,
         interpolate_planes=interpolate_planes,
         step_planes=step_planes,
+        lattice=lattice,
     )
     problem = PropagationProblem(
         grid_kind=grid.kind,
@@ -1443,6 +1597,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
         initial=initial,
         route=_route(
             transform,
+            channel_mask=channel_mask,
             tdse=None
             if tdse is None
             else TDSESource(descriptor=tdse, current_numerator=current_numerator(grid)),
@@ -1453,7 +1608,17 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
     )
 
     statistics = StatsSpec() if stats_spec is None else stats_spec
-    request = describe_run(settings, stats=statistics)
+    path = (
+        None
+        if lattice is None or medium is None or medium.profile is None
+        else profile_path(
+            medium.profile,
+            cast("RadialGrid | FreeGrid", spatial_grid),
+            lattice,
+            AdiabaticAccuracy() if adiabatic_accuracy is None else adiabatic_accuracy,
+        )
+    )
+    request = describe_run(settings, stats=statistics, profile_path=path)
     _validated(problem, request)
     # After validation: a schedule the stability or transverse checks refuse names them.
     _refuse_split_crossing(crossing, schedule)
@@ -1476,6 +1641,7 @@ def assemble(  # noqa: PLR0915 - one keyword per physics object of a run
 def _route(
     transform: Transform,
     *,
+    channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None,
     tdse: TDSESource | None,
     flux: FluxPlan | None,
     transverse: SpatialAbsorberDesign | None,
@@ -1507,7 +1673,8 @@ def _route(
     if transverse is not None:
         raise TranslationError("a transverse boundary belongs to a spatial route")
     if transform.modal_tables is not None:
-        return GeneralRoute(transform=transform)
+        assert channel_mask is not None
+        return GeneralRoute(transform=transform, channel_mask=hold(channel_mask))
     return ModalRoute(transform=transform, tdse=tdse)
 
 
@@ -1683,3 +1850,18 @@ def _transform(
         )
         raise TranslationError(msg)
     return mode_averaged_transform(modes[0], grid, z_max=z_max, margin=margin, tol=tol)
+
+
+def _subdivided(edges: Float[np.ndarray, " n_edges"], cap: float) -> np.ndarray:
+    """Return a lattice's edges with each interval cut into equal steps under `cap`.
+
+    Every phase plane stays an edge, copied rather than recomputed, so the replay still
+    lands on each; an interval no longer than the cap is kept whole (SEP 57 section
+    6.2).
+    """
+    pieces = [edges[:1]]
+    for start, end in itertools.pairwise(edges):
+        count = max(1, math.ceil((end - start) / cap * (1 - 1e-12)))
+        inner = start + (end - start) * np.arange(1, count) / count
+        pieces.append(np.concatenate([inner, [end]]))
+    return np.concatenate(pieces)

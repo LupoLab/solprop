@@ -36,6 +36,7 @@ on; pass `integrator=`, `rtol=` or `atol=` to choose another.
 | `prop_waveguide` | `RungeKutta()` | 1e-5 | 1e-10 √W | `"input"`; none for slab modes |
 | `prop_free` (radial) | `Multistep()` | 1e-5 | 0 | `"input"` |
 | `prop_free` (Cartesian, line) | `RungeKutta()` | 1e-4 | 0 | none |
+| `prop_free` with a transverse index profile (radial; Cartesian, line) | `RungeKutta()` | 1e-5; 1e-4 | 0 | `"input"`; none |
 | `prop_planar` | `Multistep()` | 1e-5 | 0 | none (not carried) |
 | `Simulation.from_crystal` | `RungeKutta()` | none: stated | none: stated | none (refused) |
 
@@ -47,7 +48,12 @@ was measured to hold, and what per-bin weights do for a weak band, is on the cry
 ([error control](../free-space/crystals.md#error-control)).
 
 The spatial interfaces' tolerances apply where their `SimulationSettings` give no
-controller; a free-space run that names no integrator takes `RungeKutta()`. A default
+controller; a free-space run that names no integrator takes `RungeKutta()`. A medium with
+a transverse index profile is a property of the guide, not a response a run switches on,
+and it changes the radial default: a phase plane of its lattice is a jump in the state
+that an Adams history cannot be carried across, so `Multistep()` is refused there and
+the default is `RungeKutta()` on every grid
+([guides on a grid](../free-space/guides.md#the-march-and-the-memory)). A default
 noise that resolves to none says why in the run record and the start-of-run summary,
 and asking for noise beside the TDSE response is warned on: TDSE and Cartesian runs
 are slow and rarely about noise sensitivity.
@@ -297,8 +303,9 @@ transverse scratch, so the stage register is not held either. On a Cartesian Ker
 the march
 [took 1.8 to 2.0 times less time per step](../../dev/benchmarks.md#low-storage-interaction-picture-rk)
 than the IP-DOPRI5 replay on native CPU, in a quarter of the memory; what both marches spend is mostly the
-source evaluation itself. The native backend does not form the stiffness indicator
-below, so the warning is `numpy_ref`'s alone.
+source evaluation itself. The native backend forms the stiffness indicator below on
+the routes that hold the stage register C: radial, mode sets and the general modal
+route ([fixed schedules](fixed-schedules.md#the-low-storage-march)).
 
 **What a failure costs.** Because each step is accepted in place, an exception or a
 signal between a step's first source evaluation and its commit leaves a state that is
@@ -309,8 +316,9 @@ bounds the loss to `k` steps. A file whose last plane kept no field cannot be re
 from there (`resume=True` refuses it by name), so keep the field at some planes
 ([field retention](../results/output.md)). A field that diverges is caught on the accepted state, in
 flight, with the same consequence. The march also watches its own stiffness: when the
-indicator $h\rho$ of SEP 24 §6.3 passes 2.785 on a step -- strong plasma loss near
-the stability limit -- it logs a warning.
+indicator $h\rho$ of SEP 24 §6.3 passes 2.785 on a step -- a strong nonlinear rate or
+plasma loss near the stability limit -- it logs a warning. It watches stability, not
+accuracy.
 
 **The flow.** `propagator_mode="tabulate"`, the default (`"auto"`) for a constant
 operator, holds one copy of $e^{hD/2}$, reused while the step stays within eight ulps of

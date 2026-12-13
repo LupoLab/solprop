@@ -90,11 +90,29 @@ void require_general_modal(const Problem& problem);
  *
  * The zero and Nyquist bins of the fine one-sided spectrum are kept and every other
  * bin is doubled (solprop `fourier.analytic_signal`), so the complex inverse transform
- * of the doubled spectrum is the analytic signal of the real field.
+ * of the doubled spectrum is the analytic signal of the real field. An envelope
+ * grid's spectrum (`one_sided` false) already is the analytic signal's, without its
+ * carrier, and takes no doubling.
  */
 KOKKOS_INLINE_FUNCTION double general_doubling(const std::size_t fine,
-                                               const std::size_t n_to) {
-  return fine == 0 || 2 * fine == n_to ? 1.0 : 2.0;
+                                               const std::size_t n_to,
+                                               const bool one_sided = true) {
+  return !one_sided || fine == 0 || 2 * fine == n_to ? 1.0 : 2.0;
+}
+
+/**
+ * The fine bin of coarse bin `omega` under a crop of at most two runs.
+ *
+ * A field grid's coarse bins are one run of the fine spectrum from `offset` (and
+ * `split` is the coarse length); an envelope grid's, in FFT order about the carrier,
+ * are two: the first `split` bins from fine bin zero and the rest ending at the last
+ * fine bin, `shift` = `n_to - n_omega` further on (solprop `fourier.crop_index`).
+ */
+KOKKOS_INLINE_FUNCTION std::size_t general_fine_bin(const std::size_t omega,
+                                                    const std::size_t offset,
+                                                    const std::size_t split,
+                                                    const std::size_t shift) {
+  return omega + (omega < split ? offset : shift);
 }
 
 /**
@@ -108,8 +126,11 @@ KOKKOS_INLINE_FUNCTION double general_doubling(const std::size_t fine,
  * tensor cubic (on the real field or on the analytic signal, as declared) with the
  * optional delayed tensor response on the doubled axis, one real forward transform
  * of the real polarisation, and the
- * contraction with Q. Every reduction is a fixed-order serial loop inside one
- * output element, so the result does not depend on the thread count.
+ * contraction with Q. On an envelope grid the state is the analytic signal's spectrum
+ * without its carrier: it takes no doubling, its crop is two runs
+ * (`general_fine_bin`), only the analytic cubic runs, and the complex polarisation
+ * itself takes one complex forward transform. Every reduction is a fixed-order serial
+ * loop inside one output element, so the result does not depend on the thread count.
  *
  * All Views and FFT plans are allocated at construction; `evaluate` allocates
  * nothing.
@@ -217,11 +238,16 @@ private:
   std::size_t terms_{};
   /** Chebyshev terms of the maps along z (sections x n_deg), and per section. */
   std::size_t map_terms_{1}, map_n_deg_{1}, n_stages_{};
-  /** The fine bin of the first coarse bin; the crop is contiguous from it. */
-  std::size_t crop_offset_{};
+  /** The crop's runs (`general_fine_bin`): one from `crop_offset_` on a field grid,
+   * two on an envelope grid. */
+  std::size_t crop_offset_{}, crop_split_{}, crop_shift_{};
   /** The projection's block of bins, `general_projection_lanes` at construction. */
   std::size_t projection_lanes_{};
   bool real_form_{}, responds_{}, regional_{}, weights_ready_{};
+  /** An envelope grid: no doubling, a complex polarisation and a complex forward
+   * transform to `n_to` bins, where a field grid takes the real part's `n_to / 2 + 1`.
+   */
+  bool envelope_{};
   /** The real form's field from the complex-to-real transform
    * (`general_real_signal_enabled`): a real-form problem without SEP 6's dispersive
    * response. */
@@ -251,15 +277,20 @@ private:
   ComplexView2 scaled_, source_;
   ComplexView2 node_spectrum_, node_field_, node_source_;
   RealView2 node_polarisation_;
+  // An envelope grid's polarisation, complex, in place of `node_polarisation_`.
+  ComplexView2 node_polarisation_complex_;
   // Aliases of the active prefix: tail plans must not transform unused chunk rows.
   ComplexView2 tail_spectrum_, tail_field_, tail_source_;
   RealView2 tail_polarisation_;
+  ComplexView2 tail_polarisation_complex_;
   // The real signal's one-sided spectrum and field, in the first bytes of
   // `node_spectrum_` and `node_field_` (allocated as for the complex transform, so the
   // ledger and solprop's estimate are unchanged), and their tail prefixes.
   AliasComplexView2 half_spectrum_, tail_half_spectrum_;
   AliasRealView2 real_field_, tail_real_field_;
   RealView2 node_drive_, node_histories_, node_delayed_;
+  // An envelope grid's delayed polarisation, the history times the complex envelope.
+  ComplexView2 node_delayed_complex_;
   ComplexView2 node_drive_spectrum_, node_product_;
   RealView2 tail_drive_, tail_histories_;
   ComplexView2 tail_drive_spectrum_, tail_product_;
@@ -268,6 +299,7 @@ private:
   std::unique_ptr<ComplexPlan> tail_inverse_plan_;
   std::unique_ptr<SignalPlan> signal_plan_, tail_signal_plan_;
   std::unique_ptr<RealPlan> tail_forward_plan_;
+  std::unique_ptr<ComplexPlan> forward_complex_plan_, tail_forward_complex_plan_;
   std::unique_ptr<DelayedForwardPlan> drive_plan_;
   std::unique_ptr<DelayedInversePlan> history_plan_;
   std::unique_ptr<DelayedForwardPlan> tail_drive_plan_;

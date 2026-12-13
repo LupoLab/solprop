@@ -13,15 +13,15 @@ the held Schur factors and the problem's mask, and compare with ``numpy_ref``:
 - an empty measurement through the conditioning guards, and a flow with no active bin;
 - the spectral norm's Jacobi with a zero pivot and with no rotation at all;
 - the error norm's three partials over a mask with a hard zero on the block, the old
-  norm's being the state's before the action;
-- why the finish's non-contiguous crop has no witness: translation refuses the only
-  grid that would have one.
+  norm's being the state's before the action.
+
+The finish's non-contiguous crop, an oversampled envelope grid's wrapped one, is
+reached through a whole run in ``tests/driver/test_coupled_flow_envelope.py``.
 
 **Weaker than the original.** The accept pass is read through the partials of one real
 trial step rather than called on random operands. The spectral norm is read as the
 product of two norms, as ``form_flow_actions`` returns it, so each norm's own ``8 n u``
-is reached only through their product's ``16 n u``. The finish's reversed crop is out
-of reach, so it is not ported.
+is reached only through their product's ``16 n u``.
 """
 
 from dataclasses import replace
@@ -42,9 +42,7 @@ from solprop.backends.numpy_ref.coupled_flow import (
     held_flow,
 )
 from solprop.backends.numpy_ref.passes.stepping import error_norm
-from solprop.boundaries import absorber
-from solprop.exceptions import BackendError, TranslationError
-from solprop.grid import EnvelopeGrid
+from solprop.exceptions import BackendError
 from solprop.translate.coupled import schur_eigenbasis
 
 pytestmark = [
@@ -277,25 +275,3 @@ def test_the_partials_read_a_mask_with_a_hard_zero_and_the_old_norm_before_the_a
         rel=bound,
         abs=2.0 * bound * np.sqrt(captured["partials"][2] * captured["partials"][1]),
     )
-
-
-def test_a_flow_on_a_wrapped_crop_is_refused_at_translation():
-    """Why the finish's reversed crop has no native witness: no problem can have one.
-
-    The original fed ``make_flow_finish`` a reversed crop on random operands. A field
-    grid's crop is the identity, and the only other crop, an oversampled envelope's
-    wrapped one, is refused beside a coupled flow by translation, on every backend. If
-    this ever stops being refused, the crop needs a parity test here.
-    """
-    grid = EnvelopeGrid.from_limits(
-        flow_parity.LENGTH, 800e-9, (400e-9, 1.6e-6), 300e-15, thg=True
-    )
-    assert np.any(np.diff(np.asarray(grid.crop_index)) != 1)
-    simulation = build(
-        "scalar",
-        grid=grid,
-        absorber=absorber(grid, boundary_length=1.0e3),
-        envelope=True,
-    )
-    with pytest.raises(TranslationError, match="increasing"):
-        simulation.translate()

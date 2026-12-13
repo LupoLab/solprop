@@ -45,7 +45,7 @@ from jaxtyping import Bool, Complex, Float, Inexact, UInt8
 from solprop._process import parallel_rows
 from solprop._validation import PACKAGE_FILES
 from solprop.exceptions import GridError, SolpropWarning
-from solprop.grid import Collar, TimeGrid
+from solprop.grid import Collar, TimeGrid, planck_taper
 from solprop.spatial_absorber import SpatialAbsorber, SpatialAbsorberDesign
 
 __all__ = [
@@ -64,6 +64,7 @@ __all__ = [
     "SpatialAbsorberDesign",
     "SplitCrossing",
     "absorber",
+    "channel_collar_rate",
     "collar_rate",
     "custom_absorber",
     "no_absorber",
@@ -420,6 +421,75 @@ def collar_rate(
     return rate
 
 
+def channel_collar_rate(
+    omega: Float[np.ndarray, " n"],
+    limit: float,
+    width: float,
+    reference_length: float,
+) -> Float[np.ndarray, " n"]:
+    """Return a channel collar's power absorption rate above a channel's limit.
+
+    The collar SEP 55 §4.4 gives a channel present from a limit ``omega_m`` up: a
+    Planck window rising from 0 at ``omega_m`` to 1 at ``omega_m (1 + width)``
+    (:func:`solprop.grid.planck_taper`), converted to a rate by :func:`collar_rate`,
+    the function that converts the grid's spectral collar, over the same reference
+    length and with the same cap. It is exactly zero outside ``[omega_m, omega_m (1
+    + width)]``, below the limit too, where the channel has no bins; and zero
+    everywhere for a width of zero.
+
+    Parameters
+    ----------
+    omega : numpy.ndarray
+        Angular frequencies, rad/s, shape ``(n,)``.
+    limit : float
+        The channel's limit ``omega_m``, rad/s, positive.
+    width : float
+        The relative width ``delta``, non-negative.
+    reference_length : float
+        The length ``ell`` in metres the grid's collar is applied over.
+
+    Returns
+    -------
+    numpy.ndarray
+        Power absorption coefficient in 1/m, shape ``(n,)``, in ``[0,
+        MAX_ALPHA_LENGTH / ell]``.
+
+    Raises
+    ------
+    GridError
+        If the limit is not positive and finite, the width is negative or not
+        finite, or the reference length is not positive and finite.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.boundaries import channel_collar_rate
+    >>> omega = np.array([0.9, 1.0, 1.05, 1.1, 1.2])
+    >>> rate = channel_collar_rate(omega, 1.0, 0.1, 0.1)
+    >>> rate[[0, 3, 4]].tolist(), float(rate[1])
+    ([0.0, 0.0, 0.0], 600.0)
+    """
+    if not (math.isfinite(limit) and limit > 0.0):
+        msg = f"a channel collar's limit is a positive frequency, got {limit!r}"
+        raise GridError(msg)
+    if not (math.isfinite(width) and width >= 0.0):
+        msg = f"a channel collar's width is non-negative and finite, got {width!r}"
+        raise GridError(msg)
+    if not (math.isfinite(reference_length) and reference_length > 0.0):
+        msg = f"reference_length must be positive and finite, got {reference_length!r}"
+        raise GridError(msg)
+    axis = np.asarray(omega, dtype=np.float64)
+    rate = np.zeros(axis.shape)
+    top = limit * (1.0 + width)
+    inside = (axis >= limit) & (axis < top)
+    if width == 0.0 or not np.any(inside):
+        return rate
+    # The window's falling half lies beyond every bin it is evaluated at.
+    window = planck_taper(axis[inside], limit, top, 2.0 * top, 3.0 * top)
+    rate[inside] = collar_rate(window, reference_length)
+    return rate
+
+
 def temporal_collar_rate(
     axis: Float[np.ndarray, " n"], collar: Collar, reference_length: float
 ) -> Float[np.ndarray, " n"]:
@@ -663,6 +733,13 @@ def absorber(
         raise GridError(msg)
     length = _reference_length(grid, boundary_N, boundary_length)
     _check_collar("spectral", grid.omega_collar, grid.omega, "rad/s")
+    if temporal and grid.periodic:
+        msg = (
+            "the grid's time window is periodic (collar_fraction=0) and has no "
+            "temporal collar to absorb in; pass temporal=False for the spectral collar "
+            "alone"
+        )
+        raise GridError(msg)
     if temporal:
         # A spectral-only collar needs no room in time: its grid may have none.
         _check_collar("temporal", grid.t_collar, grid.t, "s")
@@ -1217,7 +1294,8 @@ def warn_walkoff(
         msg = f"group_delay_span must be finite, got {group_delay_span!r}"
         raise GridError(msg)
     length = _reference_length(grid, boundary_N, boundary_length)
-    if group_delay_span <= 0.0:
+    if group_delay_span <= 0.0 or grid.periodic:
+        # A periodic window wraps by design: nothing walks off it.
         return
     rate = temporal_collar_rate(grid.t, grid.t_collar, length)
     # The rectangle sum, not a trapezoid: the axis is periodic, and the sum is exact

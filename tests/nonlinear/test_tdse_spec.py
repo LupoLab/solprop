@@ -155,6 +155,15 @@ def test_closure_scales_are_independent_and_explicit(response):
         dataclasses.replace(response, max_atomic_step=float("inf"))
     with pytest.raises(MaterialError, match="helium"):
         dataclasses.replace(response, target="argon")
+    # The complement and its cubic ratio belong to argon TDCIS alone.
+    assert response.cubic_ratio is None and native.cubic_ratio is None
+    with pytest.raises(
+        MaterialError, match="model='sae' refuses kerr_model='optmat_complement'"
+    ):
+        dataclasses.replace(response, kerr_model="optmat_complement", cubic_ratio=0.5)
+    for other in (response, shadow, native):
+        with pytest.raises(MaterialError, match="only for optmat_complement"):
+            dataclasses.replace(other, cubic_ratio=0.5)
 
 
 @pytest.mark.parametrize("scale", [1.0, 1.47, 2.0])
@@ -210,6 +219,21 @@ def test_execution_refuses_invalid_limits():
         with pytest.raises(MaterialError, match=name):
             dataclasses.replace(TDSEExecution(), **{name: 0})
     assert TDSEExecution(device="hip", max_batch_rows=33).max_batch_rows == 33
+
+
+def test_execution_holds_the_hacc_cache_directory_as_a_string(tmp_path):
+    assert TDSEExecution().hacc_cache is None
+    assert TDSEExecution(hacc_cache=tmp_path).hacc_cache == str(tmp_path)
+    assert TDSEExecution(hacc_cache="cache").hacc_cache == "cache"
+
+
+@pytest.mark.parametrize("value", ["", "  ", b"cache", 3])
+def test_execution_refuses_a_hacc_cache_that_names_no_directory(value):
+    record = TDSEExecution()
+    # Set beneath the test session's annotation checker, as a caller without one could.
+    object.__setattr__(record, "hacc_cache", value)
+    with pytest.raises(MaterialError, match="hacc_cache"):
+        record.__post_init__()
 
 
 @pytest.mark.parametrize("name", ["radial_edges", "radial_orders", "cuts"])
@@ -561,7 +585,7 @@ def test_hacc_response_rules_of_the_section_5_1_table(response, basis):
         _hacc_response(calibration=hacc_cases.calibration(tiny_basis(ions=2)))
     # Mistyped persisted values are refused by the record's own revalidation.
     for name, value, message in (
-        ("model", "tdcis", "model must be"),
+        ("model", "mctdhf", "model must be"),
         ("atomic_window", "full", "atomic_window"),
         ("atomic_window", 60e-15, "atomic_window"),
         ("consistency", (0.1, 0.3), "TDSEConsistency"),

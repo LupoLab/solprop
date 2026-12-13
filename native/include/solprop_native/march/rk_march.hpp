@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -81,6 +82,10 @@ struct Policy {
   bool auto_init = true;
   double dz_min = 0.0;
   double dz_max = 0.0;
+  /** A transverse index profile's phase planes (solprop SEP 57 section 4.4), prepared
+      (`march::prepare`); none without a profile. Every step lands on the next plane,
+      and the plane is applied inside the step's commit. */
+  std::optional<march::Lattice> lattice;
 };
 
 /** The march's state between calls (SEP 45 section 4.2): a continuation, not a resume.
@@ -93,6 +98,9 @@ struct State {
   watch::State watch;
   /** A replay's next step: the driver's schedule index (SEP 45 phase 4). */
   std::uint64_t cursor = 0;
+  /** Where the march stands on its lattice (solprop SEP 57); none without one. A
+      session starts it at the start's plane, which is a unit boundary. */
+  std::optional<march::Cursor> lattice;
 };
 
 /** The state's field table (solprop SEP 52 section 5.3). */
@@ -101,7 +109,8 @@ struct State {
                               fields::value("proposal", &State::proposal),
                               fields::value("norms", &State::norms),
                               fields::value("watch", &State::watch),
-                              fields::value("cursor", &State::cursor));
+                              fields::value("cursor", &State::cursor),
+                              fields::value("lattice", &State::lattice));
 }
 
 /** The field arithmetic a Runge-Kutta march hands its trials to. */
@@ -123,6 +132,14 @@ public:
       adopted (`march::Bounds::extend`, SEP 47 section 5.3). */
   virtual void extend(double /*z*/, double /*dz*/) {
     throw std::logic_error("this engine holds no dense extension");
+  }
+  /** Multiply the committed state by one phase plane of a transverse index profile,
+      a unit's interval `delta` m, then mask it and drop the stage kept for
+      first-same-as-last (solprop SEP 57 section 4.4); on a taper, at the plane's own
+      numbers, entering the remainder's interval (section 4.7). */
+  virtual void plane(march::PlaneKind /*kind*/, double /*delta*/,
+                     const std::optional<march::PlaneTaper>& /*taper*/) {
+    throw std::logic_error("this engine applies no phase planes");
   }
   /** Whether a step that overwrites the state in place was left partway: the committed
       state is then lost (the low-storage march, solprop SEP 47 section 5.5). */

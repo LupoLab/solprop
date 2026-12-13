@@ -78,7 +78,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ),
     ("solprop.processing.planes", "solprop.translate.coupled"): _RECORD,
     ("solprop.processing.planes", "solprop.translate.flux"): _RECORD,
-    ("solprop.processing.planes", "solprop.translate.modal_tables"): _RECORD,
+    ("solprop.processing.planes", "solprop.translate.general"): _RECORD,
     ("solprop.processing.planes", "solprop.translate.spatial"): _RECORD,
     ("solprop.processing.beams", "solprop.translate.flux"): _RECORD,
     ("solprop.processing.crystal", "solprop.translate.crystal"): _RECORD,
@@ -90,11 +90,8 @@ ALLOWED: dict[tuple[str, str], str] = {
         "the doctests' crystal fixture is a plane-wave problem assembled by hand, "
         "nothing solved"
     ),
-    ("solprop.processing._examples", "solprop.translate.general"): (
-        "the doctests' general modal run is built as a user builds one"
-    ),
-    ("solprop.processing._examples", "solprop.translate.modal_tables"): (
-        "the doctests' general modal run is built as a user builds one"
+    ("solprop.coupling.port", "solprop.translate.modal_tables"): (
+        "a port's annotation names the guide's E/H reference, for typing only"
     ),
     ("solprop.service.record", "solprop.backends.session"): _STOP,
     ("solprop.service.run", "solprop.backends.session"): _STOP,
