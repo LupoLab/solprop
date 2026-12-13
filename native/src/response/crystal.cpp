@@ -5,7 +5,8 @@
 // The crystal route's node pass, implemented (crystal.hpp): the problem checks, the
 // upload of the field map, window and crop, the persistent plans, and the stages of
 // `CrystalSource::evaluate` -- `transverse`, `pack`, `to_time`, `contract`,
-// `to_frequency` and `crop` -- with the synthesis and projection over every column.
+// `to_frequency` and `crop` -- with the synthesis and projection over every column, and
+// the in-stage absorbers' term, `evaluate_absorber`, on its own volumes.
 // The moves between the plane-major scratch and the chunk's rows take the free
 // route's traversals: host tiles, or a device's team-scratch tiles.
 
@@ -86,6 +87,17 @@ void require_crystal_source(const Problem& problem) {
            n_t, ", n_to = ", n_to, " and n_omega = ", n_omega);
   if (n_to % 2 != 0)
     refuse("the crystal source needs an even n_to, got n_to = ", n_to);
+  // The absorber volumes: the scratch's rule (below), two volumes more. Checked from
+  // the extents alone, before the tables' sizes are read.
+  const auto& absorber = problem.absorber;
+  if (absorber.in_stage || absorber.split_step) {
+    const auto volume = checked_product(nodes, n_omega, "crystal absorber volumes");
+    const auto padded =
+        checked_sum(volume, crystal_component_alignment, "crystal absorber volumes");
+    require_allocation(checked_product(padded, crystal_components + crystal_branches,
+                                       "crystal absorber volumes"),
+                       sizeof(Complex), "crystal absorber volumes");
+  }
   // A field grid's coarse bins are the leading bins of the fine one-sided spectrum
   // (solprop `fourier.crop_index`): the only crop the pass is built and tested for.
   const auto& crop = problem.grid.crop_index;
@@ -115,6 +127,23 @@ void require_crystal_source(const Problem& problem) {
     refuse("the crystal epsilon0 must be finite and positive, got ", crystal.epsilon0);
   if (!std::isfinite(crystal.chi3))
     refuse("the crystal chi3 must be finite, got ", crystal.chi3);
+  // The in-stage absorbers' rates, read into field factors at construction.
+  if (!crystal.node_rate.empty() &&
+      (crystal.node_rate.size() != nodes || !finite(crystal.node_rate)))
+    refuse("the crystal source's node_rate must be empty or hold n_nodes = ", nodes,
+           " finite values, got ", crystal.node_rate.size());
+  const bool collared = std::ranges::any_of(
+      crystal.node_rate, [](const double rate) { return rate != 0.0; });
+  if (crystal.temporal_in_stage &&
+      (absorber.fine.size() != n_to || !finite(absorber.fine)))
+    refuse("the crystal source's in-stage temporal absorber needs an absorber.fine of "
+           "n_to = ",
+           n_to, " finite values, got ", absorber.fine.size());
+  if ((crystal.temporal_in_stage || collared) && !absorber.in_stage)
+    refuse("the crystal source's in-stage absorber term needs absorber.in_stage: "
+           "crystal.temporal_in_stage = ",
+           crystal.temporal_in_stage ? "true" : "false",
+           ", a non-zero crystal.node_rate: ", collared ? "yes" : "no");
   // The scratch, padded per component, and the chunk's rows.
   const auto volume = checked_product(nodes, n_omega, "crystal scratch");
   const auto padded =
@@ -142,6 +171,10 @@ CrystalSource::CrystalSource(const Problem& problem)
   inverse_area_ = 1.0 / static_cast<double>(plane_);
   pack_scale_ = 1.0 / static_cast<double>(n_t_);
   const auto& crystal = problem.crystal;
+  absorbing_ = problem.absorber.in_stage || problem.absorber.split_step;
+  temporal_ = crystal.temporal_in_stage;
+  collar_ = std::ranges::any_of(crystal.node_rate,
+                                [](const double rate) { return rate != 0.0; });
   // Skipped at zero, as the reference skips it, so that a problem without the term
   // runs no Kerr kernel and keeps its bits.
   cubic_ = crystal.chi3 != 0.0;
@@ -171,6 +204,35 @@ CrystalSource::CrystalSource(const Problem& problem)
   upload(kernels_, time_window_, problem.grid.time_window);
   upload(kernels_, crop_, problem.grid.crop_index);
   upload(kernels_, gaps_, gaps);
+  // The absorbers' volumes and factors, copied now: the problem's vectors may be freed
+  // once the owner has uploaded them. Each factor is `-0.5 * rate`, as the reference
+  // forms it: the rates are power rates and the state holds amplitudes.
+  if (absorbing_) {
+    absorber_ =
+        ComplexView("solprop_native.crystal.absorber", crystal_branches * stride_);
+    for (std::size_t branch = 0; branch < crystal_branches; ++branch)
+      absorber_volumes_[branch] =
+          ComplexView3(absorber_.data() + branch * stride_, n_omega_, n_y_, n_x_);
+  }
+  if (temporal_) {
+    const auto two_rows = chunk_ * crystal_branches;
+    absorber_response_ =
+        kernel_pool_.get(CpuOperation::response, two_rows * n_to_, n_to_);
+    absorber_tail_response_ = kernel_pool_.get(CpuOperation::response,
+                                               tail * crystal_branches * n_to_, n_to_);
+    std::vector<double> factor(problem.absorber.fine.size());
+    std::ranges::transform(problem.absorber.fine, factor.begin(),
+                           [](const double rate) { return -0.5 * rate; });
+    temporal_factor_ = RealView("solprop_native.crystal.temporal_factor", n_to_);
+    upload(kernels_, temporal_factor_, factor);
+  }
+  if (collar_) {
+    std::vector<double> factor(crystal.node_rate.size());
+    std::ranges::transform(crystal.node_rate, factor.begin(),
+                           [](const double rate) { return -0.5 * rate; });
+    collar_factor_ = RealView("solprop_native.crystal.collar_factor", nodes_);
+    upload(kernels_, collar_factor_, factor);
+  }
   kernels_.fence("solprop_native crystal upload");
 }
 
@@ -238,12 +300,43 @@ void CrystalSource::plan() {
     }
 #endif
   }
+  // The absorber term's temporal pair over the leading two-branch rows of the node
+  // buffers, for a full chunk and the short last one; planned last, so that the node
+  // pass's plans and spaces are those of a problem without it.
+  if (temporal_) {
+    plan_absorber_rows(chunk_ * crystal_branches, absorber_transforms_,
+                       absorber_spectrum_, absorber_time_, absorber_inverse_,
+                       absorber_forward_);
+    if (const auto tail = nodes_ % chunk_; tail != 0)
+      plan_absorber_rows(tail * crystal_branches, absorber_tail_transforms_,
+                         absorber_tail_spectrum_, absorber_tail_time_,
+                         absorber_tail_inverse_, absorber_tail_forward_);
+  }
   // Planning may have overwritten the buffers it planned on.
   graph::deep_copy(kernels_, spectrum_, Complex{});
   graph::deep_copy(kernels_, time_, 0.0);
   graph::deep_copy(kernels_, scratch_, Complex{});
   kernels_.fence("solprop_native crystal plan");
   planned_ = true;
+}
+
+void CrystalSource::plan_absorber_rows(const std::size_t rows, ExecutionSpace& space,
+                                       ComplexView2& spectrum, RealView2& time,
+                                       std::unique_ptr<InversePlan>& inverse,
+                                       std::unique_ptr<ForwardPlan>& forward) {
+  constexpr int axis = -1;
+  const auto leading = std::make_pair(std::size_t{0}, rows);
+  spectrum = Kokkos::subview(spectrum_, leading, Kokkos::ALL());
+  time = Kokkos::subview(time_, leading, Kokkos::ALL());
+  space = fft_pool_.get(CpuOperation::fft, time.size(), n_to_);
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  seed_row_fft_wisdom(space, spectrum, time, KokkosFFT::Direction::backward);
+  seed_row_fft_wisdom(space, time, spectrum, KokkosFFT::Direction::forward);
+#endif
+  inverse = std::make_unique<InversePlan>(space, spectrum, time,
+                                          KokkosFFT::Direction::backward, axis);
+  forward = std::make_unique<ForwardPlan>(space, time, spectrum,
+                                          KokkosFFT::Direction::forward, axis);
 }
 
 CrystalSynthesis
@@ -291,6 +384,71 @@ void CrystalSource::evaluate() {
   }
   if (nodes_ > 1)
     transverse(KokkosFFT::Direction::forward);
+}
+
+void CrystalSource::evaluate_absorber() {
+  if (!planned_)
+    throw std::logic_error("the crystal source has not been planned");
+  if (!temporal_ && !collar_)
+    throw std::logic_error(
+        "the crystal source has no in-stage absorber: no collar and no in-stage "
+        "temporal absorber");
+  if (nodes_ > 1)
+    absorber_transverse(KokkosFFT::Direction::backward);
+  if (temporal_) {
+    for (std::size_t first = 0; first < nodes_; first += chunk_)
+      absorber_chunk(first, std::min(chunk_, nodes_ - first));
+  } else {
+    // A rate of the node alone needs no temporal pair.
+    cartesian_for(
+        "solprop_native.crystal.collar", kernels_, crystal_branches * n_omega_, plane_,
+        CrystalCollar{
+            .cells = absorber_cells(), .factor = collar_factor_, .n_omega = n_omega_});
+  }
+  if (nodes_ > 1)
+    absorber_transverse(KokkosFFT::Direction::forward);
+}
+
+void CrystalSource::absorber_transverse(const KokkosFFT::Direction direction) {
+  const auto& plan = direction == KokkosFFT::Direction::forward ? *transverse_forward_
+                                                                : *transverse_inverse_;
+  for (const auto& volume : absorber_volumes_)
+    graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
+}
+
+// One chunk of the temporal term: the pack at `1 / n_to` with the gaps zeroed (every
+// bin of the chunk's rows written, so nothing of the node pass or an earlier chunk
+// survives), the unnormalised pair around the rate, and the crop with the collar's
+// part. A short last chunk runs its own plans over its leading rows.
+void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t count) {
+  const bool full = count == chunk_;
+  const auto& spectrum = full ? absorber_spectrum_ : absorber_tail_spectrum_;
+  const auto& time = full ? absorber_time_ : absorber_tail_time_;
+  const auto rows = count * crystal_branches;
+  const auto cells = absorber_cells();
+  general::crossing_for<false, false, true>(
+      "solprop_native.crystal.absorber_pack", kernels_, rows, n_to_ / 2 + 1,
+      CrystalAbsorberPack{.spectrum = spectrum,
+                          .cells = cells,
+                          .first = first,
+                          .count = count,
+                          .n_omega = n_omega_,
+                          .scale = 1.0 / static_cast<double>(n_to_)});
+  graph::execute(full ? *absorber_inverse_ : *absorber_tail_inverse_, spectrum, time,
+                 KokkosFFT::Normalization::none);
+  cartesian_for("solprop_native.crystal.absorber_rate",
+                full ? absorber_response_ : absorber_tail_response_, rows, n_to_,
+                CrystalAbsorberRate{.time = time, .factor = temporal_factor_});
+  graph::execute(full ? *absorber_forward_ : *absorber_tail_forward_, time, spectrum,
+                 KokkosFFT::Normalization::none);
+  general::crossing_for("solprop_native.crystal.absorber_crop", kernels_, rows,
+                        n_omega_,
+                        CrystalAbsorberCrop{.spectrum = spectrum,
+                                            .cells = cells,
+                                            .collar = collar_factor_,
+                                            .first = first,
+                                            .count = count,
+                                            .collared = collar_});
 }
 
 void CrystalSource::transverse(const KokkosFFT::Direction direction) {

@@ -8,7 +8,10 @@
 // at a zero coefficient, the harmonics of a monochromatic plane wave against their
 // amplitudes from the two scale factors, synthesis and projection, a 9 x 12 grid in
 // chunks of seven against a direct host evaluation, chunking and the axis of a line,
-// no allocation in an evaluation, the ledger and the refusals.
+// no allocation in an evaluation, the ledger and the refusals. Then the in-stage
+// absorbers' term: hand values of the temporal rate and the collar, their sum, the
+// product at the nodes rather than the columns, the tail chunk and the node pass's bits
+// after the term, the plane wave against a grid, no allocation, and the refusals.
 
 #include "bounds.hpp"
 #include "execution.hpp"
@@ -926,6 +929,611 @@ TEST(Crystal, AProblemThePassCannotRunIsRefusedByName) {
   kerr.crystal.chi3 = std::numeric_limits<double>::infinity();
   refused(kerr, "chi3");
   EXPECT_THROW(native::CrystalSource{disabled}, std::invalid_argument);
+}
+
+// -- the in-stage absorbers' term (SEP 8 section 6.5)
+// ----------------------------------
+
+// A problem with the in-stage absorbers as solprop lowers them: the in-stage flag, the
+// temporal rate on the fine grid (zeros when it is not in-stage, as for a collar alone)
+// and the node rate.
+native::Problem absorbing_problem(const Shape& shape, const std::vector<double>& fine,
+                                  const bool temporal,
+                                  const std::vector<double>& node_rate) {
+  auto problem = crystal_problem(shape, Tensor{}, 0.0);
+  problem.absorber.in_stage = true;
+  problem.absorber.fine = temporal ? fine : std::vector<double>(shape.n_to, 0.0);
+  problem.crystal.temporal_in_stage = temporal;
+  problem.crystal.node_rate = node_rate;
+  return problem;
+}
+
+// A time-dependent power rate, positive at every sample, 1/m.
+std::vector<double> varying_rate(const std::size_t n_to, const double scale) {
+  std::vector<double> rate(n_to);
+  for (std::size_t t = 0; t < n_to; ++t) {
+    const double phase = kTwoPi * static_cast<double>(t) / static_cast<double>(n_to);
+    rate[t] = scale * (1.2 + 0.7 * std::cos(phase) + 0.4 * std::sin(3.0 * phase));
+  }
+  return rate;
+}
+
+// Write `lab` (row `column * 2 + branch`) times `1 / (n_x n_y)` into the absorber
+// volumes, as the stage input does.
+void write_absorber(const native::CrystalSource& source, const native::Problem& problem,
+                    const std::vector<Value>& lab) {
+  const auto cells = source.absorber_cells();
+  auto host = Kokkos::create_mirror_view(cells.values);
+  const auto columns = problem.dims.n_modes;
+  const auto n_omega = problem.dims.n_omega;
+  const double scale = 1.0 / static_cast<double>(columns);
+  for (std::size_t c = 0; c < columns; ++c)
+    for (std::size_t j = 0; j < 2; ++j)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        const auto value = scale * lab[(2 * c + j) * n_omega + w];
+        host(j * cells.stride + w * cells.plane + c) =
+            Complex(value.real(), value.imag());
+      }
+  Kokkos::deep_copy(cells.values, host);
+}
+
+// The absorber volumes, as `lab` is laid out.
+std::vector<Value> read_absorber(const native::CrystalSource& source,
+                                 const native::Problem& problem) {
+  const auto cells = source.absorber_cells();
+  const auto host =
+      Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, cells.values);
+  const auto columns = problem.dims.n_modes;
+  const auto n_omega = problem.dims.n_omega;
+  std::vector<Value> result(columns * 2 * n_omega);
+  for (std::size_t c = 0; c < columns; ++c)
+    for (std::size_t j = 0; j < 2; ++j)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        const auto& value = host(j * cells.stride + w * cells.plane + c);
+        result[(2 * c + j) * n_omega + w] = Value(value.real(), value.imag());
+      }
+  return result;
+}
+
+std::vector<Value> absorber_term(const native::Problem& problem,
+                                 const std::vector<Value>& lab) {
+  native::CrystalSource source(problem);
+  source.plan();
+  write_absorber(source, problem, lab);
+  source.evaluate_absorber();
+  return read_absorber(source, problem);
+}
+
+// How the direct sums below apply the absorbers: as the reference does, at each node
+// with the collar's part added; per stored column, with no transverse transform; or
+// with the collar's factor multiplying the timed term instead of adding to it.
+enum class Absorbing : std::uint8_t { at_nodes, per_column, collar_times_timed };
+
+// solprop's `CrystalPass.absorber_term` before its mask, as direct sums in the
+// reference's order and normalisation: `ifft2` with 1/(n_x n_y); per node, `irfft`
+// onto n_to samples with 1/n_to and no pad scale, times -0.5 fine(t), a raw `rfft` and
+// the crop; the collar's -0.5 node_rate(node) times the untransformed node spectrum
+// added; a raw `fft2`.
+std::vector<Value> reference_absorber(const native::Problem& problem,
+                                      const std::vector<Value>& lab,
+                                      const Absorbing how = Absorbing::at_nodes) {
+  const auto n_x = problem.spatial.n_x;
+  const auto n_y = problem.spatial.n_y;
+  const auto nodes = n_x * n_y;
+  const auto n_omega = problem.dims.n_omega;
+  const auto n_to = problem.dims.n_to;
+  const bool temporal = problem.crystal.temporal_in_stage;
+  const auto& fine = problem.absorber.fine;
+  const auto& node_rate = problem.crystal.node_rate;
+  const bool transverse = how != Absorbing::per_column;
+  const auto transverse_phase = [&](const std::size_t c, const std::size_t n,
+                                    const double sign) {
+    const double turns =
+        static_cast<double>(((c % n_x) * (n % n_x)) % n_x) / static_cast<double>(n_x) +
+        static_cast<double>(((c / n_x) * (n / n_x)) % n_y) / static_cast<double>(n_y);
+    return std::polar(1.0, sign * kTwoPi * turns);
+  };
+  const auto temporal_phase = [&](const std::size_t q, const std::size_t t,
+                                  const double sign) {
+    return std::polar(1.0, sign * kTwoPi * static_cast<double>((q * t) % n_to) /
+                               static_cast<double>(n_to));
+  };
+  // spectrum[(j * nodes + n) * n_omega + w]
+  std::vector<Value> spectrum(2 * nodes * n_omega);
+  for (std::size_t j = 0; j < 2; ++j)
+    for (std::size_t n = 0; n < nodes; ++n)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value value{};
+        if (transverse) {
+          for (std::size_t c = 0; c < nodes; ++c)
+            value += lab[(2 * c + j) * n_omega + w] * transverse_phase(c, n, 1.0);
+          value /= static_cast<double>(nodes);
+        } else {
+          value = lab[(2 * n + j) * n_omega + w];
+        }
+        spectrum[(j * nodes + n) * n_omega + w] = value;
+      }
+  std::vector<Value> term(spectrum.size());
+  for (std::size_t j = 0; j < 2; ++j)
+    for (std::size_t n = 0; n < nodes; ++n) {
+      const auto at = [&](const std::size_t w) {
+        return spectrum[(j * nodes + n) * n_omega + w];
+      };
+      std::vector<Value> timed(n_omega);
+      if (temporal) {
+        std::vector<double> signal(n_to);
+        for (std::size_t t = 0; t < n_to; ++t) {
+          double sum = 0.0;
+          for (std::size_t w = 0; w < n_omega; ++w) {
+            // The real inverse reads the real part of the zero and Nyquist bins.
+            if (w == 0 || 2 * w == n_to)
+              sum += at(w).real() * temporal_phase(w, t, 1.0).real();
+            else
+              sum += 2.0 * (at(w) * temporal_phase(w, t, 1.0)).real();
+          }
+          signal[t] = -0.5 * fine[t] * (sum / static_cast<double>(n_to));
+        }
+        for (std::size_t w = 0; w < n_omega; ++w)
+          for (std::size_t t = 0; t < n_to; ++t)
+            timed[w] += signal[t] * temporal_phase(w, t, -1.0);
+      }
+      const double collar = node_rate.empty() ? 0.0 : -0.5 * node_rate[n];
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value value = timed[w];
+        if (!temporal)
+          value = collar * at(w);
+        else if (how == Absorbing::collar_times_timed)
+          value = collar == 0.0 ? timed[w] : collar * timed[w];
+        else
+          value += collar * at(w);
+        term[(j * nodes + n) * n_omega + w] = value;
+      }
+    }
+  std::vector<Value> result(lab.size());
+  for (std::size_t c = 0; c < nodes; ++c)
+    for (std::size_t j = 0; j < 2; ++j)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value value{};
+        if (transverse) {
+          for (std::size_t n = 0; n < nodes; ++n)
+            value += term[(j * nodes + n) * n_omega + w] * transverse_phase(c, n, -1.0);
+        } else {
+          value = term[(j * nodes + c) * n_omega + w];
+        }
+        result[(2 * c + j) * n_omega + w] = value;
+      }
+  return result;
+}
+
+// The absorber term's budget, relative to the peak, fixed before any run: the node
+// pass's per-evaluation budget (the same transforms, fewer pointwise operations) plus
+// the direct sums' gamma(2 n_x n_y + n_omega + n_to + 40). The term is linear in the
+// state, so nothing grows it.
+double absorber_bound(const native::Problem& problem) {
+  return evaluation_bound(problem.dims.n_to, problem.spatial.n_x, problem.spatial.n_y) +
+         gamma(2 * problem.dims.n_nodes + problem.dims.n_omega + problem.dims.n_to +
+               40);
+}
+
+// A plane wave with one coarse bin m in each branch and a constant rate r0: the timed
+// term is -0.5 r0 times the input at m and zero elsewhere. Derivation: the pack writes
+// A / n_to at fine bin m, the unnormalised complex-to-real transform gives
+// (2 / n_to) Re(A e^{i theta}), the rate scales it by -0.5 r0, and the raw forward
+// transform returns n_to times each exponential's coefficient: -0.5 r0 A at m. A pack
+// scale of 1/n_t would give n_to / n_t times that (2 and 4 here), a missing half twice
+// it. Bound, fixed before the run: the per-evaluation budget at n_x = n_y = 1, relative
+// to the peak.
+TEST(Crystal, TheAbsorberTermOfOneFrequencyIsTheHandValue) {
+  const std::size_t n_t = 32;
+  const std::size_t m = 5;
+  const double r0 = 3.5;
+  const Value first = std::polar(2.0, 0.4);
+  const Value second = std::polar(0.7, -1.9);
+  for (const std::size_t ratio : {std::size_t{2}, std::size_t{4}}) {
+    const Shape shape{.n_x = 1, .n_y = 1, .n_t = n_t, .n_to = ratio * n_t, .chunk = 1};
+    const auto problem =
+        absorbing_problem(shape, std::vector<double>(shape.n_to, r0), true, {0.0});
+    const auto n_omega = problem.dims.n_omega;
+    ASSERT_LT(m, n_omega - 1);
+    std::vector<Value> lab(2 * n_omega);
+    lab[m] = first;
+    lab[n_omega + m] = second;
+    std::vector<Value> expected(lab.size());
+    expected[m] = -0.5 * r0 * first;
+    expected[n_omega + m] = -0.5 * r0 * second;
+    const auto result = absorber_term(problem, lab);
+    const double scale = peak(expected);
+    const double bound = evaluation_bound(shape.n_to, 1, 1);
+    const double deviation = max_deviation(result, expected);
+    EXPECT_LE(deviation, bound * scale) << "ratio " << ratio;
+    std::cout << "[ measured ] one frequency at n_to = " << ratio
+              << " n_t: " << deviation / scale << " of the peak, bound " << bound
+              << '\n';
+  }
+}
+
+// A collar alone on a 9 x 12 grid, its rate r at the one node (x0, y0) = (2, 5), and
+// each branch a delta at column k0 = (7, 3) of every bin. The node spectra are
+// A / (n_x n_y) e^{+i k0.n}, the collar keeps node n0 times -0.5 r, and the raw
+// forward transform gives term(c) = -0.5 r A / (n_x n_y) e^{i (k0 - c).n0}, the phase
+// 2 pi ((x_k0 - x_c) x0 / n_x + (y_k0 - y_c) y0 / n_y). The same rate read with the
+// axes transposed, at node (x, y) = (n0 / n_y, n0 % n_y), gives another term, which
+// must miss by a thousand bounds. Bound, fixed before the run: the per-evaluation
+// budget, relative to the peak.
+TEST(Crystal, ACollarAloneMultipliesTheNode) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 8, .n_to = 16, .chunk = 5};
+  const std::size_t nodes = shape.n_x * shape.n_y;
+  const std::size_t x0 = 2;
+  const std::size_t y0 = 5;
+  const std::size_t n0 = y0 * shape.n_x + x0;
+  const double rate = 6.0;
+  std::vector<double> node_rate(nodes, 0.0);
+  node_rate[n0] = rate;
+  const auto problem = absorbing_problem(shape, {}, false, node_rate);
+  const auto n_omega = problem.dims.n_omega;
+  const std::size_t k0 = 3 * shape.n_x + 7;
+  std::vector<Value> lab(nodes * 2 * n_omega);
+  std::vector<Value> amplitude(2 * n_omega);
+  for (std::size_t j = 0; j < 2; ++j)
+    for (std::size_t w = 0; w < n_omega; ++w) {
+      amplitude[j * n_omega + w] = Value(fill(j * n_omega + w, 1.0), fill(w + 40, 1.0));
+      lab[(2 * k0 + j) * n_omega + w] = amplitude[j * n_omega + w];
+    }
+  const auto hand = [&](const std::size_t x, const std::size_t y) {
+    std::vector<Value> expected(lab.size());
+    for (std::size_t c = 0; c < nodes; ++c) {
+      const auto dx =
+          static_cast<double>(k0 % shape.n_x) - static_cast<double>(c % shape.n_x);
+      // The rows y of k0 and c: whole divisions by n_x.
+      const std::size_t row_k0 = k0 / shape.n_x;
+      const std::size_t row_c = c / shape.n_x;
+      const auto dy = static_cast<double>(row_k0) - static_cast<double>(row_c);
+      const double turns =
+          dx * static_cast<double>(x) / static_cast<double>(shape.n_x) +
+          dy * static_cast<double>(y) / static_cast<double>(shape.n_y);
+      for (std::size_t j = 0; j < 2; ++j)
+        for (std::size_t w = 0; w < n_omega; ++w)
+          expected[(2 * c + j) * n_omega + w] =
+              -0.5 * rate * amplitude[j * n_omega + w] / static_cast<double>(nodes) *
+              std::polar(1.0, kTwoPi * turns);
+    }
+    return expected;
+  };
+  const auto expected = hand(x0, y0);
+  const auto transposed = hand(n0 / shape.n_y, n0 % shape.n_y);
+  ASSERT_NE(n0 / shape.n_y, x0);
+  const auto result = absorber_term(problem, lab);
+  const double scale = peak(expected);
+  const double bound = evaluation_bound(shape.n_to, shape.n_x, shape.n_y);
+  const double deviation = max_deviation(result, expected);
+  const double other = max_deviation(result, transposed);
+  EXPECT_LE(deviation, bound * scale);
+  EXPECT_GT(other, 1000.0 * bound * scale);
+  std::cout << "[ measured ] collar alone: " << deviation / scale
+            << " of the peak, transposed rate " << other / scale << ", bound " << bound
+            << '\n';
+}
+
+// The collar and the temporal absorber together are the sum of each alone, on a 9 x 12
+// grid in chunks of seven, and the direct sums' term. Bound, fixed before the run:
+// three sides' budgets for the sum, one plus the direct sums' for the reference.
+// Premise: neither part is zero, and the collar's factor multiplying the timed term
+// (their product form) differs from the sum by more than a thousand bounds.
+TEST(Crystal, CollarAndTemporalPartsAdd) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  const std::size_t nodes = shape.n_x * shape.n_y;
+  std::vector<double> node_rate(nodes);
+  for (std::size_t n = 0; n < nodes; ++n)
+    node_rate[n] = 2.0 + fill(n + 3, 1.5);
+  const auto fine = varying_rate(shape.n_to, 0.8);
+  const auto both = absorbing_problem(shape, fine, true, node_rate);
+  const auto collar = absorbing_problem(shape, fine, false, node_rate);
+  const auto timed =
+      absorbing_problem(shape, fine, true, std::vector<double>(nodes, 0.0));
+  const auto lab = lab_fill(both);
+  const auto term = absorber_term(both, lab);
+  const auto collar_term = absorber_term(collar, lab);
+  const auto timed_term = absorber_term(timed, lab);
+  const double scale = peak(term);
+  const double bound = absorber_bound(both);
+  ASSERT_GT(peak(collar_term), 1000.0 * bound * scale);
+  ASSERT_GT(peak(timed_term), 1000.0 * bound * scale);
+  const auto reference = reference_absorber(both, lab);
+  const auto product = reference_absorber(both, lab, Absorbing::collar_times_timed);
+  ASSERT_GT(max_deviation(product, reference), 1000.0 * bound * scale);
+  std::vector<Value> sum(term.size());
+  for (std::size_t index = 0; index < sum.size(); ++index)
+    sum[index] = collar_term[index] + timed_term[index];
+  const double parts = max_deviation(term, sum);
+  const double direct = max_deviation(term, reference);
+  EXPECT_LE(parts, 3.0 * bound * scale);
+  EXPECT_LE(direct, bound * scale);
+  EXPECT_GT(max_deviation(term, product), 1000.0 * bound * scale);
+  std::cout << "[ measured ] collar and temporal: " << parts / scale
+            << " of the peak from the parts' sum, " << direct / scale
+            << " from the direct sums, bound " << bound << '\n';
+}
+
+// The temporal product is taken at each node, not at each stored column: on a line of
+// 16 nodes with a k-asymmetric input and a time-dependent rate the term is the
+// per-node direct sums', and the per-column ones (a column's spectrum completed as a
+// real signal pairs +omega at q with -omega at q, not at -q) differ from it by more
+// than a thousand bounds, the premise asserted. At n_to = 2 n_t and 4 n_t. Bound, fixed
+// before the run: absorber_bound, relative to the peak.
+TEST(Crystal, TheAbsorberTermActsAtTheNodeNotTheColumn) {
+  for (const std::size_t ratio : {std::size_t{2}, std::size_t{4}}) {
+    const Shape shape{.n_x = 16, .n_y = 1, .n_t = 16, .n_to = ratio * 16, .chunk = 5};
+    const auto problem = absorbing_problem(shape, varying_rate(shape.n_to, 1.3), true,
+                                           std::vector<double>(16, 0.0));
+    const auto lab = lab_fill(problem);
+    // Premise: the input is not symmetric in k.
+    const auto n_omega = problem.dims.n_omega;
+    // Branch 0 of columns 1 and 15 (k = +1 and -1) at bin 1.
+    ASSERT_NE(lab[(std::size_t{2} * 1) * n_omega + 1],
+              lab[(std::size_t{2} * 15) * n_omega + 1]);
+    const auto at_nodes = reference_absorber(problem, lab);
+    const auto per_column = reference_absorber(problem, lab, Absorbing::per_column);
+    const double scale = peak(at_nodes);
+    const double bound = absorber_bound(problem);
+    ASSERT_GT(max_deviation(per_column, at_nodes), 1000.0 * bound * scale);
+    const auto result = absorber_term(problem, lab);
+    const double deviation = max_deviation(result, at_nodes);
+    const double other = max_deviation(result, per_column);
+    EXPECT_LE(deviation, bound * scale) << "ratio " << ratio;
+    EXPECT_GT(other, 1000.0 * bound * scale) << "ratio " << ratio;
+    std::cout << "[ measured ] at the nodes, n_to = " << ratio
+              << " n_t: " << deviation / scale << " of the peak, per column "
+              << other / scale << ", bound " << bound << '\n';
+  }
+}
+
+// Chunks of seven against one chunk of every node, on 16 and on 108 nodes, with the
+// collar and the temporal absorber: the node pass runs first in both, so that the node
+// rows hold its third component and the source's spectra when the term starts. Bound,
+// fixed before the run, relative to the peak: each side's temporal pair, 32 eps per
+// level of n_to, twice. The node pass after the term keeps its bits (a source with no
+// absorber gives them), with and without the tail chunk.
+TEST(Crystal, TheAbsorberTermWithATailChunkIsTheOneChunkTerm) {
+  for (const auto& [n_x, n_y] : {std::pair<std::size_t, std::size_t>{16, 1},
+                                 std::pair<std::size_t, std::size_t>{9, 12}}) {
+    const std::size_t nodes = n_x * n_y;
+    const Shape whole{.n_x = n_x, .n_y = n_y, .n_t = 16, .n_to = 32, .chunk = nodes};
+    std::vector<double> node_rate(nodes);
+    for (std::size_t n = 0; n < nodes; ++n)
+      node_rate[n] = 1.0 + fill(n + 9, 0.9);
+    Tensor d{};
+    for (std::size_t index = 0; index < d.size(); ++index)
+      d[index] = fill(index + 31, 0.8);
+    auto problem =
+        absorbing_problem(whole, varying_rate(whole.n_to, 0.6), true, node_rate);
+    problem.crystal.d_lab.assign(d.begin(), d.end());
+    problem.crystal.chi3 = 6.0;
+    const auto lab = lab_fill(problem);
+    // The node pass, then the term; its scratch then the term.
+    const auto run = [&](const native::Problem& chunked) {
+      native::CrystalSource source(chunked);
+      source.plan();
+      const auto view = upload_lab(chunked, lab);
+      source.synthesise(view);
+      source.evaluate();
+      write_absorber(source, chunked, lab);
+      source.evaluate_absorber();
+      const auto term = read_absorber(source, chunked);
+      // The node pass again, after the term.
+      source.synthesise(view);
+      source.evaluate();
+      return std::pair{term, read_scratch(source, chunked)};
+    };
+    const auto [expected, unused] = run(problem);
+    static_cast<void>(unused);
+    const double scale = peak(expected);
+    ASSERT_GT(scale, 0.0);
+    const double bound =
+        2.0 * 32.0 * kEpsilon * static_cast<double>(ceil_log2(whole.n_to));
+    auto chunked = problem;
+    chunked.dims.node_chunk = 7;
+    ASSERT_NE(nodes % 7, 0U);
+    const auto [term, scratch] = run(chunked);
+    const double deviation = max_deviation(term, expected);
+    EXPECT_LE(deviation, bound * scale) << nodes << " nodes";
+    // The same node pass on a problem with no absorber.
+    auto plain = chunked;
+    plain.absorber = {};
+    plain.crystal.temporal_in_stage = false;
+    plain.crystal.node_rate.clear();
+    const auto clean = evaluated(plain, lab);
+    ASSERT_EQ(scratch.size(), clean.size());
+    for (std::size_t index = 0; index < clean.size(); ++index) {
+      ASSERT_EQ(scratch[index].real(), clean[index].real()) << index;
+      ASSERT_EQ(scratch[index].imag(), clean[index].imag()) << index;
+    }
+    std::cout << "[ measured ] tail chunk on " << nodes
+              << " nodes: " << deviation / scale << " of the peak, bound " << bound
+              << '\n';
+  }
+}
+
+// The plane wave's one node is a grid's every node with the same spectrum: a 3 x 4
+// grid whose only non-zero column is k = 0 holds that column's spectrum at every node,
+// so its term is the plane wave's at k = 0 and zero elsewhere. Bound, fixed before the
+// run: absorber_bound of the grid, relative to the peak.
+TEST(Crystal, OneNodeIsAOneByOneGrid) {
+  const auto fine = varying_rate(32, 1.1);
+  const Shape one{.n_x = 1, .n_y = 1, .n_t = 16, .n_to = 32, .chunk = 1};
+  const Shape grid{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
+  const auto plane = absorbing_problem(one, fine, true, {0.0});
+  const auto lattice =
+      absorbing_problem(grid, fine, true, std::vector<double>(12, 0.0));
+  const auto lab = lab_fill(plane);
+  std::vector<Value> lab_grid(lattice.dims.n_modes * 2 * lattice.dims.n_omega);
+  std::ranges::copy(lab, lab_grid.begin());
+  const auto plane_term = absorber_term(plane, lab);
+  std::vector<Value> expected(lab_grid.size());
+  std::ranges::copy(plane_term, expected.begin());
+  const auto grid_term = absorber_term(lattice, lab_grid);
+  const double scale = peak(expected);
+  ASSERT_GT(scale, 0.0);
+  const double bound = absorber_bound(lattice);
+  const double deviation = max_deviation(grid_term, expected);
+  EXPECT_LE(deviation, bound * scale);
+  // And the plane wave is its direct sums'.
+  const double direct = max_deviation(plane_term, reference_absorber(plane, lab));
+  EXPECT_LE(direct, absorber_bound(plane) * scale);
+  std::cout << "[ measured ] one node against a grid's k = 0: " << deviation / scale
+            << " of the peak, direct " << direct / scale << ", bound " << bound << '\n';
+}
+
+// The absorber term allocates nothing, with the temporal pair (and the tail chunk) and
+// with the collar alone: one unmeasured round first, as AnEvaluationAllocatesNothing,
+// whose note on a device's zero-byte team-scratch events applies here too.
+TEST(Crystal, AnAbsorberEvaluationAllocatesNothing) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  const std::size_t nodes = shape.n_x * shape.n_y;
+  std::vector<double> node_rate(nodes, 0.0);
+  node_rate[17] = 2.0;
+  for (const bool temporal : {true, false}) {
+    const auto problem =
+        absorbing_problem(shape, varying_rate(shape.n_to, 0.5), temporal, node_rate);
+    native::CrystalSource source(problem);
+    source.plan();
+    const auto view = upload_lab(problem, lab_fill(problem));
+    source.synthesise(view);
+    source.evaluate();
+    source.evaluate_absorber();
+    Kokkos::fence();
+    ToolCapture capture;
+    {
+      const Kokkos::View<double*> probe("test.crystal.probe", 1);
+    }
+    ASSERT_EQ(allocated.size(), 1U);
+    ASSERT_EQ(allocated.front().label, "test.crystal.probe");
+    allocated.clear();
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      source.synthesise(view);
+      source.evaluate();
+      source.evaluate_absorber();
+    }
+    Kokkos::fence();
+    std::size_t holding = 0;
+    std::size_t empty = 0;
+    for (const auto& [label, bytes] : allocated) {
+      if (bytes > 0)
+        ++holding;
+      else if (label == "Kokkos::CudaSpace::TeamScratchMemory" ||
+               label == "Kokkos::HIPSpace::TeamScratchMemory")
+        ++empty;
+    }
+    EXPECT_EQ(holding, 0U) << "allocations of at least one byte:\n"
+                           << allocation_list();
+    EXPECT_EQ(holding + empty, allocated.size())
+        << "zero-byte allocations under another label:\n"
+        << allocation_list();
+    EXPECT_EQ(launched("solprop_native.crystal.absorber_pack"), temporal);
+    EXPECT_EQ(launched("solprop_native.crystal.absorber_rate"), temporal);
+    EXPECT_EQ(launched("solprop_native.crystal.absorber_crop"), temporal);
+    EXPECT_EQ(launched("solprop_native.crystal.collar"), !temporal);
+    std::cout << "[ measured ] absorber allocations in two passes ("
+              << (temporal ? "temporal and collar" : "collar alone")
+              << "): " << allocated.size() << " (" << empty
+              << " zero-byte team scratch)\n";
+  }
+}
+
+// The flags read from the problem: the volumes under either scheme (a split alone
+// holds them too), and a source with no in-stage absorber refuses to form the term.
+TEST(Crystal, TheAbsorberFlagsAreTheProblems) {
+  const Shape shape{.n_x = 3, .n_y = 2, .n_t = 8, .n_to = 16, .chunk = 4};
+  auto split = crystal_problem(shape, Tensor{}, 0.0);
+  split.absorber.split_step = true;
+  split.absorber.coarse.assign(shape.n_t, 1.0);
+  split.crystal.node_rate.assign(6, 0.0);
+  native::CrystalSource source(split);
+  EXPECT_TRUE(source.holds_absorber_volumes());
+  EXPECT_FALSE(source.in_stage_temporal());
+  EXPECT_FALSE(source.collar());
+  EXPECT_EQ(source.absorber_cells().values.size(), 2 * source.cells().stride);
+  source.plan();
+  EXPECT_THROW(source.evaluate_absorber(), std::logic_error);
+  const native::CrystalSource plain(crystal_problem(shape, Tensor{}, 0.0));
+  EXPECT_FALSE(plain.holds_absorber_volumes());
+  EXPECT_EQ(plain.absorber_cells().values.size(), 0U);
+  std::vector<double> node_rate(6, 0.0);
+  node_rate[4] = 1.0;
+  const native::CrystalSource collared(absorbing_problem(shape, {}, false, node_rate));
+  EXPECT_TRUE(collared.holds_absorber_volumes());
+  EXPECT_FALSE(collared.in_stage_temporal());
+  EXPECT_TRUE(collared.collar());
+  const native::CrystalSource timed(
+      absorbing_problem(shape, varying_rate(16, 1.0), true, {}));
+  EXPECT_TRUE(timed.in_stage_temporal());
+  EXPECT_FALSE(timed.collar());
+}
+
+// Absorber volumes whose bytes overflow are refused by name before any allocation, by
+// the scratch's rule with two volumes more: here the three scratch volumes fit in a
+// size_t of bytes and the five do not. The absorbers' rates are refused by name when
+// the term could not read them.
+TEST(Crystal, AbsorberVolumesTooLargeAreRefusedByName) {
+  const Shape shape{.n_x = 3, .n_y = 2, .n_t = 8, .n_to = 16, .chunk = 4};
+  auto huge = absorbing_problem(shape, varying_rate(16, 1.0), true, {});
+  // 2^56 nodes and five bins: a padded volume of 5 * 2^56 + 4 values.
+  huge.spatial.n_x = std::size_t{1} << 30U;
+  huge.spatial.n_y = std::size_t{1} << 26U;
+  const std::size_t nodes = std::size_t{1} << 56U;
+  huge.dims.n_modes = nodes;
+  huge.dims.n_nodes = nodes;
+  const auto padded = nodes * huge.dims.n_omega + 4;
+  const auto limit = std::numeric_limits<std::size_t>::max();
+  ASSERT_EQ(huge.dims.n_omega, 5U);
+  ASSERT_LE(padded, limit / (3 * sizeof(Complex)));
+  ASSERT_GT(padded, limit / (5 * sizeof(Complex)));
+  try {
+    native::require_crystal_source(huge);
+    ADD_FAILURE() << "no refusal of the absorber volumes";
+  } catch (const std::length_error& error) {
+    EXPECT_NE(std::string(error.what()).find("crystal absorber volumes"),
+              std::string::npos)
+        << error.what();
+  }
+  EXPECT_THROW(native::CrystalSource{huge}, std::length_error);
+  // Without the absorbers that rule does not run: a later check (the crop's) refuses.
+  auto plain = huge;
+  plain.absorber = {};
+  plain.crystal.temporal_in_stage = false;
+  try {
+    native::require_crystal_source(plain);
+    ADD_FAILURE() << "no refusal";
+  } catch (const std::exception& error) {
+    EXPECT_EQ(std::string(error.what()).find("crystal absorber volumes"),
+              std::string::npos)
+        << error.what();
+  }
+  const auto refused = [](const native::Problem& problem, const std::string& name) {
+    try {
+      native::require_crystal_source(problem);
+    } catch (const std::invalid_argument& error) {
+      EXPECT_NE(std::string(error.what()).find(name), std::string::npos)
+          << error.what();
+      return;
+    }
+    ADD_FAILURE() << "no refusal naming " << name;
+  };
+  const auto base = absorbing_problem(shape, varying_rate(16, 1.0), true,
+                                      std::vector<double>(6, 1.0));
+  EXPECT_NO_THROW(native::require_crystal_source(base));
+  auto short_rate = base;
+  short_rate.crystal.node_rate.pop_back();
+  refused(short_rate, "node_rate must be empty or hold n_nodes = 6");
+  auto nan_rate = base;
+  nan_rate.crystal.node_rate[2] = std::numeric_limits<double>::quiet_NaN();
+  refused(nan_rate, "node_rate must be empty or hold n_nodes = 6");
+  auto short_fine = base;
+  short_fine.absorber.fine.pop_back();
+  refused(short_fine, "in-stage temporal absorber needs an absorber.fine of n_to = 16");
+  auto no_flag = base;
+  no_flag.absorber.in_stage = false;
+  refused(no_flag,
+          "absorber term needs absorber.in_stage: crystal.temporal_in_stage = true");
 }
 
 } // namespace

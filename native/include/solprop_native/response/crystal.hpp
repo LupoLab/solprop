@@ -19,7 +19,9 @@
 // `CrystalSynthesis` (two branches to three components through the field map),
 // `CrystalProjection` (three components to two branches through the same map),
 // `QuadraticContraction` and `CubicContraction` (one time sample) and
-// `CrystalContraction` (a chunk's samples in place, with or without the cubic).
+// `CrystalContraction` (a chunk's samples in place, with or without the cubic); for the
+// in-stage absorbers' term (SEP 8 section 6.5), `CrystalAbsorberPack`,
+// `CrystalAbsorberRate`, `CrystalAbsorberCrop` and `CrystalCollar`.
 //
 // Functions: `require_crystal_source` refuses a problem the pass cannot execute.
 //
@@ -28,8 +30,10 @@
 // (another order than general_modal.hpp's pair entries, whose helpers are not shared),
 // and a node is the column `y * n_x + x`. The pass applies one scale, `1 / n_t`, as it
 // packs a node's spectrum onto the fine grid; the stage input carries `1 / (n_x n_y)`
-// and the prefactor the crop scale, so nothing is applied on the way back. Every
-// transform is unnormalised.
+// and the prefactor the crop scale, so nothing is applied on the way back. The
+// absorbers' term packs with `1 / n_to` instead (it has no pad scale), its input
+// carries `1 / (n_x n_y)` too, and nothing is applied after. Every transform is
+// unnormalised.
 
 #include "solprop_native/problem/problem.hpp"
 #include "solprop_native/runtime/cpu_execution.hpp"
@@ -223,6 +227,75 @@ template <bool Cubic> struct CrystalContraction {
 };
 
 /**
+ * The in-stage absorber term's pack (`CrystalSource::evaluate_absorber`): a chunk's
+ * node spectra from the two branch volumes onto the fine grid, row `j * count + node`
+ * taking branch j, each coarse bin times `scale` (`1 / n_to`, the inverse transform's
+ * missing normalisation: the term has no pad scale), every fine bin past the coarse
+ * ones zeroed. The crop is the leading fine bins (`require_crystal_source`), so fine
+ * bin `omega` is coarse bin `omega`.
+ */
+struct CrystalAbsorberPack {
+  Kokkos::View<Complex**, Layout, MemorySpace> spectrum;
+  CrystalCells cells;
+  std::size_t first{}, count{}, n_omega{};
+  double scale{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
+                                         const std::size_t bin) const {
+    spectrum(row, bin) = bin < n_omega
+                             ? scale * cells(row / count, bin, first + row % count)
+                             : Complex{};
+  }
+};
+
+/** The temporal absorber on a chunk's fine time rows, in place: each sample times its
+    field factor `-0.5 * rate(t)` (`factor`, n_to): the rate is a power rate, the rows
+    amplitudes. */
+struct CrystalAbsorberRate {
+  Kokkos::View<double**, Layout, MemorySpace> time;
+  ConstRealView factor;
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
+                                         const std::size_t sample) const {
+    time(row, sample) *= factor(sample);
+  }
+};
+
+/** A chunk's timed term back into the branch volumes at its nodes, cropped to the
+    coarse bins with no scale. With a collar (`collared`) the node's own term,
+    `-0.5 * node_rate(node)` (`collar`, n_nodes) times the untransformed spectrum still
+    in the volume, is added (the node rate commutes with the temporal transforms). */
+struct CrystalAbsorberCrop {
+  Kokkos::View<Complex**, Layout, MemorySpace> spectrum;
+  CrystalCells cells;
+  ConstRealView collar;
+  std::size_t first{}, count{};
+  bool collared{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
+                                         const std::size_t omega) const {
+    const std::size_t node = first + row % count;
+    Complex& cell = cells(row / count, omega, node);
+    const Complex timed = spectrum(row, omega);
+    cell = collared ? collar(node) * cell + timed : timed;
+  }
+};
+
+/** The collar alone, with no temporal absorber: at row `branch * n_omega + omega` and
+    node, the branch volume's value times `-0.5 * node_rate(node)` (`factor`). */
+struct CrystalCollar {
+  CrystalCells cells;
+  ConstRealView factor;
+  std::size_t n_omega{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
+                                         const std::size_t node) const {
+    Complex& cell = cells(row / n_omega, row % n_omega, node);
+    cell = factor(node) * cell;
+  }
+};
+
+/**
  * The crystal route's node pass on one stage's field.
  *
  * `scratch()` holds the three laboratory components at the stored columns, already
@@ -235,8 +308,18 @@ template <bool Cubic> struct CrystalContraction {
  * forward transverse transform (none for one node). A short last chunk takes its own
  * plans over the leading rows.
  *
- * Every View and plan is allocated at construction and in `plan`; `evaluate`
- * allocates nothing.
+ * The in-stage absorbers' term (SEP 8 section 6.5), `evaluate_absorber`, runs on two
+ * branch volumes of its own, addressed as the scratch, beside it: the backward
+ * transverse transform, then either the collar alone (each node's value times
+ * `-0.5 * node_rate(node)`) or per chunk of nodes the pack onto the fine spectrum with
+ * `1 / n_to`, the complex-to-real transform, the product with `-0.5 * fine(t)`, the
+ * real-to-complex transform and the crop, plus the collar's part of the untransformed
+ * spectrum; last the forward transverse transform. The temporal pair reuses the node
+ * pass's buffers, their first `2 * count` rows, with plans of its own over them; the
+ * transverse plans are the node pass's.
+ *
+ * Every View and plan is allocated at construction and in `plan`; `evaluate` and
+ * `evaluate_absorber` allocate nothing.
  */
 class CrystalSource {
 public:
@@ -260,6 +343,26 @@ public:
   void plan();
   /** The node pass on the scratch, in place. */
   void evaluate();
+  /** The in-stage absorbers' term, in place on the absorber volumes. In: both branches'
+      laboratory amplitudes at the stored columns times `1 / (n_x n_y)`. Out: the term
+      at the stored columns, no scale left to apply, not yet masked. Needs a collar or
+      an in-stage temporal absorber. */
+  void evaluate_absorber();
+
+  /** Whether the absorber volumes are held: `absorber.in_stage || absorber.split_step`.
+      Not the reference's `absorbing` (in-stage only): the split step uses them too. */
+  [[nodiscard]] bool holds_absorber_volumes() const noexcept { return absorbing_; }
+  /** Whether the temporal absorber acts inside each stage:
+      `crystal.temporal_in_stage`. */
+  [[nodiscard]] bool in_stage_temporal() const noexcept { return temporal_; }
+  /** Whether a node collar acts: any `crystal.node_rate` entry is not zero. */
+  [[nodiscard]] bool collar() const noexcept { return collar_; }
+  /** The two branch volumes `(n_omega, n_y, n_x)`, x fastest, branch j at
+      `j * stride`: the scratch's addressing. Empty unless `holds_absorber_volumes()`;
+      allocated on the plane wave too (one node, no transverse pair). */
+  [[nodiscard]] CrystalCells absorber_cells() const noexcept {
+    return {.values = absorber_, .stride = stride_, .plane = plane_};
+  }
 
   /** The scratch: three component volumes, `3 * stride` values. */
   [[nodiscard]] const ComplexView& scratch() const noexcept { return scratch_; }
@@ -325,13 +428,17 @@ private:
   std::size_t n_omega_{}, n_t_{}, n_to_{}, n_x_{}, n_y_{}, nodes_{}, chunk_{};
   std::size_t plane_{}, stride_{};
   double inverse_area_{}, pack_scale_{};
-  bool cubic_{}, planned_{};
+  bool cubic_{}, planned_{}, absorbing_{}, temporal_{}, collar_{};
   QuadraticContraction quadratic_;
   CubicContraction cubic_term_;
   // The owner's record (`Problem::cpu_execution`), copied at construction.
   CpuExecutionPool kernel_pool_, fft_pool_;
   ExecutionSpace kernels_, response_, tail_response_, transforms_, tail_transforms_,
       transverse_space_;
+  // The absorber term's spaces: its rate kernel and its temporal pair, for a full chunk
+  // and the short last one.
+  ExecutionSpace absorber_response_, absorber_tail_response_, absorber_transforms_,
+      absorber_tail_transforms_;
   ComplexView scratch_, transform_work_;
   std::array<ComplexView3, crystal_components> components_;
   RealView field_map_, time_window_;
@@ -341,6 +448,23 @@ private:
   std::unique_ptr<InversePlan> inverse_, tail_inverse_;
   std::unique_ptr<ForwardPlan> forward_, tail_forward_;
   std::unique_ptr<TransversePlan> transverse_forward_, transverse_inverse_;
+  // The absorber volumes, their transverse views, the field factors `-0.5 * rate` of
+  // the temporal absorber (n_to) and the collar (n_nodes), and the temporal pair's rows
+  // and plans: the node buffers' first `2 * chunk` and `2 * tail` rows.
+  ComplexView absorber_;
+  std::array<ComplexView3, crystal_branches> absorber_volumes_;
+  RealView temporal_factor_, collar_factor_;
+  ComplexView2 absorber_spectrum_, absorber_tail_spectrum_;
+  RealView2 absorber_time_, absorber_tail_time_;
+  std::unique_ptr<InversePlan> absorber_inverse_, absorber_tail_inverse_;
+  std::unique_ptr<ForwardPlan> absorber_forward_, absorber_tail_forward_;
+  // The absorber term's temporal plans over `rows` leading rows of the node buffers.
+  void plan_absorber_rows(std::size_t rows, ExecutionSpace& space,
+                          ComplexView2& spectrum, RealView2& time,
+                          std::unique_ptr<InversePlan>& inverse,
+                          std::unique_ptr<ForwardPlan>& forward);
+  void absorber_transverse(KokkosFFT::Direction direction);
+  void absorber_chunk(std::size_t first, std::size_t count);
 };
 
 } // namespace solprop_native
