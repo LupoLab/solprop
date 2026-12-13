@@ -455,6 +455,38 @@ def test_run_problem_binds_the_level_where_the_session_reads_it(monkeypatch):
     backend.close()
 
 
+def test_run_problem_binds_the_level_beside_metadata_without_a_crystal_record(
+    monkeypatch,
+):
+    # Section 5.6: the level is held to the one a crystal record states. Metadata that
+    # carry no crystal record state none to differ from, so the stated level is bound
+    # as it is, and the file records no crystal record either.
+    problem, request = with_stats(make_crystal_problem("plane_wave"), ("energy",))
+    metadata = metadata_for(problem, request, GRID)
+    assert metadata.crystal is None  # the premise: no record to agree with
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    bound = []
+    original = backend.workspace.bind_crystal_statistics
+
+    def spy(*, mask_warning):
+        bound.append(mask_warning)
+        original(mask_warning=mask_warning)
+
+    monkeypatch.setattr(backend.workspace, "bind_crystal_statistics", spy)
+    handler = MemoryOutput()
+    run_problem(
+        problem,
+        backend,
+        handler,
+        start=Start.entrance(problem),
+        metadata=metadata,
+        mask_warning=LEVEL,
+    )
+    assert bound == [LEVEL]
+    assert handler.metadata is not None and handler.metadata.crystal is None
+    backend.close()
+
+
 @pytest.mark.parametrize(
     ("recorded", "stated", "match"),
     [

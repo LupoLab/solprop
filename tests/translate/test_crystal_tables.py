@@ -22,14 +22,18 @@ from crystal_route_cases import (
 from solprop._ownership import hold, is_held
 from solprop.crystal import CrystalFrame
 from solprop.exceptions import TranslationError
-from solprop.grid import EnvelopeGrid, FreeGrid
+from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid
 from solprop.translate.crystal import product_box
 from solprop.translate.crystal_envelope import (
     carrier_lattice,
     carrier_samples,
     moved_grid,
 )
-from solprop.translate.crystal_tables import CrystalTables, plane_wave_transform
+from solprop.translate.crystal_tables import (
+    CrystalTables,
+    _kerr_temporal_refusal,
+    plane_wave_transform,
+)
 
 
 def _nan_at_first(values: np.ndarray) -> np.ndarray:
@@ -300,6 +304,22 @@ def test_crystal_tables_refuse_kerr_at_or_above_the_one_half_margin():
                     "product_margin < 0.5",
                 ):
                     assert words in message, words
+
+
+def test_the_kerr_temporal_rule_reads_no_band_without_active_bins():
+    """SEP 8 6.7: with no active bin no cubic product folds onto the band.
+
+    The grid's Nyquist bin, 192, is not above twice its highest active bin, 2 x 96,
+    so with its own active mask the rule refuses it; with every bin inactive there is
+    no highest bin, and nothing for the rule to refuse.
+    """
+    grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13, ffac=4.4)
+    rule = {"n_to": grid.n_to, "crop_index": grid.crop_index, "ffac": grid.ffac}
+    refusal = _kerr_temporal_refusal(5e-22, active_mask=grid.active_mask, **rule)
+    assert refusal is not None
+    assert "Nyquist bin index 192 is not above" in refusal
+    empty = np.zeros_like(grid.active_mask)
+    assert _kerr_temporal_refusal(5e-22, active_mask=empty, **rule) is None
 
 
 @pytest.mark.parametrize("n", [8, 16, 32])

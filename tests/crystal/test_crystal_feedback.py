@@ -616,6 +616,36 @@ def test_feedback_index_names_the_harmonic_when_its_permittivity_fails():
         )
 
 
+def test_feedback_index_names_the_harmonic_when_its_branches_fail():
+    # SEP 8 section 4.5, condition 3, at the harmonic: at normal incidence the forward
+    # and backward roots are +/- n omega / c, separated by 2 min(n_x, n_y). An x index
+    # falling linearly from 1.5 at w to 1.2 at 2w separates them by 2 x 1.45 = 2.9 at
+    # w and by 2 x 1.2 = 2.4 at 2w, so a margin of 2.7 holds at the pump and fails at
+    # the harmonic only; the refusal names the harmonic and keeps the branches' reason.
+    margin = 2.7
+    falling = polynomial_index((1.5, -0.3 / _OMEGA), _OMEGA)
+    medium = biaxial_medium(falling, constant_index(1.45), constant_index(1.55))
+    orientation = CrystalOrientation(np.eye(3))
+    pump = np.array(_OMEGA)
+    forward_branches(
+        medium.permittivity_lab(pump, orientation),
+        pump,
+        np.array(0.0),
+        np.array(0.0),
+        separation_margin=margin,
+    )  # the premise: the pump's branches are admitted at this margin
+    with pytest.raises(
+        CrystalError,
+        match=r"solving the branches at the second harmonic 2 omega = .* rad/s "
+        r"failed: the forward and backward roots must be separated by at least "
+        # 2.4 to rounding, which may fall either side of it: two digits are checked.
+        r"separation_margin = 2\.7 times omega / c, got (2\.4|2\.39)\d* times omega",
+    ):
+        longitudinal_feedback_index(
+            medium, orientation, omega=_OMEGA, separation_margin=margin
+        )
+
+
 @pytest.mark.parametrize("omega", [0.0, -_OMEGA, math.nan, math.inf])
 def test_feedback_index_refuses_a_frequency_that_is_not_finite_and_positive(omega):
     medium = _zxx_medium(4e-12)

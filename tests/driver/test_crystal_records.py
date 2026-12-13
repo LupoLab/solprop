@@ -80,7 +80,7 @@ from solprop.exceptions import (
 )
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.monitor import BoundaryCheck
-from solprop.output import MemoryOutput, open_file
+from solprop.output import MemoryOutput, open_file, read_resume_state
 from solprop.output.hdf5 import HDF5Output
 from solprop.output.metadata import (
     _CRYSTAL_ENTRIES,
@@ -616,6 +616,21 @@ def test_crystal_resume_without_the_account_is_refused(
     path = _copy(fixed_files[1], tmp_path)
     monkeypatch.setattr(resume_module, "resumed_ledgers", lambda *arguments: {})
     with pytest.raises(BackendError, match="absorbed_energy is accounted from a run"):
+        _quietly(_crystal(settings=_planed()), path, resume=True)
+
+
+@pytest.mark.medium
+def test_crystal_resume_of_a_file_without_an_outcome_is_refused(fixed_files, tmp_path):
+    # A file that records no outcome (as one whose writer stopped before it wrote
+    # one, and so wrote no terminal checkpoint either) carries neither call ledgers
+    # nor the absorbed-energy account; a resumed run that keeps the account is
+    # refused by name rather than restarted at zero.
+    path = _copy(fixed_files[1], tmp_path)
+    with h5py.File(path, "r+") as file:
+        del file["meta/outcome"]
+        del file["terminal_checkpoint"]
+    assert read_resume_state(path).outcome is None
+    with pytest.raises(BackendError, match="records no account at its last plane"):
         _quietly(_crystal(settings=_planed()), path, resume=True)
 
 
