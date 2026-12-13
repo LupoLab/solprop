@@ -412,9 +412,10 @@ _TWIN_FIELD = FieldGrid.from_limits(LENGTH, 800e-9, (400e-9, 1000e-9), 1e-13, ff
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
 def test_a_field_problem_declared_envelope_is_refused(kind):
     # A field problem relabelled envelope, with a carrier of n_to samples (odd bin
-    # 49), keeps the field grid's crop index, the leading bins of a one-sided
-    # spectrum; the pass would put its coarse bins at the wrong offsets from the
-    # carrier. The problem's check refuses it by name, before any run.
+    # 49), keeps the field grid's one-sided axis of n_t/2 + 1 bins and its crop
+    # index, the leading bins of a one-sided spectrum; the pass would put its coarse
+    # bins at the wrong offsets from the carrier. The problem's check refuses it by
+    # name, for the size of its axis, before any run.
     translation = make_crystal_problem(kind)
     problem, request = translation.problem, translation.request
     tables = crystal_tables_of(problem.route)
@@ -426,9 +427,10 @@ def test_a_field_problem_declared_envelope_is_refused(kind):
         problem.route, tables=dataclasses.replace(tables, carrier=carrier)
     )
     envelope = dataclasses.replace(problem, grid_kind="envelope", route=route)
+    n_omega, n_t = problem.grids.n_omega, problem.grids.n_t
     refusal = re.escape(
-        "grids.crop_index does not place an envelope grid's coarse bins at their "
-        "offsets from the carrier"
+        "an envelope grid stores the whole two-sided spectrum of its coarse samples, "
+        f"n_omega == n_t bins; got n_omega = {n_omega} with n_t = {n_t}"
     )
     with pytest.raises(TranslationError, match=refusal):
         validate_run(envelope, request)

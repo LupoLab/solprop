@@ -2424,21 +2424,45 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
 
 
 def _envelope_crop_refusal(grids: Grids) -> str | None:
-    """Return why an envelope grid's crop index is not that of its axis, or None.
+    """Return why an envelope grid's coarse axis or crop index is wrong, or None.
 
-    On an envelope grid the fine spectrum is in FFT order about the carrier, so the
-    coarse bin at the offset ``j = rint((omega - omega0) / d_omega)``, ``d_omega = 2 pi
-    / (n_to dt_fine)``, sits at the fine bin ``j mod n_to``
-    (:func:`~solprop.fourier.crop_index`): the pass's temporal transforms put each bin
-    there, and the temporal rules read the band from the same offsets. The offsets
-    are counted from ``omega0``, not from the zero frequency, so the check is the same
-    whether the carrier is on the frequency lattice or not. A field grid's crop index,
-    the leading bins of a one-sided spectrum, is refused on a problem declared
-    envelope.
+    An envelope grid stores the whole two-sided spectrum of its ``n_t`` coarse samples,
+    ``n_omega == n_t`` bins at the offsets ``j = rint((omega - omega0) / d_omega)``,
+    ``d_omega = 2 pi / (n_to dt_fine)``, of ``0, 1, ..., n_t/2 - 1, -n_t/2, ..., -1``
+    in FFT order (:class:`~solprop.grid.EnvelopeGrid`). Its fine spectrum is in FFT
+    order about the carrier too, so the coarse bin at the offset ``j`` sits at the fine
+    bin ``j mod n_to`` (:func:`~solprop.fourier.crop_index`): the pass's temporal
+    transforms put each bin there, and the temporal rules read the band from the same
+    offsets. The offsets are counted from ``omega0``, not from the zero frequency, so
+    the checks are the same whether the carrier is on the frequency lattice or not.
+    They run in that order, the axis's size, its offsets, the crop index: a field
+    grid's one-sided axis is refused on a problem declared envelope whatever its crop
+    index, and a field grid's crop index, the leading bins of a one-sided spectrum, on
+    an envelope grid's axis.
     """
-    n_to = grids.n_to
+    n_t, n_to = grids.n_t, grids.n_to
+    if grids.n_omega != n_t:
+        return (
+            "an envelope grid stores the whole two-sided spectrum of its coarse "
+            f"samples, n_omega == n_t bins; got n_omega = {grids.n_omega} with "
+            f"n_t = {n_t} (a field grid's one-sided spectrum has n_t // 2 + 1 = "
+            f"{n_t // 2 + 1}) (SEP 8 section 4.9)"
+        )
     d_omega = 2.0 * math.pi / (n_to * grids.dt_fine)
     offsets = np.rint((grids.omega - grids.omega0) / d_omega).astype(np.int64)
+    order = np.arange(n_t, dtype=np.int64)
+    order[n_t // 2 :] -= n_t
+    misplaced = np.flatnonzero(offsets != order)
+    if misplaced.size:
+        first = int(misplaced[0])
+        return (
+            "grids.omega is not an envelope grid's coarse axis, whose bins lie at the "
+            f"offsets 0, 1, ..., n_t/2 - 1, -n_t/2, ..., -1 from omega0 in FFT order "
+            f"(n_t = {n_t}): {misplaced.size} of {n_t} bins differ; bin {first} is "
+            f"{int(offsets[first])} bins from omega0 (rint((omega - omega0) / "
+            f"d_omega), d_omega = 2 pi / (n_to dt_fine)), not {int(order[first])} "
+            "(SEP 8 section 4.9)"
+        )
     expected = offsets % n_to
     wrong = np.flatnonzero(grids.crop_index != expected)
     if not wrong.size:

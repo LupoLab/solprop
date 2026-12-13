@@ -21,11 +21,16 @@ tone spread over one bin ``d_omega = 2 pi / T``. Neither form reads a weight of
 """
 
 import dataclasses
+import functools
 
 import numpy as np
 import pytest
 
-from backends.crystal_cases import GRID, make_crystal_problem
+from backends.crystal_cases import (
+    GRID,
+    make_crystal_problem,
+    make_envelope_crystal_problem,
+)
 from bounds import fft_bound, gamma
 from envelope_grids import state_map, twin_envelope_grid
 from solprop._ownership import hold
@@ -42,7 +47,7 @@ from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, CRYSTAL_STATISTICS
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem, validate_run
-from solprop.translate.routes import CrystalKind, CrystalRoute, crystal_tables_of
+from solprop.translate.routes import CrystalKind, crystal_tables_of
 from solprop.translate.run_request import describe_run
 
 _ADMITTED = tuple(sorted(CRYSTAL_STATISTICS - CRYSTAL_ENVELOPE_REFUSED))
@@ -82,30 +87,27 @@ def _absolute_bins(grid: TimeGrid) -> np.ndarray:
     return _carrier_bin(grid) + offsets
 
 
+@functools.cache
 def _envelope_problem(
-    kind: CrystalKind,
+    kind: CrystalKind, m: int = 41
 ) -> tuple[PropagationProblem, PropagationProblem]:
-    """The shared field problem of `kind`, and the same problem declared envelope.
+    """The shared field problem of `kind`, and a `kind` problem on its envelope twin.
 
-    The envelope problem's tables carry a unit carrier of ``grids.n_to`` samples, and
-    its crop index puts each coarse bin at its offset from ``omega0`` modulo
-    ``n_to``, as an envelope grid's does, so that the contract's own checks of an
-    envelope grid pass and the statistics are what is refused.
+    The envelope problem is assembled on :func:`_twin` with the carrier on bin `m`, in
+    the same transverse space, with a zero launch and without a temporal absorber
+    (``unqualified_envelope``), on the field problem's eight fixed steps, so that one
+    run description serves both. Its axis, crop index and carrier are an envelope
+    grid's own, so the contract's checks of an envelope grid pass and the statistics
+    are what is refused. Of a problem the collector reads the route's kind, the grid
+    kind and the transverse geometry, which the two share.
     """
     problem = make_crystal_problem(kind).problem
-    route = problem.route
-    assert isinstance(route, CrystalRoute)
-    grids = problem.grids
-    carrier = hold(np.exp(2j * np.pi * np.arange(grids.n_to) / 7))
-    tables = dataclasses.replace(route.tables, carrier=carrier)
-    d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
-    offsets = np.rint((grids.omega - grids.omega0) / d_omega).astype(np.intp)
-    envelope = dataclasses.replace(
-        problem,
-        grid_kind="envelope",
-        grids=dataclasses.replace(grids, crop_index=offsets % grids.n_to),
-        route=dataclasses.replace(route, tables=tables),
-    )
+    grid = _twin(m)
+    launch = np.zeros((problem.shape[0], 2, grid.n_omega), complex)
+    envelope = make_envelope_crystal_problem(
+        kind, grid, launch, unqualified_envelope=True
+    ).problem
+    assert envelope.grid_kind == "envelope"
     return problem, envelope
 
 
@@ -280,7 +282,7 @@ def test_envelope_statistics_match_the_closed_forms_of_lattice_tones(kind, m):
     # their closed forms (module docstring): on the field grid, and on the envelope
     # grid about an odd and an even carrier bin. Field-grid weights on the envelope
     # grid would miss the energy by 2 n_t / (n_t - 1) in the interior.
-    field, envelope = _envelope_problem(kind)
+    field, envelope = _envelope_problem(kind, m)
     grid = _twin(m)
     assert _carrier_bin(grid) == m
     tables_f = _tables(field)
@@ -320,7 +322,7 @@ def test_envelope_statistics_equal_their_field_twins(kind, m):
     # A field-grid state and the envelope state it maps to on one lattice (the shared
     # state map) give the same nine statistics, the spectra bin for bin at the same
     # absolute frequency; the weights by kind are the only difference.
-    field, envelope = _envelope_problem(kind)
+    field, envelope = _envelope_problem(kind, m)
     grid = _twin(m)
     tables_f = _tables(field)
     tables_e = _envelope_tables(tables_f, grid)

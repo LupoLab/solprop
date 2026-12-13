@@ -641,32 +641,34 @@ def test_the_envelope_seam_reads_no_band_without_active_bins():
 def _envelope_crop(grids: Grids) -> Grids:
     """`grids` with each coarse bin at its offset from omega0 modulo n_to.
 
-    The crop index of an envelope grid's FFT-ordered spectrum, read from the axis: a
-    field problem declared envelope keeps its own otherwise, which the contract
-    refuses.
+    The crop index of an envelope grid's FFT-ordered spectrum, read from the axis
+    whatever the axis is: a crop index the crop check alone admits.
     """
     d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
     offsets = np.rint((grids.omega - grids.omega0) / d_omega).astype(np.intp)
     return dataclasses.replace(grids, crop_index=offsets % grids.n_to)
 
 
+def _assembled(
+    kind: CrystalKind, grid: EnvelopeGrid, chi3: float | None = None
+) -> PropagationProblem:
+    """A qualified `kind` problem assembled on `grid` (on the lattice), zero launch."""
+    columns = 1 if kind == "plane_wave" else _problem(kind).shape[0]
+    launch = np.zeros((columns, 2, grid.n_omega), complex)
+    return make_envelope_crystal_problem(
+        kind, grid, launch, chi3=chi3, steps=40, absorber=absorber(grid)
+    ).problem
+
+
 def test_an_envelope_problem_takes_the_envelope_rule():
-    # Through the problem: a plane-wave problem declared on an envelope grid with a
-    # Kerr term passes the envelope rule; skipping the Kerr groups on its band, which
-    # spans more than a factor three, is refused. Its crop index is set to the
-    # envelope layout of its axis, which the contract checks first.
-    problem = _problem("plane_wave")
-    route = problem.route
+    # Through the problem: a plane-wave problem assembled on an envelope grid with a
+    # Kerr term, whose band spans more than a factor three, passes the envelope rule
+    # with the Kerr groups evaluated, as the assembly sets them; skipping them on its
+    # band is refused.
+    kerr = _assembled("plane_wave", _THG_FFAC7, chi3=_CHI3)
+    route = kerr.route
     assert isinstance(route, CrystalRoute)
-    n_to = problem.grids.n_to
-    kerr = dataclasses.replace(
-        problem,
-        grids=_envelope_crop(problem.grids),
-        grid_kind="envelope",
-        route=dataclasses.replace(
-            route, tables=kerr_tables(route.tables, _CHI3, carrier=_carrier(n_to))
-        ),
-    )
+    assert route.tables.chi3 == _CHI3 and route.tables.kerr_harmonics  # the premises
     lowest, highest, _ = _edges(kerr.grids)
     assert 3 * lowest <= highest  # the premise: the Kerr groups reach the band
     assert kerr.validate() is None
@@ -674,9 +676,7 @@ def test_an_envelope_problem_takes_the_envelope_rule():
         kerr,
         route=dataclasses.replace(
             route,
-            tables=kerr_tables(
-                route.tables, _CHI3, carrier=_carrier(n_to), kerr_harmonics=False
-            ),
+            tables=dataclasses.replace(route.tables, kerr_harmonics=False),
         ),
     )
     with pytest.raises(
@@ -690,47 +690,95 @@ _CROP_REFUSAL = (
     "from the carrier"
 )
 
+_AXIS_REFUSAL = (
+    "grids.omega is not an envelope grid's coarse axis, whose bins lie at the offsets "
+    "0, 1, ..., n_t/2 - 1, -n_t/2, ..., -1 from omega0 in FFT order"
+)
+
+_SIZE_REFUSAL = (
+    "an envelope grid stores the whole two-sided spectrum of its coarse samples, "
+    "n_omega == n_t bins"
+)
+
 
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
 def test_the_envelope_seam_refuses_a_crop_index_of_another_layout(kind):
     # SEP 8 section 4.9: the pass puts each coarse bin of an envelope grid at its
     # offset from the carrier modulo n_to in the fine spectrum, where the crop index
-    # says. A field problem declared envelope keeps the field layout (bins 0, 1, ...
-    # of a one-sided spectrum): refused by name, with the first bin that differs.
-    # With the envelope layout of its own axis it is admitted; one pair of bins
-    # swapped is refused again, at the first of them.
-    problem = _problem(kind)
-    route = problem.route
-    assert isinstance(route, CrystalRoute)
-    n_to = problem.grids.n_to
-    declared = dataclasses.replace(
-        problem,
-        grid_kind="envelope",
-        route=dataclasses.replace(
-            route,
-            tables=dataclasses.replace(route.tables, carrier=_carrier(n_to)),
-        ),
-    )
-    grids = declared.grids
-    n_omega = grids.n_omega
-    d_omega = 2.0 * np.pi / (n_to * grids.dt_fine)
-    first = round(float((grids.omega[0] - grids.omega0) / d_omega))
-    assert first % n_to != 0  # the premise: bin 0 is not at its offset
+    # says. A problem assembled on an envelope grid is admitted. With a field grid's
+    # layout, the leading bins 0, 1, ... of a one-sided spectrum, it is refused by
+    # name, with the first bin that differs: the coarse Nyquist bin n_t/2, at the
+    # offset -n_t/2, the first bin of the negative half. One pair of bins swapped is
+    # refused again, at the first of them.
+    problem = _assembled(kind, _THG)
+    grids = problem.grids
+    n_t, n_to = grids.n_t, grids.n_to
+    assert problem.grid_kind == "envelope"
+    assert problem.validate() is None
+    half = n_t // 2
+    leading = dataclasses.replace(grids, crop_index=np.arange(n_t, dtype=np.intp))
+    assert _envelope_crop(grids).crop_index.tolist() == grids.crop_index.tolist()
     with pytest.raises(TranslationError, match=re.escape(_CROP_REFUSAL)) as refused:
-        declared.validate()
+        dataclasses.replace(problem, grids=leading).validate()
     for words in (
-        f"{n_omega} of {n_omega} bins differ; bin 0, {first} bins from omega0",
-        f"is at fine bin 0, not at the offset modulo n_to = {n_to}, {first % n_to}",
+        f"{half} of {n_t} bins differ; bin {half}, {-half} bins from omega0",
+        f"is at fine bin {half}, not at the offset modulo n_to = {n_to}, {n_to - half}",
     ):
         assert words in str(refused.value), words
-    consistent = _envelope_crop(grids)
-    assert dataclasses.replace(declared, grids=consistent).validate() is None
-    swapped = consistent.crop_index.copy()
+    swapped = grids.crop_index.copy()
     swapped[[5, 9]] = swapped[[9, 5]]
-    spoiled = dataclasses.replace(consistent, crop_index=swapped)
+    spoiled = dataclasses.replace(grids, crop_index=swapped)
     with pytest.raises(TranslationError, match=re.escape(_CROP_REFUSAL)) as refused:
-        dataclasses.replace(declared, grids=spoiled).validate()
-    assert f"2 of {n_omega} bins differ; bin 5," in str(refused.value)
+        dataclasses.replace(problem, grids=spoiled).validate()
+    assert f"2 of {n_t} bins differ; bin 5," in str(refused.value)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_the_envelope_seam_refuses_an_axis_that_is_not_an_envelope_grid_s(kind):
+    # SEP 8 section 4.9: an envelope grid's coarse axis is the whole two-sided spectrum,
+    # n_t bins at the offsets 0, ..., n_t/2 - 1, -n_t/2, ..., -1 from the carrier. Each
+    # case below has the crop index of its own axis, which the crop check alone admits.
+    # A field problem declared envelope (n_omega = n_t/2 + 1, offsets from -omega0 /
+    # d_omega up) is refused for its size. A problem assembled on an envelope grid with
+    # omega0 one bin up, the axis not rebuilt about it (offsets -1, ..., n_t/2 - 2,
+    # -n_t/2 - 1, ..., -2), is refused for its offsets, at bin 0.
+    field = _problem(kind)
+    route = field.route
+    assert isinstance(route, CrystalRoute)
+    fine = field.grids.n_to
+    relabelled = dataclasses.replace(
+        field,
+        grid_kind="envelope",
+        grids=_envelope_crop(field.grids),
+        route=dataclasses.replace(
+            route, tables=dataclasses.replace(route.tables, carrier=_carrier(fine))
+        ),
+    )
+    n_omega, n_t = relabelled.grids.n_omega, relabelled.grids.n_t
+    assert n_omega == n_t // 2 + 1  # the premise: a one-sided axis
+    with pytest.raises(TranslationError, match=re.escape(_SIZE_REFUSAL)) as refused:
+        relabelled.validate()
+    assert f"got n_omega = {n_omega} with n_t = {n_t}" in str(refused.value)
+    problem = _assembled(kind, _THG)
+    grids = problem.grids
+    d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
+    shifted = _envelope_crop(dataclasses.replace(grids, omega0=grids.omega0 + d_omega))
+    assert not np.array_equal(shifted.crop_index, grids.crop_index)
+    with pytest.raises(TranslationError, match=re.escape(_AXIS_REFUSAL)) as refused:
+        dataclasses.replace(problem, grids=shifted).validate()
+    assert (
+        f"(n_t = {grids.n_t}): {grids.n_t} of {grids.n_t} bins differ; bin 0 is -1 "
+        "bins from omega0"
+    ) in str(refused.value)
+    assert str(refused.value).endswith("not 0 (SEP 8 section 4.9)")
+    # The same offsets in ascending order, each once and all within [-n_t/2, n_t/2):
+    # refused for their order, at bin 0. The check alone: the masks would have to be
+    # sorted with the axis for a problem to hold it.
+    ascending = _envelope_crop(dataclasses.replace(grids, omega=np.sort(grids.omega)))
+    refusal = _envelope_crop_refusal(ascending)
+    assert refusal is not None
+    assert refusal.startswith(_AXIS_REFUSAL)
+    assert f"bin 0 is {-(grids.n_t // 2)} bins from omega0" in refusal
 
 
 def _zero_launch(grid: EnvelopeGrid) -> np.ndarray:
