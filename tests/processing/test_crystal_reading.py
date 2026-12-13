@@ -1051,7 +1051,7 @@ def test_readers_on_an_envelope_record(tmp_path):
     carrier = metadata.crystal["carrier"]
     assert isinstance(carrier, dict)
     assert carrier["requested_reference_wavelength"] == ODD_CARRIER
-    assert ODD_CARRIER == case.requested.reference_wavelength
+    assert case.requested.reference_wavelength == ODD_CARRIER
 
 
 def test_requested_frame_wavelength_reads_the_frame_without_a_carrier_group():

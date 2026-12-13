@@ -1171,11 +1171,12 @@ def _physical_kerr_phase(physical: Physical) -> float:
     omega = 2.0 * math.pi * C / 1030e-9
     bin_ = int(np.argmin(np.abs(np.asarray(grid.omega) - omega)))
     field = np.asarray(tables.field_map)[0, :, 0, bin_]
-    assert np.allclose(np.imag(field), 0.0)
+    # The tables hold the equal-flux field real (a float64 table by contract).
+    assert field.dtype == np.float64
     fluence = PHYSICAL_KINDS[physical.kind].fluence
     intensity = 2.0 * math.sqrt(math.log(2.0) / math.pi) * fluence / PHYSICAL_FWHM
     rate = kerr_phase_rate(
-        tables.chi3, field=np.real(field), intensity=intensity, omega=omega
+        tables.chi3, field=field, intensity=intensity, omega=omega
     )
     return rate * PHYSICAL_LENGTH
 

@@ -532,11 +532,12 @@ def _vk3_phase() -> float:
     tables = crystal_tables_of(_vk3_problem(VK3_GRID)[0].route)
     assert tables is not None
     field = tables.field_map[0, :, 0, VK3_BINS[0]]
-    assert np.allclose(np.imag(field), 0.0)
+    # The tables hold the equal-flux field real (a float64 table by contract).
+    assert field.dtype == np.float64
     intensity = 0.5 * EPS0 * C * VK3_PEAK**2
     rate = kerr_phase_rate(
         CHI3,
-        field=np.real(field),
+        field=field,
         intensity=intensity,
         omega=VK3_BINS[0] * VK3_GRID.d_omega,
     )
