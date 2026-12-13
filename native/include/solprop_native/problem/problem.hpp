@@ -423,8 +423,16 @@ struct Problem {
       problem's own flags and extents: the checks that need no execution space. */
   void validate() const;
 
-  /** Free space or the hybrid planar kind: the separable operator and a y FFT. */
-  [[nodiscard]] bool separable_geometry() const noexcept { return spatial.n_x != 0; }
+  /** A transverse FFT grid (free space or the hybrid planar kind): the state's columns
+      are transverse wavenumbers, held in chunked node buffers with transverse scratch
+      and plans, and no modal transform rows. */
+  [[nodiscard]] bool transverse_layout() const noexcept { return spatial.n_x != 0; }
+  /** The separable operator's coefficients (`spatial.k_squared` and the arrays checked
+      with it) on a transverse grid. On free space and the hybrid planar kind the
+      checks require them whenever the grid is there, so the two predicates agree. */
+  [[nodiscard]] bool separable_operator() const noexcept {
+    return transverse_layout() && !spatial.k_squared.empty();
+  }
   [[nodiscard]] bool slab_geometry() const noexcept { return spatial.n_p != 0; }
   [[nodiscard]] bool free_geometry() const noexcept {
     return spatial.n_x != 0 && spatial.n_p == 0;

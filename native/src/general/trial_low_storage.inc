@@ -205,7 +205,7 @@ double GeneralWorkspace::low_storage_step(const double dz, const TrialScalars& s
           problem_.raman.n_components > 1
               ? scalars.raman_densities.data() + row * problem_.raman.n_components
               : nullptr);
-    if (problem_.separable_geometry())
+    if (problem_.separable_operator())
       low_storage_separable_pass(pass, dz);
     else
       low_storage_modal_pass(pass, dz);
@@ -215,7 +215,7 @@ double GeneralWorkspace::low_storage_step(const double dz, const TrialScalars& s
   stash_is_current_ = false;
   execution_space_.fence("solprop_native low-storage step");
   const double total = partials_total(0);
-  if (!problem_.separable_geometry()) {
+  if (!problem_.separable_operator()) {
     // solprop's `NumpyLowStorage._step` (SEP 24 section 6.3, Q1): h rho =
     // 2 ||F3 - F2|| / ||F2 - g1|| over the norm mask, the passes' rows 2 and 1. A
     // separable geometry elides C or folds twice a pass, and forms none.
@@ -276,7 +276,7 @@ void GeneralWorkspace::low_storage_flows_formed(const bool rebuild_table) {
   // task, a block of adjacent columns at one bin, its table's run in the scratch's
   // layout (`RegisterIndex`).
   if constexpr (vmath::vectorised) {
-    if (problem_.separable_geometry()) {
+    if (problem_.separable_operator()) {
       const auto spatial = spatial_;
       const auto delta = stage_phi_delta_;
       const auto active = active_mask_;
@@ -337,7 +337,7 @@ void GeneralWorkspace::low_storage_flows_formed(const bool rebuild_table) {
     return;
   }
 #endif
-  if (problem_.separable_geometry()) {
+  if (problem_.separable_operator()) {
     const auto spatial = spatial_;
     const auto delta = stage_phi_delta_;
     const auto active = active_mask_;

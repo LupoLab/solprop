@@ -46,7 +46,7 @@ bool GeneralWorkspace::use_packed_radial_blas() const noexcept {
   // shared conservative twenty-column inventory. Decide before allocation.
   constexpr std::size_t max_samples =
       std::size_t{64} * 1024 * 1024 / (22 * sizeof(Complex));
-  return !problem_.separable_geometry() && !problem_.spatial.spectral_weights.empty() &&
+  return !problem_.transverse_layout() && !problem_.spatial.spectral_weights.empty() &&
          problem_.dims.n_modes == problem_.dims.n_nodes &&
          problem_.dims.node_chunk == problem_.dims.n_nodes &&
          problem_.dims.n_pol_state == 1 && problem_.dims.n_pol_transform == 1 &&
@@ -68,7 +68,7 @@ bool GeneralWorkspace::use_packed_radial_blas() const noexcept {
 // time-domain product; skinny capillary maps would multiply the transforms.
 bool GeneralWorkspace::retained_synthesis() const noexcept {
   return problem_.dims.family == FieldFamily::field_analytic &&
-         !problem_.spatial.spectral_weights.empty() && !problem_.separable_geometry() &&
+         !problem_.spatial.spectral_weights.empty() && !problem_.transverse_layout() &&
          !problem_.general.enabled && !problem_.dispersive.enabled &&
          !problem_.absorber.in_stage && !problem_.raman.enabled &&
          problem_.dims.n_modes == problem_.dims.n_nodes && problem_.dims.n_nodes > 1 &&
@@ -298,7 +298,7 @@ bool GeneralWorkspace::use_blas_for_synthesis() const noexcept {
   if (use_packed_radial_blas())
     return false;
   // The hybrid planar kind contracts its small x rule per y row natively.
-  if (problem_.separable_geometry())
+  if (problem_.transverse_layout())
     return false;
   if (problem_.dims.n_pol_state != 1)
     return false;
@@ -333,15 +333,14 @@ bool GeneralWorkspace::use_blas_for_synthesis() const noexcept {
 // (`hybrid_shape_eligible`): there the custom synthesis kernel cost 4.6 times the
 // projection's GEMM at 512 radial nodes (an AMD CDNA 3 device, 2026-10-06).
 bool GeneralWorkspace::use_interleaved_synthesis() const noexcept {
-  if (problem_.dims.family == FieldFamily::field_real ||
-      problem_.separable_geometry() || problem_.dims.n_pol_state != 1 ||
-      problem_.dims.n_pol_transform != 1)
+  if (problem_.dims.family == FieldFamily::field_real || problem_.transverse_layout() ||
+      problem_.dims.n_pol_state != 1 || problem_.dims.n_pol_transform != 1)
     return false;
   return hybrid_shape_eligible();
 }
 
 bool GeneralWorkspace::use_interleaved_projection() const noexcept {
-  if (problem_.dims.family != FieldFamily::envelope || problem_.separable_geometry() ||
+  if (problem_.dims.family != FieldFamily::envelope || problem_.transverse_layout() ||
       problem_.dims.n_pol_state != 1 || problem_.dims.n_pol_transform != 1)
     return false;
   return hybrid_shape_eligible();
@@ -351,7 +350,7 @@ bool GeneralWorkspace::use_blas_for_projection() const noexcept {
   if (use_packed_radial_blas())
     return false;
   // The hybrid planar kind contracts its small x rule per y row natively.
-  if (problem_.separable_geometry())
+  if (problem_.transverse_layout())
     return false;
   if (problem_.dims.n_pol_state != 1)
     return false;
@@ -387,10 +386,10 @@ bool GeneralWorkspace::use_chunked_blas_for_synthesis() const noexcept {
 bool GeneralWorkspace::folds_single_node() const noexcept {
   if constexpr (build::device)
     return false;
-  return !general_ && !dispersive_ && !held_radial() &&
-         !problem_.separable_geometry() && problem_.dims.n_modes == 1 &&
-         problem_.dims.n_nodes == 1 && problem_.dims.node_chunk == 1 &&
-         problem_.dims.n_pol_state == 1 && problem_.dims.n_pol_transform == 1 &&
+  return !general_ && !dispersive_ && !held_radial() && !problem_.transverse_layout() &&
+         problem_.dims.n_modes == 1 && problem_.dims.n_nodes == 1 &&
+         problem_.dims.node_chunk == 1 && problem_.dims.n_pol_state == 1 &&
+         problem_.dims.n_pol_transform == 1 &&
          problem_.transform.projection_coarse_matrix.empty() &&
          !problem_.raman.enabled && !problem_.plasma.envelope &&
          radial_blas_input_.empty();
@@ -789,7 +788,7 @@ void GeneralWorkspace::prepare_trial(const double dz, const TrialScalars& scalar
   // A stage's finish runs in the next stage's entry kernel (solprop SEP 25 section
   // 6.7) unless a coupled flow carries the stage back first, or the stage is the last.
   finish_pending_ = false;
-  const bool deferrable = !flow_ && !problem_.separable_geometry();
+  const bool deferrable = !flow_ && !problem_.transverse_layout();
   defer_quadrature_ = deferred_quadrature_eligible();
   for (std::size_t stage = first; stage < problem_.stepper.n_stages; ++stage) {
     try {

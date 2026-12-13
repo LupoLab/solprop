@@ -143,7 +143,7 @@ std::vector<double> GeneralWorkspace::statistics(
   // write past the chunk.
   // The modal power weight has no rows on a spatial problem, radial included, and
   // the energy kernels below read it for every column.
-  if ((problem_.separable_geometry() || statistics_power_weight_.extent(0) == 0) &&
+  if ((problem_.transverse_layout() || statistics_power_weight_.extent(0) == 0) &&
       (requested(statistics_omega0) || requested(statistics_energy) ||
        requested(statistics_energy_window) || requested(statistics_peak_power) ||
        requested(statistics_peak_power_window) ||
@@ -620,7 +620,7 @@ void GeneralWorkspace::statistics_plasma(
     const bool source_is_fraction = stash_is_current_ && !diagnose;
     if (!source_is_fraction) {
       source = plasma_statistics_scratch_;
-      if (problem_.separable_geometry()) {
+      if (problem_.transverse_layout()) {
         separable_load_current();
         for (std::size_t unit = 0; unit < transverse_units();
              unit += transverse_units_per_chunk()) {
@@ -807,9 +807,9 @@ std::vector<double> GeneralWorkspace::whitened_statistics(
 void GeneralWorkspace::require_flux_closure() {
   const auto rows = statistics_time_.extent(0);
   const bool time = statistics_weighted_time_.extent(0) != rows;
-  const bool magnitude = !problem_.separable_geometry() &&
+  const bool magnitude = !problem_.transverse_layout() &&
                          statistics_magnitude_.extent(0) != statistics_power_.extent(0);
-  const bool volume = problem_.separable_geometry() && flux_transverse_.empty();
+  const bool volume = problem_.separable_operator() && flux_transverse_.empty();
   if (!time && !magnitude && !volume)
     return;
   execution_space_.fence("solprop_native flux closure allocation");
@@ -1338,7 +1338,7 @@ GeneralWorkspace::axis_populations(const std::vector<double>& matrix,
   if (!problem_.plasma.enabled || problem_.plasma.n_channels == 0)
     throw std::invalid_argument(
         "the on-axis plasma statistics need a compiled plasma response");
-  if (problem_.separable_geometry() || problem_.general.enabled || retained_synthesis_)
+  if (problem_.transverse_layout() || problem_.general.enabled || retained_synthesis_)
     throw std::invalid_argument(
         "the on-axis plasma statistics read a resolved modal state");
   ++axis_scans_;
@@ -1636,7 +1636,7 @@ std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t fla
         });
   }
   double moments[plane_moment_slots] = {};
-  if (problem_.separable_geometry()) {
+  if (problem_.transverse_layout()) {
     separable_time_statistics(axis_peak_offset, peak_offset,
                               fluence_offset != absent || moments_offset != absent,
                               intensity_factor);
@@ -1797,7 +1797,7 @@ std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t fla
   for (std::size_t index = 0; index < packed_size; ++index)
     result[index] = host(index);
   // The separable routes don't form the axis's fluence: only a radial width reads it.
-  if (fluence_offset != absent && problem_.separable_geometry())
+  if (fluence_offset != absent && problem_.transverse_layout())
     result[fluence_offset + n_nodes] = Kokkos::Experimental::quiet_NaN_v<double>;
   if (moments_offset != absent)
     std::copy_n(moments, plane_moment_slots, result.data() + moments_offset);
