@@ -442,8 +442,9 @@ _THG_FFAC7 = _envelope_grid((400e-9, 1000e-9), thg=True, ffac=7.0)
 _NARROW_THG = _envelope_grid((700e-9, 900e-9), thg=True)
 """n_to 160; active band on absolute bins 22 to 60, so 3 x 22 > 60."""
 
-_NARROW = _envelope_grid((700e-9, 900e-9))
-"""n_to 64; active band on absolute bins 26 to 72, 2 x 72 - 26 = 118."""
+_NARROW = _envelope_grid((700e-9, 900e-9), ffac=2.0)
+"""n_to 64 (ffac 2: no oversampling); active band on absolute bins 26 to 72, 2 x 72 -
+26 = 118."""
 
 _OFF_LATTICE = _envelope_grid(
     (400e-9, 1000e-9), move=False, reference=1030e-9, thg=True
