@@ -2318,18 +2318,19 @@ class Simulation(Displayed):
         equal-flux V/m, slow branch first. The transverse grid sets the measure of every
         energy: J/m^2 on a :class:`~solprop.grid.PlaneWaveGrid`, J/m (per metre of y) on
         a :class:`~solprop.grid.LineGrid`, J on a :class:`~solprop.grid.FreeGrid`. No
-        threshold has a default (SEP 8 Appendix E is open). The grid's degeneracy cone
-        must keep every optic axis outside it by the angular margin; a launch refused
-        for one is reported with the cutoff fraction or spacing that would clear it (the
-        manual's crystal page). Construction realises the launch and builds the branch
-        tables (about 1.2 kB per column and bin), which the first translation takes.
+        threshold has a default (SEP 8 Appendix E). An optic axis inside the degeneracy
+        cone, or nearer it than the angular margin, is refused, naming the cutoff
+        fraction or spacing that would clear it. Construction builds the branch tables.
 
         Parameters
         ----------
         grid : solprop.grid.FieldGrid or EnvelopeGrid
-            An envelope grid needs its default temporal collars, a temporal absorber
-            and fine sampling (``thg=True`` or a larger ``ffac``); its carrier moves to
-            the nearest lattice bin, at most half a bin, as ``crystal_report()`` says.
+            An envelope grid needs collars of 0.1 of the window, a temporal absorber and
+            ``thg=True`` or a larger ``ffac``. Its carrier moves at most half a bin onto
+            the lattice (``crystal_report()``, the file's ``/crystal/carrier``); its
+            defaults drop ``peak_power_total`` and the absorbed power and energy; no
+            boundary monitor runs. A file's grid takes the frame at
+            :func:`~solprop.processing.crystal.requested_frame_wavelength`.
         space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
             The transverse grid.
         medium, orientation : solprop.crystal.CrystalMedium, CrystalOrientation
@@ -2342,10 +2343,9 @@ class Simulation(Displayed):
             Required: ``backend="numpy_ref"`` and a stated ``controller`` (SEP 8 Q9);
             the settings the route does not take left at their defaults.
         mask_warning : float or None
-            Required, no default (SEP 8 Appendix E, section 5.6): the level of the
-            nonlinear polarisation's in-band part off the mask over its part on the
-            mask (``mask_shares[2]``) above which the run warns, finite and positive,
-            or ``None``; its record keeps the same value.
+            Required (SEP 8 Appendix E, section 5.6): the in-band nonlinear
+            polarisation's part off the mask over its part on it (``mask_shares[2]``)
+            above which the run warns, finite and positive, or ``None``.
         launch_budget : float, optional
             The share of a member's in-band field norm, in ``[0, 1)``, that may lie off
             the mask or outside the product box, zeroed before the member is rescaled
