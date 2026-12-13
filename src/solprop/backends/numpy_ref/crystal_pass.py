@@ -64,6 +64,7 @@ from solprop.nonlinear.quadratic import (
     contract_quadratic,
     contract_quadratic_envelope,
 )
+from solprop.translate.crystal_envelope import LATTICE_TOLERANCE
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import crystal_tables_of, route_name
 
@@ -442,7 +443,15 @@ class CrystalPass:
         frequencies between twice the lowest and twice the highest active frequency
         couples the field's negative frequencies into the band. The envelope term
         leaves that coupling out. Both are passive: ``Re(conj(A) alpha_t A)`` is
-        ``alpha_t |A|^2``, at least zero.
+        ``alpha_t |A|^2``, at least zero. The part left out is the taper's own Fourier
+        content at the harmonics ``2 l`` to ``2 h`` acting on the pulse: with the
+        grid's default absorber, measured at 7e-6 to 3.3e-3 of the term, by the
+        pulse's spectrum and how far it reaches into the collar. It limits the
+        parity of a run with a field grid's twin: with the default absorber, 2.3e-6
+        of the peak for a pulse centred in the window (its spectrum, clipped at the
+        band's edge, rings into the collar), 1.4e-4 with 1.5e-3 of its energy in the
+        collar and 1.3e-3 with most of it there, against 6.0e-11 for a pulse well
+        inside the band.
 
         It holds one two-branch complex volume, 32 B per (column, bin), the result, on
         which the transverse transforms and the mask run in place, and while it masks
@@ -635,8 +644,9 @@ class CrystalPass:
         On an envelope grid the fine spectrum is the whole complex one, and its bin
         of signed offset ``j`` is the absolute frequency ``nu = mu + j`` in lattice
         steps, ``mu = omega0 n_to dt_fine / (2 pi)`` (an integer on the lattice). The
-        envelope cores return ``2 P c*`` less a group that lies strictly below zero,
-        so above zero bin ``nu`` holds twice the real polarisation's content there,
+        envelope cores return ``2 P c*`` less a group that lies strictly below zero
+        (when the tables' ``kerr_harmonics`` is true; see below), so above zero bin
+        ``nu`` holds twice the real polarisation's content there,
         at zero ``2 p0``, and below zero what the real signal's positive side already
         counts. The weights are therefore ``1/2`` for ``nu > 0``, ``1/4`` at ``nu = 0``
         and 0 below: the field grid's one-sided weights 2 and 1 on ``|P~|^2``, so
@@ -653,6 +663,14 @@ class CrystalPass:
         beyond the fine Nyquist bin fold too, onto other bins; they never fold into
         the band, which the temporal rules keep clear (SEP 8 section 6.7), so the
         in-band shares, which the mask warning reads, do not depend on that folding.
+        Where the Kerr term's groups at ``+/- 2 omega0`` are skipped (``3 l > h``, the
+        tables' ``kerr_harmonics`` false), the pass forms neither the third harmonic
+        ``A^3 c^2 / 4`` (bins ``3 l`` to ``3 h``, all above the band) nor
+        ``3 |A|^2 A* c*^2 / 4`` (bins ``-(2 h - l)`` to ``h - 2 l``): ``above`` then
+        lacks the third harmonic the field grid's real cube generates (on a 700 to
+        900 nm pair, 0.101 of the field's total against 6e-4 of the envelope's), and
+        ``below`` the positive part of the other group. Neither reaches the band, so
+        the in-band sums and the warning are unaffected.
 
         It is not counted in the memory ledger's stage rows, which bound a stage;
         a caller who runs it holds, beside its own arrays, the pass's scratch
@@ -754,12 +772,13 @@ class CrystalPass:
         """Each fine bin's frequency in units of the lattice step, ``mu + j``.
 
         ``mu = omega0 n_to dt_fine / (2 pi)`` and ``j`` the bin's signed offset in FFT
-        order (``n_to`` is even). On the lattice (``mu`` within 1e-9 of an integer)
+        order (``n_to`` is even). On the lattice (``mu`` within
+        :data:`~solprop.translate.crystal_envelope.LATTICE_TOLERANCE` of an integer)
         ``mu`` is that integer, so that the zero frequency is a bin exactly.
         """
         n_to = self._n_to
         mu = self._omega0 * n_to * self._dt_fine / (2.0 * math.pi)
-        if abs(mu - round(mu)) <= 1e-9:
+        if abs(mu - round(mu)) <= LATTICE_TOLERANCE:
             mu = float(round(mu))
         offsets = np.arange(n_to)
         offsets[n_to // 2 :] -= n_to

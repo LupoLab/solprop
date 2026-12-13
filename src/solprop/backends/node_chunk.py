@@ -166,11 +166,16 @@ def crystal_node_bytes(n_to: int, kind: GridKind = "field") -> int:
     complex128, and the transforms' full fine spectra and the core's temporaries
     (the difference products' real contraction, a conjugate, the carrier products)
     are counted as 6 more, 18 ``n_to`` complex128 (288 ``n_to`` B) in all. Measured
-    with :mod:`tracemalloc` at ``n_to = 4096`` on a 16-node line, a chunk of four
-    nodes adds 31.5 ``n_to`` reals per node (31.0 per node beyond the first, and two
-    for the carrier-sized temporaries of the chunk) with or without the Kerr term
-    and its harmonic groups, so this value is 1.14 times the measured peak; the mask
-    diagnostic's node loop holds 32.0 and the absorber term 8.3.
+    with :mod:`tracemalloc` on a 16-node line, the source pass adds per node, in
+    ``n_to`` reals: 31.5 at a chunk of four with ``n_to = 4096`` (31.0 per node
+    beyond the first, with or without the Kerr term and its harmonic groups), more
+    at smaller chunks, where the chunk's carrier-sized temporaries count most: 33.1
+    and 34.0 at one and two nodes, and at most 34.4 (two nodes, ``n_to = 348``).
+    This value, 36, is 1.05 times the largest; the mask diagnostic's node loop
+    holds 32.0 and the absorber term 8.3.
+
+    Any other `kind` is refused, so that a misspelt kind is not sized as a field
+    grid.
 
     Parameters
     ----------
@@ -186,6 +191,11 @@ def crystal_node_bytes(n_to: int, kind: GridKind = "field") -> int:
         ``8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)`` bytes on a field grid,
         ``16 * 18 * n_to`` on an envelope grid.
 
+    Raises
+    ------
+    BackendError
+        If `kind` is neither ``'field'`` nor ``'envelope'``.
+
     Examples
     --------
     >>> from solprop.backends.node_chunk import crystal_node_bytes
@@ -196,6 +206,9 @@ def crystal_node_bytes(n_to: int, kind: GridKind = "field") -> int:
     """
     if kind == "envelope":
         return 16 * 18 * n_to
+    if kind != "field":
+        msg = f"crystal_node_bytes takes kind 'field' or 'envelope', got {kind!r}"
+        raise BackendError(msg)
     return 8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)
 
 

@@ -447,6 +447,13 @@ def test_crystal_node_bytes_bound_the_pass_with_kerr(kind):
     assert plan_node_chunk(kerr, options) == plan_node_chunk(problem, options)
 
 
+def test_node_bytes_refuse_an_unknown_kind():
+    # Past the type hook, so that the refusal is the function's own, as in
+    # production: a misspelt kind is not sized as a field grid.
+    with pytest.raises(BackendError, match="got 'envlope'"):
+        unchecked(crystal_node_bytes)(64, "envlope")
+
+
 def test_field_node_bytes_unchanged():
     # SEP 8 section 6.8: a field grid's value, and so its runs' node chunks, are what
     # they were before the grid kind was an argument.
@@ -460,15 +467,20 @@ _ENVELOPE_N_TO = 4096
 
 
 @functools.cache
-def _envelope_line(terms: str):
-    """A 16-node line on an envelope twin of the wide band with n_to = 4096.
+def _envelope_line(terms: str, n_to: int | None = _ENVELOPE_N_TO):
+    """A 16-node line on an envelope twin of the wide band, n_to = 4096 by default.
+
+    `n_to` None takes the twin's own (348 on 174 samples).
 
     `terms`: "chi2" (no Kerr), "harmonics" (Kerr with its +/- 2 omega0 groups, as
     the band asks), "no_harmonics" (the same tables told to skip them). The temporal
     absorber is weak (1 cm), so the problem validates on 8 steps.
     """
     field = FieldGrid.from_limits(1e-4, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=4.5)
-    grid = twin_envelope_grid(field, m=48, n_t=128, n_to=_ENVELOPE_N_TO)
+    if n_to is None:
+        grid = twin_envelope_grid(field, m=48)
+    else:
+        grid = twin_envelope_grid(field, m=48, n_t=128, n_to=n_to)
     launch = np.zeros((16, 2, grid.n_omega), complex)
     chi3 = None if terms == "chi2" else 1e-21
     problem, request = make_envelope_crystal_problem(
@@ -496,9 +508,9 @@ def _peak(work) -> int:
         tracemalloc.stop()
 
 
-def _node_steps(crystal_pass, problem, state):
-    """The source pass's and the absorber term's steps on the first chunk of 4 nodes."""
-    rows = slice(0, 4)
+def _node_steps(crystal_pass, problem, state, chunk: int = 4):
+    """The source pass's and the absorber term's steps on the first chunk of nodes."""
+    rows = slice(0, chunk)
     scratch = crystal_pass._synthesise(state)  # pyright: ignore[reportPrivateUsage]
     temporal = crystal_pass._temporal_factor  # pyright: ignore[reportPrivateUsage]
     assert temporal is not None
@@ -527,7 +539,7 @@ def test_envelope_node_bytes_bound_the_measured_peak():
     # its harmonic groups; the absorber term's node step (the two branches' envelopes
     # in time) and the mask diagnostic's stay below it. Measured: 31.5 n_to reals per
     # node for every term set (31.0 per node beyond the first), against 36; the
-    # absorber term's step 8.3.
+    # absorber term's step 8.3. Smaller chunks hold more per node (test below).
     per_node = crystal_node_bytes(_ENVELOPE_N_TO, "envelope")
     assert per_node != crystal_node_bytes(_ENVELOPE_N_TO)
     measured = {}
@@ -542,6 +554,25 @@ def test_envelope_node_bytes_bound_the_measured_peak():
         assert _peak(timed) <= 4 * per_node, terms
     largest = max(measured.values())
     assert largest <= 4 * per_node <= 1.25 * largest, (measured, per_node)
+
+
+@pytest.mark.parametrize("n_to", [None, _ENVELOPE_N_TO])
+@pytest.mark.parametrize("chunk", [1, 2])
+def test_envelope_node_bytes_bound_the_peak_at_small_chunks(chunk, n_to):
+    # The per-node peak of the source pass's node step is larger at chunks of one
+    # and two nodes than at four, where the chunk's fixed temporaries count most:
+    # the bound must hold there too (Kerr with its groups, the largest term set).
+    # Measured single-threaded, n_to reals per node: 33.1 (chunk 1) and 34.0 (chunk
+    # 2) at n_to 4096, 33.8 and 34.4 on the twin's own n_to 348, against 36.
+    problem, _ = _envelope_line("harmonics", n_to)
+    n_fine = problem.grids.n_to
+    assert problem.grid_kind == "envelope"
+    assert n_fine == (348 if n_to is None else n_to)
+    per_node = crystal_node_bytes(n_fine, "envelope")
+    crystal_pass = CrystalPass(problem, node_chunk=chunk)
+    source, _ = _node_steps(crystal_pass, problem, _state(problem), chunk)
+    measured = _peak(source)
+    assert measured <= chunk * per_node, measured / (16 * n_fine * chunk)
 
 
 def test_envelope_ledger_and_chunk_take_the_grid_kind():

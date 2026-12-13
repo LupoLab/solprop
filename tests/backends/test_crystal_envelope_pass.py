@@ -611,7 +611,7 @@ def _collar_state(kind: CrystalKind) -> np.ndarray:
 
 @pytest.mark.parametrize("m", [48, 49])
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
-def test_envelope_absorber_term_matches_the_field_grid(kind, m):
+def test_envelope_absorber_term_is_the_field_term_less_the_conjugate_coupling(kind, m):
     # SEP 8 section 6.5: the temporal absorber multiplies each branch's amplitude in
     # time by -alpha_t / 2. On an envelope grid that is the envelope A; the real
     # field's term is the envelope of -alpha_t Re(A c) / 2, which also holds
@@ -781,8 +781,13 @@ def test_envelope_run_with_a_temporal_absorber_matches_the_field_run(kind, m):
     # in-stage (the "nonlinear" scheme, the default) and the quadratic and Kerr
     # terms, 8 fixed steps, ends at the map of the field run's state, but for the
     # conjugate coupling the field grid's absorber term holds and the envelope's
-    # does not (test above). The absorber is weak (a reference length of 1 cm, so
+    # does not (test_envelope_absorber_term_is_the_field_term_less_the_conjugate_
+    # coupling). The absorber is weak (a reference length of 1 cm, so
     # that 8 steps are stable): it changes the state by 3.9e-3 of its largest value.
+    # It is not the default: with the grid's default absorber (2000 times stronger,
+    # 40 steps) the pair departs by 2.3e-6 of the peak for a pulse centred in the
+    # window, 1.4e-4 for this one (1.5e-3 of its energy in the collar) and 1.3e-3
+    # with most of it there, against 6.0e-11 for a pulse well inside the band.
     grid = _twin("wide", m)
     state_f = _collar_state(kind)
     state_e = state_map(state_f, WIDE, grid)
@@ -1040,8 +1045,9 @@ def test_envelope_mask_shares_equal_the_field_grid(m):
         # mask) and 2.6e-12 (on it) of each. _window_coupling bounds it from the
         # magnitudes alone, so its bound (1.1e-5, 1.6e-5, 3.1e-4, 4.5e-6) is about
         # 1e6 times the departure: the triangle inequality drops the phases, which
-        # cancel. The window-free sums carry the comparison; this one bounds the
-        # window's part.
+        # cancel. The window-free sums carry the comparison: the windowed half is a
+        # premise check (the window's part is bounded), not a parity check, since a
+        # weight error the window-free half would miss could pass within it.
         coupling: dict[str, float] = (
             dict.fromkeys(CLASSES, 0.0)
             if flat
@@ -1154,7 +1160,8 @@ def test_envelope_mask_shares_statistic_equals_the_field_twins():
     # a uniform factor between the kinds cancels but a wrong relative weight (at the
     # zero frequency, or below it) does not. Read through the reference backend's
     # statistics on the cutoff line's twins, with the grid's window: equal to the
-    # field twin's within the class bounds of the test above (m = 49).
+    # field twin's within the class bounds of test_envelope_mask_shares_equal_the_
+    # field_grid (m = 49).
     grid = _twin("wide", 49)
     state_f = _two_colour_state()
     state_e = state_map(state_f, WIDE, grid)
@@ -1260,3 +1267,186 @@ def test_envelope_kerr_term_is_windowed_against_the_real_field(chi3):
     assert collar > 1e3 * bound, collar / scale
     departure = float(np.max(np.abs(found - expected)))
     assert departure <= bound, departure / scale
+
+
+@pytest.mark.parametrize(
+    ("label", "expected_ratio"), [("centred", 1.267e-3), ("collar", 1.606e-3)]
+)
+def test_envelope_absorber_drops_the_default_tapers_conjugate_coupling(
+    label, expected_ratio
+):
+    # SEP 8 section 6.5: with the grid's default temporal absorber the part the
+    # envelope term leaves out, -alpha_t conj(A) conj(c)^2 / 2, is the taper's own
+    # Fourier content at the harmonics 2 l to 2 h acting on the pulse. Its size
+    # relative to the field grid's term is pinned here, so that a change of the
+    # taper (or of the term) is seen: a pulse centred in the window (its spectrum,
+    # clipped at the band's lower edge, rings into the collar) and one whose tail
+    # puts 1.5e-3 of its energy in the collar. The envelope term departs from the
+    # mapped field term by the coupling, formed by the oracle, and by nothing else
+    # beyond the folding that test_envelope_absorber_term_is_the_field_term_less_
+    # the_conjugate_coupling bounds (1.6e-9 and 1.0e-8 of the term).
+    grid = _twin("wide", 49)
+    state_f = (
+        _field_state("wide", "plane_wave")
+        if label == "centred"
+        else _collar_state("plane_wave")
+    )
+    state_e = state_map(state_f, WIDE, grid)
+    boundary_f, boundary_e = absorber(WIDE), absorber(grid)
+    # Premise: the default absorber, one reference length on both grids.
+    assert boundary_e.in_stage_length == boundary_f.in_stage_length
+    assert boundary_e.in_stage_length == pytest.approx(LENGTH / 20, rel=1e-12)
+    problem_f, problem_e = (
+        make_envelope_crystal_problem(
+            "plane_wave", each, state, steps=40, absorber=boundary, chi3=CHI3
+        ).problem
+        for each, state, boundary in (
+            (WIDE, state_f, boundary_f),
+            (grid, state_e, boundary_e),
+        )
+    )
+    found = CrystalPass(problem_e, node_chunk=4).absorber_term(
+        state_e, channel="temporal"
+    )
+    field_term = CrystalPass(problem_f, node_chunk=4).absorber_term(
+        state_f, channel="temporal"
+    )
+    assert found is not None and field_term is not None
+    expected = state_map(field_term, WIDE, grid)
+    coupling = _conjugate_coupling(
+        problem_e, grid, _nodes(state_e, "plane_wave"), boundary_e.in_stage_length
+    )
+    reference = float(np.max(np.abs(expected)))
+    ratio = float(np.max(np.abs(coupling))) / reference
+    alone = float(np.max(np.abs(found - expected))) / reference
+    restored = float(np.max(np.abs(found + coupling - expected))) / reference
+    # Measured: the coupling 1.267e-3 (centred) and 1.606e-3 (collar) of the term,
+    # equal to the departure of the envelope term alone; with it restored, 1.6e-9
+    # and 1.0e-8. Pinned within 1 % (a change of the taper moves it by far more).
+    assert ratio == pytest.approx(expected_ratio, rel=1e-2), ratio
+    assert alone == pytest.approx(ratio, rel=1e-4), (alone, ratio)
+    assert restored < 1e-4 * ratio, restored
+
+
+KERR_FOLDLESS = FieldGrid.from_limits(
+    LENGTH, 800e-9, (700e-9, 900e-9), 1e-13, ffac=7.05
+)
+"""The 700 to 900 nm band (bins 22 to 59, ``3 l > h``) on n_t 128 and n_to 384: the
+fine Nyquist bin (192) clears the Kerr term's highest product, 3 h = 177."""
+
+
+@pytest.mark.parametrize("m", [44, 47])
+def test_envelope_mask_shares_without_the_kerr_groups_miss_the_third_harmonic(m):
+    # SEP 8 sections 4.10 and 5.6: where 3 l > h the assembly skips the Kerr term's
+    # groups at +/- 2 omega0 (kerr_harmonics false), which never reach the band. The
+    # pass then forms no third harmonic A^3 c^2 / 4 (bins 3 l to 3 h, all above the
+    # band) and no 3 |A|^2 A* c*^2 / 4 (bins -(2 h - l) to h - 2 l), so the mask
+    # diagnostic's "above" sum lacks the third harmonic the field grid forms; the
+    # in-band sums, which the mask warning reads, do not change. With the groups
+    # forced on, the four sums are the field twin's. Kerr term alone, plane wave,
+    # window set to one, on a pair on which nothing folds: the field grid's Nyquist
+    # bin clears 3 h, and the twin's fine window holds [l - 2 h, 3 h] = [-96, 177].
+    field_grid = KERR_FOLDLESS
+    base = twin_envelope_grid(field_grid, m=m)
+    n_to = base.n_t * math.ceil(2 * max(3 * 59 - m + 1, m + 96) / base.n_t)
+    grid = twin_envelope_grid(field_grid, m=m, n_to=n_to)
+    bins = active_bins(field_grid)
+    assert (int(bins[0]), int(bins[-1])) == (22, 59)
+    assert field_grid.n_to // 2 > 3 * 59
+    assert m - grid.n_to // 2 <= 22 - 2 * 59 and m + grid.n_to // 2 - 1 >= 3 * 59
+    state_f = crystal_launch_state(
+        CrystalLaunch.ordinary(_pulse(800e-9, 20.0)),
+        field_grid,
+        crystal_space("plane_wave"),
+        kerr_medium(CHI3),
+        ORIENTATION,
+        frame=ENVELOPE_FRAME,
+        thresholds=KERR_TEST_THRESHOLDS,
+        launch_budget=1e-2,
+    )[0].state
+    state_e = state_map(state_f, field_grid, grid)
+    problem_f, problem_e = (
+        _flat(
+            make_envelope_crystal_problem(
+                "plane_wave",
+                each,
+                state,
+                chi3=CHI3,
+                quadratic=False,
+                unqualified_envelope=True,
+            ).problem
+        )
+        for each, state in ((field_grid, state_f), (grid, state_e))
+    )
+    # Premise: the assembly skipped the groups on the twin.
+    assert _tables(problem_e).kerr_harmonics is False
+    factor = (field_grid.n_to / grid.n_to) ** 2
+    field = _scaled(CrystalPass(problem_f, node_chunk=1).mask_shares(state_f), 1.0)
+    total = sum(field.values())
+    # One rounding model for every sum, relative to the total: 64 fft_bound(n_tf),
+    # 6e-11, a worst-case bound on the transforms; measured 1.4e-15 or less.
+    rounding = 64 * fft_bound(field_grid.n_to) * total
+    skipped = _scaled(CrystalPass(problem_e, node_chunk=1).mask_shares(state_e), factor)
+    forced = _scaled(
+        CrystalPass(
+            _with_tables(problem_e, kerr_harmonics=True), node_chunk=1
+        ).mask_shares(state_e),
+        factor,
+    )
+    # Measured: "above" is 0.101 of the field's total and 6.2e-4 of the envelope's
+    # with the groups skipped (the rest of the Kerr products above the band); in
+    # band the two agree to 8.9e-16 of the total.
+    assert field["above"] > 0.05 * total
+    assert skipped["above"] < 1e-2 * field["above"], (skipped["above"], field)
+    for name in ("off_mask", "on_mask"):
+        assert abs(skipped[name] - field[name]) <= rounding, name
+    for name in CLASSES:
+        assert abs(forced[name] - field[name]) <= rounding, name
+
+
+@pytest.mark.parametrize("shift", [0.25, 0.5])
+def test_envelope_mask_classes_off_the_lattice_have_no_zero_bin(shift):
+    # SEP 8 section 5.6: with the carrier off the lattice (which the assembly refuses,
+    # so the grids are altered by hand) no fine bin is the zero frequency: each bin's
+    # nu = mu + j is its absolute frequency, weighted 1/2 above zero and 0 below, and
+    # nothing takes the weight 1/4. Against the lattice problem on the same state:
+    # `below` gains exactly a quarter of the zero bin's power (its weight goes from
+    # 1/4 to 1/2); `above` and the in-band sum do not change.
+    grid = _twin("wide", 49)
+    state = state_map(_field_state("wide", "plane_wave"), WIDE, grid)
+    problem = make_envelope_crystal_problem(
+        "plane_wave", grid, state, chi3=CHI3, unqualified_envelope=True
+    ).problem
+    grids = problem.grids
+    d_omega = 2.0 * math.pi / (grids.n_to * grids.dt_fine)
+    moved = dataclasses.replace(
+        problem,
+        grids=dataclasses.replace(grids, omega0=grids.omega0 + shift * d_omega),
+    )
+    lattice = CrystalPass(problem, node_chunk=1)
+    off = CrystalPass(moved, node_chunk=1)
+    nu = off._absolute_bins  # pyright: ignore[reportPrivateUsage]
+    offsets = np.arange(grids.n_to)
+    offsets[grids.n_to // 2 :] -= grids.n_to
+    assert np.allclose(nu, 49 + shift + offsets, rtol=0, atol=1e-9)
+    assert not np.any(nu == 0.0)
+    classes = off._mask_classes()  # pyright: ignore[reportPrivateUsage]
+    (_, below_weights), (_, above_weights), _ = classes
+    assert set(np.unique(below_weights)) <= {0.0, 0.5}
+    assert set(np.unique(above_weights)) <= {0.0, 0.5}
+    on_lattice = lattice._absolute_bins  # pyright: ignore[reportPrivateUsage]
+    zero = int(np.flatnonzero(on_lattice == 0.0)[0])
+    assert below_weights[zero] == 0.5
+    found, reference = off.mask_shares(state), lattice.mask_shares(state)
+    scratch = lattice._synthesise(state)  # pyright: ignore[reportPrivateUsage]
+    polarisation = lattice._node_polarisation(  # pyright: ignore[reportPrivateUsage]
+        scratch, slice(0, 1)
+    )
+    spectrum = np.fft.fft(polarisation, axis=-1)[..., zero]
+    dc = 0.25 * float(np.sum(np.abs(spectrum) ** 2))
+    # Premise: order-one content at zero (the rectification term).
+    assert dc > 1e-3 * reference.below
+    rounding = 64 * fft_bound(grids.n_to)
+    assert abs(found.below - (reference.below + dc)) <= rounding * reference.below
+    assert abs(found.above - reference.above) <= rounding * reference.above
+    assert abs(found.on_mask - reference.on_mask) <= rounding * reference.on_mask
