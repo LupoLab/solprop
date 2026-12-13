@@ -37,6 +37,7 @@ and an adaptive march, which rejects its first steps, takes the reference's step
 with no occupancy passed for the split's crossing limit.
 """
 
+import dataclasses
 import math
 
 import numpy as np
@@ -65,6 +66,7 @@ from sessions.runs import final_field, load_native, native_trial, run
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.boundaries import absorber
+from solprop.monitor import BoundaryCheck, BoundaryMonitor
 from solprop.translate import crystal_assembly
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalRoute
@@ -75,6 +77,12 @@ solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     NativeBackend,
     _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    _lowering as lowering,
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    session as native_session,
 )
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     _testing,
@@ -578,6 +586,7 @@ def _split_adaptive() -> tuple[PropagationProblem, RunRequest]:
     )
 
 
+@pytest.mark.medium
 def test_an_adaptive_march_under_the_split_is_the_reference_s(record_property):
     """The line's split temporal absorber on an adaptive march from ``dz = L``.
 
@@ -623,6 +632,48 @@ def test_an_adaptive_march_under_the_split_is_the_reference_s(record_property):
     record_property("guard", guard)
     assert guard > DETECTION
     assert math.isfinite(measured) and measured <= bound
+
+
+def test_a_monitor_on_a_split_problem_is_refused_by_name(monkeypatch):
+    """A boundary monitor of the split's own kind, on a split problem, is refused.
+
+    Native admits a march under the split only without a monitor: the reference's
+    crossing limit clamps a step through a bound monitor alone. The line's split row
+    with a monitor built for its coarse rate, ``split=True``: the session names the
+    monitor; with the session's and the lowering's refusals bypassed, so does the
+    workspace at the run's start.
+    """
+    built = _split_row("line temporal split").build()
+    problem, request = built.problem, built.run_request
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    rate = problem.responses.temporal_absorber
+    # Premises: the split with its crossing, and a coarse rate to build the monitor on.
+    assert crystal_rows.split_absorber(problem)
+    assert problem.split_crossing is not None
+    assert rate is not None
+    monitor = BoundaryMonitor.build(
+        built.grid,
+        np.asarray(rate),
+        BoundaryCheck(),
+        columns=np.asarray(route.tables.column_weight),
+        split=True,
+    )
+    asked = dataclasses.replace(
+        request, boundary=dataclasses.replace(request.boundary, monitor=monitor)
+    )
+    reason = native_session.refusal(problem, asked)
+    assert reason is not None
+    assert reason.startswith("solprop-native's crystal route does not run ")
+    assert "a boundary monitor or transverse edge" in reason
+    monkeypatch.setattr(native_session, "crystal_refusal", lambda *_: None)
+    monkeypatch.setattr(lowering, "crystal_refusal", lambda *_: None)
+    native = NativeBackend(problem, request, grid=built.grid, options=built.options)
+    try:
+        with _refused_natively(f"a boundary monitor {NATIVE}"):
+            run(native, problem, asked)
+    finally:
+        native.close()
 
 
 def test_an_adaptive_split_run_passes_no_occupancy():
