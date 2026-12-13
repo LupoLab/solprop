@@ -644,8 +644,9 @@ class CrystalPass:
         On an envelope grid the fine spectrum is the whole complex one, and its bin
         of signed offset ``j`` is the absolute frequency ``nu = mu + j`` in lattice
         steps, ``mu = omega0 n_to dt_fine / (2 pi)`` (an integer on the lattice). The
-        envelope cores return ``2 P c*`` less a group that lies strictly below zero
-        (when the tables' ``kerr_harmonics`` is true; see below), so above zero bin
+        envelope cores return ``2 P c*`` less one group of each term, each lying
+        strictly below zero (the Kerr term's when the tables' ``kerr_harmonics`` is
+        true; see below), so above zero bin
         ``nu`` holds twice the real polarisation's content there,
         at zero ``2 p0``, and below zero what the real signal's positive side already
         counts. The weights are therefore ``1/2`` for ``nu > 0``, ``1/4`` at ``nu = 0``

@@ -39,6 +39,7 @@ from solprop.backends.crystal_statistics import (
     MaskShares,
     collect_crystal,
 )
+from solprop.backends.numpy_ref.statistics import _refuse_inadmissible
 from solprop.backends.session import statistics_unavailable
 from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError, TranslationError
@@ -258,8 +259,9 @@ def _closed_forms(
 @pytest.mark.parametrize("name", sorted(CRYSTAL_ENVELOPE_REFUSED))
 def test_envelope_problem_refuses_each_statistic_at_every_door(name):
     # Each door that holds a problem passes its grid kind: the problem's own check of
-    # a run, the per-executor check and the collector refuse the name on an envelope
-    # grid, with the catalogue's text, and admit it on the field grid.
+    # a run, the per-executor check, the reference backend's own admission and the
+    # collector refuse the name on an envelope grid, with the catalogue's text, and
+    # admit it on the field grid.
     field, envelope = _envelope_problem("line")
     request = make_crystal_problem("line").request
     spec = StatsSpec(names=("energy", name), energy_windows=np.array([[1e15, 3e15]]))
@@ -273,6 +275,9 @@ def test_envelope_problem_refuses_each_statistic_at_every_door(name):
     assert message.startswith(expected)
     assert message.endswith("it is available on a field grid")
     assert statistics_unavailable(field, spec.names) is None
+    with pytest.raises(BackendError, match=expected):
+        _refuse_inadmissible(envelope, spec)
+    _refuse_inadmissible(field, spec)
     tables = _tables(envelope)
     state = np.zeros((tables.admitted.shape[0], 2, GRID.n_omega), complex)
     with pytest.raises(BackendError, match=expected):

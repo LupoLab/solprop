@@ -821,13 +821,14 @@ def _refuse_inadmissible(problem: PropagationProblem, spec: StatsSpec) -> None:
     after the run loop's own admission: a caller may build a backend and ask it for
     statistics directly, and a general guide's static synthesis matrix is a checked
     **zero** placeholder, so an on-axis intensity taken from one would be zero
-    rather than obviously wrong. A crystal problem is asked with its kind, so that a
-    plane wave refuses the beam widths; any other problem refuses the statistics only
+    rather than obviously wrong. A crystal problem is asked with its kind and its grid
+    kind, so that a plane wave refuses the beam widths and an envelope grid the
+    statistics the route refuses there; any other problem refuses the statistics only
     the crystal route defines, with that reason, first.
     """
     route = problem.route
     refusal = (
-        crystal_refusal(spec.names, route.kind)
+        crystal_refusal(spec.names, route.kind, problem.grid_kind)
         if isinstance(route, CrystalRoute)
         else crystal_only_refusal(spec.names)
     )
@@ -844,6 +845,7 @@ def _refuse_inadmissible(problem: PropagationProblem, spec: StatsSpec) -> None:
             general_modal=problem.transform.modal_tables is not None,
             coupled_flow=problem.linear.coupled_flow is not None,
         ),
+        grid_kind=problem.grid_kind,
     )
     if refusal is not None:
         raise BackendError(refusal)
