@@ -2370,7 +2370,7 @@ envelope" is the stepper's accuracy envelope of `testing.md`.
 | V-A2 | Rotations | Rotating fields, tensor and geometry together | Laboratory observables, which must be invariant | Norm and conditioning bound; each branch's own $\mathbf e$ and $\mathbf h$ with the further factor $\max(1,\lVert K\rVert/{\rm gap})$ (§6.1) | 0, 1* |
 | V-A3 | Symmetry | Point-group operations on the user tensor | Forbidden entries; the Kleinman check | The Kleinman check's tolerance | 0, 1* |
 | V-A4 | Non-Kleinman tensor | A tensor with $d_{31}\ne d_{15}$ | Refused by name; with `symmetrise=True`, the symmetric part and the recorded size of the discarded part | Exact refusal; operation-count rounding for the symmetric part and the size of the discarded part | 0, 1* |
-| V-A5 | Material-name independence | A generic supplied tensor and permittivity | Same results as a named crystal with the same numbers | Exact (bit identity) | — |
+| V-A5 | Material-name independence | A generic supplied tensor and permittivity | Same results as a named crystal with the same numbers | Exact for the tables, which are equal bit for bit. The run on them repeats the same arithmetic: it is compared exactly on `numpy_ref`, and within the parity bound of V-P2 on a backend whose transform plans can differ between runs | — |
 
 **Branches, maps and identities.**
 
@@ -3827,6 +3827,10 @@ decides whether a root is real, are internal constants and are not listed here.
   (V-A4, V-A5, V-L4, V-N5, V-N6, V-N7, V-N8, V-K3, V-E4), as SEP 0 requires of an accepted
   proposal. Each entry is the source that the test built in Phases 0 to 2 uses. The
   omission was raised in review of pull request #1015. Drafted by Claude (Fable 5.2), an AI.
+- 2026-12-13: V-A5's tolerance is exact for the tables and, for the run on them, exact on
+  `numpy_ref` only; a backend whose transform plans can differ between runs is held to
+  V-P2's parity bound (§7). Raised in review of pull request #1015. Drafted by Claude
+  (Fable 5.2), an AI.
 
 ### AI review — 2026-12-01
 
