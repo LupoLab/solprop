@@ -646,11 +646,15 @@ def test_transverse_design_reads_only_the_grid_and_the_index():
         "grid",
         "medium",
     }
+    # The design check also reads the medium's transverse index profile (SEP 57), to
+    # march a guided launch; the reference medium has none, so it sets nothing there.
     assert {name for owner, name in reads if owner == "medium"} <= {
         "index",
         "parameter_paths",
+        "profile",
     }
     assert ("medium", "index") in reads
+    assert reference.medium.profile is None
 
 
 def test_reference_dispersion_takes_the_least_index_at_the_frame():
@@ -969,7 +973,7 @@ def test_split_crossing_rule_matches_the_general_assembly():
         problem.responses, problem.linear, _GRID, launch, active
     )
     theirs = general._split_crossing(
-        problem.responses, problem.linear, _GRID, launch, None
+        problem.responses, problem.linear, _GRID, None, launch, None
     )
     assert ours is not None and theirs is not None
     assert np.array_equal(ours.buckets, theirs.buckets)
@@ -1333,12 +1337,14 @@ def test_assembly_refuses_a_grid_off_the_lattice(monkeypatch):
 def test_assembly_refuses_a_narrow_collar(monkeypatch):
     # SEP 8 section 4.9: each temporal collar at least 0.1 of the window, the
     # measured case; the narrow grid is on the lattice and passes the product rules.
+    # A collar fraction of 0.02 leaves each side about 0.03 of the window.
     monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
     narrow = moved_grid(
         EnvelopeGrid.from_limits(
-            _LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, thg=True, collar_fraction=0.0
+            _LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, thg=True, collar_fraction=0.02
         )
     )
+    assert not narrow.periodic
     assert carrier_lattice(narrow).on_lattice
     assert not collar_qualifies(narrow)
     assert envelope_support_refusal(narrow, 0.0, 0.5) is None
@@ -1347,6 +1353,19 @@ def test_assembly_refuses_a_narrow_collar(monkeypatch):
     message = str(refusal.value)
     assert repr(narrow.t_collar.width_low) in message
     assert repr(narrow.n_to * narrow.dt_fine) in message
+    # A periodic window (collar_fraction=0) has no collar at all, and is refused as
+    # periodic, not by the nominal widths of a collar outside the window.
+    periodic = moved_grid(
+        EnvelopeGrid.from_limits(
+            _LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, thg=True, collar_fraction=0.0
+        )
+    )
+    assert periodic.periodic
+    assert not collar_qualifies(periodic)
+    with pytest.raises(TranslationError, match="periodic") as refusal:
+        _assemble_envelope("plane_wave", periodic, absorber=None)
+    assert "no temporal collar" in str(refusal.value)
+    assert repr(periodic.t_collar.width_low) not in str(refusal.value)
 
 
 @pytest.mark.parametrize("temporal", [None, False, "zeroed"])
