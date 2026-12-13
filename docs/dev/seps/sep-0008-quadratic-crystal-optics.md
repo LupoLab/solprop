@@ -8551,10 +8551,15 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   and V-E5 on envelope grids through the driver.
 - The measurement of Q4's $r^2$ case: the error of an envelope χ⁽²⁾ run whose carrier is
   off the lattice (*Measurements*).
+- Two sentences of *Kerr on field grids* corrected (its *How they were taken* and the
+  cost measurement's *Case*): which of that part's later commits change validation, the
+  table holder's copies and the `-0.0` normalisation. None of them changes what a run
+  computes.
 - Not in this part:
   - the native backend (Phase 3);
-  - an envelope Kerr term on the other routes, whose defect this part found but did not
-    patch (decision 11, *Findings*);
+  - the envelope Kerr term of the other routes, whose third-harmonic form leaves out the
+    doubly conjugated group and so is not conservative (§4.10, Part I), which this part
+    measured but did not change (decision 11, *Findings*);
   - the items of Phase 1's *What later phases inherit* that the first part of Phase 2
     also left: `prop_crystal`, peak-power launches, `with_input`, an interior launch, a
     degeneracy cone per frequency and the public plumbing names.
@@ -8676,9 +8681,10 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   `skipped_terms` and `left_out`, `None` or empty on a field grid, with printed rows for
   the carrier, the temporal rules, each skipped group (the doubly conjugated group's
   naming the below-band share it removes from the mask diagnostic) and what the defaults
-  leave out, which is listed only when the run takes the defaults. Its printed form ends
+  leave out, which is listed only when the run takes the defaults. Its repr ends
   "carrier moved S bin from X nm", or "carrier on bin m as requested" for a grid already
-  on the lattice. On a field grid every text is unchanged.
+  on the lattice; its printed form gives the move in the *carrier* row and ends with the
+  memory row. On a field grid every text is unchanged.
 - **Documentation.** The manual's crystal page gains *Envelope grids*; `output.md` the
   envelope recipe and the carrier group; `statistics-catalogue.md` the envelope
   statistics; `backends.md` and `kernel-contract.md` the pass and the seam on envelope
@@ -8728,8 +8734,8 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
     mask diagnostic, the record with its synthesis recipe, and the readers. **Refused by
     name:** the boundary monitor and the remaining statistics. Cost: the route's own
     default statistics and monitor would be refused; choice 10 reduces the defaults.
-11. **The other routes' envelope Kerr response is not patched.** A minimal failing
-    example is kept outside the repository, for an issue (*Findings*).
+11. **The other routes' envelope Kerr response is not patched.** A minimal example is
+    kept outside the repository, for an issue (*Findings*).
 
 *Carried over from the first part:* the product margin strictly below one half with a
 Kerr term, checked first on both kinds; no threshold given a default; no schema change;
@@ -8746,9 +8752,12 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
 2. **The carrier crosses the seam as one array**, `CrystalTables.carrier`, the kernel's
    $e^{+i\omega_0t}$ on the grid's own fine time axis, which the pass multiplies in time.
    On the lattice it is built from integers: with $t_n=(n-n_{to}/2)T/n_{to}$ and
-   $\omega_0=2\pi m/T$, $\omega_0t_n=2\pi mn/n_{to}-\pi m$. It agrees with
-   `exp(1j * omega0 * t_fine)` to 2.3e-13 on 180 grids, and multiplying by it equals
-   $(-1)^m$ times a roll of the spectrum by $m$ to 7.6e-16. The pass forms $c^2$ itself.
+   $\omega_0=2\pi m/T$, $\omega_0t_n=2\pi mn/n_{to}-\pi m$. On 18 grids ($n_{to}$ from 40
+   to 1280, both parities of $m$) it agrees to 1.5e-15 with the exact phase reduced
+   independently in integers, and multiplying by it equals $(-1)^m$ times a roll of the
+   spectrum by $m$ to 6.6e-16 relative; the tests hold it to
+   `exp(1j * omega0 * t_fine)`, whose phase rounds, within 8e-15 $\max(1,m)$ on nine
+   grids. The pass forms $c^2$ itself.
    Reason: a backend that built the carrier from $\omega_0$, $n_{to}$ and the time step
    would carry a piece of physics; the multiply also serves the incommensurate grid of
    decision 8. Cost: 16 `n_to` B per run.
@@ -8843,7 +8852,9 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
     forms are passive ($\mathrm{Re}(A^*\alpha_tA)=\alpha_t|A|^2\ge0$, also checked on 300
     random states), and restoring the coupling would not make a twin run exact (it folds
     on the envelope's fine grid: 8.7e-10 to 7.2e-7). Cost: once light reaches the collar,
-    an envelope run and its field twin differ by 1e-6 to 1e-3 of the peak (*Findings*).
+    an envelope run and its field twin differ by 1e-6 to 1e-3 of the peak with the
+    in-stage scheme and 1e-5 to 1e-2 with the split scheme, the route's default
+    (*Findings*).
 15. **The seam checks the axis before the crop index.** An envelope problem's coarse axis
     must have $n_t$ bins whose offsets are exactly $0,\dots,n_t/2-1,-n_t/2,\dots,-1$, and
     the crop index must equal those offsets modulo $n_{to}$. Reason: a field problem
@@ -8874,7 +8885,8 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
     sources agree within a tenth of themselves, and adds their difference to its
     tolerance. Cost: the first form does not cover the configuration the driver
     requires; the second form does, with both absorber schemes, but with the pulse clear
-    of the collars, so neither tests the temporal absorber (*Verification*).
+    of the collars, so neither tests the temporal absorber: the second form's tests also
+    pass with the envelope's temporal absorber removed (*Verification*).
 20. **A tie goes to the even bin** (`rint`): a carrier half a bin from two lattice bins
     moves to the even one. Cost: none; the shift is half a bin either way.
 21. **An envelope file's descriptions are written by kind.** `synthesis.n_t` says
@@ -8920,18 +8932,24 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
 - **The absorber's form sets the parity of runs the driver admits.** With the default
   absorber, the part of the real field's term that choice 14 leaves out is 7e-6 to 3.3e-3
   of the term, by the pulse's spectrum and its reach into the collar (1.267e-3 for a
-  centred pulse and 1.606e-3 in the collar, the values a test pins). Twin runs then
-  depart by 2.3e-6 of the peak for a pulse centred in the window whose band-edge
-  spectrum rings into the collar, 1.4e-4 with 1.5e-3 of its energy in the collar,
-  1.3e-3 with most of it there, and 6.0e-11 for a pulse well inside the band. Restoring
-  the coupling would not make them agree exactly (choice 14). Through the driver, with
-  the default absorber and 10 fs pulses on an 800 nm, 400 nm to 1 µm, 100 fs grid and
-  its twin, the laboratory fields rebuilt from the two files agree at the launch to
-  4.9e-15 to 6.5e-15 of the peak, at the end of a linear 700 nm run to 8.4e-13, and with
-  χ⁽²⁾ to 2.8e-7 (700 nm), 1.7e-6 (900 nm) and 1.2e-5 (1100 nm, 2.1e-6 of its energy in
-  the collar). The difference lies in the collars, outside the window's central half, and
-  scales with the absorber: with its temporal rates divided by 20 the 700 nm case falls
-  thirteenfold, to 2.2e-8.
+  centred pulse and 1.606e-3 in the collar, the values a test pins). Twin runs with the
+  in-stage scheme (plane wave, carrier on bin 49, the 400 nm to 1 µm twins, a 10 fs pulse
+  at 1100 nm, χ⁽²⁾ and Kerr, the default absorber, 40 fixed steps) then depart by 2.3e-6
+  of the peak for a pulse centred in the window whose band-edge spectrum rings into the
+  collar, 1.4e-4 with 1.5e-3 of its energy in the collar and 1.3e-3 with most of it
+  there; a 10 fs pulse at 700 nm, well inside the band, departs by 6.0e-11. With the
+  split scheme, the route's default, the same four depart by 1.2e-5, 1.0e-3, 1.0e-2 and
+  2.7e-6: the split factor's coarse sampling (below) adds to the form's difference, and
+  the two were not separated. Restoring the coupling would not make them agree exactly
+  (choice 14). Through the driver, with the default absorber and scheme (the split
+  scheme), 10 fs pulses, 20 µm of crystal in 40 fixed steps and an explicit 800 nm frame,
+  on an 800 nm, 400 nm to 1 µm, 100 fs grid and its twin, the laboratory fields rebuilt
+  from the two files agree at the launch to 4.9e-15 to 6.5e-15 of the peak, at the end of
+  a linear 700 nm run to 8.4e-13, and with χ⁽²⁾ to 2.8e-7 (700 nm), 1.7e-6 (900 nm) and
+  1.2e-5 (1100 nm, 2.1e-6 of its energy in the collar), the last equal in a linear run.
+  The difference lies in the collars, outside the window's central half, and scales with
+  the absorber: with its temporal rates divided by 20 the 700 nm case falls thirteenfold,
+  to 2.2e-8.
 - **The split scheme's factor is sampled on each grid's coarse samples.** The split
   temporal collar applies $\exp(-\alpha\,dz/2)$ on the coarse time samples, which a field
   grid and its envelope twin sample differently: against a product on a fine grid the
@@ -8945,18 +8963,42 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   conjugated group's part at bins 0 to $h-2l$ (the group spans $-(2h-l)$ to $h-2l$);
   on the report's test band that is 16 bins. The report names both; the in-band shares
   and the warning are unaffected.
-- **The existing envelope Kerr response of the other routes is not conservative with
-  `thg=True`.** It forms $\tfrac c4(3|A|^2+e^{2i\omega_0t}A^2)A$ and nothing at
-  $e^{-2i\omega_0t}$: Appendix C.1's doubly conjugated group is missing. On V-K2's two
-  tones the energy sum is −3/4 where the full cubic gives 0 (a carrier-resolved
-  oracle agrees with 0). In a `prop_capillary` run (100 µm bore, 5 cm, 1 bar argon,
-  800 nm, 30 fs, 200 µJ, Kerr only, no loss), the envelope grid's energy changed by
-  +2.01e-3 over the run, about the third harmonic's share, against 5.1e-11 on a field
-  grid; with `thg=False`, 8.5e-10. The term that carries the exchange is
-  $\tfrac34|A|^2A^*e^{-2i\omega_0t}$; adding only $\tfrac14A^{*2}Ae^{-2i\omega_0t}$ leaves
-  −1/2. This rests on one measurement, on one case and the default backend, which was
-  not checked independently; the crystal route's own envelope cubic forms the group and
-  is conservative (V-K2). Decision 11: not patched here.
+- **The shares below and above the band are not comparable between grid kinds.** As
+  the pass's docstring says, each kind counts what its own fine window holds, and
+  products beyond that window fold differently: on an envelope grid from above it to
+  below zero frequency, where they are not counted, and on a field grid onto other bins.
+  On a field grid and its envelope twin (one window and lattice; plane wave, 200 µm of
+  crystal, a 40 fs pulse at 1030 nm, χ⁽²⁾), whose states agree to 1e-12,
+  `mask_shares[1]` (the part above the band over the part on the mask) reads 0.4329 on
+  the field grid against 0.2346 on the envelope grid; the difference was not attributed
+  term by term. The in-band ratio, which the warning reads, does not depend on the
+  folding.
+- **The energy the other routes' envelope Kerr response gains with `thg=True`.** What is
+  documented: the response forms $\tfrac c4(3|A|^2+e^{2i\omega_0t}A^2)A$ and nothing at
+  $e^{-2i\omega_0t}$, so Appendix C.1's doubly conjugated group is left out; Part I
+  (§4.10, and *Other numerical choices*) says that the third-harmonic product without
+  that group is not conservative, and the primer's Kerr page says that the form leaves
+  out the positive-frequency part of that group and that oversampling does not restore
+  it. What was measured: on V-K2's two tones the energy sum is −3/4 where the full cubic
+  gives 0 (a carrier-resolved oracle agrees with 0); the term that carries the exchange
+  is $\tfrac34|A|^2A^*e^{-2i\omega_0t}$, and adding only
+  $\tfrac14A^{*2}Ae^{-2i\omega_0t}$ leaves −1/2. In `prop_capillary` runs with Kerr
+  only, no loss and the absorber off (100 µm core radius, 5 cm, 1 bar argon, 800 nm, 30
+  fs), the envelope grid's energy rose over the run by 4.6e-4, 1.3e-3, 2.0e-3 and 7.8e-3
+  at 50, 100, 200 and 400 µJ, against third-harmonic shares of 4.6e-4, 1.3e-3, 2.1e-3
+  and 8.0e-3; in a second case (125 µm core radius, 10 cm, 2 bar neon, 10 fs, 300 µJ) by
+  7.8e-3 against a share of 8.0e-3. The gain is thus 0.97 to 1.00 of the share. It is
+  the same at step tolerances of 1e-6 to 1e-10, on windows of 400 and 800 fs, on three
+  bands and on `numpy_ref` and the default backend. A field grid's energy with
+  `thg=True` changes by at most 1.2e-10 in these cases, and an envelope grid's with
+  `thg=False` by about 1e-9 (8.5e-10 and 9.7e-10 in two runs of the 200 µJ case). At 200
+  µJ the envelope grid's photon number rises by 6.75e-4, about a third of the share,
+  where a field grid's falls by 1.36e-3. These figures come from the build's measurement
+  and an independent check of it. What is not documented: neither the primer, the
+  guide's page for the option nor the `KerrResponse` docstring says that the energy then
+  rises by about the third harmonic's share (question 21). The crystal route's own
+  envelope cubic forms the group and is conservative (V-K2). Decision 11: not changed
+  here.
 - **The index at the moved reference.** On a moved grid the launch's waist and alignment
   refusals read the crystal's largest index at the moved reference, up to half a bin
   from the requested one. For BBO this shifts the two thresholds by 1.5e-4 relative,
@@ -9178,7 +9220,7 @@ the end of the first part.
    (δ = 0.5) of the state. A grid with one more bin of margin departs 3.0 and 4.5 times
    less from a well-oversampled grid; the remainder (5.4e-5, 9.9e-5) is the jump's
    leakage, which a margin does not remove. In the main case no fold was resolved.
-6. **With the form-A collar (0.1096 T per side) and the default absorber**, the
+6. **With [V-P1's first form's] collar (0.1096 T per side) and the default absorber**, the
    difference from the 2T run is the absorbers' own (1.3e-2 to 5.0e-4 of the state for
    r = 1e-2 to 1e-4, exponent 0.72, equal to the linear control to 1e-4 and the same at
    every offset to 0.04 %). The carrier's part was not resolved: the nonlinear residual
@@ -9264,9 +9306,12 @@ transform libraries or several threads; not per step or per run, since the step 
 of the two kinds were not measured; and not as a law in $h/l$, of which three values
 were run with one field grid.
 
-*What the build takes from it.* On this backend an envelope grid is not cheaper per
-evaluation than an admitted field grid, even for a narrow band (question 20). Nothing was
-changed for it.
+*What the build takes from it.* On this backend, for the narrow band measured
+(statement 5), an envelope grid costs 0.6 to 0.9 per evaluation of the field grid with
+the least `n_to`, but against an admitted field grid with a cropped coarse axis it is at
+best about 10 % cheaper (0.88 to 1.12) with the carrier at the active band's centre, and
+dearer (1.19 to 1.28) with an 800 nm carrier; at the wider bands of statement 1 it is
+dearer with the Kerr term (question 20). Nothing was changed for it.
 
 **Not covered by the measurements.** The carrier's error with the collar and the
 absorber on; the Kerr term's $r^3$ case; other pulse shapes; dispersion and phase
@@ -9422,7 +9467,8 @@ Raised by the build:
 
 11. **The absorber's form on envelope grids** (choice 14). §6.5's form leaves out the
     conjugate coupling; with the default absorber that is 7e-6 to 3.3e-3 of the term,
-    and it limits parity with a field twin to 1e-6 to 1e-3 once light reaches the
+    and it limits parity with a field twin to 1e-6 to 1e-3 with the in-stage scheme, and
+    1e-5 to 1e-2 with the split scheme, the route's default, once light reaches the
     collar. Options: keep §6.5's form (done); add the coupling, which still does not make
     parity exact (8.7e-10 to 7.2e-7); or state parity only for light clear of the
     collar.
@@ -9457,14 +9503,22 @@ Raised by the build:
     not changed. Options: leave it (done); or set the rate from a wavenumber that does
     not depend on the lattice, such as the requested band's red edge, which would move
     every pinned ramp rate in the transverse absorber's tests and records.
-20. **What is the route's envelope path for?** On this backend an envelope grid is not
-    cheaper per evaluation than an admitted field grid even for a narrow band
-    (*Measurements*: for a 760 to 840 nm request, 0.88 to 1.12 of a field grid with a
-    cropped coarse axis with the carrier at the active band's centre, and 1.19 to 1.28
-    with an 800 nm carrier; for wide bands 1.05 to 1.83 with the Kerr term), and the
+20. **What is the route's envelope path for?** On this backend an envelope grid is at
+    best about 10 % cheaper per evaluation than a field grid with a cropped coarse axis,
+    and only for a narrow band with a centred carrier (*Measurements*: for a 760 to
+    840 nm request, 0.6 to 0.9 of the field grid with the least `n_to`, 0.88 to 1.12 of
+    an admitted field grid with a cropped coarse axis with the carrier at the active
+    band's centre, and 1.19 to 1.28 with an 800 nm carrier; for wide bands 1.05 to 1.83
+    with the Kerr term), and the
     envelope cores cost 2 to 6 times the field's per sample. The envelope grid's
     requirements (the collar, the absorber, the temporal rules) and its refusals are its
     other costs. Step counts, native backends and memory per run were not measured.
+21. **The energy consequence of the other routes' envelope Kerr form** (*Findings*,
+    decision 11). That the form with `thg=True` leaves out the doubly conjugated group is
+    documented (§4.10, the primer's Kerr page); that a run's energy then rises by about
+    the third harmonic's share (0.97 to 1.00 of it in the cases measured) is stated
+    neither in the guide's page for the option nor in the `KerrResponse` docstring.
+    Should it be, and is a change to the form, outside this SEP, wanted?
 
 ## Part III — History
 
@@ -9733,10 +9787,11 @@ Raised by the build:
   Kerr term with strict temporal rules, the launch, the assembly, the pass, the
   statistics, the record and the readers; the validation rows V-K2 on an envelope grid,
   V-K3 and V-P1 in two forms, and V-E5 on envelope grids; the measurement of Q4's $r^2$
-  case; the measurement of an envelope grid's cost against a field grid's; the decisions and the
-  choices of the build, the findings, ten proposed corrections to Part I and what
-  Phase 3 inherits. Corrections to the first
-  part's account of which commits change a computation. Part I is unchanged. Drafted by
+  case; the measurement of an envelope grid's cost against a field grid's; the decisions
+  and the choices of the build, the findings, ten proposed corrections to Part I and
+  what Phase 3 inherits; and two corrected sentences in the first part's account of
+  which of its later commits change validation, the table holder's copies and the `-0.0`
+  normalisation (none changes what a run computes). Part I is unchanged. Drafted by
   Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
