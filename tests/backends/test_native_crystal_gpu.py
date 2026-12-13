@@ -15,13 +15,15 @@ switch, for its own tests only.
 
 The line's and the plane's rows state their node chunk (seven, leaving a remainder);
 one more row runs the 9 x 12 plane with the chunk left automatic, which a device build
-plans through ``solprop_native._device.device_node_chunk`` (the plane wave has one node,
-so its rows' automatic chunk is that node).
+plans through ``solprop_native._device.device_node_chunk``, as native's metadata must
+say (the plane wave has one node, so its rows' automatic chunk is that node). The
+fixture asserts that the build is a device one and sees a device.
 
-Every rung's residual, bound and ratio is printed as it is measured, so that a run's
-log (``pytest -rP``, which shows a passing test's output) is the record of the device's
-numbers, and each is a property of the test's report (``--junitxml``); a failing rung's
-are in its failure too.
+Every rung's residual, bound and ratio is printed as it is measured, and each is a
+property of the test's report. ``poe test-gpu`` runs with ``-rs``, which hides a
+passing test's output: a qualification run keeps the record with ``-rP`` (the
+captured output of the passing tests) or ``--junitxml`` (the properties). A failing
+rung's numbers are in its failure too.
 """
 
 import dataclasses
@@ -50,7 +52,8 @@ def automatic_row() -> Row:
     """Return the 9 x 12 plane with both terms at ``n_to / n_t = 4``, chunk automatic.
 
     Its premises are its chunked twin's on the same problem (the explicit chunk put
-    back for the check of them), and the chunk is left automatic.
+    back for the check of them), and the chunk is left automatic; native must report
+    that it planned the chunk by the device's rule (``node_chunk_rule``).
     """
     twin = next(
         row
@@ -70,6 +73,7 @@ def automatic_row() -> Row:
         id=f"{twin.id} automatic chunk",
         build=partial(_automatic_built, case),
         expect={"": holds},
+        metadata={"node_chunk_rule": "device"},
     )
 
 
@@ -83,6 +87,11 @@ def crystal_on_device(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip without a device build; on one, lift the backend's refusal of the route."""
     if device_backend("native") == "none":
         pytest.skip("the installed solprop-native build has no accelerator backend")
+    # A device build that sees a device, so that what passes ran there.
+    info = solprop_native.build_info()
+    assert info.device_backend in {"cuda", "hip"}
+    assert info.execution_space in {"Cuda", "HIP"}
+    assert info.device_count >= 1
     monkeypatch.setattr(native_backend, "_CRYSTAL_ON_DEVICE", True)
 
 
